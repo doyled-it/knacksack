@@ -396,3 +396,38 @@ fn remote_refs(output: &[u8]) -> Result<BTreeMap<&str, Commit>, GitError> {
     }
     Ok(refs)
 }
+
+#[cfg(test)]
+mod tests {
+    use crate::git::{GitError, testutil::Fixture};
+
+    #[test]
+    fn reads_only_the_requested_commit_blob_within_the_limit() {
+        let fixture = Fixture::new();
+        let original = fixture.commit_files(&[("data/file", b"\0\xff\n", false)]);
+        let tip = fixture.commit_files(&[("data/file", b"new contents", false)]);
+        fixture.publish();
+        let (cache, url) = fixture.cache();
+        cache.ensure_commit(&url, &original).unwrap();
+        cache.ensure_commit(&url, &tip).unwrap();
+
+        assert_eq!(
+            cache.read_blob(&original, "data/file", 3).unwrap(),
+            Some(vec![0, 255, 10])
+        );
+        assert_eq!(cache.read_blob(&original, "missing", 3).unwrap(), None);
+        assert!(matches!(
+            cache.read_blob(&original, "data/file", 2),
+            Err(GitError::OutputLimit(_))
+        ));
+        assert!(cache.read_blob(&original, "data", 1024).is_err());
+        assert!(
+            cache
+                .read_blob(&"a".repeat(40).parse().unwrap(), "missing", 3)
+                .is_err()
+        );
+        for path in ["", "/data/file", "data/../data/file", "-file", "data/\n"] {
+            assert!(cache.read_blob(&original, path, 3).is_err(), "{path:?}");
+        }
+    }
+}

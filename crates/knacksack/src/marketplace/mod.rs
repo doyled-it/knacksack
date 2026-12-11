@@ -13,6 +13,9 @@ use crate::source::{SourceId, normalize_subdir};
 
 mod plugin;
 
+#[cfg(test)]
+mod tests;
+
 const MANIFESTS: [&str; 2] = [
     ".claude-plugin/marketplace.json",
     ".agents/plugins/marketplace.json",
