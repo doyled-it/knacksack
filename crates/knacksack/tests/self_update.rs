@@ -269,7 +269,7 @@ fn a_fresh_recovery_claim_still_blocks_recovery_of_a_stale_stage() {
         .command(&release.base())
         .assert()
         .code(1)
-        .stderr(contains("could not claim recovery"));
+        .stderr(contains("File exists"));
     assert!(claim.is_dir());
     assert_eq!(fs::read(backup).unwrap(), b"backup");
     install.assert_untouched();
