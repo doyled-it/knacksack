@@ -1,3 +1,5 @@
+//! Approval records, change detection, and declared powers digests.
+
 use std::collections::BTreeSet;
 
 use sha2::{Digest, Sha256};

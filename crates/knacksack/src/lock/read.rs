@@ -1,6 +1,9 @@
+//! Parse, validate, and migrate TOML lockfiles.
+
 use std::{collections::BTreeSet, fmt};
 
 use serde::{Deserialize, Deserializer, de};
+use toml::de::{DeTable, ValueDeserializer};
 
 use super::{DepRef, Lock, LockedPackage, VERSION};
 use crate::{ExitCode, output::diagnostic::Diagnostic, source::SourceId};
@@ -8,13 +11,36 @@ use crate::{ExitCode, output::diagnostic::Diagnostic, source::SourceId};
 #[derive(Debug)]
 pub enum LockError {
     Invalid(String),
+    InvalidWithHelp { reason: String, help: String },
     NewerVersion(i64),
+}
+
+impl LockError {
+    pub(super) fn invalid_with_help(reason: impl Into<String>, help: impl Into<String>) -> Self {
+        Self::InvalidWithHelp {
+            reason: reason.into(),
+            help: help.into(),
+        }
+    }
+
+    fn from_toml(error: toml::de::Error, input: &str) -> Self {
+        let mut message = error.message().replace(['\r', '\n'], " ");
+        if let Some(span) = error.span() {
+            let prefix = &input.as_bytes()[..span.start.min(input.len())];
+            let mut lines = prefix.rsplit(|&byte| byte == b'\n');
+            let preceding = lines.next().unwrap_or_default();
+            let line = lines.count() + 1;
+            let column = String::from_utf8_lossy(preceding).chars().count() + 1;
+            message.push_str(&format!(" (line {line}, column {column})"));
+        }
+        Self::Invalid(message)
+    }
 }
 
 impl fmt::Display for LockError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Invalid(reason) => f.write_str(reason),
+            Self::Invalid(reason) | Self::InvalidWithHelp { reason, .. } => f.write_str(reason),
             Self::NewerVersion(found) => {
                 write!(
                     f,
@@ -27,19 +53,14 @@ impl fmt::Display for LockError {
 
 impl std::error::Error for LockError {}
 
-impl From<toml::de::Error> for LockError {
-    fn from(error: toml::de::Error) -> Self {
-        Self::Invalid(error.to_string())
-    }
-}
-
 impl From<LockError> for Diagnostic {
     fn from(error: LockError) -> Self {
-        let (headline, help) = match error {
+        let (headline, help) = match &error {
             LockError::Invalid(_) => (
                 "invalid ks.lock",
                 "run `ks lock` to regenerate the lockfile",
             ),
+            LockError::InvalidWithHelp { help, .. } => ("invalid ks.lock", help.as_str()),
             LockError::NewerVersion(_) => ("unsupported ks.lock format", "run `ks self update`"),
         };
         Self::new(headline, ExitCode::Failure)
@@ -59,17 +80,29 @@ struct LockFile {
 impl Lock {
     /// Read a supported lockfile and migrate it to the current format.
     pub fn parse(text: &str) -> Result<Self, LockError> {
-        let table = text.parse::<toml::Table>()?;
-        let version = table
-            .get("version")
-            .and_then(toml::Value::as_integer)
-            .filter(|&version| version >= 0)
-            .ok_or_else(|| LockError::Invalid("version must be a nonnegative integer".into()))?;
+        let toml_error = |error| LockError::from_toml(error, text);
+        let table = DeTable::parse(text).map_err(toml_error)?;
+        let version_value = table.get_ref().get("version").ok_or_else(|| {
+            LockError::invalid_with_help(
+                "missing the version field",
+                format!("add `version = {VERSION}`"),
+            )
+        })?;
+        let invalid_version = || LockError::Invalid("version must be a nonnegative integer".into());
+        if !version_value.get_ref().is_integer() {
+            return Err(invalid_version());
+        }
+        let version =
+            i64::deserialize(ValueDeserializer::from(version_value.clone())).map_err(toml_error)?;
+        if version < 0 {
+            return Err(invalid_version());
+        }
         if version > i64::from(VERSION) {
             return Err(LockError::NewerVersion(version));
         }
 
-        let LockFile { version, packages } = table.try_into()?;
+        let LockFile { version, packages } =
+            LockFile::deserialize(toml::de::Deserializer::from(table)).map_err(toml_error)?;
         let mut lock = Self { version, packages };
         lock.validate()?;
         if lock.version < VERSION {
@@ -99,15 +132,68 @@ impl Lock {
                     pkg.name
                 )));
             }
+            if pkg.commit.bytes().any(|byte| byte.is_ascii_uppercase()) {
+                return Err(LockError::invalid_with_help(
+                    format!(
+                        "package {:?} commit must use lowercase hex digits",
+                        pkg.name
+                    ),
+                    "use lowercase hex digits in `commit`",
+                ));
+            }
             if pkg.via.as_deref().is_some_and(|via| !valid_locator(via)) {
                 return Err(LockError::Invalid(format!(
                     "package {:?} via must have the form registry:<owner>/<name>",
                     pkg.name
                 )));
             }
+            validate_package_lists(pkg)?;
         }
         Ok(())
     }
+}
+
+fn validate_package_lists(pkg: &LockedPackage) -> Result<(), LockError> {
+    if pkg.without.iter().any(String::is_empty) {
+        return Err(LockError::invalid_with_help(
+            format!("package {:?} has an empty without entry", pkg.name),
+            "remove empty strings from `without`",
+        ));
+    }
+    for (field, duplicated) in [
+        ("without", has_duplicates(pkg.without.iter())),
+        (
+            "agents",
+            has_duplicates(pkg.agents.iter().map(|agent| agent.as_str())),
+        ),
+        (
+            "dependencies",
+            has_duplicates(pkg.dependencies.iter().map(|dep| (&dep.name, &dep.source))),
+        ),
+    ] {
+        if duplicated {
+            return Err(LockError::invalid_with_help(
+                format!("package {:?} has a duplicate {field} entry", pkg.name),
+                format!("remove duplicate entries from `{field}`"),
+            ));
+        }
+    }
+    if has_duplicates(
+        pkg.approvals
+            .iter()
+            .map(|approval| (approval.kind, &approval.id)),
+    ) {
+        return Err(LockError::invalid_with_help(
+            format!("package {:?} has a duplicate approval", pkg.name),
+            "keep one approval per kind and ID",
+        ));
+    }
+    Ok(())
+}
+
+fn has_duplicates<T: Ord>(mut entries: impl Iterator<Item = T>) -> bool {
+    let mut seen = BTreeSet::new();
+    entries.any(|entry| !seen.insert(entry))
 }
 
 fn migrate(lock: &mut Lock) {

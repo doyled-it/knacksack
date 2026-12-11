@@ -23,15 +23,15 @@ Each `[[package]]` has the following fields in this order.
 | `version` | Optional string | Resolved semantic version. Untagged sources may omit it. |
 | `source` | String | Canonical package source, such as `git+https://github.com/team/repo?subdir=package` or `path+packages/local`. Together with `name`, this identifies the package. |
 | `via` | Optional string | Registry locator of the form `registry:<owner>/<name>`. The underlying source supplies the package identity. |
-| `commit` | String | Resolved commit, in exactly 40 hex digits. |
+| `commit` | String | Resolved commit in exactly 40 lowercase hex digits. Uppercase digits are an error. |
 | `checksum` | String | Package tree checksum, written as `sha256:` followed by 64 lowercase hex digits. |
 | `dependencies` | Array of strings | Resolved dependency identities. Each entry is the dependency name, one space, and the canonical source string. |
-| `without` | Array of strings | Components excluded for this package. |
+| `without` | Array of strings | Components excluded for this package. Each string must be nonempty. |
 | `agents` | Array of strings | Requested agent targets supported by the package. The current values are `claude` and `codex`. |
 
 The manifest or `--agent` supplies the requested targets. Which agents are installed or enabled on a particular machine has no effect on `agents`. The local store records machine state.
 
-The writer sorts packages by `(name, source)` and sorts array items, using UTF-8 byte order for both. It writes arrays on one line and omits empty arrays and absent optional strings. It uses TOML basic strings, LF line endings, and exactly one trailing newline. The reader accepts entries in any order and rejects duplicate `(name, source)` pairs.
+The writer sorts packages by `(name, source)` and sorts array items, using UTF-8 byte order for both. It writes arrays on one line and omits empty arrays and absent optional strings. It uses TOML basic strings, LF line endings, and exactly one trailing newline. The reader accepts entries in any order and rejects duplicate package `(name, source)` pairs. It also rejects duplicate entries within each package's `dependencies`, `without`, and `agents` arrays.
 
 See the [checksum format](checksum.md) for the tree and executable checksum definitions.
 
@@ -46,7 +46,7 @@ A package can contain `[[package.approval]]` entries after its fields. An approv
 | `digest` | String | Caller-supplied checksum of the approved executable parts in the executable checksum domain. |
 | `powers` | String | Digest of the hook or server's declared powers. |
 
-The writer sorts approval entries by `(kind, id)`, then by `(digest, powers)` to break ties. It writes the fields in the order shown above.
+The writer sorts approval entries by `(kind, id)` and writes their fields in the order shown above. The reader rejects duplicate `(kind, id)` pairs within a package, even when their digests differ.
 
 The powers digest is SHA-256 over the ASCII tag `knacksack-powers-v1` followed by a zero byte, then the fields `fs.read`, `fs.write`, `net`, `env`, and `exec` in that order. For each field, hash the literal field name, a count of distinct entries as an unsigned 64-bit big-endian integer, then each distinct entry in UTF-8 byte order. Each entry consists of its byte length as an unsigned 64-bit big-endian integer followed by its UTF-8 bytes. Missing and empty fields both encode a zero count. The resulting text has the same `sha256:` form as the other checksums.
 
@@ -58,6 +58,6 @@ These tables have no authority to grant approval. An adapter never copies string
 
 ## Format versions
 
-The top-level `version` is required. The writer always emits the current format, version 1. The reader rejects unknown keys in the schema and accepts arbitrary string keys inside the per-agent tables. A version newer than the reader supports produces a diagnostic with the help line `` run `ks self update` ``.
+The top-level `version` is required. If it is missing, the reader reports an error with the help line `` add `version = 1` ``. The writer requires the current format, version 1. The reader rejects unknown keys in the schema and accepts arbitrary string keys inside the per-agent tables. A version newer than the reader supports produces a diagnostic with the help line `` run `ks self update` ``.
 
-Before 1.0, format changes follow the read-old-write-new rule. The reader migrates the previous format in memory and the writer emits the current format on the next write. Version 0 uses the same package layout without `agents`. Its migration sets the requested agents to an empty list.
+Before 1.0, format changes follow the read-old-write-new rule. The reader migrates the previous format in memory and the writer emits the current format on the next write. Migration from version 0 sets the requested agents to an empty list, even if the old lockfile contains an `agents` array.

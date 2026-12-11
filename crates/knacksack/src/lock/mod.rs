@@ -15,12 +15,24 @@ const VERSION: u32 = 1;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Lock {
+    /// Format version. Use [`Lock::new`] to construct a lock for writing.
     pub version: u32,
     pub packages: Vec<LockedPackage>,
 }
 
 impl Lock {
+    /// Construct a lock using the current format version.
+    pub fn new(packages: Vec<LockedPackage>) -> Self {
+        Self {
+            version: VERSION,
+            packages,
+        }
+    }
+
     /// Compare canonical bytes regardless of input ordering.
+    ///
+    /// Both locks must use the current format, as returned by [`Self::new`]
+    /// or [`Self::parse`].
     pub fn would_change(&self, new: &Self) -> bool {
         self.to_string() != new.to_string()
     }

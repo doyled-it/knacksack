@@ -40,77 +40,74 @@ z = "last"
 [[package]]
 name = "beta"
 source = "path+with space"
-commit = "ABCDEF1234ABCDEF1234ABCDEF1234ABCDEF1234"
+commit = "abcdef1234abcdef1234abcdef1234abcdef1234"
 checksum = "sha256:5555555555555555555555555555555555555555555555555555555555555555"
 "#;
 
 fn fixture() -> Lock {
     let commit = "deadbeef".repeat(5);
-    Lock {
-        version: 1,
-        packages: vec![
-            LockedPackage {
-                name: "beta".into(),
-                version: None,
-                source: "path+with space".parse().unwrap(),
-                via: None,
-                commit: "ABCDEF1234".repeat(4),
-                checksum: digest('5'),
-                dependencies: vec![],
-                without: vec![],
-                agents: vec![],
-                approvals: vec![],
-                agent_trust: BTreeMap::new(),
-            },
-            LockedPackage {
-                name: "alpha".into(),
-                version: Some("1.2.3".parse().unwrap()),
-                source: "git+https://github.com/team/alpha?subdir=pkg"
-                    .parse()
-                    .unwrap(),
-                via: Some("registry:team/alpha".into()),
-                commit,
-                checksum: digest('0'),
-                dependencies: vec![
-                    DepRef {
-                        name: "beta".into(),
-                        source: "path+with space".parse().unwrap(),
-                    },
-                    DepRef {
-                        name: "alpha".into(),
-                        source: "path+α".parse().unwrap(),
-                    },
-                ],
-                without: vec!["skills/extra".into(), "hooks".into()],
-                agents: vec![Agent::Codex, Agent::Claude],
-                approvals: vec![
-                    Approval {
-                        kind: ApprovalKind::Mcp,
-                        id: "a\"b".into(),
-                        digest: digest('3'),
-                        powers: digest('4'),
-                    },
-                    Approval {
-                        kind: ApprovalKind::Hook,
-                        id: "setup".into(),
-                        digest: digest('1'),
-                        powers: digest('2'),
-                    },
-                ],
-                agent_trust: BTreeMap::from([(
-                    "future.agent".into(),
-                    BTreeMap::from([
-                        ("z".into(), "last".into()),
-                        (
-                            "key.with.dots".into(),
-                            "café\t\"\\\u{8}\r\n\u{c}\0\u{7f}".into(),
-                        ),
-                        ("".into(), "empty key".into()),
-                    ]),
-                )]),
-            },
-        ],
-    }
+    Lock::new(vec![
+        LockedPackage {
+            name: "beta".into(),
+            version: None,
+            source: "path+with space".parse().unwrap(),
+            via: None,
+            commit: "abcdef1234".repeat(4),
+            checksum: digest('5'),
+            dependencies: vec![],
+            without: vec![],
+            agents: vec![],
+            approvals: vec![],
+            agent_trust: BTreeMap::new(),
+        },
+        LockedPackage {
+            name: "alpha".into(),
+            version: Some("1.2.3".parse().unwrap()),
+            source: "git+https://github.com/team/alpha?subdir=pkg"
+                .parse()
+                .unwrap(),
+            via: Some("registry:team/alpha".into()),
+            commit,
+            checksum: digest('0'),
+            dependencies: vec![
+                DepRef {
+                    name: "beta".into(),
+                    source: "path+with space".parse().unwrap(),
+                },
+                DepRef {
+                    name: "alpha".into(),
+                    source: "path+α".parse().unwrap(),
+                },
+            ],
+            without: vec!["skills/extra".into(), "hooks".into()],
+            agents: vec![Agent::Codex, Agent::Claude],
+            approvals: vec![
+                Approval {
+                    kind: ApprovalKind::Mcp,
+                    id: "a\"b".into(),
+                    digest: digest('3'),
+                    powers: digest('4'),
+                },
+                Approval {
+                    kind: ApprovalKind::Hook,
+                    id: "setup".into(),
+                    digest: digest('1'),
+                    powers: digest('2'),
+                },
+            ],
+            agent_trust: BTreeMap::from([(
+                "future.agent".into(),
+                BTreeMap::from([
+                    ("z".into(), "last".into()),
+                    (
+                        "key.with.dots".into(),
+                        "café\t\"\\\u{8}\r\n\u{c}\0\u{7f}".into(),
+                    ),
+                    ("".into(), "empty key".into()),
+                ]),
+            )]),
+        },
+    ])
 }
 
 fn digest(ch: char) -> crate::checksum::Checksum {
@@ -169,7 +166,6 @@ fn lock_rejects_invalid_schema_and_package_fields() {
             GOLDEN.replacen("version = 1", "unknown = 0\nversion = 1", 1),
             "unknown field",
         ),
-        (GOLDEN.replacen("version = 1", "", 1), "version"),
         (
             GOLDEN.replacen("[[package]]", "[[package]]\nunknown = 0", 1),
             "unknown field",
@@ -211,6 +207,115 @@ fn lock_rejects_invalid_schema_and_package_fields() {
     }
 }
 
+fn assert_rejected(input: &str, cause: &str, help: &str) {
+    let error = Lock::parse(input).unwrap_err();
+    assert!(error.to_string().contains(cause), "{error}");
+    let diagnostic = Diagnostic::from(error);
+    assert_eq!(diagnostic.help, [help]);
+}
+
+#[test]
+fn lock_rejects_duplicate_without_entries() {
+    let text = GOLDEN.replace(
+        r#"without = ["hooks", "skills/extra"]"#,
+        r#"without = ["hooks", "skills/extra", "hooks"]"#,
+    );
+    assert_rejected(
+        &text,
+        "duplicate without",
+        "remove duplicate entries from `without`",
+    );
+}
+
+#[test]
+fn lock_rejects_duplicate_agents() {
+    let text = GOLDEN.replace(
+        r#"agents = ["claude", "codex"]"#,
+        r#"agents = ["claude", "codex", "claude"]"#,
+    );
+    assert_rejected(
+        &text,
+        "duplicate agents",
+        "remove duplicate entries from `agents`",
+    );
+}
+
+#[test]
+fn lock_rejects_duplicate_dependencies() {
+    let text = GOLDEN.replace(
+        r#"dependencies = ["alpha path+α", "beta path+with space"]"#,
+        r#"dependencies = ["alpha path+α", "beta path+with space", "alpha path+α"]"#,
+    );
+    assert_rejected(
+        &text,
+        "duplicate dependencies",
+        "remove duplicate entries from `dependencies`",
+    );
+}
+
+#[test]
+fn lock_rejects_duplicate_approval_kind_and_id_with_different_digests() {
+    let text = GOLDEN.replace(
+        "kind = \"mcp\"\nid = \"a\\\"b\"",
+        "kind = \"hook\"\nid = \"setup\"",
+    );
+    assert_rejected(
+        &text,
+        "duplicate approval",
+        "keep one approval per kind and ID",
+    );
+}
+
+#[test]
+fn lock_rejects_empty_without_entries() {
+    let text = GOLDEN.replace(
+        r#"without = ["hooks", "skills/extra"]"#,
+        r#"without = [""]"#,
+    );
+    assert_rejected(
+        &text,
+        "empty without entry",
+        "remove empty strings from `without`",
+    );
+}
+
+#[test]
+fn lock_rejects_uppercase_commit_hex() {
+    let text = GOLDEN.replacen("deadbeef", "Deadbeef", 1);
+    assert_rejected(
+        &text,
+        "commit must use lowercase hex digits",
+        "use lowercase hex digits in `commit`",
+    );
+}
+
+#[test]
+fn lock_reports_missing_version() {
+    let text = GOLDEN.replacen("version = 1\n", "", 1);
+    assert_rejected(&text, "missing the version field", "add `version = 1`");
+}
+
+#[test]
+fn lock_toml_syntax_error_keeps_the_message_and_location_on_one_line() {
+    let error = Lock::parse("# header\nversion = @\n").unwrap_err();
+    let diagnostic = Diagnostic::from(error);
+    assert_eq!(diagnostic.causes.len(), 1);
+    let cause = &diagnostic.causes[0];
+    assert!(!cause.contains(['\r', '\n']), "{cause:?}");
+    assert!(cause.contains("string values must be quoted"), "{cause}");
+    assert!(cause.contains("line 2, column 11"), "{cause}");
+    assert!(!cause.contains("version = @"), "{cause}");
+}
+
+#[test]
+fn lock_toml_type_error_keeps_the_message_and_location_on_one_line() {
+    let error = Lock::parse("version = 1\npackage = 42\n").unwrap_err();
+    let cause = &Diagnostic::from(error).causes[0];
+    assert!(!cause.contains(['\r', '\n']), "{cause:?}");
+    assert!(cause.contains("invalid type"), "{cause}");
+    assert!(cause.contains("line 2, column 11"), "{cause}");
+}
+
 #[test]
 fn lock_refuses_future_versions_before_reading_their_schema() {
     for version in ["2", "4294967296"] {
@@ -227,22 +332,39 @@ fn lock_refuses_future_versions_before_reading_their_schema() {
 }
 
 #[test]
-fn lock_migrates_version_zero_and_always_writes_the_current_version() {
-    let old = GOLDEN
-        .replacen("version = 1", "version = 0", 1)
-        .replace("agents = [\"claude\", \"codex\"]\n", "");
+fn lock_migrates_version_zero_and_clears_requested_agents() {
+    let old = GOLDEN.replacen("version = 1", "version = 0", 1).replace(
+        "agents = [\"claude\", \"codex\"]\n",
+        "agents = [\"claude\"]\n",
+    );
     let migrated = Lock::parse(&old).unwrap();
     assert_eq!(migrated.version, 1);
     assert!(migrated.packages.iter().all(|pkg| pkg.agents.is_empty()));
     assert_eq!(
         migrated.to_string(),
         old.replacen("version = 0", "version = 1", 1)
+            .replace("agents = [\"claude\"]\n", "")
     );
+}
 
-    let mut empty = Lock::parse("version = 1\n").unwrap();
-    empty.version = 0;
-    assert!(empty.packages.is_empty());
-    assert!(empty.to_string().ends_with("\nversion = 1\n"));
+#[test]
+fn lock_writer_refuses_noncurrent_versions() {
+    let mut lock = Lock::new(Vec::new());
+    assert_eq!(lock.version, 1);
+    assert_eq!(lock.write().unwrap(), lock.to_string());
+    for invalid_version in [0, 2] {
+        lock.version = invalid_version;
+        let error = lock.write().unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains(&format!("cannot write lockfile version {invalid_version}")),
+            "{error}"
+        );
+        let mut output = String::new();
+        assert!(std::fmt::write(&mut output, format_args!("{lock}")).is_err());
+        assert!(output.is_empty());
+    }
 }
 
 #[test]
@@ -253,6 +375,28 @@ fn lock_would_change_compares_canonical_bytes() {
     assert!(!lock.would_change(&parsed));
     lock.packages[0].without.clear();
     assert!(lock.would_change(&parsed));
+}
+
+#[test]
+fn lock_would_change_detects_an_approval_only_change() {
+    let old = fixture();
+    let mut new = old.clone();
+    new.packages[1].approvals[0].digest = digest('6');
+    assert!(old.would_change(&new));
+}
+
+#[test]
+fn lock_would_change_detects_an_agents_only_change() {
+    let old = fixture();
+    let mut new = old.clone();
+    new.packages[1].agents.pop();
+    assert!(old.would_change(&new));
+}
+
+#[test]
+fn lock_would_change_is_false_for_identical_content() {
+    let lock = fixture();
+    assert!(!lock.would_change(&lock.clone()));
 }
 
 #[test]
@@ -326,10 +470,7 @@ fn approval_diff_includes_package_identity_kind_and_id() {
         approval.kind = kind;
         approval.id = id.into();
         package.approvals = vec![approval.clone(), approval];
-        let new = Lock {
-            version: 1,
-            packages: vec![package],
-        };
+        let new = Lock::new(vec![package]);
         assert_eq!(approvals_added(&old, &new).len(), 1);
     }
 }
