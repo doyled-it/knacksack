@@ -27,6 +27,7 @@ cargo test --workspace --locked
 ## Output and error style
 
 - Data goes to stdout, messages to stderr. `--json` prints one JSON document to stdout and no status lines; a failure prints `{"status":"error","error":{...}}` on stdout and the human diagnostic on stderr.
+- Clap usage errors (exit 2) write only to stderr, even with `--json`.
 - Status line: bold green verb, count and noun, dim time ("Resolved 14 packages in 38ms"). Hidden by `--quiet` and `--json`.
 - Diagnostic: `error: <headline>`, indented `cause:` lines, `help:` lines last with the exact command that fixes it. Errors are shown even with `--quiet`.
 - Colour is decided once per stream: `--color`, then non-empty `NO_COLOR` (off), then `FORCE_COLOR` or `CLICOLOR_FORCE` (on), then terminal and `TERM` not `dumb`. 16 ANSI colours only, always paired with a word. No emoji, no unicode symbols.
