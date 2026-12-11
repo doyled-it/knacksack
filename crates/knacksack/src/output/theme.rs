@@ -1,11 +1,12 @@
 use std::io::{self, IsTerminal};
 
+use anstream::ColorChoice as StreamColour;
 use anstyle::{AnsiColor, Style};
 use terminal_size::{Height, Width, terminal_size_of};
 
 use crate::Globals;
 
-use super::colour::{ColorChoice, EnvView, decide_colour};
+use super::colour::{ColorChoice, EnvView, decide_colour, stream_colour};
 use super::width::{decide_width, wrap_width};
 
 #[derive(Clone, Copy, Debug)]
@@ -30,6 +31,10 @@ impl Theme {
     }
 
     pub fn for_stderr(globals: &Globals) -> Self {
+        Self::stderr_with_stream_colour(globals).0
+    }
+
+    pub(crate) fn stderr_with_stream_colour(globals: &Globals) -> (Self, StreamColour) {
         let stderr = io::stderr();
         Self::from_process(
             globals.color,
@@ -45,18 +50,23 @@ impl Theme {
             stdout.is_terminal(),
             terminal_size_of(stdout),
         )
+        .0
     }
 
-    fn from_process(color: ColorChoice, is_tty: bool, size: Option<(Width, Height)>) -> Self {
+    fn from_process(
+        color: ColorChoice,
+        is_tty: bool,
+        size: Option<(Width, Height)>,
+    ) -> (Self, StreamColour) {
         let env = EnvView::from_process();
         let columns = std::env::var("COLUMNS").ok();
-        Self::for_terminal(
-            color,
-            &env,
+        let choice = stream_colour(color, &env, is_tty);
+        let theme = Self::with_width(
+            choice != StreamColour::Never,
             columns.as_deref(),
-            is_tty,
             size.map(|(Width(width), _)| usize::from(width)),
-        )
+        );
+        (theme, choice)
     }
 
     pub fn for_terminal(
@@ -66,8 +76,12 @@ impl Theme {
         is_tty: bool,
         size: Option<usize>,
     ) -> Self {
+        Self::with_width(decide_colour(color, env, is_tty), columns, size)
+    }
+
+    fn with_width(colour: bool, columns: Option<&str>, size: Option<usize>) -> Self {
         Self {
-            colour: decide_colour(color, env, is_tty),
+            colour,
             width: wrap_width(decide_width(columns, size)),
         }
     }

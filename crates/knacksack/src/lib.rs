@@ -1,14 +1,14 @@
 use std::ffi::OsString;
 use std::io::{self, IsTerminal, Write};
 
-use anstream::{AutoStream, ColorChoice as StreamColour};
+use anstream::AutoStream;
 use clap::{CommandFactory, FromArgMatches, ValueEnum, builder::Styles};
 use terminal_size::{Width, terminal_size_of};
 
 pub use cli::Globals;
 pub use exit::ExitCode;
 use output::{
-    colour::{ColorChoice, EnvView, decide_colour},
+    colour::{ColorChoice, EnvView, stream_colour},
     theme::Theme,
     width::{decide_width, wrap_width},
 };
@@ -68,25 +68,18 @@ fn colour_arg(args: &[OsString]) -> ColorChoice {
 
 fn print_clap_error(error: &clap::Error, colour: ColorChoice) -> ExitCode {
     let env = EnvView::from_process();
-    let stream_colour = |is_tty| {
-        if decide_colour(colour, &env, is_tty) {
-            StreamColour::Always
-        } else {
-            StreamColour::Never
-        }
-    };
     let message = error.render().ansi().to_string();
     let line = message.strip_suffix('\n').unwrap_or(&message);
     // A closed pipe leaves the outcome of the parsed command unchanged.
     if error.use_stderr() {
         let stderr = io::stderr();
-        let colour = stream_colour(stderr.is_terminal());
+        let colour = stream_colour(colour, &env, stderr.is_terminal());
         let mut writer = AutoStream::new(stderr.lock(), colour);
         let _ = writeln!(writer, "{line}");
         ExitCode::Usage
     } else {
         let stdout = io::stdout();
-        let colour = stream_colour(stdout.is_terminal());
+        let colour = stream_colour(colour, &env, stdout.is_terminal());
         let mut writer = AutoStream::new(stdout.lock(), colour);
         let _ = writeln!(writer, "{line}");
         ExitCode::Success

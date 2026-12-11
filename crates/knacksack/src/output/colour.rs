@@ -1,3 +1,4 @@
+use anstream::ColorChoice as StreamColour;
 use clap::ValueEnum;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, ValueEnum)]
@@ -29,31 +30,84 @@ impl EnvView {
 }
 
 pub fn decide_colour(flag: ColorChoice, env: &EnvView, is_tty: bool) -> bool {
+    stream_colour(flag, env, is_tty) != StreamColour::Never
+}
+
+pub(crate) fn stream_colour(flag: ColorChoice, env: &EnvView, is_tty: bool) -> StreamColour {
     match flag {
-        ColorChoice::Always => true,
-        ColorChoice::Never => false,
+        ColorChoice::Always => StreamColour::Always,
+        ColorChoice::Never => StreamColour::Never,
         ColorChoice::Auto => {
             if env
                 .no_color
                 .as_deref()
                 .is_some_and(|value| !value.is_empty())
             {
-                return false;
+                return StreamColour::Never;
             }
 
             let forced = [env.force_color.as_deref(), env.clicolor_force.as_deref()]
                 .into_iter()
                 .flatten()
                 .any(|value| !value.is_empty() && value != "0");
-            forced || (is_tty && env.term.as_deref() != Some("dumb"))
+            if forced {
+                StreamColour::Always
+            } else if is_tty && env.term.as_deref() != Some("dumb") {
+                if cfg!(windows) {
+                    StreamColour::Auto
+                } else {
+                    // Keep the CLI's terminal policy on Unix.
+                    StreamColour::AlwaysAnsi
+                }
+            } else {
+                StreamColour::Never
+            }
         }
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{ColorChoice, EnvView, decide_colour};
+    use anstream::ColorChoice as StreamColour;
+
+    use super::{ColorChoice, EnvView, decide_colour, stream_colour};
     use ColorChoice::{Always, Auto, Never};
+
+    #[test]
+    fn stream_colour_distinguishes_terminal_and_forced_colour() {
+        let terminal = if cfg!(windows) {
+            StreamColour::Auto
+        } else {
+            StreamColour::AlwaysAnsi
+        };
+        let env = EnvView::default();
+        assert_eq!(stream_colour(Auto, &env, true), terminal);
+        assert_eq!(stream_colour(Auto, &env, false), StreamColour::Never);
+        assert_eq!(stream_colour(Always, &env, false), StreamColour::Always);
+        assert_eq!(stream_colour(Never, &env, true), StreamColour::Never);
+
+        let forced = EnvView {
+            force_color: Some("1".into()),
+            ..EnvView::default()
+        };
+        assert_eq!(stream_colour(Auto, &forced, true), StreamColour::Always);
+        assert_eq!(stream_colour(Auto, &forced, false), StreamColour::Always);
+
+        let clicolor = EnvView {
+            clicolor_force: Some("1".into()),
+            ..EnvView::default()
+        };
+        assert_eq!(stream_colour(Auto, &clicolor, true), StreamColour::Always);
+        let no_colour = EnvView {
+            no_color: Some("1".into()),
+            ..clicolor
+        };
+        assert_eq!(stream_colour(Auto, &no_colour, true), StreamColour::Never);
+        assert_eq!(
+            stream_colour(Always, &no_colour, true),
+            StreamColour::Always
+        );
+    }
 
     #[test]
     fn colour_precedence_is_decided_for_each_stream() {

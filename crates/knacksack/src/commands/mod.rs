@@ -1,7 +1,7 @@
 use std::io::{self, Write};
 use std::time::Duration;
 
-use anstream::{AutoStream, ColorChoice};
+use anstream::AutoStream;
 
 use crate::cli::{CacheCommand, Command, MarketplaceCommand, SelfCommand};
 use crate::output::{diagnostic::Diagnostic, json::error_document, status::Status, theme::Theme};
@@ -61,12 +61,7 @@ fn style_demo(globals: &Globals) -> ExitCode {
 }
 
 fn report(globals: &Globals, diagnostic: &Diagnostic, status: Option<&Status>) -> ExitCode {
-    let theme = Theme::for_stderr(globals);
-    let colour = if theme.colour {
-        ColorChoice::Always
-    } else {
-        ColorChoice::Never
-    };
+    let (theme, colour) = Theme::stderr_with_stream_colour(globals);
     {
         let mut stderr = AutoStream::new(io::stderr().lock(), colour);
         if let Some(status) = status.filter(|_| !globals.quiet && !globals.json) {
