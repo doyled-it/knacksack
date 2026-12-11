@@ -1,0 +1,5 @@
+{
+  "mcpServers": {
+    "proof-mcp": { "command": "python3", "cwd": ".", "args": ["./bin/proof-mcp.py"] }
+  }
+}
