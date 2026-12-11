@@ -3,6 +3,62 @@ use knacksack::output::diagnostic::Diagnostic;
 use semver::Version;
 
 #[test]
+fn rejected_dependency_edits_leave_the_original_text() {
+    let input = "[dependencies]\r\n# retained\r\nvalid = '*'\r\n";
+    let mut doc = ManifestDoc::parse(input).unwrap();
+    let valid: semver::VersionReq = "^2".parse().unwrap();
+    let invalid = semver::VersionReq {
+        comparators: vec![valid.comparators[0].clone(); 33],
+    };
+    for (name, spec, cause) in [
+        ("Bad", DependencySpec::default(), "invalid dependency name"),
+        (
+            "valid",
+            DependencySpec {
+                git: Some("https://example.org/repo".into()),
+                path: Some("local".into()),
+                ..Default::default()
+            },
+            "source",
+        ),
+        (
+            "valid",
+            DependencySpec {
+                version: Some(invalid),
+                ..Default::default()
+            },
+            "requirement",
+        ),
+    ] {
+        let diagnostic = Diagnostic::from(doc.add_dependency(name, &spec).unwrap_err());
+        assert!(
+            diagnostic
+                .causes
+                .iter()
+                .chain(&diagnostic.help)
+                .any(|line| line.contains(cause)),
+            "{:?}",
+            diagnostic.causes
+        );
+        assert_eq!(doc.to_string(), input);
+    }
+}
+
+#[test]
+fn rejected_version_edit_leaves_the_original_text() {
+    let input = "[package]\nname = 'Bad'\nversion = '1.0.0'\n";
+    let mut doc = ManifestDoc::parse(input).unwrap();
+    let diagnostic = Diagnostic::from(doc.set_package_version(&Version::new(2, 0, 0)).unwrap_err());
+    assert!(
+        diagnostic
+            .causes
+            .iter()
+            .any(|line| line.contains("invalid package name"))
+    );
+    assert_eq!(doc.to_string(), input);
+}
+
+#[test]
 fn accepts_package_only_and_dependencies_only() {
     let package = parse("[package]\nname = 'a.tools_01-local'\nversion = '1.2.3'\n").unwrap();
     let package = package.package.unwrap();
@@ -354,11 +410,17 @@ fn editing_one_array_entry_preserves_other_entries_and_comments() {
 }
 
 #[test]
-fn editing_does_not_discard_unknown_keys_in_other_sections() {
+fn editing_rejects_unknown_keys_and_preserves_the_original_text() {
     let input = "[package]\nname = 'pkg'\nversion = '1.0.0'\n\n[unknown]\n'x'='y' # untouched\n";
     let mut doc = ManifestDoc::parse(input).unwrap();
-    doc.set_package_version(&Version::new(2, 0, 0)).unwrap();
-    assert_eq!(doc.to_string(), input.replace("1.0.0", "2.0.0"));
+    let diagnostic = Diagnostic::from(doc.set_package_version(&Version::new(2, 0, 0)).unwrap_err());
+    assert!(
+        diagnostic
+            .causes
+            .iter()
+            .any(|line| line.contains("unknown manifest key"))
+    );
+    assert_eq!(doc.to_string(), input);
 }
 
 #[test]
