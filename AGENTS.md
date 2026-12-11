@@ -22,6 +22,7 @@ cargo test --workspace --locked
 - `src/cli.rs`: the clap command tree (design 8.2) and global flags.
 - `src/commands/mod.rs` dispatches commands through a match. Stubs share the `not_implemented` handler and exit 3. As a command gains behaviour, move it into its own module under `src/commands/` with the same dispatch signature.
 - `src/output/`: `colour`, `width`, `theme`, `status`, `diagnostic`, `json`. Every line a person or script sees goes through here.
+- `src/manifest/`: ks.toml parse, validate and format-preserving edits (`ManifestDoc`, uses toml_edit). `src/lock/`: ks.lock types, hand-written deterministic writer, reader with version refusal and migration, approvals. `src/checksum.rs`: the package checksum. `src/source.rs`: canonical source identity. `src/scope.rs`: project and global paths (`KNACKSACK_CONFIG_DIR` overrides the global folder; tests set it and never touch a real home).
 - `tests/` contains assert_cmd integration tests. Clear the host environment with `env_clear` and preserve `SystemRoot` on Windows.
 
 ## Output and error style
@@ -36,6 +37,13 @@ cargo test --workspace --locked
 - Exit codes: 0 ok, 1 failure, 2 usage, 3 not implemented yet, 4 `--locked` would change the lock.
 - Check the real output with `ks __style-demo` (hidden command, kept as the style conformance check).
 - Add flags to a command in the issue that builds it; the global flags are `-g/--global`, `-q`, `-v`, `--json`, `--locked`, `--color`.
+
+## Formats and checksum
+
+- The checksum byte layout is public: `docs/checksum.md` (with test vectors, also run by `docs/checksum-reference.py` in CI on Linux). Any change to the bytes needs a new domain tag version and new vectors. The lock format is in `docs/lock.md`. Both are DRAFT until the registry index (#22) and resolver (#12) agree on the source string and checksum fields.
+- The lock records requested agent targets, never what is present on a machine. Package-folder `ks.toml` files declare dependencies but get no lock; locks live only at project and global roots.
+- An approval in the lock is kind, id, the exec digest and a digest of the declared powers. An adapter never copies strings from the lock into an agent's config; agent state is re-read from the agent after install.
+- Edits to a user's `ks.toml` go through `ManifestDoc` so comments, order and line endings survive. The lock is always rewritten whole by the deterministic writer.
 
 ## Working conventions
 

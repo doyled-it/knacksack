@@ -13,10 +13,16 @@ use output::{
     width::{decide_width, wrap_width},
 };
 
+pub mod checksum;
 mod cli;
 mod commands;
 mod exit;
+pub mod lock;
+pub mod manifest;
+pub mod names;
 pub mod output;
+pub mod scope;
+pub mod source;
 
 /// List the visible leaf commands as space-separated paths.
 pub fn command_paths() -> Vec<String> {

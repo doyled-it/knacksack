@@ -1,0 +1,447 @@
+//! Manifest validation and actionable diagnostics.
+
+use std::{fmt, ops::Range};
+
+use semver::VersionReq;
+use toml::Table;
+
+use super::{Agent, Dependency, DependencySpec, Manifest, Powers};
+use crate::{
+    ExitCode,
+    names::validate_package_name,
+    output::diagnostic::Diagnostic,
+    source::{SourceError, SourceId, normalize_subdir},
+};
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ManifestProblem {
+    pub table: String,
+    pub headline: String,
+    pub cause: String,
+    pub help: String,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ManifestError {
+    pub problems: Vec<ManifestProblem>,
+}
+
+impl ManifestError {
+    fn finish(self) -> Result<(), Self> {
+        if self.problems.is_empty() {
+            Ok(())
+        } else {
+            Err(self)
+        }
+    }
+
+    fn push(
+        &mut self,
+        table: &str,
+        headline: &str,
+        cause: impl Into<String>,
+        help: impl Into<String>,
+    ) {
+        self.problems.push(ManifestProblem {
+            table: table.to_owned(),
+            headline: headline.to_owned(),
+            cause: cause.into(),
+            help: help.into(),
+        });
+    }
+
+    pub(super) fn deserialize(text: &str, error: toml::de::Error) -> Self {
+        let span = error.span();
+        let mut result = Self::toml(text, error.message(), span.clone());
+        if let Some(span) = span
+            && let Ok(document) = toml_edit::Document::parse(text)
+        {
+            let mut keys = Vec::new();
+            key_at(document.as_item(), span.start, &mut keys);
+            let expected = if let Some((_, expected)) = error.message().split_once(", expected ") {
+                expected
+            } else if keys.as_slice() == ["package", "version"] {
+                "a semantic version string such as `1.2.3`"
+            } else if matches!(keys.as_slice(), ["dependencies", _, "version"])
+                || matches!(keys.as_slice(), ["dependencies", _])
+            {
+                "a semver requirement string such as `^1.2` or `*`"
+            } else {
+                return result;
+            };
+            let key = keys
+                .into_iter()
+                .map(quote_key)
+                .collect::<Vec<_>>()
+                .join(".");
+            if !key.is_empty() {
+                result.problems[0].help = format!("expected {expected} at `{key}`");
+            }
+        }
+        result
+    }
+
+    pub(super) fn toml(text: &str, message: &str, span: Option<Range<usize>>) -> Self {
+        let location = span.and_then(|span| text.get(..span.start)).map(|prefix| {
+            let line = prefix.bytes().filter(|&byte| byte == b'\n').count() + 1;
+            let column = prefix
+                .rsplit('\n')
+                .next()
+                .unwrap_or_default()
+                .chars()
+                .count()
+                + 1;
+            format!(" at line {line}, column {column}")
+        });
+        let mut error = Self {
+            problems: Vec::new(),
+        };
+        error.push(
+            "ks.toml",
+            "invalid TOML manifest",
+            format!(
+                "{}{message}",
+                location.map_or_else(String::new, |loc| format!("TOML error{loc}: "))
+            ),
+            "correct the indicated value or key in ks.toml",
+        );
+        error
+    }
+}
+
+fn key_at<'a>(item: &'a toml_edit::Item, offset: usize, keys: &mut Vec<&'a str>) -> bool {
+    if let Some(table) = item.as_table_like() {
+        for (key, child) in table.iter() {
+            keys.push(key);
+            if key_at(child, offset, keys) {
+                return true;
+            }
+            keys.pop();
+        }
+    }
+    item.span().is_some_and(|span| span.contains(&offset))
+}
+
+fn quote_key(key: &str) -> String {
+    toml_edit::Key::new(key).to_string()
+}
+
+impl fmt::Display for ManifestError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "invalid ks.toml manifest")?;
+        for problem in &self.problems {
+            write!(
+                f,
+                "\n{}: {}: {}",
+                problem.table, problem.headline, problem.cause
+            )?;
+        }
+        Ok(())
+    }
+}
+
+impl std::error::Error for ManifestError {}
+
+impl From<ManifestError> for Diagnostic {
+    fn from(error: ManifestError) -> Self {
+        let mut diagnostic = Self::new("invalid ks.toml manifest", ExitCode::Failure);
+        for problem in error.problems {
+            diagnostic = diagnostic
+                .cause(format!(
+                    "{}: {}: {}",
+                    problem.table, problem.headline, problem.cause
+                ))
+                .help(problem.help);
+        }
+        diagnostic
+    }
+}
+
+impl Manifest {
+    /// Check semantic rules on a deserialized or manually constructed manifest.
+    pub fn validate(&self) -> Result<(), ManifestError> {
+        let mut error = ManifestError {
+            problems: Vec::new(),
+        };
+        if let Some(package) = &self.package
+            && !validate_package_name(&package.name)
+        {
+            error.push(
+                "package",
+                "invalid package name",
+                format!("`{}` does not match `[a-z0-9][a-z0-9._-]*`", package.name),
+                "use 1 to 64 characters starting with a lowercase ASCII letter or digit",
+            );
+        }
+        if let Some(agents) = &self.agents {
+            validate_agents("ks.toml", agents, &mut error);
+        }
+        if let Some(agents) = self
+            .package
+            .as_ref()
+            .and_then(|package| package.agents.as_ref())
+        {
+            validate_agents("package", agents, &mut error);
+        }
+        for (name, dependency) in &self.dependencies {
+            let table = format!("dependencies.{}", quote_key(name));
+            if !validate_package_name(name) {
+                error.push(
+                    &table,
+                    "invalid dependency name",
+                    format!("`{name}` does not match `[a-z0-9][a-z0-9._-]*`"),
+                    "use 1 to 64 characters starting with a lowercase ASCII letter or digit",
+                );
+            }
+            if let Dependency::Table(spec) = dependency {
+                validate_dependency(&table, spec, &mut error);
+            }
+        }
+        for (section, powers) in [("hooks", &self.hooks), ("mcp", &self.mcp)] {
+            for (name, power) in powers {
+                validate_powers(&format!("{section}.{}", quote_key(name)), power, &mut error);
+            }
+        }
+        error.finish()
+    }
+}
+
+fn validate_dependency(table: &str, spec: &DependencySpec, error: &mut ManifestError) {
+    let sources = [&spec.git, &spec.marketplace, &spec.path];
+    if sources.iter().filter(|source| source.is_some()).count() > 1 {
+        error.push(
+            table,
+            "conflicting dependency sources",
+            "only one of `git`, `marketplace`, and `path` can be set",
+            "keep the source you want to use and remove the others",
+        );
+    }
+    let pins = [&spec.rev, &spec.branch, &spec.tag]
+        .iter()
+        .filter(|pin| pin.is_some())
+        .count();
+    if pins > 1 {
+        error.push(
+            table,
+            "conflicting dependency pins",
+            "only one of `rev`, `branch`, and `tag` can be set",
+            "keep the pin you want to use and remove the others",
+        );
+    }
+    let git = spec.git.is_some();
+    if pins != 0 && !git && spec.marketplace.is_none() {
+        error.push(
+            table,
+            "dependency pin requires a remote source",
+            "`rev`, `branch`, and `tag` require `git` or `marketplace`",
+            "remove the pin or use a `git` or `marketplace` source",
+        );
+    }
+    if spec.subdir.is_some() && !git {
+        error.push(
+            table,
+            "dependency subdirectory requires a git source",
+            "`subdir` requires `git`",
+            "remove `subdir` or use a `git` source",
+        );
+    }
+    if git
+        && pins != 0
+        && spec
+            .version
+            .as_ref()
+            .is_some_and(|req| req != &VersionReq::STAR)
+    {
+        error.push(
+            table,
+            "conflicting git version and pin",
+            "a pinned git dependency can only use `version = \"*\"`",
+            "remove the pin or change the version to `*`",
+        );
+    }
+    if let Some(git) = &spec.git
+        && let Err(source) = SourceId::parse_git(git, None)
+    {
+        push_source_error(error, table, source);
+    }
+    if let Some(path) = &spec.path
+        && let Err(source) = SourceId::path(path)
+    {
+        push_source_error(error, table, source);
+    }
+    if let Some(subdir) = &spec.subdir
+        && let Err(source) = normalize_subdir(subdir)
+    {
+        push_source_error(error, table, source);
+    }
+    validate_agents(table, &spec.agents, error);
+    for entry in &spec.without {
+        if !valid_without(entry) {
+            error.push(table, "invalid `without` entry", format!("`{entry}` is not a valid selector"),
+                "use `hooks`, `agents`, `commands`, `skills/<name>`, `mcp:<name>`, or `hooks:<name>`");
+        }
+    }
+}
+
+fn push_source_error(error: &mut ManifestError, table: &str, source: SourceError) {
+    let Diagnostic {
+        headline,
+        causes,
+        help,
+        ..
+    } = source.into();
+    error.push(table, &headline, causes.join("\n"), help.join("\n"));
+}
+
+fn validate_agents(table: &str, agents: &[Agent], error: &mut ManifestError) {
+    for (index, agent) in agents.iter().enumerate() {
+        if agents[..index].contains(agent) {
+            error.push(
+                table,
+                "duplicate agent",
+                format!("`{}` appears more than once in `agents`", agent.as_str()),
+                "keep only one entry for each agent",
+            );
+        }
+    }
+}
+
+fn valid_without(entry: &str) -> bool {
+    matches!(entry, "hooks" | "agents" | "commands")
+        || ["skills/", "mcp:", "hooks:"]
+            .into_iter()
+            .filter_map(|prefix| entry.strip_prefix(prefix))
+            .any(|name| {
+                !name.is_empty()
+                    && !matches!(name, "." | "..")
+                    && !name.chars().any(|c| {
+                        c.is_whitespace() || c.is_control() || matches!(c, '/' | '\\' | ':')
+                    })
+            })
+}
+
+fn validate_powers(table: &str, powers: &Powers, error: &mut ManifestError) {
+    for (field, entries) in [
+        ("fs.read", &powers.fs.read),
+        ("fs.write", &powers.fs.write),
+        ("net", &powers.net),
+        ("env", &powers.env),
+        ("exec", &powers.exec),
+    ] {
+        for (index, entry) in entries.iter().enumerate() {
+            if entry.trim().is_empty() {
+                error.push(
+                    table,
+                    "empty powers entry",
+                    format!("entry {} in `{field}` is blank", index + 1),
+                    "use a non-empty string or remove the entry",
+                );
+            } else if field.starts_with("fs.") && !valid_powers_path(entry) {
+                error.push(table, "invalid filesystem powers path", format!("`{entry}` in `{field}` is not a rooted path or contains a parent component"),
+                    "use `~`, or start the path with `~/`, `/`, `./`, `.\\`, or a drive letter and omit `..` components");
+            }
+        }
+    }
+}
+
+fn valid_powers_path(path: &str) -> bool {
+    let rooted = path == "~"
+        || path.starts_with("~/")
+        || path.starts_with("~\\")
+        || path.starts_with('/')
+        || path.starts_with("./")
+        || path.starts_with(".\\")
+        || matches!(path.as_bytes(), [drive, b':', ..] if drive.is_ascii_alphabetic());
+    rooted && !path.split(['/', '\\']).any(|component| component == "..")
+}
+
+pub(super) fn check_unknown_keys(document: &Table) -> Result<(), ManifestError> {
+    let mut error = ManifestError {
+        problems: Vec::new(),
+    };
+    check_fields(
+        "ks.toml",
+        document,
+        &["package", "dependencies", "agents", "hooks", "mcp"],
+        &mut error,
+    );
+    if let Some(package) = document.get("package").and_then(toml::Value::as_table) {
+        check_fields(
+            "package",
+            package,
+            &["name", "version", "description", "license", "agents"],
+            &mut error,
+        );
+    }
+    if let Some(dependencies) = document.get("dependencies").and_then(toml::Value::as_table) {
+        for (name, spec) in dependencies {
+            if let Some(spec) = spec.as_table() {
+                check_fields(
+                    &format!("dependencies.{}", quote_key(name)),
+                    spec,
+                    &[
+                        "version",
+                        "git",
+                        "subdir",
+                        "marketplace",
+                        "path",
+                        "rev",
+                        "branch",
+                        "tag",
+                        "without",
+                        "agents",
+                    ],
+                    &mut error,
+                );
+            }
+        }
+    }
+    for section in ["hooks", "mcp"] {
+        if let Some(powers) = document.get(section).and_then(toml::Value::as_table) {
+            for (id, power) in powers {
+                if let Some(power) = power.as_table() {
+                    let table = format!("{section}.{}", quote_key(id));
+                    check_fields(&table, power, &["fs", "net", "env", "exec"], &mut error);
+                    if let Some(fs) = power.get("fs").and_then(toml::Value::as_table) {
+                        check_fields(&format!("{table}.fs"), fs, &["read", "write"], &mut error);
+                    }
+                }
+            }
+        }
+    }
+    error.finish()
+}
+
+fn check_fields(table: &str, values: &Table, known: &[&str], error: &mut ManifestError) {
+    for key in values.keys().filter(|key| !known.contains(&key.as_str())) {
+        let suggestion = known
+            .iter()
+            .map(|name| (edit_distance(key, name), name))
+            .filter(|(distance, _)| *distance <= 2)
+            .min();
+        let help = match suggestion {
+            Some((_, name)) => format!("did you mean `{name}`?"),
+            None => format!("remove `{key}` or use one of: {}", known.join(", ")),
+        };
+        error.push(
+            table,
+            "unknown manifest key",
+            format!("`{key}` is not allowed in `{table}`"),
+            help,
+        );
+    }
+}
+
+fn edit_distance(left: &str, right: &str) -> usize {
+    let mut row: Vec<_> = (0..=right.len()).collect();
+    for (i, a) in left.chars().enumerate() {
+        let mut diagonal = row[0];
+        row[0] = i + 1;
+        for (j, b) in right.chars().enumerate() {
+            let above = row[j + 1];
+            row[j + 1] = (diagonal + usize::from(a != b)).min(1 + above.min(row[j]));
+            diagonal = above;
+        }
+    }
+    row[right.len()]
+}

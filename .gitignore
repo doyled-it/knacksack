@@ -6,3 +6,4 @@ docs/superpowers/specs/*
 .worktrees/
 .codegraph/
 /target
+__pycache__/
