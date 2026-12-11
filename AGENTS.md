@@ -41,6 +41,7 @@ cargo test --workspace --locked
 - Self update uses the canonical executable name (`ks` or `knacksack`, with `.exe` on Windows) and recognizes `CARGO_INSTALL_ROOT/bin` as Cargo-managed. Rename neither binary after installation.
 - Treat a staging directory older than one hour as interrupted. Restore any binary backups before downloading a new release. Keep backups for manual recovery when restoration fails.
 - Set `KS_RELEASE_BASE_URL` in debug and test builds to point the updater at a loopback release server. Release builds use the GitHub release URL.
+- Self update verifies TLS with the OS certificate store and honors `HTTPS_PROXY`, `HTTP_PROXY`, `ALL_PROXY`, and `NO_PROXY`.
 
 ## Working conventions
 

@@ -5,7 +5,7 @@
 ))]
 
 use std::fs;
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -57,6 +57,78 @@ fn matching_release_is_already_up_to_date() {
         .stderr(contains("Already up to date"));
     install.assert_untouched();
     release.finish();
+}
+
+#[test]
+fn check_uses_proxy_variables_for_the_release_request() {
+    let install = Install::new("bin");
+    for variable in ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"] {
+        let proxy = Release::serve_with_tunnel(
+            Some("release.invalid:80"),
+            vec![(
+                "/releases/latest".into(),
+                "302 Found",
+                format!("Location: /releases/tag/v{CURRENT}\r\n"),
+                vec![],
+            )],
+        );
+        install
+            .command("http://release.invalid/releases")
+            .env(variable, format!("http://{}", proxy.address))
+            .arg("--check")
+            .assert()
+            .success()
+            .stderr(contains("Already up to date"));
+        proxy.finish();
+    }
+}
+
+#[test]
+fn check_bypasses_http_proxy_for_a_no_proxy_host() {
+    let install = Install::new("bin");
+    let release = Release::new(CURRENT, Assets::None);
+    let proxy = Release::no_requests();
+    install
+        .command(&release.base())
+        .env("HTTP_PROXY", format!("http://{}", proxy.address))
+        .env("NO_PROXY", "127.0.0.1")
+        .arg("--check")
+        .assert()
+        .success()
+        .stderr(contains("Already up to date"));
+    release.finish();
+    proxy.finish();
+}
+
+#[test]
+fn tls_failure_explains_certificate_and_proxy_configuration() {
+    let install = Install::new("bin");
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let base = format!("https://{address}/releases");
+    let server = thread::spawn(move || {
+        let (mut conn, _) = listener.accept().unwrap();
+        conn.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        let mut header = [0; 5];
+        conn.read_exact(&mut header).unwrap();
+        assert_eq!(header[0], 22); // Handshake record.
+        let length = u16::from_be_bytes([header[3], header[4]]);
+        conn.read_exact(&mut vec![0; usize::from(length)]).unwrap();
+        // TLS record containing a fatal handshake_failure alert.
+        conn.write_all(&[21, 3, 3, 0, 2, 2, 40]).unwrap();
+    });
+    let assertion = install
+        .command(&base)
+        .args(["--check", "--json"])
+        .assert()
+        .code(1);
+    drop(TcpStream::connect(address));
+    server.join().unwrap();
+    let document: serde_json::Value =
+        serde_json::from_slice(&assertion.get_output().stdout).unwrap();
+    let help = document["error"]["help"][0].as_str().unwrap();
+    assert!(help.contains("OS certificate store"), "{help}");
+    assert!(help.contains("proxy environment variables"), "{help}");
 }
 
 #[test]
@@ -807,25 +879,34 @@ impl Release {
     }
 
     fn serve(responses: Vec<(String, &'static str, String, Vec<u8>)>) -> Self {
+        Self::serve_with_tunnel(None, responses)
+    }
+
+    fn serve_with_tunnel(
+        authority: Option<&'static str>,
+        responses: Vec<(String, &'static str, String, Vec<u8>)>,
+    ) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
         let expected = responses.len();
         let server = thread::spawn(move || {
             let mut requests = 0;
             for incoming in listener.incoming() {
-                let mut conn = incoming.unwrap();
+                let conn = incoming.unwrap();
                 conn.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
-                let mut request = String::new();
-                let mut reader = BufReader::new(&mut conn);
-                if reader.read_line(&mut request).unwrap() == 0 {
+                let mut reader = BufReader::new(conn);
+                let Some(mut request) = read_request(&mut reader) else {
                     break;
+                };
+                if let Some(authority) = authority {
+                    assert_eq!(request, format!("CONNECT {authority} HTTP/1.1\r\n"));
+                    reader
+                        .get_mut()
+                        .write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n")
+                        .unwrap();
+                    request = read_request(&mut reader).unwrap();
                 }
-                loop {
-                    let mut header = String::new();
-                    if reader.read_line(&mut header).unwrap() == 0 || header == "\r\n" {
-                        break;
-                    }
-                }
+                let conn = reader.get_mut();
                 let path = request.split_ascii_whitespace().nth(1).unwrap();
                 let response = responses.get(requests).filter(|entry| entry.0 == path);
                 let (status, headers, body) = response
@@ -869,6 +950,18 @@ impl Drop for Release {
             let _ = self.stop();
         }
     }
+}
+
+fn read_request(reader: &mut BufReader<TcpStream>) -> Option<String> {
+    let mut request = String::new();
+    if reader.read_line(&mut request).unwrap() == 0 {
+        return None;
+    }
+    let mut header = String::new();
+    while reader.read_line(&mut header).unwrap() != 0 && header != "\r\n" {
+        header.clear();
+    }
+    Some(request)
 }
 
 #[cfg(unix)]

@@ -8,9 +8,24 @@ use std::time::Duration;
 use semver::Version;
 use sha2::{Digest, Sha256};
 use ureq::Agent;
+use ureq::config::Config;
+use ureq::tls::{RootCerts, TlsConfig};
 
 const BASE: &str = "https://github.com/doyled-it/knacksack/releases";
 const MAX_ARCHIVE_BYTES: u64 = 256 * 1024 * 1024;
+
+fn agent_config(base: &str) -> Config {
+    let tls = TlsConfig::builder()
+        .root_certs(RootCerts::PlatformVerifier)
+        .build();
+    // The default config reads proxy environment variables, including NO_PROXY.
+    Agent::config_builder()
+        .https_only(!base.starts_with("http://"))
+        .tls_config(tls)
+        .timeout_connect(Some(Duration::from_secs(10)))
+        .timeout_global(Some(Duration::from_secs(120)))
+        .build()
+}
 
 type ReleaseResult<T> = Result<T, Box<dyn Error>>;
 
@@ -24,12 +39,7 @@ impl Release {
         let base = BASE.to_owned();
         #[cfg(any(test, debug_assertions))]
         let base = std::env::var("KS_RELEASE_BASE_URL").unwrap_or(base);
-        let agent = Agent::config_builder()
-            .https_only(!base.starts_with("http://"))
-            .timeout_connect(Some(Duration::from_secs(10)))
-            .timeout_global(Some(Duration::from_secs(120)))
-            .build()
-            .into();
+        let agent = agent_config(&base).into();
         Self { base, agent }
     }
 
@@ -173,6 +183,14 @@ fn checksum_for<'a>(sums: &'a str, filename: &str) -> ReleaseResult<&'a str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn release_agent_uses_the_platform_verifier() {
+        assert!(matches!(
+            agent_config(BASE).tls_config().root_certs(),
+            RootCerts::PlatformVerifier
+        ));
+    }
 
     #[test]
     fn maps_all_distribution_targets() {

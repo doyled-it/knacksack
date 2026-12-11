@@ -1,4 +1,5 @@
 use std::env;
+use std::error::Error;
 use std::io::{self, IsTerminal, Write};
 use std::path::Path;
 
@@ -88,7 +89,7 @@ fn update(check: bool, globals: &Globals) -> Result<Outcome, Diagnostic> {
     }
     let latest = release
         .latest()
-        .map_err(|err| failure("could not check for a knacksack update", err, RETRY))?;
+        .map_err(|err| release_failure("could not check for a knacksack update", err.as_ref()))?;
     if !release::is_newer(&current, &latest) {
         if !check {
             if Stage::exists(dir) && staging(&exe)?.restored {
@@ -175,12 +176,20 @@ fn install_latest(exe: &Path, release: &Release, latest: &Version) -> Result<(),
     let archive = stage.archive_path();
     release
         .download(&asset, &archive)
-        .map_err(|err| failure("could not verify the knacksack download", err, RETRY))?;
+        .map_err(|err| release_failure("could not verify the knacksack download", err.as_ref()))?;
     install::extract(&archive, &asset.folder, &stage)
         .map_err(|err| failure("could not extract the knacksack binaries", err, MANUAL))?;
     stage
         .swap(&mut destinations)
         .map_err(|err| failure("could not replace the installed binaries", err, MANUAL))
+}
+
+fn release_failure(headline: &str, cause: &(dyn Error + 'static)) -> Diagnostic {
+    let help = match cause.downcast_ref::<ureq::Error>() {
+        None | Some(ureq::Error::StatusCode(_)) => RETRY,
+        Some(_) => "check the OS certificate store and proxy environment variables",
+    };
+    failure(headline, cause, help)
 }
 
 fn failure(headline: &str, cause: impl ToString, help: &str) -> Diagnostic {
