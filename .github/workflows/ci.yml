@@ -20,6 +20,7 @@ jobs:
   test:
     name: test (${{ matrix.name }})
     runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
@@ -74,10 +75,10 @@ jobs:
           NO_COLOR=1 cargo run --locked -q --bin ks -- sync || echo "exit code: $?"
 
           printf '\n=== ks __style-demo ===\n'
-          cargo run --locked -q --bin ks -- __style-demo || echo "style demo unavailable (exit code: $?)"
+          cargo run --locked -q --bin ks -- __style-demo || test $? -eq 1
 
           printf '\n=== NO_COLOR=1 ks __style-demo ===\n'
-          NO_COLOR=1 cargo run --locked -q --bin ks -- __style-demo || echo "style demo unavailable (exit code: $?)"
+          NO_COLOR=1 cargo run --locked -q --bin ks -- __style-demo || test $? -eq 1
 
           printf '\n=== knacksack --version ===\n'
           cargo run --locked -q --bin knacksack -- --version
