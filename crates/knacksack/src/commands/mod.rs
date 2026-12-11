@@ -1,35 +1,81 @@
+use std::io::{self, Write};
+use std::time::Duration;
+
+use anstream::{AutoStream, ColorChoice};
+
 use crate::cli::{CacheCommand, Command, MarketplaceCommand, SelfCommand};
+use crate::output::{diagnostic::Diagnostic, json::error_document, status::Status, theme::Theme};
 use crate::{ExitCode, Globals};
 
-pub(crate) fn dispatch(command: Command, _globals: &Globals) -> ExitCode {
-    match command {
-        Command::Init => not_implemented("init"),
-        Command::Add { .. } => not_implemented("add"),
-        Command::Remove { .. } => not_implemented("remove"),
-        Command::Sync => not_implemented("sync"),
-        Command::Lock => not_implemented("lock"),
-        Command::Update { .. } => not_implemented("update"),
-        Command::Outdated => not_implemented("outdated"),
-        Command::Tree => not_implemented("tree"),
-        Command::Why { .. } => not_implemented("why"),
-        Command::List => not_implemented("list"),
-        Command::Search { .. } => not_implemented("search"),
-        Command::Info { .. } => not_implemented("info"),
-        Command::Doctor => not_implemented("doctor"),
-        Command::Adopt => not_implemented("adopt"),
-        Command::New { .. } => not_implemented("new"),
-        Command::Check => not_implemented("check"),
-        Command::Version { .. } => not_implemented("version"),
-        Command::Release => not_implemented("release"),
-        Command::Publish => not_implemented("publish"),
-        Command::Marketplace(MarketplaceCommand::Build) => not_implemented("marketplace build"),
-        Command::SelfManagement(SelfCommand::Update) => not_implemented("self update"),
-        Command::Cache(CacheCommand::Clean) => not_implemented("cache clean"),
-        Command::Completions { .. } => not_implemented("completions"),
-    }
+pub(crate) fn dispatch(command: Command, globals: &Globals) -> ExitCode {
+    let path = match command {
+        Command::Init => "init",
+        Command::Add { .. } => "add",
+        Command::Remove { .. } => "remove",
+        Command::Sync => "sync",
+        Command::Lock => "lock",
+        Command::Update { .. } => "update",
+        Command::Outdated => "outdated",
+        Command::Tree => "tree",
+        Command::Why { .. } => "why",
+        Command::List => "list",
+        Command::Search { .. } => "search",
+        Command::Info { .. } => "info",
+        Command::Doctor => "doctor",
+        Command::Adopt => "adopt",
+        Command::New { .. } => "new",
+        Command::Check => "check",
+        Command::Version { .. } => "version",
+        Command::Release => "release",
+        Command::Publish => "publish",
+        Command::Marketplace(MarketplaceCommand::Build) => "marketplace build",
+        Command::SelfManagement(SelfCommand::Update) => "self update",
+        Command::Cache(CacheCommand::Clean) => "cache clean",
+        Command::Completions { .. } => "completions",
+        Command::StyleDemo => return style_demo(globals),
+    };
+    not_implemented(path, globals)
 }
 
-pub(crate) fn not_implemented(path: &str) -> ExitCode {
-    eprintln!("error: `ks {path}` is not implemented yet");
-    ExitCode::NotImplemented
+fn not_implemented(path: &str, globals: &Globals) -> ExitCode {
+    report(globals, &Diagnostic::not_implemented(path), None)
+}
+
+fn style_demo(globals: &Globals) -> ExitCode {
+    let mut status = Status::new("Resolved")
+        .count(14, "package")
+        .elapsed(Duration::from_millis(38));
+    if globals.verbose > 0 {
+        status = status.detail("looked at 2 sources");
+    }
+    let diagnostic = Diagnostic::new(
+        "no package named `superpowers` in any source",
+        ExitCode::Failure,
+    )
+    .cause("looked in 2 sources: the doyled-it marketplace and the registry")
+    .help("run `ks search superpowers` to see close matches");
+    report(globals, &diagnostic, Some(&status))
+}
+
+fn report(globals: &Globals, diagnostic: &Diagnostic, status: Option<&Status>) -> ExitCode {
+    let theme = Theme::for_stderr(globals);
+    let colour = if theme.colour {
+        ColorChoice::Always
+    } else {
+        ColorChoice::Never
+    };
+    {
+        let mut stderr = AutoStream::new(io::stderr().lock(), colour);
+        if !globals.quiet
+            && !globals.json
+            && let Some(status) = status
+        {
+            let _ = status.render(&mut stderr, &theme);
+        }
+        let _ = diagnostic.render(&mut stderr, &theme);
+    }
+    if globals.json {
+        let _ = writeln!(io::stdout().lock(), "{}", error_document(diagnostic));
+    }
+    diagnostic.code
 }

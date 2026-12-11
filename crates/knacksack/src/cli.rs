@@ -126,6 +126,8 @@ pub(crate) enum Command {
     Completions {
         shell: String,
     },
+    #[command(name = "__style-demo", hide = true)]
+    StyleDemo,
 }
 
 #[derive(Clone, Copy, ValueEnum)]
