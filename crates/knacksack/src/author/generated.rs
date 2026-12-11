@@ -26,7 +26,7 @@ impl GeneratedFile {
     pub(super) fn merge(
         path: PathBuf,
         owned: &[&str],
-        fields: Map<String, Value>,
+        mut fields: Map<String, Value>,
     ) -> io::Result<Self> {
         let existing = read_destination(&path)?;
         let mut document = match &existing {
@@ -36,6 +36,8 @@ impl GeneratedFile {
         for key in owned {
             document.shift_remove(*key);
         }
+        fields.sort_keys();
+        fields.values_mut().for_each(Value::sort_all_objects);
         document.extend(fields);
         Self::prepare(path, document, existing)
     }
@@ -50,9 +52,8 @@ impl GeneratedFile {
         document: Map<String, Value>,
         existing: Option<Vec<u8>>,
     ) -> io::Result<Self> {
-        let mut value = Value::Object(document);
-        value.sort_all_objects();
-        let mut bytes = serde_json::to_vec_pretty(&value).map_err(|error| invalid(&path, error))?;
+        let mut bytes =
+            serde_json::to_vec_pretty(&document).map_err(|error| invalid(&path, error))?;
         bytes.push(b'\n');
         let generation = if existing.as_deref() == Some(&bytes) {
             Generation::Unchanged

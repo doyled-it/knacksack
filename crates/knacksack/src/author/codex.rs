@@ -77,7 +77,9 @@ pub fn mcp(root: &Path) -> io::Result<Option<GeneratedFile>> {
         for value in server.values_mut() {
             rewrite_mcp_paths(value);
         }
-        server.insert("cwd".into(), json!("."));
+        if server.get("command").is_some_and(Value::is_string) {
+            server.insert("cwd".into(), json!("."));
+        }
     }
     let mut output = if document.contains_key("mcpServers") {
         document

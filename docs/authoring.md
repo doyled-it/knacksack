@@ -52,15 +52,18 @@ Run `ks marketplace build` from the marketplace folder. It writes
 `.claude-plugin/marketplace.json` and `.agents/plugins/marketplace.json`
 at the root, and `.claude-plugin/plugin.json` and
 `.codex-plugin/plugin.json` in each listed plugin. The build preserves
-top-level keys it does not manage. The generated JSON uses sorted keys,
-two-space indentation, and a trailing newline.
+unmanaged top-level keys and keeps their order, including within nested
+objects. It replaces the entire `plugins` array and `owner` object,
+discarding extra keys inside them.
+The build sorts generated manifest keys and writes JSON with two-space
+indentation and a trailing newline.
 
 For Codex entries, the generated category is `Productivity` and the policy
 sets `installation` to `AVAILABLE` and `authentication` to `ON_INSTALL`.
 These defaults come from the local compatibility fixture. The build also
 derives `.codex-mcp.json` from a plugin's `.mcp.json`, using plugin-relative
-paths in place of `${CLAUDE_PLUGIN_ROOT}/` and setting each server's
-`cwd` to `.`. Use `${CLAUDE_PLUGIN_ROOT:-${PLUGIN_ROOT}}` in shared hook
+paths in place of `${CLAUDE_PLUGIN_ROOT}/` and setting `cwd` to `.` for
+servers with a command. Use `${CLAUDE_PLUGIN_ROOT:-${PLUGIN_ROOT}}` in shared hook
 commands. The build leaves `hooks/hooks.json` alone. See the
 [compatibility proof](proof/agent-assumptions.md#4-codex-plugin-parts-partial).
 

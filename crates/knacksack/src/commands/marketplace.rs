@@ -82,9 +82,15 @@ fn publish(globals: &Globals, check: bool, root: &Path, files: &[GeneratedFile])
         )])));
         let _ = writeln!(io::stdout().lock(), "{document}");
     } else if !globals.quiet {
-        let status = Status::new("Wrote")
-            .count(written, "file")
-            .suffix(format!(", {} unchanged", files.len() - written));
+        let status = if check {
+            Status::new("Checked")
+                .count(files.len(), "file")
+                .suffix(", all current")
+        } else {
+            Status::new("Wrote")
+                .count(written, "file")
+                .suffix(format!(", {} unchanged", files.len() - written))
+        };
         let (theme, colour) = Theme::stderr_with_stream_colour(globals);
         let _ = status.render(&mut AutoStream::new(io::stderr().lock(), colour), &theme);
     }

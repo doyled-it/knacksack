@@ -120,7 +120,12 @@ fn check_reports_only_stale_files_and_never_writes() {
     assert!(!root.join("plugins/search/.claude-plugin").exists());
     assert!(!root.join("plugins/search/.codex-plugin").exists());
     build(root).assert().success();
-    build(root).arg("--check").assert().success();
+    build(root)
+        .arg("--check")
+        .assert()
+        .success()
+        .stdout("")
+        .stderr("Checked 4 files, all current\n");
     put(root, FILES[3], "{}");
     let check = build(root).args(["--check", "--json"]).assert().code(1);
     let stdout: Value = serde_json::from_slice(&check.get_output().stdout).unwrap();
@@ -130,6 +135,196 @@ fn check_reports_only_stale_files_and_never_writes() {
         json!([{"path": FILES[3], "status": "stale"}])
     );
     assert_eq!(fs::read_to_string(root.join(FILES[3])).unwrap(), "{}");
+}
+
+#[test]
+fn build_preserves_custom_key_order_and_sorts_generated_fields() {
+    let dir = fixture();
+    let root = dir.path();
+    put(
+        root,
+        FILES[1],
+        r#"{"z-custom":{"last":1,"first":2},"owner":{"name":"Old","extra":true},"a-custom":true,"plugins":[{"extra":true}]}"#,
+    );
+    build(root).assert().success();
+    let catalog = read(root, FILES[1]);
+    assert_eq!(
+        catalog.as_object().unwrap().keys().collect::<Vec<_>>(),
+        [
+            "z-custom",
+            "a-custom",
+            "description",
+            "name",
+            "owner",
+            "plugins"
+        ]
+    );
+    assert_eq!(
+        catalog["z-custom"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .collect::<Vec<_>>(),
+        ["last", "first"]
+    );
+    assert_eq!(catalog["owner"], json!({"name":"Example"}));
+    let plugin = catalog["plugins"][0].as_object().unwrap();
+    assert_eq!(
+        plugin.keys().collect::<Vec<_>>(),
+        ["description", "name", "source"]
+    );
+    build(root).arg("--check").assert().success();
+}
+
+#[test]
+fn adds_cwd_only_for_mcp_servers_with_a_command() {
+    let dir = fixture();
+    let root = dir.path();
+    put(
+        root,
+        "plugins/search/.mcp.json",
+        r#"{"z-extra":{"second":2,"first":1},"mcpServers":{"remote":{"url":"https://example.org/mcp","headers":{"Z-Test":"a","A-Test":"b"}},"local":{"command":"sample"}},"a-extra":true}"#,
+    );
+    build(root).assert().success();
+    let output = read(root, "plugins/search/.codex-mcp.json");
+    assert_eq!(output["mcpServers"]["local"]["cwd"], ".");
+    assert_eq!(
+        output["mcpServers"]["remote"],
+        json!({"url":"https://example.org/mcp","headers":{"Z-Test":"a","A-Test":"b"}})
+    );
+    assert_eq!(
+        output.as_object().unwrap().keys().collect::<Vec<_>>(),
+        ["z-extra", "mcpServers", "a-extra"]
+    );
+    assert_eq!(
+        output["mcpServers"]["remote"]["headers"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .collect::<Vec<_>>(),
+        ["Z-Test", "A-Test"]
+    );
+}
+
+#[test]
+fn wraps_a_bare_mcp_server_map() {
+    let dir = fixture();
+    let root = dir.path();
+    let input = r#"{"search":{"command":"sample","args":["${CLAUDE_PLUGIN_ROOT}/bin/server"]}}"#;
+    put(root, "plugins/search/.mcp.json", input);
+    build(root).assert().success();
+    assert_eq!(
+        read(root, "plugins/search/.codex-mcp.json"),
+        json!({"mcpServers":{"search":{"command":"sample","args":["./bin/server"],"cwd":"."}}})
+    );
+    assert_eq!(
+        fs::read_to_string(root.join("plugins/search/.mcp.json")).unwrap(),
+        input
+    );
+}
+
+#[test]
+fn malformed_mcp_configuration_identifies_the_input_before_writing() {
+    let dir = fixture();
+    let root = dir.path();
+    put(
+        root,
+        "plugins/search/.mcp.json",
+        r#"{"mcpServers":"invalid"}"#,
+    );
+    build(root)
+        .assert()
+        .code(1)
+        .stderr(contains(".mcp.json"))
+        .stderr(contains("expected an object at mcpServers"));
+    put(root, "plugins/search/.mcp.json", "{");
+    build(root)
+        .assert()
+        .code(1)
+        .stderr(contains(".mcp.json"))
+        .stderr(contains("line 1"));
+    assert!(FILES.iter().all(|path| !root.join(path).exists()));
+    assert!(!root.join("plugins/search/.codex-mcp.json").exists());
+}
+
+#[test]
+fn codex_plugin_omits_skills_and_hooks_in_an_empty_plugin() {
+    let dir = fixture();
+    let root = dir.path();
+    put(
+        root,
+        FILES[3],
+        r#"{"skills":"./skills/","hooks":"./hooks/hooks.json"}"#,
+    );
+    build(root).assert().success();
+    let plugin = read(root, FILES[3]);
+    assert!(plugin.get("skills").is_none());
+    assert!(plugin.get("hooks").is_none());
+    assert_eq!(plugin["name"], "search");
+}
+
+#[test]
+fn rejects_parent_absolute_and_drive_prefixed_plugin_paths() {
+    let dir = fixture();
+    let root = dir.path();
+    for path in ["../x", "/x", "C:/x"] {
+        put(
+            root,
+            "ks.toml",
+            &format!(
+                "[marketplace]\nname = 'tools'\nowner = 'Example'\n[[marketplace.plugin]]\npath = '{path}'\n"
+            ),
+        );
+        build(root)
+            .assert()
+            .code(1)
+            .stderr(contains("invalid marketplace plugin path"))
+            .stderr(contains(path));
+    }
+    assert!(FILES.iter().all(|path| !root.join(path).exists()));
+}
+
+#[test]
+fn rejects_duplicate_plugin_names_at_different_paths() {
+    let dir = fixture();
+    let root = dir.path();
+    put(
+        root,
+        "ks.toml",
+        &format!("{MARKETPLACE}\n[[marketplace.plugin]]\npath = 'plugins/another'\n"),
+    );
+    put(root, "plugins/another/ks.toml", PACKAGE);
+    build(root)
+        .assert()
+        .code(1)
+        .stderr(contains("duplicate marketplace plugin name"))
+        .stderr(contains("search"))
+        .stderr(contains("another"));
+    assert!(FILES.iter().all(|path| !root.join(path).exists()));
+    assert!(!root.join("plugins/another/.claude-plugin").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn rejects_a_symlinked_plugin_directory() {
+    let dir = fixture();
+    let root = dir.path();
+    let outside = tempdir().unwrap();
+    put(outside.path(), "ks.toml", PACKAGE);
+    std::os::unix::fs::symlink(outside.path(), root.join("plugins/linked")).unwrap();
+    put(
+        root,
+        "ks.toml",
+        &format!("{MARKETPLACE}\n[[marketplace.plugin]]\npath = 'plugins/linked'\n"),
+    );
+    build(root)
+        .assert()
+        .code(1)
+        .stderr(contains("marketplace path is not a regular directory"))
+        .stderr(contains("plugins/linked"));
+    assert!(FILES.iter().all(|path| !root.join(path).exists()));
+    assert!(!outside.path().join(".claude-plugin").exists());
+    assert!(!outside.path().join(".codex-plugin").exists());
 }
 
 #[test]

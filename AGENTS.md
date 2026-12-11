@@ -22,6 +22,7 @@ cargo test --workspace --locked
 - `src/cli.rs`: the clap command tree (design 8.2) and global flags.
 - `src/commands/mod.rs` dispatches commands through a match. Stubs share the `not_implemented` handler and exit 3. As a command gains behaviour, move it into its own module under `src/commands/` with the same dispatch signature.
 - `src/author/` detects authoring folders, scans components, and prepares generated JSON. The `new`, `check`, and `marketplace` command modules use these helpers. Reuse the marketplace build preparation when checking for drift so both commands compare the same bytes. See [the authoring guide](docs/authoring.md).
+- Sort only generated manifest fields. Keep the relative order of unmanaged JSON keys, including keys inside their values.
 - `src/output/`: `colour`, `width`, `theme`, `status`, `diagnostic`, `json`. Every line a person or script sees goes through here.
 - `src/manifest/`: ks.toml parse, validate and format-preserving edits (`ManifestDoc`, uses toml_edit). `src/lock/`: ks.lock types, hand-written deterministic writer, reader with version refusal and migration, approvals. `src/checksum.rs`: the package checksum. `src/source.rs`: canonical source identity. `src/scope.rs`: project and global paths (`KNACKSACK_CONFIG_DIR` overrides the global folder; tests set it and never touch a real home).
 - `tests/` contains assert_cmd integration tests. Clear the host environment with `env_clear` and preserve `SystemRoot` on Windows.
