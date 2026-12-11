@@ -1,0 +1,76 @@
+use std::io::{self, Write};
+use std::time::Duration;
+
+use anstream::AutoStream;
+
+use crate::cli::{CacheCommand, Command, MarketplaceCommand, SelfCommand};
+use crate::output::{diagnostic::Diagnostic, json::error_document, status::Status, theme::Theme};
+use crate::{ExitCode, Globals};
+
+pub(crate) fn dispatch(command: Command, globals: &Globals) -> ExitCode {
+    let path = match command {
+        Command::Init => "init",
+        Command::Add { .. } => "add",
+        Command::Remove { .. } => "remove",
+        Command::Sync => "sync",
+        Command::Lock => "lock",
+        Command::Update { .. } => "update",
+        Command::Outdated => "outdated",
+        Command::Tree => "tree",
+        Command::Why { .. } => "why",
+        Command::List => "list",
+        Command::Search { .. } => "search",
+        Command::Info { .. } => "info",
+        Command::Doctor => "doctor",
+        Command::Adopt => "adopt",
+        Command::New { .. } => "new",
+        Command::Check => "check",
+        Command::Version { .. } => "version",
+        Command::Release => "release",
+        Command::Publish => "publish",
+        Command::Marketplace(MarketplaceCommand::Build) => "marketplace build",
+        Command::SelfManagement(SelfCommand::Update) => "self update",
+        Command::Cache(CacheCommand::Clean) => "cache clean",
+        Command::Completions { .. } => "completions",
+        Command::StyleDemo => return style_demo(globals),
+    };
+    not_implemented(path, globals)
+}
+
+fn not_implemented(path: &str, globals: &Globals) -> ExitCode {
+    report(globals, &Diagnostic::not_implemented(path), None)
+}
+
+fn style_demo(globals: &Globals) -> ExitCode {
+    let mut status = Status::new("Resolved")
+        .count(14, "package")
+        .elapsed(Duration::from_millis(38));
+    if globals.verbose > 0 {
+        status = status.detail("looked at 2 sources");
+    }
+    let diagnostic = Diagnostic::new(
+        "no package named `superpowers` in any source",
+        ExitCode::Failure,
+    )
+    .cause(
+        "looked in 2 sources: the doyled-it marketplace and the registry and found no package \
+         published with that name in either source",
+    )
+    .help("run `ks search superpowers` to see close matches");
+    report(globals, &diagnostic, Some(&status))
+}
+
+fn report(globals: &Globals, diagnostic: &Diagnostic, status: Option<&Status>) -> ExitCode {
+    let (theme, colour) = Theme::stderr_with_stream_colour(globals);
+    {
+        let mut stderr = AutoStream::new(io::stderr().lock(), colour);
+        if let Some(status) = status.filter(|_| !globals.quiet && !globals.json) {
+            let _ = status.render(&mut stderr, &theme);
+        }
+        let _ = diagnostic.render(&mut stderr, &theme);
+    }
+    if globals.json {
+        let _ = writeln!(io::stdout().lock(), "{}", error_document(diagnostic));
+    }
+    diagnostic.code
+}
