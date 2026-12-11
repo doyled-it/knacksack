@@ -5,7 +5,7 @@ PROOF_DIR=$(cd "$(dirname "$0")" && pwd)
 . "$PROOF_DIR/lib.sh"
 scratch_init
 FAILED=0
-echo "codex: $(codex --version)"
+versions
 echo "scratch HOME: $SCRATCH"
 
 # Show, per directory, which marketplaces and plugins a Codex session there sees.
@@ -20,10 +20,10 @@ look() { echo "- session in $1:"; rpc "$2" "$CALLS" "$SHOW_PLUGINS"; }
 
 PROJ=$SCRATCH/proj
 OTHER=$SCRATCH/other
-mkdir -p "$PROJ/.codex" "$OTHER"
-( cd "$PROJ" && git init -q . )
+mkdir -p "$OTHER"
 make_marketplace "$PROJ" 1.0.0   # the project repository is itself the marketplace root
 mkdir -p "$PROJ/.codex"
+( cd "$PROJ" && git init -q . )
 PROJ_REAL=$(cd "$PROJ" && pwd -P)
 
 step "2a. repo-local marketplace: <project>/.agents/plugins/marketplace.json, project not trusted"

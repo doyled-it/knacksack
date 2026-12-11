@@ -11,7 +11,7 @@ M=$SCRATCH/managed/ks-proof
 ALLOWED=$SCRATCH/allowed
 FORBIDDEN=$SCRATCH/forbidden
 mkdir -p "$ALLOWED" "$FORBIDDEN"
-echo "claude: $(claude --version)   codex: $(codex --version)   $(sw_vers -productName) $(sw_vers -productVersion)"
+versions
 echo "scratch HOME: $SCRATCH"
 
 step "5a. the stand-in's contract (no agent involved)"

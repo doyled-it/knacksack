@@ -1,12 +1,12 @@
 # Agent assumptions: evidence
 
-This is the evidence for section 10 of the knacksack design, gathered on 2026-12-11. Every agent command ran under a scratch HOME with no login and no real model call. Scripts are in `proof/`; run them all with `proof/run-all.sh`.
+This is the evidence for section 10 of the knacksack design, gathered on 2026-12-11. Every agent command, including `--version`, ran under a scratch HOME with no login and no real model call. Scripts are in `proof/`; run them all with `proof/run-all.sh`.
 
 Versions: Claude Code 2.1.345, Codex CLI 0.170.0, macOS 26.7.1 (arm64), Python 3.15.
 
 | # | Assumption | Verdict |
 |---|---|---|
-| 1 | Claude loads a local directory marketplace through `extraKnownMarketplaces` and `enabledPlugins`, user and project scope, no prompts | PASS |
+| 1 | Claude loads a local directory marketplace through `extraKnownMarketplaces` and `enabledPlugins`, user and project scope, no prompts | PARTIAL (user scope PASS; project scope needs the marketplace registered another way) |
 | 2 | Codex has a project-scope equivalent | PARTIAL |
 | 3 | Both agents load a plugin from a managed folder replaced in place | PASS (Codex needs one `plugin add` after a swap) |
 | 4 | Hooks, agents, commands and MCP servers work on Codex from a generated marketplace | PARTIAL (agents are not loaded) |
@@ -16,22 +16,24 @@ Michael decided on 2026-12-11 to record assumption 4 as PARTIAL and keep the des
 
 ## How the proof runs
 
-`proof/lib.sh` starts every agent command from one `env -i HOME=<scratch> PATH=... sh -c` that refuses to run unless HOME is the scratch directory, and prints `HOME=` first. Each script takes a stamp file before the first agent command and, at the end, lists every file under the real home newer than the stamp and compares hashes of the agent config files in the real home before and after. In every run the config hashes were identical. The listing is pruned of other applications and of live sessions on this machine (the pruned roots are printed with each result). What remained in the listings belongs to other tools or live sessions, not to our runs: `~/.config/claude-handoff/state.json`, `~/.claude/.last-cleanup`, `~/.docker/daemon.json`, `~/.codex/*.sqlite-shm` and `login.keychain-db`. No sign-in command was ever run.
+`proof/lib.sh` starts every agent command from one `env -i HOME=<scratch> PATH=... sh -c` that refuses to run unless HOME is the scratch directory, and prints `HOME=` first. Each script takes a stamp file before the first agent command and, at the end, lists every file under the real home newer than the stamp and compares hashes of the agent config files in the real home before and after. In every run the config hashes were identical. The listing is pruned of other applications and of live sessions on this machine (the pruned roots are printed with each result). What remained in the listings differed from run to run and belonged to other tools or live sessions, for example `~/.config/claude-handoff/state.json`, `~/.claude/.last-cleanup` and `~/.codex/*.sqlite-shm`; `login.keychain-db` is touched by the OS all day. The listing also skips folders no agent writes to (Documents, Downloads, Library except Keychains, language toolchains), because a full walk of this home took up to 30 minutes. No sign-in command was ever run.
 
 The fixture is one plugin, `proofkit`, in a marketplace named `ks-proof` (`proof/fixture/marketplace`). It has a skill, a command, an agent, a SessionStart and a PreToolUse hook, and a stdio MCP server (a 40 line Python script with one tool, `ping`). Both agents' manifests sit side by side: `.claude-plugin/` and `.codex-plugin/`, and `.agents/plugins/marketplace.json` beside `.claude-plugin/marketplace.json`.
 
 Two stand-ins replace what a login would give. Claude needs none: `claude -p` starts, loads plugins, runs SessionStart hooks and reports everything in its `init` event before it fails at the first model call ("Not logged in"). For Codex, `proof/codex_rpc.py` talks to `codex app-server` (plugin, hook, skill and MCP calls need no model), and `proof/fake_model.py` is a local server that answers Codex's model API with a canned reply or one tool call, so `codex exec` can run a full turn.
 
-## 1. Claude Code, local marketplace: PASS
+## 1. Claude Code, local marketplace: PARTIAL
 
-Settings in `<scratch>/.claude/settings.json` (user) or `<project>/.claude/settings.json` (project):
+User scope works as designed. Project scope does not work from `<project>/.claude/settings.json` alone in a fresh HOME.
+
+User scope: settings in `<scratch>/.claude/settings.json`:
 
 ```json
 { "extraKnownMarketplaces": { "ks-proof": { "source": { "source": "directory", "path": "<managed dir>" } } },
   "enabledPlugins": { "proofkit@ks-proof": true } }
 ```
 
-Command: `claude -p hello --output-format stream-json --verbose --include-hook-events < /dev/null` from the scratch directory or the project. No `claude plugin install` or `marketplace add` was run. Observed in both scopes:
+Command: `claude -p hello --output-format stream-json --verbose --include-hook-events < /dev/null` from the scratch directory. No `claude plugin install` or `marketplace add` was run. Observed:
 
 ```
 plugins: [('proofkit@ks-proof', '1.0.0')]
@@ -44,9 +46,19 @@ hook events: ['SessionStart -> success (exit 0)']
 hook log: hook=SessionStart version=1.0.0 stdin_bytes=412
 ```
 
-A session in an unrelated directory loaded nothing, so project scope does not leak. The plugin loads from the directory marketplace path itself, with no copy into a cache. `claude plugin list --json` in the project also lists `proofkit@ks-proof`.
+The plugin loads from the directory marketplace path itself, with no copy into a cache. Because `claude -p` has no dialogs, this shows the setup needs no prompt in non-interactive use. It does not show what an interactive session does.
 
-Not driven: the interactive workspace-trust dialog and any new-marketplace dialog. `claude mcp list` (a non-session command) prints `Not checked (folder not trusted; run claude here)` for the plugin's MCP server, so an interactive session in a new folder has a trust gate. `claude -p` does not. Someone should confirm interactively that a project that declares the marketplace does not prompt in a way that blocks an already trusted folder.
+Project scope, three variants, each in its own fresh scratch HOME (`proof/a1-claude-local-marketplace.sh`):
+
+- A. `<project>/.claude/settings.json` declares both the marketplace and `enabledPlugins`. Result: `plugins: []`. Nothing loads and nothing is reported. Claude does not register a marketplace that only project settings declare, at least without the interactive trust flow, which this proof could not drive.
+- B. A, then one `claude plugin marketplace add <dir> --scope project` (it prints `Successfully added marketplace: ks-proof (declared in project settings)`). Result: skill, command, agent, SessionStart hook and MCP server all load in the project.
+- C. The marketplace is declared in user settings and the project settings only hold `enabledPlugins`. Result: everything loads in the project, and a session in an unrelated directory loads nothing. This needs no agent command.
+
+An earlier version of this proof ran the project check in the same scratch HOME as the user-scope check and reported a pass for A. The user-scope run had left the marketplace registered. The reviewer caught this, and the project checks now start from a fresh HOME each.
+
+Consequence for the design: for Claude project scope, knacksack must register the generated marketplace in user settings (variant C, then project `enabledPlugins`) or run `claude plugin marketplace add --scope project` once per generated marketplace (variant B). Writing only `.claude/settings.json` in the project is not enough for an unattended run.
+
+Not driven: the interactive workspace-trust dialog and any new-marketplace dialog. `claude mcp list` prints `Not checked (folder not trusted; run claude here)` for the plugin's MCP server in an untrusted folder, so an interactive session in a new folder has a trust gate. Whether accepting it makes variant A work is untested.
 
 ## 2. Codex project scope: PARTIAL
 
@@ -63,7 +75,7 @@ project config disables, user config enables:   project: installed/disabled, ski
 user config disables, project config enables:   project: installed/enabled, skills [proof-skill, ...]; elsewhere: installed/disabled
 ```
 
-The design's fallback holds: Codex project packages install at user scope. knacksack can scope them with project `enabled` entries and still record which projects asked in its lock.
+Codex project packages therefore install at user scope, as the design's fallback says. knacksack can scope them with project `enabled` entries and still record which projects asked in its lock.
 
 ## 3. Replace in place: PASS, with a Codex step
 
@@ -79,11 +91,11 @@ From a generated marketplace installed with `codex plugin add`:
 - Commands: PASS as skills. Codex copies a Claude `commands/proof-cmd.md` into `.codex-plugin/migrated-command-skills/source-command-proof-cmd/SKILL.md` and lists it as the skill `proofkit:source-command-proof-cmd`. It is not a slash command.
 - Stdio MCP server: PASS. `mcpServerStatus/list` shows `proof-mcp` with tool `ping`; `mcpServer/tool/call` returned `PONG-1.0.0`.
 - Hooks: PASS after trust. SessionStart and PreToolUse both ran in a `codex exec` turn against `fake_model.py` (output `hook: SessionStart Completed`, `hook: PreToolUse Completed`; hook log `hook=SessionStart ... stdin_bytes=431`, `hook=PreToolUse ... stdin_bytes=552`).
-- Agents: FAIL. `agents/proof-agent.md` is copied into the cache but nothing loads it. `plugin/read` has only skills, hooks, mcpServers, apps, appTemplates, scheduledTasks; the name `proof-agent` does not appear in the model request that carried the plugin skills. A Codex plugin has no agents component.
+- Agents: FAIL. `agents/proof-agent.md` is copied into the cache but nothing loads it. `plugin/read` has only skills, hooks, mcpServers, apps, appTemplates, scheduledTasks; the name `proof-agent` does not appear in the model request that carried the plugin skills (step 4e counts zero mentions). A Codex plugin has no agents component.
 
 Three things the Codex adapter must handle:
 
-1. A second manifest. Codex reads `.codex-plugin/plugin.json` (`"skills": "./skills/"`, `"hooks": "./hooks/hooks.json"`, `"mcpServers": "./.codex-mcp.json"`). Codex does not expand `${CLAUDE_PLUGIN_ROOT}` or `${PLUGIN_ROOT}` in MCP `args` (a probe showed the literal text), and runs a plugin MCP server with cwd `~/.codex` unless told otherwise. The working Codex MCP file is `{"command": "python3", "cwd": ".", "args": ["./bin/proof-mcp.py"]}`: `cwd: "."` means the plugin root. Codex's own checks require a stdio `command` that is a bare name or a contained `./` path. Hook commands do get `${PLUGIN_ROOT}` substituted as text, so the shared `hooks.json` form `"${CLAUDE_PLUGIN_ROOT:-${PLUGIN_ROOT}}/bin/x"` works on both.
+1. A second manifest. Codex reads `.codex-plugin/plugin.json` (`"skills": "./skills/"`, `"hooks": "./hooks/hooks.json"`, `"mcpServers": "./.codex-mcp.json"`). Codex does not expand `${CLAUDE_PLUGIN_ROOT}` or `${PLUGIN_ROOT}` in MCP `args` and sets neither variable (step 4d' records the literal text a probe server received), and runs a plugin MCP server with cwd `~/.codex` unless told otherwise. The working Codex MCP file is `{"command": "python3", "cwd": ".", "args": ["./bin/proof-mcp.py"]}`: `cwd: "."` means the plugin root. Codex's own checks require a stdio `command` that is a bare name or a contained `./` path. Hook commands do get `${PLUGIN_ROOT}` substituted as text, so the shared `hooks.json` form `"${CLAUDE_PLUGIN_ROOT:-${PLUGIN_ROOT}}/bin/x"` works on both.
 2. `codex plugin add` after any change (section 3).
 3. Hook trust, next.
 
@@ -99,7 +111,7 @@ trusted_content_hash = "sha256:de0d980c0fff025ae8d48524ac0e30777bf045489879b4fcd
 
 - Key: `<plugin>@<marketplace>:<hooks file path in the plugin>:<event in snake_case>:<group index>:<hook index>`.
 - `currentHash` is two values joined by `/`: `sha256:A/sha256:B`. Write A as `trusted_hash` and B as `trusted_content_hash`. Writing the whole joined string as `trusted_hash` alone left the status at `modified`.
-- A differs per hook; B was the same for every hook of the plugin and changed when a file in the cache changed (editing a cached file changed B). Any change to the hook or the cached files yields status `modified`, and the entry must be rewritten.
+- A differed per hook (two hooks, two values). B was the same for both hooks and differed between scratch HOMEs for the same fixture, so it depends on the install path or content. Changing any cached file of the plugin turned both hooks to `modified` (step 4e). The entry must then be rewritten. The hash values in the example above are from one run and will not match another.
 - We did not derive the hash. The adapter should read `currentHash` from `hooks/list` after `plugin add` and write it only after the user approves that hook in ks, keyed to the checksum of the executable parts. Remove the `hooks.state` entries on uninstall. `codex --dangerously-bypass-hook-trust` exists and is not suitable.
 - Why `hooks/list` and not a file edit alone: the hash depends on the installed cache copy, so it is only known after `plugin add`.
 
@@ -120,7 +132,7 @@ Latency (`proof/a5-sandboxed-commands.sh`, 30 runs, median, this laptop under no
 | `/usr/bin/true`, through the shell stand-in | 6 ms | 51 ms | 45 ms |
 | `/usr/bin/true`, native in-process `sandbox_init` then exec (`proof/sandbox_init_probe.c`) | 6 ms | 17 ms | 11 ms |
 
-Earlier runs of the same measurement gave 58 to 92 ms for the stand-in and about 21 ms for the native probe, so the numbers move with load. The stand-in misses the 20 ms target. A native `knacksack exec` that calls `sandbox_init` itself adds roughly 11 to 21 ms for a trivial profile, at or near the target and not clearly under it, and the declared-paths profile and the network proxy will cost more. So: works on both agents; the latency target is unproven. If it matters, options are a compiled profile cache or a longer-lived helper; if not met, the design's fallback (declared and cross-checked only) stays available per agent.
+Other runs gave 39 to 92 ms for the stand-in and 11 to 44 ms for the native probe, so the numbers move with load. The stand-in misses the 20 ms target in every run. A native `knacksack exec` that calls `sandbox_init` itself was not shown to meet it: it was under 20 ms in some runs and over in others, and the declared-paths profile and the network proxy will cost more. So: works on both agents; the latency target is unproven. If it matters, options are a compiled profile cache or a longer-lived helper; if not met, the design's fallback (declared and cross-checked only) stays available per agent.
 
 Not covered: routing network through a local proxy that allows declared hosts (the stand-in only denies all network), Linux, and the real Rust binary. Linux would need bubblewrap (`--ro-bind / /`, `--bind` per declared write path, `--unshare-net`) or Landlock; neither was run.
 
@@ -137,7 +149,7 @@ Under the scratch HOME, 20 runs after one cold run (`proof/timing.sh`):
 | `claude plugin list --json --available` | 2594 ms | 962 ms | 1553 ms | 2010 ms |
 | `codex plugin list --json --available` | 53 ms | 50 ms | 79 ms | 107 ms |
 
-Earlier runs on the same machine gave a Claude median of 0.7 to 1.2 s and Codex 30 to 120 ms. A no-op sync that asks both agents costs about 0.6 to 1.2 s, nearly all Claude. Codex's list call never hung in these runs, so the design's concern about Codex hanging was not reproduced in a scratch HOME with a plugin installed. Claude's list also did not require the plugin to be registered by `plugin install`: settings-enabled plugins appear.
+Other runs on the same machine gave a Claude median of 0.6 to 1.4 s and a Codex median of 25 to 120 ms. A no-op sync that asks both agents costs about 0.6 to 1.4 s, nearly all Claude. Codex's list call never hung in these runs, so the design's concern about Codex hanging was not reproduced in a scratch HOME with a plugin installed. Claude's list also did not require the plugin to be registered by `plugin install`: settings-enabled plugins appear.
 
 ## Caveats
 

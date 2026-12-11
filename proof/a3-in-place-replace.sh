@@ -7,7 +7,7 @@ PROOF_DIR=$(cd "$(dirname "$0")" && pwd)
 scratch_init
 FAILED=0
 M=$SCRATCH/managed/ks-proof
-echo "claude: $(claude --version)   codex: $(codex --version)"
+versions
 echo "scratch HOME: $SCRATCH"
 make_marketplace "$M" 1.0.0
 

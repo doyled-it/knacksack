@@ -38,6 +38,20 @@ agent() {
 # to, relative to the home. They are pruned from the listing so that a real
 # change stands out, and the list is printed with the result.
 HOME_NOISE="Library
+Documents
+Downloads
+Desktop
+Movies
+Music
+Public
+Applications
+.docker
+.cargo
+.rustup
+.npm
+.gradle
+.m2
+.local/share/uv
 .config/gitlab-watch
 .codex/sessions
 .codex/logs_*
@@ -169,3 +183,8 @@ codex_turn() {
 
 # finding <text>: a negative result that is evidence, not a script failure.
 finding() { echo "FINDING: $*"; }
+
+# versions: print the agent versions, asked under the scratch HOME like every other agent command.
+versions() {
+  echo "claude: $(agent claude --version 2>&1 | tail -1)   codex: $(agent codex --version 2>&1 | grep -v -e '^HOME=' -e 'PATH aliases' | tail -1)   $(sw_vers -productName) $(sw_vers -productVersion)"
+}

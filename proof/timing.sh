@@ -7,7 +7,7 @@ PROOF_DIR=$(cd "$(dirname "$0")" && pwd)
 scratch_init
 M=$SCRATCH/managed/ks-proof
 make_marketplace "$M" 1.0.0
-echo "claude: $(claude --version)   codex: $(codex --version)   $(sw_vers -productName) $(sw_vers -productVersion)"
+versions
 echo "scratch HOME: $SCRATCH"
 cd "$SCRATCH/work"
 
