@@ -201,7 +201,7 @@
       "title": "Define ks.toml, ks.lock and the checksum",
       "detail": "Manifest and lock formats with format-preserving edits, global and project scopes, the public checksum spec",
       "epic": "core",
-      "status": "in_progress",
+      "status": "done",
       "depends_on": [
         "workspace"
       ],
@@ -215,24 +215,33 @@
         },
         {
           "gate": "R",
-          "passed": false
+          "passed": true,
+          "evidence": "https://github.com/doyled-it/knacksack/pull/32"
         },
         {
           "gate": "M",
-          "passed": false
+          "passed": true,
+          "evidence": "https://github.com/doyled-it/knacksack/pull/32"
         }
       ],
       "iteration": "Iteration 1",
       "estimate_days": 7,
       "ref": "doyled-it/knacksack#10",
-      "url": "https://github.com/doyled-it/knacksack/issues/10"
+      "url": "https://github.com/doyled-it/knacksack/issues/10",
+      "merge_requests": [
+        {
+          "ref": "doyled-it/knacksack#32",
+          "url": "https://github.com/doyled-it/knacksack/pull/32",
+          "state": "merged"
+        }
+      ]
     },
     {
       "id": "sources-store",
       "title": "Fetch sources into the store",
       "detail": "Git (public and private, system credentials) and marketplace sources, content-addressed store, parallel fetch",
       "epic": "core",
-      "status": "to_do",
+      "status": "in_progress",
       "depends_on": [
         "manifest-lock"
       ],
@@ -472,7 +481,7 @@
       "title": "Ship new, check and marketplace build",
       "detail": "Scaffold skills, plugins and marketplaces; validate; generate both agents' marketplace files from ks.toml",
       "epic": "authoring",
-      "status": "to_do",
+      "status": "in_progress",
       "depends_on": [
         "manifest-lock"
       ],
@@ -796,6 +805,12 @@
       "date": "2026-12-11",
       "title": "Agent proof approved and merged",
       "text": "Michael approved the proof verdicts (PR 29, merged as 519878c) and relaxed the sandbox target to 50 ms per launch. He also passed the design gates for #10 (lock records requested agents; no lock in package folders) and #24. claude-adapter and codex-adapter now wait only on the resolver; registry-index waits on #10.",
+      "author": "root"
+    },
+    {
+      "date": "2026-12-11",
+      "title": "Manifest and lock merged; sources and authoring started",
+      "text": "PR 32 merged as acb9cbd: ks.toml, ks.lock, the public checksum spec and source identity, all marked draft until the resolver and registry index agree. The lead's six calls are on REVIEW.md. The core lead started #11 and a new authoring lead started #19. Registry index #21 is ready but waits for a free epic slot (three running).",
       "author": "root"
     }
   ],
