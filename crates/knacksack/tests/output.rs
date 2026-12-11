@@ -15,7 +15,7 @@ const CAUSE_100: &str = concat!(
 );
 const HELP: &str = "  help: run `ks search superpowers` to see close matches\n";
 const STUB_DIAGNOSTIC: &str = concat!(
-    "error: `ks marketplace build` is not implemented yet\n",
+    "error: `ks cache clean` is not implemented yet\n",
     "  cause: this command is planned for v1 and has no behaviour yet\n",
     "  help: follow progress at https://github.com/doyled-it/knacksack/issues\n",
 );
@@ -133,7 +133,7 @@ fn demo_json_sends_one_error_document_to_stdout_and_suppresses_status() {
 fn json_stdout_stays_plain_with_colour_forced() {
     for mut binary in binaries() {
         let assert = binary
-            .args(["marketplace", "build", "--json", "--color", "always"])
+            .args(["cache", "clean", "--json", "--color", "always"])
             .assert()
             .code(3);
         let output = assert.get_output();
@@ -152,7 +152,7 @@ fn quiet_and_verbose_stubs_report_the_same_diagnostic() {
     ] {
         for mut binary in binaries() {
             let assert = binary
-                .args(["marketplace", "build"])
+                .args(["cache", "clean"])
                 .args(args)
                 .assert()
                 .code(3)
@@ -175,7 +175,7 @@ fn assert_stub_json(stdout: &[u8]) {
         json!({
             "status": "error",
             "error": {
-                "headline": "`ks marketplace build` is not implemented yet",
+                "headline": "`ks cache clean` is not implemented yet",
                 "cause": ["this command is planned for v1 and has no behaviour yet"],
                 "help": ["follow progress at https://github.com/doyled-it/knacksack/issues"],
                 "code": 3

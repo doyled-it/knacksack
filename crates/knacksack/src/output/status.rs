@@ -7,6 +7,7 @@ pub struct Status {
     verb: String,
     count: Option<(usize, String)>,
     plural: Option<String>,
+    suffix: Option<String>,
     elapsed: Option<Duration>,
     detail: Option<String>,
 }
@@ -17,6 +18,7 @@ impl Status {
             verb: verb.into(),
             count: None,
             plural: None,
+            suffix: None,
             elapsed: None,
             detail: None,
         }
@@ -37,6 +39,11 @@ impl Status {
         self
     }
 
+    pub fn suffix(mut self, suffix: impl Into<String>) -> Self {
+        self.suffix = Some(suffix.into());
+        self
+    }
+
     pub fn detail(mut self, detail: impl Into<String>) -> Self {
         self.detail = Some(detail.into());
         self
@@ -50,6 +57,9 @@ impl Status {
                 (_, Some(plural)) => write!(out, " {count} {plural}")?,
                 _ => write!(out, " {count} {noun}s")?,
             }
+        }
+        if let Some(suffix) = &self.suffix {
+            write!(out, "{suffix}")?;
         }
         if let Some(elapsed) = self.elapsed {
             write!(

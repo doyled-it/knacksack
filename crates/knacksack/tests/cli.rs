@@ -59,14 +59,18 @@ fn every_command_reaches_its_stub_in_both_binaries() {
         (&["version", "patch"], "version"),
         (&["release"], "release"),
         (&["publish"], "publish"),
-        (&["marketplace", "build"], "marketplace build"),
         (&["self", "update"], "self update"),
         (&["cache", "clean"], "cache clean"),
         (&["completions", "bash"], "completions"),
     ];
 
     let actual: BTreeSet<_> = knacksack::command_paths().into_iter().collect();
-    let expected: BTreeSet<_> = commands.iter().map(|&(_, path)| path.to_owned()).collect();
+    let expected: BTreeSet<_> = commands
+        .iter()
+        .map(|&(_, path)| path)
+        .chain(["marketplace build"])
+        .map(str::to_owned)
+        .collect();
     assert_eq!(actual, expected, "every visible leaf needs a test row");
 
     for (args, path) in commands {
@@ -145,8 +149,8 @@ fn global_options_work_after_subcommands() {
     for args in [
         &["sync", "--locked", "--json", "-g"][..],
         &["sync", "--global", "--quiet", "--color", "auto"],
-        &["marketplace", "build", "-q", "--color", "never"],
-        &["marketplace", "build", "-vv", "--color", "always"],
+        &["cache", "clean", "-q", "--color", "never"],
+        &["cache", "clean", "-vv", "--color", "always"],
         &["sync", "--verbose"],
     ] {
         isolated(cargo_bin_cmd!("ks")).args(args).assert().code(3);

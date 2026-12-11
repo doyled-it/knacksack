@@ -191,7 +191,11 @@ pub(crate) enum VersionBump {
 #[derive(Subcommand)]
 pub(crate) enum MarketplaceCommand {
     /// Build the marketplace catalog
-    Build,
+    Build {
+        /// Check generated files without writing them.
+        #[arg(long)]
+        check: bool,
+    },
 }
 
 #[derive(Subcommand)]

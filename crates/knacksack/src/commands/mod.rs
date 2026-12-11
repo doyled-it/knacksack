@@ -2,10 +2,13 @@ use std::io::{self, Write};
 use std::time::Duration;
 
 use anstream::AutoStream;
+use serde_json::{Map, Value};
 
 use crate::cli::{CacheCommand, Command, MarketplaceCommand, SelfCommand};
 use crate::output::{diagnostic::Diagnostic, json::error_document, status::Status, theme::Theme};
 use crate::{ExitCode, Globals};
+
+mod marketplace;
 
 pub(crate) fn dispatch(command: Command, globals: &Globals) -> ExitCode {
     let path = match command {
@@ -28,7 +31,9 @@ pub(crate) fn dispatch(command: Command, globals: &Globals) -> ExitCode {
         Command::Version { .. } => "version",
         Command::Release => "release",
         Command::Publish => "publish",
-        Command::Marketplace(MarketplaceCommand::Build) => "marketplace build",
+        Command::Marketplace(MarketplaceCommand::Build { check }) => {
+            return marketplace::run(globals, check);
+        }
         Command::SelfManagement(SelfCommand::Update) => "self update",
         Command::Cache(CacheCommand::Clean) => "cache clean",
         Command::Completions { .. } => "completions",
@@ -61,6 +66,15 @@ fn style_demo(globals: &Globals) -> ExitCode {
 }
 
 fn report(globals: &Globals, diagnostic: &Diagnostic, status: Option<&Status>) -> ExitCode {
+    report_with_fields(globals, diagnostic, status, Map::new())
+}
+
+fn report_with_fields(
+    globals: &Globals,
+    diagnostic: &Diagnostic,
+    status: Option<&Status>,
+    fields: Map<String, Value>,
+) -> ExitCode {
     let (theme, colour) = Theme::stderr_with_stream_colour(globals);
     {
         let mut stderr = AutoStream::new(io::stderr().lock(), colour);
@@ -70,7 +84,11 @@ fn report(globals: &Globals, diagnostic: &Diagnostic, status: Option<&Status>) -
         let _ = diagnostic.render(&mut stderr, &theme);
     }
     if globals.json {
-        let _ = writeln!(io::stdout().lock(), "{}", error_document(diagnostic));
+        let mut document = error_document(diagnostic);
+        if let Some(object) = document.as_object_mut() {
+            object.extend(fields);
+        }
+        let _ = writeln!(io::stdout().lock(), "{document}");
     }
     diagnostic.code
 }
