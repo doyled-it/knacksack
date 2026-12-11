@@ -131,17 +131,17 @@ impl Stage {
 
     fn recover(&mut self) -> io::Result<()> {
         let metadata = self.path.symlink_metadata()?;
-        if !metadata.is_dir() || metadata.modified()?.elapsed().unwrap_or_default() <= STALE_AFTER {
+        if !is_stale_directory(&metadata)? {
             return Err(io::Error::other("an update is active or was interrupted"));
         }
         // Claim this directory before touching any backups. Keep the directory in place
         // so other update processes still see it as occupied.
         let claim = self.path.join("recovering");
-        fs::create_dir(&claim)
+        let owned_claim = claim_recovery(&claim)
             .map_err(|err| io::Error::other(format!("could not claim recovery: {err}")))?;
         let result = self.recover_claimed(&metadata, &claim);
         if result.is_err() {
-            let _ = fs::remove_dir(&claim);
+            let _ = fs::remove_dir(&owned_claim);
         }
         // Keep the claim until the stage drops so an updater that already
         // observed the stale directory cannot take over this update.
@@ -329,6 +329,27 @@ impl Stage {
         }
         io::Error::new(error.kind(), message)
     }
+}
+
+fn is_stale_directory(metadata: &Metadata) -> io::Result<bool> {
+    Ok(metadata.is_dir() && metadata.modified()?.elapsed().unwrap_or_default() > STALE_AFTER)
+}
+
+fn claim_recovery(claim: &Path) -> io::Result<PathBuf> {
+    // Keep expired claims in place so contenders always try the same successor.
+    // Replacing a claim could remove a fresh claim installed by another process.
+    let candidates =
+        std::iter::once(claim.to_path_buf()).chain((0u64..).map(|n| claim.join(n.to_string())));
+    for candidate in candidates {
+        match fs::create_dir(&candidate) {
+            Ok(()) => return Ok(candidate),
+            Err(err)
+                if err.kind() == io::ErrorKind::AlreadyExists
+                    && is_stale_directory(&candidate.symlink_metadata()?)? => {}
+            Err(err) => return Err(err),
+        }
+    }
+    unreachable!("the staging directory cannot hold that many claims")
 }
 
 #[cfg(unix)]

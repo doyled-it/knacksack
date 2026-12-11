@@ -131,6 +131,28 @@ fn refuses_to_update_a_renamed_executable() {
 }
 
 #[test]
+fn refuses_to_update_an_executable_in_a_cargo_build_tree() {
+    for bin_dir in ["target/debug", "target/release/deps"] {
+        let install = Install::new(bin_dir);
+        let release = Release::no_requests();
+        install
+            .command(&release.base())
+            .assert()
+            .code(1)
+            .stderr(contains(
+                "this executable is not a knacksack install target",
+            ))
+            .stderr(contains(if cfg!(windows) {
+                "install.ps1"
+            } else {
+                "install.sh"
+            }));
+        install.assert_clean();
+        release.finish();
+    }
+}
+
+#[test]
 fn accepts_the_installed_name_case_insensitively() {
     let mut install = Install::new("bin");
     let temporary = install.ks.with_file_name(executable("temporary"));
@@ -168,6 +190,18 @@ fn existing_stage_names_the_exact_removal_command() {
     };
     let help = document["error"]["help"][0].as_str().unwrap();
     assert!(
+        help.contains("check the staging directory for backup binaries"),
+        "{help}"
+    );
+    assert!(
+        help.contains(&format!("{}.old", executable("ks"))),
+        "{help}"
+    );
+    assert!(
+        help.contains(&format!("{}.old", executable("knacksack"))),
+        "{help}"
+    );
+    assert!(
         help.contains(&format!("`{command} '{}'`", path.display())),
         "{help}"
     );
@@ -195,6 +229,50 @@ fn restores_stale_backups_before_fetching_assets() {
         .code(1)
         .stderr(contains("could not verify the knacksack download"));
     install.assert_clean();
+    release.finish();
+}
+
+#[test]
+fn takes_over_an_expired_recovery_claim() {
+    let install = Install::new("bin");
+    let stage = install.stage();
+    let claim = stage.join("recovering");
+    fs::create_dir_all(&claim).unwrap();
+    fs::rename(
+        &install.companion,
+        stage.join(format!("{}.old", executable("knacksack"))),
+    )
+    .unwrap();
+    age_stage(&claim);
+    age_stage(&stage);
+
+    let release = Release::new(&newer_version(), Assets::Verified);
+    install.command(&release.base()).assert().success();
+    assert_eq!(fs::read(&install.ks).unwrap(), REPLACEMENT);
+    assert_eq!(fs::read(&install.companion).unwrap(), REPLACEMENT);
+    assert!(!stage.exists());
+    release.finish();
+}
+
+#[test]
+fn a_fresh_recovery_claim_still_blocks_recovery_of_a_stale_stage() {
+    let install = Install::new("bin");
+    let stage = install.stage();
+    let claim = stage.join("recovering");
+    fs::create_dir_all(&claim).unwrap();
+    let backup = stage.join(format!("{}.old", executable("knacksack")));
+    fs::write(&backup, b"backup").unwrap();
+    age_stage(&stage);
+
+    let release = Release::new(&newer_version(), Assets::None);
+    install
+        .command(&release.base())
+        .assert()
+        .code(1)
+        .stderr(contains("could not claim recovery"));
+    assert!(claim.is_dir());
+    assert_eq!(fs::read(backup).unwrap(), b"backup");
+    install.assert_untouched();
     release.finish();
 }
 

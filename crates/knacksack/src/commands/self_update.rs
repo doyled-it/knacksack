@@ -42,7 +42,7 @@ fn update(check: bool, globals: &Globals) -> Result<Outcome, Diagnostic> {
     let exe = env::current_exe()
         .and_then(|path| path.canonicalize())
         .map_err(|err| failure("could not locate the installed executable", err, MANUAL))?;
-    if install::installed_name(&exe).is_none() {
+    if install::installed_name(&exe).is_none() || in_cargo_build_tree(&exe) {
         let script = if cfg!(windows) {
             "install.ps1"
         } else {
@@ -124,6 +124,17 @@ fn update(check: bool, globals: &Globals) -> Result<Outcome, Diagnostic> {
     ))
 }
 
+fn in_cargo_build_tree(exe: &Path) -> bool {
+    exe.ancestors().skip(1).any(|dir| {
+        dir.file_name()
+            .is_some_and(|name| name == "debug" || name == "release")
+            && dir
+                .parent()
+                .and_then(Path::file_name)
+                .is_some_and(|name| name == "target")
+    })
+}
+
 fn staging(exe: &Path) -> Result<Stage, Diagnostic> {
     const HEADLINE: &str = "could not stage the knacksack update";
     Stage::new(exe).map_err(|err| match err {
@@ -139,10 +150,11 @@ fn staging(exe: &Path) -> Result<Stage, Diagnostic> {
             } else {
                 format!("rm -r -- '{}'", path.replace('\'', "'\\''"))
             };
+            let suffix = env::consts::EXE_SUFFIX;
             failure(
                 HEADLINE,
                 format!("{path}: {err}"),
-                &format!("if no update is running and any backups are safe, remove the staging directory with `{command}`"),
+                &format!("if no update is running, check the staging directory for backup binaries such as `ks{suffix}.old` and `knacksack{suffix}.old` before removing it with `{command}`"),
             )
         }
     })
