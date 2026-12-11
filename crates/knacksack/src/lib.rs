@@ -1,9 +1,17 @@
 use std::ffi::OsString;
+use std::io::{self, IsTerminal, Write};
 
-use clap::Parser;
+use anstream::{AutoStream, ColorChoice as StreamColour};
+use clap::{CommandFactory, FromArgMatches, ValueEnum, builder::Styles};
+use terminal_size::{Width, terminal_size_of};
 
 pub use cli::Globals;
 pub use exit::ExitCode;
+use output::{
+    colour::{ColorChoice, EnvView, decide_colour},
+    theme::Theme,
+    width::{decide_width, wrap_width},
+};
 
 mod cli;
 mod commands;
@@ -12,19 +20,72 @@ pub mod output;
 
 /// Parse the command line and run the selected command.
 pub fn run<I: IntoIterator<Item = OsString>>(args: I) -> ExitCode {
-    match cli::Cli::try_parse_from(args).and_then(cli::Cli::validate) {
+    let args: Vec<_> = args.into_iter().collect();
+    let columns = std::env::var("COLUMNS").ok();
+    let size = terminal_size_of(io::stderr()).map(|(Width(width), _)| usize::from(width));
+    let styles = Styles::styled()
+        .header(Theme::help_label())
+        .usage(Theme::help_label())
+        .error(Theme::error_label());
+    let mut command = cli::Cli::command()
+        .styles(styles)
+        .term_width(wrap_width(decide_width(columns.as_deref(), size)));
+    let parsed = command
+        .try_get_matches_from_mut(&args)
+        .and_then(|mut matches| cli::Cli::from_arg_matches_mut(&mut matches))
+        .and_then(|cli| cli.validate(&mut command));
+    match parsed {
         Ok(cli) => {
             let globals = cli.globals();
             commands::dispatch(cli.command, &globals)
         }
-        Err(error) => {
-            let exit = if error.use_stderr() {
-                ExitCode::Usage
-            } else {
-                ExitCode::Success
-            };
-            let _ = error.print();
-            exit
+        Err(error) => print_clap_error(&error, colour_arg(&args)),
+    }
+}
+
+// Help and usage errors can return before clap produces argument matches.
+fn colour_arg(args: &[OsString]) -> ColorChoice {
+    let mut colour = ColorChoice::Auto;
+    for (index, arg) in args.iter().enumerate().skip(1) {
+        let Some(arg) = arg.to_str() else { continue };
+        if arg == "--" {
+            break;
         }
+        let value = if arg == "--color" {
+            args.get(index + 1).and_then(|value| value.to_str())
+        } else {
+            arg.strip_prefix("--color=")
+        };
+        if let Some(value) = value {
+            colour = ColorChoice::from_str(value, false).unwrap_or(ColorChoice::Auto);
+        }
+    }
+    colour
+}
+
+fn print_clap_error(error: &clap::Error, colour: ColorChoice) -> ExitCode {
+    let env = EnvView::from_process();
+    let stream_colour = |is_tty| {
+        if decide_colour(colour, &env, is_tty) {
+            StreamColour::Always
+        } else {
+            StreamColour::Never
+        }
+    };
+    let message = error.render().ansi().to_string();
+    let line = message.strip_suffix('\n').unwrap_or(&message);
+    // A closed pipe leaves the outcome of the parsed command unchanged.
+    if error.use_stderr() {
+        let stderr = io::stderr();
+        let colour = stream_colour(stderr.is_terminal());
+        let mut writer = AutoStream::new(stderr.lock(), colour);
+        let _ = writeln!(writer, "{line}");
+        ExitCode::Usage
+    } else {
+        let stdout = io::stdout();
+        let colour = stream_colour(stdout.is_terminal());
+        let mut writer = AutoStream::new(stdout.lock(), colour);
+        let _ = writeln!(writer, "{line}");
+        ExitCode::Success
     }
 }

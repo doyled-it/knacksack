@@ -31,6 +31,7 @@ cargo test --workspace --locked
 - Diagnostic: `error: <headline>`, indented `cause:` lines, `help:` lines last with the exact command that fixes it. Errors are shown even with `--quiet`.
 - Colour is decided once per stream: `--color`, then non-empty `NO_COLOR` (off), then `FORCE_COLOR` or `CLICOLOR_FORCE` (on), then terminal and `TERM` not `dumb`. 16 ANSI colours only, always paired with a word. No emoji, no unicode symbols.
 - Width: `COLUMNS`, else the terminal size, else 80; wrapping is capped at 100 columns.
+- Apply the same colour and width rules to clap help and usage errors. Use the destination stream to decide colour and stderr to look up the wrapping width for both.
 - Exit codes: 0 ok, 1 failure, 2 usage, 3 not implemented yet, 4 `--locked` would change the lock.
 - Check the real output with `ks __style-demo` (hidden command, kept as the style conformance check).
 - Add flags to a command in the issue that builds it; the global flags are `-g/--global`, `-q`, `-v`, `--json`, `--locked`, `--color`.

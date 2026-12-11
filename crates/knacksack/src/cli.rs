@@ -1,4 +1,4 @@
-use clap::{ArgAction, ArgGroup, CommandFactory, Parser, Subcommand, ValueEnum, error::ErrorKind};
+use clap::{ArgAction, ArgGroup, Parser, Subcommand, ValueEnum, error::ErrorKind};
 
 use crate::output::colour::ColorChoice;
 
@@ -12,7 +12,7 @@ pub struct Globals {
 }
 
 #[derive(Parser)]
-#[command(version, propagate_version = true, disable_version_flag = true)]
+#[command(version, propagate_version = true)]
 pub(crate) struct Cli {
     /// Use the global installation.
     #[arg(short, long, global = true)]
@@ -38,10 +38,6 @@ pub(crate) struct Cli {
     #[arg(long, global = true, value_enum, default_value = "auto")]
     pub(crate) color: ColorChoice,
 
-    /// Print version.
-    #[arg(short = 'V', long, global = true, action = ArgAction::Version)]
-    version: Option<bool>,
-
     #[command(subcommand)]
     pub(crate) command: Command,
 }
@@ -58,10 +54,11 @@ impl Cli {
         }
     }
 
-    pub(crate) fn validate(self) -> Result<Self, clap::Error> {
-        // Clap checks conflicts at each command level before propagating global values.
+    pub(crate) fn validate(self, command: &mut clap::Command) -> Result<Self, clap::Error> {
+        // conflicts_with handles flags at one level. After clap propagates globals,
+        // validate also catches flags supplied at different command levels.
         if self.quiet && self.verbose > 0 {
-            return Err(Self::command().error(
+            return Err(command.error(
                 ErrorKind::ArgumentConflict,
                 "the argument '--quiet' cannot be used with '--verbose'",
             ));
@@ -155,7 +152,7 @@ pub(crate) enum CacheCommand {
 #[cfg(test)]
 mod tests {
     use super::{Cli, ColorChoice};
-    use clap::Parser;
+    use clap::{CommandFactory, Parser};
 
     #[test]
     fn globals_capture_parsed_options() {
@@ -163,7 +160,7 @@ mod tests {
             "ks", "sync", "-vv", "--json", "--locked", "--global", "--color", "always",
         ])
         .unwrap()
-        .validate()
+        .validate(&mut Cli::command())
         .unwrap();
         let globals = cli.globals();
         assert!(!globals.quiet);

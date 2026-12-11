@@ -4,7 +4,7 @@ pub fn decide_width(columns_env: Option<&str>, terminal: Option<usize>) -> usize
     columns_env
         .and_then(|value| value.parse::<usize>().ok())
         .filter(|&width| width > 0)
-        .or(terminal)
+        .or(terminal.filter(|&width| width > 0))
         .unwrap_or(80)
 }
 
@@ -12,6 +12,8 @@ pub fn wrap_width(width: usize) -> usize {
     width.clamp(20, 100)
 }
 
+/// Wrap plain text by display columns before painting. Whitespace collapses to single
+/// spaces between words, and empty or whitespace-only text produces no lines.
 pub fn wrap(text: &str, width: usize, first_indent: &str, rest_indent: &str) -> Vec<String> {
     let mut words = text.split_whitespace();
     let Some(first_word) = words.next() else {
@@ -49,6 +51,7 @@ mod tests {
         assert_eq!(decide_width(Some("120"), Some(40)), 120);
         assert_eq!(decide_width(Some("1"), None), 1);
         assert_eq!(decide_width(None, Some(40)), 40);
+        assert_eq!(decide_width(None, Some(0)), 80);
         assert_eq!(decide_width(None, None), 80);
 
         for columns in [
@@ -56,6 +59,7 @@ mod tests {
             "0",
             "-10",
             "10.5",
+            " 80",
             "auto",
             "999999999999999999999999999999999",
         ] {
@@ -109,6 +113,16 @@ mod tests {
         assert_eq!(
             wrap("abcdefghijklmnopqrstuvwxyz next", 20, "> ", "  "),
             ["> abcdefghijklmnopqrstuvwxyz", "  next"]
+        );
+    }
+
+    #[test]
+    fn wrap_collapses_whitespace_and_ignores_blank_text() {
+        assert!(wrap("", 20, "> ", "  ").is_empty());
+        assert!(wrap(" \t\n", 20, "> ", "  ").is_empty());
+        assert_eq!(
+            wrap(" one\t two\nthree  ", 20, "> ", "  "),
+            ["> one two three"]
         );
     }
 }
