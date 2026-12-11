@@ -89,16 +89,50 @@ impl TryFrom<String> for Checksum {
 
 #[derive(Debug, Eq, PartialEq)]
 pub enum ChecksumError {
-    InvalidPath { path: String, reason: &'static str },
+    EmptyPath,
+    AbsolutePath(String),
+    DotSegment(String),
+    DotDotSegment(String),
+    EmptySegment(String),
+    Backslash(String),
+    GitSegment(String),
+    Nul(String),
     DuplicatePath(String),
     DirectoryPrefix { parent: String, child: String },
     InvalidDigest,
 }
 
+impl ChecksumError {
+    /// The error kind used by the checksum reference vectors.
+    pub fn kind(&self) -> &'static str {
+        match self {
+            Self::EmptyPath => "EmptyPath",
+            Self::AbsolutePath(_) => "AbsolutePath",
+            Self::DotSegment(_) => "DotSegment",
+            Self::DotDotSegment(_) => "DotDotSegment",
+            Self::EmptySegment(_) => "EmptySegment",
+            Self::Backslash(_) => "Backslash",
+            Self::GitSegment(_) => "GitSegment",
+            Self::Nul(_) => "Nul",
+            Self::DuplicatePath(_) => "DuplicatePath",
+            Self::DirectoryPrefix { .. } => "DirectoryPrefix",
+            Self::InvalidDigest => "InvalidDigest",
+        }
+    }
+}
+
 impl fmt::Display for ChecksumError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let mut invalid_path = |path: &str, reason| write!(f, "invalid path {path:?} ({reason})");
         match self {
-            Self::InvalidPath { path, reason } => write!(f, "invalid path {path:?} ({reason})"),
+            Self::EmptyPath => invalid_path("", "empty path"),
+            Self::AbsolutePath(path) => invalid_path(path, "absolute path"),
+            Self::DotSegment(path) => invalid_path(path, "'.' segment"),
+            Self::DotDotSegment(path) => invalid_path(path, "'..' segment"),
+            Self::EmptySegment(path) => invalid_path(path, "empty segment"),
+            Self::Backslash(path) => invalid_path(path, "backslash"),
+            Self::GitSegment(path) => invalid_path(path, "'.git' segment"),
+            Self::Nul(path) => invalid_path(path, "NUL byte"),
             Self::DuplicatePath(path) => write!(f, "duplicate path {path:?}"),
             Self::DirectoryPrefix { parent, child } => {
                 write!(f, "path {parent:?} is a directory prefix of {child:?}")
@@ -132,12 +166,7 @@ pub fn checksum(domain: Domain, entries: &[Entry]) -> Result<Checksum, ChecksumE
     let mut previous = None;
     for entry in &sorted {
         let path = entry.path.as_str();
-        if let Some(reason) = invalid_path_reason(path) {
-            return Err(ChecksumError::InvalidPath {
-                path: path.into(),
-                reason,
-            });
-        }
+        validate_path(path)?;
         if previous == Some(path) {
             return Err(ChecksumError::DuplicatePath(path.into()));
         }
@@ -164,27 +193,31 @@ pub fn checksum(domain: Domain, entries: &[Entry]) -> Result<Checksum, ChecksumE
     Ok(Checksum(format!("sha256:{:x}", hasher.finalize())))
 }
 
-fn invalid_path_reason(path: &str) -> Option<&'static str> {
+fn validate_path(path: &str) -> Result<(), ChecksumError> {
     match path.as_bytes() {
-        [] => return Some("empty path"),
+        [] => return Err(ChecksumError::EmptyPath),
         [b'/', ..] | [b'a'..=b'z' | b'A'..=b'Z', b':', b'/', ..] => {
-            return Some("absolute path");
+            return Err(ChecksumError::AbsolutePath(path.into()));
         }
         _ => {}
     }
     if path.contains('\\') {
-        return Some("backslash");
+        return Err(ChecksumError::Backslash(path.into()));
     }
     if path.contains('\0') {
-        return Some("NUL byte");
+        return Err(ChecksumError::Nul(path.into()));
     }
-    path.split('/').find_map(|segment| match segment {
-        "" => Some("empty segment"),
-        "." => Some("'.' segment"),
-        ".." => Some("'..' segment"),
-        ".git" => Some("'.git' segment"),
-        _ => None,
-    })
+    for segment in path.split('/') {
+        let error = match segment {
+            "" => ChecksumError::EmptySegment(path.into()),
+            "." => ChecksumError::DotSegment(path.into()),
+            ".." => ChecksumError::DotDotSegment(path.into()),
+            ".git" => ChecksumError::GitSegment(path.into()),
+            _ => continue,
+        };
+        return Err(error);
+    }
+    Ok(())
 }
 
 /// Read a local tree for fixtures or path dependencies.
@@ -261,8 +294,16 @@ mod tests {
     struct Vector {
         name: String,
         domain: String,
-        checksum: String,
+        #[serde(flatten)]
+        outcome: VectorOutcome,
         entries: Vec<VectorEntry>,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum VectorOutcome {
+        Digest { checksum: String },
+        Error { expect_error: String },
     }
 
     #[derive(Deserialize)]
@@ -313,15 +354,25 @@ mod tests {
                     entry(&input.path, kind, &bytes)
                 })
                 .collect();
-            assert_eq!(
-                checksum(domain, &entries).unwrap().to_string(),
-                vector.checksum,
-                "{}",
-                vector.name,
-            );
+            let result = checksum(domain, &entries);
+            match vector.outcome {
+                VectorOutcome::Digest { checksum } => {
+                    assert_eq!(result.unwrap().to_string(), checksum, "{}", vector.name);
+                }
+                VectorOutcome::Error { expect_error } => {
+                    let error = result.expect_err(&vector.name);
+                    assert_eq!(error.kind(), expect_error, "{}", vector.name);
+                }
+            }
             names.push(vector.name);
         }
-        assert_eq!(names, ["V1", "V2", "V3", "V4", "V5", "V6"]);
+        assert_eq!(
+            names,
+            [
+                "V1", "V2", "V3", "V4", "V5", "V6", "V7", "E1", "E2", "E3", "E4", "E5", "E6", "E7",
+                "E8", "E9", "E10", "E11",
+            ],
+        );
     }
 
     #[test]
@@ -376,9 +427,17 @@ mod tests {
                 .to_string()
                 .contains("duplicate")
         );
-        let error = digest(&["a/b", "a-", "a"]).unwrap_err();
-        assert!(error.to_string().contains("directory prefix"));
-        assert!(digest(&["A", "a", "a-", "ab"]).is_ok());
+        for child in ["a/b", "a/b/c"] {
+            assert_eq!(
+                digest(&[child, "a.b", "a-/x", "a"]).unwrap_err(),
+                ChecksumError::DirectoryPrefix {
+                    parent: "a".into(),
+                    child: child.into(),
+                },
+            );
+        }
+        assert!(digest(&["a", "a.b", "a-/x", "A", "ab"]).is_ok());
+        assert!(digest(&["C:foo", "C:", ".Git", "a/.GIT/b"]).is_ok());
     }
 
     #[test]

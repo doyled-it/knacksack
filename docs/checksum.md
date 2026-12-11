@@ -179,6 +179,154 @@ vectors.
 }
 ```
 
+### V7
+
+V7 distinguishes whole-path byte order from segment-wise order. Its byte order
+is `a-`, `a.txt`, `a/b`, `a0`. The 300-byte payload also exercises a content
+length larger than one byte.
+
+```checksum-vector
+{
+  "name": "V7",
+  "domain": "tree",
+  "checksum": "sha256:bba31d8e2ca0935a1b31ca71d08e00559db59d16cd5c407478fc413fec0d7e91",
+  "entries": [
+    {"path": "a/b", "kind": "f", "bytes_hex": "78"},
+    {"path": "a-", "kind": "x", "bytes_hex": "79"},
+    {"path": "a.txt", "kind": "l", "bytes_hex": "612f62"},
+    {"path": "a0", "kind": "f", "bytes_hex": "414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141"}
+  ]
+}
+```
+
+### Rejection vectors
+
+A vector with `expect_error` gives the required error kind.
+
+```checksum-vector
+{
+  "name": "E1",
+  "domain": "tree",
+  "expect_error": "EmptyPath",
+  "entries": [
+    {"path": "", "kind": "f", "bytes_hex": ""}
+  ]
+}
+```
+
+```checksum-vector
+{
+  "name": "E2",
+  "domain": "tree",
+  "expect_error": "AbsolutePath",
+  "entries": [
+    {"path": "/a", "kind": "f", "bytes_hex": ""}
+  ]
+}
+```
+
+```checksum-vector
+{
+  "name": "E3",
+  "domain": "tree",
+  "expect_error": "DotSegment",
+  "entries": [
+    {"path": "a/./b", "kind": "f", "bytes_hex": ""}
+  ]
+}
+```
+
+```checksum-vector
+{
+  "name": "E4",
+  "domain": "tree",
+  "expect_error": "DotDotSegment",
+  "entries": [
+    {"path": "a/../b", "kind": "f", "bytes_hex": ""}
+  ]
+}
+```
+
+```checksum-vector
+{
+  "name": "E5",
+  "domain": "tree",
+  "expect_error": "EmptySegment",
+  "entries": [
+    {"path": "a//b", "kind": "f", "bytes_hex": ""}
+  ]
+}
+```
+
+```checksum-vector
+{
+  "name": "E6",
+  "domain": "tree",
+  "expect_error": "Backslash",
+  "entries": [
+    {"path": "a\\b", "kind": "f", "bytes_hex": ""}
+  ]
+}
+```
+
+```checksum-vector
+{
+  "name": "E7",
+  "domain": "tree",
+  "expect_error": "GitSegment",
+  "entries": [
+    {"path": "a/.git/b", "kind": "f", "bytes_hex": ""}
+  ]
+}
+```
+
+```checksum-vector
+{
+  "name": "E8",
+  "domain": "tree",
+  "expect_error": "Nul",
+  "entries": [
+    {"path": "a\u0000b", "kind": "f", "bytes_hex": ""}
+  ]
+}
+```
+
+```checksum-vector
+{
+  "name": "E9",
+  "domain": "tree",
+  "expect_error": "DuplicatePath",
+  "entries": [
+    {"path": "a", "kind": "f", "bytes_hex": ""},
+    {"path": "a", "kind": "f", "bytes_hex": ""}
+  ]
+}
+```
+
+```checksum-vector
+{
+  "name": "E10",
+  "domain": "tree",
+  "expect_error": "DirectoryPrefix",
+  "entries": [
+    {"path": "a", "kind": "f", "bytes_hex": ""},
+    {"path": "a/b", "kind": "f", "bytes_hex": ""}
+  ]
+}
+```
+
+```checksum-vector
+{
+  "name": "E11",
+  "domain": "tree",
+  "expect_error": "DirectoryPrefix",
+  "entries": [
+    {"path": "a", "kind": "f", "bytes_hex": ""},
+    {"path": "a/b/c", "kind": "f", "bytes_hex": ""}
+  ]
+}
+```
+
 ## TypeScript sketch
 
 This Node.js sketch assumes the entries have passed the validity rules above.
