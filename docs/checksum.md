@@ -35,7 +35,7 @@ only in case can appear in the checksum input.
 The directory reader is for test fixtures and local path dependencies. It skips
 `.git` entries at any depth, reports non-UTF-8 names as errors and uses the link
 target bytes reported by the filesystem API without following the link. On
-Unix, a regular file is executable if any execute bit is set. On Windows, a
+Unix, a regular file is executable if its owner execute bit (`0o100`) is set. On Windows, a
 regular file is always a File. Git's recorded modes govern commit checksums on
 every platform.
 

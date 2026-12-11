@@ -237,7 +237,7 @@ fn file_kind(entry: &fs::DirEntry) -> io::Result<EntryKind> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        if entry.metadata()?.permissions().mode() & 0o111 != 0 {
+        if entry.metadata()?.permissions().mode() & 0o100 != 0 {
             return Ok(EntryKind::Executable);
         }
     }
@@ -423,14 +423,16 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn reads_execute_bits_and_dangling_symlink_targets_verbatim() {
+    fn reads_owner_execute_bit_and_dangling_symlink_targets_verbatim() {
         use std::os::unix::fs::{PermissionsExt, symlink};
 
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
-        let run = root.join("run");
-        fs::write(&run, b"run").unwrap();
-        fs::set_permissions(&run, fs::Permissions::from_mode(0o641)).unwrap();
+        for (name, mode) in [("run", 0o744), ("other", 0o641), ("group", 0o610)] {
+            let path = root.join(name);
+            fs::write(&path, name.as_bytes()).unwrap();
+            fs::set_permissions(&path, fs::Permissions::from_mode(mode)).unwrap();
+        }
         symlink("../missing", root.join("link")).unwrap();
 
         let mut entries = entries_from_dir(root).unwrap();
@@ -438,7 +440,9 @@ mod tests {
         assert_eq!(
             entries,
             [
+                entry("group", EntryKind::File, b"group"),
                 entry("link", EntryKind::Symlink, b"../missing"),
+                entry("other", EntryKind::File, b"other"),
                 entry("run", EntryKind::Executable, b"run"),
             ],
         );
