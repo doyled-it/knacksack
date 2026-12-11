@@ -54,7 +54,7 @@ Project scope, three variants, each in its own fresh scratch HOME (`proof/a1-cla
 - B. A, then one `claude plugin marketplace add <dir> --scope project` (it prints `Successfully added marketplace: ks-proof (declared in project settings)`). Result: skill, command, agent, SessionStart hook and MCP server all load in the project.
 - C. The marketplace is declared in user settings and the project settings only hold `enabledPlugins`. Result: everything loads in the project, and a session in an unrelated directory loads nothing. This needs no agent command.
 
-An earlier version of this proof ran the project check in the same scratch HOME as the user-scope check and reported a pass for A. The user-scope run had left the marketplace registered. The reviewer caught this, and the project checks now start from a fresh HOME each.
+An earlier version of this proof ran the project check in the same scratch HOME as the user-scope check and reported a pass for A. The user-scope run had left the marketplace registered. An independent review caught this, and the project checks now start from a fresh HOME each.
 
 Consequence for the design: for Claude project scope, knacksack must register the generated marketplace in user settings (variant C, then project `enabledPlugins`) or run `claude plugin marketplace add --scope project` once per generated marketplace (variant B). Writing only `.claude/settings.json` in the project is not enough for an unattended run.
 
@@ -95,7 +95,7 @@ From a generated marketplace installed with `codex plugin add`:
 
 Three things the Codex adapter must handle:
 
-1. A second manifest. Codex reads `.codex-plugin/plugin.json` (`"skills": "./skills/"`, `"hooks": "./hooks/hooks.json"`, `"mcpServers": "./.codex-mcp.json"`). Codex does not expand `${CLAUDE_PLUGIN_ROOT}` or `${PLUGIN_ROOT}` in MCP `args` and sets neither variable (step 4d' records the literal text a probe server received), and runs a plugin MCP server with cwd `~/.codex` unless told otherwise. The working Codex MCP file is `{"command": "python3", "cwd": ".", "args": ["./bin/proof-mcp.py"]}`: `cwd: "."` means the plugin root. Codex's own checks require a stdio `command` that is a bare name or a contained `./` path. Hook commands do get `${PLUGIN_ROOT}` substituted as text, so the shared `hooks.json` form `"${CLAUDE_PLUGIN_ROOT:-${PLUGIN_ROOT}}/bin/x"` works on both.
+1. A second manifest. Codex reads `.codex-plugin/plugin.json` (`"skills": "./skills/"`, `"hooks": "./hooks/hooks.json"`, `"mcpServers": "./.codex-mcp.json"`). Codex does not expand `${CLAUDE_PLUGIN_ROOT}` or `${PLUGIN_ROOT}` in MCP `args` and sets neither variable (step 4d' records the literal text a probe server received), and runs a plugin MCP server with cwd `~/.codex` unless told otherwise. The working Codex MCP file is `{"command": "python3", "cwd": ".", "args": ["./bin/proof-mcp.py"]}`: `cwd: "."` means the plugin root./` path. Hook commands do get `${PLUGIN_ROOT}` substituted as text, so the shared `hooks.json` form `"${CLAUDE_PLUGIN_ROOT:-${PLUGIN_ROOT}}/bin/x"` works on both.
 2. `codex plugin add` after any change (section 3).
 3. Hook trust, next.
 
@@ -106,12 +106,12 @@ A hook from an installed plugin starts with `trustStatus: "untrusted"` and does 
 ```toml
 [hooks.state."proofkit@ks-proof:hooks/hooks.json:session_start:0:0"]
 trusted_hash = "sha256:5b10d3a3d65481ad63115d3e24eb94945eb17f4c99b713e095104195f8cc86b6"
-trusted_content_hash = "sha256:de0d980c0fff025ae8d48524ac0e30777bf045489879b4fcdf1bc10136574821"
+trusted_content_hash = "sha256:bf19a2fb74aff1ee8eb0833594b5e2beed89d6f057a84203d5296684845d1494"
 ```
 
 - Key: `<plugin>@<marketplace>:<hooks file path in the plugin>:<event in snake_case>:<group index>:<hook index>`.
-- `currentHash` is two values joined by `/`: `sha256:A/sha256:B`. Write A as `trusted_hash` and B as `trusted_content_hash`. Writing the whole joined string as `trusted_hash` alone left the status at `modified`.
-- A differed per hook (two hooks, two values). B was the same for both hooks and differed between scratch HOMEs for the same fixture, so it depends on the install path or content. Changing any cached file of the plugin turned both hooks to `modified` (step 4e). The entry must then be rewritten. The hash values in the example above are from one run and will not match another.
+- `currentHash` is two values joined by `/`: `sha256:A/sha256:B`. Write A as `trusted_hash` and B as `trusted_content_hash`. Writing the whole joined string as `trusted_hash` alone left the status at `modified` (seen once during exploration, not scripted).
+- A differed per hook (two hooks, two values). B was the same for both hooks and was identical across scratch HOMEs for the same fixture, so it follows the plugin content, not the install path. Changing any cached file of the plugin turned both hooks to `modified` (step 4e). The entry must then be rewritten. The example values are from the proof fixture. Hash values were read from `hooks/list`, never computed by us.
 - We did not derive the hash. The adapter should read `currentHash` from `hooks/list` after `plugin add` and write it only after the user approves that hook in ks, keyed to the checksum of the executable parts. Remove the `hooks.state` entries on uninstall. `codex --dangerously-bypass-hook-trust` exists and is not suitable.
 - Why `hooks/list` and not a file edit alone: the hash depends on the installed cache copy, so it is only known after `plugin add`.
 
@@ -142,14 +142,14 @@ Under the scratch HOME, 20 runs after one cold run (`proof/timing.sh`):
 
 | command | cold | median | p90 | max |
 |---|---|---|---|---|
-| `claude plugin list --json`, empty | 525 ms | 589 ms | 815 ms | 1512 ms |
-| `codex plugin list --json`, empty | 39 ms | 26 ms | 29 ms | 34 ms |
-| `claude plugin list --json`, plugin enabled | 550 ms | 658 ms | 907 ms | 1345 ms |
-| `codex plugin list --json`, plugin installed | 26 ms | 25 ms | 33 ms | 55 ms |
-| `claude plugin list --json --available` | 2594 ms | 962 ms | 1553 ms | 2010 ms |
-| `codex plugin list --json --available` | 53 ms | 50 ms | 79 ms | 107 ms |
+| `claude plugin list --json`, empty | 1153 ms | 1125 ms | 1808 ms | 2397 ms |
+| `codex plugin list --json`, empty | 59 ms | 45 ms | 65 ms | 75 ms |
+| `claude plugin list --json`, after one session loaded the plugin from settings | 575 ms | 555 ms | 930 ms | 1109 ms |
+| `codex plugin list --json`, plugin installed | 21 ms | 21 ms | 22 ms | 23 ms |
+| `claude plugin list --json --available` | 1815 ms | 791 ms | 1344 ms | 1681 ms |
+| `codex plugin list --json --available` | 29 ms | 31 ms | 52 ms | 61 ms |
 
-Other runs on the same machine gave a Claude median of 0.6 to 1.4 s and a Codex median of 25 to 120 ms. A no-op sync that asks both agents costs about 0.6 to 1.4 s, nearly all Claude. Codex's list call never hung in these runs, so the design's concern about Codex hanging was not reproduced in a scratch HOME with a plugin installed. Claude's list also did not require the plugin to be registered by `plugin install`: settings-enabled plugins appear.
+Other runs on the same machine gave a Claude median of 0.55 to 1.4 s and a Codex median of 21 to 120 ms. A no-op sync that asks both agents costs about 0.6 to 1.4 s, nearly all Claude. Codex's list call never hung in these runs, so the design's concern about Codex hanging was not reproduced in a scratch HOME with a plugin installed.
 
 ## Caveats
 

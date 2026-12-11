@@ -43,6 +43,7 @@ cat > "$SCRATCH/.claude/settings.json" <<J
 J
 agent codex plugin marketplace add "$M" >/dev/null 2>&1
 agent codex plugin add proofkit@ks-proof >/dev/null 2>&1
+claude_probe "$SCRATCH/work" | grep "^plugins"   # one session, so Claude has registered the plugin; list --json shows it only after this
 time_cmd "claude plugin list --json" claude plugin list --json
 time_cmd "codex plugin list --json" codex plugin list --json
 time_cmd "claude plugin list --json --available" claude plugin list --json --available
