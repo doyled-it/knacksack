@@ -216,6 +216,69 @@ impl CacheRepo {
         Ok(())
     }
 
+    /// Read a repository-relative blob from a cached commit, with a size limit.
+    pub fn read_blob(
+        &self,
+        commit: &Commit,
+        path: &str,
+        max_bytes: u64,
+    ) -> Result<Option<Vec<u8>>, GitError> {
+        if path.is_empty()
+            || path.starts_with(['/', '-'])
+            || path.contains("..")
+            || path.chars().any(char::is_control)
+        {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "expected a relative Git blob path without parent traversal or control characters",
+            )
+            .into());
+        }
+
+        let expression = format!("{commit}:{path}");
+        let size = match self.git.run(
+            Some(&self.path),
+            &["cat-file", "-s", "--", &expression],
+            false,
+        ) {
+            Ok(size) => size,
+            Err(error @ GitError::CommandFailed(_)) => {
+                // An unreadable commit or object must not trigger a fallback to another file.
+                let pathspec = format!(":(top,literal){path}");
+                let entries = self.git.run(
+                    Some(&self.path),
+                    &["ls-tree", "-z", commit.as_str(), "--", &pathspec],
+                    false,
+                )?;
+                return if entries.is_empty() {
+                    Ok(None)
+                } else {
+                    Err(error)
+                };
+            }
+            Err(error) => return Err(error),
+        };
+        let size = text(&size)?
+            .trim()
+            .parse::<u64>()
+            .map_err(|_| GitError::InvalidOutput("expected a Git object size"))?;
+        if size > max_bytes {
+            return Err(GitError::OutputLimit("blob"));
+        }
+
+        let blob = self.git.run(
+            Some(&self.path),
+            &["cat-file", "blob", "--", &expression],
+            false,
+        )?;
+        if blob.len() as u64 != size {
+            return Err(GitError::InvalidOutput(
+                "Git blob did not match its reported size",
+            ));
+        }
+        Ok(Some(blob))
+    }
+
     fn mismatch(commit: &Commit, actual: Option<String>) -> GitError {
         GitError::CommitMismatch {
             expected: commit.to_string(),
