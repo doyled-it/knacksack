@@ -1,0 +1,48 @@
+# knacksack
+
+A package manager for agent skills and plugins, written in Rust. Two binaries ship from one crate: `knacksack` and the short `ks`. Licence AGPL-3.0-or-later.
+
+## Build, test, lint
+
+Run these from the repository root. All three must pass before a review or a pull request.
+
+```sh
+cargo fmt --all --check
+cargo clippy --workspace --all-targets --locked -- -D warnings
+cargo test --workspace --locked
+```
+
+- Stable Rust only (`rust-toolchain.toml`). `Cargo.lock` is committed; always pass `--locked`.
+- Run the CLI with `cargo run -q --bin ks -- <args>` (or `--bin knacksack`).
+- Tests never touch the real home directory or a real agent. Anything that runs an agent CLI runs under a scratch `HOME`.
+
+## Layout
+
+- `crates/knacksack`: the package. `src/lib.rs` has `run(args) -> ExitCode`; `src/bin/ks.rs` and `src/bin/knacksack.rs` only call it.
+- `src/cli.rs`: the clap command tree (design 8.2) and global flags.
+- `src/commands/`: one function per command. A command not built yet calls `not_implemented` and exits 3.
+- `src/output/`: `colour`, `width`, `theme`, `status`, `diagnostic`, `json`. Every line a person or script sees goes through here.
+- `tests/`: assert_cmd integration tests, run with `env_clear` so the host environment cannot leak in.
+
+## Output and error style
+
+- Data goes to stdout, messages to stderr. `--json` prints one JSON document to stdout and no status lines; a failure prints `{"status":"error","error":{...}}` on stdout and the human diagnostic on stderr.
+- Status line: bold green verb, count and noun, dim time ("Resolved 14 packages in 38ms"). Hidden by `--quiet` and `--json`.
+- Diagnostic: `error: <headline>`, indented `cause:` lines, `help:` lines last with the exact command that fixes it. Errors are shown even with `--quiet`.
+- Colour is decided once per stream: `--color`, then non-empty `NO_COLOR` (off), then `FORCE_COLOR` or `CLICOLOR_FORCE` (on), then terminal and `TERM` not `dumb`. 16 ANSI colours only, always paired with a word. No emoji, no unicode symbols.
+- Width: `COLUMNS`, else the terminal size, else 80; wrapping is capped at 100 columns.
+- Exit codes: 0 ok, 1 failure, 2 usage, 3 not implemented yet, 4 `--locked` would change the lock.
+- Check the real output with `ks __style-demo` (hidden command, kept as the style conformance check).
+- Add flags to a command in the issue that builds it; the global flags are `-g/--global`, `-q`, `-v`, `--json`, `--locked`, `--color`.
+
+## Working conventions
+
+- Test first: write a failing test, then the code. Renderers take a `Theme` and a writer so tests assert exact strings.
+- Conventional Commits. Work on a feature branch and open a pull request to `main`; never push to `main`.
+- Design notes and plans live in the gitignored `docs/superpowers/` folder and are never committed.
+- Prose and comments: plain sentences, no em dashes, no emoji.
+- Dependencies: add only what the issue needs, in `[workspace.dependencies]`.
+
+## CI
+
+`.github/workflows/ci.yml` runs fmt, clippy and tests on six runners. Required checks for branch protection (set by the maintainer): `test (macos-arm64)`, `test (macos-x86_64)`, `test (linux-x86_64)`, `test (linux-arm64)`, `test (windows-x86_64)`, `test (windows-arm64)`. Actions are pinned by commit SHA.
