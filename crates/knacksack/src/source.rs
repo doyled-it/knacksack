@@ -338,9 +338,9 @@ mod tests {
                 "git+https://codeberg.org/Group/Repo",
             ),
             (
-                "git@GITLAB.MITRE.ORG:Group/Repo.git/",
+                "git@GIT.EXAMPLE.ORG:Group/Repo.git/",
                 None,
-                "git+ssh://gitlab.mitre.org/Group/Repo",
+                "git+ssh://git.example.org/Group/Repo",
             ),
             (
                 "ssh://user@Private.Example:2200/Group/Repo.git",
