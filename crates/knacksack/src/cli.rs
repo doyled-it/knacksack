@@ -1,5 +1,16 @@
 use clap::{ArgAction, ArgGroup, CommandFactory, Parser, Subcommand, ValueEnum, error::ErrorKind};
 
+use crate::output::colour::ColorChoice;
+
+pub struct Globals {
+    pub quiet: bool,
+    pub verbose: u8,
+    pub json: bool,
+    pub locked: bool,
+    pub global: bool,
+    pub color: ColorChoice,
+}
+
 #[derive(Parser)]
 #[command(version, propagate_version = true, disable_version_flag = true)]
 pub(crate) struct Cli {
@@ -36,6 +47,17 @@ pub(crate) struct Cli {
 }
 
 impl Cli {
+    pub(crate) fn globals(&self) -> Globals {
+        Globals {
+            quiet: self.quiet,
+            verbose: self.verbose,
+            json: self.json,
+            locked: self.locked,
+            global: self.global,
+            color: self.color,
+        }
+    }
+
     pub(crate) fn validate(self) -> Result<Self, clap::Error> {
         // Clap checks conflicts at each command level before propagating global values.
         if self.quiet && self.verbose > 0 {
@@ -46,13 +68,6 @@ impl Cli {
         }
         Ok(self)
     }
-}
-
-#[derive(Clone, Copy, ValueEnum)]
-pub(crate) enum ColorChoice {
-    Auto,
-    Always,
-    Never,
 }
 
 #[derive(Subcommand)]

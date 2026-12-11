@@ -1,7 +1,7 @@
-use crate::ExitCode;
 use crate::cli::{CacheCommand, Command, MarketplaceCommand, SelfCommand};
+use crate::{ExitCode, Globals};
 
-pub(crate) fn dispatch(command: Command) -> ExitCode {
+pub(crate) fn dispatch(command: Command, _globals: &Globals) -> ExitCode {
     match command {
         Command::Init => not_implemented("init"),
         Command::Add { .. } => not_implemented("add"),

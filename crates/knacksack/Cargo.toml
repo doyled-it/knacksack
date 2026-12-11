@@ -6,7 +6,11 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
+anstream.workspace = true
+anstyle.workspace = true
 clap.workspace = true
+terminal_size.workspace = true
+unicode-width.workspace = true
 
 [dev-dependencies]
 assert_cmd.workspace = true
