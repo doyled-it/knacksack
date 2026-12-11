@@ -245,3 +245,216 @@ fn file_kind(entry: &fs::DirEntry) -> io::Result<EntryKind> {
     let _ = entry;
     Ok(EntryKind::File)
 }
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+    use std::path::Path;
+
+    use serde::Deserialize;
+
+    use super::*;
+    use crate::ExitCode;
+    use crate::output::diagnostic::Diagnostic;
+
+    #[derive(Deserialize)]
+    struct Vector {
+        name: String,
+        domain: String,
+        checksum: String,
+        entries: Vec<VectorEntry>,
+    }
+
+    #[derive(Deserialize)]
+    struct VectorEntry {
+        path: String,
+        kind: String,
+        bytes_hex: String,
+    }
+
+    fn entry(path: &str, kind: EntryKind, bytes: &[u8]) -> Entry {
+        Entry {
+            path: path.into(),
+            kind,
+            bytes: bytes.into(),
+        }
+    }
+
+    #[test]
+    fn matches_public_vectors() {
+        let doc = fs::read_to_string(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/checksum.md"),
+        )
+        .unwrap();
+        let mut names = Vec::new();
+        for block in doc.split("```checksum-vector").skip(1) {
+            let (json, _) = block.split_once("```").expect("unclosed checksum vector");
+            let vector: Vector = serde_json::from_str(json).unwrap();
+            let domain = match vector.domain.as_str() {
+                "tree" => Domain::Tree,
+                "exec" => Domain::Exec,
+                other => panic!("unknown domain {other}"),
+            };
+            let entries: Vec<_> = vector
+                .entries
+                .iter()
+                .map(|input| {
+                    let kind = match input.kind.as_str() {
+                        "f" => EntryKind::File,
+                        "x" => EntryKind::Executable,
+                        "l" => EntryKind::Symlink,
+                        other => panic!("unknown kind {other}"),
+                    };
+                    assert_eq!(input.bytes_hex.len() % 2, 0);
+                    let bytes: Vec<_> = (0..input.bytes_hex.len())
+                        .step_by(2)
+                        .map(|i| u8::from_str_radix(&input.bytes_hex[i..i + 2], 16).unwrap())
+                        .collect();
+                    entry(&input.path, kind, &bytes)
+                })
+                .collect();
+            assert_eq!(
+                checksum(domain, &entries).unwrap().to_string(),
+                vector.checksum,
+                "{}",
+                vector.name,
+            );
+            names.push(vector.name);
+        }
+        assert_eq!(names, ["V1", "V2", "V3", "V4", "V5", "V6"]);
+    }
+
+    #[test]
+    fn checksum_ignores_input_order() {
+        let mut entries = [
+            entry("a", EntryKind::File, b"one"),
+            entry("b", EntryKind::Executable, b"two"),
+            entry("z", EntryKind::Symlink, b"a"),
+        ];
+        let expected = checksum(Domain::Tree, &entries).unwrap();
+        entries.rotate_left(1);
+        entries.swap(1, 2);
+        assert_eq!(checksum(Domain::Tree, &entries).unwrap(), expected);
+    }
+
+    #[test]
+    fn rejects_invalid_paths_and_reports_the_cause() {
+        for (path, reason) in [
+            ("", "empty path"),
+            ("/a", "absolute path"),
+            ("C:/a", "absolute path"),
+            (".", "'.' segment"),
+            ("a/../b", "'..' segment"),
+            ("a//b", "empty segment"),
+            ("a/", "empty segment"),
+            ("a\\b", "backslash"),
+            (".git", "'.git' segment"),
+            ("a/.git/b", "'.git' segment"),
+            ("a\0b", "NUL"),
+        ] {
+            let error = checksum(Domain::Tree, &[entry(path, EntryKind::File, b"")]).unwrap_err();
+            let message = error.to_string();
+            assert!(message.contains(reason), "{path:?}: {message}");
+            let diagnostic = Diagnostic::from(error);
+            assert_eq!(diagnostic.code, ExitCode::Failure);
+            assert_eq!(diagnostic.causes, [message]);
+        }
+    }
+
+    #[test]
+    fn rejects_duplicate_paths_and_directory_prefixes() {
+        let digest = |paths: &[&str]| {
+            let entries: Vec<_> = paths
+                .iter()
+                .map(|path| entry(path, EntryKind::File, b""))
+                .collect();
+            checksum(Domain::Tree, &entries)
+        };
+        assert!(
+            digest(&["a", "a"])
+                .unwrap_err()
+                .to_string()
+                .contains("duplicate")
+        );
+        let error = digest(&["a/b", "a-", "a"]).unwrap_err();
+        assert!(error.to_string().contains("directory prefix"));
+        assert!(digest(&["A", "a", "a-", "ab"]).is_ok());
+    }
+
+    #[test]
+    fn checksum_string_round_trips_through_serde() {
+        let digest = checksum(Domain::Tree, &[]).unwrap();
+        let string = digest.to_string();
+        assert_eq!(string.parse::<Checksum>().unwrap(), digest);
+        let json = serde_json::to_string(&digest).unwrap();
+        assert_eq!(json, format!("\"{string}\""));
+        assert_eq!(serde_json::from_str::<Checksum>(&json).unwrap(), digest);
+        for invalid in [
+            string.to_uppercase(),
+            format!("sha256:{}", "A".repeat(64)),
+            format!("sha256:{}", "g".repeat(64)),
+            string[..string.len() - 1].to_owned(),
+            format!("{string}0"),
+            string["sha256:".len()..].to_owned(),
+        ] {
+            assert!(invalid.parse::<Checksum>().is_err(), "{invalid}");
+            let json = serde_json::to_string(&invalid).unwrap();
+            assert!(
+                serde_json::from_str::<Checksum>(&json).is_err(),
+                "{invalid}"
+            );
+        }
+    }
+
+    #[test]
+    fn reads_directory_files_and_skips_git_metadata_and_empty_dirs() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        fs::create_dir_all(root.join("sub/.git")).unwrap();
+        fs::create_dir(root.join("empty")).unwrap();
+        fs::write(root.join("sub/.git/config"), b"ignore").unwrap();
+        fs::write(root.join(".git"), b"gitdir: elsewhere").unwrap();
+        fs::write(root.join("sub/file"), b"data\r\n").unwrap();
+        assert_eq!(
+            entries_from_dir(root).unwrap(),
+            [entry("sub/file", EntryKind::File, b"data\r\n")],
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn reads_execute_bits_and_dangling_symlink_targets_verbatim() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let run = root.join("run");
+        fs::write(&run, b"run").unwrap();
+        fs::set_permissions(&run, fs::Permissions::from_mode(0o641)).unwrap();
+        symlink("../missing", root.join("link")).unwrap();
+
+        let mut entries = entries_from_dir(root).unwrap();
+        entries.sort_unstable_by(|a, b| a.path.cmp(&b.path));
+        assert_eq!(
+            entries,
+            [
+                entry("link", EntryKind::Symlink, b"../missing"),
+                entry("run", EntryKind::Executable, b"run"),
+            ],
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn rejects_directory_entries_with_non_utf8_names() {
+        use std::ffi::OsStr;
+        use std::os::unix::ffi::OsStrExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join(OsStr::from_bytes(b"bad\xff")), []).unwrap();
+        assert_eq!(
+            entries_from_dir(dir.path()).unwrap_err().kind(),
+            std::io::ErrorKind::InvalidData,
+        );
+    }
+}
