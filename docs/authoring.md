@@ -78,12 +78,15 @@ Run `ks check` from the root of the skill, plugin, or marketplace. It checks
 hook or MCP powers table has a corresponding component. Declare powers in
 `[hooks.<event>]` and `[mcp.<server>]`. Undeclared powers trigger a warning.
 
-Codex ignores a plugin's `agents/` directory. If the plugin is intended
-only for Claude, set `agents = ["claude"]` in its `[package]` table.
+Both agents are targets by default. Use `agents` at the top level or in
+`[package]` to narrow the targets. Codex ignores a plugin's `agents/`
+directory. For a Claude-only plugin, set `agents = ["claude"]` in `[package]`.
 
 From the marketplace root, `ks check` verifies the listed plugin paths and
-compares the generated files with what the build would write. Run
-`ks check` from each plugin folder to validate its components.
+compares the generated files with what the build would write. For checks
+beyond that comparison, run `ks check` from each plugin folder. It validates
+the plugin's components and compares the name and version in each
+`plugin.json` with `ks.toml`.
 Run `ks marketplace build` to refresh stale files. For a build-only check
 in CI, run `ks marketplace build --check` to compare without writing.
 

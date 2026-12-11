@@ -7,7 +7,7 @@ use std::{
 
 use serde_json::{Map, Value};
 
-use super::{invalid, json_object, optional};
+use super::{file_error, invalid, json_object, optional};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Generation {
@@ -82,19 +82,20 @@ impl GeneratedFile {
         Ok(self.generation)
     }
 
-    pub(super) fn create(&self) -> io::Result<()> {
-        fs::File::create_new(&self.path)?.write_all(&self.bytes)
+    pub(super) fn bytes(&self) -> &[u8] {
+        &self.bytes
     }
 }
 
 fn read_destination(path: &Path) -> io::Result<Option<Vec<u8>>> {
-    let Some(metadata) = optional(fs::symlink_metadata(path))? else {
+    let with_path = |error: io::Error| file_error(path, error.kind(), error);
+    let Some(metadata) = optional(fs::symlink_metadata(path)).map_err(with_path)? else {
         return Ok(None);
     };
     if !metadata.is_file() {
         return Err(invalid(path, "expected a regular output file"));
     }
-    fs::read(path).map(Some)
+    fs::read(path).map(Some).map_err(with_path)
 }
 
 fn write_file(path: &Path, bytes: &[u8]) -> io::Result<()> {

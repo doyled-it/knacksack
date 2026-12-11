@@ -155,6 +155,11 @@ fn global_options_work_after_subcommands() {
 
 #[test]
 fn new_requires_exactly_one_kind() {
+    isolated(cargo_bin_cmd!("ks"))
+        .args(["new", "--help"])
+        .assert()
+        .success()
+        .stdout(contains("<--skill|--plugin|--marketplace> [NAME]"));
     for args in [&["new"][..], &["new", "--skill", "--plugin"]] {
         isolated(cargo_bin_cmd!("ks")).args(args).assert().code(2);
     }

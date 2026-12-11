@@ -11,7 +11,10 @@ pub(crate) mod scaffold;
 pub use detect::{Components, Kind, Skill, detect, read_skill, scan_components};
 pub use generated::{GeneratedFile, Generation};
 
-use std::{fs, io, path::Path};
+use std::{
+    fmt, fs, io,
+    path::{Path, PathBuf},
+};
 
 use crate::manifest::Package;
 use serde_json::{Map, Value, json};
@@ -44,11 +47,46 @@ fn optional<T>(result: io::Result<T>) -> io::Result<Option<T>> {
     }
 }
 
-fn invalid(path: &Path, reason: impl std::fmt::Display) -> io::Error {
+#[derive(Debug)]
+struct FileError {
+    path: PathBuf,
+    reason: String,
+}
+
+impl fmt::Display for FileError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}: {}", self.path.display(), self.reason)
+    }
+}
+
+impl std::error::Error for FileError {}
+
+fn file_error(path: &Path, kind: io::ErrorKind, reason: impl fmt::Display) -> io::Error {
     io::Error::new(
-        io::ErrorKind::InvalidData,
-        format!("{}: {reason}", path.display()),
+        kind,
+        FileError {
+            path: path.to_owned(),
+            reason: reason.to_string(),
+        },
     )
+}
+
+fn invalid(path: &Path, reason: impl fmt::Display) -> io::Error {
+    file_error(path, io::ErrorKind::InvalidData, reason)
+}
+
+fn relative_error(root: &Path, error: &io::Error) -> String {
+    if let Some(file) = error
+        .get_ref()
+        .and_then(|error| error.downcast_ref::<FileError>())
+    {
+        let path = build::relative_path(root, &file.path);
+        if path.is_empty() {
+            return file.reason.clone();
+        }
+        return format!("{path}: {}", file.reason);
+    }
+    error.to_string()
 }
 
 fn json_object(path: &Path, bytes: &[u8]) -> io::Result<Map<String, Value>> {
@@ -56,7 +94,8 @@ fn json_object(path: &Path, bytes: &[u8]) -> io::Result<Map<String, Value>> {
 }
 
 fn read_object(path: &Path) -> io::Result<Option<Map<String, Value>>> {
-    optional(fs::read(path))?
+    optional(fs::read(path))
+        .map_err(|error| file_error(path, error.kind(), error))?
         .map(|bytes| json_object(path, &bytes))
         .transpose()
 }
