@@ -1,6 +1,6 @@
 # knacksack design
 
-Date: 2026-12-11. Owner: Michael Doyle, with Guido and Scot as co-developers.
+Date: 2026-12-11. Owner: Michael Doyle, with two co-developers.
 
 Status: approved by Michael on 2026-12-11 (registry may slip to v1.1 behind a fixed index format). Lives in docs/superpowers/specs/, gitignored, never committed.
 
@@ -24,7 +24,7 @@ Michael's bar is how uv and cargo feel. In his words: fast, the CLI can easily m
 
 ## 2. Who it is for
 
-Public from day one. Anyone who uses Claude Code or Codex and installs skills or plugins from more than one place, and anyone who writes and ships them. The first real users are Michael, Guido and Scot and the doyled-it marketplace, which knacksack should be able to manage end to end by the first release.
+Public from day one. Anyone who uses Claude Code or Codex and installs skills or plugins from more than one place, and anyone who writes and ships them. The first real users are the three developers and the doyled-it marketplace, which knacksack should be able to manage end to end by the first release.
 
 ## 3. Goals
 
@@ -142,7 +142,7 @@ Housekeeping: `ks self update`, `ks cache clean`, `ks completions <shell>`.
 
 ### 8.9 Hosts and credentials (my call)
 
-- Installing works from any git host, public or private, using the system's git credentials (SSH keys, credential helpers). MITRE GitLab users install from it like anyone else.
+- Installing works from any git host, public or private, using the system's git credentials (SSH keys, credential helpers). Users of self-hosted GitLab install from it like anyone else.
 - `ks release` supports GitHub and GitLab releases.
 - Registry publishing is GitHub-only in v1, because trusted publishing and GitHub sign-in are how the registry proves ownership and a public registry cannot reach private hosts. A GitLab.com path can follow.
 
@@ -153,7 +153,7 @@ Housekeeping: `ks self update`, `ks cache clean`, `ks completions <shell>`.
 - Ask only when something changes. An update that adds or changes a hook or MCP server asks again and shows the difference ("now also runs X before every tool call"). An update that changes only skills or text does not ask. This keeps prompts rare, so people read them instead of pressing yes out of habit.
 - Declared and enforced powers (Michael's decision). A package declares what its hooks and MCP servers may do in `ks.toml`, per hook or server: files it may read and write (`fs.read`, `fs.write`, as paths with `~` and project-relative forms), hosts it may reach (`net`), environment variables it may see (`env`), and programs it may start (`exec`).
 - Every prompt, `ks info` and `ks why` turn the declaration into plain lines a person can judge without reading code, for example: "superpowers 7.0.2: 14 skills. 1 hook, runs when a session starts: reads files in this project, reads ~/.claude/projects, talks to no servers, writes nothing, sees no secrets." Anything undeclared is shown in red as "can read and write anything and talk to any server".
-- knacksack makes the declaration true. In its generated copy of each plugin it rewrites every hook and stdio MCP server command to run through `knacksack exec`, which starts the original command inside the operating system's sandbox (Seatbelt on macOS; bubblewrap or Landlock on Linux) with only the declared paths, and routes network traffic through a local proxy that allows only the declared hosts (the pattern our cui-harnesses launchers use). On Windows the summary says "declared, not enforced on Windows" until a sandbox is added there.
+- knacksack makes the declaration true. In its generated copy of each plugin it rewrites every hook and stdio MCP server command to run through `knacksack exec`, which starts the original command inside the operating system's sandbox (Seatbelt on macOS; bubblewrap or Landlock on Linux) with only the declared paths, and routes network traffic through a local proxy that allows only the declared hosts (a pattern already proven in launchers we maintain). On Windows the summary says "declared, not enforced on Windows" until a sandbox is added there.
 - A remote (URL) MCP server is reached by the agent itself, so knacksack can only show and pin the URL; the summary says so.
 - The registry runs a static scan as a second net and flags code that appears to do more than it declares (a network call with no `net`, a write outside `fs.write`).
 - Enforcement must not break hooks: the wrapper passes stdin, stdout, exit codes and the agent's environment variables through unchanged, and adds little latency, because some hooks run before every tool call (target: under 50 ms per launch with a native sandbox call, relaxed from 20 ms by Michael on 2026-12-11 after the agent proof measured 11 to 44 ms).
@@ -199,7 +199,7 @@ These assumptions carry the design. The first piece of work proves or disproves 
 ## 11. Success
 
 - The doyled-it marketplace is authored with `ks` (`ks marketplace build` replaces `plugin-set.cjs` and the hand-edited `marketplace.json`) and published to the registry.
-- Michael, Guido and Scot manage their global and project skills with `ks`, and agentic-dev-setup calls `ks` instead of driving the agent CLIs itself.
+- The three developers manage their global and project skills with `ks`, and agentic-dev-setup calls `ks` instead of driving the agent CLIs itself.
 - A no-op `ks sync` stays under 100 ms, and a fresh machine reaches the same set from a lock file with one command.
 
 ## 12. Decisions after the agent proof

@@ -688,7 +688,7 @@
     {
       "id": "dogfood",
       "title": "Move doyled-it onto knacksack",
-      "detail": "doyled-it marketplace authored with ks, agentic-dev-setup calls ks; Michael, Guido and Scot switch",
+      "detail": "doyled-it marketplace authored with ks, agentic-dev-setup calls ks; the three developers switch",
       "epic": "release",
       "status": "to_do",
       "depends_on": [

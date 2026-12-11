@@ -21,6 +21,8 @@ Each was made by root (or an epic lead, confirmed by root) without Michael. Newe
 
 - 2026-12-11, agent proof (#8): Claude Code ignores a marketplace declared only in a project's `.claude/settings.json`. Root ruled that the Claude adapter registers each generated marketplace in the user's own Claude settings and enables plugins per project (fallback: `claude plugin marketplace add --scope project`). Branch: merged in PR 29, `docs/proof/agent-assumptions.md`.
 
+- 2026-12-11, publishing the design and roadmap in this public repo: root replaced colleague names with "two co-developers" and generalized two references to internal projects in the committed copies and in issue #26. Restore them if they were meant to be public.
+
 ## Waiting for Michael's go (outward steps)
 
 - #24 distribution: create the Homebrew tap repo `doyled-it/homebrew-knacksack`, the tap token secret and approval environments, the first tag and GitHub Release, and the first `cargo publish`. The PR for #24 will hold the exact checklist.
