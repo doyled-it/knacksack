@@ -1,0 +1,54 @@
+//! Git transport URLs validated before constructing any command.
+
+use std::ffi::OsStr;
+#[cfg(test)]
+use std::path::PathBuf;
+
+use crate::source::{GitRemote, SourceError};
+
+#[derive(Clone)]
+pub enum FetchUrl {
+    Remote(ParsedRemote),
+    #[cfg(test)]
+    Local(PathBuf),
+}
+
+/// A validated remote with its original transport spelling.
+#[derive(Clone)]
+pub struct ParsedRemote(String);
+
+impl FetchUrl {
+    pub fn parse(url: &str) -> Result<Self, SourceError> {
+        // Double colons in a transport prefix select a Git remote helper.
+        let helper = url.split_once("::").is_some_and(|(prefix, _)| {
+            !prefix.is_empty()
+                && prefix
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || b"+.-_".contains(&byte))
+        });
+        if url.starts_with('-')
+            || helper
+            || url.chars().any(|c| c.is_whitespace() || c.is_control())
+        {
+            return Err(SourceError::InvalidGitUrl);
+        }
+        GitRemote::parse(url)?.identity(None)?;
+        Ok(Self::Remote(ParsedRemote(url.to_owned())))
+    }
+
+    pub(super) fn as_arg(&self) -> &OsStr {
+        match self {
+            Self::Remote(remote) => OsStr::new(&remote.0),
+            #[cfg(test)]
+            Self::Local(path) => path.as_os_str(),
+        }
+    }
+
+    pub(super) fn is_local(&self) -> bool {
+        match self {
+            Self::Remote(_) => false,
+            #[cfg(test)]
+            Self::Local(_) => true,
+        }
+    }
+}

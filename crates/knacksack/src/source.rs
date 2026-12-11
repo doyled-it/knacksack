@@ -139,7 +139,7 @@ impl GitScheme {
     }
 }
 
-struct GitRemote<'a> {
+pub(crate) struct GitRemote<'a> {
     scheme: GitScheme,
     host: String,
     port: Option<u16>,
@@ -147,7 +147,7 @@ struct GitRemote<'a> {
 }
 
 impl<'a> GitRemote<'a> {
-    fn parse(url: &'a str) -> Result<Self, SourceError> {
+    pub(crate) fn parse(url: &'a str) -> Result<Self, SourceError> {
         let (scheme, host, port, path) = if let Some((scheme, rest)) = url.split_once("://") {
             let scheme = match scheme.to_ascii_lowercase().as_str() {
                 "https" => GitScheme::Https,
@@ -197,7 +197,7 @@ impl<'a> GitRemote<'a> {
         })
     }
 
-    fn identity(&self, subdir: Option<&str>) -> Result<SourceId, SourceError> {
+    pub(crate) fn identity(&self, subdir: Option<&str>) -> Result<SourceId, SourceError> {
         let mapped = HTTPS_GIT_HOSTS.contains(&self.host.as_str());
         let mut path = self
             .path
