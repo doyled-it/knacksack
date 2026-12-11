@@ -36,6 +36,7 @@ The writer sorts packages by `(name, source)` and sorts array items, using UTF-8
 For path packages, the caller computes the tree checksum from the working-tree
 directory with `entries_from_dir`. Git checkout line-ending conversion can change
 the bytes in that directory, so its checksum can differ from the Git tree checksum.
+
 See the [checksum format](checksum.md) for the tree and executable checksum definitions.
 
 ## Approval entries
