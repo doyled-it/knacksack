@@ -4,12 +4,12 @@
 
 **DRAFT** until the registry index contract is agreed in issue #22.
 
-The tree checksum covers the file entries of a Git commit. It uses the bytes
-and modes recorded in that commit. Changes in the working tree and checkout
-line-ending conversions have no effect. Directories, including empty
-directories, produce no entries. The exec domain uses the same framing for the
-entries selected for executable approval. The selection rules are separate
-from this format.
+The Git reader uses the bytes and modes recorded in the commit. Changes in
+the working tree and checkout line-ending conversions have no effect on
+checksums from the Git reader. Directories, including empty directories,
+produce no entries. The exec domain uses the same framing for the entries
+selected for executable approval. The selection rules are separate from this
+format.
 
 ## Entries and path validity
 
@@ -23,7 +23,10 @@ path is a directory prefix of another entry, such as `a` with `a/b`.
 Sort by lexicographic UTF-8 byte order, comparing byte values as unsigned
 integers and placing a shorter identical prefix first. Preserve the exact
 path bytes, including case and Unicode representation. Paths that differ
-only in case can appear in the checksum input.
+only in case can appear in the checksum input. The format also accepts
+drive-relative paths such as `C:foo` and `C:`, and case variants of `.git`
+such as `.Git`. The store (issue #11) must reject drive-relative paths and
+case variants of `.git` before extraction.
 
 | Git mode | Kind | Kind byte | Content bytes |
 | --- | --- | --- | --- |
@@ -32,12 +35,16 @@ only in case can appear in the checksum input.
 | `120000` | Symlink | `l` (`0x6c`) | Blob bytes containing the link target |
 | `160000` | Submodule | | Error |
 
-The directory reader is for test fixtures and local path dependencies. It skips
-`.git` entries at any depth, reports non-UTF-8 names as errors and uses the link
-target bytes reported by the filesystem API without following the link. On
-Unix, a regular file is executable if its owner execute bit (`0o100`) is set. On Windows, a
-regular file is always a File. Git's recorded modes govern commit checksums on
-every platform.
+`entries_from_dir` reads test fixtures and local path dependencies. It skips
+`.git` entries at any depth and returns an error for non-UTF-8 names, sockets,
+FIFOs and devices. It hashes working-tree file bytes as read, so
+`core.autocrlf` can change a path dependency's digest. It reads symlink
+targets without following them. On Windows, it uses the target bytes as
+reported by the Rust standard library.
+
+On Unix, a regular file is executable if its owner execute bit (`0o100`) is
+set. On Windows, a regular file is always a File. Git's recorded modes govern
+commit checksums on every platform.
 
 ## Byte layout
 
