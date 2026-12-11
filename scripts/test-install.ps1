@@ -20,7 +20,8 @@ function New-Release($Version, $Target) {
     $archive
 }
 
-function Invoke-Installer($Destination, $Version = '1.2.3', $Architecture = 'AMD64', [switch]$OnPath, [switch]$WithoutHashTool) {
+function Invoke-Installer($Destination, $Version = '1.2.3', $Architecture = 'AMD64', [switch]$OnPath,
+    [switch]$WithoutHashTool, $Base = [Uri]::new($releaseRoot).AbsoluteUri, [switch]$ViaExpression) {
     $info = New-Object Diagnostics.ProcessStartInfo
     $info.FileName = $shell
     $info.Arguments = '-NoProfile -NonInteractive -File "' + $installer + '" -NoModifyPath'
@@ -30,6 +31,19 @@ function Invoke-Installer($Destination, $Version = '1.2.3', $Architecture = 'AMD
 function Get-FileHash { throw 'Get-FileHash unavailable' }
 & (Join-Path $env:KS_TEST_SCRIPT_DIR 'install.ps1') -NoModifyPath
 exit $LASTEXITCODE
+'@
+        $info.Arguments = '-NoProfile -NonInteractive -File "' + $wrapper + '"'
+    }
+    if ($ViaExpression) {
+        $wrapper = Join-Path $scratch 'via-expression.ps1'
+        Set-Content -LiteralPath $wrapper -Value @'
+$ErrorActionPreference = 'Continue'
+Get-Content -LiteralPath (Join-Path $env:KS_TEST_SCRIPT_DIR 'install.ps1') -Raw | Invoke-Expression
+if ($ErrorActionPreference -ne 'Continue' -or (Get-Variable defaultBase -ErrorAction Ignore) -or
+    (Get-Command Write-Status -ErrorAction Ignore)) {
+    [Console]::Error.WriteLine('The installer changed the caller scope.')
+    exit 1
+}
 '@
         $info.Arguments = '-NoProfile -NonInteractive -File "' + $wrapper + '"'
     }
@@ -50,8 +64,11 @@ exit $LASTEXITCODE
     $info.EnvironmentVariables['TMPDIR'] = $scratch
     $info.EnvironmentVariables['NO_COLOR'] = '1'
     $info.EnvironmentVariables['PATH'] = if ($OnPath) { $Destination } else { $scratch }
+    if ([IO.Path]::DirectorySeparatorChar -eq '/') {
+        $info.EnvironmentVariables['Path'] = $info.EnvironmentVariables['PATH']
+    }
     $info.EnvironmentVariables['PROCESSOR_ARCHITECTURE'] = $Architecture
-    $info.EnvironmentVariables['KS_RELEASE_BASE_URL'] = ([Uri]$releaseRoot).AbsoluteUri
+    $info.EnvironmentVariables['KS_RELEASE_BASE_URL'] = $Base
     $info.EnvironmentVariables['KS_INSTALL_DIR'] = $Destination
     $info.EnvironmentVariables['KS_VERSION'] = $Version
     $info.EnvironmentVariables['KS_TEST_SCRIPT_DIR'] = $PSScriptRoot
@@ -92,6 +109,27 @@ try {
     Assert-Test ($result.Code -eq 0) 'version pin'
     Assert-Test ((Get-Content -LiteralPath (Join-Path $dest 'ks.exe')) -ceq 'ks 2.0.0') 'pinned version'
     'PASS: KS_VERSION pin'
+
+    $dest = Join-Path $scratch "stale 'install"
+    $null = New-Item -ItemType Directory -Path $dest
+    $stale = Join-Path $dest '.knacksack-install.lock'
+    $null = New-Item -ItemType File -Path $stale
+    $result = Invoke-Installer $dest
+    $quoted = $stale.Replace("'", "''")
+    Assert-Test ($result.Code -eq 1 -and $result.Err.Contains("Remove-Item -LiteralPath '$quoted' -Force")) 'stale lock removal command'
+    Assert-Test (Test-Path -LiteralPath $stale) 'stale lock was removed'
+    'PASS: stale lock diagnostic names the removal command'
+
+    foreach ($base in 'https://example.invalid/releases', 'http://localhost.example.invalid/releases',
+        'http://localhost:80@example.invalid/releases', 'https://127.0.0.1:bad/releases') {
+        $result = Invoke-Installer $dest -Base $base
+        Assert-Test ($result.Code -eq 1 -and $result.Err -match '(?m)^error: unsupported release URL') "invalid fixture base: $base"
+    }
+    'PASS: invalid release base URLs are rejected'
+
+    $result = Invoke-Installer $dest -Base 'http://localhost.example.invalid/releases' -ViaExpression
+    Assert-Test ($result.Code -eq 0 -and $result.Err -match '(?m)^error: unsupported release URL') 'Invoke-Expression caller scope'
+    'PASS: Invoke-Expression leaves the caller scope intact'
 
     Add-Content -LiteralPath $archive -Value 'tamper' -Encoding Ascii
     $dest = Join-Path $scratch 'mismatch'

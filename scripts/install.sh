@@ -1,7 +1,8 @@
 #!/bin/sh
 set -u
 
-release_base=${KS_RELEASE_BASE_URL:-https://github.com/doyled-it/knacksack/releases}
+default_base=https://github.com/doyled-it/knacksack/releases
+release_base=${KS_RELEASE_BASE_URL:-$default_base}
 release_base=${release_base%/}
 tmp=
 stage=
@@ -11,7 +12,7 @@ committed=no
 green=
 red=
 reset=
-if [ -t 1 ] && [ -t 2 ] && [ -z "${NO_COLOR+x}" ] && [ "${TERM:-dumb}" != dumb ]; then
+if [ -t 1 ] && [ -t 2 ] && [ -z "${NO_COLOR:-}" ] && [ "${TERM:-dumb}" != dumb ]; then
     green=$(printf '\033[1;32m')
     red=$(printf '\033[1;31m')
     reset=$(printf '\033[0m')
@@ -52,21 +53,27 @@ restore() {
     fi
 }
 
-validate_url() {
+is_loopback_url() {
     case "$1" in
-        https://*) return 0 ;;
-        http://127.0.0.1/*|http://127.0.0.1:[0-9]*/*)
-            case "$release_base" in http://*) ;; *) return 1 ;; esac
+        http://*|https://*)
             # Reject authorities with credentials, extra hosts, or nonnumeric ports.
-            authority=${1#http://}
+            authority=${1#*://}
             authority=${authority%%/*}
             case "$authority" in
-                127.0.0.1) return 0 ;;
-                127.0.0.1:*)
+                127.0.0.1|localhost) return 0 ;;
+                127.0.0.1:*|localhost:*)
                     case "${authority#*:}" in *[!0-9]*|'') ;; *) return 0 ;; esac ;;
             esac ;;
     esac
     return 1
+}
+
+validate_url() {
+    case "$1" in
+        https://*) return 0 ;;
+        http://*) is_loopback_url "$release_base" && is_loopback_url "$1" ;;
+        *) return 1 ;;
+    esac
 }
 
 # Perform one request so each redirect can be checked before visiting it.
@@ -78,13 +85,13 @@ request() {
     location=
     if [ "$downloader" = curl ]; then
         curl -q --globoff --silent --show-error --fail --proto '=https,http' \
-            --noproxy 127.0.0.1 --connect-timeout 15 --max-time 120 \
+            --noproxy 127.0.0.1,localhost --connect-timeout 15 --max-time 120 \
             --dump-header "$tmp/headers" --output "$output" "$url" 2>"$tmp/download-error" ||
             return 1
     else
         # GNU Wget returns a failure status for redirects when redirect following is disabled.
         set --
-        case "$url" in http://*) set -- --no-proxy ;; esac
+        if is_loopback_url "$url"; then set -- --no-proxy; fi
         wget --no-config --server-response --max-redirect=0 --timeout=30 --tries=1 \
             "$@" -O "$output" "$url" 2>"$tmp/headers" || downloaded=no
     fi
@@ -178,16 +185,18 @@ case "$release_base" in
             fail 'a version is required for a file release URL' 'file URLs do not redirect' \
                 'run KS_VERSION=1.2.3 sh install.sh with a version present in the release fixture' ;;
     *)
-        validate_url "$release_base" ||
-            fail 'unsupported release URL' 'use HTTPS or a local fixture URL' \
+        if [ "$release_base" != "$default_base" ] && ! is_loopback_url "$release_base"; then
+            fail 'unsupported release URL' 'KS_RELEASE_BASE_URL must use file:/// or HTTP(S) to 127.0.0.1 or localhost' \
                 'run unset KS_RELEASE_BASE_URL to restore the default release URL'
+        fi
         if command -v curl >/dev/null 2>&1; then
             downloader=curl
-        elif command -v wget >/dev/null 2>&1; then
-            downloader=wget
         else
-            fail 'no download tool found' 'curl and wget are missing from PATH' \
-                'run command -v curl || command -v wget after installing one of them'
+            case "$(wget --version 2>/dev/null)" in
+                'GNU Wget '*) downloader=wget ;;
+                *) fail 'no supported download tool found' 'curl is missing from PATH and the fallback requires GNU Wget' \
+                    'run command -v curl after installing curl' ;;
+            esac
         fi ;;
 esac
 
@@ -238,7 +247,7 @@ done
 expected=$(LC_ALL=C awk -v asset="$archive" '
     substr($0, 65, 2) == "  " && substr($0, 67) == asset {
         hash=substr($0, 1, 64)
-        if (hash ~ /^[[:xdigit:]]+$/) { print tolower(hash); count++ }
+        if (hash ~ /^[0-9A-Fa-f]+$/) { print tolower(hash); count++ }
     }
     END { if (count != 1) exit 1 }
 ' "$tmp/SHA256SUMS") || fail 'could not find a unique checksum' "$archive in SHA256SUMS" 'run sh install.sh again'
@@ -256,11 +265,16 @@ done
 
 mkdir -p "$install_dir" || fail 'could not create the installation directory' "$install_dir" \
     "run KS_INSTALL_DIR=\"\$HOME/.local/bin\" sh install.sh or choose a writable directory"
-if mkdir "$install_dir/.knacksack-install" 2>/dev/null; then
-    stage=$install_dir/.knacksack-install
+stage_path=$install_dir/.knacksack-install
+if mkdir "$stage_path" 2>/dev/null; then
+    stage=$stage_path
+elif [ -e "$stage_path" ] || [ -L "$stage_path" ]; then
+    quoted=$(printf '%s\n' "$stage_path" | sed "s/'/'\\\\''/g")
+    fail 'could not stage the installation' "$stage_path already exists" \
+        "after any other installer finishes, run rm -rf -- '$quoted'"
 else
-    fail 'could not stage the installation' "$install_dir/.knacksack-install already exists or is not writable" \
-        "run KS_INSTALL_DIR=\"\$HOME/.local/bin\" sh install.sh after any other installer finishes, or choose a writable directory"
+    fail 'could not stage the installation' "$stage_path is not writable" \
+        "run KS_INSTALL_DIR=\"\$HOME/.local/bin\" sh install.sh or choose a writable directory"
 fi
 for binary in ks knacksack; do
     destination=$install_dir/$binary

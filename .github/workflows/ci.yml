@@ -90,8 +90,16 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Check the crate license
+        run: cmp LICENSE crates/knacksack/LICENSE
       - name: Check the crate package
         run: cargo package --locked -p knacksack
+      - name: Build release binaries
+        run: cargo build --release --locked
+      - name: Check the release binary excludes the test hook
+        run: |
+          count=$(grep -aFc KS_RELEASE_BASE_URL target/release/ks) || test "$?" -eq 1
+          test "$count" -eq 0
       - name: Rehearse publishing on crates.io
         run: cargo publish --dry-run --locked -p knacksack
 

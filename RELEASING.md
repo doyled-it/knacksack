@@ -9,8 +9,8 @@ GitHub, publish the crate on crates.io, and update the Homebrew tap.
 
 - [ ] Create the public `doyled-it/homebrew-knacksack` repository with an
   initial commit on its default branch. The workflow writes `Formula/knacksack.rb`.
-- [ ] Create the `crates-io` and `homebrew` environments in knacksack's
-  repository settings. Require a reviewer in each environment and allow
+- [ ] Create the `github-release`, `crates-io`, and `homebrew` environments in
+  knacksack's repository settings. Require a reviewer in each environment and allow
   deployment from tags matching `v*`. [GitHub environment settings](https://docs.github.com/en/actions/how-tos/deploy/configure-and-manage-deployments/manage-environments)
 - [ ] Create a crates.io API token with permission to publish the `knacksack`
   crate. For the first release, grant permission to publish a new crate.
@@ -44,6 +44,8 @@ GitHub, publish the crate on crates.io, and update the Homebrew tap.
 
 1. Fetch `main` and select the exact commit that passed the rehearsal and
    its push CI run. Set `tag` to the Cargo version with a leading `v`.
+   Only stable tags of the form `vMAJOR.MINOR.PATCH` trigger publication.
+   For a prerelease, run the manual rehearsal to build and package the assets.
    The release check requires the tag to match the Cargo version, its commit
    to be an ancestor of `main`, and a successful push CI run for that commit.
 
@@ -61,8 +63,9 @@ GitHub, publish the crate on crates.io, and update the Homebrew tap.
    git push origin "refs/tags/$tag"
    ```
 
-3. Wait for the Release workflow to attest the assets and create the GitHub
-   Release. Check the uploaded assets and verify a downloaded archive with
+3. Wait for the Release workflow to attest the assets, then approve the
+   `github-release` deployment. Check the uploaded assets on the GitHub Release
+   and verify a downloaded archive with
    `gh attestation verify <archive> --repo doyled-it/knacksack`.
 4. Approve the `crates-io` deployment after checking the GitHub Release. Once
    the crate publication succeeds, approve `homebrew` and check the formula

@@ -2,7 +2,7 @@ name: Release
 
 'on':
   push:
-    tags: ['v*']
+    tags: ['v[0-9]+.[0-9]+.[0-9]+']
   workflow_dispatch:
 
 permissions: {}
@@ -35,6 +35,10 @@ jobs:
           version=$(cargo +stable metadata --no-deps --locked --format-version 1 |
             jq -er '.packages[] | select(.name == "knacksack") | .version')
           if [[ "$EVENT" == push ]]; then
+            if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+              printf 'error: tag %s must have the stable vMAJOR.MINOR.PATCH format\n' "$TAG" >&2
+              exit 1
+            fi
             if [[ "$TAG" != "v$version" ]]; then
               printf 'error: tag %s must match Cargo version %s\n' "$TAG" "$version" >&2
               exit 1
@@ -179,6 +183,7 @@ jobs:
     needs: attest
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    environment: github-release
     permissions:
       contents: write
     steps:

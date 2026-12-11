@@ -75,6 +75,34 @@ run_install "$scratch/pinned" KS_VERSION=v2.0.0 || fail 'version pin'
 [ "$("$dest/ks")" = 'knacksack 2.0.0' ] || fail 'pinned version'
 printf 'PASS: KS_VERSION pin\n'
 
+stale="$scratch/stale install/.knacksack-install"
+mkdir -p "$stale"
+if run_install "$scratch/stale install" KS_VERSION=2.0.0; then fail 'stale stage accepted'; fi
+grep -Fq "help: after any other installer finishes, run rm -rf -- '$stale'" "$scratch/stderr" ||
+    fail 'stale stage removal command'
+test -d "$stale" || fail 'stale stage was removed'
+printf 'PASS: stale stage diagnostic names the removal command\n'
+
+mv "$test_path/curl" "$test_path/real-curl"
+printf '%s\n' '#!/bin/sh' 'printf "unexpected curl request\n" >&2' 'exit 99' > "$test_path/curl"
+chmod +x "$test_path/curl"
+for base in 'https://example.invalid/releases' 'http://localhost.example.invalid/releases' \
+    'http://localhost:80@example.invalid/releases' 'https://127.0.0.1:bad/releases'; do
+    if run_install "$scratch/remote" KS_RELEASE_BASE_URL="$base"; then fail 'remote base accepted'; fi
+    grep -q '^error: unsupported release URL' "$scratch/stderr" || fail "invalid fixture base: $base"
+done
+mv "$test_path/real-curl" "$test_path/curl"
+printf 'PASS: invalid release base URLs are rejected\n'
+
+mv "$test_path/curl" "$test_path/real-curl"
+printf '%s\n' '#!/bin/sh' 'printf "BusyBox wget\n"' > "$test_path/wget"
+chmod +x "$test_path/wget"
+if run_install "$scratch/busybox" KS_RELEASE_BASE_URL=http://127.0.0.1; then fail 'BusyBox wget accepted'; fi
+grep -Fq 'GNU Wget' "$scratch/stderr" || fail 'GNU Wget diagnostic'
+grep -q 'help:.*install.*curl' "$scratch/stderr" || fail 'GNU Wget fallback help'
+mv "$test_path/real-curl" "$test_path/curl"
+printf 'PASS: BusyBox wget is rejected with help to install curl\n'
+
 fake_uname Linux x86_64
 printf 'tamper' >> "$archive_root/download/v1.2.3/knacksack-1.2.3-x86_64-unknown-linux-musl.tar.gz"
 if run_install "$scratch/mismatch"; then fail 'checksum mismatch succeeded'; fi
