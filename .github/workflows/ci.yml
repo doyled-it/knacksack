@@ -1,0 +1,83 @@
+name: CI
+
+'on':
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: '1'
+
+jobs:
+  test:
+    name: test (${{ matrix.name }})
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: macos-arm64
+            runner: macos-latest
+          - name: macos-x86_64
+            runner: macos-15-intel
+          - name: linux-x86_64
+            runner: ubuntu-latest
+          - name: linux-arm64
+            runner: ubuntu-24.04-arm
+          - name: windows-x86_64
+            runner: windows-latest
+          - name: windows-arm64
+            runner: windows-11-arm
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install stable Rust
+        run: |
+          rustup toolchain install stable --profile minimal -c rustfmt -c clippy
+          rustup default stable
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+
+      - name: Check formatting
+        run: cargo fmt --all --check
+
+      - name: Run Clippy
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+      - name: Run tests
+        run: cargo test --workspace --locked
+
+      - name: CLI output evidence
+        shell: bash
+        env:
+          FORCE_COLOR: '1'
+        run: |
+          printf '\n=== ks --help ===\n'
+          cargo run --locked -q --bin ks -- --help
+
+          printf '\n=== ks sync ===\n'
+          cargo run --locked -q --bin ks -- sync || echo "exit code: $?"
+
+          printf '\n=== ks sync --json ===\n'
+          cargo run --locked -q --bin ks -- sync --json || echo "exit code: $?"
+
+          printf '\n=== NO_COLOR=1 ks sync ===\n'
+          NO_COLOR=1 cargo run --locked -q --bin ks -- sync || echo "exit code: $?"
+
+          printf '\n=== ks __style-demo ===\n'
+          cargo run --locked -q --bin ks -- __style-demo || echo "style demo unavailable (exit code: $?)"
+
+          printf '\n=== NO_COLOR=1 ks __style-demo ===\n'
+          NO_COLOR=1 cargo run --locked -q --bin ks -- __style-demo || echo "style demo unavailable (exit code: $?)"
+
+          printf '\n=== knacksack --version ===\n'
+          cargo run --locked -q --bin knacksack -- --version
