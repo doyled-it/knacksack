@@ -9,6 +9,22 @@ fn binaries() -> [Command; 2] {
 }
 
 #[test]
+fn top_level_help_groups_commands_and_shows_examples() {
+    for mut binary in binaries() {
+        binary
+            .arg("--help")
+            .assert()
+            .success()
+            .stdout(contains("\nInstall:\n"))
+            .stdout(contains("\nAuthor:\n"))
+            .stdout(contains("\nHousekeeping:\n"))
+            .stdout(contains("ks add superpowers"))
+            .stdout(contains("ks sync --locked"))
+            .stdout(contains("https://github.com/doyled-it/knacksack"));
+    }
+}
+
+#[test]
 fn every_command_reaches_its_stub_in_both_binaries() {
     let commands: &[(&[&str], &str)] = &[
         (&["init"], "init"),

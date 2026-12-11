@@ -27,9 +27,12 @@ pub fn run<I: IntoIterator<Item = OsString>>(args: I) -> ExitCode {
         .header(Theme::help_label())
         .usage(Theme::help_label())
         .error(Theme::error_label());
-    let mut command = cli::Cli::command()
-        .styles(styles)
-        .term_width(wrap_width(decide_width(columns.as_deref(), size)));
+    let width = wrap_width(decide_width(columns.as_deref(), size));
+    let mut command = cli::grouped_help(
+        cli::Cli::command().styles(styles.clone()).term_width(width),
+        styles,
+        width,
+    );
     let parsed = command
         .try_get_matches_from_mut(&args)
         .and_then(|mut matches| cli::Cli::from_arg_matches_mut(&mut matches))

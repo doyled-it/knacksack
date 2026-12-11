@@ -1,4 +1,4 @@
-use clap::{ArgAction, ArgGroup, Parser, Subcommand, ValueEnum, error::ErrorKind};
+use clap::{ArgAction, ArgGroup, Parser, Subcommand, ValueEnum, builder::Styles, error::ErrorKind};
 
 use crate::output::colour::ColorChoice;
 
@@ -13,7 +13,11 @@ pub struct Globals {
 }
 
 #[derive(Parser)]
-#[command(version, propagate_version = true)]
+#[command(
+    version,
+    propagate_version = true,
+    after_help = "Examples:\n  ks add superpowers\n  ks sync --locked\n\nDocs:\n  https://github.com/doyled-it/knacksack"
+)]
 pub(crate) struct Cli {
     /// Use the global installation.
     #[arg(short, long, global = true)]
@@ -67,36 +71,79 @@ impl Cli {
     }
 }
 
+/// Render each help section from the parser's subcommands using Clap's wrapping.
+pub(crate) fn grouped_help(command: clap::Command, styles: Styles, width: usize) -> clap::Command {
+    let render = |heading| {
+        let children = command
+            .get_subcommands()
+            .filter(|child| !child.is_hide_set() && help_section(child.get_name()) == heading);
+        clap::Command::new("ks")
+            .subcommands(children.cloned())
+            .subcommand_help_heading(heading)
+            .disable_help_flag(true)
+            .disable_help_subcommand(heading != "Housekeeping")
+            .styles(styles.clone())
+            .term_width(width)
+            .help_template("{all-args}")
+            .render_help()
+            .ansi()
+            .to_string()
+    };
+    let install = render("Install");
+    let author = render("Author");
+    let housekeeping = render("Housekeeping");
+    let header = styles.get_header();
+    command.help_template(format!(
+        "{{usage-heading}} {{usage}}\n\n{install}\n{author}\n{housekeeping}\n\
+         {header}Options:{header:#}\n{{options}}{{after-help}}"
+    ))
+}
+
+fn help_section(name: &str) -> &'static str {
+    match name {
+        "new" | "check" | "version" | "release" | "publish" | "marketplace" => "Author",
+        "self" | "cache" | "completions" => "Housekeeping",
+        _ => "Install",
+    }
+}
+
 #[derive(Subcommand)]
 pub(crate) enum Command {
+    /// Create a package manifest
     Init,
+    /// Add a package to the manifest, then lock and sync
     Add {
         #[arg(required = true)]
         pkg: Vec<String>,
     },
+    /// Remove a package from the manifest, then lock and sync
     Remove {
         #[arg(required = true)]
         pkg: Vec<String>,
     },
+    /// Make the installed set match the lock
     Sync,
+    /// Resolve dependencies and write the lockfile
     Lock,
-    Update {
-        pkg: Option<String>,
-    },
+    /// Update one package or all packages in the lockfile
+    Update { pkg: Option<String> },
+    /// Show packages with newer versions available
     Outdated,
+    /// Show the dependency tree
     Tree,
-    Why {
-        pkg: String,
-    },
+    /// Explain why a package is in the dependency tree
+    Why { pkg: String },
+    /// List installed packages
     List,
-    Search {
-        query: String,
-    },
-    Info {
-        pkg: String,
-    },
+    /// Search configured sources for packages
+    Search { query: String },
+    /// Show details about a package
+    Info { pkg: String },
+    /// Report duplicates, stale marketplaces and unmanaged installs
     Doctor,
+    /// Bring existing installations under knacksack management
     Adopt,
+    /// Scaffold a skill, plugin or marketplace
     #[command(group(ArgGroup::new("kind").required(true).args(["skill", "plugin", "marketplace"])))]
     New {
         #[arg(long)]
@@ -107,22 +154,29 @@ pub(crate) enum Command {
         marketplace: bool,
         name: Option<String>,
     },
+    /// Validate the package or marketplace in the current directory
     Check,
+    /// Bump the package version
     Version {
         #[arg(value_enum)]
         bump: VersionBump,
     },
+    /// Create a release for the current package version
     Release,
+    /// Publish the package to its configured source
     Publish,
+    /// Manage a marketplace
     #[command(subcommand)]
     Marketplace(MarketplaceCommand),
+    /// Manage the knacksack installation
     #[command(name = "self", subcommand)]
     SelfManagement(SelfCommand),
+    /// Manage cached package data
     #[command(subcommand)]
     Cache(CacheCommand),
-    Completions {
-        shell: String,
-    },
+    /// Generate completions for a shell
+    Completions { shell: String },
+    /// Show sample status and diagnostic output
     #[command(name = "__style-demo", hide = true)]
     StyleDemo,
 }
@@ -136,16 +190,19 @@ pub(crate) enum VersionBump {
 
 #[derive(Subcommand)]
 pub(crate) enum MarketplaceCommand {
+    /// Build the marketplace catalog
     Build,
 }
 
 #[derive(Subcommand)]
 pub(crate) enum SelfCommand {
+    /// Update knacksack to the latest version
     Update,
 }
 
 #[derive(Subcommand)]
 pub(crate) enum CacheCommand {
+    /// Remove cached package data
     Clean,
 }
 
@@ -153,6 +210,29 @@ pub(crate) enum CacheCommand {
 mod tests {
     use super::{Cli, ColorChoice};
     use clap::{CommandFactory, Parser};
+
+    #[test]
+    fn visible_subcommands_describe_themselves() {
+        fn check(command: &clap::Command) {
+            for child in command
+                .get_subcommands()
+                .filter(|child| !child.is_hide_set())
+            {
+                let about = child
+                    .get_about()
+                    .map(ToString::to_string)
+                    .unwrap_or_default();
+                assert!(
+                    !about.trim().is_empty() && about.len() < 70 && !about.ends_with('.'),
+                    "{} needs a short description: {about:?}",
+                    child.get_name(),
+                );
+                check(child);
+            }
+        }
+
+        check(&Cli::command());
+    }
 
     #[test]
     fn globals_capture_parsed_options() {
