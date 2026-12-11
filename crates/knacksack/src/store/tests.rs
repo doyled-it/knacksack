@@ -327,6 +327,7 @@ fn windows_rules_apply_only_to_windows_or_strict_policy() {
 #[test]
 fn rejects_unicode_case_collisions_and_directory_aliases() {
     for (one, two, first, second) in [
+        ("FILE", "file", "FILE", "file"),
         ("Über.md", "über.md", "Über.md", "über.md"),
         ("Docs/a", "docs/b", "Docs", "docs"),
         ("Docs", "docs/b", "Docs", "docs"),
@@ -349,6 +350,28 @@ fn rejects_unicode_case_collisions_and_directory_aliases() {
             .is_err()
     );
     assert!(!cache.exists());
+}
+
+#[test]
+fn package_can_use_the_stage_marker_name() {
+    let scratch = tempfile::tempdir().unwrap();
+    let store = Store::open(scratch.path()).unwrap();
+    let entries = [file(".ks-stage", b"package contents")];
+    let expected = checksum(Domain::Tree, &entries).unwrap();
+    let path = store
+        .add_tree_with(
+            &entries,
+            &expected,
+            NamePolicy::Host,
+            Limits::default(),
+            |tree| assert!(tree.parent().unwrap().join(".ks-stage").is_file()),
+        )
+        .unwrap();
+    assert_eq!(
+        fs::read(path.join(".ks-stage")).unwrap(),
+        b"package contents"
+    );
+    store.verify(&expected).unwrap();
 }
 
 #[test]
@@ -574,6 +597,66 @@ fn concurrent_adds_publish_one_tree_with_no_temporary_directories() {
 }
 
 #[test]
+fn concurrent_adds_reuse_a_tree_that_already_exists() {
+    let scratch = tempfile::tempdir().unwrap();
+    let store = Store::open(scratch.path()).unwrap();
+    let entries = [file("a", b"from package")];
+    let expected = checksum(Domain::Tree, &entries).unwrap();
+    let tree = store
+        .add_tree(&entries, &expected, NamePolicy::Host, Limits::default())
+        .unwrap();
+    fs::write(tree.join("a"), b"existing").unwrap();
+    let barrier = std::sync::Barrier::new(2);
+    std::thread::scope(|scope| {
+        let add = || {
+            barrier.wait();
+            store
+                .add_tree_with(
+                    &entries,
+                    &expected,
+                    NamePolicy::Host,
+                    Limits::default(),
+                    |_| {
+                        panic!("existing tree should bypass extraction");
+                    },
+                )
+                .unwrap()
+        };
+        let first = scope.spawn(add);
+        let second = scope.spawn(add);
+        assert_eq!(first.join().unwrap(), tree);
+        assert_eq!(second.join().unwrap(), tree);
+    });
+    assert_eq!(fs::read(tree.join("a")).unwrap(), b"existing");
+}
+
+#[cfg(unix)]
+#[test]
+fn extracted_executable_bit_mismatch_is_rejected() {
+    use std::os::unix::fs::PermissionsExt;
+    let scratch = tempfile::tempdir().unwrap();
+    let store = Store::open(scratch.path()).unwrap();
+    let entries = [file("data", b"original")];
+    let expected = checksum(Domain::Tree, &entries).unwrap();
+    let error = store
+        .add_tree_with(
+            &entries,
+            &expected,
+            NamePolicy::Host,
+            Limits::default(),
+            |stage| {
+                fs::set_permissions(stage.join("data"), fs::Permissions::from_mode(0o755)).unwrap();
+            },
+        )
+        .unwrap_err();
+    assert_eq!(
+        Diagnostic::from(error).headline,
+        "extracted package tree checksum mismatch"
+    );
+    assert!(!store.contains(&expected));
+}
+
+#[test]
 fn changed_extracted_tree_is_not_published() {
     let scratch = tempfile::tempdir().unwrap();
     let cache = scratch.path().join("cache");
@@ -739,27 +822,36 @@ fn accepted_random_symlink_graphs_stay_inside_after_extraction() {
         state ^= state << 17;
         state as usize
     };
-    let targets_at_root: &[&[u8]] = &[
-        b"d",
-        b"d/e",
-        b"l",
-        b"m",
-        b"d/e/..",
-        b"d/e/../..",
-        b"d/../data",
-        b"data",
-    ];
-    let targets_in_dir: &[&[u8]] = &[b".", b"..", b"../l", b"../m", b"e", b"../l/..", b"../data"];
+    let paths: Vec<_> = (0..24)
+        .map(|i| {
+            if i % 2 == 0 {
+                format!("link-{i}")
+            } else {
+                format!("nested/link-{i}")
+            }
+        })
+        .collect();
     let mut accepted = 0;
     let mut rejected = 0;
-    for _ in 0..512 {
-        let mut pick = |targets: &[&'static [u8]]| targets[next() % targets.len()];
-        let entries = [
-            file("data/payload", b"payload"),
-            link("d/e", pick(targets_in_dir)),
-            link("l", pick(targets_at_root)),
-            link("m", pick(targets_at_root)),
-        ];
+    for graph in 0..128 {
+        let mut entries = vec![file("data/payload", b"payload")];
+        for (i, path) in paths.iter().enumerate() {
+            let root = if path.contains("/") { "../" } else { "" };
+            let earlier = if i == 0 {
+                "data/payload"
+            } else {
+                &paths[next() % i]
+            };
+            let target = match next() % 5 {
+                0 => format!("{root}data/payload"),
+                1 => format!("{root}data/"),
+                2 => format!("{root}{earlier}"),
+                3 if graph % 3 == 0 => format!("{root}../outside"),
+                3 => format!("{root}nested/../data/payload"),
+                _ => format!("{root}."),
+            };
+            entries.push(link(path, target.as_bytes()));
+        }
         if check_entries(&entries, NamePolicy::Host, Limits::default()).is_err() {
             rejected += 1;
             continue;
@@ -767,11 +859,15 @@ fn accepted_random_symlink_graphs_stay_inside_after_extraction() {
         let expected = checksum(Domain::Tree, &entries).unwrap();
         let tree = store
             .add_tree(&entries, &expected, NamePolicy::Host, Limits::default())
-            .unwrap()
+            .unwrap_or_else(|error| panic!("{entries:?}: {error}"));
+        let tree = tree
             .canonicalize()
-            .unwrap();
+            .unwrap_or_else(|error| panic!("{entries:?}: {error}"));
         for entry in &entries[1..] {
-            let target = tree.join(&entry.path).canonicalize().unwrap();
+            let target = tree
+                .join(&entry.path)
+                .canonicalize()
+                .unwrap_or_else(|error| panic!("{entries:?}: {}: {error}", entry.path));
             assert!(target.starts_with(&tree), "{entries:?}: {target:?}");
         }
         accepted += 1;
