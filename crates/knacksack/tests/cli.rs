@@ -120,7 +120,7 @@ fn quiet_conflicts_with_verbose_even_across_command_levels() {
             .code(2)
             .stdout(is_empty())
             .stderr(contains(
-                "error: the argument '--quiet' cannot be used with '--verbose'\n\nUsage: ks ",
+                "error: the argument '--quiet' cannot be used with '--verbose'\n\nUsage: ks",
             ));
     }
 }
@@ -227,8 +227,9 @@ fn clap_help_uses_columns_for_wrapping() {
             .success();
         String::from_utf8(output.get_output().stdout.clone()).unwrap()
     };
-    let narrow = help("40");
-    assert!(narrow.lines().all(|line| line.len() <= 40), "{narrow}");
+    // The usage line carries the binary name, which is `ks.exe` on Windows.
+    let narrow = help("45");
+    assert!(narrow.lines().all(|line| line.len() <= 45), "{narrow}");
     assert!(narrow.lines().count() > help("100").lines().count());
     assert_eq!(help("100"), help("200"));
 }
