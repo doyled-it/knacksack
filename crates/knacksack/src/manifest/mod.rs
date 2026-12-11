@@ -4,7 +4,7 @@ mod edit;
 mod schema;
 mod validate;
 
-pub use edit::ManifestDoc;
+pub use edit::{EditError, ManifestDoc};
 pub use schema::{Agent, Dependency, DependencySpec, FsPowers, Manifest, Package, Powers};
 pub use validate::{ManifestError, ManifestProblem};
 
@@ -13,8 +13,8 @@ pub fn parse(text: &str) -> Result<Manifest, ManifestError> {
     let parsed = toml::from_str(text)
         .map_err(|error| ManifestError::toml(text, error.message(), error.span()))?;
     validate::check_unknown_keys(&parsed)?;
-    let manifest: Manifest = toml::from_str(text)
-        .map_err(|error| ManifestError::toml(text, error.message(), error.span()))?;
+    let manifest: Manifest =
+        toml::from_str(text).map_err(|error| ManifestError::deserialize(text, error))?;
     manifest.validate()?;
     Ok(manifest)
 }

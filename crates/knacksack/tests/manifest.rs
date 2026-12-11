@@ -40,9 +40,9 @@ fn checks_package_name_and_semver() {
 fn validates_sources_pins_subdir_and_git_version() {
     for valid in [
         "version = '^7'",
-        "git = 'url', version = '^7', subdir = 'tools'",
-        "git = 'url', rev = 'abc', version = '*'",
-        "git = 'url', branch = 'dev'",
+        "git = 'https://example.org/repo', version = '^7', subdir = 'tools'",
+        "git = 'https://example.org/repo', rev = 'abc', version = '*'",
+        "git = 'https://example.org/repo', branch = 'dev'",
         "marketplace = 'tools', tag = 'v7'",
         "marketplace = 'tools', rev = 'abc', version = '^7'",
         "path = './local'",
@@ -51,13 +51,13 @@ fn validates_sources_pins_subdir_and_git_version() {
     }
     for (invalid, headline, cause, help) in [
         (
-            "git = 'url', path = './local'",
+            "git = 'https://example.org/repo', path = './local'",
             "conflicting dependency sources",
             "only one of `git`, `marketplace`, and `path` can be set",
             "keep the source you want to use and remove the others",
         ),
         (
-            "git = 'url', rev = 'abc', branch = 'dev'",
+            "git = 'https://example.org/repo', rev = 'abc', branch = 'dev'",
             "conflicting dependency pins",
             "only one of `rev`, `branch`, and `tag` can be set",
             "keep the pin you want to use and remove the others",
@@ -75,7 +75,7 @@ fn validates_sources_pins_subdir_and_git_version() {
             "remove `subdir` or use a `git` source",
         ),
         (
-            "git = 'url', version = '^7', tag = 'v7'",
+            "git = 'https://example.org/repo', version = '^7', tag = 'v7'",
             "conflicting git version and pin",
             "a pinned git dependency can only use `version = \"*\"`",
             "remove the pin or change the version to `*`",
@@ -142,6 +142,7 @@ exec = ['git']
     }
     for invalid in [
         "unrooted",
+        "~user/inputs",
         "../out",
         "./one/../two",
         r"D:\one\..\two",
@@ -192,8 +193,10 @@ fn reports_duplicate_keys_with_line_and_column() {
 
 #[test]
 fn validates_again_after_in_memory_changes_and_converts_all_problems() {
-    let mut manifest =
-        parse("[dependencies]\nx = { git = 'url' }\ny = { path = './local' }\n").unwrap();
+    let mut manifest = parse(
+        "[dependencies]\nx = { git = 'https://example.org/repo' }\ny = { path = './local' }\n",
+    )
+    .unwrap();
     let Dependency::Table(x) = manifest.dependencies.get_mut("x").unwrap() else {
         panic!()
     };
@@ -251,8 +254,8 @@ fn edits_existing_dependencies_and_version_in_place() {
         version: Some("^2".parse().unwrap()),
         ..Default::default()
     };
-    let updated = MANIFEST.replace("'first'  = '^1'", "'first'  = '^2'");
-    doc.add_dependency("first", &version_only);
+    let updated = MANIFEST.replace("'first'  = '^1'", "'first' = '^2'");
+    doc.add_dependency("first", &version_only).unwrap();
     assert_edit(&doc, &updated);
 
     let git = DependencySpec {
@@ -263,19 +266,16 @@ fn edits_existing_dependencies_and_version_in_place() {
         "second = \"*\" # second tail\n",
         "second = \"*\" # second tail\nthird = { git = \"https://example.com/tools\" }\n",
     );
-    doc.add_dependency("third", &git);
+    doc.add_dependency("third", &git).unwrap();
     assert_edit(&doc, &updated);
 
     let updated = updated.replace("version  = '1.2.3'", "version  = '2.0.0'");
-    doc.set_package_version(&Version::new(2, 0, 0));
+    doc.set_package_version(&Version::new(2, 0, 0)).unwrap();
     assert_edit(&doc, &updated);
 
-    assert!(doc.remove_dependency("first"));
-    assert_edit(
-        &doc,
-        &updated.replace("# first dependency\n'first'  = '^2' # first tail\n", ""),
-    );
-    assert!(!doc.remove_dependency("missing"));
+    assert!(doc.remove_dependency("first").unwrap());
+    assert_edit(&doc, &updated.replace("'first' = '^2' # first tail\n", ""));
+    assert!(!doc.remove_dependency("missing").unwrap());
 }
 
 #[test]
@@ -288,7 +288,8 @@ fn adds_a_missing_dependencies_section() {
             version: Some("*".parse().unwrap()),
             ..Default::default()
         },
-    );
+    )
+    .unwrap();
     assert_edit(&doc, &format!("{input}\n[dependencies]\ntool = \"*\"\n"));
 }
 
@@ -302,7 +303,8 @@ fn replaces_table_values_with_inline_tables_while_preserving_key_order() {
             path: Some("./new".into()),
             ..Default::default()
         },
-    );
+    )
+    .unwrap();
     assert_edit(&doc, &input.replace("'./old'", "'./new'"));
 }
 
@@ -311,7 +313,7 @@ fn preserves_crlf_and_missing_final_newline() {
     let input = "# package\r\n[package]\r\nname = 'pkg'\r\nversion = '1.0.0' # tail";
     let mut doc = ManifestDoc::parse(input).unwrap();
     assert_edit(&doc, input);
-    doc.set_package_version(&Version::new(2, 0, 0));
+    doc.set_package_version(&Version::new(2, 0, 0)).unwrap();
     assert_edit(&doc, &input.replace("1.0.0", "2.0.0"));
 }
 
@@ -326,12 +328,12 @@ fn edits_inline_and_dotted_dependency_sections() {
             version: Some("^1".parse().unwrap()),
             ..Default::default()
         };
-        doc.add_dependency("alpha", &version);
+        doc.add_dependency("alpha", &version).unwrap();
         assert_edit(&doc, &input.replace("'*'", "'^1'"));
-        doc.add_dependency("beta", &version);
+        doc.add_dependency("beta", &version).unwrap();
         let edited = parse(&doc.to_string()).unwrap();
         assert_eq!(edited.dependencies.len(), 2);
-        assert!(doc.remove_dependency("alpha"));
+        assert!(doc.remove_dependency("alpha").unwrap());
         assert_eq!(parse(&doc.to_string()).unwrap().dependencies.len(), 1);
     }
 }
@@ -346,7 +348,8 @@ fn editing_one_array_entry_preserves_other_entries_and_comments() {
             without: vec!["hooks".into(), "skills/new".into()],
             ..Default::default()
         },
-    );
+    )
+    .unwrap();
     assert_edit(&doc, &input.replace("skills/old", "skills/new"));
 }
 
@@ -354,6 +357,291 @@ fn editing_one_array_entry_preserves_other_entries_and_comments() {
 fn editing_does_not_discard_unknown_keys_in_other_sections() {
     let input = "[package]\nname = 'pkg'\nversion = '1.0.0'\n\n[unknown]\n'x'='y' # untouched\n";
     let mut doc = ManifestDoc::parse(input).unwrap();
-    doc.set_package_version(&Version::new(2, 0, 0));
+    doc.set_package_version(&Version::new(2, 0, 0)).unwrap();
     assert_eq!(doc.to_string(), input.replace("1.0.0", "2.0.0"));
+}
+
+#[test]
+fn reports_all_requested_source_and_pin_conflicts() {
+    for (spec, headline) in [
+        (
+            "marketplace = 'tools', git = 'https://example.org/repo'",
+            "conflicting dependency sources",
+        ),
+        (
+            "marketplace = 'tools', path = './local'",
+            "conflicting dependency sources",
+        ),
+        (
+            "marketplace = 'tools', rev = 'abc', tag = 'v7'",
+            "conflicting dependency pins",
+        ),
+        (
+            "marketplace = 'tools', rev = 'abc', branch = 'dev', tag = 'v7'",
+            "conflicting dependency pins",
+        ),
+        (
+            "path = './local', subdir = 'plugin'",
+            "dependency subdirectory requires a git source",
+        ),
+    ] {
+        let error = parse(&format!("[dependencies]\nx = {{ {spec} }}\n")).unwrap_err();
+        assert_eq!(error.problems.len(), 1);
+        assert_eq!(error.problems[0].headline, headline);
+    }
+}
+
+#[test]
+fn dependencies_accumulate_problems_and_quote_dotted_names() {
+    let error =
+        parse("[dependencies]\n'a.b' = { path = '../outside', subdir = 'plugin' }\n").unwrap_err();
+    assert_eq!(error.problems.len(), 2);
+    assert!(
+        error
+            .problems
+            .iter()
+            .all(|p| p.table == r#"dependencies."a.b""#)
+    );
+    assert!(
+        error
+            .problems
+            .iter()
+            .any(|p| p.headline == "dependency subdirectory requires a git source")
+    );
+    assert!(
+        error
+            .problems
+            .iter()
+            .any(|p| p.help.contains("inside the manifest directory"))
+    );
+
+    let error = parse("[hooks.'a.b']\nunknown = []\n").unwrap_err();
+    assert_eq!(error.problems[0].table, r#"hooks."a.b""#);
+}
+
+#[test]
+fn validates_dependency_names_and_source_inputs() {
+    for name in ["0.a-b_c", &"a".repeat(64)] {
+        parse(&format!("[dependencies]\n'{name}' = {{ git = 'https://example.org/repo', subdir = './plugins//tool/' }}\n")).unwrap();
+    }
+    for name in ["", "Upper", "_local", "a+b", &"a".repeat(65)] {
+        let error = parse(&format!("[dependencies]\n'{name}' = '*'\n")).unwrap_err();
+        assert_eq!(error.problems[0].headline, "invalid dependency name");
+    }
+    for (spec, headline, help) in [
+        (
+            "git = 'http://example.org/repo'",
+            "invalid Git source",
+            "change `http://` to `https://` in the Git URL",
+        ),
+        (
+            "git = 'https://example.org/repo', subdir = './'",
+            "invalid Git source subdirectory",
+            "or omit it",
+        ),
+        (
+            "path = '/repo'",
+            "invalid path dependency",
+            "inside the manifest directory",
+        ),
+    ] {
+        let error = parse(&format!("[dependencies]\nx = {{ {spec} }}\n")).unwrap_err();
+        assert_eq!(error.problems[0].headline, headline);
+        assert!(error.problems[0].help.contains(help));
+    }
+}
+
+#[test]
+fn rejects_duplicate_agents_in_each_location() {
+    for (input, table) in [
+        ("agents = ['claude', 'codex', 'claude']\n", "ks.toml"),
+        (
+            "[package]\nname='tool'\nversion='1.0.0'\nagents=['codex','codex']\n",
+            "package",
+        ),
+        (
+            "[dependencies]\na={ agents=['codex','codex'] }\n",
+            "dependencies.a",
+        ),
+    ] {
+        let error = parse(input).unwrap_err();
+        assert_eq!(error.problems[0].table, table);
+        assert_eq!(error.problems[0].headline, "duplicate agent");
+    }
+}
+
+#[test]
+fn serde_errors_explain_the_key_type_and_toml_location() {
+    for (input, key, expected, location) in [
+        (
+            "[dependencies]\nx = 'any'\n",
+            "dependencies.x",
+            "a semver requirement string",
+            "line 2, column 5",
+        ),
+        (
+            "[dependencies.x]\nversion = 'any'\n",
+            "dependencies.x.version",
+            "a semver requirement string",
+            "line 2, column 11",
+        ),
+        (
+            "[dependencies.x]\ngit = 12\n",
+            "dependencies.x.git",
+            "a string",
+            "line 2, column 7",
+        ),
+        (
+            "[hooks.pre]\nnet = [12]\n",
+            "hooks.pre.net",
+            "a string",
+            "line 2, column 8",
+        ),
+        (
+            "[mcp.'srv.name']\nenv = [false]\n",
+            r#"mcp."srv.name".env"#,
+            "a string",
+            "line 2, column 8",
+        ),
+    ] {
+        let error = parse(input).unwrap_err();
+        assert_eq!(error.problems.len(), 1);
+        let problem = &error.problems[0];
+        assert!(problem.cause.contains(location), "{problem:?}");
+        assert!(problem.help.contains(key), "{problem:?}");
+        assert!(problem.help.contains(expected), "{problem:?}");
+    }
+}
+
+#[test]
+fn adds_a_missing_dependencies_section_in_crlf() {
+    let input = "[package]\r\nname = 'pkg'\r\nversion = '1.0.0'\r\n";
+    let mut doc = ManifestDoc::parse(input).unwrap();
+    let spec = DependencySpec {
+        version: Some("^2".parse().unwrap()),
+        ..Default::default()
+    };
+    doc.add_dependency("x", &spec).unwrap();
+    assert_edit(
+        &doc,
+        &format!("{input}\r\n[dependencies]\r\nx = \"^2\"\r\n"),
+    );
+}
+
+#[test]
+fn preserves_bom_and_multiline_strings_with_uniform_line_endings() {
+    let input =
+        "[package]\nname = 'pkg'\nversion = '1.0.0'\ndescription = \"\"\"\none\ntwo\"\"\"\n";
+    for input in [input.to_owned(), input.replace('\n', "\r\n")] {
+        for bom in ["", "\u{feff}"] {
+            let input = format!("{bom}{input}");
+            let mut doc = ManifestDoc::parse(&input).unwrap();
+            assert_eq!(doc.to_string(), input);
+            doc.set_package_version(&Version::new(2, 0, 0)).unwrap();
+            assert_eq!(doc.to_string(), input.replace("1.0.0", "2.0.0"));
+        }
+    }
+}
+
+#[test]
+fn no_op_round_trip_keeps_interleaved_dotted_keys_in_input_order() {
+    for newline in ["\n", "\r\n"] {
+        let input = [
+            "\u{feff}dependencies.one = '*'",
+            "agents = ['claude']",
+            "dependencies.two = '^2'",
+        ]
+        .join(newline);
+        assert_eq!(ManifestDoc::parse(&input).unwrap().to_string(), input);
+    }
+}
+
+#[test]
+fn removing_a_dotted_dependency_does_not_move_surrounding_entries() {
+    let input = "dependencies.one = '*'\nagents = ['claude']\n# keep\ndependencies.two = '^2'\n";
+    let mut doc = ManifestDoc::parse(input).unwrap();
+    assert!(doc.remove_dependency("two").unwrap());
+    assert_edit(
+        &doc,
+        "dependencies.one = '*'\nagents = ['claude']\n# keep\n",
+    );
+}
+
+#[test]
+fn rejects_mixed_endings_and_incompatible_edit_sections() {
+    let error = ManifestDoc::parse("[dependencies]\r\nx = '*'\n").unwrap_err();
+    assert_eq!(
+        Diagnostic::from(error).help,
+        ["convert the file to one line ending, then retry"]
+    );
+    let mut doc = ManifestDoc::parse("dependencies = false\n").unwrap();
+    let spec = DependencySpec::default();
+    for error in [
+        doc.add_dependency("x", &spec).unwrap_err(),
+        doc.remove_dependency("x").unwrap_err(),
+    ] {
+        let diagnostic = Diagnostic::from(error);
+        assert!(
+            diagnostic
+                .causes
+                .iter()
+                .any(|c| c.contains("dependencies") && c.contains("table"))
+        );
+    }
+    let error = doc.set_package_version(&Version::new(2, 0, 0)).unwrap_err();
+    assert_eq!(
+        Diagnostic::from(error).help,
+        ["add a `[package]` table with a name and version"]
+    );
+    assert_eq!(doc.to_string(), "dependencies = false\n");
+}
+
+#[test]
+fn replaces_standard_tables_in_place_and_separates_new_sections() {
+    let input = "[dependencies.x] # keep the header\ngit = 'https://example.org/repo'\nversion  = '^1' # keep the field\n";
+    let mut doc = ManifestDoc::parse(input).unwrap();
+    let spec = DependencySpec {
+        version: Some("^2".parse().unwrap()),
+        ..Default::default()
+    };
+    doc.add_dependency("x", &spec).unwrap();
+    let expected = "[dependencies.x] # keep the header\nversion  = '^2' # keep the field\n";
+    assert_edit(&doc, expected);
+
+    doc.add_dependency("y", &spec).unwrap();
+    assert_edit(&doc, &format!("{expected}\n[dependencies]\ny = \"^2\"\n"));
+}
+
+#[test]
+fn replacing_an_inline_table_with_a_version_normalizes_equals_spacing() {
+    let mut doc = ManifestDoc::parse("[dependencies]\nx  ={version='^1'} # tail\n").unwrap();
+    let spec = DependencySpec {
+        version: Some("^2".parse().unwrap()),
+        ..Default::default()
+    };
+    doc.add_dependency("x", &spec).unwrap();
+    assert_edit(&doc, "[dependencies]\nx = \"^2\" # tail\n");
+}
+
+#[test]
+fn removing_the_last_dependency_keeps_the_section_and_its_comment() {
+    for (input, expected) in [
+        (
+            "[dependencies]\n# keep\nx = '*' # remove\n",
+            "[dependencies]\n# keep\n",
+        ),
+        (
+            "[dependencies]\n# keep\nx = '*'\n[hooks.pre]\n",
+            "[dependencies]\n# keep\n[hooks.pre]\n",
+        ),
+        ("[dependencies]\n# keep\nx = '*'", "[dependencies]\n# keep"),
+        (
+            "[dependencies]\n# keep\n[dependencies.x] # remove\npath = './here'\n\n[hooks.pre]\n",
+            "[dependencies]\n# keep\n\n[hooks.pre]\n",
+        ),
+    ] {
+        let mut doc = ManifestDoc::parse(input).unwrap();
+        assert!(doc.remove_dependency("x").unwrap());
+        assert_edit(&doc, expected);
+    }
 }

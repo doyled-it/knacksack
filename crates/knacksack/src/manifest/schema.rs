@@ -1,6 +1,6 @@
 //! Serde types for the owned manifest tables.
 
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, fmt};
 
 use semver::{Version, VersionReq};
 use serde::{Deserialize, Deserializer, de};
@@ -52,19 +52,26 @@ pub enum Dependency {
 
 impl<'de> Deserialize<'de> for Dependency {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        match toml::Value::deserialize(deserializer)? {
-            toml::Value::String(version) => version
-                .parse()
-                .map(Self::Version)
-                .map_err(de::Error::custom),
-            table @ toml::Value::Table(_) => table
-                .try_into::<Box<DependencySpec>>()
-                .map(Self::Table)
-                .map_err(de::Error::custom),
-            _ => Err(de::Error::custom(
-                "expected a version string or a dependency table",
-            )),
-        }
+        deserializer.deserialize_any(DependencyVisitor)
+    }
+}
+
+struct DependencyVisitor;
+
+impl<'de> de::Visitor<'de> for DependencyVisitor {
+    type Value = Dependency;
+
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("a version requirement string or a dependency table")
+    }
+
+    fn visit_str<E: de::Error>(self, version: &str) -> Result<Self::Value, E> {
+        version.parse().map(Dependency::Version).map_err(E::custom)
+    }
+
+    fn visit_map<A: de::MapAccess<'de>>(self, map: A) -> Result<Self::Value, A::Error> {
+        Box::<DependencySpec>::deserialize(de::value::MapAccessDeserializer::new(map))
+            .map(Dependency::Table)
     }
 }
 
