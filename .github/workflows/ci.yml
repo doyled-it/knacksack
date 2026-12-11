@@ -57,6 +57,10 @@ jobs:
       - name: Run tests
         run: cargo test --workspace --locked
 
+      - name: Verify checksum vectors
+        if: matrix.name == 'linux-x86_64'
+        run: python3 docs/checksum-reference.py docs/checksum.md
+
       - name: CLI output evidence
         shell: bash
         env:
