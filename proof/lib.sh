@@ -76,12 +76,14 @@ orca
 home_guard_snapshot() {
   out=$1
   : > "$out"
-  for f in .claude/settings.json .claude/settings.local.json .codex/config.toml .codex/hooks.json .agents/plugins/marketplace.json; do
+  for f in .claude/settings.json .claude/settings.local.json .claude/plugins/installed_plugins.json .claude/plugins/known_marketplaces.json .codex/config.toml .codex/hooks.json .agents/plugins/marketplace.json; do
     if [ -f "$REAL_HOME/$f" ]; then shasum -a 256 "$REAL_HOME/$f" >> "$out"; else echo "absent $f" >> "$out"; fi
   done
+  # Other live Claude sessions drop .in_use/<pid> markers and sync folders under
+  # ~/.claude/plugins all day, so those three are left out of the count.
   for d in .claude/plugins .codex/plugins .codex/.tmp .agents; do
     if [ -d "$REAL_HOME/$d" ]; then
-      echo "dir $d $(find "$REAL_HOME/$d" 2>/dev/null | wc -l | tr -d ' ') entries newest $(find "$REAL_HOME/$d" -type f -exec stat -f %m {} + 2>/dev/null | sort -n | tail -1)" >> "$out"
+      echo "dir $d $(find "$REAL_HOME/$d" \( -name .in_use -o -name synced -o -name store \) -prune -o -print 2>/dev/null | wc -l | tr -d ' ') entries" >> "$out"
     else echo "absent $d" >> "$out"; fi
   done
 }

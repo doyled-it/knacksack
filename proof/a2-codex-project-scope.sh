@@ -23,6 +23,7 @@ OTHER=$SCRATCH/other
 mkdir -p "$PROJ/.codex" "$OTHER"
 ( cd "$PROJ" && git init -q . )
 make_marketplace "$PROJ" 1.0.0   # the project repository is itself the marketplace root
+mkdir -p "$PROJ/.codex"
 PROJ_REAL=$(cd "$PROJ" && pwd -P)
 
 step "2a. repo-local marketplace: <project>/.agents/plugins/marketplace.json, project not trusted"
@@ -67,6 +68,7 @@ S2=$(mktemp -d); mkdir -p "$S2/work" "$S2/proj/.codex"
 mkdir -p "$S2/.codex"
 printf '[projects."%s"]\ntrust_level = "trusted"\n' "$(cd "$S2/proj" && pwd -P)" > "$S2/.codex/config.toml"
 make_marketplace "$S2/managed/ks-proof" 1.0.0
+mkdir -p "$S2/proj/.codex"
 cat > "$S2/proj/.codex/config.toml" <<T
 [marketplaces.ks-proof]
 source_type = "local"
@@ -80,7 +82,6 @@ SAVED=$SCRATCH
 SCRATCH=$S2; touch "$S2/.stamp"
 look "the project" "$S2/proj"
 SCRATCH=$SAVED
-echo "$(rpc "$S2/proj" "$CALLS" "$SHOW_PLUGINS" 2>/dev/null | head -0)" >/dev/null
 rm -rf "$S2"
 
 step "scratch HOME check"
