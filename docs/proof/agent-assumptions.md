@@ -56,6 +56,8 @@ Project scope, three variants, each in its own fresh scratch HOME (`proof/a1-cla
 
 An earlier version of this proof ran the project check in the same scratch HOME as the user-scope check and reported a pass for A. The user-scope run had left the marketplace registered. An independent review caught this, and the project checks now start from a fresh HOME each.
 
+Recommended handling (accepted by the program lead, to be confirmed at the U gate): the Claude adapter registers each generated marketplace in the user's own Claude settings (variant C), owned and removable under design 8.8, and project scope is `enabledPlugins` in `<project>/.claude/settings.json`. Variant B is the fallback if C proves wrong in the adapter.
+
 Consequence for the design: for Claude project scope, knacksack must register the generated marketplace in user settings (variant C, then project `enabledPlugins`) or run `claude plugin marketplace add --scope project` once per generated marketplace (variant B). Writing only `.claude/settings.json` in the project is not enough for an unattended run.
 
 Not driven: the interactive workspace-trust dialog and any new-marketplace dialog. `claude mcp list` prints `Not checked (folder not trusted; run claude here)` for the plugin's MCP server in an untrusted folder, so an interactive session in a new folder has a trust gate. Whether accepting it makes variant A work is untested.
