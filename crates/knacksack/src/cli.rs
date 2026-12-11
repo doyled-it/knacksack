@@ -149,3 +149,35 @@ pub(crate) enum SelfCommand {
 pub(crate) enum CacheCommand {
     Clean,
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{Cli, ColorChoice};
+    use clap::Parser;
+
+    #[test]
+    fn globals_capture_parsed_options() {
+        let cli = Cli::try_parse_from([
+            "ks", "sync", "-vv", "--json", "--locked", "--global", "--color", "always",
+        ])
+        .unwrap()
+        .validate()
+        .unwrap();
+        let globals = cli.globals();
+        assert!(!globals.quiet);
+        assert_eq!(globals.verbose, 2);
+        assert!(globals.json);
+        assert!(globals.locked);
+        assert!(globals.global);
+        assert_eq!(globals.color, ColorChoice::Always);
+
+        let cli = Cli::try_parse_from(["ks", "sync", "-q"]).unwrap();
+        let globals = cli.globals();
+        assert!(globals.quiet);
+        assert_eq!(globals.verbose, 0);
+        assert!(!globals.json);
+        assert!(!globals.locked);
+        assert!(!globals.global);
+        assert_eq!(globals.color, ColorChoice::Auto);
+    }
+}

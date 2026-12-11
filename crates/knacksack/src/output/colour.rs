@@ -49,3 +49,154 @@ pub fn decide_colour(flag: ColorChoice, env: &EnvView, is_tty: bool) -> bool {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{ColorChoice, EnvView, decide_colour};
+    use ColorChoice::{Always, Auto, Never};
+
+    #[test]
+    fn colour_precedence_is_decided_for_each_stream() {
+        struct Case {
+            flag: ColorChoice,
+            no_color: Option<&'static str>,
+            force_color: Option<&'static str>,
+            clicolor_force: Option<&'static str>,
+            term: Option<&'static str>,
+            terminal_and_pipe: [bool; 2],
+        }
+
+        let defaults = Case {
+            flag: Auto,
+            no_color: None,
+            force_color: None,
+            clicolor_force: None,
+            term: None,
+            terminal_and_pipe: [true, false],
+        };
+
+        let cases = [
+            ("unset environment", Case { ..defaults }),
+            (
+                "normal terminal",
+                Case {
+                    term: Some("xterm"),
+                    ..defaults
+                },
+            ),
+            (
+                "dumb terminal",
+                Case {
+                    term: Some("dumb"),
+                    terminal_and_pipe: [false, false],
+                    ..defaults
+                },
+            ),
+            (
+                "always beats NO_COLOR",
+                Case {
+                    flag: Always,
+                    no_color: Some("1"),
+                    term: Some("dumb"),
+                    terminal_and_pipe: [true, true],
+                    ..defaults
+                },
+            ),
+            (
+                "never beats forcing",
+                Case {
+                    flag: Never,
+                    force_color: Some("1"),
+                    clicolor_force: Some("1"),
+                    terminal_and_pipe: [false, false],
+                    ..defaults
+                },
+            ),
+            (
+                "NO_COLOR beats forcing",
+                Case {
+                    no_color: Some("0"),
+                    force_color: Some("1"),
+                    clicolor_force: Some("1"),
+                    terminal_and_pipe: [false, false],
+                    ..defaults
+                },
+            ),
+            (
+                "empty NO_COLOR allows forcing",
+                Case {
+                    no_color: Some(""),
+                    force_color: Some("1"),
+                    terminal_and_pipe: [true, true],
+                    ..defaults
+                },
+            ),
+            (
+                "FORCE_COLOR beats dumb terminal",
+                Case {
+                    force_color: Some("2"),
+                    term: Some("dumb"),
+                    terminal_and_pipe: [true, true],
+                    ..defaults
+                },
+            ),
+            (
+                "CLICOLOR_FORCE beats dumb terminal",
+                Case {
+                    force_color: Some("0"),
+                    clicolor_force: Some("1"),
+                    term: Some("dumb"),
+                    terminal_and_pipe: [true, true],
+                    ..defaults
+                },
+            ),
+            (
+                "either force variable is sufficient",
+                Case {
+                    force_color: Some("1"),
+                    clicolor_force: Some("0"),
+                    terminal_and_pipe: [true, true],
+                    ..defaults
+                },
+            ),
+            (
+                "empty values fall through",
+                Case {
+                    no_color: Some(""),
+                    force_color: Some(""),
+                    clicolor_force: Some(""),
+                    ..defaults
+                },
+            ),
+            (
+                "zero force values fall through",
+                Case {
+                    force_color: Some("0"),
+                    clicolor_force: Some("0"),
+                    ..defaults
+                },
+            ),
+        ];
+
+        for (name, case) in cases {
+            let env = EnvView {
+                no_color: case.no_color.map(str::to_owned),
+                force_color: case.force_color.map(str::to_owned),
+                clicolor_force: case.clicolor_force.map(str::to_owned),
+                term: case.term.map(str::to_owned),
+            };
+
+            for (stdout_is_tty, stderr_is_tty) in [(true, false), (false, true)] {
+                let stdout = decide_colour(case.flag, &env, stdout_is_tty);
+                let stderr = decide_colour(case.flag, &env, stderr_is_tty);
+                let [tty, pipe] = case.terminal_and_pipe;
+                let expected = if stdout_is_tty {
+                    [tty, pipe]
+                } else {
+                    [pipe, tty]
+                };
+                assert_eq!([stdout, stderr], expected, "{name}");
+            }
+        }
+    }
+}

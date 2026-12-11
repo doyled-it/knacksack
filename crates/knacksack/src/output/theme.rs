@@ -78,3 +78,30 @@ impl Theme {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::Theme;
+
+    #[test]
+    fn paint_applies_only_the_requested_style_when_enabled() {
+        let plain = Theme::plain(40);
+        let coloured = Theme::coloured(120);
+        assert_eq!(plain.width, 40);
+        assert_eq!(coloured.width, 120);
+
+        for (style, escape) in [
+            (Theme::verb(), "\x1b[1m\x1b[32m"),
+            (Theme::error_label(), "\x1b[1m\x1b[31m"),
+            (Theme::help_label(), "\x1b[1m\x1b[36m"),
+            (Theme::dim(), "\x1b[2m"),
+            (Theme::warning(), "\x1b[1m\x1b[33m"),
+        ] {
+            assert_eq!(plain.paint(style, "label"), "label");
+            assert_eq!(
+                coloured.paint(style, "label"),
+                format!("{escape}label\x1b[0m")
+            );
+        }
+    }
+}

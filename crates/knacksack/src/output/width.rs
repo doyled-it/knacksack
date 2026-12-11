@@ -39,3 +39,76 @@ pub fn wrap(text: &str, width: usize, first_indent: &str, rest_indent: &str) -> 
     lines.push(line);
     lines
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{decide_width, wrap, wrap_width};
+
+    #[test]
+    fn width_prefers_positive_columns_then_terminal_then_default() {
+        assert_eq!(decide_width(Some("120"), Some(40)), 120);
+        assert_eq!(decide_width(Some("1"), None), 1);
+        assert_eq!(decide_width(None, Some(40)), 40);
+        assert_eq!(decide_width(None, None), 80);
+
+        for columns in [
+            "",
+            "0",
+            "-10",
+            "10.5",
+            "auto",
+            "999999999999999999999999999999999",
+        ] {
+            assert_eq!(decide_width(Some(columns), Some(20)), 20, "{columns:?}");
+            assert_eq!(decide_width(Some(columns), None), 80, "{columns:?}");
+        }
+    }
+
+    #[test]
+    fn wrapping_width_stays_between_twenty_and_one_hundred() {
+        for (width, expected) in [
+            (0, 20),
+            (20, 20),
+            (40, 40),
+            (80, 80),
+            (100, 100),
+            (120, 100),
+        ] {
+            assert_eq!(wrap_width(width), expected);
+        }
+    }
+
+    #[test]
+    fn wrap_respects_the_supplied_width_and_indents() {
+        let text = ["123456789"].repeat(12).join(" ");
+
+        for (width, words_per_line) in [
+            (20, &[1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1][..]),
+            (40, &[3, 3, 3, 3]),
+            (80, &[7, 5]),
+            (120, &[11, 1]),
+        ] {
+            let expected: Vec<_> = words_per_line
+                .iter()
+                .enumerate()
+                .map(|(index, &count)| {
+                    let indent = if index == 0 { "> " } else { "  " };
+                    format!("{indent}{}", ["123456789"].repeat(count).join(" "))
+                })
+                .collect();
+            assert_eq!(wrap(&text, width, "> ", "  "), expected, "width {width}");
+        }
+    }
+
+    #[test]
+    fn wrap_measures_display_columns_and_keeps_long_words_whole() {
+        assert_eq!(
+            wrap("界界界界界界界界 a b", 20, "> ", "  "),
+            ["> 界界界界界界界界 a", "  b"]
+        );
+        assert_eq!(
+            wrap("abcdefghijklmnopqrstuvwxyz next", 20, "> ", "  "),
+            ["> abcdefghijklmnopqrstuvwxyz", "  next"]
+        );
+    }
+}
