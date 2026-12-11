@@ -1,4 +1,8 @@
-docs/superpowers/
+docs/superpowers/*
+!docs/superpowers/roadmap/
+!docs/superpowers/specs/
+docs/superpowers/specs/*
+!docs/superpowers/specs/2026-12-11-knacksack-design.md
 .worktrees/
 .codegraph/
 /target

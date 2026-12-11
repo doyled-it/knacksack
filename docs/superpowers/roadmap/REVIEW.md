@@ -1,0 +1,30 @@
+# knacksack: for Michael to double-check
+
+Michael is away (from 2026-12-11) and asked that work not stop for questions. Root makes every call itself and lists here what he should double-check when he is back. Any session that picks this up, on any machine, reads this file first, then roadmap.json, and asks Michael about the open items below before anything else.
+
+## How to pick this up
+
+- Roadmap: `docs/superpowers/roadmap/roadmap.json` (canonical, root writes it) and `roadmap.html` beside it. Validate, render and sync with the roadmap skill.
+- Issues: https://github.com/doyled-it/knacksack/issues (epics #1 to #7, work #8 to #27).
+- Orca run on the work Mac: `run_71625ef9f16b`. Epic leads run there as kept-open workers; they are not visible from another machine.
+- The approved design is committed at `docs/superpowers/specs/2026-12-11-knacksack-design.md` (Michael's explicit exception to his no-design-docs rule, 2026-12-11). Section 12 holds the decisions made since approval. Epic leads' own issue designs stay local in their worktrees.
+- Push over SSH (`git@github.com:doyled-it/knacksack.git`): the work Mac's gh token lacks the workflow scope. main is protected: six CI checks and a pull request.
+- Standing authority while away: merge and push when tests and reviews pass per the development loop. Root passes D and U gates as provisional calls, listed below. No irreversible outward steps.
+
+## Questions for Michael
+
+None open yet.
+
+## Provisional calls to double-check
+
+Each was made by root (or an epic lead, confirmed by root) without Michael. Newest last.
+
+- 2026-12-11, agent proof (#8): Claude Code ignores a marketplace declared only in a project's `.claude/settings.json`. Root ruled that the Claude adapter registers each generated marketplace in the user's own Claude settings and enables plugins per project (fallback: `claude plugin marketplace add --scope project`). Branch: merged in PR 29, `docs/proof/agent-assumptions.md`.
+
+## Waiting for Michael's go (outward steps)
+
+- #24 distribution: create the Homebrew tap repo `doyled-it/homebrew-knacksack`, the tap token secret and approval environments, the first tag and GitHub Release, and the first `cargo publish`. The PR for #24 will hold the exact checklist.
+
+## Nits accepted without a fix
+
+- #9 (PR 28): help columns are ragged between the Install, Author and Housekeeping groups; two more cosmetic help nits from review.

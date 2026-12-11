@@ -1,0 +1,914 @@
+{
+  "title": "knacksack v1",
+  "version": "Version 1",
+  "date": "2026-12-11",
+  "agreed": true,
+  "goal": "Anyone can install, update and publish agent skills and plugins for Claude Code and Codex with one fast, boring, trustworthy command, and the doyled-it skills run on it.",
+  "rule": "We work only from this roadmap. Any change needs Michael's approval, or a genuinely good reason stated in the next update. Nothing that depends on approach C starts before the agent proof reports. The registry may slip to v1.1 behind a fixed index format.",
+  "forge": {
+    "kind": "github",
+    "host": "github.com",
+    "project": "doyled-it/knacksack"
+  },
+  "gates": {
+    "D": "Design agreed with Michael before building",
+    "R": "Independent review, every finding fixed and re-checked, CI green on the exact head",
+    "G": "Quality gate with recorded inspection of real CLI output on macOS, Linux and Windows",
+    "S": "Screen gate: docs site at every width, light and dark, accessibility checks",
+    "M": "Merged (released at v1)",
+    "U": "Michael's explicit approval"
+  },
+  "iterations": [
+    {
+      "name": "Iteration 1",
+      "start": "2026-12-14",
+      "end": "2026-12-25"
+    },
+    {
+      "name": "Iteration 2",
+      "start": "2026-12-28",
+      "end": "2027-01-08"
+    },
+    {
+      "name": "Iteration 3",
+      "start": "2027-01-11",
+      "end": "2027-01-22"
+    },
+    {
+      "name": "Iteration 4",
+      "start": "2027-01-25",
+      "end": "2027-02-05"
+    },
+    {
+      "name": "Iteration 5",
+      "start": "2027-02-08",
+      "end": "2027-02-19"
+    },
+    {
+      "name": "Iteration 6",
+      "start": "2027-02-22",
+      "end": "2027-03-05"
+    },
+    {
+      "name": "Iteration 7",
+      "start": "2027-03-08",
+      "end": "2027-03-19"
+    }
+  ],
+  "epics": [
+    {
+      "id": "proof",
+      "name": "Agent proof",
+      "note": "Approach C works on real agents before anything depends on it.",
+      "ref": "doyled-it/knacksack#1",
+      "url": "https://github.com/doyled-it/knacksack/issues/1"
+    },
+    {
+      "id": "core",
+      "name": "Resolve, lock and store",
+      "note": "The manifest, lock, sources, store and resolver every command stands on.",
+      "ref": "doyled-it/knacksack#2",
+      "url": "https://github.com/doyled-it/knacksack/issues/2"
+    },
+    {
+      "id": "agents",
+      "name": "Install into agents",
+      "note": "Packages reach Claude Code and Codex at global and project scope, fast.",
+      "ref": "doyled-it/knacksack#3",
+      "url": "https://github.com/doyled-it/knacksack/issues/3"
+    },
+    {
+      "id": "trust",
+      "name": "Trust and powers",
+      "note": "People see in plain words what code can do, and knacksack makes it true.",
+      "ref": "doyled-it/knacksack#4",
+      "url": "https://github.com/doyled-it/knacksack/issues/4"
+    },
+    {
+      "id": "authoring",
+      "name": "Authoring kit",
+      "note": "Authors create, check, version and release from one ks.toml.",
+      "ref": "doyled-it/knacksack#5",
+      "url": "https://github.com/doyled-it/knacksack/issues/5"
+    },
+    {
+      "id": "registry",
+      "name": "Registry",
+      "note": "Publish by tag with no pull requests; may slip to v1.1.",
+      "ref": "doyled-it/knacksack#6",
+      "url": "https://github.com/doyled-it/knacksack/issues/6"
+    },
+    {
+      "id": "release",
+      "name": "Public release",
+      "note": "Binaries, docs, our own skills on it, then 0.1.0.",
+      "ref": "doyled-it/knacksack#7",
+      "url": "https://github.com/doyled-it/knacksack/issues/7"
+    }
+  ],
+  "issues": [
+    {
+      "id": "agent-proof",
+      "title": "Prove the agent assumptions",
+      "detail": "Design section 10: local marketplace loading, Codex project scope, in-place replacement, Codex plugin parts, sandboxed hooks. Real agents under a scratch HOME. Gating: failure comes back to Michael.",
+      "epic": "proof",
+      "status": "done",
+      "depends_on": [],
+      "gates": [
+        {
+          "gate": "D",
+          "passed": true,
+          "evidence": "https://github.com/doyled-it/knacksack/issues/8",
+          "approved_by": "Michael Doyle",
+          "approved_on": "2026-12-11"
+        },
+        {
+          "gate": "R",
+          "passed": true,
+          "evidence": "https://github.com/doyled-it/knacksack/pull/29"
+        },
+        {
+          "gate": "U",
+          "passed": true,
+          "evidence": "https://github.com/doyled-it/knacksack/pull/29",
+          "approved_by": "Michael Doyle",
+          "approved_on": "2026-12-11"
+        }
+      ],
+      "iteration": "Iteration 1",
+      "estimate_days": 5,
+      "ref": "doyled-it/knacksack#8",
+      "url": "https://github.com/doyled-it/knacksack/issues/8",
+      "merge_requests": [
+        {
+          "ref": "doyled-it/knacksack#29",
+          "url": "https://github.com/doyled-it/knacksack/pull/29",
+          "state": "merged",
+          "draft": false,
+          "pipeline": null,
+          "pipeline_url": null
+        }
+      ]
+    },
+    {
+      "id": "workspace",
+      "title": "Set up the Rust workspace and CLI",
+      "detail": "Cargo workspace, knacksack and ks binaries, command tree, status-line and error style, CI on all six OS and architecture pairs",
+      "epic": "core",
+      "status": "done",
+      "depends_on": [],
+      "gates": [
+        {
+          "gate": "D",
+          "passed": true,
+          "evidence": "https://github.com/doyled-it/knacksack/issues/9",
+          "approved_by": "Michael Doyle",
+          "approved_on": "2026-12-11"
+        },
+        {
+          "gate": "R",
+          "passed": true,
+          "evidence": "https://github.com/doyled-it/knacksack/pull/28"
+        },
+        {
+          "gate": "G",
+          "passed": true,
+          "evidence": "https://github.com/doyled-it/knacksack/pull/28"
+        },
+        {
+          "gate": "M",
+          "passed": true,
+          "evidence": "https://github.com/doyled-it/knacksack/pull/28"
+        }
+      ],
+      "iteration": "Iteration 1",
+      "estimate_days": 5,
+      "ref": "doyled-it/knacksack#9",
+      "url": "https://github.com/doyled-it/knacksack/issues/9",
+      "merge_requests": [
+        {
+          "ref": "doyled-it/knacksack#28",
+          "url": "https://github.com/doyled-it/knacksack/pull/28",
+          "state": "merged",
+          "draft": false,
+          "pipeline": null,
+          "pipeline_url": null
+        }
+      ]
+    },
+    {
+      "id": "manifest-lock",
+      "title": "Define ks.toml, ks.lock and the checksum",
+      "detail": "Manifest and lock formats with format-preserving edits, global and project scopes, the public checksum spec",
+      "epic": "core",
+      "status": "in_progress",
+      "depends_on": [
+        "workspace"
+      ],
+      "gates": [
+        {
+          "gate": "D",
+          "passed": true,
+          "evidence": "https://github.com/doyled-it/knacksack/issues/10",
+          "approved_by": "Michael Doyle",
+          "approved_on": "2026-12-11"
+        },
+        {
+          "gate": "R",
+          "passed": false
+        },
+        {
+          "gate": "M",
+          "passed": false
+        }
+      ],
+      "iteration": "Iteration 1",
+      "estimate_days": 7,
+      "ref": "doyled-it/knacksack#10",
+      "url": "https://github.com/doyled-it/knacksack/issues/10"
+    },
+    {
+      "id": "sources-store",
+      "title": "Fetch sources into the store",
+      "detail": "Git (public and private, system credentials) and marketplace sources, content-addressed store, parallel fetch",
+      "epic": "core",
+      "status": "to_do",
+      "depends_on": [
+        "manifest-lock"
+      ],
+      "gates": [
+        {
+          "gate": "D",
+          "passed": false
+        },
+        {
+          "gate": "R",
+          "passed": false
+        },
+        {
+          "gate": "M",
+          "passed": false
+        }
+      ],
+      "iteration": "Iteration 2",
+      "estimate_days": 8,
+      "ref": "doyled-it/knacksack#11",
+      "url": "https://github.com/doyled-it/knacksack/issues/11"
+    },
+    {
+      "id": "resolver",
+      "title": "Resolve and lock dependencies",
+      "detail": "PubGrub resolution, identity by source, dedup and same-name errors, existing plugin.json and marketplace.json dependency forms, commit-pinned packages",
+      "epic": "core",
+      "status": "to_do",
+      "depends_on": [
+        "sources-store"
+      ],
+      "gates": [
+        {
+          "gate": "D",
+          "passed": false
+        },
+        {
+          "gate": "R",
+          "passed": false
+        },
+        {
+          "gate": "M",
+          "passed": false
+        }
+      ],
+      "iteration": "Iteration 2",
+      "estimate_days": 9,
+      "ref": "doyled-it/knacksack#12",
+      "url": "https://github.com/doyled-it/knacksack/issues/12"
+    },
+    {
+      "id": "claude-adapter",
+      "title": "Install into Claude Code",
+      "detail": "Generated marketplace per scope, extraKnownMarketplaces and enabledPlugins, ownership markers, verification",
+      "epic": "agents",
+      "status": "to_do",
+      "depends_on": [
+        "agent-proof",
+        "resolver"
+      ],
+      "gates": [
+        {
+          "gate": "D",
+          "passed": false
+        },
+        {
+          "gate": "R",
+          "passed": false
+        },
+        {
+          "gate": "M",
+          "passed": false
+        }
+      ],
+      "iteration": "Iteration 3",
+      "estimate_days": 8,
+      "ref": "doyled-it/knacksack#13",
+      "url": "https://github.com/doyled-it/knacksack/issues/13"
+    },
+    {
+      "id": "codex-adapter",
+      "title": "Install into Codex",
+      "detail": "Generated marketplace per scope, Codex plugins (never loose skills), project scope per the proof",
+      "epic": "agents",
+      "status": "to_do",
+      "depends_on": [
+        "agent-proof",
+        "resolver"
+      ],
+      "gates": [
+        {
+          "gate": "D",
+          "passed": false
+        },
+        {
+          "gate": "R",
+          "passed": false
+        },
+        {
+          "gate": "M",
+          "passed": false
+        }
+      ],
+      "iteration": "Iteration 3",
+      "estimate_days": 8,
+      "ref": "doyled-it/knacksack#14",
+      "url": "https://github.com/doyled-it/knacksack/issues/14"
+    },
+    {
+      "id": "sync-commands",
+      "title": "Ship add, remove, sync and update",
+      "detail": "add, remove, sync, lock, update, outdated, tree, why, list with --global; no-op under 100 ms against knacksack's own state",
+      "epic": "agents",
+      "status": "to_do",
+      "depends_on": [
+        "claude-adapter",
+        "codex-adapter"
+      ],
+      "gates": [
+        {
+          "gate": "D",
+          "passed": false
+        },
+        {
+          "gate": "R",
+          "passed": false
+        },
+        {
+          "gate": "G",
+          "passed": false
+        },
+        {
+          "gate": "M",
+          "passed": false
+        }
+      ],
+      "iteration": "Iteration 4",
+      "estimate_days": 9,
+      "ref": "doyled-it/knacksack#15",
+      "url": "https://github.com/doyled-it/knacksack/issues/15"
+    },
+    {
+      "id": "adopt-doctor",
+      "title": "Ship adopt and doctor",
+      "detail": "ks adopt (dry run, install, verify, then remove native copy) and ks doctor (agent checks, duplicates, fixes)",
+      "epic": "agents",
+      "status": "to_do",
+      "depends_on": [
+        "sync-commands"
+      ],
+      "gates": [
+        {
+          "gate": "D",
+          "passed": false
+        },
+        {
+          "gate": "R",
+          "passed": false
+        },
+        {
+          "gate": "G",
+          "passed": false
+        },
+        {
+          "gate": "M",
+          "passed": false
+        }
+      ],
+      "iteration": "Iteration 5",
+      "estimate_days": 6,
+      "ref": "doyled-it/knacksack#16",
+      "url": "https://github.com/doyled-it/knacksack/issues/16"
+    },
+    {
+      "id": "powers",
+      "title": "Declare powers and ask once",
+      "detail": "fs, net, env, exec declarations, plain summaries, approvals keyed to a checksum in the lock, lock-diff callouts, partial installs with without",
+      "epic": "trust",
+      "status": "to_do",
+      "depends_on": [
+        "sync-commands"
+      ],
+      "gates": [
+        {
+          "gate": "D",
+          "passed": false
+        },
+        {
+          "gate": "R",
+          "passed": false
+        },
+        {
+          "gate": "G",
+          "passed": false
+        },
+        {
+          "gate": "M",
+          "passed": false
+        }
+      ],
+      "iteration": "Iteration 5",
+      "estimate_days": 9,
+      "ref": "doyled-it/knacksack#17",
+      "url": "https://github.com/doyled-it/knacksack/issues/17"
+    },
+    {
+      "id": "sandbox-exec",
+      "title": "Enforce powers with knacksack exec",
+      "detail": "Seatbelt on macOS, bubblewrap or Landlock on Linux, host-allowlist proxy, hook and MCP command rewriting, under 50 ms per launch; Windows labelled not enforced",
+      "epic": "trust",
+      "status": "to_do",
+      "depends_on": [
+        "agent-proof",
+        "powers"
+      ],
+      "gates": [
+        {
+          "gate": "D",
+          "passed": false
+        },
+        {
+          "gate": "R",
+          "passed": false
+        },
+        {
+          "gate": "M",
+          "passed": false
+        }
+      ],
+      "iteration": "Iteration 6",
+      "estimate_days": 10,
+      "ref": "doyled-it/knacksack#18",
+      "url": "https://github.com/doyled-it/knacksack/issues/18"
+    },
+    {
+      "id": "author-kit",
+      "title": "Ship new, check and marketplace build",
+      "detail": "Scaffold skills, plugins and marketplaces; validate; generate both agents' marketplace files from ks.toml",
+      "epic": "authoring",
+      "status": "to_do",
+      "depends_on": [
+        "manifest-lock"
+      ],
+      "gates": [
+        {
+          "gate": "D",
+          "passed": false
+        },
+        {
+          "gate": "R",
+          "passed": false
+        },
+        {
+          "gate": "G",
+          "passed": false
+        },
+        {
+          "gate": "M",
+          "passed": false
+        }
+      ],
+      "iteration": "Iteration 3",
+      "estimate_days": 8,
+      "ref": "doyled-it/knacksack#19",
+      "url": "https://github.com/doyled-it/knacksack/issues/19"
+    },
+    {
+      "id": "release-commands",
+      "title": "Ship version and release",
+      "detail": "Version bumps, tags (v1.2.3 and plugin--v1.2.3), GitHub and GitLab releases",
+      "epic": "authoring",
+      "status": "to_do",
+      "depends_on": [
+        "author-kit"
+      ],
+      "gates": [
+        {
+          "gate": "D",
+          "passed": false
+        },
+        {
+          "gate": "R",
+          "passed": false
+        },
+        {
+          "gate": "M",
+          "passed": false
+        }
+      ],
+      "iteration": "Iteration 4",
+      "estimate_days": 6,
+      "ref": "doyled-it/knacksack#20",
+      "url": "https://github.com/doyled-it/knacksack/issues/20"
+    },
+    {
+      "id": "registry-index",
+      "title": "Fix the registry index format",
+      "detail": "Index schema, namespacing, cooling period, yank; agreed before the lock format freezes",
+      "epic": "registry",
+      "status": "to_do",
+      "depends_on": [
+        "agent-proof",
+        "manifest-lock"
+      ],
+      "gates": [
+        {
+          "gate": "D",
+          "passed": false
+        },
+        {
+          "gate": "R",
+          "passed": false
+        },
+        {
+          "gate": "U",
+          "passed": false
+        }
+      ],
+      "iteration": "Iteration 3",
+      "estimate_days": 4,
+      "ref": "doyled-it/knacksack#21",
+      "url": "https://github.com/doyled-it/knacksack/issues/21"
+    },
+    {
+      "id": "registry-service",
+      "title": "Run the publish service",
+      "detail": "Cloudflare function: GitHub Actions OIDC and device-flow sign-in, checksum check, static index, static scan, yank; security review",
+      "epic": "registry",
+      "status": "to_do",
+      "depends_on": [
+        "registry-index"
+      ],
+      "gates": [
+        {
+          "gate": "D",
+          "passed": false
+        },
+        {
+          "gate": "R",
+          "passed": false
+        },
+        {
+          "gate": "M",
+          "passed": false
+        },
+        {
+          "gate": "U",
+          "passed": false
+        }
+      ],
+      "iteration": "Iteration 5",
+      "estimate_days": 10,
+      "ref": "doyled-it/knacksack#22",
+      "url": "https://github.com/doyled-it/knacksack/issues/22"
+    },
+    {
+      "id": "registry-client",
+      "title": "Search and publish from ks",
+      "detail": "search, info, short names with the cooling period, ks publish",
+      "epic": "registry",
+      "status": "to_do",
+      "depends_on": [
+        "registry-service",
+        "resolver"
+      ],
+      "gates": [
+        {
+          "gate": "D",
+          "passed": false
+        },
+        {
+          "gate": "R",
+          "passed": false
+        },
+        {
+          "gate": "G",
+          "passed": false
+        },
+        {
+          "gate": "M",
+          "passed": false
+        }
+      ],
+      "iteration": "Iteration 6",
+      "estimate_days": 7,
+      "ref": "doyled-it/knacksack#23",
+      "url": "https://github.com/doyled-it/knacksack/issues/23"
+    },
+    {
+      "id": "distribution",
+      "title": "Ship binaries and self update",
+      "detail": "Prebuilt binaries for six targets, install script, Homebrew tap, ks self update, cargo install",
+      "epic": "release",
+      "status": "in_progress",
+      "depends_on": [
+        "workspace"
+      ],
+      "gates": [
+        {
+          "gate": "D",
+          "passed": true,
+          "evidence": "https://github.com/doyled-it/knacksack/issues/24",
+          "approved_by": "Michael Doyle",
+          "approved_on": "2026-12-11"
+        },
+        {
+          "gate": "R",
+          "passed": false
+        },
+        {
+          "gate": "M",
+          "passed": false
+        }
+      ],
+      "iteration": "Iteration 4",
+      "estimate_days": 6,
+      "ref": "doyled-it/knacksack#24",
+      "url": "https://github.com/doyled-it/knacksack/issues/24"
+    },
+    {
+      "id": "docs-site",
+      "title": "Publish the docs site",
+      "detail": "Getting started, commands, manifest and lock reference, authoring guide, migration from the agents' own commands",
+      "epic": "release",
+      "status": "to_do",
+      "depends_on": [
+        "sync-commands",
+        "author-kit"
+      ],
+      "gates": [
+        {
+          "gate": "D",
+          "passed": false
+        },
+        {
+          "gate": "R",
+          "passed": false
+        },
+        {
+          "gate": "S",
+          "passed": false
+        },
+        {
+          "gate": "M",
+          "passed": false
+        }
+      ],
+      "iteration": "Iteration 6",
+      "estimate_days": 8,
+      "ref": "doyled-it/knacksack#25",
+      "url": "https://github.com/doyled-it/knacksack/issues/25"
+    },
+    {
+      "id": "dogfood",
+      "title": "Move doyled-it onto knacksack",
+      "detail": "doyled-it marketplace authored with ks, agentic-dev-setup calls ks; Michael, Guido and Scot switch",
+      "epic": "release",
+      "status": "to_do",
+      "depends_on": [
+        "adopt-doctor",
+        "release-commands",
+        "powers"
+      ],
+      "gates": [
+        {
+          "gate": "R",
+          "passed": false
+        },
+        {
+          "gate": "U",
+          "passed": false
+        }
+      ],
+      "iteration": "Iteration 6",
+      "estimate_days": 6,
+      "ref": "doyled-it/knacksack#26",
+      "url": "https://github.com/doyled-it/knacksack/issues/26"
+    },
+    {
+      "id": "v1-release",
+      "title": "Release knacksack 0.1.0",
+      "detail": "crates.io, binaries, announcement; registry included unless it would delay this, then v1.1",
+      "epic": "release",
+      "status": "to_do",
+      "depends_on": [
+        "dogfood",
+        "sandbox-exec",
+        "distribution",
+        "docs-site"
+      ],
+      "gates": [
+        {
+          "gate": "R",
+          "passed": false
+        },
+        {
+          "gate": "M",
+          "passed": false
+        },
+        {
+          "gate": "U",
+          "passed": false
+        }
+      ],
+      "iteration": "Iteration 7",
+      "estimate_days": 3,
+      "ref": "doyled-it/knacksack#27",
+      "url": "https://github.com/doyled-it/knacksack/issues/27"
+    }
+  ],
+  "timeline": [
+    {
+      "date": "2026-12-11",
+      "title": "knacksack design approved",
+      "text": "Michael approved the design with the registry allowed to slip to v1.1. The roadmap is a draft awaiting agreement.",
+      "author": "root"
+    },
+    {
+      "date": "2026-12-11",
+      "title": "Roadmap agreed",
+      "text": "Michael agreed Version 1: 20 issues in 7 epics, agent proof first and gating, up to three epics in parallel. Next: create the GitHub repo and publish issues after a dry run.",
+      "author": "root"
+    },
+    {
+      "date": "2026-12-11",
+      "title": "Repo published and first two issues started",
+      "text": "doyled-it/knacksack is public under AGPL-3.0-or-later with all 27 roadmap issues. Epic leads started for the agent proof (#8, design gate passed with the approved design) and the Rust workspace (#9, design gate open). Orca run run_71625ef9f16b.",
+      "author": "root"
+    },
+    {
+      "date": "2026-12-11",
+      "title": "Workspace design approved",
+      "text": "Michael approved the #9 design: one crate with knacksack and ks binaries, clap plus uv-style diagnostics, exit codes 0 to 4, a hidden style-demo command as the output check, CI on six targets. Building has started; R, G and M are open.",
+      "author": "root"
+    },
+    {
+      "date": "2026-12-11",
+      "title": "Workspace PR ready to merge",
+      "text": "PR 28 passed independent review and CI on all six targets; root ran ks locally and checked help, the stub error, colour and --json output. G gate evidence is in the PR. M is open pending Michael.",
+      "author": "root"
+    },
+    {
+      "date": "2026-12-11",
+      "title": "Workspace merged; manifest and distribution started",
+      "text": "Michael approved merging PR 28 (merged as a12b829) and protecting main with the six CI checks and a pull request. The core lead started #10 and a new release lead started #24. Michael then gave standing authority while away: merge and push when tests and reviews pass per the development loop. U gates still wait for him.",
+      "author": "root"
+    },
+    {
+      "date": "2026-12-11",
+      "title": "Agent proof reported",
+      "text": "PR 29: assumption 3 passes; 1, 2, 4 and 5 are partial. Claude project scope needs the generated marketplace registered in user settings; Codex has no project-scope install and ignores plugin agents; the sandbox wrapper works but adds 11 to 92 ms against a 20 ms target; claude plugin list takes 0.55 to 1.4 s. Root ruled the user-settings handling for assumption 1. The U gate waits for Michael.",
+      "author": "root"
+    },
+    {
+      "date": "2026-12-11",
+      "title": "Distribution building on a provisional go",
+      "text": "The #24 lead proposed a hand-written release workflow, install scripts with checksum checks, in-process self update, a Homebrew tap and unsigned v1 binaries. Root gave a provisional go for dry runs only while Michael is away; the D gate and every outward step (tap repo, secrets, tags, Releases, crates.io) wait for him.",
+      "author": "root"
+    },
+    {
+      "date": "2026-12-11",
+      "title": "Agent proof approved and merged",
+      "text": "Michael approved the proof verdicts (PR 29, merged as 519878c) and relaxed the sandbox target to 50 ms per launch. He also passed the design gates for #10 (lock records requested agents; no lock in package folders) and #24. claude-adapter and codex-adapter now wait only on the resolver; registry-index waits on #10.",
+      "author": "root"
+    }
+  ],
+  "agreed_by": "Michael Doyle",
+  "orchestration": {
+    "levels": {
+      "program": {
+        "model": "this session",
+        "effort": "high"
+      },
+      "epic": {
+        "model": "sonnet",
+        "effort": "high"
+      },
+      "worker": {
+        "implementer": {
+          "model": "codex",
+          "effort": "medium"
+        },
+        "mechanical": {
+          "model": "sonnet",
+          "effort": "medium",
+          "note": "exact or same-shape edits"
+        },
+        "reviewer": {
+          "model": "sonnet",
+          "effort": "high"
+        },
+        "final_reviewer": {
+          "model": "sonnet",
+          "effort": "high"
+        }
+      },
+      "parallel_epics": 3,
+      "answered_by": "Michael Doyle",
+      "answered_on": "2026-12-11"
+    }
+  },
+  "orca": {
+    "run": "run_71625ef9f16b"
+  },
+  "orca_observation": {
+    "source": "live",
+    "observed_at": "2026-12-11T23:05:53.541800+00:00",
+    "coverage_complete": true,
+    "configured_runs": [
+      "run_71625ef9f16b"
+    ],
+    "workers": [
+      {
+        "run": "run_71625ef9f16b",
+        "task": "task_e580da5dc0a7",
+        "dispatch": "ctx_e4d4ada3d8ad",
+        "activity": "idle",
+        "observed_at": "2026-12-11T23:05:55.063705+00:00",
+        "owners": {}
+      },
+      {
+        "run": "run_71625ef9f16b",
+        "task": "task_f8ec4c76df4f",
+        "dispatch": "ctx_b55414ddc0c5",
+        "activity": "idle",
+        "observed_at": "2026-12-11T23:05:58.059143+00:00",
+        "owners": {}
+      },
+      {
+        "run": "run_71625ef9f16b",
+        "task": "task_d61516f4108c",
+        "dispatch": "ctx_1a8065f7f16b",
+        "activity": "working",
+        "observed_at": "2026-12-11T23:05:59.280542+00:00",
+        "owners": {}
+      },
+      {
+        "run": "run_71625ef9f16b",
+        "task": "task_6786d779c110",
+        "dispatch": "ctx_cd36dd5fbf67",
+        "activity": "working",
+        "observed_at": "2026-12-11T23:06:00.336246+00:00",
+        "owners": {}
+      },
+      {
+        "run": "run_71625ef9f16b",
+        "task": "task_e82ec79f4cb8",
+        "dispatch": "ctx_6a15927cd851",
+        "activity": "working",
+        "observed_at": "2026-12-11T23:06:01.360037+00:00",
+        "owners": {}
+      },
+      {
+        "run": "run_71625ef9f16b",
+        "task": "task_78c16b93994e",
+        "dispatch": "ctx_9af0fac592b5",
+        "activity": "working",
+        "observed_at": "2026-12-11T23:06:01.987627+00:00",
+        "owners": {}
+      },
+      {
+        "run": "run_71625ef9f16b",
+        "task": "task_270bddda97d2",
+        "dispatch": "ctx_47e7b7933391",
+        "activity": "working",
+        "observed_at": "2026-12-11T23:06:03.862701+00:00",
+        "owners": {}
+      },
+      {
+        "run": "run_71625ef9f16b",
+        "task": "task_cee1ea9c981f",
+        "dispatch": "ctx_6b53ddf64766",
+        "activity": "working",
+        "observed_at": "2026-12-11T23:06:05.049882+00:00",
+        "owners": {}
+      }
+    ]
+  }
+}
