@@ -22,6 +22,7 @@ cargo test --workspace --locked
 - `src/cli.rs`: the clap command tree (design 8.2) and global flags.
 - `src/commands/mod.rs` dispatches commands through a match. Stubs share the `not_implemented` handler and exit 3. As a command gains behaviour, move it into its own module under `src/commands/` with the same dispatch signature.
 - `src/output/`: `colour`, `width`, `theme`, `status`, `diagnostic`, `json`. Every line a person or script sees goes through here.
+- `src/commands/self_update.rs` runs the binary updater. Its `release` and `install` modules handle release assets, checksum verification, and staged replacement.
 - `tests/` contains assert_cmd integration tests. Clear the host environment with `env_clear` and preserve `SystemRoot` on Windows.
 
 ## Output and error style
@@ -36,6 +37,8 @@ cargo test --workspace --locked
 - Exit codes: 0 ok, 1 failure, 2 usage, 3 not implemented yet, 4 `--locked` would change the lock.
 - Check the real output with `ks __style-demo` (hidden command, kept as the style conformance check).
 - Add flags to a command in the issue that builds it; the global flags are `-g/--global`, `-q`, `-v`, `--json`, `--locked`, `--color`.
+- `ks self update --check` reports update availability without downloading assets or writing to the install directory. Cargo and Homebrew installs report their package manager upgrade command.
+- Set `KS_RELEASE_BASE_URL` in debug and test builds to point the updater at a loopback release server. Release builds use the GitHub release URL.
 
 ## Working conventions
 

@@ -60,13 +60,16 @@ fn every_command_reaches_its_stub_in_both_binaries() {
         (&["release"], "release"),
         (&["publish"], "publish"),
         (&["marketplace", "build"], "marketplace build"),
-        (&["self", "update"], "self update"),
         (&["cache", "clean"], "cache clean"),
         (&["completions", "bash"], "completions"),
     ];
 
     let actual: BTreeSet<_> = knacksack::command_paths().into_iter().collect();
-    let expected: BTreeSet<_> = commands.iter().map(|&(_, path)| path.to_owned()).collect();
+    let expected: BTreeSet<_> = commands
+        .iter()
+        .map(|&(_, path)| path.to_owned())
+        .chain(["self update".to_owned()])
+        .collect();
     assert_eq!(actual, expected, "every visible leaf needs a test row");
 
     for (args, path) in commands {
@@ -80,6 +83,17 @@ fn every_command_reaches_its_stub_in_both_binaries() {
                     "error: `ks {path}` is not implemented yet"
                 )));
         }
+    }
+}
+
+#[test]
+fn self_update_help_describes_check_in_both_binaries() {
+    for mut binary in binaries() {
+        binary
+            .args(["self", "update", "--help"])
+            .assert()
+            .success()
+            .stdout(contains("--check"));
     }
 }
 

@@ -7,6 +7,8 @@ use crate::cli::{CacheCommand, Command, MarketplaceCommand, SelfCommand};
 use crate::output::{diagnostic::Diagnostic, json::error_document, status::Status, theme::Theme};
 use crate::{ExitCode, Globals};
 
+mod self_update;
+
 pub(crate) fn dispatch(command: Command, globals: &Globals) -> ExitCode {
     let path = match command {
         Command::Init => "init",
@@ -29,7 +31,9 @@ pub(crate) fn dispatch(command: Command, globals: &Globals) -> ExitCode {
         Command::Release => "release",
         Command::Publish => "publish",
         Command::Marketplace(MarketplaceCommand::Build) => "marketplace build",
-        Command::SelfManagement(SelfCommand::Update) => "self update",
+        Command::SelfManagement(SelfCommand::Update { check }) => {
+            return self_update::run(check, globals);
+        }
         Command::Cache(CacheCommand::Clean) => "cache clean",
         Command::Completions { .. } => "completions",
         Command::StyleDemo => return style_demo(globals),
