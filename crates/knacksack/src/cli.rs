@@ -1,0 +1,136 @@
+use clap::{ArgAction, ArgGroup, CommandFactory, Parser, Subcommand, ValueEnum, error::ErrorKind};
+
+#[derive(Parser)]
+#[command(version, propagate_version = true, disable_version_flag = true)]
+pub(crate) struct Cli {
+    /// Use the global installation.
+    #[arg(short, long, global = true)]
+    pub(crate) global: bool,
+
+    /// Hide status messages.
+    #[arg(short, long, global = true, conflicts_with = "verbose")]
+    pub(crate) quiet: bool,
+
+    /// Show more detail. Repeat to increase verbosity.
+    #[arg(short, long, global = true, action = ArgAction::Count)]
+    pub(crate) verbose: u8,
+
+    /// Emit machine-readable output.
+    #[arg(long, global = true)]
+    pub(crate) json: bool,
+
+    /// Require the lockfile to stay unchanged.
+    #[arg(long, global = true)]
+    pub(crate) locked: bool,
+
+    /// Control when to use color.
+    #[arg(long, global = true, value_enum, default_value = "auto")]
+    pub(crate) color: ColorChoice,
+
+    /// Print version.
+    #[arg(short = 'V', long, global = true, action = ArgAction::Version)]
+    version: Option<bool>,
+
+    #[command(subcommand)]
+    pub(crate) command: Command,
+}
+
+impl Cli {
+    pub(crate) fn validate(self) -> Result<Self, clap::Error> {
+        // Clap checks conflicts at each command level before propagating global values.
+        if self.quiet && self.verbose > 0 {
+            return Err(Self::command().error(
+                ErrorKind::ArgumentConflict,
+                "the argument '--quiet' cannot be used with '--verbose'",
+            ));
+        }
+        Ok(self)
+    }
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+pub(crate) enum ColorChoice {
+    Auto,
+    Always,
+    Never,
+}
+
+#[derive(Subcommand)]
+pub(crate) enum Command {
+    Init,
+    Add {
+        #[arg(required = true)]
+        pkg: Vec<String>,
+    },
+    Remove {
+        #[arg(required = true)]
+        pkg: Vec<String>,
+    },
+    Sync,
+    Lock,
+    Update {
+        pkg: Option<String>,
+    },
+    Outdated,
+    Tree,
+    Why {
+        pkg: String,
+    },
+    List,
+    Search {
+        query: String,
+    },
+    Info {
+        pkg: String,
+    },
+    Doctor,
+    Adopt,
+    #[command(group(ArgGroup::new("kind").required(true).args(["skill", "plugin", "marketplace"])))]
+    New {
+        #[arg(long)]
+        skill: bool,
+        #[arg(long)]
+        plugin: bool,
+        #[arg(long)]
+        marketplace: bool,
+        name: Option<String>,
+    },
+    Check,
+    Version {
+        #[arg(value_enum)]
+        bump: VersionBump,
+    },
+    Release,
+    Publish,
+    #[command(subcommand)]
+    Marketplace(MarketplaceCommand),
+    #[command(name = "self", subcommand)]
+    SelfManagement(SelfCommand),
+    #[command(subcommand)]
+    Cache(CacheCommand),
+    Completions {
+        shell: String,
+    },
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+pub(crate) enum VersionBump {
+    Major,
+    Minor,
+    Patch,
+}
+
+#[derive(Subcommand)]
+pub(crate) enum MarketplaceCommand {
+    Build,
+}
+
+#[derive(Subcommand)]
+pub(crate) enum SelfCommand {
+    Update,
+}
+
+#[derive(Subcommand)]
+pub(crate) enum CacheCommand {
+    Clean,
+}
