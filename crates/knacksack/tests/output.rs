@@ -5,8 +5,20 @@ use serde_json::{Value, json};
 const STATUS: &str = "Resolved 14 packages in 38ms\n";
 const DETAIL: &str = "looked at 2 sources";
 const ERROR: &str = "error: no package named `superpowers` in any source\n";
-const CAUSE: &str = "  cause: looked in 2 sources: the doyled-it marketplace and the registry\n";
+const CAUSE_80: &str = concat!(
+    "  cause: looked in 2 sources: the doyled-it marketplace and the registry and\n",
+    "         found no package published with that name in either source\n",
+);
+const CAUSE_100: &str = concat!(
+    "  cause: looked in 2 sources: the doyled-it marketplace and the registry and found no package\n",
+    "         published with that name in either source\n",
+);
 const HELP: &str = "  help: run `ks search superpowers` to see close matches\n";
+const STUB_DIAGNOSTIC: &str = concat!(
+    "error: `ks marketplace build` is not implemented yet\n",
+    "  cause: this command is planned for v1 and has no behaviour yet\n",
+    "  help: follow progress at https://github.com/doyled-it/knacksack/issues\n",
+);
 
 fn binaries() -> [Command; 2] {
     [cargo_bin_cmd!("ks"), cargo_bin_cmd!("knacksack")].map(|mut command| {
@@ -16,8 +28,8 @@ fn binaries() -> [Command; 2] {
 }
 
 #[test]
-fn demo_sends_plain_status_and_diagnostic_to_stderr_when_piped() {
-    let expected = format!("{STATUS}{ERROR}{CAUSE}{HELP}");
+fn piped_demo_sends_plain_output_to_stderr_and_wraps_at_80_columns() {
+    let expected = format!("{STATUS}{ERROR}{CAUSE_80}{HELP}");
     for mut binary in binaries() {
         binary
             .arg("__style-demo")
@@ -38,6 +50,12 @@ fn demo_honors_colour_precedence() {
         ),
         (&[("NO_COLOR", "1")][..], &["--color", "always"][..], true),
         (&[("FORCE_COLOR", "1")][..], &[][..], true),
+        (&[("CLICOLOR_FORCE", "1")][..], &[][..], true),
+        (
+            &[("FORCE_COLOR", "1")][..],
+            &["--color", "never"][..],
+            false,
+        ),
     ] {
         for mut binary in binaries() {
             let assert = binary
@@ -74,60 +92,92 @@ fn demo_wraps_help_at_a_narrow_width() {
 }
 
 #[test]
+fn demo_caps_diagnostic_wrapping_at_100_columns() {
+    for mut binary in binaries() {
+        binary
+            .arg("__style-demo")
+            .env("COLUMNS", "200")
+            .assert()
+            .code(1)
+            .stdout("")
+            .stderr(format!("{STATUS}{ERROR}{CAUSE_100}{HELP}"));
+    }
+}
+
+#[test]
 fn demo_json_sends_one_error_document_to_stdout_and_suppresses_status() {
     for mut binary in binaries() {
         let assert = binary
             .args(["__style-demo", "--json", "-v"])
             .assert()
             .code(1)
-            .stderr(format!("{ERROR}{CAUSE}{HELP}"));
-        assert_json(
-            &assert.get_output().stdout,
-            json!({
-                "status": "error",
-                "error": {
-                    "headline": "no package named `superpowers` in any source",
-                    "cause": ["looked in 2 sources: the doyled-it marketplace and the registry"],
-                    "help": ["run `ks search superpowers` to see close matches"],
-                    "code": 1
-                }
-            }),
+            .stderr(format!("{ERROR}{CAUSE_80}{HELP}"));
+        assert_eq!(
+            assert.get_output().stdout,
+            concat!(
+                r#"{"status":"error","error":{"headline":"no package named `superpowers` in any source","#,
+                r#""cause":["looked in 2 sources: the doyled-it marketplace and the registry and found no package published with that name in either source"],"#,
+                r#""help":["run `ks search superpowers` to see close matches"],"code":1}}"#,
+                "\n"
+            )
+            .as_bytes()
         );
     }
 }
 
 #[test]
-fn quiet_stub_reports_the_error_in_both_formats() {
+fn json_stdout_stays_plain_with_colour_forced() {
     for mut binary in binaries() {
         let assert = binary
-            .args(["marketplace", "build", "-q", "--json"])
-            .env("COLUMNS", "120")
+            .args(["marketplace", "build", "--json", "--color", "always"])
             .assert()
-            .code(3)
-            .stderr(concat!(
-                "error: `ks marketplace build` is not implemented yet\n",
-                "  cause: this command is planned for v1 and has no behaviour yet\n",
-                "  help: follow progress at https://github.com/doyled-it/knacksack/issues\n"
-            ));
-        assert_json(
-            &assert.get_output().stdout,
-            json!({
-                "status": "error",
-                "error": {
-                    "headline": "`ks marketplace build` is not implemented yet",
-                    "cause": ["this command is planned for v1 and has no behaviour yet"],
-                    "help": ["follow progress at https://github.com/doyled-it/knacksack/issues"],
-                    "code": 3
-                }
-            }),
-        );
+            .code(3);
+        let output = assert.get_output();
+        assert!(output.stderr.contains(&0x1b));
+        assert!(!output.stdout.contains(&0x1b));
+        assert_stub_json(&output.stdout);
     }
 }
 
-fn assert_json(stdout: &[u8], expected: Value) {
+#[test]
+fn quiet_and_verbose_stubs_report_the_same_diagnostic() {
+    for (args, json_mode) in [
+        (&["-q", "--json"][..], true),
+        (&["-v"][..], false),
+        (&["--json", "-v"][..], true),
+    ] {
+        for mut binary in binaries() {
+            let assert = binary
+                .args(["marketplace", "build"])
+                .args(args)
+                .assert()
+                .code(3)
+                .stderr(STUB_DIAGNOSTIC);
+            let stdout = &assert.get_output().stdout;
+            if json_mode {
+                assert_stub_json(stdout);
+            } else {
+                assert!(stdout.is_empty());
+            }
+        }
+    }
+}
+
+fn assert_stub_json(stdout: &[u8]) {
     assert_eq!(stdout.last(), Some(&b'\n'));
     assert_eq!(stdout.split(|&byte| byte == b'\n').count(), 2);
-    assert_eq!(serde_json::from_slice::<Value>(stdout).unwrap(), expected);
+    assert_eq!(
+        serde_json::from_slice::<Value>(stdout).unwrap(),
+        json!({
+            "status": "error",
+            "error": {
+                "headline": "`ks marketplace build` is not implemented yet",
+                "cause": ["this command is planned for v1 and has no behaviour yet"],
+                "help": ["follow progress at https://github.com/doyled-it/knacksack/issues"],
+                "code": 3
+            }
+        })
+    );
 }
 
 #[test]
@@ -138,7 +188,7 @@ fn quiet_only_hides_the_demo_status() {
             .assert()
             .code(1)
             .stdout("")
-            .stderr(format!("{ERROR}{CAUSE}{HELP}"));
+            .stderr(format!("{ERROR}{CAUSE_80}{HELP}"));
     }
 }
 

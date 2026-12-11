@@ -84,8 +84,32 @@ fn quiet_conflicts_with_verbose_even_across_command_levels() {
         &["sync", "-q", "-v"],
         &["-q", "sync", "-v"],
         &["-v", "marketplace", "build", "-q"],
+        &["-vv", "-q", "sync"],
     ] {
-        cargo_bin_cmd!("ks").env_clear().args(args).assert().code(2);
+        cargo_bin_cmd!("ks")
+            .env_clear()
+            .args(args)
+            .assert()
+            .code(2)
+            .stdout(is_empty())
+            .stderr(contains(
+                "error: the argument '--quiet' cannot be used with '--verbose'\n\nUsage: ks ",
+            ));
+    }
+}
+
+#[test]
+fn usage_errors_keep_stdout_empty_in_json_mode() {
+    for mut binary in binaries() {
+        binary
+            .args(["--json", "add"])
+            .assert()
+            .code(2)
+            .stdout(is_empty())
+            .stderr(contains(
+                "the following required arguments were not provided",
+            ))
+            .stderr(contains("Usage:"));
     }
 }
 

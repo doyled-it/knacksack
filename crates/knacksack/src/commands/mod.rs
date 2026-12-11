@@ -52,7 +52,10 @@ fn style_demo(globals: &Globals) -> ExitCode {
         "no package named `superpowers` in any source",
         ExitCode::Failure,
     )
-    .cause("looked in 2 sources: the doyled-it marketplace and the registry")
+    .cause(
+        "looked in 2 sources: the doyled-it marketplace and the registry and found no package \
+         published with that name in either source",
+    )
     .help("run `ks search superpowers` to see close matches");
     report(globals, &diagnostic, Some(&status))
 }
