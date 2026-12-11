@@ -48,3 +48,6 @@ cargo test --workspace --locked
 ## CI
 
 `.github/workflows/ci.yml` runs fmt, clippy and tests on six runners. Required checks for branch protection (set by the maintainer): `test (macos-arm64)`, `test (macos-x86_64)`, `test (linux-x86_64)`, `test (linux-arm64)`, `test (windows-x86_64)`, `test (windows-arm64)`. Actions are pinned by commit SHA.
+
+- Keep the six required check names stable. The separate `crate-package` job checks crate packaging and a publish dry run. The `lint` job runs Actionlint, ShellCheck and the release fixture tests.
+- Run `scripts/test-package.sh` and `scripts/test-formula.sh` after changing archive or formula generation. Follow [RELEASING.md](RELEASING.md) for the release workflow and approval steps.
