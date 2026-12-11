@@ -23,6 +23,16 @@ Each was made by root (or an epic lead, confirmed by root) without Michael. Newe
 
 - 2026-12-11, publishing the design and roadmap in this public repo: root replaced colleague names with "two co-developers" and generalized two references to internal projects in the committed copies and in issue #26. Restore them if they were meant to be public.
 
+- 2026-12-11, #10 manifest and lock (PR 32), the lead's calls confirmed by root:
+  1. An approval in the lock records the kind, id, a digest of the executable parts and a digest of the declared powers, so widening a hook's declared powers voids its approval. Alternative: executable digest only.
+  2. Marketplace dependencies with a version are not forced to "*" or a pin; the resolver decides. Design 8.6 named git and marketplace sources. Alternative: enforce the rule for marketplaces too.
+  3. ssh URLs map to https identities only for github.com, gitlab.com, bitbucket.org and codeberg.org. A self-hosted GitLab reached by both ssh and https gets two identities. Alternative: an alias table in ks.toml.
+  4. Outside the home folder and with no .git, project discovery checks only the starting folder, so a planted /tmp/ks.toml is never adopted from a deeper folder. Alternative: walk to the filesystem root.
+  5. ks.toml edits refuse files with mixed line endings and roll back any edit that would make the file invalid. Alternative: best-effort edits.
+  6. Path dependencies lock without a commit and checksum the working folder, which can differ from a git checkout under autocrlf.
+  Still DRAFT until the resolver (#12) and the registry index (#21) agree: the source string, the registry "via" locator and the checksum fields (docs/checksum.md, docs/lock.md).
+  Root also replaced an internal hostname in a test fixture with git.example.org.
+
 ## Waiting for Michael's go (outward steps)
 
 - #24 distribution: create the Homebrew tap repo `doyled-it/homebrew-knacksack`, the tap token secret and approval environments, the first tag and GitHub Release, and the first `cargo publish`. The PR for #24 will hold the exact checklist.
