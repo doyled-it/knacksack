@@ -1,6 +1,6 @@
 //! Platform defaults and the cache directory override.
 
-use std::path::PathBuf;
+use std::path::{Component, Path, PathBuf};
 
 use super::StoreError;
 
@@ -35,13 +35,14 @@ pub fn cache_dir(env: &StoreEnv) -> Result<PathBuf, StoreError> {
         .as_ref()
         .filter(|path| !path.as_os_str().is_empty())
     {
-        return if dir.is_absolute() {
-            Ok(dir.clone())
-        } else {
-            Err(StoreError::new("KNACKSACK_CACHE_DIR must be absolute")
-                .cause(format!("KNACKSACK_CACHE_DIR is {dir:?}"))
-                .help(CACHE_HELP))
-        };
+        if let Some(problem) = path_problem(dir) {
+            return Err(StoreError::new(
+                format!("KNACKSACK_CACHE_DIR must be {problem}"),
+                format!("KNACKSACK_CACHE_DIR is {}", dir.display()),
+                CACHE_HELP,
+            ));
+        }
+        return Ok(dir.clone());
     }
 
     let (base, variable, suffix) = if env.is_windows {
@@ -51,13 +52,32 @@ pub fn cache_dir(env: &StoreEnv) -> Result<PathBuf, StoreError> {
     } else {
         (&env.home, "home directory", ".cache/knacksack")
     };
-    let base = base
-        .as_ref()
-        .filter(|path| path.is_absolute())
-        .ok_or_else(|| {
-            StoreError::new("cannot locate the knacksack cache directory")
-                .cause(format!("{variable} is unavailable or relative"))
-                .help(CACHE_HELP)
-        })?;
+    let base = base.as_ref().ok_or_else(|| {
+        StoreError::new(
+            "cannot locate the knacksack cache directory",
+            format!("{variable} is unavailable"),
+            CACHE_HELP,
+        )
+    })?;
+    if let Some(problem) = path_problem(base) {
+        return Err(StoreError::new(
+            "cannot locate the knacksack cache directory",
+            format!("{variable} must be {problem}, found {}", base.display()),
+            CACHE_HELP,
+        ));
+    }
     Ok(base.join(suffix))
+}
+
+pub(super) fn path_problem(path: &Path) -> Option<&'static str> {
+    if !path.is_absolute() {
+        Some("absolute")
+    } else if path
+        .components()
+        .any(|component| component == Component::ParentDir)
+    {
+        Some("free of '..' components")
+    } else {
+        None
+    }
 }

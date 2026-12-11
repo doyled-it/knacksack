@@ -24,10 +24,12 @@ impl Store {
     /// Open a store at the given cache directory, without creating it.
     pub fn open(cache_dir: impl AsRef<Path>) -> Result<Self, StoreError> {
         let cache_dir = cache_dir.as_ref();
-        if !cache_dir.is_absolute() {
-            return Err(StoreError::new("package cache directory must be absolute")
-                .cause(format!("cache directory: {cache_dir:?}"))
-                .help(location::CACHE_HELP));
+        if let Some(problem) = location::path_problem(cache_dir) {
+            return Err(StoreError::new(
+                format!("package cache directory must be {problem}"),
+                format!("cache directory: {}", cache_dir.display()),
+                location::CACHE_HELP,
+            ));
         }
         Ok(Self {
             root: cache_dir.join("store").join("v1"),
@@ -59,26 +61,20 @@ pub struct StoreError {
 }
 
 impl StoreError {
-    fn new(headline: impl Into<String>) -> Self {
+    fn new(headline: impl Into<String>, cause: impl Into<String>, help: impl Into<String>) -> Self {
         Self {
             headline: headline.into(),
-            causes: Vec::new(),
-            help: Vec::new(),
+            causes: vec![cause.into()],
+            help: vec![help.into()],
         }
     }
 
-    fn cause(mut self, cause: impl Into<String>) -> Self {
-        self.causes.push(cause.into());
-        self
-    }
-
-    fn help(mut self, help: impl Into<String>) -> Self {
-        self.help.push(help.into());
-        self
-    }
-
     fn io(action: &str, path: &Path, error: io::Error) -> Self {
-        Self::new(format!("cannot {action} {path:?}")).cause(error.to_string())
+        Self::new(
+            format!("cannot {action} {}", path.display()),
+            error.to_string(),
+            "check cache permissions and free space, or set KNACKSACK_CACHE_DIR to a writable directory",
+        )
     }
 }
 

@@ -132,10 +132,11 @@ where
     }
 
     fn error(&self, rule: &str) -> StoreError {
-        StoreError::new(format!(
-            "invalid package symlink {:?} ({rule})",
-            self.origin
-        ))
+        StoreError::new(
+            format!("invalid package symlink {} ({rule})", self.origin),
+            format!("cannot safely resolve the symlink target: {rule}"),
+            "ask the package author to fix the target and publish a corrected version",
+        )
     }
 }
 

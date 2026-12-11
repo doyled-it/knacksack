@@ -8,6 +8,8 @@ use crate::checksum::{ChecksumError, Entry, EntryKind};
 
 use super::StoreError;
 
+const PACKAGE_HELP: &str = "ask the package author to fix the path and publish a corrected version";
+
 pub(super) use symlink::check_disk_symlinks;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -42,10 +44,14 @@ pub fn check_entries(
     limits: Limits,
 ) -> Result<(), StoreError> {
     if entries.len() > limits.max_entries {
-        return Err(StoreError::new(format!(
-            "package exceeds the limit of {} entries",
-            limits.max_entries
-        )));
+        return Err(StoreError::new(
+            format!(
+                "package exceeds the limit of {} entries",
+                limits.max_entries
+            ),
+            format!("the package contains {} entries", entries.len()),
+            "reduce the package entry count or raise Limits::max_entries when calling the store",
+        ));
     }
     let windows = cfg!(windows) || policy == NamePolicy::Strict;
     let mut total = 0;
@@ -63,9 +69,11 @@ pub fn check_entries(
                 std::collections::hash_map::Entry::Occupied(occupied) => {
                     let original = *occupied.get();
                     if prefix != original {
-                        return Err(StoreError::new(format!(
-                            "package paths {original:?} and {prefix:?} collide by case"
-                        )));
+                        return Err(StoreError::new(
+                            format!("package paths {original} and {prefix} collide by case"),
+                            "the names differ only by case",
+                            "ask the package author to rename one path and publish a corrected version",
+                        ));
                     }
                 }
                 std::collections::hash_map::Entry::Vacant(vacant) => {
@@ -74,17 +82,30 @@ pub fn check_entries(
             }
         }
         let size = entry.bytes.len();
-        if entry.kind != EntryKind::Symlink && size > limits.max_file_bytes {
-            return Err(StoreError::new(format!(
-                "package file {path:?} exceeds the size limit of {} bytes",
-                limits.max_file_bytes
-            )));
+        if size > limits.max_file_bytes {
+            let kind = if entry.kind == EntryKind::Symlink {
+                "symlink target"
+            } else {
+                "file"
+            };
+            return Err(StoreError::new(
+                format!(
+                    "package {kind} {path} exceeds the size limit of {} bytes",
+                    limits.max_file_bytes
+                ),
+                format!("the {kind} is {size} bytes"),
+                "reduce the file or symlink target size, or raise Limits::max_file_bytes when calling the store",
+            ));
         }
         if size > limits.max_total_bytes - total {
-            return Err(StoreError::new(format!(
-                "package exceeds the total size limit of {} bytes at {path:?}",
-                limits.max_total_bytes
-            )));
+            return Err(StoreError::new(
+                format!(
+                    "package exceeds the total size limit of {} bytes at {path}",
+                    limits.max_total_bytes
+                ),
+                format!("the package already uses {total} bytes and this entry adds {size} bytes"),
+                "reduce the package size or raise Limits::max_total_bytes when calling the store",
+            ));
         }
         total += size;
     }
@@ -124,13 +145,19 @@ pub(super) fn checksum_error(error: ChecksumError, entries: &[Entry]) -> StoreEr
             .find(|entry| entry.path == parent)
             .map_or_else(
                 || {
-                    StoreError::new(format!(
-                        "package path {child:?} has an occupied parent {parent:?}"
-                    ))
+                    StoreError::new(
+                        format!("package path {child} has an occupied parent {parent}"),
+                        "a package entry needs a directory at the same path",
+                        PACKAGE_HELP,
+                    )
                 },
                 |entry| occupied_parent(&child, entry),
             ),
-        InvalidDigest => StoreError::new(error.to_string()),
+        InvalidDigest => StoreError::new(
+            "invalid package checksum",
+            error.to_string(),
+            "run `ks lock` to regenerate the package checksum",
+        ),
     }
 }
 
@@ -141,15 +168,24 @@ fn prefixes(path: &str) -> impl Iterator<Item = &str> {
 
 fn occupied_parent(child: &str, parent: &Entry) -> StoreError {
     let path = &parent.path;
-    if parent.kind == EntryKind::Symlink {
-        StoreError::new(format!("package path {child:?} is inside symlink {path:?}"))
+    let kind = if parent.kind == EntryKind::Symlink {
+        "symlink"
     } else {
-        StoreError::new(format!("package path {child:?} is inside file {path:?}"))
-    }
+        "file"
+    };
+    StoreError::new(
+        format!("package path {child} is inside {kind} {path}"),
+        format!("{path} must be a directory to contain {child}"),
+        PACKAGE_HELP,
+    )
 }
 
 fn invalid_path(path: &str, rule: &str) -> StoreError {
-    StoreError::new(format!("invalid package path {path:?} ({rule})"))
+    StoreError::new(
+        format!("invalid package path {path} ({rule})"),
+        format!("the path contains a disallowed {rule}"),
+        PACKAGE_HELP,
+    )
 }
 
 fn check_path(path: &str, windows: bool) -> Result<(), StoreError> {
@@ -204,6 +240,11 @@ fn windows_rule(segment: &str) -> Option<&'static str> {
         Some("Windows trailing dot or space")
     } else if segment.contains(':') {
         Some("Windows colon")
+    } else if segment
+        .bytes()
+        .any(|byte| matches!(byte, 1..=31 | b'<' | b'>' | b'"' | b'|' | b'?' | b'*'))
+    {
+        Some("Windows forbidden character")
     } else if lower == "git~1" {
         Some("Windows short name for '.git'")
     } else {

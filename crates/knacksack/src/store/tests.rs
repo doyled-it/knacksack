@@ -1,7 +1,7 @@
 //! Store policy and extraction tests.
 
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 use super::{Limits, NamePolicy, Store, StoreEnv, cache_dir, policy::check_entries};
@@ -84,6 +84,173 @@ fn missing_or_relative_platform_base_has_cache_override_help() {
 }
 
 #[test]
+fn cache_paths_reject_parent_components() {
+    let scratch = tempfile::tempdir().unwrap();
+    let path = scratch.path().join("parent").join("..").join("cache");
+    let error = Diagnostic::from(Store::open(&path).unwrap_err());
+    assert!(error.causes[0].contains(&path.display().to_string()));
+    for env in [
+        StoreEnv {
+            home: Some(path.clone()),
+            ..StoreEnv::default()
+        },
+        StoreEnv {
+            knacksack_cache_dir: Some(path.clone()),
+            ..StoreEnv::default()
+        },
+        StoreEnv {
+            local_app_data: Some(path.clone()),
+            is_windows: true,
+            ..StoreEnv::default()
+        },
+    ] {
+        let error = Diagnostic::from(cache_dir(&env).unwrap_err());
+        assert!(error.causes[0].contains(&path.display().to_string()));
+    }
+}
+
+#[test]
+fn verify_rewalks_the_tree_and_explains_how_to_repair_it() {
+    let scratch = tempfile::tempdir().unwrap();
+    let store = Store::open(scratch.path()).unwrap();
+    let entries = [file("data", b"original")];
+    let expected = checksum(Domain::Tree, &entries).unwrap();
+    let tree = store.tree_path(&expected);
+    let check_error = || {
+        let error = Diagnostic::from(store.verify(&expected).unwrap_err());
+        assert!(error.headline.contains(&tree.display().to_string()));
+        assert!(!error.causes.is_empty());
+        assert!(error.help[0].contains("remove"));
+        assert!(error.help[0].contains("ks sync"));
+    };
+    check_error();
+    store
+        .add_tree(&entries, &expected, NamePolicy::Host, Limits::default())
+        .unwrap();
+    store.verify(&expected).unwrap();
+    fs::write(tree.join("data"), b"changed").unwrap();
+    check_error();
+    assert_eq!(
+        store
+            .add_tree(&entries, &expected, NamePolicy::Host, Limits::default())
+            .unwrap(),
+        tree
+    );
+    assert_eq!(fs::read(tree.join("data")).unwrap(), b"changed");
+    fs::remove_file(tree.join("data")).unwrap();
+    check_error();
+}
+
+#[test]
+fn sweep_skips_a_live_stage_even_at_zero_age() {
+    let scratch = tempfile::tempdir().unwrap();
+    let store = Store::open(scratch.path()).unwrap();
+    let entries = [file("data", b"original")];
+    let expected = checksum(Domain::Tree, &entries).unwrap();
+    let tree = store
+        .add_tree_with(
+            &entries,
+            &expected,
+            NamePolicy::Host,
+            Limits::default(),
+            |path| {
+                std::thread::sleep(Duration::from_millis(10));
+                store.sweep_stale(Duration::ZERO).unwrap();
+                assert!(path.join("data").is_file());
+            },
+        )
+        .unwrap();
+    assert_eq!(fs::read(tree.join("data")).unwrap(), b"original");
+}
+
+#[test]
+fn link_targets_count_toward_the_per_file_cap() {
+    let limits = Limits {
+        max_file_bytes: 3,
+        ..Limits::default()
+    };
+    check_entries(&[link("s", b"abc")], NamePolicy::Host, limits).unwrap();
+    let error = check_entries(&[link("s", b"abcd")], NamePolicy::Host, limits).unwrap_err();
+    assert!(Diagnostic::from(error).headline.contains("3 bytes"));
+}
+
+#[test]
+fn add_tree_applies_strict_names_and_rejects_file_parents() {
+    let scratch = tempfile::tempdir().unwrap();
+    let store = Store::open(scratch.path()).unwrap();
+    let entries = [file("docs/COM1.md", b"")];
+    let expected = checksum(Domain::Tree, &entries).unwrap();
+    let strict = store
+        .add_tree(&entries, &expected, NamePolicy::Strict, Limits::default())
+        .unwrap_err();
+    assert!(
+        Diagnostic::from(strict)
+            .headline
+            .contains("Windows reserved device name")
+    );
+    let parent = store
+        .add_tree(
+            &[file("docs", b""), file("docs/readme.md", b"")],
+            &expected,
+            NamePolicy::Host,
+            Limits::default(),
+        )
+        .unwrap_err();
+    assert!(
+        Diagnostic::from(parent)
+            .headline
+            .contains("is inside file docs")
+    );
+}
+
+#[test]
+fn extract_reports_collisions_using_package_paths() {
+    let scratch = tempfile::tempdir().unwrap();
+    fs::write(scratch.path().join("first"), b"original").unwrap();
+    let error = super::extract::extract(&[file("first", b"other")], scratch.path()).unwrap_err();
+    let error = Diagnostic::from(error);
+    assert!(error.headline.contains("first"));
+    assert!(error.causes[0].contains("same file name"));
+    assert!(
+        !error
+            .headline
+            .contains(&scratch.path().display().to_string())
+    );
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn extract_reports_native_unicode_normalization_collisions() {
+    let scratch = tempfile::tempdir().unwrap();
+    let store = Store::open(scratch.path()).unwrap();
+    let entries = [file("caf\u{e9}", b"a"), file("cafe\u{301}", b"b")];
+    check_entries(&entries, NamePolicy::Host, Limits::default()).unwrap();
+    let expected = checksum(Domain::Tree, &entries).unwrap();
+    fs::write(scratch.path().join(&entries[0].path), b"").unwrap();
+    if !scratch.path().join(&entries[1].path).is_file() {
+        return;
+    }
+    let error = store
+        .add_tree(&entries, &expected, NamePolicy::Host, Limits::default())
+        .unwrap_err();
+    assert!(Diagnostic::from(error).headline.contains(&entries[1].path));
+    assert!(!store.contains(&expected));
+}
+
+#[cfg(unix)]
+#[test]
+fn directory_mode_normalizer_removes_extra_permission_bits() {
+    use std::os::unix::fs::PermissionsExt;
+    let scratch = tempfile::tempdir().unwrap();
+    fs::set_permissions(scratch.path(), fs::Permissions::from_mode(0o777)).unwrap();
+    super::extract::set_dir_mode(scratch.path(), 0o755).unwrap();
+    assert_eq!(
+        fs::metadata(scratch.path()).unwrap().permissions().mode() & 0o777,
+        0o755
+    );
+}
+
+#[test]
 fn rejects_unsafe_names_with_exact_diagnostics() {
     for (path, rule) in [
         (".git/config", "'.git' segment"),
@@ -101,7 +268,7 @@ fn rejects_unsafe_names_with_exact_diagnostics() {
             check_entries(&[file(path, b"")], NamePolicy::Host, Limits::default()).unwrap_err();
         assert_eq!(
             Diagnostic::from(error).headline,
-            format!("invalid package path {path:?} ({rule})")
+            format!("invalid package path {path} ({rule})")
         );
     }
 }
@@ -110,6 +277,10 @@ fn rejects_unsafe_names_with_exact_diagnostics() {
 fn windows_rules_apply_only_to_windows_or_strict_policy() {
     for (path, rule) in [
         ("nested/CON.txt", "Windows reserved device name"),
+        ("CONIN$", "Windows reserved device name"),
+        ("conout$.txt", "Windows reserved device name"),
+        ("ConIn$.txt", "Windows reserved device name"),
+        ("CONOUT$", "Windows reserved device name"),
         ("prn", "Windows reserved device name"),
         ("aux.tar.gz", "Windows reserved device name"),
         ("NuL", "Windows reserved device name"),
@@ -127,7 +298,21 @@ fn windows_rules_apply_only_to_windows_or_strict_policy() {
         let error = check_entries(&entries, NamePolicy::Strict, Limits::default()).unwrap_err();
         assert_eq!(
             Diagnostic::from(error).headline,
-            format!("invalid package path {path:?} ({rule})")
+            format!("invalid package path {path} ({rule})")
+        );
+        assert_eq!(
+            check_entries(&entries, NamePolicy::Host, Limits::default()).is_err(),
+            cfg!(windows)
+        );
+    }
+    for byte in (1..=31).chain(b"<>\"|?*".iter().copied()) {
+        let path = format!("nested/a{}b", char::from(byte));
+        let entries = [file(&path, b"")];
+        let error = check_entries(&entries, NamePolicy::Strict, Limits::default()).unwrap_err();
+        assert!(
+            Diagnostic::from(error)
+                .headline
+                .contains("Windows forbidden character")
         );
         assert_eq!(
             check_entries(&entries, NamePolicy::Host, Limits::default()).is_err(),
@@ -150,7 +335,7 @@ fn rejects_unicode_case_collisions_and_directory_aliases() {
         let error = check_entries(&entries, NamePolicy::Host, Limits::default()).unwrap_err();
         assert_eq!(
             Diagnostic::from(error).headline,
-            format!("package paths {first:?} and {second:?} collide by case")
+            format!("package paths {first} and {second} collide by case")
         );
     }
     let scratch = tempfile::tempdir().unwrap();
@@ -180,7 +365,7 @@ fn rejects_unsafe_symlink_targets_and_children() {
             check_entries(&[link("s", target)], NamePolicy::Host, Limits::default()).unwrap_err();
         assert_eq!(
             Diagnostic::from(error).headline,
-            format!("invalid package symlink \"s\" ({rule})")
+            format!("invalid package symlink s ({rule})")
         );
     }
     let error = check_entries(
@@ -191,12 +376,21 @@ fn rejects_unsafe_symlink_targets_and_children() {
     .unwrap_err();
     assert_eq!(
         Diagnostic::from(error).headline,
-        "package path \"s/child\" is inside symlink \"s\""
+        "package path s/child is inside symlink s"
     );
 }
 
 #[test]
 fn resolves_symlink_chains_segment_by_segment() {
+    let mutual = [link("a", b"b"), link("b", b"a")];
+    let error = check_entries(&mutual, NamePolicy::Host, Limits::default()).unwrap_err();
+    assert!(Diagnostic::from(error).headline.contains("target loops"));
+    check_entries(
+        &[link("d/e", b"../d/")],
+        NamePolicy::Host,
+        Limits::default(),
+    )
+    .unwrap();
     for target in [b"d/e/../..".as_slice(), b"d/e/.."] {
         let error = check_entries(
             &[link("d/e", b".."), link("l", target)],
@@ -206,7 +400,7 @@ fn resolves_symlink_chains_segment_by_segment() {
         .unwrap_err();
         assert_eq!(
             Diagnostic::from(error).headline,
-            "invalid package symlink \"l\" (target leaves the package root)"
+            "invalid package symlink l (target leaves the package root)"
         );
     }
     check_entries(
@@ -222,7 +416,7 @@ fn resolves_symlink_chains_segment_by_segment() {
     let error = check_entries(&entries, NamePolicy::Host, Limits::default()).unwrap_err();
     assert_eq!(
         Diagnostic::from(error).headline,
-        "invalid package symlink \"0\" (target exceeds 40 symlinks)"
+        "invalid package symlink 0 (target exceeds 40 symlinks)"
     );
     check_entries(&entries[1..], NamePolicy::Host, Limits::default()).unwrap();
 }
@@ -247,18 +441,21 @@ fn enforces_entry_total_and_per_file_caps() {
                 max_total_bytes: 4,
                 ..defaults
             },
-            "package exceeds the total size limit of 4 bytes at \"b\"",
+            "package exceeds the total size limit of 4 bytes at b",
         ),
         (
             Limits {
                 max_file_bytes: 2,
                 ..defaults
             },
-            "package file \"a\" exceeds the size limit of 2 bytes",
+            "package file a exceeds the size limit of 2 bytes",
         ),
     ] {
         let error = check_entries(&entries, NamePolicy::Host, limits).unwrap_err();
-        assert_eq!(Diagnostic::from(error).headline, headline);
+        let diagnostic = Diagnostic::from(error);
+        assert_eq!(diagnostic.headline, headline);
+        assert!(!diagnostic.causes.is_empty());
+        assert!(diagnostic.help[0].contains("Limits::max_"));
     }
     check_entries(
         &entries,
@@ -297,6 +494,7 @@ fn adds_a_tree_with_the_original_bytes_and_modes_and_reuses_it() {
     };
     assert_eq!(add(), tree);
     assert!(store.contains(&expected));
+    store.verify(&expected).unwrap();
     assert_eq!(fs::read(tree.join("bin/tool")).unwrap(), b"hello\n");
     assert_eq!(fs::read(tree.join("bin/run")).unwrap(), b"#!/bin/sh\n");
     #[cfg(unix)]
@@ -310,6 +508,19 @@ fn adds_a_tree_with_the_original_bytes_and_modes_and_reuses_it() {
         }
         let read_back = entries_from_dir(&tree).unwrap();
         assert_eq!(checksum(Domain::Tree, &read_back).unwrap(), expected);
+        for path in [
+            tree.clone(),
+            tree.join("bin"),
+            tree.parent().unwrap().to_path_buf(),
+            cache.join("store/v1/tmp"),
+        ] {
+            assert_eq!(
+                fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+                0o755,
+                "{}",
+                path.display()
+            );
+        }
     }
     assert_eq!(add(), tree);
     assert_eq!(fs::read_dir(cache.join("store/v1/tmp")).unwrap().count(), 0);
@@ -329,10 +540,10 @@ fn checksum_mismatch_writes_nothing() {
             Limits::default(),
         )
         .unwrap_err();
-    assert_eq!(
-        Diagnostic::from(error).headline,
-        "package tree checksum mismatch"
-    );
+    let diagnostic = Diagnostic::from(error);
+    assert_eq!(diagnostic.headline, "package tree checksum mismatch");
+    assert!(diagnostic.causes[0].contains("expected"));
+    assert!(diagnostic.help[0].contains("ks lock"));
     assert!(!cache.exists());
 }
 
@@ -406,8 +617,25 @@ fn sweep_only_removes_stale_temporary_directories() {
     assert!(!cache.exists());
     let stale = tmp.join("stale");
     let fresh = tmp.join("fresh");
+    let fresh_lock = tmp.join("fresh-lock");
     fs::create_dir_all(&stale).unwrap();
     fs::create_dir(&fresh).unwrap();
+    fs::create_dir(&fresh_lock).unwrap();
+    fs::write(fresh_lock.join(".ks-stage"), b"").unwrap();
+    fs::write(stale.join(".ks-stage"), b"").unwrap();
+    make_stale(&stale.join(".ks-stage"), false);
+    make_stale(&stale, true);
+    make_stale(&fresh_lock, true);
+    fs::write(tmp.join("file"), b"stray").unwrap();
+    make_stale(&tmp.join("file"), false);
+    store.sweep_stale(Duration::from_secs(60)).unwrap();
+    assert!(!stale.exists());
+    assert!(fresh.is_dir());
+    assert!(fresh_lock.is_dir());
+    assert!(!tmp.join("file").exists());
+}
+
+fn make_stale(path: &Path, directory: bool) {
     let mut options = fs::OpenOptions::new();
     #[cfg(windows)]
     {
@@ -415,20 +643,88 @@ fn sweep_only_removes_stale_temporary_directories() {
         const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
         const FILE_WRITE_ATTRIBUTES: u32 = 0x0100;
         options
-            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+            .custom_flags(if directory {
+                FILE_FLAG_BACKUP_SEMANTICS
+            } else {
+                0
+            })
             .access_mode(FILE_WRITE_ATTRIBUTES);
     }
+    #[cfg(not(windows))]
+    let _ = directory;
     options
         .read(true)
-        .open(&stale)
+        .open(path)
         .unwrap()
         .set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(1_600_000_000))
         .unwrap();
-    fs::write(tmp.join("file"), b"leave alone").unwrap();
-    store.sweep_stale(Duration::from_secs(60)).unwrap();
-    assert!(!stale.exists());
-    assert!(fresh.is_dir());
-    assert!(tmp.join("file").is_file());
+}
+
+#[cfg(unix)]
+#[test]
+fn sweep_continues_after_an_undeletable_stage() {
+    use std::os::unix::fs::PermissionsExt;
+    let scratch = tempfile::tempdir().unwrap();
+    let store = Store::open(scratch.path()).unwrap();
+    let tmp = scratch.path().join("store/v1/tmp");
+    for name in ["one", "two"] {
+        let stage = tmp.join(name);
+        fs::create_dir_all(&stage).unwrap();
+        fs::write(stage.join("child"), b"").unwrap();
+        make_stale(&stage, true);
+    }
+    let mut stages = fs::read_dir(&tmp).unwrap();
+    let first = stages.next().unwrap().unwrap().path();
+    let second = stages.next().unwrap().unwrap().path();
+    fs::set_permissions(&first, fs::Permissions::from_mode(0o500)).unwrap();
+    let result = store.sweep_stale(Duration::from_secs(60));
+    fs::set_permissions(&first, fs::Permissions::from_mode(0o700))
+        .or_else(|error| {
+            // Privileged users can also remove the first stage.
+            if error.kind() == std::io::ErrorKind::NotFound {
+                Ok(())
+            } else {
+                Err(error)
+            }
+        })
+        .unwrap();
+    if first.exists() {
+        let error = Diagnostic::from(result.unwrap_err());
+        assert!(error.headline.contains(&first.display().to_string()));
+    }
+    assert!(!second.exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn publish_permission_failure_names_the_cache_and_its_override() {
+    use std::os::unix::fs::PermissionsExt;
+    let scratch = tempfile::tempdir().unwrap();
+    let store = Store::open(scratch.path()).unwrap();
+    let entries = [file("a", b"")];
+    let expected = checksum(Domain::Tree, &entries).unwrap();
+    let target = store.tree_path(&expected);
+    let parent = target.parent().unwrap();
+    fs::create_dir_all(parent).unwrap();
+    fs::set_permissions(parent, fs::Permissions::from_mode(0o500)).unwrap();
+    let result = store.add_tree(&entries, &expected, NamePolicy::Host, Limits::default());
+    fs::set_permissions(parent, fs::Permissions::from_mode(0o755)).unwrap();
+    if !target.exists() {
+        let error = Diagnostic::from(result.unwrap_err());
+        assert_eq!(
+            error.headline,
+            format!("cannot publish package tree at {}", target.display())
+        );
+        assert!(!error.causes.is_empty());
+        assert!(error.help[0].contains(&scratch.path().display().to_string()));
+        assert!(error.help[0].contains("KNACKSACK_CACHE_DIR"));
+    }
+    assert_eq!(
+        fs::read_dir(scratch.path().join("store/v1/tmp"))
+            .unwrap()
+            .count(),
+        0
+    );
 }
 
 #[cfg(unix)]
@@ -501,9 +797,12 @@ fn refuses_windows_symlinks_with_help_without_writing() {
     );
     assert_eq!(
         error.headline,
-        "cannot extract package symlink \"s\" on Windows"
+        "cannot extract package symlink s on Windows"
     );
-    assert_eq!(error.help, ["enable Developer Mode or remove the symlink"]);
+    assert_eq!(
+        error.help,
+        ["ask the package author to replace the symlink with a file or directory"]
+    );
     assert!(!cache.exists());
 }
 
@@ -526,7 +825,7 @@ fn native_lookup_refuses_symlink_escape_through_case_alias() {
         .unwrap_err();
     assert_eq!(
         Diagnostic::from(error).headline,
-        "invalid package symlink \"l\" (target leaves the package root)"
+        "invalid package symlink l (target leaves the package root)"
     );
     assert!(!store.contains(&expected));
     assert_eq!(fs::read_dir(cache.join("store/v1/tmp")).unwrap().count(), 0);
@@ -549,7 +848,7 @@ fn publish_collision_with_file_preserves_file_and_discards_stage() {
         .unwrap_err();
     assert_eq!(
         Diagnostic::from(error).headline,
-        format!("cannot publish package tree at {target:?}")
+        format!("cannot publish package tree at {}", target.display())
     );
     assert_eq!(fs::read(target).unwrap(), b"preexisting");
     assert_eq!(fs::read_dir(cache.join("store/v1/tmp")).unwrap().count(), 0);
