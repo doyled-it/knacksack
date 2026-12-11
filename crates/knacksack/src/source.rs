@@ -1,6 +1,5 @@
 //! Canonical package source identity.
 
-use std::borrow::Cow;
 use std::fmt;
 use std::net::Ipv6Addr;
 use std::str::FromStr;
@@ -18,17 +17,7 @@ impl SourceId {
     /// Derive an identity from a Git fetch URL and an optional package subdirectory.
     pub fn parse_git(url: &str, subdir: Option<&str>) -> Result<Self, SourceError> {
         let url = url.split(['?', '#']).next().unwrap_or_default();
-        let remote = GitRemote::parse(url)?;
-        let repository = remote.repository_path();
-        let path = repository.trim_end_matches('/');
-        let path = path
-            .strip_suffix(".git")
-            .unwrap_or(path)
-            .trim_end_matches('/');
-        let port = remote
-            .port
-            .filter(|&port| port != remote.scheme.default_port());
-        remote.identity(path, port, subdir)
+        GitRemote::parse(url)?.identity(subdir)
     }
 
     /// Derive an identity from a relative dependency path.
@@ -60,32 +49,25 @@ impl FromStr for SourceId {
                 Some((url, dir)) => (url, Some(dir)),
                 None => (git, None),
             };
-            let remote = GitRemote::parse(url)?;
-            let port = remote.port.filter(|&port| {
-                // An HTTPS identity on these hosts can record a non-default SSH port.
-                port != remote.scheme.default_port()
-                    || HTTPS_GIT_HOSTS.contains(&remote.host.as_str())
-            });
-            // Preserve a literal `.git` suffix here, such as one derived from `name.git.git`.
-            remote.identity(remote.repository_path().trim_end_matches('/'), port, subdir)?
+            Self::parse_git(url, subdir)?
         } else {
-            return Err(SourceError::NonCanonical);
+            return Err(SourceError::NonCanonical(None));
         };
         if id.as_str() == value {
             Ok(id)
         } else {
-            Err(SourceError::NonCanonical)
+            Err(SourceError::NonCanonical(Some(id)))
         }
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub enum SourceError {
     InsecureGitUrl,
     InvalidGitUrl,
     InvalidSubdir,
     InvalidPath,
-    NonCanonical,
+    NonCanonical(Option<SourceId>),
 }
 
 impl fmt::Display for SourceError {
@@ -96,12 +78,12 @@ impl fmt::Display for SourceError {
                 "expected an HTTPS, SSH or scp-style Git URL with a host and repository path"
             }
             Self::InvalidSubdir => {
-                "the subdirectory must be relative and use `/` with no `..` segments"
+                "the subdirectory must be a non-empty relative path using `/` with no `..`, `?`, or `#`"
             }
             Self::InvalidPath => {
                 "the dependency path must be relative and use `/` with no `..` segments"
             }
-            Self::NonCanonical => "expected a canonical Git or path source identifier",
+            Self::NonCanonical(_) => "expected a canonical Git or path source identifier",
         })
     }
 }
@@ -110,7 +92,7 @@ impl std::error::Error for SourceError {}
 
 impl From<SourceError> for Diagnostic {
     fn from(error: SourceError) -> Self {
-        let (headline, help) = match error {
+        let (headline, help) = match &error {
             SourceError::InsecureGitUrl => (
                 "invalid Git source",
                 "change `http://` to `https://` in the Git URL",
@@ -121,24 +103,28 @@ impl From<SourceError> for Diagnostic {
             ),
             SourceError::InvalidSubdir => (
                 "invalid Git source subdirectory",
-                "set `subdir` to a path inside the repository, such as `plugins/my-plugin`",
+                "set `subdir` to a path inside the repository, such as `plugins/my-plugin`, or omit it",
             ),
             SourceError::InvalidPath => (
                 "invalid path dependency",
                 "set `path` to a path inside the manifest directory, such as `plugins/my-plugin`",
             ),
-            SourceError::NonCanonical => (
+            SourceError::NonCanonical(_) => (
                 "invalid source identifier",
                 "run `ks lock` to regenerate the lockfile",
             ),
         };
-        Self::new(headline, ExitCode::Failure)
-            .cause(error.to_string())
-            .help(help)
+        let diagnostic = Self::new(headline, ExitCode::Failure).cause(error.to_string());
+        match error {
+            SourceError::NonCanonical(Some(id)) => {
+                diagnostic.help(format!("use the canonical source identifier `{id}`"))
+            }
+            _ => diagnostic.help(help),
+        }
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 enum GitScheme {
     Https,
     Ssh,
@@ -176,10 +162,14 @@ impl<'a> GitRemote<'a> {
                 None
             } else {
                 let digits = suffix.strip_prefix(':').ok_or(SourceError::InvalidGitUrl)?;
+                if !digits.bytes().all(|byte| byte.is_ascii_digit()) {
+                    return Err(SourceError::InvalidGitUrl);
+                }
                 Some(
                     digits
-                        .parse::<u16>()
-                        .map_err(|_| SourceError::InvalidGitUrl)?,
+                        .parse::<std::num::NonZeroU16>()
+                        .map_err(|_| SourceError::InvalidGitUrl)?
+                        .get(),
                 )
             };
             (scheme, host, port, path)
@@ -195,6 +185,10 @@ impl<'a> GitRemote<'a> {
             }
             (GitScheme::Ssh, host, None, path.trim_start_matches('/'))
         };
+        let host = host.trim_end_matches('.');
+        if host.is_empty() {
+            return Err(SourceError::InvalidGitUrl);
+        }
         Ok(Self {
             scheme,
             host: host.to_ascii_lowercase(),
@@ -203,46 +197,58 @@ impl<'a> GitRemote<'a> {
         })
     }
 
-    fn repository_path(&self) -> Cow<'a, str> {
+    fn identity(&self, subdir: Option<&str>) -> Result<SourceId, SourceError> {
+        let mapped = HTTPS_GIT_HOSTS.contains(&self.host.as_str());
+        let mut path = self
+            .path
+            .split('/')
+            .filter(|part| !part.is_empty())
+            .collect::<Vec<_>>()
+            .join("/");
         if self.host == "github.com" {
-            Cow::Owned(self.path.to_lowercase())
-        } else {
-            Cow::Borrowed(self.path)
+            path = path.to_lowercase();
         }
-    }
-
-    fn identity(
-        &self,
-        path: &str,
-        port: Option<u16>,
-        subdir: Option<&str>,
-    ) -> Result<SourceId, SourceError> {
+        // A lock identity must be unchanged when parsed as a fetch URL again.
+        let path = path.trim_end_matches(".git");
         if path.is_empty()
+            || path.ends_with('/')
+            || (mapped && path.split('/').count() != 2)
             || path.contains(['\\', '?', '#'])
             || path.chars().any(|c| c.is_whitespace() || c.is_control())
             || path.split('/').any(|part| matches!(part, "." | ".."))
         {
             return Err(SourceError::InvalidGitUrl);
         }
-        let scheme = match self.scheme {
-            GitScheme::Ssh if !HTTPS_GIT_HOSTS.contains(&self.host.as_str()) => "ssh",
-            _ => "https",
+        let mapped_ssh = mapped && self.scheme == GitScheme::Ssh;
+        let scheme = if mapped_ssh || self.scheme == GitScheme::Https {
+            "https"
+        } else {
+            "ssh"
         };
         let mut id = format!("git+{scheme}://{}", self.host);
-        if let Some(port) = port {
+        if let Some(port) = self
+            .port
+            .filter(|&port| !mapped_ssh && port != self.scheme.default_port())
+        {
             id.push_str(&format!(":{port}"));
         }
         id.push('/');
         id.push_str(path);
         if let Some(subdir) = subdir {
-            let subdir = relative_path(subdir).ok_or(SourceError::InvalidSubdir)?;
-            if !subdir.is_empty() {
-                id.push_str(SUBDIR);
-                id.push_str(&subdir);
-            }
+            id.push_str(SUBDIR);
+            id.push_str(&normalize_subdir(subdir)?);
         }
         Ok(SourceId(id))
     }
+}
+
+pub(crate) fn normalize_subdir(subdir: &str) -> Result<String, SourceError> {
+    if subdir.contains(['?', '#']) {
+        return Err(SourceError::InvalidSubdir);
+    }
+    relative_path(subdir)
+        .filter(|path| !path.is_empty())
+        .ok_or(SourceError::InvalidSubdir)
 }
 
 fn split_host(input: &str) -> Result<(&str, &str), SourceError> {
@@ -309,12 +315,12 @@ mod tests {
             (
                 "ssh://git@GitHub.COM:2222/Owner/Repo.git/",
                 Some("././Skills//MySkill/"),
-                "git+https://github.com:2222/owner/repo?subdir=Skills/MySkill",
+                "git+https://github.com/owner/repo?subdir=Skills/MySkill",
             ),
             (
                 "ssh://git@github.com:443/Owner/Repo",
                 None,
-                "git+https://github.com:443/owner/repo",
+                "git+https://github.com/owner/repo",
             ),
             (
                 "ssh://git@GitLab.COM:22/Group/Repo",
@@ -333,13 +339,28 @@ mod tests {
             ),
             (
                 "git@GITLAB.MITRE.ORG:Group/Repo.git/",
-                Some("./"),
+                None,
                 "git+ssh://gitlab.mitre.org/Group/Repo",
             ),
             (
                 "ssh://user@Private.Example:2200/Group/Repo.git",
                 None,
                 "git+ssh://private.example:2200/Group/Repo",
+            ),
+            (
+                "ssh://private.example:22/Group//nested/Repo",
+                None,
+                "git+ssh://private.example/Group/nested/Repo",
+            ),
+            (
+                "https://Private.Example.:443/repo",
+                None,
+                "git+https://private.example/repo",
+            ),
+            (
+                "https://GitHub.COM.///Owner//Repo",
+                None,
+                "git+https://github.com/owner/repo",
             ),
             ("git@x:Group/Repo", None, "git+ssh://x/Group/Repo"),
             (
@@ -349,8 +370,8 @@ mod tests {
             ),
             (
                 "https://Private.Example:8443/Group/Repo.git.git",
-                Some("./plugins/a?b#c"),
-                "git+https://private.example:8443/Group/Repo.git?subdir=plugins/a?b#c",
+                Some("./plugins/a//b/"),
+                "git+https://private.example:8443/Group/Repo?subdir=plugins/a/b",
             ),
         ] {
             let id = SourceId::parse_git(url, subdir).unwrap();
@@ -368,6 +389,12 @@ mod tests {
             "https:///Owner/Repo",
             "https://example.org/",
             "https://example.org:bad/Owner/Repo",
+            "https://example.org:0/Owner/Repo",
+            "https://example.org:+1/Owner/Repo",
+            "https://github.com/Repo",
+            "https://gitlab.com/Group/Subgroup/Repo",
+            "https://codeberg.org/Group/.git",
+            "https://./repo",
             "https://example.org/Owner/Repo\\other",
             "https://github.com/Owner/../Repo",
             "git@example.org:/",
@@ -376,7 +403,19 @@ mod tests {
         ] {
             assert!(SourceId::parse_git(url, None).is_err(), "{url}");
         }
-        for subdir in ["/skills", "a/../b", "../skills", "a\\b", "C:/skills"] {
+        for subdir in [
+            "/skills",
+            "a/../b",
+            "../skills",
+            "a\\b",
+            "C:/skills",
+            ".",
+            "./",
+            "././",
+            "",
+            "a?b",
+            "a#b",
+        ] {
             assert!(SourceId::parse_git("https://example.org/a/b", Some(subdir)).is_err());
         }
     }
@@ -407,6 +446,59 @@ mod tests {
             "git+https://example.org/a/b?subdir=./skills",
         ] {
             assert!(input.parse::<SourceId>().is_err(), "{input}");
+        }
+    }
+
+    #[test]
+    fn diagnostics_explain_invalid_sources_and_suggest_canonical_forms() {
+        for (error, headline, cause, help) in [
+            (
+                SourceId::parse_git("file:///repo", None).unwrap_err(),
+                "invalid Git source",
+                "expected an HTTPS, SSH or scp-style Git URL with a host and repository path",
+                "set the Git URL to `https://<host>/<owner>/<repo>` or `ssh://<host>/<owner>/<repo>`",
+            ),
+            (
+                SourceId::parse_git("https://example.org/repo", Some("./")).unwrap_err(),
+                "invalid Git source subdirectory",
+                "the subdirectory must be a non-empty relative path using `/` with no `..`, `?`, or `#`",
+                "set `subdir` to a path inside the repository, such as `plugins/my-plugin`, or omit it",
+            ),
+            (
+                SourceId::path("../repo").unwrap_err(),
+                "invalid path dependency",
+                "the dependency path must be relative and use `/` with no `..` segments",
+                "set `path` to a path inside the manifest directory, such as `plugins/my-plugin`",
+            ),
+            (
+                "https://example.org/repo".parse::<SourceId>().unwrap_err(),
+                "invalid source identifier",
+                "expected a canonical Git or path source identifier",
+                "run `ks lock` to regenerate the lockfile",
+            ),
+        ] {
+            let diagnostic = Diagnostic::from(error);
+            assert_eq!(diagnostic.headline, headline);
+            assert_eq!(diagnostic.causes, [cause]);
+            assert_eq!(diagnostic.help, [help]);
+        }
+
+        for input in [
+            "git+https://EXAMPLE.ORG/repo",
+            "git+https://example.org/repo.git",
+            "git+https://secret@example.org/repo.git",
+        ] {
+            let error = input.parse::<SourceId>().unwrap_err();
+            let diagnostic = Diagnostic::from(error);
+            assert_eq!(diagnostic.headline, "invalid source identifier");
+            assert_eq!(
+                diagnostic.causes,
+                ["expected a canonical Git or path source identifier"]
+            );
+            assert_eq!(
+                diagnostic.help,
+                ["use the canonical source identifier `git+https://example.org/repo`"]
+            );
         }
     }
 
