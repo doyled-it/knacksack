@@ -1,0 +1,26 @@
+[workspace]
+members = ["crates/knacksack"]
+resolver = "3"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+license = "AGPL-3.0-or-later"
+repository = "https://github.com/doyled-it/knacksack"
+
+[workspace.dependencies]
+anstream = "1"
+anstyle = "1"
+clap = { version = "4", features = ["derive", "wrap_help"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+terminal_size = "0.4"
+unicode-width = "0.2"
+assert_cmd = "2"
+predicates = "3"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+all = "warn"

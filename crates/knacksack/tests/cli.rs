@@ -1,0 +1,289 @@
+use std::collections::BTreeSet;
+
+use assert_cmd::{Command, cargo::cargo_bin_cmd};
+use predicates::str::{contains, is_empty};
+
+fn binaries() -> [Command; 2] {
+    [cargo_bin_cmd!("ks"), cargo_bin_cmd!("knacksack")].map(isolated)
+}
+
+fn isolated(mut command: Command) -> Command {
+    command.env_clear();
+    #[cfg(windows)]
+    if let Some(system_root) = std::env::var_os("SystemRoot") {
+        command.env("SystemRoot", system_root);
+    }
+    command
+}
+
+#[test]
+fn top_level_help_groups_commands_and_shows_examples() {
+    for mut binary in binaries() {
+        binary
+            .arg("--help")
+            .assert()
+            .success()
+            .stdout(contains("\nInstall:\n"))
+            .stdout(contains("\nAuthor:\n"))
+            .stdout(contains("\nHousekeeping:\n"))
+            .stdout(contains("ks add superpowers"))
+            .stdout(contains("ks sync --locked"))
+            .stdout(contains("https://github.com/doyled-it/knacksack"));
+    }
+}
+
+#[test]
+fn every_command_reaches_its_stub_in_both_binaries() {
+    let commands: &[(&[&str], &str)] = &[
+        (&["init"], "init"),
+        (&["add", "example", "another"], "add"),
+        (&["remove", "example", "another"], "remove"),
+        (&["sync"], "sync"),
+        (&["lock"], "lock"),
+        (&["update"], "update"),
+        (&["update", "example"], "update"),
+        (&["outdated"], "outdated"),
+        (&["tree"], "tree"),
+        (&["why", "example"], "why"),
+        (&["list"], "list"),
+        (&["search", "example"], "search"),
+        (&["info", "example"], "info"),
+        (&["doctor"], "doctor"),
+        (&["adopt"], "adopt"),
+        (&["new", "--skill"], "new"),
+        (&["new", "--plugin", "example"], "new"),
+        (&["new", "--marketplace", "example"], "new"),
+        (&["check"], "check"),
+        (&["version", "major"], "version"),
+        (&["version", "minor"], "version"),
+        (&["version", "patch"], "version"),
+        (&["release"], "release"),
+        (&["publish"], "publish"),
+        (&["marketplace", "build"], "marketplace build"),
+        (&["self", "update"], "self update"),
+        (&["cache", "clean"], "cache clean"),
+        (&["completions", "bash"], "completions"),
+    ];
+
+    let actual: BTreeSet<_> = knacksack::command_paths().into_iter().collect();
+    let expected: BTreeSet<_> = commands.iter().map(|&(_, path)| path.to_owned()).collect();
+    assert_eq!(actual, expected, "every visible leaf needs a test row");
+
+    for (args, path) in commands {
+        for mut binary in binaries() {
+            binary
+                .args(*args)
+                .assert()
+                .code(3)
+                .stdout(is_empty())
+                .stderr(contains(format!(
+                    "error: `ks {path}` is not implemented yet"
+                )));
+        }
+    }
+}
+
+#[test]
+fn help_and_version_are_available_at_each_command_level() {
+    for path in [&[][..], &["add"], &["marketplace", "build"]] {
+        for mut binary in binaries() {
+            binary
+                .args(path)
+                .arg("--help")
+                .assert()
+                .success()
+                .stdout(contains("Usage:"));
+        }
+        for mut binary in binaries() {
+            binary
+                .args(path)
+                .arg("-V")
+                .assert()
+                .success()
+                .stdout(contains(env!("CARGO_PKG_VERSION")));
+        }
+    }
+}
+
+#[test]
+fn quiet_conflicts_with_verbose_even_across_command_levels() {
+    for args in [
+        &["-q", "-v", "sync"][..],
+        &["sync", "-q", "-v"],
+        &["-q", "sync", "-v"],
+        &["-v", "marketplace", "build", "-q"],
+        &["-vv", "-q", "sync"],
+    ] {
+        isolated(cargo_bin_cmd!("ks"))
+            .args(args)
+            .assert()
+            .code(2)
+            .stdout(is_empty())
+            .stderr(contains(
+                "error: the argument '--quiet' cannot be used with '--verbose'\n\nUsage: ks",
+            ));
+    }
+}
+
+#[test]
+fn usage_errors_keep_stdout_empty_in_json_mode() {
+    for mut binary in binaries() {
+        binary
+            .args(["--json", "add"])
+            .assert()
+            .code(2)
+            .stdout(is_empty())
+            .stderr(contains(
+                "the following required arguments were not provided",
+            ))
+            .stderr(contains("Usage:"));
+    }
+}
+
+#[test]
+fn global_options_work_after_subcommands() {
+    for args in [
+        &["sync", "--locked", "--json", "-g"][..],
+        &["sync", "--global", "--quiet", "--color", "auto"],
+        &["marketplace", "build", "-q", "--color", "never"],
+        &["marketplace", "build", "-vv", "--color", "always"],
+        &["sync", "--verbose"],
+    ] {
+        isolated(cargo_bin_cmd!("ks")).args(args).assert().code(3);
+    }
+}
+
+#[test]
+fn new_requires_exactly_one_kind() {
+    for args in [&["new"][..], &["new", "--skill", "--plugin"]] {
+        isolated(cargo_bin_cmd!("ks")).args(args).assert().code(2);
+    }
+}
+
+#[test]
+fn version_rejects_unknown_bump_kinds() {
+    isolated(cargo_bin_cmd!("ks"))
+        .args(["version", "bogus"])
+        .assert()
+        .code(2);
+}
+
+#[test]
+fn clap_output_honors_colour_on_both_streams() {
+    type Case<'a> = (&'a [(&'a str, &'a str)], &'a [&'a str], bool);
+    let cases: &[Case<'_>] = &[
+        (&[], &[], false),
+        (&[("FORCE_COLOR", "1")], &[], true),
+        (&[("FORCE_COLOR", "1"), ("NO_COLOR", "1")], &[], false),
+        (&[("FORCE_COLOR", "1")], &["--color", "never"], false),
+        (&[("NO_COLOR", "1")], &["--color=always"], true),
+        (&[], &["--color", "always"], true),
+    ];
+
+    for &(environment, args, colour) in cases {
+        for (tail, exit_code) in [(&["--help"][..], 0), (&["--unknown"][..], 2)] {
+            for path in [&[][..], &["sync"][..]] {
+                let assert = isolated(cargo_bin_cmd!("ks"))
+                    .envs(environment.iter().copied())
+                    .args(path)
+                    .args(args)
+                    .args(tail)
+                    .assert()
+                    .code(exit_code);
+                let output = assert.get_output();
+                let (message, other_stream) = if exit_code == 0 {
+                    (&output.stdout, &output.stderr)
+                } else {
+                    (&output.stderr, &output.stdout)
+                };
+                assert!(!message.is_empty());
+                assert!(other_stream.is_empty());
+                assert_eq!(
+                    message.contains(&0x1b),
+                    colour,
+                    "{environment:?} {path:?} {args:?} {tail:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn clap_colour_ignores_arguments_after_the_option_terminator() {
+    let assert = isolated(cargo_bin_cmd!("ks"))
+        .args(["sync", "--", "--color=always"])
+        .assert()
+        .code(2);
+    assert!(!assert.get_output().stderr.contains(&0x1b));
+}
+
+#[test]
+fn clap_help_uses_columns_for_wrapping() {
+    let help = |columns: &str| {
+        let output = isolated(cargo_bin_cmd!("ks"))
+            .env("COLUMNS", columns)
+            .args(["marketplace", "build", "--help"])
+            .assert()
+            .success();
+        String::from_utf8(output.get_output().stdout.clone()).unwrap()
+    };
+    // The usage line carries the binary name, which is `ks.exe` on Windows.
+    let narrow = help("45");
+    assert!(narrow.lines().all(|line| line.len() <= 45), "{narrow}");
+    assert!(narrow.lines().count() > help("100").lines().count());
+    assert_eq!(help("100"), help("200"));
+}
+
+#[test]
+fn clap_uses_documented_exit_codes_for_short_help_and_invalid_colour() {
+    for mut binary in binaries() {
+        binary
+            .args(["-h"])
+            .assert()
+            .code(0)
+            .stdout(contains("Usage:"));
+    }
+    for mut binary in binaries() {
+        binary
+            .args(["--color", "bogus"])
+            .assert()
+            .code(2)
+            .stderr(contains("bogus"));
+    }
+}
+
+#[test]
+fn clap_cross_level_conflict_uses_explicit_colour() {
+    isolated(cargo_bin_cmd!("ks"))
+        .args(["--color=always", "-q", "sync", "-v"])
+        .assert()
+        .code(2)
+        .stderr(contains("\x1b["));
+}
+
+#[cfg(unix)]
+#[test]
+fn output_to_a_closed_pipe_preserves_the_command_exit_status() {
+    use std::os::fd::OwnedFd;
+    use std::os::unix::net::UnixStream;
+    use std::process::{Command, Stdio};
+
+    let cases: &[(&[&str], i32)] = &[
+        (&["--color=always", "--help"], 0),
+        (&["--color=always", "--unknown"], 2),
+        (&["--color=always", "__style-demo", "--json"], 1),
+    ];
+    for &(args, code) in cases {
+        let (writer, reader) = UnixStream::pair().unwrap();
+        drop(reader);
+        let writer = OwnedFd::from(writer);
+        let status = Command::new(env!("CARGO_BIN_EXE_ks"))
+            .env_clear()
+            .args(args)
+            .stdout(Stdio::from(writer.try_clone().unwrap()))
+            .stderr(Stdio::from(writer))
+            .status()
+            .unwrap();
+        assert_eq!(status.code(), Some(code), "{args:?}");
+    }
+}
