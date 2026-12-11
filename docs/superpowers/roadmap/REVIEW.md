@@ -36,6 +36,10 @@ Each was made by root (or an epic lead, confirmed by root) without Michael. Newe
 - 2026-12-11, #19 authoring kit design (provisional D gate by root): ks.toml gains a [marketplace] table listing local plugins; `ks marketplace build` writes both agents' marketplace and plugin files in place, keeping keys it does not manage; `ks check` exits 0 on warnings only; Codex category and policy defaults are copied from the proof fixture; Claude-only hook events are not warned on Codex.
 - 2026-12-11, roadmap Version 2 (root, scope change): new issue "Re-export git plugins in marketplace build" in the authoring epic, and dogfood #26 depends on it. Reason: #19 covers local plugins only, and the doyled-it marketplace re-exports plugins from other git repos.
 
+- 2026-12-11, #11 sources and store design (provisional D gate by root, after a fresh-agent stress test): knacksack shells out to the system git (so the user's credentials, proxies and config apply; git 2.30 or newer is required); packages with symlinks are refused on Windows; paths that Windows or macOS cannot store are refused on every OS; no presence index yet (the store folder is the marker); minimum Rust version 1.89.
+- 2026-12-11, scope change (root): HTTPS URL marketplaces are deferred out of #11 to a new issue "Read marketplaces from HTTPS URLs", which nothing in v1 depends on. Every marketplace seen so far is a git repo.
+- 2026-12-11, #24 (root ruling): `ks self update` must trust the operating system's certificate store and honour proxy settings, because bundled certificate roots fail behind TLS-inspecting proxies.
+
 ## Waiting for Michael's go (outward steps)
 
 - #24 distribution: create the Homebrew tap repo `doyled-it/homebrew-knacksack`, the tap token secret and approval environments, the first tag and GitHub Release, and the first `cargo publish`. The PR for #24 will hold the exact checklist.
