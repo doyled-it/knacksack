@@ -12,7 +12,7 @@ cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --locked
 ```
 
-- Develop with stable Rust (`rust-toolchain.toml`) and keep the workspace compatible with Rust 1.85. `Cargo.lock` is committed; always pass `--locked`.
+- Develop with stable Rust (`rust-toolchain.toml`). Always pass `--locked` to use the committed lockfile.
 - Run the CLI with `cargo run -q --bin ks -- <args>` (or `--bin knacksack`).
 - Tests never touch the real home directory or a real agent. Anything that runs an agent CLI runs under a scratch `HOME`.
 
@@ -20,9 +20,9 @@ cargo test --workspace --locked
 
 - `crates/knacksack`: the package. `src/lib.rs` has `run(args) -> ExitCode`; `src/bin/ks.rs` and `src/bin/knacksack.rs` only call it.
 - `src/cli.rs`: the clap command tree (design 8.2) and global flags.
-- `src/commands/`: one function per command. A command not built yet calls `not_implemented` and exits 3.
+- `src/commands/mod.rs` dispatches commands through a match. Stubs share the `not_implemented` handler and exit 3. As a command gains behaviour, move it into its own module under `src/commands/` with the same dispatch signature.
 - `src/output/`: `colour`, `width`, `theme`, `status`, `diagnostic`, `json`. Every line a person or script sees goes through here.
-- `tests/`: assert_cmd integration tests, run with `env_clear` so the host environment cannot leak in.
+- `tests/` contains assert_cmd integration tests. Clear the host environment with `env_clear` and preserve `SystemRoot` on Windows.
 
 ## Output and error style
 
