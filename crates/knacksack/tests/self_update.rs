@@ -10,7 +10,7 @@ use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use assert_cmd::Command;
 use predicates::str::{contains, is_empty};
@@ -33,6 +33,8 @@ fn updates_both_binaries_from_the_verified_archive() {
         .stderr(contains(format!("Updated knacksack {CURRENT} to {latest}")));
     assert_eq!(fs::read(&install.ks).unwrap(), REPLACEMENT);
     assert_eq!(fs::read(&install.companion).unwrap(), REPLACEMENT);
+    #[cfg(windows)]
+    assert!(!install.companion.with_extension("exe.old").exists());
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -94,6 +96,208 @@ fn cargo_install_uses_the_package_manager_without_network() {
 }
 
 #[test]
+fn cargo_install_root_uses_the_package_manager_without_network() {
+    let install = Install::new("custom-root/bin");
+    let release = Release::no_requests();
+    install
+        .command(&release.base())
+        .env("CARGO_INSTALL_ROOT", install.root.join("custom-root"))
+        .assert()
+        .success()
+        .stderr(contains("cargo install knacksack --force"));
+    install.assert_untouched();
+    release.finish();
+}
+
+#[test]
+fn refuses_to_update_a_renamed_executable() {
+    let mut install = Install::new("bin");
+    let renamed = install.ks.with_file_name(executable("ks-dev"));
+    fs::rename(&install.ks, &renamed).unwrap();
+    install.ks = renamed;
+    let release = Release::no_requests();
+    install
+        .command(&release.base())
+        .assert()
+        .code(1)
+        .stderr(contains("ks-dev"))
+        .stderr(contains(if cfg!(windows) {
+            "install.ps1"
+        } else {
+            "install.sh"
+        }));
+    install.assert_untouched();
+    release.finish();
+}
+
+#[test]
+fn accepts_the_installed_name_case_insensitively() {
+    let mut install = Install::new("bin");
+    let temporary = install.ks.with_file_name(executable("temporary"));
+    let renamed = install.ks.with_file_name(executable("KS"));
+    fs::rename(&install.ks, &temporary).unwrap();
+    fs::rename(temporary, &renamed).unwrap();
+    install.ks = renamed;
+    let release = Release::new(&newer_version(), Assets::Verified);
+    install.command(&release.base()).assert().success();
+    assert_eq!(fs::read(&install.ks).unwrap(), REPLACEMENT);
+    assert_eq!(fs::read(&install.companion).unwrap(), REPLACEMENT);
+    assert!(!install.stage().exists());
+    release.finish();
+}
+
+#[test]
+fn existing_stage_names_the_exact_removal_command() {
+    let install = Install::new("bin");
+    let stage = install.stage();
+    fs::create_dir(&stage).unwrap();
+    let release = Release::new(&newer_version(), Assets::None);
+    let assertion = install
+        .command(&release.base())
+        .arg("--json")
+        .assert()
+        .code(1)
+        .stderr(contains("help:"));
+    let document: serde_json::Value =
+        serde_json::from_slice(&assertion.get_output().stdout).unwrap();
+    let path = stage.canonicalize().unwrap();
+    let command = if cfg!(windows) {
+        "Remove-Item -Recurse -LiteralPath"
+    } else {
+        "rm -r --"
+    };
+    let help = document["error"]["help"][0].as_str().unwrap();
+    assert!(
+        help.contains(&format!("`{command} '{}'`", path.display())),
+        "{help}"
+    );
+    assert!(stage.is_dir());
+    install.assert_untouched();
+    release.finish();
+}
+
+#[test]
+fn restores_stale_backups_before_fetching_assets() {
+    let install = Install::new("bin");
+    let stage = install.stage();
+    fs::create_dir(&stage).unwrap();
+    fs::rename(
+        &install.companion,
+        stage.join(format!("{}.old", executable("knacksack"))),
+    )
+    .unwrap();
+    fs::write(&install.companion, b"partially installed replacement").unwrap();
+    age_stage(&stage);
+    let release = Release::new(&newer_version(), Assets::MissingSums);
+    install
+        .command(&release.base())
+        .assert()
+        .code(1)
+        .stderr(contains("could not verify the knacksack download"));
+    install.assert_clean();
+    release.finish();
+}
+
+#[test]
+fn check_leaves_stale_backups_for_the_next_update() {
+    let install = Install::new("bin");
+    let stage = install.stage();
+    fs::create_dir(&stage).unwrap();
+    let backup = stage.join(format!("{}.old", executable("knacksack")));
+    fs::rename(&install.companion, &backup).unwrap();
+    age_stage(&stage);
+    let release = Release::new(CURRENT, Assets::None);
+    install
+        .command(&release.base())
+        .arg("--check")
+        .assert()
+        .success();
+    assert_eq!(fs::read(backup).unwrap(), COMPANION);
+    assert!(!install.companion.exists());
+    release.finish();
+
+    let release = Release::new(CURRENT, Assets::None);
+    install
+        .command(&release.base())
+        .assert()
+        .success()
+        .stderr(contains("Restored the interrupted install"));
+    install.assert_clean();
+    release.finish();
+}
+
+#[test]
+fn failed_stale_recovery_keeps_the_backup_and_reports_the_removal_command() {
+    let install = Install::new("bin");
+    let stage = install.stage();
+    fs::create_dir(&stage).unwrap();
+    let backup = stage.join(format!("{}.old", executable("knacksack")));
+    fs::write(&backup, COMPANION).unwrap();
+    fs::remove_file(&install.companion).unwrap();
+    fs::create_dir(&install.companion).unwrap();
+    age_stage(&stage);
+    let release = Release::new(&newer_version(), Assets::None);
+    install
+        .command(&release.base())
+        .assert()
+        .code(1)
+        .stderr(contains("could not restore"))
+        .stderr(contains(if cfg!(windows) {
+            "Remove-Item -Recurse"
+        } else {
+            "rm -r"
+        }));
+    assert_eq!(fs::read(backup).unwrap(), COMPANION);
+    assert!(install.companion.is_dir());
+    release.finish();
+}
+
+#[cfg(unix)]
+#[test]
+fn read_only_install_directory_reports_write_help() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let install = Install::new("bin");
+    let bin = install.ks.parent().unwrap();
+    fs::set_permissions(bin, fs::Permissions::from_mode(0o555)).unwrap();
+    let can_write = fs::create_dir(install.stage()).is_ok();
+    if can_write {
+        fs::remove_dir(install.stage()).unwrap();
+    }
+    let release = Release::new(&newer_version(), Assets::None);
+    let output = if can_write {
+        None
+    } else {
+        Some(install.command(&release.base()).output())
+    };
+    fs::set_permissions(bin, fs::Permissions::from_mode(0o755)).unwrap();
+    if let Some(output) = output {
+        let output = output.unwrap();
+        assert_eq!(output.status.code(), Some(1));
+        assert!(String::from_utf8_lossy(&output.stderr).contains("check that you can write"));
+        install.assert_clean();
+        release.finish();
+    }
+}
+
+fn age_stage(path: &std::path::Path) {
+    #[cfg(not(windows))]
+    let directory = fs::File::open(path);
+    #[cfg(windows)]
+    let directory = {
+        use std::os::windows::fs::OpenOptionsExt;
+        fs::OpenOptions::new()
+            .access_mode(0x100) // FILE_WRITE_ATTRIBUTES
+            .custom_flags(0x0200_0000) // FILE_FLAG_BACKUP_SEMANTICS
+            .open(path)
+    };
+    directory
+        .unwrap()
+        .set_modified(SystemTime::now() - Duration::from_secs(3601))
+        .unwrap();
+}
+
+#[test]
 fn homebrew_install_uses_the_package_manager_without_network() {
     let install = Install::new("opt/homebrew/Cellar/knacksack/0.1.0/bin");
     let release = Release::no_requests();
@@ -111,7 +315,9 @@ fn homebrew_install_uses_the_package_manager_without_network() {
 fn windows_cleans_old_binaries_only_during_self_update() {
     let install = Install::new("bin");
     let old = install.ks.with_extension("exe.old");
+    let numbered = install.ks.with_extension("exe.old.1");
     fs::write(&old, b"old binary").unwrap();
+    fs::write(&numbered, b"older binary").unwrap();
     let release = Release::new(CURRENT, Assets::None);
     install
         .command(&release.base())
@@ -133,6 +339,134 @@ fn windows_cleans_old_binaries_only_during_self_update() {
     let release = Release::new(CURRENT, Assets::None);
     install.command(&release.base()).assert().success();
     assert!(!old.exists());
+    assert!(!numbered.exists());
+    release.finish();
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_updates_while_an_older_backup_is_locked() {
+    use std::os::windows::fs::OpenOptionsExt;
+
+    let install = Install::new("bin");
+    let old = install.ks.with_extension("exe.old");
+    fs::write(&old, b"locked backup").unwrap();
+    let handle = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .open(&old)
+        .unwrap();
+    let release = Release::new(&newer_version(), Assets::Verified);
+    install.command(&release.base()).assert().success();
+    drop(handle);
+    assert_eq!(fs::read(old).unwrap(), b"locked backup");
+    assert_eq!(fs::read(&install.ks).unwrap(), REPLACEMENT);
+    assert_eq!(fs::read(&install.companion).unwrap(), REPLACEMENT);
+    assert!(!install.companion.with_extension("exe.old").exists());
+    assert!(!install.stage().exists());
+    release.finish();
+}
+
+#[test]
+fn unusual_nonbinary_entries_and_dot_prefixed_binaries_are_accepted() {
+    let install = Install::new("bin");
+    let release = Release::new(
+        &newer_version(),
+        Assets::Archive(ArchiveContents::DotPrefix),
+    );
+    install.command(&release.base()).assert().success();
+    assert_eq!(fs::read(&install.ks).unwrap(), REPLACEMENT);
+    assert_eq!(fs::read(&install.companion).unwrap(), REPLACEMENT);
+    assert!(!install.stage().exists());
+    release.finish();
+}
+
+#[test]
+fn invalid_archives_leave_the_installed_pair_and_directory_untouched() {
+    for contents in [
+        ArchiveContents::ParentPath,
+        ArchiveContents::AbsolutePath,
+        ArchiveContents::Symlink,
+        ArchiveContents::Duplicate,
+        ArchiveContents::MissingCompanion,
+        ArchiveContents::EmptyBinary,
+        #[cfg(unix)]
+        ArchiveContents::TruncatedGzip,
+    ] {
+        let install = Install::new("bin");
+        let release = Release::new(&newer_version(), Assets::Archive(contents));
+        install
+            .command(&release.base())
+            .assert()
+            .code(1)
+            .stderr(contains("could not extract the knacksack binaries"));
+        install.assert_clean();
+        release.finish();
+    }
+}
+
+#[test]
+fn missing_release_assets_leave_the_install_untouched() {
+    for (assets, cause) in [
+        (Assets::MissingSums, "404"),
+        (Assets::MissingArchive, "404"),
+        (Assets::ArchiveUnlisted, "SHA256SUMS has no entry"),
+    ] {
+        let install = Install::new("bin");
+        let release = Release::new(&newer_version(), assets);
+        install
+            .command(&release.base())
+            .assert()
+            .code(1)
+            .stderr(contains("could not verify the knacksack download"))
+            .stderr(contains(cause));
+        install.assert_clean();
+        release.finish();
+    }
+}
+
+#[test]
+fn unusable_latest_responses_leave_the_install_untouched() {
+    for (status, headers, cause) in [
+        ("200 OK", "", "expected a release redirect"),
+        (
+            "302 Found",
+            "",
+            "the release redirect has no Location header",
+        ),
+        (
+            "302 Found",
+            "Location: /releases/latest\r\n",
+            "does not point to a version tag",
+        ),
+    ] {
+        let install = Install::new("bin");
+        let release = Release::serve(vec![(
+            "/releases/latest".into(),
+            status,
+            headers.into(),
+            vec![],
+        )]);
+        install
+            .command(&release.base())
+            .assert()
+            .code(1)
+            .stderr(contains(cause));
+        install.assert_clean();
+        release.finish();
+    }
+}
+
+#[test]
+fn an_older_release_does_not_downgrade_the_install() {
+    let install = Install::new("bin");
+    let release = Release::new("0.0.0-0", Assets::None);
+    install
+        .command(&release.base())
+        .assert()
+        .success()
+        .stderr(contains("Already up to date"));
+    install.assert_clean();
     release.finish();
 }
 
@@ -248,6 +582,15 @@ impl Install {
         );
         assert_eq!(fs::read(&self.companion).unwrap(), COMPANION);
     }
+
+    fn stage(&self) -> PathBuf {
+        self.ks.with_file_name(".knacksack-update")
+    }
+
+    fn assert_clean(&self) {
+        self.assert_untouched();
+        assert_eq!(fs::read_dir(self.ks.parent().unwrap()).unwrap().count(), 2);
+    }
 }
 
 impl Drop for Install {
@@ -260,6 +603,63 @@ enum Assets {
     None,
     Verified,
     BadChecksum,
+    MissingSums,
+    MissingArchive,
+    ArchiveUnlisted,
+    Archive(ArchiveContents),
+}
+
+#[derive(Clone, Copy)]
+enum ArchiveContents {
+    Standard,
+    DotPrefix,
+    ParentPath,
+    AbsolutePath,
+    Symlink,
+    Duplicate,
+    MissingCompanion,
+    EmptyBinary,
+    #[cfg(unix)]
+    TruncatedGzip,
+}
+
+impl ArchiveContents {
+    fn entries(self, folder: &str) -> Vec<(String, &'static [u8], bool)> {
+        let ks = executable("ks");
+        let companion = executable("knacksack");
+        let mut entries = vec![
+            (format!("{folder}/{ks}"), REPLACEMENT, false),
+            (format!("{folder}/{companion}"), REPLACEMENT, false),
+        ];
+        match self {
+            Self::Standard => entries.push((format!("{folder}/README.md"), b"ignored", false)),
+            Self::DotPrefix => {
+                for (name, _, _) in &mut entries {
+                    name.insert_str(0, "./");
+                }
+                entries.push((format!("{folder}/docs/a:b"), b"ignored", false));
+            }
+            Self::ParentPath => entries.push((format!("../{ks}"), REPLACEMENT, false)),
+            Self::AbsolutePath => entries.push((format!("/{folder}/{ks}"), REPLACEMENT, false)),
+            Self::Symlink => entries[0].2 = true,
+            Self::Duplicate => {
+                let (name, bytes, linked) = entries[0].clone();
+                let name = if cfg!(windows) {
+                    format!("{folder}/{}", executable("xs"))
+                } else {
+                    name
+                };
+                entries.push((name, bytes, linked));
+            }
+            Self::MissingCompanion => {
+                entries.pop();
+            }
+            Self::EmptyBinary => entries[0].1 = b"",
+            #[cfg(unix)]
+            Self::TruncatedGzip => {}
+        }
+        entries
+    }
 }
 
 struct Release {
@@ -281,7 +681,13 @@ impl Release {
             };
             let folder = format!("knacksack-{version}-{}-{target}", std::env::consts::ARCH);
             let filename = format!("{folder}.{}", if cfg!(windows) { "zip" } else { "tar.gz" });
-            let archive = archive(&folder);
+            let archive = archive(
+                &folder,
+                match assets {
+                    Assets::Archive(contents) => contents,
+                    _ => ArchiveContents::Standard,
+                },
+            );
             let checksum = if matches!(assets, Assets::BadChecksum) {
                 "0".repeat(64)
             } else {
@@ -290,16 +696,30 @@ impl Release {
             let prefix = format!("/releases/download/v{version}");
             responses.push((
                 format!("{prefix}/SHA256SUMS"),
-                "200 OK",
+                if matches!(assets, Assets::MissingSums) {
+                    "404 Not Found"
+                } else {
+                    "200 OK"
+                },
                 String::new(),
-                format!("{checksum}  {filename}\n").into_bytes(),
+                if matches!(assets, Assets::ArchiveUnlisted) {
+                    format!("{checksum}  another-archive\n").into_bytes()
+                } else {
+                    format!("{checksum}  {filename}\n").into_bytes()
+                },
             ));
-            responses.push((
-                format!("{prefix}/{filename}"),
-                "200 OK",
-                String::new(),
-                archive,
-            ));
+            if !matches!(assets, Assets::MissingSums | Assets::ArchiveUnlisted) {
+                responses.push((
+                    format!("{prefix}/{filename}"),
+                    if matches!(assets, Assets::MissingArchive) {
+                        "404 Not Found"
+                    } else {
+                        "200 OK"
+                    },
+                    String::new(),
+                    archive,
+                ));
+            }
         }
         Self::serve(responses)
     }
@@ -374,34 +794,60 @@ impl Drop for Release {
 }
 
 #[cfg(unix)]
-fn archive(folder: &str) -> Vec<u8> {
+fn archive(folder: &str, contents: ArchiveContents) -> Vec<u8> {
     use flate2::{Compression, write::GzEncoder};
     let mut archive = tar::Builder::new(GzEncoder::new(Vec::new(), Compression::fast()));
-    for (name, bytes) in [
-        ("ks", REPLACEMENT),
-        ("knacksack", REPLACEMENT),
-        ("README.md", b"ignored"),
-    ] {
+    for (name, bytes, linked) in contents.entries(folder) {
         let mut header = tar::Header::new_gnu();
+        let bytes = if linked { &[] } else { bytes };
+        if linked {
+            header.set_entry_type(tar::EntryType::Symlink);
+            header.set_link_name("other").unwrap();
+        }
         header.set_size(bytes.len() as u64);
         header.set_mode(0o755);
-        let path = std::path::Path::new(folder).join(name);
-        archive.append_data(&mut header, path, bytes).unwrap();
+        // Preserve the fixture name verbatim, including the leading dot or slash.
+        assert!(name.len() < 100);
+        header.as_mut_bytes()[..name.len()].copy_from_slice(name.as_bytes());
+        header.set_cksum();
+        archive.append(&header, bytes).unwrap();
     }
-    archive.into_inner().unwrap().finish().unwrap()
+    let mut bytes = archive.into_inner().unwrap().finish().unwrap();
+    if matches!(contents, ArchiveContents::TruncatedGzip) {
+        bytes.truncate(bytes.len() - 4);
+    }
+    bytes
 }
 
 #[cfg(windows)]
-fn archive(folder: &str) -> Vec<u8> {
+fn archive(folder: &str, contents: ArchiveContents) -> Vec<u8> {
     use std::io::Cursor;
     use zip::{CompressionMethod, ZipWriter, write::SimpleFileOptions};
     let mut archive = ZipWriter::new(Cursor::new(Vec::new()));
     let options = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
-    for name in ["ks", "knacksack"] {
-        archive
-            .start_file(format!("{folder}/{}", executable(name)), options)
-            .unwrap();
-        archive.write_all(REPLACEMENT).unwrap();
+    for (name, bytes, linked) in contents.entries(folder) {
+        if linked {
+            archive.add_symlink(name, "other", options).unwrap();
+        } else {
+            archive.start_file(name, options).unwrap();
+            archive.write_all(bytes).unwrap();
+        }
     }
-    archive.finish().unwrap().into_inner()
+    let mut bytes = archive.finish().unwrap().into_inner();
+    if matches!(contents, ArchiveContents::Duplicate) {
+        // The writer requires unique names. Give the last entry the same name
+        // as the first in both the local header and the central directory.
+        let placeholder = format!("{folder}/xs.exe");
+        let replacement = format!("{folder}/ks.exe");
+        let offsets: Vec<_> = bytes
+            .windows(placeholder.len())
+            .enumerate()
+            .filter_map(|(offset, window)| (window == placeholder.as_bytes()).then_some(offset))
+            .collect();
+        assert_eq!(offsets.len(), 2);
+        for offset in offsets {
+            bytes[offset..offset + replacement.len()].copy_from_slice(replacement.as_bytes());
+        }
+    }
+    bytes
 }

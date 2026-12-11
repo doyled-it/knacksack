@@ -38,6 +38,8 @@ cargo test --workspace --locked
 - Check the real output with `ks __style-demo` (hidden command, kept as the style conformance check).
 - Add flags to a command in the issue that builds it; the global flags are `-g/--global`, `-q`, `-v`, `--json`, `--locked`, `--color`.
 - `ks self update --check` reports update availability without downloading assets or writing to the install directory. Cargo and Homebrew installs report their package manager upgrade command.
+- Self update uses the canonical executable name (`ks` or `knacksack`, with `.exe` on Windows) and recognizes `CARGO_INSTALL_ROOT/bin` as Cargo-managed. Rename neither binary after installation.
+- Treat a staging directory older than one hour as interrupted. Restore any binary backups before downloading a new release. Keep backups for manual recovery when restoration fails.
 - Set `KS_RELEASE_BASE_URL` in debug and test builds to point the updater at a loopback release server. Release builds use the GitHub release URL.
 
 ## Working conventions

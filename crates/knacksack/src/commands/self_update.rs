@@ -12,11 +12,11 @@ use crate::{ExitCode, Globals};
 mod install;
 mod release;
 
-use install::{InstallKind, Stage};
+use install::{InstallKind, Stage, StageError};
 use release::{Release, ReleaseAsset};
 
 const CURRENT: &str = env!("CARGO_PKG_VERSION");
-const RETRY: &str = "run \x60ks self update\x60 to try again";
+const RETRY: &str = "run `ks self update` to try again";
 const MANUAL: &str =
     "install both binaries from https://github.com/doyled-it/knacksack/releases/latest";
 
@@ -42,6 +42,20 @@ fn update(check: bool, globals: &Globals) -> Result<Outcome, Diagnostic> {
     let exe = env::current_exe()
         .and_then(|path| path.canonicalize())
         .map_err(|err| failure("could not locate the installed executable", err, MANUAL))?;
+    if install::installed_name(&exe).is_none() {
+        let script = if cfg!(windows) {
+            "install.ps1"
+        } else {
+            "install.sh"
+        };
+        return Err(failure(
+            "this executable is not a knacksack install target",
+            exe.display(),
+            &format!(
+                "reinstall with the `{script}` install script from https://github.com/doyled-it/knacksack/releases/latest"
+            ),
+        ));
+    }
     let dir = exe.parent().ok_or_else(|| {
         failure(
             "could not locate the install directory",
@@ -76,9 +90,17 @@ fn update(check: bool, globals: &Globals) -> Result<Outcome, Diagnostic> {
         .latest()
         .map_err(|err| failure("could not check for a knacksack update", err, RETRY))?;
     if !release::is_newer(&current, &latest) {
-        #[cfg(windows)]
         if !check {
-            install::clean_old_if_idle(dir);
+            if Stage::exists(dir) && staging(&exe)?.restored {
+                return Ok(Outcome::new(
+                    "recovered",
+                    Some(&latest),
+                    Status::new("Restored")
+                        .summary("the interrupted install. Run `ks self update` again"),
+                ));
+            }
+            #[cfg(windows)]
+            install::clean_old_if_idle(&exe);
         }
         return Ok(Outcome::new(
             "up_to_date",
@@ -94,7 +116,7 @@ fn update(check: bool, globals: &Globals) -> Result<Outcome, Diagnostic> {
         ));
     }
 
-    install_latest(dir, &release, &latest)?;
+    install_latest(&exe, &release, &latest)?;
     Ok(Outcome::new(
         "updated",
         Some(&latest),
@@ -102,20 +124,40 @@ fn update(check: bool, globals: &Globals) -> Result<Outcome, Diagnostic> {
     ))
 }
 
-fn install_latest(dir: &Path, release: &Release, latest: &Version) -> Result<(), Diagnostic> {
+fn staging(exe: &Path) -> Result<Stage, Diagnostic> {
+    const HEADLINE: &str = "could not stage the knacksack update";
+    Stage::new(exe).map_err(|err| match err {
+        StageError::Io(err) => failure(
+            HEADLINE,
+            format!("{}: {err}", exe.parent().expect("validated installed executable").display()),
+            "check that you can write to the install directory and run `ks self update` again",
+        ),
+        StageError::Occupied(path, err) => {
+            let path = path.to_string_lossy();
+            let command = if cfg!(windows) {
+                format!("Remove-Item -Recurse -LiteralPath '{}'", path.replace('\'', "''"))
+            } else {
+                format!("rm -r -- '{}'", path.replace('\'', "'\\''"))
+            };
+            failure(
+                HEADLINE,
+                format!("{path}: {err}"),
+                &format!("if no update is running and any backups are safe, remove the staging directory with `{command}`"),
+            )
+        }
+    })
+}
+
+fn install_latest(exe: &Path, release: &Release, latest: &Version) -> Result<(), Diagnostic> {
     let asset = ReleaseAsset::for_host(latest).ok_or_else(|| {
         failure(
             "no prebuilt knacksack for this platform",
             env::consts::OS,
-            "run \x60cargo install knacksack --force\x60 to build from source",
+            "run `cargo install knacksack --force` to build from source",
         )
     })?;
-    let mut stage = Stage::new(dir).map_err(|err| failure(
-        "could not stage the knacksack update",
-        format!("{}: {err}", dir.display()),
-        "check that you can write to the install directory and run \x60ks self update\x60 again",
-    ))?;
-    let destinations = stage
+    let mut stage = staging(exe)?;
+    let mut destinations = stage
         .destinations()
         .map_err(|err| failure("could not update the installed binaries", err, MANUAL))?;
     let archive = stage.archive_path();
@@ -125,7 +167,7 @@ fn install_latest(dir: &Path, release: &Release, latest: &Version) -> Result<(),
     install::extract(&archive, &asset.folder, &stage)
         .map_err(|err| failure("could not extract the knacksack binaries", err, MANUAL))?;
     stage
-        .swap(&destinations)
+        .swap(&mut destinations)
         .map_err(|err| failure("could not replace the installed binaries", err, MANUAL))
 }
 
