@@ -5,7 +5,7 @@ use std::{fmt, ops::Range};
 use semver::VersionReq;
 use toml::Table;
 
-use super::{Agent, Dependency, DependencySpec, Manifest, Powers};
+use super::{Agent, Dependency, DependencySpec, Manifest, Marketplace, MarketplacePlugin, Powers};
 use crate::{
     ExitCode,
     names::validate_package_name,
@@ -173,6 +173,9 @@ impl Manifest {
                 "use 1 to 64 characters starting with a lowercase ASCII letter or digit",
             );
         }
+        if let Some(marketplace) = &self.marketplace {
+            validate_marketplace(marketplace, &mut error);
+        }
         if let Some(agents) = &self.agents {
             validate_agents("ks.toml", agents, &mut error);
         }
@@ -203,6 +206,47 @@ impl Manifest {
             }
         }
         error.finish()
+    }
+}
+
+impl MarketplacePlugin {
+    pub fn normalized_path(&self) -> Result<String, SourceError> {
+        if self.path.contains(':') {
+            return Err(SourceError::InvalidSubdir);
+        }
+        normalize_subdir(&self.path)
+    }
+}
+
+fn validate_marketplace(marketplace: &Marketplace, error: &mut ManifestError) {
+    if !validate_package_name(&marketplace.name) {
+        error.push(
+            "marketplace",
+            "invalid marketplace name",
+            format!(
+                "`{}` does not match `[a-z0-9][a-z0-9._-]*`",
+                marketplace.name
+            ),
+            "use 1 to 64 characters starting with a lowercase ASCII letter or digit",
+        );
+    }
+    if marketplace.owner.trim().is_empty() {
+        error.push(
+            "marketplace",
+            "empty marketplace owner",
+            "`owner` is blank",
+            "set `owner` to a non-empty name",
+        );
+    }
+    for (index, plugin) in marketplace.plugin.iter().enumerate() {
+        if plugin.normalized_path().is_err() {
+            error.push(
+                &format!("marketplace.plugin[{index}]"),
+                "invalid marketplace plugin path",
+                format!("`{}` is not a local relative plugin directory", plugin.path),
+                "use a relative path such as `plugins/example` and omit `..` components",
+            );
+        }
     }
 }
 
@@ -362,7 +406,14 @@ pub(super) fn check_unknown_keys(document: &Table) -> Result<(), ManifestError> 
     check_fields(
         "ks.toml",
         document,
-        &["package", "dependencies", "agents", "hooks", "mcp"],
+        &[
+            "package",
+            "marketplace",
+            "dependencies",
+            "agents",
+            "hooks",
+            "mcp",
+        ],
         &mut error,
     );
     if let Some(package) = document.get("package").and_then(toml::Value::as_table) {
@@ -372,6 +423,26 @@ pub(super) fn check_unknown_keys(document: &Table) -> Result<(), ManifestError> 
             &["name", "version", "description", "license", "agents"],
             &mut error,
         );
+    }
+    if let Some(marketplace) = document.get("marketplace").and_then(toml::Value::as_table) {
+        check_fields(
+            "marketplace",
+            marketplace,
+            &["name", "owner", "description", "plugin"],
+            &mut error,
+        );
+        if let Some(plugins) = marketplace.get("plugin").and_then(toml::Value::as_array) {
+            for (index, plugin) in plugins.iter().enumerate() {
+                if let Some(plugin) = plugin.as_table() {
+                    check_fields(
+                        &format!("marketplace.plugin[{index}]"),
+                        plugin,
+                        &["path"],
+                        &mut error,
+                    );
+                }
+            }
+        }
     }
     if let Some(dependencies) = document.get("dependencies").and_then(toml::Value::as_table) {
         for (name, spec) in dependencies {

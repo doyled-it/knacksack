@@ -9,6 +9,7 @@ use serde::{Deserialize, Deserializer, de};
 #[serde(deny_unknown_fields)]
 pub struct Manifest {
     pub package: Option<Package>,
+    pub marketplace: Option<Marketplace>,
     #[serde(default)]
     pub dependencies: BTreeMap<String, Dependency>,
     pub agents: Option<Vec<Agent>>,
@@ -16,6 +17,22 @@ pub struct Manifest {
     pub hooks: BTreeMap<String, Powers>,
     #[serde(default)]
     pub mcp: BTreeMap<String, Powers>,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Marketplace {
+    pub name: String,
+    pub owner: String,
+    pub description: Option<String>,
+    #[serde(default)]
+    pub plugin: Vec<MarketplacePlugin>,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct MarketplacePlugin {
+    pub path: String,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]
