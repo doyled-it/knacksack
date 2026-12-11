@@ -1,0 +1,169 @@
+use std::env;
+use std::io::{self, IsTerminal, Write};
+use std::path::Path;
+
+use anstream::AutoStream;
+use semver::Version;
+use serde_json::{Map, Value, json};
+
+use crate::output::{diagnostic::Diagnostic, json::success_document, status::Status, theme::Theme};
+use crate::{ExitCode, Globals};
+
+mod install;
+mod release;
+
+use install::{InstallKind, Stage};
+use release::{Release, ReleaseAsset};
+
+const CURRENT: &str = env!("CARGO_PKG_VERSION");
+const RETRY: &str = "run \x60ks self update\x60 to try again";
+const MANUAL: &str =
+    "install both binaries from https://github.com/doyled-it/knacksack/releases/latest";
+
+pub(super) fn run(check: bool, globals: &Globals) -> ExitCode {
+    match update(check, globals) {
+        Ok(result) => {
+            if globals.json {
+                let _ = writeln!(
+                    io::stdout().lock(),
+                    "{}",
+                    success_document(Some(result.fields))
+                );
+            } else {
+                print_status(globals, &result.status);
+            }
+            ExitCode::Success
+        }
+        Err(diagnostic) => super::report(globals, &diagnostic, None),
+    }
+}
+
+fn update(check: bool, globals: &Globals) -> Result<Outcome, Diagnostic> {
+    let exe = env::current_exe()
+        .and_then(|path| path.canonicalize())
+        .map_err(|err| failure("could not locate the installed executable", err, MANUAL))?;
+    let dir = exe.parent().ok_or_else(|| {
+        failure(
+            "could not locate the install directory",
+            exe.display(),
+            MANUAL,
+        )
+    })?;
+    let manager = match install::kind_from_environment(&exe) {
+        InstallKind::Cargo => Some(("Cargo", "cargo install knacksack --force")),
+        InstallKind::Homebrew => Some(("Homebrew", "brew upgrade knacksack")),
+        InstallKind::Standalone => None,
+    };
+    if let Some((manager, command)) = manager {
+        return Ok(Outcome::new(
+            "managed_install",
+            None,
+            Status::new("Installed").summary(format!("with {manager}. Run `{command}` to upgrade")),
+        )
+        .field("manager", json!(manager))
+        .field("upgrade_command", json!(command)));
+    }
+
+    let current = Version::parse(CURRENT).expect("Cargo supplies a valid package version");
+    let release = Release::new();
+    if io::stderr().is_terminal() {
+        print_status(
+            globals,
+            &Status::new("Checking").summary("for a knacksack update"),
+        );
+    }
+    let latest = release
+        .latest()
+        .map_err(|err| failure("could not check for a knacksack update", err, RETRY))?;
+    if !release::is_newer(&current, &latest) {
+        #[cfg(windows)]
+        if !check {
+            install::clean_old_if_idle(dir);
+        }
+        return Ok(Outcome::new(
+            "up_to_date",
+            Some(&latest),
+            Status::new("Already up to date"),
+        ));
+    }
+    if check {
+        return Ok(Outcome::new(
+            "update_available",
+            Some(&latest),
+            Status::new("Update").summary(format!("available for knacksack {CURRENT} to {latest}")),
+        ));
+    }
+
+    install_latest(dir, &release, &latest)?;
+    Ok(Outcome::new(
+        "updated",
+        Some(&latest),
+        Status::new("Updated").summary(format!("knacksack {CURRENT} to {latest}")),
+    ))
+}
+
+fn install_latest(dir: &Path, release: &Release, latest: &Version) -> Result<(), Diagnostic> {
+    let asset = ReleaseAsset::for_host(latest).ok_or_else(|| {
+        failure(
+            "no prebuilt knacksack for this platform",
+            env::consts::OS,
+            "run \x60cargo install knacksack --force\x60 to build from source",
+        )
+    })?;
+    let mut stage = Stage::new(dir).map_err(|err| failure(
+        "could not stage the knacksack update",
+        format!("{}: {err}", dir.display()),
+        "check that you can write to the install directory and run \x60ks self update\x60 again",
+    ))?;
+    let destinations = stage
+        .destinations()
+        .map_err(|err| failure("could not update the installed binaries", err, MANUAL))?;
+    let archive = stage.archive_path();
+    release
+        .download(&asset, &archive)
+        .map_err(|err| failure("could not verify the knacksack download", err, RETRY))?;
+    install::extract(&archive, &asset.folder, &stage)
+        .map_err(|err| failure("could not extract the knacksack binaries", err, MANUAL))?;
+    stage
+        .swap(&destinations)
+        .map_err(|err| failure("could not replace the installed binaries", err, MANUAL))
+}
+
+fn failure(headline: &str, cause: impl ToString, help: &str) -> Diagnostic {
+    Diagnostic::new(headline, ExitCode::Failure)
+        .cause(cause.to_string())
+        .help(help)
+}
+
+fn print_status(globals: &Globals, status: &Status) {
+    if !globals.quiet && !globals.json {
+        let (theme, colour) = Theme::stderr_with_stream_colour(globals);
+        let mut stderr = AutoStream::new(io::stderr().lock(), colour);
+        let _ = status.render(&mut stderr, &theme);
+    }
+}
+
+struct Outcome {
+    status: Status,
+    fields: Map<String, Value>,
+}
+
+impl Outcome {
+    fn new(action: &str, latest: Option<&Version>, status: Status) -> Self {
+        let mut result = Self {
+            status,
+            fields: Map::new(),
+        }
+        .field("action", json!(action))
+        .field("current_version", json!(CURRENT));
+        if let Some(latest) = latest {
+            result = result.field("latest_version", json!(latest.to_string()));
+        }
+        result
+    }
+
+    fn field(mut self, key: &str, value: Value) -> Self {
+        self.fields.insert(key.into(), value);
+        self
+    }
+}
