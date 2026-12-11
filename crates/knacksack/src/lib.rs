@@ -14,9 +14,14 @@ use output::{
 };
 
 mod cli;
+pub mod checksum;
 mod commands;
 mod exit;
+pub mod lock;
+pub mod manifest;
 pub mod output;
+pub mod scope;
+pub mod source;
 
 /// List the visible leaf commands as space-separated paths.
 pub fn command_paths() -> Vec<String> {
