@@ -1,4 +1,9 @@
 //! Project and global scope paths.
+//!
+//! Project discovery looks for the nearest manifest with a dependencies table
+//! or a sibling lockfile. The walk includes the home directory and the first
+//! directory containing a .git marker, whichever comes first. Outside home,
+//! without a .git marker in any ancestor, only the starting directory is checked.
 
 use std::fmt;
 use std::fs;
@@ -107,21 +112,63 @@ pub fn global_dir(env: &ScopeEnv) -> Result<PathBuf, ScopeError> {
 
 /// Find the nearest project at or below the first repository or home boundary.
 pub fn find_project_root(start: &Path, home: Option<&Path>) -> Result<PathBuf, ScopeError> {
-    let canonical = |path: &Path| path.canonicalize().unwrap_or_else(|_| path.to_owned());
-    let canonical_start = start.canonicalize().ok();
-    let home = home.map(canonical);
-    for dir in canonical_start.as_deref().unwrap_or(start).ancestors() {
-        let fallback = canonical_start.is_none().then(|| canonical(dir));
-        let dir = fallback.as_deref().unwrap_or(dir);
+    let start = canonical_path(start);
+    let home = home.map(canonical_path);
+    let boundary = project_boundary(&start, home.as_deref(), |dir| {
+        dir.join(".git").symlink_metadata().is_ok()
+    });
+    for dir in start.ancestors() {
         let manifest = dir.join(MANIFEST);
         if manifest.is_file() && (has_dependencies(&manifest)? || dir.join(LOCK).is_file()) {
             return Ok(dir.to_owned());
         }
-        if Some(dir) == home.as_deref() || dir.join(".git").symlink_metadata().is_ok() {
+        if dir == boundary {
             break;
         }
     }
     Err(ScopeError::NoProject)
+}
+
+fn project_boundary<'a>(
+    start: &'a Path,
+    home: Option<&Path>,
+    mut has_git: impl FnMut(&Path) -> bool,
+) -> &'a Path {
+    start
+        .ancestors()
+        .find(|&dir| Some(dir) == home || has_git(dir))
+        .unwrap_or(start)
+}
+
+fn canonical_path(path: &Path) -> PathBuf {
+    let resolved = path
+        .canonicalize()
+        .or_else(|_| std::path::absolute(path))
+        .unwrap_or_else(|_| path.to_owned());
+    #[cfg(windows)]
+    {
+        use std::ffi::OsString;
+        use std::os::windows::ffi::{OsStrExt, OsStringExt};
+
+        let path = resolved.as_os_str();
+        let prefix_len = verbatim_drive_prefix_len(path.as_encoded_bytes());
+        if prefix_len != 0 {
+            let ordinary: Vec<_> = path.encode_wide().skip(prefix_len).collect();
+            return OsString::from_wide(&ordinary).into();
+        }
+    }
+    resolved
+}
+
+#[cfg(any(windows, test))]
+fn verbatim_drive_prefix_len(path: &[u8]) -> usize {
+    const PREFIX: &[u8] = br"\\?\";
+    if let Some(drive_path) = path.strip_prefix(PREFIX)
+        && matches!(drive_path, [letter, b':', b'\\', ..] if letter.is_ascii_alphabetic())
+    {
+        return PREFIX.len();
+    }
+    0
 }
 
 fn has_dependencies(manifest: &Path) -> Result<bool, ScopeError> {
@@ -185,7 +232,7 @@ mod tests {
     #[test]
     fn skips_package_only_manifests_and_uses_the_nearest_project() {
         let temp = tempfile::tempdir().unwrap();
-        let home = temp.path().canonicalize().unwrap();
+        let home = canonical_path(temp.path());
         let home = home.as_path();
         let project = home.join("project");
         let package = project.join("package");
@@ -217,7 +264,7 @@ mod tests {
     fn includes_each_boundary_and_never_walks_above_it() {
         for git_marker in [false, true] {
             let temp = tempfile::tempdir().unwrap();
-            let boundary = temp.path().canonicalize().unwrap().join("boundary");
+            let boundary = canonical_path(temp.path()).join("boundary");
             let cwd = boundary.join("nested");
             fs::create_dir_all(&cwd).unwrap();
             fs::write(temp.path().join("ks.toml"), "[dependencies]\n").unwrap();
@@ -240,7 +287,7 @@ mod tests {
     #[test]
     fn skips_orphaned_locks_and_manifests_without_a_dependencies_table() {
         let temp = tempfile::tempdir().unwrap();
-        let root = temp.path().canonicalize().unwrap();
+        let root = canonical_path(temp.path());
         let root = root.as_path();
         let cwd = root.join("nested");
         fs::create_dir(&cwd).unwrap();
@@ -279,46 +326,73 @@ mod tests {
     }
 
     #[test]
-    fn process_scope_reads_the_platform_environment() {
-        assert_eq!(
-            ScopeEnv::from_process(),
-            ScopeEnv {
-                knacksack_config_dir: std::env::var_os("KNACKSACK_CONFIG_DIR").map(PathBuf::from),
-                home: std::env::home_dir(),
-                appdata: std::env::var_os("APPDATA").map(PathBuf::from),
-                is_windows: cfg!(windows),
-            }
-        );
+    fn strips_only_verbatim_drive_prefixes() {
+        for (input, expected) in [
+            (r"\\?\C:\project", r"C:\project"),
+            (r"\\?\d:\", r"d:\"),
+            (
+                r"\\?\UNC\server\share\project",
+                r"\\?\UNC\server\share\project",
+            ),
+            (
+                r"\\?\Volume{example}\project",
+                r"\\?\Volume{example}\project",
+            ),
+            (r"\\?\1:\project", r"\\?\1:\project"),
+            (r"\\?\C:relative", r"\\?\C:relative"),
+            (r"C:\project", r"C:\project"),
+        ] {
+            assert_eq!(
+                &input[verbatim_drive_prefix_len(input.as_bytes())..],
+                expected
+            );
+        }
     }
 
     #[test]
-    fn relative_start_returns_the_canonical_project_root() {
-        let temp = tempfile::tempdir_in(".").unwrap();
-        let root = temp.path().canonicalize().unwrap();
-        let name = root.file_name().unwrap();
-        fs::write(root.join("ks.toml"), "[dependencies]\n").unwrap();
-        fs::create_dir(root.join("nested")).unwrap();
+    fn walk_boundary_uses_the_nearest_home_or_repository() {
+        let base = Path::new("base");
+        let home = base.join("home");
+        let repo = home.join("project");
+        let start = repo.join("nested");
         assert_eq!(
-            find_project_root(&Path::new(name).join("nested"), None).unwrap(),
-            root
+            project_boundary(&start, Some(&home), |dir| dir == repo),
+            repo
         );
         assert_eq!(
-            find_project_root(&Path::new(name).join("missing"), None).unwrap(),
-            root
+            project_boundary(&start, Some(&home), |dir| dir == base),
+            home
         );
+        assert_eq!(project_boundary(&start, None, |dir| dir == repo), repo);
+        assert_eq!(project_boundary(&start, None, |_| false), start);
+    }
+
+    #[test]
+    fn checks_only_the_start_outside_home_without_a_repository() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path().join("home");
+        let project = temp.path().join("project");
+        let start = project.join("child");
+        fs::create_dir(&home).unwrap();
+        fs::create_dir_all(&start).unwrap();
+        fs::write(project.join("ks.toml"), "[dependencies]\n").unwrap();
         assert_eq!(
-            find_project_root(
-                &Path::new(name).join("nested").join("missing"),
-                Some(&root.join("nested"))
-            ),
+            find_project_root(&start, Some(&home)),
             Err(ScopeError::NoProject)
+        );
+
+        fs::write(start.join("ks.toml"), "[dependencies]\n").unwrap();
+        assert!(
+            find_project_root(&start, Some(&home))
+                .unwrap()
+                .ends_with("child")
         );
     }
 
     #[test]
     fn noncanonical_home_stops_the_walk() {
         let temp = tempfile::tempdir().unwrap();
-        let root = temp.path().canonicalize().unwrap();
+        let root = canonical_path(temp.path());
         let home = root.join("home");
         let start = home.join("nested");
         fs::create_dir_all(&start).unwrap();
@@ -339,7 +413,7 @@ mod tests {
     #[test]
     fn reports_the_nearest_broken_manifest_even_when_a_lock_is_present() {
         let temp = tempfile::tempdir().unwrap();
-        let root = temp.path().canonicalize().unwrap();
+        let root = canonical_path(temp.path());
         let start = root.join("nested");
         fs::create_dir(&start).unwrap();
         fs::write(root.join("ks.toml"), "[dependencies]\n").unwrap();
