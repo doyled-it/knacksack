@@ -157,7 +157,7 @@ mod tests {
     #[test]
     fn globals_capture_parsed_options() {
         let cli = Cli::try_parse_from([
-            "ks", "sync", "-vv", "--json", "--locked", "--global", "--color", "always",
+            "ks", "sync", "-vv", "--json", "--locked", "-g", "--color", "always",
         ])
         .unwrap()
         .validate(&mut Cli::command())

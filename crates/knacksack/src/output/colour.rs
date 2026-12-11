@@ -123,6 +123,23 @@ mod tests {
                 },
             ),
             (
+                "NO_COLOR disables color on a terminal",
+                Case {
+                    no_color: Some("1"),
+                    terminal_and_pipe: [false, false],
+                    ..defaults
+                },
+            ),
+            (
+                "NO_COLOR disables color on an xterm terminal",
+                Case {
+                    no_color: Some("1"),
+                    term: Some("xterm"),
+                    terminal_and_pipe: [false, false],
+                    ..defaults
+                },
+            ),
+            (
                 "empty NO_COLOR allows forcing",
                 Case {
                     no_color: Some(""),

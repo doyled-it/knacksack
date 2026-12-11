@@ -117,3 +117,126 @@ fn version_rejects_unknown_bump_kinds() {
         .assert()
         .code(2);
 }
+
+#[test]
+fn clap_output_honors_colour_on_both_streams() {
+    type Case<'a> = (&'a [(&'a str, &'a str)], &'a [&'a str], bool);
+    let cases: &[Case<'_>] = &[
+        (&[], &[], false),
+        (&[("FORCE_COLOR", "1")], &[], true),
+        (&[("FORCE_COLOR", "1"), ("NO_COLOR", "1")], &[], false),
+        (&[("FORCE_COLOR", "1")], &["--color", "never"], false),
+        (&[("NO_COLOR", "1")], &["--color=always"], true),
+        (&[], &["--color", "always"], true),
+    ];
+
+    for &(environment, args, colour) in cases {
+        for (tail, exit_code) in [(&["--help"][..], 0), (&["--unknown"][..], 2)] {
+            for path in [&[][..], &["sync"][..]] {
+                let assert = cargo_bin_cmd!("ks")
+                    .env_clear()
+                    .envs(environment.iter().copied())
+                    .args(path)
+                    .args(args)
+                    .args(tail)
+                    .assert()
+                    .code(exit_code);
+                let output = assert.get_output();
+                let (message, other_stream) = if exit_code == 0 {
+                    (&output.stdout, &output.stderr)
+                } else {
+                    (&output.stderr, &output.stdout)
+                };
+                assert!(!message.is_empty());
+                assert!(other_stream.is_empty());
+                assert_eq!(
+                    message.contains(&0x1b),
+                    colour,
+                    "{environment:?} {path:?} {args:?} {tail:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn clap_colour_ignores_arguments_after_the_option_terminator() {
+    let assert = cargo_bin_cmd!("ks")
+        .env_clear()
+        .args(["sync", "--", "--color=always"])
+        .assert()
+        .code(2);
+    assert!(!assert.get_output().stderr.contains(&0x1b));
+}
+
+#[test]
+fn clap_help_uses_columns_for_wrapping() {
+    let help = |columns: &str| {
+        let output = cargo_bin_cmd!("ks")
+            .env_clear()
+            .env("COLUMNS", columns)
+            .args(["marketplace", "build", "--help"])
+            .assert()
+            .success();
+        String::from_utf8(output.get_output().stdout.clone()).unwrap()
+    };
+    let narrow = help("40");
+    assert!(narrow.lines().all(|line| line.len() <= 40), "{narrow}");
+    assert!(narrow.lines().count() > help("100").lines().count());
+    assert_eq!(help("100"), help("200"));
+}
+
+#[test]
+fn clap_uses_documented_exit_codes_for_short_help_and_invalid_colour() {
+    for mut binary in binaries() {
+        binary
+            .args(["-h"])
+            .assert()
+            .code(0)
+            .stdout(contains("Usage:"));
+    }
+    for mut binary in binaries() {
+        binary
+            .args(["--color", "bogus"])
+            .assert()
+            .code(2)
+            .stderr(contains("bogus"));
+    }
+}
+
+#[test]
+fn clap_cross_level_conflict_uses_explicit_colour() {
+    cargo_bin_cmd!("ks")
+        .env_clear()
+        .args(["--color=always", "-q", "sync", "-v"])
+        .assert()
+        .code(2)
+        .stderr(contains("\x1b["));
+}
+
+#[cfg(unix)]
+#[test]
+fn output_to_a_closed_pipe_preserves_the_command_exit_status() {
+    use std::os::fd::OwnedFd;
+    use std::os::unix::net::UnixStream;
+    use std::process::{Command, Stdio};
+
+    let cases: &[(&[&str], i32)] = &[
+        (&["--color=always", "--help"], 0),
+        (&["--color=always", "--unknown"], 2),
+        (&["--color=always", "__style-demo", "--json"], 1),
+    ];
+    for &(args, code) in cases {
+        let (writer, reader) = UnixStream::pair().unwrap();
+        drop(reader);
+        let writer = OwnedFd::from(writer);
+        let status = Command::new(env!("CARGO_BIN_EXE_ks"))
+            .env_clear()
+            .args(args)
+            .stdout(Stdio::from(writer.try_clone().unwrap()))
+            .stderr(Stdio::from(writer))
+            .status()
+            .unwrap();
+        assert_eq!(status.code(), Some(code), "{args:?}");
+    }
+}

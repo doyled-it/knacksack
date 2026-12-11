@@ -21,3 +21,17 @@ impl Termination for ExitCode {
         ProcessExitCode::from(self as u8)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::ExitCode;
+
+    #[test]
+    fn exit_code_values_match_the_cli_contract() {
+        assert_eq!(ExitCode::Success as u8, 0);
+        assert_eq!(ExitCode::Failure as u8, 1);
+        assert_eq!(ExitCode::Usage as u8, 2);
+        assert_eq!(ExitCode::NotImplemented as u8, 3);
+        assert_eq!(ExitCode::LockedWouldChange as u8, 4);
+    }
+}
