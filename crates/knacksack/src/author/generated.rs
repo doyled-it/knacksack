@@ -80,6 +80,10 @@ impl GeneratedFile {
         }
         Ok(self.generation)
     }
+
+    pub(super) fn create(&self) -> io::Result<()> {
+        fs::File::create_new(&self.path)?.write_all(&self.bytes)
+    }
 }
 
 fn read_destination(path: &Path) -> io::Result<Option<Vec<u8>>> {

@@ -1,6 +1,7 @@
 use std::io::{self, Write};
 use std::time::Duration;
 
+use super::diagnostic::render_entry;
 use super::theme::Theme;
 
 pub struct Status {
@@ -10,6 +11,7 @@ pub struct Status {
     suffix: Option<String>,
     elapsed: Option<Duration>,
     detail: Option<String>,
+    next: Option<String>,
 }
 
 impl Status {
@@ -21,6 +23,7 @@ impl Status {
             suffix: None,
             elapsed: None,
             detail: None,
+            next: None,
         }
     }
 
@@ -49,6 +52,11 @@ impl Status {
         self
     }
 
+    pub fn next(mut self, next: impl Into<String>) -> Self {
+        self.next = Some(next.into());
+        self
+    }
+
     pub fn render(&self, out: &mut impl Write, theme: &Theme) -> io::Result<()> {
         write!(out, "{}", theme.paint(Theme::verb(), &self.verb))?;
         if let Some((count, noun)) = &self.count {
@@ -71,6 +79,9 @@ impl Status {
         writeln!(out)?;
         if let Some(detail) = &self.detail {
             writeln!(out, "  {}", theme.paint(Theme::dim(), detail))?;
+        }
+        if let Some(next) = &self.next {
+            render_entry(out, theme, "next", Theme::help_label(), next)?;
         }
         Ok(())
     }

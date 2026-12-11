@@ -31,15 +31,14 @@ fn publish(globals: &Globals, check: bool, root: &Path, files: &[GeneratedFile])
         .iter()
         .filter(|file| file.generation() == Generation::Written);
     if check && changed.clone().next().is_some() {
-        let mut diagnostic =
-            Diagnostic::new("marketplace generated files are stale", ExitCode::Failure)
-                .help("run ks marketplace build");
-        let mut stale = Vec::new();
-        for file in changed {
-            let path = relative_path(root, file.path());
-            diagnostic = diagnostic.cause(path.clone());
-            stale.push(json!({"path": path, "status": "stale"}));
-        }
+        let paths: Vec<_> = changed
+            .map(|file| build::relative_path(root, file.path()))
+            .collect();
+        let diagnostic = build::stale_diagnostic(&paths);
+        let stale: Vec<_> = paths
+            .into_iter()
+            .map(|path| json!({"path": path, "status": "stale"}))
+            .collect();
         return super::report_with_fields(
             globals,
             &diagnostic,
@@ -51,7 +50,7 @@ fn publish(globals: &Globals, check: bool, root: &Path, files: &[GeneratedFile])
     let mut written = 0;
     let mut results = Vec::new();
     for file in files {
-        let path = relative_path(root, file.path());
+        let path = build::relative_path(root, file.path());
         let generation = if check {
             Ok(Generation::Unchanged)
         } else {
@@ -90,13 +89,4 @@ fn publish(globals: &Globals, check: bool, root: &Path, files: &[GeneratedFile])
         let _ = status.render(&mut AutoStream::new(io::stderr().lock(), colour), &theme);
     }
     ExitCode::Success
-}
-
-fn relative_path(root: &Path, path: &Path) -> String {
-    path.strip_prefix(root)
-        .unwrap_or(path)
-        .iter()
-        .map(|part| part.to_string_lossy())
-        .collect::<Vec<_>>()
-        .join("/")
 }

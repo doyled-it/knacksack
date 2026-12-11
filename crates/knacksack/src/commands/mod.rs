@@ -4,11 +4,14 @@ use std::time::Duration;
 use anstream::AutoStream;
 use serde_json::{Map, Value};
 
+use crate::author::Kind;
 use crate::cli::{CacheCommand, Command, MarketplaceCommand, SelfCommand};
 use crate::output::{diagnostic::Diagnostic, json::error_document, status::Status, theme::Theme};
 use crate::{ExitCode, Globals};
 
+mod check;
 mod marketplace;
+mod new;
 
 pub(crate) fn dispatch(command: Command, globals: &Globals) -> ExitCode {
     let path = match command {
@@ -26,8 +29,22 @@ pub(crate) fn dispatch(command: Command, globals: &Globals) -> ExitCode {
         Command::Info { .. } => "info",
         Command::Doctor => "doctor",
         Command::Adopt => "adopt",
-        Command::New { .. } => "new",
-        Command::Check => "check",
+        Command::New {
+            skill,
+            marketplace,
+            name,
+            ..
+        } => {
+            let kind = if skill {
+                Kind::Skill
+            } else if marketplace {
+                Kind::Marketplace
+            } else {
+                Kind::Plugin
+            };
+            return new::run(globals, kind, name.as_deref());
+        }
+        Command::Check => return check::run(globals),
         Command::Version { .. } => "version",
         Command::Release => "release",
         Command::Publish => "publish",

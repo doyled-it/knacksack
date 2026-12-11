@@ -50,10 +50,6 @@ fn every_command_reaches_its_stub_in_both_binaries() {
         (&["info", "example"], "info"),
         (&["doctor"], "doctor"),
         (&["adopt"], "adopt"),
-        (&["new", "--skill"], "new"),
-        (&["new", "--plugin", "example"], "new"),
-        (&["new", "--marketplace", "example"], "new"),
-        (&["check"], "check"),
         (&["version", "major"], "version"),
         (&["version", "minor"], "version"),
         (&["version", "patch"], "version"),
@@ -68,7 +64,7 @@ fn every_command_reaches_its_stub_in_both_binaries() {
     let expected: BTreeSet<_> = commands
         .iter()
         .map(|&(_, path)| path)
-        .chain(["marketplace build"])
+        .chain(["marketplace build", "new", "check"])
         .map(str::to_owned)
         .collect();
     assert_eq!(actual, expected, "every visible leaf needs a test row");

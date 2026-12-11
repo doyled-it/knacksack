@@ -1,10 +1,12 @@
 //! Inspect authoring folders and prepare generated metadata files.
 
 pub mod build;
+pub(crate) mod check;
 pub mod claude;
 pub mod codex;
 mod detect;
 mod generated;
+pub(crate) mod scaffold;
 
 pub use detect::{Components, Kind, Skill, detect, read_skill, scan_components};
 pub use generated::{GeneratedFile, Generation};

@@ -11,6 +11,16 @@ pub enum Kind {
     Skill,
 }
 
+impl Kind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Marketplace => "marketplace",
+            Self::Plugin => "plugin",
+            Self::Skill => "skill",
+        }
+    }
+}
+
 pub fn detect(root: &Path) -> io::Result<Kind> {
     let path = root.join("ks.toml");
     let marketplace = match optional(fs::read_to_string(&path))? {
@@ -20,11 +30,16 @@ pub fn detect(root: &Path) -> io::Result<Kind> {
             .is_some(),
         None => false,
     };
-    let claude_dir = root.join(".claude-plugin").is_dir();
-    let catalog_only = marketplace
-        && root.join(claude::MARKETPLACE_FILE).is_file()
-        && !root.join(claude::PLUGIN_FILE).is_file();
-    let plugin = (claude_dir && !catalog_only)
+    detect_kind(root, marketplace)
+}
+
+pub(super) fn detect_kind(root: &Path, marketplace: bool) -> io::Result<Kind> {
+    let claude_plugin = if marketplace {
+        root.join(claude::PLUGIN_FILE).exists()
+    } else {
+        root.join(".claude-plugin").is_dir()
+    };
+    let plugin = claude_plugin
         || root.join(codex::PLUGIN_DIR).is_dir()
         || ["skills", "agents", "commands"]
             .into_iter()
