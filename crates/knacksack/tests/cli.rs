@@ -1,11 +1,19 @@
+use std::collections::BTreeSet;
+
 use assert_cmd::{Command, cargo::cargo_bin_cmd};
 use predicates::str::{contains, is_empty};
 
 fn binaries() -> [Command; 2] {
-    [cargo_bin_cmd!("ks"), cargo_bin_cmd!("knacksack")].map(|mut command| {
-        command.env_clear();
-        command
-    })
+    [cargo_bin_cmd!("ks"), cargo_bin_cmd!("knacksack")].map(isolated)
+}
+
+fn isolated(mut command: Command) -> Command {
+    command.env_clear();
+    #[cfg(windows)]
+    if let Some(system_root) = std::env::var_os("SystemRoot") {
+        command.env("SystemRoot", system_root);
+    }
+    command
 }
 
 #[test]
@@ -57,6 +65,10 @@ fn every_command_reaches_its_stub_in_both_binaries() {
         (&["completions", "bash"], "completions"),
     ];
 
+    let actual: BTreeSet<_> = knacksack::command_paths().into_iter().collect();
+    let expected: BTreeSet<_> = commands.iter().map(|&(_, path)| path.to_owned()).collect();
+    assert_eq!(actual, expected, "every visible leaf needs a test row");
+
     for (args, path) in commands {
         for mut binary in binaries() {
             binary
@@ -102,8 +114,7 @@ fn quiet_conflicts_with_verbose_even_across_command_levels() {
         &["-v", "marketplace", "build", "-q"],
         &["-vv", "-q", "sync"],
     ] {
-        cargo_bin_cmd!("ks")
-            .env_clear()
+        isolated(cargo_bin_cmd!("ks"))
             .args(args)
             .assert()
             .code(2)
@@ -138,21 +149,20 @@ fn global_options_work_after_subcommands() {
         &["marketplace", "build", "-vv", "--color", "always"],
         &["sync", "--verbose"],
     ] {
-        cargo_bin_cmd!("ks").env_clear().args(args).assert().code(3);
+        isolated(cargo_bin_cmd!("ks")).args(args).assert().code(3);
     }
 }
 
 #[test]
 fn new_requires_exactly_one_kind() {
     for args in [&["new"][..], &["new", "--skill", "--plugin"]] {
-        cargo_bin_cmd!("ks").env_clear().args(args).assert().code(2);
+        isolated(cargo_bin_cmd!("ks")).args(args).assert().code(2);
     }
 }
 
 #[test]
 fn version_rejects_unknown_bump_kinds() {
-    cargo_bin_cmd!("ks")
-        .env_clear()
+    isolated(cargo_bin_cmd!("ks"))
         .args(["version", "bogus"])
         .assert()
         .code(2);
@@ -173,8 +183,7 @@ fn clap_output_honors_colour_on_both_streams() {
     for &(environment, args, colour) in cases {
         for (tail, exit_code) in [(&["--help"][..], 0), (&["--unknown"][..], 2)] {
             for path in [&[][..], &["sync"][..]] {
-                let assert = cargo_bin_cmd!("ks")
-                    .env_clear()
+                let assert = isolated(cargo_bin_cmd!("ks"))
                     .envs(environment.iter().copied())
                     .args(path)
                     .args(args)
@@ -201,8 +210,7 @@ fn clap_output_honors_colour_on_both_streams() {
 
 #[test]
 fn clap_colour_ignores_arguments_after_the_option_terminator() {
-    let assert = cargo_bin_cmd!("ks")
-        .env_clear()
+    let assert = isolated(cargo_bin_cmd!("ks"))
         .args(["sync", "--", "--color=always"])
         .assert()
         .code(2);
@@ -212,8 +220,7 @@ fn clap_colour_ignores_arguments_after_the_option_terminator() {
 #[test]
 fn clap_help_uses_columns_for_wrapping() {
     let help = |columns: &str| {
-        let output = cargo_bin_cmd!("ks")
-            .env_clear()
+        let output = isolated(cargo_bin_cmd!("ks"))
             .env("COLUMNS", columns)
             .args(["marketplace", "build", "--help"])
             .assert()
@@ -246,8 +253,7 @@ fn clap_uses_documented_exit_codes_for_short_help_and_invalid_colour() {
 
 #[test]
 fn clap_cross_level_conflict_uses_explicit_colour() {
-    cargo_bin_cmd!("ks")
-        .env_clear()
+    isolated(cargo_bin_cmd!("ks"))
         .args(["--color=always", "-q", "sync", "-v"])
         .assert()
         .code(2)

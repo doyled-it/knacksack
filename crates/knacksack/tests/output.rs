@@ -23,6 +23,10 @@ const STUB_DIAGNOSTIC: &str = concat!(
 fn binaries() -> [Command; 2] {
     [cargo_bin_cmd!("ks"), cargo_bin_cmd!("knacksack")].map(|mut command| {
         command.env_clear();
+        #[cfg(windows)]
+        if let Some(system_root) = std::env::var_os("SystemRoot") {
+            command.env("SystemRoot", system_root);
+        }
         command
     })
 }

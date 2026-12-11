@@ -18,6 +18,28 @@ mod commands;
 mod exit;
 pub mod output;
 
+/// List the visible leaf commands as space-separated paths.
+pub fn command_paths() -> Vec<String> {
+    fn collect(command: &clap::Command, parents: &mut Vec<String>, paths: &mut Vec<String>) {
+        for child in command
+            .get_subcommands()
+            .filter(|child| !child.is_hide_set())
+        {
+            parents.push(child.get_name().to_owned());
+            if child.has_subcommands() {
+                collect(child, parents, paths);
+            } else {
+                paths.push(parents.join(" "));
+            }
+            parents.pop();
+        }
+    }
+
+    let mut paths = Vec::new();
+    collect(&cli::Cli::command(), &mut Vec::new(), &mut paths);
+    paths
+}
+
 /// Parse the command line and run the selected command.
 pub fn run<I: IntoIterator<Item = OsString>>(args: I) -> ExitCode {
     let args: Vec<_> = args.into_iter().collect();
