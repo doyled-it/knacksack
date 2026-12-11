@@ -7,7 +7,7 @@ pub enum ColorChoice {
     Never,
 }
 
-#[derive(Default)]
+#[derive(Clone, Debug, Default)]
 pub struct EnvView {
     pub no_color: Option<String>,
     pub force_color: Option<String>,

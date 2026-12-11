@@ -2,6 +2,7 @@ use clap::{ArgAction, ArgGroup, Parser, Subcommand, ValueEnum, error::ErrorKind}
 
 use crate::output::colour::ColorChoice;
 
+#[derive(Clone, Copy, Debug)]
 pub struct Globals {
     pub quiet: bool,
     pub verbose: u8,

@@ -66,10 +66,7 @@ fn report(globals: &Globals, diagnostic: &Diagnostic, status: Option<&Status>) -
     };
     {
         let mut stderr = AutoStream::new(io::stderr().lock(), colour);
-        if !globals.quiet
-            && !globals.json
-            && let Some(status) = status
-        {
+        if let Some(status) = status.filter(|_| !globals.quiet && !globals.json) {
             let _ = status.render(&mut stderr, &theme);
         }
         let _ = diagnostic.render(&mut stderr, &theme);

@@ -12,7 +12,7 @@ cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --locked
 ```
 
-- Stable Rust only (`rust-toolchain.toml`). `Cargo.lock` is committed; always pass `--locked`.
+- Develop with stable Rust (`rust-toolchain.toml`) and keep the workspace compatible with Rust 1.85. `Cargo.lock` is committed; always pass `--locked`.
 - Run the CLI with `cargo run -q --bin ks -- <args>` (or `--bin knacksack`).
 - Tests never touch the real home directory or a real agent. Anything that runs an agent CLI runs under a scratch `HOME`.
 

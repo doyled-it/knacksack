@@ -8,6 +8,7 @@ use crate::Globals;
 use super::colour::{ColorChoice, EnvView, decide_colour};
 use super::width::{decide_width, wrap_width};
 
+#[derive(Clone, Copy, Debug)]
 pub struct Theme {
     pub colour: bool,
     pub width: usize,
