@@ -19,6 +19,7 @@ mod commands;
 mod exit;
 pub mod lock;
 pub mod manifest;
+pub mod names;
 pub mod output;
 pub mod scope;
 pub mod source;

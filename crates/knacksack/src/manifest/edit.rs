@@ -86,9 +86,10 @@ impl ManifestDoc {
         })
     }
 
-    /// Insert or replace a dependency with the given specification.
+    /// Insert or replace a dependency if the resulting manifest is valid.
     pub fn add_dependency(&mut self, name: &str, spec: &DependencySpec) -> Result<(), EditError> {
-        let root = self.document.as_table_mut();
+        let mut document = self.document.clone();
+        let root = document.as_table_mut();
         if !root.contains_key("dependencies") {
             root.insert("dependencies", Item::Table(Table::new()));
         }
@@ -114,8 +115,7 @@ impl ManifestDoc {
         } else {
             dependencies.insert(name, Item::Value(dependency_value(spec, None)));
         }
-        self.normalized = None;
-        Ok(())
+        self.commit_edit(document)
     }
 
     /// Remove one dependency, keeping standalone comments above it.
@@ -169,9 +169,10 @@ impl ManifestDoc {
         Ok(true)
     }
 
-    /// Set the version in the package table.
+    /// Set the version in the package table if the resulting manifest is valid.
     pub fn set_package_version(&mut self, version: &Version) -> Result<(), EditError> {
-        let root = self.document.as_table_mut();
+        let mut document = self.document.clone();
+        let root = document.as_table_mut();
         if !root.contains_key("package") {
             return Err(EditError::MissingPackage);
         }
@@ -180,7 +181,17 @@ impl ManifestDoc {
             "version",
             &version.to_string(),
         );
-        self.normalized = None;
+        self.commit_edit(document)
+    }
+
+    fn commit_edit(&mut self, document: DocumentMut) -> Result<(), EditError> {
+        let edited = Self {
+            document,
+            normalized: None,
+            ..*self
+        };
+        super::parse(&edited.normalized_text()).map_err(EditError::Toml)?;
+        *self = edited;
         Ok(())
     }
 

@@ -8,6 +8,7 @@ use toml::Table;
 use super::{Agent, Dependency, DependencySpec, Manifest, Powers};
 use crate::{
     ExitCode,
+    names::validate_package_name,
     output::diagnostic::Diagnostic,
     source::{SourceError, SourceId, normalize_subdir},
 };
@@ -163,7 +164,7 @@ impl Manifest {
             problems: Vec::new(),
         };
         if let Some(package) = &self.package
-            && !valid_package_name(&package.name)
+            && !validate_package_name(&package.name)
         {
             error.push(
                 "package",
@@ -184,7 +185,7 @@ impl Manifest {
         }
         for (name, dependency) in &self.dependencies {
             let table = format!("dependencies.{}", quote_key(name));
-            if !valid_package_name(name) {
+            if !validate_package_name(name) {
                 error.push(
                     &table,
                     "invalid dependency name",
@@ -203,15 +204,6 @@ impl Manifest {
         }
         error.finish()
     }
-}
-
-fn valid_package_name(name: &str) -> bool {
-    let alphanumeric = |byte: u8| byte.is_ascii_lowercase() || byte.is_ascii_digit();
-    name.len() <= 64
-        && name.bytes().next().is_some_and(alphanumeric)
-        && name
-            .bytes()
-            .all(|byte| alphanumeric(byte) || b"._-".contains(&byte))
 }
 
 fn validate_dependency(table: &str, spec: &DependencySpec, error: &mut ManifestError) {
