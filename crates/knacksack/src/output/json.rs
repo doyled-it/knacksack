@@ -15,9 +15,15 @@ pub fn error_document(diagnostic: &Diagnostic) -> Value {
 }
 
 pub fn success_document(fields: Option<Map<String, Value>>) -> Value {
-    let mut fields = fields.unwrap_or_default();
-    fields.insert("status".into(), json!("ok"));
-    Value::Object(fields)
+    let mut document = Map::new();
+    document.insert("status".into(), json!("ok"));
+    document.extend(
+        fields
+            .into_iter()
+            .flatten()
+            .filter(|(key, _)| key != "status"),
+    );
+    Value::Object(document)
 }
 
 #[cfg(test)]
@@ -60,11 +66,13 @@ mod tests {
                 [
                     ("count".into(), json!(14)),
                     ("status".into(), json!("ignored")),
+                    ("added".into(), json!(2)),
                 ]
                 .into_iter()
                 .collect()
-            )),
-            json!({"status": "ok", "count": 14})
+            ))
+            .to_string(),
+            r#"{"status":"ok","count":14,"added":2}"#
         );
     }
 }

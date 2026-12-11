@@ -20,7 +20,7 @@ pub(crate) struct Cli {
     pub(crate) global: bool,
 
     /// Hide status messages.
-    #[arg(short, long, global = true, conflicts_with = "verbose")]
+    #[arg(short, long, global = true)]
     pub(crate) quiet: bool,
 
     /// Show more detail. Repeat to increase verbosity.
@@ -56,8 +56,7 @@ impl Cli {
     }
 
     pub(crate) fn validate(self, command: &mut clap::Command) -> Result<Self, clap::Error> {
-        // conflicts_with handles flags at one level. After clap propagates globals,
-        // validate also catches flags supplied at different command levels.
+        // Check the conflict after clap propagates flags across command levels.
         if self.quiet && self.verbose > 0 {
             return Err(command.error(
                 ErrorKind::ArgumentConflict,

@@ -67,12 +67,20 @@ impl Status {
 }
 
 fn format_duration(duration: Duration) -> String {
-    let seconds = duration.as_secs();
-    match seconds {
-        0 => format!("{}ms", (duration.subsec_micros() + 500) / 1000),
-        1..60 => format!("{:.2}s", duration.as_secs_f64()),
-        _ => format!("{}m {:02}s", seconds / 60, seconds % 60),
+    let micros = duration.as_micros();
+    let millis = (micros + 500) / 1_000;
+    if millis < 1_000 {
+        return format!("{millis}ms");
     }
+
+    let centis = (micros + 5_000) / 10_000;
+    if centis < 6_000 {
+        return format!("{}.{:02}s", centis / 100, centis % 100);
+    }
+
+    // Keep total minutes even for durations over an hour.
+    let seconds = duration.as_secs().max(60);
+    format!("{}m {:02}s", seconds / 60, seconds % 60)
 }
 
 #[cfg(test)]
@@ -86,18 +94,18 @@ mod tests {
         let status = Status::new("Resolved")
             .count(14, "package")
             .elapsed(Duration::from_millis(38))
-            .detail("looked at 2 sources");
+            .detail("looked at 2 package sources");
 
-        for width in [40, 80, 120] {
+        for width in [20, 40, 80, 120] {
             assert_eq!(
                 rendered(&status, &Theme::plain(width)),
-                "Resolved 14 packages in 38ms\n  looked at 2 sources\n"
+                "Resolved 14 packages in 38ms\n  looked at 2 package sources\n"
             );
             assert_eq!(
                 rendered(&status, &Theme::coloured(width)),
                 concat!(
                     "\x1b[1m\x1b[32mResolved\x1b[0m 14 packages in \x1b[2m38ms\x1b[0m\n",
-                    "  \x1b[2mlooked at 2 sources\x1b[0m\n"
+                    "  \x1b[2mlooked at 2 package sources\x1b[0m\n"
                 )
             );
         }
@@ -139,16 +147,28 @@ mod tests {
             (0, "0ms"),
             (37_499, "37ms"),
             (37_500, "38ms"),
-            (999_500, "1000ms"),
+            (999_499, "999ms"),
+            (999_500, "1.00s"),
+            (999_999, "1.00s"),
             (1_000_000, "1.00s"),
             (1_234_000, "1.23s"),
             (1_236_000, "1.24s"),
             (59_990_000, "59.99s"),
+            (59_994_999, "59.99s"),
+            (59_995_000, "1m 00s"),
+            (59_996_000, "1m 00s"),
+            (59_999_999, "1m 00s"),
             (60_000_000, "1m 00s"),
             (64_900_000, "1m 04s"),
             (125_000_000, "2m 05s"),
+            (3_599_000_000, "59m 59s"),
+            (3_660_000_000, "61m 00s"),
         ] {
-            assert_eq!(format_duration(Duration::from_micros(micros)), expected);
+            assert_eq!(
+                format_duration(Duration::from_micros(micros)),
+                expected,
+                "{micros} microseconds"
+            );
         }
     }
 
