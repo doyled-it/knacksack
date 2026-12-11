@@ -17,12 +17,16 @@ pub mod checksum;
 mod cli;
 mod commands;
 mod exit;
+pub mod fetch;
+pub mod git;
 pub mod lock;
 pub mod manifest;
+pub mod marketplace;
 pub mod names;
 pub mod output;
 pub mod scope;
 pub mod source;
+pub mod store;
 
 /// List the visible leaf commands as space-separated paths.
 pub fn command_paths() -> Vec<String> {
