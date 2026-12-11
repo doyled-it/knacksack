@@ -19,11 +19,11 @@ Each `[[package]]` has the following fields in this order.
 
 | Field | Type | Meaning |
 | --- | --- | --- |
-| `name` | String | Package name matching `[a-z0-9][a-z0-9._-]*`. |
+| `name` | String | Package name of 1 to 64 bytes matching `[a-z0-9][a-z0-9._-]*`. Dependency names follow the same rule. |
 | `version` | Optional string | Resolved semantic version. Untagged sources may omit it. |
 | `source` | String | Canonical package source, such as `git+https://github.com/team/repo?subdir=package` or `path+packages/local`. Together with `name`, this identifies the package. |
 | `via` | Optional string | Registry locator of the form `registry:<owner>/<name>`. The underlying source supplies the package identity. |
-| `commit` | String | Resolved commit in exactly 40 lowercase hex digits. Uppercase digits are an error. |
+| `commit` | String for Git sources | Resolved commit in exactly 40 lowercase hex digits. Required for `git+...` sources and omitted for `path+...` sources. |
 | `checksum` | String | Package tree checksum, written as `sha256:` followed by 64 lowercase hex digits. |
 | `dependencies` | Array of strings | Resolved dependency identities. Each entry is the dependency name, one space, and the canonical source string. |
 | `without` | Array of strings | Components excluded for this package. Each string must be nonempty. |
@@ -33,6 +33,9 @@ The manifest or `--agent` supplies the requested targets. Which agents are insta
 
 The writer sorts packages by `(name, source)` and sorts array items, using UTF-8 byte order for both. It writes arrays on one line and omits empty arrays and absent optional strings. It uses TOML basic strings, LF line endings, and exactly one trailing newline. The reader accepts entries in any order and rejects duplicate package `(name, source)` pairs. It also rejects duplicate entries within each package's `dependencies`, `without`, and `agents` arrays.
 
+For path packages, the caller computes the tree checksum from the working-tree
+directory with `entries_from_dir`. Git checkout line-ending conversion can change
+the bytes in that directory, so its checksum can differ from the Git tree checksum.
 See the [checksum format](checksum.md) for the tree and executable checksum definitions.
 
 ## Approval entries
@@ -42,11 +45,14 @@ A package can contain `[[package.approval]]` entries after its fields. An approv
 | Field | Type | Meaning |
 | --- | --- | --- |
 | `kind` | String | `hook` or `mcp`. |
-| `id` | String | ID of the hook or MCP server. |
+| `id` | String | Nonempty ID of the hook or MCP server. |
 | `digest` | String | Caller-supplied checksum of the approved executable parts in the executable checksum domain. |
 | `powers` | String | Digest of the hook or server's declared powers. |
 
-The writer sorts approval entries by `(kind, id)` and writes their fields in the order shown above. The reader rejects duplicate `(kind, id)` pairs within a package, even when their digests differ.
+Approval lookup requires the package name, source, kind, ID, and both digests
+to match. The writer sorts approval entries by `(kind, id)` and writes their fields
+in the order shown above. The reader rejects duplicate `(kind, id)` pairs within
+a package, even when their digests differ.
 
 The powers digest is SHA-256 over the ASCII tag `knacksack-powers-v1` followed by a zero byte, then the fields `fs.read`, `fs.write`, `net`, `env`, and `exec` in that order. For each field, hash the literal field name, a count of distinct entries as an unsigned 64-bit big-endian integer, then each distinct entry in UTF-8 byte order. Each entry consists of its byte length as an unsigned 64-bit big-endian integer followed by its UTF-8 bytes. Missing and empty fields both encode a zero count. The resulting text has the same `sha256:` form as the other checksums.
 
