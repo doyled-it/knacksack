@@ -6,7 +6,9 @@ use serde::{Deserialize, Deserializer, de};
 use toml::de::{DeTable, ValueDeserializer};
 
 use super::{DepRef, Lock, LockedPackage, VERSION};
-use crate::{ExitCode, output::diagnostic::Diagnostic, source::SourceId};
+use crate::{
+    ExitCode, names::validate_package_name, output::diagnostic::Diagnostic, source::SourceId,
+};
 
 #[derive(Debug)]
 pub enum LockError {
@@ -114,7 +116,7 @@ impl Lock {
     fn validate(&self) -> Result<(), LockError> {
         let mut seen = BTreeSet::new();
         for pkg in &self.packages {
-            if !valid_package_name(&pkg.name) {
+            if !validate_package_name(&pkg.name) {
                 return Err(LockError::Invalid(format!(
                     "invalid package name {:?}",
                     pkg.name
@@ -126,21 +128,7 @@ impl Lock {
                     pkg.name, pkg.source
                 )));
             }
-            if pkg.commit.len() != 40 || !pkg.commit.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-                return Err(LockError::Invalid(format!(
-                    "package {:?} commit must contain 40 hex digits",
-                    pkg.name
-                )));
-            }
-            if pkg.commit.bytes().any(|byte| byte.is_ascii_uppercase()) {
-                return Err(LockError::invalid_with_help(
-                    format!(
-                        "package {:?} commit must use lowercase hex digits",
-                        pkg.name
-                    ),
-                    "use lowercase hex digits in `commit`",
-                ));
-            }
+            validate_commit(pkg)?;
             if pkg.via.as_deref().is_some_and(|via| !valid_locator(via)) {
                 return Err(LockError::Invalid(format!(
                     "package {:?} via must have the form registry:<owner>/<name>",
@@ -150,6 +138,37 @@ impl Lock {
             validate_package_lists(pkg)?;
         }
         Ok(())
+    }
+}
+
+fn validate_commit(pkg: &LockedPackage) -> Result<(), LockError> {
+    let name = &pkg.name;
+    let is_git = pkg.source.as_str().starts_with("git+");
+    match (is_git, pkg.commit.as_deref()) {
+        (false, None) => Ok(()),
+        (false, Some(_)) => Err(LockError::invalid_with_help(
+            format!("path package {name:?} must omit the commit"),
+            "remove `commit` from path packages",
+        )),
+        (true, None) => Err(LockError::invalid_with_help(
+            format!("Git package {name:?} requires a commit"),
+            "run `ks lock` to resolve the Git commit",
+        )),
+        (true, Some(commit))
+            if commit.len() != 40 || !commit.bytes().all(|byte| byte.is_ascii_hexdigit()) =>
+        {
+            Err(LockError::invalid_with_help(
+                format!("package {name:?} commit must contain 40 hex digits"),
+                "run `ks lock` to resolve the Git commit",
+            ))
+        }
+        (true, Some(commit)) if commit.bytes().any(|byte| byte.is_ascii_uppercase()) => {
+            Err(LockError::invalid_with_help(
+                format!("package {name:?} commit must use lowercase hex digits"),
+                "use lowercase hex digits in `commit`",
+            ))
+        }
+        (true, Some(_)) => Ok(()),
     }
 }
 
@@ -178,6 +197,12 @@ fn validate_package_lists(pkg: &LockedPackage) -> Result<(), LockError> {
             ));
         }
     }
+    if pkg.approvals.iter().any(|approval| approval.id.is_empty()) {
+        return Err(LockError::invalid_with_help(
+            format!("package {:?} has an empty approval ID", pkg.name),
+            "use a nonempty `id` in each approval",
+        ));
+    }
     if has_duplicates(
         pkg.approvals
             .iter()
@@ -205,13 +230,6 @@ fn migrate(lock: &mut Lock) {
     }
 }
 
-fn valid_package_name(name: &str) -> bool {
-    let alphanumeric = |byte: u8| byte.is_ascii_lowercase() || byte.is_ascii_digit();
-    let mut bytes = name.bytes();
-    bytes.next().is_some_and(alphanumeric)
-        && bytes.all(|byte| alphanumeric(byte) || matches!(byte, b'.' | b'_' | b'-'))
-}
-
 fn valid_locator(via: &str) -> bool {
     via.strip_prefix("registry:")
         .and_then(|path| path.split_once('/'))
@@ -229,7 +247,7 @@ pub(super) fn dependencies<'de, D: Deserializer<'de>>(de: D) -> Result<Vec<DepRe
             let (name, source) = text.split_once(' ').ok_or_else(|| {
                 de::Error::custom("expected a dependency reference as \"name source\"")
             })?;
-            if !valid_package_name(name) {
+            if !validate_package_name(name) {
                 return Err(de::Error::custom(format!(
                     "invalid dependency name {name:?}"
                 )));

@@ -39,6 +39,30 @@ pub struct AddedApproval {
     pub approval: Approval,
 }
 
+impl Lock {
+    /// Check the recorded approval against both the executable and powers digests.
+    pub fn is_approved(
+        &self,
+        package: &str,
+        source: &SourceId,
+        kind: ApprovalKind,
+        id: &str,
+        exec: &Checksum,
+        powers: &Checksum,
+    ) -> bool {
+        self.packages.iter().any(|pkg| {
+            pkg.name == package
+                && &pkg.source == source
+                && pkg.approvals.iter().any(|approval| {
+                    approval.kind == kind
+                        && approval.id == id
+                        && &approval.digest == exec
+                        && &approval.powers == powers
+                })
+        })
+    }
+}
+
 /// Compare approval identities independently of package and approval order.
 pub fn approvals_added(old: &Lock, new: &Lock) -> Vec<AddedApproval> {
     fn identities(lock: &Lock) -> BTreeSet<(&String, &SourceId, &Approval)> {

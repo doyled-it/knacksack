@@ -48,7 +48,9 @@ fn package(out: &mut impl Write, pkg: &LockedPackage) -> fmt::Result {
     if let Some(via) = &pkg.via {
         string_field(out, "via", via)?;
     }
-    string_field(out, "commit", &pkg.commit)?;
+    if let Some(commit) = &pkg.commit {
+        string_field(out, "commit", commit)?;
+    }
     string_field(out, "checksum", &pkg.checksum.to_string())?;
 
     array(

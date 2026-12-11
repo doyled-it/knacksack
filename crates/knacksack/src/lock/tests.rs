@@ -1,5 +1,5 @@
 use super::*;
-use crate::checksum::{Domain, Entry, EntryKind, checksum};
+use crate::checksum::{Domain, Entry, EntryKind, checksum, entries_from_dir};
 use crate::manifest::{Agent, FsPowers, Powers};
 use crate::output::diagnostic::Diagnostic;
 use std::collections::BTreeMap;
@@ -40,19 +40,26 @@ z = "last"
 [[package]]
 name = "beta"
 source = "path+with space"
-commit = "abcdef1234abcdef1234abcdef1234abcdef1234"
 checksum = "sha256:5555555555555555555555555555555555555555555555555555555555555555"
+
+[[package]]
+name = "local"
+source = "path+packages/local"
+checksum = "sha256:16084ac55c9e4944269c9b3a3861da926d5fd03c401b7421a1b659727188482c"
 "#;
 
 fn fixture() -> Lock {
     let commit = "deadbeef".repeat(5);
+    let local = tempfile::tempdir().unwrap();
+    std::fs::write(local.path().join("data.txt"), b"one\r\ntwo\r\n").unwrap();
+    let local_tree = entries_from_dir(local.path()).unwrap();
     Lock::new(vec![
         LockedPackage {
             name: "beta".into(),
             version: None,
             source: "path+with space".parse().unwrap(),
             via: None,
-            commit: "abcdef1234".repeat(4),
+            commit: None,
             checksum: digest('5'),
             dependencies: vec![],
             without: vec![],
@@ -67,7 +74,7 @@ fn fixture() -> Lock {
                 .parse()
                 .unwrap(),
             via: Some("registry:team/alpha".into()),
-            commit,
+            commit: Some(commit),
             checksum: digest('0'),
             dependencies: vec![
                 DepRef {
@@ -106,6 +113,19 @@ fn fixture() -> Lock {
                     ("".into(), "empty key".into()),
                 ]),
             )]),
+        },
+        LockedPackage {
+            name: "local".into(),
+            version: None,
+            source: "path+packages/local".parse().unwrap(),
+            via: None,
+            commit: None,
+            checksum: checksum(Domain::Tree, &local_tree).unwrap(),
+            dependencies: vec![],
+            without: vec![],
+            agents: vec![],
+            approvals: vec![],
+            agent_trust: BTreeMap::new(),
         },
     ])
 }
@@ -290,6 +310,117 @@ fn lock_rejects_uppercase_commit_hex() {
 }
 
 #[test]
+fn lock_requires_commit_for_git_packages() {
+    let text = GOLDEN.replacen(
+        "commit = \"deadbeefdeadbeefdeadbeefdeadbeefdeadbeef\"\n",
+        "",
+        1,
+    );
+    assert_rejected(
+        &text,
+        "requires a commit",
+        "run `ks lock` to resolve the Git commit",
+    );
+}
+
+#[test]
+fn lock_rejects_commit_for_path_packages() {
+    let text = GOLDEN.replace(
+        "source = \"path+with space\"",
+        "source = \"path+with space\"\ncommit = \"abcdef1234abcdef1234abcdef1234abcdef1234\"",
+    );
+    assert_rejected(
+        &text,
+        "must omit the commit",
+        "remove `commit` from path packages",
+    );
+}
+
+#[test]
+fn manifest_and_lock_reject_names_over_64_bytes() {
+    let name = "a".repeat(65);
+    let text = format!("[package]\nname = '{name}'\nversion = '1.0.0'\n");
+    assert!(crate::manifest::parse(&text).is_err());
+    let text = GOLDEN.replace("name = \"alpha\"", &format!("name = \"{name}\""));
+    assert!(
+        Lock::parse(&text)
+            .unwrap_err()
+            .to_string()
+            .contains("invalid package name")
+    );
+    let text = GOLDEN.replace("alpha path+α", &format!("{name} path+α"));
+    assert!(
+        Lock::parse(&text)
+            .unwrap_err()
+            .to_string()
+            .contains("invalid dependency name")
+    );
+}
+
+#[test]
+fn lock_rejects_empty_approval_id() {
+    let text = GOLDEN.replace("id = \"setup\"", "id = \"\"");
+    assert_rejected(
+        &text,
+        "empty approval ID",
+        "use a nonempty `id` in each approval",
+    );
+}
+
+#[test]
+fn approval_matches_package_source_kind_id_and_both_digests() {
+    let lock = fixture();
+    let source = &lock.packages[1].source;
+    let other_source = &lock.packages[0].source;
+    for (package, source, kind, id, exec, powers, expected) in [
+        ("alpha", source, ApprovalKind::Hook, "setup", '1', '2', true),
+        (
+            "alpha",
+            source,
+            ApprovalKind::Hook,
+            "setup",
+            '6',
+            '2',
+            false,
+        ),
+        (
+            "alpha",
+            source,
+            ApprovalKind::Hook,
+            "setup",
+            '1',
+            '6',
+            false,
+        ),
+        (
+            "alpha",
+            source,
+            ApprovalKind::Hook,
+            "other",
+            '1',
+            '2',
+            false,
+        ),
+        ("alpha", source, ApprovalKind::Mcp, "setup", '1', '2', false),
+        (
+            "alpha",
+            other_source,
+            ApprovalKind::Hook,
+            "setup",
+            '1',
+            '2',
+            false,
+        ),
+        ("beta", source, ApprovalKind::Hook, "setup", '1', '2', false),
+    ] {
+        assert_eq!(
+            lock.is_approved(package, source, kind, id, &digest(exec), &digest(powers)),
+            expected
+        );
+    }
+}
+
+#[test]
 fn lock_reports_missing_version() {
     let text = GOLDEN.replacen("version = 1\n", "", 1);
     assert_rejected(&text, "missing the version field", "add `version = 1`");
@@ -373,8 +504,27 @@ fn lock_would_change_compares_canonical_bytes() {
     let parsed = Lock::parse(GOLDEN).unwrap();
     lock.packages.reverse();
     assert!(!lock.would_change(&parsed));
-    lock.packages[0].without.clear();
+    lock.packages
+        .iter_mut()
+        .find(|pkg| pkg.name == "alpha")
+        .unwrap()
+        .without
+        .clear();
     assert!(lock.would_change(&parsed));
+}
+
+#[test]
+fn lock_would_change_when_either_version_is_noncurrent() {
+    let current = Lock::new(Vec::new());
+    for version in [0, VERSION + 1] {
+        let outdated = Lock {
+            version,
+            ..current.clone()
+        };
+        assert!(outdated.would_change(&current));
+        assert!(current.would_change(&outdated));
+        assert!(outdated.would_change(&outdated));
+    }
 }
 
 #[test]

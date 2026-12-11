@@ -29,12 +29,12 @@ impl Lock {
         }
     }
 
-    /// Compare canonical bytes regardless of input ordering.
-    ///
-    /// Both locks must use the current format, as returned by [`Self::new`]
-    /// or [`Self::parse`].
+    /// Compare canonical bytes, treating a noncurrent version as a change.
     pub fn would_change(&self, new: &Self) -> bool {
-        self.to_string() != new.to_string()
+        match (self.write(), new.write()) {
+            (Ok(current), Ok(proposed)) => current != proposed,
+            _ => true,
+        }
     }
 }
 
@@ -46,7 +46,9 @@ pub struct LockedPackage {
     #[serde(deserialize_with = "read::source_id")]
     pub source: SourceId,
     pub via: Option<String>,
-    pub commit: String,
+    /// Resolved Git commit. Path packages leave this field empty.
+    pub commit: Option<String>,
+    /// Tree checksum, computed from the working-tree directory for path packages.
     pub checksum: Checksum,
     #[serde(default, deserialize_with = "read::dependencies")]
     pub dependencies: Vec<DepRef>,
