@@ -312,7 +312,7 @@
       "title": "Read marketplaces from HTTPS URLs",
       "detail": "Marketplaces served as a marketplace.json over HTTPS rather than from a git repo; trusts the OS certificate store and proxy settings. Deferred from #11; nothing in v1 depends on it",
       "epic": "core",
-      "status": "to_do",
+      "status": "in_progress",
       "depends_on": [
         "sources-store"
       ],
@@ -689,7 +689,7 @@
       "title": "Run the publish service",
       "detail": "Cloudflare function: GitHub Actions OIDC and device-flow sign-in, checksum check, static index, static scan, yank; security review",
       "epic": "registry",
-      "status": "in_progress",
+      "status": "in_review",
       "depends_on": [
         "registry-index"
       ],
@@ -703,11 +703,13 @@
         },
         {
           "gate": "R",
-          "passed": false
+          "passed": true,
+          "evidence": "https://github.com/doyled-it/knacksack/pull/51"
         },
         {
           "gate": "M",
-          "passed": false
+          "passed": true,
+          "evidence": "https://github.com/doyled-it/knacksack/pull/51"
         },
         {
           "gate": "U",
@@ -717,7 +719,14 @@
       "iteration": "Iteration 5",
       "estimate_days": 10,
       "ref": "doyled-it/knacksack#22",
-      "url": "https://github.com/doyled-it/knacksack/issues/22"
+      "url": "https://github.com/doyled-it/knacksack/issues/22",
+      "merge_requests": [
+        {
+          "ref": "doyled-it/knacksack#51",
+          "url": "https://github.com/doyled-it/knacksack/pull/51",
+          "state": "merged"
+        }
+      ]
     },
     {
       "id": "registry-client",
@@ -979,6 +988,12 @@
       "date": "2026-12-11",
       "title": "Sources, re-export and crate split merged; resolver started",
       "text": "PR 41 (sources and store), PR 47 (git re-export; credentials in URLs are an error) and PR 49 (knacksack-index crate split for the registry service) merged. The authoring epic is complete. The core lead started the resolver (#12) on a provisional design pass. The authoring and release leads are idle until the resolver and sync commands land.",
+      "author": "root"
+    },
+    {
+      "date": "2026-12-11",
+      "title": "Publish service merged; HTTPS marketplaces started",
+      "text": "PR 51 merged the registry publish service (#22), built and tested locally; nothing is deployed and no account, key or domain exists. Its U gate waits for Michael. The idle authoring lead was lent to the core epic for #37 (HTTPS marketplaces) while the core lead builds the resolver. The registry lead is moving the provisional executable-parts rule into knacksack-index so every component computes the same digest; the powers issue owns the final rule.",
       "author": "root"
     }
   ],
