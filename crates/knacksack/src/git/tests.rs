@@ -682,7 +682,36 @@ exit 1"#,
     for secret in ["private-user", "private-password", "another@", "after-cap"] {
         assert!(!all.contains(secret));
     }
-    assert!(all.contains("git ls-remote https://example.org/repo"));
+    assert!(all.contains(&url.ls_remote_command().unwrap()));
+}
+
+#[cfg(unix)]
+#[test]
+fn git_and_resolver_errors_share_the_ssh_retry_command() {
+    use crate::resolve::{catalog::CatalogError, explain, solve::SolveError};
+
+    let tmp = tempfile::tempdir().unwrap();
+    let git = shim(
+        tmp.path(),
+        r#"case " $* " in *' --version '*) echo 'git version 2.50'; exit 0;; esac
+echo 'repository unavailable' >&2
+exit 1"#,
+    );
+    let transport = "ssh://git@host/o/r";
+    let source = SourceId::parse_git(transport, None).unwrap();
+    let fetch = FetchUrl::parse(transport).unwrap();
+    let repo = CacheRepo::new(tmp.path(), &source, git);
+    let process = Diagnostic::from(repo.head_of(&fetch, RefSpec::DefaultBranch).unwrap_err());
+    let resolver = explain(&SolveError::Catalog {
+        error: CatalogError::Source {
+            source,
+            message: process.causes.join(" "),
+        },
+        fetch: Some(fetch),
+    });
+    let command = "git ls-remote ssh://git@host/o/r";
+    assert!(process.help.join(" ").contains(command));
+    assert!(resolver.help.join(" ").contains(command));
 }
 
 #[cfg(unix)]

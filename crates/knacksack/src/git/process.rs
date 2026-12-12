@@ -245,7 +245,7 @@ impl Git {
         read: impl FnOnce(ChildStdout) -> Result<T, GitError> + Send + 'static,
         partial: Option<T>,
     ) -> Result<T, GitError> {
-        let argv = Invocation::new(args);
+        let argv = Invocation::new(args, local);
         let mut command = system_command(self.executable());
 
         if let Some(env) = &self.env {
@@ -744,7 +744,7 @@ struct Invocation {
 }
 
 impl Invocation {
-    fn new<S: AsRef<OsStr>>(args: &[S]) -> Self {
+    fn new<S: AsRef<OsStr>>(args: &[S], local: bool) -> Self {
         let mut args = args.iter().map(|arg| arg.as_ref().to_string_lossy());
         let verb = args.next().unwrap_or_default();
         let raw_url = if matches!(verb.as_ref(), "fetch" | "ls-remote") {
@@ -754,7 +754,9 @@ impl Invocation {
         } else {
             None
         };
-        let access_command = raw_url.as_deref().map(ls_remote_command);
+        let access_command = raw_url
+            .as_deref()
+            .map(|url| super::remote::ls_remote_command(url, local));
         Self {
             command: format!("git {verb}"),
             access_command,
@@ -812,10 +814,6 @@ fn stderr_prefix<'a>(stderr: &'a [u8], url: Option<&str>) -> &'a [u8] {
     }
 }
 
-pub(super) fn ls_remote_command(url: &str) -> String {
-    format!("git ls-remote {}", shell_argument(&redact_url(url)))
-}
-
 fn redact_url(url: &str) -> String {
     if let Some((scheme, rest)) = url.split_once("://") {
         let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
@@ -855,21 +853,6 @@ fn redact_stderr(stderr: &str) -> String {
     }
     redacted.push_str(remaining);
     redacted
-}
-
-fn shell_argument(argument: &str) -> String {
-    if !argument.starts_with('-')
-        && argument
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b":/@._-+=".contains(&b))
-    {
-        return argument.to_owned();
-    }
-    if cfg!(windows) {
-        format!(r#""{}""#, argument.replace('"', r#"\""#))
-    } else {
-        format!("'{}'", argument.replace('\'', "'\\''"))
-    }
 }
 
 #[derive(Debug)]
