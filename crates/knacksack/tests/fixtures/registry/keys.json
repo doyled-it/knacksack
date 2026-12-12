@@ -1,0 +1,1 @@
+{"v":1,"serial":7,"expires_at":"2027-01-01T00:00:00Z","keys":[{"key_id":"z","public":"Yw==","not_before":"2026-12-10T00:00:00Z","not_after":"2027-03-01T00:00:00Z"},{"key_id":"a","public":"Yg==","not_before":"2026-12-01T00:00:00Z","not_after":"2026-12-31T00:00:00Z"}],"signature":{"key_id":"root1","value":"YQ=="}}

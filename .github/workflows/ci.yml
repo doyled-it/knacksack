@@ -112,7 +112,7 @@ jobs:
         run: cargo publish --workspace --dry-run --locked --no-verify
       - name: Check the packaged CLI against the packaged index
         run: |
-          cargo package --workspace --locked --no-verify
+          cargo package -p knacksack-index -p knacksack --locked --no-verify
           version=$(cargo metadata --no-deps --locked --format-version 1 |
             jq -er '.packages[] | select(.name == "knacksack") | .version')
           packages=$(mktemp -d)

@@ -6,12 +6,10 @@ use serde::{
 };
 use serde_json::{Map, Value};
 
-use super::{RegistryError, check_version};
-
-const MAX_LINE_BYTES: usize = 65_536;
+use super::{MAX_PACKAGE_LINE_BYTES, RegistryError, check_version};
 
 pub(super) fn line(text: &str) -> Result<Value, RegistryError> {
-    if text.len() > MAX_LINE_BYTES {
+    if text.len() > MAX_PACKAGE_LINE_BYTES {
         return Err(RegistryError::invalid("package line exceeds 65536 bytes"));
     }
     if text.contains('\r') {

@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/knacksack", "crates/knacksack-index"]
+members = ["crates/knacksack", "crates/knacksack-index", "crates/registry-service"]
 default-members = ["crates/knacksack"]
 resolver = "3"
 
@@ -11,6 +11,10 @@ license = "AGPL-3.0-or-later"
 repository = "https://github.com/doyled-it/knacksack"
 
 [workspace.dependencies]
+knacksack = { path = "crates/knacksack" }
+base64 = "0.22"
+ed25519-dalek = "2.2"
+rsa = { version = "0.9", default-features = false, features = ["sha2", "std"] }
 anstream = "1"
 anstyle = "1"
 clap = { version = "4", features = ["derive", "wrap_help"] }

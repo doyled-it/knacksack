@@ -2,9 +2,9 @@ use knacksack::lock::{Lock, LockedPackage};
 use knacksack::manifest::Agent;
 use knacksack::output::diagnostic::Diagnostic;
 use knacksack::registry::{
-    Disagreement, Fetched, Meta, Mismatch, PackageFile, PackageKey, RegistryError, ShortNameHint,
-    Timestamp, YankKind, compare_with_lock, cooling_elapsed, effective_now, malware_blocks_locked,
-    root_digest, verify_record,
+    Disagreement, Fetched, KeysFile, Meta, Mismatch, PackageFile, PackageKey, RegistryError,
+    ShortNameHint, Snapshot, Timestamp, YankKind, compare_with_lock, cooling_elapsed,
+    effective_now, malware_blocks_locked, verify_record,
 };
 use semver::Version;
 
@@ -385,7 +385,7 @@ fn parses_canonical_utc_times_and_applies_cooling() {
 
 const META: &str = r#"{"index_version":1,"serial":42,"generated_at":"2024-03-01T00:00:00Z",
 "expires_at":"2024-03-04T00:00:00Z","cooling_days":7,"min_client":"0.1.0",
-"root_digest":"sha256:c79dd268afd59677721b804740c38caa9fc311c5aeefa9711d13a3a08ddb7a33",
+"snapshot_digest":"sha256:c79dd268afd59677721b804740c38caa9fc311c5aeefa9711d13a3a08ddb7a33",
 "signature":{"key_id":"test","value":"YQ=="}}"#;
 
 #[test]
@@ -401,7 +401,7 @@ fn checks_meta_freshness_and_formats_signature_input() {
             "generated_at=2024-03-01T00:00:00Z\n",
             "expires_at=2024-03-04T00:00:00Z\n",
             "cooling_days=7\n",
-            "root_digest=sha256:c79dd268afd59677721b804740c38caa9fc311c5aeefa9711d13a3a08ddb7a33\n",
+            "snapshot_digest=sha256:c79dd268afd59677721b804740c38caa9fc311c5aeefa9711d13a3a08ddb7a33\n",
         )
     );
     let now = "2024-02-29T00:00:00Z".parse().unwrap();
@@ -459,69 +459,111 @@ fn rejects_zero_registry_versions() {
 }
 
 #[test]
-fn hashes_index_paths_and_file_bytes_in_order() {
-    // Python reference:
-    // from hashlib import sha256 as h
-    // files = [(b"v1/s/b.json", b"{}"), (b"v1/p/a/b.jsonl", b"{}\n")]
-    // h(b"knacksack-index-root-v1\0" + b"".join(
-    //     p + b"\0" + h(v).hexdigest().encode() + b"\n" for p, v in sorted(files)
-    // )).hexdigest()
-    let files = [
-        ("v1/s/b.json".to_owned(), b"{}".to_vec()),
-        ("v1/p/a/b.jsonl".to_owned(), b"{}\n".to_vec()),
-    ];
-    assert_eq!(
-        root_digest(&files).unwrap(),
-        Meta::parse(META).unwrap().root_digest
-    );
-}
-
-#[test]
-fn hashes_nested_dotted_and_unicode_paths_in_byte_order() {
-    // Python reference:
-    // from hashlib import sha256 as h
-    // files = [(b"v1/s/b.json", b"{}"), (b"v1/p/a/b", b"nested"),
-    //          ("v1/p/é".encode("utf-8"), b"unicode"), (b"v1/p/a.b", b"dotted")]
-    // print(h(b"knacksack-index-root-v1\0" + b"".join(
-    //     p + b"\0" + h(v).hexdigest().encode() + b"\n" for p, v in sorted(files)
-    // )).hexdigest())
+fn builds_canonical_snapshot_and_checks_sparse_reads() {
+    // Python reference (s is the UTF-8 JSON string in the fixture):
+    // from hashlib import sha256
+    // sha256(s.encode("utf-8")).hexdigest()
     let files = [
         ("v1/s/b.json".into(), b"{}".to_vec()),
-        ("v1/p/a/b".into(), b"nested".to_vec()),
-        ("v1/p/é".into(), b"unicode".to_vec()),
-        ("v1/p/a.b".into(), b"dotted".to_vec()),
+        ("v1/p/é".into(), vec![]),
+        ("v1/p/a".into(), b"one".to_vec()),
     ];
+    let (json, digest) = Snapshot::build(&files).unwrap();
     assert_eq!(
-        root_digest(&files).unwrap().to_string(),
-        "sha256:f605c94faa42b5dee8d66c84965607aaccef68fef71f4811de7684b71813767c",
+        json,
+        include_str!("fixtures/registry/snapshot.json").trim_end()
     );
+    assert_eq!(
+        digest.to_string(),
+        "sha256:c053e116fcea7a4f248f3846691de9cf1e11b5067c9db412a23ae74b1a63867f",
+    );
+    let snapshot = Snapshot::parse(&json).unwrap();
+    assert!(snapshot.check_file("v1/p/a", b"one").is_ok());
+    for bytes in [b"two".as_slice(), b"longer"] {
+        assert!(matches!(
+            snapshot.check_file("v1/p/a", bytes),
+            Err(RegistryError::SnapshotMismatch { .. })
+        ));
+    }
+    assert!(matches!(
+        snapshot.check_file("v1/s/missing.json", b""),
+        Err(RegistryError::SnapshotUnlisted { .. })
+    ));
 }
 
 #[test]
-fn rejects_invalid_and_duplicate_digest_paths() {
-    let duplicate = [
-        ("v1/s/b.json".into(), vec![]),
-        ("v1/s/b.json".into(), vec![1]),
-    ];
-    assert_eq!(
-        root_digest(&duplicate).unwrap_err().to_string(),
-        "duplicate registry index path \"v1/s/b.json\"",
-    );
+fn rejects_invalid_snapshot_metadata() {
+    let json = include_str!("fixtures/registry/snapshot.json");
+    for (from, to) in [
+        ("\"v\":1", "\"v\":2"),
+        ("\"v\":1", "\"v\":0"),
+        ("\"v\":1", "\"v\":1,\"v\":1"),
+        ("\"len\":3", "\"len\":3,\"len\":3"),
+        ("\"len\":3", "\"len\":-1"),
+        ("7692c3ad", "7692C3AD"),
+        ("7692c3ad", "7692c3"),
+    ] {
+        assert!(
+            Snapshot::parse(&json.replacen(from, to, 1)).is_err(),
+            "{to}"
+        );
+    }
     for path in [
         "v1/meta.json",
-        "v1/prefix/a.jsonl",
-        "v2/p/a/b.jsonl",
+        "v1/prefix/a",
         "v1/s/",
         "v1/p/../meta.json",
-        "v1/p/a\\b.jsonl",
-        "v1/s/a\0.json",
-        "v1/s/a\n.json",
+        "v1/p//a",
+        "v1/p/x\\\\y",
     ] {
-        assert_eq!(
-            root_digest(&[(path.into(), vec![])])
-                .unwrap_err()
-                .to_string(),
-            format!("invalid registry index path {path:?}: expected a file under v1/p/ or v1/s/"),
+        assert!(
+            Snapshot::parse(&json.replace("v1/p/a", path)).is_err(),
+            "{path}"
+        );
+        assert!(Snapshot::build(&[(path.into(), vec![])]).is_err(), "{path}");
+    }
+    assert!(Snapshot::build(&[("v1/s/a".into(), vec![]), ("v1/s/a".into(), vec![1])]).is_err());
+    assert!(Snapshot::parse(&json.replace("v1/p/é", "v1/p/a")).is_err());
+}
+
+#[test]
+fn signs_keys_in_order_and_checks_inclusive_validity() {
+    let keys = KeysFile::parse(include_str!("fixtures/registry/keys.json")).unwrap();
+    assert_eq!(keys.signature.key_id, "root1");
+    assert_eq!(keys.signature.value, "YQ==");
+    assert_eq!(
+        keys.signed_message(),
+        concat!(
+            "knacksack-keys-v1\n",
+            "serial=7\n",
+            "expires_at=2027-01-01T00:00:00Z\n",
+            "key=a,Yg==,2026-12-01T00:00:00Z,2026-12-31T00:00:00Z\n",
+            "key=z,Yw==,2026-12-10T00:00:00Z,2027-03-01T00:00:00Z\n",
+        )
+    );
+    for time in ["2026-12-01T00:00:00Z", "2026-12-31T00:00:00Z"] {
+        assert!(keys.key_valid_at("a", time.parse().unwrap()));
+        assert!(!keys.key_valid_at("missing", time.parse().unwrap()));
+    }
+    for time in ["2026-11-30T23:59:59Z", "2026-12-31T00:00:01Z"] {
+        assert!(!keys.key_valid_at("a", time.parse().unwrap()));
+    }
+}
+
+#[test]
+fn rejects_invalid_key_lists() {
+    let json = include_str!("fixtures/registry/keys.json");
+    for (from, to) in [
+        ("\"v\":1", "\"v\":2"),
+        ("\"key_id\":\"z\"", "\"key_id\":\"a\""),
+        ("\"key_id\":\"z\"", "\"key_id\":\"z\",\"key_id\":\"z\""),
+        ("\"key_id\":\"z\"", "\"key_id\":\"z,other\""),
+        ("Yw==", "Yw==\\n"),
+        ("2027-03-01", "2026-12-09"),
+    ] {
+        assert!(
+            KeysFile::parse(&json.replacen(from, to, 1)).is_err(),
+            "{to}"
         );
     }
 }
