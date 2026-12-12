@@ -83,12 +83,17 @@ pub async fn reserve_owner_action(
     cfg: &ServiceConfig,
     state: &impl State,
     owner: &str,
-) -> Result<(), ServiceError> {
+) -> Result<Timestamp, ServiceError> {
     state
         .reserve_counters(&[(&action_counter(owner), cfg.owner_actions_per_day)], DAY)
         .await
-        .map(|_| ())
         .map_err(|_| owner_action_limit())
+}
+
+pub async fn refund_owner_action(state: &impl State, owner: &str, reserved_at: Timestamp) {
+    state
+        .refund_counters(&[&action_counter(owner)], DAY, reserved_at)
+        .await;
 }
 
 fn action_counter(owner: &str) -> String {

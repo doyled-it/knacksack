@@ -6,12 +6,12 @@ use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 
 use crate::{
-    auth::{Proof, authorize_device, canonical_repo, peek_jti, verify_oidc, workflow_path},
+    auth::{Proof, authorize_device, canonical_repo, verify_oidc, workflow_path},
     config::ServiceConfig,
     index::{Gate, IndexWriter, authorize_package, check_reason, index_expiry, unavailable},
     limits::{
-        check_kill_switch, check_owner_actions, check_publish_limits, refund_publish,
-        reserve_owner_action, reserve_publish,
+        check_kill_switch, check_owner_actions, check_publish_limits, refund_owner_action,
+        refund_publish, reserve_owner_action, reserve_publish,
     },
     names::check_new_name,
     operator::{
@@ -195,11 +195,10 @@ impl<S: Store, G: Signer, C: Clock, H: GitHub, P: State> Service<S, G, C, H, P> 
         }
         let req: PublishRequest = json_request(&request.body)?;
         let (owner, repo) = canonical_repo(&req.repo).ok_or_else(invalid_repo)?;
-        let credential = credentials(request)?;
-        self.check_replay_hint(credential).await?;
+        let authentication = self.claim_credentials(request).await?;
         let established = self.established_owner(&owner).await?;
         check_publish_limits(&self.cfg, &self.state, &owner, established).await?;
-        let proof = self.authenticate(credential, &repo).await?;
+        let proof = authentication.authorize(&self.github, &repo).await?;
         if proof.owner != owner || proof.repo != repo {
             return Err(ServiceError::new(
                 "publisher_repo_mismatch",
@@ -209,7 +208,6 @@ impl<S: Store, G: Signer, C: Clock, H: GitHub, P: State> Service<S, G, C, H, P> 
         }
         let reserved_at = {
             let _guard = self.lock()?;
-            self.check_replay_hint(credential).await?;
             reserve_publish(
                 &self.cfg,
                 &self.state,
@@ -270,8 +268,10 @@ impl<S: Store, G: Signer, C: Clock, H: GitHub, P: State> Service<S, G, C, H, P> 
             self.writer.now(),
             loaded,
         )?;
-        self.record_replay(&proof).await?;
         if verified.hold {
+            self.writer
+                .check_publish_capacity(&verified, &proof)
+                .await?;
             let release_at = index_expiry(self.writer.now(), self.cfg.hold_hours)?;
             let id = format!("{}@{}", verified.key, verified.record.version);
             let key = verified.key.clone();
@@ -292,7 +292,7 @@ impl<S: Store, G: Signer, C: Clock, H: GitHub, P: State> Service<S, G, C, H, P> 
                 ));
             }
             if let Some(workflow) = workflow {
-                self.state.set_pinned_workflow(&key, Some(&workflow)).await;
+                self.state.set_hold_workflow(&key, &workflow).await;
             }
             return Ok(Response::json(
                 202,
@@ -315,8 +315,7 @@ impl<S: Store, G: Signer, C: Clock, H: GitHub, P: State> Service<S, G, C, H, P> 
         let body: VersionAction = json_request(&request.body)?;
         check_reason(body.reason.as_deref().unwrap_or_default())?;
         let key = package_key(&body.key)?;
-        let credential = credentials(request)?;
-        self.check_replay_hint(credential).await?;
+        let authentication = self.claim_credentials(request).await?;
         check_owner_actions(&self.cfg, &self.state, &key.owner).await?;
         let file = self
             .writer
@@ -327,7 +326,7 @@ impl<S: Store, G: Signer, C: Clock, H: GitHub, P: State> Service<S, G, C, H, P> 
             Some(repo) => canonical_repo(repo).ok_or_else(invalid_repo)?.1,
             None => repo_from_file(&file).ok_or_else(invalid_repo)?,
         };
-        let proof = self.authenticate(credential, &repo).await?;
+        let proof = authentication.authorize(&self.github, &repo).await?;
         if proof.repo != repo {
             return Err(ServiceError::new(
                 "publisher_repo_mismatch",
@@ -361,11 +360,9 @@ impl<S: Store, G: Signer, C: Clock, H: GitHub, P: State> Service<S, G, C, H, P> 
                 "a malware yank cannot be reversed",
             ));
         }
-        self.check_replay_hint(credential).await?;
-        reserve_owner_action(&self.cfg, &self.state, &key.owner).await?;
-        self.record_replay(&proof).await?;
-        if unyank {
-            self.writer.unyank(&key, &body.version, &proof).await?;
+        let reserved_at = reserve_owner_action(&self.cfg, &self.state, &key.owner).await?;
+        let result = if unyank {
+            self.writer.unyank(&key, &body.version, &proof).await
         } else {
             self.writer
                 .yank(
@@ -374,7 +371,11 @@ impl<S: Store, G: Signer, C: Clock, H: GitHub, P: State> Service<S, G, C, H, P> 
                     body.reason.as_deref().unwrap_or_default(),
                     &proof,
                 )
-                .await?;
+                .await
+        };
+        if let Err(error) = result {
+            refund_owner_action(&self.state, &key.owner, reserved_at).await;
+            return Err(error);
         }
         Ok(ok())
     }
@@ -419,13 +420,14 @@ impl<S: Store, G: Signer, C: Clock, H: GitHub, P: State> Service<S, G, C, H, P> 
             }
             "reject-hold" => {
                 let body: RejectHold = json_request(req.body.as_bytes())?;
-                if !self.state.remove_hold(&body.id).await {
-                    return Err(ServiceError::new(
+                let hold = self.state.remove_hold(&body.id).await.ok_or_else(|| {
+                    ServiceError::new(
                         "unknown_hold",
                         Status::Unprocessable,
                         "hold is absent from the registry",
-                    ));
-                }
+                    )
+                })?;
+                self.clear_idle_hold_pin(&hold.verified.key).await?;
             }
             "clear-pin" => {
                 let body: ClearPin = json_request(req.body.as_bytes())?;
@@ -452,13 +454,14 @@ impl<S: Store, G: Signer, C: Clock, H: GitHub, P: State> Service<S, G, C, H, P> 
             let result = self.release(&hold).await;
             match &result {
                 Ok(()) => {
-                    self.state.remove_hold(&hold.id).await;
+                    let _ = self.state.remove_hold(&hold.id).await;
                 }
                 Err(error)
                     if now.unix_seconds().abs_diff(hold.release_at.unix_seconds()) / 86_400
                         >= self.cfg.hold_max_age_days =>
                 {
                     self.state.discard_hold(&hold.id, error.kind).await;
+                    self.clear_idle_hold_pin(&hold.verified.key).await?;
                 }
                 Err(_) => {}
             }
@@ -469,6 +472,13 @@ impl<S: Store, G: Signer, C: Clock, H: GitHub, P: State> Service<S, G, C, H, P> 
 
     pub async fn hold_failure(&self, id: &str) -> Option<String> {
         self.state.hold_failure(id).await
+    }
+
+    async fn clear_idle_hold_pin(&self, key: &PackageKey) -> Result<(), ServiceError> {
+        if self.writer.package(key).await?.is_none() {
+            self.state.clear_hold_workflow_if_idle(key).await;
+        }
+        Ok(())
     }
 
     async fn release(&self, hold: &Hold) -> Result<(), ServiceError> {
@@ -503,22 +513,17 @@ impl<S: Store, G: Signer, C: Clock, H: GitHub, P: State> Service<S, G, C, H, P> 
 
     async fn append(&self, verified: &Verified, proof: &Proof) -> Result<(), ServiceError> {
         let key = &verified.key;
-        let pinned = self.check_workflow(key, proof).await?;
-        let workflow = proof
-            .workflow_path()
-            .filter(|_| proof.method == Publisher::Oidc && pinned.is_none());
+        self.check_workflow(key, proof).await?;
         self.writer.publish(verified, proof).await?;
-        if let Some(workflow) = workflow {
+        if proof.method == Publisher::Oidc
+            && let Some(workflow) = proof.workflow_path()
+        {
             self.state.set_pinned_workflow(key, Some(workflow)).await;
         }
         Ok(())
     }
 
-    async fn check_workflow(
-        &self,
-        key: &PackageKey,
-        proof: &Proof,
-    ) -> Result<Option<String>, ServiceError> {
+    async fn check_workflow(&self, key: &PackageKey, proof: &Proof) -> Result<(), ServiceError> {
         let pinned = self.state.pinned_workflow(key).await;
         if proof.method == Publisher::Oidc
             && pinned
@@ -531,7 +536,7 @@ impl<S: Store, G: Signer, C: Clock, H: GitHub, P: State> Service<S, G, C, H, P> 
                 "OIDC workflow does not match the package's pinned workflow",
             ));
         }
-        Ok(pinned)
+        Ok(())
     }
 
     async fn check_repo_identity(&self, proof: &Proof) -> Result<GhRepo, ServiceError> {
@@ -548,42 +553,26 @@ impl<S: Store, G: Signer, C: Clock, H: GitHub, P: State> Service<S, G, C, H, P> 
         Ok(repo)
     }
 
-    async fn check_replay_hint(&self, credential: Credential<'_>) -> Result<(), ServiceError> {
-        if let Credential::Oidc(token) = credential
-            && let Some(jti) = peek_jti(token)
-            && self.state.jti_seen(&jti).await
-        {
-            return Err(replayed_jti());
-        }
-        Ok(())
-    }
-
-    async fn authenticate(
+    async fn claim_credentials<'a>(
         &self,
-        credential: Credential<'_>,
-        repo: &str,
-    ) -> Result<Proof, ServiceError> {
-        match credential {
+        request: &'a Request,
+    ) -> Result<Authentication<'a>, ServiceError> {
+        match credentials(request)? {
             Credential::Oidc(token) => {
-                let keys = self.github.jwks().await?;
-                verify_oidc(token, &keys, &self.cfg, self.writer.now())
+                let keys = self.github.jwks()?;
+                let proof = verify_oidc(token, keys, &self.cfg, self.writer.now())?;
+                let (jti, expiry) = proof
+                    .jti
+                    .as_deref()
+                    .zip(proof.expires_at)
+                    .ok_or_else(missing_credentials)?;
+                if !self.state.record_jti(jti, expiry).await {
+                    return Err(replayed_jti());
+                }
+                Ok(Authentication::Oidc(proof))
             }
-            Credential::Device(token) => authorize_device(&self.github, token, repo).await,
+            Credential::Device(token) => Ok(Authentication::Device(token)),
         }
-    }
-
-    async fn record_replay(&self, proof: &Proof) -> Result<(), ServiceError> {
-        if proof.method == Publisher::Oidc {
-            let (jti, expiry) = proof
-                .jti
-                .as_deref()
-                .zip(proof.expires_at)
-                .ok_or_else(missing_credentials)?;
-            if !self.state.record_jti(jti, expiry).await {
-                return Err(replayed_jti());
-            }
-        }
-        Ok(())
     }
 
     fn lock(&self) -> Result<Gate<'_>, ServiceError> {
@@ -643,6 +632,20 @@ struct Empty {}
 enum Credential<'a> {
     Oidc(&'a str),
     Device(&'a str),
+}
+
+enum Authentication<'a> {
+    Oidc(Proof),
+    Device(&'a str),
+}
+
+impl Authentication<'_> {
+    async fn authorize(self, github: &impl GitHub, repo: &str) -> Result<Proof, ServiceError> {
+        match self {
+            Self::Oidc(proof) => Ok(proof),
+            Self::Device(token) => authorize_device(github, token, repo).await,
+        }
+    }
 }
 
 fn credentials(request: &Request) -> Result<Credential<'_>, ServiceError> {

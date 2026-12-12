@@ -35,11 +35,14 @@ use test_support::{
 
 #[derive(Clone)]
 struct Github {
+    oidc_keys: Rc<Jwks>,
     repo: Rc<RefCell<GhRepo>>,
     archive: Rc<RefCell<Vec<u8>>>,
     calls: Rc<Cell<u64>>,
     comparison: Rc<Cell<CompareStatus>>,
     repo_error: Rc<Cell<bool>>,
+    missing_tag: Rc<Cell<bool>>,
+    yield_repo: Rc<Cell<bool>>,
 }
 
 impl Github {
@@ -49,9 +52,8 @@ impl Github {
 }
 
 impl GitHub for Github {
-    async fn jwks(&self) -> Result<Jwks, ServiceError> {
-        self.count();
-        Ok(test_support::jwks())
+    fn jwks(&self) -> Result<&Jwks, ServiceError> {
+        Ok(&self.oidc_keys)
     }
     async fn token_app_matches(&self, token: &str) -> bool {
         self.count();
@@ -59,6 +61,18 @@ impl GitHub for Github {
     }
     async fn repo(&self, token: Option<&str>, repo: &str) -> Result<GhRepo, ServiceError> {
         self.count();
+        if self.yield_repo.replace(false) {
+            let mut yielded = false;
+            std::future::poll_fn(|cx| {
+                if std::mem::replace(&mut yielded, true) {
+                    std::task::Poll::Ready(())
+                } else {
+                    cx.waker().wake_by_ref();
+                    std::task::Poll::Pending
+                }
+            })
+            .await;
+        }
         assert_eq!(repo, "team/repo");
         assert!(token.is_none_or(|value| value == "device-token"));
         if self.repo_error.get() {
@@ -81,6 +95,13 @@ impl GitHub for Github {
     }
     async fn resolve_tag(&self, _: &str, _: &str) -> Result<String, ServiceError> {
         self.count();
+        if self.missing_tag.get() {
+            return Err(ServiceError::new(
+                "tag_not_found",
+                traits::Status::NotFound,
+                "tag not found",
+            ));
+        }
         Ok(COMMIT.into())
     }
     async fn compare(&self, _: &str, _: &str, _: &str) -> Result<CompareStatus, ServiceError> {
@@ -109,11 +130,14 @@ impl Fixture {
     async fn new(mut cfg: ServiceConfig) -> Self {
         let clock = TestClock::default();
         let github = Github {
+            oidc_keys: Rc::new(test_support::jwks()),
             repo: Rc::new(RefCell::new(FakeGitHub::default().repo)),
             archive: Rc::new(RefCell::new(Vec::new())),
             calls: Rc::new(Cell::new(0)),
             comparison: Rc::new(Cell::new(CompareStatus::Behind)),
             repo_error: Rc::new(Cell::new(false)),
+            missing_tag: Rc::new(Cell::new(false)),
+            yield_repo: Rc::new(Cell::new(false)),
         };
         let store = MemoryStore::default();
         let (keys, signer, root) = keys_fixture();
@@ -569,6 +593,195 @@ fn rejects_replay_before_github_without_spending_publish_quota() {
 }
 
 #[test]
+fn concurrent_uses_of_one_oidc_token_make_only_one_set_of_github_calls() {
+    block_on(async {
+        use std::{
+            future::Future,
+            task::{Context, Waker},
+        };
+
+        let f = Fixture::new(ServiceConfig::default()).await;
+        let token = f.token("in-flight", "v1.0.0", None);
+        f.github.yield_repo.set(true);
+        let mut first = std::pin::pin!(f.publish("v1.0.0", Some(&token)));
+        assert!(
+            first
+                .as_mut()
+                .poll(&mut Context::from_waker(Waker::noop()))
+                .is_pending()
+        );
+        let calls = f.github.calls.get();
+        let second = f.publish("v1.0.0", Some(&token)).await;
+        assert_eq!(status(second, 409)["error"]["kind"], "replayed_jti");
+        assert_eq!(f.github.calls.get(), calls);
+        status(first.await, 201);
+        assert_eq!(f.github.calls.get(), 4);
+    });
+}
+
+#[test]
+fn a_token_used_for_a_missing_tag_cannot_be_retried() {
+    block_on(async {
+        let f = Fixture::new(ServiceConfig::default()).await;
+        let token = f.token("missing", "v1.0.0", None);
+        f.github.missing_tag.set(true);
+        assert_eq!(
+            status(f.publish("v1.0.0", Some(&token)).await, 404)["error"]["kind"],
+            "tag_not_found"
+        );
+        let before = f.github.calls.get();
+        f.github.missing_tag.set(false);
+        assert_eq!(
+            status(f.publish("v1.0.0", Some(&token)).await, 409)["error"]["kind"],
+            "replayed_jti"
+        );
+        assert_eq!(f.github.calls.get(), before);
+    });
+}
+
+#[test]
+fn replayed_yank_does_not_call_github() {
+    block_on(async {
+        let f = Fixture::new(ServiceConfig::default()).await;
+        status(f.publish("v1.0.0", None).await, 201);
+        let token = f.token("yank", "v1.0.0", None);
+        let yank = || {
+            request(
+                "/v1/yank",
+                json!({"key":PACKAGE,"version":"1.0.0"}),
+                Some(&token),
+            )
+        };
+        status(f.service.handle(yank()).await, 200);
+        let before = f.github.calls.get();
+        assert_eq!(
+            status(f.service.handle(yank()).await, 409)["error"]["kind"],
+            "replayed_jti"
+        );
+        assert_eq!(f.github.calls.get(), before);
+    });
+}
+
+#[test]
+fn rejecting_the_last_hold_clears_the_pin_created_for_that_package() {
+    block_on(async {
+        let f = Fixture::new(ServiceConfig::default()).await;
+        f.manifest("1.0.0", true);
+        let token = f.token("first-hold", "v1.0.0", None);
+        let first = status(f.publish("v1.0.0", Some(&token)).await, 202);
+        f.manifest("1.0.1", true);
+        let token = f.token("second-hold", "v1.0.1", None);
+        let second = status(f.publish("v1.0.1", Some(&token)).await, 202);
+        status(
+            f.operator(
+                "reject-hold",
+                "reject-first",
+                json!({"id":first["id"]}),
+                &[0],
+            )
+            .await,
+            200,
+        );
+        f.manifest("1.0.2", false);
+        let other = "Team/Repo/.github/workflows/other.yml@refs/heads/main";
+        let token = f.token("pin-still-set", "v1.0.2", Some(other));
+        assert_eq!(
+            status(f.publish("v1.0.2", Some(&token)).await, 403)["error"]["kind"],
+            "workflow_mismatch"
+        );
+        status(
+            f.operator(
+                "reject-hold",
+                "reject-last",
+                json!({"id":second["id"]}),
+                &[0],
+            )
+            .await,
+            200,
+        );
+        let token = f.token("pin-cleared", "v1.0.2", Some(other));
+        status(f.publish("v1.0.2", Some(&token)).await, 201);
+    });
+}
+
+#[test]
+fn expired_hold_clears_its_pin_when_no_package_exists() {
+    block_on(async {
+        let f = Fixture::new(ServiceConfig {
+            hold_max_age_days: 0,
+            ..Default::default()
+        })
+        .await;
+        f.manifest("1.0.0", true);
+        let token = f.token("expired-hold", "v1.0.0", None);
+        let held = status(f.publish("v1.0.0", Some(&token)).await, 202);
+        f.clock
+            .set(held["release_at"].as_str().unwrap().parse().unwrap());
+        f.github.comparison.set(CompareStatus::Ahead);
+        assert!(f.service.release_due_holds().await.unwrap()[0].1.is_err());
+        f.github.comparison.set(CompareStatus::Behind);
+        f.manifest("1.0.1", false);
+        let token = f.token(
+            "after-expiry",
+            "v1.0.1",
+            Some("Team/Repo/.github/workflows/other.yml@refs/heads/main"),
+        );
+        status(f.publish("v1.0.1", Some(&token)).await, 201);
+    });
+}
+
+#[test]
+fn hold_release_refuses_a_different_workflow_pinned_while_pending() {
+    block_on(async {
+        let f = Fixture::new(ServiceConfig::default()).await;
+        f.manifest("1.0.0", true);
+        let token = f.token("held", "v1.0.0", None);
+        let held = status(f.publish("v1.0.0", Some(&token)).await, 202);
+        status(
+            f.operator("clear-pin", "clear-held", json!({"key":PACKAGE}), &[0])
+                .await,
+            200,
+        );
+        f.manifest("1.0.1", false);
+        let token = f.token(
+            "changed-pin",
+            "v1.0.1",
+            Some("Team/Repo/.github/workflows/other.yml@refs/heads/main"),
+        );
+        status(f.publish("v1.0.1", Some(&token)).await, 201);
+        f.clock
+            .set(held["release_at"].as_str().unwrap().parse().unwrap());
+        let outcomes = f.service.release_due_holds().await.unwrap();
+        assert_eq!(
+            outcomes[0].1.as_ref().unwrap_err().kind,
+            "workflow_mismatch"
+        );
+        assert_eq!(f.package().await.versions.len(), 1);
+    });
+}
+
+#[test]
+fn a_duplicate_hold_does_not_create_a_pin() {
+    block_on(async {
+        let f = Fixture::new(ServiceConfig::default()).await;
+        f.manifest("1.0.0", true);
+        status(f.publish("v1.0.0", None).await, 202);
+        let rejected = f.token("duplicate-hold", "v1.0.0", None);
+        assert_eq!(
+            status(f.publish("v1.0.0", Some(&rejected)).await, 409)["error"]["kind"],
+            "hold_already_exists"
+        );
+        f.manifest("1.0.1", false);
+        let other = f.token(
+            "other-workflow",
+            "v1.0.1",
+            Some("Team/Repo/.github/workflows/other.yml@refs/heads/main"),
+        );
+        status(f.publish("v1.0.1", Some(&other)).await, 201);
+    });
+}
+
+#[test]
 fn rejected_publish_refunds_both_daily_counters() {
     block_on(async {
         let f = Fixture::new(ServiceConfig {
@@ -579,6 +792,23 @@ fn rejected_publish_refunds_both_daily_counters() {
         .await;
         status(f.publish("v2.0.0", None).await, 422);
         status(f.publish("v1.0.0", None).await, 201);
+    });
+}
+
+#[test]
+fn refuses_to_create_a_hold_that_cannot_fit_the_publish_allowance() {
+    block_on(async {
+        let f = Fixture::new(ServiceConfig {
+            max_package_file_bytes: 8 * 1024 + 256,
+            ..ServiceConfig::default()
+        })
+        .await;
+        f.manifest("1.0.0", true);
+        let reply = f.publish("v1.0.0", None).await;
+        assert_eq!(
+            status(reply, 422)["error"]["kind"],
+            "package_file_too_large"
+        );
     });
 }
 
@@ -605,7 +835,16 @@ fn clear_pin_permits_another_oidc_workflow_and_device_does_not_create_a_pin() {
                 .await,
             200,
         );
-        status(f.publish("v1.0.2", Some(&different)).await, 201);
+        assert_eq!(
+            status(f.publish("v1.0.2", Some(&different)).await, 409)["error"]["kind"],
+            "replayed_jti"
+        );
+        let after_clear = f.token(
+            "after-clear",
+            "v1.0.2",
+            Some("Team/Repo/.github/workflows/other.yml@refs/heads/main"),
+        );
+        status(f.publish("v1.0.2", Some(&after_clear)).await, 201);
     });
 }
 

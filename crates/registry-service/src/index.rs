@@ -31,6 +31,7 @@ type Object = (Vec<u8>, Etag);
 const CONSISTENCY_UNCHECKED: u8 = 0;
 const CONSISTENCY_VALID: u8 = 1;
 const CONSISTENCY_INVALID: u8 = 2;
+const TAKEDOWN_HEADROOM_BYTES: usize = 8 * 1024;
 
 /// The adapter keeps one writer for the index. Public files use conditional
 /// writes, and meta is the last write of every successful update.
@@ -128,6 +129,23 @@ impl<S: Store, G: Signer, C: Clock> IndexWriter<S, G, C> {
             .await
     }
 
+    pub(crate) async fn check_publish_capacity(
+        &self,
+        verified: &Verified,
+        proof: &Proof,
+    ) -> Result<(), ServiceError> {
+        let _guard = self.begin_write()?;
+        let head = self.head_for_write().await?;
+        self.prepare_package_write(
+            &head.snapshot,
+            &verified.key,
+            Event::Publish(verified, proof),
+            self.now(),
+        )
+        .await?;
+        Ok(())
+    }
+
     pub async fn yank(
         &self,
         key: &PackageKey,
@@ -206,43 +224,11 @@ impl<S: Store, G: Signer, C: Clock> IndexWriter<S, G, C> {
 
     async fn change(&self, key: &PackageKey, event: Event<'_>) -> Result<(), ServiceError> {
         let _guard = self.begin_write()?;
-        if self.consistency.load(Ordering::Acquire) == CONSISTENCY_UNCHECKED {
-            self.inspect_consistency().await?;
-        }
-        let head = self.head().await?;
+        let head = self.head_for_write().await?;
         let now = self.now();
-        let path = package_path(key)?;
-        let old = self.read_indexed(&head.snapshot, &path).await?;
-        let file = old
-            .as_ref()
-            .map(|(bytes, _)| self.parse_package(key, bytes))
-            .transpose()?;
-        let is_redaction = matches!(event, Event::Redact(_));
-        let bytes = event.apply(
-            key,
-            file.as_ref(),
-            old.as_ref().map(|object| object.0.as_slice()),
-            now,
-        )?;
-        if bytes.len() > self.max_package_file_bytes {
-            return Err(ServiceError::new(
-                "package_file_too_large",
-                Status::Unprocessable,
-                "registry package file exceeds its configured byte limit",
-            ));
-        }
-        if is_redaction {
-            check_redaction(
-                &old.as_ref()
-                    .expect("redaction requires an existing package file")
-                    .0,
-                &bytes,
-            )?;
-        }
-        let new_file = parse_package(key, &bytes).map_err(|error| {
-            ServiceError::new("invalid_package_event", Status::Unprocessable, error)
-        })?;
-
+        let (package_write, new_file) = self
+            .prepare_package_write(&head.snapshot, key, event, now)
+            .await?;
         let hint_path = format!("{HINTS}{}.json", key.name);
         let old_hint = self.read_indexed(&head.snapshot, &hint_path).await?;
         let mut candidates = if let Some((bytes, _)) = &old_hint {
@@ -261,13 +247,67 @@ impl<S: Store, G: Signer, C: Clock> IndexWriter<S, G, C> {
         }).to_string().into_bytes();
         self.apply(
             head,
-            vec![
-                Write::new(path, old, bytes),
-                Write::new(hint_path, old_hint, hint),
-            ],
+            vec![package_write, Write::new(hint_path, old_hint, hint)],
             now,
         )
         .await
+    }
+
+    async fn head_for_write(&self) -> Result<Head, ServiceError> {
+        if self.consistency.load(Ordering::Acquire) == CONSISTENCY_UNCHECKED {
+            self.inspect_consistency().await?;
+        }
+        self.head().await
+    }
+
+    async fn prepare_package_write(
+        &self,
+        snapshot: &Snapshot,
+        key: &PackageKey,
+        event: Event<'_>,
+        now: Timestamp,
+    ) -> Result<(Write, PackageFile), ServiceError> {
+        let path = package_path(key)?;
+        let old = self.read_indexed(snapshot, &path).await?;
+        let file = old
+            .as_ref()
+            .map(|(bytes, _)| self.parse_package(key, bytes))
+            .transpose()?;
+        let is_redaction = matches!(event, Event::Redact(_));
+        let limit = match event {
+            Event::Yank(_, _, None) | Event::Delist(_) | Event::Transfer(..) => None,
+            Event::Redact(_) => Some(self.max_package_file_bytes),
+            _ => Some(
+                self.max_package_file_bytes
+                    .saturating_sub(TAKEDOWN_HEADROOM_BYTES),
+            ),
+        };
+        let bytes = event.apply(
+            key,
+            file.as_ref(),
+            old.as_ref().map(|object| object.0.as_slice()),
+            now,
+        )?;
+        if limit.is_some_and(|limit| bytes.len() > limit) {
+            return Err(ServiceError::new(
+                "package_file_too_large",
+                Status::Unprocessable,
+                "registry package file exceeds its configured byte limit",
+            ));
+        }
+        if is_redaction {
+            check_redaction(
+                &old.as_ref()
+                    .expect("redaction requires an existing package file")
+                    .0,
+                &bytes,
+            )?;
+        }
+        let new_file = parse_package(key, &bytes).map_err(|error| {
+            ServiceError::new("invalid_package_event", Status::Unprocessable, error)
+        })?;
+
+        Ok((Write::new(path, old, bytes), new_file))
     }
 
     fn enter(&self) -> Result<Gate<'_>, ServiceError> {

@@ -6,7 +6,8 @@ use serde::Deserialize;
 
 #[allow(async_fn_in_trait)]
 pub trait GitHub {
-    async fn jwks(&self) -> Result<Jwks, ServiceError>;
+    /// Return locally available GitHub OIDC keys. Load and refresh them outside request handling.
+    fn jwks(&self) -> Result<&Jwks, ServiceError>;
     /// Confirm that the registry OAuth app issued the device token. Adapters must never log the token.
     async fn token_app_matches(&self, token: &str) -> bool;
     async fn repo(&self, token: Option<&str>, full_name: &str) -> Result<GhRepo, ServiceError>;

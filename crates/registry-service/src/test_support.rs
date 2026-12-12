@@ -175,6 +175,7 @@ pub fn token_with(kid: &str, claims: &Value) -> String {
 }
 
 pub struct FakeGitHub {
+    pub oidc_keys: Jwks,
     pub repo: GhRepo,
     pub commit: String,
     pub comparison: CompareStatus,
@@ -185,6 +186,7 @@ pub struct FakeGitHub {
 impl Default for FakeGitHub {
     fn default() -> Self {
         Self {
+            oidc_keys: jwks(),
             repo: GhRepo {
                 id: 22,
                 owner_id: 11,
@@ -205,8 +207,8 @@ impl Default for FakeGitHub {
 }
 
 impl GitHub for FakeGitHub {
-    async fn jwks(&self) -> Result<Jwks, ServiceError> {
-        Ok(jwks())
+    fn jwks(&self) -> Result<&Jwks, ServiceError> {
+        Ok(&self.oidc_keys)
     }
 
     async fn token_app_matches(&self, token: &str) -> bool {

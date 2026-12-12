@@ -17,11 +17,14 @@ pub struct Hold {
 pub trait State {
     async fn pinned_workflow(&self, key: &PackageKey) -> Option<String>;
     async fn set_pinned_workflow(&self, key: &PackageKey, workflow: Option<&str>);
+    async fn set_hold_workflow(&self, key: &PackageKey, workflow: &str);
+    /// Clear a pin created by a hold only when this key has no remaining holds.
+    async fn clear_hold_workflow_if_idle(&self, key: &PackageKey);
+    /// Atomically claim a verified token until it expires.
     async fn record_jti(&self, jti: &str, expires_at: Timestamp) -> bool;
-    async fn jti_seen(&self, jti: &str) -> bool;
     async fn put_hold(&self, hold: Hold) -> bool;
     async fn list_due(&self, now: Timestamp) -> Vec<Hold>;
-    async fn remove_hold(&self, id: &str) -> bool;
+    async fn remove_hold(&self, id: &str) -> Option<Hold>;
     async fn has_hold_for_owner(&self, owner: &str) -> bool;
     async fn discard_hold(&self, id: &str, reason: &str);
     async fn hold_failure(&self, id: &str) -> Option<String>;
@@ -45,7 +48,7 @@ pub struct MemoryState<C> {
 
 #[derive(Default)]
 struct Data {
-    pinned: BTreeMap<PackageKey, String>,
+    pinned: BTreeMap<PackageKey, WorkflowPin>,
     jtis: BTreeMap<String, Timestamp>,
     nonces: BTreeMap<String, Timestamp>,
     holds: BTreeMap<String, Hold>,
@@ -56,6 +59,11 @@ struct Data {
 struct Counter {
     start: i64,
     count: u64,
+}
+
+struct WorkflowPin {
+    path: String,
+    provisional: bool,
 }
 
 impl<C> MemoryState<C> {
@@ -74,15 +82,40 @@ impl<C: Clock> State for MemoryState<C> {
             .expect("memory state lock")
             .pinned
             .get(key)
-            .cloned()
+            .map(|pin| pin.path.clone())
     }
 
     async fn set_pinned_workflow(&self, key: &PackageKey, workflow: Option<&str>) {
         let mut inner = self.inner.lock().expect("memory state lock");
         if let Some(workflow) = workflow {
-            inner.pinned.insert(key.clone(), workflow.into());
+            inner.pinned.insert(
+                key.clone(),
+                WorkflowPin {
+                    path: workflow.into(),
+                    provisional: false,
+                },
+            );
         } else {
             inner.pinned.remove(key);
+        }
+    }
+
+    async fn set_hold_workflow(&self, key: &PackageKey, workflow: &str) {
+        let mut data = self.inner.lock().expect("memory state lock");
+        data.pinned
+            .entry(key.clone())
+            .or_insert_with(|| WorkflowPin {
+                path: workflow.into(),
+                provisional: true,
+            });
+    }
+
+    async fn clear_hold_workflow_if_idle(&self, key: &PackageKey) {
+        let mut data = self.inner.lock().expect("memory state lock");
+        if data.pinned.get(key).is_some_and(|pin| pin.provisional)
+            && !data.holds.values().any(|hold| hold.verified.key == *key)
+        {
+            data.pinned.remove(key);
         }
     }
 
@@ -93,15 +126,6 @@ impl<C: Clock> State for MemoryState<C> {
             expires_at,
             self.clock.now(),
         )
-    }
-
-    async fn jti_seen(&self, jti: &str) -> bool {
-        self.inner
-            .lock()
-            .expect("memory state lock")
-            .jtis
-            .get(jti)
-            .is_some_and(|expiry| *expiry > self.clock.now())
     }
 
     async fn put_hold(&self, hold: Hold) -> bool {
@@ -131,13 +155,12 @@ impl<C: Clock> State for MemoryState<C> {
         holds
     }
 
-    async fn remove_hold(&self, id: &str) -> bool {
+    async fn remove_hold(&self, id: &str) -> Option<Hold> {
         self.inner
             .lock()
             .expect("memory state lock")
             .holds
             .remove(id)
-            .is_some()
     }
 
     async fn has_hold_for_owner(&self, owner: &str) -> bool {
@@ -285,14 +308,12 @@ mod tests {
             let state = MemoryState::new(clock.clone());
             let expires_at = now().checked_add_seconds(1).unwrap();
             assert!(state.record_jti("first", expires_at).await);
-            assert!(state.jti_seen("first").await);
             assert!(!state.record_jti("first", expires_at).await);
             assert!(state.record_nonce("first", expires_at).await);
             assert!(!state.record_nonce("first", expires_at).await);
             assert_eq!(state.incr("counter", 1).await, 1);
             assert_eq!(state.incr("counter", 1).await, 2);
             clock.set(expires_at);
-            assert!(!state.jti_seen("first").await);
             assert!(!state.nonce_seen("first").await);
             assert_eq!(state.incr("counter", 1).await, 1);
             let next = expires_at.checked_add_seconds(1).unwrap();

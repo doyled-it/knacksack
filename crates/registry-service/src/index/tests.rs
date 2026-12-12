@@ -246,7 +246,7 @@ fn open_checks_consistency_and_enforces_a_configured_package_cap() {
         let store = MemoryStore::default();
         store.put(KEYS, &keys, Expect::Absent).await.unwrap();
         let cfg = crate::config::ServiceConfig {
-            max_package_file_bytes: 1_000,
+            max_package_file_bytes: 8_192 + 1_000,
             ..Default::default()
         };
         let writer = IndexWriter::open(store, online, TestClock::default(), &cfg).await;
@@ -296,6 +296,51 @@ fn open_checks_consistency_and_enforces_a_configured_package_cap() {
             writer.store().get("v1/p/team/demo.jsonl").await.unwrap().0,
             old
         );
+    });
+}
+
+#[test]
+fn reserves_headroom_for_owner_appends_and_exempts_operator_takedowns() {
+    block_on(async {
+        let (keys, online, _) = keys_fixture();
+        let store = MemoryStore::default();
+        store.put(KEYS, &keys, Expect::Absent).await.unwrap();
+        let cap = 9_000;
+        let cfg = crate::config::ServiceConfig {
+            max_package_file_bytes: cap,
+            ..Default::default()
+        };
+        let writer = IndexWriter::open(store, online, TestClock::default(), &cfg).await;
+        let (mut verified, proof) = sample_publish();
+        writer.publish(&verified, &proof).await.unwrap();
+        let reason = "a".repeat(500);
+        let path = "v1/p/team/demo.jsonl";
+        while writer.store().get(path).await.unwrap().0.len() < cap - 400 {
+            writer.delist(&verified.key, &reason).await.unwrap();
+        }
+        let version = verified.record.version.clone();
+        for result in [
+            writer.yank(&verified.key, &version, "owner", &proof).await,
+            writer.unyank(&verified.key, &version, &proof).await,
+        ] {
+            assert_eq!(result.unwrap_err().kind, "package_file_too_large");
+        }
+        verified.record.version = "2.0.0".parse().unwrap();
+        assert_eq!(
+            writer.publish(&verified, &proof).await.unwrap_err().kind,
+            "package_file_too_large"
+        );
+        writer
+            .malware_yank(&verified.key, &version, &reason)
+            .await
+            .unwrap();
+        writer.delist(&verified.key, &reason).await.unwrap();
+        writer
+            .transfer(&verified.key, 33, 44, &reason)
+            .await
+            .unwrap();
+        assert!(writer.store().get(path).await.unwrap().0.len() > cap);
+        writer.check_consistency().await.unwrap();
     });
 }
 
@@ -373,7 +418,7 @@ fn redaction_preserves_order_identity_fields_and_all_non_text_event_data() {
                 .collect::<Vec<_>>()
                 .join("\n")
         };
-        for change in 0..8 {
+        for change in 0..10 {
             let mut modified = lines.clone();
             match change {
                 0 => {
@@ -391,7 +436,9 @@ fn redaction_preserves_order_identity_fields_and_all_non_text_event_data() {
                 4 => modified[0]["created_at"] = json!("2020-01-01T00:00:00Z"),
                 5 => modified[1]["tag"] = json!("different"),
                 6 => modified.swap(2, 3),
-                _ => modified[1]["checks"]["manifest_valid"] = json!(false),
+                7 => modified[1]["checks"]["manifest_valid"] = json!(false),
+                8 => modified[2]["kind"] = json!("yank"),
+                _ => modified[2]["at"] = json!("2020-01-02T00:00:00Z"),
             }
             assert_eq!(
                 writer

@@ -133,19 +133,6 @@ fn decode_json<T: DeserializeOwned>(segment: &str) -> Option<T> {
     serde_json::from_slice(&URL_SAFE_NO_PAD.decode(segment).ok()?).ok()
 }
 
-/// Read an unverified replay hint. This can reject a request early but cannot authorize it.
-pub(crate) fn peek_jti(token: &str) -> Option<String> {
-    #[derive(Deserialize)]
-    struct ReplayHint {
-        jti: String,
-    }
-    if token.len() > MAX_TOKEN_BYTES {
-        return None;
-    }
-    let (payload, _) = token.split_once('.')?.1.split_once('.')?;
-    decode_json::<ReplayHint>(payload).map(|claims| claims.jti)
-}
-
 fn rsa_key(key: &Jwk) -> Option<RsaPublicKey> {
     if key.kty != "RSA"
         || key.alg.as_deref().is_some_and(|alg| alg != "RS256")
