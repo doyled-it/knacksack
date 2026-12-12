@@ -1,5 +1,4 @@
 use serde::Deserialize;
-use sha2::{Digest, Sha256};
 
 use super::{RegistryError, Timestamp, check_version, strict};
 use crate::checksum::Checksum;
@@ -12,7 +11,7 @@ pub struct Meta {
     pub expires_at: Timestamp,
     pub cooling_days: u32,
     pub min_client: String,
-    pub root_digest: Checksum,
+    pub snapshot_digest: Checksum,
     pub signature: Signature,
 }
 
@@ -31,8 +30,12 @@ impl Meta {
 
     pub fn signed_message(&self) -> String {
         format!(
-            "knacksack-index-v1\nserial={}\ngenerated_at={}\nexpires_at={}\ncooling_days={}\nroot_digest={}\n",
-            self.serial, self.generated_at, self.expires_at, self.cooling_days, self.root_digest,
+            "knacksack-index-v1\nserial={}\ngenerated_at={}\nexpires_at={}\ncooling_days={}\nsnapshot_digest={}\n",
+            self.serial,
+            self.generated_at,
+            self.expires_at,
+            self.cooling_days,
+            self.snapshot_digest,
         )
     }
 
@@ -61,39 +64,4 @@ impl Meta {
         }
         Ok(())
     }
-}
-
-pub fn root_digest(files: &[(String, Vec<u8>)]) -> Result<Checksum, RegistryError> {
-    let mut ordered: Vec<_> = files.iter().collect();
-    ordered.sort_unstable_by(|(left, _), (right, _)| left.as_bytes().cmp(right.as_bytes()));
-    let mut hasher = Sha256::new();
-    hasher.update(b"knacksack-index-root-v1\0");
-    let mut previous = None;
-    for (path, bytes) in ordered {
-        let relative = path
-            .strip_prefix("v1/p/")
-            .or_else(|| path.strip_prefix("v1/s/"));
-        if relative.is_none_or(|relative| {
-            relative.contains(['\\', '\0', '\n', '\r'])
-                || relative
-                    .split('/')
-                    .any(|part| matches!(part, "" | "." | ".."))
-        }) {
-            return Err(RegistryError::invalid(format!(
-                "invalid registry index path {path:?}: expected a file under v1/p/ or v1/s/"
-            )));
-        }
-        if previous == Some(path) {
-            return Err(RegistryError::invalid(format!(
-                "duplicate registry index path {path:?}"
-            )));
-        }
-        previous = Some(path);
-        hasher.update(path.as_bytes());
-        hasher.update(b"\0");
-        hasher.update(format!("{:x}\n", Sha256::digest(bytes)).as_bytes());
-    }
-    Ok(format!("sha256:{:x}", hasher.finalize())
-        .parse()
-        .expect("SHA-256 formats as a valid checksum"))
 }
