@@ -242,7 +242,7 @@ impl<'a> GitRemote<'a> {
     }
 }
 
-pub(crate) fn normalize_subdir(subdir: &str) -> Result<String, SourceError> {
+pub fn normalize_subdir(subdir: &str) -> Result<String, SourceError> {
     if subdir.contains(['?', '#']) {
         return Err(SourceError::InvalidSubdir);
     }

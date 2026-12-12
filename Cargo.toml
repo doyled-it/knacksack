@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/knacksack"]
+members = ["crates/knacksack", "crates/registry-service"]
 resolver = "3"
 
 [workspace.package]
@@ -10,6 +10,7 @@ license = "AGPL-3.0-or-later"
 repository = "https://github.com/doyled-it/knacksack"
 
 [workspace.dependencies]
+knacksack = { path = "crates/knacksack" }
 anstream = "1"
 anstyle = "1"
 clap = { version = "4", features = ["derive", "wrap_help"] }
