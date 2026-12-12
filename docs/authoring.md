@@ -69,8 +69,9 @@ build copies the URL into both marketplace files as written, so a URL that
 carries credentials is an error in `ks check` and `ks marketplace build`:
 user information on an `https` URL (a token is often the user name) or a
 password on an `ssh` URL. Use `ssh://git@host/...` or a git credential
-helper, and keep credentials out of ks.toml and the generated files. Give
-each entry a unique name, including
+helper, and keep credentials out of ks.toml and the generated files. Only
+user information is checked: a token placed elsewhere in the URL is not
+detected. Give each entry a unique name, including
 among local plugins. The entry's `name` must match the plugin's own name
 in the remote repository. `description` is optional and appears in
 `.claude-plugin/marketplace.json`. List local and remote entries in the
