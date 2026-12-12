@@ -331,7 +331,7 @@ fn rejects_unicode_case_collisions_and_directory_aliases() {
         let error = check_entries(&entries, NamePolicy::Host, Limits::default()).unwrap_err();
         assert_eq!(
             Diagnostic::from(error).headline,
-            format!("package paths {first} and {second} collide by case")
+            format!("package paths {first} and {second} collide by case or Unicode form")
         );
     }
     let scratch = tempfile::tempdir().unwrap();
@@ -367,9 +367,14 @@ fn rejects_canonical_unicode_collisions_with_original_spellings() {
     ] {
         let entries = [file(one, b"a"), file(two, b"b")];
         let error = check_entries(&entries, NamePolicy::Host, Limits::default()).unwrap_err();
+        let diagnostic = Diagnostic::from(error);
         assert_eq!(
-            Diagnostic::from(error).headline,
-            format!("package paths {first} and {second} collide by case")
+            diagnostic.headline,
+            format!("package paths {first} and {second} collide by case or Unicode form")
+        );
+        assert_eq!(
+            diagnostic.causes,
+            ["the names differ only by case or Unicode form"]
         );
     }
 }
@@ -381,7 +386,7 @@ fn all_greek_sigma_spellings_collide() {
         let error = check_entries(&entries, NamePolicy::Host, Limits::default()).unwrap_err();
         assert_eq!(
             Diagnostic::from(error).headline,
-            format!("package paths {one} and {two} collide by case")
+            format!("package paths {one} and {two} collide by case or Unicode form")
         );
     }
 }

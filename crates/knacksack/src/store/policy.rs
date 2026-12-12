@@ -81,8 +81,10 @@ pub fn check_entries(
                     let original = *occupied.get();
                     if prefix != original {
                         return Err(StoreError::new(
-                            format!("package paths {original} and {prefix} collide by case"),
-                            "the names differ only by case",
+                            format!(
+                                "package paths {original} and {prefix} collide by case or Unicode form"
+                            ),
+                            "the names differ only by case or Unicode form",
                             "ask the package author to rename one path and publish a corrected version",
                         ));
                     }
