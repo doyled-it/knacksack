@@ -10,7 +10,7 @@ use std::{
 };
 
 use anstream::AutoStream;
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 
 use crate::{
     ExitCode, Globals,
@@ -23,7 +23,7 @@ use crate::{
         theme::Theme,
     },
     resolve::{
-        lockgen::{LockInput, LockOutput, Mode, catalog_for, resolve_and_lock},
+        lockgen::{LockError, LockInput, LockOutput, Mode, catalog_for, resolve_and_lock},
         registry::NoRegistry,
         warning_diagnostic,
     },
@@ -32,12 +32,38 @@ use crate::{
 };
 
 const CREATE_MANIFEST: &str = "create a ks.toml with a [dependencies] table";
+const DIFF_LIMIT: usize = 5;
+
+enum ResolveError {
+    Input(Diagnostic),
+    Resolution(LockError),
+}
+
+impl From<Diagnostic> for ResolveError {
+    fn from(diagnostic: Diagnostic) -> Self {
+        Self::Input(diagnostic)
+    }
+}
 
 pub(super) fn run(globals: &Globals) -> ExitCode {
     let start = Instant::now();
     let (output, existing, paths) = match resolve(globals) {
         Ok(resolved) => resolved,
-        Err(diagnostic) => return report(globals, diagnostic),
+        Err(ResolveError::Input(diagnostic)) => return report(globals, diagnostic),
+        Err(ResolveError::Resolution(LockError::MarketplaceDrift(changes))) => {
+            let mut diagnostic = stale_lock_diagnostic(globals);
+            diagnostic.causes.extend(
+                changes
+                    .iter()
+                    .flat_map(|change| change.lines())
+                    .take(DIFF_LIMIT),
+            );
+            let fields = Map::from_iter([("marketplace_changes".to_owned(), json!(changes))]);
+            return super::report_with_fields(globals, &diagnostic, None, fields);
+        }
+        Err(ResolveError::Resolution(error)) => {
+            return report(globals, error.diagnostic(globals.verbose > 0));
+        }
     };
     let warnings = render_notices(globals, &output);
     if let Err(diagnostic) = publish(globals, &output, existing.as_ref(), &paths.lock) {
@@ -48,39 +74,57 @@ pub(super) fn run(globals: &Globals) -> ExitCode {
         .count(output.lock.packages.len(), "package")
         .elapsed(start.elapsed());
     let fields = if globals.json {
-        json!({
+        let mut fields = json!({
             "changed": changed,
             "written": changed,
             "packages": package_fields(&output.lock),
             "warnings": warnings,
             "notes": output.notes,
-        })
+        });
+        if !output.marketplaces.is_empty() {
+            fields["marketplaces"] = Value::Array(
+                output
+                    .marketplaces
+                    .iter()
+                    .map(|read| {
+                        json!({
+                            "url": read.url,
+                            "checksum": read.checksum,
+                            "plugins": read.plugins,
+                        })
+                    })
+                    .collect(),
+            );
+        }
+        if !output.marketplace_changes.is_empty() {
+            fields["marketplace_changes"] = json!(output.marketplace_changes);
+        }
+        fields
     } else {
         Value::Null
     };
     super::success(globals, &status, fields)
 }
 
-fn resolve(globals: &Globals) -> Result<(LockOutput, Option<Lock>, ScopePaths), Diagnostic> {
+fn resolve(globals: &Globals) -> Result<(LockOutput, Option<Lock>, ScopePaths), ResolveError> {
     let paths = scope_paths(globals)?;
     let manifest = match fs::read_to_string(&paths.manifest) {
-        Ok(text) => manifest::parse(&text)?,
+        Ok(text) => manifest::parse(&text).map_err(Diagnostic::from)?,
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            return Err(missing_manifest(format!(
-                "no manifest at `{}`",
-                paths.manifest.display()
-            )));
+            return Err(
+                missing_manifest(format!("no manifest at `{}`", paths.manifest.display())).into(),
+            );
         }
-        Err(error) => return Err(read_error(&paths.manifest, error)),
+        Err(error) => return Err(read_error(&paths.manifest, error).into()),
     };
     let existing = match fs::read_to_string(&paths.lock) {
-        Ok(text) => Some(Lock::parse(&text)?),
+        Ok(text) => Some(Lock::parse(&text).map_err(Diagnostic::from)?),
         Err(error) if error.kind() == io::ErrorKind::NotFound => None,
-        Err(error) => return Err(read_error(&paths.lock, error)),
+        Err(error) => return Err(read_error(&paths.lock, error).into()),
     };
     let manifest_dir = paths.manifest.parent().expect("scope paths have a parent");
-    let cache = cache_dir(&StoreEnv::from_process())?;
-    let store = Store::open(&cache)?;
+    let cache = cache_dir(&StoreEnv::from_process()).map_err(Diagnostic::from)?;
+    let store = Store::open(&cache).map_err(Diagnostic::from)?;
     let fetch = FetchOptions::default();
     let catalog = catalog_for(
         &manifest,
@@ -95,14 +139,18 @@ fn resolve(globals: &Globals) -> Result<(LockOutput, Option<Lock>, ScopePaths), 
             manifest: &manifest,
             manifest_dir,
             existing: existing.as_ref(),
-            mode: Mode::PreferLocked,
+            mode: if globals.locked {
+                Mode::CheckLocked
+            } else {
+                Mode::PreferLocked
+            },
         },
         &catalog,
         &cache,
         &store,
         &fetch,
     )
-    .map_err(|error| error.diagnostic(globals.verbose > 0))?;
+    .map_err(ResolveError::Resolution)?;
     Ok((output, existing, paths))
 }
 
@@ -174,14 +222,35 @@ fn publish(
     })
 }
 
-fn stale_lock(globals: &Globals, existing: Option<&Lock>, new: &Lock) -> Diagnostic {
+fn stale_lock_diagnostic(globals: &Globals) -> Diagnostic {
     let help = if globals.global {
         "run `ks lock -g`"
     } else {
         "run `ks lock`"
     };
-    let mut diagnostic =
-        Diagnostic::new("ks.lock is out of date", ExitCode::LockedWouldChange).help(help);
+    Diagnostic::new("ks.lock is out of date", ExitCode::LockedWouldChange).help(help)
+}
+
+fn stale_lock(globals: &Globals, existing: Option<&Lock>, new: &Lock) -> Diagnostic {
+    let mut diagnostic = stale_lock_diagnostic(globals);
+    let mut marketplaces = BTreeMap::new();
+    for entry in existing.into_iter().flat_map(|lock| &lock.marketplaces) {
+        marketplaces.insert(&entry.url, (Some(&entry.checksum), None));
+    }
+    for entry in &new.marketplaces {
+        marketplaces.entry(&entry.url).or_default().1 = Some(&entry.checksum);
+    }
+    let marketplace_differences =
+        marketplaces
+            .into_iter()
+            .filter_map(|(url, (old, new))| match (old, new) {
+                (None, Some(_)) => Some(format!("added marketplace {url}")),
+                (Some(_), None) => Some(format!("removed marketplace {url}")),
+                (Some(old), Some(new)) if old != new => {
+                    Some(format!("changed marketplace checksum for {url}"))
+                }
+                _ => None,
+            });
     let mut packages = BTreeMap::new();
     for package in existing.into_iter().flat_map(|lock| &lock.packages) {
         packages.insert((&package.name, &package.source), (Some(package), None));
@@ -218,7 +287,9 @@ fn stale_lock(globals: &Globals, existing: Option<&Lock>, new: &Lock) -> Diagnos
         };
         Some(change)
     });
-    diagnostic.causes.extend(differences.take(5));
+    diagnostic
+        .causes
+        .extend(marketplace_differences.chain(differences).take(DIFF_LIMIT));
     if diagnostic.causes.is_empty() {
         diagnostic.causes.push(if existing.is_none() {
             "ks.lock does not exist".into()

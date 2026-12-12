@@ -25,6 +25,18 @@ name in the root manifest's `[marketplaces]` table, and the built-in
 `claude-plugins-official` itself. When resolution uses that entry, `ks lock`
 reports that the root entry shadows the built-in one.
 
+A string in `[marketplaces]` identifies a Git repository. Use an inline
+table for an HTTPS marketplace manifest. Each plugin in the manifest must
+have its own public HTTPS Git source.
+
+```toml
+[marketplaces]
+tools = { url = "https://example.org/catalog/marketplace.json" }
+
+[dependencies]
+example = { marketplace = "tools" }
+```
+
 Registry name lookup will be available with registry support in `ks search`.
 Until then, give a bare dependency in your root manifest an explicit source,
 such as `git`, `marketplace`, or `path`.
@@ -82,6 +94,18 @@ lock that satisfies the manifest can be checked offline while the path
 package checksums still match. A changed path checksum triggers resolution
 so changes to that package's dependencies reach the lock. Path checksums
 exclude the package's top-level `ks.lock` and `.git` entries.
+
+For an HTTPS marketplace, the lock records the checksum of the manifest.
+A cached body that matches the lock can be checked offline. If the current
+cache entry is missing or has a different checksum, Knacksack fetches the URL.
+When the fetched checksum changes, `ks lock --locked` exits 4 and
+`ks lock` resolves against the new manifest. Both report changes to plugin
+names and sources when the previous locked body is available. The first lock
+for a marketplace reports the URL, checksum, and plugin count.
+
+Applications embedding the library can prime the cache for an offline locked
+read with `https_marketplace::prime_cache`. The bytes must match the checksum
+in an existing lock record.
 
 Windows cannot observe the executable bit on files in a path package. A path
 package with executable files has a different checksum on Windows than on

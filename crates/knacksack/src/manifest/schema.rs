@@ -14,7 +14,7 @@ pub struct Manifest {
     /// Read from project and global manifests only. The resolver ignores this
     /// table in a package folder's `ks.toml` so dependencies cannot add trusted marketplaces.
     #[serde(default)]
-    pub marketplaces: BTreeMap<String, String>,
+    pub marketplaces: BTreeMap<String, MarketplaceLocation>,
     #[serde(default)]
     pub dependencies: BTreeMap<String, Dependency>,
     pub agents: Option<Vec<Agent>>,
@@ -22,6 +22,43 @@ pub struct Manifest {
     pub hooks: BTreeMap<String, Powers>,
     #[serde(default)]
     pub mcp: BTreeMap<String, Powers>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum MarketplaceLocation {
+    Git(String),
+    Url(String),
+}
+
+impl<'de> Deserialize<'de> for MarketplaceLocation {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct LocationVisitor;
+
+        impl<'de> de::Visitor<'de> for LocationVisitor {
+            type Value = MarketplaceLocation;
+
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("a Git URL string or a table with one `url` key")
+            }
+
+            fn visit_str<E: de::Error>(self, git: &str) -> Result<Self::Value, E> {
+                Ok(MarketplaceLocation::Git(git.to_owned()))
+            }
+
+            fn visit_map<A: de::MapAccess<'de>>(self, map: A) -> Result<Self::Value, A::Error> {
+                #[derive(Deserialize)]
+                #[serde(deny_unknown_fields)]
+                struct Url {
+                    url: String,
+                }
+
+                Url::deserialize(de::value::MapAccessDeserializer::new(map))
+                    .map(|entry| MarketplaceLocation::Url(entry.url))
+            }
+        }
+
+        deserializer.deserialize_any(LocationVisitor)
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq)]

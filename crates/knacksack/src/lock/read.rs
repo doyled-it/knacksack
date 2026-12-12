@@ -5,9 +5,10 @@ use std::{collections::BTreeSet, fmt};
 use serde::{Deserialize, Deserializer, de};
 use toml::de::{DeTable, ValueDeserializer};
 
-use super::{DepRef, Lock, LockedPackage, VERSION};
+use super::{DepRef, Lock, LockedMarketplace, LockedPackage, VERSION};
 use crate::{
     ExitCode,
+    https_marketplace::MarketplaceUrl,
     names::validate_package_name,
     output::diagnostic::Diagnostic,
     registry::{PackageKey, github_source_owner},
@@ -79,6 +80,8 @@ impl From<LockError> for Diagnostic {
 #[serde(deny_unknown_fields)]
 struct LockFile {
     version: u32,
+    #[serde(default, rename = "marketplace")]
+    marketplaces: Vec<LockedMarketplace>,
     #[serde(default, rename = "package")]
     packages: Vec<LockedPackage>,
 }
@@ -107,9 +110,16 @@ impl Lock {
             return Err(LockError::NewerVersion(version));
         }
 
-        let LockFile { version, packages } =
-            LockFile::deserialize(toml::de::Deserializer::from(table)).map_err(toml_error)?;
-        let mut lock = Self { version, packages };
+        let LockFile {
+            version,
+            marketplaces,
+            packages,
+        } = LockFile::deserialize(toml::de::Deserializer::from(table)).map_err(toml_error)?;
+        let mut lock = Self {
+            version,
+            marketplaces,
+            packages,
+        };
         lock.validate()?;
         if lock.version < VERSION {
             migrate(&mut lock);
@@ -118,6 +128,22 @@ impl Lock {
     }
 
     fn validate(&self) -> Result<(), LockError> {
+        let mut urls = BTreeSet::new();
+        for entry in &self.marketplaces {
+            let url = MarketplaceUrl::parse(&entry.url)
+                .map_err(|_| LockError::Invalid("invalid marketplace URL".into()))?;
+            if url.key() != entry.url {
+                return Err(LockError::Invalid(
+                    "marketplace URL must use its canonical form".into(),
+                ));
+            }
+            if !urls.insert(&entry.url) {
+                return Err(LockError::Invalid(format!(
+                    "duplicate marketplace URL {:?}",
+                    entry.url
+                )));
+            }
+        }
         let mut seen = BTreeSet::new();
         for pkg in &self.packages {
             if !validate_package_name(&pkg.name) {

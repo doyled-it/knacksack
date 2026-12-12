@@ -262,6 +262,7 @@ fn lock_drift_preserves_the_cached_manifest_and_etag() {
         url: key,
         expected,
         actual,
+        ..
     } = &error
     else {
         panic!("{error}");
@@ -274,10 +275,7 @@ fn lock_drift_preserves_the_cached_manifest_and_etag() {
         diagnostic.headline,
         "marketplace content changed since it was locked"
     );
-    assert_eq!(
-        diagnostic.help,
-        ["run `ks update <marketplace>` to accept the new content"]
-    );
+    assert_eq!(diagnostic.help, ["run `ks lock` to accept the new content"]);
     assert_eq!(fs::read(&file).unwrap(), b"{}");
     assert_eq!(fs::read(file.with_file_name("meta.json")).unwrap(), meta);
     assert_eq!(*reader.transport.calls.borrow(), [None, None]);
@@ -554,15 +552,17 @@ fn resolves_relative_and_query_redirects() {
 
 #[test]
 fn redirect_hops_share_one_deadline() {
-    let client = UreqTransport::for_test(Duration::from_millis(300));
+    // Each hop sleeps 60 percent of the deadline: the first must finish inside it and the
+    // second must cross it, each with a margin of 800 ms for a loaded runner.
+    let client = UreqTransport::for_test(Duration::from_millis(2000));
     let url = MarketplaceUrl::parse("https://example.org/m.json").unwrap();
     let started = Instant::now();
     let mut calls = 0;
     let error = client
         .exchange(&url, None, |_, _, timeout| {
             calls += 1;
-            assert!(timeout <= Duration::from_millis(300));
-            thread::sleep(Duration::from_millis(180));
+            assert!(timeout <= Duration::from_millis(2000));
+            thread::sleep(Duration::from_millis(1200));
             Ok(ureq::http::Response::builder()
                 .status(302)
                 .header("location", "/next")
@@ -571,7 +571,7 @@ fn redirect_hops_share_one_deadline() {
         })
         .unwrap_err();
     assert_eq!(calls, 2);
-    assert!(started.elapsed() < Duration::from_secs(2));
+    assert!(started.elapsed() < Duration::from_secs(6));
     assert!(error.to_string().contains("timed out"), "{error}");
 }
 
