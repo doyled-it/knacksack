@@ -2,7 +2,7 @@
 
 # ks.lock format
 
-**DRAFT.** The `source` string, `via` locator, and `checksum` are provisional until the resolver (#12) and registry index (#22) agree on them.
+The `source` string, `via` locator, and `checksum` match the [registry index](registry-index.md), which fixes how a registry record maps to a lock entry.
 
 `ks.lock` records resolved packages in TOML. The generated file begins with two comment lines, a blank line, and the integer format version.
 
@@ -22,7 +22,7 @@ Each `[[package]]` has the following fields in this order.
 | `name` | String | Package name of 1 to 64 bytes matching `[a-z0-9][a-z0-9._-]*`. Dependency names follow the same rule. |
 | `version` | Optional string | Resolved semantic version. Untagged sources may omit it. |
 | `source` | String | Canonical package source, such as `git+https://github.com/team/repo?subdir=package` or `path+packages/local`. Together with `name`, this identifies the package. |
-| `via` | Optional string | Registry locator of the form `registry:<owner>/<name>`. The underlying source supplies the package identity. |
+| `via` | Optional string | Registry locator of the form `registry:<owner>/<name>`, in lowercase. The package `name` must equal the locator's name, the package source must be a `github.com` Git source (version 1 registries are GitHub only), and the locator's owner must equal the source repository's owner. The underlying source supplies the package identity. |
 | `commit` | String for Git sources | Resolved commit in exactly 40 lowercase hex digits. Required for `git+...` sources and omitted for `path+...` sources. |
 | `checksum` | String | Package tree checksum, written as `sha256:` followed by 64 lowercase hex digits. |
 | `dependencies` | Array of strings | Resolved dependency identities. Each entry is the dependency name, one space, and the canonical source string. |

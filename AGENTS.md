@@ -25,6 +25,7 @@ cargo test --workspace --locked
 - Sort only generated manifest fields. Keep the relative order of unmanaged JSON keys, including keys inside their values.
 - Report check paths relative to the checked folder. Run the shared plugin checks for marketplace entries and let the build comparison cover generated metadata. Default to both agent targets and apply each declared target list as a restriction.
 - Keep contextual scaffolds under the rollback guard until any marketplace manifest update succeeds. Serialize marketplace scaffold edits with an advisory lock on `.ks-new.lock`. Refresh generated catalogs only through `ks marketplace build`.
+- `src/registry/`: registry index types and offline parser (`PackageKey`, `PackageFile`, `Meta`, `ShortNameHint`, record verification). No network. Parse with the strict line reader; reject duplicate JSON keys. Signature verification and fetching belong to the client issue.
 - `src/output/`: `colour`, `width`, `theme`, `status`, `diagnostic`, `json`. Every line a person or script sees goes through here.
 - `src/manifest/`: ks.toml parse, validate and format-preserving edits (`ManifestDoc`, uses toml_edit). `src/lock/`: ks.lock types, hand-written deterministic writer, reader with version refusal and migration, approvals. `src/checksum.rs`: the package checksum. `src/source.rs`: canonical source identity. `src/scope.rs`: project and global paths (`KNACKSACK_CONFIG_DIR` overrides the global folder; tests set it and never touch a real home).
 - `src/commands/self_update.rs` runs the binary updater. Its `release` and `install` modules handle release assets, checksum verification, and staged replacement.
@@ -50,7 +51,7 @@ cargo test --workspace --locked
 
 ## Formats and checksum
 
-- The checksum byte layout is public: `docs/checksum.md` (with test vectors, also run by `docs/checksum-reference.py` in CI on Linux). Any change to the bytes needs a new domain tag version and new vectors. The lock format is in `docs/lock.md`. Both are DRAFT until the registry index (#22) and resolver (#12) agree on the source string and checksum fields.
+- The checksum byte layout is public: `docs/checksum.md` (with test vectors, also run by `docs/checksum-reference.py` in CI on Linux). Any change to the bytes needs a new domain tag version and new vectors. The lock format is in `docs/lock.md`. The registry index format is in `docs/registry-index.md`; it agrees the source string, `via` locator and checksum fields, so neither format is draft. A change to the index format needs a new `v` and path.
 - The lock records requested agent targets, never what is present on a machine. Package-folder `ks.toml` files declare dependencies but get no lock; locks live only at project and global roots.
 - An approval in the lock is kind, id, the exec digest and a digest of the declared powers. An adapter never copies strings from the lock into an agent's config; agent state is re-read from the agent after install.
 - Edits to a user's `ks.toml` go through `ManifestDoc` so comments, order and line endings survive. The lock is always rewritten whole by the deterministic writer.
