@@ -5,6 +5,7 @@ pub mod composite;
 pub mod directory;
 mod explain;
 pub mod git_catalog;
+pub mod lockgen;
 pub mod model;
 pub mod path_catalog;
 pub mod provider;
