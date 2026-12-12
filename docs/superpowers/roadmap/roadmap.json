@@ -512,7 +512,7 @@
       "title": "Ship new, check and marketplace build",
       "detail": "Scaffold skills, plugins and marketplaces; validate; generate both agents' marketplace files from ks.toml",
       "epic": "authoring",
-      "status": "in_progress",
+      "status": "done",
       "depends_on": [
         "manifest-lock"
       ],
@@ -526,28 +526,38 @@
         },
         {
           "gate": "R",
-          "passed": false
+          "passed": true,
+          "evidence": "https://github.com/doyled-it/knacksack/pull/39"
         },
         {
           "gate": "G",
-          "passed": false
+          "passed": true,
+          "evidence": "https://github.com/doyled-it/knacksack/pull/39"
         },
         {
           "gate": "M",
-          "passed": false
+          "passed": true,
+          "evidence": "https://github.com/doyled-it/knacksack/pull/39"
         }
       ],
       "iteration": "Iteration 3",
       "estimate_days": 8,
       "ref": "doyled-it/knacksack#19",
-      "url": "https://github.com/doyled-it/knacksack/issues/19"
+      "url": "https://github.com/doyled-it/knacksack/issues/19",
+      "merge_requests": [
+        {
+          "ref": "doyled-it/knacksack#39",
+          "url": "https://github.com/doyled-it/knacksack/pull/39",
+          "state": "merged"
+        }
+      ]
     },
     {
       "id": "release-commands",
       "title": "Ship version and release",
       "detail": "Version bumps, tags (v1.2.3 and plugin--v1.2.3), GitHub and GitLab releases",
       "epic": "authoring",
-      "status": "to_do",
+      "status": "in_progress",
       "depends_on": [
         "author-kit"
       ],
@@ -886,6 +896,12 @@
       "date": "2026-12-11",
       "title": "Roadmap Version 3: URL marketplaces split out",
       "text": "Root accepted the #11 lead's scope change: #11 ships git marketplaces only, and \"Read marketplaces from HTTPS URLs\" is a new core issue that nothing in v1 depends on. #11 design passed provisionally after a fresh-agent stress test.",
+      "author": "root"
+    },
+    {
+      "date": "2026-12-11",
+      "title": "Authoring kit merged",
+      "text": "PR 39 merged as 6922e4f: ks new, ks check and ks marketplace build. Root tried it in a scratch HOME and sent back two gaps (marketplace checks skipped plugins; ks new ignored the marketplace layout), fixed before merge. The authoring lead moved to #20, then #35.",
       "author": "root"
     }
   ],
