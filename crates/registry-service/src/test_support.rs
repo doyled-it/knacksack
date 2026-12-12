@@ -4,7 +4,10 @@ use std::{
     task::{Context, Waker},
 };
 
-use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+use base64::{
+    Engine,
+    engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
+};
 use knacksack::registry::Timestamp;
 use rsa::{
     Pkcs1v15Sign, RsaPrivateKey,
@@ -33,6 +36,94 @@ pub fn block_on<F: Future>(future: F) -> F::Output {
 
 pub fn now() -> Timestamp {
     "2026-12-11T12:00:00Z".parse().unwrap()
+}
+
+#[derive(Clone)]
+pub struct TestClock(std::rc::Rc<Cell<Timestamp>>);
+
+impl Default for TestClock {
+    fn default() -> Self {
+        Self(std::rc::Rc::new(Cell::new(now())))
+    }
+}
+
+impl crate::traits::Clock for TestClock {
+    fn now(&self) -> Timestamp {
+        self.0.get()
+    }
+}
+
+impl TestClock {
+    pub fn set(&self, time: Timestamp) {
+        self.0.set(time);
+    }
+}
+
+pub fn keys_fixture() -> (
+    Vec<u8>,
+    crate::traits::Ed25519Signer,
+    ed25519_dalek::VerifyingKey,
+) {
+    use crate::traits::{Ed25519Signer, Signer};
+    use knacksack_index::registry::KeysFile;
+    let root = Ed25519Signer::new("test-root", &[1; 32]);
+    let online = Ed25519Signer::new("test-online", &[2; 32]);
+    let mut keys = json!({
+        "v":1, "serial":1, "expires_at":"2027-01-01T00:00:00Z",
+        "keys":[{"key_id":online.key_id(), "public":STANDARD.encode(online.public_key()), "not_before":"2026-01-01T00:00:00Z", "not_after":"2027-01-01T00:00:00Z"}],
+        "signature":{"key_id":root.key_id(),"value":""},
+    });
+    let parsed = KeysFile::parse(&keys.to_string()).unwrap();
+    keys["signature"]["value"] =
+        json!(STANDARD.encode(root.sign(parsed.signed_message().as_bytes())));
+    (
+        keys.to_string().into_bytes(),
+        online,
+        ed25519_dalek::VerifyingKey::from_bytes(&root.public_key()).unwrap(),
+    )
+}
+
+pub fn sample_publish() -> (crate::verify::Verified, crate::auth::Proof) {
+    use crate::{auth::Proof, verify::Verified};
+    use knacksack_index::registry::{PublishChecks, PublishRecord, Publisher};
+    let proof = Proof {
+        owner: "team".into(),
+        owner_id: 11,
+        repo_id: 22,
+        repo: "team/repo".into(),
+        method: Publisher::Device,
+        workflow_ref: None,
+        jti: None,
+        tag_ref: None,
+        sha: None,
+    };
+    let record = PublishRecord {
+        version: "1.0.0".parse().unwrap(),
+        source: "git+https://github.com/team/repo".parse().unwrap(),
+        commit: COMMIT.into(),
+        tag: "v1.0.0".into(),
+        checksum: format!("sha256:{}", "a".repeat(64)).parse().unwrap(),
+        dependencies: Vec::new(),
+        executables: Vec::new(),
+        agents: Vec::new(),
+        description: None,
+        checks: PublishChecks {
+            manifest_valid: true,
+            flagged: Vec::new(),
+        },
+        publisher: proof.method,
+        published_at: now(),
+    };
+    (
+        Verified {
+            key: "team/demo".parse().unwrap(),
+            record,
+            hold: false,
+            flags: Vec::new(),
+            workflow_to_pin: None,
+        },
+        proof,
+    )
 }
 
 fn test_key() -> RsaPrivateKey {

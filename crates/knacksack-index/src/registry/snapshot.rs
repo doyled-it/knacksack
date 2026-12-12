@@ -45,10 +45,7 @@ impl Snapshot {
             check_path(path)?;
             match ordered.entry(path.clone()) {
                 Entry::Vacant(slot) => {
-                    slot.insert(SnapshotFile {
-                        sha256: format!("{:x}", Sha256::digest(bytes)),
-                        len: bytes.len() as u64,
-                    });
+                    slot.insert(SnapshotFile::of(bytes));
                 }
                 Entry::Occupied(_) => {
                     return Err(RegistryError::invalid(format!(
@@ -57,10 +54,26 @@ impl Snapshot {
                 }
             }
         }
-        let text = serde_json::to_string(&Self {
+        Self {
             v: VERSION,
             files: ordered,
-        })?;
+        }
+        .canonical_bytes()
+    }
+
+    /// Refresh one entry while retaining the digests of all other files.
+    pub fn replace_file(&mut self, path: &str, bytes: &[u8]) -> Result<(), RegistryError> {
+        check_path(path)?;
+        self.files.insert(path.to_owned(), SnapshotFile::of(bytes));
+        Ok(())
+    }
+
+    pub fn contains(&self, path: &str) -> bool {
+        self.files.contains_key(path)
+    }
+
+    pub fn canonical_bytes(&self) -> Result<(String, Checksum), RegistryError> {
+        let text = serde_json::to_string(self)?;
         let digest = format!("sha256:{:x}", Sha256::digest(text.as_bytes()))
             .parse()
             .expect("SHA-256 formats as a valid checksum");
@@ -76,6 +89,15 @@ impl Snapshot {
             return Err(RegistryError::SnapshotMismatch { path: path.into() });
         }
         Ok(())
+    }
+}
+
+impl SnapshotFile {
+    fn of(bytes: &[u8]) -> Self {
+        Self {
+            sha256: format!("{:x}", Sha256::digest(bytes)),
+            len: bytes.len() as u64,
+        }
     }
 }
 

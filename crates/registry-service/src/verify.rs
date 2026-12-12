@@ -37,7 +37,7 @@ pub struct PublishState<'a> {
     pub pinned_workflow: Option<&'a str>,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Verified {
     pub key: PackageKey,
     /// Uses verification time until the caller assigns the actual publication time.
