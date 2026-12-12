@@ -1,1 +1,399 @@
-//! Placeholder for the parts module.
+//! Enumerate plugin components and derive the hook and MCP approval IDs.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
+use std::fs::{self, File, Metadata};
+use std::io::{self, Read};
+use std::path::{Path, PathBuf};
+
+use knacksack_index::ApprovalKind;
+use serde_json::{Map, Value};
+
+use super::types::{PartId, Parts};
+use crate::ExitCode;
+use crate::manifest::normalize_plugin_path;
+use crate::output::diagnostic::Diagnostic;
+
+const MAX_JSON_BYTES: u64 = 1024 * 1024;
+pub(super) const MANIFESTS: [&str; 2] = [".claude-plugin/plugin.json", ".codex-plugin/plugin.json"];
+pub(super) const MCP_FILES: [&str; 2] = [".mcp.json", ".codex-mcp.json"];
+const DEFAULT_HOOKS: &str = "hooks/hooks.json";
+
+#[derive(Debug)]
+pub struct PartsError {
+    path: PathBuf,
+    cause: String,
+}
+
+impl PartsError {
+    fn new(path: impl Into<PathBuf>, cause: impl ToString) -> Self {
+        Self {
+            path: path.into(),
+            cause: cause.to_string(),
+        }
+    }
+}
+
+impl fmt::Display for PartsError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "cannot read plugin parts at {}: {}",
+            self.path.display(),
+            self.cause
+        )
+    }
+}
+
+impl std::error::Error for PartsError {}
+
+impl From<PartsError> for Diagnostic {
+    fn from(error: PartsError) -> Self {
+        Self::new(
+            format!("cannot read plugin parts at {}", error.path.display()),
+            ExitCode::Failure,
+        )
+        .cause(error.cause)
+        .help("fix the reported component in the package source, then run `ks lock`")
+    }
+}
+
+/// Read the components declared by either supported plugin layout.
+pub fn parse(dir: &Path) -> Result<Parts, PartsError> {
+    let manifests = read_manifests(dir)?;
+    Ok(Parts {
+        skills: component_names(dir, "skills", true)?,
+        commands: component_names(dir, "commands", false)?,
+        agents: component_names(dir, "agents", false)?,
+        hooks: collect_hooks(dir, &manifests)?.into_keys().collect(),
+        mcp: collect_mcp(dir, &manifests)?,
+    })
+}
+
+/// Read hook IDs and command text in the same order as the parts list.
+pub fn hook_commands(dir: &Path) -> Result<Vec<(PartId, String)>, PartsError> {
+    Ok(collect_hooks(dir, &read_manifests(dir)?)?
+        .into_iter()
+        .collect())
+}
+
+type JsonObject = Map<String, Value>;
+type Manifests = Vec<(&'static str, JsonObject)>;
+
+pub(super) fn read_manifests(dir: &Path) -> Result<Manifests, PartsError> {
+    let meta = dir
+        .symlink_metadata()
+        .map_err(|error| PartsError::new(dir, error))?;
+    reject_link(dir, &meta)?;
+    if !meta.is_dir() {
+        return Err(PartsError::new(dir, "the plugin root must be a directory"));
+    }
+    let mut manifests = Vec::new();
+    for path in MANIFESTS {
+        if let Some(json) = read_json(dir, path)? {
+            manifests.push((path, json));
+        }
+    }
+    Ok(manifests)
+}
+
+fn collect_hooks(
+    dir: &Path,
+    manifests: &Manifests,
+) -> Result<BTreeMap<PartId, String>, PartsError> {
+    let mut result = BTreeMap::new();
+    let mut files = BTreeMap::new();
+    if manifests.is_empty()
+        || manifests
+            .iter()
+            .any(|(_, manifest)| !manifest.contains_key("hooks"))
+    {
+        files.insert(DEFAULT_HOOKS.to_owned(), false);
+    }
+    for (path, manifest) in manifests {
+        match manifest.get("hooks") {
+            None => (),
+            Some(Value::String(relative)) => {
+                files.insert(component_path(&dir.join(path), relative)?, true);
+            }
+            Some(Value::Object(inline)) => {
+                let events = match inline.get("hooks") {
+                    Some(value) => object(&dir.join(path), "hooks.hooks", value)?,
+                    None => inline,
+                };
+                add_hooks(dir, path, events, &mut result)?;
+            }
+            Some(_) => {
+                return Err(PartsError::new(
+                    dir.join(path),
+                    "hooks must be an object or a relative file path",
+                ));
+            }
+        }
+    }
+    for (file, required) in files {
+        let disk = dir.join(&file);
+        if let Some(json) = read_json(dir, &file)? {
+            let events = json
+                .get("hooks")
+                .ok_or_else(|| PartsError::new(&disk, "missing hooks object"))?;
+            add_hooks(dir, &file, object(&disk, "hooks", events)?, &mut result)?;
+        } else if required {
+            return Err(PartsError::new(
+                disk,
+                "the manifest's hooks file is missing",
+            ));
+        }
+    }
+    Ok(result)
+}
+
+fn add_hooks(
+    dir: &Path,
+    file: &str,
+    events: &JsonObject,
+    result: &mut BTreeMap<PartId, String>,
+) -> Result<(), PartsError> {
+    let disk = dir.join(file);
+    for (event, groups) in events {
+        let event = snake_case(event);
+        let groups = groups.as_array().ok_or_else(|| {
+            PartsError::new(
+                &disk,
+                format!("{event} must contain an array of hook groups"),
+            )
+        })?;
+        for (group_index, group) in groups.iter().enumerate() {
+            let hooks = group
+                .get("hooks")
+                .and_then(Value::as_array)
+                .ok_or_else(|| {
+                    PartsError::new(
+                        &disk,
+                        format!("{event} group {group_index} must contain a hooks array"),
+                    )
+                })?;
+            for (hook_index, hook) in hooks.iter().enumerate() {
+                let id = format!("{file}:{event}:{group_index}:{hook_index}");
+                let command = hook
+                    .get("command")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default();
+                let id = PartId {
+                    kind: ApprovalKind::Hook,
+                    id,
+                };
+                if let Some(previous) = result.get(&id) {
+                    if previous == command {
+                        continue;
+                    }
+                    return Err(PartsError::new(
+                        &disk,
+                        format!("conflicting commands for hook ID {:?}", id.id),
+                    ));
+                }
+                result.insert(id, command.to_owned());
+            }
+        }
+    }
+    Ok(())
+}
+
+fn snake_case(event: &str) -> String {
+    let mut result = String::new();
+    let mut previous = None;
+    let mut chars = event.chars().peekable();
+    while let Some(current) = chars.next() {
+        if current.is_ascii_uppercase()
+            && previous.is_some_and(|ch: char| {
+                ch.is_ascii_lowercase()
+                    || ch.is_ascii_digit()
+                    || (ch.is_ascii_uppercase()
+                        && chars.peek().is_some_and(char::is_ascii_lowercase))
+            })
+        {
+            result.push('_');
+        }
+        result.push(current.to_ascii_lowercase());
+        previous = Some(current);
+    }
+    result
+}
+
+fn collect_mcp(dir: &Path, manifests: &Manifests) -> Result<Vec<PartId>, PartsError> {
+    let mut files = BTreeMap::from(MCP_FILES.map(|path| (path.to_owned(), false)));
+    let mut result = BTreeSet::new();
+    for (path, manifest) in manifests {
+        let disk = dir.join(path);
+        match manifest.get("mcpServers") {
+            None => (),
+            Some(Value::String(relative)) => {
+                files.insert(component_path(&disk, relative)?, true);
+            }
+            Some(Value::Object(servers)) => add_mcp(&disk, servers, &mut result)?,
+            Some(_) => {
+                return Err(PartsError::new(
+                    disk,
+                    "mcpServers must be an object or a relative file path",
+                ));
+            }
+        }
+    }
+    for (file, required) in files {
+        let disk = dir.join(&file);
+        match read_json(dir, &file)? {
+            Some(json) => {
+                let servers = match json.get("mcpServers") {
+                    Some(wrapped) => object(&disk, "mcpServers", wrapped)?,
+                    None => &json,
+                };
+                add_mcp(&disk, servers, &mut result)?;
+            }
+            None if required => {
+                return Err(PartsError::new(disk, "the manifest's MCP file is missing"));
+            }
+            None => (),
+        }
+    }
+    Ok(result.into_iter().collect())
+}
+
+fn add_mcp(
+    path: &Path,
+    servers: &JsonObject,
+    result: &mut BTreeSet<PartId>,
+) -> Result<(), PartsError> {
+    for name in servers.keys() {
+        if !valid_server_name(name) {
+            return Err(PartsError::new(
+                path,
+                format!(
+                    "invalid MCP server name {name:?}; expected 1 to 128 ASCII letters, digits, dots, underscores or hyphens"
+                ),
+            ));
+        }
+        result.insert(PartId {
+            kind: ApprovalKind::Mcp,
+            id: name.clone(),
+        });
+    }
+    Ok(())
+}
+
+pub(super) fn valid_server_name(name: &str) -> bool {
+    (1..=128).contains(&name.len())
+        && name
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"._-".contains(&byte))
+}
+
+pub(super) fn component_path(manifest: &Path, relative: &str) -> Result<String, PartsError> {
+    normalize_plugin_path(relative).map_err(|_| PartsError::new(manifest, format!("invalid component path {relative:?}; expected a relative file path inside the plugin")))
+}
+
+pub(super) fn read_json(dir: &Path, relative: &str) -> Result<Option<JsonObject>, PartsError> {
+    let path = dir.join(relative);
+    let Some(meta) = component_metadata(dir, Path::new(relative))? else {
+        return Ok(None);
+    };
+    if !meta.is_file() {
+        return Err(PartsError::new(path, "expected a regular JSON file"));
+    }
+
+    let mut bytes = Vec::new();
+    File::open(&path)
+        .and_then(|file| file.take(MAX_JSON_BYTES + 1).read_to_end(&mut bytes))
+        .map_err(|error| PartsError::new(&path, error))?;
+    if bytes.len() as u64 > MAX_JSON_BYTES {
+        return Err(PartsError::new(
+            path,
+            format!("JSON file exceeds the {MAX_JSON_BYTES} byte limit"),
+        ));
+    }
+    let bytes = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes);
+    serde_json::from_slice(bytes)
+        .map(Some)
+        .map_err(|error| PartsError::new(path, error))
+}
+
+fn object<'a>(path: &Path, field: &str, value: &'a Value) -> Result<&'a JsonObject, PartsError> {
+    value
+        .as_object()
+        .ok_or_else(|| PartsError::new(path, format!("{field} must be a JSON object")))
+}
+
+pub(super) fn component_names(
+    dir: &Path,
+    subdir: &str,
+    skills: bool,
+) -> Result<Vec<String>, PartsError> {
+    let mut names = BTreeSet::new();
+    let path = dir.join(subdir);
+    if !component_metadata(dir, Path::new(subdir))?.is_some_and(|meta| meta.is_dir()) {
+        return Ok(Vec::new());
+    }
+    for entry in fs::read_dir(&path).map_err(|error| PartsError::new(&path, error))? {
+        let entry = entry.map_err(|error| PartsError::new(&path, error))?;
+        let name = entry.file_name().into_string().map_err(|name| {
+            PartsError::new(&path, format!("component name {name:?} must be UTF-8"))
+        })?;
+        let entry_path = Path::new(subdir).join(&name);
+        let Some(meta) = component_metadata(dir, &entry_path)? else {
+            continue;
+        };
+        if skills
+            && meta.is_dir()
+            && component_metadata(dir, &entry_path.join("SKILL.md"))?
+                .is_some_and(|meta| meta.is_file())
+        {
+            names.insert(name);
+        } else if !skills
+            && meta.is_file()
+            && let Some(stem) = name.strip_suffix(".md").filter(|stem| !stem.is_empty())
+        {
+            names.insert(stem.to_owned());
+        }
+    }
+    Ok(names.into_iter().collect())
+}
+
+fn component_metadata(dir: &Path, relative: &Path) -> Result<Option<Metadata>, PartsError> {
+    let mut path = dir.to_owned();
+    let mut result = None;
+    for component in relative.components() {
+        path.push(component);
+        match path.symlink_metadata() {
+            Ok(meta) => {
+                reject_link(&path, &meta)?;
+                result = Some(meta);
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(PartsError::new(path, error)),
+        }
+    }
+    Ok(result)
+}
+
+pub(super) fn is_link(meta: &Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+        meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+    }
+    #[cfg(not(windows))]
+    meta.is_symlink()
+}
+
+fn reject_link(path: &Path, meta: &Metadata) -> Result<(), PartsError> {
+    if is_link(meta) {
+        return Err(PartsError::new(
+            path,
+            "plugin components cannot be symlinks",
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests;
