@@ -382,6 +382,25 @@ fn newer_unavailable_candidate_warns_only_within_the_final_range() {
     assert_eq!(result.warnings, []);
 }
 
+#[test]
+fn unavailable_candidate_from_a_backtracked_parent_does_not_warn() {
+    let (parent, a) = (src("parent"), src("shared"));
+    let catalog = FakeCatalog::default()
+        .package(
+            &parent,
+            [
+                ("1.0.0", vec![("shared", "^1", &a, None)]),
+                ("2.0.0", vec![("shared", "^2", &a, None)]),
+            ],
+        )
+        .package(&a, [("1.0.0", vec![]), ("2.0.0", vec![])])
+        .unavailable(&a, "2.0.0");
+    let solution = solve(&catalog, &problem(vec![edge("parent", "*", &parent)])).unwrap();
+    assert_eq!(solution.chosen[0].candidate.v.to_string(), "1.0.0");
+    assert_eq!(solution.chosen[1].candidate.v.to_string(), "1.0.0");
+    assert_eq!(solution.warnings, []);
+}
+
 fn pinned(name: &str, req: &str, source: &SourceRef, pin: Pin) -> Edge {
     let mut requirement = edge(name, req, source);
     requirement.pin = Some(pin);
@@ -505,6 +524,30 @@ fn single_unavailable_release_preserves_the_caret_bounds() {
         "unavailable-caret",
         &explain(&failure(&catalog, vec![edge("shared", "^2", &a)]))
     );
+}
+
+#[test]
+fn repository_retry_keeps_the_ssh_login() {
+    for (url, label) in [
+        ("ssh://git@github.com/org/repo.git", "ssh"),
+        ("git@github.com:org/repo.git", "scp"),
+        ("ssh://git@github.com:2222/org/repo.git", "ssh-port"),
+        ("git@example.org:2222/project.git", "scp-port"),
+    ] {
+        let mut a = src("shared");
+        a.fetch = Some(crate::git::FetchUrl::parse(url).unwrap());
+        a.id = SourceId::parse_git_transport(url).unwrap();
+        let diagnostic = explain(&failure(
+            &FakeCatalog::default().source_error(&a),
+            vec![edge("shared", "*", &a)],
+        ));
+        match label {
+            "ssh" => golden!("ssh", &diagnostic),
+            "scp" => golden!("scp", &diagnostic),
+            "ssh-port" => golden!("ssh-port", &diagnostic),
+            _ => golden!("scp-port", &diagnostic),
+        }
+    }
 }
 
 #[test]
