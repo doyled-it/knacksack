@@ -1,0 +1,226 @@
+use std::{
+    io::{BufRead, BufReader, Write},
+    net::TcpListener,
+    path::Path,
+    thread,
+    time::{Duration, Instant},
+};
+
+use super::{
+    GetRequest, PostRequest, RegistryConfig, Transport, UreqTransport, state::LockedState,
+};
+use crate::{registry::Timestamp, scope::ScopeEnv};
+
+fn scope(path: &Path) -> ScopeEnv {
+    ScopeEnv {
+        knacksack_config_dir: Some(path.into()),
+        ..ScopeEnv::default()
+    }
+}
+
+#[test]
+fn missing_config_has_a_placeholder_and_actionable_error() {
+    let temp = tempfile::tempdir().unwrap();
+    let config = RegistryConfig::load_with(&scope(temp.path()), None, None).unwrap();
+    assert_eq!(config.url(), "https://registry.invalid/not-configured");
+    let error = config.require_configured().unwrap_err();
+    assert_eq!(error.headline, "no registry is configured");
+    assert!(error.help[0].contains("registry.toml"));
+    assert!(error.help[0].contains("root_keys"));
+}
+
+const ROOT: &str = "iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w=";
+
+#[test]
+fn config_validates_strictly_and_applies_overrides() {
+    let temp = tempfile::tempdir().unwrap();
+    let env = scope(temp.path());
+    let file = temp.path().join("registry.toml");
+    std::fs::write(&file, "cooling_days = 9\noidc_audience = 'registry-test'").unwrap();
+    let config = RegistryConfig::load_with(
+        &env,
+        Some("https://EXAMPLE.org/index/"),
+        Some(&format!("root:{ROOT}")),
+    )
+    .unwrap();
+    assert!(config.require_configured().is_ok());
+    assert_eq!(config.url(), "https://example.org/index");
+    assert_eq!(config.cooling_days, 9);
+    assert_eq!(config.oidc_audience, "registry-test");
+    for url in [
+        "http://example.org",
+        "https://credential@example.org",
+        "https://example.org/?query=1",
+    ] {
+        assert!(
+            RegistryConfig::load_with(&env, Some(url), None).is_err(),
+            "{url}"
+        );
+    }
+    assert!(RegistryConfig::load_with(&env, None, Some("root:*")).is_err());
+    std::fs::write(&file, "unexpected_field = true").unwrap();
+    assert!(RegistryConfig::load_with(&env, None, None).is_err());
+}
+
+#[cfg(unix)]
+#[test]
+fn config_denies_group_and_world_write_permissions() {
+    use std::os::unix::fs::PermissionsExt;
+    let temp = tempfile::tempdir().unwrap();
+    let file = temp.path().join("registry.toml");
+    std::fs::write(&file, "").unwrap();
+    for mode in [0o620, 0o602] {
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(mode)).unwrap();
+        assert!(RegistryConfig::load_with(&scope(temp.path()), None, None).is_err());
+    }
+}
+
+#[test]
+fn state_round_trips_and_floors_a_backdated_local_clock() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("registry").join("f32b1b2c3a4c5d6e");
+    let earlier: Timestamp = "2026-01-01T00:00:00Z".parse().unwrap();
+    let later: Timestamp = "2026-01-02T00:00:00Z".parse().unwrap();
+    {
+        let mut entry = LockedState::open(&path, Instant::now() + Duration::from_secs(1)).unwrap();
+        assert_eq!(entry.state.floor_now(earlier), earlier);
+        entry.state.keys_serial = Some(6);
+        entry.state.meta_serial = Some(7);
+        entry.state.generated_at_high_water = Some(later);
+        entry.save().unwrap();
+    }
+    let entry = LockedState::open(&path, Instant::now() + Duration::from_secs(1)).unwrap();
+    assert_eq!(entry.state.floor_now(earlier), later);
+    assert_eq!(entry.state.meta_serial, Some(7));
+    assert_eq!(entry.state.keys_serial, Some(6));
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(path.metadata().unwrap().permissions().mode() & 0o777, 0o700);
+        assert_eq!(
+            path.join("state.json")
+                .metadata()
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o600
+        );
+    }
+}
+
+fn server(handler: impl FnOnce(TcpListener) + Send + 'static) -> (String, thread::JoinHandle<()>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    (url, thread::spawn(move || handler(listener)))
+}
+
+fn reply(listener: &TcpListener, response: &str) -> String {
+    let (mut stream, _) = listener.accept().unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(3)))
+        .unwrap();
+    let mut reader = BufReader::new(&stream);
+    let mut head = String::new();
+    loop {
+        let mut line = String::new();
+        if reader.read_line(&mut line).unwrap() == 0 || line == "\r\n" {
+            break;
+        }
+        head.push_str(&line);
+    }
+    write!(stream, "{response}").unwrap();
+    head.to_ascii_lowercase()
+}
+
+#[test]
+fn get_caps_chunked_bodies_and_rejects_nonidentity_encoding() {
+    for (response, reason) in [
+        (
+            "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\n12345\r\n0\r\n\r\n",
+            "limit",
+        ),
+        (
+            "HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\nContent-Length: 1\r\n\r\na",
+            "Content-Encoding",
+        ),
+    ] {
+        let (base, worker) = server(move |listener| {
+            let head = reply(&listener, response);
+            assert!(head.contains("accept-encoding: identity"));
+        });
+        let transport = UreqTransport::new(&base).unwrap();
+        let url = format!("{base}/v1/meta.json");
+        let error = transport
+            .get(GetRequest::new(
+                &url,
+                4,
+                Instant::now() + Duration::from_secs(3),
+            ))
+            .unwrap_err();
+        assert!(error.to_string().contains(reason), "{error}");
+        worker.join().unwrap();
+    }
+}
+
+#[test]
+fn redirects_drop_get_credentials_and_post_redirects_are_refused() {
+    let (base, worker) = server(|listener| {
+        let redirect = "HTTP/1.1 302 Found\r\nLocation: /next\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+        let head = reply(&listener, redirect);
+        assert!(head.contains("authorization: bearer private"));
+        assert!(head.contains("x-github-token: private"));
+        assert!(head.contains("if-none-match: \"private\""));
+        let head = reply(
+            &listener,
+            "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}",
+        );
+        assert!(head.starts_with("get /next "));
+        for name in ["authorization:", "x-github-token:", "if-none-match:"] {
+            assert!(!head.contains(name), "{head}");
+        }
+        let head = reply(&listener, redirect);
+        assert!(head.starts_with("post /v1/publish "));
+    });
+    let transport = UreqTransport::new(&base).unwrap();
+    let url = format!("{base}/v1/publish");
+    let deadline = Instant::now() + Duration::from_secs(3);
+    let mut get = GetRequest::new(&url, 8, deadline);
+    get.authorization = Some("Bearer private");
+    get.github_token = Some("private");
+    get.if_none_match = Some("\"private\"");
+    transport.get(get).unwrap();
+    let error = transport
+        .post(PostRequest::new(&url, b"{}", 8, deadline))
+        .unwrap_err();
+    assert!(error.to_string().contains("redirect"));
+    worker.join().unwrap();
+}
+
+#[test]
+fn redirect_to_a_different_host_and_direct_cross_host_requests_fail() {
+    let (base, worker) = server(|listener| {
+        reply(
+            &listener,
+            "HTTP/1.1 302 Found\r\nLocation: https://wrong.example/x\r\nContent-Length: 0\r\n\r\n",
+        );
+    });
+    let transport = UreqTransport::new(&base).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(3);
+    let url = format!("{base}/v1/meta.json");
+    assert!(
+        transport
+            .get(GetRequest::new(&url, 8, deadline))
+            .unwrap_err()
+            .to_string()
+            .contains("host")
+    );
+    assert!(
+        transport
+            .get(GetRequest::new("https://wrong.example/x", 8, deadline))
+            .unwrap_err()
+            .to_string()
+            .contains("host")
+    );
+    worker.join().unwrap();
+}

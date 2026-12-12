@@ -3,8 +3,8 @@
 mod cache;
 mod diff;
 mod restrict;
-mod transport;
-mod url;
+pub(crate) mod transport;
+pub(crate) mod url;
 
 #[cfg(test)]
 mod tests;

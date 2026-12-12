@@ -272,6 +272,29 @@ fn snippet(bytes: &[u8]) -> String {
 }
 
 pub(super) fn redirect_target(current: &str, location: &str) -> Result<String, String> {
+    let (scheme, host, port, path) = resolve_redirect(current, location)?;
+    if scheme.eq_ignore_ascii_case("http") {
+        return Err(
+            "the server attempted to redirect to HTTP. Use an HTTPS redirect target".into(),
+        );
+    }
+    if !scheme.eq_ignore_ascii_case("https") {
+        return Err("the redirect target must use HTTPS".into());
+    }
+    check_host(&host).map_err(|error| error.to_string())?;
+    let authority = authority_with_port(&host, port, 443);
+    let target = format!("https://{authority}{path}");
+    target
+        .parse::<Uri>()
+        .map_err(|_| "the redirect target is not a valid URL")?;
+    Ok(target)
+}
+
+/// Resolve a Location. The caller applies its own scheme and destination policy.
+pub(crate) fn resolve_redirect(
+    current: &str,
+    location: &str,
+) -> Result<(String, String, Option<u16>, String), String> {
     let location = location.split('#').next().unwrap_or_default();
     check_characters(location).map_err(|error| error.to_string())?;
     let (base, base_query) = split_query(current);
@@ -315,28 +338,19 @@ pub(super) fn redirect_target(current: &str, location: &str) -> Result<String, S
         (scheme, authority, path, query)
     };
 
-    if scheme.eq_ignore_ascii_case("http") {
-        return Err(
-            "the server attempted to redirect to HTTP. Use an HTTPS redirect target".into(),
-        );
-    }
-    if !scheme.eq_ignore_ascii_case("https") {
-        return Err("the redirect target must use HTTPS".into());
-    }
     let (host, port) = parse_authority(authority).map_err(|error| error.to_string())?;
-    check_host(&host).map_err(|error| error.to_string())?;
-    let authority = authority_with_port(&host, port, 443);
     let path = if reference.is_empty() {
         path.to_owned()
     } else {
         remove_dot_segments(path)
     };
     let query = query.map_or_else(String::new, |value| format!("?{value}"));
-    let target = format!("https://{authority}{path}{query}");
-    target
-        .parse::<Uri>()
-        .map_err(|_| "the redirect target is not a valid URL")?;
-    Ok(target)
+    Ok((
+        scheme.to_ascii_lowercase(),
+        host,
+        port,
+        format!("{path}{query}"),
+    ))
 }
 
 fn split_query(value: &str) -> (&str, Option<&str>) {

@@ -1,0 +1,171 @@
+use std::{
+    collections::BTreeMap,
+    fs::{self, File, OpenOptions, TryLockError},
+    io::{self, Write},
+    path::{Path, PathBuf},
+    thread,
+    time::{Duration, Instant},
+};
+
+use serde::{Deserialize, Serialize, Serializer};
+use sha2::{Digest, Sha256};
+
+use crate::{
+    registry::Timestamp,
+    store::{StoreEnv, StoreError, cache_dir},
+};
+
+#[derive(Default, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct State {
+    pub keys_serial: Option<u64>,
+    pub meta_serial: Option<u64>,
+    #[serde(serialize_with = "serialize_timestamp")]
+    pub generated_at_high_water: Option<Timestamp>,
+    pub pins: BTreeMap<String, IdentityPin>,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct IdentityPin {
+    pub owner_id: u64,
+    pub repo_id: u64,
+}
+
+impl State {
+    pub fn floor_now(&self, local: Timestamp) -> Timestamp {
+        self.generated_at_high_water
+            .map_or(local, |high_water| local.max(high_water))
+    }
+}
+
+pub fn state_dir(url: &str, env: &StoreEnv) -> Result<PathBuf, StoreError> {
+    let digest = format!("{:x}", Sha256::digest(url));
+    Ok(cache_dir(env)?.join("registry").join(&digest[..16]))
+}
+
+pub struct LockedState {
+    pub state: State,
+    directory: PathBuf,
+    _lock: File,
+}
+
+impl LockedState {
+    pub fn open(directory: &Path, deadline: Instant) -> io::Result<Self> {
+        create_private_dir(directory)?;
+        let lock_path = directory.join(".state.lock");
+        require_regular_or_missing(&lock_path)?;
+        let mut options = OpenOptions::new();
+        options.create(true).truncate(false).read(true).write(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let lock = options.open(lock_path)?;
+        loop {
+            match lock.try_lock() {
+                Ok(()) => break,
+                Err(TryLockError::WouldBlock) => {
+                    let remaining = deadline.saturating_duration_since(Instant::now());
+                    if remaining.is_zero() {
+                        return Err(io::Error::new(
+                            io::ErrorKind::TimedOut,
+                            "timed out waiting for the registry state lock",
+                        ));
+                    }
+                    thread::sleep(remaining.min(Duration::from_millis(20)));
+                }
+                Err(TryLockError::Error(error)) => return Err(error),
+            }
+        }
+        let path = directory.join("state.json");
+        require_regular_or_missing(&path)?;
+        let state = match File::open(&path) {
+            Ok(file) => serde_json::from_reader(file)?,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => State::default(),
+            Err(error) => return Err(error),
+        };
+        Ok(Self {
+            state,
+            directory: directory.to_owned(),
+            _lock: lock,
+        })
+    }
+
+    pub fn save(&self) -> io::Result<()> {
+        write_atomic(
+            &self.directory.join("state.json"),
+            &serde_json::to_vec(&self.state)?,
+        )
+    }
+}
+
+fn serialize_timestamp<S: Serializer>(
+    timestamp: &Option<Timestamp>,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    timestamp
+        .map(|value| value.to_string())
+        .serialize(serializer)
+}
+
+fn require_regular_or_missing(path: &Path) -> io::Result<()> {
+    match fs::symlink_metadata(path) {
+        Ok(metadata) if !metadata.is_file() => Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "expected a regular registry state file",
+        )),
+        Ok(_) => Ok(()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error),
+    }
+}
+
+fn create_private_dir(directory: &Path) -> io::Result<()> {
+    let mut builder = fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    builder.create(directory)?;
+    let metadata = fs::symlink_metadata(directory)?;
+    if !metadata.is_dir() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "expected a registry state directory",
+        ));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if metadata.permissions().mode() & 0o777 != 0o700 {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "registry state directory must have mode 0700",
+            ));
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let parent = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
+    let builder = tempfile::Builder::new();
+    #[cfg(unix)]
+    let builder = {
+        use std::os::unix::fs::PermissionsExt;
+        let mut builder = builder;
+        builder.permissions(fs::Permissions::from_mode(0o600));
+        builder
+    };
+    let mut file = builder.tempfile_in(parent)?;
+    file.write_all(bytes)?;
+    file.as_file().sync_all()?;
+    file.persist(path)?;
+    #[cfg(unix)]
+    File::open(parent)?.sync_all()?;
+    Ok(())
+}
