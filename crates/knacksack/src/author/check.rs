@@ -1,8 +1,12 @@
 use std::{
     collections::BTreeMap,
-    fs,
+    env, fs,
+    io::{self, Read},
     path::Path,
-    process::{Command, Stdio},
+    process::{Command, ExitStatus, Stdio},
+    sync::mpsc,
+    thread,
+    time::{Duration, Instant},
 };
 
 use crate::{
@@ -336,6 +340,24 @@ fn check_marketplace(root: &Path, marketplace: &Marketplace, probe: bool, findin
 
 fn check_remote_pins(remote: &MarketplaceRemote, findings: &mut Findings) {
     let name = &remote.name;
+    if remote
+        .git
+        .split_once("://")
+        .and_then(|(_, rest)| rest.split_once('/'))
+        .and_then(|(authority, _)| authority.rsplit_once('@'))
+        .and_then(|(userinfo, _)| userinfo.split_once(':'))
+        .is_some_and(|(_, password)| !password.is_empty())
+    {
+        findings.warning(
+            Diagnostic::warning(
+                "credentials in the git URL are copied into the committed marketplace files",
+            )
+            .cause(format!(
+                "the Git URL for remote plugin `{name}` contains a password"
+            ))
+            .help("use an SSH URL or a credential helper"),
+        );
+    }
     if remote.unpinned {
         findings.warning(
             Diagnostic::warning(format!("remote plugin `{name}` follows the default branch"))
@@ -356,7 +378,7 @@ fn probe_remote(
     findings: &mut Findings,
 ) -> Result<(), Diagnostic> {
     let name = &remote.name;
-    let url = public_url(remote.git.split(['?', '#']).next().unwrap_or_default());
+    let url = public_url(&remote.git);
     let failure = |reason: String| {
         problem(format!(
             "could not reach Git repository for remote plugin `{name}`"
@@ -364,22 +386,22 @@ fn probe_remote(
         .cause(format!("`{url}`: {reason}"))
         .help("check the Git URL, network access and Git credentials, then rerun ks check --remote")
     };
-    let output = Command::new("git")
+    let mut command = Command::new("git");
+    command
         .current_dir(root)
         .env("GIT_TERMINAL_PROMPT", "0")
         .stdin(Stdio::null())
-        .args(["ls-remote", "--", &remote.git])
-        .output()
-        .map_err(|error| failure(format!("cannot run git ls-remote: {error}")))?;
-    if !output.status.success() {
-        // Git can echo credentials from URLs, redirects, or local URL rewrites.
-        return Err(failure(format!(
-            "git ls-remote failed with {}",
-            output.status
-        )));
+        .args(["ls-remote", "--", &remote.git]);
+    if env::var_os("GIT_SSH_COMMAND").is_none() && env::var_os("GIT_SSH").is_none() {
+        command.env("GIT_SSH_COMMAND", "ssh -o BatchMode=yes");
+    }
+    let (status, stdout) = git_probe_output(&mut command)
+        .map_err(|error| failure(format!("git ls-remote {error}")))?;
+    if !status.success() {
+        return Err(failure(format!("git ls-remote failed with {status}")));
     }
 
-    let output = String::from_utf8_lossy(&output.stdout);
+    let output = String::from_utf8_lossy(&stdout);
     let refs = || output.lines().filter_map(|line| line.split_once('\t'));
     if let Some(rev) = &remote.rev
         && !refs().any(|(hash, _)| hash == rev)
@@ -393,15 +415,79 @@ fn probe_remote(
     if let Some(tag) = &remote.tag {
         let reference = format!("refs/tags/{tag}");
         let peeled = format!("{reference}^{{}}");
-        if !refs().any(|(_, found)| found == reference || found == peeled) {
-            return Err(
-                problem(format!("could not find tag for remote plugin `{name}`"))
-                    .cause(format!("`{url}` does not advertise tag `{tag}`"))
-                    .help("check the tag name and push the tag if it only exists locally"),
+        let find =
+            |reference: &str| refs().find_map(|(hash, found)| (found == reference).then_some(hash));
+        let commit = find(&peeled).or_else(|| find(&reference)).ok_or_else(|| {
+            problem(format!("could not find tag for remote plugin `{name}`"))
+                .cause(format!("`{url}` does not advertise tag `{tag}`"))
+                .help("check the tag name and push the tag if it only exists locally")
+        })?;
+        if let Some(rev) = &remote.rev
+            && commit != rev
+        {
+            findings.warning(
+                Diagnostic::warning(format!(
+                    "tag points to a different commit than rev for remote plugin `{name}`"
+                ))
+                .cause(format!("tag `{tag}` at `{url}` does not point to `{rev}`"))
+                .help("choose a matching tag and rev, or remove the tag to pin only the rev"),
             );
         }
     }
     Ok(())
+}
+
+fn git_probe_output(command: &mut Command) -> io::Result<(ExitStatus, Vec<u8>)> {
+    const TIMEOUT: Duration = Duration::from_secs(30);
+    let timed_out = || {
+        io::Error::new(
+            io::ErrorKind::TimedOut,
+            format!("timed out after {} seconds", TIMEOUT.as_secs()),
+        )
+    };
+    let start = Instant::now();
+    let mut child = command
+        .stdout(Stdio::piped())
+        // Git can echo credentials from URLs, redirects, or local URL rewrites.
+        .stderr(Stdio::null())
+        .spawn()?;
+    let mut stdout = child.stdout.take().expect("Git stdout is piped");
+    let (send, receive) = mpsc::sync_channel(1);
+    let remaining = || TIMEOUT.saturating_sub(start.elapsed());
+    let result = (|| {
+        // Drain stdout while Git runs, so a large ref list cannot fill the pipe.
+        thread::Builder::new().spawn(move || {
+            let mut bytes = Vec::new();
+            let _ = send.send(stdout.read_to_end(&mut bytes).map(|_| bytes));
+        })?;
+        let status = loop {
+            if let Some(status) = child.try_wait()? {
+                break status;
+            }
+            let left = remaining();
+            if left.is_zero() {
+                return Err(timed_out());
+            }
+            thread::sleep(left.min(Duration::from_millis(20)));
+        };
+        if !status.success() {
+            return Ok((status, Vec::new()));
+        }
+        let bytes = receive
+            .recv_timeout(remaining())
+            .map_err(|error| match error {
+                mpsc::RecvTimeoutError::Timeout => timed_out(),
+                mpsc::RecvTimeoutError::Disconnected => {
+                    io::Error::other("could not read Git output")
+                }
+            })??;
+        Ok((status, bytes))
+    })();
+    if result.is_err() {
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+    result
 }
 
 fn problem(headline: impl Into<String>) -> Diagnostic {

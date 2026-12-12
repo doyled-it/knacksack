@@ -271,6 +271,7 @@ pub(crate) fn public_url(url: &str) -> Cow<'_, str> {
 // Check the tag component of a refs/tags/ reference without starting Git.
 pub(crate) fn valid_git_tag(tag: &str) -> bool {
     !tag.is_empty()
+        && tag != "@"
         && !tag.starts_with('-')
         && !tag.ends_with('.')
         && !tag.contains("..")
@@ -345,6 +346,7 @@ mod tests {
             "x.lock/y",
             "v1..2",
             "v1@{",
+            "@",
             "v1.",
             "-v1",
             "v1^{commit}",

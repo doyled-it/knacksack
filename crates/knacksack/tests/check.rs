@@ -592,3 +592,145 @@ fn remote_flag_is_a_no_op_without_remote_entries() {
             .success();
     }
 }
+
+fn remote_catalog(root: &Path, url: &str) {
+    put(
+        root,
+        "ks.toml",
+        &format!(
+            "[marketplace]\nname = 'sample'\nowner = 'Example'\n[[marketplace.plugin]]\n\
+             name = 'tools'\ngit = '{url}'\nrev = '{}'\n",
+            "ab".repeat(20)
+        ),
+    );
+    ks(root, &["marketplace", "build"]).assert().success();
+}
+
+#[test]
+fn warns_offline_about_passwords_in_marketplace_git_urls() {
+    let scratch = tempdir().unwrap();
+    let root = scratch.path();
+    for (url, warnings) in [
+        ("https://user:private-password@example.org/r.git", 1),
+        ("https://user@example.org/team:tools/r.git", 0),
+        ("ssh://git@example.org/r.git", 0),
+    ] {
+        remote_catalog(root, url);
+        let output = ks(root, &["check", "--json"])
+            .env("GIT_ALLOW_PROTOCOL", "")
+            .assert()
+            .success()
+            .stderr(contains("private-password").not());
+        let result = document(&output);
+        let found = result["warnings"].as_array().unwrap();
+        assert_eq!(found.len(), warnings, "{result}");
+        if warnings == 1 {
+            assert_eq!(
+                found[0]["headline"],
+                "credentials in the git URL are copied into the committed marketplace files"
+            );
+            assert!(found[0]["cause"][0].as_str().unwrap().contains("tools"));
+            assert!(
+                found[0]["help"][0]
+                    .as_str()
+                    .unwrap()
+                    .contains("use an SSH URL or a credential helper")
+            );
+            assert!(!result.to_string().contains("private-password"));
+        }
+    }
+}
+
+#[test]
+fn reports_an_unreachable_loopback_git_url_without_credentials() {
+    let scratch = tempdir().unwrap();
+    let root = scratch.path();
+    remote_catalog(
+        root,
+        "https://private-user:private-password@127.0.0.1:1/r.git",
+    );
+    let output = ks(root, &["check", "--remote", "--json"])
+        .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+        .env("XDG_CONFIG_HOME", root)
+        .env("USERPROFILE", root)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_COUNT", "1")
+        .env("GIT_CONFIG_KEY_0", "http.followRedirects")
+        .env("GIT_CONFIG_VALUE_0", "false")
+        .env("GIT_ALLOW_PROTOCOL", "https")
+        .assert()
+        .code(1)
+        .stderr(contains(
+            "could not reach Git repository for remote plugin `tools`",
+        ))
+        .stderr(contains("https://127.0.0.1:1/r.git"))
+        .stderr(contains("private-").not());
+    let result = document(&output);
+    assert!(
+        result["problems"][0]["cause"][0]
+            .as_str()
+            .unwrap()
+            .contains("git ls-remote failed")
+    );
+    assert!(!result.to_string().contains("private-"));
+}
+
+#[cfg(unix)]
+fn fake_git(root: &Path, script: &str) -> Command {
+    use std::os::unix::fs::PermissionsExt;
+
+    put(root, "bin/git", &format!("#!/bin/sh\n{script}\n"));
+    fs::set_permissions(root.join("bin/git"), fs::Permissions::from_mode(0o755)).unwrap();
+    let mut command = ks(root, &["check", "--remote", "--json"]);
+    command
+        .env("PATH", root.join("bin"))
+        .env("GIT_ALLOW_PROTOCOL", "");
+    command
+}
+
+#[cfg(unix)]
+#[test]
+fn remote_probe_sets_batch_mode_only_without_an_ssh_override() {
+    let scratch = tempdir().unwrap();
+    let root = scratch.path();
+    remote_catalog(root, "ssh://git@example.org/r.git");
+    for (variable, value, expected) in [
+        ("UNRELATED", "", "ssh -o BatchMode=yes|unset|0\n"),
+        ("GIT_SSH", "my-ssh", "unset|my-ssh|0\n"),
+        ("GIT_SSH_COMMAND", "my-ssh -v", "my-ssh -v|unset|0\n"),
+        ("GIT_SSH_COMMAND", "", "|unset|0\n"),
+    ] {
+        let script = r#"printf '%s|%s|%s\n' "${GIT_SSH_COMMAND-unset}" "${GIT_SSH-unset}" "$GIT_TERMINAL_PROMPT" > ssh-env"#;
+        fake_git(root, script)
+            .env(variable, value)
+            .assert()
+            .success();
+        assert_eq!(fs::read_to_string(root.join("ssh-env")).unwrap(), expected);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn remote_probe_times_out_and_kills_git() {
+    let scratch = tempdir().unwrap();
+    let root = scratch.path();
+    remote_catalog(root, "https://user:private-password@example.org/r.git");
+    let output = fake_git(root, "printf '%s\\n' \"$$\" > git-pid\nexec /bin/sleep 34")
+        .timeout(std::time::Duration::from_secs(39))
+        .assert()
+        .code(1)
+        .stderr(contains("timed out after 30 seconds"))
+        .stderr(contains("remote plugin `tools`"))
+        .stderr(contains("https://example.org/r.git"))
+        .stderr(contains("private-password").not());
+    assert!(!document(&output).to_string().contains("private-password"));
+    let pid = fs::read_to_string(root.join("git-pid")).unwrap();
+    assert!(
+        !std::process::Command::new("/bin/kill")
+            .args(["-0", pid.trim()])
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+}

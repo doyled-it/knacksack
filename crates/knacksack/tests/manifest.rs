@@ -771,6 +771,24 @@ fn reports_unknown_keys_in_marketplace_and_plugin_entries() {
 }
 
 #[test]
+fn rejects_queries_and_fragments_in_marketplace_git_urls() {
+    for suffix in ["?token=private-token", "#private-fragment"] {
+        let text = format!(
+            "[marketplace]\nname = 'catalog'\nowner = 'Example'\n[[marketplace.plugin]]\n\
+             name = 'tools'\ngit = 'https://example.org/tools.git{suffix}'\nunpinned = true\n"
+        );
+        let error = parse(&text).unwrap_err();
+        assert_eq!(error.problems[0].table, "marketplace.plugin[0]");
+        assert!(
+            error.problems[0]
+                .help
+                .contains("remove the query or fragment")
+        );
+        assert!(!error.to_string().contains("private-"));
+    }
+}
+
+#[test]
 fn validates_remote_marketplace_entries() {
     let prefix = "[marketplace]\nname = 'catalog'\nowner = 'Example'\n[[marketplace.plugin]]\n";
     let git = "git = 'https://example.org/tools.git'\n";

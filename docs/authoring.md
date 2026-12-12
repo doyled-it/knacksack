@@ -64,8 +64,10 @@ rev = "0123456789abcdef0123456789abcdef01234567"
 description = "Tools maintained in a separate repository"
 ```
 
-Use an HTTPS or SSH URL for `git`. The build copies the URL into both
-marketplace files as written. Give each entry a unique name, including
+Use an HTTPS or SSH URL for `git` and omit any query or fragment. The
+build copies the URL into both marketplace files as written. Use SSH or a
+credential helper to keep passwords out of the generated files. Give each
+entry a unique name, including
 among local plugins. The entry's `name` must match the plugin's own name
 in the remote repository. `description` is optional and appears in
 `.claude-plugin/marketplace.json`. List local and remote entries in the
@@ -133,7 +135,8 @@ directory. For a Claude-only plugin, set `agents = ["claude"]` in `[package]`.
 
 From the marketplace root, `ks check` checks each local plugin's components,
 skill frontmatter, and powers. It validates remote entries and warns about
-tag-only pins and entries that follow the default branch. It compares
+tag-only pins, entries that follow the default branch, and passwords in
+Git URLs. It compares
 generated metadata with what the build would write and reports local plugin
 findings with paths relative to the marketplace root. The status line counts
 local and remote plugins separately.
@@ -141,8 +144,15 @@ local and remote plugins separately.
 The default check runs offline. Run `ks check --remote` to contact each
 Git repository and verify that it advertises any declared tag. If Git
 doesn't advertise a pinned commit, the check warns because the commit
-may still exist in the repository. Both modes leave remote plugin contents
-and the plugin's own name unverified.
+may still exist in the repository. If both pins are set, the check warns
+when the tag points to a different commit than `rev`. Both modes leave
+remote plugin contents and the plugin's own name unverified.
+
+Each remote probe has a 30-second timeout. It disables Git terminal
+prompts and uses `ssh -o BatchMode=yes` when neither `GIT_SSH_COMMAND`
+nor `GIT_SSH` is set. The check does not inspect Git's `core.sshCommand`
+setting. Set `GIT_SSH_COMMAND` explicitly if the probe needs a custom SSH
+command.
 
 Run `ks marketplace build` to refresh stale files. For a build-only check
 in CI, run `ks marketplace build --check` to compare without writing.

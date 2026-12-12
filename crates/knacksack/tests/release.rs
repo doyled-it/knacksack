@@ -621,6 +621,7 @@ exit 1
     }
 }
 
+#[cfg(unix)]
 #[test]
 fn checks_remote_refs_in_a_local_bare_repository() {
     let repo = Repo::new();
@@ -638,7 +639,7 @@ fn checks_remote_refs_in_a_local_bare_repository() {
 
     let root = repo.scratch.path().join("catalog");
     fs::create_dir(&root).unwrap();
-    let url = "https://user:secret@example.org/tools";
+    let url = "https://example.org/tools";
     let missing = "https://person:other-secret@example.org/missing";
     let path = root.join("ks.toml");
     let check = || {
@@ -662,6 +663,18 @@ fn checks_remote_refs_in_a_local_bare_repository() {
     for (url, pins, status, diagnostic) in [
         (url, format!("rev = '{annotated_tip}'\ntag = 'v1'"), 0, None),
         (url, format!("rev = '{tip}'\ntag = 'v2'"), 0, None),
+        (
+            url,
+            format!("rev = '{tip}'\ntag = 'v1'"),
+            0,
+            Some("tag points to a different commit than rev"),
+        ),
+        (
+            url,
+            format!("rev = '{annotated_tip}'\ntag = 'v2'"),
+            0,
+            Some("tag points to a different commit than rev"),
+        ),
         (
             url,
             "unpinned = true".into(),

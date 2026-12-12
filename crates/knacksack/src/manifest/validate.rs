@@ -279,7 +279,14 @@ fn validate_marketplace_remote(table: &str, remote: &MarketplaceRemote, error: &
     let valid_scheme = remote.git.split_once("://").is_some_and(|(scheme, _)| {
         scheme.eq_ignore_ascii_case("https") || scheme.eq_ignore_ascii_case("ssh")
     });
-    if !valid_scheme
+    if remote.git.contains(['?', '#']) {
+        error.push(
+            table,
+            "invalid remote marketplace plugin Git URL",
+            "`git` cannot contain a query or fragment",
+            "remove the query or fragment from the Git URL in ks.toml",
+        );
+    } else if !valid_scheme
         || remote
             .git
             .chars()
