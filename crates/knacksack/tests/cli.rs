@@ -51,7 +51,6 @@ fn every_command_reaches_its_stub_in_both_binaries() {
         (&["doctor"], "doctor"),
         (&["adopt"], "adopt"),
         (&["publish"], "publish"),
-        (&["self", "update"], "self update"),
         (&["cache", "clean"], "cache clean"),
         (&["completions", "bash"], "completions"),
     ];
@@ -60,7 +59,14 @@ fn every_command_reaches_its_stub_in_both_binaries() {
     let expected: BTreeSet<_> = commands
         .iter()
         .map(|&(_, path)| path)
-        .chain(["marketplace build", "new", "check", "version", "release"])
+        .chain([
+            "marketplace build",
+            "new",
+            "check",
+            "version",
+            "release",
+            "self update",
+        ])
         .map(str::to_owned)
         .collect();
     assert_eq!(actual, expected, "every visible leaf needs a test row");
@@ -76,6 +82,17 @@ fn every_command_reaches_its_stub_in_both_binaries() {
                     "error: `ks {path}` is not implemented yet"
                 )));
         }
+    }
+}
+
+#[test]
+fn self_update_help_describes_check_in_both_binaries() {
+    for mut binary in binaries() {
+        binary
+            .args(["self", "update", "--help"])
+            .assert()
+            .success()
+            .stdout(contains("--check"));
     }
 }
 

@@ -6,6 +6,7 @@ use super::theme::Theme;
 
 pub struct Status {
     verb: String,
+    summary: Option<String>,
     count: Option<(usize, String)>,
     plural: Option<String>,
     suffix: Option<String>,
@@ -18,6 +19,7 @@ impl Status {
     pub fn new(verb: impl Into<String>) -> Self {
         Self {
             verb: verb.into(),
+            summary: None,
             count: None,
             plural: None,
             suffix: None,
@@ -25,6 +27,11 @@ impl Status {
             detail: None,
             next: None,
         }
+    }
+
+    pub fn summary(mut self, summary: impl Into<String>) -> Self {
+        self.summary = Some(summary.into());
+        self
     }
 
     pub fn count(mut self, count: usize, noun: impl Into<String>) -> Self {
@@ -59,6 +66,9 @@ impl Status {
 
     pub fn render(&self, out: &mut impl Write, theme: &Theme) -> io::Result<()> {
         write!(out, "{}", theme.paint(Theme::verb(), &self.verb))?;
+        if let Some(summary) = &self.summary {
+            write!(out, " {summary}")?;
+        }
         if let Some((count, noun)) = &self.count {
             match (*count, &self.plural) {
                 (1, _) => write!(out, " {count} {noun}")?,
