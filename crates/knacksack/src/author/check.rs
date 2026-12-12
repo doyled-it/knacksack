@@ -1,9 +1,17 @@
-use std::{collections::BTreeMap, fs, path::Path};
+use std::{
+    collections::BTreeMap,
+    fs,
+    path::Path,
+    process::{Command, Stdio},
+};
 
 use crate::{
     ExitCode,
-    manifest::{self, Agent, Manifest, Marketplace, Package, Powers},
+    manifest::{
+        self, Agent, Manifest, Marketplace, MarketplacePlugin, MarketplaceRemote, Package, Powers,
+    },
     output::diagnostic::Diagnostic,
+    source::public_url,
 };
 
 use super::{
@@ -16,6 +24,7 @@ pub(crate) struct Findings {
     pub(crate) problems: Vec<Finding>,
     pub(crate) warnings: Vec<Finding>,
     pub(crate) plugins: usize,
+    pub(crate) remote_plugins: usize,
 }
 
 pub(crate) struct Finding {
@@ -60,7 +69,11 @@ impl Finding {
     }
 }
 
-pub(crate) fn inspect(root: &Path, findings: &mut Findings) -> Result<Kind, Diagnostic> {
+pub(crate) fn inspect(
+    root: &Path,
+    remote: bool,
+    findings: &mut Findings,
+) -> Result<Kind, Diagnostic> {
     let text = optional(fs::read_to_string(root.join("ks.toml"))).map_err(|error| {
         problem("cannot read ks.toml")
             .cause(error.to_string())
@@ -95,6 +108,7 @@ pub(crate) fn inspect(root: &Path, findings: &mut Findings) -> Result<Kind, Diag
         Kind::Marketplace => check_marketplace(
             root,
             manifest.marketplace.as_ref().expect("marketplace detected"),
+            remote,
             findings,
         ),
     }
@@ -266,9 +280,20 @@ fn check_plugin_metadata(
     }
 }
 
-fn check_marketplace(root: &Path, marketplace: &Marketplace, findings: &mut Findings) {
+fn check_marketplace(root: &Path, marketplace: &Marketplace, probe: bool, findings: &mut Findings) {
     let plan = build::prepare_marketplace(root, marketplace);
-    findings.plugins = marketplace.plugin.len();
+    for entry in &marketplace.plugin {
+        match entry {
+            MarketplacePlugin::Local { .. } => findings.plugins += 1,
+            MarketplacePlugin::Remote(remote) => {
+                findings.remote_plugins += 1;
+                check_remote_pins(remote, findings);
+                if probe && let Err(error) = probe_remote(root, remote, findings) {
+                    findings.problem(error);
+                }
+            }
+        }
+    }
     if plan.problems.is_empty() {
         let stale: Vec<_> = plan
             .files
@@ -307,6 +332,76 @@ fn check_marketplace(root: &Path, marketplace: &Marketplace, findings: &mut Find
                 .map(|entry| entry.for_plugin(&path)),
         );
     }
+}
+
+fn check_remote_pins(remote: &MarketplaceRemote, findings: &mut Findings) {
+    let name = &remote.name;
+    if remote.unpinned {
+        findings.warning(
+            Diagnostic::warning(format!("remote plugin `{name}` follows the default branch"))
+                .cause("`unpinned = true` in ks.toml")
+                .help("replace `unpinned` with `rev` to pin the commit"),
+        );
+    } else if remote.tag.is_some() && remote.rev.is_none() {
+        findings.warning(
+            Diagnostic::warning(format!("a tag can move for remote plugin `{name}`"))
+                .help("add rev for a reproducible pin"),
+        );
+    }
+}
+
+fn probe_remote(
+    root: &Path,
+    remote: &MarketplaceRemote,
+    findings: &mut Findings,
+) -> Result<(), Diagnostic> {
+    let name = &remote.name;
+    let url = public_url(remote.git.split(['?', '#']).next().unwrap_or_default());
+    let failure = |reason: String| {
+        problem(format!(
+            "could not reach Git repository for remote plugin `{name}`"
+        ))
+        .cause(format!("`{url}`: {reason}"))
+        .help("check the Git URL, network access and Git credentials, then rerun ks check --remote")
+    };
+    let output = Command::new("git")
+        .current_dir(root)
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .stdin(Stdio::null())
+        .args(["ls-remote", "--", &remote.git])
+        .output()
+        .map_err(|error| failure(format!("cannot run git ls-remote: {error}")))?;
+    if !output.status.success() {
+        // Git can echo credentials from URLs, redirects, or local URL rewrites.
+        return Err(failure(format!(
+            "git ls-remote failed with {}",
+            output.status
+        )));
+    }
+
+    let output = String::from_utf8_lossy(&output.stdout);
+    let refs = || output.lines().filter_map(|line| line.split_once('\t'));
+    if let Some(rev) = &remote.rev
+        && !refs().any(|(hash, _)| hash == rev)
+    {
+        findings.warning(
+            Diagnostic::warning(format!("could not confirm rev for remote plugin `{name}`"))
+                .cause(format!("`{url}` does not advertise `{rev}` as a ref tip"))
+                .help("verify that the commit exists in the remote repository"),
+        );
+    }
+    if let Some(tag) = &remote.tag {
+        let reference = format!("refs/tags/{tag}");
+        let peeled = format!("{reference}^{{}}");
+        if !refs().any(|(_, found)| found == reference || found == peeled) {
+            return Err(
+                problem(format!("could not find tag for remote plugin `{name}`"))
+                    .cause(format!("`{url}` does not advertise tag `{tag}`"))
+                    .help("check the tag name and push the tag if it only exists locally"),
+            );
+        }
+    }
+    Ok(())
 }
 
 fn problem(headline: impl Into<String>) -> Diagnostic {

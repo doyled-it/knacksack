@@ -6,6 +6,7 @@ use crate::manifest::{Marketplace, Package};
 
 use super::{
     GeneratedFile, HOOKS, ListedPlugin, MCP, invalid, mcp_servers, plugin_fields, read_object,
+    remote_source,
 };
 
 pub(super) const PLUGIN_DIR: &str = ".codex-plugin";
@@ -43,17 +44,23 @@ pub fn marketplace(
     marketplace: &Marketplace,
     plugins: &[ListedPlugin<'_>],
 ) -> io::Result<GeneratedFile> {
-    let plugins: Vec<_> = plugins
+    let plugins = plugins
         .iter()
         .map(|plugin| {
-            json!({
-                "name": plugin.package.name,
-                "source": {"source": "local", "path": format!("./{}", plugin.path)},
+            let source = match plugin {
+                ListedPlugin::Local { path, .. } => {
+                    json!({"source": "local", "path": format!("./{path}")})
+                }
+                ListedPlugin::Remote(remote) => remote_source(remote)?,
+            };
+            Ok(json!({
+                "name": plugin.name(),
+                "source": source,
                 "policy": {"installation": "AVAILABLE", "authentication": "ON_INSTALL"},
                 "category": "Productivity",
-            })
+            }))
         })
-        .collect();
+        .collect::<io::Result<Vec<_>>>()?;
     GeneratedFile::merge(
         root.join(MARKETPLACE_FILE),
         &["name", "plugins"],

@@ -6,7 +6,11 @@ use tempfile::tempdir;
 
 fn new(root: &Path) -> Command {
     let mut command = cargo_bin_cmd!("ks");
-    command.env_clear().current_dir(root).arg("new");
+    command
+        .env_clear()
+        .env("HOME", root)
+        .current_dir(root)
+        .arg("new");
     #[cfg(windows)]
     if let Some(system_root) = std::env::var_os("SystemRoot") {
         command.env("SystemRoot", system_root);
@@ -322,7 +326,12 @@ fn adds_a_plugin_to_a_marketplace_with_an_inline_plugin_array() {
             .unwrap()
             .marketplace
             .unwrap();
-        assert_eq!(marketplace.plugin[0].path, "plugins/hello");
+        assert_eq!(
+            marketplace.plugin[0],
+            knacksack::manifest::MarketplacePlugin::Local {
+                path: "plugins/hello".into()
+            }
+        );
         assert!(text.ends_with(" # keep\n"));
         new(root).args(["--plugin", "more"]).assert().success();
     }
@@ -478,4 +487,27 @@ fn marketplace_lock_distinguishes_contention_from_open_failures() {
         .stdout(contains("remove `.ks-new.lock`"));
     drop(held);
     new(root).args(["--plugin", "hello"]).assert().success();
+}
+
+#[test]
+fn scaffold_keeps_the_remote_entry_and_refuses_a_name_collision() {
+    let root = tempdir().unwrap();
+    let manifest = root.path().join("ks.toml");
+    let text = "[marketplace]\nname = 'shop'\nowner = 'Example'\n\n[[marketplace.plugin]]\nname = 'remote'\ngit = 'https://example.org/tools'\nunpinned = true # keep\n";
+    fs::write(&manifest, text).unwrap();
+    new(root.path())
+        .args(["--plugin", "remote"])
+        .assert()
+        .code(1)
+        .stderr(contains("already listed"))
+        .stderr(contains("remote"));
+    assert_eq!(fs::read_to_string(&manifest).unwrap(), text);
+    assert!(!root.path().join("plugins/remote").exists());
+    new(root.path())
+        .args(["--plugin", "local"])
+        .assert()
+        .success();
+    let updated = fs::read_to_string(&manifest).unwrap();
+    assert!(updated.starts_with(text));
+    assert!(updated.contains("path = \"plugins/local\""));
 }

@@ -7,7 +7,7 @@ use std::{
 
 use crate::{
     ExitCode,
-    manifest::{self, ManifestDoc, Marketplace},
+    manifest::{self, ManifestDoc, Marketplace, MarketplacePlugin},
     names::validate_package_name,
     output::diagnostic::Diagnostic,
 };
@@ -200,10 +200,26 @@ fn marketplace_plugin_path(
     marketplace: &Marketplace,
     name: &str,
 ) -> Result<String, Diagnostic> {
+    if marketplace
+        .plugin
+        .iter()
+        .any(|plugin| matches!(plugin, MarketplacePlugin::Remote(remote) if remote.name == name))
+    {
+        return Err(
+            Diagnostic::new("marketplace plugin already listed", ExitCode::Failure)
+                .cause(format!(
+                    "the marketplace lists a remote plugin named `{name}`"
+                ))
+                .help("choose a different name or remove the existing marketplace entry"),
+        );
+    }
     let paths = marketplace
         .plugin
         .iter()
-        .map(|plugin| plugin.normalized_path())
+        .filter_map(|plugin| match plugin {
+            MarketplacePlugin::Local { path } => Some(manifest::normalize_plugin_path(path)),
+            MarketplacePlugin::Remote(_) => None,
+        })
         .collect::<Result<Vec<_>, _>>()?;
     let mut seen = BTreeSet::new();
     for path in &paths {

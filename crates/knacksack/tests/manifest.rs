@@ -719,7 +719,12 @@ fn accepts_marketplace_metadata_and_local_plugins_alongside_other_tables() {
     assert_eq!(marketplace.name, "catalog");
     assert_eq!(marketplace.owner, "Example");
     assert_eq!(marketplace.description.as_deref(), Some("Local tools"));
-    assert_eq!(marketplace.plugin[0].path, "./plugins//local/");
+    assert_eq!(
+        marketplace.plugin[0],
+        knacksack::manifest::MarketplacePlugin::Local {
+            path: "./plugins//local/".into(),
+        }
+    );
     let empty = parse("[marketplace]\nname = 'catalog'\nowner = 'Example'\n").unwrap();
     assert!(empty.marketplace.unwrap().plugin.is_empty());
 }
@@ -756,11 +761,123 @@ fn market_validation_reports_invalid_metadata_and_nonlocal_paths() {
 fn reports_unknown_keys_in_marketplace_and_plugin_entries() {
     let error = parse(
         "[marketplace]\nname = 'catalog'\nowner = 'Example'\nownr = 'x'\n\
-        [[marketplace.plugin]]\npath = 'plugins/x'\ngit = 'https://example.org/x'\n",
+        [[marketplace.plugin]]\npath = 'plugins/x'\nunknown = 'https://example.org/x'\n",
     )
     .unwrap_err();
     assert_eq!(error.problems[0].table, "marketplace");
     assert_eq!(error.problems[0].help, "did you mean `owner`?");
     assert_eq!(error.problems[1].table, "marketplace.plugin[0]");
-    assert!(error.problems[1].cause.contains("`git`"));
+    assert!(error.problems[1].cause.contains("`unknown`"));
+}
+
+#[test]
+fn validates_remote_marketplace_entries() {
+    let prefix = "[marketplace]\nname = 'catalog'\nowner = 'Example'\n[[marketplace.plugin]]\n";
+    let git = "git = 'https://example.org/tools.git'\n";
+    let remote = format!("{git}name = 'tools'\n");
+    let rev = format!("rev = '{}'\n", "ab".repeat(20));
+    for entry in [
+        format!("{remote}{rev}"),
+        format!("{remote}tag = 'release/v1'\n"),
+        format!("{remote}{rev}tag = 'release/v1'\nsubdir = './plugins//tools/'\n"),
+        format!("{remote}unpinned = true\n"),
+        format!("name = 'tools'\ngit = 'ssh://git@example.org/tools.git'\n{rev}"),
+    ] {
+        parse(&format!("{prefix}{entry}")).unwrap();
+    }
+
+    let cases = [
+        (format!("{remote}path = 'plugins/tools'"), "exactly one"),
+        ("name = 'tools'".into(), "exactly one"),
+        (format!("{git}{rev}"), "name"),
+        (format!("{remote}branch = 'main'"), "pin with"),
+        (format!("{remote}{rev}unexpected = true"), "unexpected"),
+        (remote.clone(), "unpinned"),
+        (format!("{remote}unpinned = false"), "unpinned"),
+        (format!("{remote}{rev}unpinned = true"), "conflicting"),
+        (
+            format!("{remote}tag = 'v1'\nunpinned = true"),
+            "conflicting",
+        ),
+        (format!("{git}name = 'Upper'\n{rev}"), "package name"),
+        (format!("{remote}rev = '1234'"), "40 lowercase"),
+        (
+            format!("{remote}rev = '{}'", "AB".repeat(20)),
+            "40 lowercase",
+        ),
+        (
+            format!("{remote}rev = '{}'", "gg".repeat(20)),
+            "40 lowercase",
+        ),
+        ("path = 'plugins/tools'\nname = 'tools'".into(), "remote"),
+    ];
+    for (entry, expected) in cases {
+        let error = parse(&format!("{prefix}{entry}")).unwrap_err();
+        assert!(
+            error.problems.iter().any(|problem| {
+                [&problem.headline, &problem.cause, &problem.help]
+                    .iter()
+                    .any(|field| field.contains(expected))
+            }),
+            "{entry}: {error}"
+        );
+    }
+
+    for url in [
+        "http://example.org/tools",
+        "file:///tmp/tools",
+        "/tmp/tools",
+        "git@example.org:tools",
+        "https::example.org/tools",
+        "https://example.org",
+        "https://user:secret token@example.org/tools",
+    ] {
+        let error = parse(&format!("{prefix}name = 'tools'\ngit = '{url}'\n{rev}")).unwrap_err();
+        assert!(!error.to_string().contains("secret token"));
+    }
+    for subdir in [
+        "",
+        ".",
+        "./",
+        "../tools",
+        "plugins/../tools",
+        "/plugins/tools",
+        r"plugins\tools",
+        "C:tools",
+        "./C:/tools",
+    ] {
+        assert!(
+            parse(&format!("{prefix}{remote}{rev}subdir = '{subdir}'")).is_err(),
+            "{subdir}"
+        );
+    }
+    for tag in [
+        "",
+        "-v1",
+        "a..b",
+        "a@{b",
+        "refs//v1",
+        "/v1",
+        "v1/",
+        ".v1",
+        "v1.lock",
+        "v1/old.lock/new",
+        "v1.",
+        "v1^{}",
+        "v 1",
+        "v1*",
+    ] {
+        assert!(
+            parse(&format!("{prefix}{remote}tag = '{tag}'")).is_err(),
+            "{tag}"
+        );
+    }
+    let error = parse(&format!(
+        "{prefix}{remote}{rev}[[marketplace.plugin]]\n{remote}{rev}"
+    ))
+    .unwrap_err();
+    assert_eq!(
+        error.problems[0].headline,
+        "duplicate marketplace plugin name"
+    );
 }

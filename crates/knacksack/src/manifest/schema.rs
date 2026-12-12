@@ -29,10 +29,68 @@ pub struct Marketplace {
     pub plugin: Vec<MarketplacePlugin>,
 }
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
-#[serde(deny_unknown_fields)]
-pub struct MarketplacePlugin {
-    pub path: String,
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum MarketplacePlugin {
+    Local { path: String },
+    Remote(MarketplaceRemote),
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct MarketplaceRemote {
+    pub name: String,
+    pub git: String,
+    pub subdir: Option<String>,
+    pub rev: Option<String>,
+    pub tag: Option<String>,
+    pub description: Option<String>,
+    pub unpinned: bool,
+}
+
+impl<'de> Deserialize<'de> for MarketplacePlugin {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Entry {
+            path: Option<String>,
+            name: Option<String>,
+            git: Option<String>,
+            subdir: Option<String>,
+            rev: Option<String>,
+            tag: Option<String>,
+            description: Option<String>,
+            unpinned: Option<bool>,
+        }
+
+        let entry = Entry::deserialize(deserializer)?;
+        match (entry.path, entry.git) {
+            (Some(path), None) => {
+                if entry.name.is_some()
+                    || entry.subdir.is_some()
+                    || entry.rev.is_some()
+                    || entry.tag.is_some()
+                    || entry.description.is_some()
+                    || entry.unpinned.is_some()
+                {
+                    return Err(de::Error::custom(
+                        "local marketplace entries only accept `path`; other fields require a remote entry with `git`",
+                    ));
+                }
+                Ok(Self::Local { path })
+            }
+            (None, Some(git)) => Ok(Self::Remote(MarketplaceRemote {
+                name: entry.name.ok_or_else(|| de::Error::missing_field("name"))?,
+                git,
+                subdir: entry.subdir,
+                rev: entry.rev,
+                tag: entry.tag,
+                description: entry.description,
+                unpinned: entry.unpinned.unwrap_or_default(),
+            })),
+            _ => Err(de::Error::custom(
+                "a marketplace plugin entry requires exactly one of `path` and `git`",
+            )),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]

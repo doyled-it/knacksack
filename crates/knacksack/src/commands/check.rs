@@ -18,7 +18,7 @@ use crate::{
     },
 };
 
-pub(super) fn run(globals: &Globals) -> ExitCode {
+pub(super) fn run(globals: &Globals, remote: bool) -> ExitCode {
     let start = Instant::now();
     let mut findings = Findings::default();
     let result = env::current_dir()
@@ -26,7 +26,7 @@ pub(super) fn run(globals: &Globals) -> ExitCode {
             Diagnostic::new("cannot open the current directory", ExitCode::Failure)
                 .cause(err.to_string())
         })
-        .and_then(|root| check::inspect(&root, &mut findings));
+        .and_then(|root| check::inspect(&root, remote, &mut findings));
     let kind = match result {
         Ok(kind) => Some(kind),
         Err(error) => {
@@ -46,6 +46,9 @@ pub(super) fn run(globals: &Globals) -> ExitCode {
         );
         document["problems"] = Value::Array(findings.problems.iter().map(finding_fields).collect());
         document["warnings"] = Value::Array(findings.warnings.iter().map(finding_fields).collect());
+        if kind == Some(crate::author::Kind::Marketplace) {
+            document["remote_plugins"] = json!(findings.remote_plugins);
+        }
         let _ = writeln!(io::stdout().lock(), "{document}");
     } else if !globals.quiet
         && findings.problems.is_empty()
@@ -54,14 +57,23 @@ pub(super) fn run(globals: &Globals) -> ExitCode {
         let mut status = Status::new("Checked")
             .count(1, kind.as_str())
             .elapsed(start.elapsed());
-        if findings.plugins > 0 {
-            let noun = if findings.plugins == 1 {
-                "plugin"
+        let count = |n, noun| {
+            if n == 1 {
+                format!("{n} {noun}")
             } else {
-                "plugins"
-            };
-            status = status.suffix(format!(" and {} {noun}", findings.plugins));
-        }
+                format!("{n} {noun}s")
+            }
+        };
+        status = match (findings.plugins, findings.remote_plugins) {
+            (0, 0) => status,
+            (local, 0) => status.suffix(format!(" and {}", count(local, "plugin"))),
+            (0, remote) => status.suffix(format!(" and {}", count(remote, "remote plugin"))),
+            (local, remote) => status.suffix(format!(
+                ", {} and {}",
+                count(local, "plugin"),
+                count(remote, "remote plugin")
+            )),
+        };
         let count = findings.warnings.len();
         if count > 0 {
             let noun = if count == 1 { "warning" } else { "warnings" };

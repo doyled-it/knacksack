@@ -7,7 +7,11 @@ use tempfile::{TempDir, tempdir};
 
 fn ks(root: &Path, args: &[&str]) -> Command {
     let mut command = cargo_bin_cmd!("ks");
-    command.env_clear().current_dir(root).args(args);
+    command
+        .env_clear()
+        .env("HOME", root)
+        .current_dir(root)
+        .args(args);
     #[cfg(windows)]
     if let Some(system_root) = std::env::var_os("SystemRoot") {
         command.env("SystemRoot", system_root);
@@ -45,7 +49,11 @@ fn assert_clean(kind: &str, label: &str) {
         .stderr("");
     assert_eq!(
         document(&output),
-        json!({"status":"ok","problems":[],"warnings":[]})
+        if kind == "--marketplace" {
+            json!({"status":"ok","problems":[],"warnings":[],"remote_plugins":0})
+        } else {
+            json!({"status":"ok","problems":[],"warnings":[]})
+        }
     );
 }
 
@@ -517,4 +525,70 @@ fn marketplace_check_keeps_checking_plugins_after_metadata_errors() {
         assert!(entry.to_string().contains(file));
     }
     assert_eq!(problems[2]["plugin"], "plugins/other");
+}
+
+#[test]
+fn checks_mixed_catalogs_offline_and_counts_remote_warnings() {
+    let (_dir, root) = scaffold("--marketplace");
+    for name in ["tools", "other"] {
+        ks(&root, &["new", "--plugin", name]).assert().success();
+    }
+    let path = root.join("ks.toml");
+    let local = fs::read_to_string(&path).unwrap();
+    let tagged = format!(
+        "{local}\n[[marketplace.plugin]]\nname = 'tagged'\ngit = 'https://example.org/tagged'\ntag = 'v1'\n"
+    );
+    fs::write(&path, &tagged).unwrap();
+    ks(&root, &["marketplace", "build"]).assert().success();
+    ks(&root, &["check"])
+        .env("GIT_ALLOW_PROTOCOL", "file")
+        .assert()
+        .success()
+        .stderr(contains(
+            "Checked 1 marketplace, 2 plugins and 1 remote plugin in ",
+        ))
+        .stderr(contains("a tag can move"))
+        .stderr(contains("add rev for a reproducible pin"));
+    fs::write(&path, format!("{tagged}\n[[marketplace.plugin]]\nname = 'loose'\ngit = 'https://example.org/loose'\nunpinned = true\n")).unwrap();
+    ks(&root, &["check"])
+        .assert()
+        .code(1)
+        .stderr(contains("generated files are stale"));
+    ks(&root, &["marketplace", "build"]).assert().success();
+    let output = ks(&root, &["check", "--json"])
+        .env("GIT_ALLOW_PROTOCOL", "file")
+        .assert()
+        .success()
+        .stderr(contains("follows the default branch"));
+    assert_eq!(document(&output)["remote_plugins"], 2);
+    assert_eq!(document(&output)["warnings"].as_array().unwrap().len(), 2);
+    for path in [
+        ".claude-plugin/marketplace.json",
+        ".agents/plugins/marketplace.json",
+    ] {
+        let catalog: Value = serde_json::from_slice(&fs::read(root.join(path)).unwrap()).unwrap();
+        assert_eq!(
+            catalog["plugins"][2]["source"],
+            json!({
+                "source":"url", "url":"https://example.org/tagged", "ref":"v1"
+            })
+        );
+        assert_eq!(
+            catalog["plugins"][3]["source"],
+            json!({
+                "source":"url", "url":"https://example.org/loose"
+            })
+        );
+    }
+}
+
+#[test]
+fn remote_flag_is_a_no_op_without_remote_entries() {
+    for kind in ["--plugin", "--marketplace"] {
+        let (_dir, root) = scaffold(kind);
+        ks(&root, &["check", "--remote"])
+            .env("GIT_ALLOW_PROTOCOL", "")
+            .assert()
+            .success();
+    }
 }

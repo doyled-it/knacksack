@@ -1,10 +1,9 @@
 use std::{
-    borrow::Cow,
     path::Path,
     process::{Command, Output, Stdio},
 };
 
-use crate::output::diagnostic::Diagnostic;
+use crate::{output::diagnostic::Diagnostic, source::public_url};
 
 use super::failure;
 
@@ -50,23 +49,6 @@ fn git_output(root: &Path, args: &[&str]) -> Result<Output, Diagnostic> {
         .args(args)
         .output()
         .map_err(|error| failure("cannot run git").cause(error.to_string()))
-}
-
-/// Remove credentials while preserving the URL shape and repository path.
-pub(super) fn public_url(url: &str) -> Cow<'_, str> {
-    if let Some((scheme, rest)) = url.split_once("://") {
-        let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
-        if let Some((_, host)) = rest[..end].rsplit_once('@') {
-            return Cow::Owned(format!("{scheme}://{host}{}", &rest[end..]));
-        }
-    } else if let Some((authority, path)) = url.split_once(':')
-        && !path.trim().is_empty()
-        && !authority.contains(['/', '\\'])
-        && let Some((_, host)) = authority.rsplit_once('@')
-    {
-        return Cow::Owned(format!("{host}:{path}"));
-    }
-    Cow::Borrowed(url)
 }
 
 pub(super) fn command_failure(command: &str, output: &Output) -> Diagnostic {

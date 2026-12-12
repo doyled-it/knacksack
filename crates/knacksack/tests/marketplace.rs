@@ -33,6 +33,7 @@ fn build(dir: &Path) -> Command {
     let mut command = cargo_bin_cmd!("ks");
     command
         .env_clear()
+        .env("HOME", dir)
         .current_dir(dir)
         .args(["marketplace", "build"]);
     #[cfg(windows)]
@@ -386,4 +387,100 @@ fn rejects_output_directories_linked_outside_the_marketplace() {
     build(root).assert().code(1).stderr(contains(".agents"));
     assert!(!outside.path().join("plugins").exists());
     assert!(!root.join(FILES[1]).exists());
+}
+
+#[test]
+fn builds_remote_catalog_entries_in_listed_order() {
+    let dir = fixture();
+    let root = dir.path();
+    let rev = "0123456789abcdef0123456789abcdef01234567";
+    put(
+        root,
+        "ks.toml",
+        &format!(
+            r#"
+[marketplace]
+name = 'tools'
+owner = 'Example'
+
+[[marketplace.plugin]]
+name = 'subdir'
+git = 'ssh://git@Example.org/Group/Widgets.git'
+subdir = './plugins//widgets/'
+tag = 'release/v1'
+rev = '{rev}'
+description = 'Widgets from Git'
+
+[[marketplace.plugin]]
+path = 'plugins/search'
+
+[[marketplace.plugin]]
+name = 'root'
+git = 'https://example.org/root.git'
+rev = '{rev}'
+"#
+        ),
+    );
+    build(root)
+        .assert()
+        .success()
+        .stderr("Wrote 4 files, 0 unchanged\n");
+    let subdir = json!({
+        "source": "git-subdir", "url": "ssh://git@Example.org/Group/Widgets.git",
+        "path": "plugins/widgets", "ref": "release/v1", "sha": rev
+    });
+    let at_root = json!({"source": "url", "url": "https://example.org/root.git", "sha": rev});
+    let claude = json!({
+        "name": "tools",
+        "owner": {"name": "Example"},
+        "plugins": [
+            {"name":"subdir", "source":subdir, "description":"Widgets from Git"},
+            {"name":"search", "source":"./plugins/search", "description":"Find examples"},
+            {"name":"root", "source":at_root}
+        ]
+    });
+    let codex_entry = |name: &str, source: Value| {
+        json!({
+            "name":name, "source":source, "category":"Productivity",
+            "policy":{"installation":"AVAILABLE", "authentication":"ON_INSTALL"}
+        })
+    };
+    let codex = json!({
+        "name": "tools",
+        "plugins": [
+            codex_entry("subdir", subdir),
+            codex_entry("search", json!({"source":"local","path":"./plugins/search"})),
+            codex_entry("root", at_root)
+        ]
+    });
+    for (file, mut expected) in [(FILES[0], codex), (FILES[1], claude)] {
+        expected.sort_all_objects();
+        let exact = serde_json::to_string_pretty(&expected).unwrap() + "\n";
+        assert_eq!(
+            fs::read_to_string(root.join(file)).unwrap(),
+            exact,
+            "{file}"
+        );
+    }
+    build(root)
+        .assert()
+        .success()
+        .stderr("Wrote 0 files, 4 unchanged\n");
+}
+
+#[test]
+fn rejects_duplicate_local_and_remote_names_in_either_order() {
+    let dir = fixture();
+    let root = dir.path();
+    let (header, local) = MARKETPLACE.split_once("[[marketplace.plugin]]").unwrap();
+    let local = format!("[[marketplace.plugin]]{local}");
+    let remote = "[[marketplace.plugin]]\nname = 'search'\ngit = 'https://example.org/tools'\nunpinned = true\n";
+    for entries in [format!("{local}{remote}"), format!("{remote}{local}")] {
+        put(root, "ks.toml", &format!("{header}{entries}"));
+        build(root)
+            .assert()
+            .code(1)
+            .stderr(contains("duplicate marketplace plugin name"));
+        assert!(FILES.iter().all(|path| !root.join(path).exists()));
+    }
 }
