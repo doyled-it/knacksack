@@ -205,6 +205,15 @@ impl<'a> GitRemote<'a> {
         })
     }
 
+    /// GitLab nests repositories in subgroups; the other mapped hosts use owner/repo.
+    fn repo_depth_allowed(&self, segments: usize) -> bool {
+        if self.host == "gitlab.com" {
+            segments >= 2
+        } else {
+            segments == 2
+        }
+    }
+
     pub(crate) fn identity(&self, subdir: Option<&str>) -> Result<SourceId, SourceError> {
         let mapped = HTTPS_GIT_HOSTS.contains(&self.host.as_str());
         let mut path = self
@@ -220,7 +229,7 @@ impl<'a> GitRemote<'a> {
         let path = path.trim_end_matches(".git");
         if path.is_empty()
             || path.ends_with('/')
-            || (mapped && path.split('/').count() != 2)
+            || (mapped && !self.repo_depth_allowed(path.split('/').count()))
             || path.contains(['\\', '?', '#'])
             || path.chars().any(|c| c.is_whitespace() || c.is_control())
             || path.split('/').any(|part| matches!(part, "." | ".."))
@@ -401,7 +410,7 @@ mod tests {
             "https://example.org:0/Owner/Repo",
             "https://example.org:+1/Owner/Repo",
             "https://github.com/Repo",
-            "https://gitlab.com/Group/Subgroup/Repo",
+            "https://gitlab.com/Repo",
             "https://codeberg.org/Group/.git",
             "https://./repo",
             "https://example.org/Owner/Repo\\other",
@@ -433,6 +442,30 @@ mod tests {
             "a#b",
         ] {
             assert!(SourceId::parse_git("https://example.org/a/b", Some(subdir)).is_err());
+        }
+    }
+
+    #[test]
+    fn gitlab_subgroups_are_accepted_and_other_mapped_hosts_stay_owner_repo() {
+        assert_eq!(
+            SourceId::parse_git("https://gitlab.com/Group/sub/repo.git", None)
+                .unwrap()
+                .as_str(),
+            "git+https://gitlab.com/Group/sub/repo"
+        );
+        assert_eq!(
+            SourceId::parse_git("git@gitlab.com:group/sub/deep/repo.git", None)
+                .unwrap()
+                .as_str(),
+            "git+https://gitlab.com/group/sub/deep/repo"
+        );
+        assert!(SourceId::parse_git("https://gitlab.com/repo", None).is_err());
+        for url in [
+            "https://github.com/o/r/extra",
+            "https://bitbucket.org/o/r/extra",
+            "https://codeberg.org/o/r/extra",
+        ] {
+            assert!(SourceId::parse_git(url, None).is_err(), "{url}");
         }
     }
 
