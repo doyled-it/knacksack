@@ -636,7 +636,7 @@
       "title": "Fix the registry index format",
       "detail": "Index schema, namespacing, cooling period, yank; agreed before the lock format freezes",
       "epic": "registry",
-      "status": "done",
+      "status": "in_review",
       "depends_on": [
         "agent-proof",
         "manifest-lock"
