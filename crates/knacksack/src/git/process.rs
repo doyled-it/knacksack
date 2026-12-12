@@ -754,11 +754,7 @@ impl Invocation {
         } else {
             None
         };
-        let access_command = raw_url.as_ref().map(|url| {
-            let redacted = redact_url(url);
-            let arg = shell_argument(&redacted);
-            format!("git ls-remote {arg}")
-        });
+        let access_command = raw_url.as_deref().map(ls_remote_command);
         Self {
             command: format!("git {verb}"),
             access_command,
@@ -814,6 +810,10 @@ fn stderr_prefix<'a>(stderr: &'a [u8], url: Option<&str>) -> &'a [u8] {
     } else {
         prefix
     }
+}
+
+pub(super) fn ls_remote_command(url: &str) -> String {
+    format!("git ls-remote {}", shell_argument(&redact_url(url)))
 }
 
 fn redact_url(url: &str) -> String {

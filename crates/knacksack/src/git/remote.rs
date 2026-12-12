@@ -51,4 +51,12 @@ impl FetchUrl {
             Self::Local(_) => true,
         }
     }
+
+    pub(crate) fn ls_remote_command(&self) -> Option<String> {
+        match self {
+            Self::Remote(remote) => Some(super::process::ls_remote_command(&remote.0)),
+            #[cfg(test)]
+            Self::Local(_) => None,
+        }
+    }
 }

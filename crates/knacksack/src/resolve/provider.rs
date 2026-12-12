@@ -1,6 +1,6 @@
 //! Translate catalog data to PubGrub constraints.
 
-use std::{cell::RefCell, collections::BTreeMap, fmt, sync::Arc};
+use std::{cell::RefCell, collections::BTreeMap, fmt, ops::Bound::Included, sync::Arc};
 
 use pubgrub::{
     Dependencies, DependencyConstraints, DependencyProvider, DerivationTree, Derived, External,
@@ -12,7 +12,8 @@ use super::{
     catalog::{Catalog, CatalogError},
     model::{Candidate, Candidates, Edge, Origin, Pin, SourceRef},
     solve::{
-        Chosen, LockedChoice, NoSolution, Problem, RequestedBy, Solution, SolveError, Warning,
+        Chosen, EdgeFact, Facts, LockedChoice, NoSolution, PinFact, Problem, RequestedBy, Solution,
+        SolveError, SourceFacts, Warning,
     },
     version::{CommitId, Set, V, range_for_candidates, singleton},
 };
@@ -72,6 +73,8 @@ struct State {
     manifests: BTreeMap<ManifestKey, Result<Vec<Edge>, CatalogError>>,
     pins: BTreeMap<(SourceId, Context, Pin), Result<CommitId, CatalogError>>,
     unavailable: BTreeMap<SourceId, Vec<Reason>>,
+    facts: Facts,
+    recorded_edges: BTreeMap<(Option<SourceId>, Option<V>), Vec<usize>>,
 }
 
 struct SourceData {
@@ -87,7 +90,12 @@ struct SourceData {
 }
 
 impl SourceData {
-    fn new(source: SourceRef, candidates: Candidates, locked: Option<&LockedChoice>) -> Self {
+    fn new(
+        source: SourceRef,
+        edge_name: &str,
+        candidates: Candidates,
+        locked: Option<&LockedChoice>,
+    ) -> Self {
         let mut versions = BTreeMap::new();
         let mut tagged = Vec::new();
         let mut preferred = None;
@@ -113,6 +121,7 @@ impl SourceData {
                     moved_tag = Some((V::Tagged(key), candidate.clone()));
                     tag_moved = Some(Warning::TagMoved {
                         source: source.id.clone(),
+                        edge_name: edge_name.into(),
                         version: version.clone(),
                         locked: commit.clone(),
                         now: candidate.commit.clone(),
@@ -242,9 +251,11 @@ impl<'a> Provider<'a> {
             match pubgrub::resolve(&self, Key::Package(Pkg::Root), root_version()) {
                 Ok(selected) => break selected,
                 Err(PubGrubError::NoSolution(tree)) => {
+                    let state = self.state.into_inner();
                     return Err(SolveError::NoSolution(Box::new(NoSolution {
                         tree: public_tree(&tree, &mut BTreeMap::new()),
-                        names: self.state.into_inner().display_names,
+                        names: state.display_names,
+                        facts: state.facts,
                     })));
                 }
                 Err(
@@ -372,7 +383,23 @@ impl<'a> Provider<'a> {
                 let candidates = self
                     .catalog
                     .candidates(&edge.source)
-                    .map_err(|error| ProviderError::Failed(SolveError::Catalog(error)))?;
+                    .map_err(|error| catalog_failure(state, error, &edge.source))?;
+                state.facts.sources.insert(
+                    source.clone(),
+                    SourceFacts {
+                        tagged: candidates
+                            .tagged
+                            .iter()
+                            .filter_map(|candidate| match &candidate.v {
+                                V::Tagged(v) => Some(v.clone()),
+                                V::Fixed(_) => None,
+                            })
+                            .collect(),
+                        has_default: candidates.default.is_some(),
+                        fetch: edge.source.fetch.clone(),
+                        pins: Vec::new(),
+                    },
+                );
                 let locked = self
                     .problem
                     .locked
@@ -381,7 +408,7 @@ impl<'a> Provider<'a> {
                     .filter(|_| !self.problem.upgrade.includes(source));
                 state.sources.insert(
                     source.clone(),
-                    SourceData::new(edge.source.clone(), candidates, locked),
+                    SourceData::new(edge.source.clone(), &edge.name, candidates, locked),
                 );
             }
             let data = state
@@ -405,9 +432,50 @@ impl<'a> Provider<'a> {
                     .clone();
                 let commit = match result {
                     Ok(commit) => commit,
-                    Err(error) => return unavailable(state, parent, version, error),
+                    Err(error) => return unavailable(state, parent, version, error, &edge.source),
                 };
-                range = range.intersection(&data.pin_range(commit)?);
+                let pinned = data.pin_range(commit.clone())?;
+                let facts = &mut state
+                    .facts
+                    .sources
+                    .get_mut(source)
+                    .expect("source facts")
+                    .pins;
+                for (start, end) in pinned.iter() {
+                    if let (Included(start), Included(end)) = (start, end)
+                        && start == end
+                    {
+                        let fact = PinFact {
+                            requested: pin.clone(),
+                            commit: commit.clone(),
+                            as_version: start.clone(),
+                        };
+                        if !facts.contains(&fact) {
+                            facts.push(fact);
+                        }
+                    }
+                }
+                range = range.intersection(&pinned);
+            }
+            let fact = EdgeFact {
+                parent: parent.cloned(),
+                parent_version: parent.map(|_| version.clone()),
+                name: edge.name.clone(),
+                source: source.clone(),
+                req: edge.req.clone(),
+                pin: edge.pin.clone(),
+                range: range.clone(),
+            };
+            let recorded = state
+                .recorded_edges
+                .entry((fact.parent.clone(), fact.parent_version.clone()))
+                .or_default();
+            if !recorded
+                .iter()
+                .any(|&index| state.facts.edges[index] == fact)
+            {
+                recorded.push(state.facts.edges.len());
+                state.facts.edges.push(fact);
             }
             merge(
                 &mut constraints,
@@ -424,6 +492,11 @@ impl<'a> Provider<'a> {
             let names = state.names.entry(edge.name.clone()).or_default();
             let index = names.iter().position(|id| id == source).unwrap_or_else(|| {
                 names.push(source.clone());
+                let index = u32::try_from(names.len() - 1).expect("name source index fits in u32");
+                state
+                    .facts
+                    .name_sources
+                    .insert((edge.name.clone(), index), source.clone());
                 names.len() - 1
             });
             merge(
@@ -521,7 +594,9 @@ impl DependencyProvider for Provider<'_> {
                     sort_edges(&mut edges);
                     edges
                 }
-                Err(error) => return unavailable(&mut state, Some(source), &candidate.v, error),
+                Err(error) => {
+                    return unavailable(&mut state, Some(source), &candidate.v, error, &reference);
+                }
             }
         } else {
             Vec::new()
@@ -552,9 +627,10 @@ fn unavailable(
     parent: Option<&SourceId>,
     version: &V,
     error: CatalogError,
+    reference: &SourceRef,
 ) -> Result<DependencyResult, ProviderError> {
     let CatalogError::Candidate { source, message } = error else {
-        return Err(ProviderError::Failed(SolveError::Catalog(error)));
+        return Err(catalog_failure(state, error, reference));
     };
     let source = parent.cloned().unwrap_or(source);
     let reason = Reason::Unavailable {
@@ -573,6 +649,20 @@ fn unavailable(
         }));
     }
     Ok(Dependencies::Unavailable(reason))
+}
+
+fn catalog_failure(state: &State, error: CatalogError, reference: &SourceRef) -> ProviderError {
+    let (CatalogError::Source { source, .. } | CatalogError::Candidate { source, .. }) = &error;
+    let fetch = if *source == reference.id {
+        reference.fetch.clone()
+    } else {
+        state
+            .facts
+            .sources
+            .get(source)
+            .and_then(|facts| facts.fetch.clone())
+    };
+    ProviderError::Failed(SolveError::Catalog { error, fetch })
 }
 
 fn name_version(index: usize) -> V {

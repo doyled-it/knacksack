@@ -136,7 +136,7 @@ fn availability_budget_and_fatal_source_errors() {
     );
     assert!(matches!(
         solve(&catalog.source_error(&a), &request),
-        Err(SolveError::Catalog(_))
+        Err(SolveError::Catalog { .. })
     ));
 }
 
