@@ -6,7 +6,8 @@ use knacksack::{
 };
 use knacksack_index::{
     ApprovalKind,
-    checksum::{Checksum, Domain, Entry, EntryKind, checksum},
+    checksum::{Domain, Entry, EntryKind, checksum},
+    executable::{executable_parts_digest, is_executable_part},
     registry::{
         DependencyRecord, ExecutableRecord, MAX_PACKAGE_LINE_BYTES, PackageFile, PackageKey,
         PublishChecks, PublishRecord, Publisher, Timestamp,
@@ -65,14 +66,14 @@ pub struct ExecPart {
     pub entries: Vec<Entry>,
 }
 
-/// PROVISIONAL until the sandbox and client agree on the executable selection rules.
+/// Uses the shared PROVISIONAL executable selection rule from issue #17.
 pub struct ProvisionalSelector;
 
 impl ExecSelector for ProvisionalSelector {
     fn select(&self, entries: &[Entry], manifest: &Manifest) -> Vec<ExecPart> {
         let selected: Vec<_> = entries
             .iter()
-            .filter(|entry| is_provisional_executable(entry))
+            .filter(|entry| is_executable_part(&entry.path, entry.kind))
             .cloned()
             .collect();
         declared_parts(manifest)
@@ -120,7 +121,7 @@ async fn verify(
     cfg: &ServiceConfig,
     state: PublishState<'_>,
     now: Timestamp,
-    check: impl FnOnce(&mut [Entry], &Manifest) -> Result<ExecutableChecks, ServiceError>,
+    check: impl FnOnce(&[Entry], &Manifest) -> Result<ExecutableChecks, ServiceError>,
 ) -> Result<Verified, ServiceError> {
     let loaded = load_publish(req, proof, gh, cfg, state).await?;
     finish_loaded(req, proof, cfg, state, now, loaded, check)
@@ -240,14 +241,14 @@ fn finish_loaded(
     state: PublishState<'_>,
     now: Timestamp,
     loaded: LoadedPublish,
-    check: impl FnOnce(&mut [Entry], &Manifest) -> Result<ExecutableChecks, ServiceError>,
+    check: impl FnOnce(&[Entry], &Manifest) -> Result<ExecutableChecks, ServiceError>,
 ) -> Result<Verified, ServiceError> {
     let LoadedPublish {
         key,
         owner_created_at,
         source,
         manifest,
-        mut entries,
+        entries,
     } = loaded;
     // Check the state again after deriving the key from the package itself.
     authorize_publish(req, proof, state, &key.owner, &proof.repo)?;
@@ -313,7 +314,7 @@ fn finish_loaded(
     let dependencies = dependencies(&manifest)?;
     let tree_checksum = checksum(Domain::Tree, &entries)
         .map_err(|error| invalid("invalid_tree", error.to_string()))?;
-    let (executables, mut flags) = check(&mut entries, &manifest)?;
+    let (executables, mut flags) = check(&entries, &manifest)?;
     if flags.len() > MAX_FLAGS {
         flags.truncate(MAX_FLAGS - 1);
         flags.push("truncated".into());
@@ -518,32 +519,22 @@ fn declared_parts(manifest: &Manifest) -> impl Iterator<Item = (ApprovalKind, &S
         )
 }
 
-fn is_provisional_executable(entry: &Entry) -> bool {
-    entry.kind == EntryKind::Executable
-        || ["hooks/", "bin/", "scripts/", "mcp/"]
-            .iter()
-            .any(|prefix| entry.path.starts_with(prefix))
-}
-
 fn check_provisional(
-    entries: &mut [Entry],
+    entries: &[Entry],
     manifest: &Manifest,
 ) -> Result<ExecutableChecks, ServiceError> {
+    let files = scan_files(
+        entries
+            .iter()
+            .filter(|entry| is_executable_part(&entry.path, entry.kind)),
+    );
     if manifest.hooks.is_empty() && manifest.mcp.is_empty() {
-        let files = scan_files(
-            entries
-                .iter()
-                .filter(|entry| is_provisional_executable(entry)),
-        );
         let mut flags = scan(&files, &Powers::default());
         flags.sort_unstable();
         return Ok((Vec::new(), flags));
     }
-    // Each provisional part has the same files. Hash once without cloning their bytes.
-    entries.sort_unstable_by_key(|entry| !is_provisional_executable(entry));
-    let selected = &entries[..entries.partition_point(is_provisional_executable)];
-    let digest = executable_digest(selected)?;
-    let files = scan_files(selected);
+    let digest = executable_parts_digest(entries)
+        .map_err(|error| invalid("invalid_executable", error.to_string()))?;
     let mut scanned = BTreeSet::new();
     let mut flags = BTreeSet::new();
     let executables = declared_parts(manifest)
@@ -585,7 +576,8 @@ fn check_executables(
         let powers = powers_by_part
             .remove(&(part.kind, part.id.clone()))
             .ok_or_else(invalid_selection)?;
-        let digest = executable_digest(&part.entries)?;
+        let digest = checksum(Domain::Exec, &part.entries)
+            .map_err(|error| invalid("invalid_executable", error.to_string()))?;
         let files = scan_files(&part.entries);
         scanned_paths.extend(files.iter().map(|file| file.path.to_owned()));
         flags.extend(scan(&files, powers));
@@ -599,17 +591,12 @@ fn check_executables(
     if !powers_by_part.is_empty() {
         return Err(invalid_selection());
     }
-    let unscanned = entries
-        .iter()
-        .filter(|entry| is_provisional_executable(entry) && !scanned_paths.contains(&entry.path));
+    let unscanned = entries.iter().filter(|entry| {
+        is_executable_part(&entry.path, entry.kind) && !scanned_paths.contains(&entry.path)
+    });
     flags.extend(scan(&scan_files(unscanned), &Powers::default()));
     executables.sort_unstable_by(|a, b| (a.kind, &a.id).cmp(&(b.kind, &b.id)));
     Ok((executables, flags.into_iter().collect()))
-}
-
-fn executable_digest(entries: &[Entry]) -> Result<Checksum, ServiceError> {
-    checksum(Domain::Exec, entries)
-        .map_err(|error| invalid("invalid_executable", error.to_string()))
 }
 
 fn scan_files<'a>(entries: impl IntoIterator<Item = &'a Entry>) -> Vec<ScanFile<'a>> {
