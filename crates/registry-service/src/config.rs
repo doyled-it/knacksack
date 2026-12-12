@@ -17,6 +17,7 @@ pub struct ServiceConfig {
     pub protected_names: Vec<String>,
     pub allowed_lookalikes: Vec<String>,
     pub token_max_age_secs: u64,
+    pub clock_skew_secs: u64,
     pub meta_ttl_hours: u64,
     pub operator_keys: BTreeMap<String, String>,
     pub transfer_threshold: usize,
@@ -43,6 +44,7 @@ impl Default for ServiceConfig {
             protected_names: Vec::new(),
             allowed_lookalikes: Vec::new(),
             token_max_age_secs: 600,
+            clock_skew_secs: 60,
             meta_ttl_hours: 48,
             operator_keys: BTreeMap::new(),
             transfer_threshold: 2,
@@ -88,6 +90,7 @@ mod tests {
         assert_eq!(cfg.global_daily_publishes, 500);
         assert!(!cfg.kill_switch);
         assert_eq!(cfg.token_max_age_secs, 600);
+        assert_eq!(cfg.clock_skew_secs, 60);
         assert_eq!(cfg.meta_ttl_hours, 48);
         assert_eq!(
             cfg.limits,

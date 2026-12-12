@@ -29,6 +29,28 @@ pub struct Proof {
     pub sha: Option<String>,
 }
 
+impl Proof {
+    pub(crate) fn workflow_path(&self) -> Option<&str> {
+        self.workflow_ref
+            .as_deref()
+            .map(workflow_path)
+            .filter(|path| !path.trim().is_empty())
+    }
+}
+
+/// Normalize both a GitHub claim and a pin written before path-only pinning.
+pub(crate) fn workflow_path(reference: &str) -> &str {
+    if let Some((path, _)) = reference.split_once("@refs/") {
+        return path;
+    }
+    if reference.ends_with(".yml") || reference.ends_with(".yaml") {
+        return reference;
+    }
+    reference
+        .rsplit_once('@')
+        .map_or(reference, |(path, _)| path)
+}
+
 #[derive(Deserialize)]
 struct Header {
     alg: String,
@@ -139,12 +161,13 @@ impl Claims {
             )
         };
         let now = now.unix_seconds();
+        let too_far_ahead = |claim: i64| claim > now && claim.abs_diff(now) > cfg.clock_skew_secs;
         if self.iss != ISSUER
             || self.aud != cfg.oidc_audience
             || self.exp <= now
-            || self.nbf > now
-            || self.iat > now
-            || now.abs_diff(self.iat) > cfg.token_max_age_secs
+            || too_far_ahead(self.nbf)
+            || too_far_ahead(self.iat)
+            || (self.iat < now && now.abs_diff(self.iat) > cfg.token_max_age_secs)
             || !matches!(
                 self.event_name.as_str(),
                 "push" | "release" | "workflow_dispatch"
@@ -194,6 +217,12 @@ pub async fn authorize_device(
         return Err(unauthorized(
             "missing_device_token",
             "a GitHub device token is required",
+        ));
+    }
+    if !gh.token_app_matches(token).await {
+        return Err(unauthorized(
+            "device_token_app_mismatch",
+            "the GitHub device token must belong to the registry OAuth app",
         ));
     }
     let details = gh.repo(Some(token), &repo).await?;

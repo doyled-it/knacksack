@@ -8,21 +8,26 @@ use knacksack_index::{
     ApprovalKind,
     checksum::{Checksum, Domain, Entry, EntryKind, checksum},
     registry::{
-        DependencyRecord, ExecutableRecord, PackageFile, PackageKey, PublishChecks, PublishRecord,
-        Publisher, Timestamp,
+        DependencyRecord, ExecutableRecord, MAX_PACKAGE_LINE_BYTES, PackageFile, PackageKey,
+        PublishChecks, PublishRecord, Publisher, Timestamp,
     },
     source::{SourceId, normalize_subdir},
 };
 use serde::Deserialize;
+use serde_json::json;
 
 use crate::{
-    auth::{Proof, canonical_repo, check_first_publish_age, valid_commit},
+    auth::{Proof, canonical_repo, check_first_publish_age, valid_commit, workflow_path},
     config::ServiceConfig,
     names::check_new_name,
     scan::{ScanFile, scan},
     tarball::read_tarball,
     traits::{CompareStatus, GitHub, ServiceError, Status},
 };
+
+const MAX_DESCRIPTION_CHARS: usize = 500;
+const MAX_DEPENDENCIES: usize = 100;
+const MAX_FLAGS: usize = 200;
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
 #[serde(deny_unknown_fields)]
@@ -272,6 +277,13 @@ fn finish_loaded(
             ));
         }
     } else {
+        if state.all_keys.contains(&key) {
+            return Err(ServiceError::new(
+                "package_identity_missing",
+                Status::Conflict,
+                "existing registry package has no identity in the current publish state",
+            ));
+        }
         check_first_publish_age(owner_created_at, now, cfg)?;
         check_new_name(&key, state.all_keys, cfg).map_err(|error| {
             ServiceError::new("name_unavailable", Status::Conflict, error.to_string())
@@ -289,21 +301,23 @@ fn finish_loaded(
             "Git tag does not match the manifest package version",
         ));
     }
-    if package
-        .description
-        .as_ref()
-        .is_some_and(|description| description.contains(['\r', '\n']))
-    {
+    if package.description.as_ref().is_some_and(|description| {
+        description.contains(['\r', '\n']) || description.chars().count() > MAX_DESCRIPTION_CHARS
+    }) {
         return Err(invalid(
             "invalid_description",
-            "package description must fit on one line",
+            "package description must be one line and at most 500 characters",
         ));
     }
 
     let dependencies = dependencies(&manifest)?;
     let tree_checksum = checksum(Domain::Tree, &entries)
         .map_err(|error| invalid("invalid_tree", error.to_string()))?;
-    let (executables, flags) = check(&mut entries, &manifest)?;
+    let (executables, mut flags) = check(&mut entries, &manifest)?;
+    if flags.len() > MAX_FLAGS {
+        flags.truncate(MAX_FLAGS - 1);
+        flags.push("truncated".into());
+    }
     let hold = executable_changes(state.existing, &executables);
     let agents = [Agent::Claude, Agent::Codex]
         .into_iter()
@@ -332,10 +346,16 @@ fn finish_loaded(
         published_at: now,
     };
     let workflow_to_pin = if state.pinned_workflow.is_none() && proof.method == Publisher::Oidc {
-        proof.workflow_ref.clone()
+        proof.workflow_path().map(str::to_owned)
     } else {
         None
     };
+    if publish_event(&record, now).to_string().len() > MAX_PACKAGE_LINE_BYTES {
+        return Err(invalid(
+            "publish_line_too_long",
+            "serialized publish line exceeds 65536 bytes",
+        ));
+    }
     Ok(Verified {
         key,
         record,
@@ -377,6 +397,8 @@ fn authorize_publish(
     }
     if req.tag.is_empty()
         || req.tag.len() > 256
+        || matches!(req.tag.as_str(), "." | "..")
+        || req.tag.starts_with(['-', '+'])
         || !req
             .tag
             .bytes()
@@ -402,20 +424,16 @@ fn authorize_publish(
                 "OIDC proof must name the requested commit and tag",
             ));
         }
-        let workflow = proof
-            .workflow_ref
-            .as_deref()
-            .filter(|value| !value.is_empty())
-            .ok_or_else(|| {
-                ServiceError::new(
-                    "workflow_mismatch",
-                    Status::Forbidden,
-                    "OIDC proof must name its GitHub workflow",
-                )
-            })?;
+        let workflow = proof.workflow_path().ok_or_else(|| {
+            ServiceError::new(
+                "workflow_mismatch",
+                Status::Forbidden,
+                "OIDC proof must name its GitHub workflow",
+            )
+        })?;
         if state
             .pinned_workflow
-            .is_some_and(|pinned| pinned != workflow)
+            .is_some_and(|pinned| workflow_path(pinned) != workflow)
         {
             return Err(ServiceError::new(
                 "workflow_mismatch",
@@ -447,11 +465,17 @@ fn tag_matches(tag: &str, name: &str, version: &str) -> bool {
         || tag.strip_prefix('v') == Some(version)
         || tag
             .strip_prefix(name)
-            .and_then(|rest| rest.strip_prefix("-v"))
+            .and_then(|rest| rest.strip_prefix("--v").or_else(|| rest.strip_prefix("-v")))
             == Some(version)
 }
 
 fn dependencies(manifest: &Manifest) -> Result<Vec<DependencyRecord>, ServiceError> {
+    if manifest.dependencies.len() > MAX_DEPENDENCIES {
+        return Err(invalid(
+            "too_many_dependencies",
+            "published packages may declare at most 100 dependencies",
+        ));
+    }
     manifest
         .dependencies
         .iter()
@@ -506,7 +530,14 @@ fn check_provisional(
     manifest: &Manifest,
 ) -> Result<ExecutableChecks, ServiceError> {
     if manifest.hooks.is_empty() && manifest.mcp.is_empty() {
-        return Ok((Vec::new(), Vec::new()));
+        let files = scan_files(
+            entries
+                .iter()
+                .filter(|entry| is_provisional_executable(entry)),
+        );
+        let mut flags = scan(&files, &Powers::default());
+        flags.sort_unstable();
+        return Ok((Vec::new(), flags));
     }
     // Each provisional part has the same files. Hash once without cloning their bytes.
     entries.sort_unstable_by_key(|entry| !is_provisional_executable(entry));
@@ -539,6 +570,7 @@ fn check_executables(
 ) -> Result<ExecutableChecks, ServiceError> {
     let mut executables = Vec::new();
     let mut flags = BTreeSet::new();
+    let mut scanned_paths = BTreeSet::new();
     let mut powers_by_part: BTreeMap<_, _> = declared_parts(manifest)
         .map(|(kind, id, powers)| ((kind, id.clone()), powers))
         .collect();
@@ -554,7 +586,9 @@ fn check_executables(
             .remove(&(part.kind, part.id.clone()))
             .ok_or_else(invalid_selection)?;
         let digest = executable_digest(&part.entries)?;
-        flags.extend(scan(&scan_files(&part.entries), powers));
+        let files = scan_files(&part.entries);
+        scanned_paths.extend(files.iter().map(|file| file.path.to_owned()));
+        flags.extend(scan(&files, powers));
         executables.push(ExecutableRecord {
             kind: part.kind,
             id: part.id,
@@ -565,6 +599,10 @@ fn check_executables(
     if !powers_by_part.is_empty() {
         return Err(invalid_selection());
     }
+    let unscanned = entries
+        .iter()
+        .filter(|entry| is_provisional_executable(entry) && !scanned_paths.contains(&entry.path));
+    flags.extend(scan(&scan_files(unscanned), &Powers::default()));
     executables.sort_unstable_by(|a, b| (a.kind, &a.id).cmp(&(b.kind, &b.id)));
     Ok((executables, flags.into_iter().collect()))
 }
@@ -574,9 +612,9 @@ fn executable_digest(entries: &[Entry]) -> Result<Checksum, ServiceError> {
         .map_err(|error| invalid("invalid_executable", error.to_string()))
 }
 
-fn scan_files(entries: &[Entry]) -> Vec<ScanFile<'_>> {
+fn scan_files<'a>(entries: impl IntoIterator<Item = &'a Entry>) -> Vec<ScanFile<'a>> {
     entries
-        .iter()
+        .into_iter()
         .filter(|entry| entry.kind != EntryKind::Symlink)
         .map(|entry| ScanFile {
             path: &entry.path,
@@ -589,14 +627,30 @@ fn executable_changes(existing: Option<&PackageFile>, executables: &[ExecutableR
     let Some(latest) = existing.and_then(|file| {
         file.versions
             .values()
-            .rev()
-            .find(|version| version.yank.is_none())
+            .filter(|version| version.yank.is_none())
+            .max_by_key(|version| version.record.published_at)
     }) else {
         return !executables.is_empty();
     };
     let mut previous: Vec<_> = latest.record.executables.iter().collect();
     previous.sort_unstable_by(|a, b| (a.kind, &a.id).cmp(&(b.kind, &b.id)));
     previous.into_iter().ne(executables.iter())
+}
+
+pub(crate) fn publish_event(record: &PublishRecord, now: Timestamp) -> serde_json::Value {
+    let publisher = match record.publisher {
+        Publisher::Oidc => "oidc",
+        Publisher::Device => "device",
+    };
+    json!({
+        "v": 1, "type": "publish", "version": record.version, "source": record.source.as_str(),
+        "commit": record.commit, "tag": record.tag, "checksum": record.checksum,
+        "dependencies": record.dependencies.iter().map(|dep| json!({"name": dep.name, "req": dep.req, "source": dep.source.as_str()})).collect::<Vec<_>>(),
+        "executables": record.executables.iter().map(|part| json!({"kind": part.kind.as_str(), "id": part.id, "digest": part.digest, "powers": part.powers})).collect::<Vec<_>>(),
+        "agents": record.agents.iter().map(|agent| agent.as_str()).collect::<Vec<_>>(),
+        "description": record.description, "checks": {"manifest_valid": record.checks.manifest_valid, "flagged": record.checks.flagged},
+        "publisher": publisher, "published_at": now.to_string()
+    })
 }
 
 fn invalid(kind: &'static str, message: impl Into<String>) -> ServiceError {

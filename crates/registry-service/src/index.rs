@@ -6,8 +6,8 @@ use std::{
 use base64::{Engine, engine::general_purpose::STANDARD};
 use ed25519_dalek::{Signature as EdSignature, VerifyingKey};
 use knacksack_index::registry::{
-    KeysFile, Meta, PackageFile, PackageKey, Publisher, ShortNameHint, Signature, Snapshot,
-    Timestamp, YankKind,
+    KeysFile, Meta, PackageFile, PackageKey, ShortNameHint, Signature, Snapshot, Timestamp,
+    YankKind,
 };
 use semver::Version;
 use serde_json::{Value, json};
@@ -17,7 +17,7 @@ use crate::{
     auth::Proof,
     store::{Etag, Expect, Store, StoreError},
     traits::{Clock, ServiceError, Signer, Status},
-    verify::Verified,
+    verify::{Verified, publish_event},
 };
 
 const PACKAGES: &str = "v1/p/";
@@ -596,7 +596,7 @@ impl Event<'_> {
                     json!({"v":1,"type":"identity","owner":key.owner,"name":key.name,"owner_id":proof.owner_id,"repo_id":proof.repo_id,"created_at":now.to_string()}),
                 );
             }
-            append(&mut data, publish_event(verified, now));
+            append(&mut data, publish_event(&verified.record, now));
             return Ok(data);
         }
         let file = file.ok_or_else(|| {
@@ -653,23 +653,6 @@ fn append(bytes: &mut Vec<u8>, line: Value) {
     }
     bytes.extend_from_slice(line.to_string().as_bytes());
     bytes.push(b'\n');
-}
-
-fn publish_event(verified: &Verified, now: Timestamp) -> Value {
-    let record = &verified.record;
-    let publisher = match record.publisher {
-        Publisher::Oidc => "oidc",
-        Publisher::Device => "device",
-    };
-    json!({
-        "v": 1, "type": "publish", "version": record.version, "source": record.source.as_str(),
-        "commit": record.commit, "tag": record.tag, "checksum": record.checksum,
-        "dependencies": record.dependencies.iter().map(|dep| json!({"name": dep.name, "req": dep.req, "source": dep.source.as_str()})).collect::<Vec<_>>(),
-        "executables": record.executables.iter().map(|part| json!({"kind": part.kind.as_str(), "id": part.id, "digest": part.digest, "powers": part.powers})).collect::<Vec<_>>(),
-        "agents": record.agents.iter().map(|agent| agent.as_str()).collect::<Vec<_>>(),
-        "description": record.description, "checks": {"manifest_valid": record.checks.manifest_valid, "flagged": record.checks.flagged},
-        "publisher": publisher, "published_at": now.to_string()
-    })
 }
 
 pub(crate) fn authorize_package(file: &PackageFile, proof: &Proof) -> Result<(), ServiceError> {

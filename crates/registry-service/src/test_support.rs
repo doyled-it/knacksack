@@ -209,6 +209,10 @@ impl GitHub for FakeGitHub {
         Ok(jwks())
     }
 
+    async fn token_app_matches(&self, token: &str) -> bool {
+        token == "device-token"
+    }
+
     async fn repo(&self, token: Option<&str>, full_name: &str) -> Result<GhRepo, ServiceError> {
         self.calls.set(self.calls.get() + 1);
         assert!(token.is_none_or(|token| token == "device-token"));

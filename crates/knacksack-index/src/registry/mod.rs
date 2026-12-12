@@ -29,6 +29,7 @@ pub use verify::{
 use std::fmt;
 
 const VERSION: u64 = 1;
+pub const MAX_PACKAGE_LINE_BYTES: usize = 65_536;
 
 #[derive(Debug)]
 pub enum RegistryError {

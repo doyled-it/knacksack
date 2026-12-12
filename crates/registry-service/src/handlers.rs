@@ -6,7 +6,7 @@ use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 
 use crate::{
-    auth::{Proof, authorize_device, canonical_repo, verify_oidc},
+    auth::{Proof, authorize_device, canonical_repo, verify_oidc, workflow_path},
     config::ServiceConfig,
     index::{Gate, IndexWriter, authorize_package, index_expiry, unavailable},
     limits::{check_kill_switch, check_publish_limits, reserve_publish},
@@ -385,8 +385,7 @@ impl<S: Store, G: Signer, C: Clock, H: GitHub, P: State> Service<S, G, C, H, P> 
         let key = &verified.key;
         let pinned = self.check_workflow(key, proof).await?;
         let workflow = proof
-            .workflow_ref
-            .as_deref()
+            .workflow_path()
             .filter(|_| proof.method == Publisher::Oidc && pinned.is_none());
         if let Some(workflow) = workflow {
             self.state.set_pinned_workflow(key, Some(workflow)).await;
@@ -407,7 +406,7 @@ impl<S: Store, G: Signer, C: Clock, H: GitHub, P: State> Service<S, G, C, H, P> 
         if proof.method == Publisher::Oidc
             && pinned
                 .as_deref()
-                .is_some_and(|workflow| Some(workflow) != proof.workflow_ref.as_deref())
+                .is_some_and(|workflow| Some(workflow_path(workflow)) != proof.workflow_path())
         {
             return Err(ServiceError::new(
                 "workflow_mismatch",

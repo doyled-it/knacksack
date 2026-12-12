@@ -51,6 +51,10 @@ impl GitHub for Github {
         self.count();
         Ok(test_support::jwks())
     }
+    async fn token_app_matches(&self, token: &str) -> bool {
+        self.count();
+        token == "device-token"
+    }
     async fn repo(&self, token: Option<&str>, repo: &str) -> Result<GhRepo, ServiceError> {
         self.count();
         assert_eq!(repo, "team/repo");
@@ -241,7 +245,12 @@ fn status(response: Response, code: u16) -> Value {
 fn oidc_publish_signs_index_and_rejects_replay_and_changed_workflow() {
     block_on(async {
         let f = Fixture::new(ServiceConfig::default()).await;
-        let token = f.token("first", "v1.0.0", None);
+        let workflow = "Team/Repo/.github/workflows/publish.yml";
+        let token = f.token(
+            "first",
+            "v1.0.0",
+            Some(&format!("{workflow}@refs/tags/v1.0.0")),
+        );
         status(f.publish("v1.0.0", Some(&token)).await, 201);
         let store = f.service.writer().store();
         let get =
@@ -288,9 +297,20 @@ fn oidc_publish_signs_index_and_rejects_replay_and_changed_workflow() {
             "replayed_jti"
         );
         f.manifest("1.0.1", false);
-        let changed = f.token("changed", "v1.0.1", Some("other-workflow"));
+        let same = f.token(
+            "same",
+            "v1.0.1",
+            Some(&format!("{workflow}@refs/tags/v1.0.1")),
+        );
+        status(f.publish("v1.0.1", Some(&same)).await, 201);
+        f.manifest("1.0.2", false);
+        let changed = f.token(
+            "changed",
+            "v1.0.2",
+            Some("Team/Repo/.github/workflows/other.yml@refs/tags/v1.0.2"),
+        );
         assert_eq!(
-            status(f.publish("v1.0.1", Some(&changed)).await, 403)["error"]["kind"],
+            status(f.publish("v1.0.2", Some(&changed)).await, 403)["error"]["kind"],
             "workflow_mismatch"
         );
     });

@@ -132,7 +132,10 @@ fn verifies_tree_and_executable_checksums_for_a_monorepo_tag() {
     assert_eq!(verified.record.checks.flagged, ["network: scripts/setup:1"]);
     assert_eq!(verified.flags, verified.record.checks.flagged);
     assert!(verified.hold);
-    assert_eq!(verified.workflow_to_pin.as_deref(), Some(WORKFLOW));
+    assert_eq!(
+        verified.workflow_to_pin.as_deref(),
+        Some("Team/Repo/.github/workflows/publish.yml")
+    );
     let parts = [
         Entry {
             path: "scripts/setup".into(),
@@ -161,6 +164,210 @@ fn verifies_tree_and_executable_checksums_for_a_monorepo_tag() {
         verified.record.checksum,
         checksum(Domain::Tree, &tree).unwrap()
     );
+}
+
+#[test]
+fn accepts_the_double_hyphen_tag_emitted_by_release() {
+    let req = PublishRequest {
+        tag: "demo--v1.0.0".into(),
+        ..request()
+    };
+    let proof = Proof {
+        tag_ref: Some("refs/tags/demo--v1.0.0".into()),
+        ..proof()
+    };
+    assert!(
+        run(
+            &req,
+            &proof,
+            &github(PACKAGE),
+            &ServiceConfig::default(),
+            PublishState::default()
+        )
+        .is_ok()
+    );
+}
+
+#[test]
+fn rejects_dot_tags_and_option_like_tags_before_github_calls() {
+    let gh = github(PACKAGE);
+    for tag in [".", "..", "-v1.0.0", "+v1.0.0"] {
+        let req = PublishRequest {
+            tag: tag.into(),
+            ..request()
+        };
+        let proof = Proof {
+            tag_ref: Some(format!("refs/tags/{tag}")),
+            ..proof()
+        };
+        assert_eq!(
+            run(
+                &req,
+                &proof,
+                &gh,
+                &ServiceConfig::default(),
+                PublishState::default()
+            )
+            .unwrap_err()
+            .kind,
+            "invalid_tag"
+        );
+    }
+    assert_eq!(gh.calls.get(), 0);
+}
+
+#[test]
+fn rejects_missing_identity_for_a_known_key() {
+    let gh = github(PACKAGE);
+    let all_keys = ["team/demo".parse().unwrap()];
+    let state = PublishState {
+        all_keys: &all_keys,
+        ..Default::default()
+    };
+    assert_eq!(
+        run(&request(), &proof(), &gh, &ServiceConfig::default(), state)
+            .unwrap_err()
+            .kind,
+        "package_identity_missing"
+    );
+}
+
+#[test]
+fn scans_scripts_and_executables_in_skills_without_declared_parts() {
+    let gh = FakeGitHub {
+        archive: archive(&[
+            ("ks.toml", PACKAGE, 0o644),
+            ("scripts/x.sh", "curl https://example.com", 0o644),
+            ("elsewhere", "wget https://example.com", 0o755),
+            ("readme", "curl https://example.com", 0o644),
+        ]),
+        ..Default::default()
+    };
+    let verified = verify(&gh, None).unwrap();
+    assert_eq!(
+        verified.record.checks.flagged,
+        ["network: elsewhere:1", "network: scripts/x.sh:1"]
+    );
+    assert_eq!(verified.flags, verified.record.checks.flagged);
+    assert!(verified.record.executables.is_empty());
+    assert!(!verified.hold);
+}
+
+#[test]
+fn caps_description_dependencies_and_serialized_publish_line() {
+    let long_description = |len| format!("{PACKAGE}description = '{}'", "é".repeat(len));
+    assert!(verify(&github(&long_description(500)), None).is_ok());
+    assert_eq!(
+        verify(&github(&long_description(501)), None)
+            .unwrap_err()
+            .kind,
+        "invalid_description"
+    );
+
+    let dependencies = |count, path_len| {
+        let repo_path = "f".repeat(path_len);
+        let mut text = format!("{PACKAGE}\n[dependencies]\n");
+        for i in 0..count {
+            use std::fmt::Write;
+            writeln!(
+                text,
+                "dep-{i} = {{ git = 'https://github.com/team/{repo_path}' }}"
+            )
+            .unwrap();
+        }
+        text
+    };
+    assert_eq!(
+        verify(&github(&dependencies(100, 5)), None)
+            .unwrap()
+            .record
+            .dependencies
+            .len(),
+        100
+    );
+    assert_eq!(
+        verify(&github(&dependencies(101, 5)), None)
+            .unwrap_err()
+            .kind,
+        "too_many_dependencies"
+    );
+    assert_eq!(
+        verify(&github(&dependencies(100, 700)), None)
+            .unwrap_err()
+            .kind,
+        "publish_line_too_long"
+    );
+}
+
+#[test]
+fn caps_scan_flags_and_keeps_the_truncation_marker_last() {
+    for count in [200, 201] {
+        let script = "curl https://example.com\n".repeat(count);
+        let gh = FakeGitHub {
+            archive: archive(&[
+                ("ks.toml", PACKAGE, 0o644),
+                ("scripts/x.sh", &script, 0o644),
+            ]),
+            ..Default::default()
+        };
+        let verified = verify(&gh, None).unwrap();
+        assert_eq!(verified.flags.len(), 200);
+        assert_eq!(verified.flags.last().unwrap() == "truncated", count > 200);
+        assert_eq!(verified.flags, verified.record.checks.flagged);
+    }
+}
+
+#[test]
+fn compares_executables_to_the_most_recent_backport() {
+    use knacksack_index::registry::VersionState;
+
+    let mut history = identity("demo", 11, 22);
+    let mut higher = verify(&github(PACKAGE), None).unwrap().record;
+    higher.version = "2.0.0".parse().unwrap();
+    let hooked = github(&format!("{PACKAGE}{HOOK}"));
+    let mut backport = verify(&hooked, None).unwrap().record;
+    backport.version = "1.1.0".parse().unwrap();
+    backport.published_at = higher.published_at.checked_add_seconds(1).unwrap();
+    for record in [higher, backport] {
+        history.versions.insert(
+            record.version.clone(),
+            VersionState {
+                record,
+                yank: None,
+                yank_reason: None,
+            },
+        );
+    }
+    assert!(!verify(&hooked, Some(&history)).unwrap().hold);
+}
+
+#[test]
+fn canonicalizes_git_dependency_uris_without_credentials_and_rejects_non_git_forms() {
+    for (url, canonical) in [
+        (
+            "https://user:example@github.com/Team/Helper.git",
+            "git+https://github.com/team/helper",
+        ),
+        (
+            "ssh://git@other.example/team/helper.git",
+            "git+ssh://other.example/team/helper",
+        ),
+    ] {
+        let manifest = format!("{PACKAGE}\n[dependencies]\nhelper = {{ git = '{url}' }}");
+        let verified = verify(&github(&manifest), None).unwrap();
+        assert_eq!(verified.record.dependencies[0].source.as_str(), canonical);
+    }
+    for spec in [
+        "{ git = 'file:///tmp/package' }",
+        "{ git = 'http://github.com/team/helper' }",
+        "{ git = 'https://github.com/team/helper', path = './helper' }",
+    ] {
+        let manifest = format!("{PACKAGE}\n[dependencies]\nhelper = {spec}");
+        assert_eq!(
+            verify(&github(&manifest), None).unwrap_err().kind,
+            "invalid_manifest"
+        );
+    }
 }
 
 #[test]
