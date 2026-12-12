@@ -1,0 +1,663 @@
+//! Translate catalog data to PubGrub constraints.
+
+use std::{cell::RefCell, collections::BTreeMap, fmt, sync::Arc};
+
+use pubgrub::{
+    Dependencies, DependencyConstraints, DependencyProvider, DerivationTree, Derived, External,
+    PackageResolutionStatistics, PubGrubError, SelectedDependencies, Term,
+};
+use semver::{BuildMetadata, Version};
+
+use super::{
+    catalog::{Catalog, CatalogError},
+    model::{Candidate, Candidates, Edge, Origin, Pin, SourceRef},
+    solve::{
+        Chosen, LockedChoice, NoSolution, Problem, RequestedBy, Solution, SolveError, Warning,
+    },
+    version::{CommitId, Set, V, range_for_candidates, singleton},
+};
+use crate::source::SourceId;
+
+pub use super::solve::{Pkg, Reason};
+
+const MAX_UNAVAILABLE: usize = 20;
+
+#[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+enum Key {
+    Package(Pkg),
+    Context(SourceId, Option<String>),
+}
+
+impl Key {
+    fn public(&self) -> Pkg {
+        match self {
+            Self::Package(pkg) => pkg.clone(),
+            Self::Context(source, _) => Pkg::Source(source.clone()),
+        }
+    }
+}
+
+impl fmt::Display for Key {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.public().fmt(f)
+    }
+}
+
+#[derive(Debug)]
+enum ProviderError {
+    Restart,
+    Failed(SolveError),
+}
+
+impl fmt::Display for ProviderError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Restart => f.write_str("the candidate domain changed"),
+            Self::Failed(error) => error.fmt(f),
+        }
+    }
+}
+impl std::error::Error for ProviderError {}
+
+type Context = Option<String>;
+type ManifestKey = (SourceId, Context, V, CommitId);
+type ConstraintMap = DependencyConstraints<Key, Set>;
+type DependencyResult = Dependencies<Key, Set, Reason>;
+
+#[derive(Default)]
+struct State {
+    sources: BTreeMap<SourceId, SourceData>,
+    names: BTreeMap<String, Vec<SourceId>>,
+    display_names: BTreeMap<SourceId, String>,
+    manifests: BTreeMap<ManifestKey, Result<Vec<Edge>, CatalogError>>,
+    pins: BTreeMap<(SourceId, Context, Pin), Result<CommitId, CatalogError>>,
+    unavailable: BTreeMap<SourceId, Vec<Reason>>,
+}
+
+struct SourceData {
+    first: SourceRef,
+    contexts: BTreeMap<Context, SourceRef>,
+    versions: BTreeMap<V, Candidate>,
+    tagged: Vec<Version>,
+    preferred: Option<V>,
+    default: Option<V>,
+    tag_moved: Option<Warning>,
+    moved_tag: Option<(V, Candidate)>,
+    queried: bool,
+}
+
+impl SourceData {
+    fn new(source: SourceRef, candidates: Candidates, locked: Option<&LockedChoice>) -> Self {
+        let mut versions = BTreeMap::new();
+        let mut tagged = Vec::new();
+        let mut preferred = None;
+        let mut tag_moved = None;
+        let mut moved_tag = None;
+        for mut candidate in candidates.tagged {
+            let V::Tagged(version) = &candidate.v else {
+                continue;
+            };
+            tagged.push(version.clone());
+            if let Some(lock) = locked.filter(|lock| lock.version.as_ref() == Some(version)) {
+                preferred = Some(candidate.v.clone());
+                if let Some(commit) = &lock.commit
+                    && *commit != candidate.commit
+                {
+                    // Reserve a distinct key for an explicit pin to the
+                    // current commit. An unpinned solve keeps the locked commit
+                    // even if that commit turns out to be unreadable.
+                    let mut key = version.clone();
+                    key.build = BuildMetadata::new(&format!("moved.{}", candidate.commit.as_str()))
+                        .expect("valid build metadata");
+                    tagged.push(key.clone());
+                    moved_tag = Some((V::Tagged(key), candidate.clone()));
+                    tag_moved = Some(Warning::TagMoved {
+                        source: source.id.clone(),
+                        version: version.clone(),
+                        locked: commit.clone(),
+                        now: candidate.commit.clone(),
+                    });
+                    candidate.commit = commit.clone();
+                }
+            }
+            versions.insert(candidate.v.clone(), candidate);
+        }
+        let mut default = None;
+        if versions.is_empty() {
+            let locked_commit = locked
+                .filter(|lock| lock.version.is_none())
+                .and_then(|lock| lock.commit.as_ref());
+            let fallback = if let Some(commit) = locked_commit {
+                let v = V::Fixed(commit.clone());
+                preferred = Some(v.clone());
+                Some(Candidate {
+                    v,
+                    commit: commit.clone(),
+                    origin: Origin::Default,
+                })
+            } else {
+                candidates.default
+            };
+            if let Some(candidate) = fallback {
+                default = Some(candidate.v.clone());
+                versions.insert(candidate.v.clone(), candidate);
+            }
+        }
+        Self {
+            contexts: BTreeMap::from([(source.via_marketplace.clone(), source.clone())]),
+            first: source,
+            versions,
+            tagged,
+            preferred,
+            default,
+            tag_moved,
+            moved_tag,
+            queried: false,
+        }
+    }
+
+    fn choose(&self, range: &Set) -> Option<V> {
+        self.preferred
+            .iter()
+            .chain(
+                self.versions
+                    .keys()
+                    .rev()
+                    .filter(|v| matches!(v, V::Tagged(_))),
+            )
+            .chain(self.default.iter())
+            .chain(self.versions.keys().filter(|v| matches!(v, V::Fixed(_))))
+            .find(|v| range.contains(v))
+            .cloned()
+    }
+
+    fn pin_range(&mut self, commit: CommitId) -> Result<Set, ProviderError> {
+        if self
+            .moved_tag
+            .as_ref()
+            .is_some_and(|(_, candidate)| candidate.commit == commit)
+        {
+            let (key, candidate) = self.moved_tag.take().expect("moved tag was present");
+            self.versions.insert(key, candidate);
+            if self.queried {
+                return Err(ProviderError::Restart);
+            }
+        }
+        let matching: Set = self
+            .versions
+            .iter()
+            .filter(|(_, candidate)| candidate.commit == commit)
+            .map(|(v, _)| {
+                (
+                    std::ops::Bound::Included(v.clone()),
+                    std::ops::Bound::Included(v.clone()),
+                )
+            })
+            .collect();
+        if !matching.is_empty() {
+            return Ok(matching);
+        }
+        let v = V::Fixed(commit.clone());
+        self.versions.insert(
+            v.clone(),
+            Candidate {
+                v: v.clone(),
+                commit,
+                origin: Origin::Pin,
+            },
+        );
+        if self.queried {
+            // PubGrub may have learned that an earlier range had no versions.
+            return Err(ProviderError::Restart);
+        }
+        Ok(singleton(v))
+    }
+}
+
+pub(super) fn resolve(catalog: &dyn Catalog, problem: &Problem) -> Result<Solution, SolveError> {
+    Provider::new(catalog, problem).solve()
+}
+
+struct Provider<'a> {
+    catalog: &'a dyn Catalog,
+    problem: &'a Problem,
+    roots: Vec<Edge>,
+    state: RefCell<State>,
+}
+
+impl<'a> Provider<'a> {
+    fn new(catalog: &'a dyn Catalog, problem: &'a Problem) -> Self {
+        let mut roots = problem.roots.clone();
+        sort_edges(&mut roots);
+        Self {
+            catalog,
+            problem,
+            roots,
+            state: RefCell::default(),
+        }
+    }
+
+    fn solve(mut self) -> Result<Solution, SolveError> {
+        let selected = loop {
+            match pubgrub::resolve(&self, Key::Package(Pkg::Root), root_version()) {
+                Ok(selected) => break selected,
+                Err(PubGrubError::NoSolution(tree)) => {
+                    return Err(SolveError::NoSolution(Box::new(NoSolution {
+                        tree: public_tree(&tree, &mut BTreeMap::new()),
+                        names: self.state.into_inner().display_names,
+                    })));
+                }
+                Err(
+                    PubGrubError::ErrorRetrievingDependencies { source, .. }
+                    | PubGrubError::ErrorChoosingVersion { source, .. }
+                    | PubGrubError::ErrorInShouldCancel(source),
+                ) => match source {
+                    ProviderError::Failed(error) => return Err(error),
+                    ProviderError::Restart => {
+                        let state = self.state.get_mut();
+                        for source in state.sources.values_mut() {
+                            source.queried = false;
+                        }
+                    }
+                },
+            }
+        };
+        Ok(self.solution(selected))
+    }
+
+    fn solution(self, selected: SelectedDependencies<Self>) -> Solution {
+        let state = self.state.into_inner();
+        let mut contexts = BTreeMap::<SourceId, Vec<Context>>::new();
+        let mut chosen = BTreeMap::new();
+        let mut warnings = Vec::new();
+        for key in selected.keys() {
+            if let Key::Context(source, context) = key {
+                contexts
+                    .entry(source.clone())
+                    .or_default()
+                    .push(context.clone());
+            }
+        }
+        for (id, data) in &state.sources {
+            let Some(version) = selected.get(&Key::Package(Pkg::Source(id.clone()))) else {
+                continue;
+            };
+            let candidate = data.versions[version].clone();
+            if let Some(warning) = &data.tag_moved
+                && data.preferred.as_ref() == Some(version)
+            {
+                warnings.push(warning.clone());
+            }
+            let mut active = contexts
+                .remove(id)
+                .unwrap_or_else(|| vec![data.first.via_marketplace.clone()]);
+            active.sort();
+            let mut edges = Vec::new();
+            for context in active {
+                let key = (
+                    id.clone(),
+                    context,
+                    candidate.v.clone(),
+                    candidate.commit.clone(),
+                );
+                edges.extend(
+                    state.manifests[&key]
+                        .as_ref()
+                        .expect("chosen candidate is available")
+                        .iter()
+                        .cloned(),
+                );
+            }
+            sort_edges(&mut edges);
+            chosen.insert(
+                id.clone(),
+                Chosen {
+                    source: data.first.clone(),
+                    candidate,
+                    edges,
+                    required_by: Vec::new(),
+                },
+            );
+        }
+        let mut requesters = BTreeMap::<SourceId, Vec<RequestedBy>>::new();
+        for (parent, edges) in std::iter::once((None, self.roots.as_slice())).chain(
+            chosen
+                .iter()
+                .map(|(id, pkg)| (Some(id), pkg.edges.as_slice())),
+        ) {
+            for edge in edges {
+                requesters
+                    .entry(edge.source.id.clone())
+                    .or_default()
+                    .push(RequestedBy {
+                        name: edge.name.clone(),
+                        parent: parent.cloned(),
+                        agents: edge.agents.clone(),
+                    });
+            }
+        }
+        for (id, package) in &mut chosen {
+            package.required_by = requesters.remove(id).unwrap_or_default();
+        }
+        Solution {
+            chosen: chosen.into_values().collect(),
+            root_edges: self.roots,
+            warnings,
+        }
+    }
+
+    fn constraints(
+        &self,
+        edges: &[Edge],
+        parent: Option<&SourceId>,
+        version: &V,
+        state: &mut State,
+    ) -> Result<DependencyResult, ProviderError> {
+        if let Some(source) = parent
+            && edges.iter().any(|edge| edge.source.id == *source)
+        {
+            return Err(ProviderError::Failed(SolveError::SelfDependency {
+                source: source.clone(),
+            }));
+        }
+        let mut constraints = ConstraintMap::default();
+        for edge in edges {
+            let source = &edge.source.id;
+            let context = &edge.source.via_marketplace;
+            state
+                .display_names
+                .entry(source.clone())
+                .or_insert_with(|| edge.name.clone());
+            if !state.sources.contains_key(source) {
+                let candidates = self
+                    .catalog
+                    .candidates(&edge.source)
+                    .map_err(|error| ProviderError::Failed(SolveError::Catalog(error)))?;
+                let locked = self
+                    .problem
+                    .locked
+                    .0
+                    .get(source)
+                    .filter(|_| !self.problem.upgrade.includes(source));
+                state.sources.insert(
+                    source.clone(),
+                    SourceData::new(edge.source.clone(), candidates, locked),
+                );
+            }
+            let data = state
+                .sources
+                .get_mut(source)
+                .expect("source was registered");
+            if !data.contexts.contains_key(context) {
+                data.contexts.insert(context.clone(), edge.source.clone());
+                if data.contexts.len() == 2 {
+                    // A source previously supplied its own edges. Give each
+                    // marketplace context a separate activation in the next run.
+                    return Err(ProviderError::Restart);
+                }
+            }
+            let mut range = range_for_candidates(&edge.req, &data.tagged);
+            if let Some(pin) = &edge.pin {
+                let result = state
+                    .pins
+                    .entry((source.clone(), context.clone(), pin.clone()))
+                    .or_insert_with(|| self.catalog.resolve_pin(&edge.source, pin))
+                    .clone();
+                let commit = match result {
+                    Ok(commit) => commit,
+                    Err(error) => return unavailable(state, parent, version, error),
+                };
+                range = range.intersection(&data.pin_range(commit)?);
+            }
+            merge(
+                &mut constraints,
+                Key::Package(Pkg::Source(source.clone())),
+                range.clone(),
+            );
+            if data.contexts.len() > 1 {
+                merge(
+                    &mut constraints,
+                    Key::Context(source.clone(), context.clone()),
+                    range,
+                );
+            }
+            let names = state.names.entry(edge.name.clone()).or_default();
+            let index = names.iter().position(|id| id == source).unwrap_or_else(|| {
+                names.push(source.clone());
+                names.len() - 1
+            });
+            merge(
+                &mut constraints,
+                Key::Package(Pkg::Name(edge.name.clone())),
+                singleton(name_version(index)),
+            );
+        }
+        Ok(Dependencies::Available(constraints))
+    }
+}
+
+impl DependencyProvider for Provider<'_> {
+    type P = Key;
+    type V = V;
+    type VS = Set;
+    type M = Reason;
+    type Err = ProviderError;
+    type Priority = (bool, u8, std::cmp::Reverse<Key>);
+
+    fn prioritize(
+        &self,
+        package: &Key,
+        range: &Set,
+        _: &PackageResolutionStatistics,
+    ) -> Self::Priority {
+        let state = self.state.borrow();
+        let (has_candidate, rank) = match package {
+            Key::Package(Pkg::Root) => (true, 3),
+            Key::Package(Pkg::Name(_)) => (true, 0),
+            Key::Package(Pkg::Source(source)) => (state.sources[source].choose(range).is_some(), 2),
+            Key::Context(source, _) => (state.sources[source].choose(range).is_some(), 1),
+        };
+        (has_candidate, rank, std::cmp::Reverse(package.clone()))
+    }
+
+    fn choose_version(&self, package: &Key, range: &Set) -> Result<Option<V>, ProviderError> {
+        let mut state = self.state.borrow_mut();
+        Ok(match package {
+            Key::Package(Pkg::Root) => Some(root_version()).filter(|v| range.contains(v)),
+            Key::Package(Pkg::Name(name)) => (0..state.names[name].len())
+                .map(name_version)
+                .find(|v| range.contains(v)),
+            Key::Package(Pkg::Source(id)) | Key::Context(id, _) => {
+                let data = state.sources.get_mut(id).expect("source was registered");
+                data.queried = true;
+                data.choose(range)
+            }
+        })
+    }
+
+    fn get_dependencies(
+        &self,
+        package: &Key,
+        version: &V,
+    ) -> Result<DependencyResult, ProviderError> {
+        let mut state = self.state.borrow_mut();
+        let (source, context, load_manifest) = match package {
+            Key::Package(Pkg::Root) => {
+                return self.constraints(&self.roots, None, version, &mut state);
+            }
+            Key::Package(Pkg::Name(_)) => {
+                return Ok(Dependencies::Available(ConstraintMap::default()));
+            }
+            Key::Package(Pkg::Source(source)) => {
+                let data = &state.sources[source];
+                (
+                    source,
+                    &data.first.via_marketplace,
+                    data.contexts.len() == 1,
+                )
+            }
+            Key::Context(source, context) => {
+                (source, context, state.sources[source].contexts.len() > 1)
+            }
+        };
+        let edges = if load_manifest {
+            let data = &state.sources[source];
+            let candidate = &data.versions[version];
+            let key = (
+                source.clone(),
+                context.clone(),
+                candidate.v.clone(),
+                candidate.commit.clone(),
+            );
+            let reference = data.contexts[context].clone();
+            let candidate = candidate.clone();
+            match state
+                .manifests
+                .entry(key)
+                .or_insert_with(|| self.catalog.dependencies(&reference, &candidate))
+                .clone()
+            {
+                Ok(mut edges) => {
+                    sort_edges(&mut edges);
+                    edges
+                }
+                Err(error) => return unavailable(&mut state, Some(source), &candidate.v, error),
+            }
+        } else {
+            Vec::new()
+        };
+        let mut result = self.constraints(&edges, Some(source), version, &mut state)?;
+        if let Key::Context(_, _) = package
+            && let Dependencies::Available(constraints) = &mut result
+        {
+            merge(
+                constraints,
+                Key::Package(Pkg::Source(source.clone())),
+                singleton(version.clone()),
+            );
+        }
+        Ok(result)
+    }
+}
+
+fn merge(constraints: &mut ConstraintMap, key: Key, range: Set) {
+    constraints
+        .entry(key)
+        .and_modify(|prior| *prior = prior.intersection(&range))
+        .or_insert(range);
+}
+
+fn unavailable(
+    state: &mut State,
+    parent: Option<&SourceId>,
+    version: &V,
+    error: CatalogError,
+) -> Result<DependencyResult, ProviderError> {
+    let CatalogError::Candidate { source, message } = error else {
+        return Err(ProviderError::Failed(SolveError::Catalog(error)));
+    };
+    let source = parent.cloned().unwrap_or(source);
+    let reason = Reason::Unavailable {
+        source: source.clone(),
+        version: version.clone(),
+        message,
+    };
+    let reasons = state.unavailable.entry(source.clone()).or_default();
+    if !reasons.contains(&reason) {
+        reasons.push(reason.clone());
+    }
+    if reasons.len() > MAX_UNAVAILABLE {
+        return Err(ProviderError::Failed(SolveError::TooManyUnavailable {
+            source,
+            reasons: reasons.clone(),
+        }));
+    }
+    Ok(Dependencies::Unavailable(reason))
+}
+
+fn name_version(index: usize) -> V {
+    V::Tagged(Version::new(0, 0, index as u64))
+}
+
+fn root_version() -> V {
+    name_version(0)
+}
+
+fn sort_edges(edges: &mut [Edge]) {
+    edges.sort_by(|a, b| {
+        a.name
+            .cmp(&b.name)
+            .then_with(|| a.source.id.cmp(&b.source.id))
+            .then_with(|| a.source.via_marketplace.cmp(&b.source.via_marketplace))
+            .then_with(|| a.source.registry.cmp(&b.source.registry))
+            .then_with(|| a.req.to_string().cmp(&b.req.to_string()))
+            .then_with(|| a.pin.cmp(&b.pin))
+            .then_with(|| a.without.cmp(&b.without))
+            .then_with(|| {
+                a.agents
+                    .iter()
+                    .map(|a| a.as_str())
+                    .cmp(b.agents.iter().map(|a| a.as_str()))
+            })
+    });
+}
+
+type PublicTree = DerivationTree<Pkg, Set, Reason>;
+type InternalTree = DerivationTree<Key, Set, Reason>;
+
+fn public_tree(tree: &InternalTree, shared: &mut BTreeMap<usize, Arc<PublicTree>>) -> PublicTree {
+    match tree {
+        DerivationTree::External(external) => DerivationTree::External(match external {
+            External::NotRoot(pkg, version) => External::NotRoot(pkg.public(), version.clone()),
+            External::NoVersions(pkg, range) => External::NoVersions(pkg.public(), range.clone()),
+            External::FromDependencyOf(parent, a, child, b) => {
+                External::FromDependencyOf(parent.public(), a.clone(), child.public(), b.clone())
+            }
+            External::Custom(pkg, range, reason) => {
+                External::Custom(pkg.public(), range.clone(), reason.clone())
+            }
+        }),
+        DerivationTree::Derived(derived) => {
+            let mut terms = pubgrub::Map::default();
+            for (key, term) in &derived.terms {
+                terms
+                    .entry(key.public())
+                    .and_modify(|previous| *previous = intersect_terms(previous, term))
+                    .or_insert_with(|| term.clone());
+            }
+            DerivationTree::Derived(Derived {
+                terms,
+                shared_id: derived.shared_id,
+                cause1: public_cause(&derived.cause1, shared),
+                cause2: public_cause(&derived.cause2, shared),
+            })
+        }
+    }
+}
+
+fn public_cause(
+    tree: &InternalTree,
+    shared: &mut BTreeMap<usize, Arc<PublicTree>>,
+) -> Arc<PublicTree> {
+    if let DerivationTree::Derived(derived) = tree
+        && let Some(id) = derived.shared_id
+    {
+        if let Some(cached) = shared.get(&id) {
+            return Arc::clone(cached);
+        }
+        let cause = Arc::new(public_tree(tree, shared));
+        shared.insert(id, Arc::clone(&cause));
+        return cause;
+    }
+    Arc::new(public_tree(tree, shared))
+}
+
+fn intersect_terms(left: &Term<Set>, right: &Term<Set>) -> Term<Set> {
+    match (left, right) {
+        (Term::Positive(left), Term::Positive(right)) => Term::Positive(left.intersection(right)),
+        (Term::Positive(p), Term::Negative(n)) | (Term::Negative(n), Term::Positive(p)) => {
+            Term::Positive(p.intersection(&n.complement()))
+        }
+        (Term::Negative(left), Term::Negative(right)) => Term::Negative(left.union(right)),
+    }
+}

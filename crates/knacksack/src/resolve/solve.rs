@@ -1,0 +1,173 @@
+//! Resolve an in-memory problem against a catalog.
+
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    error::Error,
+    fmt,
+};
+
+use pubgrub::DerivationTree;
+use semver::Version;
+
+use super::{
+    catalog::{Catalog, CatalogError},
+    model::{Candidate, Edge, SourceRef},
+    provider,
+    version::{CommitId, Set, V},
+};
+use crate::{manifest::Agent, source::SourceId};
+
+#[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub enum Pkg {
+    Root,
+    Source(SourceId),
+    Name(String),
+}
+
+impl fmt::Display for Pkg {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Root => f.write_str("your requirements"),
+            Self::Source(source) => source.fmt(f),
+            Self::Name(name) => f.write_str(name),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum Reason {
+    Unavailable {
+        source: SourceId,
+        version: V,
+        message: String,
+    },
+    NoCandidates(SourceId),
+    NameConflict(String),
+}
+
+impl fmt::Display for Reason {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Unavailable {
+                source,
+                version,
+                message,
+            } => write!(f, "{source} {version} is unavailable: {message}"),
+            Self::NoCandidates(source) => write!(f, "{source} has no matching candidates"),
+            Self::NameConflict(name) => write!(f, "{name} is required from different sources"),
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct Problem {
+    pub roots: Vec<Edge>,
+    pub locked: Locked,
+    pub upgrade: Upgrade,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Locked(pub BTreeMap<SourceId, LockedChoice>);
+
+#[derive(Clone, Debug)]
+pub struct LockedChoice {
+    pub version: Option<Version>,
+    pub commit: Option<CommitId>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub enum Upgrade {
+    #[default]
+    None,
+    All,
+    Sources(BTreeSet<SourceId>),
+}
+
+impl Upgrade {
+    pub(super) fn includes(&self, source: &SourceId) -> bool {
+        match self {
+            Self::None => false,
+            Self::All => true,
+            Self::Sources(sources) => sources.contains(source),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum Warning {
+    TagMoved {
+        source: SourceId,
+        version: Version,
+        locked: CommitId,
+        now: CommitId,
+    },
+}
+
+#[derive(Clone, Debug)]
+pub struct Solution {
+    pub chosen: Vec<Chosen>,
+    pub root_edges: Vec<Edge>,
+    pub warnings: Vec<Warning>,
+}
+
+#[derive(Clone, Debug)]
+pub struct Chosen {
+    pub source: SourceRef,
+    pub candidate: Candidate,
+    pub edges: Vec<Edge>,
+    pub required_by: Vec<RequestedBy>,
+}
+
+#[derive(Clone, Debug)]
+pub struct RequestedBy {
+    pub name: String,
+    pub parent: Option<SourceId>,
+    pub agents: Vec<Agent>,
+}
+
+#[derive(Debug)]
+pub struct NoSolution {
+    pub tree: DerivationTree<Pkg, Set, Reason>,
+    pub names: BTreeMap<SourceId, String>,
+}
+
+#[derive(Debug)]
+pub enum SolveError {
+    NoSolution(Box<NoSolution>),
+    Catalog(CatalogError),
+    TooManyUnavailable {
+        source: SourceId,
+        reasons: Vec<Reason>,
+    },
+    SelfDependency {
+        source: SourceId,
+    },
+}
+
+impl fmt::Display for SolveError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NoSolution(_) => f.write_str("your requirements are unsatisfiable"),
+            Self::Catalog(error) => error.fmt(f),
+            Self::TooManyUnavailable { source, reasons } => write!(
+                f,
+                "{source} has too many unavailable candidates ({})",
+                reasons.len()
+            ),
+            Self::SelfDependency { source } => write!(f, "{source} depends on itself"),
+        }
+    }
+}
+
+impl Error for SolveError {
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
+        match self {
+            Self::Catalog(error) => Some(error),
+            _ => None,
+        }
+    }
+}
+
+pub fn solve(catalog: &dyn Catalog, problem: &Problem) -> Result<Solution, SolveError> {
+    provider::resolve(catalog, problem)
+}
