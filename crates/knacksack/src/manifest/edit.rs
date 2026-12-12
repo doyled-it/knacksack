@@ -3,7 +3,7 @@
 use std::{borrow::Cow, fmt, ops::Range};
 
 use semver::Version;
-use toml_edit::{Array, Document, DocumentMut, Item, Table, TableLike, Value};
+use toml_edit::{Array, Document, DocumentMut, InlineTable, Item, Table, TableLike, Value};
 
 use super::{DependencySpec, ManifestError};
 use crate::{ExitCode, output::diagnostic::Diagnostic};
@@ -14,6 +14,7 @@ pub enum EditError {
     MixedEndings,
     NotATable(&'static str),
     MissingPackage,
+    MissingMarketplace,
 }
 
 impl fmt::Display for EditError {
@@ -23,6 +24,7 @@ impl fmt::Display for EditError {
             Self::MixedEndings => f.write_str("the manifest mixes line endings"),
             Self::NotATable(section) => write!(f, "`{section}` is not a table"),
             Self::MissingPackage => f.write_str("the manifest has no `[package]` table"),
+            Self::MissingMarketplace => f.write_str("the manifest has no `[marketplace]` table"),
         }
     }
 }
@@ -41,6 +43,10 @@ impl From<EditError> for Diagnostic {
             EditError::MissingPackage => (
                 error.to_string(),
                 "add a `[package]` table with a name and version",
+            ),
+            EditError::MissingMarketplace => (
+                error.to_string(),
+                "add a `[marketplace]` table with a name and owner",
             ),
         };
         Self::new("cannot edit ks.toml", ExitCode::Failure)
@@ -182,6 +188,52 @@ impl ManifestDoc {
             &version.to_string(),
         );
         self.commit_edit(document)
+    }
+
+    pub(crate) fn append_marketplace_plugin(&mut self, path: &str) -> Result<(), EditError> {
+        let marketplace = self
+            .document
+            .get("marketplace")
+            .ok_or(EditError::MissingMarketplace)?;
+        let table = marketplace
+            .as_table_like()
+            .ok_or(EditError::NotATable("marketplace"))?;
+        let mut text = self.normalized_text().into_owned();
+        let parsed = parse_document(&text)?;
+        if let Some(array) = parsed["marketplace"].get("plugin").and_then(Item::as_array) {
+            let end = array.span().expect("parsed array has a span").end - 1;
+            let mut entry = InlineTable::new();
+            entry.insert("path", Value::from(path));
+            let last = array.iter().last().and_then(Value::span);
+            if let Some(last) = last
+                && !array.trailing_comma()
+            {
+                text.insert_str(last.end, &format!(", {entry}"));
+            } else {
+                text.insert_str(end, &entry.to_string());
+            }
+        } else if let Some(inline) = parsed["marketplace"].as_inline_table() {
+            let end = inline.span().expect("parsed inline table has a span").end - 1;
+            let mut entry = InlineTable::new();
+            entry.insert("path", Value::from(path));
+            text.insert_str(end, &format!(", plugin = [{entry}]"));
+        } else {
+            debug_assert!(table.get("plugin").is_none_or(Item::is_array_of_tables));
+            if !text.ends_with('\n') {
+                text.push('\n');
+            }
+            text.push_str(&format!(
+                "\n[[marketplace.plugin]]\npath = {}",
+                Value::from(path)
+            ));
+            if self.final_newline {
+                text.push('\n');
+            }
+        }
+        super::parse(&text).map_err(EditError::Toml)?;
+        self.document = parse_document(&text)?.into_mut();
+        self.normalized = Some(text);
+        Ok(())
     }
 
     fn commit_edit(&mut self, document: DocumentMut) -> Result<(), EditError> {

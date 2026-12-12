@@ -32,6 +32,7 @@ pub(crate) fn dispatch(command: Command, globals: &Globals) -> ExitCode {
         Command::New {
             skill,
             marketplace,
+            standalone,
             name,
             ..
         } => {
@@ -42,7 +43,7 @@ pub(crate) fn dispatch(command: Command, globals: &Globals) -> ExitCode {
             } else {
                 Kind::Plugin
             };
-            return new::run(globals, kind, name.as_deref());
+            return new::run(globals, kind, name.as_deref(), standalone);
         }
         Command::Check => return check::run(globals),
         Command::Version { .. } => "version",

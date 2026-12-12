@@ -115,6 +115,8 @@ fn detects_missing_and_stale_marketplace_files_without_writing() {
         .stderr(contains(stale))
         .stderr(contains("help: run ks marketplace build"));
     assert_eq!(document(&output)["status"], "error");
+    assert_eq!(document(&output)["problems"].as_array().unwrap().len(), 1);
+    assert!(document(&output)["problems"][0].get("plugin").is_none());
     assert_eq!(
         document(&output)["problems"][0]["cause"],
         json!([missing, stale])
@@ -398,4 +400,73 @@ fn check_honors_no_color_and_wraps_help_for_narrow_terminals() {
         String::from_utf8_lossy(&output.get_output().stderr),
         "warning: agents are ignored on Codex\n  cause: the plugin contains\n         an agents/ directory\n  help: set agents =\n        [\"claude\"] under\n        [package] in ks.toml\n"
     );
+}
+
+#[test]
+fn marketplace_check_reports_findings_for_each_listed_plugin() {
+    let (_dir, root) = scaffold("--marketplace");
+    for name in ["tools", "other"] {
+        ks(&root.join("plugins"), &["new", "--plugin", name])
+            .assert()
+            .success();
+    }
+    put(
+        &root,
+        "ks.toml",
+        "[marketplace]\nname = 'sample'\nowner = 'Example'\n[[marketplace.plugin]]\npath = './plugins/tools/'\n[[marketplace.plugin]]\npath = 'plugins/other'\n",
+    );
+    put(&root, "plugins/tools/agents/example.md", "");
+    ks(&root, &["marketplace", "build"]).assert().success();
+    ks(&root, &["check"])
+        .assert()
+        .success()
+        .stderr(contains("Checked 1 marketplace and 2 plugins in "))
+        .stderr(contains("agents are ignored"))
+        .stderr(contains("plugins/tools"));
+
+    put(&root, "plugins/other/skills/other/SKILL.md", "");
+    put(
+        &root,
+        "plugins/other/ks.toml",
+        "[package]\nname = 'other'\nversion = '0.1.0'\ndescription = 'Describe the other plugin.'\n[hooks.Missing]\n",
+    );
+    let output = ks(&root, &["check", "--json"]).assert().code(1);
+    let value = document(&output);
+    let problems = value["problems"].as_array().unwrap();
+    assert_eq!(problems.len(), 2);
+    assert!(
+        problems
+            .iter()
+            .all(|entry| entry["plugin"] == "plugins/other")
+    );
+    assert!(value.to_string().contains("invalid skill metadata"));
+    assert!(value.to_string().contains("[hooks.Missing]"));
+    assert_eq!(value["warnings"][0]["plugin"], "plugins/tools");
+}
+
+#[test]
+fn marketplace_check_keeps_checking_plugins_after_metadata_errors() {
+    let (_dir, root) = scaffold("--marketplace");
+    for name in ["broken", "other"] {
+        ks(&root.join("plugins"), &["new", "--plugin", name])
+            .assert()
+            .success();
+    }
+    put(
+        &root,
+        "ks.toml",
+        "[marketplace]\nname = 'sample'\nowner = 'Example'\n[[marketplace.plugin]]\npath = 'plugins/broken'\n[[marketplace.plugin]]\npath = 'plugins/other'\n",
+    );
+    put(&root, "plugins/broken/.claude-plugin/plugin.json", "{");
+    put(&root, "plugins/broken/.codex-plugin/plugin.json", "{");
+    put(&root, "plugins/other/skills/other/SKILL.md", "");
+    let output = ks(&root, &["check", "--json"]).assert().code(1);
+    let value = document(&output);
+    let problems = value["problems"].as_array().unwrap();
+    assert_eq!(problems.len(), 3);
+    for (entry, file) in problems.iter().zip([".claude-plugin", ".codex-plugin"]) {
+        assert_eq!(entry["plugin"], "plugins/broken");
+        assert!(entry.to_string().contains(file));
+    }
+    assert_eq!(problems[2]["plugin"], "plugins/other");
 }

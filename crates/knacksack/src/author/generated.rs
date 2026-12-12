@@ -77,7 +77,7 @@ impl GeneratedFile {
 
     pub fn write(&self) -> io::Result<Generation> {
         if self.generation == Generation::Written {
-            write_file(&self.path, &self.bytes)?;
+            write_file(&self.path, &self.bytes, None)?;
         }
         Ok(self.generation)
     }
@@ -98,7 +98,11 @@ fn read_destination(path: &Path) -> io::Result<Option<Vec<u8>>> {
     fs::read(path).map(Some).map_err(with_path)
 }
 
-fn write_file(path: &Path, bytes: &[u8]) -> io::Result<()> {
+pub(super) fn write_file(
+    path: &Path,
+    bytes: &[u8],
+    permissions: Option<fs::Permissions>,
+) -> io::Result<()> {
     static NEXT_FILE: AtomicU64 = AtomicU64::new(0);
 
     let parent = path
@@ -115,7 +119,12 @@ fn write_file(path: &Path, bytes: &[u8]) -> io::Result<()> {
             Err(error) => return Err(error),
         }
     };
-    let result = file.write_all(bytes);
+    let result = file.write_all(bytes).and_then(|()| {
+        if let Some(permissions) = permissions {
+            file.set_permissions(permissions)?;
+        }
+        Ok(())
+    });
     drop(file);
     let result = result.and_then(|()| fs::rename(&temporary, path));
     if result.is_err() {

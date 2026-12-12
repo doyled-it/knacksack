@@ -1,12 +1,8 @@
-use std::{
-    collections::BTreeMap,
-    fs, io,
-    path::{Path, PathBuf},
-};
+use std::{collections::BTreeMap, fs, io, path::Path};
 
 use crate::{
     ExitCode,
-    manifest::{self, Manifest, Package},
+    manifest::{self, Manifest, Marketplace},
     output::diagnostic::Diagnostic,
 };
 
@@ -43,63 +39,127 @@ pub fn prepare(root: &Path) -> Result<Vec<GeneratedFile>, Diagnostic> {
             .help("use a folder with a [marketplace] table in ks.toml")
         })?;
 
-    let mut files = Vec::new();
-    let mut packages = Vec::<(String, Package)>::new();
-    let mut names = BTreeMap::<String, PathBuf>::new();
+    let plan = prepare_marketplace(root, &marketplace);
+    if let Some((_, diagnostic)) = plan.problems.into_iter().next() {
+        return Err(diagnostic);
+    }
+    Ok(plan.files)
+}
+
+#[derive(Default)]
+pub(super) struct Preparation {
+    pub plugins: Vec<(String, Manifest)>,
+    pub files: Vec<GeneratedFile>,
+    pub problems: Vec<(Option<String>, Diagnostic)>,
+}
+
+pub(super) fn prepare_marketplace(root: &Path, marketplace: &Marketplace) -> Preparation {
+    let mut plan = Preparation::default();
+    let mut names = BTreeMap::<String, String>::new();
     for plugin in &marketplace.plugin {
-        let path = plugin.normalized_path().map_err(Diagnostic::from)?;
-        check_directories(root, Path::new(&path))?;
-        let directory = root.join(&path);
-        let manifest_path = directory.join("ks.toml");
-        let package = load_manifest(root, &manifest_path)?
+        let path = match plugin.normalized_path() {
+            Ok(path) => path,
+            Err(error) => {
+                plan.problems.push((None, error.into()));
+                continue;
+            }
+        };
+        let manifest = match load_plugin(root, &path) {
+            Ok(manifest) => manifest,
+            Err(error) => {
+                plan.problems.push((Some(path), error));
+                continue;
+            }
+        };
+        let package = manifest
             .package
-            .ok_or_else(|| {
-                Diagnostic::new("marketplace plugin requires [package]", ExitCode::Failure)
-                    .cause(format!(
-                        "`{}` has no [package] table",
-                        relative_path(root, &manifest_path)
-                    ))
-                    .help("declare the plugin name and version in its ks.toml")
-            })?;
-        if let Some(first) = names.insert(package.name.clone(), directory.clone()) {
-            return Err(
+            .as_ref()
+            .expect("listed plugin has a package");
+        if let Some(first) = names.get(&package.name) {
+            plan.problems.push((
+                Some(path.clone()),
                 Diagnostic::new("duplicate marketplace plugin name", ExitCode::Failure)
                     .cause(format!(
                         "`{}` is declared in `{}` and `{}`",
-                        package.name,
-                        relative_path(root, &first),
-                        relative_path(root, &directory)
+                        package.name, first, path
                     ))
                     .help("list each plugin once and give each plugin a distinct package name"),
-            );
+            ));
+            if first == &path {
+                continue;
+            }
+        } else {
+            names.insert(package.name.clone(), path.clone());
         }
 
+        let directory = root.join(&path);
         for name in [claude::PLUGIN_FILE, codex::PLUGIN_FILE] {
-            check_destination(root, &Path::new(&path).join(name))?;
+            let file = check_destination(root, &Path::new(&path).join(name)).and_then(|()| {
+                let result = if name == claude::PLUGIN_FILE {
+                    claude::plugin(&directory, package)
+                } else {
+                    codex::plugin(&directory, package)
+                };
+                generated(root, result)
+            });
+            match file {
+                Ok(file) => plan.files.push(file),
+                Err(error) => plan.problems.push((Some(path.clone()), error)),
+            }
         }
-        files.push(generated(root, claude::plugin(&directory, &package))?);
-        files.push(generated(root, codex::plugin(&directory, &package))?);
-        if let Some(mcp) = generated(root, codex::mcp(&directory))? {
-            files.push(mcp);
+        match generated(root, codex::mcp(&directory)) {
+            Ok(Some(file)) => plan.files.push(file),
+            Ok(None) => {}
+            Err(error) => plan.problems.push((Some(path.clone()), error)),
         }
-        packages.push((path, package));
+        plan.plugins.push((path, manifest));
     }
-    let plugins: Vec<_> = packages
+    if !plan.problems.is_empty() {
+        return plan;
+    }
+    let plugins: Vec<_> = plan
+        .plugins
         .iter()
-        .map(|(path, package)| ListedPlugin { package, path })
+        .map(|(path, manifest)| ListedPlugin {
+            package: manifest
+                .package
+                .as_ref()
+                .expect("listed plugin has a package"),
+            path,
+        })
         .collect();
+    match prepare_catalogs(root, marketplace, &plugins) {
+        Ok(files) => plan.files.extend(files),
+        Err(error) => plan.problems.push((None, error)),
+    }
+    plan.files.sort_by(|a, b| a.path().cmp(b.path()));
+    plan
+}
+
+fn prepare_catalogs(
+    root: &Path,
+    marketplace: &Marketplace,
+    plugins: &[ListedPlugin<'_>],
+) -> Result<[GeneratedFile; 2], Diagnostic> {
     check_destination(root, Path::new(claude::MARKETPLACE_FILE))?;
     check_destination(root, Path::new(codex::MARKETPLACE_FILE))?;
-    files.push(generated(
-        root,
-        claude::marketplace(root, &marketplace, &plugins),
-    )?);
-    files.push(generated(
-        root,
-        codex::marketplace(root, &marketplace, &plugins),
-    )?);
-    files.sort_by(|a, b| a.path().cmp(b.path()));
-    Ok(files)
+    Ok([
+        generated(root, claude::marketplace(root, marketplace, plugins))?,
+        generated(root, codex::marketplace(root, marketplace, plugins))?,
+    ])
+}
+
+fn load_plugin(root: &Path, path: &str) -> Result<Manifest, Diagnostic> {
+    check_directories(root, Path::new(path))?;
+    let manifest = load_manifest(root, &root.join(path).join("ks.toml"))?;
+    if manifest.package.is_none() {
+        return Err(
+            Diagnostic::new("marketplace plugin requires [package]", ExitCode::Failure)
+                .cause(format!("`{path}/ks.toml` has no [package] table"))
+                .help("declare the plugin name and version in its ks.toml"),
+        );
+    }
+    Ok(manifest)
 }
 
 fn load_manifest(root: &Path, path: &Path) -> Result<Manifest, Diagnostic> {
@@ -120,7 +180,7 @@ fn check_destination(root: &Path, file: &Path) -> Result<(), Diagnostic> {
     check_directories(root, file.parent().unwrap_or(Path::new("")))
 }
 
-fn check_directories(root: &Path, relative: &Path) -> Result<(), Diagnostic> {
+pub(super) fn check_directories(root: &Path, relative: &Path) -> Result<(), Diagnostic> {
     let mut path = root.to_owned();
     for component in relative.components() {
         path.push(component);
