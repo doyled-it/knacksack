@@ -4,7 +4,7 @@ use serde_json::{Map, Value, json};
 
 use crate::manifest::{Marketplace, Package};
 
-use super::{GeneratedFile, ListedPlugin, plugin_fields};
+use super::{GeneratedFile, ListedPlugin, plugin_fields, remote_source};
 
 pub const PLUGIN_FILE: &str = ".claude-plugin/plugin.json";
 pub const MARKETPLACE_FILE: &str = ".claude-plugin/marketplace.json";
@@ -22,19 +22,23 @@ pub fn marketplace(
     marketplace: &Marketplace,
     plugins: &[ListedPlugin<'_>],
 ) -> io::Result<GeneratedFile> {
-    let plugins: Vec<_> = plugins
+    let plugins = plugins
         .iter()
         .map(|plugin| {
+            let source = match plugin {
+                ListedPlugin::Local { path, .. } => json!(format!("./{path}")),
+                ListedPlugin::Remote(remote) => remote_source(remote)?,
+            };
             let mut entry = Map::from_iter([
-                ("name".into(), json!(plugin.package.name)),
-                ("source".into(), json!(format!("./{}", plugin.path))),
+                ("name".into(), json!(plugin.name())),
+                ("source".into(), source),
             ]);
-            if let Some(description) = &plugin.package.description {
+            if let Some(description) = plugin.description() {
                 entry.insert("description".into(), json!(description));
             }
-            Value::Object(entry)
+            Ok(Value::Object(entry))
         })
-        .collect();
+        .collect::<io::Result<Vec<_>>>()?;
     let mut fields = Map::from_iter([
         ("name".into(), json!(marketplace.name)),
         ("owner".into(), json!({"name": marketplace.owner})),

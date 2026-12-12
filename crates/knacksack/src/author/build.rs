@@ -6,7 +6,7 @@ use std::{
 
 use crate::{
     ExitCode,
-    manifest::{self, Manifest, Marketplace},
+    manifest::{self, Manifest, Marketplace, MarketplacePlugin},
     output::diagnostic::Diagnostic,
 };
 
@@ -59,10 +59,20 @@ pub(super) struct Preparation {
 
 pub(super) fn prepare_marketplace(root: &Path, marketplace: &Marketplace) -> Preparation {
     let mut plan = Preparation::default();
-    let mut names = BTreeMap::<String, String>::new();
+    let mut names = BTreeMap::new();
     let mut paths = BTreeSet::new();
     for plugin in &marketplace.plugin {
-        let path = match plugin.normalized_path() {
+        let path = match plugin {
+            MarketplacePlugin::Local { path } => path,
+            MarketplacePlugin::Remote(remote) => {
+                if let Err(error) = register_name(&mut names, &remote.name, "a remote entry".into())
+                {
+                    plan.problems.push((None, error));
+                }
+                continue;
+            }
+        };
+        let path = match manifest::normalize_plugin_path(path) {
             Ok(path) => path,
             Err(error) => {
                 plan.problems.push((None, error.into()));
@@ -85,20 +95,9 @@ pub(super) fn prepare_marketplace(root: &Path, marketplace: &Marketplace) -> Pre
             .package
             .as_ref()
             .expect("listed plugin has a package");
-        if let Some(first) = names.get(&package.name) {
-            plan.problems.push((
-                Some(path.clone()),
-                Diagnostic::new("duplicate marketplace plugin name", ExitCode::Failure)
-                    .cause(format!(
-                        "`{}` is declared in `{}` and `{}`",
-                        package.name, first, path
-                    ))
-                    .help("list each plugin once and give each plugin a distinct package name"),
-            ));
-        } else {
-            names.insert(package.name.clone(), path.clone());
+        if let Err(error) = register_name(&mut names, &package.name, format!("`{path}`")) {
+            plan.problems.push((Some(path.clone()), error));
         }
-
         let directory = root.join(&path);
         for name in [claude::PLUGIN_FILE, codex::PLUGIN_FILE] {
             let file = check_destination(root, &Path::new(&path).join(name)).and_then(|()| {
@@ -124,15 +123,22 @@ pub(super) fn prepare_marketplace(root: &Path, marketplace: &Marketplace) -> Pre
     if !plan.problems.is_empty() {
         return plan;
     }
-    let plugins: Vec<_> = plan
-        .plugins
+    let mut locals = plan.plugins.iter();
+    let plugins: Vec<_> = marketplace
+        .plugin
         .iter()
-        .map(|(path, manifest)| ListedPlugin {
-            package: manifest
-                .package
-                .as_ref()
-                .expect("listed plugin has a package"),
-            path,
+        .map(|entry| match entry {
+            MarketplacePlugin::Local { .. } => {
+                let (path, manifest) = locals.next().expect("local plugins were prepared in order");
+                ListedPlugin::Local {
+                    path,
+                    package: manifest
+                        .package
+                        .as_ref()
+                        .expect("listed plugin has a package"),
+                }
+            }
+            MarketplacePlugin::Remote(remote) => ListedPlugin::Remote(remote),
         })
         .collect();
     match prepare_catalogs(root, marketplace, &plugins) {
@@ -154,6 +160,22 @@ fn prepare_catalogs(
         generated(root, claude::marketplace(root, marketplace, plugins))?,
         generated(root, codex::marketplace(root, marketplace, plugins))?,
     ])
+}
+
+fn register_name(
+    names: &mut BTreeMap<String, String>,
+    name: &str,
+    location: String,
+) -> Result<(), Diagnostic> {
+    if let Some(first) = names.get(name) {
+        return Err(
+            Diagnostic::new("duplicate marketplace plugin name", ExitCode::Failure)
+                .cause(format!("`{name}` is declared in {first} and {location}"))
+                .help("list each plugin once and give each plugin a distinct package name"),
+        );
+    }
+    names.insert(name.to_owned(), location);
+    Ok(())
 }
 
 pub(super) fn duplicate_plugin_path(path: &str) -> Diagnostic {

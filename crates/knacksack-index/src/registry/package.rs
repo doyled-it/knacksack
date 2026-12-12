@@ -6,8 +6,7 @@ use serde_json::Value;
 
 use super::{PackageKey, RegistryError, Timestamp, key::registry_source_owner, strict};
 use crate::{
-    checksum::Checksum, lock::ApprovalKind, manifest::Agent, names::validate_package_name,
-    source::SourceId,
+    Agent, ApprovalKind, checksum::Checksum, names::validate_package_name, source::SourceId,
 };
 
 #[derive(Clone, Debug, Eq, PartialEq)]

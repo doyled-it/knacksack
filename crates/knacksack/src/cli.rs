@@ -158,7 +158,11 @@ pub(crate) enum Command {
         name: Option<String>,
     },
     /// Validate the package or marketplace in the current directory
-    Check,
+    Check {
+        /// Verify marketplace Git sources and pins against advertised refs
+        #[arg(long)]
+        remote: bool,
+    },
     /// Bump or set the package version
     Version {
         /// Choose major, minor, patch, or an exact SemVer greater than the current version

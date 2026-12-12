@@ -1,6 +1,10 @@
 use std::{env, path::PathBuf};
 
-use crate::{ExitCode, manifest::Package, output::diagnostic::Diagnostic};
+use crate::{
+    ExitCode,
+    manifest::{MarketplacePlugin, Package, normalize_plugin_path},
+    output::diagnostic::Diagnostic,
+};
 
 use super::{Kind, build, detect::detect_kind, relative_error};
 
@@ -15,16 +19,32 @@ pub(crate) fn select(plugin: Option<&str>) -> Result<Selection, Diagnostic> {
         .map_err(|error| failure("cannot open the current directory").cause(error.to_string()))?;
     let manifest = build::load_manifest(&cwd, &cwd.join("ks.toml"))?;
     if let Some(marketplace) = manifest.marketplace {
+        if let Some(name) = plugin
+            && marketplace.plugin.iter().any(
+                |entry| matches!(entry, MarketplacePlugin::Remote(remote) if remote.name == name),
+            )
+        {
+            return Err(
+                failure(format!("remote plugin `{name}` cannot be selected"))
+                    .cause("the marketplace only lists a Git source for this plugin")
+                    .help(
+                        "run the command from the plugin's own repository or select a local plugin",
+                    ),
+            );
+        }
         let mut listed = Vec::new();
         for entry in &marketplace.plugin {
-            let path = entry.normalized_path().map_err(Diagnostic::from)?;
+            let MarketplacePlugin::Local { path } = entry else {
+                continue;
+            };
+            let path = normalize_plugin_path(path).map_err(Diagnostic::from)?;
             let package = build::load_plugin(&cwd, &path)?
                 .package
                 .expect("listed plugin has a package");
             listed.push((path, package));
         }
         let available = if listed.is_empty() {
-            "this marketplace lists no plugins".into()
+            "this marketplace lists no local plugins".into()
         } else {
             let mut names: Vec<_> = listed
                 .iter()

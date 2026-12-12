@@ -7,6 +7,7 @@ use terminal_size::{Width, terminal_size_of};
 
 pub use cli::Globals;
 pub use exit::ExitCode;
+pub use knacksack_index::{checksum, names, source};
 use output::{
     colour::{ColorChoice, EnvView, stream_colour},
     theme::Theme,
@@ -14,17 +15,36 @@ use output::{
 };
 
 pub mod author;
-pub mod checksum;
 mod cli;
 mod commands;
 mod exit;
+pub mod fetch;
+pub mod git;
+mod index_diagnostics;
 pub mod lock;
 pub mod manifest;
-pub mod names;
+pub mod marketplace;
 pub mod output;
-pub mod registry;
+pub mod registry {
+    //! Registry index records and validation for the CLI.
+
+    pub use knacksack_index::registry::*;
+
+    use crate::lock::LockedPackage;
+
+    pub fn compare_with_lock(record: &PublishRecord, locked: &LockedPackage) -> Vec<Disagreement> {
+        knacksack_index::registry::compare_with_lock(
+            record,
+            LockedFields {
+                source: &locked.source,
+                commit: locked.commit.as_deref(),
+                checksum: &locked.checksum,
+            },
+        )
+    }
+}
 pub mod scope;
-pub mod source;
+pub mod store;
 
 /// List the visible leaf commands as space-separated paths.
 pub fn command_paths() -> Vec<String> {

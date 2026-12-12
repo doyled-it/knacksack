@@ -18,16 +18,59 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use crate::manifest::Package;
+use crate::{
+    manifest::{MarketplaceRemote, Package},
+    source::normalize_subdir,
+};
 use serde_json::{Map, Value, json};
 
 const HOOKS: &str = "hooks/hooks.json";
 const MCP: &str = ".mcp.json";
 
-pub struct ListedPlugin<'a> {
-    pub package: &'a Package,
-    /// Relative path normalized with forward slashes.
-    pub path: &'a str,
+pub enum ListedPlugin<'a> {
+    Local {
+        package: &'a Package,
+        /// Relative path normalized with forward slashes.
+        path: &'a str,
+    },
+    Remote(&'a MarketplaceRemote),
+}
+
+impl ListedPlugin<'_> {
+    fn name(&self) -> &str {
+        match self {
+            Self::Local { package, .. } => &package.name,
+            Self::Remote(remote) => &remote.name,
+        }
+    }
+
+    fn description(&self) -> Option<&str> {
+        match self {
+            Self::Local { package, .. } => package.description.as_deref(),
+            Self::Remote(remote) => remote.description.as_deref(),
+        }
+    }
+}
+
+fn remote_source(remote: &MarketplaceRemote) -> io::Result<Value> {
+    let mut source = json!({"source": "url", "url": remote.git});
+    if let Some(subdir) = &remote.subdir {
+        let path = normalize_subdir(subdir).map_err(|error| {
+            invalid(
+                Path::new("ks.toml"),
+                format!("remote plugin `{}`: {error}", remote.name),
+            )
+        })?;
+        source["source"] = json!("git-subdir");
+        source["path"] = json!(path);
+    }
+    if let Some(tag) = &remote.tag {
+        source["ref"] = json!(tag);
+    }
+    if let Some(rev) = &remote.rev {
+        source["sha"] = json!(rev);
+    }
+    Ok(source)
 }
 
 fn plugin_fields(package: &Package) -> Map<String, Value> {

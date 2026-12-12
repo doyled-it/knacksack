@@ -4,7 +4,9 @@ mod approval;
 mod read;
 mod write;
 
-pub use approval::{AddedApproval, Approval, ApprovalKind, approvals_added, powers_digest};
+pub use knacksack_index::ApprovalKind;
+
+pub use approval::{AddedApproval, Approval, approvals_added, powers_digest};
 pub use read::LockError;
 
 use std::collections::BTreeMap;

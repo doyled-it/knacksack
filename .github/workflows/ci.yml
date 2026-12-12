@@ -94,10 +94,12 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Check the crate license
-        run: cmp LICENSE crates/knacksack/LICENSE
-      - name: Check the crate package
-        run: cargo package --locked -p knacksack
+      - name: Check the crate licenses
+        run: |
+          cmp LICENSE crates/knacksack/LICENSE
+          cmp LICENSE crates/knacksack-index/LICENSE
+      - name: Check the index crate package
+        run: cargo package --locked -p knacksack-index
       - name: Build release binaries
         run: cargo build --release --locked
       - name: Check the release binary excludes the test hook
@@ -105,7 +107,20 @@ jobs:
           count=$(grep -aFc KS_RELEASE_BASE_URL target/release/ks) || test "$?" -eq 1
           test "$count" -eq 0
       - name: Rehearse publishing on crates.io
-        run: cargo publish --dry-run --locked -p knacksack
+        # Cargo can assemble both archives but can fail to verify them through
+        # its temporary registry (rust-lang/cargo#14396).
+        run: cargo publish --workspace --dry-run --locked --no-verify
+      - name: Check the packaged CLI against the packaged index
+        run: |
+          cargo package --workspace --locked --no-verify
+          version=$(cargo metadata --no-deps --locked --format-version 1 |
+            jq -er '.packages[] | select(.name == "knacksack") | .version')
+          packages=$(mktemp -d)
+          tar -xf "target/package/knacksack-index-$version.crate" -C "$packages"
+          tar -xf "target/package/knacksack-$version.crate" -C "$packages"
+          cargo build --release --offline --bins --target-dir target \
+            --manifest-path "$packages/knacksack-$version/Cargo.toml" \
+            --config "patch.crates-io.knacksack-index.path='$packages/knacksack-index-$version'"
 
   lint:
     runs-on: ubuntu-latest

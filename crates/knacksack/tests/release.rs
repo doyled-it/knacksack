@@ -220,6 +220,9 @@ fn tags_only_listed_plugins_with_the_package_name() {
         .assert()
         .success();
     let marketplace = repo.root.join("market");
+    let manifest = marketplace.join("ks.toml");
+    let scaffold = fs::read_to_string(&manifest).unwrap();
+    fs::write(&manifest, format!("{scaffold}\n[[marketplace.plugin]]\nname = 'remote'\ngit = 'https://example.org/tools'\nunpinned = true\n")).unwrap();
     repo.ks(&marketplace, &["new", "--plugin", "hello"])
         .assert()
         .success();
@@ -615,5 +618,123 @@ exit 1
             .stderr(contains("tag was pushed"))
             .stderr(contains("gh release create v0.1.0 --verify-tag"));
         assert_eq!(repo.git_at(&repo.bare, ["cat-file", "-t", "v0.1.0"]), "tag");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn checks_remote_refs_in_a_local_bare_repository() {
+    let repo = Repo::new();
+    fs::write(repo.root.join("example"), "test\n").unwrap();
+    repo.publish_main();
+    let old_head = repo.git(["rev-parse", "HEAD"]);
+    repo.git(["commit", "--allow-empty", "-m", "Second commit"]);
+    let annotated_tip = repo.git(["rev-parse", "HEAD"]);
+    repo.git(["tag", "-a", "v1", "-m", "First release"]);
+    repo.git(["commit", "--allow-empty", "-m", "Third commit"]);
+    repo.git(["push", "origin", "main"]);
+    let tip = repo.git(["rev-parse", "HEAD"]);
+    repo.git(["tag", "v2"]);
+    repo.git(["push", "origin", "--tags"]);
+
+    let root = repo.scratch.path().join("catalog");
+    fs::create_dir(&root).unwrap();
+    let url = "https://example.org/tools";
+    let missing = "https://example.org/missing";
+    let path = root.join("ks.toml");
+    let check = || {
+        let mut cmd = repo.ks(&root, &["check", "--json", "--remote"]);
+        cmd.env("GIT_CONFIG_COUNT", "2")
+            .env(
+                "GIT_CONFIG_KEY_0",
+                format!("url.{}.insteadOf", repo.bare.display()),
+            )
+            .env("GIT_CONFIG_VALUE_0", url)
+            .env(
+                "GIT_CONFIG_KEY_1",
+                format!(
+                    "url.{}.insteadOf",
+                    repo.scratch.path().join("missing.git").display()
+                ),
+            )
+            .env("GIT_CONFIG_VALUE_1", missing);
+        cmd
+    };
+    for (url, pins, status, diagnostic) in [
+        (url, format!("rev = '{annotated_tip}'\ntag = 'v1'"), 0, None),
+        (url, format!("rev = '{tip}'\ntag = 'v2'"), 0, None),
+        (
+            url,
+            format!("rev = '{tip}'\ntag = 'v1'"),
+            0,
+            Some("tag points to a different commit than rev"),
+        ),
+        (
+            url,
+            format!("rev = '{annotated_tip}'\ntag = 'v2'"),
+            0,
+            Some("tag points to a different commit than rev"),
+        ),
+        (
+            url,
+            "unpinned = true".into(),
+            0,
+            Some("follows the default branch"),
+        ),
+        (
+            url,
+            format!("rev = '{old_head}'"),
+            0,
+            Some("could not confirm rev"),
+        ),
+        (
+            url,
+            format!("rev = '{tip}'\ntag = 'missing'"),
+            1,
+            Some("could not find tag"),
+        ),
+        (
+            missing,
+            "unpinned = true".into(),
+            1,
+            Some("https://example.org/missing"),
+        ),
+    ] {
+        fs::write(&path, format!("[marketplace]\nname = 'shop'\nowner = 'Example'\n[[marketplace.plugin]]\nname = 'tools'\ngit = '{url}'\n{pins}\n")).unwrap();
+        repo.ks(&root, &["marketplace", "build"]).assert().success();
+        let output = check().assert().code(status);
+        let stdout = String::from_utf8_lossy(&output.get_output().stdout);
+        let stderr = String::from_utf8_lossy(&output.get_output().stderr);
+        assert!(!stdout.contains("secret") && !stderr.contains("secret"));
+        if let Some(diagnostic) = diagnostic {
+            assert!(stdout.contains(diagnostic), "{stdout}");
+            assert!(stderr.contains("tools"), "{stderr}");
+        } else {
+            assert!(stderr.is_empty(), "{stderr}");
+        }
+    }
+}
+
+#[test]
+fn version_and_release_refuse_remote_plugin_selections() {
+    let root = tempdir().unwrap();
+    fs::write(root.path().join("ks.toml"), "[marketplace]\nname = 'shop'\nowner = 'Example'\n[[marketplace.plugin]]\nname = 'tools'\ngit = 'https://example.org/tools'\nunpinned = true\n").unwrap();
+    for args in [
+        &["version", "patch", "--plugin", "tools"][..],
+        &["release", "--no-push", "--plugin", "tools"][..],
+    ] {
+        let mut cmd = cargo_bin_cmd!("ks");
+        cmd.env_clear()
+            .env("HOME", root.path())
+            .current_dir(root.path())
+            .args(args);
+        #[cfg(windows)]
+        if let Some(system_root) = env::var_os("SystemRoot") {
+            cmd.env("SystemRoot", system_root);
+        }
+        cmd.assert()
+            .code(1)
+            .stderr(contains("remote plugin `tools`"))
+            .stderr(contains("help:"));
     }
 }

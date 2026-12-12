@@ -648,6 +648,17 @@ fn verifies_fetched_package_and_compares_lock_fields() {
         record.source, record.commit, record.checksum,
     )).unwrap().packages.remove(0);
     assert!(compare_with_lock(record, &locked).is_empty());
+    assert!(
+        knacksack_index::registry::compare_with_lock(
+            record,
+            knacksack_index::registry::LockedFields {
+                source: &locked.source,
+                commit: locked.commit.as_deref(),
+                checksum: &locked.checksum,
+            },
+        )
+        .is_empty()
+    );
     locked.source = altered.source;
     locked.commit = None;
     locked.checksum = exec.digest.clone();

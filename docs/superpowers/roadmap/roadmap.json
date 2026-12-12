@@ -557,7 +557,7 @@
       "title": "Ship version and release",
       "detail": "Version bumps, tags (v1.2.3 and plugin--v1.2.3), GitHub and GitLab releases",
       "epic": "authoring",
-      "status": "in_progress",
+      "status": "done",
       "depends_on": [
         "author-kit"
       ],
@@ -571,35 +571,48 @@
         },
         {
           "gate": "R",
-          "passed": false
+          "passed": true,
+          "evidence": "https://github.com/doyled-it/knacksack/pull/43"
         },
         {
           "gate": "M",
-          "passed": false
+          "passed": true,
+          "evidence": "https://github.com/doyled-it/knacksack/pull/43"
         }
       ],
       "iteration": "Iteration 4",
       "estimate_days": 6,
       "ref": "doyled-it/knacksack#20",
-      "url": "https://github.com/doyled-it/knacksack/issues/20"
+      "url": "https://github.com/doyled-it/knacksack/issues/20",
+      "merge_requests": [
+        {
+          "ref": "doyled-it/knacksack#43",
+          "url": "https://github.com/doyled-it/knacksack/pull/43",
+          "state": "merged"
+        }
+      ]
     },
     {
       "id": "marketplace-reexport",
       "title": "Re-export git plugins in marketplace build",
       "detail": "ks marketplace build lists plugins from other git repos (url and git-subdir sources, the plugin-set.cjs case) and gets them to Codex as well as Claude Code; needs evidence of Codex's non-local source format first",
       "epic": "authoring",
-      "status": "to_do",
+      "status": "in_review",
       "depends_on": [
         "author-kit"
       ],
       "gates": [
         {
           "gate": "D",
-          "passed": false
+          "passed": true,
+          "evidence": "https://github.com/doyled-it/knacksack/issues/35",
+          "approved_by": "root (provisional, Michael away)",
+          "approved_on": "2026-12-11"
         },
         {
           "gate": "R",
-          "passed": false
+          "passed": true,
+          "evidence": "https://github.com/doyled-it/knacksack/pull/47"
         },
         {
           "gate": "M",
@@ -609,14 +622,21 @@
       "iteration": "Iteration 4",
       "estimate_days": 5,
       "ref": "doyled-it/knacksack#35",
-      "url": "https://github.com/doyled-it/knacksack/issues/35"
+      "url": "https://github.com/doyled-it/knacksack/issues/35",
+      "merge_requests": [
+        {
+          "ref": "doyled-it/knacksack#47",
+          "url": "https://github.com/doyled-it/knacksack/pull/47",
+          "state": "open"
+        }
+      ]
     },
     {
       "id": "registry-index",
       "title": "Fix the registry index format",
       "detail": "Index schema, namespacing, cooling period, yank; agreed before the lock format freezes",
       "epic": "registry",
-      "status": "in_progress",
+      "status": "in_review",
       "depends_on": [
         "agent-proof",
         "manifest-lock"
@@ -631,7 +651,8 @@
         },
         {
           "gate": "R",
-          "passed": false
+          "passed": true,
+          "evidence": "https://github.com/doyled-it/knacksack/pull/46"
         },
         {
           "gate": "U",
@@ -641,21 +662,31 @@
       "iteration": "Iteration 3",
       "estimate_days": 4,
       "ref": "doyled-it/knacksack#21",
-      "url": "https://github.com/doyled-it/knacksack/issues/21"
+      "url": "https://github.com/doyled-it/knacksack/issues/21",
+      "merge_requests": [
+        {
+          "ref": "doyled-it/knacksack#46",
+          "url": "https://github.com/doyled-it/knacksack/pull/46",
+          "state": "merged"
+        }
+      ]
     },
     {
       "id": "registry-service",
       "title": "Run the publish service",
       "detail": "Cloudflare function: GitHub Actions OIDC and device-flow sign-in, checksum check, static index, static scan, yank; security review",
       "epic": "registry",
-      "status": "to_do",
+      "status": "in_progress",
       "depends_on": [
         "registry-index"
       ],
       "gates": [
         {
           "gate": "D",
-          "passed": false
+          "passed": true,
+          "evidence": "https://github.com/doyled-it/knacksack/issues/22",
+          "approved_by": "root (provisional, Michael away)",
+          "approved_on": "2026-12-11"
         },
         {
           "gate": "R",
@@ -923,6 +954,12 @@
       "date": "2026-12-11",
       "title": "Binaries merged; registry started",
       "text": "PR 33 merged as a8f06eb. The release dry run on main built all six archives and published nothing; root checked the macOS and static Linux binaries. M on #24 counts the merge; the first real release waits for Michael (RELEASING.md). The registry lead started #21 with a provisional design pass.",
+      "author": "root"
+    },
+    {
+      "date": "2026-12-11",
+      "title": "Release commands and registry index merged",
+      "text": "PR 43 (ks version, ks release) and PR 46 (registry index format; lock and checksum no longer draft) merged. PR 45 fixed a Linux test flake in the self-update suite. #35 is in review with one security fix requested. The registry lead started #22 on a provisional design pass; nothing is deployed or paid for. U on #21 waits for Michael.",
       "author": "root"
     }
   ],

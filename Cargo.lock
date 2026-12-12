@@ -569,6 +569,7 @@ dependencies = [
  "assert_cmd",
  "clap",
  "flate2",
+ "knacksack-index",
  "predicates",
  "semver",
  "serde",
@@ -582,6 +583,16 @@ dependencies = [
  "unicode-width",
  "ureq",
  "zip",
+]
+
+[[package]]
+name = "knacksack-index"
+version = "0.1.0"
+dependencies = [
+ "semver",
+ "serde",
+ "serde_json",
+ "sha2",
 ]
 
 [[package]]
