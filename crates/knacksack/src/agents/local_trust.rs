@@ -139,3 +139,72 @@ fn approval_key(approval: &Approval) -> String {
     hash_field(&mut hasher, &approval.powers.to_string());
     format!("{:x}", hasher.finalize())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::lock::ApprovalKind;
+
+    fn approval() -> Approval {
+        Approval {
+            kind: ApprovalKind::Hook,
+            id: "hooks/hooks.json:session_start:0:0".into(),
+            digest: format!("sha256:{}", "1".repeat(64)).parse().unwrap(),
+            powers: format!("sha256:{}", "2".repeat(64)).parse().unwrap(),
+        }
+    }
+
+    #[test]
+    fn records_only_the_confirmed_approval_and_preserves_concurrent_updates() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = SourceId::path("fixture").unwrap();
+        let first = approval();
+        let second = Approval {
+            kind: ApprovalKind::Mcp,
+            ..first.clone()
+        };
+        let mut a = LocalTrust::open(dir.path()).unwrap();
+        let mut b = LocalTrust::open(dir.path()).unwrap();
+        assert!(a.local_approval_required("demo", &source, &first));
+        a.record("demo", &source, &first).unwrap();
+        b.record("demo", &source, &second).unwrap();
+        let persisted = LocalTrust::open(dir.path()).unwrap();
+        assert!(!persisted.local_approval_required("demo", &source, &first));
+        assert!(!persisted.local_approval_required("demo", &source, &second));
+        let changed = Approval {
+            powers: first.digest.clone(),
+            ..first
+        };
+        assert!(persisted.local_approval_required("demo", &source, &changed));
+    }
+
+    #[test]
+    fn corruption_is_an_error_and_is_never_overwritten() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut trust = LocalTrust::open(dir.path()).unwrap();
+        let path = dir.path().join("trust/local-approvals.json");
+        std::fs::create_dir(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, "{").unwrap();
+        assert!(
+            LocalTrust::open(dir.path())
+                .unwrap_err()
+                .to_string()
+                .contains("local-approvals.json")
+        );
+        assert!(
+            trust
+                .record("demo", &SourceId::path("fixture").unwrap(), &approval())
+                .is_err()
+        );
+        assert_eq!(std::fs::read_to_string(path).unwrap(), "{");
+    }
+
+    #[test]
+    fn invalid_package_cannot_create_an_unreadable_record() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut trust = LocalTrust::open(dir.path()).unwrap();
+        let source = SourceId::path("fixture").unwrap();
+        assert!(trust.record("bad@name", &source, &approval()).is_err());
+        assert!(LocalTrust::open(dir.path()).is_ok());
+    }
+}

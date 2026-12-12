@@ -189,3 +189,75 @@ fn atomic_write(path: &Path, bytes: &[u8]) -> io::Result<()> {
     }
     result
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn state_location_uses_platform_defaults_and_absolute_override() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path();
+        for (is_windows, is_macos, suffix) in [
+            (false, false, ".local/share/knacksack"),
+            (false, true, "Library/Application Support/knacksack"),
+            (true, false, "knacksack/data"),
+        ] {
+            let mut env = StateEnv {
+                home: Some(base.to_owned()),
+                local_app_data: Some(base.to_owned()),
+                is_windows,
+                is_macos,
+                ..StateEnv::default()
+            };
+            assert_eq!(state_dir(&env).unwrap(), base.join(suffix));
+            env.knacksack_state_dir = Some(base.join("override"));
+            assert_eq!(state_dir(&env).unwrap(), base.join("override"));
+            env.knacksack_state_dir = Some(PathBuf::from("relative"));
+            assert!(state_dir(&env).is_err());
+            env.knacksack_state_dir = Some(PathBuf::new());
+            assert_eq!(state_dir(&env).unwrap(), base.join(suffix));
+        }
+        assert!(state_dir(&StateEnv::default()).is_err());
+    }
+
+    #[test]
+    fn scope_lock_times_out_and_is_released_on_drop() {
+        let dir = tempfile::tempdir().unwrap();
+        let scope = scope_dir(dir.path(), Agent::Codex, &ScopeId::global());
+        let lock = ScopeLock::acquire(&scope, Duration::ZERO).unwrap();
+        assert!(matches!(
+            ScopeLock::acquire(&scope, Duration::from_millis(20)),
+            Err(AdapterError::Conflict { message }) if message.contains("scope.lock")
+        ));
+        drop(lock);
+        assert!(ScopeLock::acquire(&scope, Duration::ZERO).is_ok());
+    }
+
+    #[test]
+    fn enumerates_missing_projects_and_markers_as_orphans() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = dir.path().join("project");
+        fs::create_dir(&project).unwrap();
+        let scope = ScopeId::project(&project).unwrap();
+        let marker = owner_path(dir.path(), Agent::Claude, &scope);
+        fs::create_dir_all(marker.parent().unwrap()).unwrap();
+        super::super::marker::Owner::new(Agent::Claude, &scope)
+            .write(&marker)
+            .unwrap();
+        fs::remove_dir(&project).unwrap();
+        let broken =
+            scope_dir(dir.path(), Agent::Claude, &ScopeId::global()).with_file_name("p-12345678");
+        fs::create_dir(&broken).unwrap();
+        fs::write(broken.join("owner.json"), "{").unwrap();
+        let found = scopes(dir.path(), Agent::Claude).unwrap();
+        assert!(found.contains(&scope));
+        assert!(
+            found
+                .iter()
+                .any(|scope| scope.key() == "p-12345678" && scope.is_orphan())
+        );
+        assert!(scopes(dir.path(), Agent::Codex).unwrap().is_empty());
+        assert!(marketplace_dir(dir.path(), Agent::Claude, &scope, 12).ends_with("marketplace-12"));
+    }
+}

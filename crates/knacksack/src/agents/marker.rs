@@ -385,3 +385,116 @@ fn deserialize_source<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Sour
         .parse()
         .map_err(serde::de::Error::custom)
 }
+
+#[cfg(test)]
+pub(super) mod tests {
+    use super::*;
+    use crate::agents::{PackageKind, Parts};
+
+    pub(in crate::agents) fn package(name: &str) -> DesiredPackage {
+        DesiredPackage {
+            name: name.into(),
+            version: Some("1.2.3".parse().unwrap()),
+            source: SourceId::path("fixture").unwrap(),
+            checksum: format!("sha256:{}", "1".repeat(64)).parse().unwrap(),
+            tree: "tree".into(),
+            without: vec!["agents".into(), "commands".into()],
+            kind: PackageKind::Plugin,
+            parts: Parts::default(),
+            approved: true,
+        }
+    }
+
+    #[test]
+    fn round_trips_marker_deterministically() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("owner.json");
+        assert_eq!(Owner::read(&path).unwrap(), None);
+        let scope = ScopeId::global();
+        let mut owner = Owner::new(Agent::Claude, &scope);
+        owner
+            .packages
+            .push(OwnedPackage::from_desired(&scope, &package("demo")).unwrap());
+        owner.pending = Some(Pending {
+            generation: 2,
+            external: vec![ExternalEntry {
+                file: dir.path().join("config.toml"),
+                kind: ExternalKind::TomlKey,
+                path: vec!["plugins".into(), "demo@ks-global".into()],
+                value: "true".into(),
+            }],
+        });
+        owner.write(&path).unwrap();
+        let before = fs::read(&path).unwrap();
+        assert_eq!(Owner::read(&path).unwrap().unwrap(), owner);
+        owner.write(&path).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), before);
+    }
+
+    #[test]
+    fn rejects_duplicate_names_unknown_fields_and_newer_versions() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("owner.json");
+        let scope = ScopeId::global();
+        let mut owner = Owner::new(Agent::Codex, &scope);
+        let package = OwnedPackage::from_desired(&scope, &package("demo")).unwrap();
+        owner.packages = vec![package.clone(), package];
+        fs::write(&path, serde_json::to_vec(&owner).unwrap()).unwrap();
+        assert!(
+            Owner::read(&path)
+                .unwrap_err()
+                .to_string()
+                .contains("duplicate")
+        );
+        for (text, expected) in [
+            (r#"{"v":2,"future":true}"#, "ks self update"),
+            (r#"{"v":0}"#, "unknown"),
+            (r#"{"v":1,"unknown":true}"#, "unknown field"),
+            (r#"{"v":1,"v":1}"#, "duplicate field"),
+        ] {
+            fs::write(&path, text).unwrap();
+            assert!(
+                Owner::read(&path)
+                    .unwrap_err()
+                    .to_string()
+                    .contains(expected)
+            );
+        }
+    }
+
+    #[test]
+    fn compares_input_fingerprints_without_touching_files() {
+        let scope = ScopeId::global();
+        let mut owner = Owner::new(Agent::Claude, &scope);
+        let mut package = package("demo");
+        owner
+            .packages
+            .push(OwnedPackage::from_desired(&scope, &package).unwrap());
+        package.without.reverse();
+        let desired = Desired::new(scope.clone(), vec![package.clone()]).unwrap();
+        assert_eq!(owner.is_current(&desired), Current::Yes);
+        package.without.push("skills".into());
+        assert!(matches!(
+            owner.is_current(&Desired::new(scope.clone(), vec![package]).unwrap()),
+            Current::No(_)
+        ));
+        assert!(matches!(
+            owner.is_current(&Desired::new(scope, vec![]).unwrap()),
+            Current::No(_)
+        ));
+    }
+
+    #[test]
+    fn detects_changed_and_missing_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("tracked");
+        fs::write(&path, "one").unwrap();
+        let mut owner = Owner::new(Agent::Codex, &ScopeId::global());
+        owner.last_files.push(FileStamp::read(&path).unwrap());
+        assert!(owner.drift().is_empty());
+        fs::write(&path, "larger").unwrap();
+        assert!(owner.drift()[0].contains("changed"));
+        fs::remove_file(&path).unwrap();
+        assert!(owner.drift()[0].contains("missing"));
+    }
+}

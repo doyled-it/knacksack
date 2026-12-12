@@ -385,3 +385,226 @@ fn spawn_reader(
     })?;
     Ok(())
 }
+
+#[cfg(test)]
+pub(crate) use fake::FakeRunner;
+
+#[cfg(test)]
+mod fake {
+    use std::collections::VecDeque;
+    use std::sync::Mutex;
+
+    use super::*;
+
+    type Reply = Result<CommandOutput, RunError>;
+    type Handler = Box<dyn Fn(&CommandSpec) -> Reply + Send + Sync>;
+
+    #[derive(Default)]
+    struct State {
+        calls: Vec<CommandSpec>,
+        replies: VecDeque<(String, Vec<String>, Reply)>,
+    }
+
+    pub(crate) struct FakeRunner {
+        state: Mutex<State>,
+        handler: Option<Handler>,
+    }
+
+    impl FakeRunner {
+        /// Set up a runner with no canned outputs.
+        pub(crate) fn new() -> Self {
+            Self {
+                state: Mutex::default(),
+                handler: None,
+            }
+        }
+
+        /// Compute the result of each call from its full command spec.
+        pub(crate) fn with_handler(
+            handler: impl Fn(&CommandSpec) -> Reply + Send + Sync + 'static,
+        ) -> Self {
+            Self {
+                handler: Some(Box::new(handler)),
+                ..Self::new()
+            }
+        }
+
+        /// Queue one response for an exact program and argument vector.
+        pub(crate) fn push(&self, program: &str, args: &[&str], reply: Reply) {
+            self.state.lock().unwrap().replies.push_back((
+                program.into(),
+                args.iter().map(|arg| (*arg).into()).collect(),
+                reply,
+            ));
+        }
+
+        /// Return every command invocation in the order received.
+        pub(crate) fn calls(&self) -> Vec<CommandSpec> {
+            self.state.lock().unwrap().calls.clone()
+        }
+    }
+
+    impl CommandRunner for FakeRunner {
+        fn run(&self, spec: &CommandSpec) -> Reply {
+            let mut state = self.state.lock().unwrap();
+            state.calls.push(spec.clone());
+            if let Some(index) = state
+                .replies
+                .iter()
+                .position(|(program, args, _)| *program == spec.program && *args == spec.args)
+            {
+                return state
+                    .replies
+                    .remove(index)
+                    .expect("matching response exists")
+                    .2;
+            }
+            drop(state);
+            if let Some(handler) = &self.handler {
+                return handler(spec);
+            }
+            Err(RunError::Io(format!(
+                "no canned response for {} {:?}",
+                spec.program, spec.args
+            )))
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn command(program: &str, args: &[&str]) -> CommandSpec {
+        CommandSpec {
+            program: program.into(),
+            args: args.iter().map(|arg| (*arg).into()).collect(),
+            cwd: None,
+            timeout: Duration::from_secs(10),
+        }
+    }
+
+    fn shell(script: &str) -> CommandSpec {
+        if cfg!(windows) {
+            command("cmd.exe", &["/D", "/C", script])
+        } else {
+            command("/bin/sh", &["-c", script])
+        }
+    }
+
+    fn env(home: &Path) -> AgentEnv {
+        AgentEnv {
+            home: home.to_owned(),
+            state_dir: home.join("state"),
+            claude_config_dir: Some(home.join("custom-claude")),
+            codex_home: None,
+            path: Some(if cfg!(windows) {
+                r"C:\Windows\System32".into()
+            } else {
+                "/bin:/usr/bin".into()
+            }),
+            runner: Arc::new(FakeRunner::new()),
+        }
+    }
+
+    #[test]
+    fn fake_matches_argv_and_records_each_call() {
+        let fake = FakeRunner::new();
+        let spec = command("codex", &["--version"]);
+        let output = CommandOutput {
+            status: 0,
+            stdout: "codex-cli 0.170.0".into(),
+            stderr: String::new(),
+        };
+        fake.push("codex", &["--version"], Ok(output.clone()));
+        assert_eq!(fake.run(&spec), Ok(output));
+        assert_eq!(fake.calls(), vec![spec.clone()]);
+        assert_eq!(
+            FakeRunner::with_handler(|_| Err(RunError::NotFound)).run(&spec),
+            Err(RunError::NotFound)
+        );
+    }
+
+    #[test]
+    fn runner_returns_status_and_clears_parent_environment() {
+        const CANARY: &str = "KNACKSACK_RUNNER_TEST_CANARY";
+        if std::env::var_os(CANARY).is_none() {
+            let output = Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "agents::env::tests::runner_returns_status_and_clears_parent_environment",
+                ])
+                .env(CANARY, "present")
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{}\n{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr),
+            );
+            return;
+        }
+        let scratch = tempfile::tempdir().unwrap();
+        let env = env(scratch.path());
+        assert_eq!(env.claude_dir(), scratch.path().join("custom-claude"));
+        assert_eq!(env.codex_dir(), scratch.path().join(".codex"));
+        let runner = RealRunner::new(&env);
+        let script = if cfg!(windows) {
+            "if defined KNACKSACK_RUNNER_TEST_CANARY exit /b 99 & echo hello & exit /b 7"
+        } else {
+            r#"test -z "$KNACKSACK_RUNNER_TEST_CANARY" || exit 99; printf hello; exit 7"#
+        };
+        let output = runner.run(&shell(script)).unwrap();
+        assert_eq!(output.status, 7);
+        assert_eq!(output.stdout.trim(), "hello");
+        let success = if cfg!(windows) {
+            "echo success"
+        } else {
+            "printf success"
+        };
+        let output = runner.run(&shell(success)).unwrap();
+        assert_eq!(output.status, 0);
+        assert_eq!(output.stdout.trim(), "success");
+        assert_eq!(
+            runner.run(&command("ks-missing-command", &[])),
+            Err(RunError::NotFound)
+        );
+    }
+
+    #[test]
+    fn runner_reaps_a_timed_out_child() {
+        let scratch = tempfile::tempdir().unwrap();
+        let runner = RealRunner::new(&env(scratch.path()));
+        let script = if cfg!(windows) {
+            "ping -n 20 127.0.0.1 >nul"
+        } else {
+            "exec /bin/sleep 20"
+        };
+        let mut spec = shell(script);
+        spec.timeout = Duration::from_millis(150);
+        let start = Instant::now();
+        assert!(matches!(runner.run(&spec), Err(RunError::TimedOut { .. })));
+        assert!(start.elapsed() < Duration::from_secs(5));
+    }
+
+    #[test]
+    fn runner_caps_both_streams() {
+        let scratch = tempfile::tempdir().unwrap();
+        let runner = RealRunner::new(&env(scratch.path()));
+        for stderr in [false, true] {
+            let mut script = if cfg!(windows) {
+                format!("for /L %i in (1,1,1400) do @echo {}", "x".repeat(800))
+            } else {
+                "head -c 1048577 /dev/zero".into()
+            };
+            if stderr {
+                if cfg!(windows) {
+                    script = format!("({script})");
+                }
+                script.push_str(" >&2");
+            }
+            assert_eq!(runner.run(&shell(&script)), Err(RunError::TooMuchOutput));
+        }
+    }
+}

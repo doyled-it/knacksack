@@ -681,3 +681,117 @@ pub trait HookTrust {
         items: &[ApprovedTrust],
     ) -> Result<(), AdapterError>;
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scopes_use_stable_keys_and_validate_plugin_names() {
+        let dir = tempfile::tempdir().unwrap();
+        let scope = ScopeId::project(dir.path()).unwrap();
+        let via_parent = ScopeId::project(&dir.path().join(".")).unwrap();
+        assert_eq!(scope, via_parent);
+        assert_eq!(scope.key().len(), 10);
+        assert!(scope.key().starts_with("p-"));
+        assert_eq!(scope.marketplace_name(), format!("ks-{}", scope.key()));
+        assert_eq!(
+            ScopeId::global().plugin_key("demo").unwrap(),
+            "demo@ks-global"
+        );
+        for invalid in ["bad@name", "bad:name", "bad/name"] {
+            assert!(scope.plugin_key(invalid).is_err());
+        }
+    }
+
+    #[test]
+    fn normalizes_drive_and_unc_paths() {
+        let cases: &[(&[u8], &[u8])] = &[
+            (br"\\?\C:\project", br"c:\project"),
+            (br"D:\project", br"d:\project"),
+            (br"\\?\UNC\server\share", br"\\server\share"),
+        ];
+        for &(input, expected) in cases {
+            let input: Vec<_> = input.iter().map(|&byte| u16::from(byte)).collect();
+            let expected: Vec<_> = expected.iter().map(|&byte| u16::from(byte)).collect();
+            assert_eq!(normalize_windows_path(&input), expected);
+        }
+    }
+
+    #[test]
+    fn detects_first_version_token_and_proof_versions() {
+        for (agent, raw, version, support) in [
+            (
+                Agent::Claude,
+                "Claude Code v2.1.345 (build)",
+                Some("2.1.345"),
+                VersionSupport::Tested,
+            ),
+            (
+                Agent::Codex,
+                "codex-cli 0.170.0\n",
+                Some("0.170.0"),
+                VersionSupport::Tested,
+            ),
+            (
+                Agent::Codex,
+                "codex [0.170.0-rc.1], then 0.170.0",
+                Some("0.170.0-rc.1"),
+                VersionSupport::Untested,
+            ),
+            (Agent::Codex, "unknown", None, VersionSupport::Unknown),
+        ] {
+            let detection = Detection::classify(agent, raw);
+            assert_eq!(detection.raw_version, raw);
+            assert_eq!(
+                detection
+                    .version
+                    .map(|version| version.to_string())
+                    .as_deref(),
+                version
+            );
+            assert_eq!(detection.support, support);
+            assert_eq!(detection.capabilities.hook_trust, agent == Agent::Codex);
+            assert_eq!(
+                detection.capabilities.agents_component,
+                agent == Agent::Claude
+            );
+            assert!(detection.capabilities.project_install);
+        }
+    }
+
+    #[test]
+    fn desired_sorts_names_and_rejects_duplicates() {
+        let scope = ScopeId::global();
+        let alpha = marker::tests::package("alpha");
+        let beta = marker::tests::package("beta");
+        let desired = Desired::new(scope.clone(), vec![beta, alpha.clone()]).unwrap();
+        assert_eq!(
+            desired
+                .packages
+                .iter()
+                .map(|package| package.name.as_str())
+                .collect::<Vec<_>>(),
+            ["alpha", "beta"]
+        );
+        assert!(Desired::new(scope, vec![alpha.clone(), alpha]).is_err());
+    }
+
+    #[test]
+    fn plans_describe_steps_and_render_diagnostics() {
+        let mut plan = Plan::default();
+        plan.warnings.push(AdapterWarning::NeedsRestart);
+        assert!(plan.is_empty());
+        assert_eq!(plan.warnings[0].diagnostic().code, ExitCode::Success);
+        plan.steps.push(Step::RegisterMarketplace);
+        assert!(!plan.is_empty());
+        assert_eq!(plan.steps[0].describe(), "Register the marketplace");
+        let diagnostic = Diagnostic::from(AdapterError::Command {
+            command: "codex --version".into(),
+            message: "timed out".into(),
+        });
+        assert_eq!(diagnostic.code, ExitCode::Failure);
+        assert_eq!(diagnostic.causes, ["timed out"]);
+        assert!(diagnostic.help[0].contains("codex --version"));
+    }
+}
