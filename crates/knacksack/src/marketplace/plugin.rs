@@ -1,59 +1,81 @@
 use serde::Deserialize;
 use serde_json::{Map, Value};
 
-use super::{DeclaredDep, MarketplacePlugin, Pin, PluginEntry, validate_string};
+use super::{
+    DeclaredDep, MarketplacePlugin, Pin, PluginEntry, normalize_local_path, validate_string,
+};
 use crate::ExitCode;
 use crate::git::{Commit, FetchUrl};
 use crate::output::diagnostic::Diagnostic;
-use crate::source::{SourceError, SourceId, normalize_subdir};
+use crate::source::{SourceError, SourceId};
 
 #[derive(Deserialize)]
 pub(super) struct RawPlugin {
-    pub(super) name: String,
+    name: String,
     version: Option<String>,
     #[serde(default)]
     dependencies: Vec<DeclaredDep>,
     #[serde(default)]
     source: Value,
+    #[serde(default)]
+    sha: Value,
+    #[serde(rename = "ref", default)]
+    reference: Value,
+}
+
+struct ResolvedSource {
+    identity: SourceId,
+    fetch: FetchUrl,
+    pin: Pin,
+    ref_hint: Option<String>,
 }
 
 impl RawPlugin {
     pub(super) fn resolve(
         self,
-        field: &str,
+        index: usize,
         plugin_root: Option<&str>,
         identity: &SourceId,
         fetch: &FetchUrl,
         commit: &Commit,
     ) -> PluginEntry {
         match self.resolve_source(plugin_root, identity, fetch, commit) {
-            Ok((source, fetch, pin)) => PluginEntry::Supported(MarketplacePlugin {
+            Ok(source) => PluginEntry::Supported(MarketplacePlugin {
                 name: self.name,
                 version: self.version,
-                source,
-                fetch,
-                pin,
+                source: source.identity,
+                fetch: source.fetch,
+                pin: source.pin,
+                ref_hint: source.ref_hint,
                 declared_dependencies: self.dependencies,
             }),
             Err(Rejection::Invalid(mut reason)) => {
                 reason.headline = format!("invalid marketplace plugin {:?}", self.name);
-                reason
-                    .causes
-                    .insert(0, format!("check {field} in the marketplace manifest"));
+                reason.causes.insert(
+                    0,
+                    format!("check plugins[{index}] in the marketplace manifest"),
+                );
                 PluginEntry::Invalid {
-                    name: self.name,
-                    reason,
+                    index,
+                    name: Some(self.name),
+                    diagnostic: reason,
                 }
             }
             Err(Rejection::Unsupported(kind)) => {
-                let reason = Diagnostic::new(
-                    format!(
-                        "marketplace plugin {:?} uses unsupported source kind {kind:?}",
-                        self.name
-                    ),
-                    ExitCode::Failure,
-                )
-                .help("use a relative path or a supported Git source for this plugin");
+                let headline = format!(
+                    "marketplace plugin {:?} uses an unsupported source kind",
+                    self.name
+                );
+                let headline = if kind
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+                {
+                    format!("{headline} {kind:?}")
+                } else {
+                    headline
+                };
+                let reason = Diagnostic::new(headline, ExitCode::Failure)
+                    .help("use a relative path or a supported Git source for this plugin");
                 PluginEntry::Unsupported {
                     name: self.name,
                     kind,
@@ -69,7 +91,7 @@ impl RawPlugin {
         identity: &SourceId,
         fetch: &FetchUrl,
         commit: &Commit,
-    ) -> Result<(SourceId, FetchUrl, Pin), Rejection> {
+    ) -> Result<ResolvedSource, Rejection> {
         if let Some(version) = &self.version {
             bounded("version", version)?;
         }
@@ -79,23 +101,44 @@ impl RawPlugin {
                 DeclaredDep::Bare(name) => {
                     bounded(&field, name)?;
                 }
-                DeclaredDep::Qualified { name, marketplace } => {
+                DeclaredDep::Qualified {
+                    name,
+                    marketplace,
+                    version,
+                } => {
                     bounded(&format!("{field}.name"), name)?;
-                    bounded(&format!("{field}.marketplace"), marketplace)?;
+                    if let Some(marketplace) = marketplace {
+                        bounded(&format!("{field}.marketplace"), marketplace)?;
+                    }
+                    if let Some(version) = version {
+                        bounded(&format!("{field}.version"), version)?;
+                    }
                 }
             }
         }
 
         match &self.source {
-            Value::String(path) => relative_source(path, plugin_root, identity, fetch, commit),
+            Value::String(path) => {
+                reject_local_pins(!self.sha.is_null() || !self.reference.is_null())?;
+                relative_source(path, plugin_root, identity, fetch, commit)
+            }
             Value::Object(object) => match required(object, "source")? {
-                "local" => relative_source(
-                    required(object, "path")?,
-                    plugin_root,
-                    identity,
-                    fetch,
-                    commit,
-                ),
+                "local" => {
+                    reject_local_pins(
+                        ["sha", "ref"]
+                            .into_iter()
+                            .any(|key| object.get(key).is_some_and(|value| !value.is_null()))
+                            || !self.sha.is_null()
+                            || !self.reference.is_null(),
+                    )?;
+                    relative_source(
+                        required(object, "path")?,
+                        plugin_root,
+                        identity,
+                        fetch,
+                        commit,
+                    )
+                }
                 "url" => remote_source(required(object, "url")?, None, object),
                 "git-subdir" => remote_source(
                     required(object, "url")?,
@@ -105,7 +148,7 @@ impl RawPlugin {
                 "github" => {
                     let repo = required(object, "repo")?;
                     if !repo.split_once('/').is_some_and(|(owner, name)| {
-                        !owner.is_empty() && !name.is_empty() && !name.contains('/')
+                        valid_github_segment(owner) && valid_github_segment(name)
                     }) {
                         return Err(invalid(
                             "source.repo must contain a GitHub owner and repository",
@@ -143,55 +186,117 @@ fn invalid(cause: impl Into<String>, help: &str) -> Rejection {
     )
 }
 
+fn reject_local_pins(has_pin: bool) -> Result<(), Rejection> {
+    if has_pin {
+        return Err(invalid(
+            "sha and ref only apply to Git sources",
+            "remove sha and ref from this local source",
+        ));
+    }
+    Ok(())
+}
+
 fn relative_source(
     path: &str,
     plugin_root: Option<&str>,
     identity: &SourceId,
     fetch: &FetchUrl,
     commit: &Commit,
-) -> Result<(SourceId, FetchUrl, Pin), Rejection> {
+) -> Result<ResolvedSource, Rejection> {
     bounded("source path", path)?;
-    let path = normalize_subdir(path)?;
-    let subdir = match plugin_root {
-        Some(root) => format!("{root}/{path}"),
-        None => path,
+    let first_segment = path.split('/').find(|part| !matches!(*part, "." | ""));
+    if path.contains("://") || first_segment.is_some_and(|part| part.contains(':')) {
+        return Err(invalid(
+            "a relative source path cannot contain a URL scheme or a colon in its first segment",
+            "use an explicit Git source object for a Git URL",
+        ));
+    }
+    let identity = match normalize_local_path(path)? {
+        Some(path) => {
+            let subdir = match plugin_root {
+                Some(root) => format!("{root}/{path}"),
+                None => path,
+            };
+            let repo = identity
+                .as_str()
+                .strip_prefix("git+")
+                .ok_or(SourceError::InvalidGitUrl)?;
+            SourceId::parse_git(repo, Some(&subdir))?
+        }
+        None => identity.clone(),
     };
-    let repo = identity
-        .as_str()
-        .strip_prefix("git+")
-        .ok_or(SourceError::InvalidGitUrl)?;
-    let source = SourceId::parse_git(repo, Some(&subdir))?;
-    Ok((source, fetch.clone(), Pin::Rev(commit.clone())))
+    Ok(ResolvedSource {
+        identity,
+        fetch: fetch.clone(),
+        pin: Pin::Rev(commit.clone()),
+        ref_hint: None,
+    })
+}
+
+fn valid_github_segment(segment: &str) -> bool {
+    !segment.is_empty()
+        && !segment.starts_with(['-', '.'])
+        && segment
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"._-".contains(&byte))
 }
 
 fn remote_source(
     url: &str,
     subdir: Option<&str>,
     object: &Map<String, Value>,
-) -> Result<(SourceId, FetchUrl, Pin), Rejection> {
+) -> Result<ResolvedSource, Rejection> {
     let fetch = FetchUrl::parse(url)?;
-    let source = SourceId::parse_git(url, subdir)?;
+    let identity = SourceId::parse_git(url, subdir)?;
     let sha = optional(object, "sha")?;
     let reference = optional(object, "ref")?;
-    let pin = match (sha, reference) {
-        (Some(sha), _) => Pin::Rev(sha.parse().map_err(|_| {
-            invalid(
-                "source.sha must contain exactly 40 hexadecimal digits",
-                "set source.sha to a full Git commit ID or omit it",
-            )
-        })?),
-        (None, Some(reference)) => {
-            if let Some(branch) = reference.strip_prefix("refs/heads/") {
-                Pin::Branch(branch.to_owned())
-            } else if let Some(tag) = reference.strip_prefix("refs/tags/") {
-                Pin::Tag(tag.to_owned())
-            } else {
-                Pin::Ref(reference.to_owned())
-            }
+    let ref_pin = reference.map(ref_pin).transpose()?.unwrap_or(Pin::None);
+    let (pin, ref_hint) = match sha {
+        Some(sha) => {
+            let commit = sha.parse().map_err(|_| {
+                invalid(
+                    "source.sha must contain exactly 40 hexadecimal digits",
+                    "set source.sha to a full Git commit ID or omit it",
+                )
+            })?;
+            (Pin::Rev(commit), reference.map(str::to_owned))
         }
-        (None, None) => Pin::None,
+        None => (ref_pin, None),
     };
-    Ok((source, fetch, pin))
+    Ok(ResolvedSource {
+        identity,
+        fetch,
+        pin,
+        ref_hint,
+    })
+}
+
+fn ref_pin(reference: &str) -> Result<Pin, Rejection> {
+    let (name, pin): (_, fn(String) -> Pin) =
+        if let Some(branch) = reference.strip_prefix("refs/heads/") {
+            (branch, Pin::Branch)
+        } else if let Some(tag) = reference.strip_prefix("refs/tags/") {
+            (tag, Pin::Tag)
+        } else {
+            (reference, Pin::Ref)
+        };
+    if name.is_empty()
+        || name.starts_with('-')
+        || name.contains("..")
+        || name.contains("@{")
+        || name.contains(['~', '^', ':', '?', '*', '[', '\\'])
+        || name.chars().any(|c| c.is_whitespace() || c.is_control())
+        || name.ends_with('.')
+        || name
+            .split('/')
+            .any(|part| part.is_empty() || part.starts_with('.') || part.ends_with(".lock"))
+    {
+        return Err(invalid(
+            "source.ref must be a valid Git branch, tag, or ref",
+            "set source.ref to a valid Git ref or omit it",
+        ));
+    }
+    Ok(pin(name.to_owned()))
 }
 
 fn bounded<'a>(field: &str, value: &'a str) -> Result<&'a str, Rejection> {

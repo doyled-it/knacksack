@@ -4,12 +4,13 @@ use std::collections::{BTreeMap, btree_map::Entry};
 use std::fmt;
 
 use serde::Deserialize;
+use serde::de::{self, MapAccess, Visitor};
 use serde_json::Value;
 
 use crate::ExitCode;
 use crate::git::{CacheRepo, Commit, FetchUrl, GitError};
 use crate::output::diagnostic::Diagnostic;
-use crate::source::{SourceId, normalize_subdir};
+use crate::source::{SourceError, SourceId, normalize_subdir};
 
 mod plugin;
 
@@ -23,6 +24,7 @@ const MANIFESTS: [&str; 2] = [
 const MAX_BYTES: u64 = 4 * 1024 * 1024;
 const MAX_PLUGINS: usize = 5000;
 const MAX_STRING_BYTES: usize = 4096;
+const MAX_NAME_BYTES: usize = 128;
 
 pub struct Marketplace {
     pub name: String,
@@ -45,8 +47,10 @@ impl fmt::Debug for Marketplace {
 pub enum PluginEntry {
     Supported(MarketplacePlugin),
     Invalid {
-        name: String,
-        reason: Diagnostic,
+        /// Zero-based position in the manifest's plugin list.
+        index: usize,
+        name: Option<String>,
+        diagnostic: Diagnostic,
     },
     Unsupported {
         name: String,
@@ -61,7 +65,23 @@ pub struct MarketplacePlugin {
     pub source: SourceId,
     pub fetch: FetchUrl,
     pub pin: Pin,
+    /// The original ref when the declaration supplies both a SHA and a ref.
+    /// A resolver can use it to locate the commit pinned by the SHA.
+    pub ref_hint: Option<String>,
     pub declared_dependencies: Vec<DeclaredDep>,
+}
+
+impl fmt::Debug for MarketplacePlugin {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("MarketplacePlugin")
+            .field("name", &self.name)
+            .field("version", &self.version)
+            .field("source", &self.source)
+            .field("pin", &self.pin)
+            .field("ref_hint", &self.ref_hint)
+            .field("declared_dependencies", &self.declared_dependencies)
+            .finish_non_exhaustive()
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -78,7 +98,11 @@ pub enum Pin {
 #[serde(untagged)]
 pub enum DeclaredDep {
     Bare(String),
-    Qualified { name: String, marketplace: String },
+    Qualified {
+        name: String,
+        marketplace: Option<String>,
+        version: Option<String>,
+    },
 }
 
 pub struct MarketplaceError(Diagnostic);
@@ -119,8 +143,28 @@ impl Marketplace {
         marketplace_identity: &SourceId,
         marketplace_fetch: &FetchUrl,
     ) -> Result<Self, MarketplaceError> {
+        let identity = marketplace_identity.as_str();
+        if !identity.starts_with("git+") || identity.contains('?') {
+            return Err(MarketplaceError(
+                Diagnostic::new("invalid marketplace identity", ExitCode::Failure)
+                    .cause("a marketplace must identify the root of a Git repository")
+                    .help("use a Git identity without a package subdirectory"),
+            ));
+        }
         for path in MANIFESTS {
             let blob = repo.read_blob(commit, path, MAX_BYTES).map_err(|error| {
+                if matches!(
+                    error,
+                    GitError::InvalidOutput("manifest path is not a regular file")
+                ) {
+                    return MarketplaceError(
+                        Diagnostic::new(
+                            format!("marketplace manifest path {path} is not a regular file"),
+                            ExitCode::Failure,
+                        )
+                        .help("commit the marketplace manifest as a regular file"),
+                    );
+                }
                 let (cause, help) = if matches!(error, GitError::OutputLimit("blob")) {
                     (
                         "the manifest exceeds the 4 MiB size limit".to_owned(),
@@ -174,25 +218,33 @@ impl Marketplace {
         commit: &Commit,
     ) -> Result<Self, MarketplaceError> {
         let invalid = |cause| invalid_manifest(path, cause);
-        let document: serde_json::Map<String, Value> =
-            serde_json::from_slice(blob).map_err(|error| invalid(error.to_string()))?;
+        let blob = blob.strip_prefix(b"\xef\xbb\xbf").unwrap_or(blob);
+        if blob
+            .iter()
+            .copied()
+            .find(|byte| !byte.is_ascii_whitespace())
+            != Some(b'{')
+        {
+            return Err(invalid("the marketplace must be a JSON object".into()));
+        }
         let RawMarketplace {
             name,
             metadata,
             renames,
             plugins,
-        } = serde_json::from_value(Value::Object(document))
-            .map_err(|error| invalid(error.to_string()))?;
-        validate_string("name", &name).map_err(invalid)?;
+        } = serde_json::from_slice(blob).map_err(|error| invalid(error.to_string()))?;
+        validate_name("name", &name).map_err(invalid)?;
         let plugin_root = metadata
             .and_then(|metadata| metadata.plugin_root)
             .map(|root| {
                 validate_string("metadata.pluginRoot", &root)?;
-                normalize_subdir(&root)
+                normalize_local_path(&root)
                     .map_err(|error| format!("metadata.pluginRoot is invalid: {error}"))
             })
             .transpose()
-            .map_err(invalid)?;
+            .map_err(invalid)?
+            .flatten();
+        let renames = renames.map(|renames| renames.0).unwrap_or_default();
 
         for (old, new) in &renames {
             validate_string("renames key", old).map_err(invalid)?;
@@ -213,32 +265,49 @@ impl Marketplace {
         let mut names = BTreeMap::new();
         let mut plugins = Vec::with_capacity(entries.len());
         for (index, entry) in entries.into_iter().enumerate() {
-            let field = format!("plugins[{index}]");
-            if !entry.is_object() {
-                return Err(invalid(format!("{field} must be an object")));
+            let name = entry.get("name").and_then(Value::as_str);
+            let Some(name) = name else {
+                plugins.push(invalid_plugin(
+                    index,
+                    None,
+                    "the entry must be an object with a string name",
+                ));
+                continue;
+            };
+            if let Err(cause) = validate_name("name", name) {
+                plugins.push(invalid_plugin(index, Some(name), cause));
+                continue;
             }
-            let raw: plugin::RawPlugin = serde_json::from_value(entry)
-                .map_err(|error| invalid(format!("{field} is invalid: {error}")))?;
-            validate_string(&format!("{field}.name"), &raw.name).map_err(invalid)?;
-            match names.entry(raw.name.clone()) {
+            match names.entry(name.to_lowercase()) {
                 Entry::Vacant(entry) => {
-                    entry.insert(index);
+                    entry.insert((index, name.to_owned()));
                 }
                 Entry::Occupied(entry) => {
+                    let (first_index, first_name) = entry.get();
                     return Err(MarketplaceError(
                         Diagnostic::new(
-                            format!("duplicate plugin name {:?} in {path}", raw.name),
+                            format!("duplicate plugin names {first_name:?} and {name:?} in {path}"),
                             ExitCode::Failure,
                         )
                         .cause(format!(
-                            "plugins[{}] and {field} declare the same name",
-                            entry.get()
+                            "plugins[{first_index}] and plugins[{index}] declare the same name ignoring case"
                         ))
                         .help("give each marketplace plugin a distinct name"),
                     ));
                 }
             }
-            plugins.push(raw.resolve(&field, plugin_root.as_deref(), identity, fetch, commit));
+            let raw = match plugin::RawPlugin::deserialize(&entry) {
+                Ok(raw) => raw,
+                Err(_) => {
+                    plugins.push(invalid_plugin(
+                        index,
+                        Some(name),
+                        "version must be a string and dependencies must be an array of valid declarations",
+                    ));
+                    continue;
+                }
+            };
+            plugins.push(raw.resolve(index, plugin_root.as_deref(), identity, fetch, commit));
         }
         Ok(Self {
             name,
@@ -253,8 +322,7 @@ impl Marketplace {
 struct RawMarketplace {
     name: String,
     metadata: Option<RawMetadata>,
-    #[serde(default)]
-    renames: BTreeMap<String, Option<String>>,
+    renames: Option<Renames>,
     plugins: Value,
 }
 
@@ -262,6 +330,73 @@ struct RawMarketplace {
 struct RawMetadata {
     #[serde(rename = "pluginRoot")]
     plugin_root: Option<String>,
+}
+
+struct Renames(BTreeMap<String, Option<String>>);
+
+impl<'de> Deserialize<'de> for Renames {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct RenameMap;
+
+        impl<'de> Visitor<'de> for RenameMap {
+            type Value = Renames;
+
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("an object mapping old plugin names to names or null")
+            }
+
+            fn visit_map<A: MapAccess<'de>>(self, mut entries: A) -> Result<Renames, A::Error> {
+                let mut renames = BTreeMap::new();
+                while let Some((old, new)) = entries.next_entry()? {
+                    if renames.insert(old, new).is_some() {
+                        return Err(de::Error::custom("duplicate rename key"));
+                    }
+                }
+                Ok(Renames(renames))
+            }
+        }
+
+        deserializer.deserialize_map(RenameMap)
+    }
+}
+
+fn invalid_plugin(index: usize, name: Option<&str>, cause: impl Into<String>) -> PluginEntry {
+    let headline = match name {
+        Some(name) => format!("invalid marketplace plugin {name:?}"),
+        None => "invalid marketplace plugin".to_owned(),
+    };
+    PluginEntry::Invalid {
+        index,
+        name: name.map(str::to_owned),
+        diagnostic: Diagnostic::new(headline, ExitCode::Failure)
+            .cause(format!(
+                "check plugins[{index}] in the marketplace manifest"
+            ))
+            .cause(cause)
+            .help("correct this plugin entry in the marketplace manifest"),
+    }
+}
+
+fn validate_name(field: &str, name: &str) -> Result<(), String> {
+    if name.is_empty()
+        || name.len() > MAX_NAME_BYTES
+        || name.starts_with('-')
+        || matches!(name, "." | "..")
+        || name.contains(['/', '\\'])
+        || name.chars().any(char::is_control)
+    {
+        return Err(format!(
+            "{field} must be 1 to {MAX_NAME_BYTES} bytes, contain no slashes or control characters, and cannot be `.`, `..`, or start with a dash"
+        ));
+    }
+    Ok(())
+}
+
+fn normalize_local_path(path: &str) -> Result<Option<String>, SourceError> {
+    if path.starts_with('.') && path.split('/').all(|part| matches!(part, "" | ".")) {
+        return Ok(None);
+    }
+    normalize_subdir(path).map(Some)
 }
 
 fn invalid_manifest(path: &str, cause: String) -> MarketplaceError {
