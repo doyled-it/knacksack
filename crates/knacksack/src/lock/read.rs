@@ -248,9 +248,12 @@ fn validate_locator(pkg: &LockedPackage) -> Result<(), LockError> {
             key.name
         )));
     }
-    if let Some(owner) = github_source_owner(&pkg.source)
-        && key.owner != owner
-    {
+    let owner = github_source_owner(&pkg.source).ok_or_else(|| {
+        LockError::Invalid(format!(
+            "package {name:?} via requires a github.com Git source"
+        ))
+    })?;
+    if key.owner != owner {
         return Err(LockError::Invalid(format!(
             "package {name:?} via owner {:?} must match GitHub source owner {owner:?}",
             key.owner

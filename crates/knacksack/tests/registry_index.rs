@@ -1,8 +1,9 @@
 use knacksack::lock::{Lock, LockedPackage};
+use knacksack::manifest::Agent;
 use knacksack::output::diagnostic::Diagnostic;
 use knacksack::registry::{
-    Disagreement, Fetched, Meta, Mismatch, PackageFile, PackageKey, ShortNameHint, Timestamp,
-    YankKind, compare_with_lock, cooling_elapsed, effective_now, malware_blocks_locked,
+    Disagreement, Fetched, Meta, Mismatch, PackageFile, PackageKey, RegistryError, ShortNameHint,
+    Timestamp, YankKind, compare_with_lock, cooling_elapsed, effective_now, malware_blocks_locked,
     root_digest, verify_record,
 };
 use semver::Version;
@@ -45,11 +46,13 @@ fn folds_package_events_in_order() {
 #[test]
 fn rejects_invalid_event_logs() {
     let key = "team/alpha".parse().unwrap();
+    let duplicate = PackageFile::parse(&key, &fixture("duplicate-key")).unwrap_err();
+    assert!(
+        duplicate
+            .to_string()
+            .contains("duplicate JSON key \"nested\"")
+    );
     for (name, expected) in [
-        (
-            "duplicate-key",
-            "line 1: duplicate JSON key \"nested\" at line 1 column 145",
-        ),
         (
             "duplicate-version",
             "line 3: version 1.0.0 was already published",
@@ -148,6 +151,10 @@ fn checks_package_line_endings_and_size_in_bytes() {
     let first = text.lines().next().unwrap();
     let key = "team/alpha".parse().unwrap();
     assert_eq!(
+        PackageFile::parse(&key, text.strip_suffix('\n').unwrap()).unwrap(),
+        PackageFile::parse(&key, &text).unwrap(),
+    );
+    assert_eq!(
         PackageFile::parse(&key, &format!("{first}\r\n"))
             .unwrap_err()
             .to_string(),
@@ -157,6 +164,12 @@ fn checks_package_line_endings_and_size_in_bytes() {
     assert_eq!(exact.len(), 65_536);
     assert!(PackageFile::parse(&key, &exact).is_ok());
     let long = format!("{first}{}", "é".repeat(32_768));
+    assert_eq!(
+        PackageFile::parse(&key, &first.replace(",\"type\"", ",\r\"type\""))
+            .unwrap_err()
+            .to_string(),
+        "line 1: package lines must use LF line endings",
+    );
     assert_eq!(
         PackageFile::parse(&key, &long).unwrap_err().to_string(),
         "line 1: package line exceeds 65536 bytes",
@@ -170,39 +183,101 @@ fn rejects_malformed_publish_fields() {
     let identity = lines.next().unwrap();
     let valid: serde_json::Value = serde_json::from_str(lines.next().unwrap()).unwrap();
     let key = "team/alpha".parse().unwrap();
-    for (path, invalid) in [
-        ("/version", serde_json::json!("1.0")),
+    for (path, invalid, expected) in [
+        (
+            "/version",
+            serde_json::json!("1.0"),
+            "unexpected end of input while parsing minor version number",
+        ),
         (
             "/source",
             serde_json::json!("git+https://github.com/TEAM/repo"),
+            "expected a canonical Git or path source identifier",
         ),
         (
             "/source",
             serde_json::json!("git+https://github.com:444/team/repo"),
+            "publish source must be a github.com repository",
         ),
-        ("/commit", serde_json::json!("ABCD".repeat(10))),
-        ("/checksum", serde_json::json!("sha256:short")),
-        ("/dependencies/0/name", serde_json::json!("BETA")),
-        ("/dependencies/0/req", serde_json::json!("later")),
+        (
+            "/commit",
+            serde_json::json!("ABCD".repeat(10)),
+            "publish commit must contain 40 lowercase hex digits",
+        ),
+        (
+            "/checksum",
+            serde_json::json!("sha256:short"),
+            "expected sha256: followed by 64 lowercase hex digits",
+        ),
+        (
+            "/dependencies/0/name",
+            serde_json::json!("BETA"),
+            "invalid dependency name \"BETA\"",
+        ),
+        (
+            "/dependencies/0/req",
+            serde_json::json!("later"),
+            "unexpected character 'l' while parsing major version number",
+        ),
         (
             "/dependencies/0/source",
             serde_json::json!("git+https://GitHub.com/team/repo"),
+            "expected a canonical Git or path source identifier",
         ),
-        ("/executables/0/kind", serde_json::json!("daemon")),
-        ("/executables/0/id", serde_json::json!("")),
-        ("/executables/0/digest", serde_json::json!("blake3:bad")),
-        ("/executables/0/powers", serde_json::json!("sha256:short")),
-        ("/agents", serde_json::json!(["unknown"])),
-        ("/description", serde_json::json!("two\nlines")),
-        ("/checks/manifest_valid", serde_json::json!("true")),
-        ("/checks/flagged", serde_json::json!([42])),
-        ("/publisher", serde_json::json!("password")),
+        (
+            "/executables/0/kind",
+            serde_json::json!("daemon"),
+            "unknown variant `daemon`, expected `hook` or `mcp`",
+        ),
+        (
+            "/executables/0/id",
+            serde_json::json!(""),
+            "executable id must be nonempty",
+        ),
+        (
+            "/executables/0/digest",
+            serde_json::json!("blake3:bad"),
+            "expected sha256: followed by 64 lowercase hex digits",
+        ),
+        (
+            "/executables/0/powers",
+            serde_json::json!("sha256:short"),
+            "expected sha256: followed by 64 lowercase hex digits",
+        ),
+        (
+            "/agents",
+            serde_json::json!(["unknown"]),
+            "unknown variant `unknown`, expected `claude` or `codex`",
+        ),
+        (
+            "/description",
+            serde_json::json!("two\nlines"),
+            "publish description must be one line",
+        ),
+        (
+            "/checks/manifest_valid",
+            serde_json::json!("true"),
+            "invalid type: string \"true\", expected a boolean",
+        ),
+        (
+            "/checks/flagged",
+            serde_json::json!([42]),
+            "invalid type: integer `42`, expected a string",
+        ),
+        (
+            "/publisher",
+            serde_json::json!("password"),
+            "unknown variant `password`, expected `oidc` or `device`",
+        ),
     ] {
         let mut record = valid.clone();
         *record.pointer_mut(path).unwrap() = invalid;
-        assert!(
-            PackageFile::parse(&key, &format!("{identity}\n{record}")).is_err(),
-            "{path}"
+        assert_eq!(
+            PackageFile::parse(&key, &format!("{identity}\n{record}"))
+                .unwrap_err()
+                .to_string(),
+            format!("line 2: {expected}"),
+            "{path}",
         );
     }
 
@@ -217,6 +292,39 @@ fn rejects_malformed_publish_fields() {
             .to_string(),
         "line 2: missing field `source`",
     );
+}
+
+#[test]
+fn rejects_build_metadata_path_dependencies_and_duplicate_agents() {
+    let text = fixture("good");
+    let mut lines = text.lines();
+    let identity = lines.next().unwrap();
+    let record = lines.next().unwrap();
+    let agent = Agent::Claude.as_str();
+    for (before, after, expected) in [
+        (
+            "\"1.0.0\"",
+            "\"1.0.0+a\"".to_owned(),
+            "line 2: publish version 1.0.0+a must omit build metadata",
+        ),
+        (
+            "git+https://github.com/other/repo",
+            "path+relative".to_owned(),
+            "line 2: dependency \"beta\" source must be a canonical Git source",
+        ),
+        (
+            "\"agents\":[]",
+            format!("\"agents\":[\"{agent}\",\"{agent}\"]"),
+            "line 2: publish agents must not contain duplicates",
+        ),
+    ] {
+        let publish = record.replacen(before, &after, 1);
+        let result = PackageFile::parse(
+            &"team/alpha".parse().unwrap(),
+            &format!("{identity}\n{publish}"),
+        );
+        assert_eq!(result.unwrap_err().to_string(), expected);
+    }
 }
 
 #[test]
@@ -294,10 +402,18 @@ fn checks_meta_freshness_and_formats_signature_input() {
             .to_string(),
         "registry snapshot expired at 2024-03-04T00:00:00Z"
     );
-    let future = Meta::parse(&META.replace("\"index_version\":1", "\"index_version\":2")).unwrap();
+}
+
+#[test]
+fn rejects_newer_meta_before_reading_version_specific_fields() {
+    let error = Meta::parse(r#"{"index_version":2,"foo":1}"#).unwrap_err();
+    assert!(matches!(error, RegistryError::NewerVersion(2)));
+    assert_eq!(Diagnostic::from(error).help, ["run `ks self update`"]);
     assert_eq!(
-        future.check_fresh(now, None).unwrap_err().to_string(),
-        "registry format 2 is newer than supported format 1"
+        Meta::parse(&META.replace("\"cooling_days\":7", "\"cooling_days\":8"))
+            .unwrap()
+            .cooling_days,
+        8,
     );
 }
 
@@ -313,7 +429,39 @@ fn hashes_index_paths_and_file_bytes_in_order() {
         ("v1/s/b.json".to_owned(), b"{}".to_vec()),
         ("v1/p/a/b.jsonl".to_owned(), b"{}\n".to_vec()),
     ];
-    assert_eq!(root_digest(&files), Meta::parse(META).unwrap().root_digest);
+    assert_eq!(
+        root_digest(&files).unwrap(),
+        Meta::parse(META).unwrap().root_digest
+    );
+}
+
+#[test]
+fn rejects_invalid_and_duplicate_digest_paths() {
+    let duplicate = [
+        ("v1/s/b.json".into(), vec![]),
+        ("v1/s/b.json".into(), vec![1]),
+    ];
+    assert_eq!(
+        root_digest(&duplicate).unwrap_err().to_string(),
+        "duplicate registry index path \"v1/s/b.json\"",
+    );
+    for path in [
+        "v1/meta.json",
+        "v1/prefix/a.jsonl",
+        "v2/p/a/b.jsonl",
+        "v1/s/",
+        "v1/p/../meta.json",
+        "v1/p/a\\b.jsonl",
+        "v1/s/a\0.json",
+        "v1/s/a\n.json",
+    ] {
+        assert_eq!(
+            root_digest(&[(path.into(), vec![])])
+                .unwrap_err()
+                .to_string(),
+            format!("invalid registry index path {path:?}: expected a file under v1/p/ or v1/s/"),
+        );
+    }
 }
 
 #[test]
@@ -325,6 +473,15 @@ fn hints_validate_keys_but_leave_candidate_selection_to_the_client() {
     assert!(ShortNameHint::parse(&json.replace("team", "Team")).is_err());
     assert!(ShortNameHint::parse(&json.replace("alpha", "Alpha")).is_err());
     assert!(ShortNameHint::parse(&json.replace("\"v\":1", "\"v\":2")).is_err());
+}
+
+#[test]
+fn rejects_duplicate_hint_candidates() {
+    let json = r#"{"v":1,"short":"alpha","candidates":[{"owner":"team","name":"alpha"},{"owner":"other","name":"alpha"},{"owner":"team","name":"alpha"}]}"#;
+    assert_eq!(
+        ShortNameHint::parse(json).unwrap_err().to_string(),
+        "duplicate hint candidate team/alpha",
+    );
 }
 
 #[test]
@@ -344,6 +501,19 @@ fn verifies_fetched_package_and_compares_lock_fields() {
         )],
     };
     assert_eq!(verify_record(&file.key, record, &fetched), Ok(()));
+    let mut unexpected = fetched.executables[0].clone();
+    unexpected.1 = "unexpected".into();
+    let mut extra = fetched.clone();
+    extra
+        .executables
+        .extend([fetched.executables[0].clone(), unexpected]);
+    assert_eq!(
+        verify_record(&file.key, record, &extra).unwrap_err(),
+        [
+            Mismatch::DuplicateExecutable(exec.kind, exec.id.clone()),
+            Mismatch::UnexpectedExecutable(exec.kind, "unexpected".into()),
+        ],
+    );
     let mut altered = record.clone();
     altered.source = "git+https://github.com/other/repo".parse().unwrap();
     fetched.commit.clear();

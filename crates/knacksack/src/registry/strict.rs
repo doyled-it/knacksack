@@ -14,7 +14,7 @@ pub(super) fn line(text: &str) -> Result<Value, RegistryError> {
     if text.len() > MAX_LINE_BYTES {
         return Err(RegistryError::invalid("package line exceeds 65536 bytes"));
     }
-    if text.ends_with('\r') {
+    if text.contains('\r') {
         return Err(RegistryError::invalid(
             "package lines must use LF line endings",
         ));
@@ -40,10 +40,10 @@ pub(super) fn field<'a>(value: &'a Value, name: &str) -> Result<&'a Value, Regis
         .ok_or_else(|| RegistryError::invalid(format!("missing field `{name}`")))
 }
 
-pub(super) fn check_record_version(value: &Value) -> Result<(), RegistryError> {
-    let version = field(value, "v")?
-        .as_u64()
-        .ok_or_else(|| RegistryError::invalid("field `v` must be a nonnegative integer"))?;
+pub(super) fn check_version_field(value: &Value, name: &str) -> Result<(), RegistryError> {
+    let version = field(value, name)?.as_u64().ok_or_else(|| {
+        RegistryError::invalid(format!("field `{name}` must be a nonnegative integer"))
+    })?;
     check_version(version)
 }
 

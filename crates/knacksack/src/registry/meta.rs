@@ -24,7 +24,9 @@ pub struct Signature {
 
 impl Meta {
     pub fn parse(text: &str) -> Result<Self, RegistryError> {
-        Ok(serde_json::from_value(strict::json(text)?)?)
+        let value = strict::json(text)?;
+        strict::check_version_field(&value, "index_version")?;
+        Ok(serde_json::from_value(value)?)
     }
 
     pub fn signed_message(&self) -> String {
@@ -61,17 +63,37 @@ impl Meta {
     }
 }
 
-pub fn root_digest(files: &[(String, Vec<u8>)]) -> Checksum {
+pub fn root_digest(files: &[(String, Vec<u8>)]) -> Result<Checksum, RegistryError> {
     let mut ordered: Vec<_> = files.iter().collect();
     ordered.sort_unstable_by(|(left, _), (right, _)| left.as_bytes().cmp(right.as_bytes()));
     let mut hasher = Sha256::new();
     hasher.update(b"knacksack-index-root-v1\0");
+    let mut previous = None;
     for (path, bytes) in ordered {
+        let relative = path
+            .strip_prefix("v1/p/")
+            .or_else(|| path.strip_prefix("v1/s/"));
+        if relative.is_none_or(|relative| {
+            relative.contains(['\\', '\0', '\n', '\r'])
+                || relative
+                    .split('/')
+                    .any(|part| matches!(part, "" | "." | ".."))
+        }) {
+            return Err(RegistryError::invalid(format!(
+                "invalid registry index path {path:?}: expected a file under v1/p/ or v1/s/"
+            )));
+        }
+        if previous == Some(path) {
+            return Err(RegistryError::invalid(format!(
+                "duplicate registry index path {path:?}"
+            )));
+        }
+        previous = Some(path);
         hasher.update(path.as_bytes());
         hasher.update(b"\0");
         hasher.update(format!("{:x}\n", Sha256::digest(bytes)).as_bytes());
     }
-    format!("sha256:{:x}", hasher.finalize())
+    Ok(format!("sha256:{:x}", hasher.finalize())
         .parse()
-        .expect("SHA-256 formats as a valid checksum")
+        .expect("SHA-256 formats as a valid checksum"))
 }

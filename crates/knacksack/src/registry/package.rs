@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use semver::{Version, VersionReq};
 use serde::{Deserialize, Deserializer, de};
@@ -264,6 +264,12 @@ impl PackageFile {
 
 impl PublishRecord {
     fn validate(&self, key: &PackageKey, created_at: Timestamp) -> Result<(), RegistryError> {
+        if !self.version.build.is_empty() {
+            return Err(RegistryError::invalid(format!(
+                "publish version {} must omit build metadata",
+                self.version
+            )));
+        }
         let owner = registry_source_owner(&self.source).ok_or_else(|| {
             RegistryError::invalid("publish source must be a github.com repository")
         })?;
@@ -290,6 +296,12 @@ impl PublishRecord {
                     dependency.name
                 )));
             }
+            if !dependency.source.as_str().starts_with("git+") {
+                return Err(RegistryError::invalid(format!(
+                    "dependency {:?} source must be a canonical Git source",
+                    dependency.name
+                )));
+            }
         }
         if self
             .executables
@@ -297,6 +309,16 @@ impl PublishRecord {
             .any(|executable| executable.id.is_empty())
         {
             return Err(RegistryError::invalid("executable id must be nonempty"));
+        }
+        let mut agents = BTreeSet::new();
+        if self
+            .agents
+            .iter()
+            .any(|agent| !agents.insert(agent.as_str()))
+        {
+            return Err(RegistryError::invalid(
+                "publish agents must not contain duplicates",
+            ));
         }
         if self
             .description
@@ -317,7 +339,7 @@ impl PublishRecord {
 }
 
 fn event_type(value: &Value) -> Result<&str, RegistryError> {
-    strict::check_record_version(value)?;
+    strict::check_version_field(value, "v")?;
     strict::field(value, "type")?
         .as_str()
         .ok_or_else(|| RegistryError::invalid("field `type` must be a string"))
