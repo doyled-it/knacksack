@@ -225,7 +225,7 @@ impl CacheRepo {
     ) -> Result<Option<Vec<u8>>, GitError> {
         if path.is_empty()
             || path.starts_with(['/', '-'])
-            || path.contains("..")
+            || path.split('/').any(|segment| segment == "..")
             || path.chars().any(char::is_control)
         {
             return Err(std::io::Error::new(
@@ -235,29 +235,41 @@ impl CacheRepo {
             .into());
         }
 
-        let expression = format!("{commit}:{path}");
-        let size = match self.git.run(
+        let pathspec = format!(":(top,literal){path}");
+        let entries = self.git.run(
             Some(&self.path),
-            &["cat-file", "-s", "--", &expression],
+            &[
+                "ls-tree",
+                "-z",
+                "--full-tree",
+                commit.as_str(),
+                "--",
+                &pathspec,
+            ],
             false,
-        ) {
-            Ok(size) => size,
-            Err(error @ GitError::CommandFailed(_)) => {
-                // An unreadable commit or object must not trigger a fallback to another file.
-                let pathspec = format!(":(top,literal){path}");
-                let entries = self.git.run(
-                    Some(&self.path),
-                    &["ls-tree", "-z", commit.as_str(), "--", &pathspec],
-                    false,
-                )?;
-                return if entries.is_empty() {
-                    Ok(None)
-                } else {
-                    Err(error)
-                };
-            }
-            Err(error) => return Err(error),
-        };
+        )?;
+        if entries.is_empty() {
+            return Ok(None);
+        }
+        let (object, entry_path) = text(&entries)?
+            .strip_suffix('\0')
+            .and_then(|entry| entry.split_once('\t'))
+            .ok_or(GitError::InvalidOutput("expected one Git tree entry"))?;
+        if entry_path != path {
+            return Err(GitError::InvalidOutput("expected an exact Git tree path"));
+        }
+        let oid = object
+            .strip_prefix("100644 blob ")
+            .or_else(|| object.strip_prefix("100755 blob "))
+            .ok_or(GitError::InvalidOutput(
+                "manifest path is not a regular file",
+            ))?;
+        let oid = parse_output_oid(oid)?;
+        let size = self.git.run(
+            Some(&self.path),
+            &["cat-file", "-s", "--", oid.as_str()],
+            false,
+        )?;
         let size = text(&size)?
             .trim()
             .parse::<u64>()
@@ -268,7 +280,7 @@ impl CacheRepo {
 
         let blob = self.git.run(
             Some(&self.path),
-            &["cat-file", "blob", "--", &expression],
+            &["cat-file", "blob", "--", oid.as_str()],
             false,
         )?;
         if blob.len() as u64 != size {
