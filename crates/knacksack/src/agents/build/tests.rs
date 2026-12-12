@@ -421,16 +421,12 @@ fn marketplaces_follow_the_proof_schema_with_stable_key_order() {
         (
             Agent::Claude,
             ".claude-plugin/marketplace.json",
-            include_str!(
-                "../../../../../proof/fixture/marketplace/.claude-plugin/marketplace.json"
-            ),
+            include_str!("fixtures/claude-marketplace.json"),
         ),
         (
             Agent::Codex,
             ".agents/plugins/marketplace.json",
-            include_str!(
-                "../../../../../proof/fixture/marketplace/.agents/plugins/marketplace.json"
-            ),
+            include_str!("fixtures/codex-marketplace.json"),
         ),
     ] {
         let entries = [MarketplaceEntry {
