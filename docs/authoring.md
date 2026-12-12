@@ -65,9 +65,12 @@ description = "Tools maintained in a separate repository"
 ```
 
 Use an HTTPS or SSH URL for `git` and omit any query or fragment. The
-build copies the URL into both marketplace files as written. Use SSH or a
-credential helper to keep passwords out of the generated files. Give each
-entry a unique name, including
+build copies the URL into both marketplace files as written, so a URL that
+carries credentials is an error in `ks check` and `ks marketplace build`:
+user information on an `https` URL (a token is often the user name) or a
+password on an `ssh` URL. Use `ssh://git@host/...` or a git credential
+helper, and keep credentials out of ks.toml and the generated files. Give
+each entry a unique name, including
 among local plugins. The entry's `name` must match the plugin's own name
 in the remote repository. `description` is optional and appears in
 `.claude-plugin/marketplace.json`. List local and remote entries in the
@@ -135,8 +138,8 @@ directory. For a Claude-only plugin, set `agents = ["claude"]` in `[package]`.
 
 From the marketplace root, `ks check` checks each local plugin's components,
 skill frontmatter, and powers. It validates remote entries and warns about
-tag-only pins, entries that follow the default branch, and passwords in
-Git URLs. It compares
+tag-only pins and entries that follow the default branch, and fails on
+credentials in Git URLs. It compares
 generated metadata with what the build would write and reports local plugin
 findings with paths relative to the marketplace root. The status line counts
 local and remote plugins separately.

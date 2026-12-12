@@ -853,6 +853,20 @@ fn validates_remote_marketplace_entries() {
         let error = parse(&format!("{prefix}name = 'tools'\ngit = '{url}'\n{rev}")).unwrap_err();
         assert!(!error.to_string().contains("secret token"));
     }
+    for url in [
+        "https://user:secret@example.org/tools.git",
+        "https://token-only@example.org/tools.git",
+        "ssh://git:secret@example.org/tools.git",
+    ] {
+        let error = parse(&format!("{prefix}name = 'tools'\ngit = '{url}'\n{rev}")).unwrap_err();
+        assert!(error.to_string().contains("credentials in the git URL"));
+        assert!(!error.to_string().contains("secret"));
+        assert!(!error.to_string().contains("token-only"));
+    }
+    parse(&format!(
+        "{prefix}name = 'tools'\ngit = 'ssh://git@example.org/tools.git'\n{rev}"
+    ))
+    .unwrap();
     for subdir in [
         "",
         ".",

@@ -340,24 +340,6 @@ fn check_marketplace(root: &Path, marketplace: &Marketplace, probe: bool, findin
 
 fn check_remote_pins(remote: &MarketplaceRemote, findings: &mut Findings) {
     let name = &remote.name;
-    if remote
-        .git
-        .split_once("://")
-        .and_then(|(_, rest)| rest.split_once('/'))
-        .and_then(|(authority, _)| authority.rsplit_once('@'))
-        .and_then(|(userinfo, _)| userinfo.split_once(':'))
-        .is_some_and(|(_, password)| !password.is_empty())
-    {
-        findings.warning(
-            Diagnostic::warning(
-                "credentials in the git URL are copied into the committed marketplace files",
-            )
-            .cause(format!(
-                "the Git URL for remote plugin `{name}` contains a password"
-            ))
-            .help("use an SSH URL or a credential helper"),
-        );
-    }
     if remote.unpinned {
         findings.warning(
             Diagnostic::warning(format!("remote plugin `{name}` follows the default branch"))

@@ -607,37 +607,44 @@ fn remote_catalog(root: &Path, url: &str) {
 }
 
 #[test]
-fn warns_offline_about_passwords_in_marketplace_git_urls() {
+fn rejects_credentials_in_marketplace_git_urls_in_check_and_build() {
     let scratch = tempdir().unwrap();
     let root = scratch.path();
-    for (url, warnings) in [
-        ("https://user:private-password@example.org/r.git", 1),
-        ("https://user@example.org/team:tools/r.git", 0),
-        ("ssh://git@example.org/r.git", 0),
+    for url in [
+        "https://user:private-password@example.org/r.git",
+        "https://private-token@example.org/r.git",
+        "ssh://git:private-password@example.org/r.git",
+    ] {
+        put(
+            root,
+            "ks.toml",
+            &format!(
+                "[marketplace]\nname = 'sample'\nowner = 'Example'\n[[marketplace.plugin]]\n\
+                 name = 'tools'\ngit = '{url}'\nrev = '{}'\n",
+                "ab".repeat(20)
+            ),
+        );
+        for args in [&["check", "--json"][..], &["marketplace", "build"][..]] {
+            let output = ks(root, args)
+                .env("GIT_ALLOW_PROTOCOL", "")
+                .env("COLUMNS", "200")
+                .assert()
+                .code(1)
+                .stderr(contains("credentials in the git URL"))
+                .stderr(contains(
+                    "use ssh, or a git credential helper, and remove the credentials from ks.toml",
+                ))
+                .stderr(contains("private-").not());
+            assert!(!String::from_utf8_lossy(&output.get_output().stdout).contains("private-"));
+        }
+        assert!(!root.join(".claude-plugin/marketplace.json").exists());
+    }
+    for url in [
+        "https://example.org/team:tools/r.git",
+        "ssh://git@example.org/r.git",
     ] {
         remote_catalog(root, url);
-        let output = ks(root, &["check", "--json"])
-            .env("GIT_ALLOW_PROTOCOL", "")
-            .assert()
-            .success()
-            .stderr(contains("private-password").not());
-        let result = document(&output);
-        let found = result["warnings"].as_array().unwrap();
-        assert_eq!(found.len(), warnings, "{result}");
-        if warnings == 1 {
-            assert_eq!(
-                found[0]["headline"],
-                "credentials in the git URL are copied into the committed marketplace files"
-            );
-            assert!(found[0]["cause"][0].as_str().unwrap().contains("tools"));
-            assert!(
-                found[0]["help"][0]
-                    .as_str()
-                    .unwrap()
-                    .contains("use an SSH URL or a credential helper")
-            );
-            assert!(!result.to_string().contains("private-password"));
-        }
+        ks(root, &["check"]).assert().success();
     }
 }
 
@@ -645,10 +652,7 @@ fn warns_offline_about_passwords_in_marketplace_git_urls() {
 fn reports_an_unreachable_loopback_git_url_without_credentials() {
     let scratch = tempdir().unwrap();
     let root = scratch.path();
-    remote_catalog(
-        root,
-        "https://private-user:private-password@127.0.0.1:1/r.git",
-    );
+    remote_catalog(root, "https://127.0.0.1:1/r.git");
     let output = ks(root, &["check", "--remote", "--json"])
         .env("PATH", std::env::var_os("PATH").unwrap_or_default())
         .env("XDG_CONFIG_HOME", root)
@@ -663,8 +667,7 @@ fn reports_an_unreachable_loopback_git_url_without_credentials() {
         .stderr(contains(
             "could not reach Git repository for remote plugin `tools`",
         ))
-        .stderr(contains("https://127.0.0.1:1/r.git"))
-        .stderr(contains("private-").not());
+        .stderr(contains("https://127.0.0.1:1/r.git"));
     let result = document(&output);
     assert!(
         result["problems"][0]["cause"][0]
@@ -714,7 +717,7 @@ fn remote_probe_sets_batch_mode_only_without_an_ssh_override() {
 fn remote_probe_times_out_and_kills_git() {
     let scratch = tempdir().unwrap();
     let root = scratch.path();
-    remote_catalog(root, "https://user:private-password@example.org/r.git");
+    remote_catalog(root, "https://example.org/r.git");
     let output = fake_git(root, "printf '%s\\n' \"$$\" > git-pid\nexec /bin/sleep 34")
         .timeout(std::time::Duration::from_secs(39))
         .assert()

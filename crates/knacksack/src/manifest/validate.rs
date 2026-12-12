@@ -300,6 +300,15 @@ fn validate_marketplace_remote(table: &str, remote: &MarketplaceRemote, error: &
             "use `https://example.org/owner/repo.git` or `ssh://git@example.org/owner/repo.git`",
         );
     }
+    if git_url_has_credentials(&remote.git) {
+        error.push(
+            table,
+            "credentials in the git URL",
+            "the Git URL of a remote marketplace plugin carries credentials that would be \
+             copied into the committed marketplace files",
+            "use ssh, or a git credential helper, and remove the credentials from ks.toml",
+        );
+    }
     if let Some(subdir) = &remote.subdir
         && let Err(source) = normalize_subdir(subdir)
     {
@@ -632,4 +641,21 @@ fn edit_distance(left: &str, right: &str) -> usize {
         }
     }
     row[right.len()]
+}
+
+/// True when the authority of an https or ssh URL carries a secret: any user
+/// information on https (a token is often the user name) or a password on ssh.
+fn git_url_has_credentials(url: &str) -> bool {
+    let Some((scheme, rest)) = url.split_once("://") else {
+        return false;
+    };
+    let authority = rest.split('/').next().unwrap_or_default();
+    let Some((userinfo, _)) = authority.rsplit_once('@') else {
+        return false;
+    };
+    if scheme.eq_ignore_ascii_case("ssh") {
+        userinfo.contains(':')
+    } else {
+        true
+    }
 }

@@ -640,7 +640,7 @@ fn checks_remote_refs_in_a_local_bare_repository() {
     let root = repo.scratch.path().join("catalog");
     fs::create_dir(&root).unwrap();
     let url = "https://example.org/tools";
-    let missing = "https://person:other-secret@example.org/missing";
+    let missing = "https://example.org/missing";
     let path = root.join("ks.toml");
     let check = || {
         let mut cmd = repo.ks(&root, &["check", "--json", "--remote"]);
