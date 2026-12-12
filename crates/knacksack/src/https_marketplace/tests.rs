@@ -715,6 +715,7 @@ fn source_restriction_checks_the_real_fetch_transport() {
             repo,
             subdir: None,
             fetch: FetchUrl::parse(url).unwrap(),
+            is_local: false,
             pin: Pin::None,
             ref_hint: None,
             declared_dependencies: Vec::new(),
