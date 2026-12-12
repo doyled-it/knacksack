@@ -3,6 +3,7 @@
 mod types;
 
 pub mod checksum;
+pub mod executable;
 pub mod names;
 pub mod registry;
 pub mod source;
