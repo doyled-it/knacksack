@@ -1,0 +1,426 @@
+use std::{cell::RefCell, collections::BTreeMap, path::Path, rc::Rc};
+
+use base64::{Engine, engine::general_purpose::STANDARD};
+use ed25519_dalek::{Signer, SigningKey};
+use serde_json::{Value, json};
+
+use super::{
+    GetRequest, PostRequest, RegistryClient, RegistryConfig, Response, Transport, TransportError,
+};
+use crate::{
+    registry::{KeysFile, Meta, PackageKey, Snapshot, Timestamp},
+    resolve::registry::{RegistryProvider, RegistryProviderError},
+    scope::ScopeEnv,
+};
+
+const BASE: &str = "https://registry.example/index";
+const GENERATED: &str = "2026-12-11T12:00:00Z";
+const LOCAL: &str = "2026-12-12T12:00:00Z";
+const KEYS: &str = "v1/keys.json";
+const META: &str = "v1/meta.json";
+const SNAPSHOT: &str = "v1/snapshot.json";
+const PACKAGE: &str = "v1/p/team/example.jsonl";
+const HINT: &str = "v1/s/example.json";
+const ETAG: &str = "\"test\"";
+
+#[derive(Default)]
+struct Server {
+    files: BTreeMap<String, Vec<u8>>,
+    calls: Vec<(String, Option<String>)>,
+    conditional: bool,
+}
+
+#[derive(Clone, Default)]
+struct Memory(Rc<RefCell<Server>>);
+
+impl Transport for Memory {
+    fn get(&self, req: GetRequest<'_>) -> Result<Response, TransportError> {
+        let path = req
+            .url
+            .strip_prefix(BASE)
+            .unwrap()
+            .strip_prefix('/')
+            .unwrap();
+        let mut server = self.0.borrow_mut();
+        server
+            .calls
+            .push((path.into(), req.if_none_match.map(str::to_owned)));
+        if server.conditional && req.if_none_match == Some(ETAG) {
+            return Ok(Response::NotModified);
+        }
+        let bytes = server.files.get(path);
+        Ok(Response::Body {
+            status: if bytes.is_some() { 200 } else { 404 },
+            bytes: bytes.cloned().unwrap_or_default(),
+            etag: Some(ETAG.into()),
+        })
+    }
+
+    fn post(&self, _req: PostRequest<'_>) -> Result<Response, TransportError> {
+        panic!("index reads use GET")
+    }
+}
+
+fn signer(seed: u8) -> SigningKey {
+    SigningKey::from_bytes(&[seed; 32])
+}
+
+fn public(seed: u8) -> String {
+    STANDARD.encode(signer(seed).verifying_key().as_bytes())
+}
+
+fn sign_document(value: &mut Value, signer: SigningKey, signed: fn(&str) -> String) -> Vec<u8> {
+    let message = signed(&value.to_string());
+    value["signature"]["value"] =
+        json!(STANDARD.encode(signer.sign(message.as_bytes()).to_bytes()));
+    value.to_string().into_bytes()
+}
+
+struct Fixture {
+    keys_serial: u64,
+    meta_serial: u64,
+    expires_at: &'static str,
+    key_valid_from: &'static str,
+    online_id: &'static str,
+    min_client: &'static str,
+    sparse: Vec<(String, Vec<u8>)>,
+}
+
+impl Default for Fixture {
+    fn default() -> Self {
+        let package = concat!(
+            r#"{"v":1,"type":"identity","owner":"team","name":"example","owner_id":11,"repo_id":22,"created_at":"2026-10-01T00:00:00Z"}"#,
+            "\n",
+        );
+        let hint = r#"{"v":1,"short":"example","candidates":[{"owner":"team","name":"example"}]}"#;
+        Self {
+            keys_serial: 3,
+            meta_serial: 5,
+            expires_at: "2026-12-13T12:00:00Z",
+            key_valid_from: "2026-01-01T00:00:00Z",
+            online_id: "online",
+            min_client: "0.1.0",
+            sparse: vec![
+                (PACKAGE.into(), package.as_bytes().into()),
+                (HINT.into(), hint.as_bytes().into()),
+            ],
+        }
+    }
+}
+
+impl Fixture {
+    fn serve(&self, memory: &Memory) {
+        let (snapshot, digest) = Snapshot::build(&self.sparse).unwrap();
+        let keys = sign_document(
+            &mut json!({
+                "v": 1, "serial": self.keys_serial, "expires_at": "2027-01-01T00:00:00Z",
+                "keys": [{
+                    "key_id": "online", "public": public(2),
+                    "not_before": self.key_valid_from, "not_after": "2027-01-01T00:00:00Z"
+                }],
+                "signature": {"key_id": "root", "value": ""}
+            }),
+            signer(1),
+            |text| KeysFile::parse(text).unwrap().signed_message(),
+        );
+        let meta = sign_document(
+            &mut json!({
+                "index_version": 1, "serial": self.meta_serial,
+                "generated_at": GENERATED, "expires_at": self.expires_at,
+                "cooling_days": 7, "min_client": self.min_client, "snapshot_digest": digest.to_string(),
+                "signature": {"key_id": self.online_id, "value": ""}
+            }),
+            signer(2),
+            |text| Meta::parse(text).unwrap().signed_message(),
+        );
+        let mut server = memory.0.borrow_mut();
+        server.files = self.sparse.iter().cloned().collect();
+        server.files.extend([
+            (KEYS.into(), keys),
+            (META.into(), meta),
+            (SNAPSHOT.into(), snapshot.into_bytes()),
+        ]);
+    }
+}
+
+fn key() -> PackageKey {
+    "team/example".parse().unwrap()
+}
+
+fn create(memory: &Memory, path: &Path, root: u8) -> RegistryClient<Memory> {
+    let scope = ScopeEnv {
+        knacksack_config_dir: Some(path.parent().unwrap().into()),
+        ..ScopeEnv::default()
+    };
+    let config =
+        RegistryConfig::load_with(&scope, Some(BASE), Some(&format!("root:{}", public(root))))
+            .unwrap();
+    RegistryClient::new(config, memory.clone(), path.to_owned(), || {
+        LOCAL.parse::<Timestamp>().unwrap()
+    })
+}
+
+fn assert_rejected(client: &RegistryClient<Memory>, reason: &str) {
+    let error = client.refresh().unwrap_err().to_string();
+    assert!(error.contains(reason), "{error}");
+}
+
+#[test]
+fn serves_verified_packages_and_hints_using_signed_time_for_cooling() {
+    let temp = tempfile::tempdir().unwrap();
+    let memory = Memory::default();
+    Fixture::default().serve(&memory);
+    let client = create(&memory, &temp.path().join("state"), 1);
+    assert_eq!(client.refresh().unwrap().meta.serial, 5);
+    assert_eq!(client.effective_now().unwrap().to_string(), GENERATED);
+    assert_eq!(client.snapshot_package_keys().unwrap(), [key()]);
+    assert_eq!(
+        client
+            .short_name_hint("example")
+            .unwrap()
+            .unwrap()
+            .candidates,
+        [key()]
+    );
+    assert_eq!(
+        client.package(&key()).unwrap().unwrap().latest_ids(),
+        (11, 22)
+    );
+    assert_eq!(
+        client.package(&"team/missing".parse().unwrap()).unwrap(),
+        None
+    );
+    assert_eq!(client.short_name_hint("missing").unwrap(), None);
+    assert_eq!(memory.0.borrow().calls.len(), 5);
+}
+
+#[test]
+fn no_registry_provider_error_precedes_http_and_state() {
+    let temp = tempfile::tempdir().unwrap();
+    let scope = ScopeEnv {
+        knacksack_config_dir: Some(temp.path().into()),
+        ..ScopeEnv::default()
+    };
+    let path = temp.path().join("state");
+    let memory = Memory::default();
+    let client = RegistryClient::new(
+        RegistryConfig::load_with(&scope, None, None).unwrap(),
+        memory.clone(),
+        path.clone(),
+        || LOCAL.parse().unwrap(),
+    );
+    assert!(matches!(
+        client.package(&key()),
+        Err(RegistryProviderError::NoRegistry(_))
+    ));
+    assert!(!path.exists());
+    assert!(memory.0.borrow().calls.is_empty());
+}
+
+#[test]
+fn refuses_the_wrong_root_and_tampered_keys() {
+    let temp = tempfile::tempdir().unwrap();
+    let memory = Memory::default();
+    Fixture::default().serve(&memory);
+    let state = temp.path().join("state");
+    assert_rejected(&create(&memory, &state, 9), "root signature");
+    let mut server = memory.0.borrow_mut();
+    let bytes = server.files.get_mut(KEYS).unwrap();
+    let mut keys: Value = serde_json::from_slice(bytes).unwrap();
+    keys["serial"] = json!(20);
+    *bytes = keys.to_string().into_bytes();
+    drop(server);
+    assert_rejected(&create(&memory, &state, 1), "root signature");
+    assert!(!state.join("state.json").exists());
+}
+
+#[test]
+fn rejects_unknown_and_out_of_window_online_keys() {
+    let temp = tempfile::tempdir().unwrap();
+    let memory = Memory::default();
+    let client = create(&memory, &temp.path().join("state"), 1);
+    Fixture {
+        online_id: "unknown",
+        ..Fixture::default()
+    }
+    .serve(&memory);
+    assert_rejected(&client, "does not list");
+    Fixture {
+        key_valid_from: LOCAL,
+        ..Fixture::default()
+    }
+    .serve(&memory);
+    assert_rejected(&client, "not valid at");
+}
+
+#[test]
+fn rejects_expired_meta_and_requires_minimum_client_version() {
+    let temp = tempfile::tempdir().unwrap();
+    let memory = Memory::default();
+    let client = create(&memory, &temp.path().join("state"), 1);
+    Fixture {
+        expires_at: GENERATED,
+        ..Fixture::default()
+    }
+    .serve(&memory);
+    assert_rejected(&client, "expired");
+    Fixture {
+        min_client: "999.0.0",
+        ..Fixture::default()
+    }
+    .serve(&memory);
+    assert_rejected(&client, "requires knacksack 999.0.0");
+}
+
+#[test]
+fn refuses_each_serial_rollback_until_state_is_deleted() {
+    let temp = tempfile::tempdir().unwrap();
+    let memory = Memory::default();
+    let state = temp.path().join("state");
+    Fixture::default().serve(&memory);
+    create(&memory, &state, 1).refresh().unwrap();
+    Fixture {
+        keys_serial: 2,
+        ..Fixture::default()
+    }
+    .serve(&memory);
+    assert_rejected(&create(&memory, &state, 1), "keys serial 2");
+    Fixture {
+        meta_serial: 4,
+        ..Fixture::default()
+    }
+    .serve(&memory);
+    assert_rejected(&create(&memory, &state, 1), "serial 4");
+    std::fs::remove_file(state.join("state.json")).unwrap();
+    assert_eq!(create(&memory, &state, 1).refresh().unwrap().meta.serial, 4);
+}
+
+#[test]
+fn snapshot_digest_mismatch_retries_once_without_advancing_state() {
+    let temp = tempfile::tempdir().unwrap();
+    let memory = Memory::default();
+    Fixture::default().serve(&memory);
+    memory
+        .0
+        .borrow_mut()
+        .files
+        .get_mut(SNAPSHOT)
+        .unwrap()
+        .push(b' ');
+    let path = temp.path().join("state");
+    assert_rejected(&create(&memory, &path, 1), "snapshot digest");
+    assert!(!path.join("state.json").exists());
+    assert_eq!(
+        memory
+            .0
+            .borrow()
+            .calls
+            .iter()
+            .filter(|(path, _)| path == SNAPSHOT)
+            .count(),
+        2
+    );
+}
+
+#[test]
+fn package_file_cannot_be_flipped_or_truncated() {
+    let temp = tempfile::tempdir().unwrap();
+    let memory = Memory::default();
+    let client = create(&memory, &temp.path().join("state"), 1);
+    Fixture::default().serve(&memory);
+    let mut server = memory.0.borrow_mut();
+    server.files.get_mut(PACKAGE).unwrap()[6] ^= 1;
+    drop(server);
+    assert!(
+        matches!(client.package(&key()), Err(RegistryProviderError::Unavailable(message)) if message.contains("does not match"))
+    );
+    Fixture::default().serve(&memory);
+    memory.0.borrow_mut().files.get_mut(PACKAGE).unwrap().pop();
+    assert!(
+        client
+            .package_file(&key())
+            .unwrap_err()
+            .to_string()
+            .contains("does not match")
+    );
+}
+
+#[test]
+fn client_enforces_response_limit_even_for_injected_transports() {
+    let temp = tempfile::tempdir().unwrap();
+    let memory = Memory::default();
+    Fixture::default().serve(&memory);
+    memory
+        .0
+        .borrow_mut()
+        .files
+        .get_mut(KEYS)
+        .unwrap()
+        .resize(64 * 1024 + 1, b' ');
+    assert_rejected(&create(&memory, &temp.path().join("state"), 1), "limit");
+}
+
+#[test]
+fn stale_conditional_package_bytes_are_refetched_once() {
+    let temp = tempfile::tempdir().unwrap();
+    let memory = Memory::default();
+    let state = temp.path().join("state");
+    let mut fixture = Fixture::default();
+    fixture.serve(&memory);
+    create(&memory, &state, 1)
+        .package_file(&key())
+        .unwrap()
+        .unwrap();
+    fixture.sparse[0].1.extend_from_slice(br#"{"v":1,"type":"transfer","owner_id":11,"repo_id":22,"at":"2026-11-01T00:00:00Z","reason":"unchanged IDs"}"#);
+    fixture.meta_serial = 6;
+    fixture.serve(&memory);
+    let client = create(&memory, &state, 1);
+    client.refresh().unwrap();
+    memory.0.borrow_mut().conditional = true;
+    client.package_file(&key()).unwrap().unwrap();
+    assert_eq!(
+        memory
+            .0
+            .borrow()
+            .calls
+            .iter()
+            .filter(|(path, _)| path == PACKAGE)
+            .map(|(_, etag)| etag.as_deref())
+            .collect::<Vec<_>>(),
+        [None, Some(ETAG), None]
+    );
+}
+
+#[test]
+fn new_snapshot_cannot_change_a_package_identity_pin() {
+    let temp = tempfile::tempdir().unwrap();
+    let memory = Memory::default();
+    let state = temp.path().join("state");
+    let mut fixture = Fixture::default();
+    fixture.serve(&memory);
+    create(&memory, &state, 1)
+        .package_file(&key())
+        .unwrap()
+        .unwrap();
+    fixture.sparse[0].1.extend_from_slice(br#"{"v":1,"type":"transfer","owner_id":55,"repo_id":66,"at":"2026-11-01T00:00:00Z","reason":"changed IDs"}"#);
+    fixture.meta_serial = 6;
+    fixture.serve(&memory);
+    let error = create(&memory, &state, 1)
+        .package_file(&key())
+        .unwrap_err()
+        .to_string();
+    for value in ["team/example", "11", "22", "55", "66"] {
+        assert!(error.contains(value), "{error}");
+    }
+}
+
+#[test]
+fn missing_hint_listed_by_snapshot_is_an_error() {
+    let temp = tempfile::tempdir().unwrap();
+    let memory = Memory::default();
+    Fixture::default().serve(&memory);
+    memory.0.borrow_mut().files.remove(HINT);
+    let client = create(&memory, &temp.path().join("state"), 1);
+    let error = client.short_name_hint("example").unwrap_err().to_string();
+    assert!(error.contains(HINT) && error.contains("404"), "{error}");
+}

@@ -1,9 +1,12 @@
 //! Signed registry index and registry HTTP transport.
 
+mod client;
 mod config;
 pub mod state;
 mod transport;
+mod verify;
 
+pub use client::{ClientError, RegistryClient, Verified};
 pub use config::{RegistryConfig, RegistryConfigError};
 pub use transport::{GetRequest, PostRequest, Response, Transport, TransportError, UreqTransport};
 
@@ -32,5 +35,7 @@ pub mod test_support {
     }
 }
 
+#[cfg(test)]
+mod client_tests;
 #[cfg(test)]
 mod foundation_tests;
