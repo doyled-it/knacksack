@@ -1,5 +1,6 @@
 use std::{
-    fs,
+    collections::BTreeSet,
+    fs::{self, OpenOptions, TryLockError},
     io::{self, Write},
     path::{Path, PathBuf},
 };
@@ -59,7 +60,7 @@ pub(crate) fn create(
     let mut created = ScaffoldEntries::default();
     let (files, next) = if embedded_skill {
         let directory = Path::new("skills").join(package_name);
-        let root = created.child(cwd, &directory)?;
+        let root = created.child(cwd, &directory, false)?;
         write_skill(
             &root,
             package_name,
@@ -112,36 +113,24 @@ fn add_marketplace_plugin(cwd: &Path, name: &str) -> Result<usize, Diagnostic> {
     let path = cwd.join("ks.toml");
     let manifest_error = |error: io::Error| {
         Diagnostic::new("cannot edit ks.toml", ExitCode::Failure)
-            .cause(error.to_string())
+            .cause(format!("`ks.toml`: {error}"))
             .help("ensure the marketplace manifest and its directory are writable")
     };
-    let mut lock = ScaffoldEntries::default();
-    lock.file(&cwd.join(".ks-new.lock"), b"").map_err(|error| {
-        Diagnostic::new(
-            "cannot lock the marketplace for scaffolding",
-            ExitCode::Failure,
-        )
-        .cause(error.to_string())
-        .help("wait for other scaffolding commands to finish and retry")
-    })?;
-    let metadata = fs::symlink_metadata(&path).map_err(manifest_error)?;
+    writable_manifest(&path).map_err(manifest_error)?;
+    let _lock = lock_marketplace(cwd)?;
     let before = fs::read_to_string(&path).map_err(manifest_error)?;
     let marketplace = manifest::parse(&before)?
         .marketplace
         .ok_or_else(|| Diagnostic::from(manifest::EditError::MissingMarketplace))?;
     let relative = marketplace_plugin_path(cwd, &marketplace, name)?;
     let mut created = ScaffoldEntries::default();
-    let root = created.child(cwd, Path::new(&relative))?;
+    let root = created.child(cwd, Path::new(&relative), true)?;
     let count = assemble(&root, name, Kind::Plugin, &mut created)
         .map_err(|error| io_problem(&root, error))?;
 
     let mut document = ManifestDoc::parse(&before)?;
     document.append_marketplace_plugin(&relative)?;
-    if !metadata.is_file() || metadata.permissions().readonly() {
-        return Err(manifest_error(io::Error::other(
-            "expected a writable regular file",
-        )));
-    }
+    let metadata = writable_manifest(&path).map_err(manifest_error)?;
     if fs::read_to_string(&path).map_err(manifest_error)? != before {
         return Err(
             Diagnostic::new("ks.toml changed during scaffolding", ExitCode::Failure)
@@ -158,6 +147,54 @@ fn add_marketplace_plugin(cwd: &Path, name: &str) -> Result<usize, Diagnostic> {
     Ok(count)
 }
 
+fn writable_manifest(path: &Path) -> io::Result<fs::Metadata> {
+    let metadata = fs::symlink_metadata(path)?;
+    if !metadata.is_file() || metadata.permissions().readonly() {
+        return Err(io::Error::other("expected a writable regular file"));
+    }
+    OpenOptions::new().write(true).open(path)?;
+    Ok(metadata)
+}
+
+fn lock_marketplace(cwd: &Path) -> Result<fs::File, Diagnostic> {
+    const LOCK_PATH: &str = ".ks-new.lock";
+    let lock_error = |headline: &str, error: io::Error, help: &str| {
+        Diagnostic::new(headline, ExitCode::Failure)
+            .cause(format!("`{LOCK_PATH}`: {error}"))
+            .help(format!(
+                "{help}. Only remove `{LOCK_PATH}` when no scaffold commands are running"
+            ))
+    };
+    // Keep the same file for all callers. The operating system releases the lock on exit.
+    let file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(cwd.join(LOCK_PATH))
+        .map_err(|error| {
+            lock_error(
+                "cannot open the marketplace scaffold lock",
+                error,
+                "check lock file and directory permissions",
+            )
+        })?;
+    file.try_lock().map_err(|error| {
+        let (headline, help) = match &error {
+            TryLockError::WouldBlock => (
+                "marketplace scaffold lock is held",
+                "retry after the other scaffold command finishes",
+            ),
+            TryLockError::Error(_) => (
+                "cannot lock the marketplace for scaffolding",
+                "check lock file permissions",
+            ),
+        };
+        lock_error(headline, error.into(), help)
+    })?;
+    Ok(file)
+}
+
 fn marketplace_plugin_path(
     cwd: &Path,
     marketplace: &Marketplace,
@@ -168,6 +205,12 @@ fn marketplace_plugin_path(
         .iter()
         .map(|plugin| plugin.normalized_path())
         .collect::<Result<Vec<_>, _>>()?;
+    let mut seen = BTreeSet::new();
+    for path in &paths {
+        if !seen.insert(path) {
+            return Err(build::duplicate_plugin_path(path));
+        }
+    }
     fn parent_of(path: &str) -> &str {
         path.rsplit_once('/').map_or("", |(parent, _)| parent)
     }
@@ -319,7 +362,12 @@ enum CreatedEntry {
 struct ScaffoldEntries(Vec<CreatedEntry>);
 
 impl ScaffoldEntries {
-    fn child(&mut self, cwd: &Path, relative: &Path) -> Result<PathBuf, Diagnostic> {
+    fn child(
+        &mut self,
+        cwd: &Path,
+        relative: &Path,
+        marketplace: bool,
+    ) -> Result<PathBuf, Diagnostic> {
         let parent = relative.parent().expect("named scaffold has a parent");
         build::check_directories(cwd, parent)?;
         let mut directory = cwd.to_path_buf();
@@ -334,7 +382,20 @@ impl ScaffoldEntries {
             }
         }
         let root = cwd.join(relative);
-        create_root(&root, true)?;
+        if marketplace {
+            fs::create_dir(&root).map_err(|error| {
+                if error.kind() == io::ErrorKind::AlreadyExists {
+                    let relative = build::relative_path(cwd, &root);
+                    Diagnostic::new("scaffold destination already exists", ExitCode::Failure)
+                        .cause(format!("`{relative}`"))
+                        .help(format!("choose another name or add a [[marketplace.plugin]] entry for `{relative}`"))
+                } else {
+                    io_problem(relative, error)
+                }
+            })?;
+        } else {
+            create_root(&root, true)?;
+        }
         self.0.push(CreatedEntry::Directory(root.clone()));
         Ok(root)
     }

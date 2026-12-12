@@ -201,12 +201,30 @@ impl ManifestDoc {
         let mut text = self.normalized_text().into_owned();
         let parsed = parse_document(&text)?;
         if let Some(array) = parsed["marketplace"].get("plugin").and_then(Item::as_array) {
-            let end = array.span().expect("parsed array has a span").end - 1;
+            let span = array.span().expect("parsed array has a span");
+            let end = span.end - 1;
             let mut entry = InlineTable::new();
             entry.insert("path", Value::from(path));
             let last = array.iter().last().and_then(Value::span);
-            if let Some(last) = last
-                && !array.trailing_comma()
+            let trailing_comma = array.trailing_comma();
+            let closing_line = text[..end].rfind('\n').map_or(0, |index| index + 1);
+            if closing_line > span.start && text[closing_line..end].trim().is_empty() {
+                let indent = last
+                    .as_ref()
+                    .map(|last| {
+                        let start = text[..last.start].rfind('\n').map_or(0, |index| index + 1);
+                        &text[start..last.start]
+                    })
+                    .filter(|prefix| prefix.trim().is_empty())
+                    .map_or_else(|| format!("{}  ", &text[closing_line..end]), str::to_owned);
+                text.insert_str(closing_line, &format!("{indent}{entry},\n"));
+                if let Some(last) = last
+                    && !trailing_comma
+                {
+                    text.insert(last.end, ',');
+                }
+            } else if let Some(last) = last
+                && !trailing_comma
             {
                 text.insert_str(last.end, &format!(", {entry}"));
             } else {
@@ -216,7 +234,8 @@ impl ManifestDoc {
             let end = inline.span().expect("parsed inline table has a span").end - 1;
             let mut entry = InlineTable::new();
             entry.insert("path", Value::from(path));
-            text.insert_str(end, &format!(", plugin = [{entry}]"));
+            let insert_at = text[..end].trim_end().len();
+            text.insert_str(insert_at, &format!(", plugin = [{entry}]"));
         } else {
             debug_assert!(table.get("plugin").is_none_or(Item::is_array_of_tables));
             if !text.ends_with('\n') {

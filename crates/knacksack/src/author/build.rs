@@ -1,4 +1,8 @@
-use std::{collections::BTreeMap, fs, io, path::Path};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs, io,
+    path::Path,
+};
 
 use crate::{
     ExitCode,
@@ -56,6 +60,7 @@ pub(super) struct Preparation {
 pub(super) fn prepare_marketplace(root: &Path, marketplace: &Marketplace) -> Preparation {
     let mut plan = Preparation::default();
     let mut names = BTreeMap::<String, String>::new();
+    let mut paths = BTreeSet::new();
     for plugin in &marketplace.plugin {
         let path = match plugin.normalized_path() {
             Ok(path) => path,
@@ -64,6 +69,11 @@ pub(super) fn prepare_marketplace(root: &Path, marketplace: &Marketplace) -> Pre
                 continue;
             }
         };
+        if !paths.insert(path.clone()) {
+            let diagnostic = duplicate_plugin_path(&path);
+            plan.problems.push((Some(path), diagnostic));
+            continue;
+        }
         let manifest = match load_plugin(root, &path) {
             Ok(manifest) => manifest,
             Err(error) => {
@@ -85,9 +95,6 @@ pub(super) fn prepare_marketplace(root: &Path, marketplace: &Marketplace) -> Pre
                     ))
                     .help("list each plugin once and give each plugin a distinct package name"),
             ));
-            if first == &path {
-                continue;
-            }
         } else {
             names.insert(package.name.clone(), path.clone());
         }
@@ -149,6 +156,14 @@ fn prepare_catalogs(
     ])
 }
 
+pub(super) fn duplicate_plugin_path(path: &str) -> Diagnostic {
+    Diagnostic::new("marketplace plugin path is listed twice", ExitCode::Failure)
+        .cause(format!(
+            "`{path}` appears in multiple [[marketplace.plugin]] entries"
+        ))
+        .help("remove the duplicate [[marketplace.plugin]] entry from the marketplace ks.toml")
+}
+
 fn load_plugin(root: &Path, path: &str) -> Result<Manifest, Diagnostic> {
     check_directories(root, Path::new(path))?;
     let manifest = load_manifest(root, &root.join(path).join("ks.toml"))?;
@@ -156,7 +171,9 @@ fn load_plugin(root: &Path, path: &str) -> Result<Manifest, Diagnostic> {
         return Err(
             Diagnostic::new("marketplace plugin requires [package]", ExitCode::Failure)
                 .cause(format!("`{path}/ks.toml` has no [package] table"))
-                .help("declare the plugin name and version in its ks.toml"),
+                .help(format!(
+                    "declare the plugin name and version in `{path}/ks.toml`"
+                )),
         );
     }
     Ok(manifest)

@@ -41,7 +41,20 @@ impl Findings {
 
 impl Finding {
     fn for_plugin(mut self, path: &str) -> Self {
-        self.diagnostic.causes.insert(0, format!("plugin `{path}`"));
+        let directory = format!("`{path}`");
+        let prefix = format!("{path}/");
+        let includes_path = |text: &str| text.contains(&directory) || text.contains(&prefix);
+        if !includes_path(&self.diagnostic.headline)
+            && !self
+                .diagnostic
+                .causes
+                .iter()
+                .any(|cause| includes_path(cause))
+        {
+            self.diagnostic
+                .headline
+                .push_str(&format!(" in {directory}"));
+        }
         self.plugin = Some(path.to_owned());
         self
     }
@@ -75,10 +88,10 @@ pub(crate) fn inspect(root: &Path, findings: &mut Findings) -> Result<Kind, Diag
         Kind::Skill => {
             let expected = root.file_name().unwrap_or_default().to_string_lossy();
             check_skill(root, "SKILL.md", &expected, findings);
-            check_powers("hooks", &manifest.hooks, &[], findings);
-            check_powers("mcp", &manifest.mcp, &[], findings);
+            check_powers("hooks", "ks.toml", &manifest.hooks, &[], findings);
+            check_powers("mcp", "ks.toml", &manifest.mcp, &[], findings);
         }
-        Kind::Plugin => check_plugin(root, &manifest, true, findings),
+        Kind::Plugin => check_plugin(root, root, &manifest, true, findings),
         Kind::Marketplace => check_marketplace(
             root,
             manifest.marketplace.as_ref().expect("marketplace detected"),
@@ -94,28 +107,53 @@ fn check_skill(root: &Path, path: &str, expected: &str, findings: &mut Findings)
         Ok(skill) => findings.problem(
             problem(format!("skill name does not match its folder in `{path}`"))
                 .cause(format!("found `{}`, expected `{expected}`", skill.name))
-                .help(format!("set the frontmatter name to `{expected}`")),
+                .help(format!(
+                    "set the frontmatter name to `{expected}` in `{path}`"
+                )),
         ),
         Err(error) => findings.problem(
             problem(format!("invalid skill metadata in `{path}`"))
                 .cause(relative_error(root, &error))
-                .help("set a single-line name and description in SKILL.md frontmatter"),
+                .help(format!(
+                    "set a single-line name and description in `{path}` frontmatter"
+                )),
         ),
     }
 }
 
-fn check_plugin(root: &Path, manifest: &Manifest, check_metadata: bool, findings: &mut Findings) {
+fn check_plugin(
+    root: &Path,
+    report_root: &Path,
+    manifest: &Manifest,
+    check_metadata: bool,
+    findings: &mut Findings,
+) {
+    let relative = |path: &str| build::relative_path(report_root, &root.join(path));
+    let manifest_path = relative("ks.toml");
     match scan_components(root) {
         Ok(components) => {
             for name in &components.skills {
-                check_skill(root, &format!("skills/{name}/SKILL.md"), name, findings);
+                let path = relative(&format!("skills/{name}/SKILL.md"));
+                check_skill(report_root, &path, name, findings);
             }
-            check_powers("hooks", &manifest.hooks, &components.hooks, findings);
-            check_powers("mcp", &manifest.mcp, &components.mcp_servers, findings);
+            check_powers(
+                "hooks",
+                &manifest_path,
+                &manifest.hooks,
+                &components.hooks,
+                findings,
+            );
+            check_powers(
+                "mcp",
+                &manifest_path,
+                &manifest.mcp,
+                &components.mcp_servers,
+                findings,
+            );
         }
         Err(error) => findings.problem(
             problem("cannot read plugin components")
-                .cause(relative_error(root, &error))
+                .cause(relative_error(report_root, &error))
                 .help("repair the indicated plugin component and run ks check again"),
         ),
     }
@@ -134,16 +172,24 @@ fn check_plugin(root: &Path, manifest: &Manifest, check_metadata: bool, findings
         .chain(manifest.agents.as_ref())
         .all(|agents| agents.contains(&Agent::Codex));
     if codex && root.join("agents").is_dir() {
+        let cause = if root == report_root {
+            "the plugin contains an agents/ directory".to_owned()
+        } else {
+            format!("the plugin contains a `{}/` directory", relative("agents"))
+        };
         findings.warning(
             Diagnostic::warning("agents are ignored on Codex")
-                .cause("the plugin contains an agents/ directory")
-                .help("set agents = [\"claude\"] under [package] in ks.toml"),
+                .cause(cause)
+                .help(format!(
+                    "set agents = [\"claude\"] under [package] in {manifest_path}"
+                )),
         );
     }
 }
 
 fn check_powers(
     section: &str,
+    manifest_path: &str,
     declarations: &BTreeMap<String, Powers>,
     detected: &[String],
     findings: &mut Findings,
@@ -158,7 +204,7 @@ fn check_powers(
             let table = toml_edit::Key::new(name);
             findings.warning(
                 Diagnostic::warning(format!("Powers for {component} `{name}` are undeclared. It is treated as able to read and write anything."))
-                    .help(format!("add `[{section}.{table}]` in ks.toml with fs, net, env, and exec permissions")),
+                    .help(format!("add `[{section}.{table}]` in `{manifest_path}` with fs, net, env, and exec permissions")),
             );
         }
     }
@@ -167,9 +213,9 @@ fn check_powers(
             let table = toml_edit::Key::new(name);
             findings.problem(
                 problem(format!(
-                    "powers table `[{section}.{table}]` has no matching {component}"
+                    "powers table `[{section}.{table}]` in `{manifest_path}` has no matching {component}"
                 ))
-                .help("remove the table or correct the component name"),
+                .help(format!("remove the table or correct the component name in `{manifest_path}`")),
             );
         }
     }
@@ -247,7 +293,7 @@ fn check_marketplace(root: &Path, marketplace: &Marketplace, findings: &mut Find
     for (path, manifest) in plan.plugins {
         let mut plugin = Findings::default();
         // The build plan already compares the generated plugin metadata.
-        check_plugin(&root.join(&path), &manifest, false, &mut plugin);
+        check_plugin(&root.join(&path), root, &manifest, false, &mut plugin);
         findings.problems.extend(
             plugin
                 .problems

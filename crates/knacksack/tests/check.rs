@@ -287,7 +287,7 @@ fn missing_and_duplicate_marketplace_plugins_have_only_their_own_help() {
     let value = document(&output);
     assert_eq!(
         value["problems"][0]["headline"],
-        "duplicate marketplace plugin name"
+        "marketplace plugin path is listed twice"
     );
     assert_eq!(value["problems"][0]["help"].as_array().unwrap().len(), 1);
     assert!(value.to_string().contains("plugins/tools"));
@@ -439,9 +439,57 @@ fn marketplace_check_reports_findings_for_each_listed_plugin() {
             .iter()
             .all(|entry| entry["plugin"] == "plugins/other")
     );
-    assert!(value.to_string().contains("invalid skill metadata"));
-    assert!(value.to_string().contains("[hooks.Missing]"));
-    assert_eq!(value["warnings"][0]["plugin"], "plugins/tools");
+    assert!(
+        problems[0]["headline"]
+            .as_str()
+            .unwrap()
+            .contains("plugins/other/skills/other/SKILL.md")
+    );
+    assert!(
+        problems[0]["cause"][0]
+            .as_str()
+            .unwrap()
+            .starts_with("plugins/other/skills/other/SKILL.md:")
+    );
+    assert!(
+        problems[0]["help"][0]
+            .as_str()
+            .unwrap()
+            .contains("plugins/other/skills/other/SKILL.md")
+    );
+    assert!(
+        problems[1]["headline"]
+            .as_str()
+            .unwrap()
+            .contains("[hooks.Missing]")
+    );
+    assert!(
+        problems[1]["headline"]
+            .as_str()
+            .unwrap()
+            .contains("plugins/other/ks.toml")
+    );
+    assert!(
+        problems[1]["help"][0]
+            .as_str()
+            .unwrap()
+            .contains("plugins/other/ks.toml")
+    );
+    let warning = &value["warnings"][0];
+    assert_eq!(warning["plugin"], "plugins/tools");
+    assert_eq!(warning["cause"].as_array().unwrap().len(), 1);
+    assert!(
+        warning["cause"][0]
+            .as_str()
+            .unwrap()
+            .contains("plugins/tools/agents/")
+    );
+    assert!(
+        warning["help"][0]
+            .as_str()
+            .unwrap()
+            .contains("plugins/tools/ks.toml")
+    );
 }
 
 #[test]

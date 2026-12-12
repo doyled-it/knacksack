@@ -248,7 +248,7 @@ fn failed_marketplace_manifest_edit_removes_scaffold_and_new_parent() {
         .code(1)
         .stderr(contains("mixes line endings"));
     assert_eq!(fs::read_to_string(root.join("ks.toml")).unwrap(), before);
-    assert_eq!(fs::read_dir(root).unwrap().count(), 1);
+    assert!(!root.join("plugins").exists());
 }
 
 #[test]
@@ -326,4 +326,156 @@ fn adds_a_plugin_to_a_marketplace_with_an_inline_plugin_array() {
         assert!(text.ends_with(" # keep\n"));
         new(root).args(["--plugin", "more"]).assert().success();
     }
+}
+
+#[test]
+fn an_abandoned_marketplace_lock_does_not_prevent_scaffolding() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    fs::write(
+        root.join("ks.toml"),
+        "[marketplace]\nname = 'shop'\nowner = 'Example'\n",
+    )
+    .unwrap();
+    fs::write(root.join(".ks-new.lock"), "").unwrap();
+    new(root).args(["--plugin", "hello"]).assert().success();
+    assert!(root.join("plugins/hello/ks.toml").is_file());
+}
+
+#[test]
+fn marketplace_checks_manifest_writability_before_the_destination() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    let manifest = root.join("ks.toml");
+    fs::write(
+        &manifest,
+        "[marketplace]\nname = 'shop'\nowner = 'Example'\n",
+    )
+    .unwrap();
+    fs::create_dir_all(root.join("plugins/hello")).unwrap();
+    let mut readonly = fs::metadata(&manifest).unwrap().permissions();
+    let original = readonly.clone();
+    readonly.set_readonly(true);
+    fs::set_permissions(&manifest, readonly).unwrap();
+    let output = new(root).args(["--plugin", "hello"]).assert();
+    fs::set_permissions(&manifest, original).unwrap();
+    output
+        .code(1)
+        .stderr(contains("cannot edit ks.toml"))
+        .stderr(contains("cause: `ks.toml`"))
+        .stderr(contains("writable"));
+}
+
+#[cfg(unix)]
+#[test]
+fn refuses_a_symlinked_marketplace_manifest_before_the_destination() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    fs::write(
+        root.join("source.toml"),
+        "[marketplace]\nname = 'shop'\nowner = 'Example'\n",
+    )
+    .unwrap();
+    std::os::unix::fs::symlink("source.toml", root.join("ks.toml")).unwrap();
+    fs::create_dir_all(root.join("plugins/hello")).unwrap();
+    new(root)
+        .args(["--plugin", "hello"])
+        .assert()
+        .code(1)
+        .stderr(contains("cause: `ks.toml`"))
+        .stderr(contains("regular file"));
+}
+
+#[test]
+fn existing_unlisted_plugin_diagnostic_uses_marketplace_relative_path() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    fs::write(
+        root.join("ks.toml"),
+        "[marketplace]\nname = 'shop'\nowner = 'Example'\n",
+    )
+    .unwrap();
+    fs::create_dir_all(root.join("plugins/hello")).unwrap();
+    let result = new(root)
+        .args(["--plugin", "hello", "--json"])
+        .assert()
+        .code(1);
+    let document: serde_json::Value = serde_json::from_slice(&result.get_output().stdout).unwrap();
+    assert_eq!(document["error"]["cause"][0], "`plugins/hello`");
+    assert!(
+        document["error"]["help"][0]
+            .as_str()
+            .unwrap()
+            .contains("[[marketplace.plugin]]")
+    );
+}
+
+#[test]
+fn appends_to_a_multiline_inline_plugin_array_without_moving_comments() {
+    for comma in ["", ","] {
+        let dir = tempdir().unwrap();
+        let root = dir.path();
+        let prefix = "[marketplace]\nname = 'shop'\nowner = 'Example'\nplugin = [\n";
+        let before = format!(
+            "{prefix}  {{ path = 'packages/first' }}{comma} # first\n  # closing comment\n] # end\n"
+        );
+        fs::write(root.join("ks.toml"), before).unwrap();
+        new(root).args(["--plugin", "hello"]).assert().success();
+        assert_eq!(
+            fs::read_to_string(root.join("ks.toml")).unwrap(),
+            format!(
+                "{prefix}  {{ path = 'packages/first' }}, # first\n  # closing comment\n  {{ path = \"packages/hello\" }},\n] # end\n"
+            ),
+        );
+    }
+}
+
+#[test]
+fn appends_a_plugin_field_to_an_inline_marketplace_without_extra_space() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    fs::write(
+        root.join("ks.toml"),
+        "marketplace = { name = 'shop', owner = 'Example' } # keep\n",
+    )
+    .unwrap();
+    new(root).args(["--plugin", "hello"]).assert().success();
+    assert_eq!(
+        fs::read_to_string(root.join("ks.toml")).unwrap(),
+        "marketplace = { name = 'shop', owner = 'Example', plugin = [{ path = \"plugins/hello\" }] } # keep\n"
+    );
+}
+
+#[test]
+fn marketplace_lock_distinguishes_contention_from_open_failures() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    fs::write(
+        root.join("ks.toml"),
+        "[marketplace]\nname = 'shop'\nowner = 'Example'\n",
+    )
+    .unwrap();
+    let path = root.join(".ks-new.lock");
+    fs::create_dir(&path).unwrap();
+    new(root)
+        .args(["--plugin", "hello", "--json"])
+        .env("COLUMNS", "100")
+        .assert()
+        .code(1)
+        .stderr(contains("cannot open the marketplace scaffold lock"))
+        .stderr(contains("cause: `.ks-new.lock`"))
+        .stdout(contains("remove `.ks-new.lock`"));
+    fs::remove_dir(&path).unwrap();
+    let held = fs::File::create(&path).unwrap();
+    held.try_lock().unwrap();
+    new(root)
+        .args(["--plugin", "hello", "--json"])
+        .env("COLUMNS", "100")
+        .assert()
+        .code(1)
+        .stderr(contains("marketplace scaffold lock is held"))
+        .stderr(contains("cause: `.ks-new.lock`"))
+        .stdout(contains("remove `.ks-new.lock`"));
+    drop(held);
+    new(root).args(["--plugin", "hello"]).assert().success();
 }

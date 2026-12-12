@@ -21,6 +21,8 @@ run `ks new --skill example-skill` to create
 `ks check` in the plugin. Give the skill a name when adding it to a plugin.
 Use `ks new --skill --standalone example-skill` to create a separate skill
 package from inside a plugin or marketplace.
+At a marketplace root, `ks new --skill example-skill` creates a standalone
+skill folder beside `ks.toml`.
 
 A new plugin includes a starter skill at `skills/<name>/SKILL.md`. Keep the
 frontmatter name equal to the skill folder's name and put the name and

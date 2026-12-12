@@ -12,7 +12,7 @@ cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --locked
 ```
 
-- Develop with stable Rust (`rust-toolchain.toml`). Always pass `--locked` to use the committed lockfile.
+- Develop with stable Rust (`rust-toolchain.toml`), minimum 1.89 for file locking. Always pass `--locked` to use the committed lockfile.
 - Run the CLI with `cargo run -q --bin ks -- <args>` (or `--bin knacksack`).
 - Tests never touch the real home directory or a real agent. Anything that runs an agent CLI runs under a scratch `HOME`.
 
@@ -24,7 +24,7 @@ cargo test --workspace --locked
 - `src/author/` detects authoring folders, scans components, and prepares generated JSON. The `new`, `check`, and `marketplace` command modules use these helpers. Reuse the marketplace build preparation when checking for drift so both commands compare the same bytes. See [the authoring guide](docs/authoring.md).
 - Sort only generated manifest fields. Keep the relative order of unmanaged JSON keys, including keys inside their values.
 - Report check paths relative to the checked folder. Run the shared plugin checks for marketplace entries and let the build comparison cover generated metadata. Default to both agent targets and apply each declared target list as a restriction.
-- Keep contextual scaffolds under the rollback guard until any marketplace manifest update succeeds. Refresh generated catalogs only through `ks marketplace build`.
+- Keep contextual scaffolds under the rollback guard until any marketplace manifest update succeeds. Serialize marketplace scaffold edits with an advisory lock on `.ks-new.lock`. Refresh generated catalogs only through `ks marketplace build`.
 - `src/output/`: `colour`, `width`, `theme`, `status`, `diagnostic`, `json`. Every line a person or script sees goes through here.
 - `src/manifest/`: ks.toml parse, validate and format-preserving edits (`ManifestDoc`, uses toml_edit). `src/lock/`: ks.lock types, hand-written deterministic writer, reader with version refusal and migration, approvals. `src/checksum.rs`: the package checksum. `src/source.rs`: canonical source identity. `src/scope.rs`: project and global paths (`KNACKSACK_CONFIG_DIR` overrides the global folder; tests set it and never touch a real home).
 - `tests/` contains assert_cmd integration tests. Clear the host environment with `env_clear` and preserve `SystemRoot` on Windows.
