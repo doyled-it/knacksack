@@ -13,6 +13,7 @@ use output::{
     width::{decide_width, wrap_width},
 };
 
+pub mod author;
 pub mod checksum;
 mod cli;
 mod commands;

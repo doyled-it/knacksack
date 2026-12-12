@@ -1,25 +1,37 @@
 use std::io::{self, Write};
 use std::time::Duration;
 
+use super::diagnostic::render_entry;
 use super::theme::Theme;
 
 pub struct Status {
     verb: String,
+    summary: Option<String>,
     count: Option<(usize, String)>,
     plural: Option<String>,
+    suffix: Option<String>,
     elapsed: Option<Duration>,
     detail: Option<String>,
+    next: Option<String>,
 }
 
 impl Status {
     pub fn new(verb: impl Into<String>) -> Self {
         Self {
             verb: verb.into(),
+            summary: None,
             count: None,
             plural: None,
+            suffix: None,
             elapsed: None,
             detail: None,
+            next: None,
         }
+    }
+
+    pub fn summary(mut self, summary: impl Into<String>) -> Self {
+        self.summary = Some(summary.into());
+        self
     }
 
     pub fn count(mut self, count: usize, noun: impl Into<String>) -> Self {
@@ -37,19 +49,35 @@ impl Status {
         self
     }
 
+    pub fn suffix(mut self, suffix: impl Into<String>) -> Self {
+        self.suffix = Some(suffix.into());
+        self
+    }
+
     pub fn detail(mut self, detail: impl Into<String>) -> Self {
         self.detail = Some(detail.into());
         self
     }
 
+    pub fn next(mut self, next: impl Into<String>) -> Self {
+        self.next = Some(next.into());
+        self
+    }
+
     pub fn render(&self, out: &mut impl Write, theme: &Theme) -> io::Result<()> {
         write!(out, "{}", theme.paint(Theme::verb(), &self.verb))?;
+        if let Some(summary) = &self.summary {
+            write!(out, " {summary}")?;
+        }
         if let Some((count, noun)) = &self.count {
             match (*count, &self.plural) {
                 (1, _) => write!(out, " {count} {noun}")?,
                 (_, Some(plural)) => write!(out, " {count} {plural}")?,
                 _ => write!(out, " {count} {noun}s")?,
             }
+        }
+        if let Some(suffix) = &self.suffix {
+            write!(out, "{suffix}")?;
         }
         if let Some(elapsed) = self.elapsed {
             write!(
@@ -61,6 +89,9 @@ impl Status {
         writeln!(out)?;
         if let Some(detail) = &self.detail {
             writeln!(out, "  {}", theme.paint(Theme::dim(), detail))?;
+        }
+        if let Some(next) = &self.next {
+            render_entry(out, theme, "next", Theme::help_label(), next)?;
         }
         Ok(())
     }

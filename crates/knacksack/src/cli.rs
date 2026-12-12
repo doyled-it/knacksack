@@ -152,17 +152,27 @@ pub(crate) enum Command {
         plugin: bool,
         #[arg(long)]
         marketplace: bool,
+        /// Create a standalone skill package, even inside a plugin or marketplace
+        #[arg(long, requires = "skill", conflicts_with_all = ["plugin", "marketplace"])]
+        standalone: bool,
         name: Option<String>,
     },
     /// Validate the package or marketplace in the current directory
     Check,
-    /// Bump the package version
+    /// Bump or set the package version
     Version {
-        #[arg(value_enum)]
-        bump: VersionBump,
+        /// Choose major, minor, patch, or an exact SemVer greater than the current version
+        #[arg(value_name = "major|minor|patch|version", value_parser = VersionChange::parse)]
+        change: VersionChange,
+        /// Select a listed plugin from the marketplace
+        #[arg(long)]
+        plugin: Option<String>,
+        /// Show the version change without writing files
+        #[arg(long)]
+        dry_run: bool,
     },
     /// Create a release for the current package version
-    Release,
+    Release(ReleaseOptions),
     /// Publish the package to its configured source
     Publish,
     /// Manage a marketplace
@@ -181,23 +191,72 @@ pub(crate) enum Command {
     StyleDemo,
 }
 
-#[derive(Clone, Copy, ValueEnum)]
-pub(crate) enum VersionBump {
+#[derive(clap::Args)]
+pub(crate) struct ReleaseOptions {
+    /// Select a listed plugin from the marketplace
+    #[arg(long)]
+    pub(crate) plugin: Option<String>,
+    /// Set the release notes
+    #[arg(long)]
+    pub(crate) notes: Option<String>,
+    /// Select the hosting service for the chosen remote
+    #[arg(long, value_enum)]
+    pub(crate) host: Option<ReleaseHost>,
+    /// Create only the local annotated tag
+    #[arg(long)]
+    pub(crate) no_push: bool,
+    /// Check prerequisites and print the planned commands
+    #[arg(long)]
+    pub(crate) dry_run: bool,
+}
+
+#[derive(Clone, Copy, Eq, PartialEq, ValueEnum)]
+pub(crate) enum ReleaseHost {
+    Github,
+    Gitlab,
+}
+
+#[derive(Clone)]
+pub(crate) enum VersionChange {
     Major,
     Minor,
     Patch,
+    Exact(semver::Version),
+}
+
+impl VersionChange {
+    fn parse(value: &str) -> Result<Self, String> {
+        match value {
+            "major" => Ok(Self::Major),
+            "minor" => Ok(Self::Minor),
+            "patch" => Ok(Self::Patch),
+            _ => semver::Version::parse(value)
+                .map(Self::Exact)
+                .map_err(|error| {
+                    format!("expected major, minor, patch, or an exact SemVer ({error})")
+                }),
+        }
+    }
 }
 
 #[derive(Subcommand)]
 pub(crate) enum MarketplaceCommand {
     /// Build the marketplace catalog
-    Build,
+    Build {
+        /// Check generated files without writing them.
+        #[arg(long)]
+        check: bool,
+    },
 }
 
 #[derive(Subcommand)]
 pub(crate) enum SelfCommand {
     /// Update knacksack to the latest version
-    Update,
+    Update {
+        /// Report whether an update is available without installing it
+        #[arg(long)]
+        check: bool,
+    },
 }
 
 #[derive(Subcommand)]

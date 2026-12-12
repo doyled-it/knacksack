@@ -21,6 +21,10 @@ cargo test --workspace --locked
 - `crates/knacksack`: the package. `src/lib.rs` has `run(args) -> ExitCode`; `src/bin/ks.rs` and `src/bin/knacksack.rs` only call it.
 - `src/cli.rs`: the clap command tree (design 8.2) and global flags.
 - `src/commands/mod.rs` dispatches commands through a match. Stubs share the `not_implemented` handler and exit 3. As a command gains behaviour, move it into its own module under `src/commands/` with the same dispatch signature.
+- `src/author/` detects authoring folders, scans components, and prepares generated JSON. The `new`, `check`, `marketplace`, `version`, and `release` command modules use these helpers. Keep version edits under the package's temporary lock through rollback. Use the selected remote's tracking refs for release checks, redact remote credentials in output, and keep `--no-push` offline. Reuse the marketplace build preparation when checking for drift so both commands compare the same bytes. See [the authoring guide](docs/authoring.md).
+- Sort only generated manifest fields. Keep the relative order of unmanaged JSON keys, including keys inside their values.
+- Report check paths relative to the checked folder. Run the shared plugin checks for marketplace entries and let the build comparison cover generated metadata. Default to both agent targets and apply each declared target list as a restriction.
+- Keep contextual scaffolds under the rollback guard until any marketplace manifest update succeeds. Serialize marketplace scaffold edits with an advisory lock on `.ks-new.lock`. Refresh generated catalogs only through `ks marketplace build`.
 - `src/output/`: `colour`, `width`, `theme`, `status`, `diagnostic`, `json`. Every line a person or script sees goes through here.
 - `src/manifest/`: ks.toml parse, validate and format-preserving edits (`ManifestDoc`, uses toml_edit). `src/lock/`: ks.lock types, hand-written deterministic writer, reader with version refusal and migration, approvals. `src/checksum.rs`: the package checksum. `src/source.rs`: canonical source identity. `src/scope.rs`: project and global paths (`KNACKSACK_CONFIG_DIR` overrides the global folder; tests set it and never touch a real home).
 - `src/git/`: system `git` access. `process` runs git by argv only, with no shell or tty, time and output caps, hooks disabled and submodule recursion off. Production removes a fixed list of `GIT_*` variables. Tests purge all inherited `GIT_*` variables. `remote` holds `FetchUrl`, the only way to give git a remote. `FetchUrl::Local` exists only under `cfg(test)`. `cache` holds `CacheRepo`, a bare repo per repository identity with a per-repo lock that defaults to 10 minutes. `ensure_commit` pins `refs/ks/<sha>`. `reader` turns a commit into checksum entries using git's recorded executable bits, and rejects submodules and trees that exceed its limits. `testutil` builds hermetic bare repos for tests. Requires git 2.30 or newer on the machine.
@@ -28,6 +32,7 @@ cargo test --workspace --locked
 - `src/marketplace/`: reads `.claude-plugin/marketplace.json` then `.agents/plugins/marketplace.json` from a git commit (never the network). Use a plugin's full `source` identity for the lock and its `repo` and `subdir` for the fetch request. A commit pin carries any declared ref as a fetch hint. Unsupported or invalid plugins are reported per plugin and never fail the others.
 - `src/fetch.rs`: `fetch_all` runs a bounded std-thread pool over `FetchRequest`s and verifies an expected checksum before anything is written to the store. Only commit targets can reuse an expected tree from the store without a git call. No async runtime, no printing from the library.
 - `KNACKSACK_CACHE_DIR` overrides the cache folder (default `~/.cache/knacksack`, `~/Library/Caches/knacksack`, `%LOCALAPPDATA%\knacksack\cache`). Tests set it and never touch a real cache.
+- `src/commands/self_update.rs` runs the binary updater. Its `release` and `install` modules handle release assets, checksum verification, and staged replacement.
 - `tests/` contains assert_cmd integration tests. Clear the host environment with `env_clear` and preserve `SystemRoot` on Windows.
 
 ## Output and error style
@@ -35,13 +40,18 @@ cargo test --workspace --locked
 - Data goes to stdout, messages to stderr. `--json` prints one JSON document to stdout and no status lines; a failure prints `{"status":"error","error":{...}}` on stdout and the human diagnostic on stderr.
 - Clap usage errors (exit 2) write only to stderr, even with `--json`.
 - Status line: bold green verb, count and noun, dim time ("Resolved 14 packages in 38ms"). Hidden by `--quiet` and `--json`.
-- Diagnostic: `error: <headline>`, indented `cause:` lines, `help:` lines last with the exact command that fixes it. Errors are shown even with `--quiet`.
+- Diagnostic: `error: <headline>`, indented `cause:` lines, `help:` lines last with the exact command that fixes it. Warnings use a yellow `warning:` label with the same layout. Diagnostics are shown even with `--quiet`.
 - Colour is decided once per stream: `--color`, then non-empty `NO_COLOR` (off), then `FORCE_COLOR` or `CLICOLOR_FORCE` (on), then terminal and `TERM` not `dumb`. 16 ANSI colours only, always paired with a word. No emoji, no unicode symbols.
 - Width: `COLUMNS`, else the terminal size, else 80; wrapping is capped at 100 columns.
 - Apply the same colour and width rules to clap help and usage errors. Use the destination stream to decide colour and stderr to look up the wrapping width for both.
 - Exit codes: 0 ok, 1 failure, 2 usage, 3 not implemented yet, 4 `--locked` would change the lock.
 - Check the real output with `ks __style-demo` (hidden command, kept as the style conformance check).
 - Add flags to a command in the issue that builds it; the global flags are `-g/--global`, `-q`, `-v`, `--json`, `--locked`, `--color`.
+- `ks self update --check` reports update availability without downloading assets or writing to the install directory. Cargo and Homebrew installs report their package manager upgrade command.
+- Self update uses the canonical executable name (`ks` or `knacksack`, with `.exe` on Windows) and recognizes `CARGO_INSTALL_ROOT/bin` as Cargo-managed. Rename neither binary after installation.
+- Treat a staging directory older than one hour as interrupted. Restore any binary backups before downloading a new release. Keep backups for manual recovery when restoration fails.
+- Set `KS_RELEASE_BASE_URL` in debug and test builds to point the updater at a loopback release server. Release builds use the GitHub release URL.
+- Self update verifies TLS with the OS certificate store and honors `HTTPS_PROXY`, `HTTP_PROXY`, `ALL_PROXY`, and `NO_PROXY`.
 
 ## Formats and checksum
 
@@ -61,3 +71,6 @@ cargo test --workspace --locked
 ## CI
 
 `.github/workflows/ci.yml` runs fmt, clippy and tests on six runners. Required checks for branch protection (set by the maintainer): `test (macos-arm64)`, `test (macos-x86_64)`, `test (linux-x86_64)`, `test (linux-arm64)`, `test (windows-x86_64)`, `test (windows-arm64)`. Actions are pinned by commit SHA.
+
+- Keep the six required check names stable. The separate `crate-package` job checks crate packaging and a publish dry run. The `lint` job runs Actionlint, ShellCheck and the release fixture tests.
+- Run `scripts/test-package.sh` and `scripts/test-formula.sh` after changing archive or formula generation. Follow [RELEASING.md](RELEASING.md) for the release workflow and approval steps.

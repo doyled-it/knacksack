@@ -86,3 +86,51 @@ jobs:
 
           printf '\n=== knacksack --version ===\n'
           cargo run --locked -q --bin knacksack -- --version
+
+  crate-package:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check the crate license
+        run: cmp LICENSE crates/knacksack/LICENSE
+      - name: Check the crate package
+        run: cargo package --locked -p knacksack
+      - name: Build release binaries
+        run: cargo build --release --locked
+      - name: Check the release binary excludes the test hook
+        run: |
+          count=$(grep -aFc KS_RELEASE_BASE_URL target/release/ks) || test "$?" -eq 1
+          test "$count" -eq 0
+      - name: Rehearse publishing on crates.io
+        run: cargo publish --dry-run --locked -p knacksack
+
+  lint:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Actionlint and ShellCheck
+        run: |
+          cd "$RUNNER_TEMP"
+          curl -fsSLO https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz
+          curl -fsSLO https://github.com/koalaman/shellcheck/releases/download/v0.12.0/shellcheck-v0.12.0.linux.x86_64.tar.xz
+          sha256sum --check <<'CHECKSUMS'
+          8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8  actionlint_1.7.12_linux_amd64.tar.gz
+          28827970d4166f58329182a0593f506ea54b40e34f18414ff43392baff9dc754  shellcheck-v0.12.0.linux.x86_64.tar.xz
+          CHECKSUMS
+          tar -xzf actionlint_1.7.12_linux_amd64.tar.gz actionlint
+          tar -xJf shellcheck-v0.12.0.linux.x86_64.tar.xz shellcheck-v0.12.0/shellcheck
+          printf '%s\n' "$RUNNER_TEMP" "$RUNNER_TEMP/shellcheck-v0.12.0" >> "$GITHUB_PATH"
+      - name: Lint workflows and shell scripts
+        run: |
+          actionlint
+          shellcheck scripts/*.sh
+      - name: Test release packaging
+        run: |
+          scripts/test-package.sh
+          scripts/test-formula.sh

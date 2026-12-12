@@ -2,10 +2,19 @@ use std::io::{self, Write};
 use std::time::Duration;
 
 use anstream::AutoStream;
+use serde_json::{Map, Value};
 
+use crate::author::Kind;
 use crate::cli::{CacheCommand, Command, MarketplaceCommand, SelfCommand};
 use crate::output::{diagnostic::Diagnostic, json::error_document, status::Status, theme::Theme};
 use crate::{ExitCode, Globals};
+
+mod check;
+mod marketplace;
+mod new;
+mod release;
+mod self_update;
+mod version;
 
 pub(crate) fn dispatch(command: Command, globals: &Globals) -> ExitCode {
     let path = match command {
@@ -23,13 +32,38 @@ pub(crate) fn dispatch(command: Command, globals: &Globals) -> ExitCode {
         Command::Info { .. } => "info",
         Command::Doctor => "doctor",
         Command::Adopt => "adopt",
-        Command::New { .. } => "new",
-        Command::Check => "check",
-        Command::Version { .. } => "version",
-        Command::Release => "release",
+        Command::New {
+            skill,
+            marketplace,
+            standalone,
+            name,
+            ..
+        } => {
+            let kind = if skill {
+                Kind::Skill
+            } else if marketplace {
+                Kind::Marketplace
+            } else {
+                Kind::Plugin
+            };
+            return new::run(globals, kind, name.as_deref(), standalone);
+        }
+        Command::Check => return check::run(globals),
+        Command::Version {
+            change,
+            plugin,
+            dry_run,
+        } => {
+            return version::run(globals, change, plugin.as_deref(), dry_run);
+        }
+        Command::Release(options) => return release::run(globals, options),
         Command::Publish => "publish",
-        Command::Marketplace(MarketplaceCommand::Build) => "marketplace build",
-        Command::SelfManagement(SelfCommand::Update) => "self update",
+        Command::Marketplace(MarketplaceCommand::Build { check }) => {
+            return marketplace::run(globals, check);
+        }
+        Command::SelfManagement(SelfCommand::Update { check }) => {
+            return self_update::run(check, globals);
+        }
         Command::Cache(CacheCommand::Clean) => "cache clean",
         Command::Completions { .. } => "completions",
         Command::StyleDemo => return style_demo(globals),
@@ -61,6 +95,15 @@ fn style_demo(globals: &Globals) -> ExitCode {
 }
 
 fn report(globals: &Globals, diagnostic: &Diagnostic, status: Option<&Status>) -> ExitCode {
+    report_with_fields(globals, diagnostic, status, Map::new())
+}
+
+fn report_with_fields(
+    globals: &Globals,
+    diagnostic: &Diagnostic,
+    status: Option<&Status>,
+    fields: Map<String, Value>,
+) -> ExitCode {
     let (theme, colour) = Theme::stderr_with_stream_colour(globals);
     {
         let mut stderr = AutoStream::new(io::stderr().lock(), colour);
@@ -70,7 +113,22 @@ fn report(globals: &Globals, diagnostic: &Diagnostic, status: Option<&Status>) -
         let _ = diagnostic.render(&mut stderr, &theme);
     }
     if globals.json {
-        let _ = writeln!(io::stdout().lock(), "{}", error_document(diagnostic));
+        let mut document = error_document(diagnostic);
+        if let Some(object) = document.as_object_mut() {
+            object.extend(fields);
+        }
+        let _ = writeln!(io::stdout().lock(), "{document}");
     }
     diagnostic.code
+}
+
+fn success(globals: &Globals, status: &Status, fields: Value) -> ExitCode {
+    if globals.json {
+        let document = crate::output::json::success_document(fields.as_object().cloned());
+        let _ = writeln!(io::stdout().lock(), "{document}");
+    } else if !globals.quiet {
+        let (theme, colour) = Theme::stderr_with_stream_colour(globals);
+        let _ = status.render(&mut AutoStream::new(io::stderr().lock(), colour), &theme);
+    }
+    ExitCode::Success
 }
