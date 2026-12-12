@@ -1,0 +1,16 @@
+error: no version of your dependencies satisfies the requirements
+  cause: Because your requirements need `shared >=1.0.0, <2.0.0` and `shared` has no versions
+         matching `>=1.0.0, <2.0.0`, we can conclude that your requirements are unsatisfiable.
+  help: `shared` has no semver tags, so it can only be required as `*` or pinned with rev, branch or
+        tag
+  help: run `ks lock` after changing a requirement
+
+---
+error: no version of your dependencies satisfies the requirements
+  cause: Because your requirements need `shared >=1.0.0,
+         <2.0.0` and `shared` has no versions matching
+         `>=1.0.0, <2.0.0`, we can conclude that your
+         requirements are unsatisfiable.
+  help: `shared` has no semver tags, so it can only be
+        required as `*` or pinned with rev, branch or tag
+  help: run `ks lock` after changing a requirement

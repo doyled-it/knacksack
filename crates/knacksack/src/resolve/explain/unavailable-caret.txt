@@ -1,0 +1,12 @@
+error: no version of your dependencies satisfies the requirements
+  cause: your requirements need `shared >=2.0.0, <3.0.0`, but no matching version could be read
+  cause: `2.0.0` exists but could not be read: manifest unreadable
+  help: retry `ks lock` when the source is reachable
+
+---
+error: no version of your dependencies satisfies the requirements
+  cause: your requirements need `shared >=2.0.0, <3.0.0`,
+         but no matching version could be read
+  cause: `2.0.0` exists but could not be read: manifest
+         unreadable
+  help: retry `ks lock` when the source is reachable

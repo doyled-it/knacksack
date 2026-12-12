@@ -1,0 +1,19 @@
+error: no version of your dependencies satisfies the requirements
+  cause: Because your requirements need `shared >=1.0.0, <2.0.0` and `shared` has no versions
+         matching `>=1.0.0, <2.0.0`; available: 1.0.0-beta.1, 2.0.0, we can conclude that your
+         requirements are unsatisfiable.
+  help: `shared`: only prerelease versions exist in the requested range (`1.0.0-beta.1`); require
+        `>=1.0.0-beta.1, <2.0.0` to use one
+  help: run `ks lock` after changing a requirement
+
+---
+error: no version of your dependencies satisfies the requirements
+  cause: Because your requirements need `shared >=1.0.0,
+         <2.0.0` and `shared` has no versions matching
+         `>=1.0.0, <2.0.0`; available: 1.0.0-beta.1, 2.0.0,
+         we can conclude that your requirements are
+         unsatisfiable.
+  help: `shared`: only prerelease versions exist in the
+        requested range (`1.0.0-beta.1`); require
+        `>=1.0.0-beta.1, <2.0.0` to use one
+  help: run `ks lock` after changing a requirement

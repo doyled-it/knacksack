@@ -1,0 +1,12 @@
+error: no version of your dependencies satisfies the requirements
+  cause: your requirements need `shared =2.0.0` and `shared ^1` at the same time
+  cause: We can conclude that your requirements are unsatisfiable.
+  help: run `ks lock` after changing a requirement
+
+---
+error: no version of your dependencies satisfies the requirements
+  cause: your requirements need `shared =2.0.0` and `shared
+         ^1` at the same time
+  cause: We can conclude that your requirements are
+         unsatisfiable.
+  help: run `ks lock` after changing a requirement

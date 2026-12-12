@@ -1,0 +1,11 @@
+warning: tag 1.2.0 of example.org/repo moved
+  cause: locked commit a123456
+  cause: current commit 0000000
+  help: keeping the locked commit; run `ks update other` or `ks update shared` to take the new one
+
+---
+warning: tag 1.2.0 of example.org/repo moved
+  cause: locked commit a123456
+  cause: current commit 0000000
+  help: keeping the locked commit; run `ks update other` or
+        `ks update shared` to take the new one

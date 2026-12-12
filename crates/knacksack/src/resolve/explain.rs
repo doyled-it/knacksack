@@ -1,27 +1,31 @@
 //! Plain-language solver diagnostics.
 
-use std::{
-    collections::{BTreeMap, BTreeSet, VecDeque},
-    ops::Bound::{Excluded, Included, Unbounded},
-};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use pubgrub::{
     DefaultStringReporter, DerivationTree, Derived, External, Map, ReportFormatter, Reporter, Term,
 };
+use semver::Version;
 
 use super::{
     catalog::CatalogError,
     model::Pin,
     solve::{EdgeFact, NoSolution, Pkg, Reason, SolveError, Warning},
-    version::{CommitId, Set, V, range_for_candidates},
+    version::{CommitId, Set, V, range_for_candidates, range_of},
 };
 use crate::{ExitCode, output::diagnostic::Diagnostic, source::SourceId};
+
+mod range;
+use range::{range_text, version_description};
 
 type Fact = External<Pkg, Set, Reason>;
 type Inference = Derived<Pkg, Set, Reason>;
 type Terms = Map<Pkg, Term<Set>>;
 
 const UNSATISFIABLE: &str = "your requirements are unsatisfiable";
+const MAX_FAILURES: usize = 3;
+const MAX_VERSIONS: usize = 5;
+const RETRY_LOCK: &str = "retry `ks lock` when the source is reachable";
 
 pub fn explain(error: &SolveError) -> Diagnostic {
     match error {
@@ -31,12 +35,10 @@ pub fn explain(error: &SolveError) -> Diagnostic {
                 CatalogError::Source { source, message }
                 | CatalogError::Candidate { source, message } => (source, message),
             };
-            let mut diagnostic = Diagnostic::new(
-                format!("could not read the repository ({})", short_source(source)),
-                ExitCode::Failure,
-            )
-            .cause(format!("{source}: {message}"))
-            .help("check the URL and your git credentials");
+            let mut diagnostic =
+                Diagnostic::new("could not read the repository", ExitCode::Failure)
+                    .cause(format!("{}: {message}", short_source(source)))
+                    .help("check the URL and your git credentials");
             if let Some(command) = fetch
                 .as_ref()
                 .and_then(crate::git::FetchUrl::ls_remote_command)
@@ -46,23 +48,15 @@ pub fn explain(error: &SolveError) -> Diagnostic {
             diagnostic
         }
         SolveError::TooManyUnavailable { source, reasons } => {
-            let mut diagnostic = Diagnostic::new(
+            let diagnostic = Diagnostic::new(
                 format!(
                     "too many unavailable candidates for {}",
                     short_source(source)
                 ),
                 ExitCode::Failure,
             );
-            for reason in reasons.iter().take(5) {
-                diagnostic = diagnostic.cause(reason.to_string());
-            }
-            if reasons.len() > 5 {
-                diagnostic = diagnostic.cause(format!(
-                    "and {} more unavailable candidates",
-                    reasons.len() - 5
-                ));
-            }
-            diagnostic
+            add_unavailable(diagnostic, reasons.iter().filter_map(unavailable_version))
+                .help(RETRY_LOCK)
         }
         SolveError::LockedMalware { source, version } => Diagnostic::new(
             format!(
@@ -75,7 +69,8 @@ pub fn explain(error: &SolveError) -> Diagnostic {
         .help("remove the dependency or pin another source"),
         SolveError::SelfDependency { source } => {
             Diagnostic::new("a package depends on itself", ExitCode::Failure).cause(format!(
-                "`{source}` declares its own source as a dependency"
+                "`{}` declares its own source as a dependency",
+                short_source(source)
             ))
         }
     }
@@ -85,16 +80,42 @@ pub fn warning_diagnostic(warning: &Warning) -> Diagnostic {
     match warning {
         Warning::TagMoved {
             source,
-            edge_name,
-            version,
+            edge_names,
+            tag,
             locked,
             now,
-        } => Diagnostic::warning(format!("tag v{version} of {} moved", short_source(source)))
-            .cause(format!("locked commit {}", short_commit(locked)))
-            .cause(format!("current commit {}", short_commit(now)))
-            .help(format!(
-                "keeping the locked commit; run `ks update {edge_name}` to take the new one"
-            )),
+            ..
+        } => {
+            let commands = edge_names
+                .iter()
+                .map(|name| format!("`ks update {name}`"))
+                .collect::<Vec<_>>()
+                .join(" or ");
+            Diagnostic::warning(format!("tag {tag} of {} moved", short_source(source)))
+                .cause(format!("locked commit {}", short_commit(locked)))
+                .cause(format!("current commit {}", short_commit(now)))
+                .help(format!(
+                    "keeping the locked commit; run {commands} to take the new one"
+                ))
+        }
+        Warning::CandidateSkipped {
+            source,
+            skipped,
+            chosen,
+            message,
+        } => {
+            let repo = source.repo();
+            let name = source
+                .subdir()
+                .unwrap_or(repo.as_str())
+                .rsplit('/')
+                .next()
+                .unwrap_or(repo.as_str());
+            Diagnostic::warning(format!(
+                "`{name} {skipped}` was skipped: {message}; using {chosen}"
+            ))
+            .help(RETRY_LOCK)
+        }
         Warning::LockedUnavailable {
             source,
             version,
@@ -135,6 +156,47 @@ fn explain_failure(details: &NoSolution) -> Diagnostic {
         }
     }
 
+    let mut unavailable = BTreeMap::<&SourceId, BTreeSet<(&V, &str)>>::new();
+    for fact in &facts {
+        if let External::Custom(_, _, reason @ Reason::Unavailable { source, .. }) = fact
+            && let Some(failure) = unavailable_version(reason)
+        {
+            unavailable.entry(source).or_default().insert(failure);
+        }
+    }
+    if let Some((source, failures)) = unavailable.first_key_value()
+        && unavailable.len() == 1
+        && facts.iter().all(|fact| match fact {
+            External::NotRoot(..) => true,
+            External::FromDependencyOf(Pkg::Root, _, Pkg::Source(child), _)
+            | External::NoVersions(Pkg::Source(child), _) => child == *source,
+            External::Custom(_, _, Reason::Unavailable { .. }) => true,
+            _ => false,
+        })
+    {
+        let pkg = Pkg::Source((*source).clone());
+        let edges = details
+            .facts
+            .edges
+            .iter()
+            .filter(|edge| edge.parent.is_none() && &edge.source == *source);
+        let selection = if edges.clone().any(|edge| edge.pin.is_some()) {
+            edges
+                .map(|edge| formatter.edge_text(edge))
+                .collect::<Vec<_>>()
+                .join(" and ")
+        } else {
+            let requirement = edges.fold(Set::full(), |range, edge| {
+                range.intersection(&range_of(&edge.req))
+            });
+            formatter.selection(&pkg, &requirement)
+        };
+        diagnostic = diagnostic.cause(format!(
+            "your requirements need {selection}, but no matching version could be read",
+        ));
+        return add_unavailable(diagnostic, failures.iter().copied()).help(RETRY_LOCK);
+    }
+
     let mut requirements = BTreeMap::<&SourceId, Vec<&EdgeFact>>::new();
     let mut tagless = BTreeSet::new();
     for fact in &facts {
@@ -160,29 +222,6 @@ fn explain_failure(details: &NoSolution) -> Diagnostic {
                     }),
                 );
             }
-            External::Custom(
-                _,
-                _,
-                Reason::Unavailable {
-                    source,
-                    version,
-                    message,
-                },
-            ) => {
-                let name = formatter.source_name(source);
-                let source_label = formatter.source_suffix(source, true);
-                let next = if facts
-                    .iter()
-                    .any(|fact| older_candidate(fact, source, version))
-                {
-                    "the next older version was tried"
-                } else {
-                    "no other matching version was left"
-                };
-                hints.push(format!(
-                    "`{name} {version}`{source_label} could not be read: {message}; {next}"
-                ));
-            }
             External::Custom(_, _, Reason::NoCandidates(source)) => {
                 let name = formatter.package(&Pkg::Source(source.clone()));
                 hints.push(format!(
@@ -205,9 +244,6 @@ fn explain_failure(details: &NoSolution) -> Diagnostic {
                             .insert(&edge.source, edge);
                     }
                 }
-            }
-            External::Custom(_, _, reason @ Reason::PinUnresolved { .. }) => {
-                diagnostic = diagnostic.cause(reason.to_string());
             }
             _ => {}
         }
@@ -234,58 +270,78 @@ fn explain_failure(details: &NoSolution) -> Diagnostic {
         hints.push(format!("change the dependent that asks for the other source for `{name}` or require the same source from both; there is no override table"));
     }
 
-    for (source, edges) in requirements {
+    let mut pin_conflicts = Vec::new();
+    for (source, edges) in &requirements {
         if tagless.contains(source) && edges.iter().any(|edge| !edge.req.comparators.is_empty()) {
             hints.push(tagless_hint(
-                &formatter.package(&Pkg::Source(source.clone())),
+                &formatter.package(&Pkg::Source((*source).clone())),
             ));
         }
-        hints.extend(formatter.pin_hints(source, &edges));
+        hints.extend(formatter.prerelease_hints(source, edges));
+        pin_conflicts.extend(formatter.conflicting_pin_commits(source, edges));
+        hints.extend(formatter.pin_hints(source, edges));
     }
 
     let report = DefaultStringReporter::report_with_formatter(&details.tree, &formatter);
     for line in report.lines().filter(|line| !line.is_empty()) {
         diagnostic = diagnostic.cause(line);
     }
+    for conflict in pin_conflicts {
+        diagnostic = diagnostic.cause(conflict);
+    }
     if matches!(details.tree, DerivationTree::External(_)) {
         diagnostic = diagnostic.cause(format!("We can conclude that {UNSATISFIABLE}."));
     }
+    for (source, failures) in unavailable {
+        diagnostic = diagnostic.cause(format!(
+            "unavailable versions of {}",
+            formatter.package(&Pkg::Source(source.clone()))
+        ));
+        diagnostic = add_unavailable(diagnostic, failures.into_iter());
+        hints.push(RETRY_LOCK.into());
+    }
+    hints.extend(formatter.older_parent_hints(&facts));
     let mut seen_hints = BTreeSet::new();
     for hint in hints {
         if seen_hints.insert(hint.clone()) {
             diagnostic = diagnostic.help(hint);
         }
     }
-    diagnostic.help("run ks lock after changing a requirement")
+    diagnostic.help("run `ks lock` after changing a requirement")
 }
 
-fn older_candidate(fact: &Fact, source: &SourceId, version: &V) -> bool {
-    let V::Tagged(version) = version else {
-        return false;
+fn unavailable_version(reason: &Reason) -> Option<(&V, &str)> {
+    let Reason::Unavailable {
+        version, message, ..
+    } = reason
+    else {
+        return None;
     };
-    match fact {
-        External::Custom(
-            _,
-            _,
-            Reason::Unavailable {
-                source: other,
-                version: V::Tagged(older),
-                ..
-            },
-        ) => other == source && older < version,
-        External::FromDependencyOf(Pkg::Source(other), versions, _, _) => {
-            other == source
-                && matches!(versions.as_singleton(), Some(V::Tagged(older)) if older < version)
-        }
-        _ => false,
+    Some((version, message))
+}
+
+fn add_unavailable<'a>(
+    mut diagnostic: Diagnostic,
+    failures: impl Iterator<Item = (&'a V, &'a str)>,
+) -> Diagnostic {
+    let failures: BTreeSet<_> = failures.collect();
+    for (version, message) in failures.iter().take(MAX_FAILURES) {
+        diagnostic = diagnostic.cause(format!(
+            "{} exists but could not be read: {message}",
+            version_description(version)
+        ));
     }
+    if failures.len() > MAX_FAILURES {
+        diagnostic = diagnostic.cause(format!("and {} more", failures.len() - MAX_FAILURES));
+    }
+    diagnostic
 }
 
 fn pin_description(pin: &Pin) -> String {
     match pin {
-        Pin::Rev(commit) => format!("rev `{}`", short_commit(commit)),
-        Pin::Branch(branch) => format!("branch `{branch}`"),
-        Pin::Tag(tag) => format!("tag `{tag}`"),
+        Pin::Rev(commit) => format!("rev {}", short_commit(commit)),
+        Pin::Branch(branch) => format!("branch {branch}"),
+        Pin::Tag(tag) => format!("tag {tag}"),
     }
 }
 
@@ -312,50 +368,22 @@ fn short_source(source: &SourceId) -> String {
     }
 }
 
-fn range_text(range: &Set) -> String {
-    if range == &Set::full() {
-        return "any version".into();
-    }
-    if range.is_empty() {
-        return "no version".into();
-    }
-    range
+fn list_versions(versions: BTreeSet<&Version>, quote: bool) -> String {
+    let mut list: Vec<_> = versions
         .iter()
-        .map(|(start, end)| {
-            if let (Included(start), Included(end)) = (start, end)
-                && start == end
-            {
-                return start.to_string();
+        .take(MAX_VERSIONS)
+        .map(|version| {
+            if quote {
+                format!("`{version}`")
+            } else {
+                version.to_string()
             }
-            let mut parts = Vec::new();
-            match start {
-                Included(v) => parts.push(format!(">={}", bound_version(v))),
-                Excluded(v) => parts.push(format!(">{v}")),
-                Unbounded => {}
-            }
-            match end {
-                Included(v) => parts.push(format!("<={v}")),
-                Excluded(V::Fixed(c)) if c.as_str().bytes().all(|b| b == b'0') => {
-                    if parts.is_empty() {
-                        parts.push("any tagged version".into());
-                    }
-                }
-                Excluded(v) => parts.push(format!("<{}", bound_version(v))),
-                Unbounded => {}
-            }
-            parts.join(", ")
         })
-        .collect::<Vec<_>>()
-        .join(" or ")
-}
-
-fn bound_version(version: &V) -> String {
-    match version {
-        V::Tagged(v) if v.pre.as_str() == "0" && v.build.is_empty() => {
-            format!("{}.{}.{}", v.major, v.minor, v.patch)
-        }
-        _ => version.to_string(),
+        .collect();
+    if versions.len() > MAX_VERSIONS {
+        list.push(format!("and {} more", versions.len() - MAX_VERSIONS));
     }
+    list.join(", ")
 }
 
 struct Formatter<'a> {
@@ -363,6 +391,146 @@ struct Formatter<'a> {
 }
 
 impl Formatter<'_> {
+    fn tagged(&self, source: &SourceId) -> &[Version] {
+        self.details
+            .facts
+            .sources
+            .get(source)
+            .map_or(&[], |info| &info.tagged)
+    }
+
+    fn edge_text(&self, edge: &EdgeFact) -> String {
+        let mut requirement = edge.name.clone();
+        if let Some(pin) = &edge.pin {
+            requirement.push(' ');
+            requirement.push_str(&pin_description(pin));
+        }
+        if !edge.req.comparators.is_empty() || edge.pin.is_none() {
+            requirement.push(' ');
+            requirement.push_str(&edge.req.to_string());
+        }
+        format!("`{requirement}`{}", self.source_suffix(&edge.source))
+    }
+
+    fn prerelease_hints(&self, source: &SourceId, edges: &[&EdgeFact]) -> Vec<String> {
+        let tagged = self.tagged(source);
+        let name = self.package(&Pkg::Source(source.clone()));
+        edges.iter().filter_map(|edge| {
+            if edge.pin.is_some() || tagged.iter().any(|version| edge.req.matches(version)) {
+                return None;
+            }
+            let range = range_of(&edge.req);
+            let prereleases: BTreeSet<_> = tagged.iter().filter(|version| {
+                !version.pre.is_empty() && range.contains(&V::Tagged((*version).clone()))
+            }).collect();
+            let oldest = prereleases.first()?;
+            let admitted = range.intersection(&Set::higher_than(V::Tagged((*oldest).clone())));
+            let mut suggestion = range_text(&admitted, tagged);
+            if oldest.pre.as_str() == "0" {
+                let core = Version::new(oldest.major, oldest.minor, oldest.patch);
+                suggestion = suggestion.replacen(&format!(">={core}"), &format!(">={oldest}"), 1);
+            }
+            let qualifier = if prereleases.len() == tagged.len() { "" } else { " in the requested range" };
+            let versions = list_versions(prereleases, true);
+            Some(format!(
+                "{name}: only prerelease versions exist{qualifier} ({versions}); require `{}` to use one",
+                suggestion,
+            ))
+        }).collect()
+    }
+
+    fn conflicting_pin_commits(&self, source: &SourceId, edges: &[&EdgeFact]) -> Vec<String> {
+        let Some(info) = self.details.facts.sources.get(source) else {
+            return Vec::new();
+        };
+        let pins: Vec<_> = info
+            .pins
+            .iter()
+            .filter(|pin| {
+                edges
+                    .iter()
+                    .any(|edge| edge.pin.as_ref() == Some(&pin.requested))
+            })
+            .collect();
+        let mut messages = Vec::new();
+        for (index, left) in pins.iter().enumerate() {
+            for right in &pins[index + 1..] {
+                if left.requested != right.requested && left.commit != right.commit {
+                    messages.push(format!(
+                        "`{}` and `{}` select different commits of {}",
+                        pin_description(&left.requested),
+                        pin_description(&right.requested),
+                        short_source(source)
+                    ));
+                }
+            }
+        }
+        messages
+    }
+
+    fn older_parent_hints(&self, facts: &[&Fact]) -> Vec<String> {
+        let mut hints = Vec::new();
+        for fact in facts {
+            let External::FromDependencyOf(
+                Pkg::Source(parent),
+                versions,
+                Pkg::Source(child),
+                required,
+            ) = fact
+            else {
+                continue;
+            };
+            let Some(V::Tagged(current)) = versions.as_singleton() else {
+                continue;
+            };
+            let mut roots = self
+                .details
+                .facts
+                .edges
+                .iter()
+                .filter(|edge| edge.parent.is_none());
+            if let Some(root) = roots.clone().find(|edge| {
+                edge.source == *child
+                    && edge.pin.is_none()
+                    && edge.range.intersection(required).is_empty()
+            }) && roots.any(|edge| {
+                edge.source == *parent && edge.pin.is_none() && !edge.req.comparators.is_empty()
+            }) && let Some(older) = self
+                .tagged(parent)
+                .iter()
+                .filter(|version| version.pre.is_empty() && *version < current)
+                .max()
+            {
+                let older_version = V::Tagged(older.clone());
+                let mut dependencies = self
+                    .details
+                    .facts
+                    .edges
+                    .iter()
+                    .filter(|edge| {
+                        edge.parent.as_ref() == Some(parent)
+                            && edge.parent_version.as_ref() == Some(&older_version)
+                            && edge.source == *child
+                    })
+                    .peekable();
+                let known = dependencies.peek().is_some();
+                let older_needs =
+                    dependencies.fold(Set::full(), |range, edge| range.intersection(&edge.range));
+                if !known || !older_needs.intersection(&root.range).is_empty() {
+                    let selection = self
+                        .selection(&Pkg::Source(parent.clone()), &Set::singleton(older_version));
+                    let requirement = self.edge_text(root);
+                    hints.push(if known {
+                        format!("try {selection}, which allows {requirement}")
+                    } else {
+                        format!("try {selection} if it supports {requirement}")
+                    });
+                }
+            }
+        }
+        hints
+    }
+
     fn pin_hints(&self, source: &SourceId, edges: &[&EdgeFact]) -> Vec<String> {
         let Some(info) = self.details.facts.sources.get(source) else {
             return Vec::new();
@@ -379,9 +547,9 @@ impl Formatter<'_> {
             for edge in edges {
                 if !range_for_candidates(&edge.req, &info.tagged).contains(&pin.as_version) {
                     hints.push(format!(
-                        "the {} pin for {name} selects `{}`, which conflicts with requirement `{}`",
+                        "the `{}` pin for {name} selects {}, which conflicts with requirement `{}`",
                         pin_description(&pin.requested),
-                        pin.as_version,
+                        version_description(&pin.as_version),
                         edge.req,
                     ));
                 }
@@ -397,14 +565,13 @@ impl Formatter<'_> {
             .map_or_else(|| source.as_str(), String::as_str)
     }
 
-    fn source_suffix(&self, source: &SourceId, force: bool) -> String {
+    fn source_suffix(&self, source: &SourceId) -> String {
         let name = self.source_name(source);
-        if force
-            || self
-                .details
-                .names
-                .iter()
-                .any(|(other, other_name)| other != source && other_name == name)
+        if self
+            .details
+            .names
+            .iter()
+            .any(|(other, other_name)| other != source && other_name == name)
         {
             format!(" ({})", short_source(source))
         } else {
@@ -421,20 +588,28 @@ impl Formatter<'_> {
             Pkg::Root => "your requirements".into(),
             Pkg::Source(source) => {
                 let name = self.source_name(source);
-                let range_text = if range == &Set::full() {
-                    String::new()
-                } else if range.is_empty() || range.as_singleton().is_some() {
-                    format!(" {}", range_text(range))
-                } else {
-                    let text = range_text(range);
-                    if text.starts_with(['<', '>']) {
-                        text
-                    } else {
-                        format!(" {text}")
+                let suffix = self.source_suffix(source);
+                match range.as_singleton() {
+                    Some(V::Fixed(commit)) => {
+                        return format!("`{name}`{suffix} at commit `{}`", short_commit(commit));
                     }
-                };
-                let suffix = self.source_suffix(source, false);
-                format!("`{name}{range_text}`{suffix}")
+                    Some(V::Tagged(version)) => return format!("`{name} {version}`{suffix}"),
+                    None => {}
+                }
+                let text = range_text(range, self.tagged(source));
+                if text == "any version" {
+                    format!("`{name}`{suffix}")
+                } else if let Some(versions) = text.strip_prefix("every version except ") {
+                    format!("every version of `{name}`{suffix} except {versions}")
+                } else if let Some((requirement, exceptions)) = text.split_once(" except ") {
+                    format!(
+                        "versions of `{name}`{suffix} matching `{requirement}` except {exceptions}"
+                    )
+                } else if text.contains(" or ") {
+                    format!("versions of `{name}`{suffix} matching `{text}`")
+                } else {
+                    format!("`{name} {text}`{suffix}")
+                }
             }
             Pkg::Name(name) => {
                 let sources = self
@@ -506,7 +681,7 @@ impl Formatter<'_> {
                     let mut chain = vec!["your requirements".into()];
                     let mut at = Some(step);
                     while let Some(node) = at {
-                        chain.push(self.package(&Pkg::Source(node.0.clone())));
+                        chain.push(self.chain_package(node.0, node.1));
                         at = next_step[&node];
                     }
                     return chain;
@@ -518,6 +693,23 @@ impl Formatter<'_> {
             }
         }
         vec![self.package(&Pkg::Source(parent.0.clone()))]
+    }
+
+    fn chain_package(&self, source: &SourceId, version: &V) -> String {
+        let aliases: BTreeSet<_> = self
+            .details
+            .facts
+            .edges
+            .iter()
+            .filter(|edge| &edge.source == source && edge.range.contains(version))
+            .map(|edge| format!("`{}`", edge.name))
+            .collect();
+        if aliases.len() > 1 {
+            let aliases = aliases.into_iter().collect::<Vec<_>>().join(" and ");
+            format!("{aliases} ({})", short_source(source))
+        } else {
+            self.package(&Pkg::Source(source.clone()))
+        }
     }
 
     fn dependency(&self, parent: &Pkg, parent_set: &Set, child: &str) -> String {
@@ -543,6 +735,12 @@ impl Formatter<'_> {
         {
             let mut requirements = [self.selection(first, a), self.selection(second, b)];
             requirements.sort();
+            if requirements[0] == requirements[1] {
+                return self.conclude(
+                    &format!("{prefix} your requirements need {}", requirements[0]),
+                    terms,
+                );
+            }
             return self.conclude(
                 &format!(
                     "{prefix} your requirements need {} and {}",
@@ -579,24 +777,65 @@ impl ReportFormatter<Pkg, Set, Reason> for Formatter<'_> {
     fn format_external(&self, fact: &Fact) -> String {
         match fact {
             External::NotRoot(..) => "your requirements must be satisfied".into(),
-            External::NoVersions(pkg, versions) if versions == &Set::full() => {
+            External::NoVersions(pkg, versions)
+                if versions == &Set::full()
+                    && !matches!(pkg, Pkg::Source(source) if !self.tagged(source).is_empty()) =>
+            {
                 format!("{} has no available versions", self.package(pkg))
             }
             External::NoVersions(pkg, versions) => {
+                let tagged = match pkg {
+                    Pkg::Source(source) => self.tagged(source),
+                    _ => &[],
+                };
+                let name = self.package(pkg);
                 if let Some(only) = versions.complement().as_singleton() {
-                    format!("{} has no versions other than `{only}`", self.package(pkg))
-                } else {
                     format!(
-                        "{} has no versions matching `{}`",
-                        self.package(pkg),
-                        range_text(versions)
+                        "{name} has no versions other than {}",
+                        version_description(only)
                     )
+                } else {
+                    let text = range_text(versions, tagged);
+                    let available = list_versions(tagged.iter().collect(), false);
+                    let mut description = if text == "any version" {
+                        format!("{name} has no eligible versions")
+                    } else if let Some(excluded) = text.strip_prefix("every version except ") {
+                        format!("{name} has no versions apart from {excluded}")
+                    } else if let Some((requirement, exceptions)) = text.split_once(" except ") {
+                        format!(
+                            "{name} has no versions matching `{requirement}` other than {exceptions}"
+                        )
+                    } else {
+                        format!("{name} has no versions matching `{text}`")
+                    };
+                    if !available.is_empty() {
+                        description.push_str("; available: ");
+                        description.push_str(&available);
+                    }
+                    description
                 }
             }
             External::FromDependencyOf(parent, parent_set, child, child_set)
                 if child_set.is_empty() =>
             {
                 if *parent == Pkg::Root {
+                    if let Pkg::Source(source) = child {
+                        let edges: Vec<_> = self
+                            .edges(parent, parent_set)
+                            .filter(|edge| &edge.source == source)
+                            .map(|edge| self.edge_text(edge))
+                            .collect();
+                        match edges.as_slice() {
+                            [] => {}
+                            [edge] => return format!("your requirements need {edge}"),
+                            _ => {
+                                return format!(
+                                    "your requirements need {} at the same time",
+                                    edges.join(" and ")
+                                );
+                            }
+                        }
+                    }
                     format!(
                         "your requirements have conflicting constraints for {}",
                         self.package(child)
@@ -610,7 +849,17 @@ impl ReportFormatter<Pkg, Set, Reason> for Formatter<'_> {
                 }
             }
             External::FromDependencyOf(parent, parent_set, child, child_set) => {
-                self.dependency(parent, parent_set, &self.selection(child, child_set))
+                let selection = if let Pkg::Source(source) = child
+                    && let Some(edge) = self.edges(parent, parent_set).find(|edge| {
+                        &edge.source == source
+                            && (edge.pin.is_some() || edge.req.to_string().starts_with('='))
+                            && edge.range == *child_set
+                    }) {
+                    self.edge_text(edge)
+                } else {
+                    self.selection(child, child_set)
+                };
+                self.dependency(parent, parent_set, &selection)
             }
             External::Custom(
                 _,
@@ -619,9 +868,11 @@ impl ReportFormatter<Pkg, Set, Reason> for Formatter<'_> {
                     source, version, ..
                 },
             ) => format!(
-                "`{} {version}`{} could not be read",
-                self.source_name(source),
-                self.source_suffix(source, true)
+                "{} could not be read",
+                self.selection(
+                    &Pkg::Source(source.clone()),
+                    &Set::singleton(version.clone())
+                )
             ),
             External::Custom(_, _, Reason::NoCandidates(source)) => format!(
                 "{} has no available versions",

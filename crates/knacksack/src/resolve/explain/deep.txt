@@ -1,6 +1,6 @@
 error: no version of your dependencies satisfies the requirements
-  cause: Because `d 1.0.0` depends on `e>=2.0.0, <3.0.0` and `e` has no versions matching `>=2.0.0,
-         <3.0.0`, we can conclude that `d 1.0.0` cannot be used.
+  cause: Because `d 1.0.0` depends on `e >=2.0.0, <3.0.0` and `e` has no versions matching `>=2.0.0,
+         <3.0.0`; available: 1.0.0, we can conclude that `d 1.0.0` cannot be used.
   cause: And because `c 1.0.0` depends on `d` and `d` has no versions other than `1.0.0`, we can
          conclude that `c 1.0.0` cannot be used.
   cause: And because `b 1.0.0` depends on `c` and `c` has no versions other than `1.0.0`, we can
@@ -9,4 +9,24 @@ error: no version of your dependencies satisfies the requirements
          conclude that `a 1.0.0` cannot be used.
   cause: And because your requirements need `a` and `a` has no versions other than `1.0.0`, we can
          conclude that your requirements are unsatisfiable.
-  help: run ks lock after changing a requirement
+  help: run `ks lock` after changing a requirement
+
+---
+error: no version of your dependencies satisfies the requirements
+  cause: Because `d 1.0.0` depends on `e >=2.0.0, <3.0.0`
+         and `e` has no versions matching `>=2.0.0, <3.0.0`;
+         available: 1.0.0, we can conclude that `d 1.0.0`
+         cannot be used.
+  cause: And because `c 1.0.0` depends on `d` and `d` has no
+         versions other than `1.0.0`, we can conclude that
+         `c 1.0.0` cannot be used.
+  cause: And because `b 1.0.0` depends on `c` and `c` has no
+         versions other than `1.0.0`, we can conclude that
+         `b 1.0.0` cannot be used.
+  cause: And because `a 1.0.0` depends on `b` and `b` has no
+         versions other than `1.0.0`, we can conclude that
+         `a 1.0.0` cannot be used.
+  cause: And because your requirements need `a` and `a` has
+         no versions other than `1.0.0`, we can conclude
+         that your requirements are unsatisfiable.
+  help: run `ks lock` after changing a requirement

@@ -1,0 +1,11 @@
+warning: locked 1.0.0 of example.org/shared is unavailable
+  cause: manifest unreadable
+  help: `ks lock` selected a new version and is keeping it
+  help: restore network access or the old commit to select it again
+
+---
+warning: locked 1.0.0 of example.org/shared is unavailable
+  cause: manifest unreadable
+  help: `ks lock` selected a new version and is keeping it
+  help: restore network access or the old commit to select
+        it again

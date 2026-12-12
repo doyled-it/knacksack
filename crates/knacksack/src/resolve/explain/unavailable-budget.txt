@@ -1,0 +1,17 @@
+error: too many unavailable candidates for example.org/shared
+  cause: `1.0.0` exists but could not be read: manifest unreadable
+  cause: `2.0.0` exists but could not be read: manifest unreadable
+  cause: `3.0.0` exists but could not be read: manifest unreadable
+  cause: and 18 more
+  help: retry `ks lock` when the source is reachable
+
+---
+error: too many unavailable candidates for example.org/shared
+  cause: `1.0.0` exists but could not be read: manifest
+         unreadable
+  cause: `2.0.0` exists but could not be read: manifest
+         unreadable
+  cause: `3.0.0` exists but could not be read: manifest
+         unreadable
+  cause: and 18 more
+  help: retry `ks lock` when the source is reachable

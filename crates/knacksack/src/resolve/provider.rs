@@ -89,7 +89,7 @@ struct SourceData {
     tagged: Vec<Version>,
     preferred: Option<V>,
     default: Option<V>,
-    tag_moved: Option<Warning>,
+    tag_moved: Option<(String, CommitId, CommitId)>,
     moved_tag: Option<(V, Candidate)>,
     excluded_commits: BTreeSet<CommitId>,
     queried: bool,
@@ -98,7 +98,6 @@ struct SourceData {
 impl SourceData {
     fn new(
         source: SourceRef,
-        edge_name: &str,
         candidates: Candidates,
         locked: Option<&LockedChoice>,
         upgrade: bool,
@@ -144,7 +143,7 @@ impl SourceData {
             tagged.push(version.clone());
             if let Some(lock) = matching_lock.filter(|_| !upgrade) {
                 preferred = Some(candidate.v.clone());
-                if let Origin::Tag(_) = candidate.origin
+                if let Origin::Tag(tag) = &candidate.origin
                     && let Some(commit) = &lock.commit
                     && *commit != candidate.commit
                 {
@@ -156,13 +155,7 @@ impl SourceData {
                         .expect("valid build metadata");
                     tagged.push(key.clone());
                     moved_tag = Some((V::Tagged(key), candidate.clone()));
-                    tag_moved = Some(Warning::TagMoved {
-                        source: source.id.clone(),
-                        edge_name: edge_name.into(),
-                        version: version.clone(),
-                        locked: commit.clone(),
-                        now: candidate.commit.clone(),
-                    });
+                    tag_moved = Some((tag.clone(), commit.clone(), candidate.commit.clone()));
                     candidate.commit = commit.clone();
                 }
             }
@@ -336,9 +329,8 @@ impl<'a> Provider<'a> {
                 continue;
             };
             let candidate = data.versions[version].clone();
-            if data.preferred.as_ref() == Some(version) {
-                warnings.extend(data.tag_moved.iter().cloned());
-            } else if let Some(preferred) = &data.preferred
+            if let Some(preferred) = &data.preferred
+                && preferred != version
                 && let Some(Reason::Unavailable { message, .. }) =
                     state.unavailable.get(id).and_then(|reasons| {
                         reasons.iter().find(|reason| {
@@ -392,7 +384,7 @@ impl<'a> Provider<'a> {
             sort_edges(&mut edges);
             chosen.insert(id.clone(), (candidate, edges));
         }
-        let mut requesters = BTreeMap::<SourceId, (SourceRef, Vec<RequestedBy>)>::new();
+        let mut incoming = BTreeMap::<SourceId, Vec<(Option<&SourceId>, &Edge)>>::new();
         // Roots come first, then selected parents in source order. Each
         // parent's edges are sorted before we walk them.
         for (parent, edges) in std::iter::once((None, self.roots.as_slice())).chain(
@@ -401,16 +393,42 @@ impl<'a> Provider<'a> {
                 .map(|(id, (_, edges))| (Some(id), edges.as_slice())),
         ) {
             for edge in edges {
-                requesters
+                incoming
                     .entry(edge.source.id.clone())
-                    .or_insert_with(|| (edge.source.clone(), Vec::new()))
-                    .1
-                    .push(RequestedBy {
-                        name: edge.name.clone(),
-                        parent: parent.cloned(),
-                        agents: edge.agents.clone(),
-                    });
+                    .or_default()
+                    .push((parent, edge));
             }
+        }
+        let mut requesters = BTreeMap::new();
+        for (id, edges) in incoming {
+            let source = edges[0].1.source.clone();
+            let version = &selected[&Key::Package(Pkg::Source(id.clone()))];
+            let data = &state.sources[&id];
+            if data.preferred.as_ref() == Some(version) {
+                if let (V::Tagged(version), Some((tag, locked, now))) = (version, &data.tag_moved) {
+                    let names: BTreeSet<_> =
+                        edges.iter().map(|(_, edge)| edge.name.clone()).collect();
+                    warnings.push(Warning::TagMoved {
+                        source: id.clone(),
+                        edge_names: names.into_iter().collect(),
+                        tag: tag.clone(),
+                        version: version.clone(),
+                        locked: locked.clone(),
+                        now: now.clone(),
+                    });
+                }
+            } else if let Some(warning) = skipped_warning(&state, &id, data, version, &edges) {
+                warnings.push(warning);
+            }
+            let required_by = edges
+                .into_iter()
+                .map(|(parent, edge)| RequestedBy {
+                    name: edge.name.clone(),
+                    parent: parent.cloned(),
+                    agents: edge.agents.clone(),
+                })
+                .collect();
+            requesters.insert(id, (source, required_by));
         }
         Solution {
             chosen: chosen
@@ -480,7 +498,6 @@ impl<'a> Provider<'a> {
                     source.clone(),
                     SourceData::new(
                         edge.source.clone(),
-                        &edge.name,
                         candidates,
                         locked,
                         self.problem.upgrade.includes(source),
@@ -713,6 +730,75 @@ fn merge(constraints: &mut ConstraintMap, key: Key, range: Set) {
         .entry(key)
         .and_modify(|prior| *prior = prior.intersection(&range))
         .or_insert(range);
+}
+
+fn skipped_warning(
+    state: &State,
+    id: &SourceId,
+    data: &SourceData,
+    chosen: &V,
+    edges: &[(Option<&SourceId>, &Edge)],
+) -> Option<Warning> {
+    let V::Tagged(chosen_version) = chosen else {
+        return None;
+    };
+    let unavailable = state.unavailable.get(id)?;
+    let contexts: BTreeSet<_> = edges
+        .iter()
+        .map(|(_, edge)| &edge.source.via_marketplace)
+        .collect();
+    // A rejected parent or marketplace context may have tried a higher
+    // version that the final set of edges could never have selected.
+    let (skipped, message) = unavailable
+        .iter()
+        .filter_map(|reason| {
+            let Reason::Unavailable {
+                version: skipped @ V::Tagged(version),
+                ..
+            } = reason
+            else {
+                return None;
+            };
+            let candidate = data.versions.get(skipped)?;
+            if !version.cmp_precedence(chosen_version).is_gt()
+                || !edges.iter().all(|(_, edge)| {
+                    edge.req.matches(version)
+                        && edge.pin.as_ref().is_none_or(|pin| {
+                            state
+                                .pins
+                                .get(&(
+                                    id.clone(),
+                                    edge.source.via_marketplace.clone(),
+                                    pin.clone(),
+                                ))
+                                .and_then(|result| result.as_ref().ok())
+                                == Some(&candidate.commit)
+                        })
+                })
+            {
+                return None;
+            }
+            contexts.iter().find_map(|context| {
+                let key = (
+                    id.clone(),
+                    (*context).clone(),
+                    candidate.v.clone(),
+                    candidate.commit.clone(),
+                );
+                let Err(CatalogError::Candidate { message, .. }) = state.manifests.get(&key)?
+                else {
+                    return None;
+                };
+                Some((skipped, message))
+            })
+        })
+        .max_by_key(|(skipped, _)| *skipped)?;
+    Some(Warning::CandidateSkipped {
+        source: id.clone(),
+        skipped: skipped.clone(),
+        chosen: chosen.clone(),
+        message: message.clone(),
+    })
 }
 
 fn unavailable(

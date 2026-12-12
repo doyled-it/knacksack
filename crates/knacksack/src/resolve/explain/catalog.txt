@@ -1,0 +1,12 @@
+error: could not read the repository
+  cause: example.org/shared (subdir packages/tools): repository unreachable
+  help: check the URL and your git credentials
+  help: run `git ls-remote 'https://<redacted>@example.org/shared'`
+
+---
+error: could not read the repository
+  cause: example.org/shared (subdir packages/tools):
+         repository unreachable
+  help: check the URL and your git credentials
+  help: run `git ls-remote
+        'https://<redacted>@example.org/shared'`

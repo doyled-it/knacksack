@@ -1,14 +1,55 @@
 error: no version of your dependencies satisfies the requirements
-  cause: your requirements need `left`, which needs `shared` (example.org/one/shared)
+  cause: your requirements need `upstream`, which needs `left`, which needs `shared`
+         (example.org/one/shared)
   cause: your requirements need `right`, which needs `shared` (example.org/two/shared)
+  cause: Because `right 1.0.0` depends on `shared` from example.org/two/shared and `right` has no
+         versions other than `1.0.0`, we can conclude that `right` depends on `shared` from
+         example.org/two/shared. (1)
   cause: Because `left 1.0.0` depends on `shared` from example.org/one/shared and `left` has no
          versions other than `1.0.0`, we can conclude that `left` depends on `shared` from
          example.org/one/shared.
-  cause: And because `right 1.0.0` depends on `shared` from example.org/two/shared and `right` has
-         no versions other than `1.0.0`, we can conclude that `left` and `right` cannot be used
-         together.
-  cause: And because your requirements need `left` and `right`, we can conclude that your
+  cause: And because `upstream 1.0.0` depends on `left`, we can conclude that `upstream 1.0.0`
+         depends on `shared` from example.org/one/shared.
+  cause: And because `right` depends on `shared` from example.org/two/shared (1), we can conclude
+         that `right` and `upstream 1.0.0` cannot be used together.
+  cause: And because `upstream` has no versions other than `1.0.0`, we can conclude that `right` and
+         `upstream` cannot be used together.
+  cause: And because your requirements need `right` and `upstream`, we can conclude that your
          requirements are unsatisfiable.
   help: change the dependent that asks for the other source for `shared` or require the same source
         from both; there is no override table
-  help: run ks lock after changing a requirement
+  help: run `ks lock` after changing a requirement
+
+---
+error: no version of your dependencies satisfies the requirements
+  cause: your requirements need `upstream`, which needs
+         `left`, which needs `shared`
+         (example.org/one/shared)
+  cause: your requirements need `right`, which needs
+         `shared` (example.org/two/shared)
+  cause: Because `right 1.0.0` depends on `shared` from
+         example.org/two/shared and `right` has no versions
+         other than `1.0.0`, we can conclude that `right`
+         depends on `shared` from example.org/two/shared.
+         (1)
+  cause: Because `left 1.0.0` depends on `shared` from
+         example.org/one/shared and `left` has no versions
+         other than `1.0.0`, we can conclude that `left`
+         depends on `shared` from example.org/one/shared.
+  cause: And because `upstream 1.0.0` depends on `left`, we
+         can conclude that `upstream 1.0.0` depends on
+         `shared` from example.org/one/shared.
+  cause: And because `right` depends on `shared` from
+         example.org/two/shared (1), we can conclude that
+         `right` and `upstream 1.0.0` cannot be used
+         together.
+  cause: And because `upstream` has no versions other than
+         `1.0.0`, we can conclude that `right` and
+         `upstream` cannot be used together.
+  cause: And because your requirements need `right` and
+         `upstream`, we can conclude that your requirements
+         are unsatisfiable.
+  help: change the dependent that asks for the other source
+        for `shared` or require the same source from both;
+        there is no override table
+  help: run `ks lock` after changing a requirement

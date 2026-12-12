@@ -1,0 +1,7 @@
+error: a package depends on itself
+  cause: `example.org/shared` declares its own source as a dependency
+
+---
+error: a package depends on itself
+  cause: `example.org/shared` declares its own source as a
+         dependency

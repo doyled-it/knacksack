@@ -121,10 +121,17 @@ pub enum Warning {
     },
     TagMoved {
         source: SourceId,
-        edge_name: String,
+        edge_names: Vec<String>,
+        tag: String,
         version: Version,
         locked: CommitId,
         now: CommitId,
+    },
+    CandidateSkipped {
+        source: SourceId,
+        skipped: V,
+        chosen: V,
+        message: String,
     },
 }
 

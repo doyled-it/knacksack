@@ -1,5 +1,14 @@
 error: no version of your dependencies satisfies the requirements
-  cause: your requirements have conflicting constraints for `shared`
+  cause: your requirements need `shared tag 1.0.0 ^2`
   cause: We can conclude that your requirements are unsatisfiable.
-  help: the tag `1.0.0` pin for `shared` selects `1.0.0`, which conflicts with requirement `^2`
-  help: run ks lock after changing a requirement
+  help: the `tag 1.0.0` pin for `shared` selects `1.0.0`, which conflicts with requirement `^2`
+  help: run `ks lock` after changing a requirement
+
+---
+error: no version of your dependencies satisfies the requirements
+  cause: your requirements need `shared tag 1.0.0 ^2`
+  cause: We can conclude that your requirements are
+         unsatisfiable.
+  help: the `tag 1.0.0` pin for `shared` selects `1.0.0`,
+        which conflicts with requirement `^2`
+  help: run `ks lock` after changing a requirement

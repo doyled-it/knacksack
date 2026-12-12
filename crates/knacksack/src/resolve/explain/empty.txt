@@ -2,4 +2,13 @@ error: no version of your dependencies satisfies the requirements
   cause: Because your requirements need `shared` and `shared` has no available versions, we can
          conclude that your requirements are unsatisfiable.
   help: `shared`: the repository has no tags and no default branch commit
-  help: run ks lock after changing a requirement
+  help: run `ks lock` after changing a requirement
+
+---
+error: no version of your dependencies satisfies the requirements
+  cause: Because your requirements need `shared` and
+         `shared` has no available versions, we can conclude
+         that your requirements are unsatisfiable.
+  help: `shared`: the repository has no tags and no default
+        branch commit
+  help: run `ks lock` after changing a requirement

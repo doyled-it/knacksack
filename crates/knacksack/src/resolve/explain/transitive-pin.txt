@@ -1,0 +1,25 @@
+error: no version of your dependencies satisfies the requirements
+  cause: Because `left 1.0.0` depends on `shared tag 1.0.0` and `left` has no versions other than
+         `1.0.0`, we can conclude that `left` depends on `shared 1.0.0`.
+  cause: And because `right 1.0.0` depends on `shared >=2.0.0, <3.0.0` and `right` has no versions
+         other than `1.0.0`, we can conclude that `left` and `right` cannot be used together.
+  cause: And because your requirements need `left` and `right`, we can conclude that your
+         requirements are unsatisfiable.
+  help: the `tag 1.0.0` pin for `shared` selects `1.0.0`, which conflicts with requirement `^2`
+  help: run `ks lock` after changing a requirement
+
+---
+error: no version of your dependencies satisfies the requirements
+  cause: Because `left 1.0.0` depends on `shared tag 1.0.0`
+         and `left` has no versions other than `1.0.0`, we
+         can conclude that `left` depends on `shared 1.0.0`.
+  cause: And because `right 1.0.0` depends on `shared
+         >=2.0.0, <3.0.0` and `right` has no versions other
+         than `1.0.0`, we can conclude that `left` and
+         `right` cannot be used together.
+  cause: And because your requirements need `left` and
+         `right`, we can conclude that your requirements are
+         unsatisfiable.
+  help: the `tag 1.0.0` pin for `shared` selects `1.0.0`,
+        which conflicts with requirement `^2`
+  help: run `ks lock` after changing a requirement

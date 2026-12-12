@@ -1,0 +1,21 @@
+error: no version of your dependencies satisfies the requirements
+  cause: Because `x 2.0.0` depends on `shared >=3.0.0, <4.0.0` and `x` has no versions matching
+         `>=2.0.0, <3.0.0` other than `2.0.0`; available: 1.0.0, 2.0.0, we can conclude that `x
+         >=2.0.0, <3.0.0` depends on `shared >=3.0.0, <4.0.0`.
+  cause: And because your requirements need `shared >=1.0.0, <2.0.0` and `x >=2.0.0, <3.0.0`, we can
+         conclude that your requirements are unsatisfiable.
+  help: try `x 1.0.0` if it supports `shared ^1`
+  help: run `ks lock` after changing a requirement
+
+---
+error: no version of your dependencies satisfies the requirements
+  cause: Because `x 2.0.0` depends on `shared >=3.0.0,
+         <4.0.0` and `x` has no versions matching `>=2.0.0,
+         <3.0.0` other than `2.0.0`; available: 1.0.0,
+         2.0.0, we can conclude that `x >=2.0.0, <3.0.0`
+         depends on `shared >=3.0.0, <4.0.0`.
+  cause: And because your requirements need `shared >=1.0.0,
+         <2.0.0` and `x >=2.0.0, <3.0.0`, we can conclude
+         that your requirements are unsatisfiable.
+  help: try `x 1.0.0` if it supports `shared ^1`
+  help: run `ks lock` after changing a requirement
