@@ -14,6 +14,7 @@ use output::{
     width::{decide_width, wrap_width},
 };
 
+pub mod agents;
 pub mod author;
 mod cli;
 mod commands;
