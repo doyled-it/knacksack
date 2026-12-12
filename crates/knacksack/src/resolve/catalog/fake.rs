@@ -21,6 +21,7 @@ pub(crate) struct FakeCatalog {
     candidates: BTreeMap<SourceId, Candidates>,
     edges: BTreeMap<(Context, CommitId), Vec<Edge>>,
     unavailable: BTreeSet<(SourceId, V)>,
+    permanent: BTreeSet<(SourceId, V)>,
     source_errors: BTreeSet<SourceId>,
     unavailable_commits: BTreeSet<(SourceId, CommitId)>,
     pins: BTreeMap<(SourceId, Pin), CommitId>,
@@ -142,6 +143,13 @@ impl FakeCatalog {
         self
     }
 
+    /// A candidate whose manifest is invalid: the failure is not worth retrying.
+    pub(crate) fn invalid(mut self, src: &SourceRef, version: &str) -> Self {
+        self.permanent
+            .insert((src.id.clone(), V::Tagged(version.parse().unwrap())));
+        self
+    }
+
     pub(crate) fn unavailable_commit(mut self, src: &SourceRef, commit: CommitId) -> Self {
         self.unavailable_commits.insert((src.id.clone(), commit));
         self
@@ -189,11 +197,29 @@ impl Catalog for FakeCatalog {
         candidate: &Candidate,
     ) -> Result<Vec<Edge>, CatalogError> {
         if self
+            .permanent
+            .contains(&(src.id.clone(), candidate.v.clone()))
+        {
+            return Err(CatalogError::Candidate {
+                retryable: false,
+                source: src.id.clone(),
+                message: "manifest unreadable".into(),
+            });
+        }
+        if self
+            .unavailable_commits
+            .contains(&(src.id.clone(), candidate.commit.clone()))
+        {
+            // A commit that cannot be read is a permanent failure.
+            return Err(CatalogError::Candidate {
+                retryable: false,
+                source: src.id.clone(),
+                message: "manifest unreadable".into(),
+            });
+        }
+        if self
             .unavailable
             .contains(&(src.id.clone(), candidate.v.clone()))
-            || self
-                .unavailable_commits
-                .contains(&(src.id.clone(), candidate.commit.clone()))
         {
             return Err(CatalogError::Candidate {
                 retryable: true,

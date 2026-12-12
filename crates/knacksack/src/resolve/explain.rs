@@ -27,9 +27,16 @@ const MAX_FAILURES: usize = 3;
 const MAX_VERSIONS: usize = 5;
 const RETRY_LOCK: &str = "retry `ks lock` when the source is reachable";
 
+/// Explain a failure with the full derivation of the conflict.
 pub fn explain(error: &SolveError) -> Diagnostic {
+    explain_with(error, true)
+}
+
+/// Explain a failure. A name conflict is already summarised by its requirement
+/// chains, so without `verbose` its derivation lines are left out.
+pub fn explain_with(error: &SolveError, verbose: bool) -> Diagnostic {
     match error {
-        SolveError::NoSolution(details) => explain_failure(details),
+        SolveError::NoSolution(details) => explain_failure(details, verbose),
         SolveError::Catalog { error, fetch } => {
             let (source, message) = match error {
                 CatalogError::Source { source, message }
@@ -83,6 +90,20 @@ pub fn explain(error: &SolveError) -> Diagnostic {
         )
         .help("`ks update <name>` requires a clean version")
         .help("remove the dependency or pin another source"),
+        SolveError::RetryableCandidate(skip) => Diagnostic::new(
+            format!(
+                "could not read {} {}",
+                short_source(&skip.source),
+                skip.skipped
+            ),
+            ExitCode::Failure,
+        )
+        .cause(&skip.message)
+        .cause(format!(
+            "selecting {} instead would silently downgrade the package",
+            skip.chosen
+        ))
+        .help(RETRY_LOCK),
         SolveError::SelfDependency { source } => {
             Diagnostic::new("a package depends on itself", ExitCode::Failure).cause(format!(
                 "`{}` declares its own source as a dependency",
@@ -158,7 +179,7 @@ pub fn warning_diagnostic(warning: &Warning) -> Diagnostic {
     }
 }
 
-fn explain_failure(details: &NoSolution) -> Diagnostic {
+fn explain_failure(details: &NoSolution, verbose: bool) -> Diagnostic {
     let mut diagnostic = Diagnostic::new(
         "no version of your dependencies satisfies the requirements",
         ExitCode::Failure,
@@ -273,6 +294,7 @@ fn explain_failure(details: &NoSolution) -> Diagnostic {
         }
     }
 
+    let summarised = name_conflicts.values().any(|sources| sources.len() > 1);
     for (name, sources) in name_conflicts
         .into_iter()
         .filter(|(_, sources)| sources.len() > 1)
@@ -306,14 +328,17 @@ fn explain_failure(details: &NoSolution) -> Diagnostic {
         hints.extend(formatter.pin_hints(source, edges));
     }
 
-    let report = DefaultStringReporter::report_with_formatter(&details.tree, &formatter);
-    for line in report.lines().filter(|line| !line.is_empty()) {
-        diagnostic = diagnostic.cause(line);
+    let show_derivation = verbose || !summarised;
+    if show_derivation {
+        let report = DefaultStringReporter::report_with_formatter(&details.tree, &formatter);
+        for line in report.lines().filter(|line| !line.is_empty()) {
+            diagnostic = diagnostic.cause(line);
+        }
     }
     for conflict in pin_conflicts {
         diagnostic = diagnostic.cause(conflict);
     }
-    if matches!(details.tree, DerivationTree::External(_)) {
+    if show_derivation && matches!(details.tree, DerivationTree::External(_)) {
         diagnostic = diagnostic.cause(format!("We can conclude that {UNSATISFIABLE}."));
     }
     for (source, failures) in unavailable {
@@ -329,6 +354,9 @@ fn explain_failure(details: &NoSolution) -> Diagnostic {
         if seen_hints.insert(hint.clone()) {
             diagnostic = diagnostic.help(hint);
         }
+    }
+    if !show_derivation {
+        diagnostic = diagnostic.help("re-run with `-v` to see the full derivation");
     }
     diagnostic.help("run `ks lock` after changing a requirement")
 }
@@ -650,6 +678,13 @@ impl Formatter<'_> {
                 let name = self.source_name(source);
                 let suffix = self.source_suffix(source);
                 match range.as_singleton() {
+                    Some(V::Fixed(commit)) if commit.is_path_placeholder() => {
+                        let location = source.as_str().strip_prefix("path+");
+                        return format!(
+                            "`{name}` (path {})",
+                            location.unwrap_or(&short_source(source))
+                        );
+                    }
                     Some(V::Fixed(commit)) => {
                         return format!("`{name}`{suffix} at commit `{}`", short_commit(commit));
                     }
@@ -787,7 +822,31 @@ impl Formatter<'_> {
         )
     }
 
+    /// A package with exactly one candidate has "no other versions" by
+    /// definition, so that clause tells the reader nothing.
+    fn single_candidate(&self, fact: &Fact) -> bool {
+        let External::NoVersions(Pkg::Source(source), versions) = fact else {
+            return false;
+        };
+        let Some(info) = self.details.facts.sources.get(source) else {
+            return false;
+        };
+        match versions.complement().as_singleton() {
+            Some(V::Fixed(_)) => info.tagged.is_empty(),
+            Some(V::Tagged(_)) => info.tagged.len() == 1,
+            None => false,
+        }
+    }
+
     fn external_pair(&self, prefix: &str, first: &Fact, second: &Fact, terms: &Terms) -> String {
+        if self.single_candidate(first) != self.single_candidate(second) {
+            let kept = if self.single_candidate(first) {
+                second
+            } else {
+                first
+            };
+            return self.conclude(&format!("{prefix} {}", self.format_external(kept)), terms);
+        }
         if let (
             External::FromDependencyOf(Pkg::Root, _, first, a),
             External::FromDependencyOf(Pkg::Root, _, second, b),
@@ -1001,6 +1060,9 @@ impl ReportFormatter<Pkg, Set, Reason> for Formatter<'_> {
         fact: &Fact,
         terms: &Terms,
     ) -> String {
+        if self.single_candidate(fact) {
+            return self.conclude(&format!("Because {}", self.reference(id, inference)), terms);
+        }
         self.conclude(
             &format!(
                 "Because {} and {}",
@@ -1012,6 +1074,9 @@ impl ReportFormatter<Pkg, Set, Reason> for Formatter<'_> {
     }
 
     fn and_explain_external(&self, fact: &Fact, terms: &Terms) -> String {
+        if self.single_candidate(fact) {
+            return self.conclude("And so", terms);
+        }
         self.conclude(
             &format!("And because {}", self.format_external(fact)),
             terms,

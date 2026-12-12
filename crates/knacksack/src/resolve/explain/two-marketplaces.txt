@@ -3,12 +3,10 @@ error: no version of your dependencies satisfies the requirements
          `leaf` (example.org/one/leaf)
   cause: your requirements need `shared-first` and `shared-second` (example.org/shared), which needs
          `leaf` (example.org/two/leaf)
-  cause: Because `shared-first 1.0.0` depends on `leaf` from example.org/one/leaf and `shared-first`
-         has no versions other than `1.0.0`, we can conclude that `shared-first` depends on `leaf`
-         from example.org/one/leaf.
-  cause: And because `shared-first 1.0.0` depends on `leaf` from example.org/two/leaf and
-         `shared-first` has no versions other than `1.0.0`, we can conclude that `shared-first`
-         cannot be used.
+  cause: Because `shared-first 1.0.0` depends on `leaf` from example.org/one/leaf, we can conclude
+         that `shared-first` depends on `leaf` from example.org/one/leaf.
+  cause: And because `shared-first 1.0.0` depends on `leaf` from example.org/two/leaf, we can
+         conclude that `shared-first` cannot be used.
   cause: And because your requirements need `shared-first`, we can conclude that your requirements
          are unsatisfiable.
   help: change the dependent that asks for the other source for `leaf` or require the same source
@@ -24,13 +22,11 @@ error: no version of your dependencies satisfies the requirements
          `shared-second` (example.org/shared), which needs
          `leaf` (example.org/two/leaf)
   cause: Because `shared-first 1.0.0` depends on `leaf` from
-         example.org/one/leaf and `shared-first` has no
-         versions other than `1.0.0`, we can conclude that
+         example.org/one/leaf, we can conclude that
          `shared-first` depends on `leaf` from
          example.org/one/leaf.
   cause: And because `shared-first 1.0.0` depends on `leaf`
-         from example.org/two/leaf and `shared-first` has no
-         versions other than `1.0.0`, we can conclude that
+         from example.org/two/leaf, we can conclude that
          `shared-first` cannot be used.
   cause: And because your requirements need `shared-first`,
          we can conclude that your requirements are

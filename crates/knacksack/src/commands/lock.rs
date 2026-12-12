@@ -101,7 +101,8 @@ fn resolve(globals: &Globals) -> Result<(LockOutput, Option<Lock>, ScopePaths), 
         &cache,
         &store,
         &fetch,
-    )?;
+    )
+    .map_err(|error| error.diagnostic(globals.verbose > 0))?;
     Ok((output, existing, paths))
 }
 

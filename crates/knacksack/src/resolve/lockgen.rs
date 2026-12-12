@@ -14,7 +14,7 @@ use std::{
 use super::{
     composite::CompositeCatalog,
     directory::StaticDirectory,
-    explain::explain,
+    explain::{explain, explain_with},
     git_catalog::GitCatalog,
     path_catalog::PathCatalog,
     registry::RegistryProvider,
@@ -85,6 +85,17 @@ impl fmt::Debug for LockError {
                 .debug_tuple("Mismatch")
                 .field(&diagnostic.headline)
                 .finish(),
+        }
+    }
+}
+
+impl LockError {
+    /// Render the failure. Without `verbose`, a name conflict shows its
+    /// requirement chains and leaves out the solver's derivation.
+    pub fn diagnostic(self, verbose: bool) -> Diagnostic {
+        match self {
+            Self::Solve(error) => explain_with(&error, verbose),
+            other => Diagnostic::from(other),
         }
     }
 }

@@ -359,15 +359,15 @@ fn root_conflicts_explain_the_original_requirements() {
 }
 
 #[test]
-fn newer_unavailable_candidate_warns_only_within_the_final_range() {
+fn newer_invalid_candidate_warns_only_within_the_final_range() {
     let a = src("shared");
     let catalog = FakeCatalog::default()
         .package(
             &a,
             [("1.2.0", vec![]), ("1.3.0", vec![]), ("1.4.0", vec![])],
         )
-        .unavailable(&a, "1.3.0")
-        .unavailable(&a, "1.4.0");
+        .invalid(&a, "1.3.0")
+        .invalid(&a, "1.4.0");
     let result = solve(&catalog, &problem(vec![edge("shared", "^1", &a)])).unwrap();
     assert_eq!(result.chosen[0].candidate.v.to_string(), "1.2.0");
     assert_eq!(result.warnings.len(), 1);
@@ -380,6 +380,44 @@ fn newer_unavailable_candidate_warns_only_within_the_final_range() {
     let result = solve(&catalog, &problem(vec![edge("shared", "<1.3", &a)])).unwrap();
     assert_eq!(result.chosen[0].candidate.v.to_string(), "1.2.0");
     assert_eq!(result.warnings, []);
+}
+
+#[test]
+fn newer_candidate_with_a_transient_failure_fails_resolution() {
+    let a = src("shared");
+    let catalog = FakeCatalog::default()
+        .package(&a, [("1.2.0", vec![]), ("1.3.0", vec![])])
+        .unavailable(&a, "1.3.0");
+    let error = solve(&catalog, &problem(vec![edge("shared", "^1", &a)])).unwrap_err();
+    let SolveError::RetryableCandidate(skip) = &error else {
+        panic!("{error:?}");
+    };
+    assert_eq!(skip.skipped.to_string(), "1.3.0");
+    assert_eq!(skip.chosen.to_string(), "1.2.0");
+    let diagnostic = explain(&error);
+    assert_eq!(diagnostic.code, ExitCode::Failure);
+    assert!(
+        diagnostic.headline.contains("shared 1.3.0"),
+        "{}",
+        diagnostic.headline
+    );
+    assert!(
+        diagnostic
+            .causes
+            .iter()
+            .any(|c| c.contains("manifest unreadable")),
+        "{}",
+        diagnostic.headline
+    );
+    assert!(
+        diagnostic.help.iter().any(|h| h.contains("ks lock")),
+        "{}",
+        diagnostic.headline
+    );
+    golden!("retryable-skip", &diagnostic);
+    // A range that excludes the failing version is unaffected.
+    let ok = solve(&catalog, &problem(vec![edge("shared", "<1.3", &a)])).unwrap();
+    assert_eq!(ok.chosen[0].candidate.v.to_string(), "1.2.0");
 }
 
 #[test]

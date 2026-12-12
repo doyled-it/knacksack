@@ -1,0 +1,11 @@
+error: could not read example.org/shared 1.3.0
+  cause: manifest unreadable
+  cause: selecting 1.2.0 instead would silently downgrade the package
+  help: retry `ks lock` when the source is reachable
+
+---
+error: could not read example.org/shared 1.3.0
+  cause: manifest unreadable
+  cause: selecting 1.2.0 instead would silently downgrade
+         the package
+  help: retry `ks lock` when the source is reachable

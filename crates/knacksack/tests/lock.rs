@@ -383,3 +383,56 @@ fn refuses_a_path_that_escapes_the_project() {
         ));
     assert!(!project.root.join("ks.lock").exists());
 }
+
+fn conflicting_path_project() -> Project {
+    let project = Project::new();
+    project.write(
+        "ks.toml",
+        "[dependencies]\na = { path = 'a' }\nb = { path = 'b' }\n",
+    );
+    for package in ["a", "b"] {
+        project.write(
+            &format!("{package}/ks.toml"),
+            "[dependencies]\nx = { path = 'x' }\n",
+        );
+        project.write(&format!("{package}/x/plugin.json"), "{\"name\":\"x\"}\n");
+    }
+    project
+}
+
+#[test]
+fn a_same_name_conflict_between_path_packages_is_summarised() {
+    let project = conflicting_path_project();
+    let output = project.command().assert().failure().code(1);
+    let stderr = String::from_utf8(output.get_output().stderr.clone()).unwrap();
+    assert_eq!(
+        stderr.replace("\r\n", "\n"),
+        "error: no version of your dependencies satisfies the requirements\n\
+         \x20 cause: your requirements need `a`, which needs `x` (a/x)\n\
+         \x20 cause: your requirements need `b`, which needs `x` (b/x)\n\
+         \x20 help: change the dependent that asks for the other source for `x` or require the same source from\n\
+         \x20       both; there is no override table\n\
+         \x20 help: re-run with `-v` to see the full derivation\n\
+         \x20 help: run `ks lock` after changing a requirement\n"
+    );
+}
+
+#[test]
+fn verbose_path_conflicts_show_the_derivation_without_placeholder_commits() {
+    let project = conflicting_path_project();
+    let output = project.command().arg("-v").assert().failure().code(1);
+    let stderr = String::from_utf8(output.get_output().stderr.clone()).unwrap();
+    let stderr = stderr.replace("\r\n", "\n");
+    assert!(!stderr.contains("0000000"), "{stderr}");
+    assert!(!stderr.contains("commit"), "{stderr}");
+    assert!(!stderr.contains("no versions other than"), "{stderr}");
+    assert!(
+        stderr.contains("Because `a` (path a) depends on `x` from a/x, we can conclude"),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains("And because `b` (path b) depends on `x` from b/x"),
+        "{stderr}"
+    );
+    assert!(!stderr.contains("re-run with `-v`"), "{stderr}");
+}

@@ -125,10 +125,10 @@ fn retries_an_unavailable_candidate_and_explains_exhaustion() {
     let a = src("a");
     let catalog = FakeCatalog::default()
         .package(&a, [("1.0.0", vec![]), ("2.0.0", vec![])])
-        .unavailable(&a, "2.0.0");
+        .invalid(&a, "2.0.0");
     tagged(&run(&catalog, [edge("a", "*", &a)]), &a, "1.0.0");
     let Err(SolveError::NoSolution(no_solution)) = solve(
-        &catalog.unavailable(&a, "1.0.0"),
+        &catalog.invalid(&a, "1.0.0"),
         &problem([edge("a", "*", &a)]),
     ) else {
         panic!("expected an explanation tree");

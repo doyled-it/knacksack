@@ -18,8 +18,8 @@ use super::{
     catalog::{Catalog, CatalogError},
     model::{Candidate, Candidates, Edge, Origin, Pin, SourceRef},
     solve::{
-        Chosen, EdgeFact, Facts, LockedChoice, NoSolution, PinFact, Problem, RequestedBy, Solution,
-        SolveError, SourceFacts, Warning,
+        Chosen, EdgeFact, Facts, LockedChoice, NoSolution, PinFact, Problem, RequestedBy,
+        RetryableSkip, Solution, SolveError, SourceFacts, Warning,
     },
     version::{CommitId, Set, V, range_for_candidates, singleton},
 };
@@ -320,10 +320,10 @@ impl<'a> Provider<'a> {
                 },
             }
         };
-        Ok(self.solution(selected))
+        self.solution(selected)
     }
 
-    fn solution(self, selected: SelectedDependencies<Self>) -> Solution {
+    fn solution(self, selected: SelectedDependencies<Self>) -> Result<Solution, SolveError> {
         let state = self.state.into_inner();
         let mut contexts = BTreeMap::<SourceId, Vec<Context>>::new();
         let mut chosen = BTreeMap::new();
@@ -429,6 +429,23 @@ impl<'a> Provider<'a> {
                     moved.insert(tag.clone(), now.clone());
                 }
             } else if let Some(warning) = skipped_warning(&state, &id, data, version, &edges) {
+                if let Warning::CandidateSkipped {
+                    source,
+                    skipped,
+                    chosen,
+                    message,
+                    commit,
+                    retryable: true,
+                } = warning
+                {
+                    return Err(SolveError::RetryableCandidate(Box::new(RetryableSkip {
+                        source,
+                        skipped,
+                        chosen,
+                        message,
+                        commit,
+                    })));
+                }
                 warnings.push(warning);
             }
             for (_, edge) in &edges {
@@ -467,7 +484,7 @@ impl<'a> Provider<'a> {
                 .collect();
             requesters.insert(id, (source, required_by));
         }
-        Solution {
+        Ok(Solution {
             chosen: chosen
                 .into_iter()
                 .map(|(id, (candidate, edges))| {
@@ -484,7 +501,7 @@ impl<'a> Provider<'a> {
                 .collect(),
             root_edges: self.roots,
             warnings,
-        }
+        })
     }
 
     fn constraints(

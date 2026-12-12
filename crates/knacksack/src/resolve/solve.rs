@@ -34,6 +34,16 @@ impl fmt::Display for Pkg {
     }
 }
 
+/// A newer candidate failed in a way worth retrying, so the older choice is refused.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct RetryableSkip {
+    pub source: SourceId,
+    pub skipped: V,
+    pub chosen: V,
+    pub message: String,
+    pub commit: CommitId,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Reason {
     Unavailable {
@@ -232,6 +242,9 @@ pub enum SolveError {
         source: SourceId,
         version: Version,
     },
+    /// A newer version failed with a transient error, so choosing the older
+    /// one would let a flaky or hostile network downgrade a package.
+    RetryableCandidate(Box<RetryableSkip>),
     SelfDependency {
         source: SourceId,
     },
@@ -255,6 +268,13 @@ impl fmt::Debug for SolveError {
                 .field("source", source)
                 .field("version", version)
                 .finish(),
+            Self::RetryableCandidate(skip) => f
+                .debug_struct("RetryableCandidate")
+                .field("source", &skip.source)
+                .field("skipped", &skip.skipped)
+                .field("chosen", &skip.chosen)
+                .field("message", &skip.message)
+                .finish(),
             Self::SelfDependency { source } => f
                 .debug_struct("SelfDependency")
                 .field("source", source)
@@ -276,6 +296,11 @@ impl fmt::Display for SolveError {
             Self::LockedMalware { source, version } => {
                 write!(f, "{source} {version} is marked as malware in your lock")
             }
+            Self::RetryableCandidate(skip) => write!(
+                f,
+                "{} {} could not be read: {}",
+                skip.source, skip.skipped, skip.message
+            ),
             Self::SelfDependency { source } => write!(f, "{source} depends on itself"),
         }
     }

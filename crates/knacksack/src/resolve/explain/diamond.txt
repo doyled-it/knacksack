@@ -1,9 +1,8 @@
 error: no version of your dependencies satisfies the requirements
-  cause: Because `report 1.0.0` depends on `shared >=1.0.0, <2.0.0` and `report` has no versions
-         other than `1.0.0`, we can conclude that `report` depends on `shared >=1.0.0, <2.0.0`.
-  cause: And because `roadmap 1.0.0` depends on `shared >=2.0.0, <3.0.0` and `roadmap` has no
-         versions other than `1.0.0`, we can conclude that `report` and `roadmap` cannot be used
-         together.
+  cause: Because `report 1.0.0` depends on `shared >=1.0.0, <2.0.0`, we can conclude that `report`
+         depends on `shared >=1.0.0, <2.0.0`.
+  cause: And because `roadmap 1.0.0` depends on `shared >=2.0.0, <3.0.0`, we can conclude that
+         `report` and `roadmap` cannot be used together.
   cause: And because your requirements need `report` and `roadmap`, we can conclude that your
          requirements are unsatisfiable.
   help: run `ks lock` after changing a requirement
@@ -11,13 +10,11 @@ error: no version of your dependencies satisfies the requirements
 ---
 error: no version of your dependencies satisfies the requirements
   cause: Because `report 1.0.0` depends on `shared >=1.0.0,
-         <2.0.0` and `report` has no versions other than
-         `1.0.0`, we can conclude that `report` depends on
+         <2.0.0`, we can conclude that `report` depends on
          `shared >=1.0.0, <2.0.0`.
   cause: And because `roadmap 1.0.0` depends on `shared
-         >=2.0.0, <3.0.0` and `roadmap` has no versions
-         other than `1.0.0`, we can conclude that `report`
-         and `roadmap` cannot be used together.
+         >=2.0.0, <3.0.0`, we can conclude that `report` and
+         `roadmap` cannot be used together.
   cause: And because your requirements need `report` and
          `roadmap`, we can conclude that your requirements
          are unsatisfiable.

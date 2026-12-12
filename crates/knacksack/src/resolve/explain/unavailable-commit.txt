@@ -1,7 +1,7 @@
 error: no version of your dependencies satisfies the requirements
   cause: your requirements need `shared`, but no matching version could be read
   cause: commit `0000000` exists but could not be read: manifest unreadable
-  help: retry `ks lock` when the source is reachable
+  help: fix the package manifest at https://example.org/shared (commit 0000000)
 
 ---
 error: no version of your dependencies satisfies the requirements
@@ -9,4 +9,5 @@ error: no version of your dependencies satisfies the requirements
          version could be read
   cause: commit `0000000` exists but could not be read:
          manifest unreadable
-  help: retry `ks lock` when the source is reachable
+  help: fix the package manifest at
+        https://example.org/shared (commit 0000000)
