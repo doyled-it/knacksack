@@ -134,3 +134,34 @@ jobs:
         run: |
           scripts/test-package.sh
           scripts/test-formula.sh
+
+  flake-loop:
+    name: flake-loop (${{ matrix.runner }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-latest, ubuntu-24.04-arm]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install stable Rust
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Loop the self update tests
+        run: |
+          cargo test --locked --test self_update --no-run 2>&1 | tail -2
+          BIN=$(find target -type f -name 'self_update-*' ! -name '*.d' -perm -u+x | xargs ls -t | head -1)
+          fail=0
+          for i in $(seq 1 100); do
+            "$BIN" > out.txt 2>&1 || { fail=$((fail+1)); grep -E 'FAILED|os error|panicked at' out.txt | head -3; }
+          done
+          for t in 2 16; do
+            for i in $(seq 1 30); do
+              "$BIN" --test-threads "$t" > out.txt 2>&1 || { fail=$((fail+1)); grep -E 'FAILED|os error|panicked at' out.txt | head -3; }
+            done
+          done
+          echo "failures=$fail"
+          test "$fail" -eq 0
