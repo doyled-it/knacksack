@@ -60,3 +60,33 @@ impl FetchUrl {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn retry_command_preserves_transport_and_redacts_userinfo() {
+        for (transport, public) in [
+            (
+                "https://example.org/project.git",
+                "https://example.org/project.git",
+            ),
+            (
+                "ssh://example.org:2222/project.git",
+                "ssh://example.org:2222/project.git",
+            ),
+            (
+                "https://user:secret@example.org/project.git",
+                "https://example.org/project.git",
+            ),
+            ("git@example.org:project.git", "example.org:project.git"),
+        ] {
+            let fetch = FetchUrl::parse(transport).unwrap();
+            assert_eq!(
+                fetch.ls_remote_command().unwrap(),
+                format!("git ls-remote {public}")
+            );
+        }
+    }
+}

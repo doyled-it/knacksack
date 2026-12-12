@@ -700,3 +700,6 @@ impl ReportFormatter<Pkg, Set, Reason> for Formatter<'_> {
         self.external_pair("And because", prior, fact, terms)
     }
 }
+
+#[cfg(test)]
+mod tests;

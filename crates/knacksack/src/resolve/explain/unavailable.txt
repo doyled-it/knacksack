@@ -1,0 +1,8 @@
+error: no version of your dependencies satisfies the requirements
+  cause: Because `shared` has no versions other than `1.2.0` and `shared 1.2.0` (example.org/shared)
+         could not be read, we can conclude that `shared` cannot be used.
+  cause: And because your requirements need `shared`, we can conclude that your requirements are
+         unsatisfiable.
+  help: `shared 1.2.0` (example.org/shared) could not be read: manifest unreadable; no other
+        matching version was left
+  help: run ks lock after changing a requirement
