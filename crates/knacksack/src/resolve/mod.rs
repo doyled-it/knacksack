@@ -1,12 +1,15 @@
 //! Dependency resolution.
 
 pub mod catalog;
+pub mod composite;
 pub mod directory;
 mod explain;
 pub mod git_catalog;
 pub mod model;
+pub mod path_catalog;
 pub mod provider;
 pub mod registry;
+pub mod registry_catalog;
 pub mod solve;
 pub mod version;
 

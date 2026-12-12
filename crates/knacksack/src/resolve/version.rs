@@ -6,11 +6,22 @@ use semver::{Comparator, Op, Prerelease, Version, VersionReq};
 
 use crate::git::Commit;
 
-/// The lowercase Git object ID, independent of any fetch hint.
+/// The lowercase Git object ID, or a placeholder for a local path package.
 #[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct CommitId(String);
 
 impl CommitId {
+    const PATH_PLACEHOLDER: &str = "0000000000000000000000000000000000000000";
+
+    /// Local path packages use a fixed solver version and omit the lock commit.
+    pub fn path_placeholder() -> Self {
+        Self(Self::PATH_PLACEHOLDER.to_owned())
+    }
+
+    pub fn is_path_placeholder(&self) -> bool {
+        self.0 == Self::PATH_PLACEHOLDER
+    }
+
     pub fn as_str(&self) -> &str {
         &self.0
     }

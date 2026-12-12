@@ -32,8 +32,33 @@ impl GitCatalog {
         repo: &CacheRepo,
         commit: &Commit,
     ) -> Discovered<Vec<Edge>> {
+        let mut edges = self.read_file_dependencies(src, None, |file, limit| {
+            read_manifest(src, repo, commit, file, limit)
+        })?;
+
+        if let Some(key) = &src.via_marketplace {
+            let (_, listing) = self.marketplace(key, Some(src))?;
+            for entry in &listing.plugins {
+                if let PluginEntry::Supported(plugin) = entry
+                    && plugin.source == src.id
+                {
+                    for dependency in &plugin.declared_dependencies {
+                        edges.push(self.declared_edge(src, dependency)?);
+                    }
+                }
+            }
+        }
+        Ok(edges)
+    }
+
+    pub(in crate::resolve) fn read_file_dependencies(
+        &self,
+        src: &SourceRef,
+        path_parent: Option<&str>,
+        mut read: impl FnMut(&str, u64) -> Discovered<Option<Vec<u8>>>,
+    ) -> Discovered<Vec<Edge>> {
         let mut edges = Vec::new();
-        if let Some(blob) = read_manifest(src, repo, commit, "ks.toml")? {
+        if let Some(blob) = read("ks.toml", MANIFEST_LIMIT)? {
             let text = std::str::from_utf8(&blob)
                 .map_err(|error| candidate_error(&src.id, format!("ks.toml: {error}")))?;
             let mut document = toml_edit::Document::parse(text)
@@ -53,12 +78,12 @@ impl GitCatalog {
                     },
                     Dependency::Table(spec) => *spec,
                 };
-                edges.push(self.dependency_edge(src, &name, spec)?);
+                edges.push(self.dependency_edge(src, &name, spec, path_parent)?);
             }
         }
 
         for path in PLUGIN_MANIFESTS {
-            if let Some(blob) = read_manifest(src, repo, commit, path)? {
+            if let Some(blob) = read(path, MANIFEST_LIMIT)? {
                 let json = blob.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&blob);
                 if json
                     .iter()
@@ -79,18 +104,6 @@ impl GitCatalog {
             }
         }
 
-        if let Some(key) = &src.via_marketplace {
-            let (_, listing) = self.marketplace(key, Some(src))?;
-            for entry in &listing.plugins {
-                if let PluginEntry::Supported(plugin) = entry
-                    && plugin.source == src.id
-                {
-                    for dependency in &plugin.declared_dependencies {
-                        edges.push(self.declared_edge(src, dependency)?);
-                    }
-                }
-            }
-        }
         Ok(edges)
     }
 
@@ -115,7 +128,7 @@ impl GitCatalog {
                 name
             }
         };
-        self.dependency_edge(src, name, spec)
+        self.dependency_edge(src, name, spec, None)
     }
 
     fn dependency_edge(
@@ -123,14 +136,10 @@ impl GitCatalog {
         src: &SourceRef,
         name: &str,
         spec: DependencySpec,
+        path_parent: Option<&str>,
     ) -> Discovered<Edge> {
         let invalid =
             |message: String| candidate_error(&src.id, format!("dependency {name}: {message}"));
-        if spec.path.is_some() {
-            return Err(invalid(
-                "path dependencies are only allowed in root manifests and path packages".into(),
-            ));
-        }
         let req = spec.version.unwrap_or(VersionReq::STAR);
         let pin = if let Some(rev) = spec.rev {
             let commit = rev
@@ -142,7 +151,28 @@ impl GitCatalog {
                 .map(Pin::Branch)
                 .or_else(|| spec.tag.map(Pin::Tag))
         };
-        let mut edge = if let Some(url) = spec.git {
+        let mut edge = if let Some(path) = spec.path {
+            let parent = path_parent.ok_or_else(|| {
+                invalid(
+                    "path dependencies are only allowed in root manifests and path packages".into(),
+                )
+            })?;
+            let id = SourceId::path(&format!("{parent}/{path}"))
+                .map_err(|error| invalid(error.to_string()))?;
+            Edge {
+                name: name.to_owned(),
+                req,
+                source: SourceRef {
+                    id,
+                    fetch: None,
+                    via_marketplace: None,
+                    registry: None,
+                },
+                pin: None,
+                without: Vec::new(),
+                agents: Vec::new(),
+            }
+        } else if let Some(url) = spec.git {
             let id = SourceId::parse_git(&url, spec.subdir.as_deref())
                 .map_err(|error| invalid(diagnostic_text(&Diagnostic::from(error))))?;
             let fetch = FetchUrl::parse(&url)
@@ -188,14 +218,14 @@ fn read_manifest(
     repo: &CacheRepo,
     commit: &Commit,
     file: &str,
+    limit: u64,
 ) -> Discovered<Option<Vec<u8>>> {
     let path = src
         .id
         .subdir()
         .map_or_else(|| file.to_owned(), |dir| format!("{dir}/{file}"));
-    repo.read_blob(commit, &path, MANIFEST_LIMIT)
-        .map_err(|error| {
-            let detail = diagnostic_text(&Diagnostic::from(error));
-            candidate_error(&src.id, format!("{path}: {detail}"))
-        })
+    repo.read_blob(commit, &path, limit).map_err(|error| {
+        let detail = diagnostic_text(&Diagnostic::from(error));
+        candidate_error(&src.id, format!("{path}: {detail}"))
+    })
 }
