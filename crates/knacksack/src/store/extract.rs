@@ -149,6 +149,13 @@ impl Store {
         if is_tree(target) {
             return Ok(());
         }
+        // Windows renames a directory over a stray file; refuse that everywhere.
+        if fs::symlink_metadata(target).is_ok_and(|meta| !meta.is_dir()) {
+            return Err(self.publish_error(
+                target,
+                "a file or link already exists where the package tree belongs".to_string(),
+            ));
+        }
         set_dir_mode(tree, 0o755)
             .map_err(|error| StoreError::io("set published tree permissions on", tree, error))?;
         #[cfg(windows)]
@@ -159,21 +166,25 @@ impl Store {
             Err(error) => {
                 #[cfg(windows)]
                 windows_kinds::discard(&self.root, target);
-                let cache = self
-                    .root
-                    .parent()
-                    .and_then(Path::parent)
-                    .expect("cache root");
-                Err(StoreError::new(
-                    format!("cannot publish package tree at {}", target.display()),
-                    error.to_string(),
-                    format!(
-                        "check permissions on {} or set KNACKSACK_CACHE_DIR to a writable directory",
-                        cache.display()
-                    ),
-                ))
+                Err(self.publish_error(target, error.to_string()))
             }
         }
+    }
+
+    fn publish_error(&self, target: &Path, cause: String) -> StoreError {
+        let cache = self
+            .root
+            .parent()
+            .and_then(Path::parent)
+            .expect("cache root");
+        StoreError::new(
+            format!("cannot publish package tree at {}", target.display()),
+            cause,
+            format!(
+                "check permissions on {} or set KNACKSACK_CACHE_DIR to a writable directory",
+                cache.display()
+            ),
+        )
     }
 
     /// Remove unlocked temporary entries older than the supplied age.
