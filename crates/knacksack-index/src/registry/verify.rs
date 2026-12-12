@@ -3,10 +3,7 @@ use std::collections::BTreeMap;
 use semver::Version;
 
 use super::{PackageFile, PackageKey, PublishRecord, YankKind, key::registry_source_owner};
-use crate::{
-    checksum::Checksum,
-    lock::{ApprovalKind, LockedPackage},
-};
+use crate::{ApprovalKind, checksum::Checksum, source::SourceId};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Fetched {
@@ -91,15 +88,23 @@ pub fn verify_record(
     }
 }
 
-pub fn compare_with_lock(record: &PublishRecord, locked: &LockedPackage) -> Vec<Disagreement> {
+/// The locked package fields that a registry record must agree with.
+#[derive(Clone, Copy, Debug)]
+pub struct LockedFields<'a> {
+    pub source: &'a SourceId,
+    pub commit: Option<&'a str>,
+    pub checksum: &'a Checksum,
+}
+
+pub fn compare_with_lock(record: &PublishRecord, locked: LockedFields<'_>) -> Vec<Disagreement> {
     let mut disagreements = Vec::new();
-    if record.source != locked.source {
+    if &record.source != locked.source {
         disagreements.push(Disagreement::Source);
     }
-    if locked.commit.as_deref() != Some(record.commit.as_str()) {
+    if locked.commit != Some(record.commit.as_str()) {
         disagreements.push(Disagreement::Commit);
     }
-    if record.checksum != locked.checksum {
+    if &record.checksum != locked.checksum {
         disagreements.push(Disagreement::Checksum);
     }
     disagreements

@@ -4,9 +4,11 @@ mod edit;
 mod schema;
 mod validate;
 
+pub use knacksack_index::Agent;
+
 pub use edit::{EditError, ManifestDoc};
 pub use schema::{
-    Agent, Dependency, DependencySpec, FsPowers, Manifest, Marketplace, MarketplacePlugin,
+    Dependency, DependencySpec, FsPowers, Manifest, Marketplace, MarketplacePlugin,
     MarketplaceRemote, Package, Powers,
 };
 pub(crate) use validate::normalize_plugin_path;

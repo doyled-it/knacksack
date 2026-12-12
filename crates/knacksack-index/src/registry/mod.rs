@@ -10,7 +10,7 @@ mod verify;
 
 pub use hint::ShortNameHint;
 pub use key::PackageKey;
-pub(crate) use key::github_source_owner;
+pub use key::github_source_owner;
 pub use meta::{Meta, Signature, root_digest};
 pub use package::{
     DependencyRecord, ExecutableRecord, PackageFile, PackageIdentity, PublishChecks, PublishRecord,
@@ -18,12 +18,11 @@ pub use package::{
 };
 pub use time::{Timestamp, cooling_elapsed, effective_now};
 pub use verify::{
-    Disagreement, Fetched, Mismatch, compare_with_lock, malware_blocks_locked, verify_record,
+    Disagreement, Fetched, LockedFields, Mismatch, compare_with_lock, malware_blocks_locked,
+    verify_record,
 };
 
 use std::fmt;
-
-use crate::{ExitCode, output::diagnostic::Diagnostic};
 
 const VERSION: u64 = 1;
 
@@ -47,7 +46,8 @@ impl RegistryError {
         }
     }
 
-    fn needs_update(&self) -> bool {
+    /// Whether this error reports an index format newer than the supported version.
+    pub fn needs_update(&self) -> bool {
         match self {
             Self::NewerVersion(_) => true,
             Self::Line { error, .. } => error.needs_update(),
@@ -85,18 +85,6 @@ impl std::error::Error for RegistryError {
 impl From<serde_json::Error> for RegistryError {
     fn from(error: serde_json::Error) -> Self {
         Self::Json(error)
-    }
-}
-
-impl From<RegistryError> for Diagnostic {
-    fn from(error: RegistryError) -> Self {
-        if error.needs_update() {
-            Self::new("unsupported registry format", ExitCode::Failure)
-                .cause(error.to_string())
-                .help("run `ks self update`")
-        } else {
-            Self::new("invalid registry index", ExitCode::Failure).cause(error.to_string())
-        }
     }
 }
 

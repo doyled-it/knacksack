@@ -2,26 +2,11 @@
 
 use std::collections::BTreeSet;
 
+use knacksack_index::ApprovalKind;
 use sha2::{Digest, Sha256};
 
 use super::Lock;
 use crate::{checksum::Checksum, manifest::Powers, source::SourceId};
-
-#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd, serde::Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum ApprovalKind {
-    Hook,
-    Mcp,
-}
-
-impl ApprovalKind {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Hook => "hook",
-            Self::Mcp => "mcp",
-        }
-    }
-}
 
 #[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd, serde::Deserialize)]
 #[serde(deny_unknown_fields)]

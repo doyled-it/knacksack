@@ -2,6 +2,7 @@
 
 use std::{collections::BTreeMap, fmt};
 
+use knacksack_index::Agent;
 use semver::{Version, VersionReq};
 use serde::{Deserialize, Deserializer, de};
 
@@ -89,22 +90,6 @@ impl<'de> Deserialize<'de> for MarketplacePlugin {
             _ => Err(de::Error::custom(
                 "a marketplace plugin entry requires exactly one of `path` and `git`",
             )),
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]
-#[serde(rename_all = "lowercase")]
-pub enum Agent {
-    Claude,
-    Codex,
-}
-
-impl Agent {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Claude => "claude",
-            Self::Codex => "codex",
         }
     }
 }
