@@ -965,15 +965,13 @@ mod contract_tests {
     #[test]
     fn default_marker_reads_do_not_spawn_and_report_drift() {
         let root = tempfile::tempdir().unwrap();
-        let env =
-            AgentEnv::from_process(std::sync::Arc::new(env::FakeRunner::with_handler(|_| {
+        let env = AgentEnv::new(
+            root.path().to_owned(),
+            root.path().join("state"),
+            std::sync::Arc::new(env::FakeRunner::with_handler(|_| {
                 panic!("unexpected command")
-            })))
-            .unwrap();
-        let env = AgentEnv {
-            state_dir: root.path().to_owned(),
-            ..env
-        };
+            })),
+        );
         let scope = ScopeId::global();
         let desired = Desired::new(vec![]).unwrap();
         let adapter = TestAdapter;

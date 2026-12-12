@@ -1,11 +1,14 @@
 //! Environment snapshots and bounded, argument-vector agent commands.
+//!
+//! Unix commands run in their own process group, which is killed on timeout or
+//! early stop. On Windows only the direct child is killed.
 
 use std::ffi::OsString;
 use std::fmt;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::{Arc, mpsc};
+use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -14,12 +17,13 @@ use super::{
     state::{StateEnv, state_dir},
 };
 
-const STREAM_CAP: u64 = 1024 * 1024;
+const STREAM_CAP: usize = 1024 * 1024;
 const POLL: Duration = Duration::from_millis(10);
+const PIPE_GRACE: Duration = Duration::from_secs(2);
 
 /// Agent paths and process runner supplied by the caller.
 pub struct AgentEnv {
-    /// Home directory passed to each agent.
+    /// Absolute home directory, or an empty path when no default needs it.
     pub home: PathBuf,
     /// Knacksack's persistent agent state.
     pub state_dir: PathBuf,
@@ -29,89 +33,185 @@ pub struct AgentEnv {
     pub codex_home: Option<PathBuf>,
     /// Executable search path.
     pub path: Option<OsString>,
+    /// Captured values of the platform's minimal environment variables.
+    pub baseline: Vec<(String, String)>,
     /// Runner used for agent invocations.
     pub runner: Arc<dyn CommandRunner>,
 }
 
 impl AgentEnv {
+    /// Build an explicit environment for a caller-provided home and state directory.
+    pub fn new(home: PathBuf, state_dir: PathBuf, runner: Arc<dyn CommandRunner>) -> Self {
+        Self {
+            home,
+            state_dir,
+            claude_config_dir: None,
+            codex_home: None,
+            path: None,
+            baseline: Vec::new(),
+            runner,
+        }
+    }
+
     /// Snapshot the process environment with a caller-supplied runner.
     pub fn from_process(runner: Arc<dyn CommandRunner>) -> Result<Self, AdapterError> {
-        Self::snapshot(Some(runner))
-    }
-
-    /// Snapshot the process environment and create a real runner from the same values.
-    pub fn from_process_with_real_runner() -> Result<Self, AdapterError> {
-        Self::snapshot(None)
-    }
-
-    fn snapshot(runner: Option<Arc<dyn CommandRunner>>) -> Result<Self, AdapterError> {
-        let home = std::env::home_dir();
+        let read_path = |key| absolute_override(std::env::var_os(key));
+        let home =
+            read_path("HOME").or_else(|| cfg!(windows).then(|| read_path("USERPROFILE")).flatten());
+        let claude_config_dir = read_path("CLAUDE_CONFIG_DIR");
+        let codex_home = read_path("CODEX_HOME");
         let state_dir = state_dir(&StateEnv {
             knacksack_state_dir: std::env::var_os("KNACKSACK_STATE_DIR").map(PathBuf::from),
             home: home.clone(),
-            local_app_data: std::env::var_os("LOCALAPPDATA").map(PathBuf::from),
+            local_app_data: read_path("LOCALAPPDATA"),
             is_windows: cfg!(windows),
             is_macos: cfg!(target_os = "macos"),
         })?;
-        let home = home.ok_or_else(|| {
-            AdapterError::io(Path::new("HOME"), "the home directory is unavailable")
-        })?;
-        let claude_config_dir = std::env::var_os("CLAUDE_CONFIG_DIR").map(PathBuf::from);
-        let codex_home = std::env::var_os("CODEX_HOME").map(PathBuf::from);
-        let path = std::env::var_os("PATH");
-        let runner = runner.unwrap_or_else(|| {
-            let real = RealRunner {
-                home: home.clone(),
-                claude_config_dir: claude_config_dir.clone(),
-                codex_home: codex_home.clone(),
-                path: path.clone(),
-                #[cfg(windows)]
-                pathext: std::env::var_os("PATHEXT").unwrap_or_else(|| WINDOWS_EXTENSIONS.into()),
-            };
-            Arc::new(real)
-        });
+        if home.is_none() && (claude_config_dir.is_none() || codex_home.is_none()) {
+            return Err(AdapterError::io(
+                Path::new("HOME"),
+                "the home directory is unavailable",
+            ));
+        }
+        let baseline = baseline_names(cfg!(windows))
+            .iter()
+            .filter_map(|&name| std::env::var(name).ok().map(|value| (name.into(), value)))
+            .collect();
         Ok(Self {
-            home,
+            home: home.unwrap_or_default(),
             state_dir,
             claude_config_dir,
             codex_home,
-            path,
+            path: std::env::var_os("PATH"),
+            baseline,
             runner,
         })
+    }
+
+    /// Snapshot the process environment for use with the real runner.
+    pub fn from_process_with_real_runner() -> Result<Self, AdapterError> {
+        Self::from_process(Arc::new(RealRunner))
     }
 
     /// Resolve the configuration directory used by Claude Code.
     pub fn claude_dir(&self) -> PathBuf {
         self.claude_config_dir
-            .clone()
+            .as_ref()
+            .filter(|dir| dir.is_absolute())
+            .cloned()
             .unwrap_or_else(|| self.home.join(".claude"))
     }
 
     /// Resolve the configuration directory used by Codex.
     pub fn codex_dir(&self) -> PathBuf {
         self.codex_home
-            .clone()
+            .as_ref()
+            .filter(|dir| dir.is_absolute())
+            .cloned()
             .unwrap_or_else(|| self.home.join(".codex"))
+    }
+
+    /// Prepare an invocation with only the captured agent environment.
+    pub fn spec(&self, program: impl Into<String>, args: Vec<String>) -> CommandSpec {
+        let mut env: Vec<_> = self
+            .baseline
+            .iter()
+            .filter(|(key, _)| baseline_names(cfg!(windows)).contains(&key.as_str()))
+            .cloned()
+            .collect();
+        if self.home.is_absolute() {
+            let home = self.home.to_string_lossy().into_owned();
+            if cfg!(windows) {
+                env.push(("USERPROFILE".into(), home.clone()));
+            }
+            env.push(("HOME".into(), home));
+        }
+        if let Some(path) = &self.path {
+            env.push(("PATH".into(), path.to_string_lossy().into_owned()));
+        }
+        for (key, path) in [
+            ("CLAUDE_CONFIG_DIR", self.claude_config_dir.as_ref()),
+            ("CODEX_HOME", self.codex_home.as_ref()),
+        ] {
+            if let Some(path) = path.filter(|path| path.is_absolute()) {
+                env.push((key.into(), path.to_string_lossy().into_owned()));
+            }
+        }
+        CommandSpec {
+            program: program.into(),
+            args,
+            cwd: None,
+            timeout: Duration::from_secs(30),
+            stdin: None,
+            env,
+            stop_when: None,
+        }
+    }
+}
+
+fn absolute_override(value: Option<OsString>) -> Option<PathBuf> {
+    value.map(PathBuf::from).filter(|path| path.is_absolute())
+}
+
+fn baseline_names(is_windows: bool) -> &'static [&'static str] {
+    if is_windows {
+        &[
+            "SystemRoot",
+            "TEMP",
+            "TMP",
+            "APPDATA",
+            "LOCALAPPDATA",
+            "PATHEXT",
+        ]
+    } else {
+        &["TMPDIR", "LANG", "LC_ALL"]
     }
 }
 
 /// Runs one command using the supplied argv and deadline.
-pub trait CommandRunner {
+pub trait CommandRunner: Send + Sync {
     /// Capture the program's output and exit status.
     fn run(&self, spec: &CommandSpec) -> Result<CommandOutput, RunError>;
 }
 
+/// Predicate checked against stdout after each received chunk.
+pub type StopWhen = Arc<dyn Fn(&str) -> bool + Send + Sync>;
+
 /// One agent invocation.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone)]
 pub struct CommandSpec {
-    /// Executable name or path.
+    /// Executable name or path. A relative path requires an explicit directory component.
     pub program: String,
     /// Arguments in order, one string per argument.
     pub args: Vec<String>,
     /// Optional working directory.
     pub cwd: Option<PathBuf>,
-    /// Maximum duration for the command and output collection.
+    /// Maximum time for the direct child to finish.
     pub timeout: Duration,
+    /// Bytes delivered to stdin, followed by EOF. None connects stdin to null.
+    pub stdin: Option<Vec<u8>>,
+    /// The complete environment passed to the child, with no inherited values.
+    pub env: Vec<(String, String)>,
+    /// When true, kill the child and return captured output with its termination status.
+    pub stop_when: Option<StopWhen>,
+}
+
+impl fmt::Debug for CommandSpec {
+    fn fmt(&self, output: &mut fmt::Formatter<'_>) -> fmt::Result {
+        output
+            .debug_struct("CommandSpec")
+            .field("program", &self.program)
+            .field("args", &self.args)
+            .field("cwd", &self.cwd)
+            .field("timeout", &self.timeout)
+            .field("stdin_bytes", &self.stdin.as_ref().map(Vec::len))
+            .field(
+                "env_keys",
+                &self.env.iter().map(|(name, _)| name).collect::<Vec<_>>(),
+            )
+            .field("stop_when", &self.stop_when.is_some())
+            .finish()
+    }
 }
 
 /// Captured output, including nonzero exit status.
@@ -128,9 +228,9 @@ pub struct CommandOutput {
 /// Failure to run a command or collect its output.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum RunError {
-    /// The executable could not be found.
+    /// The executable or its interpreter could not be found.
     NotFound,
-    /// The deadline elapsed before the command and output collection finished.
+    /// The direct child did not exit before its deadline.
     TimedOut {
         /// Deadline in seconds, rounded up.
         secs: u64,
@@ -160,138 +260,124 @@ impl From<io::Error> for RunError {
     }
 }
 
-/// Launches a child with only the agent-specific environment and null stdin.
-///
-/// On Windows the executable is resolved before spawning. The standard library
-/// dispatches a resolved batch shim using Windows' batch-file argument quoting.
-#[derive(Clone, Debug)]
-pub struct RealRunner {
-    home: PathBuf,
-    claude_config_dir: Option<PathBuf>,
-    codex_home: Option<PathBuf>,
-    path: Option<OsString>,
-    #[cfg(windows)]
-    pathext: OsString,
-}
+/// Launches a child using only the explicit command specification.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct RealRunner;
 
-#[cfg(windows)]
 const WINDOWS_EXTENSIONS: &str = ".COM;.EXE;.BAT;.CMD";
 
-impl RealRunner {
-    /// Copy the explicit environment. Windows uses the default executable extensions
-    /// here. Use the process constructor to honor the process's PATHEXT.
-    pub fn new(env: &AgentEnv) -> Self {
-        Self {
-            home: env.home.clone(),
-            claude_config_dir: env.claude_config_dir.clone(),
-            codex_home: env.codex_home.clone(),
-            path: env.path.clone(),
-            #[cfg(windows)]
-            pathext: WINDOWS_EXTENSIONS.into(),
-        }
-    }
+fn env_value<'a>(spec: &'a CommandSpec, name: &str) -> Option<&'a str> {
+    spec.env.iter().rev().find_map(|(key, value)| {
+        (key == name || (cfg!(windows) && key.eq_ignore_ascii_case(name))).then_some(value.as_str())
+    })
+}
 
-    fn program(&self, spec: &CommandSpec) -> Result<PathBuf, RunError> {
-        let program = Path::new(&spec.program);
-        if program.as_os_str().is_empty() {
-            return Err(RunError::NotFound);
-        }
+fn resolve_program(spec: &CommandSpec) -> Result<PathBuf, RunError> {
+    let program = Path::new(&spec.program);
+    if program.as_os_str().is_empty() {
+        return Err(RunError::NotFound);
+    }
+    let program_paths = if program.file_name() != Some(program.as_os_str()) {
         let cwd = spec.cwd.as_deref().unwrap_or_else(|| Path::new("."));
-        let program_paths = if program.file_name() != Some(program.as_os_str()) {
-            vec![cwd.join(program)]
-        } else {
-            self.path
-                .as_deref()
-                .into_iter()
-                .flat_map(std::env::split_paths)
-                .map(|directory| cwd.join(directory).join(program))
-                .collect()
-        };
-        let mut found_inaccessible = false;
-        for program in program_paths {
-            let program = std::path::absolute(program)?;
-            #[cfg(windows)]
-            let candidates = windows_candidates(program, &self.pathext);
-            #[cfg(not(windows))]
-            let candidates = [program];
-            for candidate in candidates {
-                match candidate.metadata() {
-                    Ok(metadata) if metadata.is_file() => {
-                        #[cfg(unix)]
-                        {
-                            use std::os::unix::fs::PermissionsExt;
-                            if metadata.permissions().mode() & 0o111 == 0 {
-                                found_inaccessible = true;
-                                continue;
-                            }
+        vec![std::path::absolute(cwd.join(program))?]
+    } else {
+        env_value(spec, "PATH")
+            .into_iter()
+            .flat_map(std::env::split_paths)
+            .filter(|directory| directory.is_absolute())
+            .map(|directory| directory.join(program))
+            .collect()
+    };
+    let mut found_inaccessible = false;
+    for program in program_paths {
+        for candidate in program_candidates(program, env_value(spec, "PATHEXT"), cfg!(windows)) {
+            match candidate.metadata() {
+                Ok(metadata) if metadata.is_file() => {
+                    #[cfg(unix)]
+                    {
+                        use std::os::unix::fs::PermissionsExt;
+                        if metadata.permissions().mode() & 0o111 == 0 {
+                            found_inaccessible = true;
+                            continue;
                         }
-                        return Ok(candidate);
                     }
-                    Ok(_) => (),
-                    Err(error) if error.kind() == io::ErrorKind::NotFound => (),
-                    Err(error) if error.kind() == io::ErrorKind::NotADirectory => (),
-                    Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
-                        found_inaccessible = true
-                    }
-                    Err(error) => return Err(error.into()),
+                    return Ok(candidate);
                 }
+                Ok(_) => (),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => (),
+                Err(error) if error.kind() == io::ErrorKind::NotADirectory => (),
+                Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
+                    found_inaccessible = true
+                }
+                Err(error) => return Err(error.into()),
             }
         }
-        if found_inaccessible {
-            Err(RunError::Io(format!("cannot execute {}", spec.program)))
-        } else {
-            Err(RunError::NotFound)
-        }
+    }
+    if found_inaccessible {
+        Err(RunError::Io(format!("cannot execute {}", spec.program)))
+    } else {
+        Err(RunError::NotFound)
     }
 }
 
-#[cfg(windows)]
-fn windows_candidates(program: PathBuf, pathext: &std::ffi::OsStr) -> Vec<PathBuf> {
-    if program.extension().is_some() {
-        vec![program]
-    } else {
-        pathext
-            .to_string_lossy()
-            .split(';')
-            .filter_map(|extension| extension.strip_prefix('.'))
-            .filter(|extension| {
-                !extension.is_empty() && extension.bytes().all(|byte| byte.is_ascii_alphanumeric())
-            })
-            .map(|extension| program.with_extension(extension))
-            .collect()
+fn program_candidates(program: PathBuf, pathext: Option<&str>, is_windows: bool) -> Vec<PathBuf> {
+    if !is_windows || program.extension().is_some() {
+        return vec![program];
     }
+    pathext
+        .filter(|extensions| !extensions.is_empty())
+        .unwrap_or(WINDOWS_EXTENSIONS)
+        .split(';')
+        .filter_map(|extension| extension.strip_prefix('.'))
+        .filter(|extension| {
+            !extension.is_empty() && extension.bytes().all(|byte| byte.is_ascii_alphanumeric())
+        })
+        .map(|extension| program.with_extension(extension))
+        .collect()
+}
+
+fn validate_batch_arguments(
+    program: &Path,
+    args: &[String],
+    is_windows: bool,
+) -> Result<(), RunError> {
+    let is_batch = program
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("cmd") || ext.eq_ignore_ascii_case("bat"));
+    // cmd.exe expands percent expressions even inside quoted batch arguments.
+    if is_windows && is_batch && args.iter().any(|arg| arg.contains('%')) {
+        return Err(RunError::Io(
+            "Windows batch file arguments cannot contain percent signs".into(),
+        ));
+    }
+    Ok(())
 }
 
 impl CommandRunner for RealRunner {
     fn run(&self, spec: &CommandSpec) -> Result<CommandOutput, RunError> {
-        let mut command = Command::new(self.program(spec)?);
+        let program = resolve_program(spec)?;
+        validate_batch_arguments(&program, &spec.args, cfg!(windows))?;
+        let mut command = Command::new(program);
         command
             .args(&spec.args)
             .env_clear()
-            .env("HOME", &self.home)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
+            .envs(spec.env.iter().cloned());
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt;
+            command.process_group(0);
+        }
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
             const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-            command
-                .env("USERPROFILE", &self.home)
-                .creation_flags(CREATE_NO_WINDOW);
-        }
-        if let Some(path) = &self.path {
-            command.env("PATH", path);
-        }
-        if let Some(dir) = &self.claude_config_dir {
-            command.env("CLAUDE_CONFIG_DIR", dir);
-        }
-        if let Some(dir) = &self.codex_home {
-            command.env("CODEX_HOME", dir);
+            command.creation_flags(CREATE_NO_WINDOW);
         }
         if let Some(cwd) = &spec.cwd {
             command.current_dir(cwd);
         }
+        let mut streams = platform::Streams::attach(&mut command, spec)?;
         let start = Instant::now();
         let mut child = command.spawn().map_err(|error| {
             if error.kind() == io::ErrorKind::NotFound {
@@ -300,90 +386,265 @@ impl CommandRunner for RealRunner {
                 error.into()
             }
         })?;
-        let result = capture(&mut child, start, spec.timeout);
+        // Close the parent's copies of the child stream handles.
+        drop(command);
+        let result = capture(&mut child, start, spec, &mut streams);
         if result.is_err() {
-            let _ = child.kill();
-            child.wait()?;
+            terminate(&mut child);
+            let _ = child.wait();
         }
         result
     }
 }
 
-#[derive(Clone, Copy)]
-enum Stream {
-    Stdout,
-    Stderr,
-}
-
 fn capture(
     child: &mut Child,
     start: Instant,
-    timeout: Duration,
+    spec: &CommandSpec,
+    streams: &mut platform::Streams<'_>,
 ) -> Result<CommandOutput, RunError> {
-    let (sender, receiver) = mpsc::channel();
-    let stdout = child.stdout.take().expect("stdout is piped");
-    let stderr = child.stderr.take().expect("stderr is piped");
-    spawn_reader(stdout, Stream::Stdout, sender.clone())?;
-    spawn_reader(stderr, Stream::Stderr, sender)?;
-    let (mut stdout, mut stderr, mut status) = (None, None, None);
-    let mut finished = 0;
+    let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
+    let mut exited = None;
     loop {
-        let remaining = timeout.saturating_sub(start.elapsed());
-        if remaining.is_zero() {
-            return Err(RunError::TimedOut {
-                secs: timeout
-                    .as_secs()
-                    .saturating_add(u64::from(timeout.subsec_nanos() != 0)),
-            });
-        }
-        if status.is_none() {
-            status = child.try_wait()?;
-        }
-        if finished == 2 {
-            if let Some(status) = status {
-                return Ok(CommandOutput {
-                    status: status.code().unwrap_or(-1),
-                    stdout: stdout.unwrap_or_default(),
-                    stderr: stderr.unwrap_or_default(),
+        if exited.is_none() {
+            if let Some(status) = child.try_wait()? {
+                exited = Some((status, Instant::now()));
+            } else if start.elapsed() >= spec.timeout {
+                return Err(RunError::TimedOut {
+                    secs: spec
+                        .timeout
+                        .as_secs()
+                        .saturating_add(u64::from(spec.timeout.subsec_nanos() != 0)),
                 });
             }
-            thread::sleep(remaining.min(POLL));
-            continue;
         }
-        match receiver.recv_timeout(remaining.min(POLL)) {
-            Ok((stream, data)) => {
-                let slot = match stream {
-                    Stream::Stdout => &mut stdout,
-                    Stream::Stderr => &mut stderr,
-                };
-                *slot = Some(data?);
-                finished += 1;
-            }
-            Err(mpsc::RecvTimeoutError::Timeout) => (),
-            Err(mpsc::RecvTimeoutError::Disconnected) => {
-                return Err(RunError::Io(
-                    "output reader stopped before collecting the agent's output".into(),
-                ));
-            }
+        streams.feed_input()?;
+        let stdout_read = read_stream(&mut streams.stdout, &mut stdout)?;
+        let stderr_read = read_stream(&mut streams.stderr, &mut stderr)?;
+        if stdout_read == StreamRead::Chunk
+            && spec
+                .stop_when
+                .as_ref()
+                .is_some_and(|stop| stop(&String::from_utf8_lossy(&stdout)))
+        {
+            terminate(child);
+            return Ok(output(child.wait()?, stdout, stderr));
+        }
+        if let Some((status, when)) = exited
+            && ((stdout_read == StreamRead::Eof && stderr_read == StreamRead::Eof)
+                || when.elapsed() >= PIPE_GRACE)
+        {
+            return Ok(output(status, stdout, stderr));
+        }
+        if stdout_read != StreamRead::Chunk && stderr_read != StreamRead::Chunk {
+            thread::sleep(POLL);
         }
     }
 }
 
-fn spawn_reader(
-    reader: impl Read + Send + 'static,
-    stream: Stream,
-    sender: mpsc::Sender<(Stream, Result<String, RunError>)>,
-) -> io::Result<()> {
-    thread::Builder::new().spawn(move || {
-        let mut bytes = Vec::new();
-        let output = match reader.take(STREAM_CAP + 1).read_to_end(&mut bytes) {
-            Ok(count) if count as u64 > STREAM_CAP => Err(RunError::TooMuchOutput),
-            Ok(_) => Ok(String::from_utf8_lossy(&bytes).into_owned()),
-            Err(error) => Err(error.into()),
-        };
-        let _ = sender.send((stream, output));
-    })?;
-    Ok(())
+fn output(status: std::process::ExitStatus, stdout: Vec<u8>, stderr: Vec<u8>) -> CommandOutput {
+    CommandOutput {
+        status: status.code().unwrap_or(-1),
+        stdout: String::from_utf8_lossy(&stdout).into_owned(),
+        stderr: String::from_utf8_lossy(&stderr).into_owned(),
+    }
+}
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum StreamRead {
+    Chunk,
+    Pending,
+    Eof,
+}
+
+fn read_stream(reader: &mut impl Read, stream: &mut Vec<u8>) -> Result<StreamRead, RunError> {
+    let mut buffer = [0; 8192];
+    match reader.read(&mut buffer) {
+        Ok(0) => Ok(StreamRead::Eof),
+        Ok(count) => {
+            if stream.len() + count > STREAM_CAP {
+                return Err(RunError::TooMuchOutput);
+            }
+            stream.extend_from_slice(&buffer[..count]);
+            Ok(StreamRead::Chunk)
+        }
+        Err(error)
+            if matches!(
+                error.kind(),
+                io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
+            ) =>
+        {
+            Ok(StreamRead::Pending)
+        }
+        Err(error) => Err(error.into()),
+    }
+}
+
+fn terminate(child: &mut Child) {
+    #[cfg(unix)]
+    {
+        // Use the system kill utility to signal the process group without FFI.
+        let _ = Command::new("/bin/kill")
+            .args(["-KILL", "--", &format!("-{}", child.id())])
+            .env_clear()
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+    let _ = child.kill();
+}
+
+#[cfg(unix)]
+mod platform {
+    use std::io::Write;
+    use std::os::fd::OwnedFd;
+    use std::os::unix::net::UnixStream;
+
+    use super::*;
+
+    pub(super) struct Streams<'a> {
+        pub(super) stdout: UnixStream,
+        pub(super) stderr: UnixStream,
+        stdin: Option<(UnixStream, &'a [u8])>,
+    }
+
+    impl<'a> Streams<'a> {
+        pub(super) fn attach(command: &mut Command, spec: &'a CommandSpec) -> io::Result<Self> {
+            let (stdout, child_stdout) = channel()?;
+            let (stderr, child_stderr) = channel()?;
+            command.stdout(child_stdout).stderr(child_stderr);
+            let stdin = if let Some(bytes) = &spec.stdin {
+                let (writer, child_stdin) = channel()?;
+                command.stdin(child_stdin);
+                Some((writer, bytes.as_slice()))
+            } else {
+                command.stdin(Stdio::null());
+                None
+            };
+            Ok(Self {
+                stdout,
+                stderr,
+                stdin,
+            })
+        }
+
+        pub(super) fn feed_input(&mut self) -> io::Result<()> {
+            if let Some((writer, remaining)) = &mut self.stdin {
+                match writer.write(remaining) {
+                    Ok(count) => *remaining = &remaining[count..],
+                    Err(error)
+                        if matches!(
+                            error.kind(),
+                            io::ErrorKind::BrokenPipe | io::ErrorKind::ConnectionReset
+                        ) =>
+                    {
+                        *remaining = &[]
+                    }
+                    Err(error)
+                        if matches!(
+                            error.kind(),
+                            io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
+                        ) => {}
+                    Err(error) => return Err(error),
+                }
+                if remaining.is_empty() {
+                    self.stdin = None;
+                }
+            }
+            Ok(())
+        }
+    }
+
+    // Use nonblocking parent endpoints so neither a stuck descendant nor a full
+    // stdin buffer can leave a reader or writer blocked after the deadline.
+    fn channel() -> io::Result<(UnixStream, Stdio)> {
+        let (parent, child) = UnixStream::pair()?;
+        parent.set_nonblocking(true)?;
+        Ok((parent, Stdio::from(OwnedFd::from(child))))
+    }
+}
+
+#[cfg(windows)]
+mod platform {
+    use std::fs::{self, File};
+    use std::marker::PhantomData;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    use super::*;
+
+    pub(super) struct Streams<'a> {
+        pub(super) stdout: File,
+        pub(super) stderr: File,
+        _scratch: Scratch,
+        _spec: PhantomData<&'a CommandSpec>,
+    }
+
+    impl<'a> Streams<'a> {
+        pub(super) fn attach(command: &mut Command, spec: &'a CommandSpec) -> io::Result<Self> {
+            // Poll regular files on Windows, where a descendant may otherwise
+            // hold an inherited anonymous pipe open after the child is killed.
+            let scratch = Scratch::create(spec)?;
+            let mut redirect = |name, is_stdout| -> io::Result<File> {
+                let path = scratch.0.join(name);
+                let writer = File::create_new(&path)?;
+                if is_stdout {
+                    command.stdout(writer);
+                } else {
+                    command.stderr(writer);
+                }
+                File::open(path)
+            };
+            let stdout = redirect("stdout", true)?;
+            let stderr = redirect("stderr", false)?;
+            if let Some(bytes) = &spec.stdin {
+                let path = scratch.0.join("stdin");
+                fs::write(&path, bytes)?;
+                command.stdin(File::open(path)?);
+            } else {
+                command.stdin(Stdio::null());
+            }
+            Ok(Self {
+                stdout,
+                stderr,
+                _scratch: scratch,
+                _spec: PhantomData,
+            })
+        }
+
+        pub(super) fn feed_input(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    struct Scratch(PathBuf);
+
+    impl Scratch {
+        fn create(spec: &CommandSpec) -> io::Result<Self> {
+            static NEXT: AtomicU64 = AtomicU64::new(0);
+            let base = ["TEMP", "TMP"]
+                .into_iter()
+                .filter_map(|key| env_value(spec, key))
+                .map(PathBuf::from)
+                .find(|path| path.is_absolute())
+                .unwrap_or_else(std::env::temp_dir);
+            loop {
+                let nonce = NEXT.fetch_add(1, Ordering::Relaxed);
+                let path = base.join(format!(".ks-agent-{}-{nonce}", std::process::id()));
+                match fs::create_dir(&path) {
+                    Ok(()) => return Ok(Self(path)),
+                    Err(error) if error.kind() == io::ErrorKind::AlreadyExists => (),
+                    Err(error) => return Err(error),
+                }
+            }
+        }
+    }
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -472,139 +733,4 @@ mod fake {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn command(program: &str, args: &[&str]) -> CommandSpec {
-        CommandSpec {
-            program: program.into(),
-            args: args.iter().map(|arg| (*arg).into()).collect(),
-            cwd: None,
-            timeout: Duration::from_secs(10),
-        }
-    }
-
-    fn shell(script: &str) -> CommandSpec {
-        if cfg!(windows) {
-            command("cmd.exe", &["/D", "/C", script])
-        } else {
-            command("/bin/sh", &["-c", script])
-        }
-    }
-
-    fn env(home: &Path) -> AgentEnv {
-        AgentEnv {
-            home: home.to_owned(),
-            state_dir: home.join("state"),
-            claude_config_dir: Some(home.join("custom-claude")),
-            codex_home: None,
-            path: Some(if cfg!(windows) {
-                r"C:\Windows\System32".into()
-            } else {
-                "/bin:/usr/bin".into()
-            }),
-            runner: Arc::new(FakeRunner::new()),
-        }
-    }
-
-    #[test]
-    fn fake_matches_argv_and_records_each_call() {
-        let fake = FakeRunner::new();
-        let spec = command("codex", &["--version"]);
-        let output = CommandOutput {
-            status: 0,
-            stdout: "codex-cli 0.170.0".into(),
-            stderr: String::new(),
-        };
-        fake.push("codex", &["--version"], Ok(output.clone()));
-        assert_eq!(fake.run(&spec), Ok(output));
-        assert_eq!(fake.calls(), vec![spec.clone()]);
-        assert_eq!(
-            FakeRunner::with_handler(|_| Err(RunError::NotFound)).run(&spec),
-            Err(RunError::NotFound)
-        );
-    }
-
-    #[test]
-    fn runner_returns_status_and_clears_parent_environment() {
-        const CANARY: &str = "KNACKSACK_RUNNER_TEST_CANARY";
-        if std::env::var_os(CANARY).is_none() {
-            let output = Command::new(std::env::current_exe().unwrap())
-                .args([
-                    "--exact",
-                    "agents::env::tests::runner_returns_status_and_clears_parent_environment",
-                ])
-                .env(CANARY, "present")
-                .output()
-                .unwrap();
-            assert!(
-                output.status.success(),
-                "{}\n{}",
-                String::from_utf8_lossy(&output.stdout),
-                String::from_utf8_lossy(&output.stderr),
-            );
-            return;
-        }
-        let scratch = tempfile::tempdir().unwrap();
-        let env = env(scratch.path());
-        assert_eq!(env.claude_dir(), scratch.path().join("custom-claude"));
-        assert_eq!(env.codex_dir(), scratch.path().join(".codex"));
-        let runner = RealRunner::new(&env);
-        let script = if cfg!(windows) {
-            "if defined KNACKSACK_RUNNER_TEST_CANARY exit /b 99 & echo hello & exit /b 7"
-        } else {
-            r#"test -z "$KNACKSACK_RUNNER_TEST_CANARY" || exit 99; printf hello; exit 7"#
-        };
-        let output = runner.run(&shell(script)).unwrap();
-        assert_eq!(output.status, 7);
-        assert_eq!(output.stdout.trim(), "hello");
-        let success = if cfg!(windows) {
-            "echo success"
-        } else {
-            "printf success"
-        };
-        let output = runner.run(&shell(success)).unwrap();
-        assert_eq!(output.status, 0);
-        assert_eq!(output.stdout.trim(), "success");
-        assert_eq!(
-            runner.run(&command("ks-missing-command", &[])),
-            Err(RunError::NotFound)
-        );
-    }
-
-    #[test]
-    fn runner_reaps_a_timed_out_child() {
-        let scratch = tempfile::tempdir().unwrap();
-        let runner = RealRunner::new(&env(scratch.path()));
-        let script = if cfg!(windows) {
-            "ping -n 20 127.0.0.1 >nul"
-        } else {
-            "exec /bin/sleep 20"
-        };
-        let mut spec = shell(script);
-        spec.timeout = Duration::from_millis(150);
-        let start = Instant::now();
-        assert!(matches!(runner.run(&spec), Err(RunError::TimedOut { .. })));
-        assert!(start.elapsed() < Duration::from_secs(5));
-    }
-
-    #[test]
-    fn runner_caps_both_streams() {
-        let scratch = tempfile::tempdir().unwrap();
-        let runner = RealRunner::new(&env(scratch.path()));
-        for stderr in [false, true] {
-            let mut script = if cfg!(windows) {
-                format!("for /L %i in (1,1,1400) do @echo {}", "x".repeat(800))
-            } else {
-                "head -c 1048577 /dev/zero".into()
-            };
-            if stderr {
-                if cfg!(windows) {
-                    script = format!("({script})");
-                }
-                script.push_str(" >&2");
-            }
-            assert_eq!(runner.run(&shell(&script)), Err(RunError::TooMuchOutput));
-        }
-    }
-}
+mod tests;
