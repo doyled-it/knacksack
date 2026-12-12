@@ -193,6 +193,8 @@ pub struct Facts {
 pub struct SourceFacts {
     pub tagged: Vec<Version>,
     pub has_default: bool,
+    /// A locked commit that matches no tag is a candidate beside the tags.
+    pub has_fixed: bool,
     pub fetch: Option<FetchUrl>,
     pub pins: Vec<PinFact>,
 }

@@ -833,7 +833,7 @@ impl Formatter<'_> {
         };
         match versions.complement().as_singleton() {
             Some(V::Fixed(_)) => info.tagged.is_empty(),
-            Some(V::Tagged(_)) => info.tagged.len() == 1,
+            Some(V::Tagged(_)) => info.tagged.len() == 1 && !info.has_fixed,
             None => false,
         }
     }

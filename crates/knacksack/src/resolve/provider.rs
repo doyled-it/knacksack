@@ -543,21 +543,23 @@ impl<'a> Provider<'a> {
                             })
                             .collect(),
                         has_default: candidates.default.is_some(),
+                        has_fixed: false,
                         fetch: edge.source.fetch.clone(),
                         pins: Vec::new(),
                     },
                 );
                 let locked = self.problem.locked.0.get(source);
-                state.sources.insert(
-                    source.clone(),
-                    SourceData::new(
-                        edge.source.clone(),
-                        candidates,
-                        locked,
-                        self.problem.upgrade.includes(source),
-                    )
-                    .map_err(ProviderError::Failed)?,
-                );
+                let data = SourceData::new(
+                    edge.source.clone(),
+                    candidates,
+                    locked,
+                    self.problem.upgrade.includes(source),
+                )
+                .map_err(ProviderError::Failed)?;
+                if let Some(info) = state.facts.sources.get_mut(source) {
+                    info.has_fixed = data.versions.keys().any(|v| matches!(v, V::Fixed(_)));
+                }
+                state.sources.insert(source.clone(), data);
             }
             let data = state
                 .sources
@@ -824,7 +826,7 @@ fn skipped_warning(
         .collect();
     // A rejected parent or marketplace context may have tried a higher
     // version that the final set of edges could never have selected.
-    let (skipped, message, commit, retryable) = unavailable
+    let found = unavailable
         .iter()
         .filter_map(|reason| {
             let Reason::Unavailable {
@@ -869,7 +871,14 @@ fn skipped_warning(
                 Some((skipped, message, &candidate.commit, *retryable))
             })
         })
-        .max_by_key(|(skipped, ..)| *skipped)?;
+        .collect::<Vec<_>>();
+    // A transient failure anywhere above the chosen version outranks a
+    // permanent one, so the silent-downgrade check cannot be hidden behind it.
+    let (skipped, message, commit, retryable) = *found
+        .iter()
+        .filter(|candidate| candidate.3)
+        .max_by_key(|candidate| candidate.0)
+        .or_else(|| found.iter().max_by_key(|candidate| candidate.0))?;
     Some(Warning::CandidateSkipped {
         source: id.clone(),
         skipped: skipped.clone(),

@@ -695,3 +695,98 @@ fn duplicate_tagged_versions_are_rejected_in_debug_and_keep_the_first_in_release
     let result = run(&catalog, [edge("a", "*", &a)]);
     assert_eq!(result.chosen[0].candidate.commit, commit(1));
 }
+
+fn lock_one(request: &mut Problem, source: &SourceRef, version: Option<&str>, id: usize) {
+    request.locked.0.insert(
+        source.id.clone(),
+        LockedChoice {
+            version: version.map(|v| v.parse().unwrap()),
+            commit: Some(commit(id)),
+            ..LockedChoice::default()
+        },
+    );
+}
+
+#[test]
+fn a_transient_failure_is_not_hidden_behind_a_permanent_one() {
+    let a = src("a");
+    let catalog = FakeCatalog::default()
+        .package(
+            &a,
+            [("1.0.0", vec![]), ("2.0.0", vec![]), ("3.0.0", vec![])],
+        )
+        .unavailable(&a, "2.0.0")
+        .invalid(&a, "3.0.0");
+    let Err(SolveError::RetryableCandidate(skip)) = solve(&catalog, &problem([edge("a", "*", &a)]))
+    else {
+        panic!("a retryable failure above the chosen version must fail resolution");
+    };
+    assert_eq!(skip.skipped.to_string(), "2.0.0");
+    assert_eq!(skip.chosen.to_string(), "1.0.0");
+}
+
+#[test]
+fn a_permanent_failure_alone_still_skips_with_a_warning() {
+    let a = src("a");
+    let catalog = FakeCatalog::default()
+        .package(&a, [("1.0.0", vec![]), ("2.0.0", vec![])])
+        .invalid(&a, "2.0.0");
+    let result = run(&catalog, [edge("a", "*", &a)]);
+    tagged(&result, &a, "1.0.0");
+    assert!(matches!(
+        result.warnings.as_slice(),
+        [Warning::CandidateSkipped {
+            retryable: false,
+            ..
+        }]
+    ));
+}
+
+#[test]
+fn a_transient_failure_outside_the_requirement_is_not_an_error() {
+    let a = src("a");
+    let catalog = FakeCatalog::default()
+        .package(
+            &a,
+            [("1.0.0", vec![]), ("1.5.0", vec![]), ("2.0.0", vec![])],
+        )
+        .unavailable(&a, "2.0.0");
+    let result = run(&catalog, [edge("a", "^1", &a)]);
+    tagged(&result, &a, "1.5.0");
+    assert_eq!(result.warnings, []);
+}
+
+#[test]
+fn a_kept_lock_ignores_a_newer_transient_failure_but_an_upgrade_does_not() {
+    let a = src("a");
+    let catalog = FakeCatalog::default()
+        .package(&a, [("1.0.0", vec![]), ("2.0.0", vec![])])
+        .unavailable(&a, "2.0.0");
+    let mut request = problem([edge("a", "*", &a)]);
+    lock_one(&mut request, &a, Some("1.0.0"), 1);
+    let kept = solve(&catalog, &request).unwrap();
+    tagged(&kept, &a, "1.0.0");
+    assert_eq!(kept.warnings, []);
+    request.upgrade = Upgrade::All;
+    assert!(matches!(
+        solve(&catalog, &request),
+        Err(SolveError::RetryableCandidate(_))
+    ));
+}
+
+#[test]
+fn a_locked_commit_beside_one_tag_counts_as_a_second_candidate() {
+    let a = src("a");
+    let catalog = FakeCatalog::default().package(&a, [("1.0.0", vec![])]);
+    let mut request = problem([edge("a", "^2", &a)]);
+    lock_one(&mut request, &a, None, 9);
+    let Err(SolveError::NoSolution(details)) = solve(&catalog, &request) else {
+        panic!("^2 has no match");
+    };
+    assert!(details.facts.sources[&a.id].has_fixed);
+    let plain = problem([edge("a", "^2", &a)]);
+    let Err(SolveError::NoSolution(details)) = solve(&catalog, &plain) else {
+        panic!("^2 has no match");
+    };
+    assert!(!details.facts.sources[&a.id].has_fixed);
+}
