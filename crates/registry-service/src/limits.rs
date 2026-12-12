@@ -4,6 +4,7 @@ use crate::{
     state::State,
     traits::{ServiceError, Status},
 };
+use knacksack_index::registry::Timestamp;
 
 const DAY: u64 = 86_400;
 const GLOBAL: &str = "publish:global";
@@ -40,15 +41,66 @@ pub async fn reserve_publish(
     state: &impl State,
     owner: &str,
     established: bool,
+) -> Result<Timestamp, ServiceError> {
+    check_kill_switch(cfg)?;
+    state
+        .reserve_counters(
+            &[
+                (GLOBAL, cfg.global_daily_publishes),
+                (&owner_counter(owner), owner_cap(cfg, established)),
+            ],
+            DAY,
+        )
+        .await
+        .map_err(|index| {
+            if index == 0 {
+                global_limit()
+            } else {
+                owner_limit()
+            }
+        })
+}
+
+pub async fn refund_publish(state: &impl State, owner: &str, reserved_at: Timestamp) {
+    state
+        .refund_counters(&[GLOBAL, &owner_counter(owner)], DAY, reserved_at)
+        .await;
+}
+
+pub async fn check_owner_actions(
+    cfg: &ServiceConfig,
+    state: &impl State,
+    owner: &str,
 ) -> Result<(), ServiceError> {
-    check_publish_limits(cfg, state, owner, established).await?;
-    if state.incr(&owner_counter(owner), DAY).await > owner_cap(cfg, established) {
-        return Err(owner_limit());
-    }
-    if state.incr(GLOBAL, DAY).await > cfg.global_daily_publishes {
-        return Err(global_limit());
+    check_kill_switch(cfg)?;
+    if state.counter(&action_counter(owner), DAY).await >= cfg.owner_actions_per_day {
+        return Err(owner_action_limit());
     }
     Ok(())
+}
+
+pub async fn reserve_owner_action(
+    cfg: &ServiceConfig,
+    state: &impl State,
+    owner: &str,
+) -> Result<(), ServiceError> {
+    state
+        .reserve_counters(&[(&action_counter(owner), cfg.owner_actions_per_day)], DAY)
+        .await
+        .map(|_| ())
+        .map_err(|_| owner_action_limit())
+}
+
+fn action_counter(owner: &str) -> String {
+    format!("action:owner:{owner}")
+}
+
+fn owner_action_limit() -> ServiceError {
+    ServiceError::new(
+        "owner_action_limit",
+        Status::RateLimited,
+        "daily owner yank and unyank limit reached",
+    )
 }
 
 fn owner_counter(owner: &str) -> String {

@@ -38,6 +38,8 @@ struct Github {
     repo: Rc<RefCell<GhRepo>>,
     archive: Rc<RefCell<Vec<u8>>>,
     calls: Rc<Cell<u64>>,
+    comparison: Rc<Cell<CompareStatus>>,
+    repo_error: Rc<Cell<bool>>,
 }
 
 impl Github {
@@ -59,6 +61,13 @@ impl GitHub for Github {
         self.count();
         assert_eq!(repo, "team/repo");
         assert!(token.is_none_or(|value| value == "device-token"));
+        if self.repo_error.get() {
+            return Err(ServiceError::new(
+                "adapter_error",
+                traits::Status::Unavailable,
+                format!("upstream detail about {}", token.unwrap_or_default()),
+            ));
+        }
         Ok(self.repo.borrow().clone())
     }
     async fn user(&self, token: &str) -> Result<GhUser, ServiceError> {
@@ -76,7 +85,7 @@ impl GitHub for Github {
     }
     async fn compare(&self, _: &str, _: &str, _: &str) -> Result<CompareStatus, ServiceError> {
         self.count();
-        Ok(CompareStatus::Behind)
+        Ok(self.comparison.get())
     }
     async fn tarball(&self, _: &str, _: &str, _: usize) -> Result<Vec<u8>, ServiceError> {
         self.count();
@@ -103,6 +112,8 @@ impl Fixture {
             repo: Rc::new(RefCell::new(FakeGitHub::default().repo)),
             archive: Rc::new(RefCell::new(Vec::new())),
             calls: Rc::new(Cell::new(0)),
+            comparison: Rc::new(Cell::new(CompareStatus::Behind)),
+            repo_error: Rc::new(Cell::new(false)),
         };
         let store = MemoryStore::default();
         let (keys, signer, root) = keys_fixture();
@@ -192,7 +203,7 @@ impl Fixture {
             body: body.to_string(),
             signatures: Vec::new(),
         };
-        let message = signed.signed_message();
+        let message = signed.signed_message("production");
         signed.signatures = signers
             .iter()
             .map(|&index| {
@@ -495,7 +506,7 @@ fn redaction_can_edit_text_but_cannot_change_identity() {
                 "redact",
                 "bad",
                 json!({"path":PATH,"replacement":changed_owner}),
-                &[0],
+                &[0, 1],
             )
             .await;
         assert_eq!(status(reply, 403)["error"]["kind"], "invalid_redaction");
@@ -505,7 +516,7 @@ fn redaction_can_edit_text_but_cannot_change_identity() {
                 "redact",
                 "good",
                 json!({"path":PATH,"replacement":cleaned}),
-                &[0],
+                &[0, 1],
             )
             .await,
             200,
@@ -525,10 +536,249 @@ fn applies_the_lower_per_owner_limit_before_github_calls() {
         .await;
         f.manifest("1.0.0", true);
         status(f.publish("v1.0.0", None).await, 202);
+        f.manifest("1.0.1", true);
+        status(f.publish("v1.0.1", None).await, 202);
+    });
+}
+
+#[test]
+fn rejects_replay_before_github_without_spending_publish_quota() {
+    block_on(async {
+        let f = Fixture::new(ServiceConfig {
+            global_daily_publishes: 2,
+            ..Default::default()
+        })
+        .await;
+        let used = f.token("already-used", "v1.0.0", None);
+        status(f.publish("v1.0.0", Some(&used)).await, 201);
         let before = f.github.calls.get();
-        let error = status(f.publish("v1.0.1", None).await, 429);
-        assert_eq!(error["error"]["kind"], "owner_publish_limit");
+        assert_eq!(
+            status(f.publish("v1.0.0", Some(&used)).await, 409)["error"]["kind"],
+            "replayed_jti"
+        );
         assert_eq!(f.github.calls.get(), before);
+        f.manifest("1.0.1", false);
+        status(f.publish("v1.0.1", None).await, 201);
+        let before = f.github.calls.get();
+        assert_eq!(
+            status(f.publish("v1.0.0", Some(&used)).await, 409)["error"]["kind"],
+            "replayed_jti"
+        );
+        assert_eq!(f.github.calls.get(), before);
+    });
+}
+
+#[test]
+fn rejected_publish_refunds_both_daily_counters() {
+    block_on(async {
+        let f = Fixture::new(ServiceConfig {
+            global_daily_publishes: 1,
+            publishes_per_new_owner_per_day: 1,
+            ..Default::default()
+        })
+        .await;
+        status(f.publish("v2.0.0", None).await, 422);
+        status(f.publish("v1.0.0", None).await, 201);
+    });
+}
+
+#[test]
+fn clear_pin_permits_another_oidc_workflow_and_device_does_not_create_a_pin() {
+    block_on(async {
+        let f = Fixture::new(ServiceConfig::default()).await;
+        status(f.publish("v1.0.0", None).await, 201);
+        f.manifest("1.0.1", false);
+        let first = f.token("first", "v1.0.1", None);
+        status(f.publish("v1.0.1", Some(&first)).await, 201);
+        f.manifest("1.0.2", false);
+        let different = f.token(
+            "different",
+            "v1.0.2",
+            Some("Team/Repo/.github/workflows/other.yml@refs/heads/main"),
+        );
+        assert_eq!(
+            status(f.publish("v1.0.2", Some(&different)).await, 403)["error"]["kind"],
+            "workflow_mismatch"
+        );
+        status(
+            f.operator("clear-pin", "clear", json!({"key":PACKAGE}), &[0])
+                .await,
+            200,
+        );
+        status(f.publish("v1.0.2", Some(&different)).await, 201);
+    });
+}
+
+#[test]
+fn transfer_clears_the_old_workflow_pin_and_blocks_a_pending_old_owner() {
+    block_on(async {
+        let f = Fixture::new(ServiceConfig::default()).await;
+        let token = f.token("original", "v1.0.0", None);
+        status(f.publish("v1.0.0", Some(&token)).await, 201);
+        f.manifest("1.0.1", true);
+        let held = status(f.publish("v1.0.1", None).await, 202);
+        status(
+            f.operator(
+                "transfer",
+                "transfer",
+                json!({"key":PACKAGE,"owner_id":44,"repo_id":22,"reason":"owner changed"}),
+                &[0, 1],
+            )
+            .await,
+            200,
+        );
+        f.clock
+            .set(held["release_at"].as_str().unwrap().parse().unwrap());
+        let released = f.service.release_due_holds().await.unwrap();
+        assert_eq!(
+            released[0].1.as_ref().unwrap_err().kind,
+            "package_identity_mismatch"
+        );
+
+        f.github.repo.borrow_mut().owner_id = 44;
+        f.manifest("1.0.2", false);
+        let mut data = claims();
+        let at = f.clock.now().unix_seconds();
+        data["iat"] = json!(at);
+        data["nbf"] = json!(at);
+        data["exp"] = json!(at + 60);
+        data["repository_owner_id"] = json!("44");
+        data["jti"] = json!("new-owner");
+        data["ref"] = json!("refs/tags/v1.0.2");
+        data["job_workflow_ref"] = json!("Team/Repo/.github/workflows/owner.yml@refs/heads/main");
+        status(
+            f.publish("v1.0.2", Some(&token_with("test-key", &data)))
+                .await,
+            201,
+        );
+    });
+}
+
+#[test]
+fn failed_hold_rechecks_ancestry_and_is_dropped_after_seven_days() {
+    block_on(async {
+        let f = Fixture::new(ServiceConfig::default()).await;
+        f.manifest("1.0.0", true);
+        let held = status(f.publish("v1.0.0", None).await, 202);
+        let release: Timestamp = held["release_at"].as_str().unwrap().parse().unwrap();
+        f.clock.set(release);
+        f.github.comparison.set(CompareStatus::Ahead);
+        let failed = f.service.release_due_holds().await.unwrap();
+        assert_eq!(failed[0].1.as_ref().unwrap_err().kind, "commit_unreachable");
+        f.clock
+            .set(release.checked_add_seconds(7 * 86_400).unwrap());
+        let failed = f.service.release_due_holds().await.unwrap();
+        assert_eq!(failed[0].1.as_ref().unwrap_err().kind, "commit_unreachable");
+        assert!(f.service.release_due_holds().await.unwrap().is_empty());
+        assert_eq!(
+            f.service
+                .hold_failure(held["id"].as_str().unwrap())
+                .await
+                .as_deref(),
+            Some("commit_unreachable")
+        );
+    });
+}
+
+#[test]
+fn owner_action_limits_and_kill_switch_precede_github() {
+    block_on(async {
+        let f = Fixture::new(ServiceConfig {
+            kill_switch: true,
+            ..Default::default()
+        })
+        .await;
+        assert_eq!(
+            f.service.release_due_holds().await.unwrap_err().kind,
+            "publish_disabled"
+        );
+        status(
+            f.service
+                .handle(request(
+                    "/v1/yank",
+                    json!({"key":PACKAGE,"version":"1.0.0"}),
+                    None,
+                ))
+                .await,
+            503,
+        );
+        assert_eq!(f.github.calls.get(), 0);
+
+        let f = Fixture::new(ServiceConfig::parse("owner_actions_per_day = 1").unwrap()).await;
+        status(f.publish("v1.0.0", None).await, 201);
+        let action = json!({"key":PACKAGE,"version":"1.0.0"});
+        status(
+            f.service
+                .handle(request("/v1/yank", action.clone(), None))
+                .await,
+            200,
+        );
+        let before = f.github.calls.get();
+        status(
+            f.service.handle(request("/v1/unyank", action, None)).await,
+            429,
+        );
+        assert_eq!(f.github.calls.get(), before);
+    });
+}
+
+#[test]
+fn routes_distinguish_unknown_paths_and_wrong_methods_and_bound_request_bodies() {
+    block_on(async {
+        let f = Fixture::new(ServiceConfig::default()).await;
+        for (method, path, code, kind) in [
+            ("GET", "/unknown", 404, "unknown_endpoint"),
+            (
+                "POST",
+                "/v1/operator/no-such-action",
+                404,
+                "unknown_endpoint",
+            ),
+            ("POST", "/v1/health", 405, "method_not_allowed"),
+            ("GET", "/v1/operator/unfreeze", 405, "method_not_allowed"),
+        ] {
+            let reply = f
+                .service
+                .handle(Request {
+                    method: method.into(),
+                    path: path.into(),
+                    ..Request::default()
+                })
+                .await;
+            assert_eq!(status(reply, code)["error"]["kind"], kind);
+        }
+        let reply = f
+            .service
+            .handle(Request {
+                method: "POST".into(),
+                path: "/v1/publish".into(),
+                body: vec![b'x'; 1024 * 1024 + 1],
+                ..Request::default()
+            })
+            .await;
+        assert_eq!(status(reply, 400)["error"]["kind"], "request_body_limit");
+        assert_eq!(f.github.calls.get(), 0);
+    });
+}
+
+#[test]
+fn refuses_duplicate_auth_headers_and_scrubs_adapter_credentials() {
+    block_on(async {
+        let f = Fixture::new(ServiceConfig::default()).await;
+        let body = json!({"repo":"team/repo","tag":"v1.0.0","commit":COMMIT});
+        let mut duplicate = request("/v1/publish", body.clone(), None);
+        duplicate
+            .headers
+            .insert("x-github-token".into(), "second".into());
+        status(f.service.handle(duplicate).await, 401);
+        assert_eq!(f.github.calls.get(), 0);
+        f.github.repo_error.set(true);
+        let reply = f.service.handle(request("/v1/publish", body, None)).await;
+        assert!(!String::from_utf8_lossy(&reply.body).contains("device-token"));
+        assert_eq!(
+            status(reply, 503)["error"]["message"],
+            "upstream detail about [redacted]"
+        );
     });
 }
 
@@ -546,7 +796,13 @@ fn operator_unfreeze_requires_a_consistent_repaired_store() {
             path: "/v1/health".into(),
             ..Request::default()
         };
-        status(f.service.handle(health()).await, 503);
+        let frozen = status(f.service.handle(health()).await, 503);
+        assert_eq!(frozen["frozen"], true);
+        assert_eq!(frozen["last_consistency"], "inconsistent");
+        assert_eq!(
+            f.service.release_due_holds().await.unwrap_err().kind,
+            "index_frozen"
+        );
         status(
             f.operator("unfreeze", "still-damaged", json!({}), &[0])
                 .await,
@@ -557,7 +813,9 @@ fn operator_unfreeze_requires_a_consistent_repaired_store() {
             f.operator("unfreeze", "repaired", json!({}), &[0]).await,
             200,
         );
-        status(f.service.handle(health()).await, 200);
+        let healthy = status(f.service.handle(health()).await, 200);
+        assert_eq!(healthy["frozen"], false);
+        assert_eq!(healthy["last_consistency"], "consistent");
         let keys = f
             .service
             .handle(Request {

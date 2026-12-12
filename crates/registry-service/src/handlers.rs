@@ -6,15 +6,20 @@ use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 
 use crate::{
-    auth::{Proof, authorize_device, canonical_repo, verify_oidc, workflow_path},
+    auth::{Proof, authorize_device, canonical_repo, peek_jti, verify_oidc, workflow_path},
     config::ServiceConfig,
-    index::{Gate, IndexWriter, authorize_package, index_expiry, unavailable},
-    limits::{check_kill_switch, check_publish_limits, reserve_publish},
+    index::{Gate, IndexWriter, authorize_package, check_reason, index_expiry, unavailable},
+    limits::{
+        check_kill_switch, check_owner_actions, check_publish_limits, refund_publish,
+        reserve_owner_action, reserve_publish,
+    },
     names::check_new_name,
-    operator::{OperatorRequest, authorize_operator},
+    operator::{
+        OperatorRequest, record_operator_nonce, replayed_nonce, supported_action, verify_operator,
+    },
     state::{Hold, State},
     store::Store,
-    traits::{Clock, GitHub, ServiceError, Signer, Status},
+    traits::{Clock, CompareStatus, GhRepo, GitHub, ServiceError, Signer, Status},
     verify::{PublishRequest, PublishState, Verified, finish_publish, load_publish},
 };
 
@@ -62,7 +67,7 @@ impl<S: Store, G: Signer, C: Clock, H: GitHub, P: State> Service<S, G, C, H, P> 
     pub fn new(github: H, writer: IndexWriter<S, G, C>, state: P, cfg: ServiceConfig) -> Self {
         Self {
             github,
-            writer,
+            writer: writer.with_config(&cfg),
             state,
             cfg,
             busy: AtomicBool::new(false),
@@ -91,15 +96,51 @@ impl<S: Store, G: Signer, C: Clock, H: GitHub, P: State> Service<S, G, C, H, P> 
                         message = message.replace(secret, "[redacted]");
                     }
                 }
-                Response::json(
-                    status,
-                    json!({"status":"error","error":{"kind":error.kind,"message":message}}),
-                )
+                let mut body =
+                    json!({"status":"error","error":{"kind":error.kind,"message":message}});
+                if error.kind == "service_busy" {
+                    body["error"]["retry_after_secs"] = json!(1);
+                    let mut response = Response::json(status, body);
+                    response.headers.insert("retry-after".into(), "1".into());
+                    return response;
+                }
+                Response::json(status, body)
             }
         }
     }
 
     async fn dispatch(&self, req: &Request) -> Result<Response, ServiceError> {
+        let operator = req
+            .path
+            .strip_prefix("/v1/operator/")
+            .filter(|action| supported_action(action));
+        let expected_method = match req.path.as_str() {
+            "/v1/health" | "/v1/keys.json" => "GET",
+            "/v1/publish" | "/v1/yank" | "/v1/unyank" => "POST",
+            _ if operator.is_some() => "POST",
+            _ => {
+                return Err(ServiceError::new(
+                    "unknown_endpoint",
+                    Status::NotFound,
+                    "unknown registry endpoint",
+                ));
+            }
+        };
+        if req.method != expected_method {
+            let error = ServiceError::new(
+                "method_not_allowed",
+                Status::MethodNotAllowed,
+                "wrong method for this registry endpoint",
+            );
+            let mut response = Response::json(
+                error.http_status(),
+                json!({"status":"error","error":{"kind":error.kind,"message":error.message}}),
+            );
+            response
+                .headers
+                .insert("allow".into(), expected_method.into());
+            return Ok(response);
+        }
         if req.body.len() > MAX_BODY {
             return Err(ServiceError::new(
                 "request_body_limit",
@@ -107,17 +148,17 @@ impl<S: Store, G: Signer, C: Clock, H: GitHub, P: State> Service<S, G, C, H, P> 
                 "registry request body exceeds one MiB",
             ));
         }
-        match (req.method.as_str(), req.path.as_str()) {
-            ("GET", "/v1/health") => {
-                if self.writer.is_frozen() {
-                    return Err(unavailable(
-                        "index_frozen",
-                        "registry index is frozen for repair",
-                    ));
+        match req.path.as_str() {
+            "/v1/health" => {
+                let frozen = self.writer.is_frozen();
+                let mut body = json!({"status":"ok","frozen":frozen,"last_consistency":self.writer.last_consistency()});
+                if frozen {
+                    body["status"] = json!("error");
+                    body["error"] = json!({"kind":"index_frozen","message":"registry index is frozen for repair"});
                 }
-                Ok(Response::json(200, json!({"status":"ok"})))
+                Ok(Response::json(if frozen { 503 } else { 200 }, body))
             }
-            ("GET", "/v1/keys.json") => {
+            "/v1/keys.json" => {
                 let (bytes, _) =
                     self.writer
                         .store()
@@ -131,18 +172,16 @@ impl<S: Store, G: Signer, C: Clock, H: GitHub, P: State> Service<S, G, C, H, P> 
                         })?;
                 Ok(Response::json_bytes(200, bytes))
             }
-            ("POST", "/v1/publish") => self.publish(req).await,
-            ("POST", "/v1/yank") => self.owner_action(req, false).await,
-            ("POST", "/v1/unyank") => self.owner_action(req, true).await,
-            ("POST", path) if path.starts_with("/v1/operator/") => {
-                self.operator(&path["/v1/operator/".len()..], json_request(&req.body)?)
-                    .await
+            "/v1/publish" => self.publish(req).await,
+            "/v1/yank" => self.owner_action(req, false).await,
+            "/v1/unyank" => self.owner_action(req, true).await,
+            _ => {
+                self.operator(
+                    operator.expect("validated operator route"),
+                    json_request(&req.body)?,
+                )
+                .await
             }
-            _ => Err(ServiceError::new(
-                "unknown_endpoint",
-                Status::BadRequest,
-                "unknown registry endpoint",
-            )),
         }
     }
 
@@ -156,14 +195,11 @@ impl<S: Store, G: Signer, C: Clock, H: GitHub, P: State> Service<S, G, C, H, P> 
         }
         let req: PublishRequest = json_request(&request.body)?;
         let (owner, repo) = canonical_repo(&req.repo).ok_or_else(invalid_repo)?;
-        let established = self
-            .writer
-            .package_keys()
-            .await?
-            .iter()
-            .any(|key| key.owner == owner);
+        let credential = credentials(request)?;
+        self.check_replay_hint(credential).await?;
+        let established = self.established_owner(&owner).await?;
         check_publish_limits(&self.cfg, &self.state, &owner, established).await?;
-        let proof = self.authenticate(request, &repo).await?;
+        let proof = self.authenticate(credential, &repo).await?;
         if proof.owner != owner || proof.repo != repo {
             return Err(ServiceError::new(
                 "publisher_repo_mismatch",
@@ -171,14 +207,46 @@ impl<S: Store, G: Signer, C: Clock, H: GitHub, P: State> Service<S, G, C, H, P> 
                 "publisher proof belongs to a different GitHub repository",
             ));
         }
-        {
+        let reserved_at = {
             let _guard = self.lock()?;
-            reserve_publish(&self.cfg, &self.state, &owner, established).await?;
+            self.check_replay_hint(credential).await?;
+            reserve_publish(
+                &self.cfg,
+                &self.state,
+                &owner,
+                self.established_owner(&owner).await?,
+            )
+            .await?
+        };
+        let result = self.publish_reserved(&req, proof).await;
+        if let Err(error) = &result {
+            // A CAS failure that froze the writer can have left a partial append.
+            if error.kind != "index_cas_conflict" || !self.writer.is_frozen() {
+                refund_publish(&self.state, &owner, reserved_at).await;
+            }
         }
+        result
+    }
+
+    async fn established_owner(&self, owner: &str) -> Result<bool, ServiceError> {
+        Ok(self.state.has_hold_for_owner(owner).await
+            || self
+                .writer
+                .package_keys()
+                .await?
+                .iter()
+                .any(|key| key.owner == owner))
+    }
+
+    async fn publish_reserved(
+        &self,
+        req: &PublishRequest,
+        proof: Proof,
+    ) -> Result<Response, ServiceError> {
         // Fetch once, then use the manifest-derived key to load the exact
         // package history and pin while holding the service mutation gate.
         let loaded = load_publish(
-            &req,
+            req,
             &proof,
             &self.github,
             &self.cfg,
@@ -191,7 +259,7 @@ impl<S: Store, G: Signer, C: Clock, H: GitHub, P: State> Service<S, G, C, H, P> 
         let keys = self.writer.package_keys().await?;
         let pinned = self.state.pinned_workflow(&loaded.key).await;
         let verified = finish_publish(
-            &req,
+            req,
             &proof,
             &self.cfg,
             PublishState {
@@ -206,6 +274,8 @@ impl<S: Store, G: Signer, C: Clock, H: GitHub, P: State> Service<S, G, C, H, P> 
         if verified.hold {
             let release_at = index_expiry(self.writer.now(), self.cfg.hold_hours)?;
             let id = format!("{}@{}", verified.key, verified.record.version);
+            let key = verified.key.clone();
+            let workflow = verified.workflow_to_pin.clone();
             if !self
                 .state
                 .put_hold(Hold {
@@ -220,6 +290,9 @@ impl<S: Store, G: Signer, C: Clock, H: GitHub, P: State> Service<S, G, C, H, P> 
                     "hold_already_exists",
                     "this version is already pending",
                 ));
+            }
+            if let Some(workflow) = workflow {
+                self.state.set_pinned_workflow(&key, Some(&workflow)).await;
             }
             return Ok(Response::json(
                 202,
@@ -238,8 +311,13 @@ impl<S: Store, G: Signer, C: Clock, H: GitHub, P: State> Service<S, G, C, H, P> 
         request: &Request,
         unyank: bool,
     ) -> Result<Response, ServiceError> {
+        check_kill_switch(&self.cfg)?;
         let body: VersionAction = json_request(&request.body)?;
+        check_reason(body.reason.as_deref().unwrap_or_default())?;
         let key = package_key(&body.key)?;
+        let credential = credentials(request)?;
+        self.check_replay_hint(credential).await?;
+        check_owner_actions(&self.cfg, &self.state, &key.owner).await?;
         let file = self
             .writer
             .package(&key)
@@ -249,7 +327,7 @@ impl<S: Store, G: Signer, C: Clock, H: GitHub, P: State> Service<S, G, C, H, P> 
             Some(repo) => canonical_repo(repo).ok_or_else(invalid_repo)?.1,
             None => repo_from_file(&file).ok_or_else(invalid_repo)?,
         };
-        let proof = self.authenticate(request, &repo).await?;
+        let proof = self.authenticate(credential, &repo).await?;
         if proof.repo != repo {
             return Err(ServiceError::new(
                 "publisher_repo_mismatch",
@@ -283,6 +361,8 @@ impl<S: Store, G: Signer, C: Clock, H: GitHub, P: State> Service<S, G, C, H, P> 
                 "a malware yank cannot be reversed",
             ));
         }
+        self.check_replay_hint(credential).await?;
+        reserve_owner_action(&self.cfg, &self.state, &key.owner).await?;
         self.record_replay(&proof).await?;
         if unyank {
             self.writer.unyank(&key, &body.version, &proof).await?;
@@ -300,8 +380,12 @@ impl<S: Store, G: Signer, C: Clock, H: GitHub, P: State> Service<S, G, C, H, P> 
     }
 
     async fn operator(&self, action: &str, req: OperatorRequest) -> Result<Response, ServiceError> {
+        let expiry = verify_operator(&req, action, &self.cfg, self.writer.now())?;
+        if self.state.nonce_seen(&req.nonce).await {
+            return Err(replayed_nonce());
+        }
         let _guard = self.lock()?;
-        authorize_operator(&req, action, &self.cfg, &self.state, self.writer.now()).await?;
+        record_operator_nonce(&self.state, &req.nonce, expiry).await?;
         match action {
             "malware-yank" => {
                 let body: VersionAction = json_request(req.body.as_bytes())?;
@@ -343,6 +427,12 @@ impl<S: Store, G: Signer, C: Clock, H: GitHub, P: State> Service<S, G, C, H, P> 
                     ));
                 }
             }
+            "clear-pin" => {
+                let body: ClearPin = json_request(req.body.as_bytes())?;
+                self.state
+                    .set_pinned_workflow(&package_key(&body.key)?, None)
+                    .await;
+            }
             "unfreeze" => {
                 let _: Empty = json_request(req.body.as_bytes())?;
                 self.writer.unfreeze().await?;
@@ -357,18 +447,32 @@ impl<S: Store, G: Signer, C: Clock, H: GitHub, P: State> Service<S, G, C, H, P> 
         let _guard = self.lock()?;
         self.writer.ensure_writable()?;
         let mut released = Vec::new();
-        for hold in self.state.list_due(self.writer.now()).await {
+        let now = self.writer.now();
+        for hold in self.state.list_due(now).await {
             let result = self.release(&hold).await;
-            if result.is_ok() {
-                self.state.remove_hold(&hold.id).await;
+            match &result {
+                Ok(()) => {
+                    self.state.remove_hold(&hold.id).await;
+                }
+                Err(error)
+                    if now.unix_seconds().abs_diff(hold.release_at.unix_seconds()) / 86_400
+                        >= self.cfg.hold_max_age_days =>
+                {
+                    self.state.discard_hold(&hold.id, error.kind).await;
+                }
+                Err(_) => {}
             }
             released.push((hold.id, result));
         }
         Ok(released)
     }
 
+    pub async fn hold_failure(&self, id: &str) -> Option<String> {
+        self.state.hold_failure(id).await
+    }
+
     async fn release(&self, hold: &Hold) -> Result<(), ServiceError> {
-        self.check_repo_identity(&hold.proof).await?;
+        let repo = self.check_repo_identity(&hold.proof).await?;
         let key = &hold.verified.key;
         if let Some(file) = self.writer.package(key).await? {
             authorize_package(&file, &hold.proof)?;
@@ -377,6 +481,22 @@ impl<S: Store, G: Signer, C: Clock, H: GitHub, P: State> Service<S, G, C, H, P> 
             check_new_name(key, &keys, &self.cfg).map_err(|error| {
                 ServiceError::new("name_unavailable", Status::Conflict, error.to_string())
             })?;
+        }
+        if !matches!(
+            self.github
+                .compare(
+                    &hold.proof.repo,
+                    &repo.default_branch,
+                    &hold.verified.record.commit
+                )
+                .await?,
+            CompareStatus::Identical | CompareStatus::Behind
+        ) {
+            return Err(ServiceError::new(
+                "commit_unreachable",
+                Status::Unprocessable,
+                "held commit must remain reachable from the GitHub default branch",
+            ));
         }
         self.append(&hold.verified, &hold.proof).await
     }
@@ -387,14 +507,11 @@ impl<S: Store, G: Signer, C: Clock, H: GitHub, P: State> Service<S, G, C, H, P> 
         let workflow = proof
             .workflow_path()
             .filter(|_| proof.method == Publisher::Oidc && pinned.is_none());
+        self.writer.publish(verified, proof).await?;
         if let Some(workflow) = workflow {
             self.state.set_pinned_workflow(key, Some(workflow)).await;
         }
-        let result = self.writer.publish(verified, proof).await;
-        if result.is_err() && workflow.is_some() && !self.writer.is_frozen() {
-            self.state.set_pinned_workflow(key, None).await;
-        }
-        result
+        Ok(())
     }
 
     async fn check_workflow(
@@ -417,7 +534,7 @@ impl<S: Store, G: Signer, C: Clock, H: GitHub, P: State> Service<S, G, C, H, P> 
         Ok(pinned)
     }
 
-    async fn check_repo_identity(&self, proof: &Proof) -> Result<(), ServiceError> {
+    async fn check_repo_identity(&self, proof: &Proof) -> Result<GhRepo, ServiceError> {
         let repo = self.github.repo(None, &proof.repo).await?;
         if !repo.owner_login.eq_ignore_ascii_case(&proof.owner)
             || (repo.owner_id, repo.id) != (proof.owner_id, proof.repo_id)
@@ -428,30 +545,30 @@ impl<S: Store, G: Signer, C: Clock, H: GitHub, P: State> Service<S, G, C, H, P> 
                 "current GitHub repository identity differs from the publisher proof",
             ));
         }
+        Ok(repo)
+    }
+
+    async fn check_replay_hint(&self, credential: Credential<'_>) -> Result<(), ServiceError> {
+        if let Credential::Oidc(token) = credential
+            && let Some(jti) = peek_jti(token)
+            && self.state.jti_seen(&jti).await
+        {
+            return Err(replayed_jti());
+        }
         Ok(())
     }
 
-    async fn authenticate(&self, request: &Request, repo: &str) -> Result<Proof, ServiceError> {
-        let bearer = header(request, "authorization")?;
-        let device = header(request, "x-github-token")?;
-        match (bearer, device) {
-            (Some(value), None) => {
-                let token = value
-                    .split_once(' ')
-                    .and_then(|(scheme, token)| {
-                        scheme
-                            .eq_ignore_ascii_case("bearer")
-                            .then_some(token.trim())
-                    })
-                    .filter(|token| !token.is_empty() && token.len() <= 16 * 1024)
-                    .ok_or_else(missing_credentials)?;
+    async fn authenticate(
+        &self,
+        credential: Credential<'_>,
+        repo: &str,
+    ) -> Result<Proof, ServiceError> {
+        match credential {
+            Credential::Oidc(token) => {
                 let keys = self.github.jwks().await?;
                 verify_oidc(token, &keys, &self.cfg, self.writer.now())
             }
-            (None, Some(token)) if !token.is_empty() && token.len() <= 16 * 1024 => {
-                authorize_device(&self.github, token, repo).await
-            }
-            _ => Err(missing_credentials()),
+            Credential::Device(token) => authorize_device(&self.github, token, repo).await,
         }
     }
 
@@ -463,10 +580,7 @@ impl<S: Store, G: Signer, C: Clock, H: GitHub, P: State> Service<S, G, C, H, P> 
                 .zip(proof.expires_at)
                 .ok_or_else(missing_credentials)?;
             if !self.state.record_jti(jti, expiry).await {
-                return Err(conflict(
-                    "replayed_jti",
-                    "GitHub OIDC token was already used or expired",
-                ));
+                return Err(replayed_jti());
             }
         }
         Ok(())
@@ -517,7 +631,37 @@ struct RejectHold {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct ClearPin {
+    key: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Empty {}
+
+#[derive(Clone, Copy)]
+enum Credential<'a> {
+    Oidc(&'a str),
+    Device(&'a str),
+}
+
+fn credentials(request: &Request) -> Result<Credential<'_>, ServiceError> {
+    let valid = |token: &&str| !token.is_empty() && token.len() <= 16 * 1024;
+    match (
+        header(request, "authorization")?,
+        header(request, "x-github-token")?,
+    ) {
+        (Some(value), None) => value
+            .split_once(' ')
+            .filter(|(scheme, _)| scheme.eq_ignore_ascii_case("bearer"))
+            .map(|(_, token)| token.trim())
+            .filter(valid)
+            .map(Credential::Oidc)
+            .ok_or_else(missing_credentials),
+        (None, Some(token)) if valid(&token) => Ok(Credential::Device(token)),
+        _ => Err(missing_credentials()),
+    }
+}
 
 fn header<'a>(request: &'a Request, name: &str) -> Result<Option<&'a str>, ServiceError> {
     let mut values = request
@@ -584,6 +728,13 @@ fn missing_credentials() -> ServiceError {
     )
 }
 
+fn replayed_jti() -> ServiceError {
+    conflict(
+        "replayed_jti",
+        "GitHub OIDC token was already used or expired",
+    )
+}
+
 fn conflict(kind: &'static str, message: &'static str) -> ServiceError {
     ServiceError::new(kind, Status::Conflict, message)
 }
@@ -591,3 +742,6 @@ fn conflict(kind: &'static str, message: &'static str) -> ServiceError {
 fn ok() -> Response {
     Response::json(200, json!({"status":"ok"}))
 }
+
+#[cfg(test)]
+mod tests;

@@ -7,10 +7,12 @@ use serde::Deserialize;
 pub struct ServiceConfig {
     pub oidc_audience: String,
     pub hold_hours: u64,
+    pub hold_max_age_days: u64,
     pub min_account_age_days: u64,
     pub limits: TarballLimits,
     pub publishes_per_owner_per_day: u64,
     pub publishes_per_new_owner_per_day: u64,
+    pub owner_actions_per_day: u64,
     pub global_daily_publishes: u64,
     pub kill_switch: bool,
     pub reserved_names: Vec<String>,
@@ -21,6 +23,9 @@ pub struct ServiceConfig {
     pub meta_ttl_hours: u64,
     pub operator_keys: BTreeMap<String, String>,
     pub transfer_threshold: usize,
+    pub max_package_file_bytes: usize,
+    pub deployment_id: String,
+    pub root_keys: BTreeMap<String, String>,
 }
 
 impl ServiceConfig {
@@ -34,10 +39,12 @@ impl Default for ServiceConfig {
         Self {
             oidc_audience: "knacksack-registry".into(),
             hold_hours: 24,
+            hold_max_age_days: 7,
             min_account_age_days: 14,
             limits: TarballLimits::default(),
             publishes_per_owner_per_day: 20,
             publishes_per_new_owner_per_day: 5,
+            owner_actions_per_day: 50,
             global_daily_publishes: 500,
             kill_switch: false,
             reserved_names: Vec::new(),
@@ -48,6 +55,9 @@ impl Default for ServiceConfig {
             meta_ttl_hours: 48,
             operator_keys: BTreeMap::new(),
             transfer_threshold: 2,
+            max_package_file_bytes: 1024 * 1024,
+            deployment_id: "production".into(),
+            root_keys: BTreeMap::new(),
         }
     }
 }

@@ -1,6 +1,7 @@
 use std::{
+    collections::BTreeMap,
     str,
-    sync::atomic::{AtomicBool, Ordering},
+    sync::atomic::{AtomicBool, AtomicU8, Ordering},
 };
 
 use base64::{Engine, engine::general_purpose::STANDARD};
@@ -15,6 +16,7 @@ use sha2::{Digest, Sha256};
 
 use crate::{
     auth::Proof,
+    config::ServiceConfig,
     store::{Etag, Expect, Store, StoreError},
     traits::{Clock, ServiceError, Signer, Status},
     verify::{Verified, publish_event},
@@ -26,6 +28,9 @@ const KEYS: &str = "v1/keys.json";
 const SNAPSHOT: &str = "v1/snapshot.json";
 const META: &str = "v1/meta.json";
 type Object = (Vec<u8>, Etag);
+const CONSISTENCY_UNCHECKED: u8 = 0;
+const CONSISTENCY_VALID: u8 = 1;
+const CONSISTENCY_INVALID: u8 = 2;
 
 /// The adapter keeps one writer for the index. Public files use conditional
 /// writes, and meta is the last write of every successful update.
@@ -34,8 +39,10 @@ pub struct IndexWriter<S, G, C> {
     signer: G,
     clock: C,
     ttl_hours: u64,
+    max_package_file_bytes: usize,
+    root_keys: BTreeMap<String, String>,
     busy: AtomicBool,
-    checked: AtomicBool,
+    consistency: AtomicU8,
     frozen: AtomicBool,
 }
 
@@ -46,9 +53,33 @@ impl<S: Store, G: Signer, C: Clock> IndexWriter<S, G, C> {
             signer,
             clock,
             ttl_hours,
+            max_package_file_bytes: ServiceConfig::default().max_package_file_bytes,
+            root_keys: BTreeMap::new(),
             busy: AtomicBool::new(false),
-            checked: AtomicBool::new(false),
+            consistency: AtomicU8::new(CONSISTENCY_UNCHECKED),
             frozen: AtomicBool::new(false),
+        }
+    }
+
+    /// Inspect the store on startup. A corrupt store opens frozen for operator repair.
+    pub async fn open(store: S, signer: G, clock: C, cfg: &ServiceConfig) -> Self {
+        let writer = Self::new(store, signer, clock, cfg.meta_ttl_hours).with_config(cfg);
+        let _ = writer.check_consistency().await;
+        writer
+    }
+
+    pub(crate) fn with_config(mut self, cfg: &ServiceConfig) -> Self {
+        self.ttl_hours = cfg.meta_ttl_hours;
+        self.max_package_file_bytes = cfg.max_package_file_bytes;
+        self.root_keys.clone_from(&cfg.root_keys);
+        self
+    }
+
+    pub fn last_consistency(&self) -> &'static str {
+        match self.consistency.load(Ordering::Acquire) {
+            CONSISTENCY_VALID => "consistent",
+            CONSISTENCY_INVALID => "inconsistent",
+            _ => "unchecked",
         }
     }
 
@@ -175,7 +206,7 @@ impl<S: Store, G: Signer, C: Clock> IndexWriter<S, G, C> {
 
     async fn change(&self, key: &PackageKey, event: Event<'_>) -> Result<(), ServiceError> {
         let _guard = self.begin_write()?;
-        if !self.checked.load(Ordering::Acquire) {
+        if self.consistency.load(Ordering::Acquire) == CONSISTENCY_UNCHECKED {
             self.inspect_consistency().await?;
         }
         let head = self.head().await?;
@@ -193,29 +224,24 @@ impl<S: Store, G: Signer, C: Clock> IndexWriter<S, G, C> {
             old.as_ref().map(|object| object.0.as_slice()),
             now,
         )?;
+        if bytes.len() > self.max_package_file_bytes {
+            return Err(ServiceError::new(
+                "package_file_too_large",
+                Status::Unprocessable,
+                "registry package file exceeds its configured byte limit",
+            ));
+        }
+        if is_redaction {
+            check_redaction(
+                &old.as_ref()
+                    .expect("redaction requires an existing package file")
+                    .0,
+                &bytes,
+            )?;
+        }
         let new_file = parse_package(key, &bytes).map_err(|error| {
             ServiceError::new("invalid_package_event", Status::Unprocessable, error)
         })?;
-        if is_redaction {
-            let prior = file
-                .as_ref()
-                .expect("redaction requires an existing package file");
-            if prior.latest_ids() != new_file.latest_ids()
-                || prior.created_at != new_file.created_at
-                || prior.delisted != new_file.delisted
-                || prior.versions.iter().any(|(version, state)| {
-                    state.yank == Some(YankKind::Malware)
-                        && new_file.version(version).and_then(|state| state.yank)
-                            != Some(YankKind::Malware)
-                })
-            {
-                return Err(ServiceError::new(
-                    "invalid_redaction",
-                    Status::Forbidden,
-                    "redaction must preserve registry identity, delisting, and malware yanks",
-                ));
-            }
-        }
 
         let hint_path = format!("{HINTS}{}.json", key.name);
         let old_hint = self.read_indexed(&head.snapshot, &hint_path).await?;
@@ -266,6 +292,8 @@ impl<S: Store, G: Signer, C: Clock> IndexWriter<S, G, C> {
 
     fn freeze(&self) -> ServiceError {
         self.frozen.store(true, Ordering::Release);
+        self.consistency
+            .store(CONSISTENCY_INVALID, Ordering::Release);
         unavailable(
             "index_inconsistent",
             "registry index files disagree with their snapshot",
@@ -333,7 +361,7 @@ impl<S: Store, G: Signer, C: Clock> IndexWriter<S, G, C> {
         if rebuilt != head.snapshot {
             return Err(self.freeze());
         }
-        self.checked.store(true, Ordering::Release);
+        self.consistency.store(CONSISTENCY_VALID, Ordering::Release);
         Ok(())
     }
 
@@ -389,9 +417,37 @@ impl<S: Store, G: Signer, C: Clock> IndexWriter<S, G, C> {
                 )
             })?;
         let key_id = self.signer.key_id();
+        if now >= keys.expires_at {
+            return Err(unavailable(
+                "keys_expired",
+                "the registry key list has expired",
+            ));
+        }
+        if !self.root_keys.is_empty() {
+            let valid = self
+                .root_keys
+                .get(&keys.signature.key_id)
+                .and_then(|key| public_key(key))
+                .zip(
+                    STANDARD
+                        .decode(&keys.signature.value)
+                        .ok()
+                        .and_then(|bytes| EdSignature::from_slice(&bytes).ok()),
+                )
+                .is_some_and(|(root, signature)| {
+                    root.verify_strict(keys.signed_message().as_bytes(), &signature)
+                        .is_ok()
+                });
+            if !valid {
+                return Err(unavailable(
+                    "invalid_keys_signature",
+                    "registry key list is not signed by a configured root key",
+                ));
+            }
+        }
         let public = keys
             .key(key_id)
-            .filter(|_| now < keys.expires_at && keys.key_valid_at(key_id, now))
+            .filter(|_| keys.key_valid_at(key_id, now))
             .and_then(|key| public_key(&key.public))
             .ok_or_else(|| {
                 unavailable(
@@ -607,6 +663,10 @@ impl Event<'_> {
             )
         })?;
         let at = now.to_string();
+        if let Self::Yank(_, reason, _) | Self::Delist(reason) | Self::Transfer(_, _, reason) = self
+        {
+            check_reason(reason)?;
+        }
         let line = match self {
             Self::Publish(..) => unreachable!(),
             Self::Yank(version, reason, proof) => {
@@ -644,6 +704,68 @@ impl Event<'_> {
         };
         append(&mut data, line);
         Ok(data)
+    }
+}
+
+pub(crate) fn check_reason(reason: &str) -> Result<(), ServiceError> {
+    if reason.chars().count() > 500 {
+        return Err(ServiceError::new(
+            "reason_too_long",
+            Status::Unprocessable,
+            "reason must be at most 500 characters",
+        ));
+    }
+    Ok(())
+}
+
+fn check_redaction(old: &[u8], replacement: &[u8]) -> Result<(), ServiceError> {
+    let invalid = || {
+        ServiceError::new(
+            "invalid_redaction",
+            Status::Forbidden,
+            "redaction may only change free text in existing registry events",
+        )
+    };
+    let old = str::from_utf8(old).map_err(|_| invalid())?;
+    let replacement = str::from_utf8(replacement).map_err(|_| invalid())?;
+    let mut old_lines = old.lines();
+    let mut replacement_lines = replacement.lines();
+    loop {
+        match (old_lines.next(), replacement_lines.next()) {
+            (None, None) => return Ok(()),
+            (Some(before), Some(after)) => {
+                let mut before: Value = serde_json::from_str(before).map_err(|_| invalid())?;
+                let mut after: Value = serde_json::from_str(after).map_err(|_| invalid())?;
+                if let Some(reason) = after.get("reason").and_then(Value::as_str) {
+                    check_reason(reason)?;
+                }
+                remove_free_text(&mut before);
+                remove_free_text(&mut after);
+                if before != after {
+                    return Err(invalid());
+                }
+            }
+            _ => return Err(invalid()),
+        }
+    }
+}
+
+fn remove_free_text(line: &mut Value) {
+    let Some(fields) = line.as_object_mut() else {
+        return;
+    };
+    match fields.get("type").and_then(Value::as_str) {
+        Some("publish") => {
+            fields.remove("description");
+            fields.remove("flagged");
+            if let Some(checks) = fields.get_mut("checks").and_then(Value::as_object_mut) {
+                checks.remove("flagged");
+            }
+        }
+        Some("yank" | "transfer" | "delist") => {
+            fields.remove("reason");
+        }
+        _ => {}
     }
 }
 

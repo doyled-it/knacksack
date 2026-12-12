@@ -185,6 +185,10 @@ fn corrupted_index_stays_frozen_until_repaired_and_unfrozen() {
             "index_inconsistent"
         );
         assert_eq!(writer.resign().await.unwrap_err().kind, "index_frozen");
+        assert_eq!(
+            writer.redact("invalid", b"").await.unwrap_err().kind,
+            "index_frozen"
+        );
         assert!(writer.unfreeze().await.is_err());
         writer
             .store()
@@ -194,5 +198,219 @@ fn corrupted_index_stays_frozen_until_repaired_and_unfrozen() {
         assert_eq!(writer.resign().await.unwrap_err().kind, "index_frozen");
         writer.unfreeze().await.unwrap();
         writer.resign().await.unwrap();
+    });
+}
+
+#[test]
+fn writer_authorizes_both_yank_operations() {
+    block_on(async {
+        let (keys, online, _) = keys_fixture();
+        let store = MemoryStore::default();
+        store.put(KEYS, &keys, Expect::Absent).await.unwrap();
+        let writer = IndexWriter::new(store, online, TestClock::default(), 48);
+        let (verified, mut proof) = sample_publish();
+        writer.publish(&verified, &proof).await.unwrap();
+        writer
+            .yank(&verified.key, &verified.record.version, "ordinary", &proof)
+            .await
+            .unwrap();
+        proof.owner_id += 1;
+        assert_eq!(
+            writer
+                .yank(
+                    &verified.key,
+                    &verified.record.version,
+                    "wrong owner",
+                    &proof
+                )
+                .await
+                .unwrap_err()
+                .kind,
+            "package_identity_mismatch"
+        );
+        assert_eq!(
+            writer
+                .unyank(&verified.key, &verified.record.version, &proof)
+                .await
+                .unwrap_err()
+                .kind,
+            "package_identity_mismatch"
+        );
+    });
+}
+
+#[test]
+fn open_checks_consistency_and_enforces_a_configured_package_cap() {
+    block_on(async {
+        let (keys, online, _) = keys_fixture();
+        let store = MemoryStore::default();
+        store.put(KEYS, &keys, Expect::Absent).await.unwrap();
+        let cfg = crate::config::ServiceConfig {
+            max_package_file_bytes: 1_000,
+            ..Default::default()
+        };
+        let writer = IndexWriter::open(store, online, TestClock::default(), &cfg).await;
+        assert_eq!(writer.last_consistency(), "consistent");
+        let (verified, proof) = sample_publish();
+        writer.publish(&verified, &proof).await.unwrap();
+        let reason = "a".repeat(501);
+        assert_eq!(
+            writer
+                .yank(&verified.key, &verified.record.version, &reason, &proof)
+                .await
+                .unwrap_err()
+                .kind,
+            "reason_too_long"
+        );
+        assert_eq!(
+            writer
+                .transfer(&verified.key, 2, 3, &reason)
+                .await
+                .unwrap_err()
+                .kind,
+            "reason_too_long"
+        );
+        assert_eq!(
+            writer
+                .delist(&verified.key, &reason)
+                .await
+                .unwrap_err()
+                .kind,
+            "reason_too_long"
+        );
+        let old = writer.store().get("v1/p/team/demo.jsonl").await.unwrap().0;
+        assert_eq!(
+            writer
+                .yank(
+                    &verified.key,
+                    &verified.record.version,
+                    &"a".repeat(500),
+                    &proof
+                )
+                .await
+                .unwrap_err()
+                .kind,
+            "package_file_too_large"
+        );
+        assert_eq!(
+            writer.store().get("v1/p/team/demo.jsonl").await.unwrap().0,
+            old
+        );
+    });
+}
+
+#[test]
+fn configured_roots_verify_keys_files_and_reject_expired_or_invalid_keys() {
+    block_on(async {
+        let (keys, online, root) = keys_fixture();
+        let store = MemoryStore::default();
+        store.put(KEYS, &keys, Expect::Absent).await.unwrap();
+        let cfg = crate::config::ServiceConfig {
+            root_keys: [("test-root".into(), STANDARD.encode(root.as_bytes()))].into(),
+            ..Default::default()
+        };
+        let clock = TestClock::default();
+        let writer = IndexWriter::open(store, online, clock.clone(), &cfg).await;
+        writer.resign().await.unwrap();
+        let mut changed: Value = serde_json::from_slice(&keys).unwrap();
+        changed["serial"] = json!(2);
+        writer
+            .store()
+            .put(KEYS, changed.to_string().as_bytes(), Expect::Any)
+            .await
+            .unwrap();
+        assert_eq!(
+            writer.resign().await.unwrap_err().kind,
+            "invalid_keys_signature"
+        );
+        writer.store().put(KEYS, &keys, Expect::Any).await.unwrap();
+        clock.set("2027-01-01T00:00:00Z".parse().unwrap());
+        assert_eq!(writer.resign().await.unwrap_err().kind, "keys_expired");
+    });
+}
+
+#[test]
+fn open_freezes_an_inconsistent_store_before_the_first_request() {
+    block_on(async {
+        let (_, online, _) = keys_fixture();
+        let store = MemoryStore::default();
+        store
+            .put("v1/p/team/demo.jsonl", b"untracked", Expect::Absent)
+            .await
+            .unwrap();
+        let writer =
+            IndexWriter::open(store, online, TestClock::default(), &Default::default()).await;
+        assert!(writer.is_frozen());
+        assert_eq!(writer.last_consistency(), "inconsistent");
+    });
+}
+
+#[test]
+fn redaction_preserves_order_identity_fields_and_all_non_text_event_data() {
+    block_on(async {
+        let (keys, online, _) = keys_fixture();
+        let store = MemoryStore::default();
+        store.put(KEYS, &keys, Expect::Absent).await.unwrap();
+        let writer = IndexWriter::new(store, online, TestClock::default(), 48);
+        let (verified, proof) = sample_publish();
+        writer.publish(&verified, &proof).await.unwrap();
+        writer
+            .malware_yank(&verified.key, &verified.record.version, "malware")
+            .await
+            .unwrap();
+        writer.delist(&verified.key, "delisted").await.unwrap();
+        let path = "v1/p/team/demo.jsonl";
+        let (original, _) = writer.store().get(path).await.unwrap();
+        let lines: Vec<Value> = str::from_utf8(&original)
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        let encode = |lines: &[Value]| {
+            lines
+                .iter()
+                .map(Value::to_string)
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        for change in 0..8 {
+            let mut modified = lines.clone();
+            match change {
+                0 => {
+                    let mut injected = modified[1].clone();
+                    injected["version"] = json!("2.0.0");
+                    modified.push(injected);
+                }
+                1 => modified.truncate(1),
+                2 => {
+                    modified.remove(2);
+                }
+                3 => {
+                    modified.remove(3);
+                }
+                4 => modified[0]["created_at"] = json!("2020-01-01T00:00:00Z"),
+                5 => modified[1]["tag"] = json!("different"),
+                6 => modified.swap(2, 3),
+                _ => modified[1]["checks"]["manifest_valid"] = json!(false),
+            }
+            assert_eq!(
+                writer
+                    .redact(path, encode(&modified).as_bytes())
+                    .await
+                    .unwrap_err()
+                    .kind,
+                "invalid_redaction",
+                "case {change}"
+            );
+            assert_eq!(writer.store().get(path).await.unwrap().0, original);
+        }
+        let mut cleaned = lines;
+        cleaned[1]["description"] = json!("clean");
+        cleaned[1]["checks"]["flagged"] = json!(["clean flag"]);
+        cleaned[2]["reason"] = json!("clean");
+        writer
+            .redact(path, encode(&cleaned).as_bytes())
+            .await
+            .unwrap();
     });
 }

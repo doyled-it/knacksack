@@ -33,15 +33,29 @@ pub struct OperatorSignature {
 }
 
 impl OperatorRequest {
-    pub fn signed_message(&self) -> String {
+    pub fn signed_message(&self, deployment_id: &str) -> String {
         format!(
-            "knacksack-operator-v1\n{}\n{}\n{}\n{:x}\n",
+            "knacksack-operator-v1\n{}\n{}\n{}\n{}\n{:x}\n",
+            deployment_id,
             self.action,
             self.issued_at,
             self.nonce,
             Sha256::digest(self.body.as_bytes())
         )
     }
+}
+
+pub(crate) fn supported_action(action: &str) -> bool {
+    matches!(
+        action,
+        "malware-yank"
+            | "delist"
+            | "redact"
+            | "transfer"
+            | "reject-hold"
+            | "unfreeze"
+            | "clear-pin"
+    )
 }
 
 pub async fn authorize_operator(
@@ -51,12 +65,17 @@ pub async fn authorize_operator(
     state: &impl State,
     now: Timestamp,
 ) -> Result<(), ServiceError> {
-    if request.action != action
-        || !matches!(
-            action,
-            "malware-yank" | "delist" | "redact" | "transfer" | "reject-hold" | "unfreeze"
-        )
-    {
+    let expiry = verify_operator(request, action, cfg, now)?;
+    record_operator_nonce(state, &request.nonce, expiry).await
+}
+
+pub(crate) fn verify_operator(
+    request: &OperatorRequest,
+    action: &str,
+    cfg: &ServiceConfig,
+    now: Timestamp,
+) -> Result<Timestamp, ServiceError> {
+    if request.action != action || !supported_action(action) {
         return Err(ServiceError::new(
             "invalid_operator_action",
             Status::BadRequest,
@@ -88,7 +107,7 @@ pub async fn authorize_operator(
             "operator request is outside the ten-minute window",
         ));
     }
-    let threshold = if action == "transfer" {
+    let threshold = if matches!(action, "transfer" | "redact") {
         cfg.transfer_threshold.max(2)
     } else {
         1
@@ -103,7 +122,7 @@ pub async fn authorize_operator(
     if request.signatures.len() < threshold || request.signatures.len() > cfg.operator_keys.len() {
         return Err(unauthorized());
     }
-    let message = request.signed_message();
+    let message = request.signed_message(&cfg.deployment_id);
     let mut verified = BTreeSet::new();
     let mut public_keys = BTreeSet::new();
     for signature in &request.signatures {
@@ -126,16 +145,27 @@ pub async fn authorize_operator(
             .map_err(|_| unauthorized())?;
     }
     // The last second of the acceptance window still needs replay protection.
-    let expiry = request
+    request
         .issued_at
         .checked_add_seconds(WINDOW + 1)
-        .ok_or_else(unauthorized)?;
-    if !state.record_nonce(&request.nonce, expiry).await {
-        return Err(ServiceError::new(
-            "replayed_nonce",
-            Status::Conflict,
-            "operator nonce was already used",
-        ));
+        .ok_or_else(unauthorized)
+}
+
+pub(crate) fn replayed_nonce() -> ServiceError {
+    ServiceError::new(
+        "replayed_nonce",
+        Status::Conflict,
+        "operator nonce was already used",
+    )
+}
+
+pub(crate) async fn record_operator_nonce(
+    state: &impl State,
+    nonce: &str,
+    expiry: Timestamp,
+) -> Result<(), ServiceError> {
+    if !state.record_nonce(nonce, expiry).await {
+        return Err(replayed_nonce());
     }
     Ok(())
 }
@@ -159,9 +189,9 @@ mod tests {
             signatures: Vec::new(),
         };
         assert_eq!(
-            request.signed_message(),
+            request.signed_message("test-deployment"),
             concat!(
-                "knacksack-operator-v1\nunfreeze\n2026-12-11T12:00:00Z\nexample\n",
+                "knacksack-operator-v1\ntest-deployment\nunfreeze\n2026-12-11T12:00:00Z\nexample\n",
                 "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a\n"
             )
         );
@@ -183,7 +213,8 @@ mod tests {
                 body: "{}".into(),
                 signatures: Vec::new(),
             };
-            let value = STANDARD.encode(signer.sign(request.signed_message().as_bytes()));
+            let value =
+                STANDARD.encode(signer.sign(request.signed_message(&cfg.deployment_id).as_bytes()));
             request.signatures = ["one", "alias"]
                 .into_iter()
                 .map(|key_id| OperatorSignature {
@@ -195,6 +226,86 @@ mod tests {
                 .await
                 .unwrap_err();
             assert_eq!(err.kind, "operator_signatures");
+        });
+    }
+
+    #[test]
+    fn deployment_window_and_nonce_lifetime_apply_to_signed_requests() {
+        block_on(async {
+            let clock = TestClock::default();
+            let state = MemoryState::new(clock.clone());
+            let key = Ed25519Signer::new("one", &[5; 32]);
+            let cfg = ServiceConfig {
+                operator_keys: [("one".into(), STANDARD.encode(key.public_key()))].into(),
+                deployment_id: "trusted-deployment".into(),
+                transfer_threshold: 1,
+                ..ServiceConfig::default()
+            };
+            let sign = |action: &str, deployment: &str| {
+                let mut request = OperatorRequest {
+                    action: action.into(),
+                    issued_at: now(),
+                    nonce: "nonce".into(),
+                    body: "{}".into(),
+                    signatures: Vec::new(),
+                };
+                let value =
+                    STANDARD.encode(key.sign(request.signed_message(deployment).as_bytes()));
+                request.signatures.push(OperatorSignature {
+                    key_id: "one".into(),
+                    value,
+                });
+                request
+            };
+            let wrong = sign("unfreeze", "other-deployment");
+            assert_eq!(
+                authorize_operator(&wrong, "unfreeze", &cfg, &state, now())
+                    .await
+                    .unwrap_err()
+                    .kind,
+                "operator_signatures"
+            );
+            assert!(!state.nonce_seen("nonce").await);
+            for action in ["transfer", "redact"] {
+                assert_eq!(
+                    authorize_operator(
+                        &sign(action, &cfg.deployment_id),
+                        action,
+                        &cfg,
+                        &state,
+                        now()
+                    )
+                    .await
+                    .unwrap_err()
+                    .kind,
+                    "operator_signatures"
+                );
+            }
+            let request = sign("unfreeze", &cfg.deployment_id);
+            let boundary = now().checked_add_seconds(600).unwrap();
+            clock.set(boundary);
+            assert!(
+                authorize_operator(&request, "unfreeze", &cfg, &state, boundary)
+                    .await
+                    .is_ok()
+            );
+            assert_eq!(
+                authorize_operator(&request, "unfreeze", &cfg, &state, boundary)
+                    .await
+                    .unwrap_err()
+                    .kind,
+                "replayed_nonce"
+            );
+            let expired = now().checked_add_seconds(601).unwrap();
+            clock.set(expired);
+            assert!(!state.nonce_seen("nonce").await);
+            assert_eq!(
+                authorize_operator(&request, "unfreeze", &cfg, &state, expired)
+                    .await
+                    .unwrap_err()
+                    .kind,
+                "expired_operator_request"
+            );
         });
     }
 }

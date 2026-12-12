@@ -120,6 +120,8 @@ pub enum Status {
     BadRequest = 400,
     Unauthorized = 401,
     Forbidden = 403,
+    NotFound = 404,
+    MethodNotAllowed = 405,
     Conflict = 409,
     Unprocessable = 422,
     RateLimited = 429,
