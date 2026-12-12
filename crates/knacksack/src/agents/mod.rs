@@ -26,26 +26,24 @@ use crate::{
 
 pub use env::AgentEnv;
 pub use knacksack_index::Agent;
-pub use marker::Owned;
+pub use marker::{Current, Owned, OwnerIdentity};
 
 /// Identifies global installations or installations tied to a canonical project root.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub enum ScopeId {
-    /// The per-user installation.
-    Global,
-    /// A project installation. An empty root identifies an orphaned state folder.
-    Project {
-        /// Canonical project path as recorded at installation time.
-        root: PathBuf,
-        /// Stable directory key.
-        key: String,
-    },
+pub struct ScopeId {
+    root: Option<PathBuf>,
+    key: String,
+    orphan_directory: Option<std::ffi::OsString>,
 }
 
 impl ScopeId {
     /// Identify the global installation.
     pub fn global() -> Self {
-        Self::Global
+        Self {
+            root: None,
+            key: "global".into(),
+            orphan_directory: None,
+        }
     }
 
     /// Canonicalize the project root and derive its stable state key.
@@ -59,21 +57,45 @@ impl ScopeId {
             use std::os::windows::ffi::{OsStrExt, OsStringExt};
 
             let units: Vec<_> = canonical.as_os_str().encode_wide().collect();
-            let normalized = normalize_windows_path(&units);
+            let normalized = normalize_windows_path(&units, true);
             PathBuf::from(OsString::from_wide(&normalized))
         };
-        Ok(Self::Project {
-            key: project_key(&canonical),
-            root: canonical,
-        })
+        Ok(Self::from_project_root(canonical))
+    }
+
+    fn from_project_root(root: PathBuf) -> Self {
+        Self {
+            key: project_key(&root),
+            root: Some(root),
+            orphan_directory: None,
+        }
+    }
+
+    fn orphan(directory: std::ffi::OsString) -> Self {
+        Self {
+            key: directory
+                .to_str()
+                .map(str::to_owned)
+                .unwrap_or_else(|| project_key(Path::new(&directory))),
+            root: None,
+            orphan_directory: Some(directory),
+        }
+    }
+
+    fn directory_name(&self) -> &std::ffi::OsStr {
+        self.orphan_directory
+            .as_deref()
+            .unwrap_or_else(|| self.key.as_ref())
+    }
+
+    /// Return the canonical project root when recorded.
+    pub fn root(&self) -> Option<&Path> {
+        self.root.as_deref()
     }
 
     /// Return the state directory key.
     pub fn key(&self) -> &str {
-        match self {
-            Self::Global => "global",
-            Self::Project { key, .. } => key,
-        }
+        &self.key
     }
 
     /// Return the name registered with the agent.
@@ -93,7 +115,7 @@ impl ScopeId {
 
     /// Whether the state folder lacks a readable marker or the recorded project is absent.
     pub fn is_orphan(&self) -> bool {
-        matches!(self, Self::Project { root, .. } if root.as_os_str().is_empty() || !root.is_dir())
+        self.orphan_directory.is_some() || self.root().is_some_and(|root| !root.is_dir())
     }
 }
 
@@ -104,7 +126,10 @@ fn project_key(root: &Path) -> String {
 
 // Use UTF-16 on Windows to preserve non-Unicode path units.
 #[cfg(any(windows, test))]
-fn normalize_windows_path(path: &[u16]) -> Vec<u16> {
+fn normalize_windows_path(path: &[u16], is_windows: bool) -> Vec<u16> {
+    if !is_windows {
+        return path.to_vec();
+    }
     const PREFIX: &[u16] = &[92, 92, 63, 92];
     const UNC: &[u16] = &[85, 78, 67, 92];
     let mut path = match path.strip_prefix(PREFIX) {
@@ -184,6 +209,14 @@ impl Detection {
             },
         }
     }
+
+    /// Report versions outside the adapter's proof coverage.
+    pub fn version_warning(&self, agent: Agent) -> Option<AdapterWarning> {
+        (self.support != VersionSupport::Tested).then(|| AdapterWarning::UntestedAgentVersion {
+            agent,
+            version: self.raw_version.clone(),
+        })
+    }
 }
 
 /// Layout of the package's store tree.
@@ -212,27 +245,44 @@ pub struct DesiredPackage {
     pub without: Vec<String>,
     /// Layout of the source package.
     pub kind: PackageKind,
-    /// Components present in the package.
+    /// Expected components of the generated plugin after exclusions.
     pub parts: Parts,
     /// Whether the core verified the required executable approvals.
     pub approved: bool,
 }
 
+impl DesiredPackage {
+    /// Confirm that the generated parts are the same set the core prepared.
+    pub fn check_built_parts(&self, parts: &Parts) -> Result<(), AdapterError> {
+        if &self.parts != parts {
+            return Err(AdapterError::Conflict {
+                message: format!(
+                    "built parts differ from the desired parts for {:?}",
+                    self.name
+                ),
+            });
+        }
+        Ok(())
+    }
+}
+
 /// The complete package set requested for one agent and scope.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Desired {
-    /// Installation scope.
-    pub scope: ScopeId,
     /// Packages in ascending name order, with each name present at most once.
     pub packages: Vec<DesiredPackage>,
 }
 
 impl Desired {
     /// Validate and sort the package set, refusing duplicate names.
-    pub fn new(scope: ScopeId, mut packages: Vec<DesiredPackage>) -> Result<Self, AdapterError> {
+    pub fn new(mut packages: Vec<DesiredPackage>) -> Result<Self, AdapterError> {
         packages.sort_by(|left, right| left.name.cmp(&right.name));
         for package in &packages {
-            scope.plugin_key(&package.name)?;
+            if !validate_package_name(&package.name) {
+                return Err(AdapterError::Conflict {
+                    message: format!("invalid plugin name {:?}", package.name),
+                });
+            }
         }
         if let Some(pair) = packages
             .windows(2)
@@ -242,7 +292,19 @@ impl Desired {
                 message: format!("duplicate package {:?}", pair[0].name),
             });
         }
-        Ok(Self { scope, packages })
+        Ok(Self { packages })
+    }
+
+    /// Recheck all executable approvals before applying any changes.
+    pub fn check_approvals(&self) -> Result<(), AdapterError> {
+        for package in &self.packages {
+            if !package.approved {
+                return Err(AdapterError::Unapproved {
+                    package: package.name.clone(),
+                });
+            }
+        }
+        Ok(())
     }
 }
 
@@ -255,32 +317,38 @@ pub enum Step {
         generation: u64,
     },
     /// Register the marketplace with the agent.
-    RegisterMarketplace,
+    RegisterMarketplace {
+        /// Generation to register.
+        generation: u64,
+    },
     /// Remove the marketplace registration.
-    UnregisterMarketplace,
+    UnregisterMarketplace {
+        /// Registered generation to remove.
+        generation: u64,
+    },
     /// Enable a managed plugin.
     EnablePlugin {
-        /// Name of the managed plugin.
+        /// Plugin key in the form `<plugin>@<marketplace>`.
         plugin: String,
     },
     /// Disable a managed plugin.
     DisablePlugin {
-        /// Name of the managed plugin.
+        /// Plugin key in the form `<plugin>@<marketplace>`.
         plugin: String,
     },
     /// Install or refresh a managed plugin.
     InstallPlugin {
-        /// Name of the managed plugin.
+        /// Plugin key in the form `<plugin>@<marketplace>`.
         plugin: String,
     },
     /// Remove a managed plugin.
     RemovePlugin {
-        /// Name of the managed plugin.
+        /// Plugin key in the form `<plugin>@<marketplace>`.
         plugin: String,
     },
     /// Set a project's enablement override.
     ScopeEnable {
-        /// Name of the managed plugin.
+        /// Plugin key in the form `<plugin>@<marketplace>`.
         plugin: String,
         /// Whether the plugin should be enabled.
         enabled: bool,
@@ -292,7 +360,7 @@ pub enum Step {
     },
     /// Remove a plugin installed through the agent.
     RemoveNative {
-        /// Plugin to remove.
+        /// Plugin to remove, identified by its `<plugin>@<marketplace>` key.
         native: NativePlugin,
     },
 }
@@ -304,8 +372,12 @@ impl Step {
             Self::Materialise { generation } => {
                 format!("Build marketplace generation {generation}")
             }
-            Self::RegisterMarketplace => "Register the marketplace".into(),
-            Self::UnregisterMarketplace => "Unregister the marketplace".into(),
+            Self::RegisterMarketplace { generation } => {
+                format!("Register marketplace generation {generation}")
+            }
+            Self::UnregisterMarketplace { generation } => {
+                format!("Unregister marketplace generation {generation}")
+            }
             Self::EnablePlugin { plugin } => format!("Enable plugin {plugin}"),
             Self::DisablePlugin { plugin } => format!("Disable plugin {plugin}"),
             Self::InstallPlugin { plugin } => format!("Install plugin {plugin}"),
@@ -622,20 +694,68 @@ pub trait Adapter {
     /// Run the agent's version command without reading agent settings.
     fn detect(&self, env: &AgentEnv) -> Result<Detection, AdapterError>;
 
-    /// Read the ownership marker without spawning the agent.
-    fn owned(&self, env: &AgentEnv, scope: &ScopeId) -> Result<Owned, AdapterError>;
+    /// Read only the ownership marker. An absent marker means no ownership.
+    fn owned(&self, env: &AgentEnv, scope: &ScopeId) -> Result<Owned, AdapterError> {
+        marker::Owner::read(
+            &state::owner_path(&env.state_dir, self.agent(), scope),
+            &OwnerIdentity::new(self.agent(), scope),
+        )
+    }
 
-    /// Compare the desired packages with the marker and return a plan without effects.
-    fn plan(
+    /// Check the marker fingerprint and stat the files recorded by apply.
+    ///
+    /// Adapters may also read the owned JSON or TOML keys to detect drift.
+    /// This path never executes an agent or rehashes generated trees.
+    fn current(
         &self,
         env: &AgentEnv,
         scope: &ScopeId,
         desired: &Desired,
+    ) -> Result<Current, AdapterError> {
+        let Some(owner) = self.owned(env, scope)? else {
+            return Ok(if desired.packages.is_empty() {
+                Current::Yes
+            } else {
+                Current::No("ownership marker is absent".into())
+            });
+        };
+        let current = owner.is_current(desired, &OwnerIdentity::new(self.agent(), scope));
+        if current == Current::Yes {
+            let drift = owner.drift();
+            if !drift.is_empty() {
+                return Ok(Current::No(drift.join(", ")));
+            }
+        }
+        Ok(current)
+    }
+
+    /// Compare the supplied scope, desired packages, marker and detection.
+    ///
+    /// Planning reads only these inputs. It performs no filesystem I/O and
+    /// launches no processes. Version warnings come from `detection`.
+    fn plan(
+        &self,
+        scope: &ScopeId,
+        desired: &Desired,
         owned: &Owned,
+        detection: &Detection,
     ) -> Result<Plan, AdapterError>;
 
     /// Execute a plan and report package outcomes.
-    fn apply(&self, env: &AgentEnv, scope: &ScopeId, plan: &Plan) -> Result<Applied, AdapterError>;
+    ///
+    /// Preflight reads the marker, agent settings, and inputs for this scope.
+    /// Check every approval before writing anything. Refuse foreign settings
+    /// entries with `AdapterError::Foreign` and report an untrusted project in
+    /// `Applied::warnings`. Check the parts in each staged plugin against its
+    /// desired parts and return `AdapterError::Conflict` before publishing a
+    /// mismatch. Apply may run agent commands necessary to enact the plan.
+    fn apply(
+        &self,
+        env: &AgentEnv,
+        scope: &ScopeId,
+        desired: &Desired,
+        plan: &Plan,
+    ) -> Result<Applied, AdapterError>;
 
     /// Query what the agent loaded and compare it with the marker.
     fn verify(
@@ -714,7 +834,8 @@ mod tests {
         for &(input, expected) in cases {
             let input: Vec<_> = input.iter().map(|&byte| u16::from(byte)).collect();
             let expected: Vec<_> = expected.iter().map(|&byte| u16::from(byte)).collect();
-            assert_eq!(normalize_windows_path(&input), expected);
+            assert_eq!(normalize_windows_path(&input, true), expected);
+            assert_eq!(normalize_windows_path(&input, false), input);
         }
     }
 
@@ -762,10 +883,9 @@ mod tests {
 
     #[test]
     fn desired_sorts_names_and_rejects_duplicates() {
-        let scope = ScopeId::global();
         let alpha = marker::tests::package("alpha");
         let beta = marker::tests::package("beta");
-        let desired = Desired::new(scope.clone(), vec![beta, alpha.clone()]).unwrap();
+        let desired = Desired::new(vec![beta, alpha.clone()]).unwrap();
         assert_eq!(
             desired
                 .packages
@@ -774,7 +894,7 @@ mod tests {
                 .collect::<Vec<_>>(),
             ["alpha", "beta"]
         );
-        assert!(Desired::new(scope, vec![alpha.clone(), alpha]).is_err());
+        assert!(Desired::new(vec![alpha.clone(), alpha]).is_err());
     }
 
     #[test]
@@ -783,9 +903,12 @@ mod tests {
         plan.warnings.push(AdapterWarning::NeedsRestart);
         assert!(plan.is_empty());
         assert_eq!(plan.warnings[0].diagnostic().code, ExitCode::Success);
-        plan.steps.push(Step::RegisterMarketplace);
+        plan.steps.push(Step::RegisterMarketplace { generation: 4 });
         assert!(!plan.is_empty());
-        assert_eq!(plan.steps[0].describe(), "Register the marketplace");
+        assert_eq!(
+            plan.steps[0].describe(),
+            "Register marketplace generation 4"
+        );
         let diagnostic = Diagnostic::from(AdapterError::Command {
             command: "codex --version".into(),
             message: "timed out".into(),
@@ -793,5 +916,128 @@ mod tests {
         assert_eq!(diagnostic.code, ExitCode::Failure);
         assert_eq!(diagnostic.causes, ["timed out"]);
         assert!(diagnostic.help[0].contains("codex --version"));
+    }
+}
+
+#[cfg(test)]
+mod contract_tests {
+    use super::*;
+
+    struct TestAdapter;
+
+    impl Adapter for TestAdapter {
+        fn agent(&self) -> Agent {
+            Agent::Claude
+        }
+
+        fn detect(&self, _: &AgentEnv) -> Result<Detection, AdapterError> {
+            Ok(Detection::classify(self.agent(), "0.0.1"))
+        }
+
+        fn plan(
+            &self,
+            _: &ScopeId,
+            _: &Desired,
+            _: &Owned,
+            detection: &Detection,
+        ) -> Result<Plan, AdapterError> {
+            Ok(Plan {
+                warnings: detection
+                    .version_warning(self.agent())
+                    .into_iter()
+                    .collect(),
+                ..Plan::default()
+            })
+        }
+
+        fn apply(
+            &self,
+            _: &AgentEnv,
+            _: &ScopeId,
+            desired: &Desired,
+            _: &Plan,
+        ) -> Result<Applied, AdapterError> {
+            desired.check_approvals()?;
+            Ok(Applied::default())
+        }
+
+        fn verify(
+            &self,
+            _: &AgentEnv,
+            _: &ScopeId,
+            _: &Owned,
+        ) -> Result<Verification, AdapterError> {
+            unreachable!("the no-process path should never verify")
+        }
+    }
+
+    #[test]
+    fn default_marker_reads_do_not_spawn_and_report_drift() {
+        let root = tempfile::tempdir().unwrap();
+        let env =
+            AgentEnv::from_process(std::sync::Arc::new(env::FakeRunner::with_handler(|_| {
+                panic!("unexpected command")
+            })))
+            .unwrap();
+        let env = AgentEnv {
+            state_dir: root.path().to_owned(),
+            ..env
+        };
+        let scope = ScopeId::global();
+        let desired = Desired::new(vec![]).unwrap();
+        let adapter = TestAdapter;
+        assert!(adapter.owned(&env, &scope).unwrap().is_none());
+        let path = state::owner_path(&env.state_dir, adapter.agent(), &scope);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let tracked = root.path().join("settings.json");
+        std::fs::write(&tracked, "{}").unwrap();
+        let mut owner = marker::Owner::new(adapter.agent(), &scope);
+        owner
+            .last_files
+            .push(marker::FileStamp::read(&tracked).unwrap());
+        owner.write(&path).unwrap();
+        assert_eq!(
+            adapter.current(&env, &scope, &desired).unwrap(),
+            marker::Current::Yes
+        );
+        std::fs::remove_file(tracked).unwrap();
+        assert!(matches!(
+            adapter.current(&env, &scope, &desired).unwrap(),
+            marker::Current::No(_)
+        ));
+        let detection = adapter.detect(&env).unwrap();
+        assert!(matches!(
+            adapter
+                .plan(&scope, &desired, &None, &detection)
+                .unwrap()
+                .warnings
+                .as_slice(),
+            [AdapterWarning::UntestedAgentVersion { .. }]
+        ));
+    }
+
+    #[test]
+    fn apply_validation_refuses_unapproved_packages_and_changed_parts() {
+        let mut package = marker::tests::package("demo");
+        package.approved = false;
+        assert!(
+            matches!(Desired::new(vec![package.clone()]).unwrap().check_approvals(), Err(AdapterError::Unapproved { package }) if package == "demo")
+        );
+        package.approved = true;
+        assert!(
+            Desired::new(vec![package.clone()])
+                .unwrap()
+                .check_approvals()
+                .is_ok()
+        );
+        assert!(package.check_built_parts(&package.parts).is_ok());
+        let parts = Parts {
+            skills: vec!["surprise".to_owned()],
+            ..Parts::default()
+        };
+        assert!(matches!(
+            package.check_built_parts(&parts),
+            Err(AdapterError::Conflict { .. })
+        ));
     }
 }

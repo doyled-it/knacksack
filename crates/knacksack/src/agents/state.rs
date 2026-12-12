@@ -7,7 +7,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use super::{AdapterError, Agent, ScopeId, marker::Owner};
+use super::{
+    AdapterError, Agent, ScopeId,
+    marker::{FileStamp, Owner, OwnerIdentity},
+};
 
 /// Process settings that affect where managed agent state lives.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
@@ -47,16 +50,20 @@ pub fn state_dir(env: &StateEnv) -> Result<PathBuf, AdapterError> {
         return Ok(absolute(dir, "KNACKSACK_STATE_DIR")?.to_owned());
     }
 
-    let (base, variable, suffix) = if env.is_windows {
-        (&env.local_app_data, "LOCALAPPDATA", "knacksack/data")
+    let (base, variable, suffix): (_, _, &[&str]) = if env.is_windows {
+        (&env.local_app_data, "LOCALAPPDATA", &["knacksack", "data"])
     } else if env.is_macos {
         (
             &env.home,
             "home directory",
-            "Library/Application Support/knacksack",
+            &["Library", "Application Support", "knacksack"],
         )
     } else {
-        (&env.home, "home directory", ".local/share/knacksack")
+        (
+            &env.home,
+            "home directory",
+            &[".local", "share", "knacksack"],
+        )
     };
     let base = base.as_deref().ok_or_else(|| {
         AdapterError::io(
@@ -64,7 +71,9 @@ pub fn state_dir(env: &StateEnv) -> Result<PathBuf, AdapterError> {
             format!("{variable} is unavailable; set KNACKSACK_STATE_DIR"),
         )
     })?;
-    Ok(absolute(base, variable)?.join(suffix))
+    let mut path = absolute(base, variable)?.to_owned();
+    path.extend(suffix);
+    Ok(path)
 }
 
 fn agent_dir(state: &Path, agent: Agent) -> PathBuf {
@@ -73,7 +82,7 @@ fn agent_dir(state: &Path, agent: Agent) -> PathBuf {
 
 /// Return the directory containing the scope's managed state.
 pub fn scope_dir(state: &Path, agent: Agent, scope: &ScopeId) -> PathBuf {
-    agent_dir(state, agent).join(scope.key())
+    agent_dir(state, agent).join(scope.directory_name())
 }
 
 /// Return the managed marketplace directory for a generation.
@@ -107,18 +116,40 @@ pub fn scopes(state: &Path, agent: Agent) -> Result<Vec<ScopeId>, AdapterError> 
         {
             continue;
         }
+        let directory = entry.path();
+        let mut has_state = false;
+        for child in
+            fs::read_dir(&directory).map_err(|error| AdapterError::io(&directory, error))?
+        {
+            let child = child.map_err(|error| AdapterError::io(&directory, error))?;
+            if child.file_name() != "scope.lock" {
+                has_state = true;
+                break;
+            }
+        }
+        if !has_state {
+            continue;
+        }
+
         let name = entry.file_name();
-        let key = name.to_str().ok_or_else(|| {
-            AdapterError::io(&entry.path(), "the scope directory name is not Unicode")
-        })?;
-        let marker = Owner::read(&entry.path().join("owner.json")).ok().flatten();
-        let scope = marker
-            .filter(|owner| owner.agent == agent && owner.scope == key)
-            .and_then(|owner| owner.scope_id())
-            .unwrap_or_else(|| ScopeId::Project {
-                root: PathBuf::new(),
-                key: key.into(),
-            });
+        if name == "global" {
+            scopes.push(ScopeId::global());
+            continue;
+        }
+        let scope = name
+            .to_str()
+            .and_then(|key| {
+                let identity = OwnerIdentity {
+                    agent,
+                    scope_key: key.into(),
+                    marketplace: format!("ks-{key}"),
+                };
+                Owner::read(&directory.join("owner.json"), &identity)
+                    .ok()
+                    .flatten()
+                    .and_then(|owner| owner.scope_id())
+            })
+            .unwrap_or_else(|| ScopeId::orphan(name));
         scopes.push(scope);
     }
     scopes.sort_by(|left, right| left.key().cmp(right.key()));
@@ -168,9 +199,17 @@ pub(super) fn write_json(path: &Path, value: &impl serde::Serialize) -> Result<(
     atomic_write(path, &bytes).map_err(|error| AdapterError::io(path, error))
 }
 
-fn atomic_write(path: &Path, bytes: &[u8]) -> io::Result<()> {
+/// Replace a file with synced content, keeping existing permissions.
+///
+/// On Unix, sync the containing directory after the rename as well.
+pub fn atomic_write(path: &Path, bytes: &[u8]) -> io::Result<()> {
     static NEXT_FILE: AtomicU64 = AtomicU64::new(0);
 
+    let permissions = match fs::metadata(path) {
+        Ok(metadata) => Some(metadata.permissions()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+        Err(error) => return Err(error),
+    };
     let (mut file, temporary) = loop {
         let sequence = NEXT_FILE.fetch_add(1, Ordering::Relaxed);
         let temporary =
@@ -181,13 +220,62 @@ fn atomic_write(path: &Path, bytes: &[u8]) -> io::Result<()> {
             Err(error) => return Err(error),
         }
     };
-    let result = file.write_all(bytes).and_then(|()| file.sync_all());
+    let result = (|| {
+        file.write_all(bytes)?;
+        if let Some(permissions) = permissions {
+            file.set_permissions(permissions)?;
+        }
+        file.sync_all()
+    })();
     drop(file);
-    let result = result.and_then(|()| fs::rename(&temporary, path));
+    let result = result.and_then(|()| rename(&temporary, path));
     if result.is_err() {
         let _ = fs::remove_file(&temporary);
     }
-    result
+    result?;
+    #[cfg(unix)]
+    {
+        let parent = path
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
+        File::open(parent)?.sync_all()?;
+    }
+    Ok(())
+}
+
+/// Replace the file only if its size and modification time still match.
+/// The caller holds its scope lock. Other writers can still race the rename.
+pub fn write_if_unchanged(
+    path: &Path,
+    expected: &FileStamp,
+    bytes: &[u8],
+) -> Result<(), AdapterError> {
+    match FileStamp::read(path) {
+        Ok(actual) if actual == *expected => {
+            atomic_write(path, bytes).map_err(|error| AdapterError::io(path, error))
+        }
+        Ok(_) => Err(settings_changed(path)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Err(settings_changed(path)),
+        Err(error) => Err(AdapterError::io(path, error)),
+    }
+}
+
+fn settings_changed(path: &Path) -> AdapterError {
+    AdapterError::Conflict {
+        message: format!("{} changed since it was read", path.display()),
+    }
+}
+
+pub(super) fn rename(from: &Path, to: &Path) -> io::Result<()> {
+    #[cfg(windows)]
+    for _ in 0..3 {
+        if fs::rename(from, to).is_ok() {
+            return Ok(());
+        }
+        thread::sleep(Duration::from_millis(50));
+    }
+    fs::rename(from, to)
 }
 
 #[cfg(test)]
@@ -259,5 +347,82 @@ mod tests {
         );
         assert!(scopes(dir.path(), Agent::Codex).unwrap().is_empty());
         assert!(marketplace_dir(dir.path(), Agent::Claude, &scope, 12).ends_with("marketplace-12"));
+    }
+}
+
+#[cfg(test)]
+mod review_tests {
+    use super::*;
+
+    #[test]
+    fn keeps_global_with_unreadable_marker_and_ignores_lock_only_folders() {
+        let dir = tempfile::tempdir().unwrap();
+        let global = scope_dir(dir.path(), Agent::Codex, &ScopeId::global());
+        let lock_only = global.with_file_name("p-12345678");
+        let _lock = ScopeLock::acquire(&lock_only, Duration::ZERO).unwrap();
+        fs::create_dir_all(&global).unwrap();
+        fs::write(global.join("owner.json"), "{").unwrap();
+        assert_eq!(
+            scopes(dir.path(), Agent::Codex).unwrap(),
+            [ScopeId::global()]
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn preserves_the_directory_of_a_non_unicode_orphan() {
+        use std::os::unix::ffi::OsStrExt;
+        let dir = tempfile::tempdir().unwrap();
+        let orphan =
+            agent_dir(dir.path(), Agent::Claude).join(std::ffi::OsStr::from_bytes(b"p-\xff"));
+        fs::create_dir_all(&orphan).unwrap();
+        fs::write(orphan.join("owner.json"), "{").unwrap();
+        let found = scopes(dir.path(), Agent::Claude).unwrap();
+        assert_eq!(found.len(), 1);
+        assert!(found[0].is_orphan());
+        assert_eq!(scope_dir(dir.path(), Agent::Claude, &found[0]), orphan);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn orphan_retains_raw_directory_name() {
+        use std::os::unix::ffi::OsStrExt;
+        let name = std::ffi::OsStr::from_bytes(b"p-\xff");
+        let orphan = ScopeId::orphan(name.to_owned());
+        assert!(orphan.is_orphan());
+        assert_eq!(orphan.directory_name(), name);
+        assert!(orphan.root().is_none());
+    }
+
+    #[test]
+    fn conditional_write_refuses_changed_settings() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        fs::write(&path, "old").unwrap();
+        let stamp = FileStamp::read(&path).unwrap();
+        fs::write(&path, "outside edit").unwrap();
+        assert!(matches!(
+            write_if_unchanged(&path, &stamp, b"replacement"),
+            Err(AdapterError::Conflict { .. })
+        ));
+        assert_eq!(fs::read(&path).unwrap(), b"outside edit");
+        let stamp = FileStamp::read(&path).unwrap();
+        write_if_unchanged(&path, &stamp, b"replacement").unwrap();
+        assert_eq!(fs::read(path).unwrap(), b"replacement");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn atomic_write_preserves_permissions() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        fs::write(&path, "old").unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o640)).unwrap();
+        atomic_write(&path, b"new").unwrap();
+        assert_eq!(
+            fs::metadata(path).unwrap().permissions().mode() & 0o777,
+            0o640
+        );
     }
 }

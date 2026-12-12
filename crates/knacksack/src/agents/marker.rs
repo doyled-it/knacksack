@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::io;
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -17,12 +17,42 @@ use super::{
 };
 
 const FORMAT_VERSION: u32 = 1;
+const MAX_MARKER_BYTES: u64 = 4 * 1024 * 1024;
+pub(super) const KS_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// Revision of the generated marketplace layout.
 pub const GENERATOR_VERSION: u32 = 1;
 
 /// Marker view used by an adapter. An absent marker means no recorded ownership.
 pub type Owned = Option<Owner>;
+
+/// The agent, scope directory, and marketplace a marker must belong to.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct OwnerIdentity {
+    /// Agent whose files are managed.
+    pub agent: Agent,
+    /// Scope directory key.
+    pub scope_key: String,
+    /// Marketplace name registered with the agent.
+    pub marketplace: String,
+}
+
+impl OwnerIdentity {
+    /// Derive the expected identity for a scope.
+    pub fn new(agent: Agent, scope: &ScopeId) -> Self {
+        Self {
+            agent,
+            scope_key: scope.key().to_owned(),
+            marketplace: scope.marketplace_name(),
+        }
+    }
+
+    fn matches(&self, owner: &Owner) -> bool {
+        owner.agent == self.agent
+            && owner.scope == self.scope_key
+            && owner.marketplace == self.marketplace
+    }
+}
 
 /// Durable ownership records for one agent and scope.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -103,7 +133,9 @@ pub struct ExternalEntry {
     pub kind: ExternalKind,
     /// Individual path segments to the entry.
     pub path: Vec<String>,
-    /// Exact value written by the adapter.
+    /// Value written by the adapter. For `JsonKey`, this is compact
+    /// `serde_json` text. For `TomlTable` and `TomlKey`, this is the
+    /// `toml_edit` text of the table or value, respectively.
     pub value: String,
 }
 
@@ -141,6 +173,9 @@ pub struct FileStamp {
     pub size: u64,
     /// Modification time as whole seconds from the Unix epoch.
     pub modified_secs: i64,
+    /// Nanosecond offset from the recorded whole second.
+    #[serde(default)]
+    pub modified_nanos: u32,
 }
 
 /// Pure inputs to a package generation fingerprint.
@@ -148,6 +183,10 @@ pub struct FileStamp {
 pub struct FingerprintInputs<'a> {
     /// Package name.
     pub name: &'a str,
+    /// Locked version, if present.
+    pub version: Option<&'a Version>,
+    /// Layout of the package store tree.
+    pub kind: super::PackageKind,
     /// Checksum of the original store tree.
     pub store_checksum: &'a Checksum,
     /// Components to exclude. Input order is ignored.
@@ -172,12 +211,9 @@ impl Owner {
             v: FORMAT_VERSION,
             agent,
             scope: scope.key().to_owned(),
-            project_root: match scope {
-                ScopeId::Global => None,
-                ScopeId::Project { root, .. } => Some(root.clone()),
-            },
+            project_root: scope.root().map(Path::to_owned),
             marketplace: scope.marketplace_name(),
-            ks_version: env!("CARGO_PKG_VERSION").into(),
+            ks_version: KS_VERSION.into(),
             generator_version: GENERATOR_VERSION,
             generation: 0,
             pending: None,
@@ -189,9 +225,9 @@ impl Owner {
     }
 
     /// Read a marker, returning no ownership when the file is absent.
-    pub fn read(path: &Path) -> Result<Owned, AdapterError> {
-        let bytes = match fs::read(path) {
-            Ok(bytes) => bytes,
+    pub fn read(path: &Path, identity: &OwnerIdentity) -> Result<Owned, AdapterError> {
+        let file = match fs::File::open(path) {
+            Ok(file) => file,
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
             Err(error) => return Err(AdapterError::io(path, error)),
         };
@@ -199,6 +235,13 @@ impl Owner {
             file: path.to_owned(),
             message,
         };
+        let mut bytes = Vec::new();
+        file.take(MAX_MARKER_BYTES + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|error| AdapterError::io(path, error))?;
+        if bytes.len() as u64 > MAX_MARKER_BYTES {
+            return Err(invalid("ownership marker exceeds 4 MiB".into()));
+        }
         #[derive(Deserialize)]
         struct Header {
             v: u32,
@@ -217,16 +260,54 @@ impl Owner {
         }
         let owner: Self =
             serde_json::from_slice(&bytes).map_err(|error| invalid(error.to_string()))?;
+        if !identity.matches(&owner) {
+            return Err(invalid(
+                "ownership marker identity differs from its scope".into(),
+            ));
+        }
         let mut names = BTreeSet::new();
         for package in &owner.packages {
             if !knacksack_index::names::validate_package_name(&package.name) {
                 return Err(invalid(format!("invalid package name {:?}", package.name)));
+            }
+            if package.plugin_key != format!("{}@{}", package.name, identity.marketplace) {
+                return Err(invalid(format!(
+                    "invalid plugin key {:?}",
+                    package.plugin_key
+                )));
             }
             if !names.insert(&package.name) {
                 return Err(invalid(format!(
                     "duplicate package name {:?}",
                     package.name
                 )));
+            }
+        }
+        for record in &owner.trusted {
+            let valid = record
+                .plugin_key
+                .split_once('@')
+                .is_some_and(|(name, market)| {
+                    knacksack_index::names::validate_package_name(name)
+                        && market == identity.marketplace
+                });
+            if !valid {
+                return Err(invalid(format!(
+                    "invalid plugin key {:?}",
+                    record.plugin_key
+                )));
+            }
+        }
+        for entry in owner
+            .external
+            .iter()
+            .chain(owner.pending.iter().flat_map(|pending| &pending.external))
+        {
+            if !entry.file.is_absolute() {
+                return Err(invalid("external entry file must be absolute".into()));
+            }
+            if entry.path.is_empty() {
+                return Err(invalid("external entry path is empty".into()));
             }
         }
         Ok(Some(owner))
@@ -239,25 +320,34 @@ impl Owner {
 
     pub(super) fn scope_id(&self) -> Option<ScopeId> {
         match self.project_root.as_ref() {
-            None if self.scope == "global" => Some(ScopeId::Global),
+            None if self.scope == "global" => Some(ScopeId::global()),
             Some(root) if root.is_absolute() && self.scope == project_key(root) => {
-                Some(ScopeId::Project {
-                    root: root.clone(),
-                    key: self.scope.clone(),
-                })
+                Some(ScopeId::from_project_root(root.clone()))
             }
             _ => None,
         }
     }
 
     /// Compare package names and fingerprints without reading files or spawning a process.
-    pub fn is_current(&self, desired: &Desired) -> Current {
+    pub fn is_current(&self, desired: &Desired, identity: &OwnerIdentity) -> Current {
+        if !identity.matches(self) {
+            return Current::No("ownership marker identity changed".into());
+        }
+        if self.pending.is_some() {
+            return Current::No("marketplace update is pending".into());
+        }
+        if desired.packages.is_empty() && !self.external.is_empty() {
+            return Current::No("owned settings remain".into());
+        }
+        if self.ks_version != KS_VERSION || self.generator_version != GENERATOR_VERSION {
+            return Current::No("marketplace generator changed".into());
+        }
         let found: BTreeMap<_, _> = self
             .packages
             .iter()
             .map(|package| (&package.name, &package.fingerprint))
             .collect();
-        if found.len() != desired.packages.len() {
+        if found.len() != desired.packages.len() || found.len() != self.packages.len() {
             return Current::No("package set changed".into());
         }
         for package in &desired.packages {
@@ -267,7 +357,7 @@ impl Owner {
                     package.name
                 ));
             };
-            if previous != &package_fingerprint(package) {
+            if previous != &package_fingerprint(package, KS_VERSION) {
                 return Current::No(format!("generation inputs changed for {:?}", package.name));
             }
         }
@@ -295,9 +385,14 @@ impl Owner {
 
 impl OwnedPackage {
     /// Prepare a package marker entry before the generated tree has been built.
-    pub fn from_desired(scope: &ScopeId, package: &DesiredPackage) -> Result<Self, AdapterError> {
+    pub fn from_desired(
+        scope: &ScopeId,
+        package: &DesiredPackage,
+        ks_version: &str,
+    ) -> Result<Self, AdapterError> {
         let mut without = package.without.clone();
         without.sort();
+        without.dedup();
         Ok(Self {
             name: package.name.clone(),
             version: package.version.clone(),
@@ -306,7 +401,7 @@ impl OwnedPackage {
             generated_checksum: None,
             plugin_key: scope.plugin_key(&package.name)?,
             without,
-            fingerprint: package_fingerprint(package),
+            fingerprint: package_fingerprint(package, ks_version),
         })
     }
 }
@@ -315,10 +410,16 @@ impl FileStamp {
     /// Capture a file's size and modification time.
     pub fn read(path: &Path) -> io::Result<Self> {
         let metadata = fs::metadata(path)?;
+        let modified = metadata.modified()?;
+        let modified_nanos = match modified.duration_since(UNIX_EPOCH) {
+            Ok(duration) => duration.subsec_nanos(),
+            Err(error) => (1_000_000_000 - error.duration().subsec_nanos()) % 1_000_000_000,
+        };
         Ok(Self {
             path: path.to_owned(),
             size: metadata.len(),
-            modified_secs: timestamp(metadata.modified()?),
+            modified_secs: timestamp(modified),
+            modified_nanos,
         })
     }
 }
@@ -336,28 +437,42 @@ pub(super) fn timestamp(time: SystemTime) -> i64 {
     }
 }
 
-fn package_fingerprint(package: &DesiredPackage) -> String {
+fn package_fingerprint(package: &DesiredPackage, ks_version: &str) -> String {
     fingerprint(&FingerprintInputs {
         name: &package.name,
+        version: package.version.as_ref(),
+        kind: package.kind,
         store_checksum: &package.checksum,
         without: &package.without,
-        ks_version: env!("CARGO_PKG_VERSION"),
+        ks_version,
     })
 }
 
-/// Hash the package generation inputs in the v1 agent fingerprint domain.
+/// Hash the package generation inputs in the v2 agent fingerprint domain.
 ///
-/// After the NUL-terminated tag, write the package name and canonical checksum,
-/// then a big-endian u64 count and the sorted exclusion strings, then the
+/// After the NUL-terminated tag, write the package name, optional version, kind and canonical checksum,
+/// then a big-endian u64 count and the sorted unique exclusion strings, then the
 /// generator revision as big-endian u32 and the knacksack version. Each string
 /// is UTF-8 with a big-endian u64 byte length prefix.
 pub fn fingerprint(inputs: &FingerprintInputs<'_>) -> String {
     let mut hasher = Sha256::new();
-    hasher.update(b"knacksack-agent-fingerprint-v1\0");
+    hasher.update(b"knacksack-agent-fingerprint-v2\0");
     hash_field(&mut hasher, inputs.name);
+    hash_field(
+        &mut hasher,
+        &inputs.version.map(ToString::to_string).unwrap_or_default(),
+    );
+    hash_field(
+        &mut hasher,
+        match inputs.kind {
+            super::PackageKind::Plugin => "plugin",
+            super::PackageKind::BareSkill => "bare-skill",
+        },
+    );
     hash_field(&mut hasher, &inputs.store_checksum.to_string());
     let mut without: Vec<_> = inputs.without.iter().collect();
     without.sort();
+    without.dedup();
     hasher.update((without.len() as u64).to_be_bytes());
     for part in without {
         hash_field(&mut hasher, part);
@@ -409,12 +524,12 @@ pub(super) mod tests {
     fn round_trips_marker_deterministically() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("owner.json");
-        assert_eq!(Owner::read(&path).unwrap(), None);
         let scope = ScopeId::global();
+        let identity = OwnerIdentity::new(Agent::Claude, &scope);
         let mut owner = Owner::new(Agent::Claude, &scope);
         owner
             .packages
-            .push(OwnedPackage::from_desired(&scope, &package("demo")).unwrap());
+            .push(OwnedPackage::from_desired(&scope, &package("demo"), KS_VERSION).unwrap());
         owner.pending = Some(Pending {
             generation: 2,
             external: vec![ExternalEntry {
@@ -426,7 +541,7 @@ pub(super) mod tests {
         });
         owner.write(&path).unwrap();
         let before = fs::read(&path).unwrap();
-        assert_eq!(Owner::read(&path).unwrap().unwrap(), owner);
+        assert_eq!(Owner::read(&path, &identity).unwrap().unwrap(), owner);
         owner.write(&path).unwrap();
         assert_eq!(fs::read(&path).unwrap(), before);
     }
@@ -436,12 +551,13 @@ pub(super) mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("owner.json");
         let scope = ScopeId::global();
+        let identity = OwnerIdentity::new(Agent::Codex, &scope);
         let mut owner = Owner::new(Agent::Codex, &scope);
-        let package = OwnedPackage::from_desired(&scope, &package("demo")).unwrap();
+        let package = OwnedPackage::from_desired(&scope, &package("demo"), KS_VERSION).unwrap();
         owner.packages = vec![package.clone(), package];
         fs::write(&path, serde_json::to_vec(&owner).unwrap()).unwrap();
         assert!(
-            Owner::read(&path)
+            Owner::read(&path, &identity)
                 .unwrap_err()
                 .to_string()
                 .contains("duplicate")
@@ -454,7 +570,7 @@ pub(super) mod tests {
         ] {
             fs::write(&path, text).unwrap();
             assert!(
-                Owner::read(&path)
+                Owner::read(&path, &identity)
                     .unwrap_err()
                     .to_string()
                     .contains(expected)
@@ -465,21 +581,22 @@ pub(super) mod tests {
     #[test]
     fn compares_input_fingerprints_without_touching_files() {
         let scope = ScopeId::global();
+        let identity = OwnerIdentity::new(Agent::Claude, &scope);
         let mut owner = Owner::new(Agent::Claude, &scope);
         let mut package = package("demo");
         owner
             .packages
-            .push(OwnedPackage::from_desired(&scope, &package).unwrap());
+            .push(OwnedPackage::from_desired(&scope, &package, KS_VERSION).unwrap());
         package.without.reverse();
-        let desired = Desired::new(scope.clone(), vec![package.clone()]).unwrap();
-        assert_eq!(owner.is_current(&desired), Current::Yes);
+        let desired = Desired::new(vec![package.clone()]).unwrap();
+        assert_eq!(owner.is_current(&desired, &identity), Current::Yes);
         package.without.push("skills".into());
         assert!(matches!(
-            owner.is_current(&Desired::new(scope.clone(), vec![package]).unwrap()),
+            owner.is_current(&Desired::new(vec![package]).unwrap(), &identity),
             Current::No(_)
         ));
         assert!(matches!(
-            owner.is_current(&Desired::new(scope, vec![]).unwrap()),
+            owner.is_current(&Desired::new(vec![]).unwrap(), &identity),
             Current::No(_)
         ));
     }
@@ -496,5 +613,189 @@ pub(super) mod tests {
         assert!(owner.drift()[0].contains("changed"));
         fs::remove_file(&path).unwrap();
         assert!(owner.drift()[0].contains("missing"));
+    }
+}
+
+#[cfg(test)]
+mod review_tests {
+    use super::tests::package;
+    use super::*;
+    use crate::agents::PackageKind;
+
+    #[test]
+    fn marker_read_checks_identity_paths_keys_and_size() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("owner.json");
+        let scope = ScopeId::global();
+        let identity = OwnerIdentity::new(Agent::Claude, &scope);
+        let mut owner = Owner::new(Agent::Claude, &scope);
+        owner.write(&path).unwrap();
+        for wrong in [
+            OwnerIdentity {
+                agent: Agent::Codex,
+                ..identity.clone()
+            },
+            OwnerIdentity {
+                scope_key: "p-invalid".into(),
+                ..identity.clone()
+            },
+            OwnerIdentity {
+                marketplace: "other".into(),
+                ..identity.clone()
+            },
+        ] {
+            assert!(
+                Owner::read(&path, &wrong)
+                    .unwrap_err()
+                    .to_string()
+                    .contains("identity")
+            );
+        }
+        let mut entry = ExternalEntry {
+            file: "relative.json".into(),
+            kind: ExternalKind::JsonKey,
+            path: vec!["plugins".into()],
+            value: "true".into(),
+        };
+        owner.external.push(entry.clone());
+        owner.write(&path).unwrap();
+        assert!(
+            Owner::read(&path, &identity)
+                .unwrap_err()
+                .to_string()
+                .contains("absolute")
+        );
+        entry.file = temp.path().join("settings.json");
+        entry.path.clear();
+        owner.external.clear();
+        owner.pending = Some(Pending {
+            generation: 1,
+            external: vec![entry],
+        });
+        owner.write(&path).unwrap();
+        assert!(
+            Owner::read(&path, &identity)
+                .unwrap_err()
+                .to_string()
+                .contains("path")
+        );
+        owner.pending = None;
+        let mut pkg =
+            OwnedPackage::from_desired(&scope, &package("demo"), env!("CARGO_PKG_VERSION"))
+                .unwrap();
+        pkg.plugin_key = "demo@foreign".into();
+        owner.packages.push(pkg);
+        owner.write(&path).unwrap();
+        assert!(
+            Owner::read(&path, &identity)
+                .unwrap_err()
+                .to_string()
+                .contains("plugin key")
+        );
+        fs::File::create(&path)
+            .unwrap()
+            .set_len(5 * 1024 * 1024)
+            .unwrap();
+        assert!(
+            Owner::read(&path, &identity)
+                .unwrap_err()
+                .to_string()
+                .contains("4 MiB")
+        );
+    }
+
+    #[test]
+    fn pending_and_leftover_settings_are_never_current() {
+        let dir = tempfile::tempdir().unwrap();
+        let scope = ScopeId::global();
+        let identity = OwnerIdentity::new(Agent::Claude, &scope);
+        let desired = Desired::new(vec![]).unwrap();
+        let mut owner = Owner::new(Agent::Claude, &scope);
+        assert_eq!(owner.is_current(&desired, &identity), Current::Yes);
+        assert!(matches!(
+            owner.is_current(&desired, &OwnerIdentity::new(Agent::Codex, &scope)),
+            Current::No(_)
+        ));
+        owner.pending = Some(Pending {
+            generation: 1,
+            external: vec![],
+        });
+        assert!(matches!(
+            owner.is_current(&desired, &identity),
+            Current::No(_)
+        ));
+        owner.pending = None;
+        owner.external.push(ExternalEntry {
+            file: dir.path().join("settings.json"),
+            kind: ExternalKind::JsonKey,
+            path: vec!["plugins".into()],
+            value: "true".into(),
+        });
+        assert!(matches!(
+            owner.is_current(&desired, &identity),
+            Current::No(_)
+        ));
+    }
+
+    #[test]
+    fn version_kind_and_generator_binary_version_change_fingerprints() {
+        let original = package("demo");
+        let mut changed = original.clone();
+        changed.version = None;
+        assert_ne!(
+            package_fingerprint(&original, "1.0.0"),
+            package_fingerprint(&changed, "1.0.0")
+        );
+        changed = original.clone();
+        changed.kind = PackageKind::BareSkill;
+        assert_ne!(
+            package_fingerprint(&original, "1.0.0"),
+            package_fingerprint(&changed, "1.0.0")
+        );
+        assert_ne!(
+            package_fingerprint(&original, "1.0.0"),
+            package_fingerprint(&original, "1.1.0")
+        );
+    }
+
+    #[test]
+    fn round_trips_json_and_toml_external_values() {
+        let temp = tempfile::tempdir().unwrap();
+        let scope = ScopeId::global();
+        let path = temp.path().join("owner.json");
+        let json = serde_json::json!({"enabled": true, "nested": [1, 2]});
+        let toml: toml_edit::DocumentMut = "[plugins]\nenabled = true\n".parse().unwrap();
+        let mut owner = Owner::new(Agent::Codex, &scope);
+        for (kind, value) in [
+            (ExternalKind::JsonKey, json.to_string()),
+            (
+                ExternalKind::TomlTable,
+                toml["plugins"].as_table().unwrap().to_string(),
+            ),
+            (
+                ExternalKind::TomlKey,
+                toml["plugins"]["enabled"].as_value().unwrap().to_string(),
+            ),
+        ] {
+            owner.external.push(ExternalEntry {
+                file: temp.path().join("settings"),
+                kind,
+                path: vec!["plugins".into()],
+                value,
+            });
+        }
+        owner.write(&path).unwrap();
+        let actual = Owner::read(&path, &OwnerIdentity::new(Agent::Codex, &scope))
+            .unwrap()
+            .unwrap();
+        assert_eq!(actual.external, owner.external);
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&actual.external[0].value).unwrap(),
+            json
+        );
+        let table: toml_edit::DocumentMut = actual.external[1].value.parse().unwrap();
+        assert_eq!(table["enabled"].as_bool(), Some(true));
+        let value: toml_edit::Value = actual.external[2].value.trim().parse().unwrap();
+        assert_eq!(value.as_bool(), Some(true));
     }
 }
