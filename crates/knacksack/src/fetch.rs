@@ -239,3 +239,6 @@ fn fetch_one(
         cached: false,
     })
 }
+
+#[cfg(test)]
+mod tests;
