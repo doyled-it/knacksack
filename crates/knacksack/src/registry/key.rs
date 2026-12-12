@@ -82,3 +82,13 @@ pub(super) fn registry_source_owner(source: &SourceId) -> Option<&str> {
         .strip_prefix('/')?;
     path.split_once('/').map(|(owner, _)| owner)
 }
+
+/// Read the owner of a canonical GitHub Git source, including sources with an explicit port.
+pub(crate) fn github_source_owner(source: &SourceId) -> Option<&str> {
+    let rest = source.as_str().strip_prefix(GITHUB_SOURCE)?;
+    if !rest.starts_with(':') {
+        return registry_source_owner(source);
+    }
+    let (_, path) = rest.split_once('/')?;
+    path.split_once('/').map(|(owner, _)| owner)
+}

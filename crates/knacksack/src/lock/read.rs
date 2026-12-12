@@ -7,7 +7,11 @@ use toml::de::{DeTable, ValueDeserializer};
 
 use super::{DepRef, Lock, LockedPackage, VERSION};
 use crate::{
-    ExitCode, names::validate_package_name, output::diagnostic::Diagnostic, source::SourceId,
+    ExitCode,
+    names::validate_package_name,
+    output::diagnostic::Diagnostic,
+    registry::{PackageKey, github_source_owner},
+    source::SourceId,
 };
 
 #[derive(Debug)]
@@ -129,12 +133,7 @@ impl Lock {
                 )));
             }
             validate_commit(pkg)?;
-            if pkg.via.as_deref().is_some_and(|via| !valid_locator(via)) {
-                return Err(LockError::Invalid(format!(
-                    "package {:?} via must have the form registry:<owner>/<name>",
-                    pkg.name
-                )));
-            }
+            validate_locator(pkg)?;
             validate_package_lists(pkg)?;
         }
         Ok(())
@@ -230,10 +229,34 @@ fn migrate(lock: &mut Lock) {
     }
 }
 
-fn valid_locator(via: &str) -> bool {
-    via.strip_prefix("registry:")
-        .and_then(|path| path.split_once('/'))
-        .is_some_and(|(owner, name)| !owner.is_empty() && !name.is_empty() && !name.contains('/'))
+fn validate_locator(pkg: &LockedPackage) -> Result<(), LockError> {
+    let Some(via) = &pkg.via else {
+        return Ok(());
+    };
+    let name = &pkg.name;
+    let key = via
+        .strip_prefix("registry:")
+        .and_then(|path| path.parse::<PackageKey>().ok())
+        .ok_or_else(|| {
+            LockError::Invalid(format!(
+                "package {name:?} via must have the form registry:<owner>/<name>",
+            ))
+        })?;
+    if key.name != *name {
+        return Err(LockError::Invalid(format!(
+            "package {name:?} via name {:?} must match the package name",
+            key.name
+        )));
+    }
+    if let Some(owner) = github_source_owner(&pkg.source)
+        && key.owner != owner
+    {
+        return Err(LockError::Invalid(format!(
+            "package {name:?} via owner {:?} must match GitHub source owner {owner:?}",
+            key.owner
+        )));
+    }
+    Ok(())
 }
 
 pub(super) fn source_id<'de, D: Deserializer<'de>>(de: D) -> Result<SourceId, D::Error> {

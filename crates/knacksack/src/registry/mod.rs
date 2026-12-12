@@ -10,6 +10,7 @@ mod verify;
 
 pub use hint::ShortNameHint;
 pub use key::PackageKey;
+pub(crate) use key::github_source_owner;
 pub use meta::{Meta, Signature, root_digest};
 pub use package::{
     DependencyRecord, ExecutableRecord, PackageFile, PackageIdentity, PublishChecks, PublishRecord,
