@@ -35,6 +35,7 @@ for target in "${targets[@]}"; do
     esac
 
     expected=$(printf '%s\n' "$directory/" "$directory/LICENSE" "$directory/README.md" \
+        "$directory/THIRD-PARTY-NOTICES.md" \
         "$directory/knacksack$extension" "$directory/ks$extension" | LC_ALL=C sort)
     test "$(printf '%s\n' "$listing" | LC_ALL=C sort)" = "$expected"
     for name in "knacksack$extension" "ks$extension"; do
@@ -47,6 +48,7 @@ for target in "${targets[@]}"; do
     done
     cmp "$scripts/../LICENSE" "$scratch/$target/$directory/LICENSE"
     cmp "$scripts/../README.md" "$scratch/$target/$directory/README.md"
+    cmp "$scripts/../THIRD-PARTY-NOTICES.md" "$scratch/$target/$directory/THIRD-PARTY-NOTICES.md"
 done
 
 touch "$out/install.sh"

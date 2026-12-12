@@ -11,7 +11,7 @@ homepage = "https://github.com/doyled-it/knacksack"
 documentation = "https://docs.rs/knacksack"
 keywords = ["agent", "skills", "plugins", "package-manager", "cli"]
 categories = ["command-line-utilities", "development-tools"]
-include = ["Cargo.toml", "LICENSE", "src/**", "tests/**"]
+include = ["Cargo.toml", "LICENSE", "THIRD-PARTY-NOTICES.md", "src/**", "tests/**"]
 
 [dependencies]
 knacksack-index.workspace = true

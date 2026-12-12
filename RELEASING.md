@@ -35,7 +35,8 @@ GitHub, publish both crates on crates.io, and update the Homebrew tap.
 3. Download and extract `release-assets`. Check for four `.tar.gz` files, two
    `.zip` files, `SHA256SUMS`, `install.sh`, and `install.ps1`. From the
    extracted directory, run `sha256sum --check SHA256SUMS` on Linux or
-   `shasum -a 256 -c SHA256SUMS` on macOS.
+   `shasum -a 256 -c SHA256SUMS` on macOS. Each archive contains both
+   executables, `LICENSE`, `README.md`, and `THIRD-PARTY-NOTICES.md`.
 4. From a clean checkout of the same commit, rehearse publishing both crates
    with stable Cargo. The CI `crate-package` job builds the CLI from the two
    extracted archives. The dry run skips Cargo's internal verification because

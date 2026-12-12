@@ -37,7 +37,8 @@ archive="$directory.$archive_extension"
 
 mkdir -- "$scratch/$directory"
 install -m 755 -- "$bin_dir/ks$suffix" "$bin_dir/knacksack$suffix" "$scratch/$directory/"
-install -m 644 -- "$root/LICENSE" "$root/README.md" "$scratch/$directory/"
+install -m 644 -- "$root/LICENSE" "$root/README.md" "$root/THIRD-PARTY-NOTICES.md" \
+    "$scratch/$directory/"
 (
     cd -- "$scratch"
     if [[ "$archive_extension" == zip ]]; then

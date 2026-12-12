@@ -13,6 +13,7 @@ function New-Release($Version, $Target) {
     Set-Content -LiteralPath (Join-Path $payload 'knacksack.exe') -Value "knacksack $Version" -Encoding Ascii
     Set-Content -LiteralPath (Join-Path $payload 'LICENSE') -Value 'Test license' -Encoding Ascii
     Set-Content -LiteralPath (Join-Path $payload 'README.md') -Value 'Test release' -Encoding Ascii
+    Set-Content -LiteralPath (Join-Path $payload 'THIRD-PARTY-NOTICES.md') -Value 'Test notices' -Encoding Ascii
     $archive = Join-Path $release "$name.zip"
     Compress-Archive -LiteralPath $payload -DestinationPath $archive
     $hash = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant()
