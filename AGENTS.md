@@ -12,7 +12,7 @@ cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --locked
 ```
 
-- Develop with stable Rust (`rust-toolchain.toml`). Always pass `--locked` to use the committed lockfile.
+- Develop with stable Rust (`rust-toolchain.toml`); the minimum supported version is 1.89 (`rust-version`, needed for `File::lock`). Always pass `--locked` to use the committed lockfile.
 - Run the CLI with `cargo run -q --bin ks -- <args>` (or `--bin knacksack`).
 - Tests never touch the real home directory or a real agent. Anything that runs an agent CLI runs under a scratch `HOME`.
 
@@ -23,6 +23,11 @@ cargo test --workspace --locked
 - `src/commands/mod.rs` dispatches commands through a match. Stubs share the `not_implemented` handler and exit 3. As a command gains behaviour, move it into its own module under `src/commands/` with the same dispatch signature.
 - `src/output/`: `colour`, `width`, `theme`, `status`, `diagnostic`, `json`. Every line a person or script sees goes through here.
 - `src/manifest/`: ks.toml parse, validate and format-preserving edits (`ManifestDoc`, uses toml_edit). `src/lock/`: ks.lock types, hand-written deterministic writer, reader with version refusal and migration, approvals. `src/checksum.rs`: the package checksum. `src/source.rs`: canonical source identity. `src/scope.rs`: project and global paths (`KNACKSACK_CONFIG_DIR` overrides the global folder; tests set it and never touch a real home).
+- `src/git/`: system `git` access. `process` runs git by argv only (no shell, no tty, timeout, output caps, scrubbed `GIT_*` environment, hooks and submodule recursion off), `remote` holds `FetchUrl` (the only way to give git a remote; `FetchUrl::Local` exists only under `cfg(test)`), `cache` holds `CacheRepo` (bare repo per source identity under the cache dir, per-repo lock, `ensure_commit` pins `refs/ks/<sha>`), `reader` turns a commit into checksum entries (git's recorded modes are the only authority for the exec bit; submodules and over-limit trees are errors). `testutil` builds hermetic bare repos for tests. Requires git 2.30 or newer on the machine.
+- `src/store/`: content-addressed store at `<cache>/store/v1/trees/<2hex>/<64hex>/`, keyed by the #10 checksum. The tree directory is the marker: there is no index file, and presence of a tree says nothing about agent installs (that state belongs to the installers). `add_tree` extracts into a private stage, recomputes the checksum from disk, then renames; an existing tree wins and is trusted by presence (`Store::verify` re-checks it). Refused paths: traversal, `.git` in any case, backslashes, symlink escapes, case or Unicode-fold collisions; Windows-only name rules apply on Windows and under `NamePolicy::Strict`. Windows refuses packages that contain symlinks.
+- `src/marketplace/`: reads `.claude-plugin/marketplace.json` then `.agents/plugins/marketplace.json` from a git commit (never the network) and resolves each plugin to a source identity, fetch URL and pin. Unsupported or invalid plugins are reported per plugin and never fail the others.
+- `src/fetch.rs`: `fetch_all` runs a bounded std-thread pool over `FetchRequest`s, verifies an expected checksum before anything is written to the store, and answers a locked request from the store with no git call. No async runtime, no printing from the library.
+- `KNACKSACK_CACHE_DIR` overrides the cache folder (default `~/.cache/knacksack`, `~/Library/Caches/knacksack`, `%LOCALAPPDATA%\knacksack\cache`). Tests set it and never touch a real cache.
 - `tests/` contains assert_cmd integration tests. Clear the host environment with `env_clear` and preserve `SystemRoot` on Windows.
 
 ## Output and error style
