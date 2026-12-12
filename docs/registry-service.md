@@ -131,6 +131,6 @@ These steps need a person with accounts and authority. None is done in this repo
 
 ## Open items
 
-- Executable selection is provisional. The service hashes the executable-bit files plus the files under `hooks/`, `bin/`, `scripts/` and `mcp/`. The client must compute the same digest.
+- Executable selection is provisional. The rule is `knacksack_index::executable`, with vectors in [executable-parts.md](executable-parts.md). The sandbox and client use the same function. The powers work (issue #17) owns the final rule.
 - The platform adapter and the deployment configuration are not written.
 - The service needs one writer for each store.
