@@ -11,6 +11,10 @@ use serde::{Deserialize, Deserializer, de};
 pub struct Manifest {
     pub package: Option<Package>,
     pub marketplace: Option<Marketplace>,
+    /// Read from project and global manifests only. The resolver ignores this
+    /// table in a package folder's `ks.toml` so dependencies cannot add trusted marketplaces.
+    #[serde(default)]
+    pub marketplaces: BTreeMap<String, String>,
     #[serde(default)]
     pub dependencies: BTreeMap<String, Dependency>,
     pub agents: Option<Vec<Agent>>,

@@ -1,6 +1,10 @@
 //! Manifest validation and actionable diagnostics.
 
-use std::{collections::BTreeSet, fmt, ops::Range};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fmt,
+    ops::Range,
+};
 
 use semver::VersionReq;
 use toml::Table;
@@ -15,6 +19,9 @@ use crate::{
     output::diagnostic::Diagnostic,
     source::{SourceError, SourceId, normalize_subdir, valid_git_tag},
 };
+
+const MAX_MARKETPLACES: usize = 64;
+const MARKETPLACES_HELP: &str = r#"use `marketplaces.<name> = "https://host/owner/repo"`"#;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ManifestProblem {
@@ -61,6 +68,11 @@ impl ManifestError {
         {
             let mut keys = Vec::new();
             key_at(document.as_item(), span.start, &mut keys);
+            if let ["marketplaces", name] = keys.as_slice() {
+                result.problems[0].table = format!("marketplaces.{}", quote_key(name));
+                result.problems[0].help = MARKETPLACES_HELP.to_owned();
+                return result;
+            }
             let expected = if let Some((_, expected)) = error.message().split_once(", expected ") {
                 expected
             } else if keys.as_slice() == ["package", "version"] {
@@ -179,6 +191,7 @@ impl Manifest {
         if let Some(marketplace) = &self.marketplace {
             validate_marketplace(marketplace, &mut error);
         }
+        validate_marketplaces(&self.marketplaces, &mut error);
         if let Some(agents) = &self.agents {
             validate_agents("ks.toml", agents, &mut error);
         }
@@ -217,6 +230,75 @@ pub(crate) fn normalize_plugin_path(path: &str) -> Result<String, SourceError> {
         return Err(SourceError::InvalidSubdir);
     }
     normalize_subdir(path)
+}
+
+fn validate_marketplaces(marketplaces: &BTreeMap<String, String>, error: &mut ManifestError) {
+    if marketplaces.len() > MAX_MARKETPLACES {
+        error.push(
+            "marketplaces",
+            "too many marketplaces",
+            format!(
+                "the table has {} entries and allows at most {MAX_MARKETPLACES}",
+                marketplaces.len()
+            ),
+            format!("keep at most {MAX_MARKETPLACES} entries in `[marketplaces]`"),
+        );
+        return;
+    }
+    for (name, git) in marketplaces {
+        let table = format!("marketplaces.{}", quote_key(name));
+        if !validate_package_name(name) {
+            error.push(
+                &table,
+                "invalid marketplace name",
+                format!("`{name}` does not match `[a-z0-9][a-z0-9._-]*`"),
+                MARKETPLACES_HELP,
+            );
+        }
+        if git_url_has_credentials(git) {
+            error.push(
+                &table,
+                "credentials in the git URL",
+                "the marketplace Git URL carries credentials",
+                MARKETPLACES_HELP,
+            );
+        } else if git.contains(['?', '#']) {
+            error.push(
+                &table,
+                "invalid marketplace Git URL",
+                "the Git URL cannot contain a query or fragment",
+                MARKETPLACES_HELP,
+            );
+        } else if !parse_marketplace_git_url(git).is_ok_and(is_marketplace_repository_root) {
+            error.push(
+                &table,
+                "invalid marketplace Git URL",
+                "requires an HTTPS or SSH Git URL for a repository root",
+                MARKETPLACES_HELP,
+            );
+        }
+    }
+}
+
+fn is_marketplace_repository_root(source: SourceId) -> bool {
+    // SourceId enforces owner/repo on other mapped hosts and allows nested GitLab groups.
+    !source
+        .as_str()
+        .strip_prefix("git+https://")
+        .and_then(|url| url.split_once('/'))
+        .is_some_and(|(authority, path)| {
+            authority.split(':').next() == Some("gitlab.com") && path.split('/').count() > 2
+        })
+}
+
+fn parse_marketplace_git_url(git: &str) -> Result<SourceId, SourceError> {
+    let valid_scheme = git.split_once("://").is_some_and(|(scheme, _)| {
+        scheme.eq_ignore_ascii_case("https") || scheme.eq_ignore_ascii_case("ssh")
+    });
+    if !valid_scheme || git.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return Err(SourceError::InvalidGitUrl);
+    }
+    SourceId::parse_git(git, None)
 }
 
 fn validate_marketplace(marketplace: &Marketplace, error: &mut ManifestError) {
@@ -276,9 +358,6 @@ fn validate_marketplace_remote(table: &str, remote: &MarketplaceRemote, error: &
             "use 1 to 64 characters starting with a lowercase ASCII letter or digit",
         );
     }
-    let valid_scheme = remote.git.split_once("://").is_some_and(|(scheme, _)| {
-        scheme.eq_ignore_ascii_case("https") || scheme.eq_ignore_ascii_case("ssh")
-    });
     if remote.git.contains(['?', '#']) {
         error.push(
             table,
@@ -286,13 +365,7 @@ fn validate_marketplace_remote(table: &str, remote: &MarketplaceRemote, error: &
             "`git` cannot contain a query or fragment",
             "remove the query or fragment from the Git URL in ks.toml",
         );
-    } else if !valid_scheme
-        || remote
-            .git
-            .chars()
-            .any(|c| c.is_whitespace() || c.is_control())
-        || SourceId::parse_git(&remote.git, None).is_err()
-    {
+    } else if parse_marketplace_git_url(&remote.git).is_err() {
         error.push(
             table,
             "invalid remote marketplace plugin Git URL",
@@ -516,6 +589,7 @@ pub(super) fn check_unknown_keys(document: &Table) -> Result<(), ManifestError> 
         &[
             "package",
             "marketplace",
+            "marketplaces",
             "dependencies",
             "agents",
             "hooks",
