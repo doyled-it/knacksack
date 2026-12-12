@@ -9,11 +9,12 @@ use crate::{
         package::{self, Selection},
     },
     cli::ReleaseOptions,
-    manifest,
+    manifest::{self, MarketplacePlugin},
     output::{diagnostic::Diagnostic, status::Status},
+    source::{public_url, valid_git_tag},
 };
 
-use git::{Git, public_url};
+use git::Git;
 use host::Hosting;
 
 mod git;
@@ -46,15 +47,12 @@ impl Plan {
             "use a Git checkout or run git init and commit the package",
         )?;
         let tag = tag_name(selected, Path::new(&root))?;
+        if !valid_git_tag(&tag) {
+            return Err(failure(format!("invalid release tag `{tag}`"))
+                .cause("the generated tag is not a valid Git ref name")
+                .help("rename the package in ks.toml to avoid invalid Git ref syntax such as two consecutive dots"));
+        }
         let reference = format!("refs/tags/{tag}");
-        git.capture(
-            &["check-ref-format", "--allow-onelevel", &reference],
-            "rename the package in ks.toml to avoid invalid Git ref syntax such as two consecutive dots",
-        )
-        .map_err(|mut error| {
-            error.headline = format!("invalid release tag `{tag}`");
-            error
-        })?;
 
         let head = git.capture(
             &["rev-parse", "--verify", "HEAD"],
@@ -210,7 +208,7 @@ fn ensure_clean(git: &Git<'_>) -> Result<(), Diagnostic> {
 
 fn ensure_check(root: &Path) -> Result<(), Diagnostic> {
     let mut findings = Findings::default();
-    if let Err(error) = check::inspect(root, &mut findings) {
+    if let Err(error) = check::inspect(root, false, &mut findings) {
         findings.problem(error);
     }
     if findings.problems.is_empty() {
@@ -253,7 +251,10 @@ fn tag_name(selected: &Selection, git_root: &Path) -> Result<String, Diagnostic>
                 .strip_prefix(directory)
                 .expect("directory is an ancestor");
             for entry in marketplace.plugin {
-                let path = entry.normalized_path().map_err(Diagnostic::from)?;
+                let MarketplacePlugin::Local { path } = entry else {
+                    continue;
+                };
+                let path = manifest::normalize_plugin_path(&path).map_err(Diagnostic::from)?;
                 if relative == Path::new(&path) {
                     return Ok(format!(
                         "{}--v{}",

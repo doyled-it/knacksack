@@ -117,7 +117,7 @@ fn prepares_deterministic_catalogs_and_preserves_existing_top_level_keys() {
             .unwrap()
             .package
             .unwrap();
-    let plugins = [ListedPlugin {
+    let plugins = [ListedPlugin::Local {
         package: &plugin,
         path: "plugins/sample",
     }];

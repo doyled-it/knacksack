@@ -1,8 +1,8 @@
 //! Canonical package source identity.
 
-use std::fmt;
 use std::net::Ipv6Addr;
 use std::str::FromStr;
+use std::{borrow::Cow, fmt};
 
 const HTTPS_GIT_HOSTS: &[&str] = &["github.com", "gitlab.com", "bitbucket.org", "codeberg.org"];
 const SUBDIR: &str = "?subdir=";
@@ -238,6 +238,39 @@ pub fn normalize_subdir(subdir: &str) -> Result<String, SourceError> {
         .ok_or(SourceError::InvalidSubdir)
 }
 
+/// Remove credentials while preserving the URL shape and repository path.
+pub fn public_url(url: &str) -> Cow<'_, str> {
+    if let Some((scheme, rest)) = url.split_once("://") {
+        let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+        if let Some((_, host)) = rest[..end].rsplit_once('@') {
+            return Cow::Owned(format!("{scheme}://{host}{}", &rest[end..]));
+        }
+    } else if let Some((authority, path)) = url.split_once(':')
+        && !path.trim().is_empty()
+        && !authority.contains(['/', '\\'])
+        && let Some((_, host)) = authority.rsplit_once('@')
+    {
+        return Cow::Owned(format!("{host}:{path}"));
+    }
+    Cow::Borrowed(url)
+}
+
+// Check the tag component of a refs/tags/ reference without starting Git.
+pub fn valid_git_tag(tag: &str) -> bool {
+    !tag.is_empty()
+        && tag != "@"
+        && !tag.starts_with('-')
+        && !tag.ends_with('.')
+        && !tag.contains("..")
+        && !tag.contains("@{")
+        && !tag
+            .bytes()
+            .any(|b| b <= b' ' || b == 0x7f || b"~^:?*[\\".contains(&b))
+        && tag
+            .split('/')
+            .all(|part| !part.is_empty() && !part.starts_with('.') && !part.ends_with(".lock"))
+}
+
 fn split_host(input: &str) -> Result<(&str, &str), SourceError> {
     if let Some(address) = input.strip_prefix('[') {
         let (address, suffix) = address.split_once(']').ok_or(SourceError::InvalidGitUrl)?;
@@ -286,6 +319,36 @@ fn has_drive_prefix(path: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn validates_tag_ref_components() {
+        for tag in ["v1.2.3", "release/v1", "v1@stable", "日本語"] {
+            assert!(valid_git_tag(tag), "{tag}");
+        }
+        for tag in [
+            "",
+            "/start",
+            "end/",
+            "two//parts",
+            ".hidden",
+            "x.lock/y",
+            "v1..2",
+            "v1@{",
+            "@",
+            "v1.",
+            "-v1",
+            "v1^{commit}",
+            "v1:bad",
+            "v1\\bad",
+            "v1?bad",
+            "v1[bad",
+            "v1*bad",
+            "v 1",
+            "v1\x7f",
+        ] {
+            assert!(!valid_git_tag(tag), "{tag}");
+        }
+    }
 
     #[test]
     fn canonicalizes_git_remotes() {

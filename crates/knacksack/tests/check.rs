@@ -7,7 +7,11 @@ use tempfile::{TempDir, tempdir};
 
 fn ks(root: &Path, args: &[&str]) -> Command {
     let mut command = cargo_bin_cmd!("ks");
-    command.env_clear().current_dir(root).args(args);
+    command
+        .env_clear()
+        .env("HOME", root)
+        .current_dir(root)
+        .args(args);
     #[cfg(windows)]
     if let Some(system_root) = std::env::var_os("SystemRoot") {
         command.env("SystemRoot", system_root);
@@ -45,7 +49,11 @@ fn assert_clean(kind: &str, label: &str) {
         .stderr("");
     assert_eq!(
         document(&output),
-        json!({"status":"ok","problems":[],"warnings":[]})
+        if kind == "--marketplace" {
+            json!({"status":"ok","problems":[],"warnings":[],"remote_plugins":0})
+        } else {
+            json!({"status":"ok","problems":[],"warnings":[]})
+        }
     );
 }
 
@@ -517,4 +525,213 @@ fn marketplace_check_keeps_checking_plugins_after_metadata_errors() {
         assert!(entry.to_string().contains(file));
     }
     assert_eq!(problems[2]["plugin"], "plugins/other");
+}
+
+#[test]
+fn checks_mixed_catalogs_offline_and_counts_remote_warnings() {
+    let (_dir, root) = scaffold("--marketplace");
+    for name in ["tools", "other"] {
+        ks(&root, &["new", "--plugin", name]).assert().success();
+    }
+    let path = root.join("ks.toml");
+    let local = fs::read_to_string(&path).unwrap();
+    let tagged = format!(
+        "{local}\n[[marketplace.plugin]]\nname = 'tagged'\ngit = 'https://example.org/tagged'\ntag = 'v1'\n"
+    );
+    fs::write(&path, &tagged).unwrap();
+    ks(&root, &["marketplace", "build"]).assert().success();
+    ks(&root, &["check"])
+        .env("GIT_ALLOW_PROTOCOL", "file")
+        .assert()
+        .success()
+        .stderr(contains(
+            "Checked 1 marketplace, 2 plugins and 1 remote plugin in ",
+        ))
+        .stderr(contains("a tag can move"))
+        .stderr(contains("add rev for a reproducible pin"));
+    fs::write(&path, format!("{tagged}\n[[marketplace.plugin]]\nname = 'loose'\ngit = 'https://example.org/loose'\nunpinned = true\n")).unwrap();
+    ks(&root, &["check"])
+        .assert()
+        .code(1)
+        .stderr(contains("generated files are stale"));
+    ks(&root, &["marketplace", "build"]).assert().success();
+    let output = ks(&root, &["check", "--json"])
+        .env("GIT_ALLOW_PROTOCOL", "file")
+        .assert()
+        .success()
+        .stderr(contains("follows the default branch"));
+    assert_eq!(document(&output)["remote_plugins"], 2);
+    assert_eq!(document(&output)["warnings"].as_array().unwrap().len(), 2);
+    for path in [
+        ".claude-plugin/marketplace.json",
+        ".agents/plugins/marketplace.json",
+    ] {
+        let catalog: Value = serde_json::from_slice(&fs::read(root.join(path)).unwrap()).unwrap();
+        assert_eq!(
+            catalog["plugins"][2]["source"],
+            json!({
+                "source":"url", "url":"https://example.org/tagged", "ref":"v1"
+            })
+        );
+        assert_eq!(
+            catalog["plugins"][3]["source"],
+            json!({
+                "source":"url", "url":"https://example.org/loose"
+            })
+        );
+    }
+}
+
+#[test]
+fn remote_flag_is_a_no_op_without_remote_entries() {
+    for kind in ["--plugin", "--marketplace"] {
+        let (_dir, root) = scaffold(kind);
+        ks(&root, &["check", "--remote"])
+            .env("GIT_ALLOW_PROTOCOL", "")
+            .assert()
+            .success();
+    }
+}
+
+fn remote_catalog(root: &Path, url: &str) {
+    put(
+        root,
+        "ks.toml",
+        &format!(
+            "[marketplace]\nname = 'sample'\nowner = 'Example'\n[[marketplace.plugin]]\n\
+             name = 'tools'\ngit = '{url}'\nrev = '{}'\n",
+            "ab".repeat(20)
+        ),
+    );
+    ks(root, &["marketplace", "build"]).assert().success();
+}
+
+#[test]
+fn rejects_credentials_in_marketplace_git_urls_in_check_and_build() {
+    let scratch = tempdir().unwrap();
+    let root = scratch.path();
+    for url in [
+        "https://user:private-password@example.org/r.git",
+        "https://private-token@example.org/r.git",
+        "ssh://git:private-password@example.org/r.git",
+    ] {
+        put(
+            root,
+            "ks.toml",
+            &format!(
+                "[marketplace]\nname = 'sample'\nowner = 'Example'\n[[marketplace.plugin]]\n\
+                 name = 'tools'\ngit = '{url}'\nrev = '{}'\n",
+                "ab".repeat(20)
+            ),
+        );
+        for args in [&["check", "--json"][..], &["marketplace", "build"][..]] {
+            let output = ks(root, args)
+                .env("GIT_ALLOW_PROTOCOL", "")
+                .env("COLUMNS", "200")
+                .assert()
+                .code(1)
+                .stderr(contains("credentials in the git URL"))
+                .stderr(contains(
+                    "use ssh, or a git credential helper, and remove the credentials from ks.toml",
+                ))
+                .stderr(contains("private-").not());
+            assert!(!String::from_utf8_lossy(&output.get_output().stdout).contains("private-"));
+        }
+        assert!(!root.join(".claude-plugin/marketplace.json").exists());
+    }
+    for url in [
+        "https://example.org/team:tools/r.git",
+        "ssh://git@example.org/r.git",
+    ] {
+        remote_catalog(root, url);
+        ks(root, &["check"]).assert().success();
+    }
+}
+
+#[test]
+fn reports_an_unreachable_loopback_git_url_without_credentials() {
+    let scratch = tempdir().unwrap();
+    let root = scratch.path();
+    remote_catalog(root, "https://127.0.0.1:1/r.git");
+    let output = ks(root, &["check", "--remote", "--json"])
+        .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+        .env("XDG_CONFIG_HOME", root)
+        .env("USERPROFILE", root)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_COUNT", "1")
+        .env("GIT_CONFIG_KEY_0", "http.followRedirects")
+        .env("GIT_CONFIG_VALUE_0", "false")
+        .env("GIT_ALLOW_PROTOCOL", "https")
+        .assert()
+        .code(1)
+        .stderr(contains(
+            "could not reach Git repository for remote plugin `tools`",
+        ))
+        .stderr(contains("https://127.0.0.1:1/r.git"));
+    let result = document(&output);
+    assert!(
+        result["problems"][0]["cause"][0]
+            .as_str()
+            .unwrap()
+            .contains("git ls-remote failed")
+    );
+}
+
+#[cfg(unix)]
+fn fake_git(root: &Path, script: &str) -> Command {
+    use std::os::unix::fs::PermissionsExt;
+
+    put(root, "bin/git", &format!("#!/bin/sh\n{script}\n"));
+    fs::set_permissions(root.join("bin/git"), fs::Permissions::from_mode(0o755)).unwrap();
+    let mut command = ks(root, &["check", "--remote", "--json"]);
+    command
+        .env("PATH", root.join("bin"))
+        .env("GIT_ALLOW_PROTOCOL", "");
+    command
+}
+
+#[cfg(unix)]
+#[test]
+fn remote_probe_sets_batch_mode_only_without_an_ssh_override() {
+    let scratch = tempdir().unwrap();
+    let root = scratch.path();
+    remote_catalog(root, "ssh://git@example.org/r.git");
+    for (variable, value, expected) in [
+        ("UNRELATED", "", "ssh -o BatchMode=yes|unset|0\n"),
+        ("GIT_SSH", "my-ssh", "unset|my-ssh|0\n"),
+        ("GIT_SSH_COMMAND", "my-ssh -v", "my-ssh -v|unset|0\n"),
+        ("GIT_SSH_COMMAND", "", "|unset|0\n"),
+    ] {
+        let script = r#"printf '%s|%s|%s\n' "${GIT_SSH_COMMAND-unset}" "${GIT_SSH-unset}" "$GIT_TERMINAL_PROMPT" > ssh-env"#;
+        fake_git(root, script)
+            .env(variable, value)
+            .assert()
+            .success();
+        assert_eq!(fs::read_to_string(root.join("ssh-env")).unwrap(), expected);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn remote_probe_times_out_and_kills_git() {
+    let scratch = tempdir().unwrap();
+    let root = scratch.path();
+    remote_catalog(root, "https://example.org/r.git");
+    let output = fake_git(root, "printf '%s\\n' \"$$\" > git-pid\nexec /bin/sleep 34")
+        .timeout(std::time::Duration::from_secs(39))
+        .assert()
+        .code(1)
+        .stderr(contains("timed out after 30 seconds"))
+        .stderr(contains("remote plugin `tools`"))
+        .stderr(contains("https://example.org/r.git"));
+    let _ = document(&output);
+    let pid = fs::read_to_string(root.join("git-pid")).unwrap();
+    assert!(
+        !std::process::Command::new("/bin/kill")
+            .args(["-0", pid.trim()])
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
 }
