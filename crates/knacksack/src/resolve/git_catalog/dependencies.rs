@@ -67,13 +67,18 @@ impl GitCatalog {
                 .get("dependencies")
                 .and_then(toml_edit::Item::as_table_like)
             {
-                check_edge_count(&src.id, table.len())?;
+                check_edge_count(&src.id, table.len())
+                    .map_err(|err| in_manifest("ks.toml", err))?;
                 for (name, _) in table.iter() {
-                    check_dependency_name(&src.id, name)?;
+                    check_dependency_name(&src.id, name)
+                        .map_err(|err| in_manifest("ks.toml", err))?;
                 }
             }
             let manifest = manifest::parse(&document.to_string()).map_err(|error| {
-                candidate_error(&src.id, diagnostic_text(&Diagnostic::from(error)))
+                candidate_error(
+                    &src.id,
+                    format!("ks.toml: {}", diagnostic_text(&Diagnostic::from(error))),
+                )
             })?;
             for (name, dependency) in manifest.dependencies {
                 let spec = match dependency {
@@ -83,7 +88,10 @@ impl GitCatalog {
                     },
                     Dependency::Table(spec) => *spec,
                 };
-                edges.push(self.dependency_edge(src, &name, spec, path_parent)?);
+                edges.push(
+                    self.dependency_edge(src, &name, spec, path_parent)
+                        .map_err(|err| in_manifest("ks.toml", err))?,
+                );
             }
         }
 
@@ -114,7 +122,8 @@ impl GitCatalog {
                         ));
                     }
                 };
-                check_edge_count(&src.id, edges.len() + dependencies.len())?;
+                check_edge_count(&src.id, edges.len() + dependencies.len())
+                    .map_err(|err| in_manifest(path, err))?;
                 let declarations = dependencies.iter().enumerate().map(|(index, entry)| {
                     use serde::Deserialize;
                     let invalid = || candidate_error(&src.id, format!("{path}: dependencies[{index}] must be a name or an object with a name and optional marketplace and version strings"));
@@ -124,7 +133,10 @@ impl GitCatalog {
                     DeclaredDep::deserialize(entry).map_err(|_| invalid())
                 }).collect::<Discovered<Vec<_>>>()?;
                 for dependency in &declarations {
-                    edges.push(self.declared_edge(src, dependency)?);
+                    edges.push(
+                        self.declared_edge(src, dependency)
+                            .map_err(|err| in_manifest(path, err))?,
+                    );
                 }
             }
         }
@@ -269,6 +281,21 @@ impl GitCatalog {
             }
         }
     }
+}
+
+fn in_manifest(
+    file: &str,
+    mut error: crate::resolve::catalog::CatalogError,
+) -> crate::resolve::catalog::CatalogError {
+    if let crate::resolve::catalog::CatalogError::Candidate {
+        message,
+        retryable: false,
+        ..
+    } = &mut error
+    {
+        message.insert_str(0, &format!("{file}: "));
+    }
+    error
 }
 
 fn check_dependency_name(source: &SourceId, name: &str) -> Discovered<()> {

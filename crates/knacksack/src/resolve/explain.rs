@@ -33,8 +33,18 @@ pub fn explain(error: &SolveError) -> Diagnostic {
         SolveError::Catalog { error, fetch } => {
             let (source, message) = match error {
                 CatalogError::Source { source, message }
-                | CatalogError::Candidate { source, message } => (source, message),
+                | CatalogError::Candidate {
+                    source, message, ..
+                } => (source, message),
             };
+            if let CatalogError::Candidate {
+                retryable: false, ..
+            } = error
+            {
+                return Diagnostic::new("could not read the package", ExitCode::Failure)
+                    .cause(format!("{}: {message}", short_source(source)))
+                    .help(unavailable_help(source, message, None, false));
+            }
             let mut diagnostic =
                 Diagnostic::new("could not read the repository", ExitCode::Failure)
                     .cause(format!("{}: {message}", short_source(source)))
@@ -55,8 +65,11 @@ pub fn explain(error: &SolveError) -> Diagnostic {
                 ),
                 ExitCode::Failure,
             );
-            add_unavailable(diagnostic, reasons.iter().filter_map(unavailable_version))
-                .help(RETRY_LOCK)
+            add_unavailable(
+                diagnostic,
+                source,
+                reasons.iter().filter_map(unavailable_version),
+            )
         }
         SolveError::LockedMalware { source, version } => Diagnostic::new(
             format!(
@@ -103,6 +116,8 @@ pub fn warning_diagnostic(warning: &Warning) -> Diagnostic {
             skipped,
             chosen,
             message,
+            commit,
+            retryable,
         } => {
             let repo = source.repo();
             let name = source
@@ -114,19 +129,25 @@ pub fn warning_diagnostic(warning: &Warning) -> Diagnostic {
             Diagnostic::warning(format!(
                 "`{name} {skipped}` was skipped: {message}; using {chosen}"
             ))
-            .help(RETRY_LOCK)
+            .help(unavailable_help(source, message, Some(commit), *retryable))
         }
         Warning::LockedUnavailable {
             source,
             version,
             message,
+            commit,
+            retryable,
         } => Diagnostic::warning(format!(
             "locked {version} of {} is unavailable",
             short_source(source)
         ))
         .cause(message)
         .help("`ks lock` selected a new version and is keeping it")
-        .help("restore network access or the old commit to select it again"),
+        .help(if *retryable {
+            "restore network access or the old commit to select it again".into()
+        } else {
+            unavailable_help(source, message, Some(commit), false)
+        }),
         Warning::LockedYanked { source, version } => Diagnostic::warning(format!(
             "keeping locked version {version} of {}, which has been yanked",
             short_source(source)
@@ -156,7 +177,7 @@ fn explain_failure(details: &NoSolution) -> Diagnostic {
         }
     }
 
-    let mut unavailable = BTreeMap::<&SourceId, BTreeSet<(&V, &str)>>::new();
+    let mut unavailable = BTreeMap::<&SourceId, BTreeSet<Unavailable<'_>>>::new();
     for fact in &facts {
         if let External::Custom(_, _, reason @ Reason::Unavailable { source, .. }) = fact
             && let Some(failure) = unavailable_version(reason)
@@ -194,7 +215,7 @@ fn explain_failure(details: &NoSolution) -> Diagnostic {
         diagnostic = diagnostic.cause(format!(
             "your requirements need {selection}, but no matching version could be read",
         ));
-        return add_unavailable(diagnostic, failures.iter().copied()).help(RETRY_LOCK);
+        return add_unavailable(diagnostic, source, failures.iter().copied());
     }
 
     let mut requirements = BTreeMap::<&SourceId, Vec<&EdgeFact>>::new();
@@ -297,8 +318,7 @@ fn explain_failure(details: &NoSolution) -> Diagnostic {
             "unavailable versions of {}",
             formatter.package(&Pkg::Source(source.clone()))
         ));
-        diagnostic = add_unavailable(diagnostic, failures.into_iter());
-        hints.push(RETRY_LOCK.into());
+        diagnostic = add_unavailable(diagnostic, source, failures.into_iter());
     }
     hints.extend(formatter.older_parent_hints(&facts));
     let mut seen_hints = BTreeSet::new();
@@ -310,31 +330,68 @@ fn explain_failure(details: &NoSolution) -> Diagnostic {
     diagnostic.help("run `ks lock` after changing a requirement")
 }
 
-fn unavailable_version(reason: &Reason) -> Option<(&V, &str)> {
+type Unavailable<'a> = (&'a V, &'a str, &'a CommitId, bool);
+
+fn unavailable_version(reason: &Reason) -> Option<Unavailable<'_>> {
     let Reason::Unavailable {
-        version, message, ..
+        version,
+        message,
+        commit,
+        retryable,
+        ..
     } = reason
     else {
         return None;
     };
-    Some((version, message))
+    Some((version, message, commit, *retryable))
 }
 
 fn add_unavailable<'a>(
     mut diagnostic: Diagnostic,
-    failures: impl Iterator<Item = (&'a V, &'a str)>,
+    source: &SourceId,
+    failures: impl Iterator<Item = Unavailable<'a>>,
 ) -> Diagnostic {
     let failures: BTreeSet<_> = failures.collect();
-    for (version, message) in failures.iter().take(MAX_FAILURES) {
+    for (version, message, commit, retryable) in failures.iter().take(MAX_FAILURES) {
         diagnostic = diagnostic.cause(format!(
             "{} exists but could not be read: {message}",
             version_description(version)
         ));
+        let hint = unavailable_help(source, message, Some(commit), *retryable);
+        if !diagnostic.help.contains(&hint) {
+            diagnostic = diagnostic.help(hint);
+        }
     }
     if failures.len() > MAX_FAILURES {
         diagnostic = diagnostic.cause(format!("and {} more", failures.len() - MAX_FAILURES));
     }
     diagnostic
+}
+
+fn unavailable_help(
+    source: &SourceId,
+    message: &str,
+    commit: Option<&CommitId>,
+    retryable: bool,
+) -> String {
+    if retryable {
+        return RETRY_LOCK.into();
+    }
+    let file = message
+        .split_once(": ")
+        .map(|(file, _)| file)
+        .filter(|file| file.ends_with(".toml") || file.ends_with(".json"))
+        .unwrap_or("the package manifest");
+    let source = source
+        .as_str()
+        .strip_prefix("git+")
+        .or_else(|| source.as_str().strip_prefix("path+"))
+        .unwrap_or(source.as_str());
+    let help = format!("fix {file} at {source}");
+    match commit.filter(|commit| !commit.is_path_placeholder()) {
+        Some(commit) => format!("{help} (commit {})", short_commit(commit)),
+        None => help,
+    }
 }
 
 fn pin_description(pin: &Pin) -> String {

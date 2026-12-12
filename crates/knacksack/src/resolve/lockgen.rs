@@ -138,6 +138,8 @@ pub fn catalog_for(
 }
 
 /// Use the same cache directory for catalog discovery and fetching package trees.
+/// The offline fast path checks the lock and path contents. It cannot see
+/// new registry yanks or malware flags.
 pub fn resolve_and_lock(
     input: &LockInput<'_>,
     catalog: &CompositeCatalog,
@@ -148,11 +150,11 @@ pub fn resolve_and_lock(
     if matches!(input.mode, Mode::PreferLocked)
         && let Some(existing) = input.existing
         && lock_satisfies(input.manifest, existing)
+        && packages::paths_match(existing, input.manifest_dir)?
     {
-        let lock = packages::refresh_paths(existing, input.manifest_dir)?;
         return Ok(LockOutput {
-            unchanged: !existing.would_change(&lock),
-            lock,
+            unchanged: true,
+            lock: existing.clone(),
             warnings: Vec::new(),
             notes: Vec::new(),
         });

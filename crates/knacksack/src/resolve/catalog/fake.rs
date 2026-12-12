@@ -177,6 +177,7 @@ impl Catalog for FakeCatalog {
             .get(&(src.id.clone(), pin.clone()))
             .cloned()
             .ok_or_else(|| CatalogError::Candidate {
+                retryable: false,
                 source: src.id.clone(),
                 message: "unknown pin".into(),
             })
@@ -195,6 +196,7 @@ impl Catalog for FakeCatalog {
                 .contains(&(src.id.clone(), candidate.commit.clone()))
         {
             return Err(CatalogError::Candidate {
+                retryable: true,
                 source: src.id.clone(),
                 message: "manifest unreadable".into(),
             });

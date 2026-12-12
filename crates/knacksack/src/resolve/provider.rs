@@ -78,6 +78,7 @@ struct State {
     display_names: BTreeMap<SourceId, String>,
     manifests: BTreeMap<ManifestKey, Result<Vec<Edge>, CatalogError>>,
     pins: BTreeMap<(SourceId, Context, Pin), Result<CommitId, CatalogError>>,
+    moved_pins: BTreeMap<(SourceId, Context, String), CommitId>,
     unavailable: BTreeMap<SourceId, Vec<Reason>>,
     facts: Facts,
     recorded_edges: BTreeMap<(Option<SourceId>, Option<V>), Vec<usize>>,
@@ -89,7 +90,7 @@ struct SourceData {
     tagged: Vec<Version>,
     preferred: Option<V>,
     default: Option<V>,
-    tag_moved: Option<(String, CommitId, CommitId)>,
+    tag_moved: Option<(String, CommitId)>,
     moved_tag: Option<(V, Candidate)>,
     excluded_commits: BTreeSet<CommitId>,
     queried: bool,
@@ -155,35 +156,46 @@ impl SourceData {
                         .expect("valid build metadata");
                     tagged.push(key.clone());
                     moved_tag = Some((V::Tagged(key), candidate.clone()));
-                    tag_moved = Some((tag.clone(), commit.clone(), candidate.commit.clone()));
+                    tag_moved = Some((tag.clone(), candidate.commit.clone()));
                     candidate.commit = commit.clone();
                 }
             }
             versions.insert(candidate.v.clone(), candidate);
         }
-        let mut default = None;
-        if versions.is_empty() {
-            let locked_commit = locked
-                .filter(|lock| !upgrade && lock.version.is_none())
-                .and_then(|lock| lock.commit.as_ref());
-            let fallback = if let Some(commit) = locked_commit {
+        let locked_commit = locked
+            .filter(|lock| !upgrade && lock.version.is_none())
+            .and_then(|lock| lock.commit.as_ref())
+            .filter(|commit| !excluded_commits.contains(*commit));
+        if let Some(commit) = locked_commit {
+            if let Some(candidate) = versions
+                .values()
+                .rev()
+                .find(|candidate| candidate.commit == *commit)
+            {
+                preferred = Some(candidate.v.clone());
+            } else {
                 let v = V::Fixed(commit.clone());
                 preferred = Some(v.clone());
-                Some(Candidate {
-                    v,
-                    commit: commit.clone(),
-                    origin: Origin::Default,
-                })
-            } else {
-                candidates
-                    .default
-                    .filter(|candidate| !excluded_commits.contains(&candidate.commit))
-            };
-            if let Some(candidate) = fallback {
-                default = Some(candidate.v.clone());
-                versions.insert(candidate.v.clone(), candidate);
+                versions.insert(
+                    v.clone(),
+                    Candidate {
+                        v,
+                        commit: commit.clone(),
+                        origin: Origin::Default,
+                    },
+                );
             }
         }
+        let default = candidates
+            .default
+            .filter(|candidate| {
+                versions.is_empty() && !excluded_commits.contains(&candidate.commit)
+            })
+            .map(|candidate| {
+                let key = candidate.v.clone();
+                versions.insert(key.clone(), candidate);
+                key
+            });
         Ok(Self {
             contexts: BTreeMap::from([(source.via_marketplace.clone(), source)]),
             versions,
@@ -331,19 +343,25 @@ impl<'a> Provider<'a> {
             let candidate = data.versions[version].clone();
             if let Some(preferred) = &data.preferred
                 && preferred != version
-                && let Some(Reason::Unavailable { message, .. }) =
-                    state.unavailable.get(id).and_then(|reasons| {
-                        reasons.iter().find(|reason| {
-                            matches!(
-                                reason, Reason::Unavailable { version, .. } if version == preferred
-                            )
-                        })
+                && let Some(Reason::Unavailable {
+                    message,
+                    commit,
+                    retryable,
+                    ..
+                }) = state.unavailable.get(id).and_then(|reasons| {
+                    reasons.iter().find(|reason| {
+                        matches!(
+                            reason, Reason::Unavailable { version, .. } if version == preferred
+                        )
                     })
+                })
             {
                 warnings.push(Warning::LockedUnavailable {
                     source: id.clone(),
                     version: preferred.clone(),
                     message: message.clone(),
+                    commit: commit.clone(),
+                    retryable: *retryable,
                 });
             }
             if let (V::Tagged(version), Origin::Registry(registry)) =
@@ -404,21 +422,40 @@ impl<'a> Provider<'a> {
             let source = edges[0].1.source.clone();
             let version = &selected[&Key::Package(Pkg::Source(id.clone()))];
             let data = &state.sources[&id];
+            let candidate = &data.versions[version];
+            let mut moved = BTreeMap::new();
             if data.preferred.as_ref() == Some(version) {
-                if let (V::Tagged(version), Some((tag, locked, now))) = (version, &data.tag_moved) {
-                    let names: BTreeSet<_> =
-                        edges.iter().map(|(_, edge)| edge.name.clone()).collect();
-                    warnings.push(Warning::TagMoved {
-                        source: id.clone(),
-                        edge_names: names.into_iter().collect(),
-                        tag: tag.clone(),
-                        version: version.clone(),
-                        locked: locked.clone(),
-                        now: now.clone(),
-                    });
+                if let Some((tag, now)) = &data.tag_moved {
+                    moved.insert(tag.clone(), now.clone());
                 }
             } else if let Some(warning) = skipped_warning(&state, &id, data, version, &edges) {
                 warnings.push(warning);
+            }
+            for (_, edge) in &edges {
+                if let Some(Pin::Tag(tag)) = &edge.pin
+                    && let Some(now) = state.moved_pins.get(&(
+                        id.clone(),
+                        edge.source.via_marketplace.clone(),
+                        tag.clone(),
+                    ))
+                    && now != &candidate.commit
+                {
+                    moved.insert(tag.clone(), now.clone());
+                }
+            }
+            for (tag, now) in moved {
+                let names: BTreeSet<_> = edges.iter().map(|(_, edge)| edge.name.clone()).collect();
+                warnings.push(Warning::TagMoved {
+                    source: id.clone(),
+                    edge_names: names.into_iter().collect(),
+                    tag,
+                    version: match version {
+                        V::Tagged(version) => Some(version.clone()),
+                        V::Fixed(_) => None,
+                    },
+                    locked: candidate.commit.clone(),
+                    now,
+                });
             }
             let required_by = edges
                 .into_iter()
@@ -519,10 +556,31 @@ impl<'a> Provider<'a> {
             }
             let mut range = range_for_candidates(&edge.req, &data.tagged);
             if let Some(pin) = &edge.pin {
+                let locked = self
+                    .problem
+                    .locked
+                    .0
+                    .get(source)
+                    .filter(|_| !self.problem.upgrade.includes(source))
+                    .and_then(|lock| lock.commit.as_ref())
+                    .filter(|_| matches!(pin, Pin::Tag(_) | Pin::Branch(_)));
                 let result = state
                     .pins
                     .entry((source.clone(), context.clone(), pin.clone()))
-                    .or_insert_with(|| self.catalog.resolve_pin(&edge.source, pin))
+                    .or_insert_with(|| {
+                        if let Some(locked) = locked {
+                            if let Pin::Tag(tag) = pin
+                                && let Ok(now) = self.catalog.resolve_pin(&edge.source, pin)
+                                && now != *locked
+                            {
+                                state
+                                    .moved_pins
+                                    .insert((source.clone(), context.clone(), tag.clone()), now);
+                            }
+                            return Ok(locked.clone());
+                        }
+                        self.catalog.resolve_pin(&edge.source, pin)
+                    })
                     .clone();
                 let commit = match result {
                     Ok(commit) => commit,
@@ -705,7 +763,7 @@ impl DependencyProvider for Provider<'_> {
                     edges
                 }
                 Err(error) => {
-                    return unavailable(&mut state, source, version, error, &reference);
+                    return unavailable(&mut state, source, &candidate, error, &reference);
                 }
             }
         } else {
@@ -749,7 +807,7 @@ fn skipped_warning(
         .collect();
     // A rejected parent or marketplace context may have tried a higher
     // version that the final set of edges could never have selected.
-    let (skipped, message) = unavailable
+    let (skipped, message, commit, retryable) = unavailable
         .iter()
         .filter_map(|reason| {
             let Reason::Unavailable {
@@ -785,35 +843,44 @@ fn skipped_warning(
                     candidate.v.clone(),
                     candidate.commit.clone(),
                 );
-                let Err(CatalogError::Candidate { message, .. }) = state.manifests.get(&key)?
+                let Err(CatalogError::Candidate {
+                    message, retryable, ..
+                }) = state.manifests.get(&key)?
                 else {
                     return None;
                 };
-                Some((skipped, message))
+                Some((skipped, message, &candidate.commit, *retryable))
             })
         })
-        .max_by_key(|(skipped, _)| *skipped)?;
+        .max_by_key(|(skipped, ..)| *skipped)?;
     Some(Warning::CandidateSkipped {
         source: id.clone(),
         skipped: skipped.clone(),
         chosen: chosen.clone(),
         message: message.clone(),
+        commit: commit.clone(),
+        retryable,
     })
 }
 
 fn unavailable(
     state: &mut State,
     source: &SourceId,
-    version: &V,
+    candidate: &Candidate,
     error: CatalogError,
     reference: &SourceRef,
 ) -> Result<DependencyResult, ProviderError> {
-    let CatalogError::Candidate { message, .. } = error else {
+    let CatalogError::Candidate {
+        message, retryable, ..
+    } = error
+    else {
         return Err(catalog_failure(state, error, reference));
     };
     let reason = Reason::Unavailable {
         source: source.clone(),
-        version: version.clone(),
+        version: candidate.v.clone(),
+        commit: candidate.commit.clone(),
+        retryable,
         message,
     };
     let reasons = state.unavailable.entry(source.clone()).or_default();

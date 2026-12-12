@@ -40,6 +40,8 @@ pub enum Reason {
         source: SourceId,
         version: V,
         message: String,
+        commit: CommitId,
+        retryable: bool,
     },
     NoCandidates(SourceId),
     PinUnresolved {
@@ -57,6 +59,7 @@ impl fmt::Display for Reason {
                 source,
                 version,
                 message,
+                ..
             } => write!(f, "{source} {version} is unavailable: {message}"),
             Self::NoCandidates(source) => write!(f, "{source} has no matching candidates"),
             Self::PinUnresolved {
@@ -114,6 +117,8 @@ pub enum Warning {
         source: SourceId,
         version: V,
         message: String,
+        commit: CommitId,
+        retryable: bool,
     },
     LockedYanked {
         source: SourceId,
@@ -123,7 +128,7 @@ pub enum Warning {
         source: SourceId,
         edge_names: Vec<String>,
         tag: String,
-        version: Version,
+        version: Option<Version>,
         locked: CommitId,
         now: CommitId,
     },
@@ -132,6 +137,8 @@ pub enum Warning {
         skipped: V,
         chosen: V,
         message: String,
+        commit: CommitId,
+        retryable: bool,
     },
 }
 

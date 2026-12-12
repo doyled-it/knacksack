@@ -67,5 +67,10 @@ package whose dependencies agree with the rest of the graph.
 A regular `ks lock` only replaces `ks.lock` when the resolved lock changes.
 `ks lock --locked` checks for changes without writing the file. It exits
 with status 4 when the lock needs to be created or updated. An existing
-lock that satisfies the manifest can be checked offline, including checking
-the current contents of path packages.
+lock that satisfies the manifest can be checked offline while the path
+package checksums still match. A changed path checksum triggers resolution
+so changes to that package's dependencies reach the lock. Path checksums
+exclude the package's top-level `ks.lock` and `.git` entries.
+
+The offline check accepts the locked commits for branch and tag pins.
+It cannot see new registry yanks or malware flags.

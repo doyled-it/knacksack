@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use semver::Version;
 
 use super::{
-    catalog::{Catalog, CatalogError},
+    catalog::{Catalog, CatalogError, diagnostic_text},
     git_catalog::check_edge_count,
     model::{Candidate, Candidates, Edge, Origin, Pin, SourceRef},
     registry::RegistryProvider,
@@ -13,7 +13,6 @@ use super::{
 };
 use crate::{
     git::{Commit, FetchUrl},
-    output::diagnostic::Diagnostic,
     registry::PackageKey,
     source::SourceId,
 };
@@ -45,22 +44,7 @@ impl Catalog for RegistryCatalog {
         let file = self
             .provider
             .package(key)
-            .map_err(|err| {
-                let Diagnostic {
-                    headline,
-                    causes,
-                    help,
-                    ..
-                } = err.into();
-                let mut message = headline;
-                for cause in causes {
-                    message.push_str(&format!("\n  cause: {cause}"));
-                }
-                for help in help {
-                    message.push_str(&format!("\n  help: {help}"));
-                }
-                error(message)
-            })?
+            .map_err(|err| error(diagnostic_text(&err.into())))?
             .ok_or_else(|| error(format!("registry package {key} was not found")))?;
         let locked = self
             .locked
@@ -77,7 +61,12 @@ impl Catalog for RegistryCatalog {
         // Keep the full yank state on locked versions so the solver can reject malware.
         let mut tagged = file
             .resolvable_versions()
-            .chain(locked.into_iter().filter(|(_, state)| state.yank.is_some()))
+            .filter(|_| !file.is_delisted())
+            .chain(
+                locked
+                    .into_iter()
+                    .filter(|(_, state)| file.is_delisted() || state.yank.is_some()),
+            )
             .map(|(version, state)| {
                 let commit = state.record.commit.parse::<Commit>().map_err(|err| {
                     error(format!(
@@ -100,6 +89,7 @@ impl Catalog for RegistryCatalog {
 
     fn resolve_pin(&self, src: &SourceRef, _pin: &Pin) -> Result<CommitId, CatalogError> {
         Err(CatalogError::Candidate {
+            retryable: false,
             source: src.id.clone(),
             message: "Git pins are unsupported for registry packages".into(),
         })
@@ -112,6 +102,7 @@ impl Catalog for RegistryCatalog {
     ) -> Result<Vec<Edge>, CatalogError> {
         let Origin::Registry(state) = &candidate.origin else {
             return Err(CatalogError::Candidate {
+                retryable: false,
                 source: src.id.clone(),
                 message: "missing registry record for this candidate".into(),
             });
@@ -128,6 +119,7 @@ impl Catalog for RegistryCatalog {
                     .strip_prefix("git+")
                     .and_then(|url| FetchUrl::parse(url).ok())
                     .ok_or_else(|| CatalogError::Candidate {
+                        retryable: false,
                         source: src.id.clone(),
                         message: format!(
                             "registry dependency {} must use a canonical Git source",
@@ -159,6 +151,7 @@ impl Catalog for RegistryCatalog {
         via: Option<&SourceRef>,
     ) -> Result<SourceRef, CatalogError> {
         Err(CatalogError::Candidate {
+            retryable: false,
             source: via.map_or_else(
                 || SourceId::path(".").expect("valid root path"),
                 |src| src.id.clone(),

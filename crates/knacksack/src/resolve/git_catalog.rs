@@ -15,7 +15,7 @@ use std::{
 use semver::VersionReq;
 
 use super::{
-    catalog::{Catalog, CatalogError},
+    catalog::{Catalog, CatalogError, diagnostic_text},
     directory::{DirectoryOrigin, MarketplaceDirectory},
     model::{Candidate, Candidates, Edge, Origin, Pin, SourceRef},
     version::{CommitId, V, parse_tag},
@@ -258,7 +258,7 @@ impl GitCatalog {
             .get_or_init((identity.clone(), CommitId::from(commit)), || {
                 self.repo(identity)
                     .ensure_commit(fetch, commit)
-                    .map_err(|error| candidate_error(identity, diagnostic_text(&error.into())))
+                    .map_err(|error| fetch_error(identity, error.into()))
             })
     }
 
@@ -293,7 +293,7 @@ impl GitCatalog {
                 .head_of(&hit.fetch, RefSpec::DefaultBranch)
                 .map_err(|error| source_error(&hit.identity, error.into()))?;
             repo.ensure_commit(&hit.fetch, &commit)
-                .map_err(|error| candidate_error(&hit.identity, diagnostic_text(&error.into())))?;
+                .map_err(|error| fetch_error(&hit.identity, error.into()))?;
             let marketplace = Marketplace::read(&repo, &commit, &hit.identity, &hit.fetch)
                 .map_err(|error| candidate_error(&hit.identity, diagnostic_text(&error.into())))?;
             Ok(Arc::new(Listing {
@@ -517,6 +517,15 @@ fn candidate_error(source: &SourceId, message: impl Into<String>) -> CatalogErro
     CatalogError::Candidate {
         source: source.clone(),
         message: message.into(),
+        retryable: false,
+    }
+}
+
+fn fetch_error(source: &SourceId, diagnostic: Diagnostic) -> CatalogError {
+    CatalogError::Candidate {
+        source: source.clone(),
+        message: diagnostic_text(&diagnostic),
+        retryable: true,
     }
 }
 
@@ -531,19 +540,6 @@ pub(super) fn check_edge_count(source: &SourceId, count: usize) -> Discovered<()
         ));
     }
     Ok(())
-}
-
-fn diagnostic_text(diagnostic: &Diagnostic) -> String {
-    let mut message = diagnostic.headline.clone();
-    for cause in &diagnostic.causes {
-        message.push_str("\n  cause: ");
-        message.push_str(cause);
-    }
-    for help in &diagnostic.help {
-        message.push_str("\n  help: ");
-        message.push_str(help);
-    }
-    message
 }
 
 struct Memo<K, V>(Mutex<BTreeMap<K, Arc<OnceLock<V>>>>);

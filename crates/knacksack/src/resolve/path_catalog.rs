@@ -42,6 +42,11 @@ impl PathCatalog {
     ) -> Result<Vec<Edge>, CatalogError> {
         let (rel, directory) = self.directory(src)?;
         git.read_file_dependencies(src, Some(rel), |manifest, limit| {
+            // The resolver already reads the root ks.toml. Reading it again
+            // as a package manifest would turn path = "." into a self-edge.
+            if rel == "." && manifest == "ks.toml" {
+                return Ok(None);
+            }
             read_manifest(&directory, manifest, limit, || {
                 git.warn(
                     &src.id,
@@ -130,6 +135,7 @@ fn read_manifest(
 
 fn candidate_error(src: &SourceRef, message: impl Into<String>) -> CatalogError {
     CatalogError::Candidate {
+        retryable: false,
         source: src.id.clone(),
         message: message.into(),
     }

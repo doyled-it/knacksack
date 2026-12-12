@@ -1,10 +1,10 @@
 //! Translate manifest dependencies and validate an existing lock without I/O.
 
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet};
 
 use semver::VersionReq;
 
-use super::{LockError, LockInput};
+use super::{LockError, LockInput, Mode, packages::requested_agents};
 use crate::{
     ExitCode,
     git::{Commit, FetchUrl},
@@ -52,7 +52,10 @@ pub(super) fn root_edges(
                     })?;
                 (edge.source, edge.pin)
             } else {
-                (direct_source(name, spec, input.existing)?, None)
+                let existing = input
+                    .existing
+                    .filter(|_| !matches!(input.mode, Mode::Fresh));
+                (direct_source(name, spec, existing)?, None)
             };
             let pin = match spec {
                 Some(spec) => explicit_pin(name, spec)?.or(marketplace_pin),
@@ -85,8 +88,16 @@ fn direct_source(
             FetchUrl::parse(url).map_err(|error| problem(name, "has an invalid Git URL", error))?;
         (id, Some(fetch), None)
     } else if let Some(path) = spec.and_then(|spec| spec.path.as_deref()) {
-        let id = SourceId::path(path)
-            .map_err(|error| problem(name, "has an invalid path source", error))?;
+        let id = SourceId::path(path).map_err(|error| {
+            LockError::Root(
+                Diagnostic::new(
+                    format!("`{name}` has an invalid path source"),
+                    ExitCode::Failure,
+                )
+                .cause(error.to_string())
+                .help("set `path` to a directory inside the manifest directory"),
+            )
+        })?;
         (id, None, None)
     } else if let Some((pkg, key)) = locked_registry(name, existing) {
         (pkg.source.clone(), None, Some(key))
@@ -153,14 +164,14 @@ fn locked_registry<'a>(
 struct RootOptions<'a> {
     name: &'a str,
     without: BTreeSet<&'a str>,
-    agents: BTreeSet<&'static str>,
+    agents: Vec<Agent>,
 }
 
-/// Check whether all roots and the reachable graph agree with the lock.
-///
-/// Git revisions can be compared directly. Marketplace source mappings and
-/// branch or tag pins require catalog discovery because the lock only stores
-/// the selected source and commit. Path content is checked separately.
+/// Check offline whether all roots and the reachable graph agree with the lock.
+/// A revision must equal the locked commit. Branch and tag pins accept the
+/// locked commit without consulting the remote. Marketplace source mappings
+/// need catalog discovery. Path content is checked separately. The offline
+/// check cannot see new registry yanks or malware flags.
 pub fn lock_satisfies(manifest: &Manifest, lock: &Lock) -> bool {
     let by_source: BTreeMap<_, _> = lock.packages.iter().map(|pkg| (&pkg.source, pkg)).collect();
     let names: BTreeSet<_> = lock.packages.iter().map(|pkg| &pkg.name).collect();
@@ -172,7 +183,7 @@ pub fn lock_satisfies(manifest: &Manifest, lock: &Lock) -> bool {
     for (name, dependency) in &manifest.dependencies {
         let (req, spec) = dependency_parts(dependency);
         let pkg = if let Some(spec) = spec {
-            if spec.marketplace.is_some() || spec.branch.is_some() || spec.tag.is_some() {
+            if spec.marketplace.is_some() {
                 return false;
             }
             if let Some(url) = &spec.git {
@@ -205,6 +216,14 @@ pub fn lock_satisfies(manifest: &Manifest, lock: &Lock) -> bool {
         {
             return false;
         }
+        if spec.is_some_and(|spec| spec.branch.is_some() || spec.tag.is_some())
+            && !pkg
+                .commit
+                .as_ref()
+                .is_some_and(|commit| commit.parse::<Commit>().is_ok())
+        {
+            return false;
+        }
         // The manifest iterates roots in name order, so the first alias wins.
         let options = roots.entry(&pkg.source).or_insert_with(|| RootOptions {
             name,
@@ -214,33 +233,35 @@ pub fn lock_satisfies(manifest: &Manifest, lock: &Lock) -> bool {
             spec.into_iter()
                 .flat_map(|spec| spec.without.iter().map(String::as_str)),
         );
-        options.agents.extend(
-            root_agents(spec, manifest)
-                .iter()
-                .map(|agent| agent.as_str()),
-        );
+        options
+            .agents
+            .extend_from_slice(root_agents(spec, manifest));
     }
 
     for (source, options) in &roots {
         let pkg = by_source[source];
         if options.name != pkg.name
             || options.without != pkg.without.iter().map(String::as_str).collect()
-            || options.agents != pkg.agents.iter().map(|agent| agent.as_str()).collect()
         {
             return false;
         }
     }
 
-    let mut visited = BTreeSet::new();
-    let mut pending: VecDeque<_> = roots.into_keys().collect();
-    while let Some(source) = pending.pop_front() {
-        if !visited.insert(source) {
-            continue;
-        }
-        let Some(pkg) = by_source.get(source) else {
-            return false;
-        };
-        pending.extend(pkg.dependencies.iter().map(|dep| &dep.source));
-    }
-    visited.len() == by_source.len()
+    let expected = requested_agents(
+        &by_source,
+        roots
+            .into_iter()
+            .map(|(source, options)| (source, options.agents)),
+    );
+    expected.is_some_and(|expected| {
+        expected.len() == by_source.len()
+            && expected.into_iter().all(|(source, agents)| {
+                agents.keys().copied().collect::<BTreeSet<_>>()
+                    == by_source[source]
+                        .agents
+                        .iter()
+                        .map(|agent| agent.as_str())
+                        .collect()
+            })
+    })
 }

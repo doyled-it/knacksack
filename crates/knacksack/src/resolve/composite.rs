@@ -43,6 +43,7 @@ impl Catalog for CompositeCatalog {
         match self.catalog(src) {
             Some(catalog) => catalog.resolve_pin(src, pin),
             None => Err(CatalogError::Candidate {
+                retryable: false,
                 source: src.id.clone(),
                 message: "Git pins are unsupported for path packages".into(),
             }),
