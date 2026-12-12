@@ -42,7 +42,12 @@ pub enum Reason {
         message: String,
     },
     NoCandidates(SourceId),
-    NameConflict(String),
+    PinUnresolved {
+        source: SourceId,
+        pin: Pin,
+        parent: Option<SourceId>,
+        message: String,
+    },
 }
 
 impl fmt::Display for Reason {
@@ -54,7 +59,14 @@ impl fmt::Display for Reason {
                 message,
             } => write!(f, "{source} {version} is unavailable: {message}"),
             Self::NoCandidates(source) => write!(f, "{source} has no matching candidates"),
-            Self::NameConflict(name) => write!(f, "{name} is required from different sources"),
+            Self::PinUnresolved {
+                source,
+                pin,
+                message,
+                ..
+            } => {
+                write!(f, "the {pin} of {source} could not be resolved: {message}")
+            }
         }
     }
 }
@@ -69,10 +81,13 @@ pub struct Problem {
 #[derive(Clone, Debug, Default)]
 pub struct Locked(pub BTreeMap<SourceId, LockedChoice>);
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct LockedChoice {
     pub version: Option<Version>,
     pub commit: Option<CommitId>,
+    /// Keep this exact version eligible after a plain yank during an explicit
+    /// upgrade. A normal lock refresh can already retain the locked version.
+    pub allow_yanked: bool,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -95,6 +110,15 @@ impl Upgrade {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Warning {
+    LockedUnavailable {
+        source: SourceId,
+        version: V,
+        message: String,
+    },
+    LockedYanked {
+        source: SourceId,
+        version: Version,
+    },
     TagMoved {
         source: SourceId,
         edge_name: String,
@@ -177,6 +201,8 @@ pub struct EdgeFact {
     pub range: Set,
 }
 
+/// Resolution failures. A self-dependency is fatal in any version inspected
+/// by PubGrub, including a version it might otherwise have backtracked away.
 #[derive(Clone)]
 pub enum SolveError {
     NoSolution(Box<NoSolution>),
@@ -187,6 +213,10 @@ pub enum SolveError {
     TooManyUnavailable {
         source: SourceId,
         reasons: Vec<Reason>,
+    },
+    LockedMalware {
+        source: SourceId,
+        version: Version,
     },
     SelfDependency {
         source: SourceId,
@@ -206,6 +236,11 @@ impl fmt::Debug for SolveError {
                 .field("source", source)
                 .field("reasons", reasons)
                 .finish(),
+            Self::LockedMalware { source, version } => f
+                .debug_struct("LockedMalware")
+                .field("source", source)
+                .field("version", version)
+                .finish(),
             Self::SelfDependency { source } => f
                 .debug_struct("SelfDependency")
                 .field("source", source)
@@ -224,6 +259,9 @@ impl fmt::Display for SolveError {
                 "{source} has too many unavailable candidates ({})",
                 reasons.len()
             ),
+            Self::LockedMalware { source, version } => {
+                write!(f, "{source} {version} is marked as malware in your lock")
+            }
             Self::SelfDependency { source } => write!(f, "{source} depends on itself"),
         }
     }

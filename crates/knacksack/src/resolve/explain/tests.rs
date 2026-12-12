@@ -205,6 +205,7 @@ fn moved_tag_warns_with_the_original_edge_name() {
                     .parse::<crate::git::Commit>()
                     .unwrap(),
             )),
+            ..LockedChoice::default()
         },
     );
     let solution = solve(&catalog, &problem).unwrap();

@@ -64,6 +64,15 @@ pub fn explain(error: &SolveError) -> Diagnostic {
             }
             diagnostic
         }
+        SolveError::LockedMalware { source, version } => Diagnostic::new(
+            format!(
+                "your lock contains malware: {} {version}",
+                short_source(source)
+            ),
+            ExitCode::Failure,
+        )
+        .help("`ks update <name>` requires a clean version")
+        .help("remove the dependency or pin another source"),
         SolveError::SelfDependency { source } => {
             Diagnostic::new("a package depends on itself", ExitCode::Failure).cause(format!(
                 "`{source}` declares its own source as a dependency"
@@ -73,19 +82,35 @@ pub fn explain(error: &SolveError) -> Diagnostic {
 }
 
 pub fn warning_diagnostic(warning: &Warning) -> Diagnostic {
-    let Warning::TagMoved {
-        source,
-        edge_name,
-        version,
-        locked,
-        now,
-    } = warning;
-    Diagnostic::warning(format!("tag v{version} of {} moved", short_source(source)))
-        .cause(format!("locked commit {}", short_commit(locked)))
-        .cause(format!("current commit {}", short_commit(now)))
-        .help(format!(
-            "keeping the locked commit; run `ks update {edge_name}` to take the new one"
+    match warning {
+        Warning::TagMoved {
+            source,
+            edge_name,
+            version,
+            locked,
+            now,
+        } => Diagnostic::warning(format!("tag v{version} of {} moved", short_source(source)))
+            .cause(format!("locked commit {}", short_commit(locked)))
+            .cause(format!("current commit {}", short_commit(now)))
+            .help(format!(
+                "keeping the locked commit; run `ks update {edge_name}` to take the new one"
+            )),
+        Warning::LockedUnavailable {
+            source,
+            version,
+            message,
+        } => Diagnostic::warning(format!(
+            "locked {version} of {} is unavailable",
+            short_source(source)
         ))
+        .cause(message)
+        .help("`ks lock` selected a new version and is keeping it")
+        .help("restore network access or the old commit to select it again"),
+        Warning::LockedYanked { source, version } => Diagnostic::warning(format!(
+            "keeping locked version {version} of {}, which has been yanked",
+            short_source(source)
+        )),
+    }
 }
 
 fn explain_failure(details: &NoSolution) -> Diagnostic {
@@ -181,13 +206,8 @@ fn explain_failure(details: &NoSolution) -> Diagnostic {
                     }
                 }
             }
-            External::Custom(_, _, Reason::NameConflict(name)) => {
-                for edge in details.facts.edges.iter().filter(|edge| &edge.name == name) {
-                    name_conflicts
-                        .entry(name)
-                        .or_default()
-                        .insert(&edge.source, edge);
-                }
+            External::Custom(_, _, reason @ Reason::PinUnresolved { .. }) => {
+                diagnostic = diagnostic.cause(reason.to_string());
             }
             _ => {}
         }
@@ -607,9 +627,7 @@ impl ReportFormatter<Pkg, Set, Reason> for Formatter<'_> {
                 "{} has no available versions",
                 self.package(&Pkg::Source(source.clone()))
             ),
-            External::Custom(_, _, Reason::NameConflict(name)) => {
-                format!("`{name}` is required from different sources")
-            }
+            External::Custom(_, _, reason @ Reason::PinUnresolved { .. }) => reason.to_string(),
         }
     }
 

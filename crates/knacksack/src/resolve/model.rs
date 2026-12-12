@@ -34,6 +34,16 @@ pub enum Pin {
     Tag(String),
 }
 
+impl fmt::Display for Pin {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Rev(commit) => write!(f, "rev `{}`", commit.as_str()),
+            Self::Branch(branch) => write!(f, "branch `{branch}`"),
+            Self::Tag(tag) => write!(f, "tag `{tag}`"),
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Edge {
     pub name: String,
@@ -61,7 +71,10 @@ pub struct Candidate {
 
 #[derive(Clone, Debug, Default)]
 pub struct Candidates {
-    /// All eligible semver tags, including prereleases.
+    /// All eligible semver tags, including prereleases, with one entry per
+    /// version. Catalogs should omit ineligible registry yanks. If a catalog
+    /// reports a locked malware version as a candidate, the solver rejects
+    /// the lock. The solver also filters any other ineligible yanks it sees.
     pub tagged: Vec<Candidate>,
     /// The unpinned fallback for a source without semver tags.
     pub default: Option<Candidate>,

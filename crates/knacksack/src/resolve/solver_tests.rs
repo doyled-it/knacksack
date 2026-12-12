@@ -6,7 +6,7 @@ use pubgrub::{DerivationTree, External};
 use semver::Version;
 
 use super::catalog::FakeCatalog;
-use super::model::{Edge, Pin, SourceRef};
+use super::model::{Edge, Origin, Pin, SourceRef};
 use super::registry::{NoRegistry, RegistryProvider};
 use super::solve::{
     Locked, LockedChoice, Problem, Reason, Solution, SolveError, Upgrade, Warning, solve,
@@ -89,20 +89,34 @@ fn diamond_chooses_one_shared_dependency_and_backtracks() {
 #[test]
 fn missing_candidate_produces_a_derivation_tree() {
     let a = src("a");
-    assert!(matches!(
-        solve(&FakeCatalog::default(), &problem([edge("a", "*", &a)])),
-        Err(SolveError::NoSolution(_))
-    ));
+    let SolveError::NoSolution(details) =
+        solve(&FakeCatalog::default(), &problem([edge("a", "*", &a)])).unwrap_err()
+    else {
+        panic!("expected a derivation tree")
+    };
+    assert!(any_fact(&details.tree, &|fact| matches!(
+        fact, External::NoVersions(super::solve::Pkg::Source(source), _) if *source == a.id
+    )));
+}
+
+type SolverFact = External<super::solve::Pkg, super::version::Set, Reason>;
+
+fn any_fact(
+    tree: &DerivationTree<super::solve::Pkg, super::version::Set, Reason>,
+    predicate: &impl Fn(&SolverFact) -> bool,
+) -> bool {
+    match tree {
+        DerivationTree::External(fact) => predicate(fact),
+        DerivationTree::Derived(derived) => {
+            any_fact(&derived.cause1, predicate) || any_fact(&derived.cause2, predicate)
+        }
+    }
 }
 
 fn has_unavailable(tree: &DerivationTree<super::solve::Pkg, super::version::Set, Reason>) -> bool {
-    match tree {
-        DerivationTree::External(External::Custom(_, _, Reason::Unavailable { .. })) => true,
-        DerivationTree::Derived(derived) => {
-            has_unavailable(&derived.cause1) || has_unavailable(&derived.cause2)
-        }
-        _ => false,
-    }
+    any_fact(tree, &|fact| {
+        matches!(fact, External::Custom(_, _, Reason::Unavailable { .. }))
+    })
 }
 
 #[test]
@@ -215,7 +229,10 @@ fn cycles_through_two_sources_are_legal_but_self_dependencies_fail() {
         .package(&a, [("1.0.0", vec![("alias", "*", &b, None)])])
         .package(&b, [("1.0.0", vec![("a", "*", &a, None)])]);
     assert_eq!(run(&catalog, [edge("a", "*", &a)]).chosen.len(), 2);
-    let catalog = catalog.package(&b, [("1.0.0", vec![("alias", "*", &b, None)])]);
+    let catalog = catalog.package(
+        &b,
+        [("1.0.0", vec![]), ("2.0.0", vec![("alias", "*", &b, None)])],
+    );
     assert!(
         matches!(solve(&catalog, &problem([edge("a", "*", &a)])), Err(SolveError::SelfDependency { source }) if source == b.id)
     );
@@ -243,7 +260,10 @@ fn untagged_packages_support_star_and_explicit_pins() {
             pin: Some(pin),
             ..edge("a", "*", &a)
         };
-        assert_eq!(run(&catalog, [root]).chosen[0].candidate.commit, expected);
+        let result = run(&catalog, [root]);
+        assert_eq!(result.chosen[0].candidate.commit, expected);
+        assert!(matches!(result.chosen[0].candidate.origin, Origin::Pin));
+        assert!(result.warnings.is_empty());
     }
 }
 
@@ -263,11 +283,10 @@ fn pins_on_tagged_commits_respect_version_constraints_and_other_pins() {
         pin: Some(Pin::Rev(commit(7))),
         ..edge("a", "*", &a)
     };
-    tagged(
-        &run(&catalog, [tagged_pin.clone(), same_commit]),
-        &a,
-        "1.0.0",
-    );
+    let result = run(&catalog, [tagged_pin.clone(), same_commit]);
+    tagged(&result, &a, "1.0.0");
+    assert!(matches!(&result.chosen[0].candidate.origin, Origin::Tag(tag) if tag == "1.0.0"));
+    assert!(result.warnings.is_empty());
     assert!(matches!(
         solve(&catalog, &problem([tagged_pin, fixed_pin])),
         Err(SolveError::NoSolution(_))
@@ -300,6 +319,7 @@ fn upgrade_scope_and_ranges_control_lock_preference() {
             LockedChoice {
                 version: Some(Version::new(1, 0, 0)),
                 commit: Some(commit(1)),
+                ..LockedChoice::default()
             },
         );
     }
@@ -334,6 +354,7 @@ fn changed_tag_and_default_keep_locked_commits() {
         LockedChoice {
             version: Some(Version::new(1, 0, 0)),
             commit: Some(commit(8)),
+            ..LockedChoice::default()
         },
     );
     request.locked.0.insert(
@@ -341,6 +362,7 @@ fn changed_tag_and_default_keep_locked_commits() {
         LockedChoice {
             version: None,
             commit: Some(commit(9)),
+            ..LockedChoice::default()
         },
     );
     let result = solve(&catalog, &request).unwrap();
@@ -396,6 +418,7 @@ fn an_unreadable_locked_commit_never_silently_accepts_the_moved_tag() {
         LockedChoice {
             version: Some(Version::new(1, 0, 0)),
             commit: Some(commit(8)),
+            ..LockedChoice::default()
         },
     );
     assert!(matches!(
@@ -419,9 +442,255 @@ fn a_locked_commit_still_works_without_a_default_ref() {
         LockedChoice {
             version: None,
             commit: Some(commit(8)),
+            ..LockedChoice::default()
         },
     );
     let result = solve(&catalog, &request).unwrap();
     assert_eq!(result.chosen[0].candidate.v, V::Fixed(commit(8)));
     assert_eq!(result.chosen[0].candidate.commit, commit(8));
+    assert!(matches!(result.chosen[0].candidate.origin, Origin::Default));
+    assert!(result.warnings.is_empty());
+}
+
+#[test]
+fn chosen_source_uses_the_first_edge_in_the_final_solution() {
+    let (a, b, c, x, y) = (src("a"), src("b"), src("c"), src("x"), src("y"));
+    let context = |name: &str| SourceRef {
+        via_marketplace: Some(name.into()),
+        ..src("shared")
+    };
+    let (first, second, third) = (context("first"), context("second"), context("aaa-third"));
+    let catalog = FakeCatalog::default()
+        .package(
+            &a,
+            [
+                ("1.0.0", vec![]),
+                ("2.0.0", vec![("shared", "*", &second, None)]),
+            ],
+        )
+        .package(&b, [("1.0.0", vec![("shared", "*", &first, None)])])
+        .package(&c, [("1.0.0", vec![("shared", "*", &third, None)])])
+        .package(&first, [("1.0.0", vec![("leaf", "*", &x, None)])])
+        .package(&second, [("1.0.0", vec![("leaf", "*", &y, None)])])
+        .package(&third, [("1.0.0", vec![])])
+        .package(&x, [("1.0.0", vec![])])
+        .package(&y, [("1.0.0", vec![])]);
+    for roots in [
+        vec![edge("a", "*", &a), edge("b", "*", &b)],
+        vec![edge("c", "*", &c), edge("b", "*", &b), edge("a", "*", &a)],
+    ] {
+        let parents = roots.len() - 1;
+        let result = run(&catalog, roots);
+        tagged(&result, &a, "1.0.0");
+        let chosen = result
+            .chosen
+            .iter()
+            .find(|node| node.source.id == first.id)
+            .unwrap();
+        assert_eq!(chosen.source.via_marketplace.as_deref(), Some("first"));
+        assert_eq!(chosen.required_by.len(), parents);
+    }
+}
+
+#[test]
+fn unresolved_pin_has_its_own_cause_and_does_not_use_the_candidate_budget() {
+    let (a, dep) = (src("a"), src("dep"));
+    let pin = Pin::Branch("missing".into());
+    let error = solve(
+        &FakeCatalog::default(),
+        &problem([Edge {
+            pin: Some(pin.clone()),
+            ..edge("dep", "*", &dep)
+        }]),
+    )
+    .unwrap_err();
+    let SolveError::NoSolution(details) = &error else {
+        panic!("expected a derivation tree");
+    };
+    assert!(any_fact(&details.tree, &|fact| matches!(
+        fact, External::Custom(_, _, Reason::PinUnresolved { source, pin: actual, parent: None, message })
+        if source == &dep.id && actual == &pin && message == "unknown pin"
+    )));
+    let diagnostic = super::explain(&error);
+    assert!(diagnostic.causes.iter().any(|cause| cause
+        == &format!(
+            "the branch `missing` of {} could not be resolved: unknown pin",
+            dep.id
+        )));
+    assert!(
+        !diagnostic
+            .causes
+            .iter()
+            .any(|cause| cause.contains("0.0.0"))
+    );
+
+    let versions: Vec<_> = (0..=21).map(|minor| format!("1.{minor}.0")).collect();
+    let catalog = FakeCatalog::default().package(
+        &a,
+        versions.iter().enumerate().map(|(i, v)| {
+            (
+                v.as_str(),
+                if i == 0 {
+                    vec![]
+                } else {
+                    vec![("dep", "*", &dep, Some(pin.clone()))]
+                },
+            )
+        }),
+    );
+    tagged(&run(&catalog, [edge("a", "*", &a)]), &a, "1.0.0");
+
+    let error = solve(&catalog, &problem([edge("a", "=1.1.0", &a)])).unwrap_err();
+    let SolveError::NoSolution(details) = error else {
+        panic!("expected a pin failure")
+    };
+    assert!(any_fact(&details.tree, &|fact| matches!(
+        fact, External::Custom(_, _, Reason::PinUnresolved { source, parent: Some(parent), .. })
+        if source == &dep.id && parent == &a.id
+    )));
+}
+
+#[test]
+fn root_name_conflict_and_requirements_retain_their_edges() {
+    let (a, b) = (src("a"), src("b"));
+    let catalog = FakeCatalog::default()
+        .package(&a, [("1.0.0", vec![]), ("2.0.0", vec![])])
+        .package(&b, [("1.0.0", vec![])]);
+    let error = solve(
+        &catalog,
+        &problem([edge("shared", "*", &a), edge("shared", "*", &b)]),
+    )
+    .unwrap_err();
+    let SolveError::NoSolution(details) = &error else {
+        panic!("expected a name conflict")
+    };
+    assert_eq!(details.facts.edges.len(), 2);
+    assert_eq!(
+        details
+            .facts
+            .name_sources
+            .values()
+            .cloned()
+            .collect::<BTreeSet<_>>(),
+        BTreeSet::from([a.id.clone(), b.id])
+    );
+    let actual = super::explain(&error).causes.join(
+        "
+",
+    );
+    assert!(actual.contains("example.org/a"), "{actual}");
+    assert!(actual.contains("example.org/b"), "{actual}");
+
+    let SolveError::NoSolution(details) = solve(
+        &catalog,
+        &problem([edge("a", "^1", &a), edge("a", "^2", &a)]),
+    )
+    .unwrap_err() else {
+        panic!("expected conflicting requirements")
+    };
+    assert_eq!(
+        details
+            .facts
+            .edges
+            .iter()
+            .map(|fact| fact.req.to_string())
+            .collect::<Vec<_>>(),
+        ["^1", "^2"]
+    );
+}
+
+#[test]
+fn unreadable_locked_version_warns_when_a_new_choice_is_kept() {
+    let a = src("a");
+    let catalog = FakeCatalog::default()
+        .package(&a, [("1.0.0", vec![]), ("1.1.0", vec![])])
+        .unavailable_commit(&a, commit(1));
+    let mut request = problem([edge("a", "^1", &a)]);
+    request.locked.0.insert(
+        a.id.clone(),
+        LockedChoice {
+            version: Some(Version::new(1, 0, 0)),
+            commit: Some(commit(1)),
+            ..LockedChoice::default()
+        },
+    );
+    let result = solve(&catalog, &request).unwrap();
+    tagged(&result, &a, "1.1.0");
+    assert_eq!(result.warnings.len(), 1);
+    let warning = super::warning_diagnostic(&result.warnings[0]);
+    assert!(warning.headline.contains("1.0.0") && warning.headline.contains("unavailable"));
+    assert_eq!(warning.causes, ["manifest unreadable"]);
+    assert!(warning.help.iter().any(|help| help.contains("ks lock")));
+}
+
+#[test]
+fn registry_yanks_are_skipped_unless_the_plain_yank_was_locked() {
+    use crate::registry::YankKind;
+    let a = src("a");
+    let catalog = FakeCatalog::default()
+        .package(
+            &a,
+            [("1.0.0", vec![]), ("2.0.0", vec![]), ("3.0.0", vec![])],
+        )
+        .yank_registry_release(&a, "2.0.0", YankKind::Yank)
+        .yank_registry_release(&a, "3.0.0", YankKind::Malware);
+    let mut request = problem([edge("a", "*", &a)]);
+    tagged(&solve(&catalog, &request).unwrap(), &a, "1.0.0");
+
+    request.roots[0].pin = Some(Pin::Rev(commit(3)));
+    assert!(matches!(
+        solve(&catalog, &request),
+        Err(SolveError::NoSolution(_))
+    ));
+    request.roots[0].pin = None;
+
+    request.locked.0.insert(
+        a.id.clone(),
+        LockedChoice {
+            version: Some(Version::new(2, 0, 0)),
+            commit: Some(commit(2)),
+            ..LockedChoice::default()
+        },
+    );
+    let result = solve(&catalog, &request).unwrap();
+    tagged(&result, &a, "2.0.0");
+    assert!(
+        matches!(&result.chosen[0].candidate.origin, Origin::Registry(state) if state.yank == Some(YankKind::Yank))
+    );
+    assert_eq!(result.warnings.len(), 1);
+    assert!(
+        super::warning_diagnostic(&result.warnings[0])
+            .headline
+            .contains("yanked")
+    );
+
+    request.upgrade = Upgrade::All;
+    tagged(&solve(&catalog, &request).unwrap(), &a, "1.0.0");
+    request.locked.0.get_mut(&a.id).unwrap().allow_yanked = true;
+    tagged(&solve(&catalog, &request).unwrap(), &a, "2.0.0");
+
+    request.locked.0.get_mut(&a.id).unwrap().version = Some(Version::new(3, 0, 0));
+    for upgrade in [Upgrade::None, Upgrade::All] {
+        request.upgrade = upgrade;
+        let diagnostic = super::explain(&solve(&catalog, &request).unwrap_err());
+        assert!(diagnostic.headline.contains("malware"));
+        assert!(
+            diagnostic
+                .help
+                .iter()
+                .any(|help| help.contains("clean version"))
+        );
+    }
+}
+
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    should_panic(expected = "catalog returned duplicate tagged version")
+)]
+fn duplicate_tagged_versions_are_rejected_in_debug_and_keep_the_first_in_release() {
+    let a = src("a");
+    let catalog = FakeCatalog::default().package(&a, [("1.0.0", vec![]), ("1.0.0", vec![])]);
+    let result = run(&catalog, [edge("a", "*", &a)]);
+    assert_eq!(result.chosen[0].candidate.commit, commit(1));
 }

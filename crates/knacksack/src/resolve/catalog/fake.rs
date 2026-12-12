@@ -8,7 +8,10 @@ use crate::resolve::{
     solver_tests::commit,
     version::{CommitId, V},
 };
-use crate::source::SourceId;
+use crate::{
+    registry::{PublishChecks, PublishRecord, Publisher, VersionState, YankKind},
+    source::SourceId,
+};
 
 type TestDep<'a> = (&'a str, &'a str, &'a SourceRef, Option<Pin>);
 type Context = (SourceId, Option<String>);
@@ -69,6 +72,45 @@ impl FakeCatalog {
                 default: None,
             },
         );
+        self
+    }
+
+    pub(crate) fn yank_registry_release(
+        mut self,
+        src: &SourceRef,
+        version: &str,
+        kind: YankKind,
+    ) -> Self {
+        let version = version.parse::<semver::Version>().unwrap();
+        let candidate = self
+            .candidates
+            .get_mut(&src.id)
+            .unwrap()
+            .tagged
+            .iter_mut()
+            .find(|candidate| candidate.v == V::Tagged(version.clone()))
+            .unwrap();
+        candidate.origin = Origin::Registry(Box::new(VersionState {
+            record: PublishRecord {
+                version,
+                source: src.id.clone(),
+                commit: candidate.commit.as_str().into(),
+                tag: candidate.v.to_string(),
+                checksum: format!("sha256:{}", "0".repeat(64)).parse().unwrap(),
+                dependencies: Vec::new(),
+                executables: Vec::new(),
+                agents: Vec::new(),
+                description: None,
+                checks: PublishChecks {
+                    manifest_valid: true,
+                    flagged: Vec::new(),
+                },
+                publisher: Publisher::Oidc,
+                published_at: "2026-01-01T00:00:00Z".parse().unwrap(),
+            },
+            yank: Some(kind),
+            yank_reason: Some("withdrawn".into()),
+        }));
         self
     }
 
@@ -170,6 +212,11 @@ impl Catalog for FakeCatalog {
         name: &str,
         via: Option<&SourceRef>,
     ) -> Result<SourceRef, CatalogError> {
-        panic!("unexpected marketplace lookup for {marketplace}/{name} via {via:?}");
+        Err(CatalogError::Source {
+            source: via
+                .map(|source| source.id.clone())
+                .unwrap_or_else(|| SourceId::path(".").expect("valid fixture source")),
+            message: format!("unknown marketplace package {marketplace}/{name}"),
+        })
     }
 }
