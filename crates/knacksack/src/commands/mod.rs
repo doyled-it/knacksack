@@ -12,6 +12,7 @@ use crate::{ExitCode, Globals};
 mod check;
 mod marketplace;
 mod new;
+mod self_update;
 
 pub(crate) fn dispatch(command: Command, globals: &Globals) -> ExitCode {
     let path = match command {
@@ -52,7 +53,9 @@ pub(crate) fn dispatch(command: Command, globals: &Globals) -> ExitCode {
         Command::Marketplace(MarketplaceCommand::Build { check }) => {
             return marketplace::run(globals, check);
         }
-        Command::SelfManagement(SelfCommand::Update) => "self update",
+        Command::SelfManagement(SelfCommand::Update { check }) => {
+            return self_update::run(check, globals);
+        }
         Command::Cache(CacheCommand::Clean) => "cache clean",
         Command::Completions { .. } => "completions",
         Command::StyleDemo => return style_demo(globals),

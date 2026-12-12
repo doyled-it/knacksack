@@ -204,7 +204,11 @@ pub(crate) enum MarketplaceCommand {
 #[derive(Subcommand)]
 pub(crate) enum SelfCommand {
     /// Update knacksack to the latest version
-    Update,
+    Update {
+        /// Report whether an update is available without installing it
+        #[arg(long)]
+        check: bool,
+    },
 }
 
 #[derive(Subcommand)]

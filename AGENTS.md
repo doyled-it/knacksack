@@ -27,6 +27,7 @@ cargo test --workspace --locked
 - Keep contextual scaffolds under the rollback guard until any marketplace manifest update succeeds. Serialize marketplace scaffold edits with an advisory lock on `.ks-new.lock`. Refresh generated catalogs only through `ks marketplace build`.
 - `src/output/`: `colour`, `width`, `theme`, `status`, `diagnostic`, `json`. Every line a person or script sees goes through here.
 - `src/manifest/`: ks.toml parse, validate and format-preserving edits (`ManifestDoc`, uses toml_edit). `src/lock/`: ks.lock types, hand-written deterministic writer, reader with version refusal and migration, approvals. `src/checksum.rs`: the package checksum. `src/source.rs`: canonical source identity. `src/scope.rs`: project and global paths (`KNACKSACK_CONFIG_DIR` overrides the global folder; tests set it and never touch a real home).
+- `src/commands/self_update.rs` runs the binary updater. Its `release` and `install` modules handle release assets, checksum verification, and staged replacement.
 - `tests/` contains assert_cmd integration tests. Clear the host environment with `env_clear` and preserve `SystemRoot` on Windows.
 
 ## Output and error style
@@ -41,6 +42,11 @@ cargo test --workspace --locked
 - Exit codes: 0 ok, 1 failure, 2 usage, 3 not implemented yet, 4 `--locked` would change the lock.
 - Check the real output with `ks __style-demo` (hidden command, kept as the style conformance check).
 - Add flags to a command in the issue that builds it; the global flags are `-g/--global`, `-q`, `-v`, `--json`, `--locked`, `--color`.
+- `ks self update --check` reports update availability without downloading assets or writing to the install directory. Cargo and Homebrew installs report their package manager upgrade command.
+- Self update uses the canonical executable name (`ks` or `knacksack`, with `.exe` on Windows) and recognizes `CARGO_INSTALL_ROOT/bin` as Cargo-managed. Rename neither binary after installation.
+- Treat a staging directory older than one hour as interrupted. Restore any binary backups before downloading a new release. Keep backups for manual recovery when restoration fails.
+- Set `KS_RELEASE_BASE_URL` in debug and test builds to point the updater at a loopback release server. Release builds use the GitHub release URL.
+- Self update verifies TLS with the OS certificate store and honors `HTTPS_PROXY`, `HTTP_PROXY`, `ALL_PROXY`, and `NO_PROXY`.
 
 ## Formats and checksum
 
@@ -60,3 +66,6 @@ cargo test --workspace --locked
 ## CI
 
 `.github/workflows/ci.yml` runs fmt, clippy and tests on six runners. Required checks for branch protection (set by the maintainer): `test (macos-arm64)`, `test (macos-x86_64)`, `test (linux-x86_64)`, `test (linux-arm64)`, `test (windows-x86_64)`, `test (windows-arm64)`. Actions are pinned by commit SHA.
+
+- Keep the six required check names stable. The separate `crate-package` job checks crate packaging and a publish dry run. The `lint` job runs Actionlint, ShellCheck and the release fixture tests.
+- Run `scripts/test-package.sh` and `scripts/test-formula.sh` after changing archive or formula generation. Follow [RELEASING.md](RELEASING.md) for the release workflow and approval steps.
