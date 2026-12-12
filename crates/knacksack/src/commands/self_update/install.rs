@@ -284,10 +284,10 @@ impl Stage {
         let mut applied = Vec::new();
         for dest in destinations.iter() {
             #[cfg(windows)]
-            if dest.original.is_some() {
-                if let Err(err) = fs::rename(&dest.path, &dest.backup) {
-                    return Err(self.rollback(applied, dest, err));
-                }
+            if dest.original.is_some()
+                && let Err(err) = fs::rename(&dest.path, &dest.backup)
+            {
+                return Err(self.rollback(applied, dest, err));
             }
             if let Err(err) = fs::rename(&dest.staged, &dest.path) {
                 #[cfg(windows)]
@@ -508,13 +508,13 @@ fn check_zip_binary_names(path: &Path, central_start: u64, folder: &str) -> io::
         let comment_len = i64::from(u16::from_le_bytes([header[28], header[29]]));
         let mut name = vec![0; name_len];
         reader.read_exact(&mut name)?;
-        if let Some(index) = binary_entry(&name, folder)? {
-            if std::mem::replace(&mut seen[index], true) {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    format!("duplicate ZIP entry for {}", BINARIES[index]),
-                ));
-            }
+        if let Some(index) = binary_entry(&name, folder)?
+            && std::mem::replace(&mut seen[index], true)
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("duplicate ZIP entry for {}", BINARIES[index]),
+            ));
         }
         reader.seek_relative(extra_len + comment_len)?;
     }
