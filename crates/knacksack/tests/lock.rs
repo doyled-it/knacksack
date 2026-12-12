@@ -9,7 +9,10 @@ use knacksack::{
     checksum::{Domain, checksum, entries_from_dir},
     lock::Lock,
 };
-use predicates::str::{contains, is_empty};
+use predicates::{
+    prelude::PredicateBooleanExt,
+    str::{contains, is_empty},
+};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
@@ -337,7 +340,32 @@ fn explains_unreachable_git_and_missing_sources() {
         .assert()
         .code(1)
         .stderr(contains("`unknown` has no source"))
+        .stderr(contains("no registry is configured"))
         .stderr(contains("`git =` or `marketplace =`"));
+    assert!(!project.root.join("ks.lock").exists());
+}
+
+#[test]
+fn diagnoses_path_package_content_errors() {
+    let project = Project::new();
+    project.write("ks.toml", LOCAL);
+    project
+        .command()
+        .assert()
+        .code(1)
+        .stderr(contains("cannot read path package `pkg`"))
+        .stderr(contains("directory not found"))
+        .stderr(contains("create the folder `pkg`"));
+    project.write("pkg/ks.toml", "[dependencies\n");
+    project
+        .command()
+        .assert()
+        .code(1)
+        .stderr(contains("cannot read path package `pkg`"))
+        .stderr(contains("its ks.toml is invalid:"))
+        .stderr(contains("fix `pkg/ks.toml`"))
+        .stderr(contains("commit 0000000").not())
+        .stderr(contains("no version of your dependencies").not());
     assert!(!project.root.join("ks.lock").exists());
 }
 

@@ -4,7 +4,7 @@ use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
     fs::{self, File, ReadDir},
     io::Read,
-    path::{Path, PathBuf},
+    path::Path,
 };
 
 use super::{LockError, LockInput, Mode};
@@ -18,6 +18,7 @@ use crate::{
     output::diagnostic::Diagnostic,
     resolve::{
         model::Origin,
+        path_catalog::{package_directory, path_package_diagnostic},
         solve::{Chosen, Solution},
         version::V,
     },
@@ -351,16 +352,8 @@ fn path_source(source: &SourceId) -> Option<&str> {
 }
 
 fn path_checksum(base: &Path, relative: &str, name: &str) -> Result<Checksum, LockError> {
-    let error = |cause: String| {
-        LockError::Root(
-            Diagnostic::new(
-                format!("cannot read path package `{name}`"),
-                ExitCode::Failure,
-            )
-            .cause(cause),
-        )
-    };
-    let directory = path_directory(base, relative).map_err(error)?;
+    let directory = package_directory(base, relative)
+        .map_err(|message| LockError::Root(path_package_diagnostic(relative, &message)))?;
     let limits = Limits::default();
     let entries = path_entries(&directory, limits)
         .map_err(|diagnostic| path_policy_error(name, diagnostic))?;
@@ -492,19 +485,4 @@ fn check_path_size(path: &str, size: u64, total: usize, limits: Limits) -> Resul
         .help("reduce the package size"));
     }
     Ok(())
-}
-
-fn path_directory(base: &Path, relative: &str) -> Result<PathBuf, String> {
-    let base = base.canonicalize().map_err(|err| err.to_string())?;
-    let path = base
-        .join(relative)
-        .canonicalize()
-        .map_err(|err| err.to_string())?;
-    if !path.starts_with(&base) {
-        return Err("the package directory escapes the manifest directory".into());
-    }
-    if !path.is_dir() {
-        return Err("the package path must be a directory".into());
-    }
-    Ok(path)
 }

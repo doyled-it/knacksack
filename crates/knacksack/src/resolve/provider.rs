@@ -870,6 +870,9 @@ fn unavailable(
     error: CatalogError,
     reference: &SourceRef,
 ) -> Result<DependencyResult, ProviderError> {
+    if source.as_str().starts_with("path+") {
+        return Err(catalog_failure(state, error, reference));
+    }
     let CatalogError::Candidate {
         message, retryable, ..
     } = error

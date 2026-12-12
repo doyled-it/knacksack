@@ -12,6 +12,9 @@ use super::{
     model::{Candidate, Candidates, Edge, Origin, SourceRef},
     version::{CommitId, V},
 };
+use crate::{ExitCode, output::diagnostic::Diagnostic};
+
+const DIRECTORY_NOT_FOUND: &str = "directory not found";
 
 pub struct PathCatalog {
     base_dir: PathBuf,
@@ -63,23 +66,52 @@ impl PathCatalog {
             .as_str()
             .strip_prefix("path+")
             .ok_or_else(|| candidate_error(src, "expected a path source"))?;
-        let base = self.base_dir.canonicalize().map_err(|error| {
-            candidate_error(src, format!("cannot open the manifest directory: {error}"))
-        })?;
-        let directory = base.join(rel).canonicalize().map_err(|error| {
-            candidate_error(src, format!("cannot open path package directory: {error}"))
-        })?;
-        if !directory.starts_with(&base) {
-            return Err(candidate_error(
-                src,
-                "path package directory escapes the manifest directory",
-            ));
-        }
-        if !directory.is_dir() {
-            return Err(candidate_error(src, "path package is not a directory"));
-        }
+        let directory = package_directory(&self.base_dir, rel)
+            .map_err(|message| candidate_error(src, message))?;
         Ok((rel, directory))
     }
+}
+
+pub(super) fn package_directory(base: &Path, relative: &str) -> Result<PathBuf, String> {
+    let base = base
+        .canonicalize()
+        .map_err(|error| format!("cannot open the manifest directory: {error}"))?;
+    let directory = base.join(relative).canonicalize().map_err(|error| {
+        if error.kind() == io::ErrorKind::NotFound {
+            DIRECTORY_NOT_FOUND.into()
+        } else {
+            format!("cannot open path package directory: {error}")
+        }
+    })?;
+    if !directory.starts_with(&base) {
+        return Err("path package directory escapes the manifest directory".into());
+    }
+    if !directory.is_dir() {
+        return Err("path package is not a directory".into());
+    }
+    Ok(directory)
+}
+
+pub(super) fn path_package_diagnostic(relative: &str, message: &str) -> Diagnostic {
+    let diagnostic = Diagnostic::new(
+        format!("cannot read path package `{relative}`"),
+        ExitCode::Failure,
+    );
+    if message == DIRECTORY_NOT_FOUND {
+        return diagnostic
+            .cause(message)
+            .help(format!("create the folder `{relative}`"));
+    }
+    if let Some((file, reason)) = message.split_once(": ")
+        && (file == "ks.toml" || file.ends_with("/plugin.json"))
+    {
+        return diagnostic
+            .cause(format!("its {file} is invalid: {reason}"))
+            .help(format!("fix `{relative}/{file}`"));
+    }
+    diagnostic
+        .cause(message)
+        .help(format!("check the package directory `{relative}`"))
 }
 
 fn read_manifest(

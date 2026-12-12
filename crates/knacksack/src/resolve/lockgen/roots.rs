@@ -104,6 +104,7 @@ fn direct_source(
     } else {
         return Err(LockError::Root(
             Diagnostic::new(format!("`{name}` has no source"), ExitCode::Failure)
+                .cause("no registry is configured to look up bare dependency names")
                 .help("add `git =` or `marketplace =`")
                 .help("registry short names arrive with `ks search`"),
         ));

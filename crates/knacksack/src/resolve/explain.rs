@@ -37,6 +37,9 @@ pub fn explain(error: &SolveError) -> Diagnostic {
                     source, message, ..
                 } => (source, message),
             };
+            if let Some(relative) = source.as_str().strip_prefix("path+") {
+                return super::path_catalog::path_package_diagnostic(relative, message);
+            }
             if let CatalogError::Candidate {
                 retryable: false, ..
             } = error
