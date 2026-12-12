@@ -104,6 +104,7 @@ fn failed_plugin_write_restores_earlier_files() {
     #[cfg(windows)]
     {
         let mut permissions = fs::metadata(&second).unwrap().permissions();
+        #[allow(clippy::permissions_set_readonly_false)]
         permissions.set_readonly(false);
         fs::set_permissions(&second, permissions).unwrap();
     }
