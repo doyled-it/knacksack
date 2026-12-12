@@ -26,9 +26,10 @@ use crate::{
     ExitCode,
     fetch::{FetchError, FetchOptions},
     git::{Commit, FetchUrl, Git},
-    lock::Lock,
+    lock::{Lock, LockedPackage},
     manifest::Manifest,
     output::diagnostic::Diagnostic,
+    registry::{Disagreement, PackageKey, Timestamp, compare_with_lock, malware_blocks_locked},
     source::SourceId,
     store::Store,
 };
@@ -64,8 +65,17 @@ pub struct LockOutput {
     pub lock: Lock,
     pub warnings: Vec<Warning>,
     pub notes: Vec<String>,
+    pub short_names: Vec<ShortNameResolution>,
     /// The canonical bytes are equal to the prior lock.
     pub unchanged: bool,
+}
+
+#[derive(Debug)]
+pub struct ShortNameResolution {
+    pub name: String,
+    pub package: PackageKey,
+    pub first_published: Timestamp,
+    pub marketplaces_checked: usize,
 }
 
 pub enum LockError {
@@ -168,6 +178,7 @@ pub fn resolve_and_lock(
             lock: existing.clone(),
             warnings: Vec::new(),
             notes: Vec::new(),
+            short_names: Vec::new(),
         });
     }
 
@@ -201,7 +212,17 @@ pub fn resolve_and_lock(
                 .collect(),
         )
     };
-    let roots = roots::root_edges(input, catalog)?;
+    let (roots, short_names) = roots::root_edges(input, catalog)?;
+    if !matches!(input.mode, Mode::Fresh) {
+        for edge in &roots {
+            if let Some(key) = &edge.source.registry
+                && let Some(previous) = existing.get(&edge.source.id)
+                && roots::registry_key(previous).as_ref() == Some(key)
+            {
+                verify_locked_registry(catalog, key, previous)?;
+            }
+        }
+    }
     catalog.warm(
         &roots
             .iter()
@@ -223,6 +244,10 @@ pub fn resolve_and_lock(
         .existing
         .is_some_and(|existing| !existing.would_change(&lock));
     let mut notes = catalog.git.take_notes();
+    notes.extend(short_names.iter().map(|resolution| format!(
+        "`{}` resolved to registry package {}: the only candidate across the registry and {} marketplaces, first published {}",
+        resolution.name, resolution.package, resolution.marketplaces_checked, resolution.first_published
+    )));
     notes.extend(
         catalog
             .git
@@ -234,8 +259,53 @@ pub fn resolve_and_lock(
         lock,
         warnings: solution.warnings,
         notes,
+        short_names,
         unchanged,
     })
+}
+
+fn verify_locked_registry(
+    catalog: &CompositeCatalog,
+    key: &PackageKey,
+    previous: &LockedPackage,
+) -> Result<(), LockError> {
+    let file = roots::registry_package(catalog, key)?;
+    let diagnostic = || {
+        Diagnostic::new(
+            format!("registry package {key} does not match the lock"),
+            ExitCode::Failure,
+        )
+    };
+    let version = previous.version.as_ref().ok_or_else(|| {
+        LockError::Mismatch(diagnostic().cause("the locked registry package has no version"))
+    })?;
+    let record = file.version(version).ok_or_else(|| {
+        LockError::Mismatch(diagnostic().cause(format!(
+            "the registry record for locked version {version} is missing"
+        )))
+    })?;
+    if malware_blocks_locked(&file, version) {
+        return Err(LockError::Solve(SolveError::LockedMalware {
+            source: previous.source.clone(),
+            version: version.clone(),
+        }));
+    }
+    let disagreements = compare_with_lock(&record.record, previous);
+    if disagreements.is_empty() {
+        return Ok(());
+    }
+    let fields = disagreements
+        .iter()
+        .map(|field| match field {
+            Disagreement::Source => "source",
+            Disagreement::Commit => "commit",
+            Disagreement::Checksum => "checksum",
+        })
+        .collect::<Vec<_>>();
+    Err(LockError::Mismatch(diagnostic().cause(format!(
+        "the verified registry record for version {version} differs in {}",
+        fields.join(", ")
+    ))))
 }
 
 fn upgrade(input: &LockInput<'_>) -> Result<Upgrade, LockError> {

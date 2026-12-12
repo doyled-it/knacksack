@@ -8,12 +8,12 @@ use super::{
     catalog::{Catalog, CatalogError, diagnostic_text},
     git_catalog::check_edge_count,
     model::{Candidate, Candidates, Edge, Origin, Pin, SourceRef},
-    registry::RegistryProvider,
+    registry::{RegistryProvider, RegistryProviderError, ShortName},
     version::{CommitId, V},
 };
 use crate::{
     git::{Commit, FetchUrl},
-    registry::PackageKey,
+    registry::{PackageFile, PackageKey},
     source::SourceId,
 };
 
@@ -28,6 +28,20 @@ impl RegistryCatalog {
         locked: BTreeMap<PackageKey, BTreeSet<Version>>,
     ) -> Self {
         Self { provider, locked }
+    }
+
+    pub(super) fn package(
+        &self,
+        key: &PackageKey,
+    ) -> Result<Option<PackageFile>, RegistryProviderError> {
+        self.provider.package(key)
+    }
+
+    pub(super) fn short_name(
+        &self,
+        name: &str,
+    ) -> Result<Option<ShortName>, RegistryProviderError> {
+        self.provider.short_name(name)
     }
 }
 

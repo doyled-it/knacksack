@@ -11,11 +11,13 @@ use super::{LockError, LockInput, Mode};
 use crate::{
     ExitCode,
     checksum::{Checksum, Domain, Entry, EntryKind, checksum},
+    executable::executable_parts_digest,
     fetch::{FetchError, FetchOptions, FetchRequest, Target, fetch_all},
     git::{CacheRepo, Commit, FetchUrl, read_entries},
-    lock::{DepRef, Lock, LockedPackage},
-    manifest::Agent,
+    lock::{ApprovalKind, DepRef, Lock, LockedPackage, powers_digest},
+    manifest::{self, Agent},
     output::diagnostic::Diagnostic,
+    registry::{Fetched, Mismatch, PackageKey, PublishRecord, verify_record},
     resolve::{
         model::Origin,
         path_catalog::{package_directory, path_package_diagnostic},
@@ -70,21 +72,31 @@ pub(super) fn build(
             materialized.insert(source, (None, None, checksum));
         } else {
             let (request, via) = fetch_request(chosen, name, previous(source))?;
-            git_packages.push((source, via));
+            git_packages.push((chosen, via));
             requests.push(request);
         }
     }
 
     let results = fetch_all(store, cache_dir, requests.clone(), fetch, &|_| {});
-    for ((source, via), (request, result)) in git_packages
+    for ((chosen, via), (request, result)) in git_packages
         .into_iter()
         .zip(requests.into_iter().zip(results))
     {
+        let source = &chosen.source.id;
         let fetched = result.map_err(|error| named_fetch_error(&request.name, error))?;
-        if fetched.cached && via.is_some() {
-            // A cached registry checksum proves the tree exists. Read the
-            // Git tree to bind that checksum to this particular commit.
-            verify_cached_registry(&request, &fetched.commit, cache_dir, fetch)?;
+        if let Origin::Registry(state) = &chosen.candidate.origin {
+            verify_registry_tree(
+                &request,
+                &fetched.commit,
+                chosen
+                    .source
+                    .registry
+                    .as_ref()
+                    .expect("registry source checked by fetch_request"),
+                &state.record,
+                cache_dir,
+                fetch,
+            )?;
         }
         let commit = fetched.commit.to_string();
         if let Some(previous) = previous(source)
@@ -299,9 +311,11 @@ fn fetch_request(
     ))
 }
 
-fn verify_cached_registry(
+fn verify_registry_tree(
     request: &FetchRequest,
     commit: &Commit,
+    key: &PackageKey,
+    record: &PublishRecord,
     cache_dir: &Path,
     fetch: &FetchOptions,
 ) -> Result<(), LockError> {
@@ -326,7 +340,79 @@ fn verify_cached_registry(
             actual,
         }));
     }
-    Ok(())
+    let failure = || {
+        Diagnostic::new(
+            format!("the verified Git tree does not match registry package {key}"),
+            ExitCode::Failure,
+        )
+    };
+    let manifest_error = |message: &str| LockError::Mismatch(failure().cause(message));
+    let manifest_entry = entries
+        .iter()
+        .find(|entry| entry.path == "ks.toml")
+        .filter(|entry| entry.kind != EntryKind::Symlink)
+        .ok_or_else(|| manifest_error("the package requires a regular ks.toml"))?;
+    let manifest_text = std::str::from_utf8(&manifest_entry.bytes)
+        .map_err(|_| manifest_error("ks.toml is not valid UTF-8"))?;
+    let manifest = manifest::parse(manifest_text).map_err(|error| {
+        let mut diagnostic = failure().cause("the package has an invalid ks.toml");
+        diagnostic.causes.extend(Diagnostic::from(error).causes);
+        LockError::Mismatch(diagnostic)
+    })?;
+    let digest =
+        executable_parts_digest(&entries).map_err(|error| manifest_error(&error.to_string()))?;
+    let executables = manifest
+        .hooks
+        .iter()
+        .map(|(id, powers)| (ApprovalKind::Hook, id, powers))
+        .chain(
+            manifest
+                .mcp
+                .iter()
+                .map(|(id, powers)| (ApprovalKind::Mcp, id, powers)),
+        )
+        .map(|(kind, id, powers)| (kind, id.clone(), digest.clone(), powers_digest(powers)))
+        .collect();
+    let fetched = Fetched {
+        commit: commit.to_string(),
+        tree_checksum: actual,
+        manifest_name: manifest
+            .package
+            .map(|package| package.name)
+            .ok_or_else(|| manifest_error("ks.toml has no package name"))?,
+        executables,
+    };
+    verify_record(key, record, &fetched).map_err(|mismatches| {
+        let mut diagnostic = failure();
+        diagnostic
+            .causes
+            .extend(mismatches.into_iter().map(registry_mismatch_message));
+        LockError::Mismatch(diagnostic)
+    })
+}
+
+fn registry_mismatch_message(mismatch: Mismatch) -> String {
+    match mismatch {
+        Mismatch::Commit => "the Git commit differs from the registry record".into(),
+        Mismatch::Checksum => "the tree checksum differs from the registry record".into(),
+        Mismatch::Name => "the package name in ks.toml differs from the registry name".into(),
+        Mismatch::SourceOwner => "the GitHub source owner differs from the registry owner".into(),
+        Mismatch::MissingExecutable(kind, id) => {
+            format!("ks.toml is missing recorded {} {id:?}", kind.as_str())
+        }
+        Mismatch::UnexpectedExecutable(kind, id) => {
+            format!("ks.toml declares unrecorded {} {id:?}", kind.as_str())
+        }
+        Mismatch::DuplicateExecutable(kind, id) => {
+            format!("ks.toml declares duplicate {} {id:?}", kind.as_str())
+        }
+        Mismatch::ExecutableDigest(kind, id) => {
+            format!("executable digest differs for {} {id:?}", kind.as_str())
+        }
+        Mismatch::ExecutablePowers(kind, id) => {
+            format!("powers digest differs for {} {id:?}", kind.as_str())
+        }
+    }
 }
 
 fn named_fetch_error(name: &str, error: FetchError) -> LockError {

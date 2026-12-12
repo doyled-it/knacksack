@@ -160,6 +160,19 @@ fn create(memory: &Memory, path: &Path, root: u8) -> RegistryClient<Memory> {
     })
 }
 
+pub(crate) fn signed_provider(
+    path: &Path,
+    sparse: Vec<(String, Vec<u8>)>,
+) -> Box<dyn RegistryProvider> {
+    let memory = Memory::default();
+    Fixture {
+        sparse,
+        ..Fixture::default()
+    }
+    .serve(&memory);
+    Box::new(create(&memory, path, 1))
+}
+
 fn assert_rejected(client: &RegistryClient<Memory>, reason: &str) {
     let error = client.refresh().unwrap_err().to_string();
     assert!(error.contains(reason), "{error}");

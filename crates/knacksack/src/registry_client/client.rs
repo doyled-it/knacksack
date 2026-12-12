@@ -16,7 +16,7 @@ use crate::{
     names::validate_package_name,
     output::diagnostic::{Diagnostic, terminal_text},
     registry::{Meta, PackageFile, PackageKey, RegistryError, ShortNameHint, Snapshot, Timestamp},
-    resolve::registry::{RegistryProvider, RegistryProviderError},
+    resolve::registry::{RegistryProvider, RegistryProviderError, ShortName},
     scope::ScopeEnv,
     store::StoreEnv,
 };
@@ -401,6 +401,22 @@ impl<T: Transport> RegistryProvider for RegistryClient<T> {
             ClientError::Unconfigured(_) => RegistryProviderError::NoRegistry(key.clone()),
             error => RegistryProviderError::Unavailable(error.to_string()),
         })
+    }
+
+    fn short_name(&self, name: &str) -> Result<Option<ShortName>, RegistryProviderError> {
+        let read = || -> Result<ShortName, ClientError> {
+            let candidates = self
+                .short_name_hint(name)?
+                .map_or_else(Vec::new, |hint| hint.candidates);
+            Ok(ShortName {
+                candidates,
+                effective_now: self.effective_now()?,
+                cooling_days: self.cooling_days()?,
+            })
+        };
+        read()
+            .map(Some)
+            .map_err(|error| RegistryProviderError::Unavailable(error.to_string()))
     }
 }
 

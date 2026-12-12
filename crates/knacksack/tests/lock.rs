@@ -346,6 +346,53 @@ fn explains_unreachable_git_and_missing_sources() {
 }
 
 #[test]
+fn explicit_registry_dependency_reports_how_to_configure_the_registry() {
+    let project = Project::new();
+    project.write(
+        "ks.toml",
+        "[dependencies]\nalpha = { registry = 'team/alpha' }\n",
+    );
+    project
+        .command()
+        .args(["--json", "--locked"])
+        .assert()
+        .code(1)
+        .stdout(contains("\"headline\":\"no registry is configured\""))
+        .stderr(contains("registry.toml"))
+        .stderr(contains("root_keys"));
+    assert!(!project.root.join("ks.lock").exists());
+}
+
+#[test]
+fn configured_registry_is_used_only_when_the_lock_needs_resolution() {
+    let project = Project::new();
+    project.write(
+        "ks.toml",
+        "[dependencies]\nalpha = { registry = 'team/alpha' }\n",
+    );
+    project.write(
+        "global/registry.toml",
+        "url = 'https://127.0.0.1:1'\nroot_keys = [{key_id = 'root', public = 'iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w='}]\n",
+    );
+    project
+        .command()
+        .assert()
+        .code(1)
+        .stderr(contains("could not fetch registry file v1/keys.json"));
+    let locked = concat!(
+        "version = 1\n[[package]]\n",
+        "name = 'alpha'\nversion = '1.0.0'\n",
+        "source = 'git+https://github.com/team/repo'\nvia = 'registry:team/alpha'\n",
+        "commit = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'\n",
+        "checksum = 'sha256:0000000000000000000000000000000000000000000000000000000000000000'\n",
+    );
+    project.write("ks.lock", locked);
+    project.write("global/registry.toml", "invalid_option = true\n");
+    project.command().arg("--locked").assert().success();
+    assert_eq!(project.lock_text(), locked);
+}
+
+#[test]
 fn diagnoses_path_package_content_errors() {
     let project = Project::new();
     project.write("ks.toml", LOCAL);

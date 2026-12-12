@@ -1,6 +1,7 @@
 //! Resolve dependencies in the selected scope and publish the lockfile.
 
 use std::{
+    cell::OnceCell,
     collections::BTreeMap,
     env, fs,
     io::{self, Write},
@@ -22,9 +23,11 @@ use crate::{
         status::Status,
         theme::Theme,
     },
+    registry::{PackageFile, PackageKey},
+    registry_client::{RegistryClient, UreqTransport},
     resolve::{
         lockgen::{LockInput, LockOutput, Mode, catalog_for, resolve_and_lock},
-        registry::NoRegistry,
+        registry::{RegistryProvider, RegistryProviderError, ShortName},
         warning_diagnostic,
     },
     scope::{Scope, ScopeEnv, ScopeError, ScopePaths, paths_for},
@@ -35,7 +38,23 @@ const CREATE_MANIFEST: &str = "create a ks.toml with a [dependencies] table";
 
 pub(super) fn run(globals: &Globals) -> ExitCode {
     let start = Instant::now();
-    let (output, existing, paths) = match resolve(globals) {
+    let resolved = scope_paths(globals).and_then(|paths| {
+        resolve_in_scope(
+            globals,
+            paths,
+            &StoreEnv::from_process(),
+            Box::<ProcessRegistry>::default(),
+        )
+    });
+    finish(globals, start, resolved)
+}
+
+fn finish(
+    globals: &Globals,
+    start: Instant,
+    resolved: Result<(LockOutput, Option<Lock>, ScopePaths), Diagnostic>,
+) -> ExitCode {
+    let (output, existing, paths) = match resolved {
         Ok(resolved) => resolved,
         Err(diagnostic) => return report(globals, diagnostic),
     };
@@ -48,21 +67,45 @@ pub(super) fn run(globals: &Globals) -> ExitCode {
         .count(output.lock.packages.len(), "package")
         .elapsed(start.elapsed());
     let fields = if globals.json {
-        json!({
-            "changed": changed,
-            "written": changed,
-            "packages": package_fields(&output.lock),
-            "warnings": warnings,
-            "notes": output.notes,
-        })
+        success_fields(&output, warnings)
     } else {
         Value::Null
     };
     super::success(globals, &status, fields)
 }
 
-fn resolve(globals: &Globals) -> Result<(LockOutput, Option<Lock>, ScopePaths), Diagnostic> {
-    let paths = scope_paths(globals)?;
+fn success_fields(output: &LockOutput, warnings: Vec<Value>) -> Value {
+    let changed = !output.unchanged;
+    let mut fields = json!({
+        "changed": changed,
+        "written": changed,
+        "packages": package_fields(&output.lock),
+        "warnings": warnings,
+        "notes": output.notes,
+    });
+    if !output.short_names.is_empty() {
+        fields["short_names"] = json!(
+            output
+                .short_names
+                .iter()
+                .map(|resolution| json!({
+                    "name": resolution.name,
+                    "package": resolution.package.to_string(),
+                    "first_published": resolution.first_published.to_string(),
+                    "marketplaces_checked": resolution.marketplaces_checked,
+                }))
+                .collect::<Vec<_>>()
+        );
+    }
+    fields
+}
+
+fn resolve_in_scope(
+    globals: &Globals,
+    paths: ScopePaths,
+    store_env: &StoreEnv,
+    registry: Box<dyn RegistryProvider>,
+) -> Result<(LockOutput, Option<Lock>, ScopePaths), Diagnostic> {
     let manifest = match fs::read_to_string(&paths.manifest) {
         Ok(text) => manifest::parse(&text)?,
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
@@ -79,7 +122,7 @@ fn resolve(globals: &Globals) -> Result<(LockOutput, Option<Lock>, ScopePaths), 
         Err(error) => return Err(read_error(&paths.lock, error)),
     };
     let manifest_dir = paths.manifest.parent().expect("scope paths have a parent");
-    let cache = cache_dir(&StoreEnv::from_process())?;
+    let cache = cache_dir(store_env)?;
     let store = Store::open(&cache)?;
     let fetch = FetchOptions::default();
     let catalog = catalog_for(
@@ -87,7 +130,7 @@ fn resolve(globals: &Globals) -> Result<(LockOutput, Option<Lock>, ScopePaths), 
         &cache,
         fetch.git.clone(),
         manifest_dir,
-        Box::new(NoRegistry),
+        registry,
         existing.as_ref(),
     );
     let output = resolve_and_lock(
@@ -104,6 +147,43 @@ fn resolve(globals: &Globals) -> Result<(LockOutput, Option<Lock>, ScopePaths), 
     )
     .map_err(|error| error.diagnostic(globals.verbose > 0))?;
     Ok((output, existing, paths))
+}
+
+// Load the registry settings only when the resolver actually needs the registry.
+#[derive(Default)]
+struct ProcessRegistry(OnceCell<Result<RegistryClient<UreqTransport>, Diagnostic>>);
+
+impl ProcessRegistry {
+    fn client(&self) -> Result<&RegistryClient<UreqTransport>, Diagnostic> {
+        self.0
+            .get_or_init(RegistryClient::from_process)
+            .as_ref()
+            .map_err(Clone::clone)
+    }
+}
+
+impl RegistryProvider for ProcessRegistry {
+    fn package(&self, key: &PackageKey) -> Result<Option<PackageFile>, RegistryProviderError> {
+        self.client()
+            .map_err(|diagnostic| {
+                RegistryProviderError::Configuration(
+                    diagnostic.cause(format!("cannot look up {key}")),
+                )
+            })?
+            .package(key)
+    }
+
+    fn short_name(&self, name: &str) -> Result<Option<ShortName>, RegistryProviderError> {
+        self.client()
+            .map_err(|diagnostic| {
+                RegistryProviderError::Configuration(
+                    diagnostic
+                        .cause(format!("`{name}` has no source"))
+                        .help("add `git =` or `marketplace =` to use an explicit source"),
+                )
+            })?
+            .short_name(name)
+    }
 }
 
 fn scope_paths(globals: &Globals) -> Result<ScopePaths, Diagnostic> {
@@ -301,4 +381,113 @@ fn report(globals: &Globals, mut diagnostic: Diagnostic) -> ExitCode {
             .push("check the dependency declarations and retry".into());
     }
     super::report(globals, &diagnostic, None)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::resolve::lockgen::ShortNameResolution;
+
+    #[test]
+    fn json_includes_the_short_name_choice_when_resolution_made_one() {
+        let fields = success_fields(
+            &LockOutput {
+                lock: Lock::new(Vec::new()),
+                warnings: Vec::new(),
+                notes: Vec::new(),
+                short_names: vec![ShortNameResolution {
+                    name: "alpha".into(),
+                    package: "team/alpha".parse().unwrap(),
+                    first_published: "2024-02-29T00:00:00Z".parse().unwrap(),
+                    marketplaces_checked: 2,
+                }],
+                unchanged: false,
+            },
+            Vec::new(),
+        );
+        assert_eq!(
+            fields["short_names"],
+            json!([{
+                "name": "alpha",
+                "package": "team/alpha",
+                "first_published": "2024-02-29T00:00:00Z",
+                "marketplaces_checked": 2,
+            }])
+        );
+    }
+
+    #[test]
+    fn locked_command_refuses_malware_from_a_verified_registry_when_resolving() {
+        use crate::{
+            lock::LockedPackage,
+            registry::{PackageFile, PackageKey},
+            registry_client::client_tests::signed_provider,
+        };
+        let temp = tempfile::tempdir().unwrap();
+        let manifest = temp.path().join("ks.toml");
+        let lock = temp.path().join("ks.lock");
+        let key: PackageKey = "team/alpha".parse().unwrap();
+        let text = include_str!("../../tests/fixtures/registry/good.jsonl");
+        let file = PackageFile::parse(&key, text).unwrap();
+        let version = "1.1.0".parse().unwrap();
+        let record = &file.version(&version).unwrap().record;
+        let bytes = Lock::new(vec![LockedPackage {
+            name: "alpha".into(),
+            version: Some(version),
+            source: record.source.clone(),
+            via: Some("registry:team/alpha".into()),
+            commit: Some(record.commit.clone()),
+            checksum: record.checksum.clone(),
+            dependencies: Vec::new(),
+            without: Vec::new(),
+            agents: Vec::new(),
+            approvals: Vec::new(),
+            agent_trust: BTreeMap::new(),
+        }])
+        .write()
+        .unwrap();
+        fs::write(&lock, &bytes).unwrap();
+        fs::write(
+            &manifest,
+            "[dependencies]\nalpha = { registry = 'team/alpha', agents = ['claude'] }",
+        )
+        .unwrap();
+        let globals = Globals {
+            quiet: true,
+            verbose: 0,
+            json: false,
+            locked: true,
+            global: false,
+            color: crate::output::colour::ColorChoice::Never,
+        };
+        let provider = signed_provider(
+            &temp.path().join("registry"),
+            vec![("v1/p/team/alpha.jsonl".into(), text.as_bytes().to_vec())],
+        );
+        let resolved = resolve_in_scope(
+            &globals,
+            ScopePaths {
+                manifest,
+                lock: lock.clone(),
+            },
+            &StoreEnv {
+                knacksack_cache_dir: Some(temp.path().join("cache")),
+                ..StoreEnv::default()
+            },
+            provider,
+        );
+        let Err(diagnostic) = &resolved else {
+            panic!("malware yank must block the locked package");
+        };
+        assert!(
+            diagnostic.headline.contains("malware"),
+            "{}",
+            diagnostic.headline
+        );
+        assert_eq!(
+            finish(&globals, Instant::now(), resolved),
+            ExitCode::Failure
+        );
+        assert_eq!(fs::read_to_string(lock).unwrap(), bytes);
+    }
 }

@@ -4,16 +4,17 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use semver::VersionReq;
 
-use super::{LockError, LockInput, Mode, packages::requested_agents};
+use super::{LockError, LockInput, Mode, ShortNameResolution, packages::requested_agents};
 use crate::{
     ExitCode,
     git::{Commit, FetchUrl},
     lock::{Lock, LockedPackage},
     manifest::{Agent, Dependency, DependencySpec, Manifest},
     output::diagnostic::Diagnostic,
-    registry::{PackageKey, github_source_owner},
+    registry::{PackageFile, PackageKey, cooling_elapsed, github_source_owner},
     resolve::{
         composite::CompositeCatalog,
+        directory::{BUILT_IN_NAME, BUILT_IN_URL},
         model::{Edge, Pin, SourceRef},
         version::CommitId,
     },
@@ -34,8 +35,9 @@ pub(super) fn registry_key(pkg: &LockedPackage) -> Option<PackageKey> {
 pub(super) fn root_edges(
     input: &LockInput<'_>,
     catalog: &CompositeCatalog,
-) -> Result<Vec<Edge>, LockError> {
-    input
+) -> Result<(Vec<Edge>, Vec<ShortNameResolution>), LockError> {
+    let mut short_names = Vec::new();
+    let edges = input
         .manifest
         .dependencies
         .iter()
@@ -55,7 +57,10 @@ pub(super) fn root_edges(
                 let existing = input
                     .existing
                     .filter(|_| !matches!(input.mode, Mode::Fresh));
-                (direct_source(name, spec, existing)?, None)
+                let (source, resolution) =
+                    direct_source(name, spec, existing, input.manifest, catalog)?;
+                short_names.extend(resolution);
+                (source, None)
             };
             let pin = match spec {
                 Some(spec) => explicit_pin(name, spec)?.or(marketplace_pin),
@@ -71,14 +76,18 @@ pub(super) fn root_edges(
                 agents: root_agents(spec, input.manifest).to_vec(),
             })
         })
-        .collect()
+        .collect::<Result<_, LockError>>()?;
+    Ok((edges, short_names))
 }
 
 fn direct_source(
     name: &str,
     spec: Option<&DependencySpec>,
     existing: Option<&Lock>,
-) -> Result<SourceRef, LockError> {
+    manifest: &Manifest,
+    catalog: &CompositeCatalog,
+) -> Result<(SourceRef, Option<ShortNameResolution>), LockError> {
+    let requested = spec.and_then(|spec| spec.registry.as_deref());
     let (id, fetch, registry) = if let Some(spec) = spec
         && let Some(url) = &spec.git
     {
@@ -99,23 +108,160 @@ fn direct_source(
             )
         })?;
         (id, None, None)
-    } else if let Some((pkg, key)) = locked_registry(name, existing) {
+    } else if let Some((pkg, key)) = locked_registry(name, existing, requested) {
         (pkg.source.clone(), None, Some(key))
+    } else if let Some(requested) = requested {
+        let key = requested
+            .parse::<PackageKey>()
+            .map_err(|error| problem(name, "has an invalid registry source", error))?;
+        let file = registry_package(catalog, &key)?;
+        return registry_source(file).map(|source| (source, None));
     } else {
-        return Err(LockError::Root(
-            Diagnostic::new(format!("`{name}` has no source"), ExitCode::Failure)
-                .cause("no registry is configured to look up bare dependency names")
-                .help("add `git =` or `marketplace =`")
-                .help("registry short names arrive with `ks search`"),
-        ));
+        let (file, resolution) = short_source(name, manifest, catalog)?;
+        return registry_source(file).map(|source| (source, Some(resolution)));
     };
+    Ok((
+        SourceRef {
+            id,
+            fetch,
+            registry,
+            via_marketplace: None,
+            marketplace_fetch: None,
+        },
+        None,
+    ))
+}
+
+pub(super) fn registry_package(
+    catalog: &CompositeCatalog,
+    key: &PackageKey,
+) -> Result<PackageFile, LockError> {
+    catalog
+        .registry
+        .package(key)
+        .map_err(|error| LockError::Root(error.into()))?
+        .ok_or_else(|| {
+            LockError::Root(Diagnostic::new(
+                format!("registry package {key} was not found"),
+                ExitCode::Failure,
+            ))
+        })
+}
+
+fn registry_source(file: PackageFile) -> Result<SourceRef, LockError> {
+    let (_, latest) = file.resolvable_versions().next_back().ok_or_else(|| {
+        LockError::Root(Diagnostic::new(
+            format!("registry package {} has no available release", file.key),
+            ExitCode::Failure,
+        ))
+    })?;
     Ok(SourceRef {
-        id,
-        fetch,
-        registry,
+        id: latest.record.source.clone(),
+        registry: Some(file.key),
+        fetch: None,
         via_marketplace: None,
         marketplace_fetch: None,
     })
+}
+
+fn short_source(
+    name: &str,
+    manifest: &Manifest,
+    catalog: &CompositeCatalog,
+) -> Result<(PackageFile, ShortNameResolution), LockError> {
+    let policy = catalog
+        .registry
+        .short_name(name)
+        .map_err(|error| LockError::Root(error.into()))?
+        .ok_or_else(|| {
+            LockError::Root(
+                Diagnostic::new(format!("`{name}` has no source"), ExitCode::Failure)
+                    .cause("no registry is configured to look up bare dependency names")
+                    .help("add `git =` or `marketplace =`")
+                    .help("registry short names arrive with `ks search`"),
+            )
+        })?;
+    let mut files = Vec::new();
+    for key in policy.candidates {
+        let file = registry_package(catalog, &key)?;
+        if key.name == name {
+            files.push(file);
+        }
+    }
+    let marketplaces = manifest
+        .marketplaces
+        .keys()
+        .map(|key| (key.as_str(), key.as_str()))
+        .chain(std::iter::once((BUILT_IN_NAME, BUILT_IN_URL)));
+    let mut marketplace_hits = Vec::new();
+    for (label, marketplace) in marketplaces {
+        if catalog
+            .git
+            .marketplace_contains(marketplace, name)
+            .map_err(|error| {
+                problem(
+                    name,
+                    &format!("could not check marketplace `{label}` for short-name resolution"),
+                    error,
+                )
+            })?
+        {
+            marketplace_hits.push(label);
+        }
+    }
+    let mut diagnostic = Diagnostic::new(
+        format!("cannot resolve registry short name `{name}`"),
+        ExitCode::Failure,
+    );
+    for file in &files {
+        let status = if file.is_delisted() {
+            " (delisted)"
+        } else {
+            ""
+        };
+        diagnostic = diagnostic
+            .cause(format!("registry candidate {}{status}", file.key))
+            .help(format!(
+                "pin this source with `registry = \"{}\"`",
+                file.key
+            ));
+    }
+    if files.is_empty() {
+        diagnostic = diagnostic.help(
+            "specify a full package with `registry = \"owner/name\"` or add an explicit source",
+        );
+    }
+    for label in &marketplace_hits {
+        diagnostic = diagnostic.cause(format!("marketplace `{label}` also lists `{name}`"));
+    }
+    if files.len() + marketplace_hits.len() > 1 {
+        return Err(LockError::Root(
+            diagnostic.cause("more than one candidate matches this short name"),
+        ));
+    }
+    let Some(file) = files.pop() else {
+        return Err(LockError::Root(
+            diagnostic.cause("no registry candidate matched"),
+        ));
+    };
+    if file.is_delisted() {
+        return Err(LockError::Root(
+            diagnostic.cause("the only candidate is delisted"),
+        ));
+    }
+    if !cooling_elapsed(file.created_at, policy.effective_now, policy.cooling_days) {
+        return Err(LockError::Root(diagnostic.cause(format!(
+            "the package is still in its {}-day cooling period as of registry snapshot {}",
+            policy.cooling_days, policy.effective_now
+        ))));
+    }
+    let resolution = ShortNameResolution {
+        name: name.into(),
+        package: file.key.clone(),
+        first_published: file.created_at,
+        marketplaces_checked: manifest.marketplaces.len() + 1,
+    };
+    Ok((file, resolution))
 }
 
 fn explicit_pin(name: &str, spec: &DependencySpec) -> Result<Option<Pin>, LockError> {
@@ -156,9 +302,20 @@ fn root_agents<'a>(spec: Option<&'a DependencySpec>, manifest: &'a Manifest) -> 
 fn locked_registry<'a>(
     name: &str,
     lock: Option<&'a Lock>,
+    requested: Option<&str>,
 ) -> Option<(&'a LockedPackage, PackageKey)> {
     let pkg = lock?.packages.iter().find(|pkg| pkg.name == name)?;
-    Some((pkg, registry_key(pkg)?))
+    let key = registry_key(pkg)?;
+    if let Some(requested) = requested
+        && pkg
+            .via
+            .as_deref()
+            .and_then(|via| via.strip_prefix("registry:"))
+            != Some(requested)
+    {
+        return None;
+    }
+    Some((pkg, key))
 }
 
 #[derive(Default)]
@@ -196,10 +353,10 @@ pub fn lock_satisfies(manifest: &Manifest, lock: &Lock) -> bool {
                     .ok()
                     .and_then(|source| by_source.get(&source).copied())
             } else {
-                locked_registry(name, Some(lock)).map(|(pkg, _)| pkg)
+                locked_registry(name, Some(lock), spec.registry.as_deref()).map(|(pkg, _)| pkg)
             }
         } else {
-            locked_registry(name, Some(lock)).map(|(pkg, _)| pkg)
+            locked_registry(name, Some(lock), None).map(|(pkg, _)| pkg)
         };
         let Some(pkg) = pkg else { return false };
         if !pkg

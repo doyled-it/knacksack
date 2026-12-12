@@ -36,6 +36,6 @@ pub mod test_support {
 }
 
 #[cfg(test)]
-mod client_tests;
+pub(crate) mod client_tests;
 #[cfg(test)]
 mod foundation_tests;

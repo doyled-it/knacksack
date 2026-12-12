@@ -204,6 +204,11 @@ impl GitCatalog {
         })
     }
 
+    pub(super) fn marketplace_contains(&self, marketplace: &str, name: &str) -> Discovered<bool> {
+        let (key, listing) = self.marketplace(marketplace, None)?;
+        probe_plugin(&listing.marketplace, &key, name).map(|plugin| plugin.is_some())
+    }
+
     fn plugin_source(
         &self,
         key: &SourceId,
@@ -471,15 +476,23 @@ fn find_plugin<'a>(
     key: &SourceId,
     name: &str,
 ) -> Discovered<&'a MarketplacePlugin> {
-    let missing = || candidate_error(key, format!("marketplace has no plugin named {name:?}"));
+    probe_plugin(listing, key, name)?
+        .ok_or_else(|| candidate_error(key, format!("marketplace has no plugin named {name:?}")))
+}
+
+fn probe_plugin<'a>(
+    listing: &'a Marketplace,
+    key: &SourceId,
+    name: &str,
+) -> Discovered<Option<&'a MarketplacePlugin>> {
     let resolved = match listing.renames.get(name) {
         Some(Some(renamed)) => renamed,
-        Some(None) => return Err(missing()),
+        Some(None) => return Ok(None),
         None => name,
     };
     for entry in &listing.plugins {
         match entry {
-            PluginEntry::Supported(plugin) if plugin.name == resolved => return Ok(plugin),
+            PluginEntry::Supported(plugin) if plugin.name == resolved => return Ok(Some(plugin)),
             PluginEntry::Unsupported { name, reason, .. } if name == resolved => {
                 return Err(candidate_error(key, diagnostic_text(reason)));
             }
@@ -503,7 +516,7 @@ fn find_plugin<'a>(
             ),
         ));
     }
-    Err(missing())
+    Ok(None)
 }
 
 fn source_error(source: &SourceId, diagnostic: Diagnostic) -> CatalogError {

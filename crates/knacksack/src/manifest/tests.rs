@@ -118,3 +118,66 @@ fn assert_marketplaces_diagnostic(input: &str, cause: &str, help: &str) {
     assert_eq!(diagnostic.help, [help], "{input}");
     assert_eq!(diagnostic.code, ExitCode::Failure);
 }
+#[test]
+fn registry_dependencies_round_trip_without_losing_comments() {
+    let mut document =
+        super::ManifestDoc::parse("[dependencies]\nalpha = { version = '^1' } # keep\n").unwrap();
+    let spec = super::DependencySpec {
+        version: Some("^1".parse().unwrap()),
+        registry: Some("team/alpha".into()),
+        ..Default::default()
+    };
+    document.add_dependency("alpha", &spec).unwrap();
+    let text = document.to_string();
+    assert!(text.contains("# keep"));
+    let parsed = super::parse(&text).unwrap();
+    assert_eq!(
+        parsed.dependencies["alpha"],
+        super::Dependency::Table(Box::new(spec))
+    );
+}
+
+#[test]
+fn registry_dependency_requires_a_matching_name_and_no_git_options() {
+    for (dependency, cause) in [
+        ("registry = 'team/beta'", "does not match"),
+        ("registry = 'Team/alpha'", "invalid registry owner"),
+        (
+            "registry = 'team/alpha', git = 'https://github.com/team/alpha'",
+            "conflicting dependency sources",
+        ),
+        (
+            "registry = 'team/alpha', path = './alpha'",
+            "conflicting dependency sources",
+        ),
+        (
+            "registry = 'team/alpha', marketplace = 'tools'",
+            "conflicting dependency sources",
+        ),
+        (
+            "registry = 'team/alpha', subdir = 'alpha', git = 'https://github.com/team/alpha'",
+            "registry dependency cannot use Git options",
+        ),
+        (
+            "registry = 'team/alpha', rev = 'abcd'",
+            "registry dependency cannot use Git options",
+        ),
+        (
+            "registry = 'team/alpha', branch = 'main'",
+            "registry dependency cannot use Git options",
+        ),
+        (
+            "registry = 'team/alpha', tag = 'v1'",
+            "registry dependency cannot use Git options",
+        ),
+    ] {
+        let manifest = format!("[dependencies]\nalpha = {{ {dependency} }}");
+        let error = super::parse(&manifest).err().unwrap();
+        let diagnostic = crate::output::diagnostic::Diagnostic::from(error);
+        assert!(
+            diagnostic.causes.join(" ").contains(cause),
+            "{:?}",
+            diagnostic.causes
+        );
+    }
+}

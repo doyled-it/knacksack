@@ -180,6 +180,11 @@ impl GitCatalog {
     ) -> Discovered<Edge> {
         let invalid =
             |message: String| candidate_error(&src.id, format!("dependency {name}: {message}"));
+        if spec.registry.is_some() {
+            return Err(invalid(
+                "`registry` sources are only allowed in the root manifest".into(),
+            ));
+        }
         let req = spec.version.unwrap_or(VersionReq::STAR);
         let pin = if let Some(rev) = spec.rev {
             let commit = rev
