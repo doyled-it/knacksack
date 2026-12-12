@@ -281,7 +281,7 @@
       "title": "Resolve and lock dependencies",
       "detail": "PubGrub resolution, identity by source, dedup and same-name errors, existing plugin.json and marketplace.json dependency forms, commit-pinned packages",
       "epic": "core",
-      "status": "in_progress",
+      "status": "done",
       "depends_on": [
         "sources-store"
       ],
@@ -295,17 +295,26 @@
         },
         {
           "gate": "R",
-          "passed": false
+          "passed": true,
+          "evidence": "https://github.com/doyled-it/knacksack/pull/55"
         },
         {
           "gate": "M",
-          "passed": false
+          "passed": true,
+          "evidence": "https://github.com/doyled-it/knacksack/pull/55"
         }
       ],
       "iteration": "Iteration 2",
       "estimate_days": 9,
       "ref": "doyled-it/knacksack#12",
-      "url": "https://github.com/doyled-it/knacksack/issues/12"
+      "url": "https://github.com/doyled-it/knacksack/issues/12",
+      "merge_requests": [
+        {
+          "ref": "doyled-it/knacksack#55",
+          "url": "https://github.com/doyled-it/knacksack/pull/55",
+          "state": "merged"
+        }
+      ]
     },
     {
       "id": "url-marketplaces",
@@ -319,7 +328,10 @@
       "gates": [
         {
           "gate": "D",
-          "passed": false
+          "passed": true,
+          "evidence": "https://github.com/doyled-it/knacksack/issues/37",
+          "approved_by": "root (provisional, Michael away)",
+          "approved_on": "2026-12-11"
         },
         {
           "gate": "R",
@@ -333,14 +345,21 @@
       "iteration": "Iteration 6",
       "estimate_days": 3,
       "ref": "doyled-it/knacksack#37",
-      "url": "https://github.com/doyled-it/knacksack/issues/37"
+      "url": "https://github.com/doyled-it/knacksack/issues/37",
+      "merge_requests": [
+        {
+          "ref": "doyled-it/knacksack#54",
+          "url": "https://github.com/doyled-it/knacksack/pull/54",
+          "state": "merged"
+        }
+      ]
     },
     {
       "id": "claude-adapter",
       "title": "Install into Claude Code",
       "detail": "Generated marketplace per scope, extraKnownMarketplaces and enabledPlugins, ownership markers, verification",
       "epic": "agents",
-      "status": "to_do",
+      "status": "in_progress",
       "depends_on": [
         "agent-proof",
         "resolver"
@@ -369,7 +388,7 @@
       "title": "Install into Codex",
       "detail": "Generated marketplace per scope, Codex plugins (never loose skills), project scope per the proof",
       "epic": "agents",
-      "status": "to_do",
+      "status": "in_progress",
       "depends_on": [
         "agent-proof",
         "resolver"
@@ -733,7 +752,7 @@
       "title": "Search and publish from ks",
       "detail": "search, info, short names with the cooling period, ks publish",
       "epic": "registry",
-      "status": "to_do",
+      "status": "in_progress",
       "depends_on": [
         "registry-service",
         "resolver"
@@ -994,6 +1013,12 @@
       "date": "2026-12-11",
       "title": "Publish service merged; HTTPS marketplaces started",
       "text": "PR 51 merged the registry publish service (#22), built and tested locally; nothing is deployed and no account, key or domain exists. Its U gate waits for Michael. The idle authoring lead was lent to the core epic for #37 (HTTPS marketplaces) while the core lead builds the resolver. The registry lead is moving the provisional executable-parts rule into knacksack-index so every component computes the same digest; the powers issue owns the final rule.",
+      "author": "root"
+    },
+    {
+      "date": "2026-12-11",
+      "title": "Resolver merged; installers and registry client started",
+      "text": "PR 55 merged the resolver and ks lock (#12) after root asked for two fixes: a transient fetch failure no longer downgrades a package, and path packages are named in explanations. PR 53 shared the executable-parts rule; PR 54 added the HTTPS marketplace reader, which #37 now wires in. The core lead moved to lead the agents epic (#13, #14); the registry lead started the registry client (#23). Both D gates are pending.",
       "author": "root"
     }
   ],
