@@ -676,8 +676,8 @@ fn quiet_suppresses_success_status() {
 /// copy open for writing hands that write handle to its child until the child execs.
 /// Linux refuses to execute a file with an open write handle (ETXTBSY), so the first
 /// run of the copy can fail with "Text file busy". The parent closed its handle when
-/// the copy finished, so no later fork can inherit it and one successful run proves
-/// every stray handle is gone.
+/// the copy finished, so no later fork can inherit it, and one successful run proves
+/// that every stray handle to this file is gone.
 fn wait_until_executable(path: &std::path::Path) {
     #[cfg(unix)]
     {
