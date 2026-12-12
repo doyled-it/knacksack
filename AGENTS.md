@@ -65,6 +65,7 @@ cargo test --workspace --locked
 ## Formats and checksum
 
 - The checksum byte layout is public: `docs/checksum.md` (with test vectors, also run by `docs/checksum-reference.py` in CI on Linux). Any change to the bytes needs a new domain tag version and new vectors. The lock format is in `docs/lock.md`. The registry index format is in `docs/registry-index.md`; it agrees the source string, `via` locator and checksum fields, so neither format is draft. A change to the index format needs a new `v` and path.
+- The executable-parts rule lives in `knacksack_index::executable` with vectors in `docs/executable-parts.md` (also run by `docs/checksum-reference.py` in CI). It is provisional until the powers issue (#17) fixes it. Every consumer calls that function; a change to the selection or the bytes needs new vectors.
 - Hash the exact bytes served for `snapshot.json` and verify individual index files against their snapshot entries. Keep keys and snapshot parsing offline and preserve their specified signing bytes.
 - The lock records requested agent targets, never what is present on a machine. Package-folder `ks.toml` files declare dependencies but get no lock; locks live only at project and global roots.
 - An approval in the lock is kind, id, the exec digest and a digest of the declared powers. An adapter never copies strings from the lock into an agent's config; agent state is re-read from the agent after install.

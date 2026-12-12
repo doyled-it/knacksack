@@ -145,7 +145,14 @@ impl std::error::Error for ChecksumError {}
 
 /// Hash the framed entries in lexicographic UTF-8 path order.
 pub fn checksum(domain: Domain, entries: &[Entry]) -> Result<Checksum, ChecksumError> {
-    let mut sorted: Vec<_> = entries.iter().collect();
+    checksum_entries(domain, entries)
+}
+
+pub(crate) fn checksum_entries<'a>(
+    domain: Domain,
+    entries: impl IntoIterator<Item = &'a Entry>,
+) -> Result<Checksum, ChecksumError> {
+    let mut sorted: Vec<_> = entries.into_iter().collect();
     sorted.sort_unstable_by_key(|entry| entry.path.as_bytes());
 
     let mut hasher = Sha256::new();

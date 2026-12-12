@@ -1,4 +1,4 @@
-"""Verify checksum vectors from a Markdown spec or a JSON description file."""
+"""Verify checksum and executable-parts vectors from Markdown or JSON."""
 
 import hashlib
 import json
@@ -66,12 +66,31 @@ def read_vectors(text):
         yield from data if isinstance(data, list) else [data]
         return
 
-    _, *blocks = text.split("```checksum-vector")
+    _, *blocks = re.split(r"```(?:checksum-vector|executable-parts-vector)", text)
     for block in blocks:
         payload, fence, _ = block.partition("```")
         if not fence:
             raise ValueError("unclosed checksum vector")
         yield json.loads(payload)
+
+
+def verify_executable_parts(vector):
+    selected = [
+        entry
+        for entry in vector["entries"]
+        if entry["kind"] == "x"
+        or entry["path"].startswith(("hooks/", "bin/", "scripts/", "mcp/"))
+    ]
+    paths = sorted(
+        (entry["path"] for entry in selected), key=lambda path: path.encode("utf-8")
+    )
+    expected = vector["selected"]
+    if paths != expected:
+        raise ValueError(f"expected selected paths {expected!r}, got {paths!r}")
+    actual = checksum("exec", selected)
+    expected = vector["checksum"]
+    if actual != expected:
+        raise ValueError(f"expected checksum {expected}, got checksum {actual}")
 
 
 def main():
@@ -84,8 +103,14 @@ def main():
     name = str(path)
     try:
         count = 0
+        executable_names = []
         for vector in read_vectors(path.read_text(encoding="utf-8")):
             name = vector["name"]
+            if "selected" in vector:
+                verify_executable_parts(vector)
+                executable_names.append(name)
+                count += 1
+                continue
             expected_field = "checksum" if "checksum" in vector else "expect_error"
             expected = vector[expected_field]
             try:
@@ -101,6 +126,13 @@ def main():
                 )
                 return 1
             count += 1
+        if path.name == "executable-parts.md":
+            expected_names = ["P1", "P2", "P3", "P4", "P5", "P6"]
+            if executable_names != expected_names:
+                name = str(path)
+                raise ValueError(
+                    f"expected executable parts vectors {expected_names!r}, got {executable_names!r}"
+                )
         if not count:
             raise ValueError("no checksum vectors found")
     except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:

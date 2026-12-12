@@ -61,6 +61,10 @@ jobs:
         if: matrix.name == 'linux-x86_64'
         run: python3 docs/checksum-reference.py docs/checksum.md
 
+      - name: Verify executable parts vectors
+        if: matrix.name == 'linux-x86_64'
+        run: python3 docs/checksum-reference.py docs/executable-parts.md
+
       - name: CLI output evidence
         shell: bash
         env:
