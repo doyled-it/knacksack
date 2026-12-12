@@ -2,6 +2,7 @@
 
 use std::{collections::BTreeMap, fmt};
 
+use knacksack_index::Agent;
 use semver::{Version, VersionReq};
 use serde::{Deserialize, Deserializer, de};
 
@@ -33,22 +34,6 @@ pub struct Marketplace {
 #[serde(deny_unknown_fields)]
 pub struct MarketplacePlugin {
     pub path: String,
-}
-
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]
-#[serde(rename_all = "lowercase")]
-pub enum Agent {
-    Claude,
-    Codex,
-}
-
-impl Agent {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Claude => "claude",
-            Self::Codex => "codex",
-        }
-    }
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq)]

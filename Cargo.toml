@@ -1,5 +1,6 @@
 [workspace]
-members = ["crates/knacksack"]
+members = ["crates/knacksack", "crates/knacksack-index"]
+default-members = ["crates/knacksack"]
 resolver = "3"
 
 [workspace.package]
@@ -13,6 +14,7 @@ repository = "https://github.com/doyled-it/knacksack"
 anstream = "1"
 anstyle = "1"
 clap = { version = "4", features = ["derive", "wrap_help"] }
+knacksack-index = { version = "0.1.0", path = "crates/knacksack-index" }
 semver = { version = "1", features = ["serde"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }

@@ -4,8 +4,6 @@ use std::fmt;
 use std::net::Ipv6Addr;
 use std::str::FromStr;
 
-use crate::{ExitCode, output::diagnostic::Diagnostic};
-
 const HTTPS_GIT_HOSTS: &[&str] = &["github.com", "gitlab.com", "bitbucket.org", "codeberg.org"];
 const SUBDIR: &str = "?subdir=";
 
@@ -18,6 +16,11 @@ impl SourceId {
     pub fn parse_git(url: &str, subdir: Option<&str>) -> Result<Self, SourceError> {
         let url = url.split(['?', '#']).next().unwrap_or_default();
         GitRemote::parse(url)?.identity(subdir)
+    }
+
+    /// Derive an identity from a Git transport URL without stripping a query or fragment.
+    pub fn parse_git_transport(url: &str) -> Result<Self, SourceError> {
+        GitRemote::parse(url)?.identity(None)
     }
 
     /// Derive an identity from a relative dependency path.
@@ -90,40 +93,6 @@ impl fmt::Display for SourceError {
 
 impl std::error::Error for SourceError {}
 
-impl From<SourceError> for Diagnostic {
-    fn from(error: SourceError) -> Self {
-        let (headline, help) = match &error {
-            SourceError::InsecureGitUrl => (
-                "invalid Git source",
-                "change `http://` to `https://` in the Git URL",
-            ),
-            SourceError::InvalidGitUrl => (
-                "invalid Git source",
-                "set the Git URL to `https://<host>/<owner>/<repo>` or `ssh://<host>/<owner>/<repo>`",
-            ),
-            SourceError::InvalidSubdir => (
-                "invalid Git source subdirectory",
-                "set `subdir` to a path inside the repository, such as `plugins/my-plugin`, or omit it",
-            ),
-            SourceError::InvalidPath => (
-                "invalid path dependency",
-                "set `path` to a path inside the manifest directory, such as `plugins/my-plugin`",
-            ),
-            SourceError::NonCanonical(_) => (
-                "invalid source identifier",
-                "run `ks lock` to regenerate the lockfile",
-            ),
-        };
-        let diagnostic = Self::new(headline, ExitCode::Failure).cause(error.to_string());
-        match error {
-            SourceError::NonCanonical(Some(id)) => {
-                diagnostic.help(format!("use the canonical source identifier `{id}`"))
-            }
-            _ => diagnostic.help(help),
-        }
-    }
-}
-
 #[derive(Clone, Copy, PartialEq)]
 enum GitScheme {
     Https,
@@ -139,7 +108,7 @@ impl GitScheme {
     }
 }
 
-pub(crate) struct GitRemote<'a> {
+struct GitRemote<'a> {
     scheme: GitScheme,
     host: String,
     port: Option<u16>,
@@ -147,7 +116,7 @@ pub(crate) struct GitRemote<'a> {
 }
 
 impl<'a> GitRemote<'a> {
-    pub(crate) fn parse(url: &'a str) -> Result<Self, SourceError> {
+    fn parse(url: &'a str) -> Result<Self, SourceError> {
         let (scheme, host, port, path) = if let Some((scheme, rest)) = url.split_once("://") {
             let scheme = match scheme.to_ascii_lowercase().as_str() {
                 "https" => GitScheme::Https,
@@ -214,7 +183,7 @@ impl<'a> GitRemote<'a> {
         }
     }
 
-    pub(crate) fn identity(&self, subdir: Option<&str>) -> Result<SourceId, SourceError> {
+    fn identity(&self, subdir: Option<&str>) -> Result<SourceId, SourceError> {
         let mapped = HTTPS_GIT_HOSTS.contains(&self.host.as_str());
         let mut path = self
             .path
@@ -259,7 +228,8 @@ impl<'a> GitRemote<'a> {
     }
 }
 
-pub(crate) fn normalize_subdir(subdir: &str) -> Result<String, SourceError> {
+/// Normalize a package subdirectory relative to the repository root.
+pub fn normalize_subdir(subdir: &str) -> Result<String, SourceError> {
     if subdir.contains(['?', '#']) {
         return Err(SourceError::InvalidSubdir);
     }
@@ -496,71 +466,5 @@ mod tests {
         ] {
             assert!(input.parse::<SourceId>().is_err(), "{input}");
         }
-    }
-
-    #[test]
-    fn diagnostics_explain_invalid_sources_and_suggest_canonical_forms() {
-        for (error, headline, cause, help) in [
-            (
-                SourceId::parse_git("file:///repo", None).unwrap_err(),
-                "invalid Git source",
-                "expected an HTTPS, SSH or scp-style Git URL with a host and repository path",
-                "set the Git URL to `https://<host>/<owner>/<repo>` or `ssh://<host>/<owner>/<repo>`",
-            ),
-            (
-                SourceId::parse_git("https://example.org/repo", Some("./")).unwrap_err(),
-                "invalid Git source subdirectory",
-                "the subdirectory must be a non-empty relative path using `/` with no `..`, `?`, or `#`",
-                "set `subdir` to a path inside the repository, such as `plugins/my-plugin`, or omit it",
-            ),
-            (
-                SourceId::path("../repo").unwrap_err(),
-                "invalid path dependency",
-                "the dependency path must be relative and use `/` with no `..` segments",
-                "set `path` to a path inside the manifest directory, such as `plugins/my-plugin`",
-            ),
-            (
-                "https://example.org/repo".parse::<SourceId>().unwrap_err(),
-                "invalid source identifier",
-                "expected a canonical Git or path source identifier",
-                "run `ks lock` to regenerate the lockfile",
-            ),
-        ] {
-            let diagnostic = Diagnostic::from(error);
-            assert_eq!(diagnostic.headline, headline);
-            assert_eq!(diagnostic.causes, [cause]);
-            assert_eq!(diagnostic.help, [help]);
-        }
-
-        for input in [
-            "git+https://EXAMPLE.ORG/repo",
-            "git+https://example.org/repo.git",
-            "git+https://secret@example.org/repo.git",
-        ] {
-            let error = input.parse::<SourceId>().unwrap_err();
-            let diagnostic = Diagnostic::from(error);
-            assert_eq!(diagnostic.headline, "invalid source identifier");
-            assert_eq!(
-                diagnostic.causes,
-                ["expected a canonical Git or path source identifier"]
-            );
-            assert_eq!(
-                diagnostic.help,
-                ["use the canonical source identifier `git+https://example.org/repo`"]
-            );
-        }
-    }
-
-    #[test]
-    fn diagnostic_explains_how_to_fix_an_insecure_remote_without_echoing_credentials() {
-        let error =
-            SourceId::parse_git("http://user:secret@github.com/Owner/Repo", None).unwrap_err();
-        let diagnostic = Diagnostic::from(error);
-        assert_eq!(diagnostic.headline, "invalid Git source");
-        assert_eq!(diagnostic.causes, ["plain HTTP Git URLs are unsupported"]);
-        assert_eq!(
-            diagnostic.help,
-            ["change `http://` to `https://` in the Git URL"]
-        );
     }
 }

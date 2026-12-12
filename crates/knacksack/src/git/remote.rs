@@ -4,7 +4,7 @@ use std::ffi::OsStr;
 #[cfg(test)]
 use std::path::PathBuf;
 
-use crate::source::{GitRemote, SourceError};
+use crate::source::{SourceError, SourceId};
 
 #[derive(Clone)]
 pub enum FetchUrl {
@@ -32,7 +32,7 @@ impl FetchUrl {
         {
             return Err(SourceError::InvalidGitUrl);
         }
-        GitRemote::parse(url)?.identity(None)?;
+        SourceId::parse_git_transport(url)?;
         Ok(Self::Remote(ParsedRemote(url.to_owned())))
     }
 
