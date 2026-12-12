@@ -1,0 +1,357 @@
+use std::{
+    fs::{self, File, FileTimes},
+    path::{Path, PathBuf},
+    time::SystemTime,
+};
+
+use assert_cmd::{Command, cargo::cargo_bin_cmd};
+use knacksack::{
+    checksum::{Domain, checksum, entries_from_dir},
+    lock::Lock,
+};
+use predicates::str::{contains, is_empty};
+use serde_json::{Value, json};
+use tempfile::TempDir;
+
+const LOCAL: &str = "[dependencies]\nlocal = {path = 'pkg'}\n";
+const REMOTE: &str = "https://127.0.0.1:1/o/r";
+
+struct Project {
+    _temp: TempDir,
+    root: PathBuf,
+    home: PathBuf,
+}
+
+impl Project {
+    fn new() -> Self {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("project");
+        let home = temp.path().join("home");
+        fs::create_dir(&root).unwrap();
+        fs::create_dir(&home).unwrap();
+        fs::create_dir(root.join(".git")).unwrap();
+        Self {
+            _temp: temp,
+            root,
+            home,
+        }
+    }
+
+    fn write(&self, relative: &str, text: &str) {
+        let path = self.root.join(relative);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    }
+
+    fn command(&self) -> Command {
+        let mut command = cargo_bin_cmd!("ks");
+        command
+            .env_clear()
+            .env("HOME", &self.home)
+            .env("USERPROFILE", &self.home)
+            .env("KNACKSACK_CONFIG_DIR", self.root.join("global"))
+            .env("KNACKSACK_CACHE_DIR", self.root.join("cache"))
+            .env("COLUMNS", "100")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .current_dir(&self.root)
+            .arg("lock");
+        if let Some(path) = std::env::var_os("PATH") {
+            command.env("PATH", path);
+        }
+        #[cfg(windows)]
+        if let Some(system_root) = std::env::var_os("SystemRoot") {
+            command.env("SystemRoot", system_root);
+        }
+        command
+    }
+
+    fn lock_text(&self) -> String {
+        fs::read_to_string(self.root.join("ks.lock")).unwrap()
+    }
+}
+
+fn tree_checksum(directory: &Path) -> String {
+    checksum(Domain::Tree, &entries_from_dir(directory).unwrap())
+        .unwrap()
+        .to_string()
+}
+
+#[test]
+fn locks_a_path_dependency_chain_at_the_project_root() {
+    let project = Project::new();
+    project.write("ks.toml", "[dependencies]\nparent = {path = 'pkg'}\n");
+    project.write(
+        "pkg/ks.toml",
+        "[package]\nname = 'parent'\nversion = '2.0.0'\n[dependencies]\nleaf = {path = 'leaf'}\n",
+    );
+    project.write("pkg/leaf/ks.toml", "[package]\nname = 'leaf'\n");
+    project.write("pkg/leaf/data", "leaf content\n");
+    fs::create_dir(project.root.join("child")).unwrap();
+
+    project
+        .command()
+        .current_dir(project.root.join("child"))
+        .assert()
+        .success()
+        .stdout(is_empty())
+        .stderr(contains("Locked 2 packages in "));
+    assert!(!project.root.join("child/ks.lock").exists());
+
+    let lock = Lock::parse(&project.lock_text()).unwrap();
+    let [leaf, parent] = lock.packages.as_slice() else {
+        panic!("expected two path packages");
+    };
+    for (package, name, relative) in [(leaf, "leaf", "pkg/leaf"), (parent, "parent", "pkg")] {
+        assert_eq!(package.name, name);
+        assert_eq!(package.source.as_str(), format!("path+{relative}"));
+        assert_eq!(package.version, None);
+        assert_eq!(package.commit, None);
+        assert_eq!(
+            package.checksum.to_string(),
+            tree_checksum(&project.root.join(relative))
+        );
+    }
+    assert_eq!(parent.dependencies.len(), 1);
+    assert_eq!(parent.dependencies[0].name, "leaf");
+    assert_eq!(parent.dependencies[0].source, leaf.source);
+}
+
+#[test]
+fn leaves_an_unchanged_lock_on_disk() {
+    let project = Project::new();
+    project.write("ks.toml", LOCAL);
+    project.write("pkg/data", "original");
+    project.command().assert().success();
+
+    let path = project.root.join("ks.lock");
+    let file = File::options().write(true).open(&path).unwrap();
+    file.set_times(FileTimes::new().set_modified(SystemTime::UNIX_EPOCH))
+        .unwrap();
+    drop(file);
+    let modified = path.metadata().unwrap().modified().unwrap();
+    let original = project.lock_text();
+    project
+        .command()
+        .assert()
+        .success()
+        .stderr(contains("Resolved 1 package in "));
+    assert_eq!(project.lock_text(), original);
+    assert_eq!(path.metadata().unwrap().modified().unwrap(), modified);
+}
+
+#[test]
+fn locked_refuses_a_changed_checksum_and_a_regular_run_refreshes_it() {
+    let project = Project::new();
+    project.write("ks.toml", LOCAL);
+    project.write("pkg/data", "original");
+    project.command().assert().success();
+    let original = project.lock_text();
+    project.command().arg("--locked").assert().success();
+
+    project.write("pkg/data", "updated");
+    project
+        .command()
+        .args(["--locked", "--json"])
+        .assert()
+        .code(4)
+        .stderr(contains("ks.lock is out of date"))
+        .stderr(contains("changed checksum for `local`"))
+        .stderr(contains("run `ks lock`"))
+        .stdout(contains("\"status\":\"error\""));
+    assert_eq!(project.lock_text(), original);
+
+    project.command().assert().success();
+    let updated = project.lock_text();
+    assert_ne!(original, updated);
+    assert_eq!(
+        Lock::parse(&updated).unwrap().packages[0]
+            .checksum
+            .to_string(),
+        tree_checksum(&project.root.join("pkg"))
+    );
+    project.command().arg("--locked").assert().success();
+}
+
+#[test]
+fn locked_lists_at_most_five_package_differences_without_writing() {
+    let project = Project::new();
+    project.write("ks.toml", LOCAL);
+    project.write("pkg/data", "local");
+    project.command().assert().success();
+    let original = project.lock_text();
+    for name in ["a", "b", "c", "d", "e", "z"] {
+        project.write(&format!("{name}/data"), name);
+    }
+    project.write(
+        "ks.toml",
+        "[dependencies]\na = {path='a'}\nb = {path='b'}\nc = {path='c'}\n\
+         d = {path='d'}\ne = {path='e'}\nz = {path='z'}\n",
+    );
+    let result = project
+        .command()
+        .args(["--locked", "--json"])
+        .assert()
+        .code(4);
+    let json: Value = serde_json::from_slice(&result.get_output().stdout).unwrap();
+    assert_eq!(
+        json["error"]["cause"],
+        json!([
+            "added `a`",
+            "added `b`",
+            "added `c`",
+            "added `d`",
+            "added `e`"
+        ])
+    );
+    assert_eq!(project.lock_text(), original);
+}
+
+#[test]
+fn locked_reuses_a_satisfying_git_lock_without_a_remote() {
+    let project = Project::new();
+    project.write(
+        "ks.toml",
+        &format!("[dependencies]\nremote = {{git = '{REMOTE}', version = '^1'}}\n"),
+    );
+    project.write(
+        "ks.lock",
+        "version = 1\n[[package]]\nname = 'remote'\nversion = '1.2.3'\n\
+         source = 'git+https://127.0.0.1:1/o/r'\n\
+         commit = '0123456789abcdef0123456789abcdef01234567'\n\
+         checksum = 'sha256:0000000000000000000000000000000000000000000000000000000000000000'\n",
+    );
+    let prior = project.lock_text();
+    project
+        .command()
+        .args(["--locked", "--quiet"])
+        .assert()
+        .success()
+        .stderr(is_empty())
+        .stdout(is_empty());
+    assert_eq!(project.lock_text(), prior);
+}
+
+#[test]
+fn emits_one_json_document_for_each_success() {
+    let project = Project::new();
+    project.write("ks.toml", LOCAL);
+    project.write("pkg/data", "local");
+    for changed in [true, false] {
+        let result = project
+            .command()
+            .arg("--json")
+            .assert()
+            .success()
+            .stderr(is_empty());
+        let actual: Value = serde_json::from_slice(&result.get_output().stdout).unwrap();
+        assert_eq!(
+            actual,
+            json!({
+                "status": "ok",
+                "changed": changed,
+                "written": changed,
+                "packages": [{
+                    "name": "local",
+                    "version": null,
+                    "source": "path+pkg",
+                    "commit": null,
+                    "checksum": tree_checksum(&project.root.join("pkg")),
+                }],
+                "warnings": [],
+                "notes": [],
+            })
+        );
+    }
+}
+
+#[test]
+fn global_quiet_locks_the_config_manifest_without_status() {
+    let project = Project::new();
+    project.write("global/ks.toml", LOCAL);
+    project.write("global/pkg/data", "global");
+    project
+        .command()
+        .args(["-g", "-q"])
+        .assert()
+        .success()
+        .stdout(is_empty())
+        .stderr(is_empty());
+    let lock =
+        Lock::parse(&fs::read_to_string(project.root.join("global/ks.lock")).unwrap()).unwrap();
+    assert_eq!(
+        lock.packages[0].checksum.to_string(),
+        tree_checksum(&project.root.join("global/pkg"))
+    );
+    assert!(!project.root.join("ks.lock").exists());
+}
+
+#[test]
+fn diagnoses_missing_invalid_and_future_inputs() {
+    let project = Project::new();
+    project
+        .command()
+        .arg("-q")
+        .assert()
+        .code(1)
+        .stderr(contains("no ks.toml found"))
+        .stderr(contains("create a ks.toml with a [dependencies] table"));
+    project.write("ks.toml", "[dependencies\n");
+    project
+        .command()
+        .assert()
+        .code(1)
+        .stderr(contains("invalid ks.toml manifest"));
+    project.write("ks.toml", "dependencies = false\n");
+    project
+        .command()
+        .assert()
+        .code(1)
+        .stderr(contains("invalid ks.toml manifest"));
+    project.write("ks.toml", "[dependencies]\n");
+    project.write("ks.lock", "version = 999\n");
+    project
+        .command()
+        .assert()
+        .code(1)
+        .stderr(contains("unsupported ks.lock format"))
+        .stderr(contains("run `ks self update`"));
+    assert_eq!(project.lock_text(), "version = 999\n");
+}
+
+#[test]
+fn explains_unreachable_git_and_missing_sources() {
+    let project = Project::new();
+    project.write(
+        "ks.toml",
+        &format!("[dependencies]\nremote = {{git = '{REMOTE}'}}\n"),
+    );
+    project
+        .command()
+        .assert()
+        .code(1)
+        .stderr(contains("could not read the repository"))
+        .stderr(contains(format!("run `git ls-remote {REMOTE}`")));
+    project.write("ks.toml", "[dependencies]\nunknown = '*'\n");
+    project
+        .command()
+        .assert()
+        .code(1)
+        .stderr(contains("`unknown` has no source"))
+        .stderr(contains("`git =` or `marketplace =`"));
+    assert!(!project.root.join("ks.lock").exists());
+}
+
+#[test]
+fn refuses_a_path_that_escapes_the_project() {
+    let project = Project::new();
+    project.write("ks.toml", "[dependencies]\noutside = {path = '../home'}\n");
+    project
+        .command()
+        .assert()
+        .code(1)
+        .stderr(contains("invalid ks.toml manifest"))
+        .stderr(contains(
+            "set `path` to a path inside the manifest directory",
+        ));
+    assert!(!project.root.join("ks.lock").exists());
+}
