@@ -33,6 +33,25 @@ impl SourceId {
     pub fn as_str(&self) -> &str {
         &self.0
     }
+
+    /// Return the repository identity for a Git package.
+    pub fn repo(&self) -> Self {
+        match self.git_parts() {
+            Some((repo, _)) => Self(repo.to_owned()),
+            None => self.clone(),
+        }
+    }
+
+    /// Return the repository-relative subdirectory for a Git package, if any.
+    pub fn subdir(&self) -> Option<&str> {
+        self.git_parts().map(|(_, subdir)| subdir)
+    }
+
+    fn git_parts(&self) -> Option<(&str, &str)> {
+        self.0
+            .starts_with("git+")
+            .then(|| self.0.split_once(SUBDIR))?
+    }
 }
 
 impl fmt::Display for SourceId {
@@ -319,6 +338,21 @@ fn has_drive_prefix(path: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn separates_git_repository_and_package_subdirectory() {
+        let url = "https://github.com/Owner/Repo.git";
+        let root = SourceId::parse_git(url, None).unwrap();
+        let package = SourceId::parse_git(url, Some("./skills//example")).unwrap();
+        let path = SourceId::path("foo?subdir=bar").unwrap();
+
+        assert_eq!(package.repo(), root);
+        assert_eq!(package.subdir(), Some("skills/example"));
+        assert_eq!(root.repo(), root);
+        assert_eq!(root.subdir(), None);
+        assert_eq!(path.repo(), path);
+        assert_eq!(path.subdir(), None);
+    }
 
     #[test]
     fn validates_tag_ref_components() {
