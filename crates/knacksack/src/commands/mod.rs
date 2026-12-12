@@ -12,7 +12,9 @@ use crate::{ExitCode, Globals};
 mod check;
 mod marketplace;
 mod new;
+mod release;
 mod self_update;
+mod version;
 
 pub(crate) fn dispatch(command: Command, globals: &Globals) -> ExitCode {
     let path = match command {
@@ -47,8 +49,14 @@ pub(crate) fn dispatch(command: Command, globals: &Globals) -> ExitCode {
             return new::run(globals, kind, name.as_deref(), standalone);
         }
         Command::Check => return check::run(globals),
-        Command::Version { .. } => "version",
-        Command::Release => "release",
+        Command::Version {
+            change,
+            plugin,
+            dry_run,
+        } => {
+            return version::run(globals, change, plugin.as_deref(), dry_run);
+        }
+        Command::Release(options) => return release::run(globals, options),
         Command::Publish => "publish",
         Command::Marketplace(MarketplaceCommand::Build { check }) => {
             return marketplace::run(globals, check);
@@ -112,4 +120,15 @@ fn report_with_fields(
         let _ = writeln!(io::stdout().lock(), "{document}");
     }
     diagnostic.code
+}
+
+fn success(globals: &Globals, status: &Status, fields: Value) -> ExitCode {
+    if globals.json {
+        let document = crate::output::json::success_document(fields.as_object().cloned());
+        let _ = writeln!(io::stdout().lock(), "{document}");
+    } else if !globals.quiet {
+        let (theme, colour) = Theme::stderr_with_stream_colour(globals);
+        let _ = status.render(&mut AutoStream::new(io::stderr().lock(), colour), &theme);
+    }
+    ExitCode::Success
 }

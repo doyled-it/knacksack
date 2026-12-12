@@ -164,7 +164,7 @@ pub(super) fn duplicate_plugin_path(path: &str) -> Diagnostic {
         .help("remove the duplicate [[marketplace.plugin]] entry from the marketplace ks.toml")
 }
 
-fn load_plugin(root: &Path, path: &str) -> Result<Manifest, Diagnostic> {
+pub(super) fn load_plugin(root: &Path, path: &str) -> Result<Manifest, Diagnostic> {
     check_directories(root, Path::new(path))?;
     let manifest = load_manifest(root, &root.join(path).join("ks.toml"))?;
     if manifest.package.is_none() {
@@ -179,7 +179,7 @@ fn load_plugin(root: &Path, path: &str) -> Result<Manifest, Diagnostic> {
     Ok(manifest)
 }
 
-fn load_manifest(root: &Path, path: &Path) -> Result<Manifest, Diagnostic> {
+pub(super) fn load_manifest(root: &Path, path: &Path) -> Result<Manifest, Diagnostic> {
     let relative = relative_path(root, path);
     let text = fs::read_to_string(path).map_err(|error| {
         Diagnostic::new(format!("cannot read `{relative}`"), ExitCode::Failure)
@@ -193,7 +193,7 @@ fn load_manifest(root: &Path, path: &Path) -> Result<Manifest, Diagnostic> {
     })
 }
 
-fn check_destination(root: &Path, file: &Path) -> Result<(), Diagnostic> {
+pub(super) fn check_destination(root: &Path, file: &Path) -> Result<(), Diagnostic> {
     check_directories(root, file.parent().unwrap_or(Path::new("")))
 }
 
