@@ -156,6 +156,9 @@ impl<'a> GitRemote<'a> {
                 _ => return Err(SourceError::InvalidGitUrl),
             };
             let (authority, path) = rest.split_once('/').ok_or(SourceError::InvalidGitUrl)?;
+            if authority.starts_with('-') {
+                return Err(SourceError::InvalidGitUrl);
+            }
             let authority = authority.rsplit('@').next().unwrap_or_default();
             let (host, suffix) = split_host(authority)?;
             let port = if suffix.is_empty() {
@@ -175,7 +178,12 @@ impl<'a> GitRemote<'a> {
             (scheme, host, port, path)
         } else {
             let address = match url.split_once('@') {
-                Some((user, rest)) if !user.contains([':', '/', '[', ']']) => rest,
+                Some((user, rest)) if !user.contains([':', '/', '[', ']']) => {
+                    if user.starts_with('-') {
+                        return Err(SourceError::InvalidGitUrl);
+                    }
+                    rest
+                }
                 _ => url,
             };
             let (host, suffix) = split_host(address)?;
@@ -262,6 +270,7 @@ fn split_host(input: &str) -> Result<(&str, &str), SourceError> {
     let end = input.find(':').unwrap_or(input.len());
     let (host, suffix) = input.split_at(end);
     if host.is_empty()
+        || host.starts_with('-')
         || !host
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b".-_".contains(&b))
@@ -398,6 +407,13 @@ mod tests {
             "https://example.org/Owner/Repo\\other",
             "https://github.com/Owner/../Repo",
             "git@example.org:/",
+            "ssh://-host.example/repo",
+            "ssh://user@-host.example/repo",
+            "ssh://-user@host.example/repo",
+            "https://-host.example/repo",
+            "https://-user:password@host.example/repo",
+            "-user@host.example:repo",
+            "user@-host.example:repo",
             "C:/Owner/Repo",
             "../Owner/Repo",
         ] {
