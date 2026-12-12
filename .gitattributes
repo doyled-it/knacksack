@@ -1,0 +1,4 @@
+docs/*.md text eol=lf
+*.py text eol=lf
+*.rs text eol=lf
+Cargo.lock text eol=lf

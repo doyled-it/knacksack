@@ -1,0 +1,49 @@
+# knacksack: for Michael to double-check
+
+Michael is away (from 2026-12-11) and asked that work not stop for questions. Root makes every call itself and lists here what he should double-check when he is back. Any session that picks this up, on any machine, reads this file first, then roadmap.json, and asks Michael about the open items below before anything else.
+
+## How to pick this up
+
+- Roadmap: `docs/superpowers/roadmap/roadmap.json` (canonical, root writes it) and `roadmap.html` beside it. Validate, render and sync with the roadmap skill.
+- Issues: https://github.com/doyled-it/knacksack/issues (epics #1 to #7, work #8 to #27).
+- Orca run on the work Mac: `run_71625ef9f16b`. Epic leads run there as kept-open workers; they are not visible from another machine.
+- The approved design is committed at `docs/superpowers/specs/2026-12-11-knacksack-design.md` (Michael's explicit exception to his no-design-docs rule, 2026-12-11). Section 12 holds the decisions made since approval. Epic leads' own issue designs stay local in their worktrees.
+- Push over SSH (`git@github.com:doyled-it/knacksack.git`): the work Mac's gh token lacks the workflow scope. main is protected: six CI checks and a pull request.
+- Standing authority while away: merge and push when tests and reviews pass per the development loop. Root passes D and U gates as provisional calls, listed below. No irreversible outward steps.
+
+## Questions for Michael
+
+None open yet.
+
+## Provisional calls to double-check
+
+Each was made by root (or an epic lead, confirmed by root) without Michael. Newest last.
+
+- 2026-12-11, agent proof (#8): Claude Code ignores a marketplace declared only in a project's `.claude/settings.json`. Root ruled that the Claude adapter registers each generated marketplace in the user's own Claude settings and enables plugins per project (fallback: `claude plugin marketplace add --scope project`). Branch: merged in PR 29, `docs/proof/agent-assumptions.md`.
+
+- 2026-12-11, publishing the design and roadmap in this public repo: root replaced colleague names with "two co-developers" and generalized two references to internal projects in the committed copies and in issue #26. Restore them if they were meant to be public.
+
+- 2026-12-11, #10 manifest and lock (PR 32), the lead's calls confirmed by root:
+  1. An approval in the lock records the kind, id, a digest of the executable parts and a digest of the declared powers, so widening a hook's declared powers voids its approval. Alternative: executable digest only.
+  2. Marketplace dependencies with a version are not forced to "*" or a pin; the resolver decides. Design 8.6 named git and marketplace sources. Alternative: enforce the rule for marketplaces too.
+  3. ssh URLs map to https identities only for github.com, gitlab.com, bitbucket.org and codeberg.org. A self-hosted GitLab reached by both ssh and https gets two identities. Alternative: an alias table in ks.toml.
+  4. Outside the home folder and with no .git, project discovery checks only the starting folder, so a planted /tmp/ks.toml is never adopted from a deeper folder. Alternative: walk to the filesystem root.
+  5. ks.toml edits refuse files with mixed line endings and roll back any edit that would make the file invalid. Alternative: best-effort edits.
+  6. Path dependencies lock without a commit and checksum the working folder, which can differ from a git checkout under autocrlf.
+  Still DRAFT until the resolver (#12) and the registry index (#21) agree: the source string, the registry "via" locator and the checksum fields (docs/checksum.md, docs/lock.md).
+  Root also replaced an internal hostname in a test fixture with git.example.org.
+
+- 2026-12-11, #19 authoring kit design (provisional D gate by root): ks.toml gains a [marketplace] table listing local plugins; `ks marketplace build` writes both agents' marketplace and plugin files in place, keeping keys it does not manage; `ks check` exits 0 on warnings only; Codex category and policy defaults are copied from the proof fixture; Claude-only hook events are not warned on Codex.
+- 2026-12-11, roadmap Version 2 (root, scope change): new issue "Re-export git plugins in marketplace build" in the authoring epic, and dogfood #26 depends on it. Reason: #19 covers local plugins only, and the doyled-it marketplace re-exports plugins from other git repos.
+
+- 2026-12-11, #11 sources and store design (provisional D gate by root, after a fresh-agent stress test): knacksack shells out to the system git (so the user's credentials, proxies and config apply; git 2.30 or newer is required); packages with symlinks are refused on Windows; paths that Windows or macOS cannot store are refused on every OS; no presence index yet (the store folder is the marker); minimum Rust version 1.89.
+- 2026-12-11, scope change (root): HTTPS URL marketplaces are deferred out of #11 to a new issue "Read marketplaces from HTTPS URLs", which nothing in v1 depends on. Every marketplace seen so far is a git repo.
+- 2026-12-11, #24 (root ruling): `ks self update` must trust the operating system's certificate store and honour proxy settings, because bundled certificate roots fail behind TLS-inspecting proxies.
+
+## Waiting for Michael's go (outward steps)
+
+- #24 distribution: create the Homebrew tap repo `doyled-it/homebrew-knacksack`, the tap token secret and approval environments, the first tag and GitHub Release, and the first `cargo publish`. The PR for #24 will hold the exact checklist.
+
+## Nits accepted without a fix
+
+- #9 (PR 28): help columns are ragged between the Install, Author and Housekeeping groups; two more cosmetic help nits from review.

@@ -13,18 +13,22 @@ repository = "https://github.com/doyled-it/knacksack"
 anstream = "1"
 anstyle = "1"
 clap = { version = "4", features = ["derive", "wrap_help"] }
+semver = { version = "1", features = ["serde"] }
+serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
+sha2 = "0.10"
+toml = "0.9"
+toml_edit = "0.23"
+tempfile = "3"
 terminal_size = "0.4"
 unicode-width = "0.2"
 assert_cmd = "2"
 predicates = "3"
 # Keep ureq's ring provider without the bundled roots enabled by its rustls feature.
 ureq = { version = "~3.5", default-features = false, features = ["_ring", "platform-verifier", "rustls-no-provider"] }
-sha2 = { version = "0.10", default-features = false }
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 tar = { version = "0.4", default-features = false }
 zip = { version = "4.6", default-features = false, features = ["deflate-flate2"] }
-semver = { version = "1", default-features = false, features = ["std"] }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
