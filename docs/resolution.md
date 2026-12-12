@@ -60,7 +60,18 @@ in the 2.x series.
 If one dependency name points to two sources, the resolver reports the
 conflicting sources and the requirements that led to them. Change the
 declarations to use a shared source, or select a version of a dependent
-package whose dependencies agree with the rest of the graph.
+package whose dependencies agree with the rest of the graph. The error lists
+the requirement chains that reach each source. Add `-v` to see the solver's
+step-by-step derivation as well.
+
+## Unreadable versions
+
+When the newest matching version cannot be read, the resolver does not pick an
+older one by itself. A network failure is worth retrying, and silently falling
+back would let a flaky or hostile network downgrade a package. In that case
+`ks lock` fails, names the source, the version and the cause, and asks you to
+retry. A version that can never be read, such as one with an invalid manifest
+or a missing commit, is skipped with a warning and the next version is used.
 
 ## Checking an existing lock
 
