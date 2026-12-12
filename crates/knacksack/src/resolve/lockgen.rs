@@ -35,6 +35,8 @@ use crate::{
 
 mod packages;
 mod roots;
+#[cfg(test)]
+mod tests;
 
 #[derive(Clone, Debug, Default)]
 pub enum Mode {
