@@ -333,6 +333,35 @@ fn parse_plugins(plugins: Vec<Value>) -> Marketplace {
 }
 
 #[test]
+fn url_marketplace_supports_only_public_https_git_sources() {
+    let marketplace = Marketplace::parse_bytes(
+        br#"{"name":"Tools","plugins":[
+          {"name":"relative","source":"./plugins/relative"},
+          {"name":"local","source":{"source":"local","path":"plugins/local"}},
+          {"name":"ssh","source":{"source":"url","url":"git@github.com:example/tool"}},
+          {"name":"https","source":{"source":"github","repo":"example/tool"}}
+        ]}"#,
+        MarketplaceSource::Url {
+            key: "https://example.org/catalog.json",
+        },
+    )
+    .unwrap();
+    assert!(matches!(
+        &marketplace.plugins[0],
+        PluginEntry::Unsupported { kind, reason, .. }
+            if kind == "relative-path"
+                && reason.causes == ["a marketplace read from a URL has no repository for relative paths"]
+    ));
+    assert!(
+        matches!(&marketplace.plugins[1], PluginEntry::Unsupported { kind, .. } if kind == "relative-path")
+    );
+    assert!(
+        matches!(&marketplace.plugins[2], PluginEntry::Unsupported { kind, .. } if kind == "non-https-git")
+    );
+    assert!(matches!(&marketplace.plugins[3], PluginEntry::Supported(plugin) if !plugin.is_local));
+}
+
+#[test]
 fn marketplace_diagnostics_include_headline_cause_and_help() {
     for manifest in [
         "[]",

@@ -262,6 +262,7 @@ fn lock_drift_preserves_the_cached_manifest_and_etag() {
         url: key,
         expected,
         actual,
+        ..
     } = &error
     else {
         panic!("{error}");
@@ -274,10 +275,7 @@ fn lock_drift_preserves_the_cached_manifest_and_etag() {
         diagnostic.headline,
         "marketplace content changed since it was locked"
     );
-    assert_eq!(
-        diagnostic.help,
-        ["run `ks update <marketplace>` to accept the new content"]
-    );
+    assert_eq!(diagnostic.help, ["run `ks lock` to accept the new content"]);
     assert_eq!(fs::read(&file).unwrap(), b"{}");
     assert_eq!(fs::read(file.with_file_name("meta.json")).unwrap(), meta);
     assert_eq!(*reader.transport.calls.borrow(), [None, None]);

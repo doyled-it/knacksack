@@ -32,7 +32,7 @@ impl GitCatalog {
         })?;
 
         if let Some(key) = &src.via_marketplace {
-            let (_, listing) = self.marketplace(key, Some(src))?;
+            let listing = self.marketplace(key, Some(src))?;
             for entry in &listing.marketplace.plugins {
                 if let PluginEntry::Supported(plugin) = entry
                     && plugin.source == src.id
