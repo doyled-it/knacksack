@@ -104,6 +104,8 @@ fn locked_tree_is_cached_without_git_or_a_remote() {
             String::from_utf8_lossy(&child.stdout),
             String::from_utf8_lossy(&child.stderr)
         );
+        let stdout = String::from_utf8_lossy(&child.stdout);
+        assert!(stdout.contains("1 passed; 0 failed"), "{stdout}");
         return;
     }
 
@@ -127,14 +129,10 @@ fn locked_tree_is_cached_without_git_or_a_remote() {
     let identity = SourceId::parse_git("https://example.test/offline", None).unwrap();
     let fetch = FetchUrl::Local(cache.root.path().join("missing"));
     let repo = CacheRepo::new(cache.root.path(), &identity, cache.options.git.clone());
-    assert!(matches!(
-        repo.head_of(&fetch, RefSpec::DefaultBranch),
-        Err(GitError::MissingGit)
-    ));
     let input = FetchRequest {
         name: "offline".into(),
         identity,
-        fetch,
+        fetch: fetch.clone(),
         subdir: None,
         target: Target::Commit(commit),
         expected: Some(expected.clone()),
@@ -156,6 +154,10 @@ fn locked_tree_is_cached_without_git_or_a_remote() {
     assert_eq!(output.checksum, expected);
     assert_eq!(output.tree_path, path);
     assert!(!cache.root.path().join("git").exists());
+    assert!(matches!(
+        repo.head_of(&fetch, RefSpec::DefaultBranch),
+        Err(GitError::MissingGit)
+    ));
     assert_eq!(
         events.into_inner().unwrap(),
         [
@@ -392,31 +394,40 @@ fn missing_remote_does_not_cancel_other_requests() {
 }
 
 #[test]
-fn panicking_event_handler_does_not_cancel_later_requests() {
-    let mut cache = TestCache::new();
-    cache.options.jobs = 1;
+fn panicking_event_handlers_preserve_results_and_store_the_tree() {
+    let cache = TestCache::new();
     let fixture = Fixture::new();
     let commit = fixture.commit_files(&[("README.md", b"works", false)]);
     fixture.publish();
+    let mut bad = request(&fixture, "bad", Target::Ref(RefSpec::DefaultBranch));
+    bad.fetch = FetchUrl::Local(cache.root.path().join("missing-remote"));
+    let seen = Mutex::new(Vec::new());
     let outputs = fetch_all(
         &cache.store,
         cache.root.path(),
-        vec![
-            request(&fixture, "panic", Target::Commit(commit.clone())),
-            request(&fixture, "later", Target::Commit(commit)),
-        ],
+        vec![request(&fixture, "good", Target::Commit(commit)), bad],
         &cache.options,
         &|event| {
-            if matches!(event, FetchEvent::Started { ref name } if name == "panic") {
-                panic!("private callback detail");
-            }
+            seen.lock().unwrap().push(event);
+            panic!("private callback detail");
         },
     );
-    let error = outputs[0].as_ref().unwrap_err().clone();
-    assert!(matches!(error, FetchError::Internal { .. }));
-    assert!(!error.to_string().contains("private callback detail"));
-    assert!(Diagnostic::from(error).help.join(" ").contains("report"));
-    assert!(outputs[1].is_ok());
+    assert_eq!(
+        outputs[0].as_ref().unwrap().checksum,
+        file_checksum(b"works")
+    );
+    assert!(matches!(outputs[1], Err(FetchError::Git(_))));
+    cache.store.verify(&file_checksum(b"works")).unwrap();
+    let seen = seen.into_inner().unwrap();
+    assert_eq!(seen.len(), 4);
+    assert!(
+        seen.iter()
+            .any(|event| matches!(event, FetchEvent::Fetched { .. }))
+    );
+    assert!(
+        seen.iter()
+            .any(|event| matches!(event, FetchEvent::Failed { .. }))
+    );
 }
 
 #[test]

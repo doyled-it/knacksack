@@ -25,6 +25,7 @@ pub enum FetchError {
     },
     Internal {
         name: String,
+        cause: Option<String>,
     },
 }
 
@@ -63,7 +64,7 @@ impl From<FetchDiagnostic> for Diagnostic {
 
 impl FetchError {
     pub(super) fn set_name(&mut self, name: &str) {
-        if let Self::ChecksumMismatch { name: current, .. } | Self::Internal { name: current } =
+        if let Self::ChecksumMismatch { name: current, .. } | Self::Internal { name: current, .. } =
             self
         {
             name.clone_into(current);
@@ -80,7 +81,7 @@ impl fmt::Display for FetchError {
             | Self::Source(error)
             | Self::Checksum(error) => f.write_str(error.display.unwrap_or(&error.headline)),
             Self::ChecksumMismatch { name, .. } => write!(f, "checksum mismatch for {name}"),
-            Self::Internal { name } => write!(f, "internal error fetching {name}"),
+            Self::Internal { name, .. } => write!(f, "internal error fetching {name}"),
         }
     }
 }
@@ -153,9 +154,14 @@ impl From<FetchError> for Diagnostic {
                     .cause(format!("commit {commit} from {source}"))
                     .help("the upstream ref moved or the lock was edited. Run `ks lock` to refresh only if you trust the new content. Otherwise, keep the pinned commit.")
             }
-            FetchError::Internal { .. } => Self::new(error.to_string(), ExitCode::Failure)
-                .cause("this is a knacksack bug")
-                .help("report the bug at https://github.com/doyled-it/knacksack/issues"),
+            FetchError::Internal { ref cause, .. } => {
+                let mut diagnostic = Self::new(error.to_string(), ExitCode::Failure)
+                    .cause("this is a knacksack bug");
+                if let Some(cause) = cause {
+                    diagnostic = diagnostic.cause(cause);
+                }
+                diagnostic.help("report the bug at https://github.com/doyled-it/knacksack/issues")
+            }
         }
     }
 }
