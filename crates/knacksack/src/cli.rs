@@ -152,6 +152,9 @@ pub(crate) enum Command {
         plugin: bool,
         #[arg(long)]
         marketplace: bool,
+        /// Create a standalone skill package, even inside a plugin or marketplace
+        #[arg(long, requires = "skill", conflicts_with_all = ["plugin", "marketplace"])]
+        standalone: bool,
         name: Option<String>,
     },
     /// Validate the package or marketplace in the current directory
@@ -191,7 +194,11 @@ pub(crate) enum VersionBump {
 #[derive(Subcommand)]
 pub(crate) enum MarketplaceCommand {
     /// Build the marketplace catalog
-    Build,
+    Build {
+        /// Check generated files without writing them.
+        #[arg(long)]
+        check: bool,
+    },
 }
 
 #[derive(Subcommand)]

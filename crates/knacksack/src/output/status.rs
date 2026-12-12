@@ -1,14 +1,17 @@
 use std::io::{self, Write};
 use std::time::Duration;
 
+use super::diagnostic::render_entry;
 use super::theme::Theme;
 
 pub struct Status {
     verb: String,
     count: Option<(usize, String)>,
     plural: Option<String>,
+    suffix: Option<String>,
     elapsed: Option<Duration>,
     detail: Option<String>,
+    next: Option<String>,
 }
 
 impl Status {
@@ -17,8 +20,10 @@ impl Status {
             verb: verb.into(),
             count: None,
             plural: None,
+            suffix: None,
             elapsed: None,
             detail: None,
+            next: None,
         }
     }
 
@@ -37,8 +42,18 @@ impl Status {
         self
     }
 
+    pub fn suffix(mut self, suffix: impl Into<String>) -> Self {
+        self.suffix = Some(suffix.into());
+        self
+    }
+
     pub fn detail(mut self, detail: impl Into<String>) -> Self {
         self.detail = Some(detail.into());
+        self
+    }
+
+    pub fn next(mut self, next: impl Into<String>) -> Self {
+        self.next = Some(next.into());
         self
     }
 
@@ -51,6 +66,9 @@ impl Status {
                 _ => write!(out, " {count} {noun}s")?,
             }
         }
+        if let Some(suffix) = &self.suffix {
+            write!(out, "{suffix}")?;
+        }
         if let Some(elapsed) = self.elapsed {
             write!(
                 out,
@@ -61,6 +79,9 @@ impl Status {
         writeln!(out)?;
         if let Some(detail) = &self.detail {
             writeln!(out, "  {}", theme.paint(Theme::dim(), detail))?;
+        }
+        if let Some(next) = &self.next {
+            render_entry(out, theme, "next", Theme::help_label(), next)?;
         }
         Ok(())
     }

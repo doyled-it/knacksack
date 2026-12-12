@@ -12,7 +12,7 @@ cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --locked
 ```
 
-- Develop with stable Rust (`rust-toolchain.toml`). Always pass `--locked` to use the committed lockfile.
+- Develop with stable Rust (`rust-toolchain.toml`), minimum 1.89 for file locking. Always pass `--locked` to use the committed lockfile.
 - Run the CLI with `cargo run -q --bin ks -- <args>` (or `--bin knacksack`).
 - Tests never touch the real home directory or a real agent. Anything that runs an agent CLI runs under a scratch `HOME`.
 
@@ -21,6 +21,10 @@ cargo test --workspace --locked
 - `crates/knacksack`: the package. `src/lib.rs` has `run(args) -> ExitCode`; `src/bin/ks.rs` and `src/bin/knacksack.rs` only call it.
 - `src/cli.rs`: the clap command tree (design 8.2) and global flags.
 - `src/commands/mod.rs` dispatches commands through a match. Stubs share the `not_implemented` handler and exit 3. As a command gains behaviour, move it into its own module under `src/commands/` with the same dispatch signature.
+- `src/author/` detects authoring folders, scans components, and prepares generated JSON. The `new`, `check`, and `marketplace` command modules use these helpers. Reuse the marketplace build preparation when checking for drift so both commands compare the same bytes. See [the authoring guide](docs/authoring.md).
+- Sort only generated manifest fields. Keep the relative order of unmanaged JSON keys, including keys inside their values.
+- Report check paths relative to the checked folder. Run the shared plugin checks for marketplace entries and let the build comparison cover generated metadata. Default to both agent targets and apply each declared target list as a restriction.
+- Keep contextual scaffolds under the rollback guard until any marketplace manifest update succeeds. Serialize marketplace scaffold edits with an advisory lock on `.ks-new.lock`. Refresh generated catalogs only through `ks marketplace build`.
 - `src/output/`: `colour`, `width`, `theme`, `status`, `diagnostic`, `json`. Every line a person or script sees goes through here.
 - `src/manifest/`: ks.toml parse, validate and format-preserving edits (`ManifestDoc`, uses toml_edit). `src/lock/`: ks.lock types, hand-written deterministic writer, reader with version refusal and migration, approvals. `src/checksum.rs`: the package checksum. `src/source.rs`: canonical source identity. `src/scope.rs`: project and global paths (`KNACKSACK_CONFIG_DIR` overrides the global folder; tests set it and never touch a real home).
 - `tests/` contains assert_cmd integration tests. Clear the host environment with `env_clear` and preserve `SystemRoot` on Windows.
@@ -30,7 +34,7 @@ cargo test --workspace --locked
 - Data goes to stdout, messages to stderr. `--json` prints one JSON document to stdout and no status lines; a failure prints `{"status":"error","error":{...}}` on stdout and the human diagnostic on stderr.
 - Clap usage errors (exit 2) write only to stderr, even with `--json`.
 - Status line: bold green verb, count and noun, dim time ("Resolved 14 packages in 38ms"). Hidden by `--quiet` and `--json`.
-- Diagnostic: `error: <headline>`, indented `cause:` lines, `help:` lines last with the exact command that fixes it. Errors are shown even with `--quiet`.
+- Diagnostic: `error: <headline>`, indented `cause:` lines, `help:` lines last with the exact command that fixes it. Warnings use a yellow `warning:` label with the same layout. Diagnostics are shown even with `--quiet`.
 - Colour is decided once per stream: `--color`, then non-empty `NO_COLOR` (off), then `FORCE_COLOR` or `CLICOLOR_FORCE` (on), then terminal and `TERM` not `dumb`. 16 ANSI colours only, always paired with a word. No emoji, no unicode symbols.
 - Width: `COLUMNS`, else the terminal size, else 80; wrapping is capped at 100 columns.
 - Apply the same colour and width rules to clap help and usage errors. Use the destination stream to decide colour and stderr to look up the wrapping width for both.

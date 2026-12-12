@@ -1,0 +1,314 @@
+use std::{collections::BTreeMap, fs, path::Path};
+
+use crate::{
+    ExitCode,
+    manifest::{self, Agent, Manifest, Marketplace, Package, Powers},
+    output::diagnostic::Diagnostic,
+};
+
+use super::{
+    Generation, Kind, build, claude, codex, detect::detect_kind, optional, read_object, read_skill,
+    relative_error, scan_components,
+};
+
+#[derive(Default)]
+pub(crate) struct Findings {
+    pub(crate) problems: Vec<Finding>,
+    pub(crate) warnings: Vec<Finding>,
+    pub(crate) plugins: usize,
+}
+
+pub(crate) struct Finding {
+    pub(crate) diagnostic: Diagnostic,
+    pub(crate) plugin: Option<String>,
+}
+
+impl Findings {
+    pub(crate) fn problem(&mut self, diagnostic: Diagnostic) {
+        self.problems.push(Finding {
+            diagnostic,
+            plugin: None,
+        });
+    }
+
+    fn warning(&mut self, diagnostic: Diagnostic) {
+        self.warnings.push(Finding {
+            diagnostic,
+            plugin: None,
+        });
+    }
+}
+
+impl Finding {
+    fn for_plugin(mut self, path: &str) -> Self {
+        let directory = format!("`{path}`");
+        let prefix = format!("{path}/");
+        let includes_path = |text: &str| text.contains(&directory) || text.contains(&prefix);
+        if !includes_path(&self.diagnostic.headline)
+            && !self
+                .diagnostic
+                .causes
+                .iter()
+                .any(|cause| includes_path(cause))
+        {
+            self.diagnostic
+                .headline
+                .push_str(&format!(" in {directory}"));
+        }
+        self.plugin = Some(path.to_owned());
+        self
+    }
+}
+
+pub(crate) fn inspect(root: &Path, findings: &mut Findings) -> Result<Kind, Diagnostic> {
+    let text = optional(fs::read_to_string(root.join("ks.toml"))).map_err(|error| {
+        problem("cannot read ks.toml")
+            .cause(error.to_string())
+            .help("run ks check from the package or marketplace folder")
+    })?;
+    let manifest = text
+        .as_deref()
+        .map(manifest::parse)
+        .transpose()
+        .map_err(Diagnostic::from)?;
+    let marketplace = manifest
+        .as_ref()
+        .is_some_and(|manifest| manifest.marketplace.is_some());
+    let kind = detect_kind(root, marketplace).map_err(|error| {
+        problem("cannot detect an authoring folder")
+            .cause(relative_error(root, &error))
+            .help("run ks new --skill, ks new --plugin, or ks new --marketplace to create one")
+    })?;
+    let manifest = manifest.ok_or_else(|| {
+        problem("cannot read ks.toml")
+            .cause("the current folder has no ks.toml manifest")
+            .help("add ks.toml to this folder")
+    })?;
+    match kind {
+        Kind::Skill => {
+            let expected = root.file_name().unwrap_or_default().to_string_lossy();
+            check_skill(root, "SKILL.md", &expected, findings);
+            check_powers("hooks", "ks.toml", &manifest.hooks, &[], findings);
+            check_powers("mcp", "ks.toml", &manifest.mcp, &[], findings);
+        }
+        Kind::Plugin => check_plugin(root, root, &manifest, true, findings),
+        Kind::Marketplace => check_marketplace(
+            root,
+            manifest.marketplace.as_ref().expect("marketplace detected"),
+            findings,
+        ),
+    }
+    Ok(kind)
+}
+
+fn check_skill(root: &Path, path: &str, expected: &str, findings: &mut Findings) {
+    match read_skill(&root.join(path)) {
+        Ok(skill) if skill.name == expected => {}
+        Ok(skill) => findings.problem(
+            problem(format!("skill name does not match its folder in `{path}`"))
+                .cause(format!("found `{}`, expected `{expected}`", skill.name))
+                .help(format!(
+                    "set the frontmatter name to `{expected}` in `{path}`"
+                )),
+        ),
+        Err(error) => findings.problem(
+            problem(format!("invalid skill metadata in `{path}`"))
+                .cause(relative_error(root, &error))
+                .help(format!(
+                    "set a single-line name and description in `{path}` frontmatter"
+                )),
+        ),
+    }
+}
+
+fn check_plugin(
+    root: &Path,
+    report_root: &Path,
+    manifest: &Manifest,
+    check_metadata: bool,
+    findings: &mut Findings,
+) {
+    let relative = |path: &str| build::relative_path(report_root, &root.join(path));
+    let manifest_path = relative("ks.toml");
+    match scan_components(root) {
+        Ok(components) => {
+            for name in &components.skills {
+                let path = relative(&format!("skills/{name}/SKILL.md"));
+                check_skill(report_root, &path, name, findings);
+            }
+            check_powers(
+                "hooks",
+                &manifest_path,
+                &manifest.hooks,
+                &components.hooks,
+                findings,
+            );
+            check_powers(
+                "mcp",
+                &manifest_path,
+                &manifest.mcp,
+                &components.mcp_servers,
+                findings,
+            );
+        }
+        Err(error) => findings.problem(
+            problem("cannot read plugin components")
+                .cause(relative_error(report_root, &error))
+                .help("repair the indicated plugin component and run ks check again"),
+        ),
+    }
+    if check_metadata {
+        for path in [claude::PLUGIN_FILE, codex::PLUGIN_FILE] {
+            check_plugin_metadata(root, path, manifest.package.as_ref(), findings);
+        }
+    }
+
+    let package_targets = manifest
+        .package
+        .as_ref()
+        .and_then(|package| package.agents.as_ref());
+    let codex = package_targets
+        .into_iter()
+        .chain(manifest.agents.as_ref())
+        .all(|agents| agents.contains(&Agent::Codex));
+    if codex && root.join("agents").is_dir() {
+        let cause = if root == report_root {
+            "the plugin contains an agents/ directory".to_owned()
+        } else {
+            format!("the plugin contains a `{}/` directory", relative("agents"))
+        };
+        findings.warning(
+            Diagnostic::warning("agents are ignored on Codex")
+                .cause(cause)
+                .help(format!(
+                    "set agents = [\"claude\"] under [package] in {manifest_path}"
+                )),
+        );
+    }
+}
+
+fn check_powers(
+    section: &str,
+    manifest_path: &str,
+    declarations: &BTreeMap<String, Powers>,
+    detected: &[String],
+    findings: &mut Findings,
+) {
+    let component = if section == "hooks" {
+        "hook"
+    } else {
+        "MCP server"
+    };
+    for name in detected {
+        if !declarations.contains_key(name) {
+            let table = toml_edit::Key::new(name);
+            findings.warning(
+                Diagnostic::warning(format!("Powers for {component} `{name}` are undeclared. It is treated as able to read and write anything."))
+                    .help(format!("add `[{section}.{table}]` in `{manifest_path}` with fs, net, env, and exec permissions")),
+            );
+        }
+    }
+    for name in declarations.keys() {
+        if detected.binary_search(name).is_err() {
+            let table = toml_edit::Key::new(name);
+            findings.problem(
+                problem(format!(
+                    "powers table `[{section}.{table}]` in `{manifest_path}` has no matching {component}"
+                ))
+                .help(format!("remove the table or correct the component name in `{manifest_path}`")),
+            );
+        }
+    }
+}
+
+fn check_plugin_metadata(
+    root: &Path,
+    path: &str,
+    package: Option<&Package>,
+    findings: &mut Findings,
+) {
+    let file = root.join(path);
+    let fix = "edit the file or run ks marketplace build from the marketplace root";
+    match read_object(&file) {
+        Ok(Some(document)) => {
+            let name = package.map(|package| package.name.as_str());
+            let version = package.map(|package| package.version.to_string());
+            for (key, expected) in [("name", name), ("version", version.as_deref())] {
+                let value = document
+                    .get(key)
+                    .and_then(serde_json::Value::as_str)
+                    .filter(|value| !value.trim().is_empty());
+                match (value, expected) {
+                    (Some(actual), Some(expected)) if actual != expected => findings.problem(
+                        problem(format!("plugin metadata in `{path}` differs from ks.toml"))
+                            .cause(format!("`{key}` is `{actual}`, expected `{expected}`"))
+                            .help(fix),
+                    ),
+                    (None, _) => findings.problem(
+                        problem(format!("invalid plugin metadata in `{path}`"))
+                            .cause(format!("expected a non-empty string at `{key}`"))
+                            .help(fix),
+                    ),
+                    _ => {}
+                }
+            }
+        }
+        Ok(None) if file.parent().is_some_and(Path::is_dir) => findings.problem(
+            problem(format!("missing plugin metadata `{path}`"))
+                .help("create the file with the package name and version, or run ks marketplace build from the marketplace root"),
+        ),
+        Ok(None) => {}
+        Err(error) => findings.problem(
+            problem(format!("invalid plugin metadata in `{path}`"))
+                .cause(relative_error(root, &error))
+                .help(fix),
+        ),
+    }
+}
+
+fn check_marketplace(root: &Path, marketplace: &Marketplace, findings: &mut Findings) {
+    let plan = build::prepare_marketplace(root, marketplace);
+    findings.plugins = marketplace.plugin.len();
+    if plan.problems.is_empty() {
+        let stale: Vec<_> = plan
+            .files
+            .iter()
+            .filter(|file| file.generation() == Generation::Written)
+            .map(|file| build::relative_path(root, file.path()))
+            .collect();
+        if !stale.is_empty() {
+            findings.problem(build::stale_diagnostic(&stale));
+        }
+    }
+    for (plugin, diagnostic) in plan.problems {
+        let mut finding = Finding {
+            diagnostic,
+            plugin: None,
+        };
+        if let Some(path) = plugin {
+            finding = finding.for_plugin(&path);
+        }
+        findings.problems.push(finding);
+    }
+    for (path, manifest) in plan.plugins {
+        let mut plugin = Findings::default();
+        // The build plan already compares the generated plugin metadata.
+        check_plugin(&root.join(&path), root, &manifest, false, &mut plugin);
+        findings.problems.extend(
+            plugin
+                .problems
+                .into_iter()
+                .map(|entry| entry.for_plugin(&path)),
+        );
+        findings.warnings.extend(
+            plugin
+                .warnings
+                .into_iter()
+                .map(|entry| entry.for_plugin(&path)),
+        );
+    }
+}
+
+fn problem(headline: impl Into<String>) -> Diagnostic {
+    Diagnostic::new(headline, ExitCode::Failure)
+}

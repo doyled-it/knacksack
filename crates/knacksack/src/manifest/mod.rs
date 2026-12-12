@@ -5,7 +5,10 @@ mod schema;
 mod validate;
 
 pub use edit::{EditError, ManifestDoc};
-pub use schema::{Agent, Dependency, DependencySpec, FsPowers, Manifest, Package, Powers};
+pub use schema::{
+    Agent, Dependency, DependencySpec, FsPowers, Manifest, Marketplace, MarketplacePlugin, Package,
+    Powers,
+};
 pub use validate::{ManifestError, ManifestProblem};
 
 /// Parse the manifest syntax and validate every declared dependency and power.
