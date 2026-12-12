@@ -9,15 +9,20 @@ The input to `select_executable_paths` is a package tree listing of
 package-relative UTF-8 paths and entry kinds. Kind `f` means regular file,
 `x` means executable file, and `l` means symlink. The rule selects every
 entry of kind `x` and every entry whose path starts with `hooks/`, `bin/`,
-`scripts/`, or `mcp/`. Prefix matching is case-sensitive and includes
-the slash. A regular file named `hooks` falls outside the rule.
-The function returns the selected paths sorted by lexicographic UTF-8 byte
-order.
+`scripts/`, or `mcp/`. The match is a literal, case-sensitive prefix on
+the raw path string, including the slash. Regular files named `hooks`,
+`./hooks/x`, or `/hooks/x` fall outside the rule. The function returns the
+selected paths sorted by lexicographic UTF-8 byte order without validating them.
 
 The `executable_parts_digest` function computes the [exec-domain checksum](checksum.md)
 over the selected entries, including their kinds and content bytes. An empty
 selection uses the exec checksum of an empty list. Every hook and MCP server
 in the package shares this digest under the provisional rule.
+
+The digest function returns an error if a selected path is empty or absolute,
+contains a backslash or NUL byte, or has an empty segment or a segment named
+`.`, `..`, or `.git`. It also rejects duplicate selected paths and a selected
+path that is a directory prefix of another selected path.
 
 ## Test vectors
 
@@ -96,5 +101,28 @@ with U+FF5E and U+10000.
   ],
   "selected": ["hooks/\uff5e", "hooks/\ud800\udc00"],
   "checksum": "sha256:eb9b7e3ffdacf374ad3e3fca26d2bed8a1c80d17030ecf2245c706cf6476f97d"
+}
+```
+
+### P6
+
+```executable-parts-vector
+{
+  "name": "P6",
+  "entries": [
+    {"path": "binx/a", "kind": "f", "bytes_hex": ""},
+    {"path": "scripts-old/a", "kind": "f", "bytes_hex": ""},
+    {"path": "mcpx", "kind": "f", "bytes_hex": ""},
+    {"path": "docs/hooks/run", "kind": "f", "bytes_hex": ""},
+    {"path": "x/bin/run", "kind": "f", "bytes_hex": ""},
+    {"path": "link", "kind": "l", "bytes_hex": "62696e2f72756e"},
+    {"path": "run", "kind": "x", "bytes_hex": "72756e0a"},
+    {"path": "hooks/run", "kind": "f", "bytes_hex": "686f6f6b0a"},
+    {"path": "bin/run", "kind": "f", "bytes_hex": "62696e0a"},
+    {"path": "scripts/run", "kind": "f", "bytes_hex": "7363726970740a"},
+    {"path": "mcp/run", "kind": "f", "bytes_hex": "6d63700a"}
+  ],
+  "selected": ["bin/run", "hooks/run", "mcp/run", "run", "scripts/run"],
+  "checksum": "sha256:c3dffc27ef07c5ee3bfaa6ea360c3a8e9953198cbd730ef2faf910f6c731afea"
 }
 ```

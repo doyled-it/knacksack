@@ -72,5 +72,5 @@ fn matches_public_executable_parts_vectors() {
         );
         names.push(vector.name);
     }
-    assert_eq!(names, ["P1", "P2", "P3", "P4", "P5"]);
+    assert_eq!(names, ["P1", "P2", "P3", "P4", "P5", "P6"]);
 }

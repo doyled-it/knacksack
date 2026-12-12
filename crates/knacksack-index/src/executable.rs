@@ -50,11 +50,27 @@ mod tests {
             ("run", EntryKind::Executable),
             ("Hooks/x", EntryKind::File),
             ("docs/hooks/run", EntryKind::File),
+            ("./hooks/x", EntryKind::File),
+            ("/hooks/x", EntryKind::File),
+            ("hooks/../run", EntryKind::File),
         ];
         assert!(!is_executable_part("hooks", EntryKind::File));
         assert_eq!(
             select_executable_paths(listing),
-            ["bin/link", "hooks/nested/run", "run"]
+            ["bin/link", "hooks/../run", "hooks/nested/run", "run"]
+        );
+    }
+
+    #[test]
+    fn digest_rejects_an_invalid_selected_path() {
+        let entry = Entry {
+            path: "hooks/../run".into(),
+            kind: EntryKind::File,
+            bytes: Vec::new(),
+        };
+        assert_eq!(
+            executable_parts_digest(&[entry]),
+            Err(ChecksumError::DotDotSegment("hooks/../run".into()))
         );
     }
 

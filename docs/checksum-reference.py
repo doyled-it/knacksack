@@ -103,10 +103,12 @@ def main():
     name = str(path)
     try:
         count = 0
+        executable_names = []
         for vector in read_vectors(path.read_text(encoding="utf-8")):
             name = vector["name"]
             if "selected" in vector:
                 verify_executable_parts(vector)
+                executable_names.append(name)
                 count += 1
                 continue
             expected_field = "checksum" if "checksum" in vector else "expect_error"
@@ -124,6 +126,13 @@ def main():
                 )
                 return 1
             count += 1
+        if path.name == "executable-parts.md":
+            expected_names = ["P1", "P2", "P3", "P4", "P5", "P6"]
+            if executable_names != expected_names:
+                name = str(path)
+                raise ValueError(
+                    f"expected executable parts vectors {expected_names!r}, got {executable_names!r}"
+                )
         if not count:
             raise ValueError("no checksum vectors found")
     except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
