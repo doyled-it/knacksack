@@ -14,6 +14,18 @@ impl Timestamp {
     pub fn unix_seconds(self) -> i64 {
         self.0
     }
+
+    pub fn from_unix_seconds(seconds: i64) -> Option<Self> {
+        let first = days_from_civil(0, 1, 1) * DAY;
+        let end = days_from_civil(10_000, 1, 1) * DAY;
+        (first..end).contains(&seconds).then_some(Self(seconds))
+    }
+
+    pub fn checked_add_seconds(self, seconds: u64) -> Option<Self> {
+        self.0
+            .checked_add(i64::try_from(seconds).ok()?)
+            .and_then(Self::from_unix_seconds)
+    }
 }
 
 impl FromStr for Timestamp {

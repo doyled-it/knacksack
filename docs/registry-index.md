@@ -88,10 +88,10 @@ A `yank`, `unyank` or `delist` line may only refer to a version that an earlier 
 | `expires_at` | Timestamp | The client refuses the snapshot after this time. |
 | `cooling_days` | Integer | Cooling period for short names, 7 in version 1. |
 | `min_client` | String | Lowest client version that can read this index. |
-| `root_digest` | String | Digest over every file under `v1/p` and `v1/s`. |
+| `snapshot_digest` | String | `sha256:` digest of the exact bytes of `v1/snapshot.json`. |
 | `signature` | Object | `{key_id, value}`, `value` is base64. |
 
-`root_digest` is SHA-256 over the ASCII tag `knacksack-index-root-v1`, a zero byte, then for each file in UTF-8 byte order of its path relative to the index root: the path, a zero byte, the file's lowercase hex SHA-256 and a line feed. The text form is `sha256:` and 64 lowercase hex digits. The package files and the short-name hints are therefore covered by the signature. The caller supplies the file list. A path outside `v1/p` and `v1/s`, such as `meta.json`, and a duplicate path are errors.
+`snapshot_digest` is SHA-256 of the bytes of `v1/snapshot.json` as served, written `sha256:` and 64 lowercase hex digits. A client fetches `meta.json` and `v1/snapshot.json`, checks the digest, and then checks every package file or hint it reads against the snapshot. It never needs to read the whole index.
 
 The signed message is these lines in order, each ending in a line feed:
 
@@ -101,10 +101,26 @@ serial=<serial>
 generated_at=<generated_at>
 expires_at=<expires_at>
 cooling_days=<cooling_days>
-root_digest=<root_digest>
+snapshot_digest=<snapshot_digest>
 ```
 
-The signature is Ed25519 over those bytes. The client pins the public keys; `meta.json` never supplies a trusted key. The index format carries `signature` and the parser keeps it as text. The client enforces `min_client` and `cooling_days`, and checks the base64 form of the signature when it verifies it. Signature verification belongs to the client (issue #23), and the key holder and the rotation steps are a service decision (issue #22).
+The signature is Ed25519 over those bytes, made by an online signing key that `v1/keys.json` lists. The client pins root keys only; neither `meta.json` nor `keys.json` supplies a trusted root. The index format carries `signature` and the parser keeps it as text. The client enforces `min_client` and `cooling_days`, and checks the base64 form of the signature when it verifies it. Signature verification belongs to the client (issue #23), and the key holder and the rotation steps are a service decision (issue #22).
+
+## snapshot.json
+
+```json
+{"v":1,"files":{"v1/p/owner/name.jsonl":{"sha256":"<64 hex>","len":123}}}
+```
+
+`files` lists every file under `v1/p/` and `v1/s/`, keyed by its path relative to the index root. `sha256` is the lowercase hex SHA-256 of the file bytes and `len` its length in bytes. A path outside `v1/p/` and `v1/s/`, such as `meta.json`, is invalid. The reader rejects duplicate keys. The service writes keys in UTF-8 byte order with no insignificant whitespace, and the digest in `meta.json` covers those exact bytes. A file the client reads must be listed, and its bytes must match `sha256` and `len`, or the client treats the snapshot as stale and refetches without cache once before failing.
+
+## keys.json
+
+```json
+{"v":1,"serial":1,"expires_at":"2027-01-01T00:00:00Z","keys":[{"key_id":"k1","public":"<base64>","not_before":"2026-12-01T00:00:00Z","not_after":"2027-03-01T00:00:00Z"}],"signature":{"key_id":"root1","value":"<base64>"}}
+```
+
+`keys.json` delegates signing to online keys. A root key held offline signs it. The signed message is `knacksack-keys-v1`, then `serial=<serial>`, `expires_at=<expires_at>`, and one `key=<key_id>,<public>,<not_before>,<not_after>` line per key in UTF-8 byte order of `key_id`, each line ending in a line feed. A `meta.json` signature is valid only when its `key_id` is listed, the signing time falls between `not_before` and `not_after`, and the list verifies against a pinned root key. The client keeps the highest `serial` of `keys.json` it has accepted. Revoking an online key means publishing a new `keys.json` without it. Rotating a root key needs a client release. The parser keeps `public` and `value` as text; verification belongs to the client (issue #23).
 
 A client stores the highest `serial` it has accepted and refuses a lower one, an expired snapshot, or a `generated_at` more than one day ahead of its own clock.
 

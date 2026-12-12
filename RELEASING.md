@@ -44,7 +44,7 @@ GitHub, publish both crates on crates.io, and update the Homebrew tap.
 
    ```sh
    cargo package --locked -p knacksack-index
-   cargo package --workspace --locked --no-verify
+   cargo package -p knacksack-index -p knacksack --locked --no-verify
    cargo publish --workspace --dry-run --locked --no-verify
    ```
 

@@ -2,8 +2,10 @@
 
 mod hint;
 mod key;
+mod keys;
 mod meta;
 mod package;
+mod snapshot;
 mod strict;
 mod time;
 mod verify;
@@ -11,11 +13,13 @@ mod verify;
 pub use hint::ShortNameHint;
 pub use key::PackageKey;
 pub use key::github_source_owner;
-pub use meta::{Meta, Signature, root_digest};
+pub use keys::{KeysFile, OnlineKey};
+pub use meta::{Meta, Signature};
 pub use package::{
     DependencyRecord, ExecutableRecord, PackageFile, PackageIdentity, PublishChecks, PublishRecord,
     Publisher, VersionState, YankKind,
 };
+pub use snapshot::Snapshot;
 pub use time::{Timestamp, cooling_elapsed, effective_now};
 pub use verify::{
     Disagreement, Fetched, LockedFields, Mismatch, compare_with_lock, malware_blocks_locked,
@@ -25,12 +29,15 @@ pub use verify::{
 use std::fmt;
 
 const VERSION: u64 = 1;
+pub const MAX_PACKAGE_LINE_BYTES: usize = 65_536;
 
 #[derive(Debug)]
 pub enum RegistryError {
     Invalid(String),
     Json(serde_json::Error),
     NewerVersion(u64),
+    SnapshotUnlisted { path: String },
+    SnapshotMismatch { path: String },
     Line { number: usize, error: Box<Self> },
 }
 
@@ -66,6 +73,12 @@ impl fmt::Display for RegistryError {
                     f,
                     "registry format {found} is newer than supported format {VERSION}"
                 )
+            }
+            Self::SnapshotUnlisted { path } => {
+                write!(f, "{path:?} is not listed in the registry snapshot")
+            }
+            Self::SnapshotMismatch { path } => {
+                write!(f, "{path:?} does not match its registry snapshot entry")
             }
             Self::Line { number, error } => write!(f, "line {number}: {error}"),
         }
