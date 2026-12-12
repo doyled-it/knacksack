@@ -10,16 +10,16 @@ The service is built as a Rust library behind four traits: `GitHub`, `Store`, `S
 
 ## Endpoints
 
-Handlers take a request (method, path, headers, body) and return a status, headers and a JSON body. Errors have the form `{"status":"error","error":{"kind":"...","message":"..."}}`. The service never echoes a token.
+Handlers take a request (method, path, headers, body) and return a status, headers and a JSON body. An unknown path returns `404` and a wrong method on a known path returns `405`. A busy writer returns `503` with kind `service_busy` and a `retry_after_secs` hint. Errors have the form `{"status":"error","error":{"kind":"...","message":"..."}}`. The service never echoes a token.
 
 | Endpoint | Caller | Effect |
 | --- | --- | --- |
 | `POST /v1/publish` | Package owner | Verify a tag and append a `publish` line, or hold it. Body: `repo`, `tag`, `commit`, optional `subdir`. |
 | `POST /v1/yank` | Package owner | Append a `yank` line of kind `yank`. |
 | `POST /v1/unyank` | Package owner | Append an `unyank` line. Refused after a `malware` yank. |
-| `POST /v1/operator/<action>` | Operator | `malware-yank`, `delist`, `redact`, `transfer`, `reject-hold`, `unfreeze`. |
-| `GET /v1/health` | Anyone | Liveness and whether the writer is frozen. |
-| `GET /v1/keys.json` | Anyone | The root-signed list of online signing keys. |
+| `POST /v1/operator/<action>` | Operator | `malware-yank`, `delist`, `redact`, `transfer`, `reject-hold`, `clear-pin`, `unfreeze`. |
+| `GET /v1/health` | Anyone | Liveness, whether the writer is frozen, and the last consistency result. |
+| `GET /v1/keys.json` | Anyone | The list of online signing keys, as uploaded by the operator. |
 
 ## Proving ownership
 
@@ -32,18 +32,18 @@ GitHub Actions OIDC (trusted publishing), sent as `Authorization: Bearer <token>
 - `exp`, `nbf` and `iat` are checked, and the token must be no older than `token_max_age_secs` (600 by default).
 - `event_name` is `push`, `release` or `workflow_dispatch`. A `pull_request` token is refused.
 - `ref` is `refs/tags/<tag>`, `sha` equals the requested commit, and the claims name the repository and owner ids.
-- `job_workflow_ref` is pinned on a package's first publish, without its `@<ref>` suffix, and every later publish must come from the same workflow file. Only an operator can change the pin.
-- A `jti` is accepted once.
+- `job_workflow_ref` is pinned on a package's first publish, without its `@<ref>` suffix, and every later OIDC publish must come from the same workflow file. The pin is stored only after the publish or hold is stored. Device-flow publishes do not use or create a pin, because they prove repository admin. Only an operator can change the pin, with `clear-pin`, or with `transfer`.
+- A `jti` is accepted once. The service checks it before it spends quota or calls GitHub and records it after verification succeeds, so a replayed token costs nothing.
 
-GitHub device flow, sent as `X-GitHub-Token`: the user token must belong to the registry's OAuth app and have admin permission on the repository. The service uses the token for the checks and never stores or logs it.
+GitHub device flow, sent as `X-GitHub-Token`: the user token must belong to the registry's OAuth app and have admin permission on the repository. The service uses the token for the checks and never stores or logs it. An OIDC token needs only the right to push a tag and run the pinned workflow, so a yank by OIDC is weaker proof than a yank by device flow.
 
-If the package already exists, the owner id and repository id must equal the latest recorded ids. A recycled login or a transferred repository is refused until an operator writes a `transfer` line.
+If the package already exists, the owner id and repository id must equal the latest recorded ids. A recycled login or a transferred repository is refused until an operator writes a `transfer` line. A `transfer` changes the ids and not the owner login in the key, so a repository that moves to an owner with a different login needs a new package under the new owner. Only public repositories are supported.
 
 ## What a publish checks
 
 All of these must pass. Nothing is written otherwise.
 
-1. The kill switch is off, and the per-owner, new-owner and global daily limits are not exceeded. These checks run before any GitHub call.
+1. The kill switch is off, and the per-owner, new-owner and global daily limits are not exceeded. These checks run before any GitHub call. A new owner is one with no package in the index and no pending hold. The service refunds the slot when the publish is rejected before anything is written. Counters use fixed daily windows.
 2. The tag resolves to the requested commit (annotated tags are peeled), and the commit is on the default branch (`identical` or `behind` in a compare).
 3. The tarball at the commit reads within the limits: 20 MiB compressed, 50 MiB inflated, 5000 entries, 255-byte names, depth 16. Hard links, devices, `..`, absolute paths, invalid UTF-8, case-folded duplicates and symlinks that leave the package are refused.
 4. The package folder's tree checksum, computed with the same code as the client, is the recorded `checksum`.
@@ -63,17 +63,19 @@ The scan reads scripts that hooks and servers can run and flags network use with
 
 ### Holds
 
-A first publish that carries hooks or servers, and any version whose executables differ from the previous published version's, is held for `hold_hours` (24 by default) before the service appends it. The response is `202` with the release time. An operator can reject a hold. When the time passes, a scheduled call to `release_due_holds` re-checks the identity and workflow pin and appends the line, setting `published_at` at that moment.
+A first publish that carries hooks or servers, and any version whose executables differ from those of the latest non-yanked version by publish time, is held for `hold_hours` (24 by default) before the service appends it. The response is `202` with the release time. An operator can reject a hold. When the time passes, a scheduled call to `release_due_holds` re-checks the identity, the workflow pin and the default branch, and appends the line, setting `published_at` at that moment. A hold that still fails after `hold_max_age_days` (7 by default) is dropped with the reason recorded.
 
 ## What the service writes
 
 For each change the service writes, in this order: the package file, the short-name hint, `v1/snapshot.json`, and `v1/meta.json`. Writes are conditional on the stored version of each file, so two writers cannot overwrite each other, and one retry follows a conflict. `meta.json` carries a new serial, a `generated_at`, an `expires_at` of `meta_ttl_hours` (48 by default) and the new snapshot digest, signed by an online key. A scheduled `resign` call renews it daily so it never expires.
 
-At start, and on request, the writer lists the index files, recomputes the snapshot, and compares it with the stored snapshot and meta. A mismatch freezes the writer: every write returns `503` until an operator runs `unfreeze`. The service refuses to sign when `v1/keys.json` is missing or does not list the signing key as valid now.
+When the writer opens, and on request, it lists the index files, recomputes the snapshot, and compares it with the stored snapshot and meta. A mismatch freezes the writer: every write returns `503` until an operator runs `unfreeze`. The service refuses to sign when `v1/keys.json` is missing or does not list the signing key as valid now. When `root_keys` is configured, it also refuses to sign unless `keys.json` carries a valid, unexpired signature from one of those root keys.
 
 ## Operator actions
 
-Operator requests are signed. The message is `knacksack-operator-v1`, the action, `issued_at`, a nonce and the SHA-256 of the body, each on its own line. The service checks Ed25519 signatures against `operator_keys`, requires distinct keys, accepts `issued_at` within ten minutes, and rejects a reused nonce. `malware-yank`, `delist`, `redact`, `reject-hold` and `unfreeze` need one signature. `transfer` needs `transfer_threshold` signatures (2 by default). No password or bearer secret exists.
+Operator requests are signed. The message is `knacksack-operator-v1`, the `deployment_id`, the action, `issued_at`, a nonce and the SHA-256 of the body, each on its own line, so a request signed for another deployment is refused. The service checks Ed25519 signatures against `operator_keys`, requires distinct keys, accepts `issued_at` within ten minutes, and rejects a reused nonce. `malware-yank`, `delist`, `reject-hold`, `clear-pin` and `unfreeze` need one signature. `transfer` and `redact` need `transfer_threshold` signatures (2 by default). No password or bearer secret exists. Signatures are checked before the writer is locked. Nonces and token ids live in the state store; the adapter must persist them, or a restart inside the ten minute window allows a replay.
+
+`redact` takes `{path, replacement}`. The replacement must keep the same line types in the same order, the same identity, and for each publish line the same version, source, commit, checksum, tag and `published_at`. Only free text (descriptions, reasons, flags) may change.
 
 ## Configuration
 
@@ -85,9 +87,15 @@ Operator requests are signed. The message is `knacksack-operator-v1`, the action
 | `hold_hours` | 24 | Hold for first publishes with executables and executable changes. |
 | `min_account_age_days` | 14 | Minimum age of the owner account for a first publish. |
 | `publishes_per_owner_per_day` | 20 | Daily publish limit for an owner. |
-| `publishes_per_new_owner_per_day` | 5 | Daily limit for an owner with no package yet. |
+| `publishes_per_new_owner_per_day` | 5 | Daily limit for an owner with no package and no hold. |
 | `global_daily_publishes` | 500 | Daily limit across the registry. |
-| `kill_switch` | false | Refuse all writes. |
+| `kill_switch` | false | Refuse publishes, holds' release, and owner yank and unyank. Operator actions and `resign` still run. |
+| `owner_actions_per_day` | 50 | Daily yank and unyank limit for an owner. |
+| `max_package_file_bytes` | 1 MiB | Largest package file the service will append to. |
+| `hold_max_age_days` | 7 | Age after which a hold that keeps failing is dropped. |
+| `clock_skew_secs` | 60 | Allowed clock skew for `iat` and `nbf`. |
+| `deployment_id` | `production` | Bound into operator signatures. |
+| `root_keys` | none | Root public keys used to verify `keys.json`. |
 | `token_max_age_secs` | 600 | Maximum OIDC token age. |
 | `meta_ttl_hours` | 48 | Lifetime of a signed `meta.json`. |
 | `reserved_names`, `protected_names`, `allowed_lookalikes` | built-in lists | Name policy. |
