@@ -2,7 +2,7 @@
 
 <!-- diataxis: reference -->
 
-**DRAFT** until the registry index contract is agreed in issue #22.
+The registry index records this checksum for each published version. See the [registry index](registry-index.md).
 
 The Git reader uses the bytes and modes recorded in the commit. Changes in
 the working tree and checkout line-ending conversions have no effect on
