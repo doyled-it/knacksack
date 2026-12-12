@@ -670,6 +670,35 @@ fn quiet_suppresses_success_status() {
     release.finish();
 }
 
+/// Waits until the freshly copied binary can be executed.
+///
+/// Tests run in parallel threads. A thread that forks while another thread has the
+/// copy open for writing hands that write handle to its child until the child execs.
+/// Linux refuses to execute a file with an open write handle (ETXTBSY), so the first
+/// run of the copy can fail with "Text file busy". The parent closed its handle when
+/// the copy finished, so no later fork can inherit it and one successful run proves
+/// every stray handle is gone.
+fn wait_until_executable(path: &std::path::Path) {
+    #[cfg(unix)]
+    {
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        loop {
+            match std::process::Command::new(path).arg("--version").output() {
+                Ok(_) => return,
+                Err(err)
+                    if err.kind() == std::io::ErrorKind::ExecutableFileBusy
+                        && std::time::Instant::now() < deadline =>
+                {
+                    thread::sleep(Duration::from_millis(5));
+                }
+                Err(err) => panic!("cannot run {}: {err}", path.display()),
+            }
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = path;
+}
+
 fn newer_version() -> String {
     let current = semver::Version::parse(CURRENT).unwrap();
     format!("{}.0.0", current.major + 1)
@@ -700,6 +729,7 @@ impl Install {
         let ks = bin.join(executable("ks"));
         let companion = bin.join(executable("knacksack"));
         fs::copy(env!("CARGO_BIN_EXE_ks"), &ks).unwrap();
+        wait_until_executable(&ks);
         fs::write(&companion, COMPANION).unwrap();
         Self {
             root,
