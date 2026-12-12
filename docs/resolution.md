@@ -72,5 +72,11 @@ package checksums still match. A changed path checksum triggers resolution
 so changes to that package's dependencies reach the lock. Path checksums
 exclude the package's top-level `ks.lock` and `.git` entries.
 
+Windows cannot observe the executable bit on files in a path package. A path
+package with executable files has a different checksum on Windows than on
+macOS or Linux. If the lock was made on macOS or Linux for such a package,
+`ks lock --locked` fails on Windows. Git packages keep the same checksum
+across platforms because Git records file modes.
+
 The offline check accepts the locked commits for branch and tag pins.
 It cannot see new registry yanks or malware flags.
