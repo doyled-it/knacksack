@@ -1,0 +1,105 @@
+use std::{io, path::Path};
+
+use serde_json::{Map, Value, json};
+
+use crate::manifest::{Marketplace, Package};
+
+use super::{
+    GeneratedFile, HOOKS, ListedPlugin, MCP, invalid, mcp_servers, plugin_fields, read_object,
+};
+
+pub(super) const PLUGIN_DIR: &str = ".codex-plugin";
+pub const PLUGIN_FILE: &str = ".codex-plugin/plugin.json";
+pub const MARKETPLACE_FILE: &str = ".agents/plugins/marketplace.json";
+pub const MCP_FILE: &str = ".codex-mcp.json";
+
+pub fn plugin(root: &Path, package: &Package) -> io::Result<GeneratedFile> {
+    let mut fields = plugin_fields(package);
+    for (key, present, value) in [
+        ("skills", root.join("skills").is_dir(), "./skills/"),
+        ("hooks", root.join(HOOKS).is_file(), "./hooks/hooks.json"),
+        ("mcpServers", root.join(MCP).is_file(), "./.codex-mcp.json"),
+    ] {
+        if present {
+            fields.insert(key.into(), json!(value));
+        }
+    }
+    GeneratedFile::merge(
+        root.join(PLUGIN_FILE),
+        &[
+            "name",
+            "version",
+            "description",
+            "skills",
+            "hooks",
+            "mcpServers",
+        ],
+        fields,
+    )
+}
+
+pub fn marketplace(
+    root: &Path,
+    marketplace: &Marketplace,
+    plugins: &[ListedPlugin<'_>],
+) -> io::Result<GeneratedFile> {
+    let plugins: Vec<_> = plugins
+        .iter()
+        .map(|plugin| {
+            json!({
+                "name": plugin.package.name,
+                "source": {"source": "local", "path": format!("./{}", plugin.path)},
+                "policy": {"installation": "AVAILABLE", "authentication": "ON_INSTALL"},
+                "category": "Productivity",
+            })
+        })
+        .collect();
+    GeneratedFile::merge(
+        root.join(MARKETPLACE_FILE),
+        &["name", "plugins"],
+        Map::from_iter([
+            ("name".into(), json!(marketplace.name)),
+            ("plugins".into(), json!(plugins)),
+        ]),
+    )
+}
+
+pub fn mcp(root: &Path) -> io::Result<Option<GeneratedFile>> {
+    let input = root.join(MCP);
+    let Some(document) = read_object(&input)? else {
+        return Ok(None);
+    };
+    let mut servers = mcp_servers(&input, &document)?.clone();
+    for (name, server) in &mut servers {
+        let server = server
+            .as_object_mut()
+            .ok_or_else(|| invalid(&input, format!("expected an object for server {name}")))?;
+        for value in server.values_mut() {
+            rewrite_mcp_paths(value);
+        }
+        if server.get("command").is_some_and(Value::is_string) {
+            server.insert("cwd".into(), json!("."));
+        }
+    }
+    let mut output = if document.contains_key("mcpServers") {
+        document
+    } else {
+        Map::new()
+    };
+    output.insert("mcpServers".into(), Value::Object(servers));
+    GeneratedFile::replace(root.join(MCP_FILE), output).map(Some)
+}
+
+fn rewrite_mcp_paths(value: &mut Value) {
+    match value {
+        Value::String(text) => {
+            const PLUGIN_ROOT: &str = "${CLAUDE_PLUGIN_ROOT}/";
+            if text.contains(PLUGIN_ROOT) {
+                *text = text.replace(PLUGIN_ROOT, "./");
+            }
+        }
+        Value::Array(values) => values.iter_mut().for_each(rewrite_mcp_paths),
+        Value::Object(fields) => fields.values_mut().for_each(rewrite_mcp_paths),
+        _ => {}
+    }
+}

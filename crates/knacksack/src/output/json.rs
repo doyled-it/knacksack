@@ -5,12 +5,16 @@ use super::diagnostic::Diagnostic;
 pub fn error_document(diagnostic: &Diagnostic) -> Value {
     json!({
         "status": "error",
-        "error": {
-            "headline": diagnostic.headline,
-            "cause": diagnostic.causes,
-            "help": diagnostic.help,
-            "code": diagnostic.code as u8,
-        }
+        "error": diagnostic_fields(diagnostic),
+    })
+}
+
+pub(crate) fn diagnostic_fields(diagnostic: &Diagnostic) -> Value {
+    json!({
+        "headline": diagnostic.headline,
+        "cause": diagnostic.causes,
+        "help": diagnostic.help,
+        "code": diagnostic.code as u8,
     })
 }
 

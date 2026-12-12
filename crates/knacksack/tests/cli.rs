@@ -50,16 +50,11 @@ fn every_command_reaches_its_stub_in_both_binaries() {
         (&["info", "example"], "info"),
         (&["doctor"], "doctor"),
         (&["adopt"], "adopt"),
-        (&["new", "--skill"], "new"),
-        (&["new", "--plugin", "example"], "new"),
-        (&["new", "--marketplace", "example"], "new"),
-        (&["check"], "check"),
         (&["version", "major"], "version"),
         (&["version", "minor"], "version"),
         (&["version", "patch"], "version"),
         (&["release"], "release"),
         (&["publish"], "publish"),
-        (&["marketplace", "build"], "marketplace build"),
         (&["cache", "clean"], "cache clean"),
         (&["completions", "bash"], "completions"),
     ];
@@ -67,8 +62,9 @@ fn every_command_reaches_its_stub_in_both_binaries() {
     let actual: BTreeSet<_> = knacksack::command_paths().into_iter().collect();
     let expected: BTreeSet<_> = commands
         .iter()
-        .map(|&(_, path)| path.to_owned())
-        .chain(["self update".to_owned()])
+        .map(|&(_, path)| path)
+        .chain(["marketplace build", "new", "check", "self update"])
+        .map(str::to_owned)
         .collect();
     assert_eq!(actual, expected, "every visible leaf needs a test row");
 
@@ -159,8 +155,8 @@ fn global_options_work_after_subcommands() {
     for args in [
         &["sync", "--locked", "--json", "-g"][..],
         &["sync", "--global", "--quiet", "--color", "auto"],
-        &["marketplace", "build", "-q", "--color", "never"],
-        &["marketplace", "build", "-vv", "--color", "always"],
+        &["cache", "clean", "-q", "--color", "never"],
+        &["cache", "clean", "-vv", "--color", "always"],
         &["sync", "--verbose"],
     ] {
         isolated(cargo_bin_cmd!("ks")).args(args).assert().code(3);
@@ -169,6 +165,11 @@ fn global_options_work_after_subcommands() {
 
 #[test]
 fn new_requires_exactly_one_kind() {
+    isolated(cargo_bin_cmd!("ks"))
+        .args(["new", "--help"])
+        .assert()
+        .success()
+        .stdout(contains("<--skill|--plugin|--marketplace> [NAME]"));
     for args in [&["new"][..], &["new", "--skill", "--plugin"]] {
         isolated(cargo_bin_cmd!("ks")).args(args).assert().code(2);
     }

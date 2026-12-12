@@ -707,3 +707,60 @@ fn removing_the_last_dependency_keeps_the_section_and_its_comment() {
         assert_edit(&doc, expected);
     }
 }
+
+#[test]
+fn accepts_marketplace_metadata_and_local_plugins_alongside_other_tables() {
+    let input = "[package]\nname = 'local'\nversion = '1.2.3'\n\
+        [marketplace]\nname = 'catalog'\nowner = 'Example'\ndescription = 'Local tools'\n\
+        [[marketplace.plugin]]\npath = './plugins//local/'\n";
+    let manifest = parse(input).unwrap();
+    assert!(manifest.package.is_some());
+    let marketplace = manifest.marketplace.unwrap();
+    assert_eq!(marketplace.name, "catalog");
+    assert_eq!(marketplace.owner, "Example");
+    assert_eq!(marketplace.description.as_deref(), Some("Local tools"));
+    assert_eq!(marketplace.plugin[0].path, "./plugins//local/");
+    let empty = parse("[marketplace]\nname = 'catalog'\nowner = 'Example'\n").unwrap();
+    assert!(empty.marketplace.unwrap().plugin.is_empty());
+}
+
+#[test]
+fn market_validation_reports_invalid_metadata_and_nonlocal_paths() {
+    for path in [
+        "",
+        ".",
+        "/plugins/x",
+        "C:/plugins/x",
+        "plugins/../x",
+        "https://example.org/x",
+    ] {
+        let input = format!(
+            "[marketplace]\nname = 'Upper'\nowner = '  '\n[[marketplace.plugin]]\npath = '{path}'\n"
+        );
+        let error = parse(&input).unwrap_err();
+        let headlines: Vec<_> = error.problems.iter().map(|p| p.headline.as_str()).collect();
+        assert_eq!(
+            headlines,
+            [
+                "invalid marketplace name",
+                "empty marketplace owner",
+                "invalid marketplace plugin path"
+            ]
+        );
+        assert_eq!(error.problems[2].table, "marketplace.plugin[0]");
+        assert!(!error.problems[2].help.is_empty());
+    }
+}
+
+#[test]
+fn reports_unknown_keys_in_marketplace_and_plugin_entries() {
+    let error = parse(
+        "[marketplace]\nname = 'catalog'\nowner = 'Example'\nownr = 'x'\n\
+        [[marketplace.plugin]]\npath = 'plugins/x'\ngit = 'https://example.org/x'\n",
+    )
+    .unwrap_err();
+    assert_eq!(error.problems[0].table, "marketplace");
+    assert_eq!(error.problems[0].help, "did you mean `owner`?");
+    assert_eq!(error.problems[1].table, "marketplace.plugin[0]");
+    assert!(error.problems[1].cause.contains("`git`"));
+}

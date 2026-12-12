@@ -590,10 +590,9 @@ fn binary_entry(raw_name: &[u8], folder: &str) -> io::Result<Option<usize>> {
     if let Some(file) = name
         .strip_prefix(folder)
         .and_then(|rest| rest.strip_prefix('/'))
+        && let Some(index) = BINARIES.iter().position(|&binary| file == binary)
     {
-        if let Some(index) = BINARIES.iter().position(|&binary| file == binary) {
-            return Ok(Some(index));
-        }
+        return Ok(Some(index));
     }
     let leaf = name
         .trim_end_matches(['/', '\\'])

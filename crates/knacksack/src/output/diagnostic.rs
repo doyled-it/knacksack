@@ -23,6 +23,10 @@ impl Diagnostic {
         }
     }
 
+    pub fn warning(headline: impl Into<String>) -> Self {
+        Self::new(headline, ExitCode::Success)
+    }
+
     pub fn cause(mut self, cause: impl Into<String>) -> Self {
         self.causes.push(cause.into());
         self
@@ -43,8 +47,12 @@ impl Diagnostic {
     }
 
     pub fn render(&self, out: &mut impl Write, theme: &Theme) -> io::Result<()> {
-        let error = theme.paint(Theme::error_label(), "error");
-        writeln!(out, "{error}: {}", self.headline)?;
+        let label = if self.code == ExitCode::Success {
+            theme.paint(Theme::warning(), "warning")
+        } else {
+            theme.paint(Theme::error_label(), "error")
+        };
+        writeln!(out, "{label}: {}", self.headline)?;
         for cause in &self.causes {
             render_entry(out, theme, "cause", Style::new(), cause)?;
         }
@@ -55,7 +63,7 @@ impl Diagnostic {
     }
 }
 
-fn render_entry(
+pub(super) fn render_entry(
     out: &mut impl Write,
     theme: &Theme,
     label: &str,
@@ -142,6 +150,21 @@ mod tests {
         assert_eq!(
             rendered(&diagnostic, &Theme::plain(80)),
             "error: something failed\n"
+        );
+    }
+
+    #[test]
+    fn warning_uses_the_yellow_label_and_wraps_cause_and_help() {
+        let warning = Diagnostic::warning("check the plugin")
+            .cause("this plugin has ignored parts")
+            .help("choose a different agent");
+        assert_eq!(
+            rendered(&warning, &Theme::plain(20)),
+            "warning: check the plugin\n  cause: this plugin\n         has ignored\n         parts\n  help: choose a\n        different\n        agent\n"
+        );
+        assert_eq!(
+            rendered(&warning, &Theme::coloured(80)),
+            "\x1b[1m\x1b[33mwarning\x1b[0m: check the plugin\n  cause: this plugin has ignored parts\n  \x1b[1m\x1b[36mhelp\x1b[0m: choose a different agent\n"
         );
     }
 
