@@ -17,7 +17,11 @@ use crate::{
     fetch::FetchOptions,
     lock::Lock,
     manifest,
-    output::{diagnostic::Diagnostic, status::Status, theme::Theme},
+    output::{
+        diagnostic::{Diagnostic, terminal_text},
+        status::Status,
+        theme::Theme,
+    },
     resolve::{
         lockgen::{LockInput, LockOutput, Mode, catalog_for, resolve_and_lock},
         registry::NoRegistry,
@@ -49,7 +53,7 @@ pub(super) fn run(globals: &Globals) -> ExitCode {
             "written": changed,
             "packages": package_fields(&output.lock),
             "warnings": warnings,
-            "notes": output.notes.iter().map(|note| safe_text(note)).collect::<Vec<_>>(),
+            "notes": output.notes,
         })
     } else {
         Value::Null
@@ -268,8 +272,7 @@ fn render_notices(globals: &Globals, output: &LockOutput) -> Vec<Value> {
     let mut stderr = AutoStream::new(io::stderr().lock(), colour);
     let mut warnings = Vec::new();
     for warning in &output.warnings {
-        let mut diagnostic = warning_diagnostic(warning);
-        sanitize(&mut diagnostic);
+        let diagnostic = warning_diagnostic(warning);
         let _ = diagnostic.render(&mut stderr, &theme);
         if globals.json {
             warnings.push(json!({
@@ -280,7 +283,7 @@ fn render_notices(globals: &Globals, output: &LockOutput) -> Vec<Value> {
         }
     }
     for note in &output.notes {
-        let _ = writeln!(stderr, "note: {}", safe_text(note));
+        let _ = writeln!(stderr, "note: {}", terminal_text(note));
     }
     warnings
 }
@@ -296,27 +299,5 @@ fn report(globals: &Globals, mut diagnostic: Diagnostic) -> ExitCode {
             .help
             .push("check the dependency declarations and retry".into());
     }
-    sanitize(&mut diagnostic);
     super::report(globals, &diagnostic, None)
-}
-
-fn sanitize(diagnostic: &mut Diagnostic) {
-    for text in std::iter::once(&mut diagnostic.headline)
-        .chain(&mut diagnostic.causes)
-        .chain(&mut diagnostic.help)
-    {
-        *text = safe_text(text);
-    }
-}
-
-fn safe_text(text: &str) -> String {
-    let mut safe = String::with_capacity(text.len());
-    for character in text.chars() {
-        if character.is_ascii() && !character.is_ascii_control() {
-            safe.push(character);
-        } else {
-            safe.extend(character.escape_default());
-        }
-    }
-    safe
 }

@@ -52,7 +52,7 @@ impl Diagnostic {
         } else {
             theme.paint(Theme::error_label(), "error")
         };
-        writeln!(out, "{label}: {}", self.headline)?;
+        writeln!(out, "{label}: {}", terminal_text(&self.headline))?;
         for cause in &self.causes {
             render_entry(out, theme, "cause", Style::new(), cause)?;
         }
@@ -71,7 +71,8 @@ pub(super) fn render_entry(
     text: &str,
 ) -> io::Result<()> {
     let indent = " ".repeat(label.len() + 4);
-    let lines = wrap(text, wrap_width(theme.width), &indent, &indent);
+    let text = terminal_text(text);
+    let lines = wrap(&text, wrap_width(theme.width), &indent, &indent);
     let mut lines = lines.iter();
     write!(out, "  {}:", theme.paint(style, label))?;
     if let Some(first) = lines.next() {
@@ -84,11 +85,43 @@ pub(super) fn render_entry(
     Ok(())
 }
 
+pub(crate) fn terminal_text(text: &str) -> String {
+    use std::fmt::Write as _;
+
+    let mut escaped = String::with_capacity(text.len());
+    for ch in text.chars() {
+        match ch {
+            '\t' => escaped.push(' '),
+            ch if ch.is_ascii_control() => {
+                let _ = write!(escaped, "\\x{:02x}", u32::from(ch));
+            }
+            ch if ch.is_control() => escaped.extend(ch.escape_unicode()),
+            ch => escaped.push(ch),
+        }
+    }
+    escaped
+}
+
 #[cfg(test)]
 mod tests {
     use super::Diagnostic;
     use crate::ExitCode;
     use crate::output::theme::Theme;
+
+    #[test]
+    fn diagnostic_escapes_terminal_controls_without_changing_the_data() {
+        let diagnostic = Diagnostic::new("bad\x1b[2J", ExitCode::Failure)
+            .cause("a\x07b\rc\n  cause: forged")
+            .help("try\tthis\u{85}");
+        assert_eq!(
+            rendered(&diagnostic, &Theme::plain(80)),
+            "error: bad\\x1b[2J\n  cause: a\\x07b\\x0dc\\x0a cause: forged\n  help: try this\\u{85}\n"
+        );
+        let json = crate::output::json::error_document(&diagnostic);
+        assert_eq!(json["error"]["headline"], "bad\x1b[2J");
+        assert_eq!(json["error"]["cause"][0], "a\x07b\rc\n  cause: forged");
+        assert_eq!(json["error"]["help"][0], "try\tthis\u{85}");
+    }
 
     #[test]
     fn diagnostic_wraps_causes_and_help_and_keeps_its_headline_intact() {
