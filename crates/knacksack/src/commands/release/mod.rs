@@ -13,7 +13,7 @@ use crate::{
     output::{diagnostic::Diagnostic, status::Status},
 };
 
-use git::Git;
+use git::{Git, public_url};
 use host::Hosting;
 
 mod git;
@@ -45,55 +45,65 @@ impl Plan {
             &["rev-parse", "--show-toplevel"],
             "use a Git checkout or run git init and commit the package",
         )?;
+        let tag = tag_name(selected, Path::new(&root))?;
+        let reference = format!("refs/tags/{tag}");
+        git.capture(
+            &["check-ref-format", "--allow-onelevel", &reference],
+            "rename the package in ks.toml to avoid invalid Git ref syntax such as two consecutive dots",
+        )
+        .map_err(|mut error| {
+            error.headline = format!("invalid release tag `{tag}`");
+            error
+        })?;
+
         let head = git.capture(
             &["rev-parse", "--verify", "HEAD"],
             "run git add and git commit to record the package",
         )?;
         ensure_clean(&git)?;
         ensure_check(&selected.root)?;
+        let remote = git.remote()?;
+        let tracking_prefix = format!("refs/remotes/{remote}/");
         let branches = git.capture(
             &["branch", "-r", "--contains", "HEAD", "--format=%(refname)"],
             "run git fetch and git push to publish the current commit",
         )?;
-        if branches.is_empty() {
-            return Err(failure("HEAD is not contained in a remote branch").help(
-                "run git push -u <remote> <branch>, or git fetch if HEAD is already pushed",
-            ));
+        if !branches
+            .lines()
+            .any(|branch| branch.starts_with(&tracking_prefix))
+        {
+            return Err(failure(format!(
+                "HEAD is not contained in a tracking branch for `{remote}`"
+            ))
+            .help(format!(
+                "run git push -u {remote} <branch>, or git fetch {remote} if HEAD is already pushed"
+            )));
         }
 
-        let tag = tag_name(selected, Path::new(&root))?;
-        let reference = format!("refs/tags/{tag}");
-        let remote = git.remote()?;
         let remote_url = git.capture(
             &["remote", "get-url", "--push", "--", &remote],
             "run git remote -v and configure the branch upstream or origin",
         )?;
-        let resume = remote_tag_matches(&git, &remote_url, &reference, &head)?;
-        let create_tag = if resume && !options.no_push {
-            false
-        } else {
-            needs_local_tag(&git, &tag, &reference, &head, options.no_push)?
-        };
+        let display_url = public_url(&remote_url);
         let hosting = if options.no_push {
             None
         } else {
-            let hosting = Hosting::new(
+            Some(Hosting::new(
                 options.host,
-                &remote_url,
+                &display_url,
                 &tag,
                 options.notes.as_deref(),
                 !selected.package.version.pre.is_empty(),
-            )?;
-            if resume {
-                hosting.ensure_missing(&selected.root, &tag)?;
-            }
-            Some(hosting)
+            )?)
         };
+        let resume = !options.no_push && remote_tag_matches(&git, &remote_url, &reference, &head)?;
+        let create_tag =
+            !resume && needs_local_tag(&git, &tag, &reference, &head, options.no_push)?;
         Ok(Self {
             tag,
             head,
             remote,
-            remote_url,
+            remote_url: display_url.into_owned(),
             resume,
             create_tag,
             hosting,
@@ -114,6 +124,9 @@ impl Plan {
             commands.push(render_command("git", push_args));
         }
         if let Some(hosting) = &self.hosting {
+            if self.resume {
+                commands.push(hosting.render_view(&self.tag));
+            }
             commands.push(hosting.render());
         }
 
@@ -144,7 +157,9 @@ impl Plan {
                 git.capture(&tag_args, "check Git tag permissions and retry ks release")?;
             }
             if let Some(hosting) = &self.hosting {
-                if !self.resume {
+                if self.resume {
+                    hosting.ensure_missing(root, &self.tag)?;
+                } else {
                     git.capture(
                         &push_args,
                         "check Git push access for the remote and retry ks release",

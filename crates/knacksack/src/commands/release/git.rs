@@ -1,4 +1,5 @@
 use std::{
+    borrow::Cow,
     path::Path,
     process::{Command, Output, Stdio},
 };
@@ -18,7 +19,7 @@ impl Git<'_> {
                         .trim_end_matches(['\r', '\n'])
                         .to_owned())
                 } else {
-                    Err(command_failure("git", args, &output))
+                    Err(command_failure(&format!("git {}", args[0]), &output))
                 }
             })
             .map_err(|diagnostic| diagnostic.help(help))
@@ -51,12 +52,33 @@ fn git_output(root: &Path, args: &[&str]) -> Result<Output, Diagnostic> {
         .map_err(|error| failure("cannot run git").cause(error.to_string()))
 }
 
-pub(super) fn command_failure(program: &str, args: &[&str], output: &Output) -> Diagnostic {
-    let mut diagnostic =
-        failure(format!("{program} {} failed", args[0])).cause(output.status.to_string());
+/// Remove credentials while preserving the URL shape and repository path.
+pub(super) fn public_url(url: &str) -> Cow<'_, str> {
+    if let Some((scheme, rest)) = url.split_once("://") {
+        let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+        if let Some((_, host)) = rest[..end].rsplit_once('@') {
+            return Cow::Owned(format!("{scheme}://{host}{}", &rest[end..]));
+        }
+    } else if let Some((authority, path)) = url.split_once(':')
+        && !path.trim().is_empty()
+        && !authority.contains(['/', '\\'])
+        && let Some((_, host)) = authority.rsplit_once('@')
+    {
+        return Cow::Owned(format!("{host}:{path}"));
+    }
+    Cow::Borrowed(url)
+}
+
+pub(super) fn command_failure(command: &str, output: &Output) -> Diagnostic {
+    let mut diagnostic = failure(format!("{command} failed")).cause(output.status.to_string());
     let stderr = String::from_utf8_lossy(&output.stderr);
     if !stderr.trim().is_empty() {
-        diagnostic = diagnostic.cause(stderr.trim());
+        let redacted: String = stderr
+            .trim()
+            .split_inclusive(char::is_whitespace)
+            .map(public_url)
+            .collect();
+        diagnostic = diagnostic.cause(redacted);
     }
     diagnostic
 }

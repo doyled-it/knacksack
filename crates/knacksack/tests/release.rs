@@ -101,6 +101,11 @@ impl Repo {
         self.git(["commit", "-m", "Record packages"]);
     }
 
+    fn commit_after_creating_file(&self) {
+        fs::write(self.root.join("README.md"), "new commit").unwrap();
+        self.commit();
+    }
+
     fn skill(&self) -> PathBuf {
         self.ks(&self.root, &["new", "--skill", "hello"])
             .assert()
@@ -258,10 +263,121 @@ fn rejects_remote_annotated_tag_at_a_different_commit() {
     fs::write(repo.root.join("README.md"), "new commit").unwrap();
     repo.commit();
     repo.git(["push"]);
-    repo.ks(&package, &["release", "--no-push"])
+    repo.ks(&package, &["release", "--dry-run", "--host", "github"])
         .assert()
         .code(1)
         .stderr(contains("different commit"));
+    assert_eq!(repo.git(["tag"]), "");
+}
+
+#[test]
+fn no_push_uses_tracking_refs_without_contacting_the_remote() {
+    let repo = Repo::new();
+    let package = repo.skill();
+    repo.publish_main();
+    repo.git([
+        OsStr::new("remote"),
+        OsStr::new("set-url"),
+        OsStr::new("origin"),
+        repo.scratch.path().join("missing.git").as_os_str(),
+    ]);
+    repo.ks(&package, &["release", "--no-push"])
+        .assert()
+        .success()
+        .stderr(contains("Tagged v0.1.0"));
+    assert_eq!(repo.git_at(&repo.bare, ["tag"]), "");
+}
+
+#[test]
+fn remote_credentials_are_excluded_from_status_json_and_diagnostics() {
+    let repo = Repo::new();
+    let package = repo.skill();
+    repo.publish_main();
+    repo.git([
+        "remote",
+        "set-url",
+        "origin",
+        "https://user:secret@example.org/x.git",
+    ]);
+
+    for (args, code) in [
+        (&["release", "--no-push", "--dry-run"][..], 0),
+        (&["release", "--no-push", "--dry-run", "--json"][..], 0),
+        (&["release", "--dry-run", "--json"][..], 1),
+        (
+            &["release", "--dry-run", "--host", "github", "--json"][..],
+            1,
+        ),
+        (&["release", "--no-push"][..], 0),
+    ] {
+        let output = repo.ks(&package, args).assert().code(code);
+        let output = output.get_output();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(!stdout.contains("secret") && !stderr.contains("secret"));
+        if args.contains(&"--no-push") || !args.contains(&"--host") {
+            assert!(
+                stdout.contains("https://example.org/x.git")
+                    || stderr.contains("https://example.org/x.git")
+            );
+        }
+        if code == 0 && args.contains(&"--json") {
+            let document: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+            assert_eq!(document["remote_url"], "https://example.org/x.git");
+        }
+    }
+}
+
+#[test]
+fn head_must_be_in_the_selected_remotes_tracking_refs() {
+    let repo = Repo::new();
+    let package = repo.skill();
+    repo.publish_main();
+    repo.commit_after_creating_file();
+    let other = repo.scratch.path().join("other.git");
+    fs::create_dir(&other).unwrap();
+    repo.git_at(&other, ["init", "--bare"]);
+    repo.git([
+        OsStr::new("remote"),
+        OsStr::new("add"),
+        OsStr::new("other"),
+        other.as_os_str(),
+    ]);
+    repo.git(["push", "other", "main"]);
+    repo.ks(&package, &["release", "--no-push"])
+        .assert()
+        .code(1)
+        .stderr(contains("origin"))
+        .stderr(contains("git push"));
+    assert_eq!(repo.git(["tag"]), "");
+}
+
+#[test]
+fn rejects_invalid_tag_from_the_listed_package_name_before_the_remote_probe() {
+    let repo = Repo::new();
+    repo.ks(&repo.root, &["new", "--marketplace", "market"])
+        .assert()
+        .success();
+    let marketplace = repo.root.join("market");
+    repo.ks(&marketplace, &["new", "--plugin", "hello..world"])
+        .assert()
+        .success();
+    repo.publish_main();
+    repo.git([
+        OsStr::new("remote"),
+        OsStr::new("set-url"),
+        OsStr::new("origin"),
+        repo.scratch.path().join("missing.git").as_os_str(),
+    ]);
+    repo.ks(
+        &marketplace,
+        &["release", "--plugin", "hello..world", "--host", "github"],
+    )
+    .assert()
+    .code(1)
+    .stderr(contains("invalid release tag"))
+    .stderr(contains("hello..world--v0.1.0"))
+    .stderr(contains("rename the package"));
     assert_eq!(repo.git(["tag"]), "");
 }
 
@@ -304,7 +420,7 @@ mod hosting {
             .assert()
             .success();
         repo.publish_main();
-        let args = ["release", "--host", "github", "--notes", "Example's notes"];
+        let args = ["release", "--host", "github", "--notes=- Example's notes"];
         run(&repo, &package, &args, "exit 1").assert().code(1);
         assert_eq!(
             repo.git_at(&repo.bare, ["cat-file", "-t", "v1.2.0-rc.1"]),
@@ -313,12 +429,17 @@ mod hosting {
         let first = fs::read_to_string(repo.scratch.path().join("calls")).unwrap();
         assert_eq!(
             first,
-            "gh\nrelease\ncreate\nv1.2.0-rc.1\n--verify-tag\n--title\nv1.2.0-rc.1\n--notes\nExample's notes\n--prerelease\n"
+            "gh\nrelease\ncreate\nv1.2.0-rc.1\n--verify-tag\n--title\nv1.2.0-rc.1\n--notes=- Example's notes\n--prerelease\n"
         );
         repo.git(["tag", "-d", "v1.2.0-rc.1"]);
-        run(&repo, &package, &args, "[ \"$2\" = create ]")
-            .assert()
-            .success();
+        run(
+            &repo,
+            &package,
+            &args,
+            "if [ \"$2\" = view ]; then echo 'release not found' >&2; exit 1; fi",
+        )
+        .assert()
+        .success();
         assert_eq!(repo.git(["tag"]), "");
         let calls = fs::read_to_string(repo.scratch.path().join("calls")).unwrap();
         assert!(
@@ -339,7 +460,7 @@ mod hosting {
         run(
             &repo,
             &package,
-            &["release", "--host", "gitlab", "--notes", "Example notes"],
+            &["release", "--host", "gitlab", "--notes=- Example notes"],
             "exit 0",
         )
         .assert()
@@ -347,8 +468,137 @@ mod hosting {
         let calls = fs::read_to_string(repo.scratch.path().join("calls")).unwrap();
         assert_eq!(
             calls,
-            "glab\nrelease\ncreate\nv0.1.0\n--notes\nExample notes\n--no-update\n"
+            "glab\nrelease\ncreate\nv0.1.0\n--notes=- Example notes\n--no-update\n"
         );
+    }
+
+    #[test]
+    fn dry_run_displays_the_resume_probe_without_running_a_hosting_cli() {
+        let repo = Repo::new();
+        let package = repo.skill();
+        repo.publish_main();
+        repo.git(["tag", "v0.1.0"]);
+        repo.git(["push", "origin", "v0.1.0"]);
+        for (host, program) in [("github", "gh"), ("gitlab", "glab")] {
+            run(
+                &repo,
+                &package,
+                &["release", "--dry-run", "--host", host],
+                "exit 99",
+            )
+            .assert()
+            .success()
+            .stderr(contains(format!("{program} release view v0.1.0")))
+            .stderr(contains(format!("{program} release create v0.1.0")));
+            assert!(!repo.scratch.path().join("calls").exists());
+        }
+    }
+
+    #[test]
+    fn resumes_with_lightweight_remote_tag_and_an_unrelated_local_tag() {
+        let repo = Repo::new();
+        let package = repo.skill();
+        repo.publish_main();
+        let previous = repo.git(["rev-parse", "HEAD"]);
+        repo.commit_after_creating_file();
+        repo.git(["push"]);
+        repo.git(["tag", "v0.1.0"]);
+        repo.git(["push", "origin", "v0.1.0"]);
+        repo.git(["tag", "-f", "v0.1.0", &previous]);
+
+        run(
+            &repo,
+            &package,
+            &["release", "--host", "gitlab"],
+            "if [ \"$2\" = view ]; then echo 'HTTP 404 Not Found' >&2; exit 1; fi",
+        )
+        .assert()
+        .success();
+        assert_eq!(repo.git(["rev-parse", "v0.1.0"]), previous);
+        assert_eq!(
+            repo.git_at(&repo.bare, ["rev-parse", "v0.1.0"]),
+            repo.git(["rev-parse", "HEAD"])
+        );
+        let calls = fs::read_to_string(repo.scratch.path().join("calls")).unwrap();
+        assert!(calls.starts_with("glab\nrelease\nview\nv0.1.0\nglab\nrelease\ncreate\n"));
+    }
+
+    #[test]
+    fn stops_on_hosting_probe_failures_other_than_a_missing_release() {
+        let repo = Repo::new();
+        let package = repo.skill();
+        repo.publish_main();
+        repo.git(["tag", "v0.1.0"]);
+        repo.git(["push", "origin", "v0.1.0"]);
+        for (host, program) in [("github", "gh"), ("gitlab", "glab")] {
+            run(
+                &repo,
+                &package,
+                &["release", "--host", host],
+                "if [ \"$2\" = view ]; then echo 'HTTP 401: authentication failed' >&2; exit 1; fi",
+            )
+            .assert()
+            .code(1)
+            .stderr(contains(format!("{program} release view v0.1.0")))
+            .stderr(contains("HTTP 401: authentication failed"));
+        }
+        let calls = fs::read_to_string(repo.scratch.path().join("calls")).unwrap();
+        assert_eq!(
+            calls,
+            "gh\nrelease\nview\nv0.1.0\nglab\nrelease\nview\nv0.1.0\n"
+        );
+    }
+
+    #[test]
+    fn strips_credentials_from_git_transport_errors() {
+        let repo = Repo::new();
+        let package = repo.skill();
+        repo.publish_main();
+        let remote_url = "https://user:secret@example.org/x.git";
+        repo.git(["remote", "set-url", "origin", remote_url]);
+
+        for phase in ["ls-remote", "push"] {
+            let mut command = run(
+                &repo,
+                &package,
+                &["release", "--host", "github", "--json"],
+                "exit 99",
+            );
+            let git = repo.scratch.path().join("bin/git");
+            let real_git = fs::canonicalize(&git).unwrap();
+            fs::remove_file(&git).unwrap();
+            fs::write(
+                &git,
+                r#"#!/bin/sh
+case "$1" in
+    ls-remote)
+        test "$3" = "$REMOTE_URL" || exit 99
+        test "$PHASE" = ls-remote || exit 0
+        ;;
+    push) ;;
+    *) exec "$REAL_GIT" "$@" ;;
+esac
+printf "fatal: cannot access '%s'\n" "$REMOTE_URL" >&2
+exit 1
+"#,
+            )
+            .unwrap();
+            fs::set_permissions(&git, fs::Permissions::from_mode(0o700)).unwrap();
+            let output = command
+                .env("REAL_GIT", real_git)
+                .env("PHASE", phase)
+                .env("REMOTE_URL", remote_url)
+                .assert()
+                .code(1);
+            let output = output.get_output();
+            for stream in [&output.stdout, &output.stderr] {
+                let rendered = String::from_utf8_lossy(stream);
+                assert!(rendered.contains("https://example.org/x.git"));
+                assert!(!rendered.contains("secret"));
+            }
+            assert!(!repo.scratch.path().join("calls").exists());
+            fs::remove_file(git).unwrap();
+        }
     }
 
     #[test]

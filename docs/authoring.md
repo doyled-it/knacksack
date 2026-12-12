@@ -117,7 +117,8 @@ Changing only build metadata does not increase precedence.
 
 From the marketplace root, add `--plugin <name>` with the listed plugin's
 package name. The command updates the package's `ks.toml` and regenerates both
-`plugin.json` files for a plugin. `--dry-run` previews those writes.
+`plugin.json` files for a plugin. A `plugin.json` with CRLF line endings is
+rewritten with LF line endings. `--dry-run` previews those writes.
 Use `--json` to get one document with the old version, new version, and files.
 Commit the changes before releasing.
 
@@ -139,12 +140,14 @@ marketplace in the same Git repository lists the plugin, the tag is
 `<plugin>--v<version>`.
 
 The command shows the branch's upstream remote, or `origin` when there is no
-upstream. It pushes the tag to that remote and then creates the hosted release.
+upstream. It checks that HEAD is in the selected remote's tracking refs from
+the last fetch or push, then pushes the tag and creates the hosted release.
 The remote URL can use HTTPS, SSH, or Git's SCP-style syntax. The command
 selects GitHub for `github.com` and GitLab for hostnames beginning with
 `gitlab.`. For other hosts, supply `--host github` or `--host gitlab`.
 
-Pass `--notes <text>` to supply release notes. Without notes, GitHub generates
+Pass `--notes <text>` to supply release notes. Use `--notes=<text>` if the notes
+start with a dash. Without notes, GitHub generates
 them and GitLab uses the tag as the description. GitHub marks SemVer
 prereleases as prereleases. `--no-push` creates only the local tag.
 `--dry-run` checks the prerequisites and prints the commands it would run.

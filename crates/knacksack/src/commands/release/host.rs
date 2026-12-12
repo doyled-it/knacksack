@@ -23,39 +23,30 @@ impl Hosting {
         prerelease: bool,
     ) -> Result<Self, Diagnostic> {
         let project = parse_project(url);
-        let host =
-            override_host
-                .or_else(|| project.as_ref().and_then(|project| guess(project.hostname)))
-                .ok_or_else(|| {
-                    failure("cannot determine the release host")
+        let inferred_host = || project.as_ref().and_then(|project| guess(project.hostname));
+        let host = override_host.or_else(inferred_host).ok_or_else(|| {
+            failure("cannot determine the release host")
                 .cause(format!("remote URL is `{url}`"))
                 .help("run ks release --host github or ks release --host gitlab for this remote")
-                })?;
-        let (program, create) = match host {
-            ReleaseHost::Github => {
-                let mut args = vec!["release", "create", tag, "--verify-tag", "--title", tag];
-                if let Some(notes) = notes {
-                    args.extend(["--notes", notes]);
-                } else {
-                    args.push("--generate-notes");
-                }
-                if prerelease {
-                    args.push("--prerelease");
-                }
-                ("gh", args)
-            }
-            ReleaseHost::Gitlab => (
-                "glab",
-                vec![
-                    "release",
-                    "create",
-                    tag,
-                    "--notes",
-                    notes.unwrap_or(tag),
-                    "--no-update",
-                ],
+        })?;
+        let (program, args) = match host {
+            ReleaseHost::Github => (
+                "gh",
+                vec!["release", "create", tag, "--verify-tag", "--title", tag],
             ),
+            ReleaseHost::Gitlab => ("glab", vec!["release", "create", tag]),
         };
+        let mut create: Vec<_> = args.into_iter().map(str::to_owned).collect();
+        match (host, notes) {
+            (ReleaseHost::Github, None) => create.push("--generate-notes".into()),
+            (_, notes) => create.push(format!("--notes={}", notes.unwrap_or(tag))),
+        }
+        if host == ReleaseHost::Github && prerelease {
+            create.push("--prerelease".into());
+        }
+        if host == ReleaseHost::Gitlab {
+            create.push("--no-update".into());
+        }
         let repository = project.map(|project| {
             let path = project.path.trim_end_matches('/');
             let path = path.strip_suffix(".git").unwrap_or(path);
@@ -66,36 +57,69 @@ impl Hosting {
                 }
             }
         });
-        let mut hosting = Self {
+        if let Some(repository) = &repository {
+            create.extend(["--repo".into(), repository.clone()]);
+        }
+        Ok(Self {
             program,
             repository,
-            create: create.into_iter().map(str::to_owned).collect(),
-        };
-        if let Some(repository) = &hosting.repository {
-            hosting.create.extend(["--repo".into(), repository.clone()]);
-        }
-        Ok(hosting)
+            create,
+        })
     }
 
     pub fn render(&self) -> String {
         render_command(self.program, self.create.iter().map(String::as_str))
     }
 
-    pub fn ensure_missing(&self, root: &Path, tag: &str) -> Result<(), Diagnostic> {
+    fn view_args<'a>(&'a self, tag: &'a str) -> Vec<&'a str> {
         let mut args = vec!["release", "view", tag];
         if let Some(repository) = &self.repository {
             args.extend(["--repo", repository]);
         }
-        let output = self.output(root, &args)?;
+        args
+    }
+
+    pub fn render_view(&self, tag: &str) -> String {
+        render_command(self.program, self.view_args(tag))
+    }
+
+    pub fn ensure_missing(&self, root: &Path, tag: &str) -> Result<(), Diagnostic> {
+        let command = self.render_view(tag);
+        let output = self
+            .output(root, &self.view_args(tag))
+            .map_err(|error| error.cause(format!("could not run {command}")))?;
         if output.status.success() {
             return Err(
-                failure(format!("a hosted release for `{tag}` already exists")).help(format!(
-                    "inspect it with {}",
-                    render_command(self.program, args)
-                )),
+                failure(format!("a hosted release for `{tag}` already exists"))
+                    .help(format!("inspect it with {command}")),
             );
         }
-        Ok(())
+        if output.status.code() == Some(1) && self.release_not_found(&output.stderr) {
+            return Ok(());
+        }
+        Err(command_failure(&command, &output)
+            .help("resolve the hosting error and retry ks release"))
+    }
+
+    fn release_not_found(&self, stderr: &[u8]) -> bool {
+        let stderr = String::from_utf8_lossy(stderr).to_ascii_lowercase();
+        let words = stderr
+            .split(|ch: char| !ch.is_ascii_alphanumeric())
+            .filter(|word| !word.is_empty());
+        let http_not_found = words
+            .clone()
+            .zip(words.skip(1))
+            .any(|pair| pair == ("http", "404"));
+        http_not_found
+            || stderr.contains("release not found")
+            || self.program == "glab"
+                && stderr.lines().any(|line| {
+                    let message = line
+                        .rsplit_once(": ")
+                        .map_or(line, |(_, message)| message)
+                        .trim();
+                    matches!(message, "404" | "not found") || message.starts_with("404 ")
+                })
     }
 
     pub fn publish(&self, root: &Path) -> Result<(), Diagnostic> {
@@ -104,12 +128,14 @@ impl Hosting {
         if output.status.success() {
             return Ok(());
         }
-        Err(command_failure(self.program, &args, &output)
-            .cause("the tag was pushed")
-            .help(format!(
-                "fix the hosting error and run {}, or retry ks release",
-                self.render()
-            )))
+        Err(
+            command_failure(&format!("{} release create", self.program), &output)
+                .cause("the tag was pushed")
+                .help(format!(
+                    "fix the hosting error and run {}, or retry ks release",
+                    self.render()
+                )),
+        )
     }
 
     fn output(&self, root: &Path, args: &[&str]) -> Result<Output, Diagnostic> {
