@@ -5,6 +5,13 @@ use crate::git::testutil::Fixture;
 
 fn read(files: &[(&str, &[u8], bool)]) -> Result<Marketplace, MarketplaceError> {
     let fixture = Fixture::new();
+    read_fixture(&fixture, files).map(|(market, _)| market)
+}
+
+fn read_fixture(
+    fixture: &Fixture,
+    files: &[(&str, &[u8], bool)],
+) -> Result<(Marketplace, Commit), MarketplaceError> {
     let commit = fixture.commit_files(files);
     fixture.publish();
     let (repo, fetch) = fixture.cache();
@@ -12,18 +19,7 @@ fn read(files: &[(&str, &[u8], bool)]) -> Result<Marketplace, MarketplaceError> 
     let identity = SourceId::parse_git("git@github.com:example/market.git", None).unwrap();
     let marketplace = Marketplace::read(&repo, &commit, &identity, &fetch)?;
 
-    for entry in &marketplace.plugins {
-        if let PluginEntry::Supported(plugin) = entry
-            && plugin
-                .source
-                .as_str()
-                .starts_with("git+https://github.com/example/market")
-        {
-            assert_eq!(plugin.pin, Pin::Rev(commit.clone()));
-            assert!(matches!(&plugin.fetch, FetchUrl::Local(path) if path == fixture.remote()));
-        }
-    }
-    Ok(marketplace)
+    Ok((marketplace, commit))
 }
 
 fn plugin(entry: &PluginEntry) -> &MarketplacePlugin {
@@ -57,16 +53,23 @@ fn resolves_git_sources_and_preserves_marketplace_data() {
         {"name": "tag", "source": {"source": "github", "repo": "Owner/Repo", "ref": "refs/tags/v2"}}
       ]
     }"#;
-    let catalog = read(&[
-        (".claude-plugin/marketplace.json", manifest, false),
-        (".agents/plugins/marketplace.json", b"invalid", false),
-    ])
+    let fixture = Fixture::new();
+    let (catalog, commit) = read_fixture(
+        &fixture,
+        &[
+            (".claude-plugin/marketplace.json", manifest, false),
+            (".agents/plugins/marketplace.json", b"invalid", false),
+        ],
+    )
     .unwrap();
     assert_eq!(catalog.name, "toolbox");
     assert_eq!(catalog.plugin_root.as_deref(), Some("extensions"));
     assert_eq!(catalog.renames["old-local"].as_deref(), Some("local"));
     assert_eq!(catalog.renames["removed"], None);
     let local = plugin(&catalog.plugins[0]);
+    assert_eq!(local.name, "local");
+    assert_eq!(local.pin, Pin::Rev(commit));
+    assert!(matches!(&local.fetch, FetchUrl::Local(path) if path == fixture.remote()));
     assert_eq!(local.version.as_deref(), Some("1.2.0"));
     assert_eq!(
         local.source.as_str(),
@@ -78,7 +81,8 @@ fn resolves_git_sources_and_preserves_marketplace_data() {
             DeclaredDep::Bare("shared".into()),
             DeclaredDep::Qualified {
                 name: "lint".into(),
-                marketplace: "tools".into()
+                marketplace: Some("tools".into()),
+                version: None,
             }
         ]
     );
@@ -94,6 +98,8 @@ fn resolves_git_sources_and_preserves_marketplace_data() {
         workspace.pin,
         Pin::Rev("abcdef0123456789abcdef0123456789abcdef01".parse().unwrap())
     );
+    assert_eq!(workspace.ref_hint.as_deref(), Some("main"));
+    assert_eq!(plugin(&catalog.plugins[3]).ref_hint, None);
     assert_eq!(plugin(&catalog.plugins[3]).pin, Pin::Ref("v1".into()));
     assert_eq!(plugin(&catalog.plugins[4]).pin, Pin::Branch("edge".into()));
     assert_eq!(plugin(&catalog.plugins[5]).pin, Pin::Tag("v2".into()));
@@ -166,21 +172,26 @@ fn unsupported_and_invalid_sources_keep_their_diagnostics_and_other_plugins() {
     )])
     .unwrap();
 
-    for (entry, name, cause) in [
+    for (index, (entry, name, cause)) in [
         (&market.plugins[0], "bad-sha", "40 hexadecimal"),
         (&market.plugins[1], "http", "HTTP"),
         (&market.plugins[2], "file", "Git URL"),
         (&market.plugins[3], "helper", "Git URL"),
         (&market.plugins[4], "parent", "relative path"),
-    ] {
+    ]
+    .into_iter()
+    .enumerate()
+    {
         let PluginEntry::Invalid {
+            index: invalid_index,
             name: invalid,
-            reason,
+            diagnostic: reason,
         } = entry
         else {
             panic!("expected an invalid plugin");
         };
-        assert_eq!(invalid, name);
+        assert_eq!(*invalid_index, index);
+        assert_eq!(invalid.as_deref(), Some(name));
         assert!(reason.headline.contains(name));
         assert!(reason.causes.join(" ").contains(cause));
         assert!(!reason.help.is_empty());
@@ -195,10 +206,11 @@ fn unsupported_and_invalid_sources_keep_their_diagnostics_and_other_plugins() {
 }
 
 #[test]
-fn rejects_wrong_shaped_plugins_without_falling_back() {
-    for (manifest, key) in [
+fn rejects_unparsable_marketplaces_and_non_array_plugins_without_falling_back() {
+    for (manifest, cause) in [
         (&br#"{"name":"tools","plugins":{}}"#[..], "plugins"),
-        (&br#"{"name":"tools","plugins":[[]]}"#[..], "plugins[0]"),
+        (&br#"{"name":"tools","plugins":"wrong"}"#[..], "plugins"),
+        (&br#"{"name":"tools","plugins":["#[..], "line 1"),
     ] {
         let error = diagnostic(read(&[
             (".claude-plugin/marketplace.json", manifest, false),
@@ -208,7 +220,7 @@ fn rejects_wrong_shaped_plugins_without_falling_back() {
                 false,
             ),
         ]));
-        assert!(error.causes.join(" ").contains(key));
+        assert!(error.causes.join(" ").contains(cause));
         assert!(!error.help.is_empty());
     }
 }
@@ -257,11 +269,423 @@ fn enforces_plugin_count_and_string_byte_limits() {
     )]));
     assert!(error.causes.join(" ").contains("5000"));
 
-    let manifest = json!({"name":"é".repeat(2049),"plugins":[]}).to_string();
-    let error = diagnostic(read(&[(
-        ".claude-plugin/marketplace.json",
+    let market = parse_plugins(vec![
+        json!({"name":"check","version":"é".repeat(2049),"source":"./check"}),
+    ]);
+    assert!(
+        invalid_entry(&market.plugins[0], 0, Some("check"))
+            .causes
+            .join(" ")
+            .contains("4096")
+    );
+}
+
+fn invalid_entry<'a>(entry: &'a PluginEntry, index: usize, name: Option<&str>) -> &'a Diagnostic {
+    let PluginEntry::Invalid {
+        index: found,
+        name: actual,
+        diagnostic,
+    } = entry
+    else {
+        panic!("expected plugins[{index}] to be invalid");
+    };
+    assert_eq!(*found, index);
+    assert_eq!(actual.as_deref(), name);
+    assert!(!diagnostic.help.is_empty());
+    diagnostic
+}
+
+fn parse_manifest(manifest: &str) -> Result<Marketplace, MarketplaceError> {
+    let identity = SourceId::parse_git("https://github.com/example/market", None).unwrap();
+    let fetch = FetchUrl::parse("https://github.com/example/market").unwrap();
+    let commit = "abcdef0123456789abcdef0123456789abcdef01".parse().unwrap();
+    Marketplace::parse(
+        MANIFESTS[0],
         manifest.as_bytes(),
-        false,
-    )]));
-    assert!(error.causes.join(" ").contains("4096"));
+        &identity,
+        &fetch,
+        &commit,
+    )
+}
+
+fn parse_plugins(plugins: Vec<Value>) -> Marketplace {
+    parse_manifest(&json!({"name":"Tools", "plugins":plugins}).to_string()).unwrap()
+}
+
+#[test]
+fn malformed_entries_leave_well_formed_neighbors_available() {
+    let market = parse_plugins(vec![
+        json!({"name":"NullDeps","source":".","dependencies":null}),
+        json!({"name":"BadVersion","source":".","version":1}),
+        json!({"source":"."}),
+        json!({"name":"BadSource","source":true}),
+        json!({"name":"MissingSource"}),
+        json!([]),
+        json!({"name":"InvalidDep","source":".","dependencies":[["nested"]]}),
+        json!({"name":"NumericDepVersion","source":".","dependencies":[{"name":"nested","version":2}]}),
+        json!({"name":"Good","source":"./good"}),
+    ]);
+    for (index, name) in [
+        Some("NullDeps"),
+        Some("BadVersion"),
+        None,
+        Some("BadSource"),
+        Some("MissingSource"),
+        None,
+        Some("InvalidDep"),
+        Some("NumericDepVersion"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        invalid_entry(&market.plugins[index], index, name);
+    }
+    assert_eq!(market.name, "Tools");
+    assert_eq!(plugin(&market.plugins[8]).name, "Good");
+}
+
+#[test]
+fn allows_name_only_dependencies_and_preserves_declared_versions() {
+    let market = parse_plugins(vec![json!({
+        "name":"Consumer", "source":"./consumer",
+        "dependencies":["bare", {"name":"only"}, {"name":"versioned","version":"^1.2"},
+                        {"name":"qualified","marketplace":"Other","version":"*"}]
+    })]);
+    assert_eq!(
+        plugin(&market.plugins[0]).declared_dependencies,
+        [
+            DeclaredDep::Bare("bare".into()),
+            DeclaredDep::Qualified {
+                name: "only".into(),
+                marketplace: None,
+                version: None
+            },
+            DeclaredDep::Qualified {
+                name: "versioned".into(),
+                marketplace: None,
+                version: Some("^1.2".into())
+            },
+            DeclaredDep::Qualified {
+                name: "qualified".into(),
+                marketplace: Some("Other".into()),
+                version: Some("*".into())
+            },
+        ]
+    );
+}
+
+#[test]
+fn resolves_dot_sources_and_a_dot_plugin_root() {
+    for manifest in [
+        r#"{"name":"Tools","plugins":[{"name":"Dot","source":"."},{"name":"Slash","source":"./"}]}"#,
+        r#"{"name":"Tools","metadata":{"pluginRoot":"./"},"plugins":[
+            {"name":"Dot","source":"."},{"name":"Slash","source":{"source":"local","path":"./"}}]}"#,
+        r#"{"name":"Tools","metadata":{"pluginRoot":"extensions"},"plugins":[
+            {"name":"Dot","source":"."},{"name":"Slash","source":"./"}]}"#,
+    ] {
+        let market = parse_manifest(manifest).unwrap();
+        for entry in &market.plugins {
+            assert_eq!(
+                plugin(entry).source.as_str(),
+                "git+https://github.com/example/market"
+            );
+        }
+    }
+}
+
+#[test]
+fn validates_marketplace_and_plugin_names() {
+    for name in [
+        "",
+        ".",
+        "..",
+        "-tool",
+        "one/two",
+        "one\\two",
+        "bad\x1b[31m",
+        &"é".repeat(65),
+    ] {
+        let manifest = json!({"name":name,"plugins":[]}).to_string();
+        assert!(
+            parse_manifest(&manifest).is_err(),
+            "accepted marketplace name {name:?}"
+        );
+        let market = parse_plugins(vec![json!({"name":name,"source":"./ok"})]);
+        let diagnostic = invalid_entry(&market.plugins[0], 0, Some(name));
+        assert!(!diagnostic.headline.contains('\x1b'));
+    }
+    let max = "é".repeat(64);
+    let manifest = json!({"name":max,"plugins":[{"name":max,"source":"./ok"}]}).to_string();
+    let market = parse_manifest(&manifest).unwrap();
+    assert_eq!(market.name, max);
+    assert_eq!(plugin(&market.plugins[0]).name, max);
+}
+
+#[test]
+fn duplicate_names_fold_unicode_case() {
+    let error = parse_manifest(r#"{"name":"Tools","plugins":[{"name":"ÉCHO","source":"./one"},{"name":"écho","source":"./two"}]}"#).unwrap_err();
+    let rendered = error.to_string();
+    assert!(
+        rendered.contains("ÉCHO") && rendered.contains("écho"),
+        "{rendered}"
+    );
+}
+
+#[test]
+fn rejects_git_syntax_and_pins_on_local_sources() {
+    let market = parse_plugins(vec![
+        json!({"name":"Scheme","source":"other/https://example.test/repo"}),
+        json!({"name":"Colon","source":"./host:owner/repo"}),
+        json!({"name":"LocalSha","source":{"source":"local","path":"./ok","sha":"abcdef0123456789abcdef0123456789abcdef01"}}),
+        json!({"name":"LocalRef","source":{"source":"local","path":"./ok","ref":"main"}}),
+        json!({"name":"StringRef","source":"./ok","ref":"main"}),
+        json!({"name":"StringSha","source":"./ok","sha":"abcdef0123456789abcdef0123456789abcdef01"}),
+    ]);
+    for (index, name) in [
+        "Scheme",
+        "Colon",
+        "LocalSha",
+        "LocalRef",
+        "StringRef",
+        "StringSha",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let diagnostic = invalid_entry(&market.plugins[index], index, Some(name));
+        if index >= 2 {
+            assert!(
+                diagnostic
+                    .causes
+                    .join(" ")
+                    .contains("only apply to Git sources")
+            );
+        }
+    }
+}
+
+#[test]
+fn rejects_non_root_marketplace_identities_before_reading_git() {
+    let fixture = Fixture::new();
+    let (repo, fetch) = fixture.cache();
+    let unavailable = "abcdef0123456789abcdef0123456789abcdef01".parse().unwrap();
+    for identity in [
+        SourceId::path("market").unwrap(),
+        SourceId::parse_git("https://example.org/market", Some("tools")).unwrap(),
+    ] {
+        let error = diagnostic(Marketplace::read(&repo, &unavailable, &identity, &fetch));
+        assert!(
+            error.headline.contains("marketplace identity"),
+            "{}",
+            error.headline
+        );
+    }
+}
+
+#[test]
+fn rejects_invalid_unqualified_refs_branches_and_tags() {
+    let garbage = [
+        "",
+        "-",
+        "-option",
+        "x\n",
+        "x\x1b",
+        "one..two",
+        "refs/heads/",
+        "refs/tags/",
+        "refs/heads/-option",
+        "refs/tags/one..two",
+        "a b",
+        "a@{b",
+        "a.lock",
+        "a//b",
+        "a^{}",
+    ];
+    let rows = garbage.into_iter().enumerate().map(|(index, reference)| {
+        json!({"name":format!("plugin-{index}"),"source":{"source":"github","repo":"Owner/Repo","ref":reference}})
+    }).chain([json!({"name":"invalid-hint","source":{"source":"github","repo":"Owner/Repo",
+        "sha":"abcdef0123456789abcdef0123456789abcdef01","ref":"refs/heads/"}})]).collect();
+    let market = parse_plugins(rows);
+    for (entry, reference) in market.plugins.iter().zip(garbage) {
+        assert!(
+            matches!(entry, PluginEntry::Invalid { .. }),
+            "accepted {reference:?}"
+        );
+    }
+    invalid_entry(
+        &market.plugins[garbage.len()],
+        garbage.len(),
+        Some("invalid-hint"),
+    );
+}
+
+#[test]
+fn validates_github_shorthand_without_printing_credentials() {
+    let forbidden = [
+        "-owner/repo",
+        ".owner/repo",
+        "owner/.repo",
+        "owner/-repo",
+        "one/",
+        "/two",
+        "one/two/three",
+        "one/twó",
+        "one/two?secret-query",
+        "user:secret-pass@host/repo",
+        "https://user:secret-pass@host/repo?secret-query",
+    ];
+    let rows = forbidden.into_iter().enumerate().map(|(index, repo)| {
+        json!({"name":format!("plugin-{index}"),"source":{"source":"github","repo":repo}})
+    }).collect();
+    let market = parse_plugins(rows);
+    for (entry, repo) in market.plugins.iter().zip(forbidden) {
+        let PluginEntry::Invalid {
+            diagnostic: reason, ..
+        } = entry
+        else {
+            panic!("accepted {repo:?}");
+        };
+        let rendered = format!("{:?} {:?}", reason.headline, reason.causes);
+        assert!(!rendered.contains("secret-pass") && !rendered.contains("secret-query"));
+    }
+    let market = parse_plugins(vec![
+        json!({"name":"valid","source":{"source":"github","repo":"A_b-2/C.d_e-3"}}),
+    ]);
+    assert_eq!(
+        plugin(&market.plugins[0]).source.as_str(),
+        "git+https://github.com/a_b-2/c.d_e-3"
+    );
+}
+
+#[test]
+fn plugin_debug_and_source_errors_keep_credentials_out() {
+    let market = parse_plugins(vec![
+        json!({"name":"valid","source":{"source":"url","url":"https://user:secret-pass@example.org/private"}}),
+        json!({"name":"bad","source":{"source":"url","url":"https://user:secret-pass@example.org/private?token=secret-query","ref":"-invalid"}}),
+    ]);
+    let debug = format!("{:?}", plugin(&market.plugins[0]));
+    assert!(debug.contains("https://example.org/private"));
+    let diagnostic = invalid_entry(&market.plugins[1], 1, Some("bad"));
+    let rendered = format!(
+        "{debug} {:?} {:?} {:?}",
+        diagnostic.headline, diagnostic.causes, diagnostic.help
+    );
+    assert!(
+        !rendered.contains("user:")
+            && !rendered.contains("secret-pass")
+            && !rendered.contains("secret-query")
+    );
+}
+
+#[test]
+fn supports_utf8_bom_and_null_renames() {
+    let manifest = "\u{feff}{\"name\":\"Tools\",\"renames\":null,\"plugins\":[]}";
+    let catalog = read(&[(MANIFESTS[0], manifest.as_bytes(), false)]).unwrap();
+    assert!(catalog.renames.is_empty());
+}
+
+#[test]
+fn duplicate_rename_keys_are_fatal() {
+    let error =
+        parse_manifest(r#"{"name":"Tools","renames":{"old":null,"old":"new"},"plugins":[]}"#)
+            .unwrap_err();
+    assert!(error.to_string().contains("duplicate rename"), "{error}");
+}
+
+#[test]
+fn blob_read_allows_double_dots_inside_a_segment_and_rejects_parent_segments() {
+    let fixture = Fixture::new();
+    let commit = fixture.commit_files(&[("files/a..b", b"ok", true)]);
+    fixture.publish();
+    let (repo, fetch) = fixture.cache();
+    repo.ensure_commit(&fetch, &commit).unwrap();
+    assert_eq!(
+        repo.read_blob(&commit, "files/a..b", 2).unwrap().as_deref(),
+        Some(&b"ok"[..])
+    );
+    assert!(repo.read_blob(&commit, "files/../a..b", 2).is_err());
+}
+
+#[test]
+fn an_unusable_preferred_manifest_never_falls_back() {
+    for symlink in [true, false] {
+        let fixture = Fixture::new();
+        fixture.commit_files(&[
+            (MANIFESTS[1], br#"{"name":"Fallback","plugins":[]}"#, false),
+            ("target", br#"{"name":"Wrong","plugins":[]}"#, false),
+        ]);
+        let commit = if symlink {
+            fixture.add_symlink(MANIFESTS[0], b"../target");
+            fixture.commit_index()
+        } else {
+            fixture.commit_files(&[(".claude-plugin/marketplace.json/child", b"text", false)])
+        };
+        fixture.publish();
+        let (repo, fetch) = fixture.cache();
+        repo.ensure_commit(&fetch, &commit).unwrap();
+        let identity = SourceId::parse_git("https://example.org/market", None).unwrap();
+        let error = diagnostic(Marketplace::read(&repo, &commit, &identity, &fetch));
+        assert!(
+            error.headline.contains("is not a regular file"),
+            "{}",
+            error.headline
+        );
+        let err: Diagnostic = repo
+            .read_blob(&commit, MANIFESTS[0], MAX_BYTES)
+            .unwrap_err()
+            .into();
+        assert!(
+            err.headline.contains("is not a regular file"),
+            "{}",
+            err.headline
+        );
+    }
+}
+
+#[test]
+fn accepts_exact_manifest_size_limit() {
+    let mut file = br#"{"name":"Tools","plugins":[]}"#.to_vec();
+    file.resize(4 * 1024 * 1024, b' ');
+    assert_eq!(read(&[(MANIFESTS[0], &file, false)]).unwrap().name, "Tools");
+    file.push(b' ');
+    assert!(
+        diagnostic(read(&[(MANIFESTS[0], &file, false)]))
+            .causes
+            .join(" ")
+            .contains("4 MiB")
+    );
+}
+
+#[test]
+fn accepts_exact_plugin_count_limit() {
+    let mut plugins = (0..5000)
+        .map(|i| json!({"name":format!("tool-{i}"),"source":"./tools"}))
+        .collect::<Vec<_>>();
+    let manifest = |plugins: &[Value]| json!({"name":"Tools","plugins":plugins}).to_string();
+    assert_eq!(
+        parse_manifest(&manifest(&plugins)).unwrap().plugins.len(),
+        5000
+    );
+    plugins.push(json!({"name":"extra","source":"./extra"}));
+    assert!(
+        parse_manifest(&manifest(&plugins))
+            .unwrap_err()
+            .to_string()
+            .contains("5000")
+    );
+}
+
+#[test]
+fn reads_a_trimmed_airtable_entry_with_extra_catalog_metadata() {
+    let market = parse_manifest(r#"{"name":"Tools","plugins":[{
+        "name":"airtable",
+        "source":{"source":"git-subdir","url":"https://github.com/Airtable/skills.git","path":"plugins/airtable",
+                  "ref":"main","sha":"812ee67f1fd3d76fb45ff8df40afaa0448602ba8"},
+        "author":{"name":"Airtable"}, "category":"productivity", "homepage":"https://www.airtable.com",
+        "tags":["productivity"], "strict":false, "mcpServers":"./.mcp.json", "lspServers":{}
+    }]}"#).unwrap();
+    assert_eq!(
+        plugin(&market.plugins[0]).source.as_str(),
+        "git+https://github.com/airtable/skills?subdir=plugins/airtable"
+    );
 }
