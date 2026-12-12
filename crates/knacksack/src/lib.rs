@@ -20,6 +20,7 @@ mod commands;
 mod exit;
 pub mod fetch;
 pub mod git;
+pub mod https_marketplace;
 mod index_diagnostics;
 pub mod lock;
 pub mod manifest;
