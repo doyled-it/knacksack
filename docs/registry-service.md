@@ -32,8 +32,8 @@ GitHub Actions OIDC (trusted publishing), sent as `Authorization: Bearer <token>
 - `exp`, `nbf` and `iat` are checked, and the token must be no older than `token_max_age_secs` (600 by default).
 - `event_name` is `push`, `release` or `workflow_dispatch`. A `pull_request` token is refused.
 - `ref` is `refs/tags/<tag>`, `sha` equals the requested commit, and the claims name the repository and owner ids.
-- `job_workflow_ref` is pinned on a package's first publish, without its `@<ref>` suffix, and every later OIDC publish must come from the same workflow file. The pin is stored only after the publish or hold is stored. Device-flow publishes do not use or create a pin, because they prove repository admin. Only an operator can change the pin, with `clear-pin`, or with `transfer`.
-- A `jti` is accepted once. The service checks it before it spends quota or calls GitHub and records it after verification succeeds, so a replayed token costs nothing.
+- `job_workflow_ref` is pinned on a package's first publish, without its `@<ref>` suffix, and every later OIDC publish must come from the same workflow file. The pin is stored only after the publish or hold is stored. Device-flow publishes do not use or create a pin, because they prove repository admin. Only an operator can change the pin, with `clear-pin` or `transfer`. Rejecting a first hold, or letting it expire, removes the pin that hold stored.
+- A `jti` is accepted once. The service claims it as soon as the token verifies, before it spends quota or calls GitHub, so a token is single use even when the request later fails and a replayed token costs nothing. An author whose request failed mints a new token.
 
 GitHub device flow, sent as `X-GitHub-Token`: the user token must belong to the registry's OAuth app and have admin permission on the repository. The service uses the token for the checks and never stores or logs it. An OIDC token needs only the right to push a tag and run the pinned workflow, so a yank by OIDC is weaker proof than a yank by device flow.
 
@@ -73,9 +73,9 @@ When the writer opens, and on request, it lists the index files, recomputes the 
 
 ## Operator actions
 
-Operator requests are signed. The message is `knacksack-operator-v1`, the `deployment_id`, the action, `issued_at`, a nonce and the SHA-256 of the body, each on its own line, so a request signed for another deployment is refused. The service checks Ed25519 signatures against `operator_keys`, requires distinct keys, accepts `issued_at` within ten minutes, and rejects a reused nonce. `malware-yank`, `delist`, `reject-hold`, `clear-pin` and `unfreeze` need one signature. `transfer` and `redact` need `transfer_threshold` signatures (2 by default). No password or bearer secret exists. Signatures are checked before the writer is locked. Nonces and token ids live in the state store; the adapter must persist them, or a restart inside the ten minute window allows a replay.
+Operator requests are signed. The message is `knacksack-operator-v1`, the `deployment_id`, the action, `issued_at`, a nonce and the SHA-256 of the body, each on its own line, so a request signed for another deployment is refused. The service checks Ed25519 signatures against `operator_keys`, requires distinct keys, accepts `issued_at` within ten minutes, and rejects a reused nonce. `malware-yank`, `delist`, `reject-hold`, `clear-pin` and `unfreeze` need one signature. `transfer` and `redact` need `transfer_threshold` signatures. The threshold is never below 2, whatever the configuration says. No password or bearer secret exists. Signatures are checked before the writer is locked. Nonces and token ids live in the state store; the adapter must persist them, or a restart inside the ten minute window allows a replay.
 
-`redact` takes `{path, replacement}`. The replacement must keep the same line types in the same order, the same identity, and for each publish line the same version, source, commit, checksum, tag and `published_at`. Only free text (descriptions, reasons, flags) may change.
+`redact` takes `{path, replacement}`. The replacement must keep the same line types in the same order, the same identity, and for each publish line the same version, source, commit, checksum, tag and `published_at`. Only free text (descriptions, reasons, flags) may change. The service compares every other field, including yank kinds and times.
 
 ## Configuration
 
@@ -91,8 +91,8 @@ Operator requests are signed. The message is `knacksack-operator-v1`, the `deplo
 | `global_daily_publishes` | 500 | Daily limit across the registry. |
 | `kill_switch` | false | Refuse publishes, holds' release, and owner yank and unyank. Operator actions and `resign` still run. |
 | `owner_actions_per_day` | 50 | Daily yank and unyank limit for an owner. |
-| `max_package_file_bytes` | 1 MiB | Largest package file the service will append to. |
-| `hold_max_age_days` | 7 | Age after which a hold that keeps failing is dropped. |
+| `max_package_file_bytes` | 1 MiB | Largest package file. Publishes and owner yanks stop 8 KiB short of it so that operator takedown events always fit. |
+| `hold_max_age_days` | 7 | Days after its release time that a hold may keep failing before it is dropped. |
 | `clock_skew_secs` | 60 | Allowed clock skew for `iat` and `nbf`. |
 | `deployment_id` | `production` | Bound into operator signatures. |
 | `root_keys` | none | Root public keys used to verify `keys.json`. |
