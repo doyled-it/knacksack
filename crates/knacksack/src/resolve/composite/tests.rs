@@ -138,6 +138,7 @@ fn solves_using_registry_records_local_path_chain_and_hermetic_git() {
         fetch: None,
         registry: None,
         via_marketplace: None,
+        marketplace_fetch: None,
     };
     let registry_source = registry::source();
     catalog.warm(&[

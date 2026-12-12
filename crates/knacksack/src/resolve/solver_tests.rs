@@ -19,6 +19,7 @@ pub(super) fn src(name: &str) -> SourceRef {
         id: SourceId::parse_git(&format!("https://example.org/{name}"), None).unwrap(),
         fetch: None,
         via_marketplace: None,
+        marketplace_fetch: None,
         registry: None,
     }
 }

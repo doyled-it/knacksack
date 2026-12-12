@@ -25,6 +25,7 @@ fn source(fixture: &Fixture, name: &str, subdir: Option<&str>) -> SourceRef {
         id: SourceId::parse_git(&format!("{URL}{name}"), subdir).unwrap(),
         fetch: Some(FetchUrl::Local(fixture.remote().to_owned())),
         via_marketplace: None,
+        marketplace_fetch: None,
         registry: None,
     }
 }
@@ -74,11 +75,20 @@ fn directory_orders_parent_url_root_and_builtin() {
     let local = source(&fixture, "local", None);
     let url = format!("{URL}explicit");
     let mut directory = directory(&[("local", &local), (&url, &local)]);
-    let mut parent = source(&fixture, "local", Some("plugin"));
+    let remote = source(&Fixture::new(), "remote", Some("plugin"));
+    let mut parent = remote;
     parent.via_marketplace = Some(local.id.to_string());
     let hit = directory.resolve(local.id.as_str(), Some(&parent)).unwrap();
     assert_eq!(hit.identity, local.id);
     assert_eq!(hit.origin, DirectoryOrigin::ViaParent);
+    assert!(matches!(hit.fetch, FetchUrl::Local(path) if path == fixture.remote()));
+    parent.id = SourceId::parse_git(&format!("{URL}local"), Some("plugin")).unwrap();
+    parent.fetch = Some(FetchUrl::parse("https://example.test/team/local.git").unwrap());
+    let hit = directory.resolve(local.id.as_str(), Some(&parent)).unwrap();
+    assert_eq!(
+        hit.fetch.ls_remote_command(),
+        Some("git ls-remote https://example.test/team/local.git".into())
+    );
 
     let hit = directory.resolve(&url, None).unwrap();
     assert_eq!(hit.identity, SourceId::parse_git(&url, None).unwrap());
@@ -102,7 +112,10 @@ fn directory_orders_parent_url_root_and_builtin() {
     let hit = directory.resolve(official, None).unwrap();
     assert_eq!(hit.origin, DirectoryOrigin::Root);
     assert_eq!(hit.identity, local.id);
-    assert_eq!(hit.note, Some("shadows built-in"));
+    assert_eq!(
+        hit.note,
+        Some("root table shadows the built-in `claude-plugins-official`")
+    );
 
     let error = directory.resolve("unknown", None).unwrap_err();
     let diagnostic: crate::output::diagnostic::Diagnostic = error.into();
@@ -216,6 +229,7 @@ fn marketplace_looks_up_local_remote_renamed_and_rejected_entries() {
             {"name": "tagged", "source": {"source": "url", "url": "https://example.test/team/other", "ref": "refs/tags/pinned"}},
             {"name": "unqualified-tag", "source": {"source": "url", "url": "https://example.test/team/other", "ref": "snapshot"}},
             {"name": "unqualified-branch", "source": {"source": "url", "url": "https://example.test/team/other", "ref": "mainline"}},
+            {"name": "pinned-sha", "source": {"source": "url", "url": "https://example.test/team/other", "sha": "abcdef0123456789abcdef0123456789abcdef01"}},
             {"name": "invalid", "source": 0},
             {"name": "unsupported", "source": {"source": "npm"}}
         ]
@@ -233,7 +247,9 @@ fn marketplace_looks_up_local_remote_renamed_and_rejected_entries() {
     let edge = catalog
         .edge_for_marketplace("test", "local", VersionReq::STAR, None)
         .unwrap();
-    assert_eq!(edge.pin, Some(Pin::Rev(CommitId::from(&commit))));
+    assert_eq!(edge.pin, None);
+    let tagless = catalog.candidates(&edge.source).unwrap().default.unwrap();
+    assert_eq!(tagless.commit, CommitId::from(&commit));
 
     let edge = catalog
         .edge_for_marketplace("test", "remote", VersionReq::STAR, None)
@@ -248,6 +264,18 @@ fn marketplace_looks_up_local_remote_renamed_and_rejected_entries() {
         .edge_for_marketplace("test", "tagged", VersionReq::STAR, None)
         .unwrap();
     assert_eq!(edge.pin, Some(Pin::Tag("pinned".into())));
+    let edge = catalog
+        .edge_for_marketplace("test", "pinned-sha", VersionReq::STAR, None)
+        .unwrap();
+    let pin = edge.pin.unwrap();
+    let explicit = "abcdef0123456789abcdef0123456789abcdef01"
+        .parse::<crate::git::Commit>()
+        .unwrap();
+    assert_eq!(pin, Pin::Rev(CommitId::from(&explicit)));
+    assert_eq!(
+        catalog.resolve_pin(&edge.source, &pin).unwrap(),
+        CommitId::from(&explicit)
+    );
     for (name, pin) in [
         ("unqualified-tag", Pin::Tag("snapshot".into())),
         ("unqualified-branch", Pin::Branch("mainline".into())),
@@ -262,7 +290,7 @@ fn marketplace_looks_up_local_remote_renamed_and_rejected_entries() {
         ("invalid", "invalid marketplace plugin"),
         ("unsupported", "unsupported source kind"),
         ("missing", "missing"),
-        ("older", "older"),
+        ("older", "renamed from older to old"),
         ("deleted", "deleted"),
     ] {
         let error = catalog.lookup("test", name, None).unwrap_err();
@@ -411,27 +439,31 @@ fn reports_candidate_files_and_missing_sources() {
 
 #[test]
 fn reports_git_source_errors_and_warms_distinct_repositories() {
-    let first = Fixture::new();
-    let second = Fixture::new();
-    for fixture in [&first, &second] {
+    let fixtures = (0..20).map(|_| Fixture::new()).collect::<Vec<_>>();
+    let mut sources = Vec::new();
+    for (index, fixture) in fixtures.iter().enumerate() {
         fixture.commit_index();
         fixture.tag("v1.0.0", false);
         fixture.publish();
+        sources.push(source(fixture, &format!("repo-{index}"), None));
     }
-    let a = source(&first, "first", None);
-    let b = source(&second, "second", None);
-    let b_subdir = source(&second, "second", Some("pkg"));
+    let first = &fixtures[0];
     let unavailable = SourceRef {
         fetch: Some(FetchUrl::Local(first.remote().join("nonexistent"))),
-        ..source(&first, "unavailable", None)
+        ..source(first, "unavailable", None)
     };
+    sources.push(SourceRef {
+        fetch: unavailable.fetch.clone(),
+        ..source(first, "repo-0", Some("pkg"))
+    });
+    sources.push(unavailable.clone());
     let (_temp, catalog) = catalog(StaticDirectory::default());
-    catalog.warm(&[a.clone(), b.clone(), b_subdir.clone(), unavailable.clone()]);
-    fs::rename(first.remote(), first.remote().with_extension("offline")).unwrap();
-    fs::rename(second.remote(), second.remote().with_extension("offline")).unwrap();
-    for src in [a, b, b_subdir] {
-        assert_eq!(catalog.candidates(&src).unwrap().tagged.len(), 1);
-        assert_eq!(catalog.candidates(&src).unwrap().tagged.len(), 1);
+    catalog.warm(&sources);
+    for fixture in &fixtures {
+        fs::rename(fixture.remote(), fixture.remote().with_extension("offline")).unwrap();
+    }
+    for src in &sources[..sources.len() - 1] {
+        assert_eq!(catalog.candidates(src).unwrap().tagged.len(), 1);
     }
     let error = catalog.candidates(&unavailable).unwrap_err();
     assert!(matches!(&error, CatalogError::Source { .. }));
@@ -472,6 +504,27 @@ fn memoizes_marketplace_heads_and_candidate_files_after_git_becomes_unavailable(
 }
 
 #[test]
+fn tagless_local_default_is_the_marketplace_snapshot() {
+    let fixture = Fixture::new();
+    let original = fixture.commit_index();
+    fixture.publish();
+    let src = source(&fixture, "market", None);
+    let (_temp, catalog) = catalog(directory(&[("test", &src)]));
+    let direct = catalog.candidates(&src).unwrap().default.unwrap();
+    assert_eq!(direct.commit, CommitId::from(&original));
+
+    let listing = fixture.commit_files(&[(
+        MARKETPLACE,
+        br#"{"name":"test","plugins":[{"name":"pkg","source":"./pkg"}]}"#,
+        false,
+    )]);
+    fixture.publish();
+    let package = catalog.lookup("test", "pkg", None).unwrap();
+    let fallback = catalog.candidates(&package).unwrap().default.unwrap();
+    assert_eq!(fallback.commit, CommitId::from(&listing));
+}
+
+#[test]
 fn solves_across_three_hermetic_repositories() {
     let a = Fixture::new();
     let b = Fixture::new();
@@ -488,6 +541,7 @@ fn solves_across_three_hermetic_repositories() {
         false,
     )]);
     b.tag("b--v1.5.0", false);
+    assert_ne!(b.commit_index(), b_commit);
     c.tag("c--v2.1.3", true);
     for fixture in [&a, &b, &c] {
         fixture.publish();
@@ -524,4 +578,295 @@ fn solves_across_three_hermetic_repositories() {
         assert_eq!(chosen[name].commit, CommitId::from(&commit));
         assert_eq!(chosen[name].v, version);
     }
+}
+
+#[test]
+fn duplicate_semver_tags_choose_v_spelling() {
+    let fixture = Fixture::new();
+    fixture.commit_index();
+    fixture.tag("1.0.0", false);
+    let preferred = fixture.commit_index();
+    fixture.tag("v1.0.0", false);
+    fixture.commit_index();
+    fixture.tag("pkg--v1.0.0", false);
+    fixture.publish();
+    let (_temp, catalog) = catalog(StaticDirectory::default());
+    let src = source(&fixture, "repo", None);
+    let candidates = catalog.candidates(&src).unwrap();
+    assert_eq!(candidates.tagged.len(), 1);
+    assert_eq!(candidates.tagged[0].commit, CommitId::from(&preferred));
+    let warnings = catalog.take_warnings();
+    assert_eq!(warnings.len(), 1);
+    assert!(
+        warnings[0]
+            .message
+            .contains("ignored duplicate tag \"1.0.0\"")
+    );
+    let scoped = source(&fixture, "repo", Some("pkg"));
+    catalog.register_name(&scoped.id, "pkg");
+    let tagged = catalog.candidates(&scoped).unwrap().tagged;
+    assert_eq!(tagged.len(), 1);
+    assert!(matches!(&tagged[0].origin, Origin::Tag(tag) if tag == "pkg--v1.0.0"));
+    let warnings = catalog.take_warnings();
+    assert!(
+        warnings
+            .iter()
+            .any(|warning| warning.message.contains("ignored duplicate tag \"v1.0.0\""))
+    );
+    assert!(catalog.take_warnings().is_empty());
+
+    let low = "a".repeat(40).parse::<crate::git::Commit>().unwrap();
+    let high = "b".repeat(40).parse::<crate::git::Commit>().unwrap();
+    let same_spelling = |commit| crate::git::TagRef {
+        name: "v1.0.0".to_owned(),
+        commit,
+        annotated: false,
+    };
+    for tags in [
+        [same_spelling(high.clone()), same_spelling(low.clone())],
+        [same_spelling(low.clone()), same_spelling(high)],
+    ] {
+        let tagged = catalog.tagged_candidates(&src, &tags, None);
+        assert_eq!(tagged.len(), 1);
+        assert_eq!(tagged[0].commit, CommitId::from(&low));
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn marketplace_memo_preserves_first_transport_and_redacts_credentials() {
+    let fixture = Fixture::new();
+    fixture.commit_files(&[(
+        MARKETPLACE,
+        br#"{"name":"test","plugins":[
+            {"name":"remote","source":{"source":"url","url":"https://example.test/remote"},"dependencies":["local"]},
+            {"name":"local","source":"./local"}
+        ]}"#,
+        false,
+    )]);
+    fixture.publish();
+    let dotted = "ssh://private-user@example.test/team/private.git";
+    let plain = "ssh://example.test/team/private";
+    for (first, second) in [(dotted, plain), (plain, dotted)] {
+        let (temp, catalog) = catalog(StaticDirectory::default());
+        let script = temp.path().join("fixture-ssh");
+        fs::write(
+            &script,
+            format!("exec git upload-pack '{}'\n", fixture.remote().display()),
+        )
+        .unwrap();
+        fs::write(
+            temp.path().join("home/gitconfig"),
+            format!(
+                "[core]\n\tsshCommand = sh '{}'\n[ssh]\n\tvariant = simple\n",
+                script.display()
+            ),
+        )
+        .unwrap();
+        let external = catalog.lookup(first, "remote", None).unwrap();
+        let key = external.via_marketplace.as_deref().unwrap();
+        let from_parent = catalog.directory.resolve(key, Some(&external)).unwrap();
+        assert_eq!(from_parent.origin, DirectoryOrigin::ViaParent);
+        let expected_command = FetchUrl::parse(first).unwrap().ls_remote_command();
+        assert_eq!(from_parent.fetch.ls_remote_command(), expected_command);
+        let local = catalog.lookup(second, "local", None).unwrap();
+        assert_eq!(local.fetch.unwrap().ls_remote_command(), expected_command);
+        let error = catalog.lookup(dotted, "missing", None).unwrap_err();
+        assert!(!error.to_string().contains("private-user"));
+        assert!(!format!("{external:?}").contains("private-user"));
+    }
+}
+
+#[test]
+fn url_marketplace_errors_redact_credentials() {
+    let fixture = Fixture::new();
+    let url = "https://user:fake-password@example.test/team/private.git";
+    let (temp, catalog) = catalog(StaticDirectory::default());
+    fs::write(
+        temp.path().join("home/gitconfig"),
+        format!(
+            "[url \"{}\"]\n\tinsteadOf = {url}\n",
+            fixture.remote().join("missing").display()
+        ),
+    )
+    .unwrap();
+    let error = catalog.lookup(url, "local", None).unwrap_err();
+    assert!(error.to_string().contains("git ls-remote"), "{error}");
+    assert!(!format!("{error:?}").contains("fake-password"), "{error}");
+    assert_eq!(
+        catalog.marketplace_origins(),
+        BTreeMap::from([(
+            "https://example.test/team/private.git".into(),
+            DirectoryOrigin::Url
+        )])
+    );
+}
+
+#[test]
+fn marketplace_notes_are_drained_and_origins_survive() {
+    let fixture = Fixture::new();
+    fixture.commit_files(&[(
+        MARKETPLACE,
+        br#"{"name":"test","plugins":[{"name":"local","source":"./local"}]}"#,
+        false,
+    )]);
+    fixture.publish();
+    let src = source(&fixture, "market", None);
+    let official = "claude-plugins-official";
+    let (_temp, catalog) = catalog(directory(&[(official, &src)]));
+    let parent = catalog.lookup(official, "local", None).unwrap();
+    catalog.lookup(official, "local", None).unwrap();
+    catalog
+        .lookup(src.id.as_str(), "local", Some(&parent))
+        .unwrap();
+    assert_eq!(
+        catalog.take_notes(),
+        ["root table shadows the built-in `claude-plugins-official`"]
+    );
+    assert!(catalog.take_notes().is_empty());
+    assert_eq!(
+        catalog.marketplace_origins(),
+        BTreeMap::from([
+            (official.to_owned(), DirectoryOrigin::Root),
+            (src.id.to_string(), DirectoryOrigin::ViaParent),
+        ])
+    );
+}
+
+#[test]
+fn invalid_dependency_names_are_escaped_and_bounded() {
+    let fixture = Fixture::new();
+    let oversized = format!("{}SECRET-SUFFIX", "a".repeat(900 * 1024));
+    let long_json = serde_json::json!({"dependencies": [oversized]}).to_string();
+    let commit = fixture.commit_files(&[
+        (
+            &format!("json/{PLUGIN}"),
+            br#"{"dependencies":["bad\u001b[31m"]}"#,
+            false,
+        ),
+        (&format!("long/{PLUGIN}"), long_json.as_bytes(), false),
+        (
+            "toml/ks.toml",
+            br#"[dependencies]
+"bad\u001b[31m" = "*"
+"#,
+            false,
+        ),
+        (
+            MARKETPLACE,
+            br#"{"name":"test","plugins":[
+            {"name":"market","source":"./market","dependencies":["bad\u001b[31m"]}
+        ]}"#,
+            false,
+        ),
+    ]);
+    fixture.publish();
+    let market = source(&fixture, "repo", None);
+    let (_temp, catalog) = catalog(directory(&[("test", &market)]));
+    for (src, expected) in [
+        (
+            source(&fixture, "repo", Some("json")),
+            "bad\\u{1b}[31m".to_owned(),
+        ),
+        (
+            source(&fixture, "repo", Some("toml")),
+            "bad\\u{1b}[31m".to_owned(),
+        ),
+        (source(&fixture, "repo", Some("long")), "a".repeat(64)),
+        (
+            catalog.lookup("test", "market", None).unwrap(),
+            "bad\\u{1b}[31m".to_owned(),
+        ),
+    ] {
+        let error = catalog.dependencies(&src, &fixed(&commit)).unwrap_err();
+        let message = error.to_string();
+        candidate_error(error, "invalid dependency name");
+        assert!(message.contains(&expected), "{message:.200}");
+        assert!(!message.contains('\u{1b}'));
+        assert!(!message.contains(&"a".repeat(65)));
+        assert!(message.len() < 256);
+    }
+}
+
+#[test]
+fn caps_edges_before_resolving_dependencies() {
+    let fixture = Fixture::new();
+    let json = serde_json::json!({"dependencies": vec!["child"; 300]}).to_string();
+    let commit = fixture.commit_files(&[(PLUGIN, json.as_bytes(), false)]);
+    fixture.publish();
+    let (_temp, catalog) = catalog(StaticDirectory::default());
+    let error = catalog
+        .dependencies(&source(&fixture, "repo", None), &fixed(&commit))
+        .unwrap_err();
+    candidate_error(error, "256 dependencies. Split the package");
+}
+
+#[test]
+fn empty_dependency_values_and_non_regular_manifests_are_ignored() {
+    let fixture = Fixture::new();
+    fixture.add_symlink(&format!("link/{PLUGIN}"), b"missing");
+    let commit = fixture.commit_files(&[
+        (&format!("absent/{PLUGIN}"), b"{}", false),
+        (
+            &format!("null/{PLUGIN}"),
+            br#"{"dependencies":null}"#,
+            false,
+        ),
+        (&format!("empty/{PLUGIN}"), br#"{"dependencies":{}}"#, false),
+        (&format!("dir/{PLUGIN}/child"), b"", false),
+        (
+            &format!("shape/{PLUGIN}"),
+            br#"{"dependencies":["ok",false]}"#,
+            false,
+        ),
+        ("bad-toml/ks.toml", b"[dependencies", false),
+    ]);
+    fixture.publish();
+    let (_temp, catalog) = catalog(StaticDirectory::default());
+    for dir in ["absent", "null", "empty", "dir", "link"] {
+        assert!(
+            catalog
+                .dependencies(&source(&fixture, "repo", Some(dir)), &fixed(&commit))
+                .unwrap()
+                .is_empty(),
+            "{dir}"
+        );
+    }
+    let warnings = catalog.take_warnings();
+    assert_eq!(warnings.len(), 2);
+    for dir in ["dir", "link"] {
+        assert!(
+            warnings
+                .iter()
+                .any(|warning| warning.message.contains(&format!("{dir}/{PLUGIN}")))
+        );
+    }
+    for (dir, expected) in [("shape", "dependencies[1]"), ("bad-toml", "ks.toml")] {
+        let error = catalog
+            .dependencies(&source(&fixture, "repo", Some(dir)), &fixed(&commit))
+            .unwrap_err();
+        candidate_error(error, expected);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn path_catalog_ignores_non_regular_manifests() {
+    use crate::resolve::path_catalog::PathCatalog;
+    let directory = tempfile::tempdir().unwrap();
+    let pkg = directory.path().join("pkg");
+    fs::create_dir_all(pkg.join(PLUGIN)).unwrap();
+    fs::write(pkg.join("actual.toml"), "[dependencies]\nchild = '*'").unwrap();
+    std::os::unix::fs::symlink("actual.toml", pkg.join("ks.toml")).unwrap();
+    let path = PathCatalog::new(directory.path().to_owned());
+    let (_temp, git) = catalog(StaticDirectory::default());
+    let src = SourceRef {
+        id: SourceId::path("pkg").unwrap(),
+        fetch: None,
+        marketplace_fetch: None,
+        via_marketplace: None,
+        registry: None,
+    };
+    assert!(path.dependencies(&src, &git).unwrap().is_empty());
+    assert_eq!(git.take_warnings().len(), 2);
 }

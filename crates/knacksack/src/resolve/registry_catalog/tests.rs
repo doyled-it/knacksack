@@ -28,6 +28,7 @@ pub(in crate::resolve) fn source() -> SourceRef {
         id: SOURCE.parse().unwrap(),
         registry: Some("team/alpha".parse().unwrap()),
         via_marketplace: None,
+        marketplace_fetch: None,
         fetch: None,
     }
 }

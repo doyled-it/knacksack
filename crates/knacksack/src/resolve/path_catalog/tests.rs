@@ -17,6 +17,7 @@ fn source(path: &str) -> SourceRef {
         fetch: None,
         registry: None,
         via_marketplace: None,
+        marketplace_fetch: None,
     }
 }
 
