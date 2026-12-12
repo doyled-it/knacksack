@@ -98,3 +98,61 @@ in CI, run `ks marketplace build --check` to compare without writing.
 `warnings` arrays. Findings from a listed plugin include a `plugin` field
 with its relative path. To fail CI on warnings as well as errors, use
 `ks check --json | jq -e '.status == "ok" and (.warnings | length == 0)'`.
+
+## Set the package version
+
+From the skill or plugin folder, preview the bump and then apply it.
+
+```sh
+ks version patch --dry-run
+ks version patch
+ks check
+```
+
+Use `major`, `minor`, or `patch` to increment that component. Each bump
+resets the lower components and clears prerelease and build metadata.
+To enter a prerelease, pass an exact version such as `ks version 1.3.0-rc.1`.
+The version must have greater SemVer precedence than the current one.
+Changing only build metadata does not increase precedence.
+
+From the marketplace root, add `--plugin <name>` with the listed plugin's
+package name. The command updates the package's `ks.toml` and regenerates both
+`plugin.json` files for a plugin. `--dry-run` previews those writes.
+Use `--json` to get one document with the old version, new version, and files.
+Commit the changes before releasing.
+
+## Release the committed version
+
+Push the version commit to a remote branch, then run these commands from
+the package folder. From a marketplace root, add `--plugin <name>` to
+both commands.
+
+```sh
+ks release --dry-run
+ks release
+```
+
+Fix any `ks check` errors before releasing. Commit or stash tracked changes
+throughout the repository and clear untracked files from the package folder.
+The release tags the current commit with an annotated `v<version>` tag. If a
+marketplace in the same Git repository lists the plugin, the tag is
+`<plugin>--v<version>`.
+
+The command shows the branch's upstream remote, or `origin` when there is no
+upstream. It pushes the tag to that remote and then creates the hosted release.
+The remote URL can use HTTPS, SSH, or Git's SCP-style syntax. The command
+selects GitHub for `github.com` and GitLab for hostnames beginning with
+`gitlab.`. For other hosts, supply `--host github` or `--host gitlab`.
+
+Pass `--notes <text>` to supply release notes. Without notes, GitHub generates
+them and GitLab uses the tag as the description. GitHub marks SemVer
+prereleases as prereleases. `--no-push` creates only the local tag.
+`--dry-run` checks the prerequisites and prints the commands it would run.
+`--json` emits a single result document.
+
+If hosted release creation fails after the push, resolve the error and rerun
+`ks release` with the same options. When the remote tag points at the current
+commit and the hosted release is absent, the command resumes at release
+creation. A remote tag at another commit or an existing hosted release stops
+the command. If the hosting CLI is missing, the diagnostic prints the command
+to create the release manually.
