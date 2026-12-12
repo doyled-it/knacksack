@@ -217,6 +217,7 @@ jobs:
             printf 'error: configure CARGO_REGISTRY_TOKEN in the crates-io environment\n' >&2
             exit 1
           fi
+          cargo +stable publish --locked -p knacksack-index
           cargo +stable publish --locked -p knacksack
 
   homebrew:
