@@ -1,0 +1,13 @@
+error: no version of your dependencies satisfies the requirements
+  cause: Because your requirements need `g >=0.3.0, <0.4.0` and `g` has no versions matching
+         `>=0.3.0, <0.4.0`; available: 0.4.1, we can conclude that your requirements are
+         unsatisfiable.
+  help: run `ks lock` after changing a requirement
+
+---
+error: no version of your dependencies satisfies the requirements
+  cause: Because your requirements need `g >=0.3.0, <0.4.0`
+         and `g` has no versions matching `>=0.3.0, <0.4.0`;
+         available: 0.4.1, we can conclude that your
+         requirements are unsatisfiable.
+  help: run `ks lock` after changing a requirement

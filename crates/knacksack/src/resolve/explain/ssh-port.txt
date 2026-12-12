@@ -1,0 +1,11 @@
+error: could not read the repository
+  cause: github.com/org/repo: repository unreachable
+  help: check the URL and your git credentials
+  help: run `git ls-remote ssh://git@github.com:2222/org/repo.git`
+
+---
+error: could not read the repository
+  cause: github.com/org/repo: repository unreachable
+  help: check the URL and your git credentials
+  help: run `git ls-remote
+        ssh://git@github.com:2222/org/repo.git`

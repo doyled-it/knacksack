@@ -1,0 +1,10 @@
+error: could not read the repository
+  cause: example.org/2222/project: repository unreachable
+  help: check the URL and your git credentials
+  help: run `git ls-remote git@example.org:2222/project.git`
+
+---
+error: could not read the repository
+  cause: example.org/2222/project: repository unreachable
+  help: check the URL and your git credentials
+  help: run `git ls-remote git@example.org:2222/project.git`

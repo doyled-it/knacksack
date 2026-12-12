@@ -1,0 +1,488 @@
+//! Convert the chosen graph and verified tree checksums into lock entries.
+
+use std::{
+    collections::{BTreeMap, BTreeSet, VecDeque},
+    fs::{self, File, ReadDir},
+    io::Read,
+    path::Path,
+};
+
+use super::{LockError, LockInput, Mode};
+use crate::{
+    ExitCode,
+    checksum::{Checksum, Domain, Entry, EntryKind, checksum},
+    fetch::{FetchError, FetchOptions, FetchRequest, Target, fetch_all},
+    git::{CacheRepo, Commit, FetchUrl, read_entries},
+    lock::{DepRef, Lock, LockedPackage},
+    manifest::Agent,
+    output::diagnostic::Diagnostic,
+    resolve::{
+        model::Origin,
+        path_catalog::{package_directory, path_package_diagnostic},
+        solve::{Chosen, Solution},
+        version::V,
+    },
+    source::SourceId,
+    store::{Limits, NamePolicy, Store, policy::check_entries},
+};
+
+pub(super) fn paths_match(existing: &Lock, manifest_dir: &Path) -> Result<bool, LockError> {
+    for pkg in &existing.packages {
+        if let Some(relative) = path_source(&pkg.source)
+            && pkg.checksum != path_checksum(manifest_dir, relative, &pkg.name)?
+        {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+pub(super) fn build(
+    solution: &Solution,
+    input: &LockInput<'_>,
+    existing: &BTreeMap<&SourceId, &LockedPackage>,
+    cache_dir: &Path,
+    store: &Store,
+    fetch: &FetchOptions,
+) -> Result<Lock, LockError> {
+    let names = lock_names(solution)?;
+    let previous = |source| {
+        existing
+            .get(source)
+            .copied()
+            .filter(|_| !matches!(input.mode, Mode::Fresh))
+    };
+    let mut without = BTreeMap::<_, BTreeSet<_>>::new();
+    for edge in &solution.root_edges {
+        without
+            .entry(&edge.source.id)
+            .or_default()
+            .extend(edge.without.iter().cloned());
+    }
+    let mut materialized = BTreeMap::new();
+    let mut git_packages = Vec::new();
+    let mut requests = Vec::new();
+    for chosen in &solution.chosen {
+        let source = &chosen.source.id;
+        let name = names[source];
+        if let Some(path) = path_source(source) {
+            let checksum = path_checksum(input.manifest_dir, path, name)?;
+            materialized.insert(source, (None, None, checksum));
+        } else {
+            let (request, via) = fetch_request(chosen, name, previous(source))?;
+            git_packages.push((source, via));
+            requests.push(request);
+        }
+    }
+
+    let results = fetch_all(store, cache_dir, requests.clone(), fetch, &|_| {});
+    for ((source, via), (request, result)) in git_packages
+        .into_iter()
+        .zip(requests.into_iter().zip(results))
+    {
+        let fetched = result.map_err(|error| named_fetch_error(&request.name, error))?;
+        if fetched.cached && via.is_some() {
+            // A cached registry checksum proves the tree exists. Read the
+            // Git tree to bind that checksum to this particular commit.
+            verify_cached_registry(&request, &fetched.commit, cache_dir, fetch)?;
+        }
+        let commit = fetched.commit.to_string();
+        if let Some(previous) = previous(source)
+            && previous.commit.as_deref() == Some(commit.as_str())
+            && previous.checksum != fetched.checksum
+        {
+            return Err(LockError::Fetch(FetchError::ChecksumMismatch {
+                name: request.name,
+                source: source.clone(),
+                commit: Box::new(fetched.commit),
+                expected: previous.checksum.clone(),
+                actual: fetched.checksum,
+            }));
+        }
+        materialized.insert(source, (Some(commit), via, fetched.checksum));
+    }
+
+    let mut locked = Vec::with_capacity(solution.chosen.len());
+    for chosen in &solution.chosen {
+        let source = &chosen.source.id;
+        let (commit, via, checksum) = materialized
+            .remove(source)
+            .expect("selected tree was materialized");
+        let trusted = existing.get(source).filter(|pkg| pkg.checksum == checksum);
+        let version = match &chosen.candidate.v {
+            V::Tagged(version) => Some(version.clone()),
+            V::Fixed(_) => None,
+        };
+        let dependencies = chosen
+            .edges
+            .iter()
+            .map(|edge| (&edge.name, &edge.source.id))
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .map(|(name, source)| DepRef {
+                name: name.clone(),
+                source: source.clone(),
+            })
+            .collect();
+        locked.push(LockedPackage {
+            name: names[source].to_owned(),
+            version,
+            source: source.clone(),
+            via,
+            commit,
+            checksum,
+            dependencies,
+            without: without.remove(source).into_iter().flatten().collect(),
+            agents: Vec::new(),
+            approvals: trusted.map_or_else(Vec::new, |pkg| pkg.approvals.clone()),
+            agent_trust: trusted.map_or_else(BTreeMap::new, |pkg| pkg.agent_trust.clone()),
+        });
+    }
+    let mut agents = {
+        let packages = locked.iter().map(|pkg| (&pkg.source, pkg)).collect();
+        let roots = solution
+            .root_edges
+            .iter()
+            .map(|edge| (&edge.source.id, edge.agents.clone()));
+        requested_agents(&packages, roots)
+            .expect("the solution includes every dependency")
+            .into_iter()
+            .map(|(source, agents)| (source.clone(), agents.into_values().collect()))
+            .collect::<BTreeMap<_, _>>()
+    };
+    for pkg in &mut locked {
+        pkg.agents = agents
+            .remove(&pkg.source)
+            .expect("package is reachable from a root");
+    }
+    locked.sort_unstable_by(|a, b| a.source.cmp(&b.source));
+    Ok(Lock::new(locked))
+}
+
+pub(super) fn lock_names(solution: &Solution) -> Result<BTreeMap<&SourceId, &str>, LockError> {
+    let chosen: BTreeMap<_, _> = solution
+        .chosen
+        .iter()
+        .map(|pkg| (&pkg.source.id, pkg))
+        .collect();
+    let mut names = BTreeMap::new();
+    let mut sources = BTreeMap::new();
+    let mut level: Vec<_> = solution.root_edges.iter().collect();
+    while !level.is_empty() {
+        level.sort_unstable_by_key(|edge| (&edge.name, &edge.source.id));
+        let mut next = Vec::new();
+        for edge in level {
+            let source = &edge.source.id;
+            if names.contains_key(source) {
+                continue;
+            }
+            let name = edge.name.as_str();
+            if let Some(other) = sources.insert(name, source) {
+                return Err(LockError::Mismatch(
+                    Diagnostic::new(
+                        format!("two packages resolve to the name `{name}`"),
+                        ExitCode::Failure,
+                    )
+                    .cause(format!("{other} and {source} are different sources")),
+                ));
+            }
+            names.insert(source, name);
+            next.extend(&chosen[source].edges);
+        }
+        level = next;
+    }
+    Ok(names)
+}
+
+type Targets = BTreeMap<&'static str, Agent>;
+
+pub(super) fn requested_agents<'a>(
+    packages: &BTreeMap<&'a SourceId, &'a LockedPackage>,
+    roots: impl IntoIterator<Item = (&'a SourceId, Vec<Agent>)>,
+) -> Option<BTreeMap<&'a SourceId, Targets>> {
+    let mut agents = BTreeMap::<_, Targets>::new();
+    let mut pending: VecDeque<_> = roots
+        .into_iter()
+        .map(|(source, targets)| {
+            (
+                source,
+                targets
+                    .into_iter()
+                    .map(|agent| (agent.as_str(), agent))
+                    .collect::<Targets>(),
+            )
+        })
+        .collect();
+    // Visit even an empty target set once, then revisit only when new
+    // targets arrive. This also terminates when the graph contains cycles.
+    while let Some((source, inherited)) = pending.pop_front() {
+        let first_visit = !agents.contains_key(source);
+        let targets = agents.entry(source).or_default();
+        let count = targets.len();
+        targets.extend(inherited);
+        if first_visit || targets.len() != count {
+            for dep in &packages.get(source)?.dependencies {
+                pending.push_back((&dep.source, targets.clone()));
+            }
+        }
+    }
+    Some(agents)
+}
+
+fn fetch_request(
+    chosen: &Chosen,
+    name: &str,
+    previous: Option<&LockedPackage>,
+) -> Result<(FetchRequest, Option<String>), LockError> {
+    let source = &chosen.source;
+    let candidate = &chosen.candidate;
+    let commit = candidate
+        .commit
+        .as_str()
+        .parse::<Commit>()
+        .map_err(|error| named_fetch_error(name, error.into()))?;
+    let mut expected = previous
+        .filter(|pkg| pkg.commit.as_deref() == Some(commit.as_str()))
+        .map(|pkg| pkg.checksum.clone());
+    let mut via = None;
+    let mut fetch = source.fetch.clone();
+    let tag = match &candidate.origin {
+        Origin::Tag(tag) => Some(tag.as_str()),
+        Origin::Registry(state) => {
+            let key = source.registry.as_ref().filter(|key| key.name == name);
+            let record = &state.record;
+            let Some(key) = key.filter(|_| source.id == record.source) else {
+                return Err(LockError::Mismatch(
+                    Diagnostic::new(
+                        format!("the registry record does not match `{name}`"),
+                        ExitCode::Failure,
+                    )
+                    .cause(format!(
+                        "resolved source {} and registry source {}",
+                        source.id, record.source
+                    )),
+                ));
+            };
+            expected = Some(record.checksum.clone());
+            via = Some(format!("registry:{key}"));
+            let repo = source.id.repo();
+            let url = repo.as_str().strip_prefix("git+").unwrap_or(repo.as_str());
+            fetch =
+                Some(FetchUrl::parse(url).map_err(|error| named_fetch_error(name, error.into()))?);
+            Some(record.tag.as_str())
+        }
+        Origin::Default | Origin::Pin => None,
+    };
+    let commit = if let Some(tag) = tag {
+        commit
+            .with_ref_hint(&format!("refs/tags/{tag}"))
+            .map_err(|error| named_fetch_error(name, error.into()))?
+    } else {
+        commit
+    };
+    let fetch = fetch.ok_or_else(|| {
+        LockError::Mismatch(Diagnostic::new(
+            format!("no Git transport for `{name}`"),
+            ExitCode::Failure,
+        ))
+    })?;
+    Ok((
+        FetchRequest {
+            name: name.to_owned(),
+            identity: source.id.repo(),
+            fetch,
+            subdir: source.id.subdir().map(str::to_owned),
+            target: Target::Commit(commit),
+            expected,
+        },
+        via,
+    ))
+}
+
+fn verify_cached_registry(
+    request: &FetchRequest,
+    commit: &Commit,
+    cache_dir: &Path,
+    fetch: &FetchOptions,
+) -> Result<(), LockError> {
+    let Target::Commit(target) = &request.target else {
+        unreachable!("lock requests are commit-pinned")
+    };
+    let repo = CacheRepo::new(cache_dir, &request.identity, fetch.git.clone())
+        .with_lock_timeout(fetch.lock_timeout);
+    let error = |error| named_fetch_error(&request.name, error);
+    repo.ensure_commit(&request.fetch, target)
+        .map_err(|err| error(err.into()))?;
+    let entries = read_entries(&repo, commit, request.subdir.as_deref(), &fetch.limits)
+        .map_err(|err| error(err.into()))?;
+    let actual = checksum(Domain::Tree, &entries).map_err(|err| error(err.into()))?;
+    let expected = request.expected.as_ref().expect("registry checksum");
+    if &actual != expected {
+        return Err(LockError::Fetch(FetchError::ChecksumMismatch {
+            name: request.name.clone(),
+            source: request.identity.clone(),
+            commit: Box::new(commit.clone()),
+            expected: expected.clone(),
+            actual,
+        }));
+    }
+    Ok(())
+}
+
+fn named_fetch_error(name: &str, error: FetchError) -> LockError {
+    match error {
+        FetchError::ChecksumMismatch { .. } | FetchError::Internal { .. } => {
+            LockError::Fetch(error)
+        }
+        // Fetch I/O and store diagnostics lack the input package's name.
+        _ => {
+            let mut diagnostic = Diagnostic::from(error);
+            let headline = std::mem::replace(
+                &mut diagnostic.headline,
+                format!("could not fetch `{name}`"),
+            );
+            diagnostic.causes.insert(0, headline);
+            LockError::Mismatch(diagnostic)
+        }
+    }
+}
+
+fn path_source(source: &SourceId) -> Option<&str> {
+    source.as_str().strip_prefix("path+")
+}
+
+fn path_checksum(base: &Path, relative: &str, name: &str) -> Result<Checksum, LockError> {
+    let directory = package_directory(base, relative)
+        .map_err(|message| LockError::Root(path_package_diagnostic(relative, &message)))?;
+    let limits = Limits::default();
+    let entries = path_entries(&directory, limits)
+        .map_err(|diagnostic| path_policy_error(name, diagnostic))?;
+    hash_path_entries(name, &entries, limits)
+}
+
+pub(super) fn hash_path_entries(
+    name: &str,
+    entries: &[Entry],
+    limits: Limits,
+) -> Result<Checksum, LockError> {
+    check_entries(entries, NamePolicy::Host, limits)
+        .map_err(|err| path_policy_error(name, err.into()))?;
+    checksum(Domain::Tree, entries)
+        .map_err(|err| path_policy_error(name, Diagnostic::new(err.to_string(), ExitCode::Failure)))
+}
+
+fn path_policy_error(name: &str, mut diagnostic: Diagnostic) -> LockError {
+    let headline = std::mem::replace(
+        &mut diagnostic.headline,
+        format!("cannot read path package `{name}`"),
+    );
+    diagnostic.causes.insert(0, headline);
+    LockError::Root(diagnostic)
+}
+
+fn path_entries(directory: &Path, limits: Limits) -> Result<Vec<Entry>, Diagnostic> {
+    let io_error = |err: std::io::Error| Diagnostic::new(err.to_string(), ExitCode::Failure);
+    let mut directories: Vec<(String, ReadDir)> =
+        vec![(String::new(), fs::read_dir(directory).map_err(io_error)?)];
+    let mut entries = Vec::new();
+    let mut total = 0;
+    while let Some((prefix, children)) = directories.last_mut() {
+        let Some(child) = children.next() else {
+            directories.pop();
+            continue;
+        };
+        let child = child.map_err(io_error)?;
+        let name = child.file_name().into_string().map_err(|name| {
+            Diagnostic::new(format!("non-UTF-8 name {name:?}"), ExitCode::Failure)
+        })?;
+        if name == ".git" || (prefix.is_empty() && name == "ks.lock") {
+            continue;
+        }
+        let path = format!("{prefix}{name}");
+        let kind = child.file_type().map_err(io_error)?;
+        if kind.is_dir() {
+            directories.push((
+                format!("{path}/"),
+                fs::read_dir(child.path()).map_err(io_error)?,
+            ));
+            continue;
+        }
+        if entries.len() == limits.max_entries {
+            return Err(Diagnostic::new(
+                format!(
+                    "package exceeds the limit of {} entries",
+                    limits.max_entries
+                ),
+                ExitCode::Failure,
+            )
+            .cause(format!("encountered another entry at {path}"))
+            .help("reduce the package entry count"));
+        }
+        let (kind, bytes) = if kind.is_symlink() {
+            let target = fs::read_link(child.path()).map_err(io_error)?;
+            (
+                EntryKind::Symlink,
+                target.as_os_str().as_encoded_bytes().to_vec(),
+            )
+        } else if kind.is_file() {
+            let metadata = child.metadata().map_err(io_error)?;
+            check_path_size(&path, metadata.len(), total, limits)?;
+            let max = limits.max_file_bytes.min(limits.max_total_bytes - total);
+            let mut bytes = Vec::new();
+            File::open(child.path())
+                .map_err(io_error)?
+                .take(max as u64 + 1)
+                .read_to_end(&mut bytes)
+                .map_err(io_error)?;
+            #[cfg(unix)]
+            let kind = {
+                use std::os::unix::fs::PermissionsExt;
+                if metadata.permissions().mode() & 0o100 == 0 {
+                    EntryKind::File
+                } else {
+                    EntryKind::Executable
+                }
+            };
+            #[cfg(not(unix))]
+            let kind = EntryKind::File;
+            (kind, bytes)
+        } else {
+            return Err(Diagnostic::new(
+                format!("unsupported file type at {path:?}"),
+                ExitCode::Failure,
+            ));
+        };
+        check_path_size(&path, bytes.len() as u64, total, limits)?;
+        total += bytes.len();
+        entries.push(Entry { path, kind, bytes });
+    }
+    Ok(entries)
+}
+
+fn check_path_size(path: &str, size: u64, total: usize, limits: Limits) -> Result<(), Diagnostic> {
+    if size > limits.max_file_bytes as u64 {
+        return Err(Diagnostic::new(
+            format!(
+                "package entry {path} exceeds the size limit of {} bytes",
+                limits.max_file_bytes
+            ),
+            ExitCode::Failure,
+        )
+        .cause(format!("the entry is {size} bytes"))
+        .help("reduce the file or symlink target size"));
+    }
+    if size > (limits.max_total_bytes - total) as u64 {
+        return Err(Diagnostic::new(
+            format!(
+                "package exceeds the total size limit of {} bytes at {path}",
+                limits.max_total_bytes
+            ),
+            ExitCode::Failure,
+        )
+        .cause(format!(
+            "the package already uses {total} bytes and this entry adds {size} bytes"
+        ))
+        .help("reduce the package size"));
+    }
+    Ok(())
+}

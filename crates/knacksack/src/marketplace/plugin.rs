@@ -28,6 +28,7 @@ struct ResolvedSource {
     repo: SourceId,
     subdir: Option<String>,
     fetch: FetchUrl,
+    is_local: bool,
     pin: Pin,
     ref_hint: Option<String>,
 }
@@ -49,6 +50,7 @@ impl RawPlugin {
                 repo: source.repo,
                 subdir: source.subdir,
                 fetch: source.fetch,
+                is_local: source.is_local,
                 pin: source.pin,
                 ref_hint: source.ref_hint,
                 declared_dependencies: self.dependencies,
@@ -237,6 +239,7 @@ fn relative_source(
         repo: identity.clone(),
         subdir,
         fetch: fetch.clone(),
+        is_local: true,
         pin: Pin::Rev(commit.clone()),
         ref_hint: None,
     })
@@ -288,6 +291,7 @@ fn remote_source(
         repo,
         subdir,
         fetch,
+        is_local: false,
         pin,
         ref_hint,
     })

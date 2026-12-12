@@ -1,0 +1,15 @@
+error: no version of your dependencies satisfies the requirements
+  cause: your requirements need `shared rev abc1234` and `shared branch main` at the same time
+  cause: `rev abc1234` and `branch main` select different commits of example.org/shared
+  cause: We can conclude that your requirements are unsatisfiable.
+  help: run `ks lock` after changing a requirement
+
+---
+error: no version of your dependencies satisfies the requirements
+  cause: your requirements need `shared rev abc1234` and
+         `shared branch main` at the same time
+  cause: `rev abc1234` and `branch main` select different
+         commits of example.org/shared
+  cause: We can conclude that your requirements are
+         unsatisfiable.
+  help: run `ks lock` after changing a requirement

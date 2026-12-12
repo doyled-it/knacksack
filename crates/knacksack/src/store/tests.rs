@@ -222,19 +222,14 @@ fn extract_reports_collisions_using_package_paths() {
 #[test]
 fn extract_reports_native_unicode_normalization_collisions() {
     let scratch = tempfile::tempdir().unwrap();
-    let store = Store::open(scratch.path()).unwrap();
     let entries = [file("caf\u{e9}", b"a"), file("cafe\u{301}", b"b")];
-    check_entries(&entries, NamePolicy::Host, Limits::default()).unwrap();
-    let expected = checksum(Domain::Tree, &entries).unwrap();
     fs::write(scratch.path().join(&entries[0].path), b"").unwrap();
     if !scratch.path().join(&entries[1].path).is_file() {
         return;
     }
-    let error = store
-        .add_tree(&entries, &expected, NamePolicy::Host, Limits::default())
-        .unwrap_err();
+    let target = tempfile::tempdir().unwrap();
+    let error = super::extract::extract(&entries, target.path()).unwrap_err();
     assert!(Diagnostic::from(error).headline.contains(&entries[1].path));
-    assert!(!store.contains(&expected));
 }
 
 #[cfg(unix)]
@@ -336,7 +331,7 @@ fn rejects_unicode_case_collisions_and_directory_aliases() {
         let error = check_entries(&entries, NamePolicy::Host, Limits::default()).unwrap_err();
         assert_eq!(
             Diagnostic::from(error).headline,
-            format!("package paths {first} and {second} collide by case")
+            format!("package paths {first} and {second} collide by case or Unicode form")
         );
     }
     let scratch = tempfile::tempdir().unwrap();
@@ -350,6 +345,80 @@ fn rejects_unicode_case_collisions_and_directory_aliases() {
             .is_err()
     );
     assert!(!cache.exists());
+}
+
+#[test]
+fn rejects_canonical_unicode_collisions_with_original_spellings() {
+    for (one, two, first, second) in [
+        (
+            "docs/café.md",
+            "docs/cafe\u{301}.md",
+            "docs/café.md",
+            "docs/cafe\u{301}.md",
+        ),
+        (
+            "docs/가/a.md",
+            "docs/\u{1100}\u{1161}/b.md",
+            "docs/가",
+            "docs/\u{1100}\u{1161}",
+        ),
+        // A capital J with a combining caron composes only after lowercasing.
+        ("J\u{30c}.md", "ǰ.md", "J\u{30c}.md", "ǰ.md"),
+    ] {
+        let entries = [file(one, b"a"), file(two, b"b")];
+        let error = check_entries(&entries, NamePolicy::Host, Limits::default()).unwrap_err();
+        let diagnostic = Diagnostic::from(error);
+        assert_eq!(
+            diagnostic.headline,
+            format!("package paths {first} and {second} collide by case or Unicode form")
+        );
+        assert_eq!(
+            diagnostic.causes,
+            ["the names differ only by case or Unicode form"]
+        );
+    }
+}
+
+#[test]
+fn all_greek_sigma_spellings_collide() {
+    for (one, two) in [("Σ", "σ"), ("Σ", "ς"), ("σ", "ς"), ("ΟΣ", "οσ")] {
+        let entries = [file(one, b"a"), file(two, b"b")];
+        let error = check_entries(&entries, NamePolicy::Host, Limits::default()).unwrap_err();
+        assert_eq!(
+            Diagnostic::from(error).headline,
+            format!("package paths {one} and {two} collide by case or Unicode form")
+        );
+    }
+}
+
+#[test]
+fn sharp_s_uses_unicode_lowercase() {
+    // Unicode lowercase maps capital sharp s to small sharp s.
+    assert_eq!("ẞ".to_lowercase(), "ß");
+    let distinct = [file("ẞ", b"a"), file("ss", b"b")];
+    check_entries(&distinct, NamePolicy::Host, Limits::default()).unwrap();
+    let colliding = [file("ẞ", b"a"), file("ß", b"b")];
+    check_entries(&colliding, NamePolicy::Host, Limits::default()).unwrap_err();
+}
+
+#[test]
+fn dotted_capital_i_uses_unicode_lowercase() {
+    // Unicode lowercase retains the dot as a separate combining mark.
+    assert_eq!("İ".to_lowercase(), "i\u{307}");
+    let distinct = [file("İ", b"a"), file("i", b"b")];
+    check_entries(&distinct, NamePolicy::Host, Limits::default()).unwrap();
+    let colliding = [file("İ", b"a"), file("i\u{307}", b"b")];
+    check_entries(&colliding, NamePolicy::Host, Limits::default()).unwrap_err();
+}
+
+#[test]
+fn accepts_distinct_ascii_and_nfc_paths() {
+    let entries = [
+        file("docs/café.md", b"a"),
+        file("docs/cafe.md", b"b"),
+        file("docs/guide.md", b"c"),
+    ];
+    check_entries(&entries, NamePolicy::Host, Limits::default()).unwrap();
 }
 
 #[test]

@@ -1,0 +1,15 @@
+error: no version of your dependencies satisfies the requirements
+  cause: your requirements need `shared branch main` and `shared ^1` at the same time
+  cause: We can conclude that your requirements are unsatisfiable.
+  help: the `branch main` pin for `shared` selects `2.0.0`, which conflicts with requirement `^1`
+  help: run `ks lock` after changing a requirement
+
+---
+error: no version of your dependencies satisfies the requirements
+  cause: your requirements need `shared branch main` and
+         `shared ^1` at the same time
+  cause: We can conclude that your requirements are
+         unsatisfiable.
+  help: the `branch main` pin for `shared` selects `2.0.0`,
+        which conflicts with requirement `^1`
+  help: run `ks lock` after changing a requirement

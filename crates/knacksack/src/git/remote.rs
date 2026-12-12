@@ -63,4 +63,111 @@ impl FetchUrl {
             Self::Local(_) => true,
         }
     }
+
+    pub(crate) fn ls_remote_command(&self) -> Option<String> {
+        match self {
+            Self::Remote(remote) => Some(ls_remote_command(&remote.0, false)),
+            #[cfg(test)]
+            Self::Local(_) => None,
+        }
+    }
+}
+
+pub(super) fn ls_remote_command(url: &str, local: bool) -> String {
+    let url = if local {
+        url.to_owned()
+    } else {
+        retry_argument(url)
+    };
+    let argument = if !url.starts_with('-')
+        && url
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b":/@._-+=".contains(&b))
+    {
+        url
+    } else if cfg!(windows) {
+        format!(r#""{}""#, url.replace('"', r#"\""#))
+    } else {
+        format!("'{}'", url.replace('\'', "'\\''"))
+    };
+    format!("git ls-remote {argument}")
+}
+
+fn retry_argument(url: &str) -> String {
+    let url = url.split(['?', '#']).next().unwrap_or_default();
+    if let Some((scheme, rest)) = url.split_once("://")
+        && let Some((authority, path)) = rest.split_once('/')
+        && let Some((userinfo, host)) = authority.rsplit_once('@')
+    {
+        let user = if scheme.eq_ignore_ascii_case("ssh") {
+            userinfo.split(':').next().unwrap_or_default()
+        } else {
+            "<redacted>"
+        };
+        format!("{scheme}://{user}@{host}/{path}")
+    } else {
+        url.to_owned()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn retry_command_preserves_transport_and_redacts_userinfo() {
+        for (transport, public) in [
+            (
+                "https://example.org/project.git",
+                "https://example.org/project.git",
+            ),
+            (
+                "ssh://example.org:2222/project.git",
+                "ssh://example.org:2222/project.git",
+            ),
+            (
+                "https://user:secret@example.org/project.git",
+                "https://<redacted>@example.org/project.git",
+            ),
+            (
+                "https://token@example.org/project.git",
+                "https://<redacted>@example.org/project.git",
+            ),
+            (
+                "ssh://git:secret@github.com:2222/org/repo.git",
+                "ssh://git@github.com:2222/org/repo.git",
+            ),
+            ("git@github.com:org/repo.git", "git@github.com:org/repo.git"),
+            (
+                "git@example.org:2222/project.git",
+                "git@example.org:2222/project.git",
+            ),
+            ("git@[::1]:org/repo.git", "git@[::1]:org/repo.git"),
+        ] {
+            let fetch = FetchUrl::parse(transport).unwrap();
+            assert_eq!(
+                fetch.ls_remote_command().unwrap(),
+                if public.contains(['<', '[']) {
+                    if cfg!(windows) {
+                        format!(r#"git ls-remote "{public}""#)
+                    } else {
+                        format!("git ls-remote '{public}'")
+                    }
+                } else {
+                    format!("git ls-remote {public}")
+                }
+            );
+        }
+    }
+
+    #[test]
+    fn retry_command_omits_query_and_fragment() {
+        assert_eq!(
+            ls_remote_command(
+                "ssh://git:secret@github.com:2222/org/repo.git?token=secret#private",
+                false,
+            ),
+            "git ls-remote ssh://git@github.com:2222/org/repo.git"
+        );
+    }
 }

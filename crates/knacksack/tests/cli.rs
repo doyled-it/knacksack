@@ -39,7 +39,6 @@ fn every_command_reaches_its_stub_in_both_binaries() {
         (&["add", "example", "another"], "add"),
         (&["remove", "example", "another"], "remove"),
         (&["sync"], "sync"),
-        (&["lock"], "lock"),
         (&["update"], "update"),
         (&["update", "example"], "update"),
         (&["outdated"], "outdated"),
@@ -60,6 +59,7 @@ fn every_command_reaches_its_stub_in_both_binaries() {
         .iter()
         .map(|&(_, path)| path)
         .chain([
+            "lock",
             "marketplace build",
             "new",
             "check",
@@ -98,7 +98,7 @@ fn self_update_help_describes_check_in_both_binaries() {
 
 #[test]
 fn help_and_version_are_available_at_each_command_level() {
-    for path in [&[][..], &["add"], &["marketplace", "build"]] {
+    for path in [&[][..], &["add"], &["lock"], &["marketplace", "build"]] {
         for mut binary in binaries() {
             binary
                 .args(path)

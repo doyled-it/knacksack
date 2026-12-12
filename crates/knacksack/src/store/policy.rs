@@ -4,6 +4,8 @@ mod symlink;
 
 use std::collections::HashMap;
 
+use unicode_normalization::UnicodeNormalization;
+
 use crate::checksum::{ChecksumError, Entry, EntryKind};
 
 use super::StoreError;
@@ -15,6 +17,8 @@ pub(super) use symlink::check_disk_symlinks;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum NamePolicy {
     /// Apply Windows filename rules only on Windows.
+    /// On every platform, collision checks normalize to NFC, lowercase using
+    /// Unicode rules, map final sigma to small sigma, and normalize to NFC again.
     Host,
     /// Apply Windows filename rules on every platform.
     Strict,
@@ -66,14 +70,21 @@ pub fn check_entries(
             return Err(invalid_path(path, "duplicate path"));
         }
         for prefix in prefixes(path).chain(std::iter::once(path)) {
-            let key = prefix.to_lowercase();
+            let lowercase = prefix.nfc().collect::<String>().to_lowercase();
+            let key = lowercase
+                .chars()
+                .map(|ch| if ch == 'ς' { 'σ' } else { ch })
+                .nfc()
+                .collect::<String>();
             match folded.entry(key) {
                 std::collections::hash_map::Entry::Occupied(occupied) => {
                     let original = *occupied.get();
                     if prefix != original {
                         return Err(StoreError::new(
-                            format!("package paths {original} and {prefix} collide by case"),
-                            "the names differ only by case",
+                            format!(
+                                "package paths {original} and {prefix} collide by case or Unicode form"
+                            ),
+                            "the names differ only by case or Unicode form",
                             "ask the package author to rename one path and publish a corrected version",
                         ));
                     }

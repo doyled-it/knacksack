@@ -1,0 +1,7 @@
+warning: `shared 1.4.0` was skipped: manifest unreadable; using 1.2.0
+  help: fix the package manifest at https://example.org/shared (commit 0000000)
+
+---
+warning: `shared 1.4.0` was skipped: manifest unreadable; using 1.2.0
+  help: fix the package manifest at
+        https://example.org/shared (commit 0000000)

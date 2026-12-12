@@ -242,7 +242,8 @@ namespace KnacksackInstall {
             Add-Type -AssemblyName System.IO.Compression.FileSystem
             $zip = [IO.Compression.ZipFile]::OpenRead($archive)
             try {
-                $allowed = "$package/", "$package/ks.exe", "$package/knacksack.exe", "$package/LICENSE", "$package/README.md"
+                $allowed = "$package/", "$package/ks.exe", "$package/knacksack.exe", "$package/LICENSE",
+                    "$package/README.md", "$package/THIRD-PARTY-NOTICES.md"
                 $seen = @()
                 foreach ($entry in $zip.Entries) {
                     $name = $entry.FullName.Replace('\', '/')

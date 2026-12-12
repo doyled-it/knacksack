@@ -1,0 +1,25 @@
+error: no version of your dependencies satisfies the requirements
+  cause: your requirements need `shared` (example.org/one/shared)
+  cause: your requirements need `shared` (example.org/two/shared)
+  cause: your requirements have conflicting constraints for `shared` from example.org/one/shared or
+         example.org/two/shared
+  cause: We can conclude that your requirements are unsatisfiable.
+  help: change the dependent that asks for the other source for `shared` or require the same source
+        from both; there is no override table
+  help: run `ks lock` after changing a requirement
+
+---
+error: no version of your dependencies satisfies the requirements
+  cause: your requirements need `shared`
+         (example.org/one/shared)
+  cause: your requirements need `shared`
+         (example.org/two/shared)
+  cause: your requirements have conflicting constraints for
+         `shared` from example.org/one/shared or
+         example.org/two/shared
+  cause: We can conclude that your requirements are
+         unsatisfiable.
+  help: change the dependent that asks for the other source
+        for `shared` or require the same source from both;
+        there is no override table
+  help: run `ks lock` after changing a requirement

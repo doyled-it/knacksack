@@ -4,6 +4,9 @@ mod edit;
 mod schema;
 mod validate;
 
+#[cfg(test)]
+mod tests;
+
 pub use knacksack_index::Agent;
 
 pub use edit::{EditError, ManifestDoc};

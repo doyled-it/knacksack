@@ -1,0 +1,13 @@
+error: no version of your dependencies satisfies the requirements
+  cause: the branch `missing` of git+https://example.org/shared could not be resolved: unknown pin
+  cause: We can conclude that your requirements are unsatisfiable.
+  help: run `ks lock` after changing a requirement
+
+---
+error: no version of your dependencies satisfies the requirements
+  cause: the branch `missing` of
+         git+https://example.org/shared could not be
+         resolved: unknown pin
+  cause: We can conclude that your requirements are
+         unsatisfiable.
+  help: run `ks lock` after changing a requirement

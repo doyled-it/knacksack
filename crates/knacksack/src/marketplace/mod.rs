@@ -69,6 +69,9 @@ pub struct MarketplacePlugin {
     /// Normalized path inside the repository, if the package is below the root.
     pub subdir: Option<String>,
     pub fetch: FetchUrl,
+    /// A relative source is read from the listing's commit by marketplace callers.
+    /// Its implicit revision does not constrain dependency resolution.
+    pub is_local: bool,
     pub pin: Pin,
     /// The original ref when the declaration supplies both a SHA and a ref.
     /// A resolver can use it to locate the commit pinned by the SHA.
