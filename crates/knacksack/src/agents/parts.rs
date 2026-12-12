@@ -15,7 +15,9 @@ use crate::manifest::normalize_plugin_path;
 use crate::output::diagnostic::Diagnostic;
 
 const MAX_JSON_BYTES: u64 = 1024 * 1024;
+/// Manifest paths, ordered Claude Code then Codex.
 pub(super) const MANIFESTS: [&str; 2] = [".claude-plugin/plugin.json", ".codex-plugin/plugin.json"];
+/// Default MCP configuration paths.
 pub(super) const MCP_FILES: [&str; 2] = [".mcp.json", ".codex-mcp.json"];
 const DEFAULT_HOOKS: &str = "hooks/hooks.json";
 
@@ -70,17 +72,22 @@ pub fn hook_commands(dir: &Path) -> Result<Vec<(PartId, String)>, PartsError> {
     collect_hooks(&view, &view.manifests()?)
 }
 
+/// JSON object as read from a component file.
 pub(super) type JsonObject = Map<String, Value>;
 type Manifests = Vec<(&'static str, JsonObject)>;
 
 /// A plugin tree with staged file removals and JSON edits applied in memory.
 pub(super) struct View<'a> {
+    /// Root of the source tree.
     pub(super) root: &'a Path,
+    /// Files and directories masked from the source tree.
     pub(super) removed: BTreeSet<PathBuf>,
+    /// Updated JSON objects, keyed by source-relative path.
     pub(super) json: BTreeMap<PathBuf, JsonObject>,
 }
 
 impl<'a> View<'a> {
+    /// Read the original tree without any edits.
     pub(super) fn new(root: &'a Path) -> Self {
         Self {
             root,
@@ -89,6 +96,7 @@ impl<'a> View<'a> {
         }
     }
 
+    /// Read parts from the current view.
     pub(super) fn parse(&self) -> Result<Parts, PartsError> {
         let manifests = self.manifests()?;
         Ok(Parts {
@@ -103,6 +111,7 @@ impl<'a> View<'a> {
         })
     }
 
+    /// Read manifests that are visible in the view.
     pub(super) fn manifests(&self) -> Result<Manifests, PartsError> {
         let dir = self.root;
         let meta = dir
@@ -121,6 +130,7 @@ impl<'a> View<'a> {
         Ok(manifests)
     }
 
+    /// Read metadata only for paths that remain visible.
     pub(super) fn metadata(&self, relative: &Path) -> Result<Option<Metadata>, PartsError> {
         if relative.ancestors().any(|path| self.removed.contains(path)) {
             return Ok(None);
@@ -324,6 +334,7 @@ fn add_mcp(
     Ok(())
 }
 
+/// Check the shared MCP identifier syntax.
 pub(super) fn valid_server_name(name: &str) -> bool {
     (1..=128).contains(&name.len())
         && name
@@ -331,11 +342,13 @@ pub(super) fn valid_server_name(name: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || b"._-".contains(&byte))
 }
 
+/// Validate and normalize a manifest-relative component path.
 pub(super) fn component_path(manifest: &Path, relative: &str) -> Result<String, PartsError> {
     normalize_plugin_path(relative).map_err(|_| PartsError::new(manifest, format!("invalid component path {relative:?}; expected a relative file path inside the plugin")))
 }
 
 impl View<'_> {
+    /// Read an edited or unchanged JSON component if it is visible.
     pub(super) fn read_json(&self, relative: &str) -> Result<Option<JsonObject>, PartsError> {
         let path = self.root.join(relative);
         let Some(meta) = self.metadata(Path::new(relative))? else {
@@ -364,6 +377,7 @@ impl View<'_> {
             .map_err(|error| PartsError::new(path, error))
     }
 
+    /// Enumerate visible components in a conventional directory.
     pub(super) fn component_names(
         &self,
         subdir: &str,
@@ -427,6 +441,7 @@ fn component_metadata(dir: &Path, relative: &Path) -> Result<Option<Metadata>, P
     Ok(result)
 }
 
+/// Identify symlinks and Windows reparse points.
 pub(super) fn is_link(meta: &Metadata) -> bool {
     #[cfg(windows)]
     {

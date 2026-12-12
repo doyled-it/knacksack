@@ -387,10 +387,23 @@ fn sweeps_old_stages_and_leaves_recent_stages_alone() {
     let fresh = parent.path().join(".ks-plugin-fresh");
     fs::create_dir(&old).unwrap();
     fs::create_dir(&fresh).unwrap();
-    File::open(&old)
-        .unwrap()
-        .set_modified(SystemTime::now() - std::time::Duration::from_secs(3601))
+    #[cfg(unix)]
+    let old_stage = File::open(&old).unwrap();
+    #[cfg(windows)]
+    let old_stage = {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_WRITE_ATTRIBUTES: u32 = 0x100;
+        const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+        OpenOptions::new()
+            .access_mode(FILE_WRITE_ATTRIBUTES)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+            .open(&old)
+            .unwrap()
+    };
+    old_stage
+        .set_modified(SystemTime::now() - Duration::from_secs(3605))
         .unwrap();
+    drop(old_stage);
     build_plugin(&spec(tree.path()), &parent.path().join("plugin")).unwrap();
     assert!(!old.exists());
     assert!(fresh.exists());

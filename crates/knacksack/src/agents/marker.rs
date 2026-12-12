@@ -342,7 +342,7 @@ impl Owner {
         if self.ks_version != KS_VERSION || self.generator_version != GENERATOR_VERSION {
             return Current::No("marketplace generator changed".into());
         }
-        let found: BTreeMap<_, _> = self
+        let mut found: BTreeMap<_, _> = self
             .packages
             .iter()
             .map(|package| (&package.name, &package.fingerprint))
@@ -351,7 +351,7 @@ impl Owner {
             return Current::No("package set changed".into());
         }
         for package in &desired.packages {
-            let Some(&previous) = found.get(&package.name) else {
+            let Some(previous) = found.remove(&package.name) else {
                 return Current::No(format!(
                     "package {:?} is missing from the marker",
                     package.name
@@ -731,6 +731,27 @@ mod review_tests {
             path: vec!["plugins".into()],
             value: "true".into(),
         });
+        assert!(matches!(
+            owner.is_current(&desired, &identity),
+            Current::No(_)
+        ));
+    }
+
+    #[test]
+    fn duplicate_desired_names_cannot_hide_a_removed_package() {
+        let scope = ScopeId::global();
+        let identity = OwnerIdentity::new(Agent::Codex, &scope);
+        let mut owner = Owner::new(Agent::Codex, &scope);
+        let one = package("one");
+        let two = package("two");
+        for package in [&one, &two] {
+            owner
+                .packages
+                .push(OwnedPackage::from_desired(&scope, package, KS_VERSION).unwrap());
+        }
+        let desired = Desired {
+            packages: vec![one.clone(), one],
+        };
         assert!(matches!(
             owner.is_current(&desired, &identity),
             Current::No(_)

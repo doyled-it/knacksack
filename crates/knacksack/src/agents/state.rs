@@ -117,17 +117,19 @@ pub fn scopes(state: &Path, agent: Agent) -> Result<Vec<ScopeId>, AdapterError> 
             continue;
         }
         let directory = entry.path();
-        let mut has_state = false;
-        for child in
-            fs::read_dir(&directory).map_err(|error| AdapterError::io(&directory, error))?
+        let mut children =
+            fs::read_dir(&directory).map_err(|error| AdapterError::io(&directory, error))?;
+        if let Some(first) = children
+            .next()
+            .transpose()
+            .map_err(|error| AdapterError::io(&directory, error))?
+            && first.file_name() == "scope.lock"
+            && children
+                .next()
+                .transpose()
+                .map_err(|error| AdapterError::io(&directory, error))?
+                .is_none()
         {
-            let child = child.map_err(|error| AdapterError::io(&directory, error))?;
-            if child.file_name() != "scope.lock" {
-                has_state = true;
-                break;
-            }
-        }
-        if !has_state {
             continue;
         }
 
@@ -210,11 +212,18 @@ pub fn atomic_write(path: &Path, bytes: &[u8]) -> io::Result<()> {
         Err(error) if error.kind() == io::ErrorKind::NotFound => None,
         Err(error) => return Err(error),
     };
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
     let (mut file, temporary) = loop {
         let sequence = NEXT_FILE.fetch_add(1, Ordering::Relaxed);
         let temporary =
             path.with_file_name(format!(".ks-state-{}-{sequence}.tmp", std::process::id()));
-        match File::create_new(&temporary) {
+        match options.open(&temporary) {
             Ok(file) => break (file, temporary),
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
             Err(error) => return Err(error),
@@ -366,6 +375,18 @@ mod review_tests {
             scopes(dir.path(), Agent::Codex).unwrap(),
             [ScopeId::global()]
         );
+    }
+
+    #[test]
+    fn reports_empty_scopes_as_orphans_or_global() {
+        let dir = tempfile::tempdir().unwrap();
+        let global = scope_dir(dir.path(), Agent::Claude, &ScopeId::global());
+        fs::create_dir_all(&global).unwrap();
+        fs::create_dir(global.with_file_name("p-12345678")).unwrap();
+        let found = scopes(dir.path(), Agent::Claude).unwrap();
+        assert_eq!(found.len(), 2);
+        assert_eq!(found[0], ScopeId::global());
+        assert!(found[1].is_orphan());
     }
 
     #[cfg(target_os = "linux")]
