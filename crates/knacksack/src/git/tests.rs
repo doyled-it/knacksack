@@ -98,7 +98,7 @@ fn timeout_kills_git() {
         .with_executable(shim)
         .with_timeout(Duration::from_millis(100));
     let started = Instant::now();
-    assert!(matches!(git.check_version(), Err(GitError::Timeout)));
+    assert!(matches!(git.check_version(), Err(GitError::Timeout { .. })));
     assert!(started.elapsed() < Duration::from_secs(5));
 }
 
@@ -315,7 +315,7 @@ fn reader_rejects_non_utf8_path() {
     repo.ensure_commit(&url, &sha).unwrap();
     assert!(matches!(
         read_entries(&repo, &sha, None, &Limits::default()),
-        Err(ReadError::NonUtf8Path)
+        Err(ReadError::NonUtf8Path(_))
     ));
 }
 
@@ -339,5 +339,82 @@ fn reader_matches_checksum_from_checkout() {
     assert_eq!(
         checksum(Domain::Tree, &entries).unwrap(),
         checksum(Domain::Tree, &checkout).unwrap()
+    );
+}
+
+#[cfg(unix)]
+fn shim(root: &std::path::Path, script: &str) -> Git {
+    use std::os::unix::fs::PermissionsExt;
+
+    let exe = root.join("git-shim");
+    std::fs::write(&exe, format!("#!/bin/sh\n{script}\n")).unwrap();
+    std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o700)).unwrap();
+    Git::default()
+        .with_env(GitEnv::isolated(root, root.join("empty-config")))
+        .with_executable(exe)
+}
+
+#[cfg(unix)]
+#[test]
+fn git_process_scrubs_poisoned_environment_and_keeps_transport_settings() {
+    let fixture = Fixture::new();
+    let sha = fixture.commit_files(&[("f", b"data", false)]);
+    fixture.publish();
+    let tmp = tempfile::tempdir().unwrap();
+    let poisoned = [
+        "GIT_DIR",
+        "GIT_WORK_TREE",
+        "GIT_INDEX_FILE",
+        "GIT_OBJECT_DIRECTORY",
+        "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+        "GIT_COMMON_DIR",
+        "GIT_NAMESPACE",
+        "GIT_SHALLOW_FILE",
+        "GIT_CONFIG_COUNT",
+        "GIT_CONFIG_KEY_42",
+        "GIT_CONFIG_VALUE_42",
+        "GIT_CONFIG_PARAMETERS",
+        "GIT_EXEC_PATH",
+        "GIT_EXTERNAL_DIFF",
+        "GIT_DIFF_OPTS",
+        "GIT_PAGER",
+        "GIT_EDITOR",
+        "GIT_SEQUENCE_EDITOR",
+    ];
+    let mut env = GitEnv::isolated(tmp.path(), tmp.path().join("config"));
+    let mut script = String::new();
+    for key in poisoned {
+        env = env.with_child_var(key, "poison");
+        script.push_str(&format!("[ -z \"${{{key}+set}}\" ] || exit 21\n"));
+    }
+    for key in [
+        "GIT_SSH_COMMAND",
+        "GIT_SSL_CAINFO",
+        "GIT_CURL_VERBOSE",
+        "GIT_HTTP_USER_AGENT",
+        "HTTPS_PROXY",
+    ] {
+        env = env.with_child_var(key, "kept");
+        script.push_str(&format!("[ \"${{{key}}}\" = kept ] || exit 22\n"));
+    }
+    script.push_str(
+        r#"
+case "$*" in
+    *ls-remote*|*--version*)
+        [ "$GIT_CEILING_DIRECTORIES" = "$(pwd -P)" ] || exit 23
+        git rev-parse --git-dir >/dev/null 2>&1 && exit 24 ;;
+esac
+exec git "$@"
+"#,
+    );
+    let git = shim(tmp.path(), &script).with_env(env);
+    let id = SourceId::parse_git("https://example.org/repo", None).unwrap();
+    let repo = CacheRepo::new(tmp.path(), &id, git);
+    let url = FetchUrl::Local(fixture.remote().to_owned());
+    assert_eq!(repo.head_of(&url, RefSpec::DefaultBranch).unwrap(), sha);
+    repo.ensure_commit(&url, &sha).unwrap();
+    assert_eq!(
+        read_entries(&repo, &sha, None, &Limits::default()).unwrap()[0].path,
+        "f"
     );
 }

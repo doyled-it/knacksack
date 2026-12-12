@@ -73,6 +73,7 @@ pub enum RefSpec {
 pub struct TagRef {
     pub name: String,
     pub commit: Commit,
+    pub annotated: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -86,9 +87,9 @@ impl CacheRepo {
     pub fn new(cache: &Path, identity: &SourceId, git: Git) -> Self {
         let digest = format!("{:x}", Sha256::digest(identity.as_str().as_bytes()));
         Self {
+            lock_timeout: git.timeout().saturating_mul(3),
             git,
             path: cache.join("git").join(&digest[..16]),
-            lock_timeout: Duration::from_secs(120),
         }
     }
 
@@ -101,10 +102,13 @@ impl CacheRepo {
         self
     }
 
+    /// List the object IDs advertised for remote tags, peeling annotated tags.
+    /// The listing does not report object types. Call ensure_commit to verify
+    /// that the advertised object is a commit before using it.
     pub fn list_tags(&self, url: &FetchUrl) -> Result<Vec<TagRef>, GitError> {
         let output = self.ls_remote(url, &["--tags"], None)?;
         let mut tags = BTreeMap::new();
-        for (reference, oid) in remote_refs(&output)? {
+        for (reference, oid) in ref_rows(&output).flatten().flatten() {
             let Some(name) = reference.strip_prefix("refs/tags/") else {
                 continue;
             };
@@ -112,7 +116,9 @@ impl CacheRepo {
                 Some(name) => (name, true),
                 None => (name, false),
             };
-            validate_ref(name)?;
+            if validate_ref(name).is_err() {
+                continue;
+            }
             let pair: &mut (Option<Commit>, Option<Commit>) = tags.entry(name).or_default();
             if peeled {
                 pair.1 = Some(oid);
@@ -120,23 +126,27 @@ impl CacheRepo {
                 pair.0 = Some(oid);
             }
         }
-        tags.into_iter()
-            .map(|(name, (direct, peeled))| {
-                let commit = peeled
-                    .or(direct)
-                    .ok_or(GitError::InvalidOutput("missing tag object"))?;
-                Ok(TagRef {
+        Ok(tags
+            .into_iter()
+            .filter_map(|(name, (direct, peeled))| {
+                let annotated = peeled.is_some();
+                let commit = peeled.or(direct)?.with_ref(format!("refs/tags/{name}"));
+                Some(TagRef {
                     name: name.to_owned(),
-                    commit: commit.with_ref(format!("refs/tags/{name}")),
+                    commit,
+                    annotated,
                 })
             })
-            .collect()
+            .collect())
     }
 
     pub fn head_of(&self, url: &FetchUrl, spec: RefSpec) -> Result<Commit, GitError> {
         let (name, options, tag): (String, &[&str], bool) = match spec {
             RefSpec::DefaultBranch => ("HEAD".into(), &["--symref"], false),
             RefSpec::Branch(name) => {
+                if name.starts_with('-') {
+                    return Err(GitError::InvalidRef(name));
+                }
                 validate_ref(&name)?;
                 (format!("refs/heads/{name}"), &["--heads"], false)
             }
@@ -153,7 +163,11 @@ impl CacheRepo {
             patterns.push(&peeled_name);
         }
         let output = self.ls_remote(url, options, Some(&patterns))?;
-        let refs = remote_refs(&output)?;
+        let refs = ref_rows(&output)
+            .collect::<Result<Vec<_>, _>>()?
+            .into_iter()
+            .flatten()
+            .collect::<BTreeMap<_, _>>();
         let commit = refs
             .get(peeled_name.as_str())
             .or_else(|| refs.get(name.as_str()))
@@ -166,53 +180,180 @@ impl CacheRepo {
         let _lock = self.lock()?;
         if !self.path.join("HEAD").is_file() {
             self.git.run(
-                Some(&self.path),
+                &self.path,
                 &["init", "--bare", "--object-format=sha1", "--template="],
                 false,
             )?;
         }
 
-        let oid = commit.as_str();
-        let expression = format!("{oid}^{{commit}}");
-        let pin = format!("refs/ks/{oid}");
-        if command_exists(self.git.run(
-            Some(&self.path),
-            &["cat-file", "-e", "--", expression.as_str()],
-            false,
-        ))? {
-            if self.matches_commit(&pin, oid)? {
+        // A previous process may have exited before cleaning up its temporary refs.
+        self.clear_fetch_refs()?;
+        let pin = format!("refs/ks/{commit}");
+        if self.has_commit(commit)? {
+            if self.rev_parse(&pin)?.as_deref() == Some(commit.as_str()) {
                 return Ok(());
             }
-        } else {
-            let by_sha = self.fetch(url, &["--depth=1"], &[oid])?;
-            let force_ref = commit.fetch_ref.as_ref().map(|name| format!("+{name}"));
-            let mut fetched = by_sha;
-            if !fetched && let Some(reference) = &force_ref {
-                fetched = self.fetch(url, &["--depth=1"], &[reference])?;
+            return self.pin(commit, &pin);
+        }
+
+        let result = self
+            .fetch_commit(url, commit)
+            .and_then(|()| self.pin(commit, &pin));
+        let cleanup = self.clear_fetch_refs();
+        result.and(cleanup)
+    }
+
+    fn fetch_commit(&self, url: &FetchUrl, commit: &Commit) -> Result<(), GitError> {
+        const SHA_REF: &str = "refs/ks-fetch/0";
+        const NAMED_REF: &str = "refs/ks-fetch/1";
+
+        let sha_refspec = format!("+{commit}:{SHA_REF}");
+        let mut errors = Vec::new();
+        match self.fetch(url, &["--depth=1"], &[&sha_refspec]) {
+            Ok(()) => {
+                let actual = self.fetched_object(SHA_REF, commit)?;
+                return self.verify_fetched_commit(commit, actual);
             }
-            if !fetched || !self.matches_commit(&expression, oid)? {
-                let mut options = Vec::new();
-                if self.path.join("shallow").is_file() {
-                    options.push("--unshallow");
+            Err(error @ GitError::CommandFailed { .. }) => errors.push(error),
+            Err(error) => return Err(error),
+        }
+
+        let mut actual = None;
+        let mut fetched = false;
+        if let Some(reference) = &commit.fetch_ref {
+            let refspec = format!("+{reference}:{NAMED_REF}");
+            match self.fetch(url, &["--depth=1"], &[&refspec]) {
+                Ok(()) => {
+                    fetched = true;
+                    actual = self.fetched_object(NAMED_REF, commit)?;
+                    if actual.as_deref() == Some(commit.as_str()) {
+                        return self.verify_fetched_commit(commit, actual);
+                    }
                 }
-                let refspecs = [
-                    "+refs/heads/*:refs/ks-fetch/heads/*",
-                    "+refs/tags/*:refs/ks-fetch/tags/*",
-                ];
-                if !self.fetch(url, &options, &refspecs)? && !fetched {
-                    return Err(Self::mismatch(commit, None));
-                }
+                Err(error @ GitError::CommandFailed { .. }) => errors.push(error),
+                Err(error) => return Err(error),
             }
         }
-        if !self.matches_commit(&expression, oid)? {
-            let actual = self.rev_parse("FETCH_HEAD^{commit}")?;
+
+        // The wildcard branch destination can include names such as 0 or 1.
+        self.clear_fetch_refs()?;
+        let options = if self.path.join("shallow").is_file() {
+            &["--unshallow"][..]
+        } else {
+            &[]
+        };
+        let refspecs = [
+            "+refs/heads/*:refs/ks-fetch/*",
+            "+refs/tags/*:refs/ks-fetch-tags/*",
+        ];
+        match self.fetch(url, options, &refspecs) {
+            Ok(()) => {
+                if self.has_commit(commit)? {
+                    return Ok(());
+                }
+                if actual.is_none()
+                    && let Some(reference) = &commit.fetch_ref
+                    && let Some(fetched_ref) = wildcard_ref(reference)
+                {
+                    actual = self.fetched_object(&fetched_ref, commit)?;
+                }
+                Err(Self::mismatch(commit, actual))
+            }
+            Err(error @ GitError::CommandFailed { .. }) if !fetched => {
+                errors.push(error);
+                let real_failure = errors.iter().position(|error| !missing_ref_failure(error));
+                Err(errors.swap_remove(real_failure.unwrap_or(0)))
+            }
+            Err(GitError::CommandFailed { .. }) => Err(Self::mismatch(commit, actual)),
+            Err(error) => Err(error),
+        }
+    }
+
+    fn fetched_object(&self, local: &str, commit: &Commit) -> Result<Option<String>, GitError> {
+        // ^{} dereferences an annotated tag even when it points at a blob or tree.
+        let expression = if commit
+            .fetch_ref
+            .as_deref()
+            .is_some_and(|name| name.starts_with("refs/tags/"))
+        {
+            format!("{local}^{{}}")
+        } else {
+            local.to_owned()
+        };
+        self.rev_parse(&expression)
+    }
+
+    fn verify_fetched_commit(
+        &self,
+        commit: &Commit,
+        actual: Option<String>,
+    ) -> Result<(), GitError> {
+        if actual.as_deref() != Some(commit.as_str()) || !self.has_commit(commit)? {
             return Err(Self::mismatch(commit, actual));
         }
+        Ok(())
+    }
+
+    fn has_commit(&self, commit: &Commit) -> Result<bool, GitError> {
+        match self.git.run(
+            &self.path,
+            &["cat-file", "-t", "--", commit.as_str()],
+            false,
+        ) {
+            Ok(output) => {
+                let kind = text(&output)?.trim();
+                if kind == "commit" {
+                    return Ok(true);
+                }
+                if let Some(name) = commit
+                    .fetch_ref
+                    .as_deref()
+                    .and_then(|name| name.strip_prefix("refs/tags/"))
+                {
+                    return Err(GitError::TagNotCommit {
+                        name: name.to_owned(),
+                        kind: kind.to_owned(),
+                    });
+                }
+                Err(GitError::InvalidRef(commit.to_string()))
+            }
+            Err(GitError::CommandFailed { .. }) => Ok(false),
+            Err(error) => Err(error),
+        }
+    }
+
+    fn pin(&self, commit: &Commit, pin: &str) -> Result<(), GitError> {
         self.git.run(
-            Some(&self.path),
-            &["update-ref", "--no-deref", "--", &pin, oid],
+            &self.path,
+            &["update-ref", "--no-deref", "--", pin, commit.as_str()],
             false,
         )?;
+        Ok(())
+    }
+
+    fn clear_fetch_refs(&self) -> Result<(), GitError> {
+        let refs = self.git.run(
+            &self.path,
+            &[
+                "for-each-ref",
+                "--format=%(refname)",
+                "refs/ks-fetch",
+                "refs/ks-fetch-tags",
+            ],
+            false,
+        )?;
+        if !refs.is_empty() {
+            let mut commands = Vec::new();
+            for name in refs
+                .split(|&byte| byte == b'\n')
+                .filter(|name| !name.is_empty())
+            {
+                commands.extend_from_slice(b"delete ");
+                commands.extend_from_slice(name);
+                commands.extend_from_slice(b"\0\0");
+            }
+            self.git.delete_refs(&self.path, commands)?;
+        }
         Ok(())
     }
 
@@ -237,7 +378,7 @@ impl CacheRepo {
 
         let pathspec = format!(":(top,literal){path}");
         let entries = self.git.run(
-            Some(&self.path),
+            &self.path,
             &[
                 "ls-tree",
                 "-z",
@@ -265,11 +406,9 @@ impl CacheRepo {
                 "manifest path is not a regular file",
             ))?;
         let oid = parse_output_oid(oid)?;
-        let size = self.git.run(
-            Some(&self.path),
-            &["cat-file", "-s", "--", oid.as_str()],
-            false,
-        )?;
+        let size = self
+            .git
+            .run(&self.path, &["cat-file", "-s", "--", oid.as_str()], false)?;
         let size = text(&size)?
             .trim()
             .parse::<u64>()
@@ -278,11 +417,9 @@ impl CacheRepo {
             return Err(GitError::OutputLimit("blob"));
         }
 
-        let blob = self.git.run(
-            Some(&self.path),
-            &["cat-file", "blob", "--", oid.as_str()],
-            false,
-        )?;
+        let blob = self
+            .git
+            .run(&self.path, &["cat-file", "blob", "--", oid.as_str()], false)?;
         if blob.len() as u64 != size {
             return Err(GitError::InvalidOutput(
                 "Git blob did not match its reported size",
@@ -295,31 +432,31 @@ impl CacheRepo {
         GitError::CommitMismatch {
             expected: commit.to_string(),
             actual,
+            reference: commit
+                .fetch_ref
+                .clone()
+                .unwrap_or_else(|| "the remote refs".to_owned()),
         }
-    }
-
-    fn matches_commit(&self, expression: &str, oid: &str) -> Result<bool, GitError> {
-        Ok(self.rev_parse(expression)?.as_deref() == Some(oid))
     }
 
     fn rev_parse(&self, expression: &str) -> Result<Option<String>, GitError> {
         match self.git.run(
-            Some(&self.path),
+            &self.path,
             &["rev-parse", "--verify", "--end-of-options", expression],
             false,
         ) {
             Ok(output) => Ok(Some(parse_output_oid(text(&output)?.trim())?.to_string())),
-            Err(GitError::CommandFailed(_)) => Ok(None),
+            Err(GitError::CommandFailed { .. }) => Ok(None),
             Err(error) => Err(error),
         }
     }
 
-    fn fetch(&self, url: &FetchUrl, opts: &[&str], refspecs: &[&str]) -> Result<bool, GitError> {
+    fn fetch(&self, url: &FetchUrl, opts: &[&str], refspecs: &[&str]) -> Result<(), GitError> {
         let mut args = vec![OsStr::new("fetch"), OsStr::new("--no-tags")];
         args.extend(opts.iter().map(OsStr::new));
         args.extend([OsStr::new("--"), url.as_arg()]);
         args.extend(refspecs.iter().map(OsStr::new));
-        command_exists(self.git.run(Some(&self.path), &args, url.is_local()))
+        self.git.run(&self.path, &args, url.is_local()).map(|_| ())
     }
 
     fn ls_remote(
@@ -334,7 +471,7 @@ impl CacheRepo {
         if let Some(patterns) = patterns {
             args.extend(patterns.iter().map(OsStr::new));
         }
-        self.git.run(None, &args, url.is_local())
+        self.git.run_outside(&args, url.is_local())
     }
 
     fn lock(&self) -> Result<File, GitError> {
@@ -364,7 +501,6 @@ impl CacheRepo {
 
 fn validate_ref(name: &str) -> Result<(), GitError> {
     if name.is_empty()
-        || name.starts_with('-')
         || name.contains("..")
         || name.contains("@{")
         || name.contains(['~', '^', ':', '?', '*', '[', '\\'])
@@ -379,12 +515,21 @@ fn validate_ref(name: &str) -> Result<(), GitError> {
     Ok(())
 }
 
-fn command_exists(result: Result<Vec<u8>, GitError>) -> Result<bool, GitError> {
-    match result {
-        Ok(_) => Ok(true),
-        Err(GitError::CommandFailed(_)) => Ok(false),
-        Err(error) => Err(error),
+fn wildcard_ref(reference: &str) -> Option<String> {
+    if let Some(name) = reference.strip_prefix("refs/heads/") {
+        Some(format!("refs/ks-fetch/{name}"))
+    } else {
+        reference
+            .strip_prefix("refs/tags/")
+            .map(|name| format!("refs/ks-fetch-tags/{name}"))
     }
+}
+
+fn missing_ref_failure(error: &GitError) -> bool {
+    matches!(error, GitError::CommandFailed { stderr, .. } if
+        stderr.contains("not our ref") ||
+        stderr.contains("couldn't find remote ref") ||
+        stderr.contains("does not allow request for unadvertised object"))
 }
 
 fn text(output: &[u8]) -> Result<&str, GitError> {
@@ -396,17 +541,20 @@ fn parse_output_oid(oid: &str) -> Result<Commit, GitError> {
         .map_err(|_| GitError::InvalidOutput("expected a SHA-1 object ID"))
 }
 
-fn remote_refs(output: &[u8]) -> Result<BTreeMap<&str, Commit>, GitError> {
-    let mut refs = BTreeMap::new();
-    for line in text(output)?.lines() {
-        let (oid, name) = line
-            .split_once('\t')
-            .ok_or(GitError::InvalidOutput("expected a tab-separated ref"))?;
-        if !oid.starts_with("ref: ") {
-            refs.insert(name, parse_output_oid(oid)?);
-        }
-    }
-    Ok(refs)
+fn ref_rows(output: &[u8]) -> impl Iterator<Item = Result<Option<(&str, Commit)>, GitError>> {
+    output
+        .split(|&byte| byte == b'\n')
+        .filter(|line| !line.is_empty())
+        .map(|line| {
+            let line = text(line)?;
+            let (oid, name) = line
+                .split_once('\t')
+                .ok_or(GitError::InvalidOutput("expected a tab-separated ref"))?;
+            if oid.starts_with("ref: ") {
+                return Ok(None);
+            }
+            Ok(Some((name, parse_output_oid(oid)?)))
+        })
 }
 
 #[cfg(test)]

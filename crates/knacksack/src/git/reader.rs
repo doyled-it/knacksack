@@ -1,6 +1,5 @@
 //! Read package entries directly from a cached Git commit.
 
-use std::collections::BTreeSet;
 use std::fmt;
 use std::io::{BufRead, BufReader, Read, Write};
 
@@ -34,7 +33,7 @@ pub enum ReadError {
         subdir: String,
         available: Vec<String>,
     },
-    NonUtf8Path,
+    NonUtf8Path(String),
     Submodule(String),
     UnsupportedMode {
         path: String,
@@ -55,11 +54,11 @@ impl fmt::Display for ReadError {
             Self::MissingSubdir { subdir, .. } => {
                 write!(f, "directory {subdir:?} is missing from the Git commit")
             }
-            Self::NonUtf8Path => {
-                f.write_str("the Git tree contains a path that is not valid UTF-8")
+            Self::NonUtf8Path(path) => {
+                write!(f, "Git tree path {path:?} is not valid UTF-8")
             }
             Self::Submodule(path) => {
-                write!(f, "Git submodule {path:?} cannot be included in a package")
+                write!(f, "Git submodules are not supported: {path:?}")
             }
             Self::UnsupportedMode { path, mode } => {
                 write!(f, "Git tree entry {path:?} has unsupported mode {mode:?}")
@@ -90,26 +89,47 @@ impl From<GitError> for ReadError {
 
 impl From<ReadError> for Diagnostic {
     fn from(error: ReadError) -> Self {
-        match error {
-            ReadError::Git(inner) => inner.into(),
-            ReadError::InvalidSubdir(inner) => inner.into(),
-            ReadError::MissingSubdir { ref available, .. } => {
-                let diagnostic = Self::new(error.to_string(), ExitCode::Failure);
-                if available.is_empty() {
-                    diagnostic.cause("the commit has no top-level directories")
+        let diagnostic = Self::new(error.to_string(), ExitCode::Failure);
+        let (cause, help) = match error {
+            ReadError::Git(inner) => return inner.into(),
+            ReadError::InvalidSubdir(inner) => return inner.into(),
+            ReadError::MissingSubdir { available, .. } => {
+                let cause = "the selected commit does not contain the requested directory";
+                let help = if available.is_empty() {
+                    "remove subdir to use the repository root, which has no top-level directories"
+                        .into()
                 } else {
                     let names = available
                         .iter()
                         .map(|name| format!("{name:?}"))
                         .collect::<Vec<_>>();
-                    diagnostic.cause(format!(
-                        "available top-level directories are {}",
+                    format!(
+                        "correct subdir using one of these top-level directories, or remove subdir to use the root: {}",
                         names.join(", ")
-                    ))
-                }
+                    )
+                };
+                (cause, help)
             }
-            _ => Self::new(error.to_string(), ExitCode::Failure),
-        }
+            ReadError::NonUtf8Path(_) => (
+                "package paths must be valid UTF-8",
+                "rename the path in the repository or select a subdir that excludes it".into(),
+            ),
+            ReadError::Submodule(_) => (
+                "the tree entry points to a commit in a separate repository",
+                "include the files directly or select a subdir that excludes the submodule".into(),
+            ),
+            ReadError::UnsupportedMode { .. } => (
+                "packages only support regular files, executables, and symlinks",
+                "remove the tree entry or replace it with a supported file type".into(),
+            ),
+            ReadError::Limit { name, max, .. } => (
+                "the selected package tree exceeds its configured size limits",
+                format!(
+                    "select a smaller subdir or raise the {name} limit above {max} in the supplied Limits"
+                ),
+            ),
+        };
+        diagnostic.cause(cause).help(help)
     }
 }
 
@@ -131,21 +151,25 @@ pub fn read_entries(
         .map(normalize_subdir)
         .transpose()
         .map_err(ReadError::InvalidSubdir)?;
-    let tree = repo.git.run(
-        Some(repo.path()),
-        &[
-            "ls-tree",
-            "-r",
-            "-t",
-            "-l",
-            "-z",
-            "--full-tree",
-            commit.as_str(),
-            "--",
-        ],
-        false,
-    )?;
-    let blobs = select_blobs(&tree, subdir.as_deref(), limits)?;
+    let treeish = subdir
+        .as_ref()
+        .map_or_else(|| commit.to_string(), |subdir| format!("{commit}:{subdir}"));
+    // Allow for the record that exceeds the entry budget and for long paths.
+    let cap = limits.max_entries.saturating_add(1).saturating_mul(8192);
+    let listing = repo.git.run_tree(
+        repo.path(),
+        &["ls-tree", "-r", "-l", "-z", "--full-tree", &treeish, "--"],
+        cap,
+        limits.max_entries,
+    );
+    let tree = match listing {
+        Err(error @ GitError::CommandFailed { .. }) if subdir.is_some() => {
+            let subdir = subdir.unwrap();
+            return Err(subdir_error(repo, commit, subdir, error)?);
+        }
+        result => result?,
+    };
+    let blobs = select_blobs(&tree, limits)?;
     if blobs.is_empty() {
         return Ok(Vec::new());
     }
@@ -158,60 +182,79 @@ pub fn read_entries(
     })?)
 }
 
-fn select_blobs(
-    tree: &[u8],
-    subdir: Option<&str>,
-    limits: &Limits,
-) -> Result<Vec<Blob>, ReadError> {
-    let mut available = BTreeSet::new();
-    let mut found = subdir.is_none();
-    let prefix = subdir.map(|path| format!("{path}/"));
-    let mut blobs = Vec::new();
-    let mut total = 0usize;
+fn subdir_error(
+    repo: &CacheRepo,
+    commit: &Commit,
+    subdir: String,
+    original: GitError,
+) -> Result<ReadError, GitError> {
+    let pathspec = format!(":(top,literal){subdir}");
+    let object = repo.git.run(
+        repo.path(),
+        &[
+            "ls-tree",
+            "-z",
+            "--full-tree",
+            commit.as_str(),
+            "--",
+            &pathspec,
+        ],
+        false,
+    )?;
+    if object.starts_with(b"160000 ") {
+        return Ok(ReadError::Submodule(subdir));
+    }
+    if object.starts_with(b"040000 ") {
+        return Ok(original.into());
+    }
+    let dirs = repo.git.run(
+        repo.path(),
+        &["ls-tree", "-d", "-z", "--full-tree", commit.as_str(), "--"],
+        false,
+    )?;
+    let available = tree_rows(&dirs)?
+        .filter_map(|row| row.ok())
+        .filter(|(metadata, _)| metadata.starts_with(b"040000 "))
+        .map(|(_, path)| String::from_utf8_lossy(path).into_owned())
+        .collect();
+    Ok(ReadError::MissingSubdir { subdir, available })
+}
+
+type TreeRow<'a> = (&'a [u8], &'a [u8]);
+
+fn tree_rows(tree: &[u8]) -> Result<impl Iterator<Item = Result<TreeRow<'_>, GitError>>, GitError> {
     let rows = if tree.is_empty() {
         tree
     } else {
         tree.strip_suffix(&[0])
             .ok_or(GitError::InvalidOutput("unterminated ls-tree record"))?
     };
-    for row in rows.split(|&byte| byte == 0).filter(|row| !row.is_empty()) {
-        let tab = row
-            .iter()
-            .position(|&byte| byte == b'\t')
-            .ok_or(GitError::InvalidOutput("missing ls-tree tab"))?;
-        let (metadata, path) = (&row[..tab], &row[tab + 1..]);
-        let is_tree = metadata.starts_with(b"040000 tree ");
-        if is_tree && !path.contains(&b'/') {
-            available.insert(String::from_utf8_lossy(path).into_owned());
-        }
-        let relative = if let (Some(subdir), Some(prefix)) = (subdir, prefix.as_ref()) {
-            if path == subdir.as_bytes() {
-                if is_tree {
-                    found = true;
-                    continue;
-                }
-                if metadata.starts_with(b"160000 ") {
-                    return Err(ReadError::Submodule(subdir.to_owned()));
-                }
-            }
-            let Some(relative) = path.strip_prefix(prefix.as_bytes()) else {
-                continue;
-            };
-            relative
-        } else {
-            path
-        };
-        let path = std::str::from_utf8(relative).map_err(|_| ReadError::NonUtf8Path)?;
-        if is_tree {
-            continue;
-        }
-        let blob = parse_blob(metadata, path)?;
+    Ok(rows
+        .split(|&byte| byte == 0)
+        .filter(|row| !row.is_empty())
+        .map(|row| {
+            let tab = row
+                .iter()
+                .position(|&byte| byte == b'\t')
+                .ok_or(GitError::InvalidOutput("missing ls-tree tab"))?;
+            Ok((&row[..tab], &row[tab + 1..]))
+        }))
+}
+
+fn select_blobs(tree: &[u8], limits: &Limits) -> Result<Vec<Blob>, ReadError> {
+    let mut blobs = Vec::new();
+    let mut total = 0usize;
+    for row in tree_rows(tree)? {
+        let (metadata, path) = row?;
+        let path = std::str::from_utf8(path)
+            .map_err(|_| ReadError::NonUtf8Path(String::from_utf8_lossy(path).into_owned()))?;
         check_limit(
             path,
             "entry count",
             blobs.len().saturating_add(1),
             limits.max_entries,
         )?;
+        let blob = parse_blob(metadata, path)?;
         check_limit(path, "file byte", blob.size, limits.max_file_bytes)?;
         total = total
             .checked_add(blob.size)
@@ -222,15 +265,6 @@ fn select_blobs(
             })?;
         check_limit(path, "total byte", total, limits.max_total_bytes)?;
         blobs.push(blob);
-    }
-
-    if !found {
-        return Err(ReadError::MissingSubdir {
-            subdir: subdir
-                .expect("only a specified directory might be missing")
-                .to_owned(),
-            available: available.into_iter().collect(),
-        });
     }
     Ok(blobs)
 }
@@ -288,7 +322,7 @@ fn check_limit(path: &str, name: &'static str, value: usize, max: usize) -> Resu
     Ok(())
 }
 
-fn read_blobs(mut stream: impl BufRead, blobs: Vec<Blob>) -> Result<Vec<Entry>, GitError> {
+fn read_blobs(mut stream: BufReader<impl Read>, blobs: Vec<Blob>) -> Result<Vec<Entry>, GitError> {
     let mut entries = Vec::with_capacity(blobs.len());
     let mut header = Vec::with_capacity(80);
     for blob in blobs {
@@ -313,7 +347,7 @@ fn read_blobs(mut stream: impl BufRead, blobs: Vec<Blob>) -> Result<Vec<Entry>, 
             bytes,
         });
     }
-    if !stream.fill_buf()?.is_empty() {
+    if !stream.buffer().is_empty() {
         return Err(GitError::InvalidOutput(
             "unexpected cat-file data after the requested blobs",
         ));
