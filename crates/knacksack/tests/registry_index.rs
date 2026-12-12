@@ -177,6 +177,26 @@ fn checks_package_line_endings_and_size_in_bytes() {
 }
 
 #[test]
+fn rejects_wrong_length_publish_commits() {
+    let text = fixture("good");
+    let mut lines = text.lines();
+    let identity = lines.next().unwrap();
+    let valid: serde_json::Value = serde_json::from_str(lines.next().unwrap()).unwrap();
+    let key = "team/alpha".parse().unwrap();
+    for length in [4, 39, 41] {
+        let mut record = valid.clone();
+        record["commit"] = serde_json::json!("a".repeat(length));
+        assert_eq!(
+            PackageFile::parse(&key, &format!("{identity}\n{record}"))
+                .unwrap_err()
+                .to_string(),
+            "line 2: publish commit must contain 40 lowercase hex digits",
+            "commit length {length}",
+        );
+    }
+}
+
+#[test]
 fn rejects_malformed_publish_fields() {
     let text = fixture("good");
     let mut lines = text.lines();
@@ -418,6 +438,27 @@ fn rejects_newer_meta_before_reading_version_specific_fields() {
 }
 
 #[test]
+fn rejects_zero_registry_versions() {
+    let text = fixture("good");
+    let key = "team/alpha".parse().unwrap();
+    let event = text.replacen("\"v\":1", "\"v\":0", 1);
+    assert_eq!(
+        PackageFile::parse(&key, &event).unwrap_err().to_string(),
+        "line 1: unsupported registry format 0",
+    );
+    let hint = r#"{"v":0,"short":"alpha","candidates":[{"owner":"team","name":"alpha"}]}"#;
+    assert_eq!(
+        ShortNameHint::parse(hint).unwrap_err().to_string(),
+        "unsupported registry format 0",
+    );
+    let meta = META.replace("\"index_version\":1", "\"index_version\":0");
+    assert_eq!(
+        Meta::parse(&meta).unwrap_err().to_string(),
+        "unsupported registry format 0",
+    );
+}
+
+#[test]
 fn hashes_index_paths_and_file_bytes_in_order() {
     // Python reference:
     // from hashlib import sha256 as h
@@ -432,6 +473,27 @@ fn hashes_index_paths_and_file_bytes_in_order() {
     assert_eq!(
         root_digest(&files).unwrap(),
         Meta::parse(META).unwrap().root_digest
+    );
+}
+
+#[test]
+fn hashes_nested_dotted_and_unicode_paths_in_byte_order() {
+    // Python reference:
+    // from hashlib import sha256 as h
+    // files = [(b"v1/s/b.json", b"{}"), (b"v1/p/a/b", b"nested"),
+    //          ("v1/p/é".encode("utf-8"), b"unicode"), (b"v1/p/a.b", b"dotted")]
+    // print(h(b"knacksack-index-root-v1\0" + b"".join(
+    //     p + b"\0" + h(v).hexdigest().encode() + b"\n" for p, v in sorted(files)
+    // )).hexdigest())
+    let files = [
+        ("v1/s/b.json".into(), b"{}".to_vec()),
+        ("v1/p/a/b".into(), b"nested".to_vec()),
+        ("v1/p/é".into(), b"unicode".to_vec()),
+        ("v1/p/a.b".into(), b"dotted".to_vec()),
+    ];
+    assert_eq!(
+        root_digest(&files).unwrap().to_string(),
+        "sha256:f605c94faa42b5dee8d66c84965607aaccef68fef71f4811de7684b71813767c",
     );
 }
 
