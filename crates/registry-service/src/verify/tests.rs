@@ -1,0 +1,486 @@
+use std::io::Cursor;
+
+use flate2::{Compression, write::GzEncoder};
+use serde_json::json;
+use tar::{Builder, Header};
+
+use super::*;
+use crate::test_support::{COMMIT, FakeGitHub, block_on, now};
+
+const WORKFLOW: &str = "Team/Repo/.github/workflows/publish.yml@refs/heads/main";
+const PACKAGE: &str = "[package]\nname = 'demo'\nversion = '1.0.0'\n";
+const HOOK: &str = "\n[hooks.start]\n";
+
+fn proof() -> Proof {
+    Proof {
+        owner: "team".into(),
+        owner_id: 11,
+        repo_id: 22,
+        repo: "team/repo".into(),
+        method: Publisher::Oidc,
+        workflow_ref: Some(WORKFLOW.into()),
+        jti: Some("test-token".into()),
+        tag_ref: Some("refs/tags/v1.0.0".into()),
+        sha: Some(COMMIT.into()),
+    }
+}
+
+fn request() -> PublishRequest {
+    PublishRequest {
+        repo: "Team/Repo".into(),
+        tag: "v1.0.0".into(),
+        commit: COMMIT.into(),
+        subdir: None,
+    }
+}
+
+fn archive(files: &[(&str, &str, u32)]) -> Vec<u8> {
+    let mut tar = Builder::new(GzEncoder::new(Vec::new(), Compression::default()));
+    for &(path, text, mode) in files {
+        let mut header = Header::new_gnu();
+        header.set_size(text.len() as u64);
+        header.set_mode(mode);
+        tar.append_data(
+            &mut header,
+            format!("root/{path}"),
+            Cursor::new(text.as_bytes()),
+        )
+        .unwrap();
+    }
+    tar.into_inner().unwrap().finish().unwrap()
+}
+
+fn github(manifest: &str) -> FakeGitHub {
+    FakeGitHub {
+        archive: archive(&[("ks.toml", manifest, 0o644)]),
+        ..Default::default()
+    }
+}
+
+fn identity(name: &str, owner_id: u64, repo_id: u64) -> PackageFile {
+    let event = json!({"v":1, "type":"identity", "owner":"team", "name":name, "owner_id":owner_id, "repo_id":repo_id, "created_at":"2026-01-01T00:00:00Z"});
+    PackageFile::parse(&format!("team/{name}").parse().unwrap(), &event.to_string()).unwrap()
+}
+
+fn run(
+    req: &PublishRequest,
+    proof: &Proof,
+    gh: &FakeGitHub,
+    cfg: &ServiceConfig,
+    state: PublishState<'_>,
+) -> Result<Verified, ServiceError> {
+    block_on(verify_publish(req, proof, gh, cfg, state, now()))
+}
+
+fn verify(gh: &FakeGitHub, existing: Option<&PackageFile>) -> Result<Verified, ServiceError> {
+    run(
+        &request(),
+        &proof(),
+        gh,
+        &ServiceConfig::default(),
+        PublishState {
+            existing,
+            ..Default::default()
+        },
+    )
+}
+
+#[test]
+fn verifies_tree_and_executable_checksums_for_a_monorepo_tag() {
+    let manifest = format!(
+        "{PACKAGE}\n[dependencies]\nhelper = {{ git = 'https://github.com/Team/Helper.git', version = '^2' }}\n{HOOK}"
+    );
+    let script = "curl https://example.com";
+    let gh = FakeGitHub {
+        archive: archive(&[
+            ("other/ks.toml", "invalid", 0o644),
+            ("plugins/demo/ks.toml", &manifest, 0o644),
+            ("plugins/demo/scripts/setup", script, 0o644),
+            ("plugins/demo/tool", "program", 0o755),
+        ]),
+        ..Default::default()
+    };
+    let req = PublishRequest {
+        tag: "demo-v1.0.0".into(),
+        subdir: Some("./plugins//demo/".into()),
+        ..request()
+    };
+    let mut proof = proof();
+    proof.tag_ref = Some("refs/tags/demo-v1.0.0".into());
+    let verified = run(
+        &req,
+        &proof,
+        &gh,
+        &ServiceConfig::default(),
+        PublishState::default(),
+    )
+    .unwrap();
+    assert_eq!(verified.key.to_string(), "team/demo");
+    assert_eq!(
+        verified.record.source.as_str(),
+        "git+https://github.com/team/repo?subdir=plugins/demo"
+    );
+    assert_eq!(verified.record.commit, COMMIT);
+    assert_eq!(verified.record.publisher, Publisher::Oidc);
+    assert_eq!(
+        verified.record.dependencies[0].source.as_str(),
+        "git+https://github.com/team/helper"
+    );
+    assert_eq!(verified.record.dependencies[0].req.to_string(), "^2");
+    assert!(verified.record.checks.manifest_valid);
+    assert_eq!(verified.record.checks.flagged, ["network: scripts/setup:1"]);
+    assert_eq!(verified.flags, verified.record.checks.flagged);
+    assert!(verified.hold);
+    assert_eq!(verified.workflow_to_pin.as_deref(), Some(WORKFLOW));
+    let parts = [
+        Entry {
+            path: "scripts/setup".into(),
+            kind: EntryKind::File,
+            bytes: script.as_bytes().to_vec(),
+        },
+        Entry {
+            path: "tool".into(),
+            kind: EntryKind::Executable,
+            bytes: b"program".to_vec(),
+        },
+    ];
+    let expected = checksum(Domain::Exec, &parts).unwrap();
+    assert_eq!(verified.record.executables[0].digest, expected);
+    assert_eq!(
+        verified.record.executables[0].powers,
+        powers_digest(&Powers::default())
+    );
+    let mut tree = parts.to_vec();
+    tree.push(Entry {
+        path: "ks.toml".into(),
+        kind: EntryKind::File,
+        bytes: manifest.into_bytes(),
+    });
+    assert_eq!(
+        verified.record.checksum,
+        checksum(Domain::Tree, &tree).unwrap()
+    );
+}
+
+#[test]
+fn kill_switch_and_invalid_repository_stop_before_github_calls() {
+    let gh = FakeGitHub::default();
+    let cfg = ServiceConfig {
+        kill_switch: true,
+        ..Default::default()
+    };
+    assert_eq!(
+        run(&request(), &proof(), &gh, &cfg, PublishState::default())
+            .unwrap_err()
+            .http_status(),
+        503
+    );
+    for name in [
+        "https://example.com/team/repo",
+        "https://github.com/team/repo",
+        "other/repo",
+    ] {
+        let req = PublishRequest {
+            repo: name.into(),
+            ..request()
+        };
+        assert!(
+            run(
+                &req,
+                &proof(),
+                &gh,
+                &ServiceConfig::default(),
+                PublishState::default()
+            )
+            .is_err()
+        );
+    }
+    assert_eq!(gh.calls.get(), 0);
+}
+
+#[test]
+fn enforces_current_and_recorded_owner_and_repository_ids() {
+    let mut gh = github(PACKAGE);
+    gh.repo.owner_login = "other".into();
+    assert_eq!(
+        verify(&gh, None).unwrap_err().kind,
+        "repo_identity_mismatch"
+    );
+    gh.repo.owner_login = "Team".into();
+    for (owner_id, repo_id) in [(33, 22), (11, 33)] {
+        assert_eq!(
+            verify(&gh, Some(&identity("demo", owner_id, repo_id)))
+                .unwrap_err()
+                .kind,
+            "package_identity_mismatch"
+        );
+    }
+    gh.repo.id = 33;
+    assert_eq!(
+        verify(&gh, None).unwrap_err().kind,
+        "repo_identity_mismatch"
+    );
+}
+
+#[test]
+fn oidc_binds_commit_tag_and_pinned_workflow() {
+    let gh = github(PACKAGE);
+    let req = request();
+    let cfg = ServiceConfig::default();
+    let existing = identity("demo", 11, 22);
+    let state = PublishState {
+        existing: Some(&existing),
+        pinned_workflow: Some(WORKFLOW),
+        ..Default::default()
+    };
+    for proof in [
+        Proof {
+            sha: Some("f".repeat(40)),
+            ..proof()
+        },
+        Proof {
+            tag_ref: Some("refs/tags/v2.0.0".into()),
+            ..proof()
+        },
+    ] {
+        assert_eq!(
+            run(&req, &proof, &gh, &cfg, state).unwrap_err().kind,
+            "oidc_publish_mismatch"
+        );
+    }
+    let changed = Proof {
+        workflow_ref: Some("other".into()),
+        ..proof()
+    };
+    assert_eq!(
+        run(&req, &changed, &gh, &cfg, state).unwrap_err().kind,
+        "workflow_mismatch"
+    );
+    let verified = run(&req, &proof(), &gh, &cfg, state).unwrap();
+    assert!(verified.workflow_to_pin.is_none());
+}
+
+#[test]
+fn rejects_moved_tags_and_commits_outside_default_branch() {
+    let mut gh = github(PACKAGE);
+    gh.commit = "a".repeat(40);
+    assert_eq!(verify(&gh, None).unwrap_err().kind, "tag_commit_mismatch");
+    gh.commit = COMMIT.into();
+    for status in [CompareStatus::Ahead, CompareStatus::Diverged] {
+        gh.comparison = status;
+        assert_eq!(verify(&gh, None).unwrap_err().kind, "commit_unreachable");
+    }
+    gh.comparison = CompareStatus::Identical;
+    assert!(verify(&gh, None).is_ok());
+}
+
+#[test]
+fn rejects_invalid_subdirectories_and_unusable_archives() {
+    let mut gh = github(PACKAGE);
+    for (subdir, kind) in [
+        ("../other", "invalid_subdir"),
+        ("/absolute", "invalid_subdir"),
+        ("missing", "missing_manifest"),
+    ] {
+        let req = PublishRequest {
+            subdir: Some(subdir.into()),
+            ..request()
+        };
+        assert_eq!(
+            run(
+                &req,
+                &proof(),
+                &gh,
+                &ServiceConfig::default(),
+                PublishState::default()
+            )
+            .unwrap_err()
+            .kind,
+            kind
+        );
+    }
+    let mut cfg = ServiceConfig::default();
+    cfg.limits.max_inflated_bytes = 100;
+    assert_eq!(
+        run(&request(), &proof(), &gh, &cfg, PublishState::default())
+            .unwrap_err()
+            .kind,
+        "invalid_tarball"
+    );
+    gh.archive = b"bad gzip".to_vec();
+    assert_eq!(verify(&gh, None).unwrap_err().kind, "invalid_tarball");
+}
+
+#[test]
+fn rejects_invalid_manifest_names_versions_and_dependencies() {
+    for (manifest, kind) in [
+        ("not valid TOML".to_string(), "invalid_manifest"),
+        (
+            "[marketplace]\nname = 'catalog'\nowner = 'Team'".into(),
+            "missing_package",
+        ),
+        (PACKAGE.replace("1.0.0", "2.0.0"), "tag_version_mismatch"),
+        (PACKAGE.replace("1.0.0", "1.0.0+build"), "build_metadata"),
+        (
+            format!("{PACKAGE}\n[dependencies]\nother = '*'"),
+            "invalid_dependency_source",
+        ),
+        (
+            format!("{PACKAGE}\n[dependencies]\nother = {{ path = './other' }}"),
+            "invalid_dependency_source",
+        ),
+    ] {
+        assert_eq!(verify(&github(&manifest), None).unwrap_err().kind, kind);
+    }
+    let existing = identity("old-name", 11, 22);
+    assert_eq!(
+        verify(&github(PACKAGE), Some(&existing)).unwrap_err().kind,
+        "package_name_mismatch"
+    );
+}
+
+#[test]
+fn rejects_new_owner_and_new_name_conflicts() {
+    let mut gh = github(PACKAGE);
+    gh.repo.owner_created_at = now();
+    assert_eq!(verify(&gh, None).unwrap_err().kind, "owner_too_new");
+    assert!(verify(&gh, Some(&identity("demo", 11, 22))).is_ok());
+    let gh = github(PACKAGE);
+    let all_keys = ["elsewhere/de-mo".parse().unwrap()];
+    let state = PublishState {
+        all_keys: &all_keys,
+        ..Default::default()
+    };
+    assert_eq!(
+        run(&request(), &proof(), &gh, &ServiceConfig::default(), state)
+            .unwrap_err()
+            .kind,
+        "name_unavailable"
+    );
+}
+
+#[test]
+fn rejects_duplicate_versions_and_holds_changes_against_latest_non_yanked_version() {
+    use knacksack::registry::{VersionState, YankKind};
+
+    let plain = github(PACKAGE);
+    assert!(!verify(&plain, None).unwrap().hold);
+    let old = github(&format!("{PACKAGE}{HOOK}"));
+    let mut record = verify(&old, None).unwrap().record;
+    let mut history = identity("demo", 11, 22);
+    let mut yanked = record.clone();
+    yanked.version = "0.9.1".parse().unwrap();
+    yanked.executables.clear();
+    history.versions.insert(
+        yanked.version.clone(),
+        VersionState {
+            record: yanked,
+            yank: Some(YankKind::Yank),
+            yank_reason: None,
+        },
+    );
+    history.versions.insert(
+        record.version.clone(),
+        VersionState {
+            record: record.clone(),
+            yank: None,
+            yank_reason: None,
+        },
+    );
+    assert_eq!(
+        verify(&old, Some(&history)).unwrap_err().kind,
+        "version_already_published"
+    );
+    history.versions.remove(&record.version);
+    record.version = "0.9.0".parse().unwrap();
+    history.versions.insert(
+        record.version.clone(),
+        VersionState {
+            record,
+            yank: None,
+            yank_reason: None,
+        },
+    );
+    assert!(!verify(&old, Some(&history)).unwrap().hold);
+    assert!(verify(&plain, Some(&history)).unwrap().hold);
+    let changed_powers = github(&format!("{PACKAGE}{HOOK}net = ['example.com']\n"));
+    assert!(verify(&changed_powers, Some(&history)).unwrap().hold);
+}
+
+#[test]
+fn accepts_device_proof_without_workflow_for_a_bare_version_tag() {
+    let req = PublishRequest {
+        tag: "1.0.0".into(),
+        ..request()
+    };
+    let proof = Proof {
+        method: Publisher::Device,
+        workflow_ref: None,
+        jti: None,
+        tag_ref: None,
+        sha: None,
+        ..proof()
+    };
+    let verified = run(
+        &req,
+        &proof,
+        &github(PACKAGE),
+        &ServiceConfig::default(),
+        PublishState::default(),
+    )
+    .unwrap();
+    assert_eq!(verified.record.publisher, Publisher::Device);
+    assert_eq!(verified.workflow_to_pin, None);
+}
+
+#[test]
+fn default_and_explicit_provisional_selection_match_for_hooks_and_servers() {
+    let manifest = format!("{PACKAGE}{HOOK}\n[mcp.server]\nnet = ['example.com']\n");
+    let gh = FakeGitHub {
+        archive: archive(&[
+            ("ks.toml", &manifest, 0o644),
+            ("mcp/run", "curl https://example.com", 0o644),
+            ("bin/run", "echo hello", 0o644),
+            ("hooks/run", "echo hello", 0o644),
+        ]),
+        ..Default::default()
+    };
+    let implicit = verify(&gh, None).unwrap();
+    let explicit = block_on(verify_publish_with_selector(
+        &request(),
+        &proof(),
+        &gh,
+        &ServiceConfig::default(),
+        PublishState::default(),
+        now(),
+        &ProvisionalSelector,
+    ))
+    .unwrap();
+    assert_eq!(implicit.record, explicit.record);
+    assert_eq!(implicit.flags, ["network: mcp/run:1"]);
+    assert_eq!(implicit.record.executables.len(), 2);
+    assert_eq!(implicit.record.executables[0].kind, ApprovalKind::Hook);
+    assert_eq!(implicit.record.executables[1].kind, ApprovalKind::Mcp);
+}
+
+#[test]
+fn rejects_an_executable_selector_that_omits_a_declared_part() {
+    struct EmptySelector;
+    impl ExecSelector for EmptySelector {
+        fn select(&self, _entries: &[Entry], _manifest: &Manifest) -> Vec<ExecPart> {
+            Vec::new()
+        }
+    }
+    let gh = github(&format!("{PACKAGE}{HOOK}"));
+    let error = block_on(verify_publish_with_selector(
+        &request(),
+        &proof(),
+        &gh,
+        &ServiceConfig::default(),
+        PublishState::default(),
+        now(),
+        &EmptySelector,
+    ))
+    .unwrap_err();
+    assert_eq!(error.kind, "invalid_exec_selection");
+}
