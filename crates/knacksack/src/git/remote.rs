@@ -54,9 +54,37 @@ impl FetchUrl {
 
     pub(crate) fn ls_remote_command(&self) -> Option<String> {
         match self {
-            Self::Remote(remote) => Some(super::process::ls_remote_command(&remote.0)),
+            Self::Remote(remote) => Some(format!("git ls-remote {}", remote.retry_argument())),
             #[cfg(test)]
             Self::Local(_) => None,
+        }
+    }
+}
+
+impl ParsedRemote {
+    fn retry_argument(&self) -> String {
+        let url = if let Some((scheme, rest)) = self.0.split_once("://")
+            && let Some((authority, path)) = rest.split_once('/')
+            && let Some((userinfo, host)) = authority.rsplit_once('@')
+        {
+            let user = if scheme.eq_ignore_ascii_case("ssh") {
+                userinfo.split(':').next().unwrap_or_default()
+            } else {
+                "<redacted>"
+            };
+            format!("{scheme}://{user}@{host}/{path}")
+        } else {
+            self.0.clone()
+        };
+        if url
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b":/@._-+=".contains(&b))
+        {
+            url
+        } else if cfg!(windows) {
+            format!(r#""{}""#, url.replace('"', r#"\""#))
+        } else {
+            format!("'{}'", url.replace('\'', "'\\''"))
         }
     }
 }
@@ -78,14 +106,35 @@ mod tests {
             ),
             (
                 "https://user:secret@example.org/project.git",
-                "https://example.org/project.git",
+                "https://<redacted>@example.org/project.git",
             ),
-            ("git@example.org:project.git", "example.org:project.git"),
+            (
+                "https://token@example.org/project.git",
+                "https://<redacted>@example.org/project.git",
+            ),
+            (
+                "ssh://git:secret@github.com:2222/org/repo.git",
+                "ssh://git@github.com:2222/org/repo.git",
+            ),
+            ("git@github.com:org/repo.git", "git@github.com:org/repo.git"),
+            (
+                "git@example.org:2222/project.git",
+                "git@example.org:2222/project.git",
+            ),
+            ("git@[::1]:org/repo.git", "git@[::1]:org/repo.git"),
         ] {
             let fetch = FetchUrl::parse(transport).unwrap();
             assert_eq!(
                 fetch.ls_remote_command().unwrap(),
-                format!("git ls-remote {public}")
+                if public.contains(['<', '[']) {
+                    if cfg!(windows) {
+                        format!(r#"git ls-remote "{public}""#)
+                    } else {
+                        format!("git ls-remote '{public}'")
+                    }
+                } else {
+                    format!("git ls-remote {public}")
+                }
             );
         }
     }
