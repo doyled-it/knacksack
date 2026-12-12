@@ -1,9 +1,12 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use knacksack::{
-    checksum::{Checksum, Domain, Entry, EntryKind, checksum},
-    lock::{ApprovalKind, powers_digest},
+    lock::powers_digest,
     manifest::{self, Agent, Dependency, Manifest, Powers},
+};
+use knacksack_index::{
+    ApprovalKind,
+    checksum::{Checksum, Domain, Entry, EntryKind, checksum},
     registry::{
         DependencyRecord, ExecutableRecord, PackageFile, PackageKey, PublishChecks, PublishRecord,
         Publisher, Timestamp,
@@ -114,6 +117,25 @@ async fn verify(
     now: Timestamp,
     check: impl FnOnce(&mut [Entry], &Manifest) -> Result<ExecutableChecks, ServiceError>,
 ) -> Result<Verified, ServiceError> {
+    let loaded = load_publish(req, proof, gh, cfg, state).await?;
+    finish_loaded(req, proof, cfg, state, now, loaded, check)
+}
+
+pub(crate) struct LoadedPublish {
+    pub key: PackageKey,
+    owner_created_at: Timestamp,
+    source: SourceId,
+    manifest: Manifest,
+    entries: Vec<Entry>,
+}
+
+pub(crate) async fn load_publish(
+    req: &PublishRequest,
+    proof: &Proof,
+    gh: &impl GitHub,
+    cfg: &ServiceConfig,
+    state: PublishState<'_>,
+) -> Result<LoadedPublish, ServiceError> {
     if cfg.kill_switch {
         return Err(ServiceError::new(
             "publish_disabled",
@@ -152,9 +174,6 @@ async fn verify(
             "current GitHub repository identity differs from the publisher proof",
         ));
     }
-    if state.existing.is_none() {
-        check_first_publish_age(details.owner_created_at, now, cfg)?;
-    }
     if gh.resolve_tag(&repo, &req.tag).await? != req.commit {
         return Err(invalid(
             "tag_commit_mismatch",
@@ -175,7 +194,7 @@ async fn verify(
     let tarball = gh
         .tarball(&repo, &req.commit, cfg.limits.max_tarball_bytes)
         .await?;
-    let mut entries = read_tarball(&tarball, subdir.as_deref(), &cfg.limits)
+    let entries = read_tarball(&tarball, subdir.as_deref(), &cfg.limits)
         .map_err(|error| invalid("invalid_tarball", error.to_string()))?;
     drop(tarball);
     let manifest = read_manifest(&entries)?;
@@ -189,6 +208,48 @@ async fn verify(
             "manifest package name is invalid for the registry",
         )
     })?;
+    Ok(LoadedPublish {
+        key,
+        owner_created_at: details.owner_created_at,
+        source,
+        manifest,
+        entries,
+    })
+}
+
+pub(crate) fn finish_publish(
+    req: &PublishRequest,
+    proof: &Proof,
+    cfg: &ServiceConfig,
+    state: PublishState<'_>,
+    now: Timestamp,
+    loaded: LoadedPublish,
+) -> Result<Verified, ServiceError> {
+    finish_loaded(req, proof, cfg, state, now, loaded, check_provisional)
+}
+
+fn finish_loaded(
+    req: &PublishRequest,
+    proof: &Proof,
+    cfg: &ServiceConfig,
+    state: PublishState<'_>,
+    now: Timestamp,
+    loaded: LoadedPublish,
+    check: impl FnOnce(&mut [Entry], &Manifest) -> Result<ExecutableChecks, ServiceError>,
+) -> Result<Verified, ServiceError> {
+    let LoadedPublish {
+        key,
+        owner_created_at,
+        source,
+        manifest,
+        mut entries,
+    } = loaded;
+    // Check the state again after deriving the key from the package itself.
+    authorize_publish(req, proof, state, &key.owner, &proof.repo)?;
+    let package = manifest
+        .package
+        .as_ref()
+        .expect("the loaded package has a manifest");
     if let Some(existing) = state.existing {
         if existing.key != key {
             return Err(invalid(
@@ -211,6 +272,7 @@ async fn verify(
             ));
         }
     } else {
+        check_first_publish_age(owner_created_at, now, cfg)?;
         check_new_name(&key, state.all_keys, cfg).map_err(|error| {
             ServiceError::new("name_unavailable", Status::Conflict, error.to_string())
         })?;

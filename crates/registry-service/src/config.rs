@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use serde::Deserialize;
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
@@ -16,6 +18,8 @@ pub struct ServiceConfig {
     pub allowed_lookalikes: Vec<String>,
     pub token_max_age_secs: u64,
     pub meta_ttl_hours: u64,
+    pub operator_keys: BTreeMap<String, String>,
+    pub transfer_threshold: usize,
 }
 
 impl ServiceConfig {
@@ -40,6 +44,8 @@ impl Default for ServiceConfig {
             allowed_lookalikes: Vec::new(),
             token_max_age_secs: 600,
             meta_ttl_hours: 48,
+            operator_keys: BTreeMap::new(),
+            transfer_threshold: 2,
         }
     }
 }

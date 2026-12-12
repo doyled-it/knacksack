@@ -1,5 +1,5 @@
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
-use knacksack::registry::{PackageKey, Publisher, Timestamp};
+use knacksack_index::registry::{PackageKey, Publisher, Timestamp};
 use rsa::{
     BigUint, Pkcs1v15Sign, RsaPublicKey,
     sha2::{Digest, Sha256},
@@ -24,6 +24,7 @@ pub struct Proof {
     pub method: Publisher,
     pub workflow_ref: Option<String>,
     pub jti: Option<String>,
+    pub expires_at: Option<Timestamp>,
     pub tag_ref: Option<String>,
     pub sha: Option<String>,
 }
@@ -170,6 +171,7 @@ impl Claims {
             method: Publisher::Oidc,
             workflow_ref: Some(self.job_workflow_ref),
             jti: Some(self.jti),
+            expires_at: Some(Timestamp::from_unix_seconds(self.exp).ok_or_else(invalid)?),
             tag_ref: Some(self.tag_ref),
             sha: Some(self.sha),
         })
@@ -222,6 +224,7 @@ pub async fn authorize_device(
         method: Publisher::Device,
         workflow_ref: None,
         jti: None,
+        expires_at: None,
         tag_ref: None,
         sha: None,
     })

@@ -20,6 +20,7 @@ fn proof() -> Proof {
         method: Publisher::Oidc,
         workflow_ref: Some(WORKFLOW.into()),
         jti: Some("test-token".into()),
+        expires_at: now().checked_add_seconds(60),
         tag_ref: Some("refs/tags/v1.0.0".into()),
         sha: Some(COMMIT.into()),
     }
@@ -417,6 +418,7 @@ fn accepts_device_proof_without_workflow_for_a_bare_version_tag() {
         method: Publisher::Device,
         workflow_ref: None,
         jti: None,
+        expires_at: None,
         tag_ref: None,
         sha: None,
         ..proof()

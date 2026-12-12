@@ -1,0 +1,552 @@
+use std::{
+    cell::{Cell, RefCell},
+    collections::BTreeMap,
+    rc::Rc,
+};
+
+use base64::{Engine, engine::general_purpose::STANDARD};
+use flate2::{Compression, write::GzEncoder};
+use knacksack_index::registry::{
+    KeysFile, Meta, PackageFile, ShortNameHint, Snapshot, Timestamp, YankKind,
+};
+use registry_service::{
+    auth,
+    config::ServiceConfig,
+    handlers::{Request, Response, Service},
+    index::IndexWriter,
+    operator::{OperatorRequest, OperatorSignature},
+    state::MemoryState,
+    store::{Expect, MemoryStore, Store},
+    traits,
+    traits::{
+        Clock, CompareStatus, Ed25519Signer, GhRepo, GhUser, GitHub, Jwks, ServiceError, Signer,
+    },
+    verify,
+};
+use serde_json::{Value, json};
+
+#[allow(dead_code)]
+#[path = "../src/test_support.rs"]
+mod test_support;
+
+use test_support::{
+    COMMIT, FakeGitHub, TestClock, block_on, claims, keys_fixture, now, token_with,
+};
+
+#[derive(Clone)]
+struct Github {
+    repo: Rc<RefCell<GhRepo>>,
+    archive: Rc<RefCell<Vec<u8>>>,
+    calls: Rc<Cell<u64>>,
+}
+
+impl Github {
+    fn count(&self) {
+        self.calls.set(self.calls.get() + 1);
+    }
+}
+
+impl GitHub for Github {
+    async fn jwks(&self) -> Result<Jwks, ServiceError> {
+        self.count();
+        Ok(test_support::jwks())
+    }
+    async fn repo(&self, token: Option<&str>, repo: &str) -> Result<GhRepo, ServiceError> {
+        self.count();
+        assert_eq!(repo, "team/repo");
+        assert!(token.is_none_or(|value| value == "device-token"));
+        Ok(self.repo.borrow().clone())
+    }
+    async fn user(&self, token: &str) -> Result<GhUser, ServiceError> {
+        self.count();
+        assert_eq!(token, "device-token");
+        Ok(GhUser {
+            id: 33,
+            login: "member".into(),
+            created_at: now(),
+        })
+    }
+    async fn resolve_tag(&self, _: &str, _: &str) -> Result<String, ServiceError> {
+        self.count();
+        Ok(COMMIT.into())
+    }
+    async fn compare(&self, _: &str, _: &str, _: &str) -> Result<CompareStatus, ServiceError> {
+        self.count();
+        Ok(CompareStatus::Behind)
+    }
+    async fn tarball(&self, _: &str, _: &str, _: usize) -> Result<Vec<u8>, ServiceError> {
+        self.count();
+        Ok(self.archive.borrow().clone())
+    }
+}
+
+const PACKAGE: &str = "team/demo";
+const PATH: &str = "v1/p/team/demo.jsonl";
+type TestService = Service<MemoryStore, Ed25519Signer, TestClock, Github, MemoryState<TestClock>>;
+
+struct Fixture {
+    service: TestService,
+    github: Github,
+    clock: TestClock,
+    root: ed25519_dalek::VerifyingKey,
+    operators: [Ed25519Signer; 2],
+}
+
+impl Fixture {
+    async fn new(mut cfg: ServiceConfig) -> Self {
+        let clock = TestClock::default();
+        let github = Github {
+            repo: Rc::new(RefCell::new(FakeGitHub::default().repo)),
+            archive: Rc::new(RefCell::new(Vec::new())),
+            calls: Rc::new(Cell::new(0)),
+        };
+        let store = MemoryStore::default();
+        let (keys, signer, root) = keys_fixture();
+        store
+            .put("v1/keys.json", &keys, Expect::Absent)
+            .await
+            .unwrap();
+        let operators = [
+            Ed25519Signer::new("one", &[3; 32]),
+            Ed25519Signer::new("two", &[4; 32]),
+        ];
+        cfg.operator_keys.extend(
+            operators
+                .iter()
+                .map(|key| (key.key_id().into(), STANDARD.encode(key.public_key()))),
+        );
+        let writer = IndexWriter::new(store, signer, clock.clone(), cfg.meta_ttl_hours);
+        let service = Service::new(github.clone(), writer, MemoryState::new(clock.clone()), cfg);
+        let fixture = Self {
+            service,
+            github,
+            clock,
+            root,
+            operators,
+        };
+        fixture.manifest("1.0.0", false);
+        fixture
+    }
+
+    fn manifest(&self, version: &str, hook: bool) {
+        let extra = if hook { "\n[hooks.run]\n" } else { "" };
+        let text = format!("[package]\nname='demo'\nversion='{version}'\n{extra}");
+        let mut archive = tar::Builder::new(GzEncoder::new(Vec::new(), Compression::default()));
+        let mut header = tar::Header::new_gnu();
+        header.set_size(text.len() as u64);
+        header.set_mode(0o644);
+        archive
+            .append_data(&mut header, "root/ks.toml", text.as_bytes())
+            .unwrap();
+        *self.github.archive.borrow_mut() = archive.into_inner().unwrap().finish().unwrap();
+    }
+
+    fn token(&self, jti: &str, tag: &str, workflow: Option<&str>) -> String {
+        let at = self.clock.now().unix_seconds();
+        let mut data = claims();
+        data["jti"] = json!(jti);
+        data["ref"] = json!(format!("refs/tags/{tag}"));
+        data["exp"] = json!(at + 60);
+        data["nbf"] = json!(at);
+        data["iat"] = json!(at);
+        if let Some(workflow) = workflow {
+            data["job_workflow_ref"] = json!(workflow);
+        }
+        token_with("test-key", &data)
+    }
+
+    async fn package(&self) -> PackageFile {
+        self.service
+            .writer()
+            .package(&PACKAGE.parse().unwrap())
+            .await
+            .unwrap()
+            .unwrap()
+    }
+
+    async fn publish(&self, tag: &str, token: Option<&str>) -> Response {
+        self.service
+            .handle(request(
+                "/v1/publish",
+                json!({"repo":"team/repo","tag":tag,"commit":COMMIT}),
+                token,
+            ))
+            .await
+    }
+
+    async fn operator(
+        &self,
+        action: &str,
+        nonce: &str,
+        body: Value,
+        signers: &[usize],
+    ) -> Response {
+        let mut signed = OperatorRequest {
+            action: action.into(),
+            issued_at: self.clock.now(),
+            nonce: nonce.into(),
+            body: body.to_string(),
+            signatures: Vec::new(),
+        };
+        let message = signed.signed_message();
+        signed.signatures = signers
+            .iter()
+            .map(|&index| {
+                let key = &self.operators[index];
+                OperatorSignature {
+                    key_id: key.key_id().into(),
+                    value: STANDARD.encode(key.sign(message.as_bytes())),
+                }
+            })
+            .collect();
+        let signatures = signed
+            .signatures
+            .iter()
+            .map(|sig| json!({"key_id":sig.key_id,"value":sig.value}))
+            .collect::<Vec<_>>();
+        self.service.handle(Request {
+            method: "POST".into(), path: format!("/v1/operator/{action}"), headers: BTreeMap::new(),
+            body: json!({"action":signed.action,"issued_at":signed.issued_at.to_string(),"nonce":signed.nonce,"body":signed.body,"signatures":signatures}).to_string().into_bytes(),
+        }).await
+    }
+}
+
+fn request(path: &str, body: Value, token: Option<&str>) -> Request {
+    let (name, value) = token.map_or(("X-GitHub-Token", "device-token".into()), |token| {
+        ("Authorization", format!("Bearer {token}"))
+    });
+    Request {
+        method: "POST".into(),
+        path: path.into(),
+        headers: BTreeMap::from([(name.into(), value)]),
+        body: body.to_string().into_bytes(),
+    }
+}
+
+fn json_body(response: &Response) -> Value {
+    serde_json::from_slice(&response.body).unwrap()
+}
+
+fn status(response: Response, code: u16) -> Value {
+    assert_eq!(
+        response.status,
+        code,
+        "{}",
+        String::from_utf8_lossy(&response.body)
+    );
+    json_body(&response)
+}
+
+#[test]
+fn oidc_publish_signs_index_and_rejects_replay_and_changed_workflow() {
+    block_on(async {
+        let f = Fixture::new(ServiceConfig::default()).await;
+        let token = f.token("first", "v1.0.0", None);
+        status(f.publish("v1.0.0", Some(&token)).await, 201);
+        let store = f.service.writer().store();
+        let get =
+            |path| async move { String::from_utf8(store.get(path).await.unwrap().0).unwrap() };
+        let package = get(PATH).await;
+        let hint = get("v1/s/demo.json").await;
+        let snapshot = get("v1/snapshot.json").await;
+        let meta = Meta::parse(&get("v1/meta.json").await).unwrap();
+        let keys = KeysFile::parse(&get("v1/keys.json").await).unwrap();
+        let parsed = Snapshot::parse(&snapshot).unwrap();
+        let sig = |value: &str| {
+            ed25519_dalek::Signature::from_slice(&STANDARD.decode(value).unwrap()).unwrap()
+        };
+        f.root
+            .verify_strict(
+                keys.signed_message().as_bytes(),
+                &sig(&keys.signature.value),
+            )
+            .unwrap();
+        let online = STANDARD
+            .decode(&keys.key(&meta.signature.key_id).unwrap().public)
+            .unwrap();
+        let online = ed25519_dalek::VerifyingKey::from_bytes(&online.try_into().unwrap()).unwrap();
+        online
+            .verify_strict(
+                meta.signed_message().as_bytes(),
+                &sig(&meta.signature.value),
+            )
+            .unwrap();
+        PackageFile::parse(&PACKAGE.parse().unwrap(), &package).unwrap();
+        ShortNameHint::parse(&hint).unwrap();
+        parsed.check_file(PATH, package.as_bytes()).unwrap();
+        parsed
+            .check_file("v1/s/demo.json", hint.as_bytes())
+            .unwrap();
+        f.service.writer().check_consistency().await.unwrap();
+        let yank = request(
+            "/v1/yank",
+            json!({"key":PACKAGE,"repo":"team/repo","version":"1.0.0"}),
+            Some(&token),
+        );
+        assert_eq!(
+            status(f.service.handle(yank).await, 409)["error"]["kind"],
+            "replayed_jti"
+        );
+        f.manifest("1.0.1", false);
+        let changed = f.token("changed", "v1.0.1", Some("other-workflow"));
+        assert_eq!(
+            status(f.publish("v1.0.1", Some(&changed)).await, 403)["error"]["kind"],
+            "workflow_mismatch"
+        );
+    });
+}
+
+#[test]
+fn holds_release_at_cron_time_and_operator_can_reject_a_hold() {
+    block_on(async {
+        let f = Fixture::new(ServiceConfig::default()).await;
+        f.manifest("1.0.0", true);
+        let held = status(f.publish("v1.0.0", None).await, 202);
+        assert!(f.service.writer().store().get(PATH).await.is_none());
+        assert!(f.service.release_due_holds().await.unwrap().is_empty());
+        let time: Timestamp = held["release_at"].as_str().unwrap().parse().unwrap();
+        f.clock.set(time);
+        assert!(f.service.release_due_holds().await.unwrap()[0].1.is_ok());
+        assert_eq!(
+            f.package()
+                .await
+                .versions
+                .values()
+                .next()
+                .unwrap()
+                .record
+                .published_at,
+            time
+        );
+
+        f.manifest("1.0.1", false);
+        let held = status(f.publish("v1.0.1", None).await, 202);
+        let reject = json!({"id":held["id"]});
+        status(
+            f.operator("reject-hold", "reject", reject.clone(), &[0])
+                .await,
+            200,
+        );
+        assert_eq!(
+            status(f.operator("reject-hold", "reject", reject, &[0]).await, 409)["error"]["kind"],
+            "replayed_nonce"
+        );
+        f.clock.set(time.checked_add_seconds(24 * 3600).unwrap());
+        assert!(f.service.release_due_holds().await.unwrap().is_empty());
+        assert_eq!(f.package().await.versions.len(), 1);
+    });
+}
+
+#[test]
+fn owner_and_operator_actions_and_transfer_use_immutable_ids() {
+    block_on(async {
+        let f = Fixture::new(ServiceConfig::default()).await;
+        status(f.publish("v1.0.0", None).await, 201);
+        let action = json!({"key":PACKAGE,"version":"1.0.0","reason":"test"});
+        status(
+            f.service
+                .handle(request("/v1/yank", action.clone(), None))
+                .await,
+            200,
+        );
+        assert_eq!(
+            f.package().await.versions.values().next().unwrap().yank,
+            Some(YankKind::Yank)
+        );
+        status(
+            f.service
+                .handle(request("/v1/unyank", action.clone(), None))
+                .await,
+            200,
+        );
+        status(
+            f.operator("malware-yank", "malware", action.clone(), &[0])
+                .await,
+            200,
+        );
+        assert_eq!(
+            status(
+                f.service.handle(request("/v1/unyank", action, None)).await,
+                403
+            )["error"]["kind"],
+            "malware_yank"
+        );
+        status(
+            f.operator(
+                "delist",
+                "delist",
+                json!({"key":PACKAGE,"reason":"retain explicit install"}),
+                &[0],
+            )
+            .await,
+            200,
+        );
+        assert!(f.package().await.is_delisted());
+
+        f.manifest("1.0.1", false);
+        f.github.repo.borrow_mut().owner_id = 44;
+        assert_eq!(
+            status(f.publish("v1.0.1", None).await, 403)["error"]["kind"],
+            "package_identity_mismatch"
+        );
+        let transfer =
+            json!({"key":PACKAGE,"owner_id":44,"repo_id":22,"reason":"verified transfer"});
+        status(
+            f.operator("transfer", "transfer-1", transfer.clone(), &[0])
+                .await,
+            403,
+        );
+        status(
+            f.operator("transfer", "transfer-2", transfer.clone(), &[0, 0])
+                .await,
+            403,
+        );
+        status(
+            f.operator("transfer", "transfer-3", transfer, &[0, 1])
+                .await,
+            200,
+        );
+        status(f.publish("v1.0.1", None).await, 201);
+        assert_eq!(f.package().await.latest_ids(), (44, 22));
+    });
+}
+
+#[test]
+fn cheap_limits_run_before_github_and_wrong_owner_fails() {
+    block_on(async {
+        let f = Fixture::new(ServiceConfig {
+            kill_switch: true,
+            ..Default::default()
+        })
+        .await;
+        status(f.publish("v1.0.0", None).await, 503);
+        assert_eq!(f.github.calls.get(), 0);
+
+        let f = Fixture::new(ServiceConfig {
+            global_daily_publishes: 1,
+            ..Default::default()
+        })
+        .await;
+        status(f.publish("v1.0.0", None).await, 201);
+        let before = f.github.calls.get();
+        status(f.publish("v1.0.1", None).await, 429);
+        assert_eq!(f.github.calls.get(), before);
+
+        let f = Fixture::new(ServiceConfig::default()).await;
+        let token = f.token("wrong-owner", "v1.0.0", None);
+        let request = request(
+            "/v1/publish",
+            json!({"repo":"other/repo","tag":"v1.0.0","commit":COMMIT}),
+            Some(&token),
+        );
+        status(f.service.handle(request).await, 403);
+        assert!(f.service.writer().store().get(PATH).await.is_none());
+    });
+}
+
+#[test]
+fn rejects_release_after_the_repository_owner_changes() {
+    block_on(async {
+        let f = Fixture::new(ServiceConfig::default()).await;
+        f.manifest("1.0.0", true);
+        let held = status(f.publish("v1.0.0", None).await, 202);
+        f.clock
+            .set(held["release_at"].as_str().unwrap().parse().unwrap());
+        f.github.repo.borrow_mut().owner_id = 44;
+        let outcomes = f.service.release_due_holds().await.unwrap();
+        assert_eq!(
+            outcomes[0].1.as_ref().unwrap_err().kind,
+            "repo_identity_mismatch"
+        );
+        assert!(f.service.writer().store().get(PATH).await.is_none());
+    });
+}
+
+#[test]
+fn redaction_can_edit_text_but_cannot_change_identity() {
+    block_on(async {
+        let f = Fixture::new(ServiceConfig::default()).await;
+        status(f.publish("v1.0.0", None).await, 201);
+        let store = f.service.writer().store();
+        let original = String::from_utf8(store.get(PATH).await.unwrap().0).unwrap();
+        let changed_owner = original.replace("\"owner_id\":11", "\"owner_id\":44");
+        let reply = f
+            .operator(
+                "redact",
+                "bad",
+                json!({"path":PATH,"replacement":changed_owner}),
+                &[0],
+            )
+            .await;
+        assert_eq!(status(reply, 403)["error"]["kind"], "invalid_redaction");
+        let cleaned = original.replace("\"description\":null", "\"description\":\"redacted\"");
+        status(
+            f.operator(
+                "redact",
+                "good",
+                json!({"path":PATH,"replacement":cleaned}),
+                &[0],
+            )
+            .await,
+            200,
+        );
+        assert_eq!(store.get(PATH).await.unwrap().0, cleaned.as_bytes());
+        f.service.writer().check_consistency().await.unwrap();
+    });
+}
+
+#[test]
+fn applies_the_lower_per_owner_limit_before_github_calls() {
+    block_on(async {
+        let f = Fixture::new(ServiceConfig {
+            publishes_per_new_owner_per_day: 1,
+            ..Default::default()
+        })
+        .await;
+        f.manifest("1.0.0", true);
+        status(f.publish("v1.0.0", None).await, 202);
+        let before = f.github.calls.get();
+        let error = status(f.publish("v1.0.1", None).await, 429);
+        assert_eq!(error["error"]["kind"], "owner_publish_limit");
+        assert_eq!(f.github.calls.get(), before);
+    });
+}
+
+#[test]
+fn operator_unfreeze_requires_a_consistent_repaired_store() {
+    block_on(async {
+        let f = Fixture::new(ServiceConfig::default()).await;
+        status(f.publish("v1.0.0", None).await, 201);
+        let store = f.service.writer().store();
+        let original = store.get(PATH).await.unwrap().0;
+        store.put(PATH, b"damaged", Expect::Any).await.unwrap();
+        assert!(f.service.writer().check_consistency().await.is_err());
+        let health = || Request {
+            method: "GET".into(),
+            path: "/v1/health".into(),
+            ..Request::default()
+        };
+        status(f.service.handle(health()).await, 503);
+        status(
+            f.operator("unfreeze", "still-damaged", json!({}), &[0])
+                .await,
+            503,
+        );
+        store.put(PATH, &original, Expect::Any).await.unwrap();
+        status(
+            f.operator("unfreeze", "repaired", json!({}), &[0]).await,
+            200,
+        );
+        status(f.service.handle(health()).await, 200);
+        let keys = f
+            .service
+            .handle(Request {
+                method: "GET".into(),
+                path: "/v1/keys.json".into(),
+                ..Request::default()
+            })
+            .await;
+        assert_eq!(keys.status, 200);
+        assert_eq!(keys.body, store.get("v1/keys.json").await.unwrap().0);
+    });
+}

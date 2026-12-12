@@ -83,6 +83,7 @@ impl<S: Store, G: Signer, C: Clock> IndexWriter<S, G, C> {
     }
 
     pub async fn publish(&self, verified: &Verified, proof: &Proof) -> Result<(), ServiceError> {
+        self.ensure_writable()?;
         let repo = format!("git+https://github.com/{}", proof.repo);
         if verified.key.owner != proof.owner
             || proof.owner_id == 0
@@ -141,6 +142,7 @@ impl<S: Store, G: Signer, C: Clock> IndexWriter<S, G, C> {
     }
 
     pub async fn redact(&self, path: &str, bytes: &[u8]) -> Result<(), ServiceError> {
+        self.ensure_writable()?;
         let key = key_from_path(path).ok_or_else(|| {
             ServiceError::new(
                 "invalid_package_path",
@@ -184,6 +186,7 @@ impl<S: Store, G: Signer, C: Clock> IndexWriter<S, G, C> {
             .as_ref()
             .map(|(bytes, _)| self.parse_package(key, bytes))
             .transpose()?;
+        let is_redaction = matches!(event, Event::Redact(_));
         let bytes = event.apply(
             key,
             file.as_ref(),
@@ -193,6 +196,26 @@ impl<S: Store, G: Signer, C: Clock> IndexWriter<S, G, C> {
         let new_file = parse_package(key, &bytes).map_err(|error| {
             ServiceError::new("invalid_package_event", Status::Unprocessable, error)
         })?;
+        if is_redaction {
+            let prior = file
+                .as_ref()
+                .expect("redaction requires an existing package file");
+            if prior.latest_ids() != new_file.latest_ids()
+                || prior.created_at != new_file.created_at
+                || prior.delisted != new_file.delisted
+                || prior.versions.iter().any(|(version, state)| {
+                    state.yank == Some(YankKind::Malware)
+                        && new_file.version(version).and_then(|state| state.yank)
+                            != Some(YankKind::Malware)
+                })
+            {
+                return Err(ServiceError::new(
+                    "invalid_redaction",
+                    Status::Forbidden,
+                    "redaction must preserve registry identity, delisting, and malware yanks",
+                ));
+            }
+        }
 
         let hint_path = format!("{HINTS}{}.json", key.name);
         let old_hint = self.read_indexed(&head.snapshot, &hint_path).await?;
@@ -227,13 +250,18 @@ impl<S: Store, G: Signer, C: Clock> IndexWriter<S, G, C> {
 
     fn begin_write(&self) -> Result<Gate<'_>, ServiceError> {
         let gate = self.enter()?;
+        self.ensure_writable()?;
+        Ok(gate)
+    }
+
+    pub(crate) fn ensure_writable(&self) -> Result<(), ServiceError> {
         if self.is_frozen() {
             return Err(unavailable(
                 "index_frozen",
                 "registry index is frozen for repair",
             ));
         }
-        Ok(gate)
+        Ok(())
     }
 
     fn freeze(&self) -> ServiceError {

@@ -94,6 +94,7 @@ pub fn sample_publish() -> (crate::verify::Verified, crate::auth::Proof) {
         method: Publisher::Device,
         workflow_ref: None,
         jti: None,
+        expires_at: None,
         tag_ref: None,
         sha: None,
     };
