@@ -10,6 +10,7 @@ use crate::output::{diagnostic::Diagnostic, json::error_document, status::Status
 use crate::{ExitCode, Globals};
 
 mod check;
+mod lock;
 mod marketplace;
 mod new;
 mod release;
@@ -22,7 +23,7 @@ pub(crate) fn dispatch(command: Command, globals: &Globals) -> ExitCode {
         Command::Add { .. } => "add",
         Command::Remove { .. } => "remove",
         Command::Sync => "sync",
-        Command::Lock => "lock",
+        Command::Lock => return lock::run(globals),
         Command::Update { .. } => "update",
         Command::Outdated => "outdated",
         Command::Tree => "tree",
