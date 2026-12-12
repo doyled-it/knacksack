@@ -6,6 +6,7 @@ use semver::Version;
 
 use super::{
     catalog::{Catalog, CatalogError},
+    git_catalog::check_edge_count,
     model::{Candidate, Candidates, Edge, Origin, Pin, SourceRef},
     registry::RegistryProvider,
     version::{CommitId, V},
@@ -115,6 +116,7 @@ impl Catalog for RegistryCatalog {
                 message: "missing registry record for this candidate".into(),
             });
         };
+        check_edge_count(&src.id, state.record.dependencies.len())?;
         state
             .record
             .dependencies
@@ -139,6 +141,7 @@ impl Catalog for RegistryCatalog {
                         id: dependency.source.clone(),
                         fetch: Some(fetch),
                         via_marketplace: None,
+                        marketplace_fetch: None,
                         registry: None,
                     },
                     pin: None,

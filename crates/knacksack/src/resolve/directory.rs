@@ -63,10 +63,8 @@ impl MarketplaceDirectory for StaticDirectory {
                 .fetch
                 .as_ref()
                 .filter(|_| parent.id.repo() == identity);
-            let fetch = parent_fetch
-                .or(root_fetch)
-                .cloned()
-                .or_else(|| FetchUrl::parse(key.strip_prefix("git+")?).ok());
+            let fetch = parent_fetch.or(root_fetch);
+            let fetch = parent.marketplace_fetch.as_ref().or(fetch).cloned();
             if let Some(fetch) = fetch {
                 return Ok(DirectoryHit {
                     identity,
@@ -75,6 +73,7 @@ impl MarketplaceDirectory for StaticDirectory {
                     note: None,
                 });
             }
+            return Err(DirectoryError::unknown(key));
         }
 
         if let Some(hit) = url_hit(key, DirectoryOrigin::Url) {
@@ -85,7 +84,8 @@ impl MarketplaceDirectory for StaticDirectory {
                 identity: identity.clone(),
                 fetch: fetch.clone(),
                 origin: DirectoryOrigin::Root,
-                note: (key == BUILT_IN_NAME).then_some("shadows built-in"),
+                note: (key == BUILT_IN_NAME)
+                    .then_some("root table shadows the built-in `claude-plugins-official`"),
             });
         }
         if key == BUILT_IN_NAME

@@ -42,8 +42,13 @@ impl PathCatalog {
     ) -> Result<Vec<Edge>, CatalogError> {
         let (rel, directory) = self.directory(src)?;
         git.read_file_dependencies(src, Some(rel), |manifest, limit| {
-            read_manifest(&directory, manifest, limit)
-                .map_err(|error| candidate_error(src, format!("{manifest}: {error}")))
+            read_manifest(&directory, manifest, limit, || {
+                git.warn(
+                    &src.id,
+                    format!("ignoring {manifest}: manifest path is not a regular file"),
+                );
+            })
+            .map_err(|error| candidate_error(src, format!("{manifest}: {error}")))
         })
     }
 
@@ -72,8 +77,32 @@ impl PathCatalog {
     }
 }
 
-fn read_manifest(directory: &Path, manifest: &str, limit: u64) -> io::Result<Option<Vec<u8>>> {
-    let path = match directory.join(manifest).canonicalize() {
+fn read_manifest(
+    directory: &Path,
+    manifest: &str,
+    limit: u64,
+    warn: impl FnOnce(),
+) -> io::Result<Option<Vec<u8>>> {
+    let mut path = directory.to_owned();
+    let mut components = Path::new(manifest).components().peekable();
+    while let Some(component) = components.next() {
+        path.push(component);
+        let metadata = match path.symlink_metadata() {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(error),
+        };
+        let expected_type = if components.peek().is_some() {
+            metadata.is_dir()
+        } else {
+            metadata.is_file()
+        };
+        if !expected_type {
+            warn();
+            return Ok(None);
+        }
+    }
+    let path = match path.canonicalize() {
         Ok(path) => path,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(error),
@@ -85,10 +114,8 @@ fn read_manifest(directory: &Path, manifest: &str, limit: u64) -> io::Result<Opt
         ));
     }
     if !path.metadata()?.is_file() {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "expected a regular file",
-        ));
+        warn();
+        return Ok(None);
     }
     let mut bytes = Vec::new();
     File::open(path)?.take(limit + 1).read_to_end(&mut bytes)?;

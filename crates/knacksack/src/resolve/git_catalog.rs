@@ -1,7 +1,12 @@
 //! Resolve Git refs and dependencies from cached commits.
+//!
+//! Read each marketplace at its current default branch HEAD once per run.
+//! Marketplace entry dependencies of an older candidate can therefore change
+//! across resolutions of the same package commit. Sync uses the lock and never
+//! rereads the marketplace.
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     path::PathBuf,
     sync::{Arc, Mutex, OnceLock},
     thread,
@@ -11,7 +16,7 @@ use semver::VersionReq;
 
 use super::{
     catalog::{Catalog, CatalogError},
-    directory::MarketplaceDirectory,
+    directory::{DirectoryOrigin, MarketplaceDirectory},
     model::{Candidate, Candidates, Edge, Origin, Pin, SourceRef},
     version::{CommitId, V, parse_tag},
 };
@@ -19,7 +24,7 @@ use crate::{
     git::{CacheRepo, Commit, FetchUrl, Git, RefSpec, TagRef},
     marketplace::{Marketplace, MarketplacePlugin, Pin as MarketplacePin, PluginEntry},
     output::diagnostic::Diagnostic,
-    source::SourceId,
+    source::{SourceId, public_url},
 };
 
 mod dependencies;
@@ -31,6 +36,31 @@ type Discovered<T> = Result<T, CatalogError>;
 type CommitKey = (SourceId, CommitId);
 type ManifestKey = (SourceId, CommitId, Option<String>);
 
+struct Listing {
+    fetch: FetchUrl,
+    commit: CommitId,
+    marketplace: Marketplace,
+}
+
+#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub struct CatalogWarning {
+    pub source: SourceId,
+    pub message: String,
+}
+
+impl std::fmt::Display for CatalogWarning {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}: {}", self.source, self.message)
+    }
+}
+
+#[derive(Default)]
+struct Observations {
+    warnings: BTreeSet<CatalogWarning>,
+    notes: BTreeSet<String>,
+    origins: BTreeMap<String, DirectoryOrigin>,
+}
+
 pub struct GitCatalog {
     cache_dir: PathBuf,
     git: Git,
@@ -38,9 +68,10 @@ pub struct GitCatalog {
     names: Mutex<BTreeMap<SourceId, String>>,
     tags: Memo<SourceId, Discovered<Arc<[TagRef]>>>,
     heads: Memo<(SourceId, String), Discovered<Commit>>,
-    marketplaces: Memo<SourceId, Discovered<Arc<Marketplace>>>,
+    marketplaces: Memo<SourceId, Discovered<Arc<Listing>>>,
     commits: Memo<CommitKey, Discovered<()>>,
     manifests: Memo<ManifestKey, Discovered<Vec<Edge>>>,
+    observations: Mutex<Observations>,
 }
 
 impl GitCatalog {
@@ -55,7 +86,52 @@ impl GitCatalog {
             marketplaces: Memo::default(),
             commits: Memo::default(),
             manifests: Memo::default(),
+            observations: Mutex::default(),
         }
+    }
+
+    pub fn take_warnings(&self) -> Vec<CatalogWarning> {
+        std::mem::take(
+            &mut self
+                .observations
+                .lock()
+                .expect("catalog observations")
+                .warnings,
+        )
+        .into_iter()
+        .collect()
+    }
+
+    pub fn take_notes(&self) -> Vec<String> {
+        std::mem::take(
+            &mut self
+                .observations
+                .lock()
+                .expect("catalog observations")
+                .notes,
+        )
+        .into_iter()
+        .collect()
+    }
+
+    /// Report the origin first used for each marketplace key, with credentials removed.
+    pub fn marketplace_origins(&self) -> BTreeMap<String, DirectoryOrigin> {
+        self.observations
+            .lock()
+            .expect("catalog observations")
+            .origins
+            .clone()
+    }
+
+    pub(super) fn warn(&self, source: &SourceId, message: String) {
+        self.observations
+            .lock()
+            .expect("catalog observations")
+            .warnings
+            .insert(CatalogWarning {
+                source: source.clone(),
+                message,
+            });
     }
 
     pub fn register_name(&self, source: &SourceId, name: &str) {
@@ -101,9 +177,10 @@ impl GitCatalog {
         via: Option<&SourceRef>,
     ) -> Discovered<Edge> {
         let (key, listing) = self.marketplace(marketplace, via)?;
-        let plugin = find_plugin(&listing, &key, name)?;
-        let source = self.plugin_source(&key, plugin);
+        let plugin = find_plugin(&listing.marketplace, &key, name)?;
+        let source = self.plugin_source(&key, &listing.fetch, plugin);
         let pin = match &plugin.pin {
+            _ if plugin.is_local => None,
             MarketplacePin::None => None,
             MarketplacePin::Rev(commit) => Some(Pin::Rev(CommitId::from(commit))),
             MarketplacePin::Branch(branch) => Some(Pin::Branch(branch.clone())),
@@ -127,12 +204,18 @@ impl GitCatalog {
         })
     }
 
-    fn plugin_source(&self, key: &SourceId, plugin: &MarketplacePlugin) -> SourceRef {
+    fn plugin_source(
+        &self,
+        key: &SourceId,
+        marketplace_fetch: &FetchUrl,
+        plugin: &MarketplacePlugin,
+    ) -> SourceRef {
         self.register_name(&plugin.source, &plugin.name);
         SourceRef {
             id: plugin.source.clone(),
             fetch: Some(plugin.fetch.clone()),
             via_marketplace: Some(key.to_string()),
+            marketplace_fetch: Some(marketplace_fetch.clone()),
             registry: None,
         }
     }
@@ -183,7 +266,7 @@ impl GitCatalog {
         &self,
         key: &str,
         via: Option<&SourceRef>,
-    ) -> Discovered<(SourceId, Arc<Marketplace>)> {
+    ) -> Discovered<(SourceId, Arc<Listing>)> {
         let hit = self.directory.resolve(key, via).map_err(|error| {
             let source = via.map_or_else(
                 || SourceId::path(".").expect("valid root path"),
@@ -191,17 +274,33 @@ impl GitCatalog {
             );
             candidate_error(&source, diagnostic_text(&error.into()))
         })?;
+        {
+            let mut observations = self.observations.lock().expect("catalog observations");
+            if let std::collections::btree_map::Entry::Vacant(entry) =
+                observations.origins.entry(public_url(key).into_owned())
+            {
+                entry.insert(hit.origin);
+                if let Some(note) = hit.note {
+                    observations.notes.insert(note.to_owned());
+                }
+            }
+        }
+        // Aliases share a listing and its transport. The first lookup chooses the
+        // fetch URL, and later lookups never change the transport carried by edges.
         let listing = self.marketplaces.get_or_init(hit.identity.clone(), || {
-            let commit = self.head(&hit.identity, &hit.fetch, RefSpec::DefaultBranch)?;
-            self.ensure_commit(&hit.identity, &hit.fetch, &commit)?;
-            Marketplace::read(
-                &self.repo(&hit.identity),
-                &commit,
-                &hit.identity,
-                &hit.fetch,
-            )
-            .map(Arc::new)
-            .map_err(|error| candidate_error(&hit.identity, diagnostic_text(&error.into())))
+            let repo = self.repo(&hit.identity);
+            let commit = repo
+                .head_of(&hit.fetch, RefSpec::DefaultBranch)
+                .map_err(|error| source_error(&hit.identity, error.into()))?;
+            repo.ensure_commit(&hit.fetch, &commit)
+                .map_err(|error| candidate_error(&hit.identity, diagnostic_text(&error.into())))?;
+            let marketplace = Marketplace::read(&repo, &commit, &hit.identity, &hit.fetch)
+                .map_err(|error| candidate_error(&hit.identity, diagnostic_text(&error.into())))?;
+            Ok(Arc::new(Listing {
+                fetch: hit.fetch,
+                commit: CommitId::from(&commit),
+                marketplace,
+            }))
         })?;
         Ok((hit.identity, listing))
     }
@@ -219,32 +318,16 @@ impl Catalog for GitCatalog {
                 .get(&src.id)
                 .cloned()
         });
-        let collect = |name: Option<&str>| {
-            let prefix = name.map(|name| format!("{name}--v"));
-            tags.iter()
-                .filter(|tag| {
-                    prefix
-                        .as_ref()
-                        .is_none_or(|prefix| tag.name.starts_with(prefix))
-                })
-                .filter_map(|tag| {
-                    let version = parse_tag(&tag.name, name)?;
-                    Some(Candidate {
-                        v: V::Tagged(version),
-                        commit: CommitId::from(&tag.commit),
-                        origin: Origin::Tag(tag.name.clone()),
-                    })
-                })
-                .collect::<Vec<_>>()
-        };
-        let tagged = package_name
-            .as_deref()
-            .map(|name| collect(Some(name)))
-            .filter(|tags| !tags.is_empty())
-            .unwrap_or_else(|| collect(None));
+        let tagged = self.tagged_candidates(src, &tags, package_name.as_deref());
         let default = if tagged.is_empty() {
-            let commit = self.head(&identity, fetch, RefSpec::DefaultBranch)?;
-            let commit = CommitId::from(&commit);
+            let commit = if src.via_marketplace.as_deref() == Some(identity.as_str()) {
+                self.marketplace(identity.as_str(), Some(src))?
+                    .1
+                    .commit
+                    .clone()
+            } else {
+                CommitId::from(&self.head(&identity, fetch, RefSpec::DefaultBranch)?)
+            };
             Some(Candidate {
                 v: V::Fixed(commit.clone()),
                 commit,
@@ -290,8 +373,66 @@ impl Catalog for GitCatalog {
         via: Option<&SourceRef>,
     ) -> Discovered<SourceRef> {
         let (key, listing) = self.marketplace(marketplace, via)?;
-        let plugin = find_plugin(&listing, &key, name)?;
-        Ok(self.plugin_source(&key, plugin))
+        let plugin = find_plugin(&listing.marketplace, &key, name)?;
+        Ok(self.plugin_source(&key, &listing.fetch, plugin))
+    }
+}
+
+impl GitCatalog {
+    fn tagged_candidates(
+        &self,
+        src: &SourceRef,
+        tags: &[TagRef],
+        package_name: Option<&str>,
+    ) -> Vec<Candidate> {
+        let prefix = package_name.map(|name| format!("{name}--v"));
+        let mut versions = tags
+            .iter()
+            .filter_map(|tag| {
+                let scoped = prefix
+                    .as_ref()
+                    .is_some_and(|prefix| tag.name.starts_with(prefix));
+                let name = package_name.filter(|_| scoped);
+                let version = parse_tag(&tag.name, name)?;
+                let v_prefixed = scoped || tag.name.starts_with('v');
+                Some((version, !scoped, !v_prefixed, &tag.commit, &tag.name))
+            })
+            .collect::<Vec<_>>();
+        // Prefer package tags first, then the v spelling, then the lowest commit.
+        let has_scoped = versions.iter().any(|(_, unscoped, ..)| !unscoped);
+        versions.sort_unstable_by(
+            |(a, a_scope, a_spelling, a_commit, a_name),
+             (b, b_scope, b_spelling, b_commit, b_name)| {
+                (a, a_scope, a_spelling, a_commit.as_str(), a_name).cmp(&(
+                    b,
+                    b_scope,
+                    b_spelling,
+                    b_commit.as_str(),
+                    b_name,
+                ))
+            },
+        );
+        let mut chosen = Vec::new();
+        for group in versions.chunk_by(|a, b| a.0 == b.0) {
+            let (version, unscoped, _, commit, name) = &group[0];
+            if has_scoped && *unscoped {
+                continue;
+            }
+            for (_, _, _, _, dropped) in &group[1..] {
+                self.warn(
+                    &src.id,
+                    format!(
+                        "ignored duplicate tag {dropped:?} for version {version}; using {name:?}"
+                    ),
+                );
+            }
+            chosen.push(Candidate {
+                v: V::Tagged(version.clone()),
+                commit: CommitId::from(*commit),
+                origin: Origin::Tag((*name).clone()),
+            });
+        }
+        chosen
     }
 }
 
@@ -352,6 +493,16 @@ fn find_plugin<'a>(
             _ => {}
         }
     }
+    if name != resolved {
+        return Err(candidate_error(
+            key,
+            format!(
+                "marketplace has no plugin named {resolved:?} (renamed from {} to {})",
+                name.escape_debug(),
+                resolved.escape_debug()
+            ),
+        ));
+    }
     Err(missing())
 }
 
@@ -367,6 +518,19 @@ fn candidate_error(source: &SourceId, message: impl Into<String>) -> CatalogErro
         source: source.clone(),
         message: message.into(),
     }
+}
+
+pub(super) fn check_edge_count(source: &SourceId, count: usize) -> Discovered<()> {
+    const MAX_EDGES: usize = 256;
+    if count > MAX_EDGES {
+        return Err(candidate_error(
+            source,
+            format!(
+                "a candidate can declare at most {MAX_EDGES} dependencies. Split the package into smaller packages."
+            ),
+        ));
+    }
+    Ok(())
 }
 
 fn diagnostic_text(diagnostic: &Diagnostic) -> String {

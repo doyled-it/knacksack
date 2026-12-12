@@ -13,6 +13,8 @@ pub struct SourceRef {
     pub id: SourceId,
     pub fetch: Option<FetchUrl>,
     pub via_marketplace: Option<String>,
+    /// Original transport of the marketplace, which can differ from the package transport.
+    pub marketplace_fetch: Option<FetchUrl>,
     pub registry: Option<registry::PackageKey>,
 }
 

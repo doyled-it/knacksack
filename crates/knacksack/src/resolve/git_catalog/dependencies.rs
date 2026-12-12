@@ -1,13 +1,14 @@
 //! Collect dependency declarations from the package and its marketplace entry.
 
 use semver::VersionReq;
-use serde::Deserialize;
+use serde_json::Value;
 
-use super::{Discovered, GitCatalog, candidate_error, diagnostic_text};
+use super::{Discovered, GitCatalog, candidate_error, check_edge_count, diagnostic_text};
 use crate::{
-    git::{CacheRepo, Commit, FetchUrl},
+    git::{CacheRepo, Commit, FetchUrl, GitError},
     manifest::{self, Dependency, DependencySpec},
     marketplace::{DeclaredDep, PluginEntry},
+    names::validate_package_name,
     output::diagnostic::Diagnostic,
     resolve::{
         model::{Edge, Pin, SourceRef},
@@ -19,12 +20,6 @@ use crate::{
 const MANIFEST_LIMIT: u64 = 1024 * 1024;
 const PLUGIN_MANIFESTS: [&str; 2] = [".claude-plugin/plugin.json", ".codex-plugin/plugin.json"];
 
-#[derive(Deserialize)]
-struct PluginManifest {
-    #[serde(default)]
-    dependencies: Vec<DeclaredDep>,
-}
-
 impl GitCatalog {
     pub(super) fn read_dependencies(
         &self,
@@ -33,15 +28,16 @@ impl GitCatalog {
         commit: &Commit,
     ) -> Discovered<Vec<Edge>> {
         let mut edges = self.read_file_dependencies(src, None, |file, limit| {
-            read_manifest(src, repo, commit, file, limit)
+            self.read_manifest(src, repo, commit, file, limit)
         })?;
 
         if let Some(key) = &src.via_marketplace {
             let (_, listing) = self.marketplace(key, Some(src))?;
-            for entry in &listing.plugins {
+            for entry in &listing.marketplace.plugins {
                 if let PluginEntry::Supported(plugin) = entry
                     && plugin.source == src.id
                 {
+                    check_edge_count(&src.id, edges.len() + plugin.declared_dependencies.len())?;
                     for dependency in &plugin.declared_dependencies {
                         edges.push(self.declared_edge(src, dependency)?);
                     }
@@ -67,6 +63,15 @@ impl GitCatalog {
             document
                 .as_table_mut()
                 .retain(|key, _| key == "dependencies");
+            if let Some(table) = document
+                .get("dependencies")
+                .and_then(toml_edit::Item::as_table_like)
+            {
+                check_edge_count(&src.id, table.len())?;
+                for (name, _) in table.iter() {
+                    check_dependency_name(&src.id, name)?;
+                }
+            }
             let manifest = manifest::parse(&document.to_string()).map_err(|error| {
                 candidate_error(&src.id, diagnostic_text(&Diagnostic::from(error)))
             })?;
@@ -96,9 +101,29 @@ impl GitCatalog {
                         format!("{path}: expected a JSON object"),
                     ));
                 }
-                let plugin: PluginManifest = serde_json::from_slice(json)
+                let plugin: serde_json::Map<String, Value> = serde_json::from_slice(json)
                     .map_err(|error| candidate_error(&src.id, format!("{path}: {error}")))?;
-                for dependency in &plugin.dependencies {
+                let dependencies = match plugin.get("dependencies") {
+                    None | Some(Value::Null) => continue,
+                    Some(Value::Object(fields)) if fields.is_empty() => continue,
+                    Some(Value::Array(dependencies)) => dependencies,
+                    Some(_) => {
+                        return Err(candidate_error(
+                            &src.id,
+                            format!("{path}: dependencies must be an array"),
+                        ));
+                    }
+                };
+                check_edge_count(&src.id, edges.len() + dependencies.len())?;
+                let declarations = dependencies.iter().enumerate().map(|(index, entry)| {
+                    use serde::Deserialize;
+                    let invalid = || candidate_error(&src.id, format!("{path}: dependencies[{index}] must be a name or an object with a name and optional marketplace and version strings"));
+                    if !matches!(entry, Value::String(_) | Value::Object(_)) {
+                        return Err(invalid());
+                    }
+                    DeclaredDep::deserialize(entry).map_err(|_| invalid())
+                }).collect::<Discovered<Vec<_>>>()?;
+                for dependency in &declarations {
                     edges.push(self.declared_edge(src, dependency)?);
                 }
             }
@@ -108,26 +133,29 @@ impl GitCatalog {
     }
 
     fn declared_edge(&self, src: &SourceRef, dependency: &DeclaredDep) -> Discovered<Edge> {
-        let mut spec = DependencySpec::default();
         let name = match dependency {
-            DeclaredDep::Bare(name) => name,
-            DeclaredDep::Qualified {
-                name,
-                marketplace,
-                version,
-            } => {
-                spec.marketplace.clone_from(marketplace);
-                if let Some(version) = version {
-                    spec.version = Some(version.parse().map_err(|error| {
-                        candidate_error(
-                            &src.id,
-                            format!("dependency {name} has invalid version requirement {version:?}: {error}"),
-                        )
-                    })?);
-                }
-                name
-            }
+            DeclaredDep::Bare(name) | DeclaredDep::Qualified { name, .. } => name,
         };
+        check_dependency_name(&src.id, name)?;
+        let mut spec = DependencySpec::default();
+        if let DeclaredDep::Qualified {
+            marketplace,
+            version,
+            ..
+        } = dependency
+        {
+            spec.marketplace.clone_from(marketplace);
+            if let Some(version) = version {
+                spec.version = Some(version.parse().map_err(|error| {
+                    candidate_error(
+                        &src.id,
+                        format!(
+                            "dependency {name} has invalid version requirement {version:?}: {error}"
+                        ),
+                    )
+                })?);
+            }
+        }
         self.dependency_edge(src, name, spec, None)
     }
 
@@ -166,6 +194,7 @@ impl GitCatalog {
                     id,
                     fetch: None,
                     via_marketplace: None,
+                    marketplace_fetch: None,
                     registry: None,
                 },
                 pin: None,
@@ -185,6 +214,7 @@ impl GitCatalog {
                     id,
                     fetch: Some(fetch),
                     via_marketplace: None,
+                    marketplace_fetch: None,
                     registry: None,
                 },
                 pin: None,
@@ -211,21 +241,51 @@ impl GitCatalog {
         edge.agents = spec.agents;
         Ok(edge)
     }
+
+    fn read_manifest(
+        &self,
+        src: &SourceRef,
+        repo: &CacheRepo,
+        commit: &Commit,
+        file: &str,
+        limit: u64,
+    ) -> Discovered<Option<Vec<u8>>> {
+        let path = src
+            .id
+            .subdir()
+            .map_or_else(|| file.to_owned(), |dir| format!("{dir}/{file}"));
+        match repo.read_blob(commit, &path, limit) {
+            Ok(blob) => Ok(blob),
+            Err(GitError::InvalidOutput("manifest path is not a regular file")) => {
+                self.warn(
+                    &src.id,
+                    format!("ignoring {path}: manifest path is not a regular file"),
+                );
+                Ok(None)
+            }
+            Err(error) => {
+                let detail = diagnostic_text(&Diagnostic::from(error));
+                Err(candidate_error(&src.id, format!("{path}: {detail}")))
+            }
+        }
+    }
 }
 
-fn read_manifest(
-    src: &SourceRef,
-    repo: &CacheRepo,
-    commit: &Commit,
-    file: &str,
-    limit: u64,
-) -> Discovered<Option<Vec<u8>>> {
-    let path = src
-        .id
-        .subdir()
-        .map_or_else(|| file.to_owned(), |dir| format!("{dir}/{file}"));
-    repo.read_blob(commit, &path, limit).map_err(|error| {
-        let detail = diagnostic_text(&Diagnostic::from(error));
-        candidate_error(&src.id, format!("{path}: {detail}"))
-    })
+fn check_dependency_name(source: &SourceId, name: &str) -> Discovered<()> {
+    if validate_package_name(name) {
+        return Ok(());
+    }
+    let mut preview = String::new();
+    let mut suffix = "";
+    for ch in name.escape_debug() {
+        if preview.len() + ch.len_utf8() > 64 {
+            suffix = "...";
+            break;
+        }
+        preview.push(ch);
+    }
+    Err(candidate_error(
+        source,
+        format!("invalid dependency name \"{preview}\"{suffix}"),
+    ))
 }
