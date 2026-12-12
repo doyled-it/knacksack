@@ -139,7 +139,7 @@ impl GitScheme {
     }
 }
 
-struct GitRemote<'a> {
+pub(crate) struct GitRemote<'a> {
     scheme: GitScheme,
     host: String,
     port: Option<u16>,
@@ -147,7 +147,7 @@ struct GitRemote<'a> {
 }
 
 impl<'a> GitRemote<'a> {
-    fn parse(url: &'a str) -> Result<Self, SourceError> {
+    pub(crate) fn parse(url: &'a str) -> Result<Self, SourceError> {
         let (scheme, host, port, path) = if let Some((scheme, rest)) = url.split_once("://") {
             let scheme = match scheme.to_ascii_lowercase().as_str() {
                 "https" => GitScheme::Https,
@@ -156,6 +156,9 @@ impl<'a> GitRemote<'a> {
                 _ => return Err(SourceError::InvalidGitUrl),
             };
             let (authority, path) = rest.split_once('/').ok_or(SourceError::InvalidGitUrl)?;
+            if authority.starts_with('-') {
+                return Err(SourceError::InvalidGitUrl);
+            }
             let authority = authority.rsplit('@').next().unwrap_or_default();
             let (host, suffix) = split_host(authority)?;
             let port = if suffix.is_empty() {
@@ -175,7 +178,12 @@ impl<'a> GitRemote<'a> {
             (scheme, host, port, path)
         } else {
             let address = match url.split_once('@') {
-                Some((user, rest)) if !user.contains([':', '/', '[', ']']) => rest,
+                Some((user, rest)) if !user.contains([':', '/', '[', ']']) => {
+                    if user.starts_with('-') {
+                        return Err(SourceError::InvalidGitUrl);
+                    }
+                    rest
+                }
                 _ => url,
             };
             let (host, suffix) = split_host(address)?;
@@ -197,7 +205,16 @@ impl<'a> GitRemote<'a> {
         })
     }
 
-    fn identity(&self, subdir: Option<&str>) -> Result<SourceId, SourceError> {
+    /// GitLab nests repositories in subgroups; the other mapped hosts use owner/repo.
+    fn repo_depth_allowed(&self, segments: usize) -> bool {
+        if self.host == "gitlab.com" {
+            segments >= 2
+        } else {
+            segments == 2
+        }
+    }
+
+    pub(crate) fn identity(&self, subdir: Option<&str>) -> Result<SourceId, SourceError> {
         let mapped = HTTPS_GIT_HOSTS.contains(&self.host.as_str());
         let mut path = self
             .path
@@ -212,7 +229,7 @@ impl<'a> GitRemote<'a> {
         let path = path.trim_end_matches(".git");
         if path.is_empty()
             || path.ends_with('/')
-            || (mapped && path.split('/').count() != 2)
+            || (mapped && !self.repo_depth_allowed(path.split('/').count()))
             || path.contains(['\\', '?', '#'])
             || path.chars().any(|c| c.is_whitespace() || c.is_control())
             || path.split('/').any(|part| matches!(part, "." | ".."))
@@ -262,6 +279,7 @@ fn split_host(input: &str) -> Result<(&str, &str), SourceError> {
     let end = input.find(':').unwrap_or(input.len());
     let (host, suffix) = input.split_at(end);
     if host.is_empty()
+        || host.starts_with('-')
         || !host
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b".-_".contains(&b))
@@ -392,12 +410,19 @@ mod tests {
             "https://example.org:0/Owner/Repo",
             "https://example.org:+1/Owner/Repo",
             "https://github.com/Repo",
-            "https://gitlab.com/Group/Subgroup/Repo",
+            "https://gitlab.com/Repo",
             "https://codeberg.org/Group/.git",
             "https://./repo",
             "https://example.org/Owner/Repo\\other",
             "https://github.com/Owner/../Repo",
             "git@example.org:/",
+            "ssh://-host.example/repo",
+            "ssh://user@-host.example/repo",
+            "ssh://-user@host.example/repo",
+            "https://-host.example/repo",
+            "https://-user:password@host.example/repo",
+            "-user@host.example:repo",
+            "user@-host.example:repo",
             "C:/Owner/Repo",
             "../Owner/Repo",
         ] {
@@ -417,6 +442,30 @@ mod tests {
             "a#b",
         ] {
             assert!(SourceId::parse_git("https://example.org/a/b", Some(subdir)).is_err());
+        }
+    }
+
+    #[test]
+    fn gitlab_subgroups_are_accepted_and_other_mapped_hosts_stay_owner_repo() {
+        assert_eq!(
+            SourceId::parse_git("https://gitlab.com/Group/sub/repo.git", None)
+                .unwrap()
+                .as_str(),
+            "git+https://gitlab.com/Group/sub/repo"
+        );
+        assert_eq!(
+            SourceId::parse_git("git@gitlab.com:group/sub/deep/repo.git", None)
+                .unwrap()
+                .as_str(),
+            "git+https://gitlab.com/group/sub/deep/repo"
+        );
+        assert!(SourceId::parse_git("https://gitlab.com/repo", None).is_err());
+        for url in [
+            "https://github.com/o/r/extra",
+            "https://bitbucket.org/o/r/extra",
+            "https://codeberg.org/o/r/extra",
+        ] {
+            assert!(SourceId::parse_git(url, None).is_err(), "{url}");
         }
     }
 

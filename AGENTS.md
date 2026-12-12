@@ -12,7 +12,7 @@ cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --locked
 ```
 
-- Develop with stable Rust (`rust-toolchain.toml`), minimum 1.89 for file locking. Always pass `--locked` to use the committed lockfile.
+- Develop with stable Rust (`rust-toolchain.toml`); the minimum supported version is 1.89 (`rust-version`, needed for `File::lock`). Always pass `--locked` to use the committed lockfile.
 - Run the CLI with `cargo run -q --bin ks -- <args>` (or `--bin knacksack`).
 - Tests never touch the real home directory or a real agent. Anything that runs an agent CLI runs under a scratch `HOME`.
 
@@ -28,6 +28,11 @@ cargo test --workspace --locked
 - `src/registry/`: registry index types and offline parser (`PackageKey`, `PackageFile`, `Meta`, `ShortNameHint`, record verification). No network. Parse with the strict line reader; reject duplicate JSON keys. Signature verification and fetching belong to the client issue.
 - `src/output/`: `colour`, `width`, `theme`, `status`, `diagnostic`, `json`. Every line a person or script sees goes through here.
 - `src/manifest/`: ks.toml parse, validate and format-preserving edits (`ManifestDoc`, uses toml_edit). `src/lock/`: ks.lock types, hand-written deterministic writer, reader with version refusal and migration, approvals. `src/checksum.rs`: the package checksum. `src/source.rs`: canonical source identity. `src/scope.rs`: project and global paths (`KNACKSACK_CONFIG_DIR` overrides the global folder; tests set it and never touch a real home).
+- `src/git/`: system `git` access. `process` runs git by argv only, with no shell or tty, time and output caps, hooks disabled and submodule recursion off. Production removes a fixed list of `GIT_*` variables. Tests purge all inherited `GIT_*` variables. `remote` holds `FetchUrl`, the only way to give git a remote. `FetchUrl::Local` exists only under `cfg(test)`. `cache` holds `CacheRepo`, a bare repo per repository identity with a per-repo lock that defaults to 10 minutes. `ensure_commit` pins `refs/ks/<sha>`. `reader` turns a commit into checksum entries using git's recorded executable bits, and rejects submodules and trees that exceed its limits. `testutil` builds hermetic bare repos for tests. Requires git 2.30 or newer on the machine.
+- `src/store/`: content-addressed store at `<cache>/store/v1/trees/<2hex>/<64hex>/`, keyed by the #10 checksum. The tree directory is the marker: there is no index file, and presence of a tree says nothing about agent installs (that state belongs to the installers). `add_tree` extracts into a private stage, recomputes the checksum from disk, then renames; an existing tree wins and is trusted by presence (`Store::verify` re-checks it). Refused paths: traversal, `.git` in any case, backslashes, symlink escapes, case or Unicode-fold collisions; Windows-only name rules apply on Windows and under `NamePolicy::Strict`. Windows refuses packages that contain symlinks.
+- `src/marketplace/`: reads `.claude-plugin/marketplace.json` then `.agents/plugins/marketplace.json` from a git commit (never the network). Use a plugin's full `source` identity for the lock and its `repo` and `subdir` for the fetch request. A commit pin carries any declared ref as a fetch hint. Unsupported or invalid plugins are reported per plugin and never fail the others.
+- `src/fetch.rs`: `fetch_all` runs a bounded std-thread pool over `FetchRequest`s and verifies an expected checksum before anything is written to the store. Only commit targets can reuse an expected tree from the store without a git call. No async runtime, no printing from the library.
+- `KNACKSACK_CACHE_DIR` overrides the cache folder (default `~/.cache/knacksack`, `~/Library/Caches/knacksack`, `%LOCALAPPDATA%\knacksack\cache`). Tests set it and never touch a real cache.
 - `src/commands/self_update.rs` runs the binary updater. Its `release` and `install` modules handle release assets, checksum verification, and staged replacement.
 - `tests/` contains assert_cmd integration tests. Clear the host environment with `env_clear` and preserve `SystemRoot` on Windows.
 
