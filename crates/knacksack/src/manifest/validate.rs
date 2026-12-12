@@ -1,16 +1,19 @@
 //! Manifest validation and actionable diagnostics.
 
-use std::{fmt, ops::Range};
+use std::{collections::BTreeSet, fmt, ops::Range};
 
 use semver::VersionReq;
 use toml::Table;
 
-use super::{Agent, Dependency, DependencySpec, Manifest, Marketplace, MarketplacePlugin, Powers};
+use super::{
+    Agent, Dependency, DependencySpec, Manifest, Marketplace, MarketplacePlugin, MarketplaceRemote,
+    Powers,
+};
 use crate::{
     ExitCode,
     names::validate_package_name,
     output::diagnostic::Diagnostic,
-    source::{SourceError, SourceId, normalize_subdir},
+    source::{SourceError, SourceId, normalize_subdir, valid_git_tag},
 };
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -209,13 +212,11 @@ impl Manifest {
     }
 }
 
-impl MarketplacePlugin {
-    pub fn normalized_path(&self) -> Result<String, SourceError> {
-        if self.path.contains(':') {
-            return Err(SourceError::InvalidSubdir);
-        }
-        normalize_subdir(&self.path)
+pub(crate) fn normalize_plugin_path(path: &str) -> Result<String, SourceError> {
+    if path.contains(':') {
+        return Err(SourceError::InvalidSubdir);
     }
+    normalize_subdir(path)
 }
 
 fn validate_marketplace(marketplace: &Marketplace, error: &mut ManifestError) {
@@ -238,15 +239,121 @@ fn validate_marketplace(marketplace: &Marketplace, error: &mut ManifestError) {
             "set `owner` to a non-empty name",
         );
     }
+    let mut remote_names = BTreeSet::new();
     for (index, plugin) in marketplace.plugin.iter().enumerate() {
-        if plugin.normalized_path().is_err() {
-            error.push(
-                &format!("marketplace.plugin[{index}]"),
-                "invalid marketplace plugin path",
-                format!("`{}` is not a local relative plugin directory", plugin.path),
-                "use a relative path such as `plugins/example` and omit `..` components",
-            );
+        let table = format!("marketplace.plugin[{index}]");
+        match plugin {
+            MarketplacePlugin::Local { path } if normalize_plugin_path(path).is_err() => {
+                error.push(
+                    &table,
+                    "invalid marketplace plugin path",
+                    format!("`{path}` is not a local relative plugin directory"),
+                    "use a relative path such as `plugins/example` and omit `..` components",
+                );
+            }
+            MarketplacePlugin::Local { .. } => {}
+            MarketplacePlugin::Remote(remote) => {
+                validate_marketplace_remote(&table, remote, error);
+                if !remote_names.insert(&remote.name) {
+                    error.push(
+                        &table,
+                        "duplicate marketplace plugin name",
+                        format!("`{}` appears in multiple remote entries", remote.name),
+                        "list each plugin once and use distinct package names",
+                    );
+                }
+            }
         }
+    }
+}
+
+fn validate_marketplace_remote(table: &str, remote: &MarketplaceRemote, error: &mut ManifestError) {
+    if !validate_package_name(&remote.name) {
+        error.push(
+            table,
+            "invalid marketplace plugin package name",
+            "`name` must match `[a-z0-9][a-z0-9._-]*`",
+            "use 1 to 64 characters starting with a lowercase ASCII letter or digit",
+        );
+    }
+    let valid_scheme = remote.git.split_once("://").is_some_and(|(scheme, _)| {
+        scheme.eq_ignore_ascii_case("https") || scheme.eq_ignore_ascii_case("ssh")
+    });
+    if remote.git.contains(['?', '#']) {
+        error.push(
+            table,
+            "invalid remote marketplace plugin Git URL",
+            "`git` cannot contain a query or fragment",
+            "remove the query or fragment from the Git URL in ks.toml",
+        );
+    } else if !valid_scheme
+        || remote
+            .git
+            .chars()
+            .any(|c| c.is_whitespace() || c.is_control())
+        || SourceId::parse_git(&remote.git, None).is_err()
+    {
+        error.push(
+            table,
+            "invalid remote marketplace plugin Git URL",
+            "`git` requires an HTTPS or SSH URL with a host and repository path",
+            "use `https://example.org/owner/repo.git` or `ssh://git@example.org/owner/repo.git`",
+        );
+    }
+    if git_url_has_credentials(&remote.git) {
+        error.push(
+            table,
+            "credentials in the git URL",
+            "the Git URL of a remote marketplace plugin carries credentials that would be \
+             copied into the committed marketplace files",
+            "use ssh, or a git credential helper, and remove the credentials from ks.toml",
+        );
+    }
+    if let Some(subdir) = &remote.subdir
+        && let Err(source) = normalize_subdir(subdir)
+    {
+        push_source_error(error, table, source);
+    }
+    if let Some(rev) = &remote.rev
+        && (rev.len() != 40
+            || !rev
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)))
+    {
+        error.push(
+            table,
+            "invalid remote marketplace plugin revision",
+            "`rev` must contain 40 lowercase hexadecimal digits",
+            "set `rev` to the full Git commit hash",
+        );
+    }
+    if let Some(tag) = &remote.tag
+        && !valid_git_tag(tag)
+    {
+        error.push(
+            table,
+            "invalid remote marketplace plugin tag",
+            "`tag` must be a valid Git tag name",
+            "set `tag` to a tag such as `v1.2.3` or `release/v1`",
+        );
+    }
+    match (
+        remote.rev.is_some() || remote.tag.is_some(),
+        remote.unpinned,
+    ) {
+        (false, false) => error.push(
+            table,
+            "remote marketplace plugin requires a pin",
+            "no `rev` or `tag` is set",
+            "pin with `rev` or `tag`, or set `unpinned = true` to follow the default branch",
+        ),
+        (true, true) => error.push(
+            table,
+            "conflicting remote marketplace plugin pins",
+            "`unpinned = true` cannot be used with `rev` or `tag`",
+            "remove `unpinned` to use the pin",
+        ),
+        _ => {}
     }
 }
 
@@ -434,10 +541,29 @@ pub(super) fn check_unknown_keys(document: &Table) -> Result<(), ManifestError> 
         if let Some(plugins) = marketplace.get("plugin").and_then(toml::Value::as_array) {
             for (index, plugin) in plugins.iter().enumerate() {
                 if let Some(plugin) = plugin.as_table() {
+                    let table = format!("marketplace.plugin[{index}]");
+                    if plugin.contains_key("branch") {
+                        error.push(
+                            &table,
+                            "unsupported marketplace plugin key",
+                            "`branch` is unsupported in marketplace entries",
+                            "remove `branch` and pin with `rev` or `tag`",
+                        );
+                    }
                     check_fields(
-                        &format!("marketplace.plugin[{index}]"),
+                        &table,
                         plugin,
-                        &["path"],
+                        &[
+                            "path",
+                            "name",
+                            "git",
+                            "subdir",
+                            "rev",
+                            "tag",
+                            "description",
+                            "unpinned",
+                            "branch",
+                        ],
                         &mut error,
                     );
                 }
@@ -515,4 +641,21 @@ fn edit_distance(left: &str, right: &str) -> usize {
         }
     }
     row[right.len()]
+}
+
+/// True when the authority of an https or ssh URL carries a secret: any user
+/// information on https (a token is often the user name) or a password on ssh.
+fn git_url_has_credentials(url: &str) -> bool {
+    let Some((scheme, rest)) = url.split_once("://") else {
+        return false;
+    };
+    let authority = rest.split('/').next().unwrap_or_default();
+    let Some((userinfo, _)) = authority.rsplit_once('@') else {
+        return false;
+    };
+    if scheme.eq_ignore_ascii_case("ssh") {
+        userinfo.contains(':')
+    } else {
+        true
+    }
 }

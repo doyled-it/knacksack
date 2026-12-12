@@ -40,21 +40,73 @@ ks check
 ```
 
 `ks new --plugin` creates the plugin under `plugins/` and adds its path to
-`[[marketplace.plugin]]` in the root `ks.toml`. If every listed plugin has
+`[[marketplace.plugin]]` in the root `ks.toml`. If every listed local plugin has
 the same parent directory, the command uses that directory. Run
 `ks marketplace build` after adding plugins to refresh the generated files.
 Create marketplaces outside existing marketplace directories.
 
-The marketplace description is optional. Each plugin path is relative to the marketplace
-folder and stays inside it. The build takes each plugin's name, version,
-and optional description from its own `[package]` table. Marketplace
-entries support local paths. Re-exporting plugins from Git is planned
-separately.
+The marketplace description is optional. Each local plugin path is relative
+to the marketplace folder and stays inside it. The build takes a local
+plugin's name, version, and optional description from its own `[package]`
+table.
+
+### List a plugin from another Git repository
+
+Add an entry to the marketplace's `ks.toml`, then run `ks marketplace build`.
+
+```toml
+[[marketplace.plugin]]
+name = "example-tools"
+git = "https://example.org/team/tools.git"
+subdir = "plugins/example-tools"
+tag = "v1.2.3"
+rev = "0123456789abcdef0123456789abcdef01234567"
+description = "Tools maintained in a separate repository"
+```
+
+Use an HTTPS or SSH URL for `git` and omit any query or fragment. The
+build copies the URL into both marketplace files as written, so a URL that
+carries credentials is an error in `ks check` and `ks marketplace build`:
+user information on an `https` URL (a token is often the user name) or a
+password on an `ssh` URL. Use `ssh://git@host/...` or a git credential
+helper, and keep credentials out of ks.toml and the generated files. Only
+user information is checked: a token placed elsewhere in the URL is not
+detected. Give each entry a unique name, including
+among local plugins. The entry's `name` must match the plugin's own name
+in the remote repository. `description` is optional and appears in
+`.claude-plugin/marketplace.json`. List local and remote entries in the
+order you want them to appear.
+
+Pin the entry with `rev`, `tag`, or both. Use the full 40-character
+lowercase hexadecimal commit hash for `rev` and a Git tag name for
+`tag`. A tag can move, so add `rev` for a reproducible pin. To follow
+the default branch, set `unpinned = true` and omit both pin fields.
+Marketplace entries reject `branch`.
+
+Set `subdir` to the plugin directory within the repository. Use forward
+slashes and omit parent components such as `..`. Omit `subdir` for a
+plugin at the repository root. Both agents accept these source objects
+and reject a `git-subdir` source with a path of `.`.
+
+```json
+{"source":"git-subdir","url":"https://example.org/team/tools.git","path":"plugins/example-tools","ref":"v1.2.3","sha":"0123456789abcdef0123456789abcdef01234567"}
+```
+
+```json
+{"source":"url","url":"https://example.org/team/tools.git","ref":"v1.2.3","sha":"0123456789abcdef0123456789abcdef01234567"}
+```
+
+Both catalogs use the same source shape. The build includes `ref` when
+`tag` is set and `sha` when `rev` is set. Remote repositories supply
+their own plugin metadata. To bump or release a remote plugin, run
+`ks version` or `ks release` from its own repository.
+
+## Build the marketplace catalogs
 
 Run `ks marketplace build` from the marketplace folder. It writes
 `.claude-plugin/marketplace.json` and `.agents/plugins/marketplace.json`
 at the root, and `.claude-plugin/plugin.json` and
-`.codex-plugin/plugin.json` in each listed plugin. The build preserves
+`.codex-plugin/plugin.json` in each listed local plugin. The build preserves
 unmanaged top-level keys and keeps their order, including within nested
 objects. It replaces the entire `plugins` array and `owner` object,
 discarding extra keys inside them.
@@ -85,17 +137,33 @@ Both agents are targets by default. Use `agents` at the top level or in
 `[package]` to narrow the targets. Codex ignores a plugin's `agents/`
 directory. For a Claude-only plugin, set `agents = ["claude"]` in `[package]`.
 
-From the marketplace root, `ks check` checks every listed plugin's
-components, skill frontmatter, and powers. It compares generated metadata
-with what the build would write and reports plugin findings with paths
-relative to the marketplace root. The status line counts the marketplace
-and its listed plugins.
+From the marketplace root, `ks check` checks each local plugin's components,
+skill frontmatter, and powers. It validates remote entries and warns about
+tag-only pins and entries that follow the default branch, and fails on
+credentials in Git URLs. It compares
+generated metadata with what the build would write and reports local plugin
+findings with paths relative to the marketplace root. The status line counts
+local and remote plugins separately.
+
+The default check runs offline. Run `ks check --remote` to contact each
+Git repository and verify that it advertises any declared tag. If Git
+doesn't advertise a pinned commit, the check warns because the commit
+may still exist in the repository. If both pins are set, the check warns
+when the tag points to a different commit than `rev`. Both modes leave
+remote plugin contents and the plugin's own name unverified.
+
+Each remote probe has a 30-second timeout. It disables Git terminal
+prompts and uses `ssh -o BatchMode=yes` when neither `GIT_SSH_COMMAND`
+nor `GIT_SSH` is set. The check does not inspect Git's `core.sshCommand`
+setting. Set `GIT_SSH_COMMAND` explicitly if the probe needs a custom SSH
+command.
+
 Run `ks marketplace build` to refresh stale files. For a build-only check
 in CI, run `ks marketplace build --check` to compare without writing.
 
 `ks check` exits 1 for errors and 0 when there are only warnings.
 `ks check --json` writes one document to stdout with `problems` and
-`warnings` arrays. Findings from a listed plugin include a `plugin` field
+`warnings` arrays. Marketplace results also include a `remote_plugins` count. Findings from a listed plugin include a `plugin` field
 with its relative path. To fail CI on warnings as well as errors, use
 `ks check --json | jq -e '.status == "ok" and (.warnings | length == 0)'`.
 
