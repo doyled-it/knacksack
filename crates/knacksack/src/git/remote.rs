@@ -36,6 +36,18 @@ impl FetchUrl {
         Ok(Self::Remote(ParsedRemote(url.to_owned())))
     }
 
+    /// True when git will fetch over https, whatever the canonical identity says.
+    pub fn is_https(&self) -> bool {
+        match self {
+            Self::Remote(remote) => remote
+                .0
+                .get(..8)
+                .is_some_and(|scheme| scheme.eq_ignore_ascii_case("https://")),
+            #[cfg(test)]
+            Self::Local(_) => false,
+        }
+    }
+
     pub(super) fn as_arg(&self) -> &OsStr {
         match self {
             Self::Remote(remote) => OsStr::new(&remote.0),
