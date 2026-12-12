@@ -1,0 +1,163 @@
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, Read, Write};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use serde::{Deserialize, Serialize};
+
+use super::{Fetched, HttpsError, MAX_BYTES, MarketplaceUrl, Origin, checksum};
+
+#[derive(Deserialize, Serialize)]
+struct Meta {
+    url: String,
+    sha256: String,
+    etag: Option<String>,
+}
+
+pub(super) struct Cached {
+    meta: Meta,
+    bytes: Vec<u8>,
+}
+
+impl Cached {
+    pub fn sha256(&self) -> &str {
+        &self.meta.sha256
+    }
+
+    pub fn etag(&self) -> Option<&str> {
+        self.meta.etag.as_deref()
+    }
+
+    pub fn into_fetched(self, origin: Origin) -> Fetched {
+        Fetched {
+            key: self.meta.url,
+            bytes: self.bytes,
+            sha256: self.meta.sha256,
+            origin,
+        }
+    }
+}
+
+pub(super) struct Entry<'a> {
+    directory: PathBuf,
+    url: &'a MarketplaceUrl,
+    _lock: File,
+}
+
+impl<'a> Entry<'a> {
+    pub fn open(root: &Path, url: &'a MarketplaceUrl) -> Result<Self, HttpsError> {
+        let directory = root.join("marketplaces/v1").join(url.cache_name());
+        fs::create_dir_all(&directory).map_err(|error| cache_error(&directory, error))?;
+        let lock_path = directory.join(".lock");
+        let lock = OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(&lock_path)
+            .map_err(|error| cache_error(&lock_path, error))?;
+        lock.lock()
+            .map_err(|error| cache_error(&lock_path, error))?;
+        Ok(Self {
+            directory,
+            url,
+            _lock: lock,
+        })
+    }
+
+    pub fn manifest_path(&self) -> PathBuf {
+        self.directory.join("manifest.json")
+    }
+
+    pub fn read(&self) -> Option<Cached> {
+        let manifest = self.manifest_path();
+        let cached = self.load(&manifest);
+        if cached.is_none() {
+            let _ = fs::remove_file(manifest);
+        }
+        cached
+    }
+
+    fn load(&self, manifest: &Path) -> Option<Cached> {
+        let bytes = read_bounded(manifest, MAX_BYTES).ok()?;
+        let actual = checksum(&bytes);
+        let meta_bytes = read_bounded(&self.directory.join("meta.json"), MAX_BYTES).ok()?;
+        let meta: Meta = serde_json::from_slice(&meta_bytes).ok()?;
+        (meta.url == self.url.key() && meta.sha256 == actual).then_some(Cached { meta, bytes })
+    }
+
+    pub fn write(
+        &self,
+        bytes: &[u8],
+        sha256: &str,
+        etag: Option<String>,
+    ) -> Result<(), HttpsError> {
+        let meta_path = self.directory.join("meta.json");
+        let meta = Meta {
+            url: self.url.key().to_owned(),
+            sha256: sha256.to_owned(),
+            etag,
+        };
+        let meta =
+            serde_json::to_vec(&meta).map_err(|error| cache_error(&meta_path, error.into()))?;
+        let path = self.manifest_path();
+        write_atomic(&self.directory, &path, bytes).map_err(|error| cache_error(&path, error))?;
+        write_atomic(&self.directory, &meta_path, &meta)
+            .map_err(|error| cache_error(&meta_path, error))
+    }
+}
+
+fn cache_error(path: &Path, error: io::Error) -> HttpsError {
+    HttpsError::Cache {
+        path: path.to_owned(),
+        error,
+    }
+}
+
+fn read_bounded(path: &Path, limit: u64) -> io::Result<Vec<u8>> {
+    if !fs::symlink_metadata(path)?.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "expected a regular cache file",
+        ));
+    }
+    let mut bytes = Vec::new();
+    File::open(path)?.take(limit + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > limit {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "cache file exceeds its size limit",
+        ));
+    }
+    Ok(bytes)
+}
+
+fn write_atomic(directory: &Path, path: &Path, bytes: &[u8]) -> io::Result<()> {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+
+    let (temporary, mut file) = loop {
+        let number = NEXT.fetch_add(1, Ordering::Relaxed);
+        let temporary = directory.join(format!(".marketplace-{}-{number}.tmp", std::process::id()));
+        match File::create_new(&temporary) {
+            Ok(file) => break (temporary, file),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(error),
+        }
+    };
+    let result = file.write_all(bytes);
+    drop(file);
+    let result = result.and_then(|()| replace(&temporary, path));
+    if result.is_err() {
+        let _ = fs::remove_file(temporary);
+    }
+    result
+}
+
+fn replace(temporary: &Path, path: &Path) -> io::Result<()> {
+    let result = fs::rename(temporary, path);
+    #[cfg(windows)]
+    if result.is_err() && path.is_file() {
+        fs::remove_file(path)?;
+        return fs::rename(temporary, path);
+    }
+    result
+}

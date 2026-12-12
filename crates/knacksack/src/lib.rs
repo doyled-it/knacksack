@@ -7,7 +7,7 @@ use terminal_size::{Width, terminal_size_of};
 
 pub use cli::Globals;
 pub use exit::ExitCode;
-pub use knacksack_index::{checksum, names, source};
+pub use knacksack_index::{checksum, executable, names, source};
 use output::{
     colour::{ColorChoice, EnvView, stream_colour},
     theme::Theme,
@@ -20,6 +20,7 @@ mod commands;
 mod exit;
 pub mod fetch;
 pub mod git;
+pub mod https_marketplace;
 mod index_diagnostics;
 pub mod lock;
 pub mod manifest;
