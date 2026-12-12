@@ -11,7 +11,7 @@ pub mod parts;
 pub mod state;
 pub mod types;
 
-pub use types::{PartId, Parts};
+pub use types::{PackageKind, PartId, Parts};
 
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -217,15 +217,6 @@ impl Detection {
             version: self.raw_version.clone(),
         })
     }
-}
-
-/// Layout of the package's store tree.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum PackageKind {
-    /// A plugin directory.
-    Plugin,
-    /// A bare skill directory that needs a generated plugin wrapper.
-    BareSkill,
 }
 
 /// A locked package prepared by the core for this adapter.

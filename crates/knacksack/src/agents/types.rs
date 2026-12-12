@@ -9,7 +9,9 @@ use knacksack_index::ApprovalKind;
 /// Codex hook trust key. An MCP id is the server name.
 #[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub struct PartId {
+    /// Type of executable component.
     pub kind: ApprovalKind,
+    /// Identifier within the approval kind.
     pub id: String,
 }
 
@@ -22,6 +24,17 @@ pub struct Parts {
     pub commands: Vec<String>,
     /// Agent names, from `agents/<name>.md`.
     pub agents: Vec<String>,
+    /// Hooks ordered by file, event, group and hook number.
     pub hooks: Vec<PartId>,
+    /// MCP servers in name order.
     pub mcp: Vec<PartId>,
+}
+
+/// Layout of the package's store tree.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PackageKind {
+    /// A plugin directory.
+    Plugin,
+    /// A bare skill directory that needs a generated plugin wrapper.
+    BareSkill,
 }

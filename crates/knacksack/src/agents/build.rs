@@ -6,15 +6,16 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use knacksack_index::{Agent, names::validate_package_name};
 use semver::Version;
-use serde_json::{Map, Value};
+use serde_json::{Value, json};
 
 use super::{
-    parts::{self, PartsError},
-    types::Parts,
+    parts::{self, PartsError, View},
+    state::rename,
+    types::{PackageKind, Parts},
 };
 use crate::ExitCode;
 use crate::checksum::{
@@ -26,33 +27,56 @@ use crate::store::{Limits, NamePolicy, StoreError, policy::check_entries};
 const MAX_FILES: usize = 20_000;
 const MAX_BYTES: u64 = 512 * 1024 * 1024;
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum SourceKind {
-    Plugin,
-    BareSkill,
-}
-
+/// Inputs to one plugin build.
 pub struct BuildSpec<'a> {
+    /// Validated package name.
     pub name: &'a str,
+    /// Locked version, if present.
     pub version: Option<&'a Version>,
+    /// Agent whose plugin manifest is required.
     pub agent: Agent,
-    pub kind: SourceKind,
+    /// Layout of the source package.
+    pub kind: PackageKind,
+    /// Store directory containing the package files.
     pub tree: &'a Path,
+    /// Components to omit, with duplicate entries treated as one.
     pub without: &'a [String],
+    /// Hook and MCP command transformation.
     pub rewrite: &'a dyn CommandRewrite,
-    pub finish: &'a dyn Fn(&Path) -> Result<(), BuildError>,
+    /// Agent-specific work performed inside the staged plugin.
+    pub finish: &'a dyn Fn(FinishCtx<'_>) -> Result<(), BuildError>,
 }
 
+/// Package details and staged files passed to the finish callback.
+pub struct FinishCtx<'a> {
+    /// Package name.
+    pub name: &'a str,
+    /// Locked version, if present.
+    pub version: Option<&'a Version>,
+    /// Layout of the source package.
+    pub kind: PackageKind,
+    /// Component IDs after exclusions and command rewriting.
+    pub parts: &'a Parts,
+    /// Staged plugin directory.
+    pub dir: &'a Path,
+}
+
+/// Details of the plugin published by a successful build.
 #[derive(Debug)]
 pub struct BuildOutput {
+    /// Checksum of the complete generated tree.
     pub generated_checksum: Checksum,
+    /// Parts in the completed plugin.
     pub parts: Parts,
 }
 
+/// A hook for transforming executable commands in the staged plugin.
 pub trait CommandRewrite {
+    /// Rewrite commands in the directory using the supplied component IDs.
     fn rewrite(&self, dir: &Path, parts: &Parts) -> Result<(), BuildError>;
 }
 
+/// Leave commands as provided by the package.
 pub struct NoRewrite;
 
 impl CommandRewrite for NoRewrite {
@@ -61,16 +85,61 @@ impl CommandRewrite for NoRewrite {
     }
 }
 
+/// A checked plugin generated under a marketplace root.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct MarketplaceEntry {
+    /// Plugin name.
+    pub name: String,
+    /// Locked version, if present.
+    pub version: Option<Version>,
+    /// Plugin location relative to the marketplace root.
+    pub relative_dir: PathBuf,
+}
+
+/// Why a plugin or marketplace could not be generated.
 #[derive(Debug)]
 pub enum BuildError {
-    DestinationExists { path: PathBuf },
-    Symlink { path: PathBuf },
-    UnknownComponent { name: String },
-    InvalidTree { path: PathBuf, cause: String },
-    Limit { path: PathBuf, limit: &'static str },
-    Io { path: PathBuf, source: io::Error },
+    /// Publishing would overwrite a destination.
+    DestinationExists {
+        /// Existing destination.
+        path: PathBuf,
+    },
+    /// A source or generated entry is a symlink.
+    Symlink {
+        /// Path to the symlink.
+        path: PathBuf,
+    },
+    /// A requested exclusion did not match a component.
+    UnknownComponent {
+        /// Exclusion from the package request.
+        name: String,
+    },
+    /// A file or path does not meet the layout requirements.
+    InvalidTree {
+        /// Invalid file or path.
+        path: PathBuf,
+        /// Reason the entry was refused.
+        cause: String,
+    },
+    /// The tree exceeds a size or file count limit.
+    Limit {
+        /// Entry being inspected when the limit was exceeded.
+        path: PathBuf,
+        /// Limit enforced by the build.
+        limit: &'static str,
+    },
+    /// Filesystem operation failed.
+    Io {
+        /// Affected path.
+        path: PathBuf,
+        /// Operating system error.
+        source: io::Error,
+    },
+    /// Package path policy rejected the tree.
     Store(StoreError),
+    /// Components could not be parsed.
     Parts(PartsError),
+    /// Generated files could not be checksummed.
     Checksum(ChecksumError),
 }
 
@@ -194,22 +263,36 @@ pub fn build_plugin(spec: &BuildSpec<'_>, dest: &Path) -> Result<BuildOutput, Bu
     } else {
         parent
     };
-    if spec.kind == SourceKind::BareSkill && !validate_package_name(spec.name) {
+    if !validate_package_name(spec.name) {
         return Err(BuildError::invalid(
             spec.tree,
-            format!("invalid skill package name {:?}", spec.name),
+            format!("invalid package name {:?}", spec.name),
         ));
     }
 
+    fs::create_dir_all(parent).map_err(|error| BuildError::io(parent, error))?;
+    sweep_stages(parent)?;
     let source = TreePaths::read(spec.tree)?;
+    let excluded = exclusions(spec.tree, spec.without)?;
     let stage = Stage::create(parent)?;
     let dir = stage.0.join("plugin");
     fs::create_dir(&dir).map_err(|error| BuildError::io(&dir, error))?;
     source.copy(spec.tree, &dir)?;
-    for name in spec.without {
-        exclude(&dir, name)?;
+    for path in &excluded.removed {
+        let path = dir.join(path);
+        if path.is_dir() {
+            fs::remove_dir_all(&path).map_err(|error| BuildError::io(&path, error))?;
+        } else if path.is_file() {
+            fs::remove_file(&path).map_err(|error| BuildError::io(&path, error))?;
+        }
     }
-    if spec.kind == SourceKind::BareSkill {
+    for (path, json) in &excluded.json {
+        let path = dir.join(path);
+        if path.is_file() {
+            write_json(&path, json)?;
+        }
+    }
+    if spec.kind == PackageKind::BareSkill {
         if !dir.join("SKILL.md").is_file() {
             return Err(BuildError::invalid(
                 spec.tree,
@@ -217,25 +300,224 @@ pub fn build_plugin(spec: &BuildSpec<'_>, dest: &Path) -> Result<BuildOutput, Bu
             ));
         }
         let wrapped = stage.0.join("bare-skill");
-        fs::rename(&dir, &wrapped).map_err(|error| BuildError::io(&wrapped, error))?;
+        rename(&dir, &wrapped).map_err(|error| BuildError::io(&wrapped, error))?;
         let skills = dir.join("skills");
         fs::create_dir_all(&skills).map_err(|error| BuildError::io(&skills, error))?;
         let skill = skills.join(spec.name);
-        fs::rename(&wrapped, &skill).map_err(|error| BuildError::io(&skill, error))?;
+        rename(&wrapped, &skill).map_err(|error| BuildError::io(&skill, error))?;
     }
 
+    ensure_manifest(spec, &dir)?;
     spec.rewrite.rewrite(&dir, &parts::parse(&dir)?)?;
-    (spec.finish)(&dir)?;
-    TreePaths::read(&dir)?;
+    let rewritten = parts::parse(&dir)?;
+    (spec.finish)(FinishCtx {
+        name: spec.name,
+        version: spec.version,
+        kind: spec.kind,
+        parts: &rewritten,
+        dir: &dir,
+    })?;
+    let tree = TreePaths::read(&dir)?;
     let parts = parts::parse(&dir)?;
+    tree.sync_files(&dir)?;
     let entries = entries_from_dir(&dir).map_err(|error| BuildError::io(&dir, error))?;
     let generated_checksum = checksum(Domain::Tree, &entries).map_err(BuildError::Checksum)?;
     require_absent(dest)?;
-    fs::rename(&dir, dest).map_err(|error| BuildError::io(dest, error))?;
+    rename(&dir, dest).map_err(|error| BuildError::io(dest, error))?;
     Ok(BuildOutput {
         generated_checksum,
         parts,
     })
+}
+
+/// Read the parts of a plugin tree after exclusions without creating a copy.
+///
+/// For a bare skill wrapper, use `BuildSpec::expected_parts` to include the
+/// generated skill name.
+pub fn parts_after_without(tree: &Path, without: &[String]) -> Result<Parts, BuildError> {
+    TreePaths::read(tree)?;
+    Ok(exclusions(tree, without)?.parse()?)
+}
+
+impl BuildSpec<'_> {
+    /// Preview parts after exclusions and wrapping, before callbacks.
+    pub fn expected_parts(&self) -> Result<Parts, BuildError> {
+        if self.kind == PackageKind::Plugin {
+            return parts_after_without(self.tree, self.without);
+        }
+        TreePaths::read(self.tree)?;
+        let view = exclusions(self.tree, self.without)?;
+        if !validate_package_name(self.name)
+            || !view
+                .metadata(Path::new("SKILL.md"))?
+                .is_some_and(|meta| meta.is_file())
+        {
+            return Err(BuildError::invalid(
+                self.tree,
+                "a bare skill requires a valid package name and SKILL.md at its root",
+            ));
+        }
+        Ok(Parts {
+            skills: vec![self.name.into()],
+            ..Parts::default()
+        })
+    }
+}
+
+fn ensure_manifest(spec: &BuildSpec<'_>, dir: &Path) -> Result<(), BuildError> {
+    let relative = match spec.agent {
+        Agent::Claude => parts::MANIFESTS[0],
+        Agent::Codex => parts::MANIFESTS[1],
+    };
+    let path = dir.join(relative);
+    if path.exists() {
+        return Ok(());
+    }
+    let description = if spec.kind == PackageKind::BareSkill {
+        crate::author::read_skill(&dir.join("skills").join(spec.name).join("SKILL.md"))
+            .ok()
+            .map(|skill| skill.description)
+    } else {
+        plugin_description(dir)?
+    };
+    let mut manifest = json!({"name": spec.name});
+    if let Some(version) = spec.version {
+        manifest["version"] = json!(version.to_string());
+    }
+    if let Some(description) = description {
+        manifest["description"] = json!(description);
+    }
+    write_json(&path, &manifest)
+}
+
+fn plugin_description(dir: &Path) -> Result<Option<String>, BuildError> {
+    Ok(View::new(dir)
+        .manifests()?
+        .into_iter()
+        .find_map(|(_, manifest)| {
+            manifest
+                .get("description")
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+        }))
+}
+
+/// Write the selected agent's marketplace manifest with stable entry order.
+pub fn write_marketplace(
+    agent: Agent,
+    marketplace_name: &str,
+    root: &Path,
+    entries: &[MarketplaceEntry],
+) -> Result<(), BuildError> {
+    let mut plugins = Vec::with_capacity(entries.len());
+    let mut entries: Vec<_> = entries.iter().collect();
+    entries.sort_by(|left, right| left.name.cmp(&right.name));
+    for entry in entries {
+        let mut segments = Vec::new();
+        for component in entry.relative_dir.components() {
+            match component {
+                std::path::Component::Normal(name) => {
+                    let name = name
+                        .to_str()
+                        .filter(|name| !name.contains(['\\', ':']))
+                        .ok_or_else(|| {
+                            BuildError::invalid(
+                                &entry.relative_dir,
+                                "invalid marketplace plugin path",
+                            )
+                        })?;
+                    segments.push(name);
+                }
+                std::path::Component::CurDir if segments.is_empty() => (),
+                _ => {
+                    return Err(BuildError::invalid(
+                        &entry.relative_dir,
+                        "marketplace plugin paths must be relative to the marketplace",
+                    ));
+                }
+            }
+        }
+        if segments.is_empty() || !validate_package_name(&entry.name) {
+            return Err(BuildError::invalid(
+                &entry.relative_dir,
+                "a marketplace plugin requires a valid name and relative directory",
+            ));
+        }
+        let source = format!("./{}", segments.join("/"));
+        let plugin = match agent {
+            Agent::Claude => {
+                let dir = root.join(&entry.relative_dir);
+                let description = match dir
+                    .try_exists()
+                    .map_err(|error| BuildError::io(&dir, error))?
+                {
+                    true => plugin_description(&dir)?.unwrap_or_else(|| entry.name.clone()),
+                    false => entry.name.clone(),
+                };
+                let mut plugin =
+                    json!({"name": entry.name, "source": source, "description": description});
+                if let Some(version) = &entry.version {
+                    plugin["version"] = json!(version.to_string());
+                }
+                plugin
+            }
+            Agent::Codex => json!({
+                "name": entry.name,
+                "source": {"source": "local", "path": source},
+                "policy": {"installation": "AVAILABLE", "authentication": "ON_INSTALL"},
+                "category": "Productivity",
+            }),
+        };
+        plugins.push(plugin);
+    }
+    let (path, manifest) = match agent {
+        Agent::Claude => (
+            root.join(".claude-plugin").join("marketplace.json"),
+            json!({"name": marketplace_name, "owner": {"name": "knacksack"}, "plugins": plugins}),
+        ),
+        Agent::Codex => (
+            root.join(".agents")
+                .join("plugins")
+                .join("marketplace.json"),
+            json!({"name": marketplace_name, "plugins": plugins}),
+        ),
+    };
+    write_json(&path, &manifest)
+}
+
+fn sweep_stages(parent: &Path) -> Result<(), BuildError> {
+    let entries = fs::read_dir(parent).map_err(|error| BuildError::io(parent, error))?;
+    for entry in entries {
+        let entry = entry.map_err(|error| BuildError::io(parent, error))?;
+        if !entry
+            .file_name()
+            .to_str()
+            .is_some_and(|name| name.starts_with(".ks-plugin-"))
+        {
+            continue;
+        }
+        let path = entry.path();
+        let meta = match path.symlink_metadata() {
+            Ok(meta) => meta,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(BuildError::io(&path, error)),
+        };
+        if meta.is_dir()
+            && !parts::is_link(&meta)
+            && meta
+                .modified()
+                .ok()
+                .and_then(|time| time.elapsed().ok())
+                .is_some_and(|age| age > Duration::from_secs(3600))
+        {
+            match fs::remove_dir_all(&path) {
+                Ok(()) => (),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => (),
+                Err(error) => return Err(BuildError::io(&path, error)),
+            }
+        }
+    }
+    Ok(())
 }
 
 fn require_absent(path: &Path) -> Result<(), BuildError> {
@@ -368,6 +650,19 @@ impl TreePaths {
         Ok(tree)
     }
 
+    fn sync_files(&self, dir: &Path) -> Result<(), BuildError> {
+        for relative in &self.files {
+            let path = dir.join(relative);
+            OpenOptions::new()
+                .read(true)
+                .write(cfg!(windows))
+                .open(&path)
+                .and_then(|file| file.sync_all())
+                .map_err(|error| BuildError::io(&path, error))?;
+        }
+        Ok(())
+    }
+
     fn copy(&self, from: &Path, to: &Path) -> Result<(), BuildError> {
         for relative in &self.directories {
             let path = to.join(relative);
@@ -403,14 +698,22 @@ impl TreePaths {
     }
 }
 
-fn exclude(dir: &Path, name: &str) -> Result<(), BuildError> {
+fn exclusions<'a>(root: &'a Path, without: &[String]) -> Result<View<'a>, BuildError> {
+    let mut view = View::new(root);
+    for name in without.iter().collect::<BTreeSet<_>>() {
+        exclude(&mut view, name)?;
+    }
+    Ok(view)
+}
+
+fn exclude(view: &mut View<'_>, name: &str) -> Result<(), BuildError> {
     let matched = if name == "hooks" {
-        exclude_hooks(dir)?
+        exclude_hooks(view)?
     } else if let Some(server) = name
         .strip_prefix("mcp:")
         .filter(|server| parts::valid_server_name(server))
     {
-        exclude_mcp(dir, server)?
+        exclude_mcp(view, server)?
     } else if let Some((kind, part)) = name.split_once('/')
         && !part.is_empty()
         && !part.contains(['/', '\\', ':', '\0'])
@@ -418,17 +721,19 @@ fn exclude(dir: &Path, name: &str) -> Result<(), BuildError> {
     {
         let skill = kind == "skills";
         if !matches!(kind, "skills" | "commands" | "agents")
-            || !parts::component_names(dir, kind, skill)?
+            || !view
+                .component_names(kind, skill)?
                 .iter()
                 .any(|name| name == part)
         {
             false
-        } else if skill {
-            let path = dir.join(kind).join(part);
-            remove(&path, fs::remove_dir_all(&path))?
         } else {
-            let path = dir.join(kind).join(format!("{part}.md"));
-            remove(&path, fs::remove_file(&path))?
+            let path = if skill {
+                Path::new(kind).join(part)
+            } else {
+                Path::new(kind).join(format!("{part}.md"))
+            };
+            view.removed.insert(path)
         }
     } else {
         false
@@ -442,20 +747,22 @@ fn exclude(dir: &Path, name: &str) -> Result<(), BuildError> {
     }
 }
 
-fn exclude_hooks(dir: &Path) -> Result<bool, BuildError> {
-    let hooks = dir.join("hooks");
-    let mut matched = hooks.is_dir() && remove(&hooks, fs::remove_dir_all(&hooks))?;
-    for (manifest, mut json) in parts::read_manifests(dir)? {
-        if json.remove("hooks").is_some() {
-            write_json(&dir.join(manifest), &json)?;
+fn exclude_hooks(view: &mut View<'_>) -> Result<bool, BuildError> {
+    let hooks = Path::new("hooks");
+    let mut matched = view.metadata(hooks)?.is_some_and(|meta| meta.is_dir())
+        && view.removed.insert(hooks.to_owned());
+    for (manifest, mut json) in view.manifests()? {
+        if json.shift_remove("hooks").is_some() {
+            view.json.insert(manifest.into(), json);
             matched = true;
         }
     }
     Ok(matched)
 }
 
-fn exclude_mcp(dir: &Path, server: &str) -> Result<bool, BuildError> {
-    let mut manifests = parts::read_manifests(dir)?;
+fn exclude_mcp(view: &mut View<'_>, server: &str) -> Result<bool, BuildError> {
+    let dir = view.root;
+    let mut manifests = view.manifests()?;
     let mut paths = BTreeSet::from(parts::MCP_FILES.map(str::to_owned));
     for (path, manifest) in &manifests {
         if let Some(Value::String(relative)) = manifest.get("mcpServers") {
@@ -465,7 +772,7 @@ fn exclude_mcp(dir: &Path, server: &str) -> Result<bool, BuildError> {
     let mut deleted = BTreeSet::new();
     let mut matched = false;
     for path in paths {
-        let Some(mut json) = parts::read_json(dir, &path)? else {
+        let Some(mut json) = view.read_json(&path)? else {
             continue;
         };
         let file = dir.join(&path);
@@ -475,48 +782,44 @@ fn exclude_mcp(dir: &Path, server: &str) -> Result<bool, BuildError> {
                 .ok_or_else(|| BuildError::invalid(&file, "mcpServers must be an object"))?,
             None => &mut json,
         };
-        if servers.remove(server).is_none() {
+        if servers.shift_remove(server).is_none() {
             continue;
         }
         matched = true;
         if servers.is_empty() {
-            remove(&file, fs::remove_file(&file))?;
+            view.removed.insert(PathBuf::from(&path));
             deleted.insert(path);
         } else {
-            write_json(&file, &json)?;
+            view.json.insert(path.into(), json);
         }
     }
     for (path, json) in &mut manifests {
-        let disk = dir.join(path);
+        let disk = dir.join(*path);
         match json.get_mut("mcpServers") {
             Some(Value::String(relative))
                 if deleted.contains(&parts::component_path(&disk, relative)?) =>
             {
-                json.remove("mcpServers");
+                json.shift_remove("mcpServers");
             }
             Some(Value::Object(servers)) if servers.contains_key(server) => {
-                servers.remove(server);
+                servers.shift_remove(server);
                 matched = true;
             }
             _ => continue,
         }
-        write_json(&disk, json)?;
+        view.json.insert((*path).into(), std::mem::take(json));
     }
     Ok(matched)
 }
 
-fn write_json(path: &Path, json: &Map<String, Value>) -> Result<(), BuildError> {
-    let bytes = serde_json::to_vec_pretty(json)
+fn write_json(path: &Path, json: &impl serde::Serialize) -> Result<(), BuildError> {
+    let mut bytes = serde_json::to_vec_pretty(json)
         .map_err(|error| BuildError::invalid(path, error.to_string()))?;
-    fs::write(path, bytes).map_err(|error| BuildError::io(path, error))
-}
-
-fn remove(path: &Path, result: io::Result<()>) -> Result<bool, BuildError> {
-    match result {
-        Ok(()) => Ok(true),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
-        Err(error) => Err(BuildError::io(path, error)),
+    bytes.push(b'\n');
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|error| BuildError::io(parent, error))?;
     }
+    super::state::atomic_write(path, &bytes).map_err(|error| BuildError::io(path, error))
 }
 
 #[cfg(test)]

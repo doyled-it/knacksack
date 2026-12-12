@@ -12,7 +12,7 @@ fn spec(tree: &Path) -> BuildSpec<'_> {
         name: "example",
         version: None,
         agent: knacksack_index::Agent::Claude,
-        kind: SourceKind::Plugin,
+        kind: PackageKind::Plugin,
         tree,
         without: &[],
         rewrite: &NoRewrite,
@@ -171,14 +171,18 @@ fn wraps_a_bare_skill_and_includes_the_finished_manifest_in_its_checksum() {
     let dest = parent.path().join("plugin");
     put(tree.path(), "SKILL.md", "skill");
     put(tree.path(), "references/notes.md", "notes");
-    let finish = |root: &Path| {
+    let finish = |ctx: FinishCtx<'_>| {
+        let root = ctx.dir;
         assert!(root.join("skills/example/SKILL.md").is_file());
-        put(root, ".claude-plugin/plugin.json", r#"{"name":"example"}"#);
+        assert_eq!(ctx.kind, PackageKind::BareSkill);
+        assert_eq!(ctx.name, "example");
+        assert_eq!(ctx.parts.skills, ["example"]);
+        assert!(root.join(".claude-plugin").join("plugin.json").is_file());
         Ok(())
     };
     let output = build_plugin(
         &BuildSpec {
-            kind: SourceKind::BareSkill,
+            kind: PackageKind::BareSkill,
             finish: &finish,
             ..spec(tree.path())
         },
@@ -233,7 +237,8 @@ fn removes_the_stage_when_finish_fails() {
     let tree = tempdir().unwrap();
     let parent = tempdir().unwrap();
     let dest = parent.path().join("plugin");
-    let finish = |root: &Path| {
+    let finish = |ctx: FinishCtx<'_>| {
+        let root = ctx.dir;
         put(root, "partly-finished", "failed");
         Err(BuildError::UnknownComponent {
             name: "finish".into(),
@@ -293,4 +298,145 @@ fn refuses_an_oversized_tree_before_copying() {
             .contains("512 MiB")
     );
     assert_eq!(fs::read_dir(parent.path()).unwrap().count(), 0);
+}
+
+#[test]
+fn preview_matches_every_exclusion_and_deduplicates_repeated_entries() {
+    let tree = tempdir().unwrap();
+    let parent = tempdir().unwrap();
+    for path in ["skills/omit/SKILL.md", "commands/omit.md", "agents/omit.md"] {
+        put(tree.path(), path, "content");
+    }
+    put(
+        tree.path(),
+        ".claude-plugin/plugin.json",
+        r#"{"name":"example","hooks":{"SessionStart":[{"hooks":[{}]}]}}"#,
+    );
+    put(
+        tree.path(),
+        "hooks/hooks.json",
+        r#"{"hooks":{"PreToolUse":[{"hooks":[{}]}]}}"#,
+    );
+    put(
+        tree.path(),
+        ".mcp.json",
+        r#"{"mcpServers":{"omit":{},"keep":{}}}"#,
+    );
+    for (i, omitted) in [
+        "skills/omit",
+        "commands/omit",
+        "agents/omit",
+        "hooks",
+        "mcp:omit",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let without = [omitted.to_owned(), omitted.to_owned()];
+        let preview = parts_after_without(tree.path(), &without).unwrap();
+        let dest = parent.path().join("nested").join(i.to_string());
+        let output = build_plugin(
+            &BuildSpec {
+                without: &without,
+                ..spec(tree.path())
+            },
+            &dest,
+        )
+        .unwrap();
+        assert_eq!(preview, output.parts, "{omitted}");
+    }
+}
+
+#[test]
+fn generates_target_manifest_but_keeps_existing_bytes() {
+    let tree = tempdir().unwrap();
+    let parent = tempdir().unwrap();
+    let existing = "{ \"name\": \"example\", \"description\": \"The plugin\" }\n";
+    put(tree.path(), ".claude-plugin/plugin.json", existing);
+    let claude = parent.path().join("claude");
+    build_plugin(&spec(tree.path()), &claude).unwrap();
+    assert_eq!(
+        fs::read_to_string(claude.join(".claude-plugin").join("plugin.json")).unwrap(),
+        existing
+    );
+    let codex = parent.path().join("codex");
+    let version = "1.2.3".parse().unwrap();
+    build_plugin(
+        &BuildSpec {
+            agent: Agent::Codex,
+            version: Some(&version),
+            ..spec(tree.path())
+        },
+        &codex,
+    )
+    .unwrap();
+    let generated: Value =
+        serde_json::from_slice(&fs::read(codex.join(".codex-plugin").join("plugin.json")).unwrap())
+            .unwrap();
+    assert_eq!(
+        generated,
+        serde_json::json!({"name":"example","version":"1.2.3","description":"The plugin"})
+    );
+}
+
+#[test]
+fn sweeps_old_stages_and_leaves_recent_stages_alone() {
+    let tree = tempdir().unwrap();
+    let parent = tempdir().unwrap();
+    let old = parent.path().join(".ks-plugin-old");
+    let fresh = parent.path().join(".ks-plugin-fresh");
+    fs::create_dir(&old).unwrap();
+    fs::create_dir(&fresh).unwrap();
+    File::open(&old)
+        .unwrap()
+        .set_modified(SystemTime::now() - std::time::Duration::from_secs(3601))
+        .unwrap();
+    build_plugin(&spec(tree.path()), &parent.path().join("plugin")).unwrap();
+    assert!(!old.exists());
+    assert!(fresh.exists());
+}
+
+#[test]
+fn marketplaces_follow_the_proof_schema_with_stable_key_order() {
+    let parent = tempdir().unwrap();
+    put(
+        parent.path(),
+        "plugins/proofkit/.claude-plugin/plugin.json",
+        r#"{"name":"proofkit","description":"Proof fixture"}"#,
+    );
+    for (agent, path, proof) in [
+        (
+            Agent::Claude,
+            ".claude-plugin/marketplace.json",
+            include_str!(
+                "../../../../../proof/fixture/marketplace/.claude-plugin/marketplace.json"
+            ),
+        ),
+        (
+            Agent::Codex,
+            ".agents/plugins/marketplace.json",
+            include_str!(
+                "../../../../../proof/fixture/marketplace/.agents/plugins/marketplace.json"
+            ),
+        ),
+    ] {
+        let entries = [MarketplaceEntry {
+            name: "proofkit".into(),
+            version: None,
+            relative_dir: PathBuf::from("plugins").join("proofkit"),
+        }];
+        write_marketplace(agent, "ks-proof", parent.path(), &entries).unwrap();
+        let path = parent.path().join(path);
+        let actual = fs::read_to_string(&path).unwrap();
+        let mut expected: Value = serde_json::from_str(proof).unwrap();
+        if agent == Agent::Claude {
+            expected["owner"]["name"] = "knacksack".into();
+        }
+        assert_eq!(
+            actual,
+            format!("{}\n", serde_json::to_string_pretty(&expected).unwrap())
+        );
+        write_marketplace(agent, "ks-proof", parent.path(), &entries).unwrap();
+        assert_eq!(fs::read_to_string(path).unwrap(), actual);
+    }
 }

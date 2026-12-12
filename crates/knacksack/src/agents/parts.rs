@@ -61,47 +61,81 @@ impl From<PartsError> for Diagnostic {
 
 /// Read the components declared by either supported plugin layout.
 pub fn parse(dir: &Path) -> Result<Parts, PartsError> {
-    let manifests = read_manifests(dir)?;
-    Ok(Parts {
-        skills: component_names(dir, "skills", true)?,
-        commands: component_names(dir, "commands", false)?,
-        agents: component_names(dir, "agents", false)?,
-        hooks: collect_hooks(dir, &manifests)?
-            .into_iter()
-            .map(|(id, _)| id)
-            .collect(),
-        mcp: collect_mcp(dir, &manifests)?,
-    })
+    View::new(dir).parse()
 }
 
 /// Read hook IDs and command text in the same order as the parts list.
 pub fn hook_commands(dir: &Path) -> Result<Vec<(PartId, String)>, PartsError> {
-    collect_hooks(dir, &read_manifests(dir)?)
+    let view = View::new(dir);
+    collect_hooks(&view, &view.manifests()?)
 }
 
-type JsonObject = Map<String, Value>;
+pub(super) type JsonObject = Map<String, Value>;
 type Manifests = Vec<(&'static str, JsonObject)>;
 
-pub(super) fn read_manifests(dir: &Path) -> Result<Manifests, PartsError> {
-    let meta = dir
-        .symlink_metadata()
-        .map_err(|error| PartsError::new(dir, error))?;
-    reject_link(dir, &meta)?;
-    if !meta.is_dir() {
-        return Err(PartsError::new(dir, "the plugin root must be a directory"));
-    }
-    let mut manifests = Vec::new();
-    for path in MANIFESTS {
-        if let Some(json) = read_json(dir, path)? {
-            manifests.push((path, json));
+/// A plugin tree with staged file removals and JSON edits applied in memory.
+pub(super) struct View<'a> {
+    pub(super) root: &'a Path,
+    pub(super) removed: BTreeSet<PathBuf>,
+    pub(super) json: BTreeMap<PathBuf, JsonObject>,
+}
+
+impl<'a> View<'a> {
+    pub(super) fn new(root: &'a Path) -> Self {
+        Self {
+            root,
+            removed: BTreeSet::new(),
+            json: BTreeMap::new(),
         }
     }
-    Ok(manifests)
+
+    pub(super) fn parse(&self) -> Result<Parts, PartsError> {
+        let manifests = self.manifests()?;
+        Ok(Parts {
+            skills: self.component_names("skills", true)?,
+            commands: self.component_names("commands", false)?,
+            agents: self.component_names("agents", false)?,
+            hooks: collect_hooks(self, &manifests)?
+                .into_iter()
+                .map(|(id, _)| id)
+                .collect(),
+            mcp: collect_mcp(self, &manifests)?,
+        })
+    }
+
+    pub(super) fn manifests(&self) -> Result<Manifests, PartsError> {
+        let dir = self.root;
+        let meta = dir
+            .symlink_metadata()
+            .map_err(|error| PartsError::new(dir, error))?;
+        reject_link(dir, &meta)?;
+        if !meta.is_dir() {
+            return Err(PartsError::new(dir, "the plugin root must be a directory"));
+        }
+        let mut manifests = Vec::new();
+        for path in MANIFESTS {
+            if let Some(json) = self.read_json(path)? {
+                manifests.push((path, json));
+            }
+        }
+        Ok(manifests)
+    }
+
+    pub(super) fn metadata(&self, relative: &Path) -> Result<Option<Metadata>, PartsError> {
+        if relative.ancestors().any(|path| self.removed.contains(path)) {
+            return Ok(None);
+        }
+        component_metadata(self.root, relative)
+    }
 }
 
 type HookKey = (String, String, usize, usize);
 
-fn collect_hooks(dir: &Path, manifests: &Manifests) -> Result<Vec<(PartId, String)>, PartsError> {
+fn collect_hooks(
+    view: &View<'_>,
+    manifests: &Manifests,
+) -> Result<Vec<(PartId, String)>, PartsError> {
+    let dir = view.root;
     let mut result = BTreeMap::new();
     let mut files = BTreeMap::from([(DEFAULT_HOOKS.to_owned(), false)]);
     for (path, manifest) in manifests {
@@ -127,7 +161,7 @@ fn collect_hooks(dir: &Path, manifests: &Manifests) -> Result<Vec<(PartId, Strin
     }
     for (file, required) in files {
         let disk = dir.join(&file);
-        if let Some(json) = read_json(dir, &file)? {
+        if let Some(json) = view.read_json(&file)? {
             let events = json
                 .get("hooks")
                 .ok_or_else(|| PartsError::new(&disk, "missing hooks object"))?;
@@ -229,7 +263,8 @@ fn snake_case(event: &str) -> String {
     result
 }
 
-fn collect_mcp(dir: &Path, manifests: &Manifests) -> Result<Vec<PartId>, PartsError> {
+fn collect_mcp(view: &View<'_>, manifests: &Manifests) -> Result<Vec<PartId>, PartsError> {
+    let dir = view.root;
     let mut files = BTreeMap::from(MCP_FILES.map(|path| (path.to_owned(), false)));
     let mut result = BTreeSet::new();
     for (path, manifest) in manifests {
@@ -250,7 +285,7 @@ fn collect_mcp(dir: &Path, manifests: &Manifests) -> Result<Vec<PartId>, PartsEr
     }
     for (file, required) in files {
         let disk = dir.join(&file);
-        match read_json(dir, &file)? {
+        match view.read_json(&file)? {
             Some(json) => {
                 let servers = match json.get("mcpServers") {
                     Some(wrapped) => object(&disk, "mcpServers", wrapped)?,
@@ -300,70 +335,79 @@ pub(super) fn component_path(manifest: &Path, relative: &str) -> Result<String, 
     normalize_plugin_path(relative).map_err(|_| PartsError::new(manifest, format!("invalid component path {relative:?}; expected a relative file path inside the plugin")))
 }
 
-pub(super) fn read_json(dir: &Path, relative: &str) -> Result<Option<JsonObject>, PartsError> {
-    let path = dir.join(relative);
-    let Some(meta) = component_metadata(dir, Path::new(relative))? else {
-        return Ok(None);
-    };
-    if !meta.is_file() {
-        return Err(PartsError::new(path, "expected a regular JSON file"));
+impl View<'_> {
+    pub(super) fn read_json(&self, relative: &str) -> Result<Option<JsonObject>, PartsError> {
+        let path = self.root.join(relative);
+        let Some(meta) = self.metadata(Path::new(relative))? else {
+            return Ok(None);
+        };
+        if !meta.is_file() {
+            return Err(PartsError::new(path, "expected a regular JSON file"));
+        }
+
+        if let Some(json) = self.json.get(Path::new(relative)) {
+            return Ok(Some(json.clone()));
+        }
+        let mut bytes = Vec::new();
+        File::open(&path)
+            .and_then(|file| file.take(MAX_JSON_BYTES + 1).read_to_end(&mut bytes))
+            .map_err(|error| PartsError::new(&path, error))?;
+        if bytes.len() as u64 > MAX_JSON_BYTES {
+            return Err(PartsError::new(
+                path,
+                format!("JSON file exceeds the {MAX_JSON_BYTES} byte limit"),
+            ));
+        }
+        let bytes = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes);
+        serde_json::from_slice(bytes)
+            .map(Some)
+            .map_err(|error| PartsError::new(path, error))
     }
 
-    let mut bytes = Vec::new();
-    File::open(&path)
-        .and_then(|file| file.take(MAX_JSON_BYTES + 1).read_to_end(&mut bytes))
-        .map_err(|error| PartsError::new(&path, error))?;
-    if bytes.len() as u64 > MAX_JSON_BYTES {
-        return Err(PartsError::new(
-            path,
-            format!("JSON file exceeds the {MAX_JSON_BYTES} byte limit"),
-        ));
+    pub(super) fn component_names(
+        &self,
+        subdir: &str,
+        skills: bool,
+    ) -> Result<Vec<String>, PartsError> {
+        let mut names = BTreeSet::new();
+        let path = self.root.join(subdir);
+        if !self
+            .metadata(Path::new(subdir))?
+            .is_some_and(|meta| meta.is_dir())
+        {
+            return Ok(Vec::new());
+        }
+        for entry in fs::read_dir(&path).map_err(|error| PartsError::new(&path, error))? {
+            let entry = entry.map_err(|error| PartsError::new(&path, error))?;
+            let name = entry.file_name().into_string().map_err(|name| {
+                PartsError::new(&path, format!("component name {name:?} must be UTF-8"))
+            })?;
+            let entry_path = Path::new(subdir).join(&name);
+            let Some(meta) = self.metadata(&entry_path)? else {
+                continue;
+            };
+            if skills
+                && meta.is_dir()
+                && self
+                    .metadata(&entry_path.join("SKILL.md"))?
+                    .is_some_and(|meta| meta.is_file())
+            {
+                names.insert(name);
+            } else if !skills
+                && meta.is_file()
+                && let Some(stem) = name.strip_suffix(".md").filter(|stem| !stem.is_empty())
+            {
+                names.insert(stem.to_owned());
+            }
+        }
+        Ok(names.into_iter().collect())
     }
-    let bytes = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes);
-    serde_json::from_slice(bytes)
-        .map(Some)
-        .map_err(|error| PartsError::new(path, error))
 }
 
 fn object<'a>(path: &Path, field: &str, value: &'a Value) -> Result<&'a JsonObject, PartsError> {
     value
         .as_object()
         .ok_or_else(|| PartsError::new(path, format!("{field} must be a JSON object")))
-}
-
-pub(super) fn component_names(
-    dir: &Path,
-    subdir: &str,
-    skills: bool,
-) -> Result<Vec<String>, PartsError> {
-    let mut names = BTreeSet::new();
-    let path = dir.join(subdir);
-    if !component_metadata(dir, Path::new(subdir))?.is_some_and(|meta| meta.is_dir()) {
-        return Ok(Vec::new());
-    }
-    for entry in fs::read_dir(&path).map_err(|error| PartsError::new(&path, error))? {
-        let entry = entry.map_err(|error| PartsError::new(&path, error))?;
-        let name = entry.file_name().into_string().map_err(|name| {
-            PartsError::new(&path, format!("component name {name:?} must be UTF-8"))
-        })?;
-        let entry_path = Path::new(subdir).join(&name);
-        let Some(meta) = component_metadata(dir, &entry_path)? else {
-            continue;
-        };
-        if skills
-            && meta.is_dir()
-            && component_metadata(dir, &entry_path.join("SKILL.md"))?
-                .is_some_and(|meta| meta.is_file())
-        {
-            names.insert(name);
-        } else if !skills
-            && meta.is_file()
-            && let Some(stem) = name.strip_suffix(".md").filter(|stem| !stem.is_empty())
-        {
-            names.insert(stem.to_owned());
-        }
-    }
-    Ok(names.into_iter().collect())
 }
 
 fn component_metadata(dir: &Path, relative: &Path) -> Result<Option<Metadata>, PartsError> {
