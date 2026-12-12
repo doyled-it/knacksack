@@ -431,6 +431,259 @@ fn panicking_event_handlers_preserve_results_and_store_the_tree() {
 }
 
 #[test]
+fn all_group_members_start_before_work_and_receive_one_terminal_event() {
+    let mut cache = TestCache::new();
+    cache.options.jobs = 1;
+    let fixture = Fixture::new();
+    let commit = fixture.commit_files(&[("pkg/README.md", b"works", false)]);
+    fixture.publish();
+    let mut first = request(&fixture, "first", Target::Commit(commit.clone()));
+    first.subdir = Some("pkg".into());
+    let mut second = first.clone();
+    second.name = "second".into();
+    second.subdir = Some("./pkg//".into());
+    second.target = Target::Ref(RefSpec::Branch("main".into()));
+    let events = Mutex::new(Vec::new());
+    let checksum = file_checksum(b"works");
+    let outputs = fetch_all(
+        &cache.store,
+        cache.root.path(),
+        vec![first, second],
+        &cache.options,
+        &|event| {
+            let kind = match event {
+                FetchEvent::Started { name } => (name, "started", cache.store.contains(&checksum)),
+                FetchEvent::Fetched { name, .. } => {
+                    (name, "fetched", cache.store.contains(&checksum))
+                }
+                other => panic!("unexpected event: {other:?}"),
+            };
+            events.lock().unwrap().push(kind);
+        },
+    );
+    assert!(outputs.iter().all(Result::is_ok), "{outputs:?}");
+    assert_eq!(
+        events.into_inner().unwrap(),
+        [
+            ("first".into(), "started", false),
+            ("second".into(), "started", false),
+            ("first".into(), "fetched", true),
+            ("second".into(), "fetched", true),
+        ]
+    );
+}
+
+#[test]
+fn job_count_extremes_and_empty_requests_work() {
+    let mut cache = TestCache::new();
+    let fixture = Fixture::new();
+    let commit = fixture.commit_files(&[("README.md", b"works", false)]);
+    fixture.publish();
+    for jobs in [0, usize::MAX] {
+        cache.options.jobs = jobs;
+        assert!(cache.run(Vec::new()).is_empty());
+        let results = cache.run(vec![
+            request(&fixture, "one", Target::Commit(commit.clone())),
+            request(&fixture, "two", Target::Ref(RefSpec::DefaultBranch)),
+        ]);
+        assert_eq!(results.len(), 2);
+        assert!(results.iter().all(Result::is_ok), "{results:?}");
+    }
+}
+
+#[test]
+fn directory_presence_is_trusted_unless_cached_verification_is_enabled() {
+    let mut cache = TestCache::new();
+    let fixture = Fixture::new();
+    let commit = fixture.commit_files(&[("README.md", b"works", false)]);
+    fixture.publish();
+    let expected = file_checksum(b"works");
+    let tree = cache.store.tree_path(&expected);
+    fs::create_dir_all(&tree).unwrap();
+    let mut input = request(&fixture, "cache", Target::Commit(commit));
+    input.expected = Some(expected.clone());
+
+    assert!(cache.one(input.clone()).unwrap().cached);
+    assert!(!tree.join("README.md").exists());
+    cache.options.verify_cached = true;
+    let error = cache.one(input).unwrap_err();
+    assert!(matches!(error, FetchError::Store(_)));
+    let direct = Diagnostic::from(cache.store.verify(&expected).unwrap_err());
+    let through_fetch = Diagnostic::from(error);
+    assert_eq!(through_fetch.headline, direct.headline);
+    assert_eq!(through_fetch.causes, direct.causes);
+    assert_eq!(through_fetch.help, direct.help);
+    assert!(!tree.join("README.md").exists());
+    assert!(!cache.root.path().join("git").exists());
+}
+
+#[test]
+fn one_resolution_snapshots_a_branch_for_different_subdirectories() {
+    let mut cache = TestCache::new();
+    cache.options.jobs = 1;
+    let fixture = Fixture::new();
+    let original = fixture.commit_files(&[
+        ("a/README.md", b"old a", false),
+        ("b/README.md", b"old b", false),
+    ]);
+    fixture.publish();
+    let moved = fixture.commit_files(&[("b/README.md", b"new b", false)]);
+    let mut a = request(&fixture, "a", Target::Ref(RefSpec::Branch("main".into())));
+    a.subdir = Some("a".into());
+    let mut b = a.clone();
+    b.name = "b".into();
+    b.subdir = Some("b".into());
+    let resolutions = std::sync::atomic::AtomicUsize::new(0);
+    use std::sync::atomic::Ordering::Relaxed;
+    let outputs = fetch_all_impl(
+        &cache.store,
+        cache.root.path(),
+        vec![a, b],
+        &cache.options,
+        &|_| {},
+        &|point| {
+            if matches!(point, TestPoint::AfterResolution) && resolutions.fetch_add(1, Relaxed) == 0
+            {
+                fixture.publish();
+            }
+        },
+    );
+    let a = outputs[0].as_ref().unwrap();
+    let b = outputs[1].as_ref().unwrap();
+    assert_eq!(a.commit, original);
+    assert_eq!(b.commit, original);
+    assert_eq!(a.checksum, file_checksum(b"old a"));
+    assert_eq!(b.checksum, file_checksum(b"old b"));
+    assert_eq!(resolutions.load(Relaxed), 1);
+    let (_, url) = fixture.cache();
+    let repo = CacheRepo::new(cache.root.path(), &a.identity, cache.options.git.clone());
+    assert_eq!(repo.head_of(&url, RefSpec::DefaultBranch).unwrap(), moved);
+}
+
+#[test]
+fn a_tag_moved_after_resolution_still_checks_the_resolved_commit() {
+    let cache = TestCache::new();
+    let fixture = Fixture::new();
+    let old = fixture.commit_files(&[("README.md", b"locked", false)]);
+    let resolved = fixture.commit_files(&[("README.md", b"changed", false)]);
+    fixture.tag("release", false);
+    fixture.publish();
+    let mut input = request(&fixture, "tag", Target::Ref(RefSpec::Tag("release".into())));
+    input.expected = Some(file_checksum(b"locked"));
+    let moved = std::sync::atomic::AtomicBool::new(false);
+    use std::sync::atomic::Ordering::Relaxed;
+    let output = fetch_all(
+        &cache.store,
+        cache.root.path(),
+        vec![input],
+        &cache.options,
+        &|event| {
+            if matches!(event, FetchEvent::Started { .. }) {
+                fixture.run_at(
+                    fixture.remote(),
+                    ["update-ref", "refs/tags/release", old.as_str()],
+                );
+                moved.store(true, Relaxed);
+            }
+        },
+    );
+    assert!(moved.load(Relaxed));
+    let Err(FetchError::ChecksumMismatch { commit, actual, .. }) = &output[0] else {
+        panic!("expected a checksum mismatch, got {output:?}");
+    };
+    assert_eq!(**commit, resolved);
+    assert_eq!(*actual, file_checksum(b"changed"));
+    cache.assert_no_trees();
+}
+
+#[test]
+fn fetch_panic_cause_keeps_borrowed_and_owned_strings() {
+    let cache = TestCache::new();
+    let fixture = Fixture::new();
+    let commit = fixture.commit_files(&[("README.md", b"works", false)]);
+    fixture.publish();
+    for owned in [false, true] {
+        let mut outputs = fetch_all_impl(
+            &cache.store,
+            cache.root.path(),
+            vec![request(&fixture, "panic", Target::Commit(commit.clone()))],
+            &cache.options,
+            &|_| {},
+            &|point| {
+                if matches!(point, TestPoint::FetchOne) {
+                    if owned {
+                        std::panic::panic_any(String::from("driver panic detail"));
+                    }
+                    panic!("driver panic detail");
+                }
+            },
+        );
+        let error = outputs.pop().unwrap().unwrap_err();
+        assert!(matches!(error, FetchError::Internal { .. }));
+        let diagnostic = Diagnostic::from(error);
+        assert_eq!(diagnostic.headline, "internal error fetching panic");
+        assert!(diagnostic.causes.join(" ").contains("driver panic detail"));
+    }
+    cache.assert_no_trees();
+}
+
+#[test]
+fn six_commits_of_one_repository_fetch_with_four_jobs() {
+    let mut cache = TestCache::new();
+    cache.options.jobs = 4;
+    assert_eq!(cache.options.lock_timeout, Duration::from_secs(600));
+    let fixture = Fixture::new();
+    let mut inputs = Vec::new();
+    for i in 0..6 {
+        let commit = fixture.commit_files(&[("README.md", &[b'A' + i], false)]);
+        inputs.push(request(&fixture, "shared", Target::Commit(commit)));
+    }
+    fixture.publish();
+    let outputs = cache.run(inputs);
+    for (i, output) in outputs.into_iter().enumerate() {
+        assert_eq!(output.unwrap().checksum, file_checksum(&[b'A' + i as u8]));
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn strict_name_policy_reaches_the_store() {
+    let mut cache = TestCache::new();
+    cache.options.policy = NamePolicy::Strict;
+    let fixture = Fixture::new();
+    let commit = fixture.commit_files(&[("bad.", b"file", false)]);
+    fixture.publish();
+    let error = cache
+        .one(request(&fixture, "strict", Target::Commit(commit)))
+        .unwrap_err();
+    assert!(matches!(error, FetchError::Store(_)));
+    assert!(Diagnostic::from(error).causes.join(" ").contains("dot"));
+    cache.assert_no_trees();
+}
+
+#[test]
+fn store_cap_surfaces_after_the_git_reader_accepts_the_tree() {
+    let mut cache = TestCache::new();
+    cache.options.store_limits = Some(store::Limits {
+        max_entries: 0,
+        ..store::Limits::default()
+    });
+    let fixture = Fixture::new();
+    let commit = fixture.commit_files(&[("README.md", b"file", false)]);
+    fixture.publish();
+    let error = cache
+        .one(request(&fixture, "cap", Target::Commit(commit)))
+        .unwrap_err();
+    assert!(matches!(error, FetchError::Store(_)));
+    assert!(
+        Diagnostic::from(error)
+            .headline
+            .contains("limit of 0 entries")
+    );
+    cache.assert_no_trees();
+}
+
+#[test]
 fn escaping_symlink_surfaces_store_diagnostic() {
     let cache = TestCache::new();
     let fixture = Fixture::new();
