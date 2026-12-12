@@ -211,6 +211,26 @@ pub(crate) fn check_host(host: &str) -> Result<(), UrlError> {
         if let Some(mapped) = ip.to_ipv4_mapped() {
             return check_ipv4(mapped);
         }
+        let [a, b, c, ..] = ip.segments();
+        let embeds_ipv4 = |v4: Ipv4Addr| check_ipv4(v4).is_err();
+        let [.., g, h] = ip.segments();
+        let tail = Ipv4Addr::new((g >> 8) as u8, g as u8, (h >> 8) as u8, h as u8);
+        if (a == 0 && b == 0 && c == 0 && ip.segments()[3..6] == [0, 0, 0] && embeds_ipv4(tail))
+            || (a == 0x64
+                && b == 0xff9b
+                && ip.segments()[2..6] == [0, 0, 0, 0]
+                && embeds_ipv4(tail))
+            || (a == 0x2002
+                && embeds_ipv4(Ipv4Addr::new(
+                    (b >> 8) as u8,
+                    b as u8,
+                    (c >> 8) as u8,
+                    c as u8,
+                )))
+            || (a & 0xffc0) == 0xfec0
+        {
+            return Err(UrlError::PrivateHost);
+        }
         if ip.is_loopback()
             || ip.is_unspecified()
             || ip.is_unicast_link_local()

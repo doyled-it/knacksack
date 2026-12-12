@@ -104,7 +104,13 @@ impl UreqTransport {
             if remaining.is_zero() {
                 return Err(HttpsError::request(&current, "the exchange timed out"));
             }
-            let response = request(&current, etag, remaining)
+            // The validator belongs to the configured URL, not to a redirect target.
+            let hop_etag = if remaining_redirects == MAX_REDIRECTS {
+                etag
+            } else {
+                None
+            };
+            let response = request(&current, hop_etag, remaining)
                 .map_err(|error| HttpsError::request(&current, request_error(&error)))?;
             if matches!(response.status().as_u16(), 301 | 302 | 303 | 307 | 308) {
                 if remaining_redirects == 0 {
@@ -128,7 +134,7 @@ impl UreqTransport {
             let (parts, body) = response.into_parts();
             return match parts.status {
                 StatusCode::OK => read_body(&current, &parts.headers, body),
-                StatusCode::NOT_MODIFIED if etag.is_some() => Ok(Response::NotModified),
+                StatusCode::NOT_MODIFIED if hop_etag.is_some() => Ok(Response::NotModified),
                 status => Err(HttpsError::request(
                     &current,
                     format!("received HTTP {}", status.as_u16()),

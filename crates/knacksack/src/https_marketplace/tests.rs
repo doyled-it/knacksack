@@ -94,6 +94,10 @@ fn rejects_private_and_ambiguous_ip_literals() {
         "[ff02::1]",
         "[::ffff:127.0.0.1]",
         "[::ffff:a9fe:0101]",
+        "[::7f00:1]",
+        "[64:ff9b::7f00:1]",
+        "[2002:7f00:1::]",
+        "[fec0::1]",
     ] {
         assert_eq!(
             MarketplaceUrl::parse(&format!("https://{host}/")).unwrap_err(),
@@ -725,11 +729,21 @@ fn source_restriction_checks_the_real_fetch_transport() {
             plugin("mapped", "git@github.com:team/repo"),
             plugin("ssh", "ssh://git@git.example.org/team/repo"),
             plugin("scp", "git@git.example.org:team/repo"),
+            plugin("loop", "https://127.0.0.1/team/repo"),
+            plugin("lan", "https://10.0.0.5:8443/team/repo"),
         ],
     };
     restrict_to_https_sources(&mut market);
+    for (entry, expected) in market.plugins[4..].iter().zip(["loop", "lan"]) {
+        let PluginEntry::Unsupported { name, kind, reason } = entry else {
+            panic!("expected an unsupported plugin");
+        };
+        assert_eq!(name, expected);
+        assert_eq!(kind, "private-git-host");
+        assert!(reason.headline.contains("private address"));
+    }
     assert!(matches!(market.plugins[0], PluginEntry::Supported(_)));
-    for (entry, expected) in market.plugins[1..].iter().zip(["mapped", "ssh", "scp"]) {
+    for (entry, expected) in market.plugins[1..4].iter().zip(["mapped", "ssh", "scp"]) {
         let PluginEntry::Unsupported { name, kind, reason } = entry else {
             panic!("expected an unsupported plugin");
         };

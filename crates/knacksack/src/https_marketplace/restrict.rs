@@ -7,10 +7,24 @@ pub fn restrict_to_https_sources(marketplace: &mut Marketplace) {
         let PluginEntry::Supported(plugin) = entry else {
             continue;
         };
+        let name = plugin.name.clone();
         if plugin.fetch.is_https() {
+            if !private_host(plugin.repo.as_str()) {
+                continue;
+            }
+            let reason = Diagnostic::new(
+                format!("marketplace plugin {name:?} uses a Git host on a private address"),
+                ExitCode::Failure,
+            )
+            .cause("a marketplace read from a URL may not point plugins at loopback, private or link-local addresses")
+            .help("ask the marketplace owner for a public Git source, or add the plugin yourself");
+            *entry = PluginEntry::Unsupported {
+                name,
+                kind: "private-git-host".to_owned(),
+                reason,
+            };
             continue;
         }
-        let name = plugin.name.clone();
         let reason = Diagnostic::new(
             format!("marketplace plugin {name:?} uses a Git transport other than https"),
             ExitCode::Failure,
@@ -23,4 +37,14 @@ pub fn restrict_to_https_sources(marketplace: &mut Marketplace) {
             reason,
         };
     }
+}
+
+fn private_host(identity: &str) -> bool {
+    let rest = identity.strip_prefix("git+https://").unwrap_or(identity);
+    let authority = rest.split('/').next().unwrap_or_default();
+    let host = match authority.rfind(']') {
+        Some(end) => &authority[..=end],
+        None => authority.split(':').next().unwrap_or_default(),
+    };
+    super::url::check_host(host).is_err()
 }
