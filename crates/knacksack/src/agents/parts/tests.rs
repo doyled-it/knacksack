@@ -238,3 +238,47 @@ fn refuses_to_follow_a_manifest_path_through_a_symlink() {
             .contains("symlink")
     );
 }
+
+#[test]
+fn default_hooks_are_loaded_with_inline_hooks_in_numeric_order() {
+    let tree = tempfile::tempdir().unwrap();
+    let root = tree.path();
+    fs::create_dir(root.join(".claude-plugin")).unwrap();
+    fs::create_dir(root.join("hooks")).unwrap();
+    fs::write(
+        root.join(".claude-plugin").join("plugin.json"),
+        r#"{"hooks":{"SessionStart":[{"hooks":[{}]}]}}"#,
+    )
+    .unwrap();
+    let groups = vec![serde_json::json!({"hooks":[{}]}); 12];
+    fs::write(
+        root.join("hooks").join("hooks.json"),
+        serde_json::json!({"hooks":{"SessionStart":groups}}).to_string(),
+    )
+    .unwrap();
+    let ids: Vec<_> = parse(root)
+        .unwrap()
+        .hooks
+        .into_iter()
+        .map(|part| part.id)
+        .collect();
+    let expected = std::iter::once(".claude-plugin/plugin.json:session_start:0:0".into())
+        .chain((0..12).map(|index| format!("hooks/hooks.json:session_start:{index}:0")))
+        .collect::<Vec<_>>();
+    assert_eq!(ids, expected);
+}
+
+#[test]
+fn refuses_empty_and_colon_delimited_event_names() {
+    let tree = tempfile::tempdir().unwrap();
+    let root = tree.path();
+    fs::create_dir(root.join("hooks")).unwrap();
+    for event in ["", "session:start"] {
+        fs::write(
+            root.join("hooks").join("hooks.json"),
+            serde_json::json!({"hooks":{(event):[{"hooks":[{}]}]}}).to_string(),
+        )
+        .unwrap();
+        assert!(parse(root).unwrap_err().to_string().contains("event"));
+    }
+}

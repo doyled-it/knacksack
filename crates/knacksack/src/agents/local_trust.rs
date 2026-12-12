@@ -51,15 +51,15 @@ impl LocalTrust {
 
     /// Decide whether a lock approval requires confirmation on this machine.
     ///
-    /// Package and source are display metadata. The key follows the approval's
-    /// identity and digests. Change this method alone to relax the local rule.
+    /// The key binds the package and source to the approval's identity and digests.
+    /// Change this method alone to relax the local rule.
     pub fn local_approval_required(
         &self,
-        _package: &str,
-        _source: &SourceId,
+        package: &str,
+        source: &SourceId,
         approval: &Approval,
     ) -> bool {
-        let key = approval_key(approval);
+        let key = approval_key(package, source, approval);
         self.records
             .approvals
             .iter()
@@ -81,7 +81,7 @@ impl LocalTrust {
         let _lock = ScopeLock::acquire(&self.directory, Duration::from_secs(30))?;
         let path = self.directory.join(FILE_NAME);
         let mut records = read_records(&path)?;
-        let key = approval_key(approval);
+        let key = approval_key(package, source, approval);
         if records.approvals.iter().all(|record| record.key != key) {
             records.approvals.push(Record {
                 key,
@@ -128,11 +128,12 @@ fn read_records(path: &Path) -> Result<Records, AdapterError> {
     Ok(records)
 }
 
-// Use a NUL-terminated domain tag, then four length-prefixed UTF-8 strings:
-// the kind, id, canonical executable digest, and canonical powers digest.
-fn approval_key(approval: &Approval) -> String {
+// Use a NUL-terminated domain tag followed by length-prefixed UTF-8 strings.
+fn approval_key(package: &str, source: &SourceId, approval: &Approval) -> String {
     let mut hasher = Sha256::new();
-    hasher.update(b"knacksack-local-approval-v1\0");
+    hasher.update(b"knacksack-local-approval-v2\0");
+    hash_field(&mut hasher, package);
+    hash_field(&mut hasher, source.as_str());
     hash_field(&mut hasher, approval.kind.as_str());
     hash_field(&mut hasher, &approval.id);
     hash_field(&mut hasher, &approval.digest.to_string());
@@ -176,6 +177,20 @@ mod tests {
             ..first
         };
         assert!(persisted.local_approval_required("demo", &source, &changed));
+    }
+
+    #[test]
+    fn confirmation_requires_the_same_package_and_source() {
+        let state = tempfile::tempdir().unwrap();
+        let source = SourceId::path("fixture").unwrap();
+        let other_source = SourceId::path("other").unwrap();
+        let approval = approval();
+        let mut trust = LocalTrust::open(state.path()).unwrap();
+        trust.record("one", &source, &approval).unwrap();
+        let trust = LocalTrust::open(state.path()).unwrap();
+        assert!(!trust.local_approval_required("one", &source, &approval));
+        assert!(trust.local_approval_required("two", &source, &approval));
+        assert!(trust.local_approval_required("one", &other_source, &approval));
     }
 
     #[test]

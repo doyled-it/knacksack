@@ -19,6 +19,7 @@ pub(super) const MANIFESTS: [&str; 2] = [".claude-plugin/plugin.json", ".codex-p
 pub(super) const MCP_FILES: [&str; 2] = [".mcp.json", ".codex-mcp.json"];
 const DEFAULT_HOOKS: &str = "hooks/hooks.json";
 
+/// A component that could not be read or validated.
 #[derive(Debug)]
 pub struct PartsError {
     path: PathBuf,
@@ -65,16 +66,17 @@ pub fn parse(dir: &Path) -> Result<Parts, PartsError> {
         skills: component_names(dir, "skills", true)?,
         commands: component_names(dir, "commands", false)?,
         agents: component_names(dir, "agents", false)?,
-        hooks: collect_hooks(dir, &manifests)?.into_keys().collect(),
+        hooks: collect_hooks(dir, &manifests)?
+            .into_iter()
+            .map(|(id, _)| id)
+            .collect(),
         mcp: collect_mcp(dir, &manifests)?,
     })
 }
 
 /// Read hook IDs and command text in the same order as the parts list.
 pub fn hook_commands(dir: &Path) -> Result<Vec<(PartId, String)>, PartsError> {
-    Ok(collect_hooks(dir, &read_manifests(dir)?)?
-        .into_iter()
-        .collect())
+    collect_hooks(dir, &read_manifests(dir)?)
 }
 
 type JsonObject = Map<String, Value>;
@@ -97,19 +99,11 @@ pub(super) fn read_manifests(dir: &Path) -> Result<Manifests, PartsError> {
     Ok(manifests)
 }
 
-fn collect_hooks(
-    dir: &Path,
-    manifests: &Manifests,
-) -> Result<BTreeMap<PartId, String>, PartsError> {
+type HookKey = (String, String, usize, usize);
+
+fn collect_hooks(dir: &Path, manifests: &Manifests) -> Result<Vec<(PartId, String)>, PartsError> {
     let mut result = BTreeMap::new();
-    let mut files = BTreeMap::new();
-    if manifests.is_empty()
-        || manifests
-            .iter()
-            .any(|(_, manifest)| !manifest.contains_key("hooks"))
-    {
-        files.insert(DEFAULT_HOOKS.to_owned(), false);
-    }
+    let mut files = BTreeMap::from([(DEFAULT_HOOKS.to_owned(), false)]);
     for (path, manifest) in manifests {
         match manifest.get("hooks") {
             None => (),
@@ -145,17 +139,34 @@ fn collect_hooks(
             ));
         }
     }
-    Ok(result)
+    Ok(result
+        .into_iter()
+        .map(|((file, event, group, hook), command)| {
+            (
+                PartId {
+                    kind: ApprovalKind::Hook,
+                    id: format!("{file}:{event}:{group}:{hook}"),
+                },
+                command,
+            )
+        })
+        .collect())
 }
 
 fn add_hooks(
     dir: &Path,
     file: &str,
     events: &JsonObject,
-    result: &mut BTreeMap<PartId, String>,
+    result: &mut BTreeMap<HookKey, String>,
 ) -> Result<(), PartsError> {
     let disk = dir.join(file);
     for (event, groups) in events {
+        if event.is_empty() || event.contains(':') {
+            return Err(PartsError::new(
+                &disk,
+                format!("invalid hook event name {event:?}"),
+            ));
+        }
         let event = snake_case(event);
         let groups = groups.as_array().ok_or_else(|| {
             PartsError::new(
@@ -174,25 +185,23 @@ fn add_hooks(
                     )
                 })?;
             for (hook_index, hook) in hooks.iter().enumerate() {
-                let id = format!("{file}:{event}:{group_index}:{hook_index}");
+                let key = (file.to_owned(), event.clone(), group_index, hook_index);
                 let command = hook
                     .get("command")
                     .and_then(Value::as_str)
                     .unwrap_or_default();
-                let id = PartId {
-                    kind: ApprovalKind::Hook,
-                    id,
-                };
-                if let Some(previous) = result.get(&id) {
+                if let Some(previous) = result.get(&key) {
                     if previous == command {
                         continue;
                     }
                     return Err(PartsError::new(
                         &disk,
-                        format!("conflicting commands for hook ID {:?}", id.id),
+                        format!(
+                            "conflicting commands for hook ID {file}:{event}:{group_index}:{hook_index}"
+                        ),
                     ));
                 }
-                result.insert(id, command.to_owned());
+                result.insert(key, command.to_owned());
             }
         }
     }
