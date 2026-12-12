@@ -30,10 +30,26 @@ fn plugin(entry: &PluginEntry) -> &MarketplacePlugin {
 }
 
 fn diagnostic(result: Result<Marketplace, MarketplaceError>) -> Diagnostic {
-    match result {
+    let diagnostic = match result {
         Ok(_) => panic!("expected an invalid marketplace"),
-        Err(error) => error.into(),
-    }
+        Err(error) => Diagnostic::from(error),
+    };
+    assert_diagnostic(&diagnostic);
+    diagnostic
+}
+
+fn assert_diagnostic(diagnostic: &Diagnostic) {
+    assert!(!diagnostic.headline.trim().is_empty());
+    assert!(
+        diagnostic.causes.iter().any(|line| !line.trim().is_empty()),
+        "missing cause for {}",
+        diagnostic.headline
+    );
+    assert!(
+        diagnostic.help.iter().any(|line| !line.trim().is_empty()),
+        "missing help for {}",
+        diagnostic.headline
+    );
 }
 
 #[test]
@@ -88,12 +104,16 @@ fn resolves_git_sources_and_preserves_marketplace_data() {
     );
     let remote = plugin(&catalog.plugins[1]);
     assert_eq!(remote.source.as_str(), "git+https://github.com/owner/repo");
+    assert_eq!(remote.repo, remote.source);
+    assert_eq!(remote.subdir, None);
     assert_eq!(remote.pin, Pin::None);
     let workspace = plugin(&catalog.plugins[2]);
     assert_eq!(
         workspace.source.as_str(),
         "git+https://example.org/tools?subdir=packages/format"
     );
+    assert_eq!(workspace.repo.as_str(), "git+https://example.org/tools");
+    assert_eq!(workspace.subdir.as_deref(), Some("packages/format"));
     assert_eq!(
         workspace.pin,
         Pin::Rev("abcdef0123456789abcdef0123456789abcdef01".parse().unwrap())
@@ -201,7 +221,7 @@ fn unsupported_and_invalid_sources_keep_their_diagnostics_and_other_plugins() {
     };
     assert_eq!((name.as_str(), kind.as_str()), ("script", "command"));
     assert!(reason.headline.contains(name) && reason.headline.contains(kind));
-    assert!(!reason.help.is_empty());
+    assert_diagnostic(reason);
     assert_eq!(plugin(&market.plugins[6]).name, "ok");
 }
 
@@ -291,7 +311,7 @@ fn invalid_entry<'a>(entry: &'a PluginEntry, index: usize, name: Option<&str>) -
     };
     assert_eq!(*found, index);
     assert_eq!(actual.as_deref(), name);
-    assert!(!diagnostic.help.is_empty());
+    assert_diagnostic(diagnostic);
     diagnostic
 }
 
@@ -310,6 +330,37 @@ fn parse_manifest(manifest: &str) -> Result<Marketplace, MarketplaceError> {
 
 fn parse_plugins(plugins: Vec<Value>) -> Marketplace {
     parse_manifest(&json!({"name":"Tools", "plugins":plugins}).to_string()).unwrap()
+}
+
+#[test]
+fn marketplace_diagnostics_include_headline_cause_and_help() {
+    for manifest in [
+        "[]",
+        "{",
+        r#"{"name":"Tools","plugins":[{"name":"tool"},{"name":"Tool"}]}"#,
+    ] {
+        diagnostic(parse_manifest(manifest));
+    }
+    diagnostic(read(&[("README", b"no manifest", false)]));
+
+    let fixture = Fixture::new();
+    let (repo, fetch) = fixture.cache();
+    let identity = SourceId::parse_git("https://example.org/market", None).unwrap();
+    let unavailable = "abcdef0123456789abcdef0123456789abcdef01".parse().unwrap();
+    diagnostic(Marketplace::read(&repo, &unavailable, &identity, &fetch));
+
+    let marketplace = parse_plugins(vec![
+        json!(null),
+        json!({"name":"invalid","source":"../other"}),
+        json!({"name":"unsupported","source":{"source":"command"}}),
+    ]);
+    for entry in &marketplace.plugins {
+        match entry {
+            PluginEntry::Invalid { diagnostic, .. } => assert_diagnostic(diagnostic),
+            PluginEntry::Unsupported { reason, .. } => assert_diagnostic(reason),
+            PluginEntry::Supported(_) => panic!("expected a rejected plugin"),
+        }
+    }
 }
 
 #[test]

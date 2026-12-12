@@ -15,6 +15,8 @@ use super::process::POLL;
 use super::{FetchUrl, Git, GitError};
 use crate::source::SourceId;
 
+pub(crate) const DEFAULT_LOCK_TIMEOUT: Duration = Duration::from_secs(600);
+
 /// A SHA-1 commit ID, with an optional source ref for servers that require one.
 #[derive(Clone, Debug)]
 pub struct Commit {
@@ -25,6 +27,16 @@ pub struct Commit {
 impl Commit {
     pub fn as_str(&self) -> &str {
         &self.oid
+    }
+
+    /// Attach a branch or tag to try when the remote declines a fetch by SHA.
+    pub fn with_ref_hint(self, reference: &str) -> Result<Self, GitError> {
+        validate_ref_hint(reference)?;
+        Ok(self.with_ref(reference.to_owned()))
+    }
+
+    pub(crate) fn has_ref_hint(&self) -> bool {
+        self.fetch_ref.is_some()
     }
 
     fn with_ref(mut self, name: String) -> Self {
@@ -87,7 +99,7 @@ impl CacheRepo {
     pub fn new(cache: &Path, identity: &SourceId, git: Git) -> Self {
         let digest = format!("{:x}", Sha256::digest(identity.as_str().as_bytes()));
         Self {
-            lock_timeout: git.timeout().saturating_mul(3),
+            lock_timeout: DEFAULT_LOCK_TIMEOUT,
             git,
             path: cache.join("git").join(&digest[..16]),
         }
@@ -515,6 +527,17 @@ fn validate_ref(name: &str) -> Result<(), GitError> {
     Ok(())
 }
 
+pub(crate) fn validate_ref_hint(reference: &str) -> Result<(), GitError> {
+    let name = reference
+        .strip_prefix("refs/heads/")
+        .or_else(|| reference.strip_prefix("refs/tags/"))
+        .unwrap_or(reference);
+    if name == "@" || name.starts_with('-') {
+        return Err(GitError::InvalidRef(reference.to_owned()));
+    }
+    validate_ref(name)
+}
+
 fn wildcard_ref(reference: &str) -> Option<String> {
     if let Some(name) = reference.strip_prefix("refs/heads/") {
         Some(format!("refs/ks-fetch/{name}"))
@@ -559,7 +582,8 @@ fn ref_rows(output: &[u8]) -> impl Iterator<Item = Result<Option<(&str, Commit)>
 
 #[cfg(test)]
 mod tests {
-    use crate::git::{GitError, testutil::Fixture};
+    use super::*;
+    use crate::git::testutil::Fixture;
 
     #[test]
     fn reads_only_the_requested_commit_blob_within_the_limit() {
@@ -589,5 +613,17 @@ mod tests {
         for path in ["", "/data/file", "data/../data/file", "-file", "data/\n"] {
             assert!(cache.read_blob(&original, path, 3).is_err(), "{path:?}");
         }
+    }
+    #[test]
+    fn default_repository_lock_timeout_is_independent_of_git_commands() {
+        let root = tempfile::tempdir().unwrap();
+        let identity = SourceId::parse_git("https://example.org/repo", None).unwrap();
+        let git = Git::default().with_timeout(Duration::from_secs(1));
+        let repo = CacheRepo::new(root.path(), &identity, git);
+        assert_eq!(repo.lock_timeout, Duration::from_secs(600));
+        assert_eq!(
+            repo.lock_timeout,
+            crate::fetch::FetchOptions::default().lock_timeout
+        );
     }
 }

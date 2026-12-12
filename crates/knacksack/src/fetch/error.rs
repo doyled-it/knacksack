@@ -147,16 +147,21 @@ impl From<FetchError> for Diagnostic {
             | FetchError::Store(error)
             | FetchError::Source(error)
             | FetchError::Checksum(error) => error.into(),
-            FetchError::ChecksumMismatch { ref expected, ref actual, ref commit, ref source, .. } => {
-                Self::new(error.to_string(), ExitCode::Failure)
-                    .cause(format!("expected {expected}"))
-                    .cause(format!("computed {actual}"))
-                    .cause(format!("commit {commit} from {source}"))
-                    .help("the upstream ref moved or the lock was edited. Run `ks lock` to refresh only if you trust the new content. Otherwise, keep the pinned commit.")
-            }
+            FetchError::ChecksumMismatch {
+                ref expected,
+                ref actual,
+                ref commit,
+                ref source,
+                ..
+            } => Self::new(error.to_string(), ExitCode::Failure)
+                .cause(format!("expected {expected}"))
+                .cause(format!("computed {actual}"))
+                .cause(format!("commit {commit} from {source}"))
+                .cause("the upstream ref may have moved or the lock may have been edited")
+                .help("run `ks lock` to refresh the lock if you trust the new content"),
             FetchError::Internal { ref cause, .. } => {
                 let mut diagnostic = Self::new(error.to_string(), ExitCode::Failure)
-                    .cause("this is a knacksack bug");
+                    .cause("this is a Knacksack bug");
                 if let Some(cause) = cause {
                     diagnostic = diagnostic.cause(cause);
                 }

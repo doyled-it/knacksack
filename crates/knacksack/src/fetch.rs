@@ -66,7 +66,7 @@ impl Default for FetchOptions {
             policy: NamePolicy::Host,
             git: Git::default(),
             verify_cached: false,
-            lock_timeout: Duration::from_secs(600),
+            lock_timeout: git::cache::DEFAULT_LOCK_TIMEOUT,
         }
     }
 }
@@ -148,8 +148,13 @@ fn fetch_all_impl(
             .iter()
             .copied()
             .find(|&index| matches!(requests[index].target, Target::Ref(_)));
-        // Retain the resolved ref as a fetch fallback when Git cannot fetch by SHA.
-        let target = &resolved[ref_member.unwrap_or(first)];
+        // Keep a ref to fall back to when Git cannot fetch by SHA.
+        let hinted_member = ref_member.or_else(|| {
+            indices.iter().copied().find(|&index| {
+                matches!(&requests[index].target, Target::Commit(commit) if commit.has_ref_hint())
+            })
+        });
+        let target = &resolved[hinted_member.unwrap_or(first)];
         let started = Instant::now();
         let shared = match target {
             Ok(target) => catch_request(&request.name, || {

@@ -514,6 +514,115 @@ fn reader_limits_the_selected_tree_in_a_large_repository() {
     assert!(diagnostic.help.join(" ").contains("pkg"));
 }
 
+#[test]
+fn a_file_used_as_subdir_is_reported_as_a_file() {
+    let fixture = Fixture::new();
+    let commit = fixture.commit_files(&[("pkg/readme", b"data", false)]);
+    fixture.publish();
+    let (repo, url) = fixture.cache();
+    repo.ensure_commit(&url, &commit).unwrap();
+    let error = read_entries(&repo, &commit, Some("pkg/readme"), &Limits::default()).unwrap_err();
+    let diagnostic = Diagnostic::from(error);
+    assert_diagnostic(&diagnostic);
+    assert!(diagnostic.headline.contains("is a file, not a directory"));
+}
+
+#[cfg(unix)]
+#[test]
+fn marketplace_commit_target_fetches_the_hint_before_wide_fallback() {
+    use crate::fetch::{FetchOptions, FetchRequest, Target, fetch_all};
+    use crate::marketplace::{Marketplace, Pin, PluginEntry};
+    use crate::store::Store;
+
+    let fixture = Fixture::new();
+    fixture.commit_files(&[("main", b"default only", false)]);
+    fixture.run_at(fixture.work(), ["switch", "--create", "topic"]);
+    let topic = fixture.commit_files(&[("feature", b"topic only", false)]);
+    fixture.run_at(fixture.work(), ["switch", "main"]);
+    let manifest = serde_json::json!({
+        "name": "Tools",
+        "plugins": [{
+            "name": "tool",
+            "source": {
+                "source": "url",
+                "url": "https://example.org/repo",
+                "sha": topic.as_str(),
+                "ref": "refs/heads/topic"
+            }
+        }]
+    })
+    .to_string();
+    let main = fixture.commit_files(&[(
+        ".claude-plugin/marketplace.json",
+        manifest.as_bytes(),
+        false,
+    )]);
+    fixture.publish();
+    fixture.run_at(
+        fixture.remote(),
+        ["config", "uploadpack.allowAnySHA1InWant", "false"],
+    );
+
+    let (manifest_repo, url) = fixture.cache();
+    manifest_repo.ensure_commit(&url, &main).unwrap();
+    let identity = SourceId::parse_git("https://example.org/repo", None).unwrap();
+    let market = Marketplace::read(&manifest_repo, &main, &identity, &url).unwrap();
+    let PluginEntry::Supported(plugin) = market.plugins.into_iter().next().unwrap() else {
+        panic!("expected a supported plugin");
+    };
+    let Pin::Rev(commit) = plugin.pin else {
+        panic!("expected a commit pin");
+    };
+
+    let tmp = tempfile::tempdir().unwrap();
+    // Some Git versions permit a direct want for an advertised ref tip
+    // even when allowAnySHA1InWant is off. Force this server path in the test.
+    let git = shim(
+        tmp.path(),
+        r#"
+case " $* " in
+    *' fetch '*'+refs/heads/topic:refs/ks-fetch/1 '*) test -f attempted-sha || exit 1;;
+    *' fetch '*':refs/ks-fetch/0 '*) : > attempted-sha; echo 'server declined by-SHA fetch' >&2; exit 1;;
+    *' fetch '*) echo 'unexpected wide fetch' >&2; exit 1;;
+esac
+exec git "$@"
+"#,
+    );
+    let store = Store::open(tmp.path()).unwrap();
+    let options = FetchOptions {
+        git,
+        ..FetchOptions::default()
+    };
+    let request = FetchRequest {
+        name: plugin.name,
+        identity: plugin.repo,
+        fetch: url,
+        subdir: plugin.subdir,
+        target: Target::Commit(commit),
+        expected: None,
+    };
+    let unhinted = FetchRequest {
+        name: "locked".into(),
+        target: Target::Commit(topic.as_str().parse().unwrap()),
+        ..request.clone()
+    };
+    let fetched = fetch_all(
+        &store,
+        tmp.path(),
+        vec![unhinted, request],
+        &options,
+        &|_| {},
+    );
+    for result in fetched {
+        let fetched = result.unwrap();
+        assert_eq!(fetched.commit, topic);
+        assert_eq!(
+            std::fs::read(fetched.tree_path.join("feature")).unwrap(),
+            b"topic only"
+        );
+    }
+}
+
 #[cfg(unix)]
 fn shim(root: &std::path::Path, script: &str) -> Git {
     use std::os::unix::fs::PermissionsExt;
@@ -611,6 +720,48 @@ fn lingering_process_does_not_hold_stdout_until_the_command_timeout() {
     let start = std::time::Instant::now();
     git.check_version().unwrap();
     assert!(start.elapsed() < Duration::from_secs(4));
+}
+
+#[cfg(unix)]
+#[test]
+fn prefers_system_kill_to_a_failing_path_entry() {
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+    use std::path::Path;
+    use std::process::Command;
+
+    const CHILD: &str = "KNACKSACK_TEST_KILL_PATH";
+    if std::env::var_os(CHILD).is_none() {
+        if !["/bin/kill", "/usr/bin/kill"]
+            .iter()
+            .any(|path| Path::new(path).is_file())
+        {
+            return;
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let kill = tmp.path().join("kill");
+        fs::write(&kill, "#!/bin/sh\nexit 1\n").unwrap();
+        fs::set_permissions(kill, fs::Permissions::from_mode(0o700)).unwrap();
+        let output = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "git::tests::prefers_system_kill_to_a_failing_path_entry",
+            ])
+            .env("PATH", tmp.path())
+            .env(CHILD, "1")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stdout)
+        );
+        return;
+    }
+
+    let tmp = tempfile::tempdir().unwrap();
+    let git = shim(tmp.path(), "/bin/sleep 3 &\necho 'git version 2.50'");
+    git.check_version().unwrap();
 }
 
 #[cfg(unix)]

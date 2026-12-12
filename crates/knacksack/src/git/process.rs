@@ -115,10 +115,6 @@ impl Git {
         self
     }
 
-    pub(super) fn timeout(&self) -> Duration {
-        self.timeout
-    }
-
     pub(super) fn check_version(&self) -> Result<(), GitError> {
         let version = self.version.as_deref().unwrap_or(&SYSTEM_VERSION);
         let mut checked = version
@@ -454,7 +450,11 @@ struct Scratch(PathBuf);
 
 impl Scratch {
     fn new() -> io::Result<Self> {
-        let parent = std::env::temp_dir().canonicalize()?;
+        let parent = std::env::temp_dir();
+        // Windows canonicalization adds a verbatim prefix that Git cannot use
+        // in GIT_CEILING_DIRECTORIES.
+        #[cfg(not(windows))]
+        let parent = parent.canonicalize()?;
         loop {
             let sequence = SCRATCH_SEQUENCE.fetch_add(1, Ordering::Relaxed);
             let path = parent.join(format!("ks-git-{}-{sequence}", std::process::id()));
@@ -480,6 +480,13 @@ impl Drop for Scratch {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir(&self.0);
     }
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn scratch_path_is_not_verbatim() {
+    let scratch = Scratch::new().unwrap();
+    assert!(!scratch.0.to_string_lossy().starts_with(r"\\?\"));
 }
 
 fn scrub_environment(command: &mut Command) {
@@ -582,7 +589,7 @@ impl Running {
             return Ok(());
         }
         let exited = matches!(self.child.try_wait(), Ok(Some(_)));
-        let group = kill_tree(self.child.id(), exited);
+        kill_tree(self.child.id());
         let leader = if exited {
             Ok(())
         } else {
@@ -591,7 +598,7 @@ impl Running {
                 .and_then(|()| self.child.wait().map(|_| ()))
         };
         self.cleaned = true;
-        group.and(leader).map_err(GitError::Termination)
+        leader.map_err(GitError::Termination)
     }
 }
 
@@ -602,57 +609,32 @@ impl Drop for Running {
 }
 
 #[cfg(unix)]
-fn kill_tree(pid: u32, _exited: bool) -> io::Result<()> {
+fn kill_tree(pid: u32) {
     let group = format!("-{pid}");
-    for executable in ["kill", "/bin/kill", "/usr/bin/kill"] {
-        let result = Command::new(executable)
-            .args(["-s", "KILL", "--", &group])
-            .env("LC_ALL", "C")
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .output();
-        match result {
-            Ok(output) if output.status.success() => return Ok(()),
-            Ok(output) => {
-                let detail = String::from_utf8_lossy(&output.stderr);
-                // A short-lived leader may have finished before kill reached it.
-                if detail.to_ascii_lowercase().contains("no such process") {
-                    return Ok(());
-                }
-                return Err(io::Error::other(format!(
-                    "{executable} failed: {}",
-                    detail.trim()
-                )));
-            }
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            Err(error) => return Err(error),
-        }
-    }
-    Err(io::Error::new(
-        io::ErrorKind::NotFound,
-        "could not locate kill",
-    ))
+    let executable = ["/bin/kill", "/usr/bin/kill"]
+        .into_iter()
+        .find(|path| Path::new(path).is_file())
+        .unwrap_or("kill");
+    let _ = Command::new(executable)
+        .args(["-s", "KILL", "--", &group])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
 }
 
 #[cfg(windows)]
-fn kill_tree(pid: u32, exited: bool) -> io::Result<()> {
-    let status = Command::new("taskkill")
+fn kill_tree(pid: u32) {
+    let _ = Command::new("taskkill")
         .args(["/T", "/F", "/PID", &pid.to_string()])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
-        .status()?;
-    if status.success() || exited {
-        Ok(())
-    } else {
-        Err(io::Error::other(format!("taskkill failed ({status})")))
-    }
+        .status();
 }
 
 #[cfg(not(any(unix, windows)))]
-fn kill_tree(_pid: u32, _exited: bool) -> io::Result<()> {
-    Ok(())
-}
+fn kill_tree(_pid: u32) {}
 
 fn background<T: Send + 'static>(
     task: impl FnOnce() -> Result<T, GitError> + Send + 'static,

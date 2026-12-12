@@ -62,7 +62,12 @@ pub enum PluginEntry {
 pub struct MarketplacePlugin {
     pub name: String,
     pub version: Option<String>,
+    /// Full canonical identity for the lock, including the package subdirectory.
     pub source: SourceId,
+    /// Canonical repository identity for the bare Git cache.
+    pub repo: SourceId,
+    /// Normalized path inside the repository, if the package is below the root.
+    pub subdir: Option<String>,
     pub fetch: FetchUrl,
     pub pin: Pin,
     /// The original ref when the declaration supplies both a SHA and a ref.
@@ -77,6 +82,8 @@ impl fmt::Debug for MarketplacePlugin {
             .field("name", &self.name)
             .field("version", &self.version)
             .field("source", &self.source)
+            .field("repo", &self.repo)
+            .field("subdir", &self.subdir)
             .field("pin", &self.pin)
             .field("ref_hint", &self.ref_hint)
             .field("declared_dependencies", &self.declared_dependencies)
@@ -162,6 +169,7 @@ impl Marketplace {
                             format!("marketplace manifest path {path} is not a regular file"),
                             ExitCode::Failure,
                         )
+                        .cause("Git records an object other than a regular file at this path")
                         .help("commit the marketplace manifest as a regular file"),
                     );
                 }

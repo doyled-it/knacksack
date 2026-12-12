@@ -194,7 +194,11 @@ fn mismatch_names_both_checksums_commit_and_source_and_writes_no_tree() {
     ] {
         assert!(causes.contains(&value));
     }
-    assert!(diagnostic.help.join(" ").contains("`ks lock`"));
+    assert!(causes.contains("the upstream ref may have moved or the lock may have been edited"));
+    assert_eq!(
+        diagnostic.help,
+        ["run `ks lock` to refresh the lock if you trust the new content"]
+    );
     cache.assert_no_trees();
 }
 
@@ -492,6 +496,65 @@ fn job_count_extremes_and_empty_requests_work() {
 }
 
 #[test]
+fn relative_marketplace_plugins_share_the_marketplace_cache_repository() {
+    use crate::marketplace::{Marketplace, Pin, PluginEntry};
+
+    let fixture = Fixture::new();
+    let market_url = "https://example.org/market";
+    let market_identity = SourceId::parse_git(market_url, None).unwrap();
+    let commit = fixture.commit_files(&[(
+        ".claude-plugin/marketplace.json",
+        br#"{"name":"Tools","metadata":{"pluginRoot":"./plugins//"},"plugins":[
+            {"name":"one","source":"./one//"},
+            {"name":"two","source":{"source":"local","path":"./two"}},
+            {"name":"three","source":"./three/."}
+        ]}"#,
+        false,
+    )]);
+    fixture.publish();
+    let fetch = FetchUrl::Local(fixture.remote().to_owned());
+    let cache = TestCache::new();
+    let marketplace_repo = CacheRepo::new(
+        cache.root.path(),
+        &market_identity,
+        cache.options.git.clone(),
+    );
+    marketplace_repo.ensure_commit(&fetch, &commit).unwrap();
+    let market = Marketplace::read(&marketplace_repo, &commit, &market_identity, &fetch).unwrap();
+    assert_eq!(market.plugins.len(), 3);
+    for (entry, subdir) in
+        market
+            .plugins
+            .into_iter()
+            .zip(["plugins/one", "plugins/two", "plugins/three"])
+    {
+        let PluginEntry::Supported(plugin) = entry else {
+            panic!("expected a supported plugin");
+        };
+        let Pin::Rev(commit) = plugin.pin else {
+            panic!("expected a commit pin");
+        };
+        assert_eq!(
+            plugin.source,
+            SourceId::parse_git(market_url, Some(subdir)).unwrap()
+        );
+        assert_eq!(plugin.subdir.as_deref(), Some(subdir));
+        let request = FetchRequest {
+            name: plugin.name,
+            identity: plugin.repo,
+            fetch: plugin.fetch,
+            subdir: plugin.subdir,
+            target: Target::Commit(commit),
+            expected: None,
+        };
+        assert_eq!(
+            cache_repo(cache.root.path(), &request, &cache.options).path(),
+            marketplace_repo.path()
+        );
+    }
+}
+
+#[test]
 fn directory_presence_is_trusted_unless_cached_verification_is_enabled() {
     let mut cache = TestCache::new();
     let fixture = Fixture::new();
@@ -622,6 +685,7 @@ fn fetch_panic_cause_keeps_borrowed_and_owned_strings() {
         assert!(matches!(error, FetchError::Internal { .. }));
         let diagnostic = Diagnostic::from(error);
         assert_eq!(diagnostic.headline, "internal error fetching panic");
+        assert_eq!(diagnostic.causes[0], "this is a Knacksack bug");
         assert!(diagnostic.causes.join(" ").contains("driver panic detail"));
     }
     cache.assert_no_trees();

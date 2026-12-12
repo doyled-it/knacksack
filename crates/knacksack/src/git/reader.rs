@@ -29,6 +29,7 @@ impl Default for Limits {
 pub enum ReadError {
     Git(GitError),
     InvalidSubdir(SourceError),
+    SubdirIsFile(String),
     MissingSubdir {
         subdir: String,
         available: Vec<String>,
@@ -51,6 +52,7 @@ impl fmt::Display for ReadError {
         match self {
             Self::Git(error) => write!(f, "{error}"),
             Self::InvalidSubdir(error) => write!(f, "{error}"),
+            Self::SubdirIsFile(subdir) => write!(f, "subdir {subdir:?} is a file, not a directory"),
             Self::MissingSubdir { subdir, .. } => {
                 write!(f, "directory {subdir:?} is missing from the Git commit")
             }
@@ -93,6 +95,10 @@ impl From<ReadError> for Diagnostic {
         let (cause, help) = match error {
             ReadError::Git(inner) => return inner.into(),
             ReadError::InvalidSubdir(inner) => return inner.into(),
+            ReadError::SubdirIsFile(_) => (
+                "the selected path in the commit points to a Git blob",
+                "set subdir to a directory or remove it to use the repository root".into(),
+            ),
             ReadError::MissingSubdir { available, .. } => {
                 let cause = "the selected commit does not contain the requested directory";
                 let help = if available.is_empty() {
@@ -206,6 +212,9 @@ fn subdir_error(
     }
     if object.starts_with(b"040000 ") {
         return Ok(original.into());
+    }
+    if !object.is_empty() {
+        return Ok(ReadError::SubdirIsFile(subdir));
     }
     let dirs = repo.git.run(
         repo.path(),

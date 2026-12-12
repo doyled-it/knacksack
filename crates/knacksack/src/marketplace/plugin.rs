@@ -5,9 +5,9 @@ use super::{
     DeclaredDep, MarketplacePlugin, Pin, PluginEntry, normalize_local_path, validate_string,
 };
 use crate::ExitCode;
-use crate::git::{Commit, FetchUrl};
+use crate::git::{Commit, FetchUrl, cache::validate_ref_hint};
 use crate::output::diagnostic::Diagnostic;
-use crate::source::{SourceError, SourceId};
+use crate::source::{SourceError, SourceId, normalize_subdir};
 
 #[derive(Deserialize)]
 pub(super) struct RawPlugin {
@@ -25,6 +25,8 @@ pub(super) struct RawPlugin {
 
 struct ResolvedSource {
     identity: SourceId,
+    repo: SourceId,
+    subdir: Option<String>,
     fetch: FetchUrl,
     pin: Pin,
     ref_hint: Option<String>,
@@ -44,6 +46,8 @@ impl RawPlugin {
                 name: self.name,
                 version: self.version,
                 source: source.identity,
+                repo: source.repo,
+                subdir: source.subdir,
                 fetch: source.fetch,
                 pin: source.pin,
                 ref_hint: source.ref_hint,
@@ -75,6 +79,9 @@ impl RawPlugin {
                     headline
                 };
                 let reason = Diagnostic::new(headline, ExitCode::Failure)
+                    .cause(format!(
+                        "plugins[{index}].source.source is not a supported Git or local source kind"
+                    ))
                     .help("use a relative path or a supported Git source for this plugin");
                 PluginEntry::Unsupported {
                     name: self.name,
@@ -211,22 +218,24 @@ fn relative_source(
             "use an explicit Git source object for a Git URL",
         ));
     }
-    let identity = match normalize_local_path(path)? {
-        Some(path) => {
-            let subdir = match plugin_root {
-                Some(root) => format!("{root}/{path}"),
-                None => path,
-            };
+    let subdir = normalize_local_path(path)?.map(|path| match plugin_root {
+        Some(root) => format!("{root}/{path}"),
+        None => path,
+    });
+    let source = match subdir.as_deref() {
+        Some(subdir) => {
             let repo = identity
                 .as_str()
                 .strip_prefix("git+")
                 .ok_or(SourceError::InvalidGitUrl)?;
-            SourceId::parse_git(repo, Some(&subdir))?
+            SourceId::parse_git(repo, Some(subdir))?
         }
         None => identity.clone(),
     };
     Ok(ResolvedSource {
-        identity,
+        identity: source,
+        repo: identity.clone(),
+        subdir,
         fetch: fetch.clone(),
         pin: Pin::Rev(commit.clone()),
         ref_hint: None,
@@ -247,24 +256,37 @@ fn remote_source(
     object: &Map<String, Value>,
 ) -> Result<ResolvedSource, Rejection> {
     let fetch = FetchUrl::parse(url)?;
-    let identity = SourceId::parse_git(url, subdir)?;
+    let subdir = subdir.map(normalize_subdir).transpose()?;
+    let repo = SourceId::parse_git(url, None)?;
+    let identity = match subdir.as_deref() {
+        Some(subdir) => SourceId::parse_git(url, Some(subdir))?,
+        None => repo.clone(),
+    };
     let sha = optional(object, "sha")?;
     let reference = optional(object, "ref")?;
-    let ref_pin = reference.map(ref_pin).transpose()?.unwrap_or(Pin::None);
     let (pin, ref_hint) = match sha {
         Some(sha) => {
-            let commit = sha.parse().map_err(|_| {
+            let commit: Commit = sha.parse().map_err(|_| {
                 invalid(
                     "source.sha must contain exactly 40 hexadecimal digits",
                     "set source.sha to a full Git commit ID or omit it",
                 )
             })?;
+            let commit = match reference {
+                Some(reference) => commit.with_ref_hint(reference).map_err(|_| invalid_ref())?,
+                None => commit,
+            };
             (Pin::Rev(commit), reference.map(str::to_owned))
         }
-        None => (ref_pin, None),
+        None => (
+            reference.map(ref_pin).transpose()?.unwrap_or(Pin::None),
+            None,
+        ),
     };
     Ok(ResolvedSource {
         identity,
+        repo,
+        subdir,
         fetch,
         pin,
         ref_hint,
@@ -272,6 +294,7 @@ fn remote_source(
 }
 
 fn ref_pin(reference: &str) -> Result<Pin, Rejection> {
+    validate_ref_hint(reference).map_err(|_| invalid_ref())?;
     let (name, pin): (_, fn(String) -> Pin) =
         if let Some(branch) = reference.strip_prefix("refs/heads/") {
             (branch, Pin::Branch)
@@ -280,23 +303,14 @@ fn ref_pin(reference: &str) -> Result<Pin, Rejection> {
         } else {
             (reference, Pin::Ref)
         };
-    if name.is_empty()
-        || name.starts_with('-')
-        || name.contains("..")
-        || name.contains("@{")
-        || name.contains(['~', '^', ':', '?', '*', '[', '\\'])
-        || name.chars().any(|c| c.is_whitespace() || c.is_control())
-        || name.ends_with('.')
-        || name
-            .split('/')
-            .any(|part| part.is_empty() || part.starts_with('.') || part.ends_with(".lock"))
-    {
-        return Err(invalid(
-            "source.ref must be a valid Git branch, tag, or ref",
-            "set source.ref to a valid Git ref or omit it",
-        ));
-    }
     Ok(pin(name.to_owned()))
+}
+
+fn invalid_ref() -> Rejection {
+    invalid(
+        "source.ref must be a valid Git branch, tag, or ref",
+        "set source.ref to a valid Git ref or omit it",
+    )
 }
 
 fn bounded<'a>(field: &str, value: &'a str) -> Result<&'a str, Rejection> {

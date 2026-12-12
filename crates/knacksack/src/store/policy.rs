@@ -20,6 +20,8 @@ pub enum NamePolicy {
     Strict,
 }
 
+/// Caps for adding a tree to the store. The fetch driver uses its Git reader
+/// caps for the store unless the caller supplies a store override.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Limits {
     pub max_entries: usize,
