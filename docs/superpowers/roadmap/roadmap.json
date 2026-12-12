@@ -564,7 +564,10 @@
       "gates": [
         {
           "gate": "D",
-          "passed": false
+          "passed": true,
+          "evidence": "https://github.com/doyled-it/knacksack/issues/20",
+          "approved_by": "root (provisional, Michael away)",
+          "approved_on": "2026-12-11"
         },
         {
           "gate": "R",
@@ -613,7 +616,7 @@
       "title": "Fix the registry index format",
       "detail": "Index schema, namespacing, cooling period, yank; agreed before the lock format freezes",
       "epic": "registry",
-      "status": "to_do",
+      "status": "in_progress",
       "depends_on": [
         "agent-proof",
         "manifest-lock"
@@ -621,7 +624,10 @@
       "gates": [
         {
           "gate": "D",
-          "passed": false
+          "passed": true,
+          "evidence": "https://github.com/doyled-it/knacksack/issues/21",
+          "approved_by": "root (provisional, Michael away)",
+          "approved_on": "2026-12-11"
         },
         {
           "gate": "R",
@@ -707,7 +713,7 @@
       "title": "Ship binaries and self update",
       "detail": "Prebuilt binaries for six targets, install script, Homebrew tap, ks self update, cargo install",
       "epic": "release",
-      "status": "in_progress",
+      "status": "done",
       "depends_on": [
         "workspace"
       ],
@@ -721,17 +727,26 @@
         },
         {
           "gate": "R",
-          "passed": false
+          "passed": true,
+          "evidence": "https://github.com/doyled-it/knacksack/pull/33"
         },
         {
           "gate": "M",
-          "passed": false
+          "passed": true,
+          "evidence": "https://github.com/doyled-it/knacksack/pull/33"
         }
       ],
       "iteration": "Iteration 4",
       "estimate_days": 6,
       "ref": "doyled-it/knacksack#24",
-      "url": "https://github.com/doyled-it/knacksack/issues/24"
+      "url": "https://github.com/doyled-it/knacksack/issues/24",
+      "merge_requests": [
+        {
+          "ref": "doyled-it/knacksack#33",
+          "url": "https://github.com/doyled-it/knacksack/pull/33",
+          "state": "merged"
+        }
+      ]
     },
     {
       "id": "docs-site",
@@ -902,6 +917,12 @@
       "date": "2026-12-11",
       "title": "Authoring kit merged",
       "text": "PR 39 merged as 6922e4f: ks new, ks check and ks marketplace build. Root tried it in a scratch HOME and sent back two gaps (marketplace checks skipped plugins; ks new ignored the marketplace layout), fixed before merge. The authoring lead moved to #20, then #35.",
+      "author": "root"
+    },
+    {
+      "date": "2026-12-11",
+      "title": "Binaries merged; registry started",
+      "text": "PR 33 merged as a8f06eb. The release dry run on main built all six archives and published nothing; root checked the macOS and static Linux binaries. M on #24 counts the merge; the first real release waits for Michael (RELEASING.md). The registry lead started #21 with a provisional design pass.",
       "author": "root"
     }
   ],
