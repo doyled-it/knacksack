@@ -739,7 +739,54 @@ fn bare_dependency_without_registry_locator_reports_how_to_add_a_source() {
     assert!(matches!(error, LockError::Root(_)));
     let diagnostic = Diagnostic::from(error);
     assert_eq!(diagnostic.headline, "`one` has no source");
+    assert_eq!(
+        diagnostic.causes,
+        ["no registry is configured to look up bare dependency names"]
+    );
     assert!(diagnostic.help[0].contains("`git =` or `marketplace =`"));
+}
+
+#[test]
+fn path_package_errors_identify_the_relative_directory_and_recovery() {
+    let project = Project::new(&[]);
+    let manifest = manifest::parse("[dependencies]\none = { path = 'pkg' }").unwrap();
+    let dir = project.dir().join("pkg");
+    for (cause, help) in [
+        ("directory not found", "create the folder `pkg`"),
+        ("its ks.toml is invalid:", "fix `pkg/ks.toml`"),
+    ] {
+        let diagnostic = Diagnostic::from(
+            project
+                .run(&manifest, None, Mode::PreferLocked)
+                .unwrap_err(),
+        );
+        assert_eq!(diagnostic.headline, "cannot read path package `pkg`");
+        assert!(
+            diagnostic.causes[0].starts_with(cause),
+            "{}",
+            diagnostic.causes[0]
+        );
+        assert!(!diagnostic.causes.join(" ").contains("commit 0000000"));
+        assert_eq!(diagnostic.help, [help]);
+        if !dir.exists() {
+            fs::create_dir(&dir).unwrap();
+            fs::write(dir.join("ks.toml"), "[dependencies\n").unwrap();
+        }
+    }
+    fs::remove_file(dir.join("ks.toml")).unwrap();
+    let lock = project
+        .run(&manifest, None, Mode::PreferLocked)
+        .unwrap()
+        .lock;
+    fs::rename(&dir, dir.with_extension("offline")).unwrap();
+    let diagnostic = Diagnostic::from(
+        project
+            .run(&manifest, Some(&lock), Mode::PreferLocked)
+            .unwrap_err(),
+    );
+    assert_eq!(diagnostic.headline, "cannot read path package `pkg`");
+    assert_eq!(diagnostic.causes, ["directory not found"]);
+    assert_eq!(diagnostic.help, ["create the folder `pkg`"]);
 }
 
 #[test]

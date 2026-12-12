@@ -439,28 +439,46 @@ fn reports_candidate_files_and_missing_sources() {
 
 #[test]
 fn reports_git_source_errors_and_warms_distinct_repositories() {
-    let fixtures = (0..20).map(|_| Fixture::new()).collect::<Vec<_>>();
-    let mut sources = Vec::new();
-    for (index, fixture) in fixtures.iter().enumerate() {
-        fixture.commit_index();
-        fixture.tag("v1.0.0", false);
-        fixture.publish();
-        sources.push(source(fixture, &format!("repo-{index}"), None));
+    use std::ffi::OsStr;
+
+    let fixture = Fixture::new();
+    fixture.commit_index();
+    fixture.tag("v1.0.0", false);
+    fixture.publish();
+    let mut remotes = vec![fixture.remote().to_owned()];
+    let mut sources = vec![source(&fixture, "repo-0", None)];
+    for index in 1..9 {
+        let name = format!("repo-{index}");
+        let remote = fixture.remote().with_file_name(&name);
+        fixture.run_at(
+            fixture.work(),
+            [
+                OsStr::new("clone"),
+                OsStr::new("--bare"),
+                OsStr::new("--"),
+                fixture.remote().as_os_str(),
+                remote.as_os_str(),
+            ],
+        );
+        sources.push(SourceRef {
+            fetch: Some(FetchUrl::Local(remote.clone())),
+            ..source(&fixture, &name, None)
+        });
+        remotes.push(remote);
     }
-    let first = &fixtures[0];
     let unavailable = SourceRef {
-        fetch: Some(FetchUrl::Local(first.remote().join("nonexistent"))),
-        ..source(first, "unavailable", None)
+        fetch: Some(FetchUrl::Local(fixture.remote().join("nonexistent"))),
+        ..source(&fixture, "unavailable", None)
     };
     sources.push(SourceRef {
         fetch: unavailable.fetch.clone(),
-        ..source(first, "repo-0", Some("pkg"))
+        ..source(&fixture, "repo-0", Some("pkg"))
     });
     sources.push(unavailable.clone());
     let (_temp, catalog) = catalog(StaticDirectory::default());
     catalog.warm(&sources);
-    for fixture in &fixtures {
-        fs::rename(fixture.remote(), fixture.remote().with_extension("offline")).unwrap();
+    for remote in remotes {
+        fs::rename(&remote, remote.with_extension("offline")).unwrap();
     }
     for src in &sources[..sources.len() - 1] {
         assert_eq!(catalog.candidates(src).unwrap().tagged.len(), 1);
