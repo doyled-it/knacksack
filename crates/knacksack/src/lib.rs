@@ -43,6 +43,7 @@ pub mod registry {
         )
     }
 }
+pub mod resolve;
 pub mod scope;
 pub mod store;
 
