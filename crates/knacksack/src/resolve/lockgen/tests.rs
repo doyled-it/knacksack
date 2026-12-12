@@ -285,7 +285,15 @@ fn lexical_path_escape_is_rejected() {
     let error = project.run(&manifest, None, Mode::Fresh).unwrap_err();
     assert!(matches!(error, LockError::Root(_)));
     let diagnostic = Diagnostic::from(error);
-    assert!(diagnostic.headline.contains("local"));
+    assert_eq!(diagnostic.headline, "`local` has an invalid path source");
+    assert_eq!(
+        diagnostic.causes,
+        ["the dependency path must be relative and use `/` with no `..` segments"]
+    );
+    assert_eq!(
+        diagnostic.help,
+        ["set `path` to a directory inside the manifest directory"]
+    );
 }
 
 #[cfg(unix)]
@@ -732,4 +740,303 @@ fn bare_dependency_without_registry_locator_reports_how_to_add_a_source() {
     let diagnostic = Diagnostic::from(error);
     assert_eq!(diagnostic.headline, "`one` has no source");
     assert!(diagnostic.help[0].contains("`git =` or `marketplace =`"));
+}
+
+#[test]
+fn edited_path_manifest_resolves_new_dependencies() {
+    let repo = Fixture::new();
+    tagged(&repo, "v1.0.0");
+    let prior = Fixture::new();
+    let locked_commit = prior.commit_files(&[("data", b"tagless", false)]);
+    prior.publish();
+    let project = Project::new(&[(ONE, repo.remote()), (TWO, prior.remote())]);
+    let path = project.dir().join("pkg");
+    fs::create_dir(&path).unwrap();
+    let manifest = manifest::parse(&format!(
+        "[dependencies]\nlocal = {{path = \"./pkg\"}}\ntwo = {{git = \"{TWO}\"}}"
+    ))
+    .unwrap();
+    let old = project.run(&manifest, None, Mode::Fresh).unwrap().lock;
+    tagged(&prior, "v1.0.0");
+    fs::write(
+        path.join("ks.toml"),
+        format!("[dependencies]\nextra = {{git = \"{ONE}\"}}"),
+    )
+    .unwrap();
+    let updated = project
+        .run(&manifest, Some(&old), Mode::PreferLocked)
+        .unwrap()
+        .lock;
+    assert_eq!(
+        package(&updated, "local").dependencies[0].source,
+        package(&updated, "extra").source
+    );
+    assert_eq!(
+        package(&updated, "two").commit.as_deref(),
+        Some(locked_commit.as_str())
+    );
+    let mut offline = Project::new(&[]);
+    offline.git = offline.git.with_timeout(std::time::Duration::ZERO);
+    fs::create_dir(offline.dir().join("pkg")).unwrap();
+    fs::copy(path.join("ks.toml"), offline.dir().join("pkg/ks.toml")).unwrap();
+    assert!(
+        offline
+            .run(&manifest, Some(&updated), Mode::PreferLocked)
+            .unwrap()
+            .unchanged
+    );
+}
+
+#[test]
+fn edited_path_manifest_can_drop_a_removed_path_package() {
+    let project = Project::new(&[]);
+    let path = project.dir().join("pkg");
+    fs::create_dir_all(path.join("child")).unwrap();
+    fs::write(
+        path.join("ks.toml"),
+        "[dependencies]\nchild = {path = \"child\"}",
+    )
+    .unwrap();
+    let manifest = manifest::parse("[dependencies]\nlocal = {path = \"pkg\"}").unwrap();
+    let old = project.run(&manifest, None, Mode::Fresh).unwrap().lock;
+    assert_eq!(old.packages.len(), 2);
+    fs::remove_dir(path.join("child")).unwrap();
+    fs::write(path.join("ks.toml"), "[dependencies]").unwrap();
+    let updated = project
+        .run(&manifest, Some(&old), Mode::PreferLocked)
+        .unwrap()
+        .lock;
+    assert_eq!(updated.packages.len(), 1);
+    assert!(package(&updated, "local").dependencies.is_empty());
+}
+
+#[test]
+fn explicit_moved_tag_keeps_locked_commit_until_upgrade() {
+    let repo = Fixture::new();
+    let locked = tagged(&repo, "release");
+    let project = Project::new(&[(ONE, repo.remote())]);
+    let text = format!("[dependencies]\none = {{git = \"{ONE}\", tag = \"release\"}}");
+    let manifest = manifest::parse(&text).unwrap();
+    let old = project.run(&manifest, None, Mode::Fresh).unwrap().lock;
+    assert!(lock_satisfies(&manifest, &old));
+    let current = repo.commit_files(&[("data", b"moved", false)]).to_string();
+    repo.tag("release", false);
+    repo.publish();
+    let changed = manifest::parse(&text.replace("tag =", "without = [\"hooks\"], tag =")).unwrap();
+    let preferred = project
+        .run(&changed, Some(&old), Mode::PreferLocked)
+        .unwrap();
+    assert_eq!(
+        package(&preferred.lock, "one").commit.as_deref(),
+        Some(locked.as_str())
+    );
+    assert!(
+        matches!(preferred.warnings.as_slice(), [Warning::TagMoved { tag, .. }] if tag == "release")
+    );
+    let upgraded = project
+        .run(&changed, Some(&old), Mode::Upgrade(UpgradeSpec::All))
+        .unwrap();
+    assert_eq!(
+        package(&upgraded.lock, "one").commit.as_deref(),
+        Some(current.as_str())
+    );
+}
+
+#[test]
+fn fresh_recovers_from_an_incorrect_locked_checksum() {
+    let repo = Fixture::new();
+    tagged(&repo, "v1.0.0");
+    let project = Project::new(&[(ONE, repo.remote())]);
+    let manifest = manifest::parse(&format!("[dependencies]\none = {{git = \"{ONE}\"}}")).unwrap();
+    let good = project.run(&manifest, None, Mode::Fresh).unwrap().lock;
+    let mut wrong = good.clone();
+    wrong.packages[0].checksum = checksum(Domain::Tree, &[]).unwrap();
+    // Force resolution so that PreferLocked has to verify the tree.
+    let changed = manifest::parse(&format!(
+        "[dependencies]\none = {{git = \"{ONE}\", without = [\"hooks\"]}}"
+    ))
+    .unwrap();
+    assert!(matches!(
+        project.run(&changed, Some(&wrong), Mode::PreferLocked),
+        Err(LockError::Fetch(FetchError::ChecksumMismatch { .. }))
+    ));
+    let recovered = project.run(&changed, Some(&wrong), Mode::Fresh).unwrap();
+    assert_eq!(
+        recovered.lock.packages[0].checksum,
+        good.packages[0].checksum
+    );
+}
+
+#[test]
+fn lock_satisfies_when_a_root_inherits_agents_from_another_root() {
+    let child = Fixture::new();
+    tagged(&child, "v1.0.0");
+    let project = Project::new(&[(ONE, child.remote())]);
+    let parent = project.dir().join("pkg");
+    fs::create_dir(&parent).unwrap();
+    fs::write(
+        parent.join("ks.toml"),
+        format!("[dependencies]\nleaf = {{git = \"{ONE}\"}}"),
+    )
+    .unwrap();
+    let manifest = manifest::parse(&format!("[dependencies]\nparent = {{path = \"pkg\", agents = [\"{}\"]}}\nleaf = {{git = \"{ONE}\", agents = [\"{}\"]}}", Agent::Claude.as_str(), Agent::Codex.as_str())).unwrap();
+    let lock = project.run(&manifest, None, Mode::Fresh).unwrap().lock;
+    assert_eq!(package(&lock, "leaf").agents, [Agent::Claude, Agent::Codex]);
+    assert!(lock_satisfies(&manifest, &lock));
+}
+
+#[test]
+fn root_path_checksum_excludes_top_level_lock() {
+    let project = Project::new(&[]);
+    fs::write(project.dir().join("data"), b"physical content").unwrap();
+    let text = "[dependencies]\nlocal = {path = \".\"}";
+    fs::write(project.dir().join("ks.toml"), text).unwrap();
+    let manifest = manifest::parse(text).unwrap();
+    let old = project.run(&manifest, None, Mode::Fresh).unwrap().lock;
+    fs::write(project.dir().join("ks.lock"), old.write().unwrap()).unwrap();
+    assert!(
+        project
+            .run(&manifest, Some(&old), Mode::PreferLocked)
+            .unwrap()
+            .unchanged
+    );
+}
+
+#[test]
+fn path_package_rejects_colliding_entries() {
+    use crate::{
+        checksum::{Entry, EntryKind},
+        store::Limits,
+    };
+
+    // Some filesystems fold these names before the resolver can see both.
+    let entries = ["σ", "ς"].map(|path| Entry {
+        path: path.into(),
+        kind: EntryKind::File,
+        bytes: vec![1],
+    });
+    let diagnostic = Diagnostic::from(
+        packages::hash_path_entries("local", &entries, Limits::default()).unwrap_err(),
+    );
+    assert!(diagnostic.headline.contains("local"));
+    assert!(diagnostic.causes.join(" ").contains("collide"));
+    assert!(!diagnostic.help.is_empty());
+}
+
+#[test]
+fn path_package_rejects_an_oversize_file() {
+    let project = Project::new(&[]);
+    let path = project.dir().join("pkg");
+    fs::create_dir(&path).unwrap();
+    fs::File::create(path.join("large"))
+        .unwrap()
+        .set_len(crate::store::Limits::default().max_file_bytes as u64 + 1)
+        .unwrap();
+    let manifest = manifest::parse("[dependencies]\nlocal = {path = \"pkg\"}").unwrap();
+    let diagnostic = Diagnostic::from(project.run(&manifest, None, Mode::Fresh).unwrap_err());
+    assert!(diagnostic.headline.contains("local"));
+    assert!(diagnostic.causes.join(" ").contains("size limit"));
+    assert!(!diagnostic.help.is_empty());
+}
+
+#[test]
+fn invalid_git_manifest_suggests_fixing_the_file_at_the_commit() {
+    let repo = Fixture::new();
+    let commit = repo.commit_files(&[(
+        "ks.toml",
+        b"[dependencies]\nextra = {path = \"pkg\"}",
+        false,
+    )]);
+    repo.publish();
+    let project = Project::new(&[(ONE, repo.remote())]);
+    let manifest = manifest::parse(&format!("[dependencies]\none = {{git = \"{ONE}\"}}")).unwrap();
+    let diagnostic = Diagnostic::from(project.run(&manifest, None, Mode::Fresh).unwrap_err());
+    assert!(diagnostic.causes.join(" ").contains("path dependencies"));
+    assert_eq!(
+        diagnostic.help,
+        [format!(
+            "fix ks.toml at {ONE} (commit {})",
+            &commit.as_str()[..7]
+        )]
+    );
+}
+
+#[test]
+fn named_upgrade_preserves_the_shared_childs_locked_version() {
+    const CHILD: &str = "https://example.test/team/child";
+    let first = Fixture::new();
+    let second = Fixture::new();
+    let child = Fixture::new();
+    let dependencies = format!("[dependencies]\nchild = {{git = \"{CHILD}\"}}");
+    first.commit_files(&[("ks.toml", dependencies.as_bytes(), false)]);
+    first.tag("v1.0.0", false);
+    first.publish();
+    second.commit_files(&[("ks.toml", dependencies.as_bytes(), false)]);
+    second.publish();
+    tagged(&child, "v1.0.0");
+    let project = Project::new(&[
+        (ONE, first.remote()),
+        (TWO, second.remote()),
+        (CHILD, child.remote()),
+    ]);
+    let manifest = manifest::parse(&format!(
+        "[dependencies]\none = {{git = \"{ONE}\"}}\ntwo = {{git = \"{TWO}\"}}"
+    ))
+    .unwrap();
+    let old = project.run(&manifest, None, Mode::Fresh).unwrap().lock;
+    tagged(&first, "v2.0.0");
+    tagged(&child, "v2.0.0");
+    let output = project
+        .run(
+            &manifest,
+            Some(&old),
+            Mode::Upgrade(UpgradeSpec::Names(vec!["one".into()])),
+        )
+        .unwrap();
+    assert_eq!(
+        package(&output.lock, "one").version,
+        Some(Version::new(2, 0, 0))
+    );
+    assert_eq!(package(&output.lock, "child"), package(&old, "child"));
+    for parent in ["one", "two"] {
+        assert_eq!(
+            package(&output.lock, parent).dependencies[0].source,
+            package(&old, "child").source
+        );
+    }
+}
+
+#[test]
+fn explicit_branch_keeps_locked_commit_until_named_upgrade() {
+    let repo = Fixture::new();
+    let locked = tagged(&repo, "v1.0.0");
+    let project = Project::new(&[(ONE, repo.remote())]);
+    let manifest = manifest::parse(&format!(
+        "[dependencies]\none = {{git = \"{ONE}\", branch = \"main\", without = [\"hooks\"]}}"
+    ))
+    .unwrap();
+    let old = project.run(&manifest, None, Mode::Fresh).unwrap().lock;
+    let current = tagged(&repo, "v2.0.0");
+    let changed = manifest::parse(&format!(
+        "[dependencies]\none = {{git = \"{ONE}\", branch = \"main\"}}"
+    ))
+    .unwrap();
+    let preferred = project
+        .run(&changed, Some(&old), Mode::PreferLocked)
+        .unwrap();
+    assert_eq!(
+        package(&preferred.lock, "one").commit.as_deref(),
+        Some(locked.as_str())
+    );
+    let upgraded = project
+        .run(
+            &changed,
+            Some(&old),
+            Mode::Upgrade(UpgradeSpec::Names(vec!["one".into()])),
+        )
+        .unwrap();
+    assert_eq!(
+        package(&upgraded.lock, "one").commit.as_deref(),
+        Some(current.as_str())
+    );
 }

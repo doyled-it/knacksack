@@ -232,3 +232,23 @@ fn registry_git_dependencies_can_target_a_different_host() {
         "git ls-remote https://gitlab.com/other/repo"
     );
 }
+
+#[test]
+fn delisted_registry_package_only_offers_locked_versions() {
+    let mut file = fixture(true, false);
+    let old = Version::new(1, 0, 0);
+    let mut newer = file.versions[&old].clone();
+    newer.yank = None;
+    file.versions.insert(Version::new(2, 0, 0), newer);
+    let candidates = catalog(Some(file), &["1.0.0"])
+        .candidates(&source())
+        .unwrap();
+    assert_eq!(
+        candidates
+            .tagged
+            .into_iter()
+            .map(|candidate| candidate.v)
+            .collect::<Vec<_>>(),
+        [V::Tagged(old)]
+    );
+}

@@ -301,6 +301,18 @@ impl Universe {
             }))
     }
 
+    fn pinned_commit(&self, edge: &SpecEdge) -> Option<usize> {
+        let pin = edge.pin.as_ref()?;
+        let package = &self.packages[edge.target];
+        match pin {
+            SpecPin::Rev(_) => Some(pin.commit()),
+            SpecPin::Branch(_) | SpecPin::Tag { .. } if !package.upgrade => {
+                package.locked.or_else(|| Some(pin.commit()))
+            }
+            _ => Some(pin.commit()),
+        }
+    }
+
     // Zero is absence. Positive choices are the fixture's commit numbers.
     fn satisfies(&self, choices: &[usize]) -> Option<BTreeSet<(usize, usize)>> {
         let mut names = BTreeMap::new();
@@ -308,7 +320,11 @@ impl Universe {
         let mut pending: Vec<_> = self.roots.iter().collect();
         while let Some(edge) = pending.pop() {
             let choice = choices[edge.target];
-            if choice == 0 || edge.pin.as_ref().is_some_and(|pin| pin.commit() != choice) {
+            if choice == 0
+                || self
+                    .pinned_commit(edge)
+                    .is_some_and(|commit| commit != choice)
+            {
                 return None;
             }
             if names
@@ -341,9 +357,10 @@ impl Universe {
     }
 
     fn domain(&self, package: usize) -> impl Iterator<Item = usize> {
-        let fixed = self.roots.iter().any(|edge| {
-            edge.target == package && edge.pin.as_ref().is_some_and(|pin| pin.commit() == FIXED)
-        });
+        let fixed = self
+            .roots
+            .iter()
+            .any(|edge| edge.target == package && self.pinned_commit(edge) == Some(FIXED));
         (0..=self.packages[package].releases.len()).chain(fixed.then_some(FIXED))
     }
 
