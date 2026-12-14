@@ -279,10 +279,41 @@ impl ActionsEnv {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Lets the transcript harness stand in for GitHub's device endpoints.
+    pub(super) static GITHUB: std::cell::RefCell<Option<std::rc::Rc<dyn Transport>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(test)]
+struct Shared(std::rc::Rc<dyn Transport>);
+
+#[cfg(test)]
+impl Transport for Shared {
+    fn get(&self, req: GetRequest<'_>) -> Result<Response, super::TransportError> {
+        self.0.get(req)
+    }
+
+    fn post(&self, req: PostRequest<'_>) -> Result<Response, super::TransportError> {
+        self.0.post(req)
+    }
+}
+
 pub(super) fn authenticate(
     config: &RegistryConfig,
     notify: impl FnMut(&str, &str),
 ) -> Result<Proof, Diagnostic> {
+    #[cfg(test)]
+    if let Some(fake) = GITHUB.with(|slot| slot.borrow().clone()) {
+        return authenticate_with(
+            config,
+            &ActionsEnv::from_process(),
+            || Ok(Shared(fake)),
+            notify,
+            |_| {},
+        );
+    }
     authenticate_with(
         config,
         &ActionsEnv::from_process(),

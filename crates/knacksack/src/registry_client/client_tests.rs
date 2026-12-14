@@ -73,7 +73,7 @@ fn signer(seed: u8) -> SigningKey {
     SigningKey::from_bytes(&[seed; 32])
 }
 
-fn public(seed: u8) -> String {
+pub(super) fn public(seed: u8) -> String {
     STANDARD.encode(signer(seed).verifying_key().as_bytes())
 }
 
@@ -692,4 +692,17 @@ fn an_unconfigured_registry_refuses_write_commands() {
     assert!(!called.get());
     assert!(posts.borrow().is_empty());
     assert!(memory.0.borrow().calls.is_empty());
+}
+
+/// Signed index files for a registry that holds `sparse` package and hint files.
+/// Used by the ignored transcript harness in `proof_tests`.
+pub(super) fn signed_files(sparse: Vec<(String, Vec<u8>)>) -> BTreeMap<String, Vec<u8>> {
+    let memory = Memory::default();
+    Fixture {
+        sparse,
+        expires_at: "2030-01-01T00:00:00Z",
+        ..Fixture::default()
+    }
+    .serve(&memory);
+    memory.0.borrow().files.clone()
 }
