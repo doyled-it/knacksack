@@ -203,12 +203,6 @@ pub(super) fn authenticate(
                 failure("no registry OAuth client is configured")
                     .help("set oauth_client_id in registry.toml, or run from a GitHub Actions release workflow")
             })?;
-            if registry.origin() != GITHUB_ORIGIN {
-                return Err(failure(
-                    "GitHub device credentials cannot be sent to this registry origin",
-                )
-                .help("publish from a GitHub Actions workflow with id-token: write"));
-            }
             let transport =
                 UreqTransport::new(GITHUB_ORIGIN).map_err(|_| failure("invalid GitHub origin"))?;
             device(&transport, id, notify, thread::sleep)

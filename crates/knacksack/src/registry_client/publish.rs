@@ -50,6 +50,39 @@ mod tests {
         assert!(error.help[0].contains("workflow"));
         assert!(!format!("{error:?}").contains(token));
     }
+
+    #[test]
+    fn a_device_token_goes_to_the_registry_origin_as_a_github_token() {
+        let base = "https://registry.example";
+        let transport = FakeTransport {
+            get: |_: GetRequest<'_>| -> Result<Response, TransportError> {
+                panic!("unexpected GET")
+            },
+            post: |req: PostRequest<'_>| {
+                assert_eq!(req.url, "https://registry.example/v1/yank");
+                assert_eq!(req.authorization, None);
+                assert_eq!(req.github_token, Some("device-canary"));
+                assert_eq!(req.credential_origin, Some(base));
+                Ok(Response::Body {
+                    status: 200,
+                    bytes: json!({"status":"ok"}).to_string().into_bytes(),
+                    etag: None,
+                })
+            },
+        };
+        let proof = Proof::Device {
+            token: "device-canary".into(),
+            device_code: "code-canary".into(),
+        };
+        submit(
+            &transport,
+            base,
+            Action::Yank,
+            &json!({"key":"team/example"}),
+            &proof,
+        )
+        .unwrap();
+    }
 }
 use std::{
     path::Path,
@@ -243,11 +276,6 @@ fn submit(
             req.authorization = Some(&bearer);
         }
         Proof::Device { token, .. } => {
-            if origin != "https://github.com" {
-                return Err(failure(
-                    "GitHub device credentials cannot be sent to this registry origin",
-                ));
-            }
             req.github_token = Some(token);
         }
     }
