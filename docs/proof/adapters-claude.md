@@ -1,0 +1,96 @@
+# Claude Code adapter probe
+
+<!-- diataxis: reference -->
+
+Tested Claude Code 2.1.347 on macOS on December 14, 2026. The earlier [agent proof](agent-assumptions.md) used 2.1.345 and started a session to observe plugin loading. This probe measured the command-line inventory without starting a session.
+
+## Commands and fixtures
+
+Each command ran with an empty environment, a scratch home, and a minimal PATH. The version check ran first. Each settings-only case used a separate home, with no earlier registration or installation.
+
+```sh
+env -i HOME=<scratch> PATH=<claude-bin-dir>:/usr/bin:/bin claude --version
+env -i HOME=<scratch> PATH=<claude-bin-dir>:/usr/bin:/bin claude plugin list --json
+```
+
+A directory marketplace named `ks-proof` contained `proofkit`, a one-skill plugin, and `broken`, an entry whose source directory was absent. The two marketplace generations contained proofkit 1.0.0 and 1.1.0. The settings enabled both entries. For registration they used this object, where `<marketplace>` stood for the absolute generation path.
+
+```json
+{
+  "extraKnownMarketplaces": {
+    "ks-proof": { "source": { "source": "directory", "path": "<marketplace>" } }
+  },
+  "enabledPlugins": { "proofkit@ks-proof": true, "broken@ks-proof": true }
+}
+```
+
+## Settings-only inventory
+
+`claude --version` printed `2.1.347 (Claude Code)` in 0.08 s. Each list command exited 0. The CLI returned a JSON array with the same five built-ins in every row, including the valid user-scope control.
+
+| User settings | Project settings | List directory | Wall time | Entries from `ks-proof` |
+| --- | --- | --- | ---: | ---: |
+| Both keys | None | Project | 1.15 s | 0 |
+| None | Both keys in `settings.local.json` | Project | 1.32 s | 0 |
+| Marketplace | Plugin flags in `settings.local.json` | Project | 0.86 s | 0 |
+| Marketplace | Plugin flags in `settings.local.json` | Unrelated directory | 1.27 s | 0 |
+| Marketplace | Plugin flags in `settings.json` | Project | 1.36 s | 0 |
+| Both keys, with comment, trailing comma, and an unrelated `env` key | None | Project | 1.95 s | 0 |
+| Malformed JSON | None | Project | 1.74 s | 0 |
+| Both keys, repointed from generation 1 to 2 | None | Project | 1.59 s | 0 |
+
+The raw IDs were `cc-plugin-agents-md@builtin`, `cc-plugin-plugin-authoring@builtin`, `cc-plugin-privacy@builtin`, `cc-plugin-telemetry@builtin`, and `cc-plugin-verbs@builtin`. The settings-only command produced no error entry for `broken`. The valid user-scope control yielded the same inventory as the project cases, so the fresh-home inventory cannot determine which project settings load plugins during a session.
+
+## Explicit installation control
+
+In a separate home, with only the marketplace declared in user settings, `claude plugin marketplace list --json` returned `[]` in 1.17 s. Each of these control commands used the same scratch environment as above.
+
+```sh
+claude plugin marketplace add <marketplace-1> --scope user
+claude plugin install proofkit@ks-proof --scope user
+claude plugin install broken@ks-proof --scope user
+claude plugin list --json
+```
+
+The registration and the proofkit installation succeeded. The broken install exited 1 and printed `Source path does not exist: <marketplace-1>/plugins/broken`. The subsequent inventory took 1.06 s. It contained the five built-ins and this proofkit row, with paths replaced.
+
+```json
+{
+  "id": "proofkit@ks-proof",
+  "version": "1.0.0",
+  "scope": "user",
+  "enabled": true,
+  "installPath": "<scratch>/.claude/plugins/cache/ks-proof/proofkit/1.0.0",
+  "readFromFolder": "<marketplace-1>/plugins/proofkit",
+  "folderVersion": "1.0.0",
+  "installedAt": "2026-12-14T18:33:38.719Z",
+  "lastUpdated": "2026-12-14T18:33:38.719Z",
+  "projectEnabled": false
+}
+```
+
+After repointing only the registered path in user settings to generation 2, the next inventory still reported 1.0.0 and generation 1 in `readFromFolder` (0.94 s).
+
+## Settings with the plugin in the inventory
+
+With the installed plugin explicitly disabled in user settings, a project `enabledPlugins` entry affected the reported `enabled` flag. `projectEnabled` was true only for the committed project settings file.
+
+| Project enablement file | List directory | `enabled` | `projectEnabled` | Wall time |
+| --- | --- | --- | --- | ---: |
+| `settings.local.json` | Project | true | false | 1.29 s |
+| `settings.local.json` | Unrelated directory | false | false | 1.82 s |
+| `settings.json` | Project | true | true | 2.44 s |
+
+In a directory with no project settings, strict JSON with an unrelated `env` entry enabled the installed plugin. Adding a comment or adding a trailing comma caused the CLI to report the plugin disabled. The commands all exited 0.
+
+| User settings with enablement set to true | `enabled` | Wall time |
+| --- | --- | ---: |
+| Strict JSON with unrelated `env` key | true | 0.62 s |
+| The same document with a line comment | false | 0.56 s |
+| The same document with a trailing comma | false | 1.10 s |
+| A document with a comment and trailing commas | false | 0.61 s |
+| A document with an invalid token | false | 1.43 s |
+
+## Isolation
+
+The scratch home was printed and a new stamp created before every invocation. The post-run newer-than-stamp scans excluded `~/Library/Caches`, `~/.claude`, and `~/.codex`. The first full scan did not finish and was interrupted. Subsequent scans had a four-second budget and printed no hits, so this is a bounded audit. No login or model call was attempted.
