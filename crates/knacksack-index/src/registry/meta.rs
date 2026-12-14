@@ -25,16 +25,23 @@ impl Meta {
     pub fn parse(text: &str) -> Result<Self, RegistryError> {
         let value = strict::json(text)?;
         strict::check_version_field(&value, "index_version")?;
-        Ok(serde_json::from_value(value)?)
+        let meta: Self = serde_json::from_value(value)?;
+        if meta.min_client.contains(['\n', '\r']) {
+            return Err(RegistryError::invalid(
+                "minimum client version must occupy one signed line",
+            ));
+        }
+        Ok(meta)
     }
 
     pub fn signed_message(&self) -> String {
         format!(
-            "knacksack-index-v1\nserial={}\ngenerated_at={}\nexpires_at={}\ncooling_days={}\nsnapshot_digest={}\n",
+            "knacksack-index-v1\nserial={}\ngenerated_at={}\nexpires_at={}\ncooling_days={}\nmin_client={}\nsnapshot_digest={}\n",
             self.serial,
             self.generated_at,
             self.expires_at,
             self.cooling_days,
+            self.min_client,
             self.snapshot_digest,
         )
     }

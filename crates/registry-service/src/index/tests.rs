@@ -110,6 +110,16 @@ fn stored_index_round_trips_and_meta_is_signed_by_the_listed_key() {
                 &sig(&meta.signature.value),
             )
             .unwrap();
+        let mut tampered = meta.clone();
+        tampered.min_client = "0.0.1".into();
+        assert!(
+            online
+                .verify_strict(
+                    tampered.signed_message().as_bytes(),
+                    &sig(&meta.signature.value)
+                )
+                .is_err()
+        );
         let (blob, _) = store.get(SNAPSHOT).await.unwrap();
         let snapshot = Snapshot::parse(str::from_utf8(&blob).unwrap()).unwrap();
         let path = "v1/p/team/demo.jsonl";

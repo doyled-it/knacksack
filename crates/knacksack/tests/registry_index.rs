@@ -401,6 +401,7 @@ fn checks_meta_freshness_and_formats_signature_input() {
             "generated_at=2024-03-01T00:00:00Z\n",
             "expires_at=2024-03-04T00:00:00Z\n",
             "cooling_days=7\n",
+            "min_client=0.1.0\n",
             "snapshot_digest=sha256:c79dd268afd59677721b804740c38caa9fc311c5aeefa9711d13a3a08ddb7a33\n",
         )
     );

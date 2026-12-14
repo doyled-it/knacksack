@@ -101,10 +101,11 @@ serial=<serial>
 generated_at=<generated_at>
 expires_at=<expires_at>
 cooling_days=<cooling_days>
+min_client=<min_client>
 snapshot_digest=<snapshot_digest>
 ```
 
-The signature is Ed25519 over those bytes, made by an online signing key that `v1/keys.json` lists. The client pins root keys only; neither `meta.json` nor `keys.json` supplies a trusted root. The index format carries `signature` and the parser keeps it as text. The client enforces `min_client` and `cooling_days`, and checks the base64 form of the signature when it verifies it. Signature verification belongs to the client (issue #23), and the key holder and the rotation steps are a service decision (issue #22).
+`min_client` is signed so that a mirror cannot lower it to push an old client onto a newer index. The parser rejects a `min_client` that contains a line break, because it would not fit on one signed line. The signature is Ed25519 over those bytes, made by an online signing key that `v1/keys.json` lists. The client pins root keys only; neither `meta.json` nor `keys.json` supplies a trusted root. The index format carries `signature` and the parser keeps it as text. The client enforces `min_client` and `cooling_days`, and checks the base64 form of the signature when it verifies it. Signature verification belongs to the client (issue #23), and the key holder and the rotation steps are a service decision (issue #22).
 
 ## snapshot.json
 

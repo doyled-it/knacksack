@@ -39,6 +39,7 @@ cargo test --workspace --locked
 - Sanitize human-facing registry text at the output boundary. Keep raw registry fields in JSON documents.
 - Search names in the signed snapshot and fetch at most 20 matching package files. Keep info lookups separate from short-name selection and render powers using the verified index fields.
 - Build publish requests from the peeled local tag and GitHub origin. Keep dry runs offline and bind authentication headers to their allowed origin.
+- Include the minimum client version in registry metadata signatures.
 - Resolve registry short names only in the root manifest. Check every declared marketplace and the built-in marketplace before selecting a short name, including when a root entry shadows the built-in name. Prefer a matching locked registry locator.
 - During registry-backed resolution, compare existing registry locks with the verified record. Read the commit from Git even on a tree cache hit and verify the manifest name, executable parts, and declared powers before writing the lock.
 - `src/output/`: `colour`, `width`, `theme`, `status`, `diagnostic`, `json`. Every line a person or script sees goes through here.

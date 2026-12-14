@@ -444,3 +444,17 @@ fn missing_hint_listed_by_snapshot_is_an_error() {
     let error = client.short_name_hint("example").unwrap_err().to_string();
     assert!(error.contains(HINT) && error.contains("404"), "{error}");
 }
+#[test]
+fn changing_minimum_client_invalidates_the_metadata_signature() {
+    let temp = tempfile::tempdir().unwrap();
+    let memory = Memory::default();
+    Fixture::default().serve(&memory);
+    let mut server = memory.0.borrow_mut();
+    let bytes = server.files.get_mut(META).unwrap();
+    let mut meta: Value = serde_json::from_slice(bytes).unwrap();
+    meta["min_client"] = json!("0.0.1");
+    *bytes = meta.to_string().into_bytes();
+    drop(server);
+    let client = create(&memory, &temp.path().join("state"), 1);
+    assert_rejected(&client, "invalid registry metadata signature");
+}
