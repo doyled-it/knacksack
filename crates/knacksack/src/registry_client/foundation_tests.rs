@@ -36,7 +36,11 @@ fn config_validates_strictly_and_applies_overrides() {
     let temp = tempfile::tempdir().unwrap();
     let env = scope(temp.path());
     let file = temp.path().join("registry.toml");
-    std::fs::write(&file, "cooling_days = 9\noidc_audience = 'registry-test'").unwrap();
+    std::fs::write(
+        &file,
+        "url = 'https://example.org/index'\ncooling_days = 9\noidc_audience = 'registry-test'",
+    )
+    .unwrap();
     let config = RegistryConfig::load_with(
         &env,
         Some("https://EXAMPLE.org/index/"),
@@ -98,6 +102,32 @@ fn write_commands_need_root_keys_that_belong_to_the_url() {
         .require_trusted_for_write()
         .unwrap_err();
     assert_eq!(error.headline, "no registry is configured");
+}
+
+#[test]
+fn an_overridden_url_does_not_inherit_the_configured_oauth_client_or_audience() {
+    let temp = tempfile::tempdir().unwrap();
+    let env = scope(temp.path());
+    std::fs::write(
+        temp.path().join("registry.toml"),
+        format!(
+            "url = 'https://configured.example'\noauth_client_id = 'client-a'\noidc_audience = 'audience-a'\nroot_keys = [{{ key_id = 'root', public = '{ROOT}' }}]"
+        ),
+    )
+    .unwrap();
+    let keys = format!("root:{ROOT}");
+    let kept = RegistryConfig::load_with(&env, Some("https://configured.example/"), None).unwrap();
+    assert_eq!(kept.oauth_client_id.as_deref(), Some("client-a"));
+    assert_eq!(kept.oidc_audience, "audience-a");
+    let moved =
+        RegistryConfig::load_with(&env, Some("https://other.example"), Some(&keys)).unwrap();
+    assert!(moved.require_trusted_for_write().is_ok());
+    assert_eq!(moved.oauth_client_id, None);
+    assert_eq!(moved.oidc_audience, "knacksack-registry");
+    // A configured URL that does not parse never counts as the same registry.
+    std::fs::write(temp.path().join("registry.toml"), "url = ''\n").unwrap();
+    let error = RegistryConfig::load_with(&env, Some("https://other.example"), None);
+    assert!(error.is_err() || error.unwrap().require_trusted_for_write().is_err());
 }
 
 #[cfg(unix)]

@@ -141,6 +141,7 @@ impl RegistryConfig {
             Err(error) => return Err(invalid(&error.to_string())),
         };
         let configured_url = fields.url.clone();
+        let env_url_given = url.is_some();
         if let Some(url) = url {
             fields.url = url.into();
         }
@@ -173,8 +174,17 @@ impl RegistryConfig {
             })
         };
         let (url, host) = canonical(&fields.url).map_err(|error| invalid(&error.to_string()))?;
-        let url_overridden_without_roots = root_keys.is_none()
-            && canonical(&configured_url).is_ok_and(|(configured, _)| configured != url);
+        // A URL that does not parse never counts as the same registry.
+        let url_overridden = canonical(&configured_url)
+            .map_or(true, |(configured, _)| configured != url)
+            && env_url_given;
+        let url_overridden_without_roots = url_overridden && root_keys.is_none();
+        if url_overridden {
+            // The OAuth app and OIDC audience in the file belong to the configured
+            // registry. A token minted for them must not be sent to another one.
+            fields.oauth_client_id = None;
+            fields.oidc_audience = Fields::default().oidc_audience;
+        }
         let mut roots = BTreeMap::new();
         for root in fields.root_keys {
             if root.key_id.is_empty()

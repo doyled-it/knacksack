@@ -58,7 +58,8 @@ mod tests {
 
     fn config(client_id: Option<&str>) -> RegistryConfig {
         let temp = tempfile::tempdir().unwrap();
-        let mut text = String::from("oidc_audience = 'registry-test'\n");
+        let mut text =
+            String::from("url = 'https://registry.example'\noidc_audience = 'registry-test'\n");
         if let Some(id) = client_id {
             text.push_str(&format!("oauth_client_id = '{id}'\n"));
         }

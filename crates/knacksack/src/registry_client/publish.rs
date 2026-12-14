@@ -217,6 +217,7 @@ pub(crate) fn owner_request(
             .help("pass a full owner/name")
     })?;
     let client = RegistryClient::from_process()?;
+    client.config().require_trusted_for_write()?;
     let file = client
         .package_file(&key)?
         .ok_or_else(|| failure("registry package was not found").cause(key.to_string()))?;

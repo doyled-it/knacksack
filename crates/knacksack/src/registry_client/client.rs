@@ -37,7 +37,9 @@ const PACKAGE_LIMIT: usize = 2 * 1024 * 1024;
 /// Each request and each state lock wait gets its own budget, so a long run
 /// never starves a later registry read.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
-const LOCK_TIMEOUT: Duration = Duration::from_secs(30);
+/// A run holds the state lock across several requests, so a second process waits
+/// longer than one request.
+const LOCK_TIMEOUT: Duration = Duration::from_secs(120);
 const MAX_ETAG_BYTES: usize = 8192;
 
 #[derive(Clone, Debug)]
