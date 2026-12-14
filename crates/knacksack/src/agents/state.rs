@@ -161,7 +161,7 @@ pub fn scopes(state: &Path, agent: Agent) -> Result<Vec<ScopeId>, AdapterError> 
 /// An exclusive advisory lock released when the guard is dropped.
 #[derive(Debug)]
 pub struct ScopeLock {
-    _file: File,
+    file: File,
 }
 
 impl ScopeLock {
@@ -179,7 +179,7 @@ impl ScopeLock {
         let start = Instant::now();
         loop {
             match file.try_lock() {
-                Ok(()) => return Ok(Self { _file: file }),
+                Ok(()) => return Ok(Self { file }),
                 Err(TryLockError::WouldBlock) => (),
                 Err(TryLockError::Error(error)) => return Err(AdapterError::io(&path, error)),
             }
@@ -191,6 +191,13 @@ impl ScopeLock {
             }
             thread::sleep(remaining.min(Duration::from_millis(10)));
         }
+    }
+}
+
+impl Drop for ScopeLock {
+    fn drop(&mut self) {
+        // A concurrent fork can briefly retain a copy of the file descriptor.
+        let _ = self.file.unlock();
     }
 }
 
@@ -329,6 +336,18 @@ mod tests {
         ));
         drop(lock);
         assert!(ScopeLock::acquire(&scope, Duration::ZERO).is_ok());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dropping_scope_lock_releases_it_even_with_an_inherited_descriptor() {
+        let dir = tempfile::tempdir().unwrap();
+        let lock = ScopeLock::acquire(dir.path(), Duration::ZERO).unwrap();
+        let inherited = lock.file.try_clone().unwrap();
+        drop(lock);
+        let acquired = ScopeLock::acquire(dir.path(), Duration::ZERO);
+        drop(inherited);
+        assert!(acquired.is_ok(), "{acquired:?}");
     }
 
     #[test]
