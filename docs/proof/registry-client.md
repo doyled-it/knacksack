@@ -74,10 +74,16 @@ error: could not reach the registry
 
 ## Shipped binary: publish dry run (offline)
 
+The human line goes to stderr and nothing is printed to stdout. `--json` prints one
+document to stdout and no status line.
+
 ```text
 $ ks publish --dry-run
-{"repo":"example-owner/alpha","tag":"v1.0.0","commit":"d51247f53defa3917c65e5c64e6b87338abc5683","subdir":null}
 Would publish example-owner/alpha v1.0.0 at commit d51247f
+[exit 0]
+
+$ ks --json publish --dry-run
+{"status":"ok","action":"dry_run","request":{"repo":"example-owner/alpha","tag":"v1.0.0","commit":"d51247f53defa3917c65e5c64e6b87338abc5683","subdir":null}}
 [exit 0]
 ```
 
@@ -100,41 +106,37 @@ No matching registry packages
 
 ## Harness: info
 
-`ks info example` lists every candidate for the short name and marks it ambiguous.
+`ks info example` lists every candidate for the short name and marks it ambiguous. The
+default view shows a short commit and plain executable lines. `-v` adds the full commit,
+numeric owner and repository IDs, raw executable IDs and digests. `--json` keeps all of it.
 
 ```text
 $ ks info team/example
 team/example
   Latest version: 1.2.0
   Source: git+https://github.com/team/repo
-  Commit: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+  Commit: aaaaaaa
   Created: 2026-10-01T00:00:00Z
-  Owner ID: 11
-  Repository ID: 22
   1.0.0
     Example skill pack
   1.1.0 [yank]  broken release
     Example skill pack
   1.2.0
     Example skill pack
-    hook hooks/hooks.json:pre_tool_use:0:0
-      Powers digest: sha256:2222222222222222222222222222222222222222222222222222222222222222
+    hook: pre_tool_use (hooks/hooks.json)
 [exit 0]
 
 $ ks info team/risky
 team/risky [malware]
   Latest version: 1.0.0
   Source: git+https://github.com/team/repo
-  Commit: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+  Commit: aaaaaaa
   Created: 2026-09-01T00:00:00Z
-  Owner ID: 41
-  Repository ID: 42
   0.9.0
     Risky tools
   1.0.0 [malware]  contains a credential stealer
     Risky tools
-    hook hooks/hooks.json:pre_tool_use:0:0
-      Powers digest: sha256:2222222222222222222222222222222222222222222222222222222222222222
+    hook: pre_tool_use (hooks/hooks.json)
     Flag: hook runs a network command
 [exit 0]
 
@@ -143,12 +145,25 @@ Registry candidates for example (ambiguous)
 other/example [in cooling]
   Latest version: 1.0.0
   Source: git+https://github.com/other/repo
-  Commit: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+  Commit: aaaaaaa
   Created: 2026-12-09T00:00:00Z
-  Owner ID: 31
-  Repository ID: 32
   1.0.0
     Another example
+team/example
+  Latest version: 1.2.0
+  Source: git+https://github.com/team/repo
+  Commit: aaaaaaa
+  Created: 2026-10-01T00:00:00Z
+  1.0.0
+    Example skill pack
+  1.1.0 [yank]  broken release
+    Example skill pack
+  1.2.0
+    Example skill pack
+    hook: pre_tool_use (hooks/hooks.json)
+[exit 0]
+
+$ ks info -v team/example
 team/example
   Latest version: 1.2.0
   Source: git+https://github.com/team/repo
@@ -163,6 +178,7 @@ team/example
   1.2.0
     Example skill pack
     hook hooks/hooks.json:pre_tool_use:0:0
+      Digest: sha256:1111111111111111111111111111111111111111111111111111111111111111
       Powers digest: sha256:2222222222222222222222222222222222222222222222222222222222222222
 [exit 0]
 ```
@@ -201,8 +217,7 @@ flow waits here for a person to approve in the browser.
 
 ```text
 $ ks publish --dry-run
-{"repo":"team/example","tag":"v1.3.0","commit":"e718fa1bc17d580f9f7ff1bb01eeb382bd630791","subdir":null}
-Would publish team/example v1.3.0 at commit e718fa1
+Would publish team/example v1.3.0 at commit 26473d8
 [exit 0]
 
 $ ks publish
@@ -280,8 +295,15 @@ error: locked version 1.0.0 of github.com/team/repo is flagged as malware
 - Fixed: a parse error in a package file named only a line. It now names the file.
 - Fixed: `ks publish --dry-run` and a held publish ended in a bare status word. They
   now name the package, tag and commit.
-- Not changed: long paths wrap across two lines at 80 columns, so a path in a `help:`
-  line cannot be copied from the terminal in one piece. Wrapping is shared with every
-  other diagnostic and is a separate output change.
+- Fixed: `ks publish --dry-run` printed a raw JSON line before the human line. The human
+  line is now the only output. `--json` is unchanged.
+- Fixed: `ks info` showed 40-character commits, numeric owner and repository IDs, raw
+  hook IDs and digests by default. The default is now a 7-character commit and lines such
+  as `hook: pre_tool_use (hooks/hooks.json)` or `MCP server: <name>`, with the static
+  scan flags kept. `-v` shows the full detail and `--json` is unchanged.
+- Fixed: a backticked command in a `cause:` or `help:` line could split across two lines.
+  A backticked span is now one unbreakable word, and a word longer than the width sits on
+  its own line, whole. A path with no backticks is a single word and was never split. The
+  scratch paths in this transcript are shortened to `<scratch>`, so they do not show it.
 - Not changed: the device-flow prompt prints the code and URL but not how long the
   code stays valid.

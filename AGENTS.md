@@ -71,6 +71,8 @@ cargo test --workspace --locked
 - Diagnostic: `error: <headline>`, indented `cause:` lines, `help:` lines last with the exact command that fixes it. Warnings use a yellow `warning:` label with the same layout. Diagnostics are shown even with `--quiet`.
 - Colour is decided once per stream: `--color`, then non-empty `NO_COLOR` (off), then `FORCE_COLOR` or `CLICOLOR_FORCE` (on), then terminal and `TERM` not `dumb`. 16 ANSI colours only, always paired with a word. No emoji, no unicode symbols.
 - Width: `COLUMNS`, else the terminal size, else 80; wrapping is capped at 100 columns.
+- Never split a path or a backticked command across lines in a `cause:` or `help:` line. A backticked span is one word, and a word longer than the width sits alone on its line, unbroken.
+- `ks info` shows a 7-character commit and plain executable lines by default. Full commits, numeric IDs, raw executable IDs and digests are for `-v` and `--json`. `ks publish --dry-run` prints JSON only with `--json`.
 - Apply the same colour and width rules to clap help and usage errors. Use the destination stream to decide colour and stderr to look up the wrapping width for both.
 - Exit codes: 0 ok, 1 failure, 2 usage, 3 not implemented yet, 4 `--locked` would change the lock.
 - Check the real output with `ks __style-demo` (hidden command, kept as the style conformance check).

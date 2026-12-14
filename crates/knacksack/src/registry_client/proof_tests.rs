@@ -301,6 +301,7 @@ fn registry_client_transcript() {
     ks(&["info", "team/example"]);
     ks(&["info", "team/risky"]);
     ks(&["info", "example"]);
+    ks(&["info", "-v", "team/example"]);
 
     section("Yank and unyank");
     reply(200, json!({"status":"ok"}));
