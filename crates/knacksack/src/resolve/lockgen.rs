@@ -15,7 +15,7 @@ use super::{
     composite::CompositeCatalog,
     directory::StaticDirectory,
     explain::{explain, explain_with},
-    git_catalog::GitCatalog,
+    git_catalog::{GitCatalog, MarketplaceChange, MarketplaceRead},
     path_catalog::PathCatalog,
     registry::RegistryProvider,
     registry_catalog::RegistryCatalog,
@@ -25,12 +25,12 @@ use super::{
 use crate::{
     ExitCode,
     fetch::{FetchError, FetchOptions},
-    git::{Commit, FetchUrl, Git},
-    lock::{Lock, LockedPackage},
-    manifest::Manifest,
+    git::{Commit, Git},
+    https_marketplace::{MarketplaceUrl, Reader, UreqTransport},
+    lock::{Lock, LockedMarketplace, LockedPackage},
+    manifest::{Manifest, MarketplaceLocation},
     output::diagnostic::Diagnostic,
     registry::{Disagreement, PackageKey, Timestamp, compare_with_lock, malware_blocks_locked},
-    source::SourceId,
     store::Store,
 };
 
@@ -43,6 +43,7 @@ mod tests;
 pub enum Mode {
     #[default]
     PreferLocked,
+    CheckLocked,
     Upgrade(UpgradeSpec),
     Fresh,
 }
@@ -66,6 +67,8 @@ pub struct LockOutput {
     pub warnings: Vec<Warning>,
     pub notes: Vec<String>,
     pub short_names: Vec<ShortNameResolution>,
+    pub marketplaces: Vec<MarketplaceRead>,
+    pub marketplace_changes: Vec<MarketplaceChange>,
     /// The canonical bytes are equal to the prior lock.
     pub unchanged: bool,
 }
@@ -83,6 +86,7 @@ pub enum LockError {
     Fetch(FetchError),
     Root(Diagnostic),
     Mismatch(Diagnostic),
+    MarketplaceDrift(Vec<MarketplaceChange>),
 }
 
 impl fmt::Debug for LockError {
@@ -95,6 +99,9 @@ impl fmt::Debug for LockError {
                 .debug_tuple("Mismatch")
                 .field(&diagnostic.headline)
                 .finish(),
+            Self::MarketplaceDrift(changes) => {
+                f.debug_tuple("MarketplaceDrift").field(changes).finish()
+            }
         }
     }
 }
@@ -118,6 +125,15 @@ impl From<LockError> for Diagnostic {
                 .cause("the expected checksum is from the lock or a verified registry record"),
             LockError::Fetch(error) => error.into(),
             LockError::Root(diagnostic) | LockError::Mismatch(diagnostic) => diagnostic,
+            LockError::MarketplaceDrift(changes) => {
+                let mut diagnostic =
+                    Self::new("ks.lock is out of date", ExitCode::LockedWouldChange)
+                        .help("run `ks lock`");
+                diagnostic
+                    .causes
+                    .extend(changes.iter().flat_map(MarketplaceChange::lines).take(5));
+                diagnostic
+            }
         }
     }
 }
@@ -132,15 +148,6 @@ pub fn catalog_for(
     registry: Box<dyn RegistryProvider>,
     existing: Option<&Lock>,
 ) -> CompositeCatalog {
-    let root = manifest
-        .marketplaces
-        .iter()
-        .filter_map(|(name, url)| {
-            let identity = SourceId::parse_git_transport(url).ok()?;
-            let fetch = FetchUrl::parse(url).ok()?;
-            Some((name.clone(), (identity, fetch)))
-        })
-        .collect();
     let mut locked = BTreeMap::<_, BTreeSet<_>>::new();
     for pkg in existing.into_iter().flat_map(|lock| &lock.packages) {
         if let (Some(key), Some(version)) = (roots::registry_key(pkg), &pkg.version) {
@@ -151,11 +158,59 @@ pub fn catalog_for(
         git: GitCatalog::new(
             cache_dir.to_owned(),
             git,
-            Box::new(StaticDirectory { root }),
-        ),
+            Box::new(StaticDirectory::from(&manifest.marketplaces)),
+            Box::new(Reader::new(cache_dir.to_owned(), UreqTransport::new())),
+        )
+        .with_marketplace_checksums(marketplace_checksums(existing)),
         registry: RegistryCatalog::new(registry, locked),
         path: PathCatalog::new(manifest_dir.to_owned()),
     }
+}
+
+fn marketplace_checksums(existing: Option<&Lock>) -> BTreeMap<String, String> {
+    existing
+        .into_iter()
+        .flat_map(|lock| &lock.marketplaces)
+        .map(|marketplace| (marketplace.url.clone(), marketplace.checksum.to_string()))
+        .collect()
+}
+
+fn read_marketplaces(
+    input: &LockInput<'_>,
+    catalog: &GitCatalog,
+) -> Result<Vec<MarketplaceRead>, LockError> {
+    let urls: BTreeSet<_> = input
+        .manifest
+        .marketplaces
+        .values()
+        .filter_map(|location| match location {
+            MarketplaceLocation::Url(url) => Some(url),
+            MarketplaceLocation::Git(_) => None,
+        })
+        .collect();
+    let mut failure = None;
+    for url in urls {
+        let url = MarketplaceUrl::parse(url).map_err(|error| LockError::Root(error.into()))?;
+        if let Err(error) =
+            catalog.prepare_https_marketplace(&url, !matches!(input.mode, Mode::Fresh))
+        {
+            failure.get_or_insert(error);
+        }
+    }
+    let reads = catalog.take_marketplace_reads();
+    if matches!(input.mode, Mode::CheckLocked) && reads.iter().any(|read| read.change.is_some()) {
+        return Err(LockError::MarketplaceDrift(
+            reads.into_iter().filter_map(|read| read.change).collect(),
+        ));
+    }
+    if let Some(error) = failure {
+        return Err(LockError::Root(
+            Diagnostic::new("could not read the HTTPS marketplace", ExitCode::Failure)
+                .cause(error.to_string())
+                .help("check the marketplace URL and retry"),
+        ));
+    }
+    Ok(reads)
 }
 
 /// Use the same cache directory for catalog discovery and fetching package trees.
@@ -168,9 +223,38 @@ pub fn resolve_and_lock(
     store: &Store,
     fetch: &FetchOptions,
 ) -> Result<LockOutput, LockError> {
-    if matches!(input.mode, Mode::PreferLocked)
+    let reads = read_marketplaces(input, &catalog.git)?;
+    let records: Vec<_> = reads
+        .iter()
+        .map(|read| {
+            let checksum =
+                read.checksum
+                    .parse()
+                    .map_err(|error: crate::checksum::ChecksumError| {
+                        LockError::Root(
+                            Diagnostic::new(
+                                "invalid HTTPS marketplace checksum",
+                                ExitCode::Failure,
+                            )
+                            .cause(format!("{}: {error}", read.url))
+                            .help("retry fetching the marketplace"),
+                        )
+                    })?;
+            Ok(LockedMarketplace {
+                url: read.url.clone(),
+                checksum,
+            })
+        })
+        .collect::<Result<_, LockError>>()?;
+    if matches!(input.mode, Mode::PreferLocked | Mode::CheckLocked)
         && let Some(existing) = input.existing
-        && lock_satisfies(input.manifest, existing)
+        && existing.marketplaces.len() == records.len()
+        && records
+            .iter()
+            .all(|record| existing.marketplaces.contains(record))
+        && roots::lock_satisfies_with(input.manifest, existing, |marketplace, name| {
+            catalog.git.locked_https_plugin(marketplace, name)
+        })
         && packages::paths_match(existing, input.manifest_dir)?
     {
         return Ok(LockOutput {
@@ -179,6 +263,8 @@ pub fn resolve_and_lock(
             warnings: Vec::new(),
             notes: Vec::new(),
             short_names: Vec::new(),
+            marketplaces: Vec::new(),
+            marketplace_changes: Vec::new(),
         });
     }
 
@@ -239,7 +325,12 @@ pub fn resolve_and_lock(
         },
     )
     .map_err(LockError::Solve)?;
-    let lock = packages::build(&solution, input, &existing, cache_dir, store, fetch)?;
+    let mut lock = packages::build(&solution, input, &existing, cache_dir, store, fetch)?;
+    lock.marketplaces = records;
+    catalog
+        .git
+        .cache_marketplace_changes()
+        .map_err(|error| LockError::Root(error.into()))?;
     let unchanged = input
         .existing
         .is_some_and(|existing| !existing.would_change(&lock));
@@ -255,11 +346,28 @@ pub fn resolve_and_lock(
             .into_iter()
             .map(|warning| warning.to_string()),
     );
+    let mut marketplace_changes = Vec::new();
+    let mut marketplaces = Vec::new();
+    for mut read in reads {
+        if let Some(change) = read.change.take() {
+            notes.extend(change.lines());
+            marketplace_changes.push(change);
+        }
+        if read.first {
+            notes.push(format!(
+                "Fetched marketplace {} {}, {} plugins",
+                read.url, read.checksum, read.plugins
+            ));
+            marketplaces.push(read);
+        }
+    }
     Ok(LockOutput {
         lock,
         warnings: solution.warnings,
         notes,
         short_names,
+        marketplace_changes,
+        marketplaces,
         unchanged,
     })
 }
@@ -310,7 +418,7 @@ fn verify_locked_registry(
 
 fn upgrade(input: &LockInput<'_>) -> Result<Upgrade, LockError> {
     match &input.mode {
-        Mode::PreferLocked | Mode::Fresh => Ok(Upgrade::None),
+        Mode::PreferLocked | Mode::CheckLocked | Mode::Fresh => Ok(Upgrade::None),
         Mode::Upgrade(UpgradeSpec::All) => Ok(Upgrade::All),
         Mode::Upgrade(UpgradeSpec::Names(names)) => {
             let sources = names

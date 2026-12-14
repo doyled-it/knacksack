@@ -11,7 +11,7 @@ use std::{
 };
 
 use anstream::AutoStream;
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 
 use crate::{
     ExitCode, Globals,
@@ -22,7 +22,7 @@ use crate::{
     registry::{PackageFile, PackageKey},
     registry_client::{RegistryClient, UreqTransport},
     resolve::{
-        lockgen::{LockInput, LockOutput, Mode, catalog_for, resolve_and_lock},
+        lockgen::{LockError, LockInput, LockOutput, Mode, catalog_for, resolve_and_lock},
         registry::{RegistryProvider, RegistryProviderError, ShortName},
         warning_diagnostic,
     },
@@ -31,28 +31,56 @@ use crate::{
 };
 
 const CREATE_MANIFEST: &str = "create a ks.toml with a [dependencies] table";
+const DIFF_LIMIT: usize = 5;
+
+enum ResolveError {
+    Input(Diagnostic),
+    Resolution(LockError),
+}
+
+impl From<Diagnostic> for ResolveError {
+    fn from(diagnostic: Diagnostic) -> Self {
+        Self::Input(diagnostic)
+    }
+}
 
 pub(super) fn run(globals: &Globals) -> ExitCode {
     let start = Instant::now();
-    let resolved = scope_paths(globals).and_then(|paths| {
-        resolve_in_scope(
-            globals,
-            paths,
-            &StoreEnv::from_process(),
-            Box::<ProcessRegistry>::default(),
-        )
-    });
+    let resolved = scope_paths(globals)
+        .map_err(ResolveError::Input)
+        .and_then(|paths| {
+            resolve_in_scope(
+                globals,
+                paths,
+                &StoreEnv::from_process(),
+                Box::<ProcessRegistry>::default(),
+            )
+        });
     finish(globals, start, resolved)
 }
 
 fn finish(
     globals: &Globals,
     start: Instant,
-    resolved: Result<(LockOutput, Option<Lock>, ScopePaths), Diagnostic>,
+    resolved: Result<(LockOutput, Option<Lock>, ScopePaths), ResolveError>,
 ) -> ExitCode {
     let (output, existing, paths) = match resolved {
         Ok(resolved) => resolved,
-        Err(diagnostic) => return report(globals, diagnostic),
+        Err(ResolveError::Input(diagnostic)) => return report(globals, diagnostic),
+        Err(ResolveError::Resolution(LockError::MarketplaceDrift(changes))) => {
+            let mut diagnostic = stale_lock_diagnostic(globals);
+            diagnostic.causes.extend(
+                changes
+                    .iter()
+                    .flat_map(|change| change.lines())
+                    .take(DIFF_LIMIT),
+            );
+            let fields = Map::from_iter([("marketplace_changes".to_owned(), json!(changes))]);
+            return super::report_with_fields(globals, &diagnostic, None, fields);
+        }
+        Err(ResolveError::Resolution(error)) => {
+            return report(globals, error.diagnostic(globals.verbose > 0));
+        }
     };
     let warnings = render_notices(globals, &output);
     if let Err(diagnostic) = publish(globals, &output, existing.as_ref(), &paths.lock) {
@@ -93,6 +121,24 @@ fn success_fields(output: &LockOutput, warnings: Vec<Value>) -> Value {
                 .collect::<Vec<_>>()
         );
     }
+    if !output.marketplaces.is_empty() {
+        fields["marketplaces"] = Value::Array(
+            output
+                .marketplaces
+                .iter()
+                .map(|read| {
+                    json!({
+                        "url": read.url,
+                        "checksum": read.checksum,
+                        "plugins": read.plugins,
+                    })
+                })
+                .collect(),
+        );
+    }
+    if !output.marketplace_changes.is_empty() {
+        fields["marketplace_changes"] = json!(output.marketplace_changes);
+    }
     fields
 }
 
@@ -101,25 +147,24 @@ fn resolve_in_scope(
     paths: ScopePaths,
     store_env: &StoreEnv,
     registry: Box<dyn RegistryProvider>,
-) -> Result<(LockOutput, Option<Lock>, ScopePaths), Diagnostic> {
+) -> Result<(LockOutput, Option<Lock>, ScopePaths), ResolveError> {
     let manifest = match fs::read_to_string(&paths.manifest) {
-        Ok(text) => manifest::parse(&text)?,
+        Ok(text) => manifest::parse(&text).map_err(Diagnostic::from)?,
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            return Err(missing_manifest(format!(
-                "no manifest at `{}`",
-                paths.manifest.display()
-            )));
+            return Err(
+                missing_manifest(format!("no manifest at `{}`", paths.manifest.display())).into(),
+            );
         }
-        Err(error) => return Err(read_error(&paths.manifest, error)),
+        Err(error) => return Err(read_error(&paths.manifest, error).into()),
     };
     let existing = match fs::read_to_string(&paths.lock) {
-        Ok(text) => Some(Lock::parse(&text)?),
+        Ok(text) => Some(Lock::parse(&text).map_err(Diagnostic::from)?),
         Err(error) if error.kind() == io::ErrorKind::NotFound => None,
-        Err(error) => return Err(read_error(&paths.lock, error)),
+        Err(error) => return Err(read_error(&paths.lock, error).into()),
     };
     let manifest_dir = paths.manifest.parent().expect("scope paths have a parent");
-    let cache = cache_dir(store_env)?;
-    let store = Store::open(&cache)?;
+    let cache = cache_dir(store_env).map_err(Diagnostic::from)?;
+    let store = Store::open(&cache).map_err(Diagnostic::from)?;
     let fetch = FetchOptions::default();
     let catalog = catalog_for(
         &manifest,
@@ -134,14 +179,18 @@ fn resolve_in_scope(
             manifest: &manifest,
             manifest_dir,
             existing: existing.as_ref(),
-            mode: Mode::PreferLocked,
+            mode: if globals.locked {
+                Mode::CheckLocked
+            } else {
+                Mode::PreferLocked
+            },
         },
         &catalog,
         &cache,
         &store,
         &fetch,
     )
-    .map_err(|error| error.diagnostic(globals.verbose > 0))?;
+    .map_err(ResolveError::Resolution)?;
     Ok((output, existing, paths))
 }
 
@@ -250,14 +299,35 @@ fn publish(
     })
 }
 
-fn stale_lock(globals: &Globals, existing: Option<&Lock>, new: &Lock) -> Diagnostic {
+fn stale_lock_diagnostic(globals: &Globals) -> Diagnostic {
     let help = if globals.global {
         "run `ks lock -g`"
     } else {
         "run `ks lock`"
     };
-    let mut diagnostic =
-        Diagnostic::new("ks.lock is out of date", ExitCode::LockedWouldChange).help(help);
+    Diagnostic::new("ks.lock is out of date", ExitCode::LockedWouldChange).help(help)
+}
+
+fn stale_lock(globals: &Globals, existing: Option<&Lock>, new: &Lock) -> Diagnostic {
+    let mut diagnostic = stale_lock_diagnostic(globals);
+    let mut marketplaces = BTreeMap::new();
+    for entry in existing.into_iter().flat_map(|lock| &lock.marketplaces) {
+        marketplaces.insert(&entry.url, (Some(&entry.checksum), None));
+    }
+    for entry in &new.marketplaces {
+        marketplaces.entry(&entry.url).or_default().1 = Some(&entry.checksum);
+    }
+    let marketplace_differences =
+        marketplaces
+            .into_iter()
+            .filter_map(|(url, (old, new))| match (old, new) {
+                (None, Some(_)) => Some(format!("added marketplace {url}")),
+                (Some(_), None) => Some(format!("removed marketplace {url}")),
+                (Some(old), Some(new)) if old != new => {
+                    Some(format!("changed marketplace checksum for {url}"))
+                }
+                _ => None,
+            });
     let mut packages = BTreeMap::new();
     for package in existing.into_iter().flat_map(|lock| &lock.packages) {
         packages.insert((&package.name, &package.source), (Some(package), None));
@@ -294,7 +364,9 @@ fn stale_lock(globals: &Globals, existing: Option<&Lock>, new: &Lock) -> Diagnos
         };
         Some(change)
     });
-    diagnostic.causes.extend(differences.take(5));
+    diagnostic
+        .causes
+        .extend(marketplace_differences.chain(differences).take(DIFF_LIMIT));
     if diagnostic.causes.is_empty() {
         diagnostic.causes.push(if existing.is_none() {
             "ks.lock does not exist".into()
@@ -401,6 +473,8 @@ mod tests {
                     first_published: "2024-02-29T00:00:00Z".parse().unwrap(),
                     marketplaces_checked: 2,
                 }],
+                marketplaces: Vec::new(),
+                marketplace_changes: Vec::new(),
                 unchanged: false,
             },
             Vec::new(),
@@ -476,37 +550,40 @@ mod tests {
             },
             provider,
         );
-        let Err(diagnostic) = &resolved else {
+        let Err(ResolveError::Resolution(error)) = resolved else {
             panic!("malware yank must block the locked package");
         };
+        let diagnostic = error.diagnostic(false);
         assert!(
             diagnostic.headline.contains("malware"),
             "{}",
             diagnostic.headline
         );
+        let resolved = Err(ResolveError::Input(diagnostic));
         assert_eq!(
             finish(&globals, Instant::now(), resolved),
             ExitCode::Failure
         );
         assert_eq!(fs::read_to_string(lock).unwrap(), bytes);
     }
-}
-#[test]
-fn registry_note_and_short_name_diagnostic_strip_terminal_controls() {
-    let mut rendered = Vec::new();
-    write_notes(&mut rendered, &["team/\x1balpha\tchoice".to_owned()]);
-    assert_eq!(rendered, b"note: team/alpha choice\n");
 
-    let error = Diagnostic::new("cannot resolve registry short name", ExitCode::Failure)
-        .cause("registry candidate team/\x1balpha");
-    assert_eq!(
-        sanitize::diagnostic(&error).causes,
-        ["registry candidate team/alpha"]
-    );
-    assert!(
-        crate::output::json::error_document(&error)["error"]["cause"][0]
-            .as_str()
-            .unwrap()
-            .contains('\x1b')
-    );
+    #[test]
+    fn registry_note_and_short_name_diagnostic_strip_terminal_controls() {
+        let mut rendered = Vec::new();
+        write_notes(&mut rendered, &["team/\x1balpha\tchoice".to_owned()]);
+        assert_eq!(rendered, b"note: team/alpha choice\n");
+
+        let error = Diagnostic::new("cannot resolve registry short name", ExitCode::Failure)
+            .cause("registry candidate team/\x1balpha");
+        assert_eq!(
+            sanitize::diagnostic(&error).causes,
+            ["registry candidate team/alpha"]
+        );
+        assert!(
+            crate::output::json::error_document(&error)["error"]["cause"][0]
+                .as_str()
+                .unwrap()
+                .contains('\x1b')
+        );
+    }
 }

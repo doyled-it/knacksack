@@ -76,6 +76,10 @@ fn git_catalog(base: &std::path::Path, directory: StaticDirectory) -> GitCatalog
         base.join("cache"),
         Git::default().with_env(GitEnv::isolated(home, config)),
         Box::new(directory),
+        Box::new(crate::https_marketplace::Reader::new(
+            base.join("cache"),
+            crate::https_marketplace::UreqTransport::new(),
+        )),
     )
 }
 
@@ -112,8 +116,8 @@ fn solves_using_registry_records_local_path_chain_and_hermetic_git() {
         r#"{"dependencies":[{"name":"git-tool","marketplace":"private","version":">=1.2"}]}"#,
     )
     .unwrap();
-    let directory = StaticDirectory {
-        root: [(
+    let directory = StaticDirectory::with_fixtures(
+        [(
             "private".to_owned(),
             (
                 "git+https://example.test/org/test".parse().unwrap(),
@@ -121,7 +125,7 @@ fn solves_using_registry_records_local_path_chain_and_hermetic_git() {
             ),
         )]
         .into(),
-    };
+    );
     let catalog = CompositeCatalog {
         git: git_catalog(temp.path(), directory),
         registry: RegistryCatalog::new(

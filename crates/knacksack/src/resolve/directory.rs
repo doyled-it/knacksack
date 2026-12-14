@@ -1,4 +1,4 @@
-//! Resolve marketplace names and URLs to repository roots.
+//! Resolve marketplace names and URLs to repository roots or HTTPS manifests.
 
 use std::{collections::BTreeMap, fmt};
 
@@ -6,6 +6,8 @@ use super::model::SourceRef;
 use crate::{
     ExitCode,
     git::FetchUrl,
+    https_marketplace::MarketplaceUrl,
+    manifest::MarketplaceLocation,
     names::validate_package_name,
     output::diagnostic::Diagnostic,
     source::{SourceId, public_url},
@@ -19,16 +21,24 @@ pub trait MarketplaceDirectory {
 }
 
 pub struct DirectoryHit {
-    pub identity: SourceId,
-    pub fetch: FetchUrl,
+    pub kind: HitKind,
     pub origin: DirectoryOrigin,
     pub note: Option<&'static str>,
 }
 
+pub enum HitKind {
+    Git { identity: SourceId, fetch: FetchUrl },
+    Https { url: MarketplaceUrl },
+}
+
 impl fmt::Debug for DirectoryHit {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let key = match &self.kind {
+            HitKind::Git { identity, .. } => identity.as_str(),
+            HitKind::Https { url } => url.key(),
+        };
         f.debug_struct("DirectoryHit")
-            .field("identity", &self.identity)
+            .field("key", &key)
             .field("origin", &self.origin)
             .field("note", &self.note)
             .finish_non_exhaustive()
@@ -39,13 +49,78 @@ impl fmt::Debug for DirectoryHit {
 pub enum DirectoryOrigin {
     ViaParent,
     Url,
+    Https,
     Root,
     BuiltIn,
 }
 
 #[derive(Default)]
 pub struct StaticDirectory {
-    pub root: BTreeMap<String, (SourceId, FetchUrl)>,
+    root: BTreeMap<String, MarketplaceLocation>,
+    #[cfg(test)]
+    pub fixtures: BTreeMap<String, (SourceId, FetchUrl)>,
+}
+
+impl From<&BTreeMap<String, MarketplaceLocation>> for StaticDirectory {
+    fn from(locations: &BTreeMap<String, MarketplaceLocation>) -> Self {
+        Self {
+            root: locations.clone(),
+            #[cfg(test)]
+            fixtures: BTreeMap::new(),
+        }
+    }
+}
+
+impl StaticDirectory {
+    #[cfg(test)]
+    pub(crate) fn with_fixtures(fixtures: BTreeMap<String, (SourceId, FetchUrl)>) -> Self {
+        Self {
+            fixtures,
+            ..Self::default()
+        }
+    }
+
+    fn root_kind(&self, name: &str) -> Option<HitKind> {
+        #[cfg(test)]
+        if let Some((identity, fetch)) = self.fixtures.get(name) {
+            return Some(HitKind::Git {
+                identity: identity.clone(),
+                fetch: fetch.clone(),
+            });
+        }
+        match self.root.get(name)? {
+            MarketplaceLocation::Git(git) => git_kind(git),
+            MarketplaceLocation::Url(url) => Some(HitKind::Https {
+                url: MarketplaceUrl::parse(url).ok()?,
+            }),
+        }
+    }
+
+    fn root_git_fetch(&self, identity: &SourceId) -> Option<FetchUrl> {
+        #[cfg(test)]
+        if let Some((_, fetch)) = self.fixtures.values().find(|(root, _)| root == identity) {
+            return Some(fetch.clone());
+        }
+        self.root.values().find_map(|location| {
+            let MarketplaceLocation::Git(git) = location else {
+                return None;
+            };
+            let HitKind::Git {
+                identity: root,
+                fetch,
+            } = git_kind(git)?
+            else {
+                return None;
+            };
+            (root == *identity).then_some(fetch)
+        })
+    }
+
+    fn declares_url(&self, url: &MarketplaceUrl) -> bool {
+        self.root.values().any(|location| {
+            matches!(location, MarketplaceLocation::Url(root) if MarketplaceUrl::parse(root).is_ok_and(|root| root == *url))
+        })
+    }
 }
 
 impl MarketplaceDirectory for StaticDirectory {
@@ -55,20 +130,19 @@ impl MarketplaceDirectory for StaticDirectory {
             && identity.as_str().starts_with("git+")
             && identity.subdir().is_none()
         {
-            let root_fetch = self
-                .root
-                .values()
-                .find_map(|(root, fetch)| (root == &identity).then_some(fetch));
             let parent_fetch = parent
                 .fetch
                 .as_ref()
                 .filter(|_| parent.id.repo() == identity);
-            let fetch = parent_fetch.or(root_fetch);
-            let fetch = parent.marketplace_fetch.as_ref().or(fetch).cloned();
+            let fetch = parent
+                .marketplace_fetch
+                .as_ref()
+                .or(parent_fetch)
+                .cloned()
+                .or_else(|| self.root_git_fetch(&identity));
             if let Some(fetch) = fetch {
                 return Ok(DirectoryHit {
-                    identity,
-                    fetch,
+                    kind: HitKind::Git { identity, fetch },
                     origin: DirectoryOrigin::ViaParent,
                     note: None,
                 });
@@ -76,13 +150,27 @@ impl MarketplaceDirectory for StaticDirectory {
             return Err(DirectoryError::unknown(key));
         }
 
+        if let Ok(url) = MarketplaceUrl::parse(key)
+            && self.declares_url(&url)
+        {
+            let via_parent =
+                via.is_some_and(|parent| parent.via_marketplace.as_deref() == Some(url.key()));
+            return Ok(DirectoryHit {
+                kind: HitKind::Https { url },
+                origin: if via_parent {
+                    DirectoryOrigin::ViaParent
+                } else {
+                    DirectoryOrigin::Https
+                },
+                note: None,
+            });
+        }
         if let Some(hit) = url_hit(key, DirectoryOrigin::Url) {
             return Ok(hit);
         }
-        if let Some((identity, fetch)) = self.root.get(key) {
+        if let Some(kind) = self.root_kind(key) {
             return Ok(DirectoryHit {
-                identity: identity.clone(),
-                fetch: fetch.clone(),
+                kind,
                 origin: DirectoryOrigin::Root,
                 note: (key == BUILT_IN_NAME)
                     .then_some("root table shadows the built-in `claude-plugins-official`"),
@@ -99,13 +187,17 @@ impl MarketplaceDirectory for StaticDirectory {
 
 fn url_hit(key: &str, origin: DirectoryOrigin) -> Option<DirectoryHit> {
     let url = key.strip_prefix("git+").unwrap_or(key);
-    let fetch = FetchUrl::parse(url).ok()?;
-    let identity = SourceId::parse_git_transport(url).ok()?;
     Some(DirectoryHit {
-        identity,
-        fetch,
+        kind: git_kind(url)?,
         origin,
         note: None,
+    })
+}
+
+fn git_kind(url: &str) -> Option<HitKind> {
+    Some(HitKind::Git {
+        identity: SourceId::parse_git_transport(url).ok()?,
+        fetch: FetchUrl::parse(url).ok()?,
     })
 }
 
