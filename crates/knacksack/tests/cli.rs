@@ -45,8 +45,6 @@ fn every_command_reaches_its_stub_in_both_binaries() {
         (&["tree"], "tree"),
         (&["why", "example"], "why"),
         (&["list"], "list"),
-        (&["search", "example"], "search"),
-        (&["info", "example"], "info"),
         (&["doctor"], "doctor"),
         (&["adopt"], "adopt"),
         (&["publish"], "publish"),
@@ -65,6 +63,8 @@ fn every_command_reaches_its_stub_in_both_binaries() {
             "check",
             "version",
             "release",
+            "search",
+            "info",
             "self update",
         ])
         .map(str::to_owned)
@@ -81,6 +81,22 @@ fn every_command_reaches_its_stub_in_both_binaries() {
                 .stderr(contains(format!(
                     "error: `ks {path}` is not implemented yet"
                 )));
+        }
+    }
+}
+
+#[test]
+fn registry_read_commands_report_the_unconfigured_registry() {
+    let config = tempfile::tempdir().unwrap();
+    for args in [["search", "example"], ["info", "example"]] {
+        for mut binary in binaries() {
+            binary
+                .env("KNACKSACK_CONFIG_DIR", config.path())
+                .args(args)
+                .assert()
+                .code(1)
+                .stdout(is_empty())
+                .stderr(contains("no registry is configured"));
         }
     }
 }

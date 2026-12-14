@@ -13,6 +13,7 @@ mod check;
 mod lock;
 mod marketplace;
 mod new;
+mod registry_read;
 mod release;
 mod self_update;
 mod version;
@@ -29,8 +30,8 @@ pub(crate) fn dispatch(command: Command, globals: &Globals) -> ExitCode {
         Command::Tree => "tree",
         Command::Why { .. } => "why",
         Command::List => "list",
-        Command::Search { .. } => "search",
-        Command::Info { .. } => "info",
+        Command::Search { query } => return registry_read::run_search(globals, &query),
+        Command::Info { pkg } => return registry_read::run_info(globals, &pkg),
         Command::Doctor => "doctor",
         Command::Adopt => "adopt",
         Command::New {

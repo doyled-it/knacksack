@@ -164,13 +164,20 @@ pub(crate) fn signed_provider(
     path: &Path,
     sparse: Vec<(String, Vec<u8>)>,
 ) -> Box<dyn RegistryProvider> {
+    Box::new(signed_client(path, sparse))
+}
+
+pub(crate) fn signed_client(
+    path: &Path,
+    sparse: Vec<(String, Vec<u8>)>,
+) -> RegistryClient<impl Transport + use<>> {
     let memory = Memory::default();
     Fixture {
         sparse,
         ..Fixture::default()
     }
     .serve(&memory);
-    Box::new(create(&memory, path, 1))
+    create(&memory, path, 1)
 }
 
 fn assert_rejected(client: &RegistryClient<Memory>, reason: &str) {
