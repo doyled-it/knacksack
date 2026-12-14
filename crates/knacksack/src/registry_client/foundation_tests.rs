@@ -203,8 +203,18 @@ fn reply(listener: &TcpListener, response: &str) -> String {
         }
         head.push_str(&line);
     }
+    let head = head.to_ascii_lowercase();
+    // Read the whole request before answering. Closing a socket that still holds unread
+    // body bytes makes Windows reset the connection, and the client would see a
+    // transport error instead of the response under test.
+    let length = head
+        .lines()
+        .find_map(|line| line.strip_prefix("content-length:"))
+        .and_then(|value| value.trim().parse::<usize>().ok())
+        .unwrap_or(0);
+    std::io::Read::read_exact(&mut reader, &mut vec![0; length]).unwrap();
     write!(stream, "{response}").unwrap();
-    head.to_ascii_lowercase()
+    head
 }
 
 #[test]
