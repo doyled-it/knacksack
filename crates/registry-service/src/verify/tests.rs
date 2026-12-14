@@ -152,7 +152,7 @@ fn verifies_tree_and_executable_checksums_for_a_monorepo_tag() {
     assert_eq!(verified.record.executables[0].digest, expected);
     assert_eq!(
         verified.record.executables[0].powers,
-        powers_digest(&Powers::default())
+        Powers::default().table().digest()
     );
     let mut tree = parts.to_vec();
     tree.push(Entry {
@@ -230,6 +230,83 @@ fn rejects_missing_identity_for_a_known_key() {
             .kind,
         "package_identity_missing"
     );
+}
+
+#[test]
+fn records_the_declared_powers_in_canonical_form_with_a_matching_digest() {
+    let manifest = format!(
+        "{PACKAGE}\n[hooks.start]\nnet = ['b.example', 'a.example', 'a.example']\nexec = ['git']\n[hooks.start.fs]\nread = ['~/.config/demo']\n[mcp.files]\n"
+    );
+    let verified = verify(&github(&manifest), None).unwrap();
+    let parts = &verified.record.executables;
+    assert_eq!(parts.len(), 2);
+    let hook = &parts[0];
+    assert_eq!(hook.id, "start");
+    assert_eq!(hook.declared.net, ["a.example", "b.example"]);
+    assert_eq!(hook.declared.exec, ["git"]);
+    assert_eq!(hook.declared.fs.read, ["~/.config/demo"]);
+    assert!(hook.declared.fs.write.is_empty() && hook.declared.env.is_empty());
+    let server = &parts[1];
+    assert!(server.declared.is_empty());
+    for part in parts {
+        assert_eq!(part.declared.digest(), part.powers);
+        assert!(part.declared.check_shape().is_ok());
+    }
+    let line = publish_event(&verified.record, now()).to_string();
+    assert!(line.contains(r#""declared":{"fs":{"read":["~/.config/demo"],"write":[]},"net":["a.example","b.example"],"env":[],"exec":["git"]}"#));
+}
+
+#[test]
+fn a_table_that_does_not_match_its_digest_is_never_written() {
+    let mut verified = verify(&github(&format!("{PACKAGE}{HOOK}")), None).unwrap();
+    verified.record.executables[0]
+        .declared
+        .net
+        .push("x.example".into());
+    let error = check_declared_powers(&verified.record).unwrap_err();
+    assert_eq!(error.kind, "powers_digest_mismatch");
+}
+
+#[test]
+fn flags_hook_and_mcp_files_that_have_no_declared_table() {
+    let files = |manifest: &'static str| FakeGitHub {
+        archive: archive(&[
+            ("ks.toml", manifest, 0o644),
+            ("hooks/hooks.json", "{}", 0o644),
+            (".mcp.json", "{}", 0o644),
+            (
+                ".claude-plugin/plugin.json",
+                r#"{"name":"demo","hooks":"./h.json"}"#,
+                0o644,
+            ),
+            (
+                ".codex-plugin/plugin.json",
+                r#"{"name":"demo","mcpServers":"./m.json"}"#,
+                0o644,
+            ),
+        ]),
+        ..Default::default()
+    };
+    let flags = verify(&files(PACKAGE), None).unwrap().record.checks.flagged;
+    assert_eq!(
+        flags,
+        [
+            "undeclared hooks: .claude-plugin/plugin.json, hooks/hooks.json",
+            "undeclared mcp: .codex-plugin/plugin.json, .mcp.json",
+        ]
+    );
+    let declared: &'static str = Box::leak(format!("{PACKAGE}{HOOK}").into_boxed_str());
+    let flags = verify(&files(declared), None)
+        .unwrap()
+        .record
+        .checks
+        .flagged;
+    assert_eq!(
+        flags,
+        ["undeclared mcp: .codex-plugin/plugin.json, .mcp.json"]
+    );
+    // A package with no such files gets no flag.
+    assert!(verify(&github(PACKAGE), None).unwrap().flags.is_empty());
 }
 
 #[test]

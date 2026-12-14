@@ -3,24 +3,7 @@ use std::borrow::Cow;
 
 use super::diagnostic::Diagnostic;
 
-pub fn is_unsafe(ch: char) -> bool {
-    ch.is_control()
-        || matches!(
-            ch,
-            '\u{061c}'
-                | '\u{200b}'
-                | '\u{200e}'
-                | '\u{200f}'
-                | '\u{2028}'
-                | '\u{2029}'
-                | '\u{202a}'..='\u{202e}'
-                | '\u{2060}'..='\u{2064}'
-                | '\u{2066}'..='\u{2069}'
-                | '\u{feff}'
-                | '\u{fff9}'..='\u{fffb}'
-                | '\u{e0000}'..='\u{e007f}'
-        )
-}
+pub use knacksack_index::text::is_unsafe;
 
 pub fn text(input: &str) -> Cow<'_, str> {
     if !input.chars().any(is_unsafe) {

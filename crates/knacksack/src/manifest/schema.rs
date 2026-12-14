@@ -204,6 +204,19 @@ pub struct Powers {
     pub exec: Vec<String>,
 }
 
+impl Powers {
+    /// The canonical table the registry index records: sorted, without duplicates.
+    pub fn table(&self) -> knacksack_index::powers::PowerTable {
+        knacksack_index::powers::PowerTable::canonical(
+            &self.fs.read,
+            &self.fs.write,
+            &self.net,
+            &self.env,
+            &self.exec,
+        )
+    }
+}
+
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq)]
 #[serde(default, deny_unknown_fields)]
 pub struct FsPowers {

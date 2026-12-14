@@ -210,6 +210,89 @@ exec = ['git']
 }
 
 #[test]
+fn powers_entries_must_be_plain_short_and_few() {
+    let quoted = |entry: &str| {
+        let mut out = String::from("\"");
+        for ch in entry.chars() {
+            match ch {
+                '"' => out.push_str("\\\""),
+                ch if ch.is_ascii() && !ch.is_control() => out.push(ch),
+                ch => out.push_str(&format!("\\U{:08x}", ch as u32)),
+            }
+        }
+        out + "\""
+    };
+    let headline = |field: &str, entry: &str| {
+        let table = if field.starts_with("fs.") {
+            "hooks.pre"
+        } else {
+            "mcp.service"
+        };
+        let section = format!("[{table}]\n{field} = [{}]\n", quoted(entry));
+        parse(&section)
+            .err()
+            .map(|error| error.problems[0].headline.clone())
+    };
+    // Accepted: ordinary entries, including a space in a path.
+    for (field, entry) in [
+        ("fs.read", "~/Library/Application Support/tool"),
+        ("fs.write", "./out"),
+        ("net", "api.example.com:8443"),
+        ("net", "*.example.com"),
+        ("env", "HOME"),
+        ("env", "_PRIVATE1"),
+        ("exec", "git"),
+    ] {
+        assert_eq!(headline(field, entry), None, "{field} {entry}");
+    }
+    // Refused: text that hides, reorders, or poses as prose.
+    for (field, entry) in [
+        ("fs.read", "~/a\u{202e}b"),
+        ("fs.read", "~/a`b"),
+        ("fs.write", "~/a\"b"),
+        ("net", "api.example.com, nothing else"),
+        ("net", "ex\u{430}mple.com"),
+        ("net", "a\u{200d}b.example"),
+        ("env", "HOME PATH"),
+        ("env", "1HOME"),
+        ("env", "HOME`"),
+        ("exec", "git (sandboxed)"),
+        ("exec", "git\u{a0}push"),
+        ("exec", "it's"),
+    ] {
+        assert_eq!(
+            headline(field, entry).as_deref(),
+            Some("invalid powers entry"),
+            "{field} {entry:?}"
+        );
+    }
+    let long = "x".repeat(knacksack::powers::MAX_POWER_ENTRY_BYTES + 1);
+    assert_eq!(
+        headline("exec", &long).as_deref(),
+        Some("powers entry too long")
+    );
+    let many: Vec<_> = (0..=knacksack::powers::MAX_POWER_ENTRIES)
+        .map(|index| format!("'V{index:03}'"))
+        .collect();
+    let error = parse(&format!("[hooks.pre]\nenv = [{}]\n", many.join(","))).unwrap_err();
+    assert_eq!(error.problems[0].headline, "too many powers entries");
+    let big: Vec<_> = (0..30)
+        .map(|index| format!("'{index:03}{}'", "y".repeat(120)))
+        .collect();
+    let error = parse(&format!(
+        "[hooks.pre]\nexec = [{0}]\nnet = [{0}]\nenv = [{0}]\n",
+        big.join(",")
+    ))
+    .unwrap_err();
+    assert!(
+        error
+            .problems
+            .iter()
+            .any(|problem| problem.headline == "powers table too large")
+    );
+}
+
+#[test]
 fn diagnoses_unknown_fields_at_each_level_and_limits_suggestions() {
     let error = parse(
         "agent = []\nfaraway = 1\n[package]\nname = 'x'\nversion = '1.0.0'\nlicence = 'MIT'\n[dependencies]\nx = { versio = '*' }\n[hooks.pre]\nnett = []\n[mcp.quoted]\nfs.raed = []\n",

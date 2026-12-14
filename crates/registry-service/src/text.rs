@@ -37,6 +37,11 @@ pub(crate) fn check_record(record: &PublishRecord) -> Result<(), ServiceError> {
     }
     for executable in &record.executables {
         check_text(&executable.id, "executable ID")?;
+        for (_, list) in executable.declared.lists() {
+            for entry in list {
+                check_text(entry, "declared powers entry")?;
+            }
+        }
     }
     for flag in &record.checks.flagged {
         check_text(flag, "registry flag")?;
