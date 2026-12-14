@@ -16,6 +16,7 @@ use knacksack_index::{
 };
 use serde::Deserialize;
 use serde_json::json;
+use sha2::{Digest, Sha256};
 
 use crate::{
     auth::{Proof, canonical_repo, check_first_publish_age, valid_commit, workflow_path},
@@ -29,8 +30,10 @@ use crate::{
 
 const MAX_DEPENDENCIES: usize = 100;
 const MAX_FLAGS: usize = 200;
-/// Starts of the flags `undeclared_flags` writes, one per kind.
-const UNDECLARED_PREFIXES: [&str; 2] = ["undeclared hooks: ", "undeclared mcp: "];
+/// Starts of the flags `undeclared_flags` writes: one per kind, and a digest of what
+/// those files load, so a changed file with the same name is also a change.
+const CONTENT_PREFIX: &str = "undeclared content: ";
+const UNDECLARED_PREFIXES: [&str; 3] = ["undeclared hooks: ", "undeclared mcp: ", CONTENT_PREFIX];
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
 #[serde(deny_unknown_fields)]
@@ -586,42 +589,57 @@ fn undeclared_flags(entries: &[Entry], manifest: &Manifest) -> Vec<String> {
         None => false,
     };
 
-    let mut hooks: Vec<&str> = Vec::new();
-    let mut mcp: Vec<&str> = Vec::new();
-    if read(parts::DEFAULT_HOOKS)
-        .and_then(|file| file.get("hooks").map(has_hooks))
-        .unwrap_or(false)
+    // Each entry is a file and the part of it that loads something, so a plugin
+    // manifest's version number does not count as content.
+    let mut hooks: Vec<(&str, Value)> = Vec::new();
+    let mut mcp: Vec<(&str, Value)> = Vec::new();
+    if let Some(found) = read(parts::DEFAULT_HOOKS)
+        .and_then(|file| file.get("hooks").cloned())
+        .filter(has_hooks)
     {
-        hooks.push(parts::DEFAULT_HOOKS);
+        hooks.push((parts::DEFAULT_HOOKS, found));
     }
     for path in parts::MCP_FILES {
-        let loads = read(path).is_some_and(|file| match file.get("mcpServers") {
-            Some(wrapped) => has_servers(wrapped),
-            None => has_servers(&file),
+        let loads = read(path).and_then(|file| {
+            let servers = file.get("mcpServers").cloned().unwrap_or(file);
+            has_servers(&servers).then_some(servers)
         });
-        if loads {
-            mcp.push(path);
+        if let Some(servers) = loads {
+            mcp.push((path, servers));
         }
     }
     for path in parts::MANIFESTS {
         if let Some(file) = read(path) {
             if hooks_in_plugin(&file) {
-                hooks.push(path);
+                hooks.push((path, file["hooks"].clone()));
             }
             if servers_in_plugin(&file) {
-                mcp.push(path);
+                mcp.push((path, file["mcpServers"].clone()));
             }
         }
     }
     let mut flags = Vec::new();
+    let mut content = Sha256::new();
     for (label, declared, mut found) in [
         ("hooks", !manifest.hooks.is_empty(), hooks),
         ("mcp", !manifest.mcp.is_empty(), mcp),
     ] {
-        found.sort_unstable();
+        found.sort_unstable_by(|a, b| a.0.cmp(b.0));
         if !declared && !found.is_empty() {
-            flags.push(format!("undeclared {label}: {}", found.join(", ")));
+            let paths: Vec<_> = found.iter().map(|(path, _)| *path).collect();
+            flags.push(format!("undeclared {label}: {}", paths.join(", ")));
+            // The file names alone would let a later version change what a file
+            // loads and keep the same flag, so the loaded part is hashed as well.
+            for (path, part) in &found {
+                for text in [label, path, &part.to_string()] {
+                    content.update((text.len() as u64).to_le_bytes());
+                    content.update(text.as_bytes());
+                }
+            }
         }
+    }
+    if !flags.is_empty() {
+        flags.push(format!("{CONTENT_PREFIX}sha256:{:x}", content.finalize()));
     }
     flags
 }

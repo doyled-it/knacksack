@@ -51,7 +51,7 @@ All of these must pass. Nothing is written otherwise.
 6. Every dependency has a canonical `git+` source.
 7. The executable parts and the declared powers produce the `executables` list.
 8. A first publish passes the name rules and comes from an account at least `min_account_age_days` old (14 by default).
-9. The static scan runs and its flags go to `checks.flagged`. A flag never blocks a publish.
+9. The static scan runs and its flags go to `checks.flagged`. A flag never rejects a publish; the undeclared hook and MCP flags can hold it (see Holds).
 
 ### Name rules
 
@@ -63,7 +63,7 @@ The scan reads scripts that hooks and servers can run and flags network use with
 
 ### Holds
 
-A first publish that carries hooks or servers, and any version whose executables differ from those of the latest non-yanked version by publish time, is held for `hold_hours` (24 by default) before the service appends it. Hook and MCP files that `ks.toml` declares no table for are held the same way: a first publish that gets an `undeclared hooks` or `undeclared mcp` flag, and any version whose set of those flags differs from the latest non-yanked version's, so leaving the table out does not skip the hold. The comparison reads the flags recorded on the previous version, so a version published before the flag existed counts as having none. A version that drops all its undeclared files is also a difference and is held. The response is `202` with the release time. An operator can reject a hold. When the time passes, a scheduled call to `release_due_holds` re-checks the identity, the workflow pin and the default branch, and appends the line, setting `published_at` at that moment. A hold that still fails after `hold_max_age_days` (7 by default) is dropped with the reason recorded.
+A first publish that carries hooks or servers, and any version whose executables differ from those of the latest non-yanked version by publish time, is held for `hold_hours` (24 by default) before the service appends it. Hook and MCP files that `ks.toml` declares no table for are held the same way: a first publish that gets an `undeclared hooks` or `undeclared mcp` flag, and any version whose set of those flags differs from the latest non-yanked version's, so leaving the table out does not skip the hold. The service also records an `undeclared content: sha256:<hex>` flag, a digest of the part of each such file that loads hooks or servers (a plugin manifest's version number is not part of it), so a version that keeps a file name and changes what it loads is a difference too. The comparison reads the flags recorded on the previous version, so a version published before the flag existed counts as having none. A hook command that runs a script the hook file merely names is not covered by the digest; the scan reads those scripts. A version that drops all its undeclared files is also a difference and is held. The response is `202` with the release time. An operator can reject a hold. When the time passes, a scheduled call to `release_due_holds` re-checks the identity, the workflow pin and the default branch, and appends the line, setting `published_at` at that moment. A hold that still fails after `hold_max_age_days` (7 by default) is dropped with the reason recorded.
 
 ## What the service writes
 

@@ -431,9 +431,11 @@ fn undeclared_hook_files_are_held_and_released_like_declared_ones() {
         let package = f.package().await;
         let record = &package.versions.values().next().unwrap().record;
         assert_eq!(record.published_at, time);
-        assert_eq!(
-            record.checks.flagged,
-            ["undeclared hooks: hooks/hooks.json"]
+        assert!(
+            record
+                .checks
+                .flagged
+                .contains(&"undeclared hooks: hooks/hooks.json".to_owned())
         );
 
         // The same undeclared set on the next version publishes at once.
