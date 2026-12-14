@@ -170,7 +170,7 @@ fn index_rejects_unsafe_event_text_before_writing() {
             let mut publish = verified.clone();
             let record = &mut publish.record;
             match field {
-                "description" => record.description = Some("misleading\u{202e}name".into()),
+                "description" => record.description = Some("hidden\u{e0049}text".into()),
                 "flag" => record.checks.flagged.push("unsafe\tflag".into()),
                 "dependency" => record.dependencies.push(DependencyRecord {
                     name: "bad\x1bname".into(),
