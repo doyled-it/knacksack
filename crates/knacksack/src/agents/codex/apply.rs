@@ -158,19 +158,23 @@ pub(super) fn apply(
         });
     }
     let ownership = owned_settings(&owner, &user_file, project_file.as_deref());
-    let mut keys: BTreeSet<_> = owner
+    let mut owned_keys: BTreeSet<_> = owner
         .packages
         .iter()
         .map(|package| package.plugin_key.clone())
         .collect();
-    keys.extend(
-        ownership
-            .iter()
-            .filter_map(|entry| match entry.path.as_slice() {
-                [group, key, leaf] if group == "plugins" && leaf == "enabled" => Some(key.clone()),
-                _ => None,
-            }),
-    );
+    let mut keys = owned_keys.clone();
+    for entry in &ownership {
+        if let [group, key, leaf] = entry.path.as_slice()
+            && group == "plugins"
+            && leaf == "enabled"
+        {
+            keys.insert(key.clone());
+            if user.matches(entry) || project.as_ref().is_some_and(|doc| doc.matches(entry)) {
+                owned_keys.insert(key.clone());
+            }
+        }
+    }
     for package in &desired.packages {
         let plugin = scope.plugin_key(&package.name)?;
         keys.insert(plugin.clone());
@@ -216,6 +220,7 @@ pub(super) fn apply(
         return Ok(applied);
     }
 
+    let managed_outcomes = applied.outcomes.len();
     let active = marketplace(env, scope, owner.generation);
     let reuse = reusable_layout(scope, desired, &owner)?
         && drift(env, scope, &owner)?.is_empty()
@@ -331,15 +336,20 @@ pub(super) fn apply(
         .iter()
         .map(|package| package.plugin_key.as_str())
         .collect();
-    for key in keys.iter().filter(|key| !wanted.contains(key.as_str())) {
+    for key in owned_keys
+        .iter()
+        .filter(|key| !wanted.contains(key.as_str()))
+    {
         Settings::read(user_file.clone())?.check_table(&["plugins", key], &ownership)?;
         cli::run(env, &cli::spec(env, ["plugin", "remove", key, "--json"]))?;
         applied.needs_restart = true;
-        record(
-            &mut applied,
-            key.split_once('@').map_or(key, |(name, _)| name),
-            Ok(()),
-        );
+        let name = key.split_once('@').map_or(key.as_str(), |(name, _)| name);
+        if !applied.outcomes[managed_outcomes..]
+            .iter()
+            .any(|outcome| outcome.package == name)
+        {
+            record(&mut applied, name, Ok(()));
+        }
     }
     let settings = Settings::read(user_file.clone())?;
     settings.check_table(&["marketplaces", &owner.marketplace], &ownership)?;
@@ -368,8 +378,7 @@ pub(super) fn apply(
     }
 
     for package in &packages {
-        if applied
-            .outcomes
+        if applied.outcomes[managed_outcomes..]
             .iter()
             .any(|outcome| outcome.package == package.name && outcome.result.is_err())
         {
@@ -480,8 +489,7 @@ pub(super) fn apply(
         .packages
         .iter()
         .filter_map(|wanted| {
-            let error = applied
-                .outcomes
+            let error = applied.outcomes[managed_outcomes..]
                 .iter()
                 .find(|outcome| outcome.package == wanted.name)?
                 .result

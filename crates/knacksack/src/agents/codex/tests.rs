@@ -562,3 +562,69 @@ fn interruption_table_recovers_install_before_edit_and_uninstall_after_plugin_re
         );
     }
 }
+
+#[test]
+fn build_failures_never_remove_uninstalled_plugins_or_report_success() {
+    let (_temp, env, runner, _) = fixture();
+    let scope = ScopeId::global();
+    let broken = package(&env.home, "broken");
+    fs::write(
+        broken.tree.join("changed.txt"),
+        "invalidates the store checksum",
+    )
+    .unwrap();
+    let desired = Desired::new(vec![broken, package(&env.home, "working")]).unwrap();
+    for retry in [false, true] {
+        let before = runner.calls().len();
+        let applied = CodexAdapter
+            .apply(&env, &scope, &desired, &plan(&env, &scope, &desired))
+            .unwrap();
+        assert_eq!(applied.outcomes.len(), 2, "{applied:?}");
+        assert_eq!(applied.outcomes[0].package, "broken");
+        assert!(applied.outcomes[0].result.is_err());
+        assert_eq!(applied.outcomes[1].package, "working");
+        assert!(applied.outcomes[1].result.is_ok());
+        assert!(
+            runner.calls()[before..]
+                .iter()
+                .all(|spec| !spec.args.iter().any(|arg| arg == "broken@ks-global"))
+        );
+        if retry {
+            assert!(!applied.needs_restart);
+            assert!(!applied.warnings.contains(&AdapterWarning::NeedsRestart));
+            assert_eq!(runner.calls().len(), before);
+        }
+    }
+}
+
+#[test]
+fn native_removal_cannot_hide_a_same_named_desired_failure() {
+    let (_temp, env, runner, _) = fixture();
+    let scope = ScopeId::global();
+    let desired = Desired::new(vec![package(&env.home, "unavailable")]).unwrap();
+    let mut plan = plan(&env, &scope, &desired);
+    plan.steps.push(Step::RemoveNative {
+        native: crate::agents::NativePlugin {
+            key: "unavailable@native".into(),
+            name: "unavailable".into(),
+            marketplace: "native".into(),
+        },
+    });
+    runner.push("codex", &["plugin", "list", "--json"], Ok(CommandOutput{status: 0, stdout: r#"{"installed":[{"pluginId":"unavailable@native","name":"unavailable","marketplaceName":"native","enabled":true}]}"#.into(), stderr:String::new()}));
+    let applied = CodexAdapter.apply(&env, &scope, &desired, &plan).unwrap();
+    assert!(
+        applied
+            .outcomes
+            .iter()
+            .any(|outcome| outcome.result.is_ok())
+    );
+    assert!(
+        applied
+            .outcomes
+            .iter()
+            .any(|outcome| outcome.result.is_err())
+    );
+    let owner = CodexAdapter.owned(&env, &scope).unwrap().unwrap();
+    assert!(owner.packages.is_empty());
+    assert_eq!(owner.failures[0].package.name, "unavailable");
+}
