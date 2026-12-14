@@ -43,6 +43,7 @@ cargo test --workspace --locked
 - Search names in the signed snapshot and fetch at most 20 matching package files. Keep info lookups separate from short-name selection and render powers using the verified index fields.
 - Build publish requests from the peeled local tag and GitHub origin. Keep dry runs offline and bind authentication headers to their allowed origin.
 - Include the minimum client version in registry metadata signatures.
+- `docs/proof/registry-client.md` is the quality gate transcript. Regenerate the harness sections with the ignored `registry_client::proof_tests` test (the command is in the file). The harness serves a signed sample registry over loopback HTTP, exists only in test builds, and must never become a runtime switch.
 - Reject unsafe control and directional characters before writing registry events, including operator redactions and hold rejection reasons.
 - Resolve registry short names only in the root manifest. Check every declared marketplace and the built-in marketplace before selecting a short name, including when a root entry shadows the built-in name. Prefer a matching locked registry locator.
 - During registry-backed resolution, compare existing registry locks with the verified record. Read the commit from Git even on a tree cache hit and verify the manifest name, executable parts, and declared powers before writing the lock.
@@ -70,6 +71,8 @@ cargo test --workspace --locked
 - Diagnostic: `error: <headline>`, indented `cause:` lines, `help:` lines last with the exact command that fixes it. Warnings use a yellow `warning:` label with the same layout. Diagnostics are shown even with `--quiet`.
 - Colour is decided once per stream: `--color`, then non-empty `NO_COLOR` (off), then `FORCE_COLOR` or `CLICOLOR_FORCE` (on), then terminal and `TERM` not `dumb`. 16 ANSI colours only, always paired with a word. No emoji, no unicode symbols.
 - Width: `COLUMNS`, else the terminal size, else 80; wrapping is capped at 100 columns.
+- Never split a path or a backticked command across lines in a `cause:` or `help:` line. A backticked span is one word, and a word longer than the width sits alone on its line, unbroken.
+- `ks info` shows a 7-character commit and plain executable lines by default. Full commits, numeric IDs, raw executable IDs and digests are for `-v` and `--json`. `ks publish --dry-run` prints JSON only with `--json`.
 - Apply the same colour and width rules to clap help and usage errors. Use the destination stream to decide colour and stderr to look up the wrapping width for both.
 - Exit codes: 0 ok, 1 failure, 2 usage, 3 not implemented yet, 4 `--locked` would change the lock.
 - Check the real output with `ks __style-demo` (hidden command, kept as the style conformance check).

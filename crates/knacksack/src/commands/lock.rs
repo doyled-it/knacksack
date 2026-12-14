@@ -221,11 +221,13 @@ impl RegistryProvider for ProcessRegistry {
     fn short_name(&self, name: &str) -> Result<Option<ShortName>, RegistryProviderError> {
         self.client()
             .map_err(|diagnostic| {
-                RegistryProviderError::Configuration(
-                    diagnostic
-                        .cause(format!("`{name}` has no source"))
-                        .help("add `git =` or `marketplace =` to use an explicit source"),
-                )
+                let mut diagnostic = diagnostic.cause(format!("`{name}` has no source"));
+                // The explicit source is the fix most users need, so it comes first.
+                diagnostic.help.insert(
+                    0,
+                    "add `git =` or `marketplace =` to use an explicit source".into(),
+                );
+                RegistryProviderError::Configuration(diagnostic)
             })?
             .short_name(name)
     }

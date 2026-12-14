@@ -40,4 +40,6 @@ mod auth;
 pub(crate) mod client_tests;
 #[cfg(test)]
 mod foundation_tests;
+#[cfg(test)]
+mod proof_tests;
 pub(crate) mod publish;

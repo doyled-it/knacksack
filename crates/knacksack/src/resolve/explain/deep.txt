@@ -1,6 +1,6 @@
 error: no version of your dependencies satisfies the requirements
-  cause: Because `d 1.0.0` depends on `e >=2.0.0, <3.0.0` and `e` has no versions matching `>=2.0.0,
-         <3.0.0`; available: 1.0.0, we can conclude that `d 1.0.0` cannot be used.
+  cause: Because `d 1.0.0` depends on `e >=2.0.0, <3.0.0` and `e` has no versions matching
+         `>=2.0.0, <3.0.0`; available: 1.0.0, we can conclude that `d 1.0.0` cannot be used.
   cause: And because `c 1.0.0` depends on `d`, we can conclude that `c 1.0.0` cannot be used.
   cause: And because `b 1.0.0` depends on `c`, we can conclude that `b 1.0.0` cannot be used.
   cause: And because `a 1.0.0` depends on `b`, we can conclude that `a 1.0.0` cannot be used.

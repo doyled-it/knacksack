@@ -6,6 +6,29 @@ mod tests {
     };
 
     #[test]
+    fn service_error_kinds_each_name_a_next_step() {
+        for kind in [
+            "admin_required",
+            "invalid_credentials",
+            "unknown_package",
+            "unknown_version",
+            "version_already_published",
+            "repo_identity_mismatch",
+            "name_unavailable",
+            "commit_unreachable",
+            "invalid_text",
+            "package_file_too_large",
+        ] {
+            let error = service_error(Some(kind), 403);
+            assert_eq!(error.help.len(), 1, "{kind}");
+            assert!(error.causes.is_empty(), "{kind}");
+        }
+        let unknown = service_error(Some("something_new"), 418);
+        assert_eq!(unknown.causes, ["HTTP 418, error kind something_new"]);
+        assert_eq!(service_error(None, 500).causes, ["HTTP 500"]);
+    }
+
+    #[test]
     fn mutation_responses_do_not_expose_the_credentials_even_when_reflected() {
         let base = "https://registry.example";
         let token = "credential-canary";
@@ -218,12 +241,18 @@ pub(crate) fn owner_request(
     })?;
     let client = RegistryClient::from_process()?;
     client.config().require_trusted_for_write()?;
-    let file = client
-        .package_file(&key)?
-        .ok_or_else(|| failure("registry package was not found").cause(key.to_string()))?;
+    let file = client.package_file(&key)?.ok_or_else(|| {
+        failure("registry package was not found")
+            .cause(key.to_string())
+            .help("check the name with `ks search`")
+    })?;
     let record = &file
         .version(version)
-        .ok_or_else(|| failure("registry version was not found").cause(format!("{key} {version}")))?
+        .ok_or_else(|| {
+            failure("registry version was not found")
+                .cause(format!("{key} {version}"))
+                .help(format!("run `ks info {key}` to list its versions"))
+        })?
         .record;
     let repo = record.source.repo();
     let repo = github_repo(&repo)
@@ -349,7 +378,13 @@ fn submit(
                 .map_err(|_| invalid())?;
             let release = proof.redact(&release.to_string());
             Ok(Outcome {
-                status: Status::new("Held").detail(format!("Release scheduled for {release}")),
+                status: Status::new("Held")
+                    .summary(format!(
+                        "{} {}",
+                        text(request["repo"].as_str().unwrap_or("package")),
+                        text(request["tag"].as_str().unwrap_or(""))
+                    ))
+                    .detail(format!("Release scheduled for {release}")),
                 fields: json!({"action":"held","id":id,"release_at":release}),
             })
         }
@@ -399,7 +434,58 @@ fn service_error(kind: Option<&str>, status: u16) -> Diagnostic {
             "a malware yank cannot be reversed",
             "contact the registry operator",
         ),
-        _ => return failure("the registry refused the request").cause(format!("HTTP {status}")),
+        Some("admin_required") => (
+            "you need admin access to this repository",
+            "authorize with a GitHub account that is an admin of the package's repository",
+        ),
+        Some("invalid_credentials") => (
+            "the registry did not accept the GitHub sign-in",
+            "run the command again and authorize with the registry's GitHub app",
+        ),
+        Some("unknown_package") => (
+            "the registry has no such package",
+            "check the name with `ks search`, or publish the first version with `ks publish`",
+        ),
+        Some("unknown_version") => (
+            "the registry has no such version of this package",
+            "run `ks info <owner/name>` to list its versions",
+        ),
+        Some("version_already_published") => (
+            "this version is already published",
+            "bump the version in ks.toml, run `ks release`, and publish again",
+        ),
+        Some(
+            "repo_identity_mismatch"
+            | "package_identity_mismatch"
+            | "publisher_repo_mismatch"
+            | "oidc_publish_mismatch",
+        ) => (
+            "this repository does not match the package's recorded owner",
+            "a repository transfer needs an operator; see the registry transfer policy",
+        ),
+        Some("name_unavailable") => (
+            "the package name is not available",
+            "choose a different package name in ks.toml",
+        ),
+        Some("commit_unreachable") => (
+            "the registry could not read the tagged commit",
+            "push the tag to origin and publish again",
+        ),
+        Some("invalid_text" | "invalid_description") => (
+            "the package text was refused",
+            "remove control characters and keep the description under 500 characters",
+        ),
+        Some("package_file_too_large" | "tarball_size") => (
+            "the package is too large for the registry",
+            "remove files from the package folder and publish again",
+        ),
+        other => {
+            let cause = match other {
+                Some(kind) => format!("HTTP {status}, error kind {kind}"),
+                None => format!("HTTP {status}"),
+            };
+            return failure("the registry refused the request").cause(cause);
+        }
     };
     failure(headline).help(help)
 }
