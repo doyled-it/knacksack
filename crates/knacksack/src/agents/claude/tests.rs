@@ -105,6 +105,7 @@ fn cleanup_preserves_a_file_created_by_someone_else_while_install_was_pending() 
     fs::create_dir_all(owner_path.parent().unwrap()).unwrap();
     let mut owner = Owner::new(Agent::Claude, &scope);
     owner.pending = Some(Pending {
+        claude_settings: Vec::new(),
         generation: 1,
         external,
     });
@@ -351,6 +352,7 @@ fn interrupted_apply_followed_by_upgrade_skips_the_pending_generation() {
     let target = files::target(&f.env, &scope, 2, &owner.packages).unwrap();
     let edits = files::prepare(&f.env, &scope, Some(&owner), &owner.external, &target).unwrap();
     owner.pending = Some(Pending {
+        claude_settings: Vec::new(),
         generation: 2,
         external: edits.iter().flat_map(|edit| edit.entries.clone()).collect(),
     });
@@ -602,6 +604,7 @@ fn partial_settings_swap_is_recovered_on_uninstall_using_only_the_marker() {
         }
     }
     owner.pending = Some(Pending {
+        claude_settings: Vec::new(),
         generation: 2,
         external: pending_entries,
     });
@@ -956,4 +959,218 @@ mod real {
             START_PROJECT.as_bytes()
         );
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn approved_hooks_survive_excluding_a_skill_with_an_executable() {
+    use std::os::unix::fs::PermissionsExt;
+    let f = Fixture::new();
+    let scope = ScopeId::global();
+    let mut desired = f.hook_desired();
+    let package = &mut desired.packages[0];
+    let skill = package.tree.join("skills/extra");
+    fs::create_dir_all(&skill).unwrap();
+    fs::write(
+        skill.join("SKILL.md"),
+        "---\nname: extra\ndescription: Extra skill\n---\n",
+    )
+    .unwrap();
+    let executable = skill.join("run.sh");
+    fs::write(&executable, "#!/bin/sh\nexit 0\n").unwrap();
+    fs::set_permissions(&executable, fs::Permissions::from_mode(0o755)).unwrap();
+    let entries = entries_from_dir(&package.tree).unwrap();
+    package.checksum = checksum(Domain::Tree, &entries).unwrap();
+    package.approvals[0].digest =
+        knacksack_index::executable::executable_parts_digest(&entries).unwrap();
+    package.without = vec!["skills/extra".into()];
+    desired.packages.extend(f.desired("1.0.0").packages);
+    let desired = Desired::new(desired.packages).unwrap();
+    f.confirm(&desired);
+    let applied = f.sync(&scope, &desired).unwrap();
+    assert_eq!(applied.outcomes.len(), 2);
+    assert!(
+        applied
+            .outcomes
+            .iter()
+            .all(|outcome| outcome.result.is_ok())
+    );
+    let plugin = f.marketplace(&scope, 1).join("plugins/hook-demo");
+    assert!(plugin.join("hooks/hooks.json").is_file());
+    assert!(!plugin.join("skills/extra").exists());
+}
+
+#[test]
+fn pending_enablement_does_not_claim_a_conflicting_user_key() {
+    let f = Fixture::new();
+    let scope = f.scope();
+    let desired = f.desired("1.0.0");
+    let package = crate::agents::marker::OwnedPackage::from_desired(
+        &scope,
+        &desired.packages[0],
+        crate::agents::marker::KS_VERSION,
+    )
+    .unwrap();
+    let mut owner = Owner::new(Agent::Claude, &scope);
+    owner.pending = Some(Pending {
+        claude_settings: Vec::new(),
+        generation: 1,
+        external: files::target(&f.env, &scope, 1, &[package]).unwrap(),
+    });
+    let marker = state::owner_path(&f.env.state_dir, Agent::Claude, &scope);
+    fs::create_dir_all(marker.parent().unwrap()).unwrap();
+    owner.write(&marker).unwrap();
+    let file = scope.root().unwrap().join(".claude/settings.local.json");
+    let text = format!(
+        r#"{{"enabledPlugins":{{"{}":false}}}}"#,
+        scope.plugin_key("demo").unwrap()
+    );
+    fs::write(&file, &text).unwrap();
+    assert!(matches!(
+        f.sync(&scope, &desired),
+        Err(AdapterError::Foreign { .. })
+    ));
+    let result = f.sync(&scope, &Desired::new(vec![]).unwrap());
+    assert!(result.is_ok() || matches!(result, Err(AdapterError::Foreign { .. })));
+    assert_eq!(fs::read_to_string(file).unwrap(), text);
+}
+
+#[test]
+fn absent_project_settings_and_created_directory_are_removed_on_uninstall() {
+    for (existing_dir, unrelated_file) in [(false, false), (true, false), (false, true)] {
+        let f = Fixture::new();
+        let root = f.scratch.path().join("new-project");
+        fs::create_dir(&root).unwrap();
+        let scope = ScopeId::project(&root).unwrap();
+        let dir = scope.root().unwrap().join(".claude");
+        if existing_dir {
+            fs::create_dir(&dir).unwrap();
+        }
+        f.sync(&scope, &f.desired("1.0.0")).unwrap();
+        assert!(dir.join("settings.local.json").is_file());
+        if unrelated_file {
+            fs::write(dir.join("user.txt"), "preserve").unwrap();
+        }
+        f.sync(&scope, &Desired::new(vec![]).unwrap()).unwrap();
+        assert!(!dir.join("settings.local.json").exists());
+        assert_eq!(dir.exists(), existing_dir || unrelated_file);
+    }
+}
+
+#[test]
+fn changed_owned_marketplace_and_non_boolean_enablement_are_refused() {
+    for (section, value) in [
+        (
+            "extraKnownMarketplaces",
+            serde_json::json!({"source": "changed"}),
+        ),
+        ("enabledPlugins", serde_json::json!("changed")),
+    ] {
+        let f = Fixture::new();
+        let scope = ScopeId::global();
+        f.sync(&scope, &f.desired("1.0.0")).unwrap();
+        let path = files::user_settings(&f.env);
+        let mut settings: serde_json::Value =
+            serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        let key = if section == "enabledPlugins" {
+            scope.plugin_key("demo").unwrap()
+        } else {
+            scope.marketplace_name()
+        };
+        settings[section][key] = value;
+        let text = settings.to_string();
+        fs::write(&path, &text).unwrap();
+        assert!(matches!(
+            f.sync(&scope, &Desired::new(vec![]).unwrap()),
+            Err(AdapterError::OwnedValueChanged { .. })
+        ));
+        assert_eq!(fs::read_to_string(path).unwrap(), text);
+    }
+}
+
+#[test]
+fn uninstall_plan_describes_all_generation_cleanup() {
+    let f = Fixture::new();
+    let scope = ScopeId::global();
+    f.sync(&scope, &f.desired("1.0.0")).unwrap();
+    f.sync(&scope, &f.desired("2.0.0")).unwrap();
+    let owned = ClaudeAdapter.owned(&f.env, &scope).unwrap();
+    let empty = Desired::new(vec![]).unwrap();
+    let plan = ClaudeAdapter
+        .plan(
+            &scope,
+            &empty,
+            &owned,
+            &Detection::classify(Agent::Claude, "2.1.347"),
+        )
+        .unwrap();
+    assert!(
+        plan.steps
+            .iter()
+            .any(|step| step.describe().contains("all marketplace generations"))
+    );
+}
+
+#[test]
+fn inspect_and_apply_find_stray_staging_without_a_marker() {
+    let f = Fixture::new();
+    let scope = ScopeId::global();
+    let dir = state::scope_dir(&f.env.state_dir, Agent::Claude, &scope);
+    let stage = dir.join(".marketplace-19.stage");
+    fs::create_dir_all(&stage).unwrap();
+    let unrelated = dir.join(".marketplace-unowned.stage");
+    fs::create_dir(&unrelated).unwrap();
+    let empty = Desired::new(vec![]).unwrap();
+    assert!(matches!(
+        ClaudeAdapter.current(&f.env, &scope, &empty),
+        Ok(Current::No(_))
+    ));
+    assert!(
+        ClaudeAdapter
+            .inspect(&f.env, &scope)
+            .unwrap()
+            .drift
+            .iter()
+            .any(|finding| finding.contains(".marketplace-19.stage"))
+    );
+    f.sync(&scope, &empty).unwrap();
+    assert!(!stage.exists());
+    assert!(unrelated.is_dir());
+}
+
+#[test]
+fn a_first_pending_apply_can_recover_after_the_config_directory_changes() {
+    let mut f = Fixture::new();
+    let scope = ScopeId::global();
+    let desired = f.desired("1.0.0");
+    let package = crate::agents::marker::OwnedPackage::from_desired(
+        &scope,
+        &desired.packages[0],
+        crate::agents::marker::KS_VERSION,
+    )
+    .unwrap();
+    let root = f.scratch.path().canonicalize().unwrap();
+    f.env.claude_config_dir = Some(root.join("first-config"));
+    let path = files::user_settings(&f.env);
+    fs::create_dir(path.parent().unwrap()).unwrap();
+    fs::write(&path, START_USER).unwrap();
+    let target = files::target(&f.env, &scope, 1, &[package]).unwrap();
+    let edits = files::prepare(&f.env, &scope, None, &[], &target).unwrap();
+    // Block only the rename, after the write-ahead marker has reached disk.
+    fs::create_dir_all(f.marketplace(&scope, 1)).unwrap();
+    assert!(matches!(
+        f.sync(&scope, &desired),
+        Err(AdapterError::Conflict { .. })
+    ));
+    let owner = ClaudeAdapter.owned(&f.env, &scope).unwrap().unwrap();
+    assert!(owner.claude_settings.is_none());
+    assert_eq!(
+        owner.pending.unwrap().claude_settings.as_slice(),
+        std::slice::from_ref(&path)
+    );
+    edits[0].write().unwrap();
+    f.env.claude_config_dir = Some(root.join("second-config"));
+    f.sync(&scope, &desired).unwrap();
+    assert_eq!(fs::read_to_string(path).unwrap(), START_USER);
+    assert!(files::user_settings(&f.env).is_file());
 }
