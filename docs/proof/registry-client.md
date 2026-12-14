@@ -15,7 +15,7 @@ folder. No real credential, token or secret key appears. The sample registry hol
 (a second owner of the short name `example`, created two days before the snapshot),
 `team/risky` (1.0.0 yanked as malware, with a hook), `team/legacy` (delisted) and `other/fresh`
 (created two days before the snapshot, with a hook that declares broad access), and
-`team/undeclared` (a server whose files have no declared table, so it is flagged) and
+`team/undeclared` (a server whose files have no declared table, so it is flagged, with the content digest flag the service records; `ks info` shows that flag only with `-v`) and
 `team/tampered` (a table that does not match its digest). Hooks and MCP servers carry
 declared powers tables whose digests are real.
 
@@ -254,6 +254,20 @@ team/undeclared
     Flag: undeclared mcp: .mcp.json
 [exit 0]
 
+$ ks info -v team/undeclared
+team/undeclared
+  Latest version: 1.0.0
+  Source: git+https://github.com/team/repo
+  Commit: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+  Created: 2026-09-01T00:00:00Z
+  Owner ID: 81
+  Repository ID: 82
+  1.0.0
+    Ships a server without declaring its powers
+    Flag: undeclared content: sha256:5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c
+    Flag: undeclared mcp: .mcp.json
+[exit 0]
+
 $ ks info team/tampered
 error: could not read the registry
   cause: v1/p/team/tampered.jsonl: line 2: declared powers of hook
@@ -395,4 +409,5 @@ error: locked version 1.0.0 of github.com/team/repo is flagged as malware
 - Not changed: a package that ships hook or MCP files but declares no `[hooks.*]` or
   `[mcp.*]` table has no executable record, so `ks info` shows nothing for it. The
   service flags it as `undeclared hooks: <files>` or `undeclared mcp: <files>`, and
-  `ks info` prints that flag.
+  `ks info` prints that flag. The service also records an `undeclared content` digest
+  flag, which `ks info` hides unless `-v` is given; `--json` keeps it.
