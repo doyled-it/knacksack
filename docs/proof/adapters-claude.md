@@ -2,7 +2,7 @@
 
 <!-- diataxis: reference -->
 
-Tested Claude Code 2.1.347 on macOS on December 14, 2026. The earlier [agent proof](agent-assumptions.md) used 2.1.345 and started a session to observe plugin loading. This probe measured the command-line inventory without starting a session.
+Tested Claude Code 2.1.347 on macOS on December 14, 2026. The earlier [agent proof](agent-assumptions.md) used 2.1.345. This probe tests the command-line inventory and what a new session loads from the same settings.
 
 ## Commands and fixtures
 
@@ -91,6 +91,32 @@ In a directory with no project settings, strict JSON with an unrelated `env` ent
 | A document with a comment and trailing commas | false | 0.61 s |
 | A document with an invalid token | false | 1.43 s |
 
+## Session startup
+
+Each settings variant started in a fresh home with the original proof fixture, which includes a skill, SessionStart hook, and local stdio MCP server. The project and unrelated-directory starts reused the local variant's home. The generation swap reused its own home. These commands ran without signing in.
+
+```sh
+env -i HOME=<scratch> PATH=<claude-bin-dir>:<python-bin-dir>:/usr/bin:/bin \
+  claude -p hello --output-format stream-json --verbose --include-hook-events </dev/null
+```
+
+All sessions emitted an init event before returning exit 1 with `Not logged in`. The skill column is the exact ID `proofkit:proof-skill`. A connected MCP row reported `plugin:proofkit:proof-mcp` with tool `mcp__plugin_proofkit_proof-mcp__ping`. The hook version comes from the fixture's log, separately from the init event.
+
+| Settings and working directory | Init plugin `proofkit@ks-proof` | Skill | Hook event and reported script version | MCP | Wall time |
+| --- | --- | --- | --- | --- | ---: |
+| User marketplace and project `settings.local.json`, inside project | 1.0.0 | Present | SessionStart success, 1.0.0 | Connected | 2.97 s |
+| Same settings, unrelated directory | Absent | Absent | None | Absent | 1.14 s |
+| User marketplace and project `settings.json`, inside project | 1.0.0 | Present | SessionStart success, 1.0.0 | Connected | 4.04 s |
+| Both keys in user settings | 1.0.0 | Present | SessionStart success, 1.0.0 | Connected | 2.81 s |
+| Generation 1 before swap | 1.0.0 | Present | SessionStart success, 1.0.0 | Connected | 2.23 s |
+| Generation 2 after a settings-only swap | 1.1.0 | Present | SessionStart success, 1.0.0 | Connected | 3.00 s |
+| Generation 2, next session | 1.1.0 | Present | SessionStart success, 1.1.0 | Connected | 2.48 s |
+| Generation 2, with generation 1 moved aside | 1.1.0 | Present | SessionStart success, 1.1.0 | Connected | 1.69 s |
+| Generation 2 in a fresh home | 1.1.0 | Present | SessionStart success, 1.1.0 | Connected | 1.52 s |
+| Both keys in user settings with a line comment and a trailing comma | Absent | Absent | None | Absent | 1.58 s |
+
+Immediately after the swap, the init event's proofkit path and the marketplace registry referred to generation 2. The installed-plugin inventory still recorded version 1.0.0, and the SessionStart hook log reported 1.0.0 for that first session. The following session ran the 1.1.0 hook. The session-start probe runs installed hooks, so it is only used for ignored integration tests under a scratch home.
+
 ## Isolation
 
-The scratch home was printed and a new stamp created before every invocation. The post-run newer-than-stamp scans excluded `~/Library/Caches`, `~/.claude`, and `~/.codex`. The first full scan did not finish and was interrupted. Subsequent scans had a four-second budget and printed no hits, so this is a bounded audit. No login or model call was attempted.
+The scratch home was printed and a new stamp created before every invocation. The post-run newer-than-stamp scans excluded `~/Library/Caches`, `~/.claude`, and `~/.codex`. The first full scan did not finish and was interrupted. Subsequent scans had a three- or four-second budget and printed no hits, so this is a bounded audit. No sign-in command ran, and no model response was obtained.
