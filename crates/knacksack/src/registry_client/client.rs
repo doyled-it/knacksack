@@ -13,7 +13,7 @@ use sha2::{Digest, Sha256};
 
 use crate::{
     ExitCode,
-    agents::state::{StateEnv, state_dir as agent_state_dir},
+    agents::state::StateEnv,
     names::validate_package_name,
     output::diagnostic::Diagnostic,
     registry::{Meta, PackageFile, PackageKey, RegistryError, ShortNameHint, Snapshot, Timestamp},
@@ -25,7 +25,8 @@ use crate::{
 use super::{
     GetRequest, RegistryConfig, Response, Transport, UreqTransport,
     state::{
-        IdentityPin, LockedState, cache_folder, create_private_dir, state_folder, write_atomic,
+        IdentityPin, LockedState, cache_folder, create_private_dir, state_folder, state_root,
+        write_atomic,
     },
     verify,
 };
@@ -115,10 +116,7 @@ impl RegistryClient<UreqTransport> {
             .map_err(|error| ClientError::invalid(error.to_string()))?;
         // Serial floors and identity pins live in the state folder, which a cache
         // clean never removes. Only transfer hints live in the cache folder.
-        let state = state_folder(
-            config.url(),
-            &agent_state_dir(&StateEnv::from_process()).map_err(Diagnostic::from)?,
-        );
+        let state = state_folder(config.url(), &state_root(&StateEnv::from_process())?);
         let cache = cache_folder(
             config.url(),
             &cache_dir(&StoreEnv::from_process()).map_err(Diagnostic::from)?,

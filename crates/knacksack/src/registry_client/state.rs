@@ -10,7 +10,12 @@ use std::{
 use serde::{Deserialize, Serialize, Serializer};
 use sha2::{Digest, Sha256};
 
-use crate::registry::Timestamp;
+use crate::{
+    ExitCode,
+    agents::state::{StateEnv, state_dir},
+    output::diagnostic::Diagnostic,
+    registry::Timestamp,
+};
 
 #[derive(Default, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -34,6 +39,19 @@ impl State {
         self.generated_at_high_water
             .map_or(local, |high_water| local.max(high_water))
     }
+}
+
+/// The folder that holds every registry's state, or an error that names the
+/// registry client's own need for it rather than agent settings.
+pub fn state_root(env: &StateEnv) -> Result<PathBuf, Diagnostic> {
+    state_dir(env).map_err(|error| {
+        Diagnostic::new(
+            "cannot access the knacksack state folder",
+            ExitCode::Failure,
+        )
+        .cause(error.to_string())
+        .help("set KNACKSACK_STATE_DIR to an absolute path")
+    })
 }
 
 fn registry_folder(url: &str, root: &Path) -> PathBuf {
@@ -175,4 +193,32 @@ pub(super) fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
     #[cfg(unix)]
     File::open(parent)?.sync_all()?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_missing_state_folder_is_reported_as_the_knacksack_state_folder() {
+        let error = state_root(&StateEnv {
+            is_windows: true,
+            ..StateEnv::default()
+        })
+        .unwrap_err();
+        assert_eq!(error.headline, "cannot access the knacksack state folder");
+        assert!(
+            error.causes[0].contains("LOCALAPPDATA"),
+            "{:?}",
+            error.causes
+        );
+        assert!(error.help[0].contains("KNACKSACK_STATE_DIR"));
+        let dir = tempfile::tempdir().unwrap();
+        let root = state_root(&StateEnv {
+            knacksack_state_dir: Some(dir.path().into()),
+            ..StateEnv::default()
+        })
+        .unwrap();
+        assert_eq!(root, dir.path());
+    }
 }

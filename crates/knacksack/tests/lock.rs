@@ -54,6 +54,7 @@ impl Project {
             .env("USERPROFILE", &self.home)
             .env("KNACKSACK_CONFIG_DIR", self.root.join("global"))
             .env("KNACKSACK_CACHE_DIR", self.root.join("cache"))
+            .env("KNACKSACK_STATE_DIR", self.root.join("state"))
             .env("COLUMNS", "100")
             .env("GIT_CONFIG_NOSYSTEM", "1")
             .current_dir(&self.root)
@@ -379,6 +380,8 @@ fn configured_registry_is_used_only_when_the_lock_needs_resolution() {
         .assert()
         .code(1)
         .stderr(contains("could not fetch registry file v1/keys.json"));
+    // Serial floors live in the scratch state folder, on every platform.
+    assert!(project.root.join("state").join("registry").is_dir());
     let locked = concat!(
         "version = 1\n[[package]]\n",
         "name = 'alpha'\nversion = '1.0.0'\n",

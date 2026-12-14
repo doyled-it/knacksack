@@ -45,6 +45,10 @@ impl Repo {
                 "XDG_CONFIG_HOME",
                 self.scratch.path().as_os_str().to_owned(),
             ),
+            (
+                "KNACKSACK_STATE_DIR",
+                self.scratch.path().join("state").into_os_string(),
+            ),
             ("GIT_CONFIG_NOSYSTEM", "1".into()),
             ("GIT_AUTHOR_NAME", "Example Author".into()),
             ("GIT_AUTHOR_EMAIL", "author@example.org".into()),
