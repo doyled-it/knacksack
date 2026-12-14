@@ -26,6 +26,7 @@ use std::{
     thread,
 };
 
+use knacksack_index::powers::PowerTable;
 use serde_json::{Value, json};
 
 use super::{
@@ -44,18 +45,32 @@ fn identity(owner: &str, name: &str, ids: (u64, u64), created: &str) -> String {
         .to_string()
 }
 
-fn publish(owner: &str, version: &str, description: &str, flagged: &[&str], hook: bool) -> String {
+/// One hook or MCP server whose declared powers hash to the recorded digest.
+fn part(kind: &str, id: &str, powers: [&[&str]; 5]) -> Value {
+    let owned = |list: &[&str]| list.iter().map(|v| v.to_string()).collect::<Vec<_>>();
+    let declared = PowerTable::canonical(
+        &owned(powers[0]),
+        &owned(powers[1]),
+        &owned(powers[2]),
+        &owned(powers[3]),
+        &owned(powers[4]),
+    );
+    json!({"kind":kind,"id":id,
+        "digest":"sha256:1111111111111111111111111111111111111111111111111111111111111111",
+        "powers":declared.digest(),"declared":declared})
+}
+
+fn publish(
+    owner: &str,
+    version: &str,
+    description: &str,
+    flagged: &[&str],
+    executables: Vec<Value>,
+) -> String {
     let published = if owner == "other" {
         "2026-12-09T01:00:00Z"
     } else {
         "2026-11-01T00:00:00Z"
-    };
-    let executables = if hook {
-        json!([{"kind":"hook","id":"hooks/hooks.json:pre_tool_use:0:0",
-            "digest":"sha256:1111111111111111111111111111111111111111111111111111111111111111",
-            "powers":"sha256:2222222222222222222222222222222222222222222222222222222222222222"}])
-    } else {
-        json!([])
     };
     json!({"v":1,"type":"publish","version":version,
         "source":format!("git+https://github.com/{owner}/repo"),
@@ -98,9 +113,38 @@ fn sample_registry() -> BTreeMap<String, Vec<u8>> {
             "example",
             vec![
                 identity("team", "example", (11, 22), "2026-10-01T00:00:00Z"),
-                publish("team", "1.0.0", "Example skill pack", &[], false),
-                publish("team", "1.1.0", "Example skill pack", &[], false),
-                publish("team", "1.2.0", "Example skill pack", &[], true),
+                publish("team", "1.0.0", "Example skill pack", &[], vec![]),
+                publish("team", "1.1.0", "Example skill pack", &[], vec![]),
+                publish(
+                    "team",
+                    "1.2.0",
+                    "Example skill pack",
+                    &[],
+                    vec![
+                        part(
+                            "hook",
+                            "hooks/hooks.json:pre_tool_use:0:0",
+                            [
+                                &["~/.config/example"],
+                                &[],
+                                &["api.example.com"],
+                                &[],
+                                &["git"],
+                            ],
+                        ),
+                        part(
+                            "mcp",
+                            "notes",
+                            [
+                                &["~/Documents/notes"],
+                                &["~/Documents/notes"],
+                                &[],
+                                &["HOME"],
+                                &[],
+                            ],
+                        ),
+                    ],
+                ),
                 yank("1.1.0", "yank", "broken release"),
             ],
         ),
@@ -109,7 +153,7 @@ fn sample_registry() -> BTreeMap<String, Vec<u8>> {
             "example",
             vec![
                 identity("other", "example", (31, 32), "2026-12-09T00:00:00Z"),
-                publish("other", "1.0.0", "Another example", &[], false),
+                publish("other", "1.0.0", "Another example", &[], vec![]),
             ],
         ),
         file(
@@ -117,15 +161,53 @@ fn sample_registry() -> BTreeMap<String, Vec<u8>> {
             "risky",
             vec![
                 identity("team", "risky", (41, 42), "2026-09-01T00:00:00Z"),
-                publish("team", "0.9.0", "Risky tools", &[], false),
+                publish("team", "0.9.0", "Risky tools", &[], vec![]),
                 publish(
                     "team",
                     "1.0.0",
                     "Risky tools",
                     &["hook runs a network command"],
-                    true,
+                    vec![part(
+                        "hook",
+                        "hooks/hooks.json:pre_tool_use:0:0",
+                        [&[], &[], &["api.risky.example"], &[], &["curl"]],
+                    )],
                 ),
                 yank("1.0.0", "malware", "contains a credential stealer"),
+            ],
+        ),
+        file(
+            "team",
+            "undeclared",
+            vec![
+                identity("team", "undeclared", (81, 82), "2026-09-01T00:00:00Z"),
+                publish(
+                    "team",
+                    "1.0.0",
+                    "Ships a server without declaring its powers",
+                    &["undeclared mcp: .mcp.json"],
+                    vec![],
+                ),
+            ],
+        ),
+        file(
+            "team",
+            "tampered",
+            vec![
+                identity("team", "tampered", (71, 72), "2026-09-01T00:00:00Z"),
+                // The table was changed after the digest was computed.
+                publish(
+                    "team",
+                    "1.0.0",
+                    "Tampered table",
+                    &[],
+                    vec![part(
+                        "hook",
+                        "hooks/hooks.json:pre_tool_use:0:0",
+                        [&[], &[], &["api.example.com"], &[], &["git"]],
+                    )],
+                )
+                .replace("api.example.com", "evil.example.com"),
             ],
         ),
         file(
@@ -133,7 +215,7 @@ fn sample_registry() -> BTreeMap<String, Vec<u8>> {
             "legacy",
             vec![
                 identity("team", "legacy", (51, 52), "2026-08-01T00:00:00Z"),
-                publish("team", "1.0.0", "Old tools", &[], false),
+                publish("team", "1.0.0", "Old tools", &[], vec![]),
                 json!({"v":1,"at":"2026-11-25T00:00:00Z","type":"delist","reason":"archived"})
                     .to_string(),
             ],
@@ -143,12 +225,29 @@ fn sample_registry() -> BTreeMap<String, Vec<u8>> {
             "fresh",
             vec![
                 identity("other", "fresh", (61, 62), "2026-12-09T00:00:00Z"),
-                publish("other", "1.0.0", "A new package", &[], false),
+                publish(
+                    "other",
+                    "1.0.0",
+                    "A new package",
+                    &["network: hooks/run.sh:3"],
+                    vec![part(
+                        "hook",
+                        "hooks/hooks.json:session_start:0:0",
+                        [
+                            &["~"],
+                            &["/tmp"],
+                            &["*"],
+                            &["HOME", "PATH"],
+                            &["curl", "sh"],
+                        ],
+                    )],
+                ),
             ],
         ),
         hint("example", &[("team", "example"), ("other", "example")]),
         hint("risky", &[("team", "risky")]),
         hint("legacy", &[("team", "legacy")]),
+        hint("tampered", &[("team", "tampered")]),
         hint("fresh", &[("other", "fresh")]),
     ];
     signed_files(sparse)
@@ -302,6 +401,9 @@ fn registry_client_transcript() {
     ks(&["info", "team/risky"]);
     ks(&["info", "example"]);
     ks(&["info", "-v", "team/example"]);
+    ks(&["info", "fresh"]);
+    ks(&["info", "team/undeclared"]);
+    ks(&["info", "team/tampered"]);
 
     section("Yank and unyank");
     reply(200, json!({"status":"ok"}));

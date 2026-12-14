@@ -91,7 +91,10 @@ impl From<ClientError> for Diagnostic {
                     .help(crate::resolve::registry::UNREACHABLE_HELP)
             }
             error => Diagnostic::new("could not read the registry", ExitCode::Failure)
-                .cause(error.to_string()),
+                .cause(error.to_string())
+                .help(
+                    "retry in a few minutes, and report it to the registry operator if it persists",
+                ),
         }
     }
 }
