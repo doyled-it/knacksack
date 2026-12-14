@@ -14,7 +14,8 @@ mod lock;
 mod marketplace;
 mod new;
 mod registry_read;
-mod release;
+mod registry_write;
+pub(crate) mod release;
 mod self_update;
 mod version;
 
@@ -59,7 +60,31 @@ pub(crate) fn dispatch(command: Command, globals: &Globals) -> ExitCode {
             return version::run(globals, change, plugin.as_deref(), dry_run);
         }
         Command::Release(options) => return release::run(globals, options),
-        Command::Publish => "publish",
+        Command::Publish { tag, dry_run } => {
+            return registry_write::publish(globals, tag.as_deref(), dry_run);
+        }
+        Command::Yank {
+            pkg,
+            version,
+            reason,
+        } => {
+            return registry_write::owner_action(
+                globals,
+                &pkg,
+                &version,
+                reason.as_deref(),
+                crate::registry_client::publish::Action::Yank,
+            );
+        }
+        Command::Unyank { pkg, version } => {
+            return registry_write::owner_action(
+                globals,
+                &pkg,
+                &version,
+                None,
+                crate::registry_client::publish::Action::Unyank,
+            );
+        }
         Command::Marketplace(MarketplaceCommand::Build { check }) => {
             return marketplace::run(globals, check);
         }

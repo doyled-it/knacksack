@@ -17,7 +17,7 @@ use crate::{
 use git::Git;
 use host::Hosting;
 
-mod git;
+pub(crate) mod git;
 mod host;
 
 pub(super) fn run(globals: &Globals, options: ReleaseOptions) -> ExitCode {
@@ -222,7 +222,7 @@ fn ensure_check(root: &Path) -> Result<(), Diagnostic> {
     Err(diagnostic)
 }
 
-fn tag_name(selected: &Selection, git_root: &Path) -> Result<String, Diagnostic> {
+pub(crate) fn tag_name(selected: &Selection, git_root: &Path) -> Result<String, Diagnostic> {
     let resolve = |path: &Path| {
         path.canonicalize().map_err(|error| {
             failure("cannot resolve the package location")

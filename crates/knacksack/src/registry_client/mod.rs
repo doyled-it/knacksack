@@ -35,7 +35,9 @@ pub mod test_support {
     }
 }
 
+mod auth;
 #[cfg(test)]
 pub(crate) mod client_tests;
 #[cfg(test)]
 mod foundation_tests;
+pub(crate) mod publish;

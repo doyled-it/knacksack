@@ -188,6 +188,7 @@ fn redirects_drop_get_credentials_and_post_redirects_are_refused() {
     let mut get = GetRequest::new(&url, 8, deadline);
     get.authorization = Some("Bearer private");
     get.github_token = Some("private");
+    get.credential_origin = Some(&base);
     get.if_none_match = Some("\"private\"");
     transport.get(get).unwrap();
     let error = transport
@@ -223,4 +224,30 @@ fn redirect_to_a_different_host_and_direct_cross_host_requests_fail() {
             .contains("host")
     );
     worker.join().unwrap();
+}
+#[test]
+fn requests_refuse_credentials_scoped_to_another_origin() {
+    let origin = "http://127.0.0.1:1";
+    let transport = UreqTransport::new(origin).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(3);
+    let mut get = GetRequest::new(origin, 8, deadline);
+    get.authorization = Some("Bearer private");
+    get.credential_origin = Some("https://wrong.example");
+    assert!(
+        transport
+            .get(get)
+            .unwrap_err()
+            .to_string()
+            .contains("restricted")
+    );
+    let mut post = PostRequest::new(origin, b"{}", 8, deadline);
+    post.github_token = Some("private");
+    post.credential_origin = Some("https://wrong.example");
+    assert!(
+        transport
+            .post(post)
+            .unwrap_err()
+            .to_string()
+            .contains("restricted")
+    );
 }

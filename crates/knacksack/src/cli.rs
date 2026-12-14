@@ -101,7 +101,9 @@ pub(crate) fn grouped_help(command: clap::Command, styles: Styles, width: usize)
 
 fn help_section(name: &str) -> &'static str {
     match name {
-        "new" | "check" | "version" | "release" | "publish" | "marketplace" => "Author",
+        "new" | "check" | "version" | "release" | "publish" | "yank" | "unyank" | "marketplace" => {
+            "Author"
+        }
         "self" | "cache" | "completions" => "Housekeeping",
         _ => "Install",
     }
@@ -135,9 +137,9 @@ pub(crate) enum Command {
     Why { pkg: String },
     /// List installed packages
     List,
-    /// Search configured sources for packages
+    /// Search the registry by package name
     Search { query: String },
-    /// Show details about a package
+    /// Show verified registry package details
     Info { pkg: String },
     /// Report duplicates, stale marketplaces and unmanaged installs
     Doctor,
@@ -177,8 +179,30 @@ pub(crate) enum Command {
     },
     /// Create a release for the current package version
     Release(ReleaseOptions),
-    /// Publish the package to its configured source
-    Publish,
+    /// Publish a tagged package to the registry
+    Publish {
+        /// Select an existing local tag for this package version
+        #[arg(long)]
+        tag: Option<String>,
+        /// Print the request without contacting the registry
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Yank a published registry version
+    Yank {
+        pkg: String,
+        #[arg(id = "package_version", value_name = "VERSION")]
+        version: semver::Version,
+        /// Explain why the version is being yanked
+        #[arg(long)]
+        reason: Option<String>,
+    },
+    /// Restore a version after an ordinary yank
+    Unyank {
+        pkg: String,
+        #[arg(id = "package_version", value_name = "VERSION")]
+        version: semver::Version,
+    },
     /// Manage a marketplace
     #[command(subcommand)]
     Marketplace(MarketplaceCommand),

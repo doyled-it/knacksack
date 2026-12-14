@@ -47,7 +47,6 @@ fn every_command_reaches_its_stub_in_both_binaries() {
         (&["list"], "list"),
         (&["doctor"], "doctor"),
         (&["adopt"], "adopt"),
-        (&["publish"], "publish"),
         (&["cache", "clean"], "cache clean"),
         (&["completions", "bash"], "completions"),
     ];
@@ -63,6 +62,9 @@ fn every_command_reaches_its_stub_in_both_binaries() {
             "check",
             "version",
             "release",
+            "publish",
+            "yank",
+            "unyank",
             "search",
             "info",
             "self update",
@@ -114,7 +116,14 @@ fn self_update_help_describes_check_in_both_binaries() {
 
 #[test]
 fn help_and_version_are_available_at_each_command_level() {
-    for path in [&[][..], &["add"], &["lock"], &["marketplace", "build"]] {
+    for path in [
+        &[][..],
+        &["add"],
+        &["lock"],
+        &["marketplace", "build"],
+        &["yank"],
+        &["unyank"],
+    ] {
         for mut binary in binaries() {
             binary
                 .args(path)

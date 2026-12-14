@@ -29,6 +29,8 @@ pub struct GetRequest<'a> {
     pub if_none_match: Option<&'a str>,
     pub authorization: Option<&'a str>,
     pub github_token: Option<&'a str>,
+    pub credential_origin: Option<&'a str>,
+    pub follow_redirects: bool,
     pub max_bytes: usize,
     pub timeout: Duration,
     pub deadline: Instant,
@@ -41,6 +43,8 @@ impl<'a> GetRequest<'a> {
             if_none_match: None,
             authorization: None,
             github_token: None,
+            credential_origin: None,
+            follow_redirects: true,
             max_bytes,
             timeout: REQUEST_TIMEOUT,
             deadline,
@@ -53,6 +57,8 @@ pub struct PostRequest<'a> {
     pub body: &'a [u8],
     pub authorization: Option<&'a str>,
     pub github_token: Option<&'a str>,
+    pub credential_origin: Option<&'a str>,
+    pub content_type: &'static str,
     pub max_bytes: usize,
     pub timeout: Duration,
     pub deadline: Instant,
@@ -65,6 +71,8 @@ impl<'a> PostRequest<'a> {
             body,
             authorization: None,
             github_token: None,
+            credential_origin: None,
+            content_type: "application/json",
             max_bytes,
             timeout: REQUEST_TIMEOUT,
             deadline,
@@ -162,6 +170,7 @@ impl UreqTransport {
 impl Transport for UreqTransport {
     fn get(&self, req: GetRequest<'_>) -> Result<Response, TransportError> {
         let mut target = self.initial_target(req.url)?;
+        target.check_credentials(req.authorization, req.github_token, req.credential_origin)?;
         let deadline = request_deadline(req.timeout, req.deadline);
         for hop in 0..=MAX_REDIRECTS {
             let url = target.url();
@@ -193,6 +202,11 @@ impl Transport for UreqTransport {
                 .map_err(request_error)?;
             check_encoding(response.headers())?;
             if matches!(response.status().as_u16(), 301 | 302 | 303 | 307 | 308) {
+                if !req.follow_redirects {
+                    return Err(TransportError::new(
+                        "this request does not follow redirects",
+                    ));
+                }
                 if hop == MAX_REDIRECTS {
                     return Err(TransportError::new(
                         "the registry exceeded the limit of 3 redirects",
@@ -217,12 +231,13 @@ impl Transport for UreqTransport {
 
     fn post(&self, req: PostRequest<'_>) -> Result<Response, TransportError> {
         let target = self.initial_target(req.url)?;
+        target.check_credentials(req.authorization, req.github_token, req.credential_origin)?;
         let deadline = request_deadline(req.timeout, req.deadline);
         let mut request = self
             .agent
             .post(target.url())
             .header(header::ACCEPT, "application/json")
-            .header(header::CONTENT_TYPE, "application/json")
+            .header(header::CONTENT_TYPE, req.content_type)
             .header(header::ACCEPT_ENCODING, "identity")
             .header(
                 header::USER_AGENT,
@@ -292,6 +307,26 @@ impl Destination {
 
     pub fn authority(&self) -> String {
         authority_with_port(&self.host, self.port, self.default_port())
+    }
+
+    pub fn origin(&self) -> String {
+        format!("{}://{}", self.scheme, self.authority())
+    }
+
+    fn check_credentials(
+        &self,
+        authorization: Option<&str>,
+        github_token: Option<&str>,
+        allowed: Option<&str>,
+    ) -> Result<(), TransportError> {
+        if (authorization.is_some() || github_token.is_some())
+            && allowed != Some(self.origin().as_str())
+        {
+            return Err(TransportError::new(
+                "credentials are restricted to their configured origin",
+            ));
+        }
+        Ok(())
     }
 
     fn url(&self) -> String {
