@@ -62,6 +62,44 @@ fn config_validates_strictly_and_applies_overrides() {
     assert!(RegistryConfig::load_with(&env, None, None).is_err());
 }
 
+#[test]
+fn write_commands_need_root_keys_that_belong_to_the_url() {
+    let temp = tempfile::tempdir().unwrap();
+    let env = scope(temp.path());
+    let file = temp.path().join("registry.toml");
+    std::fs::write(
+        &file,
+        format!(
+            "url = 'https://configured.example/index'\nroot_keys = [{{ key_id = 'root', public = '{ROOT}' }}]"
+        ),
+    )
+    .unwrap();
+    let load = |url, keys: Option<&str>| RegistryConfig::load_with(&env, url, keys).unwrap();
+    let keys = format!("root:{ROOT}");
+    // The configured URL, or no override at all, keeps the configured roots.
+    assert!(load(None, None).require_trusted_for_write().is_ok());
+    assert!(
+        load(Some("https://configured.example/index/"), None)
+            .require_trusted_for_write()
+            .is_ok()
+    );
+    // A different URL needs roots that arrive with it.
+    let other = Some("https://other.example/index");
+    let error = load(other, None).require_trusted_for_write().unwrap_err();
+    assert!(error.headline.contains("override"), "{}", error.headline);
+    assert!(error.help[0].contains("KNACKSACK_REGISTRY_ROOT_KEYS"));
+    assert!(load(other, Some(&keys)).require_trusted_for_write().is_ok());
+    // Reads keep working, because the signatures still have to verify.
+    assert!(load(other, None).require_configured().is_ok());
+    // An override with no roots anywhere is still the unconfigured error.
+    std::fs::remove_file(&file).unwrap();
+    let error = RegistryConfig::load_with(&env, other, None)
+        .unwrap()
+        .require_trusted_for_write()
+        .unwrap_err();
+    assert_eq!(error.headline, "no registry is configured");
+}
+
 #[cfg(unix)]
 #[test]
 fn config_denies_group_and_world_write_permissions() {

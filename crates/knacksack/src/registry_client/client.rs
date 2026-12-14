@@ -155,6 +155,14 @@ impl<T: Transport> RegistryClient<T> {
         }
     }
 
+    pub(super) fn config(&self) -> &RegistryConfig {
+        &self.config
+    }
+
+    pub(super) fn transport(&self) -> &T {
+        &self.transport
+    }
+
     pub fn refresh(&self) -> Result<Verified, ClientError> {
         self.verified.replace(None);
         self.config

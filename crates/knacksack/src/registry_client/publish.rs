@@ -99,12 +99,11 @@ use crate::{
     git::Commit,
     output::{diagnostic::Diagnostic, sanitize::text, status::Status},
     registry::{PackageKey, Timestamp},
-    scope::ScopeEnv,
     source::{SourceId, normalize_subdir, valid_git_tag},
 };
 
 use super::{
-    PostRequest, RegistryClient, RegistryConfig, Response, Transport, UreqTransport,
+    PostRequest, RegistryClient, RegistryConfig, Response, Transport,
     auth::{Proof, authenticate},
     transport::parse_url,
 };
@@ -242,12 +241,31 @@ pub(crate) fn send(
     request: &Value,
     notify: impl FnMut(&str, &str),
 ) -> Result<Outcome, Diagnostic> {
-    let config = RegistryConfig::load(&ScopeEnv::from_process())?;
-    config.require_configured()?;
-    let proof = authenticate(&config, notify)?;
-    let transport =
-        UreqTransport::new(config.url()).map_err(|_| failure("invalid registry origin"))?;
-    submit(&transport, config.url(), action, request, &proof)
+    let client = RegistryClient::from_process()?;
+    send_with(&client, action, request, |config| {
+        authenticate(config, notify)
+    })
+}
+
+/// Send a write request. No credential is requested, minted or sent until this
+/// run has fetched and verified the registry's keys and meta against the pinned
+/// root keys, so a token can only reach a registry the user's roots vouch for.
+pub(super) fn send_with<T: Transport>(
+    client: &RegistryClient<T>,
+    action: Action,
+    request: &Value,
+    authenticate: impl FnOnce(&RegistryConfig) -> Result<Proof, Diagnostic>,
+) -> Result<Outcome, Diagnostic> {
+    client.config().require_trusted_for_write()?;
+    client.refresh()?;
+    let proof = authenticate(client.config())?;
+    submit(
+        client.transport(),
+        client.config().url(),
+        action,
+        request,
+        &proof,
+    )
 }
 
 fn submit(

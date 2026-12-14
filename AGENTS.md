@@ -35,6 +35,9 @@ cargo test --workspace --locked
 - Open the registry writer with the service configuration to check consistency at startup. Bind operator signatures to the deployment, require the transfer threshold for redaction, and keep quota refunds in the original counter window.
 - Refresh OIDC keys outside request handling so the service can verify and atomically claim each token before quota reservation or GitHub requests. Reserve 8 KiB of package-file space for takedowns and allow operator takedowns past the file cap.
 - Keep registry trust settings in the global `registry.toml`. Restrict registry credentials to the configured origin and drop them on every redirect. Use a private, locked state directory per registry URL.
+- Keep registry serial floors, the `generated_at` high-water mark and identity pins in the agent state folder, never the cache. Give each registry request and each state lock wait its own deadline.
+- Before a write command asks for or sends any token, fetch and verify the registry's keys and meta against the pinned roots in the same run. Refuse write commands when `KNACKSACK_REGISTRY_URL` replaces the configured URL without `KNACKSACK_REGISTRY_ROOT_KEYS`. Take a device token only from the device flow for the configured OAuth client, and read no other token from the environment or from `gh`.
+- A delisted registry package still resolves by its full name with a warning. A short name never selects it, and it still counts toward ambiguity.
 - Treat registry ETags as transfer hints. Reverify cached bytes, write serial floors only after the full trust chain verifies, and use the signed snapshot time for short-name cooling.
 - Sanitize human-facing registry text at the output boundary. Keep raw registry fields in JSON documents.
 - Search names in the signed snapshot and fetch at most 20 matching package files. Keep info lookups separate from short-name selection and render powers using the verified index fields.

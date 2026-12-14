@@ -56,6 +56,94 @@ mod tests {
         }
     }
 
+    fn config(client_id: Option<&str>) -> RegistryConfig {
+        let temp = tempfile::tempdir().unwrap();
+        let mut text = String::from("oidc_audience = 'registry-test'\n");
+        if let Some(id) = client_id {
+            text.push_str(&format!("oauth_client_id = '{id}'\n"));
+        }
+        std::fs::write(temp.path().join("registry.toml"), text).unwrap();
+        RegistryConfig::load_with(
+            &crate::scope::ScopeEnv {
+                knacksack_config_dir: Some(temp.path().into()),
+                ..Default::default()
+            },
+            Some("https://registry.example"),
+            Some("root:iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w="),
+        )
+        .unwrap()
+    }
+
+    struct NoNetwork;
+    impl Transport for NoNetwork {
+        fn get(&self, _: GetRequest<'_>) -> Result<Response, TransportError> {
+            panic!("no request is allowed")
+        }
+        fn post(&self, _: PostRequest<'_>) -> Result<Response, TransportError> {
+            panic!("no request is allowed")
+        }
+    }
+
+    #[test]
+    fn without_an_oauth_client_there_is_no_token_to_send() {
+        // Nothing in the environment can stand in for the device flow.
+        let error = authenticate_with(
+            &config(None),
+            &ActionsEnv::default(),
+            || Ok(NoNetwork),
+            |_, _| panic!("no prompt"),
+            |_| panic!("no wait"),
+        )
+        .err()
+        .unwrap();
+        assert!(
+            error.headline.contains("OAuth client"),
+            "{}",
+            error.headline
+        );
+    }
+
+    #[test]
+    fn the_token_comes_only_from_the_device_flow_for_the_configured_client() {
+        let web = Web::new(vec![
+            serde_json::json!({
+                "device_code":"private-device-code", "user_code":"ABCD-EFGH",
+                "verification_uri":"https://github.com/login/device", "expires_in":120, "interval":5
+            }),
+            serde_json::json!({"access_token":"device-canary"}),
+        ]);
+        let proof = authenticate_with(
+            &config(Some("fixture")),
+            &ActionsEnv::default(),
+            || Ok(web),
+            |_, _| {},
+            |_| {},
+        )
+        .unwrap();
+        assert!(matches!(proof, Proof::Device { ref token, .. } if token == "device-canary"));
+    }
+
+    #[test]
+    fn only_the_actions_variables_are_read_from_the_environment() {
+        // Guard against reading `gh auth`, GITHUB_TOKEN or any other ambient token.
+        let source = include_str!("auth.rs");
+        let needles = [concat!("var_", "os(\""), concat!("env::", "var(\"")];
+        let mut names = Vec::new();
+        for needle in needles {
+            for part in source.split(needle).skip(1) {
+                names.push(part.split('"').next().unwrap().to_owned());
+            }
+        }
+        names.sort();
+        assert_eq!(
+            names,
+            [
+                "ACTIONS_ID_TOKEN_REQUEST_TOKEN",
+                "ACTIONS_ID_TOKEN_REQUEST_URL"
+            ]
+        );
+    }
+
     #[test]
     fn requests_an_encoded_oidc_audience_at_the_actions_origin() {
         let web = Web::new(vec![serde_json::json!({"value":"minted-canary"})]);
@@ -117,6 +205,7 @@ mod tests {
 }
 use std::{
     env,
+    ffi::OsString,
     fmt::Write,
     thread,
     time::{Duration, Instant},
@@ -171,15 +260,46 @@ impl Proof {
     }
 }
 
+/// The only ambient credentials a write command may use: the GitHub Actions
+/// OIDC request variables. Nothing else in the environment, and nothing from
+/// `gh auth`, is ever read.
+#[derive(Default)]
+pub(super) struct ActionsEnv {
+    url: Option<OsString>,
+    token: Option<OsString>,
+}
+
+impl ActionsEnv {
+    fn from_process() -> Self {
+        Self {
+            url: env::var_os("ACTIONS_ID_TOKEN_REQUEST_URL"),
+            token: env::var_os("ACTIONS_ID_TOKEN_REQUEST_TOKEN"),
+        }
+    }
+}
+
 pub(super) fn authenticate(
     config: &RegistryConfig,
     notify: impl FnMut(&str, &str),
 ) -> Result<Proof, Diagnostic> {
+    authenticate_with(
+        config,
+        &ActionsEnv::from_process(),
+        || UreqTransport::new(GITHUB_ORIGIN).map_err(|_| failure("invalid GitHub origin")),
+        notify,
+        thread::sleep,
+    )
+}
+
+fn authenticate_with<G: Transport>(
+    config: &RegistryConfig,
+    actions_env: &ActionsEnv,
+    github: impl FnOnce() -> Result<G, Diagnostic>,
+    notify: impl FnMut(&str, &str),
+    sleep: impl FnMut(Duration),
+) -> Result<Proof, Diagnostic> {
     let registry = parse_url(config.url(), false).map_err(|_| failure("invalid registry URL"))?;
-    match (
-        env::var_os("ACTIONS_ID_TOKEN_REQUEST_URL"),
-        env::var_os("ACTIONS_ID_TOKEN_REQUEST_TOKEN"),
-    ) {
+    match (&actions_env.url, &actions_env.token) {
         (Some(url), Some(token)) => {
             let url = url
                 .to_str()
@@ -203,9 +323,7 @@ pub(super) fn authenticate(
                 failure("no registry OAuth client is configured")
                     .help("set oauth_client_id in registry.toml, or run from a GitHub Actions release workflow")
             })?;
-            let transport =
-                UreqTransport::new(GITHUB_ORIGIN).map_err(|_| failure("invalid GitHub origin"))?;
-            device(&transport, id, notify, thread::sleep)
+            device(&github()?, id, notify, sleep)
         }
         _ => Err(failure("incomplete Actions OIDC environment")
             .help("grant the workflow id-token: write and run the command inside GitHub Actions")),

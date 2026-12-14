@@ -526,3 +526,170 @@ fn every_request_gets_its_own_deadline() {
         "a later request must not share the run's first deadline"
     );
 }
+
+type Posts = Rc<RefCell<Vec<(String, Option<String>, Option<String>)>>>;
+
+#[derive(Clone)]
+struct Recorder {
+    memory: Memory,
+    posts: Posts,
+}
+
+impl Transport for Recorder {
+    fn get(&self, req: GetRequest<'_>) -> Result<Response, TransportError> {
+        self.memory.get(req)
+    }
+
+    fn post(&self, req: PostRequest<'_>) -> Result<Response, TransportError> {
+        self.posts.borrow_mut().push((
+            req.url.to_owned(),
+            req.authorization.map(str::to_owned),
+            req.github_token.map(str::to_owned),
+        ));
+        Ok(Response::Body {
+            status: 200,
+            bytes: br#"{"status":"ok"}"#.to_vec(),
+            etag: None,
+        })
+    }
+}
+
+fn writer(
+    memory: &Memory,
+    config: RegistryConfig,
+    temp: &Path,
+) -> (RegistryClient<Recorder>, Posts) {
+    let posts = Posts::default();
+    let transport = Recorder {
+        memory: memory.clone(),
+        posts: posts.clone(),
+    };
+    let client = RegistryClient::new(
+        config,
+        transport,
+        temp.join("state"),
+        temp.join("cache"),
+        || LOCAL.parse::<Timestamp>().unwrap(),
+    );
+    (client, posts)
+}
+
+fn write_config(
+    temp: &Path,
+    url: Option<&str>,
+    url_override: Option<&str>,
+    root: u8,
+) -> RegistryConfig {
+    let scope = ScopeEnv {
+        knacksack_config_dir: Some(temp.into()),
+        ..ScopeEnv::default()
+    };
+    if let Some(url) = url {
+        std::fs::write(
+            temp.join("registry.toml"),
+            format!(
+                "url = '{url}'\nroot_keys = [{{ key_id = 'root', public = '{}' }}]",
+                public(root)
+            ),
+        )
+        .unwrap();
+        return RegistryConfig::load_with(&scope, url_override, None).unwrap();
+    }
+    RegistryConfig::load_with(
+        &scope,
+        url_override,
+        Some(&format!("root:{}", public(root))),
+    )
+    .unwrap()
+}
+
+fn yank(
+    client: &RegistryClient<Recorder>,
+    called: &std::cell::Cell<bool>,
+    memory: &Memory,
+) -> Result<(), crate::output::diagnostic::Diagnostic> {
+    use super::publish::{Action, send_with};
+    let request = json!({"key":"team/example","version":"1.0.0"});
+    send_with(client, Action::Yank, &request, |_| {
+        // The token is only requested after the index chain has been fetched.
+        let calls = &memory.0.borrow().calls;
+        assert!(calls.iter().any(|(path, _)| path == KEYS), "{calls:?}");
+        assert!(calls.iter().any(|(path, _)| path == META), "{calls:?}");
+        called.set(true);
+        Ok(super::auth::Proof::Device {
+            token: "device-canary".into(),
+            device_code: "code-canary".into(),
+        })
+    })
+    .map(|_| ())
+}
+
+#[test]
+fn a_write_command_verifies_the_registry_before_it_asks_for_a_token() {
+    let temp = tempfile::tempdir().unwrap();
+    let memory = Memory::default();
+    Fixture::default().serve(&memory);
+    let config = write_config(temp.path(), None, Some(BASE), 1);
+    let (client, posts) = writer(&memory, config, temp.path());
+    let called = std::cell::Cell::new(false);
+    yank(&client, &called, &memory).unwrap();
+    assert!(called.get());
+    let posts = posts.borrow();
+    assert_eq!(posts.len(), 1);
+    assert_eq!(posts[0].0, format!("{BASE}/v1/yank"));
+    assert_eq!(posts[0].1, None);
+    assert_eq!(posts[0].2.as_deref(), Some("device-canary"));
+}
+
+#[test]
+fn an_untrusted_registry_never_sees_a_token() {
+    let temp = tempfile::tempdir().unwrap();
+    let memory = Memory::default();
+    Fixture::default().serve(&memory);
+    // The pinned root is not the one that signed this registry's keys.
+    let config = write_config(temp.path(), None, Some(BASE), 9);
+    let (client, posts) = writer(&memory, config, temp.path());
+    let called = std::cell::Cell::new(false);
+    let error = yank(&client, &called, &memory).unwrap_err();
+    assert!(!called.get(), "no token may be requested");
+    assert!(posts.borrow().is_empty());
+    assert!(format!("{error:?}").contains("root signature"), "{error:?}");
+}
+
+#[test]
+fn a_url_override_without_matching_root_keys_refuses_before_any_request() {
+    let temp = tempfile::tempdir().unwrap();
+    let memory = Memory::default();
+    Fixture::default().serve(&memory);
+    let config = write_config(
+        temp.path(),
+        Some("https://configured.example"),
+        Some(BASE),
+        1,
+    );
+    let (client, posts) = writer(&memory, config, temp.path());
+    let called = std::cell::Cell::new(false);
+    let error = yank(&client, &called, &memory).unwrap_err();
+    assert!(error.headline.contains("override"), "{}", error.headline);
+    assert!(!called.get());
+    assert!(posts.borrow().is_empty());
+    assert!(memory.0.borrow().calls.is_empty(), "no request of any kind");
+}
+
+#[test]
+fn an_unconfigured_registry_refuses_write_commands() {
+    let temp = tempfile::tempdir().unwrap();
+    let memory = Memory::default();
+    let scope = ScopeEnv {
+        knacksack_config_dir: Some(temp.path().into()),
+        ..ScopeEnv::default()
+    };
+    let config = RegistryConfig::load_with(&scope, None, None).unwrap();
+    let (client, posts) = writer(&memory, config, temp.path());
+    let called = std::cell::Cell::new(false);
+    let error = yank(&client, &called, &memory).unwrap_err();
+    assert_eq!(error.headline, "no registry is configured");
+    assert!(!called.get());
+    assert!(posts.borrow().is_empty());
+    assert!(memory.0.borrow().calls.is_empty());
+}

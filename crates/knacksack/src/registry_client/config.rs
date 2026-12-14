@@ -32,6 +32,9 @@ pub struct RegistryConfig {
     pub oidc_audience: String,
     pub oauth_client_id: Option<String>,
     pub cooling_days: u32,
+    /// `KNACKSACK_REGISTRY_URL` replaced the configured URL and no
+    /// `KNACKSACK_REGISTRY_ROOT_KEYS` came with it.
+    url_overridden_without_roots: bool,
 }
 
 #[derive(Deserialize)]
@@ -137,6 +140,7 @@ impl RegistryConfig {
             Err(error) if error.kind() == io::ErrorKind::NotFound => Fields::default(),
             Err(error) => return Err(invalid(&error.to_string())),
         };
+        let configured_url = fields.url.clone();
         if let Some(url) = url {
             fields.url = url.into();
         }
@@ -157,14 +161,20 @@ impl RegistryConfig {
                     .collect::<Result<_, RegistryConfigError>>()?
             };
         }
-        let authority =
-            parse_url(&fields.url, false).map_err(|error| invalid(&error.to_string()))?;
-        let url = format!(
-            "{}://{}{}",
-            authority.scheme,
-            authority.authority(),
-            authority.path.trim_end_matches('/')
-        );
+        let canonical = |text: &str| {
+            parse_url(text, false).map(|parts| {
+                let url = format!(
+                    "{}://{}{}",
+                    parts.scheme,
+                    parts.authority(),
+                    parts.path.trim_end_matches('/')
+                );
+                (url, parts.host)
+            })
+        };
+        let (url, host) = canonical(&fields.url).map_err(|error| invalid(&error.to_string()))?;
+        let url_overridden_without_roots = root_keys.is_none()
+            && canonical(&configured_url).is_ok_and(|(configured, _)| configured != url);
         let mut roots = BTreeMap::new();
         for root in fields.root_keys {
             if root.key_id.is_empty()
@@ -183,12 +193,13 @@ impl RegistryConfig {
         }
         Ok(Self {
             url,
-            host: authority.host,
+            host,
             roots,
             path,
             oidc_audience: fields.oidc_audience,
             oauth_client_id: fields.oauth_client_id,
             cooling_days: fields.cooling_days,
+            url_overridden_without_roots,
         })
     }
 
@@ -198,6 +209,27 @@ impl RegistryConfig {
 
     pub fn root_key(&self, key_id: &str) -> Option<&VerifyingKey> {
         self.roots.get(key_id)
+    }
+
+    /// Write commands send a credential to the registry, so the pinned roots must
+    /// belong to the URL being written to. A URL from the environment brings its
+    /// own roots or is refused.
+    pub fn require_trusted_for_write(&self) -> Result<(), Diagnostic> {
+        self.require_configured()?;
+        if self.url_overridden_without_roots {
+            return Err(Diagnostic::new(
+                "the registry URL override has no root keys of its own",
+                ExitCode::Failure,
+            )
+            .cause(format!(
+                "KNACKSACK_REGISTRY_URL replaces the URL in {}, whose root keys belong to the configured registry",
+                self.path.display()
+            ))
+            .help(
+                "set KNACKSACK_REGISTRY_ROOT_KEYS (key_id:base64 pairs) together with KNACKSACK_REGISTRY_URL, or unset KNACKSACK_REGISTRY_URL",
+            ));
+        }
+        Ok(())
     }
 
     pub fn require_configured(&self) -> Result<(), Diagnostic> {
