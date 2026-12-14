@@ -67,20 +67,10 @@ impl Catalog for RegistryCatalog {
             .flatten()
             .filter_map(|version| file.version(version).map(|state| (version, state)))
             .collect::<Vec<_>>();
-        if file.is_delisted() && locked.is_empty() {
-            return Err(error(format!(
-                "registry package {key} is delisted and has no locked version"
-            )));
-        }
         // Keep the full yank state on locked versions so the solver can reject malware.
         let mut tagged = file
             .resolvable_versions()
-            .filter(|_| !file.is_delisted())
-            .chain(
-                locked
-                    .into_iter()
-                    .filter(|(_, state)| file.is_delisted() || state.yank.is_some()),
-            )
+            .chain(locked.into_iter().filter(|(_, state)| state.yank.is_some()))
             .map(|(version, state)| {
                 let commit = state.record.commit.parse::<Commit>().map_err(|err| {
                     error(format!(

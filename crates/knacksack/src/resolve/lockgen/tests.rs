@@ -241,12 +241,18 @@ fn root_registry_short_names_check_all_marketplaces_and_report_the_choice() {
         manifest::parse("[dependencies]\nalpha = { registry = 'team/alpha', version = '^1' }")
             .unwrap();
     let provider = Box::new(ShortRegistry {
-        files: vec![file, competitor],
+        files: vec![file.clone(), competitor],
         now: "2024-03-01T00:00:00Z".parse().unwrap(),
     });
     let output = project
         .resolve(&pins, None, Mode::PreferLocked, provider, 1)
         .unwrap();
+    assert!(
+        output
+            .warnings
+            .iter()
+            .all(|warning| !matches!(warning, Warning::Delisted { .. }))
+    );
     assert!(output.short_names.is_empty());
     assert_eq!(
         output.lock.packages[0].via.as_deref(),
@@ -257,6 +263,29 @@ fn root_registry_short_names_check_all_marketplaces_and_report_the_choice() {
         manifest::parse("[dependencies]\nalpha = { registry = 'second/alpha', version = '^1' }")
             .unwrap();
     assert!(!lock_satisfies(&other, &output.lock));
+
+    // A delisted package still resolves by its full name, with a warning, and
+    // never through a short name.
+    let mut gone = file;
+    gone.delisted = true;
+    let provider = || {
+        Box::new(ShortRegistry {
+            files: vec![gone.clone()],
+            now,
+        })
+    };
+    let output = project
+        .resolve(&pins, None, Mode::PreferLocked, provider(), 1)
+        .unwrap();
+    assert!(output.warnings.iter().any(
+        |warning| matches!(warning, Warning::Delisted { key } if key.to_string() == "team/alpha")
+    ));
+    let diagnostic = Diagnostic::from(
+        project
+            .resolve(&manifest, None, Mode::PreferLocked, provider(), 1)
+            .unwrap_err(),
+    );
+    assert!(diagnostic.causes.join(" ").contains("delisted"));
 }
 
 #[test]

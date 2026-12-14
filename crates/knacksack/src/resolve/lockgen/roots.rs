@@ -32,11 +32,19 @@ pub(super) fn registry_key(pkg: &LockedPackage) -> Option<PackageKey> {
         .then_some(key)
 }
 
+pub(super) struct RootEdges {
+    pub edges: Vec<Edge>,
+    pub short_names: Vec<ShortNameResolution>,
+    /// Registry packages named in full that are delisted.
+    pub delisted: Vec<PackageKey>,
+}
+
 pub(super) fn root_edges(
     input: &LockInput<'_>,
     catalog: &CompositeCatalog,
-) -> Result<(Vec<Edge>, Vec<ShortNameResolution>), LockError> {
+) -> Result<RootEdges, LockError> {
     let mut short_names = Vec::new();
+    let mut delisted = Vec::new();
     let edges = input
         .manifest
         .dependencies
@@ -57,9 +65,10 @@ pub(super) fn root_edges(
                 let existing = input
                     .existing
                     .filter(|_| !matches!(input.mode, Mode::Fresh));
-                let (source, resolution) =
+                let (source, resolution, gone) =
                     direct_source(name, spec, existing, input.manifest, catalog)?;
                 short_names.extend(resolution);
+                delisted.extend(gone);
                 (source, None)
             };
             let pin = match spec {
@@ -77,7 +86,11 @@ pub(super) fn root_edges(
             })
         })
         .collect::<Result<_, LockError>>()?;
-    Ok((edges, short_names))
+    Ok(RootEdges {
+        edges,
+        short_names,
+        delisted,
+    })
 }
 
 fn direct_source(
@@ -86,7 +99,7 @@ fn direct_source(
     existing: Option<&Lock>,
     manifest: &Manifest,
     catalog: &CompositeCatalog,
-) -> Result<(SourceRef, Option<ShortNameResolution>), LockError> {
+) -> Result<(SourceRef, Option<ShortNameResolution>, Option<PackageKey>), LockError> {
     let requested = spec.and_then(|spec| spec.registry.as_deref());
     let (id, fetch, registry) = if let Some(spec) = spec
         && let Some(url) = &spec.git
@@ -115,10 +128,11 @@ fn direct_source(
             .parse::<PackageKey>()
             .map_err(|error| problem(name, "has an invalid registry source", error))?;
         let file = registry_package(catalog, &key)?;
-        return registry_source(file).map(|source| (source, None));
+        let delisted = file.is_delisted().then(|| file.key.clone());
+        return registry_source(file).map(|source| (source, None, delisted));
     } else {
         let (file, resolution) = short_source(name, manifest, catalog)?;
-        return registry_source(file).map(|source| (source, Some(resolution)));
+        return registry_source(file).map(|source| (source, Some(resolution), None));
     };
     Ok((
         SourceRef {
@@ -128,6 +142,7 @@ fn direct_source(
             via_marketplace: None,
             marketplace_fetch: None,
         },
+        None,
         None,
     ))
 }

@@ -172,6 +172,13 @@ pub fn warning_diagnostic(warning: &Warning) -> Diagnostic {
         } else {
             unavailable_help(source, message, Some(commit), false)
         }),
+        Warning::Delisted { key } => Diagnostic::warning(format!(
+            "registry package {key} is delisted"
+        ))
+        .cause(
+            "its owner or the registry operators removed it from search and short-name resolution",
+        )
+        .help("check the package before relying on it, or choose another source"),
         Warning::LockedYanked { source, version } => Diagnostic::warning(format!(
             "keeping locked version {version} of {}, which has been yanked",
             short_source(source)

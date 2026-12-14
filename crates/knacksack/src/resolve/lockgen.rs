@@ -298,14 +298,18 @@ pub fn resolve_and_lock(
                 .collect(),
         )
     };
-    let (roots, short_names) = roots::root_edges(input, catalog)?;
+    let roots::RootEdges {
+        edges: roots,
+        short_names,
+        mut delisted,
+    } = roots::root_edges(input, catalog)?;
     if !matches!(input.mode, Mode::Fresh) {
         for edge in &roots {
             if let Some(key) = &edge.source.registry
                 && let Some(previous) = existing.get(&edge.source.id)
                 && roots::registry_key(previous).as_ref() == Some(key)
             {
-                verify_locked_registry(catalog, key, previous)?;
+                delisted.extend(verify_locked_registry(catalog, key, previous)?);
             }
         }
     }
@@ -363,7 +367,13 @@ pub fn resolve_and_lock(
     }
     Ok(LockOutput {
         lock,
-        warnings: solution.warnings,
+        warnings: {
+            let mut warnings = solution.warnings;
+            delisted.sort();
+            delisted.dedup();
+            warnings.extend(delisted.into_iter().map(|key| Warning::Delisted { key }));
+            warnings
+        },
         notes,
         short_names,
         marketplace_changes,
@@ -376,7 +386,7 @@ fn verify_locked_registry(
     catalog: &CompositeCatalog,
     key: &PackageKey,
     previous: &LockedPackage,
-) -> Result<(), LockError> {
+) -> Result<Option<PackageKey>, LockError> {
     let file = roots::registry_package(catalog, key)?;
     let diagnostic = || {
         Diagnostic::new(
@@ -400,7 +410,7 @@ fn verify_locked_registry(
     }
     let disagreements = compare_with_lock(&record.record, previous);
     if disagreements.is_empty() {
-        return Ok(());
+        return Ok(file.is_delisted().then(|| file.key.clone()));
     }
     let fields = disagreements
         .iter()
