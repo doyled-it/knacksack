@@ -204,3 +204,40 @@ The repeat lifecycle run also passed and its real-home mtime listing had no
 hits. Verification queries skills in the target scope and requests MCP status
 by server name for owned plugins. It checks the plugin cache before requesting
 MCP tool status.
+
+## Review follow-up
+
+The adapter reads `result.data[].skills[]` from `skills/list`. Each skill's
+`pluginId` identifies its owner, and `path` identifies its installed
+`SKILL.md`. It sends `serverName` and `detail: "toolsAndAuthOnly"` to
+`mcpServerStatus/list` and reads `result.data[]`. Each server's `pluginId`
+and `name` identify the expected entry, and a non-null `toolsError` signals
+a failed tool listing. Other fields are omitted in these examples.
+
+```json
+{"id":2,"result":{"data":[{"skills":[{"pluginId":"proofkit@ks-proof","path":"<cache>/skills/proof-skill/SKILL.md"}]}]}}
+```
+
+```json
+{"id":2,"result":{"data":[{"pluginId":"proofkit@ks-proof","name":"proof-mcp","toolsError":null}]}}
+```
+
+The review rerun passed the scratch-home lifecycle. It hashed
+`<home>/.claude.json` without printing its contents.
+
+| Sample | SHA-256 |
+| --- | --- |
+| Immediately before the scratch run | `db3c2cf13b0f41c30cb676332caa43ae1d338f00b72da9c01c31563b7e3ef84e` |
+| Immediately after the scratch run | `1457cbc2474389c5c3e2926357f5fc9133303e00a60193a435ef63d67978df57` |
+| Start and end of a separate eight-second no-agent control | `3480237e48d6f39f990d423bd89ee37a959b7e5fbf631827d3dd9fc40843fa63` |
+
+The real-home file's bytes changed during the scratch-run interval and changed
+again before the subsequent control, when no further agent command was issued
+by this probe. This shows the file also changed outside the interval when the probe ran an
+agent. The hashes do not identify the writer or resolve who made the earlier
+mtime change.
+
+The final build passed the lifecycle again. Its before and after hashes were
+both `755f1774220c2158e30e96d4e5e58e696dd65445f2ed1df1164e4759c4f03076`,
+and its mtime listing was empty. The repeated run left the real-home file
+byte-identical across the measured interval.
