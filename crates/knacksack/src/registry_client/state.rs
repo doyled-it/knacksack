@@ -10,10 +10,7 @@ use std::{
 use serde::{Deserialize, Serialize, Serializer};
 use sha2::{Digest, Sha256};
 
-use crate::{
-    registry::Timestamp,
-    store::{StoreEnv, StoreError, cache_dir},
-};
+use crate::registry::Timestamp;
 
 #[derive(Default, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -39,9 +36,19 @@ impl State {
     }
 }
 
-pub fn state_dir(url: &str, env: &StoreEnv) -> Result<PathBuf, StoreError> {
+fn registry_folder(url: &str, root: &Path) -> PathBuf {
     let digest = format!("{:x}", Sha256::digest(url));
-    Ok(cache_dir(env)?.join("registry").join(&digest[..16]))
+    root.join("registry").join(&digest[..16])
+}
+
+/// Serial floors and identity pins. The state folder survives a cache clean.
+pub fn state_folder(url: &str, state_root: &Path) -> PathBuf {
+    registry_folder(url, state_root)
+}
+
+/// Conditional-request bodies, which are only transfer hints.
+pub fn cache_folder(url: &str, cache_root: &Path) -> PathBuf {
+    registry_folder(url, cache_root)
 }
 
 pub struct LockedState {
@@ -122,7 +129,7 @@ fn require_regular_or_missing(path: &Path) -> io::Result<()> {
     }
 }
 
-fn create_private_dir(directory: &Path) -> io::Result<()> {
+pub(super) fn create_private_dir(directory: &Path) -> io::Result<()> {
     let mut builder = fs::DirBuilder::new();
     builder.recursive(true);
     #[cfg(unix)]

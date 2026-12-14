@@ -1,4 +1,10 @@
-use std::{cell::RefCell, collections::BTreeMap, path::Path, rc::Rc};
+use std::{
+    cell::RefCell,
+    collections::BTreeMap,
+    path::Path,
+    rc::Rc,
+    time::{Duration, Instant},
+};
 
 use base64::{Engine, engine::general_purpose::STANDARD};
 use ed25519_dalek::{Signer, SigningKey};
@@ -27,6 +33,7 @@ const ETAG: &str = "\"test\"";
 struct Server {
     files: BTreeMap<String, Vec<u8>>,
     calls: Vec<(String, Option<String>)>,
+    deadlines: Vec<Instant>,
     conditional: bool,
 }
 
@@ -45,6 +52,7 @@ impl Transport for Memory {
         server
             .calls
             .push((path.into(), req.if_none_match.map(str::to_owned)));
+        server.deadlines.push(req.deadline);
         if server.conditional && req.if_none_match == Some(ETAG) {
             return Ok(Response::NotModified);
         }
@@ -148,6 +156,15 @@ fn key() -> PackageKey {
 }
 
 fn create(memory: &Memory, path: &Path, root: u8) -> RegistryClient<Memory> {
+    create_with_cache(memory, path, &path.with_extension("cache"), root)
+}
+
+fn create_with_cache(
+    memory: &Memory,
+    path: &Path,
+    cache: &Path,
+    root: u8,
+) -> RegistryClient<Memory> {
     let scope = ScopeEnv {
         knacksack_config_dir: Some(path.parent().unwrap().into()),
         ..ScopeEnv::default()
@@ -155,9 +172,13 @@ fn create(memory: &Memory, path: &Path, root: u8) -> RegistryClient<Memory> {
     let config =
         RegistryConfig::load_with(&scope, Some(BASE), Some(&format!("root:{}", public(root))))
             .unwrap();
-    RegistryClient::new(config, memory.clone(), path.to_owned(), || {
-        LOCAL.parse::<Timestamp>().unwrap()
-    })
+    RegistryClient::new(
+        config,
+        memory.clone(),
+        path.to_owned(),
+        cache.to_owned(),
+        || LOCAL.parse::<Timestamp>().unwrap(),
+    )
 }
 
 pub(crate) fn signed_provider(
@@ -227,6 +248,7 @@ fn no_registry_provider_error_precedes_http_and_state() {
         RegistryConfig::load_with(&scope, None, None).unwrap(),
         memory.clone(),
         path.clone(),
+        temp.path().join("cache"),
         || LOCAL.parse().unwrap(),
     );
     assert!(matches!(
@@ -457,4 +479,50 @@ fn changing_minimum_client_invalidates_the_metadata_signature() {
     drop(server);
     let client = create(&memory, &temp.path().join("state"), 1);
     assert_rejected(&client, "invalid registry metadata signature");
+}
+
+#[test]
+fn state_lives_apart_from_the_cache_and_survives_a_cache_wipe() {
+    let temp = tempfile::tempdir().unwrap();
+    let memory = Memory::default();
+    let (state, cache) = (temp.path().join("state"), temp.path().join("cache"));
+    Fixture::default().serve(&memory);
+    create_with_cache(&memory, &state, &cache, 1)
+        .refresh()
+        .unwrap();
+    let names = |dir: &Path| {
+        std::fs::read_dir(dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect::<Vec<_>>()
+    };
+    assert!(names(&state).contains(&"state.json".to_owned()));
+    assert!(names(&state).iter().all(|name| !name.starts_with("http-")));
+    assert!(names(&cache).iter().any(|name| name.starts_with("http-")));
+    assert!(!names(&cache).contains(&"state.json".to_owned()));
+
+    std::fs::remove_dir_all(&cache).unwrap();
+    Fixture {
+        meta_serial: 4,
+        ..Fixture::default()
+    }
+    .serve(&memory);
+    assert_rejected(&create_with_cache(&memory, &state, &cache, 1), "serial 4");
+}
+
+#[test]
+fn every_request_gets_its_own_deadline() {
+    let temp = tempfile::tempdir().unwrap();
+    let memory = Memory::default();
+    Fixture::default().serve(&memory);
+    let client = create(&memory, &temp.path().join("state"), 1);
+    client.refresh().unwrap();
+    let first = *memory.0.borrow().deadlines.last().unwrap();
+    std::thread::sleep(Duration::from_millis(80));
+    client.package(&key()).unwrap().unwrap();
+    let last = *memory.0.borrow().deadlines.last().unwrap();
+    assert!(
+        last >= first + Duration::from_millis(60),
+        "a later request must not share the run's first deadline"
+    );
 }

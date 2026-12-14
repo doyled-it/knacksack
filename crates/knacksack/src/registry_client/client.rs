@@ -13,17 +13,20 @@ use sha2::{Digest, Sha256};
 
 use crate::{
     ExitCode,
+    agents::state::{StateEnv, state_dir as agent_state_dir},
     names::validate_package_name,
     output::diagnostic::Diagnostic,
     registry::{Meta, PackageFile, PackageKey, RegistryError, ShortNameHint, Snapshot, Timestamp},
     resolve::registry::{RegistryProvider, RegistryProviderError, ShortName},
     scope::ScopeEnv,
-    store::StoreEnv,
+    store::{StoreEnv, cache_dir},
 };
 
 use super::{
     GetRequest, RegistryConfig, Response, Transport, UreqTransport,
-    state::{IdentityPin, LockedState, state_dir, write_atomic},
+    state::{
+        IdentityPin, LockedState, cache_folder, create_private_dir, state_folder, write_atomic,
+    },
     verify,
 };
 
@@ -31,7 +34,10 @@ const KEYS_LIMIT: usize = 64 * 1024;
 const META_LIMIT: usize = 64 * 1024;
 const SNAPSHOT_LIMIT: usize = 16 * 1024 * 1024;
 const PACKAGE_LIMIT: usize = 2 * 1024 * 1024;
-const RUN_TIMEOUT: Duration = Duration::from_secs(120);
+/// Each request and each state lock wait gets its own budget, so a long run
+/// never starves a later registry read.
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
+const LOCK_TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_ETAG_BYTES: usize = 8192;
 
 #[derive(Clone, Debug)]
@@ -93,10 +99,10 @@ impl From<RegistryError> for ClientError {
 pub struct RegistryClient<T: Transport> {
     config: RegistryConfig,
     transport: T,
-    directory: PathBuf,
+    state_directory: PathBuf,
+    cache_directory: PathBuf,
     clock: Box<dyn Fn() -> Result<Timestamp, ClientError>>,
     verified: RefCell<Option<Verified>>,
-    deadline: Instant,
 }
 
 impl RegistryClient<UreqTransport> {
@@ -105,9 +111,19 @@ impl RegistryClient<UreqTransport> {
         config.require_configured()?;
         let transport = UreqTransport::new(config.url())
             .map_err(|error| ClientError::invalid(error.to_string()))?;
-        let directory =
-            state_dir(config.url(), &StoreEnv::from_process()).map_err(Diagnostic::from)?;
-        Ok(Self::with_clock(config, transport, directory, system_now))
+        // Serial floors and identity pins live in the state folder, which a cache
+        // clean never removes. Only transfer hints live in the cache folder.
+        let state = state_folder(
+            config.url(),
+            &agent_state_dir(&StateEnv::from_process()).map_err(Diagnostic::from)?,
+        );
+        let cache = cache_folder(
+            config.url(),
+            &cache_dir(&StoreEnv::from_process()).map_err(Diagnostic::from)?,
+        );
+        Ok(Self::with_clock(
+            config, transport, state, cache, system_now,
+        ))
     }
 }
 
@@ -116,24 +132,26 @@ impl<T: Transport> RegistryClient<T> {
         config: RegistryConfig,
         transport: T,
         state_dir: PathBuf,
+        cache_dir: PathBuf,
         clock: impl Fn() -> Timestamp + 'static,
     ) -> Self {
-        Self::with_clock(config, transport, state_dir, move || Ok(clock()))
+        Self::with_clock(config, transport, state_dir, cache_dir, move || Ok(clock()))
     }
 
     fn with_clock(
         config: RegistryConfig,
         transport: T,
-        directory: PathBuf,
+        state_directory: PathBuf,
+        cache_directory: PathBuf,
         clock: impl Fn() -> Result<Timestamp, ClientError> + 'static,
     ) -> Self {
         Self {
             config,
             transport,
-            directory,
+            state_directory,
+            cache_directory,
             clock: Box::new(clock),
             verified: RefCell::new(None),
-            deadline: Instant::now() + RUN_TIMEOUT,
         }
     }
 
@@ -285,10 +303,10 @@ impl<T: Transport> RegistryClient<T> {
     }
 
     fn lock_state(&self) -> Result<LockedState, ClientError> {
-        LockedState::open(&self.directory, self.deadline).map_err(|error| {
+        LockedState::open(&self.state_directory, Instant::now() + LOCK_TIMEOUT).map_err(|error| {
             ClientError::invalid(format!(
                 "could not read registry state at {}: {error}",
-                self.directory.display()
+                self.state_directory.display()
             ))
         })
     }
@@ -297,7 +315,7 @@ impl<T: Transport> RegistryClient<T> {
         entry.save().map_err(|error| {
             ClientError::invalid(format!(
                 "could not save registry state at {}: {error}",
-                self.directory.display()
+                self.state_directory.display()
             ))
         })
     }
@@ -321,11 +339,11 @@ impl<T: Transport> RegistryClient<T> {
         verify: impl Fn(&[u8]) -> Result<R, ClientError>,
     ) -> Result<R, ClientError> {
         let cache = self
-            .directory
+            .cache_directory
             .join(format!("http-{:x}", Sha256::digest(path)));
         let cached = read_cached(&cache, limit);
         let url = format!("{}/{path}", self.config.url());
-        let mut req = GetRequest::new(&url, limit, self.deadline);
+        let mut req = GetRequest::new(&url, limit, Instant::now() + REQUEST_TIMEOUT);
         req.if_none_match = cached.as_ref().map(|(etag, _)| etag.as_str());
         let first = self.get(req, path)?;
         match first {
@@ -345,7 +363,8 @@ impl<T: Transport> RegistryClient<T> {
                 Err(error) => return Err(error),
             },
         }
-        match self.get(GetRequest::new(&url, limit, self.deadline), path)? {
+        let unconditional = GetRequest::new(&url, limit, Instant::now() + REQUEST_TIMEOUT);
+        match self.get(unconditional, path)? {
             Response::Body { bytes, etag, .. } => {
                 let value = verify(&bytes)?;
                 save_cached(&cache, etag.as_deref(), &bytes);
@@ -444,7 +463,13 @@ fn save_cached(path: &Path, etag: Option<&str>, bytes: &[u8]) {
         entry.extend_from_slice(etag.as_bytes());
         entry.push(b'\n');
         entry.extend_from_slice(bytes);
-        let _ = write_atomic(path, &entry);
+        // The cache is a transfer hint, so a failed write only costs a download.
+        if path
+            .parent()
+            .is_some_and(|parent| create_private_dir(parent).is_ok())
+        {
+            let _ = write_atomic(path, &entry);
+        }
     } else {
         let _ = fs::remove_file(path);
     }

@@ -27,6 +27,21 @@ pub struct StateEnv {
     pub is_macos: bool,
 }
 
+impl StateEnv {
+    /// Read the process environment. Relative paths are kept so that
+    /// `state_dir` can refuse them with an actionable error.
+    pub fn from_process() -> Self {
+        let var = |name| std::env::var_os(name).map(PathBuf::from);
+        Self {
+            knacksack_state_dir: var("KNACKSACK_STATE_DIR"),
+            home: var("HOME").or_else(|| cfg!(windows).then(|| var("USERPROFILE")).flatten()),
+            local_app_data: var("LOCALAPPDATA"),
+            is_windows: cfg!(windows),
+            is_macos: cfg!(target_os = "macos"),
+        }
+    }
+}
+
 /// Resolve the state location using only the supplied environment.
 pub fn state_dir(env: &StateEnv) -> Result<PathBuf, AdapterError> {
     fn absolute<'a>(path: &'a Path, variable: &str) -> Result<&'a Path, AdapterError> {
