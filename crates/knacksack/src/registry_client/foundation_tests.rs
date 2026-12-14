@@ -226,6 +226,32 @@ fn redirect_to_a_different_host_and_direct_cross_host_requests_fail() {
     worker.join().unwrap();
 }
 #[test]
+fn redirect_to_a_different_port_on_the_same_host_fails() {
+    let (base, worker) = server(|listener| {
+        let address = listener.local_addr().unwrap();
+        let other = if address.port() == 65000 {
+            64999
+        } else {
+            65000
+        };
+        reply(
+            &listener,
+            &format!(
+                "HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:{other}/x\r\nContent-Length: 0\r\n\r\n"
+            ),
+        );
+    });
+    let transport = UreqTransport::new(&base).unwrap();
+    let url = format!("{base}/v1/meta.json");
+    let deadline = Instant::now() + Duration::from_secs(3);
+    let error = transport
+        .get(GetRequest::new(&url, 8, deadline))
+        .unwrap_err();
+    assert!(error.to_string().contains("port"), "{error}");
+    worker.join().unwrap();
+}
+
+#[test]
 fn requests_refuse_credentials_scoped_to_another_origin() {
     let origin = "http://127.0.0.1:1";
     let transport = UreqTransport::new(origin).unwrap();

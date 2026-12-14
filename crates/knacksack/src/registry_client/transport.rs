@@ -158,6 +158,11 @@ impl UreqTransport {
                 "redirect must stay on the configured registry host",
             ));
         }
+        if target.port() != self.origin.port() {
+            return Err(TransportError::new(
+                "redirect must stay on the configured registry port",
+            ));
+        }
         if target.scheme != self.origin.scheme {
             return Err(TransportError::new(
                 "redirect must preserve the registry URL scheme",
