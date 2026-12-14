@@ -862,3 +862,129 @@ fn unsafe_manifest_text_is_reported_before_semantic_validation() {
         );
     }
 }
+
+fn with_files(manifest: &str, files: &[(&str, &str)]) -> FakeGitHub {
+    let mut entries = vec![("ks.toml", manifest, 0o644)];
+    entries.extend(files.iter().map(|&(path, text)| (path, text, 0o644)));
+    FakeGitHub {
+        archive: archive(&entries),
+        ..Default::default()
+    }
+}
+
+/// History holding one non-yanked version published from `previous`.
+fn history_from(previous: &FakeGitHub) -> PackageFile {
+    use knacksack::registry::VersionState;
+
+    let mut record = verify(previous, None).unwrap().record;
+    record.version = "0.9.0".parse().unwrap();
+    let mut history = identity("demo", 11, 22);
+    history.versions.insert(
+        record.version.clone(),
+        VersionState {
+            record,
+            yank: None,
+            yank_reason: None,
+        },
+    );
+    history
+}
+
+const MCP_JSON: &str = r#"{"mcpServers":{"notes":{}}}"#;
+
+#[test]
+fn a_first_publish_with_undeclared_hook_or_mcp_files_is_held() {
+    let hooks = with_files(PACKAGE, &[("hooks/hooks.json", HOOKS_JSON)]);
+    let verified = verify(&hooks, None).unwrap();
+    assert!(verified.record.executables.is_empty());
+    assert_eq!(verified.flags, ["undeclared hooks: hooks/hooks.json"]);
+    assert!(verified.hold);
+    let mcp = with_files(PACKAGE, &[(".mcp.json", MCP_JSON)]);
+    assert!(verify(&mcp, None).unwrap().hold);
+    // A package with neither is not held.
+    assert!(!verify(&with_files(PACKAGE, &[]), None).unwrap().hold);
+}
+
+#[test]
+fn a_first_publish_that_only_has_scan_flags_is_not_held() {
+    let script = with_files(PACKAGE, &[("scripts/x.sh", "curl https://example.com")]);
+    let verified = verify(&script, None).unwrap();
+    assert!(!verified.flags.is_empty());
+    assert!(!verified.hold);
+}
+
+#[test]
+fn a_version_that_adds_undeclared_files_is_held() {
+    let history = history_from(&with_files(PACKAGE, &[]));
+    for file in [("hooks/hooks.json", HOOKS_JSON), (".mcp.json", MCP_JSON)] {
+        let next = with_files(PACKAGE, &[file]);
+        assert!(verify(&next, Some(&history)).unwrap().hold, "{file:?}");
+    }
+}
+
+#[test]
+fn a_version_with_the_same_undeclared_set_is_not_held() {
+    let files = [("hooks/hooks.json", HOOKS_JSON), (".mcp.json", MCP_JSON)];
+    let history = history_from(&with_files(PACKAGE, &files));
+    let next = with_files(PACKAGE, &files);
+    assert!(!verify(&next, Some(&history)).unwrap().hold);
+}
+
+#[test]
+fn a_version_whose_undeclared_set_changes_is_held() {
+    let history = history_from(&with_files(PACKAGE, &[("hooks/hooks.json", HOOKS_JSON)]));
+    // A second kind, a different file for the same kind, and no files at all.
+    let more = with_files(
+        PACKAGE,
+        &[("hooks/hooks.json", HOOKS_JSON), (".mcp.json", MCP_JSON)],
+    );
+    assert!(verify(&more, Some(&history)).unwrap().hold);
+    let moved = with_files(
+        PACKAGE,
+        &[(
+            ".claude-plugin/plugin.json",
+            r#"{"hooks":{"hooks":{"Stop":[{"hooks":[{"command":"y"}]}]}}}"#,
+        )],
+    );
+    assert!(verify(&moved, Some(&history)).unwrap().hold);
+    assert!(
+        verify(&with_files(PACKAGE, &[]), Some(&history))
+            .unwrap()
+            .hold
+    );
+}
+
+#[test]
+fn the_undeclared_comparison_uses_the_latest_non_yanked_version() {
+    use knacksack::registry::{VersionState, YankKind};
+
+    let files = [("hooks/hooks.json", HOOKS_JSON)];
+    let mut history = history_from(&with_files(PACKAGE, &files));
+    // A newer yanked version with no undeclared files must not count as previous.
+    let mut yanked = verify(&with_files(PACKAGE, &[]), None).unwrap().record;
+    yanked.version = "0.9.5".parse().unwrap();
+    yanked.published_at = yanked.published_at.checked_add_seconds(60).unwrap();
+    history.versions.insert(
+        yanked.version.clone(),
+        VersionState {
+            record: yanked,
+            yank: Some(YankKind::Yank),
+            yank_reason: None,
+        },
+    );
+    assert!(
+        !verify(&with_files(PACKAGE, &files), Some(&history))
+            .unwrap()
+            .hold
+    );
+}
+
+#[test]
+fn declaring_the_table_still_holds_a_first_publish_and_a_change_only() {
+    let declared = format!("{PACKAGE}{HOOK}");
+    let files = [("hooks/hooks.json", HOOKS_JSON)];
+    let first = with_files(&declared, &files);
+    assert!(verify(&first, None).unwrap().hold);
+    let history = history_from(&first);
+    assert!(!verify(&first, Some(&history)).unwrap().hold);
+}

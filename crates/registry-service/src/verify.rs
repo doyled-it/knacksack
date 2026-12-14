@@ -29,6 +29,8 @@ use crate::{
 
 const MAX_DEPENDENCIES: usize = 100;
 const MAX_FLAGS: usize = 200;
+/// Starts of the flags `undeclared_flags` writes, one per kind.
+const UNDECLARED_PREFIXES: [&str; 2] = ["undeclared hooks: ", "undeclared mcp: "];
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
 #[serde(deny_unknown_fields)]
@@ -323,7 +325,8 @@ fn finish_loaded(
     for flag in &flags {
         check_text(flag, "registry flag")?;
     }
-    let hold = executable_changes(state.existing, &executables);
+    let latest = latest_version(state.existing);
+    let hold = executable_changes(latest, &executables) || undeclared_changes(latest, &flags);
     let agents = [Agent::Claude, Agent::Codex]
         .into_iter()
         .filter(|agent| {
@@ -731,18 +734,43 @@ fn scan_files<'a>(entries: impl IntoIterator<Item = &'a Entry>) -> Vec<ScanFile<
         .collect()
 }
 
-fn executable_changes(existing: Option<&PackageFile>, executables: &[ExecutableRecord]) -> bool {
-    let Some(latest) = existing.and_then(|file| {
-        file.versions
-            .values()
-            .filter(|version| version.yank.is_none())
-            .max_by_key(|version| version.record.published_at)
-    }) else {
+/// The version a new publish is compared with: the latest non-yanked one by publish time.
+fn latest_version(existing: Option<&PackageFile>) -> Option<&PublishRecord> {
+    existing?
+        .versions
+        .values()
+        .filter(|version| version.yank.is_none())
+        .max_by_key(|version| version.record.published_at)
+        .map(|version| &version.record)
+}
+
+fn executable_changes(latest: Option<&PublishRecord>, executables: &[ExecutableRecord]) -> bool {
+    let Some(latest) = latest else {
         return !executables.is_empty();
     };
-    let mut previous: Vec<_> = latest.record.executables.iter().collect();
+    let mut previous: Vec<_> = latest.executables.iter().collect();
     previous.sort_unstable_by(|a, b| (a.kind, &a.id).cmp(&(b.kind, &b.id)));
     previous.into_iter().ne(executables.iter())
+}
+
+/// Hook and MCP files that ship with no declared table get the same hold as declared
+/// ones, so leaving the table out never skips it. A first publish is held when the
+/// flag fires, and a later one when its flags differ from the latest version's.
+fn undeclared_changes(latest: Option<&PublishRecord>, flags: &[String]) -> bool {
+    let undeclared = |flags: &[String]| {
+        let mut found: Vec<String> = flags
+            .iter()
+            .filter(|flag| UNDECLARED_PREFIXES.iter().any(|p| flag.starts_with(p)))
+            .cloned()
+            .collect();
+        found.sort_unstable();
+        found
+    };
+    let now = undeclared(flags);
+    match latest {
+        None => !now.is_empty(),
+        Some(latest) => undeclared(&latest.checks.flagged) != now,
+    }
 }
 
 pub(crate) fn publish_event(record: &PublishRecord, now: Timestamp) -> serde_json::Value {
