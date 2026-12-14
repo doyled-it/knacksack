@@ -1,0 +1,11 @@
+{
+  "name": "ks-proof",
+  "plugins": [
+    {
+      "name": "proofkit",
+      "source": { "source": "local", "path": "./plugins/proofkit" },
+      "policy": { "installation": "AVAILABLE", "authentication": "ON_INSTALL" },
+      "category": "Productivity"
+    }
+  ]
+}

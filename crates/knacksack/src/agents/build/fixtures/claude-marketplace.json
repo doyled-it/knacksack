@@ -1,0 +1,7 @@
+{
+  "name": "ks-proof",
+  "owner": { "name": "knacksack proof" },
+  "plugins": [
+    { "name": "proofkit", "source": "./plugins/proofkit", "description": "Proof fixture" }
+  ]
+}
