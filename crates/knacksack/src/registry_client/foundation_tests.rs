@@ -177,6 +177,12 @@ fn state_round_trips_and_floors_a_backdated_local_clock() {
     }
 }
 
+/// Every request gets its own generous deadline, so a slow runner cannot turn a
+/// refusal under test into a timeout.
+fn deadline() -> Instant {
+    Instant::now() + Duration::from_secs(10)
+}
+
 fn server(handler: impl FnOnce(TcpListener) + Send + 'static) -> (String, thread::JoinHandle<()>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
@@ -186,7 +192,7 @@ fn server(handler: impl FnOnce(TcpListener) + Send + 'static) -> (String, thread
 fn reply(listener: &TcpListener, response: &str) -> String {
     let (mut stream, _) = listener.accept().unwrap();
     stream
-        .set_read_timeout(Some(Duration::from_secs(3)))
+        .set_read_timeout(Some(Duration::from_secs(10)))
         .unwrap();
     let mut reader = BufReader::new(&stream);
     let mut head = String::new();
@@ -220,11 +226,7 @@ fn get_caps_chunked_bodies_and_rejects_nonidentity_encoding() {
         let transport = UreqTransport::new(&base).unwrap();
         let url = format!("{base}/v1/meta.json");
         let error = transport
-            .get(GetRequest::new(
-                &url,
-                4,
-                Instant::now() + Duration::from_secs(3),
-            ))
+            .get(GetRequest::new(&url, 4, deadline()))
             .unwrap_err();
         assert!(error.to_string().contains(reason), "{error}");
         worker.join().unwrap();
@@ -252,17 +254,16 @@ fn redirects_drop_get_credentials_and_post_redirects_are_refused() {
     });
     let transport = UreqTransport::new(&base).unwrap();
     let url = format!("{base}/v1/publish");
-    let deadline = Instant::now() + Duration::from_secs(3);
-    let mut get = GetRequest::new(&url, 8, deadline);
+    let mut get = GetRequest::new(&url, 8, deadline());
     get.authorization = Some("Bearer private");
     get.github_token = Some("private");
     get.credential_origin = Some(&base);
     get.if_none_match = Some("\"private\"");
     transport.get(get).unwrap();
     let error = transport
-        .post(PostRequest::new(&url, b"{}", 8, deadline))
+        .post(PostRequest::new(&url, b"{}", 8, deadline()))
         .unwrap_err();
-    assert!(error.to_string().contains("redirect"));
+    assert!(error.to_string().contains("redirect"), "{error}");
     worker.join().unwrap();
 }
 
@@ -275,22 +276,13 @@ fn redirect_to_a_different_host_and_direct_cross_host_requests_fail() {
         );
     });
     let transport = UreqTransport::new(&base).unwrap();
-    let deadline = Instant::now() + Duration::from_secs(3);
     let url = format!("{base}/v1/meta.json");
-    assert!(
-        transport
-            .get(GetRequest::new(&url, 8, deadline))
-            .unwrap_err()
-            .to_string()
-            .contains("host")
-    );
-    assert!(
-        transport
-            .get(GetRequest::new("https://wrong.example/x", 8, deadline))
-            .unwrap_err()
-            .to_string()
-            .contains("host")
-    );
+    for target in [url.as_str(), "https://wrong.example/x"] {
+        let error = transport
+            .get(GetRequest::new(target, 8, deadline()))
+            .unwrap_err();
+        assert!(error.to_string().contains("host"), "{error}");
+    }
     worker.join().unwrap();
 }
 #[test]
@@ -311,9 +303,8 @@ fn redirect_to_a_different_port_on_the_same_host_fails() {
     });
     let transport = UreqTransport::new(&base).unwrap();
     let url = format!("{base}/v1/meta.json");
-    let deadline = Instant::now() + Duration::from_secs(3);
     let error = transport
-        .get(GetRequest::new(&url, 8, deadline))
+        .get(GetRequest::new(&url, 8, deadline()))
         .unwrap_err();
     assert!(error.to_string().contains("port"), "{error}");
     worker.join().unwrap();
@@ -323,25 +314,14 @@ fn redirect_to_a_different_port_on_the_same_host_fails() {
 fn requests_refuse_credentials_scoped_to_another_origin() {
     let origin = "http://127.0.0.1:1";
     let transport = UreqTransport::new(origin).unwrap();
-    let deadline = Instant::now() + Duration::from_secs(3);
-    let mut get = GetRequest::new(origin, 8, deadline);
+    let mut get = GetRequest::new(origin, 8, deadline());
     get.authorization = Some("Bearer private");
     get.credential_origin = Some("https://wrong.example");
-    assert!(
-        transport
-            .get(get)
-            .unwrap_err()
-            .to_string()
-            .contains("restricted")
-    );
-    let mut post = PostRequest::new(origin, b"{}", 8, deadline);
+    let error = transport.get(get).unwrap_err();
+    assert!(error.to_string().contains("restricted"), "{error}");
+    let mut post = PostRequest::new(origin, b"{}", 8, deadline());
     post.github_token = Some("private");
     post.credential_origin = Some("https://wrong.example");
-    assert!(
-        transport
-            .post(post)
-            .unwrap_err()
-            .to_string()
-            .contains("restricted")
-    );
+    let error = transport.post(post).unwrap_err();
+    assert!(error.to_string().contains("restricted"), "{error}");
 }
