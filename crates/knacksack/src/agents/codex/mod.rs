@@ -220,6 +220,16 @@ impl Adapter for CodexAdapter {
             }
             let mut observed = BTreeSet::new();
             for hook in trust::owned_hooks(&hooks, package) {
+                if hook.handler_type != "command" {
+                    findings.push(format!(
+                        "{} has unsupported handler {:?}",
+                        hook.key, hook.handler_type
+                    ));
+                    if let Ok(id) = trust::checked_id(hook, package) {
+                        observed.insert(id);
+                    }
+                    continue;
+                }
                 observed.insert(trust::checked_id(hook, package)?);
                 if hook.trust_status != "trusted" {
                     findings.push(format!("{} is {}", hook.key, hook.trust_status));

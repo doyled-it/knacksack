@@ -225,6 +225,14 @@ fn a_second_hook_hash_different_from_the_first_leaves_config_unwritten() {
     let error = CodexAdapter.grant(&env, &scope, &[approved]).unwrap_err();
     assert!(error.to_string().contains("hashes changed"));
     assert_eq!(runner.calls().len(), 2);
+    assert!(
+        CodexAdapter
+            .owned(&env, &scope)
+            .unwrap()
+            .unwrap()
+            .pending
+            .is_none()
+    );
     assert_eq!(fs::read_to_string(config).unwrap(), initial);
 }
 
@@ -448,4 +456,348 @@ fn approval_constructor_checks_lock_digests_and_store_checksum() {
     let mut wrong = item;
     wrong.store_checksum = package.approvals[0].digest.clone();
     assert!(ApprovedTrust::new(&scope, &package, wrong).is_err());
+}
+
+struct TrustCase {
+    _scratch: tempfile::TempDir,
+    env: AgentEnv,
+    runner: Arc<FakeRunner>,
+    scope: ScopeId,
+    package: crate::agents::DesiredPackage,
+    cache: std::path::PathBuf,
+    config: std::path::PathBuf,
+    hook: serde_json::Value,
+    initial: &'static str,
+    warnings: Vec<crate::agents::AdapterWarning>,
+}
+
+impl TrustCase {
+    fn new(command: &str, with_failure: bool) -> Self {
+        let (scratch, env, runner, _) = super::tests::fixture();
+        let scope = ScopeId::global();
+        let mut package = package(&env.home, "demo");
+        let file = "hooks/hooks.json";
+        fs::create_dir_all(package.tree.join("hooks")).unwrap();
+        fs::write(
+            package.tree.join(file),
+            json!({
+                "hooks": {"SessionStart": [{"hooks": [{"type":"command","command":command}]}]}
+            })
+            .to_string(),
+        )
+        .unwrap();
+        package.parts = parts::parse(&package.tree).unwrap();
+        let entries = entries_from_dir(&package.tree).unwrap();
+        package.checksum = checksum(Domain::Tree, &entries).unwrap();
+        let id = &package.parts.hooks[0];
+        let approval = Approval {
+            kind: id.kind,
+            id: id.id.clone(),
+            digest: knacksack_index::executable::executable_parts_digest(&entries).unwrap(),
+            powers: powers_digest(&Default::default()),
+        };
+        LocalTrust::open(&env.state_dir)
+            .unwrap()
+            .record(&package.name, &package.source, &approval)
+            .unwrap();
+        package.approvals.push(approval);
+        let config = env.codex_dir().join("config.toml");
+        let initial = "# keep this comment\nmodel = \"test\"\n";
+        fs::write(&config, initial).unwrap();
+        let mut requested = vec![package.clone()];
+        if with_failure {
+            requested.push(super::tests::package(&env.home, "unavailable"));
+        }
+        let desired = Desired::new(requested).unwrap();
+        let applied = CodexAdapter
+            .apply(
+                &env,
+                &scope,
+                &desired,
+                &super::tests::plan(&env, &scope, &desired),
+            )
+            .unwrap();
+        assert_eq!(
+            applied
+                .outcomes
+                .iter()
+                .any(|outcome| outcome.result.is_err()),
+            with_failure,
+            "{applied:?}"
+        );
+        let cache = env.codex_dir().join("plugins/cache/ks-global/demo/1.0.0");
+        super::generated::build(&package, &cache).unwrap();
+        let hook = json!({
+            "key":format!("demo@ks-global:{}", id.id),
+            "pluginId":"demo@ks-global","source":"plugin","sourcePath":cache.join(file),
+            "handlerType":"command","command":command,"trustStatus":"untrusted",
+            "currentHash":format!("sha256:{}/sha256:{}", "1".repeat(64), "2".repeat(64))
+        });
+        Self {
+            _scratch: scratch,
+            env,
+            runner,
+            scope,
+            package,
+            cache,
+            config,
+            hook,
+            initial,
+            warnings: applied.warnings,
+        }
+    }
+
+    fn queue(&self, hook: serde_json::Value) {
+        let response = json!({"id":2,"result":{"data":[{"hooks":[hook]}]}});
+        self.runner.push(
+            "codex",
+            &["app-server", "--stdio"],
+            Ok(crate::agents::env::CommandOutput {
+                status: -1,
+                stdout: format!("{response}\n"),
+                stderr: String::new(),
+            }),
+        );
+    }
+
+    fn approved(&self, confirm: bool) -> ApprovedTrust {
+        let approval = ApprovedTrust::new(
+            &self.scope,
+            &self.package,
+            crate::agents::TrustItem {
+                plugin_key: "demo@ks-global".into(),
+                hook: self.package.parts.hooks[0].clone(),
+                command: "true".into(),
+                store_checksum: self.package.checksum.clone(),
+                needs_reprompt: false,
+            },
+        )
+        .unwrap();
+        if confirm {
+            LocalTrust::open(&self.env.state_dir)
+                .unwrap()
+                .confirm_hook(&approval)
+                .unwrap();
+        }
+        approval
+    }
+
+    fn grant(&self) {
+        self.queue(self.hook.clone());
+        self.queue(self.hook.clone());
+        CodexAdapter
+            .grant(&self.env, &self.scope, &[self.approved(true)])
+            .unwrap();
+    }
+
+    fn refusal(&self, approval: ApprovedTrust, message: &str) {
+        let start = fs::read(&self.config).unwrap();
+        self.queue(self.hook.clone());
+        let error = CodexAdapter
+            .grant(&self.env, &self.scope, &[approval])
+            .unwrap_err();
+        assert!(error.to_string().contains(message), "{error}");
+        assert_eq!(fs::read(&self.config).unwrap(), start);
+        assert!(
+            CodexAdapter
+                .owned(&self.env, &self.scope)
+                .unwrap()
+                .unwrap()
+                .pending
+                .is_none()
+        );
+    }
+
+    fn apply(&self, packages: Vec<crate::agents::DesiredPackage>) {
+        let desired = Desired::new(packages).unwrap();
+        CodexAdapter
+            .apply(
+                &self.env,
+                &self.scope,
+                &desired,
+                &super::tests::plan(&self.env, &self.scope, &desired),
+            )
+            .unwrap();
+    }
+}
+
+#[test]
+fn trust_can_be_granted_to_a_healthy_package_and_uninstalled_after_partial_failure() {
+    let case = TrustCase::new("true", true);
+    case.grant();
+    let owner = CodexAdapter.owned(&case.env, &case.scope).unwrap().unwrap();
+    assert_eq!(owner.trusted.len(), 1);
+    assert_eq!(owner.trusted[0].store_checksum, case.package.checksum);
+    assert!(
+        fs::read_to_string(&case.config)
+            .unwrap()
+            .contains("trusted_content_hash")
+    );
+    case.apply(vec![]);
+    assert_eq!(fs::read_to_string(&case.config).unwrap(), case.initial);
+}
+
+#[test]
+fn changed_content_revokes_trust_and_refuses_grant_without_fresh_confirmation() {
+    let mut case = TrustCase::new("true", false);
+    case.grant();
+    let stale = case.approved(true);
+    fs::write(case.package.tree.join("extra.txt"), "changed").unwrap();
+    case.package.checksum =
+        checksum(Domain::Tree, &entries_from_dir(&case.package.tree).unwrap()).unwrap();
+    case.apply(vec![case.package.clone()]);
+    assert!(
+        !fs::read_to_string(&case.config)
+            .unwrap()
+            .contains("trusted_hash")
+    );
+    fs::remove_dir_all(&case.cache).unwrap();
+    super::generated::build(&case.package, &case.cache).unwrap();
+    case.refusal(stale, "needs approval");
+    let confirmed = case.approved(true);
+    // A checksum-bound record without the fresh, one-use confirmation is insufficient.
+    drop(confirmed);
+    case.refusal(case.approved(false), "needs local confirmation");
+    case.grant();
+}
+
+#[test]
+fn grant_refuses_a_foreign_marketplace_source() {
+    let case = TrustCase::new("true", false);
+    let mut doc = fs::read_to_string(&case.config)
+        .unwrap()
+        .parse::<toml_edit::DocumentMut>()
+        .unwrap();
+    doc["marketplaces"]["ks-global"]["source"] = toml_edit::value("somewhere-else");
+    fs::write(&case.config, doc.to_string()).unwrap();
+    case.refusal(case.approved(true), "marketplaces.ks-global");
+}
+
+#[test]
+fn grant_refuses_a_modified_cache_file() {
+    let case = TrustCase::new("true", false);
+    fs::write(case.cache.join("skills/skill/SKILL.md"), "changed").unwrap();
+    case.refusal(case.approved(true), "cache differs");
+}
+
+#[cfg(unix)]
+#[test]
+fn grant_refuses_a_cache_symlink() {
+    let case = TrustCase::new("true", false);
+    std::os::unix::fs::symlink(
+        case.cache.join("hooks/hooks.json"),
+        case.cache.join("linked"),
+    )
+    .unwrap();
+    case.refusal(case.approved(true), "contains a link");
+}
+
+#[test]
+fn grant_refuses_a_different_command() {
+    let mut case = TrustCase::new("true", false);
+    case.hook["command"] = json!("false");
+    case.refusal(case.approved(true), "command differs");
+}
+
+#[test]
+fn grant_refuses_malformed_hash_pairs() {
+    for hash in [
+        "invalid".into(),
+        format!("sha256:{}/sha256:{}", "A".repeat(64), "0".repeat(64)),
+        format!("sha256:{0}/sha256:{0}/sha256:{0}", "0".repeat(64)),
+    ] {
+        let mut case = TrustCase::new("true", false);
+        case.hook["currentHash"] = json!(hash);
+        case.refusal(case.approved(true), "invalid hook hash pair");
+    }
+}
+
+#[test]
+fn grant_refuses_a_foreign_hooks_table() {
+    let case = TrustCase::new("true", false);
+    let mut doc = fs::read_to_string(&case.config)
+        .unwrap()
+        .parse::<toml_edit::DocumentMut>()
+        .unwrap();
+    doc["hooks"]["state"][case.hook["key"].as_str().unwrap()]["trusted_hash"] =
+        toml_edit::value("foreign");
+    fs::write(&case.config, doc.to_string()).unwrap();
+    case.refusal(case.approved(true), "not owned");
+}
+
+#[test]
+fn grant_refuses_missing_local_confirmation() {
+    let case = TrustCase::new("true", false);
+    case.refusal(case.approved(false), "needs local confirmation");
+}
+
+#[test]
+fn grant_refuses_duplicate_items() {
+    let case = TrustCase::new("true", false);
+    case.queue(case.hook.clone());
+    let items = [case.approved(true), case.approved(true)];
+    let error = CodexAdapter
+        .grant(&case.env, &case.scope, &items)
+        .unwrap_err();
+    assert!(error.to_string().contains("duplicate identity"));
+}
+
+#[test]
+fn non_command_hooks_are_skipped_for_pending_and_reported_by_verify() {
+    let mut case = TrustCase::new("true", false);
+    case.hook["handlerType"] = json!("prompt");
+    case.queue(case.hook.clone());
+    assert!(
+        CodexAdapter
+            .pending(&case.env, &case.scope)
+            .unwrap()
+            .is_empty()
+    );
+    case.refusal(case.approved(true), "handler");
+    case.runner.push("codex",&["plugin","list","--json"],Ok(crate::agents::env::CommandOutput {status:0,stdout:json!({"installed":[{"pluginId":"demo@ks-global","name":"demo","marketplaceName":"ks-global","enabled":true,"version":"1.0.0"}]}).to_string(),stderr:String::new()}));
+    case.queue(case.hook.clone());
+    case.runner.push(
+        "codex",
+        &["app-server", "--stdio"],
+        Ok(crate::agents::env::CommandOutput {
+            status: -1,
+            stdout: "{\"id\":2,\"result\":{\"data\":[]}}\n".into(),
+            stderr: String::new(),
+        }),
+    );
+    let verification = CodexAdapter
+        .verify(
+            &case.env,
+            &case.scope,
+            &CodexAdapter.owned(&case.env, &case.scope).unwrap(),
+        )
+        .unwrap();
+    assert!(
+        verification
+            .findings
+            .iter()
+            .any(|finding| finding.contains("unsupported handler"))
+    );
+}
+
+#[test]
+fn complex_hook_expansions_are_warned_and_excluded_from_pending() {
+    let case = TrustCase::new("${CLAUDE_PLUGIN_ROOT:-${PLUGIN_ROOT}}/bin/x", false);
+    case.queue(case.hook.clone());
+    assert!(
+        CodexAdapter
+            .pending(&case.env, &case.scope)
+            .unwrap()
+            .is_empty()
+    );
+    assert!(case.warnings.iter().any(|warning| {
+        matches!(
+            warning,
+            crate::agents::AdapterWarning::HookCommandUnsupported { .. }
+        ) && warning
+            .diagnostic()
+            .help
+            .iter()
+            .any(|line| line.contains("${PLUGIN_ROOT}"))
+    }));
 }

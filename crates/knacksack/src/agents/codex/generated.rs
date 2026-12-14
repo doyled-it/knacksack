@@ -1,3 +1,8 @@
+//! Generate the plugin tree for the adapter.
+//!
+//! Command MCP servers always receive `cwd = "."` so relative arguments resolve
+//! inside the plugin. String values, including those inside arrays and objects,
+//! rewrite the literal `${CLAUDE_PLUGIN_ROOT}/` and `${PLUGIN_ROOT}/` prefixes to `./`.
 use std::{fs, path::Path};
 
 use serde_json::{Value, json};
@@ -70,7 +75,7 @@ fn finish(context: FinishCtx<'_>) -> Result<(), BuildError> {
                 .split_once(':')
                 .is_some_and(|(file, _)| file == path)
         }) {
-            return Err(invalid("Codex requires one hook source per plugin in the shared format. Move the hooks to one file and run ks lock.".into()));
+            return Err(invalid("Codex skipped the whole plugin because it has hooks in multiple files. Move the hooks to one file and run ks lock.".into()));
         }
         if path == MANIFESTS[0] {
             let inline = claude

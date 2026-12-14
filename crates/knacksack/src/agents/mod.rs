@@ -451,6 +451,13 @@ pub enum AdapterWarning {
         /// Component ignored by the agent.
         part: String,
     },
+    /// A hook needs a variable substitution the adapter cannot verify.
+    HookCommandUnsupported {
+        /// Package containing the hook.
+        package: String,
+        /// Hook identity in the lock format.
+        hook: String,
+    },
     /// The detected version is outside the real-agent proof.
     UntestedAgentVersion {
         /// Agent reporting the version.
@@ -479,6 +486,9 @@ impl AdapterWarning {
                 Diagnostic::warning(format!("a component in {package:?} was ignored"))
                     .cause(format!("the agent does not support {part}"))
             }
+            Self::HookCommandUnsupported { package, hook } => {
+                Self::hook_command_diagnostic(package, hook)
+            }
             Self::UntestedAgentVersion { agent, version } => {
                 Diagnostic::warning(format!("untested {} version", agent.as_str())).cause(version)
             }
@@ -489,6 +499,12 @@ impl AdapterWarning {
             }
             Self::NeedsRestart => Diagnostic::warning("restart the agent to load the changes"),
         }
+    }
+
+    fn hook_command_diagnostic(package: &str, hook: &str) -> Diagnostic {
+        Diagnostic::warning(format!("hook {hook:?} in {package:?} cannot be approved"))
+            .cause("the hook command contains an unverified variable substitution")
+            .help("use the direct ${PLUGIN_ROOT} form in the hook command and run ks lock")
     }
 }
 
@@ -669,6 +685,13 @@ pub enum AdapterError {
         /// Reason for the failure.
         message: String,
     },
+    /// An agent settings path is linked or has the wrong file type.
+    InvalidSettingsPath {
+        /// Path requiring replacement.
+        path: PathBuf,
+        /// Whether the path should be a directory.
+        directory: bool,
+    },
     /// A filesystem operation failed.
     Io {
         /// Affected path.
@@ -716,6 +739,9 @@ impl fmt::Display for AdapterError {
                 write!(output, "cannot parse {}: {message}", file.display())
             }
             Self::Command { command, message } => write!(output, "{command}: {message}"),
+            Self::InvalidSettingsPath { path, .. } => {
+                write!(output, "invalid agent settings path {}", path.display())
+            }
             Self::Io { path, message } => write!(output, "{}: {message}", path.display()),
             Self::Unsupported { what } => write!(output, "unsupported agent operation: {what}"),
             Self::Conflict { message } => output.write_str(message),
@@ -763,6 +789,21 @@ impl From<AdapterError> for Diagnostic {
                 "agent command failed",
                 message,
                 format!("run {command} to diagnose the failure"),
+            ),
+            AdapterError::InvalidSettingsPath { path, directory } => (
+                "agent settings path is linked or has the wrong file type",
+                path.display().to_string(),
+                if directory {
+                    format!(
+                        "replace {} with a real directory, or set CODEX_HOME to the actual directory",
+                        path.display()
+                    )
+                } else {
+                    format!(
+                        "replace {} with a regular file containing your settings",
+                        path.display()
+                    )
+                },
             ),
             AdapterError::Io { path, message } => {
                 let help = if message.contains("KNACKSACK_STATE_DIR") {

@@ -6,8 +6,8 @@ use std::{
 
 use crate::{
     agents::{
-        Adapter, AdapterError, Agent, AgentEnv, ApprovedTrust, HookTrust, PartId, ScopeId,
-        TrustItem,
+        Adapter, AdapterError, AdapterWarning, Agent, AgentEnv, ApprovedTrust, HookTrust, PartId,
+        ScopeId, TrustItem,
         local_trust::LocalTrust,
         marker::{OwnedPackage, Owner, Pending, TrustedRecord},
         parts,
@@ -41,7 +41,7 @@ impl HookTrust for CodexAdapter {
         let mut pending = Vec::new();
         for package in &owner.packages {
             for hook in owned_hooks(&hooks, package) {
-                if hook.trust_status == "trusted" {
+                if hook.trust_status == "trusted" || hook.handler_type != "command" {
                     continue;
                 }
                 let part = checked_id(hook, package)?;
@@ -49,6 +49,9 @@ impl HookTrust for CodexAdapter {
                     .command
                     .clone()
                     .ok_or_else(|| conflict("Codex did not report a hook command"))?;
+                if has_unverified_expansion(&command) {
+                    continue;
+                }
                 pending.push(TrustItem {
                     plugin_key: package.plugin_key.clone(),
                     hook: part,
@@ -140,14 +143,6 @@ impl HookTrust for CodexAdapter {
                 content,
             ));
         }
-        let mut recovery = owner.external.clone();
-        recovery.extend(changes.iter().cloned());
-        owner.pending = Some(Pending {
-            generation: owner.generation,
-            external: recovery,
-        });
-        owner.write(&marker)?;
-
         let latest = rpc::list(env, scope)?;
         for (key, previous) in &selected {
             let mut matches = latest.iter().filter(|hook| hook.key == *key);
@@ -157,6 +152,14 @@ impl HookTrust for CodexAdapter {
                 ));
             }
         }
+        let mut recovery = owner.external.clone();
+        recovery.extend(changes.iter().cloned());
+        owner.pending = Some(Pending {
+            generation: owner.generation,
+            external: recovery,
+        });
+        owner.write(&marker)?;
+
         for approved in items {
             approved.freshly_confirmed.take();
         }
@@ -258,10 +261,8 @@ fn canonical_index(value: &str) -> bool {
 pub(super) fn checked_id(hook: &Hook, package: &OwnedPackage) -> Result<PartId, AdapterError> {
     let (plugin, part) =
         parse_key(&hook.key).ok_or_else(|| conflict("Codex returned an invalid hook identity"))?;
-    if plugin != package.plugin_key || hook.handler_type != "command" {
-        return Err(conflict(
-            "Codex returned a different plugin or handler for the hook",
-        ));
+    if plugin != package.plugin_key {
+        return Err(conflict("Codex returned a different plugin for the hook"));
     }
     Ok(part)
 }
@@ -303,6 +304,11 @@ fn validate_hook(
     hook: &Hook,
     approved_command: &str,
 ) -> Result<(), AdapterError> {
+    if hook.handler_type != "command" {
+        return Err(conflict(
+            "Codex returned an unsupported handler for the hook",
+        ));
+    }
     let part = checked_id(hook, package)?;
     let (file, _) = part
         .id
@@ -376,6 +382,25 @@ fn check_cache(built: &Path, cache: &Path, package: &OwnedPackage) -> Result<(),
         return Err(conflict("Codex cache differs from the generated plugin"));
     }
     Ok(())
+}
+
+fn has_unverified_expansion(command: &str) -> bool {
+    command.replace("${PLUGIN_ROOT}", "").contains("${")
+}
+
+pub(super) fn command_warnings(
+    built: &Path,
+    package: &str,
+) -> Result<Vec<AdapterWarning>, AdapterError> {
+    let commands = parts::hook_commands(built).map_err(|error| AdapterError::io(built, error))?;
+    Ok(commands
+        .into_iter()
+        .filter(|(_, command)| has_unverified_expansion(command))
+        .map(|(hook, _)| AdapterWarning::HookCommandUnsupported {
+            package: package.into(),
+            hook: hook.id,
+        })
+        .collect())
 }
 
 pub(super) fn expand_command(command: &str, cache: &Path) -> Result<String, AdapterError> {

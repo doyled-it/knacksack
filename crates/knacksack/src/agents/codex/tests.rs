@@ -452,6 +452,38 @@ fn inspection_reports_unrecorded_entries_without_starting_codex() {
     assert_eq!(calls, runner.calls().len());
 }
 
+#[cfg(unix)]
+#[test]
+fn linked_settings_refusal_names_the_file_and_fix() {
+    use std::os::unix::fs::symlink;
+    let (_temp, env, _, _) = fixture();
+    let target = env.home.join("dotfiles.toml");
+    fs::write(&target, "# managed by dotfiles\n").unwrap();
+    let config = env.codex_dir().join("config.toml");
+    symlink(&target, &config).unwrap();
+    let error = super::settings::Settings::read(config.clone())
+        .err()
+        .unwrap();
+    let diagnostic = crate::output::diagnostic::Diagnostic::from(error);
+    assert!(
+        diagnostic
+            .help
+            .iter()
+            .any(|line| line.contains(config.to_str().unwrap()) && line.contains("regular file"))
+    );
+    assert_eq!(
+        fs::read_to_string(target).unwrap(),
+        "# managed by dotfiles\n"
+    );
+    let linked_home = env.home.join("linked-codex");
+    symlink(env.codex_dir(), &linked_home).unwrap();
+    let error = super::settings::Settings::read(linked_home.join("config.toml"))
+        .err()
+        .unwrap();
+    let diagnostic = crate::output::diagnostic::Diagnostic::from(error);
+    assert!(diagnostic.help.iter().any(|line| line.contains(linked_home.to_str().unwrap()) && line.contains("CODEX_HOME")));
+}
+
 #[test]
 fn plan_warns_once_about_ignored_agents_without_calling_codex() {
     let (_temp, env, runner, _) = fixture();

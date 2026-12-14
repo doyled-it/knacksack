@@ -39,17 +39,18 @@ pub(super) struct Settings {
 
 impl Settings {
     pub(super) fn read(file: PathBuf) -> Result<Self, AdapterError> {
-        for (index, path) in file.ancestors().take(2).enumerate() {
+        let parent = file.parent().expect("settings file has a parent");
+        for (path, directory) in [(parent, true), (file.as_path(), false)] {
             match fs::symlink_metadata(path) {
                 Ok(meta)
                     if is_link(&meta)
-                        || (index == 0 && !meta.is_file())
-                        || (index == 1 && !meta.is_dir()) =>
+                        || (!directory && !meta.is_file())
+                        || (directory && !meta.is_dir()) =>
                 {
-                    return Err(AdapterError::io(
-                        path,
-                        "Codex settings require a regular file in a real directory",
-                    ));
+                    return Err(AdapterError::InvalidSettingsPath {
+                        path: path.to_owned(),
+                        directory,
+                    });
                 }
                 Ok(_) => {}
                 Err(error) if error.kind() == ErrorKind::NotFound => {}
