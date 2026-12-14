@@ -9,6 +9,7 @@ pub mod scan;
 pub mod state;
 pub mod store;
 pub mod tarball;
+mod text;
 pub mod traits;
 pub mod verify;
 

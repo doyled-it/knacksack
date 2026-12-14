@@ -110,6 +110,7 @@ fn resolves_a_seeded_url_marketplace_and_checks_the_lock_without_git() {
             .env("GIT_CONFIG_GLOBAL", &config)
             .env("GIT_CONFIG_NOSYSTEM", "1")
             .env("KNACKSACK_CACHE_DIR", &cache)
+            .env("KNACKSACK_STATE_DIR", scratch.path().join("state"))
             .env("KNACKSACK_CONFIG_DIR", scratch.path().join("global"))
             .env("PATH", std::env::var_os("PATH").unwrap())
             .current_dir(&project)

@@ -124,7 +124,7 @@ impl From<UrlError> for Diagnostic {
     }
 }
 
-pub(super) fn check_characters(value: &str) -> Result<(), UrlError> {
+pub(crate) fn check_characters(value: &str) -> Result<(), UrlError> {
     if value
         .chars()
         .any(|c| c.is_whitespace() || c.is_control() || c == '\\')
@@ -134,13 +134,13 @@ pub(super) fn check_characters(value: &str) -> Result<(), UrlError> {
     Ok(())
 }
 
-pub(super) fn split_absolute(url: &str) -> Result<(&str, &str, &str), UrlError> {
+pub(crate) fn split_absolute(url: &str) -> Result<(&str, &str, &str), UrlError> {
     let (scheme, rest) = url.split_once("://").ok_or(UrlError::Scheme)?;
     let (authority, path) = rest.find('/').map_or((rest, "/"), |i| rest.split_at(i));
     Ok((scheme, authority, path))
 }
 
-pub(super) fn parse_authority(authority: &str) -> Result<(String, Option<u16>), UrlError> {
+pub(crate) fn parse_authority(authority: &str) -> Result<(String, Option<u16>), UrlError> {
     if authority.contains('@') {
         return Err(UrlError::Credentials);
     }
@@ -194,7 +194,7 @@ pub(super) fn parse_authority(authority: &str) -> Result<(String, Option<u16>), 
     Ok((host.to_ascii_lowercase(), port))
 }
 
-pub(super) fn authority_with_port(host: &str, port: Option<u16>, default: u16) -> String {
+pub(crate) fn authority_with_port(host: &str, port: Option<u16>, default: u16) -> String {
     match port.filter(|&n| n != default) {
         Some(n) => format!("{host}:{n}"),
         None => host.to_owned(),

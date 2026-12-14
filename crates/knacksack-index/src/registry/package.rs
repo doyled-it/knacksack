@@ -6,7 +6,8 @@ use serde_json::Value;
 
 use super::{PackageKey, RegistryError, Timestamp, key::registry_source_owner, strict};
 use crate::{
-    Agent, ApprovalKind, checksum::Checksum, names::validate_package_name, source::SourceId,
+    Agent, ApprovalKind, checksum::Checksum, names::validate_package_name, powers::PowerTable,
+    source::SourceId,
 };
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -62,6 +63,26 @@ pub struct ExecutableRecord {
     pub id: String,
     pub digest: Checksum,
     pub powers: Checksum,
+    /// The declared powers that hash to `powers`, in canonical form.
+    pub declared: PowerTable,
+}
+
+impl ExecutableRecord {
+    /// The declared powers must be canonical, within the caps, and hash to `powers`.
+    /// The parser and the publish service share this check.
+    pub fn check_declared(&self) -> Result<(), RegistryError> {
+        self.declared
+            .check_shape()
+            .map_err(RegistryError::invalid)?;
+        if self.declared.digest() != self.powers {
+            return Err(RegistryError::invalid(format!(
+                "declared powers of {} {:?} do not match its powers digest",
+                self.kind.as_str(),
+                self.id
+            )));
+        }
+        Ok(())
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
@@ -149,7 +170,9 @@ impl PackageFile {
         self.delisted
     }
 
-    pub fn resolvable_versions(&self) -> impl Iterator<Item = (&Version, &VersionState)> {
+    pub fn resolvable_versions(
+        &self,
+    ) -> impl DoubleEndedIterator<Item = (&Version, &VersionState)> {
         self.versions
             .iter()
             .filter(|(_, state)| state.yank.is_none())
@@ -308,6 +331,9 @@ impl PublishRecord {
             .any(|executable| executable.id.is_empty())
         {
             return Err(RegistryError::invalid("executable id must be nonempty"));
+        }
+        for executable in &self.executables {
+            executable.check_declared()?;
         }
         let mut agents = BTreeSet::new();
         if self

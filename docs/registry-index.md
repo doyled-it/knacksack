@@ -4,6 +4,10 @@
 
 This page defines the public registry index, version 1. The publish service writes it and the client reads it. The index is a locator: the client verifies every record against the git commit it names, and a lock entry always wins over the index.
 
+## Change notes
+
+- Each entry of `executables` now carries `declared`, the declared powers of the hook or server as a canonical table that must hash to `powers`. This changes version 1 before any release, so `v`, the path and `min_client` stay as they are and no index with the old shape was ever published. A client that reads the new field needs no migration path.
+
 The index holds metadata only. Package files stay in the author's repository.
 
 ## Layout
@@ -61,12 +65,29 @@ A `transfer` line replaces the recorded `owner_id` or `repo_id`, and it is the o
 | `tag` | String | The git tag that named the version. |
 | `checksum` | String | Tree checksum of the package folder at `commit`, `sha256:` and 64 lowercase hex digits. See [checksum](checksum.md). |
 | `dependencies` | Array | Declared dependencies, each `{name, req, source}`. `source` is a canonical `git+` source (a `path+` source is invalid) and is required, so a record never causes a short-name lookup. |
-| `executables` | Array | One `{kind, id, digest, powers}` per hook or MCP server, in the same shape as a lock approval. `kind` is `hook` or `mcp`. |
+| `executables` | Array | One `{kind, id, digest, powers, declared}` per hook or MCP server. `kind`, `id`, `digest` and `powers` have the shape of a lock approval. `kind` is `hook` or `mcp`. `declared` is described in [declared powers](#declared-powers). |
 | `agents` | Array | Supported agents, `claude` and `codex`. |
 | `description` | String | Optional one-line description. |
 | `checks` | Object | Static check results: `manifest_valid` (boolean) and `flagged` (array of strings, empty when nothing was flagged). |
 | `publisher` | String | How the caller proved control: `oidc` or `device`. |
 | `published_at` | Timestamp | Set by the service. |
+
+#### Declared powers
+
+`declared` is required. It has exactly the keys `fs` (an object with `read` and `write`), `net`, `env` and `exec`, and every list is present, even when empty. A missing or extra key makes the file invalid. It holds the powers the package's `ks.toml` declares for this hook or server:
+
+```json
+{"fs":{"read":["~/.config/foo"],"write":[]},"net":["api.example.com"],"env":[],"exec":["git"]}
+```
+
+- Each list is strictly ascending by UTF-8 bytes, so it has no duplicates. The manifest may declare entries in any order, with duplicates. The service writes the sorted, distinct set, which is the set the powers digest already hashes. Compare bytes, not UTF-16 code units: `"\uff5e"` sorts before `"\ud800\udc00"` (U+10000) because its UTF-8 bytes begin with `ef` and the others with `f0`.
+- At most 32 entries per list, at most 128 bytes per entry, and at most 4096 bytes of entries in one table. The constants are `MAX_POWER_ENTRIES`, `MAX_POWER_ENTRY_BYTES` and `MAX_POWER_TABLE_BYTES` in `knacksack_index::powers`. The manifest validation and the index parser use the same ones.
+- The `powers` digest must equal the [powers digest](lock.md#approval-entries) of this table. A line where it does not is invalid, and so is the whole file, like any other invalid line. The service refuses a publish before it would write such a line.
+- An entry is not empty. The parser checks shape, order, the caps and the digest, and nothing about the characters in an entry, because a stricter parser would invalidate lines that were valid when published if the unsafe-character list grows. The service writes only entries that passed the manifest rules below, and clients remove unsafe characters, and replace backticks, when they show an entry.
+
+Manifest entries follow these rules, in `ks.toml` validation and again in the service: no blank entry; no control, bidirectional, zero-width, joiner, variation selector, filler, tag or non-ASCII space character (`knacksack_index::text::is_unsafe_entry`, the same list the service applies to hook and server IDs; descriptions and other prose use the narrower `is_unsafe`); no quote or backtick; `env` entries are environment variable names (ASCII letters, digits and `_`, not starting with a digit); `net` entries are ASCII without spaces, commas or semicolons; `exec` entries have no spaces; `fs` entries are rooted paths without `..` components.
+
+The table is the publisher's declaration. Nothing in the index enforces it, and the client checks it against the real manifest only when it writes a lock: it recomputes the digest from the fetched `ks.toml` and requires it to equal `powers`.
 
 A version appears once. A second `publish` line with the same `version` makes the file invalid, and a `version` with build metadata (`1.0.0+a`) is invalid, so `1.0.0+a` and `1.0.0+b` cannot both exist. `published_at` must not be earlier than the identity's `created_at`. Versions are immutable.
 
@@ -101,10 +122,11 @@ serial=<serial>
 generated_at=<generated_at>
 expires_at=<expires_at>
 cooling_days=<cooling_days>
+min_client=<min_client>
 snapshot_digest=<snapshot_digest>
 ```
 
-The signature is Ed25519 over those bytes, made by an online signing key that `v1/keys.json` lists. The client pins root keys only; neither `meta.json` nor `keys.json` supplies a trusted root. The index format carries `signature` and the parser keeps it as text. The client enforces `min_client` and `cooling_days`, and checks the base64 form of the signature when it verifies it. Signature verification belongs to the client (issue #23), and the key holder and the rotation steps are a service decision (issue #22).
+`min_client` is signed so that a mirror cannot lower it to push an old client onto a newer index. The parser rejects a `min_client` that contains a line break, because it would not fit on one signed line. The signature is Ed25519 over those bytes, made by an online signing key that `v1/keys.json` lists. The client pins root keys only; neither `meta.json` nor `keys.json` supplies a trusted root. The index format carries `signature` and the parser keeps it as text. The client enforces `min_client` and `cooling_days`, and checks the base64 form of the signature when it verifies it. Signature verification belongs to the client (issue #23), and the key holder and the rotation steps are a service decision (issue #22).
 
 ## snapshot.json
 
@@ -126,15 +148,15 @@ A client stores the highest `serial` it has accepted and refuses a lower one, an
 
 ## Short-name hint
 
-`v1/s/<short>.json` is `{"v":1,"short":"<short>","candidates":[{"owner":"...","name":"..."}]}`. A client treats it as a list of files to read. It reads each candidate's package file, trusts only that file, and ignores a candidate whose file is missing or whose name differs from `short`.
+`v1/s/<short>.json` is `{"v":1,"short":"<short>","candidates":[{"owner":"...","name":"..."}]}`. A client treats it as a list of files to read. It reads each candidate's package file, trusts only that file, and ignores a candidate whose name differs from `short`. A candidate that the hint names and the snapshot does not list is an error, because the hint would otherwise hide a package from the ambiguity check.
 
 ## Short-name resolution
 
 `ks add <short>` resolves to a registry package only when all of these hold:
 
 1. Exactly one candidate exists across the hint and the user's own sources. Two candidates make an error that lists the full names.
-2. The package's `identity.created_at` is at least `cooling_days` before the client's effective time, which is the later of its own clock and the snapshot's `generated_at`. A user setting may lengthen the period and never shorten it.
-3. The package is not delisted.
+2. The package's `identity.created_at` is at least `cooling_days` before the client's effective time, which is the `generated_at` of the signed `meta.json`, never the local clock. A user setting may lengthen the period and never shorten it.
+3. The package is not delisted. A delisted candidate still counts toward rule 1, so delisting a package never makes another candidate unambiguous.
 
 A full `owner/name` skips these rules. A minimum release age for upgrades is a client policy and has no field in the index.
 

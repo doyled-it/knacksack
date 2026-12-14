@@ -45,6 +45,10 @@ impl Repo {
                 "XDG_CONFIG_HOME",
                 self.scratch.path().as_os_str().to_owned(),
             ),
+            (
+                "KNACKSACK_STATE_DIR",
+                self.scratch.path().join("state").into_os_string(),
+            ),
             ("GIT_CONFIG_NOSYSTEM", "1".into()),
             ("GIT_AUTHOR_NAME", "Example Author".into()),
             ("GIT_AUTHOR_EMAIL", "author@example.org".into()),
@@ -737,4 +741,29 @@ fn version_and_release_refuse_remote_plugin_selections() {
             .stderr(contains("remote plugin `tools`"))
             .stderr(contains("help:"));
     }
+}
+#[test]
+fn registry_publish_dry_run_uses_the_local_peeled_tag_and_github_origin() {
+    let repo = Repo::new();
+    let package = repo.skill();
+    repo.commit();
+    repo.git(["tag", "-a", "v0.1.0", "-m", "release"]);
+    let tagged = repo.git(["rev-parse", "HEAD"]);
+    repo.commit_after_creating_file();
+    repo.git([
+        "remote",
+        "set-url",
+        "origin",
+        "git@github.com:Team/Packages.git",
+    ]);
+    let output = repo
+        .ks(&package, &["publish", "--dry-run", "--json"])
+        .assert()
+        .success()
+        .stderr("");
+    let json: serde_json::Value = serde_json::from_slice(&output.get_output().stdout).unwrap();
+    assert_eq!(json["request"]["repo"], "team/packages");
+    assert_eq!(json["request"]["subdir"], "hello");
+    assert_eq!(json["request"]["tag"], "v0.1.0");
+    assert_eq!(json["request"]["commit"], tagged);
 }

@@ -30,6 +30,9 @@ use std::fmt;
 
 const VERSION: u64 = 1;
 pub const MAX_PACKAGE_LINE_BYTES: usize = 65_536;
+/// Start of the service's flag that carries a digest of what undeclared hook and MCP
+/// files load. The service compares it between versions and clients hide it by default.
+pub const UNDECLARED_CONTENT_FLAG: &str = "undeclared content: ";
 
 #[derive(Debug)]
 pub enum RegistryError {

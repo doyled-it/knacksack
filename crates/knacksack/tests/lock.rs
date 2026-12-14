@@ -54,6 +54,7 @@ impl Project {
             .env("USERPROFILE", &self.home)
             .env("KNACKSACK_CONFIG_DIR", self.root.join("global"))
             .env("KNACKSACK_CACHE_DIR", self.root.join("cache"))
+            .env("KNACKSACK_STATE_DIR", self.root.join("state"))
             .env("COLUMNS", "100")
             .env("GIT_CONFIG_NOSYSTEM", "1")
             .current_dir(&self.root)
@@ -343,6 +344,57 @@ fn explains_unreachable_git_and_missing_sources() {
         .stderr(contains("no registry is configured"))
         .stderr(contains("`git =` or `marketplace =`"));
     assert!(!project.root.join("ks.lock").exists());
+}
+
+#[test]
+fn explicit_registry_dependency_reports_how_to_configure_the_registry() {
+    let project = Project::new();
+    project.write(
+        "ks.toml",
+        "[dependencies]\nalpha = { registry = 'team/alpha' }\n",
+    );
+    project
+        .command()
+        .args(["--json", "--locked"])
+        .assert()
+        .code(1)
+        .stdout(contains("\"headline\":\"no registry is configured\""))
+        .stderr(contains("registry.toml"))
+        .stderr(contains("root_keys"));
+    assert!(!project.root.join("ks.lock").exists());
+}
+
+#[test]
+fn configured_registry_is_used_only_when_the_lock_needs_resolution() {
+    let project = Project::new();
+    project.write(
+        "ks.toml",
+        "[dependencies]\nalpha = { registry = 'team/alpha' }\n",
+    );
+    project.write(
+        "global/registry.toml",
+        "url = 'https://127.0.0.1:1'\nroot_keys = [{key_id = 'root', public = 'iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w='}]\n",
+    );
+    project
+        .command()
+        .assert()
+        .code(1)
+        .stderr(contains("error: could not reach the registry"))
+        .stderr(contains("could not fetch registry file v1/keys.json"))
+        .stderr(contains("help: check the registry URL in registry.toml"));
+    // Serial floors live in the scratch state folder, on every platform.
+    assert!(project.root.join("state").join("registry").is_dir());
+    let locked = concat!(
+        "version = 1\n[[package]]\n",
+        "name = 'alpha'\nversion = '1.0.0'\n",
+        "source = 'git+https://github.com/team/repo'\nvia = 'registry:team/alpha'\n",
+        "commit = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'\n",
+        "checksum = 'sha256:0000000000000000000000000000000000000000000000000000000000000000'\n",
+    );
+    project.write("ks.lock", locked);
+    project.write("global/registry.toml", "invalid_option = true\n");
+    project.command().arg("--locked").assert().success();
+    assert_eq!(project.lock_text(), locked);
 }
 
 #[test]

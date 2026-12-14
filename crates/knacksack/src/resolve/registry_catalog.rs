@@ -8,12 +8,12 @@ use super::{
     catalog::{Catalog, CatalogError, diagnostic_text},
     git_catalog::check_edge_count,
     model::{Candidate, Candidates, Edge, Origin, Pin, SourceRef},
-    registry::RegistryProvider,
+    registry::{RegistryProvider, RegistryProviderError, ShortName},
     version::{CommitId, V},
 };
 use crate::{
     git::{Commit, FetchUrl},
-    registry::PackageKey,
+    registry::{PackageFile, PackageKey},
     source::SourceId,
 };
 
@@ -28,6 +28,20 @@ impl RegistryCatalog {
         locked: BTreeMap<PackageKey, BTreeSet<Version>>,
     ) -> Self {
         Self { provider, locked }
+    }
+
+    pub(super) fn package(
+        &self,
+        key: &PackageKey,
+    ) -> Result<Option<PackageFile>, RegistryProviderError> {
+        self.provider.package(key)
+    }
+
+    pub(super) fn short_name(
+        &self,
+        name: &str,
+    ) -> Result<Option<ShortName>, RegistryProviderError> {
+        self.provider.short_name(name)
     }
 }
 
@@ -53,20 +67,10 @@ impl Catalog for RegistryCatalog {
             .flatten()
             .filter_map(|version| file.version(version).map(|state| (version, state)))
             .collect::<Vec<_>>();
-        if file.is_delisted() && locked.is_empty() {
-            return Err(error(format!(
-                "registry package {key} is delisted and has no locked version"
-            )));
-        }
         // Keep the full yank state on locked versions so the solver can reject malware.
         let mut tagged = file
             .resolvable_versions()
-            .filter(|_| !file.is_delisted())
-            .chain(
-                locked
-                    .into_iter()
-                    .filter(|(_, state)| file.is_delisted() || state.yank.is_some()),
-            )
+            .chain(locked.into_iter().filter(|(_, state)| state.yank.is_some()))
             .map(|(version, state)| {
                 let commit = state.record.commit.parse::<Commit>().map_err(|err| {
                     error(format!(

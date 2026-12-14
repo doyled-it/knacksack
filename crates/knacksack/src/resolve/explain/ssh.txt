@@ -7,5 +7,5 @@ error: could not read the repository
 error: could not read the repository
   cause: github.com/org/repo: repository unreachable
   help: check the URL and your git credentials
-  help: run `git ls-remote
-        ssh://git@github.com/org/repo.git`
+  help: run
+        `git ls-remote ssh://git@github.com/org/repo.git`

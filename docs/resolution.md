@@ -37,9 +37,13 @@ tools = { url = "https://example.org/catalog/marketplace.json" }
 example = { marketplace = "tools" }
 ```
 
-Registry name lookup will be available with registry support in `ks search`.
-Until then, give a bare dependency in your root manifest an explicit source,
-such as `git`, `marketplace`, or `path`.
+A bare dependency in your root manifest is a short name. The resolver checks
+the registry, every marketplace you declare and the built-in marketplace, and
+uses the registry package only when it is the one candidate and has passed the
+cooling period. Pin a package with `registry = "owner/name"`, or give an
+explicit source such as `git`, `marketplace`, or `path`. Short names resolve
+only in the root manifest. A delisted package still resolves by its full
+`owner/name` with a warning, and is never chosen as a short name.
 
 ## Versions and pins
 
