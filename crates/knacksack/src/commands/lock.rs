@@ -18,11 +18,7 @@ use crate::{
     fetch::FetchOptions,
     lock::Lock,
     manifest,
-    output::{
-        diagnostic::{Diagnostic, terminal_text},
-        status::Status,
-        theme::Theme,
-    },
+    output::{diagnostic::Diagnostic, sanitize, status::Status, theme::Theme},
     registry::{PackageFile, PackageKey},
     registry_client::{RegistryClient, UreqTransport},
     resolve::{
@@ -363,10 +359,14 @@ fn render_notices(globals: &Globals, output: &LockOutput) -> Vec<Value> {
             }));
         }
     }
-    for note in &output.notes {
-        let _ = writeln!(stderr, "note: {}", terminal_text(note));
-    }
+    write_notes(&mut stderr, &output.notes);
     warnings
+}
+
+fn write_notes(out: &mut impl Write, notes: &[String]) {
+    for note in notes {
+        let _ = writeln!(out, "note: {}", sanitize::text(note));
+    }
 }
 
 fn report(globals: &Globals, mut diagnostic: Diagnostic) -> ExitCode {
@@ -380,7 +380,7 @@ fn report(globals: &Globals, mut diagnostic: Diagnostic) -> ExitCode {
             .help
             .push("check the dependency declarations and retry".into());
     }
-    super::report(globals, &diagnostic, None)
+    super::report_sanitized(globals, &diagnostic)
 }
 
 #[cfg(test)]
@@ -490,4 +490,23 @@ mod tests {
         );
         assert_eq!(fs::read_to_string(lock).unwrap(), bytes);
     }
+}
+#[test]
+fn registry_note_and_short_name_diagnostic_strip_terminal_controls() {
+    let mut rendered = Vec::new();
+    write_notes(&mut rendered, &["team/\x1balpha\tchoice".to_owned()]);
+    assert_eq!(rendered, b"note: team/alpha choice\n");
+
+    let error = Diagnostic::new("cannot resolve registry short name", ExitCode::Failure)
+        .cause("registry candidate team/\x1balpha");
+    assert_eq!(
+        sanitize::diagnostic(&error).causes,
+        ["registry candidate team/alpha"]
+    );
+    assert!(
+        crate::output::json::error_document(&error)["error"]["cause"][0]
+            .as_str()
+            .unwrap()
+            .contains('\x1b')
+    );
 }

@@ -36,6 +36,7 @@ cargo test --workspace --locked
 - Refresh OIDC keys outside request handling so the service can verify and atomically claim each token before quota reservation or GitHub requests. Reserve 8 KiB of package-file space for takedowns and allow operator takedowns past the file cap.
 - Keep registry trust settings in the global `registry.toml`. Restrict registry credentials to the configured origin and drop them on every redirect. Use a private, locked state directory per registry URL.
 - Treat registry ETags as transfer hints. Reverify cached bytes, write serial floors only after the full trust chain verifies, and use the signed snapshot time for short-name cooling.
+- Sanitize human-facing registry text at the output boundary. Keep raw registry fields in JSON documents.
 - Resolve registry short names only in the root manifest. Check every declared marketplace and the built-in marketplace before selecting a short name, including when a root entry shadows the built-in name. Prefer a matching locked registry locator.
 - During registry-backed resolution, compare existing registry locks with the verified record. Read the commit from Git even on a tree cache hit and verify the manifest name, executable parts, and declared powers before writing the lock.
 - `src/output/`: `colour`, `width`, `theme`, `status`, `diagnostic`, `json`. Every line a person or script sees goes through here.

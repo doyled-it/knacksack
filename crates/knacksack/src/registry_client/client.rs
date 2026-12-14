@@ -14,7 +14,7 @@ use sha2::{Digest, Sha256};
 use crate::{
     ExitCode,
     names::validate_package_name,
-    output::diagnostic::{Diagnostic, terminal_text},
+    output::diagnostic::Diagnostic,
     registry::{Meta, PackageFile, PackageKey, RegistryError, ShortNameHint, Snapshot, Timestamp},
     resolve::registry::{RegistryProvider, RegistryProviderError, ShortName},
     scope::ScopeEnv,
@@ -48,21 +48,7 @@ pub enum ClientError {
 
 impl ClientError {
     pub(super) fn invalid(message: impl AsRef<str>) -> Self {
-        let safe = terminal_text(message.as_ref());
-        let mut escaped = String::with_capacity(safe.len());
-        for ch in safe.chars() {
-            match ch {
-                '\u{061c}'
-                | '\u{200e}'
-                | '\u{200f}'
-                | '\u{202a}'..='\u{202e}'
-                | '\u{2066}'..='\u{2069}' => {
-                    escaped.extend(ch.escape_unicode());
-                }
-                _ => escaped.push(ch),
-            }
-        }
-        Self::Invalid(escaped)
+        Self::Invalid(message.as_ref().to_owned())
     }
 }
 
