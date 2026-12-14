@@ -6,7 +6,7 @@ use crate::{
     ExitCode, Globals,
     lock::ApprovalKind,
     output::{diagnostic::Diagnostic, powers::write_powers, sanitize::text, theme::Theme},
-    registry::{PackageFile, PackageKey, YankKind, cooling_elapsed},
+    registry::{PackageFile, PackageKey, UNDECLARED_CONTENT_FLAG, YankKind, cooling_elapsed},
     registry_client::{RegistryClient, Transport},
 };
 
@@ -286,6 +286,10 @@ impl PackageView {
                 }
             }
             for flag in &state.record.checks.flagged {
+                // The content digest is for -v and --json, like other digests.
+                if !verbose && flag.starts_with(UNDECLARED_CONTENT_FLAG) {
+                    continue;
+                }
                 writeln!(out, "    Flag: {}", text(flag))?;
             }
         }
@@ -374,6 +378,44 @@ mod tests {
         // The fixture's own hook still shows, and the flag adds the server marker.
         assert_eq!(found[0].executable_markers()[1], (true, "mcp"));
         assert_eq!(found[0].search_json()["mcp"], true);
+    }
+
+    #[test]
+    fn info_hides_the_undeclared_content_digest_unless_verbose_and_json_keeps_it() {
+        let temp = tempfile::tempdir().unwrap();
+        let digest = format!("{UNDECLARED_CONTENT_FLAG}sha256:{}", "ab".repeat(32));
+        let original = include_str!("../../tests/fixtures/registry/good.jsonl").replacen(
+            r#""flagged":[]"#,
+            &format!(r#""flagged":["{digest}","undeclared mcp: .mcp.json"]"#),
+            1,
+        );
+        let sparse = vec![("v1/p/team/alpha.jsonl".into(), original.into_bytes())];
+        let client = signed_client(&temp.path().join("state"), sparse);
+        let found = info(&client, "team/alpha").unwrap();
+        let flag_lines = |verbose: bool| {
+            let mut out = Vec::new();
+            found[0]
+                .write_info(&mut out, &Theme::plain(80), verbose)
+                .unwrap();
+            String::from_utf8(out)
+                .unwrap()
+                .lines()
+                .filter(|line| line.starts_with("    Flag: "))
+                .map(str::to_owned)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(flag_lines(false), ["    Flag: undeclared mcp: .mcp.json"]);
+        assert_eq!(
+            flag_lines(true),
+            [
+                format!("    Flag: {digest}"),
+                "    Flag: undeclared mcp: .mcp.json".to_owned()
+            ]
+        );
+        assert_eq!(
+            found[0].info_json()["versions"][0]["checks"]["flagged"],
+            json!([digest, "undeclared mcp: .mcp.json"])
+        );
     }
 
     #[test]

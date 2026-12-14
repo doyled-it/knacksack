@@ -185,7 +185,11 @@ fn sample_registry() -> BTreeMap<String, Vec<u8>> {
                     "team",
                     "1.0.0",
                     "Ships a server without declaring its powers",
-                    &["undeclared mcp: .mcp.json"],
+                    &[
+                        // What the service writes: a digest of the loaded parts, then the files.
+                        &format!("undeclared content: sha256:{}", "5c".repeat(32)),
+                        "undeclared mcp: .mcp.json",
+                    ],
                     vec![],
                 ),
             ],
@@ -403,6 +407,7 @@ fn registry_client_transcript() {
     ks(&["info", "-v", "team/example"]);
     ks(&["info", "fresh"]);
     ks(&["info", "team/undeclared"]);
+    ks(&["info", "-v", "team/undeclared"]);
     ks(&["info", "team/tampered"]);
 
     section("Yank and unyank");

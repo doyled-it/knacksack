@@ -10,7 +10,7 @@ use knacksack_index::{
     executable::{executable_parts_digest, is_executable_part},
     registry::{
         DependencyRecord, ExecutableRecord, MAX_PACKAGE_LINE_BYTES, PackageFile, PackageKey,
-        PublishChecks, PublishRecord, Publisher, Timestamp,
+        PublishChecks, PublishRecord, Publisher, Timestamp, UNDECLARED_CONTENT_FLAG,
     },
     source::{SourceId, normalize_subdir},
 };
@@ -32,8 +32,11 @@ const MAX_DEPENDENCIES: usize = 100;
 const MAX_FLAGS: usize = 200;
 /// Starts of the flags `undeclared_flags` writes: one per kind, and a digest of what
 /// those files load, so a changed file with the same name is also a change.
-const CONTENT_PREFIX: &str = "undeclared content: ";
-const UNDECLARED_PREFIXES: [&str; 3] = ["undeclared hooks: ", "undeclared mcp: ", CONTENT_PREFIX];
+const UNDECLARED_PREFIXES: [&str; 3] = [
+    "undeclared hooks: ",
+    "undeclared mcp: ",
+    UNDECLARED_CONTENT_FLAG,
+];
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
 #[serde(deny_unknown_fields)]
@@ -658,7 +661,10 @@ fn undeclared_flags(entries: &[Entry], manifest: &Manifest) -> Vec<String> {
         let parts =
             executable_parts_digest(entries).map_or_else(|e| e.to_string(), |d| d.to_string());
         content.update(parts.as_bytes());
-        flags.push(format!("{CONTENT_PREFIX}sha256:{:x}", content.finalize()));
+        flags.push(format!(
+            "{UNDECLARED_CONTENT_FLAG}sha256:{:x}",
+            content.finalize()
+        ));
     }
     flags
 }
