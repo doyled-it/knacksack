@@ -25,6 +25,387 @@ struct Fixture {
     runner: Arc<FakeRunner>,
 }
 
+#[test]
+fn uninstall_removes_generations_and_only_settings_created_by_the_adapter() {
+    for preexisting in [false, true] {
+        let f = Fixture::new();
+        let scope = ScopeId::global();
+        let settings = files::user_settings(&f.env);
+        if preexisting {
+            fs::write(&settings, "{}\n").unwrap();
+        } else {
+            fs::remove_file(&settings).unwrap();
+        }
+        f.sync(&scope, &f.desired("1.0.0")).unwrap();
+        assert!(settings.exists());
+        f.sync(&scope, &f.desired("2.0.0")).unwrap();
+        f.sync(&scope, &Desired::new(vec![]).unwrap()).unwrap();
+        assert!(!state::scope_dir(&f.env.state_dir, Agent::Claude, &scope).exists());
+        assert_eq!(settings.exists(), preexisting);
+        if preexisting {
+            assert_eq!(fs::read_to_string(settings).unwrap(), "{}\n");
+        }
+    }
+}
+
+#[test]
+fn cleanup_resumes_if_an_uninstall_stopped_after_removing_the_marker() {
+    let f = Fixture::new();
+    let scope = ScopeId::global();
+    let dir = state::scope_dir(&f.env.state_dir, Agent::Claude, &scope);
+    drop(ScopeLock::acquire(&dir, LOCK_TIMEOUT).unwrap());
+    let empty = Desired::new(vec![]).unwrap();
+    assert!(matches!(
+        ClaudeAdapter.current(&f.env, &scope, &empty),
+        Ok(Current::No(_))
+    ));
+    f.sync(&scope, &empty).unwrap();
+    assert!(!dir.exists());
+}
+
+#[test]
+fn cleanup_removes_created_user_settings_after_the_last_project_scope() {
+    let f = Fixture::new();
+    let first = f.scope();
+    let second_root = f.scratch.path().join("second-project");
+    fs::create_dir(&second_root).unwrap();
+    let second = ScopeId::project(&second_root).unwrap();
+    let path = files::user_settings(&f.env);
+    fs::remove_file(&path).unwrap();
+    let desired = f.desired("1.0.0");
+    let empty = Desired::new(vec![]).unwrap();
+    f.sync(&first, &desired).unwrap();
+    f.sync(&second, &desired).unwrap();
+    f.sync(&first, &empty).unwrap();
+    assert!(path.exists());
+    f.sync(&second, &empty).unwrap();
+    assert!(!path.exists());
+}
+
+#[test]
+fn cleanup_preserves_a_file_created_by_someone_else_while_install_was_pending() {
+    let f = Fixture::new();
+    let scope = ScopeId::global();
+    let desired = f.desired("1.0.0");
+    let path = files::user_settings(&f.env);
+    let package = crate::agents::marker::OwnedPackage::from_desired(
+        &scope,
+        &desired.packages[0],
+        crate::agents::marker::KS_VERSION,
+    )
+    .unwrap();
+    let mut external = files::target(&f.env, &scope, 1, &[package]).unwrap();
+    external.push(ExternalEntry {
+        file: path.clone(),
+        kind: ExternalKind::JsonFile,
+        path: vec!["$file".into()],
+        value: "{}".into(),
+    });
+    let owner_path = state::owner_path(&f.env.state_dir, Agent::Claude, &scope);
+    fs::create_dir_all(owner_path.parent().unwrap()).unwrap();
+    let mut owner = Owner::new(Agent::Claude, &scope);
+    owner.pending = Some(Pending {
+        generation: 1,
+        external,
+    });
+    owner.write(&owner_path).unwrap();
+    fs::write(&path, "{}\n").unwrap();
+    f.sync(&scope, &Desired::new(vec![]).unwrap()).unwrap();
+    assert_eq!(fs::read_to_string(path).unwrap(), "{}\n");
+}
+
+#[test]
+fn a_user_disabled_plugin_stays_disabled_on_update_and_is_removed_on_uninstall() {
+    let f = Fixture::new();
+    let scope = f.scope();
+    let path = scope.root().unwrap().join(".claude/settings.local.json");
+    f.sync(&scope, &f.desired("1.0.0")).unwrap();
+    let text = fs::read_to_string(&path)
+        .unwrap()
+        .replace(": true", ": false");
+    fs::write(&path, &text).unwrap();
+    let desired = f.desired("2.0.0");
+    let applied = f.sync(&scope, &desired).unwrap();
+    assert!(
+        applied
+            .warnings
+            .iter()
+            .any(|warning| warning.diagnostic().headline.contains("enablement"))
+    );
+    assert_eq!(fs::read_to_string(&path).unwrap(), text);
+    assert_eq!(
+        ClaudeAdapter.current(&f.env, &scope, &desired),
+        Ok(Current::Yes)
+    );
+    f.sync(&scope, &Desired::new(vec![]).unwrap()).unwrap();
+    assert_eq!(fs::read_to_string(path).unwrap(), START_PROJECT);
+}
+
+#[test]
+fn a_tampered_hook_tree_with_the_same_ids_cannot_be_published() {
+    let f = Fixture::new();
+    let desired = f.hook_desired();
+    f.confirm(&desired);
+    let path = desired.packages[0].tree.join("hooks/hooks.json");
+    let contents = fs::read_to_string(&path)
+        .unwrap()
+        .replace("printf observed", "printf modified");
+    fs::write(&path, contents).unwrap();
+    assert_eq!(
+        crate::agents::parts::parse(&desired.packages[0].tree).unwrap(),
+        desired.packages[0].parts
+    );
+    let scope = ScopeId::global();
+    assert!(matches!(
+        f.sync(&scope, &desired),
+        Err(AdapterError::Conflict { .. })
+    ));
+    assert!(!f.marketplace(&scope, 1).exists());
+}
+
+#[test]
+fn hook_installs_and_removals_warn_that_the_previous_version_can_run() {
+    let f = Fixture::new();
+    let scope = ScopeId::global();
+    let desired = f.hook_desired();
+    f.confirm(&desired);
+    for (index, desired) in [desired, Desired::new(vec![]).unwrap()]
+        .into_iter()
+        .enumerate()
+    {
+        if index == 1 {
+            fs::remove_dir_all(f.marketplace(&scope, 1)).unwrap();
+        }
+        let applied = f.sync(&scope, &desired).unwrap();
+        let diagnostic = applied.warnings[0].diagnostic();
+        assert!(
+            diagnostic
+                .causes
+                .iter()
+                .any(|cause| cause.contains("previous version"))
+        );
+        assert!(
+            diagnostic
+                .help
+                .iter()
+                .any(|help| help.contains("two restarts"))
+        );
+    }
+}
+
+#[test]
+fn a_hook_without_lock_approval_is_rejected_before_install() {
+    let f = Fixture::new();
+    let mut desired = f.hook_desired();
+    desired.packages[0].approvals.clear();
+    assert!(matches!(
+        f.sync(&ScopeId::global(), &desired),
+        Err(AdapterError::Unapproved { .. })
+    ));
+    assert!(!f.env.state_dir.exists());
+}
+
+#[test]
+fn project_enablement_without_a_marker_stays_foreign() {
+    let f = Fixture::new();
+    let scope = f.scope();
+    let path = scope.root().unwrap().join(".claude/settings.local.json");
+    let key = scope.plugin_key("demo").unwrap();
+    let foreign = serde_json::json!({"enabledPlugins": {key: false}});
+    fs::write(&path, foreign.to_string()).unwrap();
+    assert!(
+        matches!(f.sync(&scope, &f.desired("1.0.0")), Err(AdapterError::Foreign { file, .. }) if file == path)
+    );
+    assert_eq!(fs::read_to_string(path).unwrap(), foreign.to_string());
+}
+
+#[cfg(unix)]
+#[test]
+fn preserves_settings_mode_through_install_and_uninstall() {
+    use std::os::unix::fs::PermissionsExt;
+    let f = Fixture::new();
+    let scope = ScopeId::global();
+    let path = files::user_settings(&f.env);
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o640)).unwrap();
+    for desired in [f.desired("1.0.0"), Desired::new(vec![]).unwrap()] {
+        f.sync(&scope, &desired).unwrap();
+        assert_eq!(
+            fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o640
+        );
+    }
+}
+
+#[test]
+fn explicitly_changed_config_directory_moves_owned_entries() {
+    let mut f = Fixture::new();
+    let scope = ScopeId::global();
+    let old = files::user_settings(&f.env);
+    let desired = f.desired("1.0.0");
+    f.sync(&scope, &desired).unwrap();
+    f.env.claude_config_dir = Some(
+        f.scratch
+            .path()
+            .canonicalize()
+            .unwrap()
+            .join("other-config"),
+    );
+    assert!(matches!(
+        ClaudeAdapter.current(&f.env, &scope, &desired),
+        Ok(Current::No(_))
+    ));
+    f.sync(&scope, &desired).unwrap();
+    assert_eq!(fs::read_to_string(old).unwrap(), START_USER);
+    assert!(files::user_settings(&f.env).exists());
+}
+
+#[test]
+fn inventory_reports_disabled_plugin_and_command_failure() {
+    let f = Fixture::new();
+    let scope = ScopeId::global();
+    f.sync(&scope, &f.desired("1.0.0")).unwrap();
+    let owner = ClaudeAdapter.owned(&f.env, &scope).unwrap();
+    for (status, stdout, stderr, expected) in [
+        (
+            0,
+            r#"[{"id":"demo@ks-global","enabled":false}]"#,
+            "",
+            "demo@ks-global disabled",
+        ),
+        (1, "", "inventory unavailable", "inventory unavailable"),
+    ] {
+        f.runner.push(
+            "claude",
+            &["plugin", "list", "--json"],
+            Ok(CommandOutput {
+                status,
+                stdout: stdout.into(),
+                stderr: stderr.into(),
+            }),
+        );
+        let result = ClaudeAdapter.verify(&f.env, &scope, &owner).unwrap();
+        assert!(
+            result
+                .findings
+                .iter()
+                .any(|finding| finding.contains(expected))
+        );
+    }
+}
+
+#[test]
+fn native_listing_keeps_going_after_an_unreadable_marker() {
+    let f = Fixture::new();
+    let scope = ScopeId::global();
+    f.sync(&scope, &f.desired("1.0.0")).unwrap();
+    fs::write(
+        state::owner_path(&f.env.state_dir, Agent::Claude, &scope),
+        "bad marker",
+    )
+    .unwrap();
+    f.runner.push(
+        "claude",
+        &["plugin", "list", "--json"],
+        Ok(CommandOutput {
+            status: 0,
+            stdout: NATIVE_LIST.into(),
+            stderr: String::new(),
+        }),
+    );
+    assert_eq!(
+        ClaudeAdapter.list_native(&f.env).unwrap()[0].key,
+        "proofkit@ks-proof"
+    );
+}
+
+#[test]
+fn a_concurrent_settings_write_is_preserved() {
+    let f = Fixture::new();
+    let scope = ScopeId::global();
+    let desired = f.desired("1.0.0");
+    let package = crate::agents::marker::OwnedPackage::from_desired(
+        &scope,
+        &desired.packages[0],
+        crate::agents::marker::KS_VERSION,
+    )
+    .unwrap();
+    let wanted = files::target(&f.env, &scope, 1, &[package]).unwrap();
+    let edits = files::prepare(&f.env, &scope, None, &[], &wanted).unwrap();
+    let path = files::user_settings(&f.env);
+    let newer = r#"{"env":{"CONCURRENT":"yes"}}"#;
+    fs::write(&path, newer).unwrap();
+    assert!(matches!(
+        edits[0].write(),
+        Err(AdapterError::Conflict { .. })
+    ));
+    assert_eq!(fs::read_to_string(path).unwrap(), newer);
+}
+
+#[test]
+fn interrupted_apply_followed_by_upgrade_skips_the_pending_generation() {
+    let f = Fixture::new();
+    let scope = f.scope();
+    f.sync(&scope, &f.desired("1.0.0")).unwrap();
+    let owner_path = state::owner_path(&f.env.state_dir, Agent::Claude, &scope);
+    let mut owner = ClaudeAdapter.owned(&f.env, &scope).unwrap().unwrap();
+    let target = files::target(&f.env, &scope, 2, &owner.packages).unwrap();
+    let edits = files::prepare(&f.env, &scope, Some(&owner), &owner.external, &target).unwrap();
+    owner.pending = Some(Pending {
+        generation: 2,
+        external: edits.iter().flat_map(|edit| edit.entries.clone()).collect(),
+    });
+    owner.write(&owner_path).unwrap();
+    let user = files::user_settings(&f.env);
+    edits
+        .iter()
+        .find(|edit| edit.path == user)
+        .unwrap()
+        .write()
+        .unwrap();
+    f.sync(&scope, &f.desired("2.0.0")).unwrap();
+    let owner = ClaudeAdapter.owned(&f.env, &scope).unwrap().unwrap();
+    assert!(owner.pending.is_none());
+    assert_eq!(owner.generation, 3);
+    assert!(fs::read_to_string(user).unwrap().contains("marketplace-3"));
+}
+
+#[test]
+fn hook_generation_preserves_the_hook_asset_and_has_a_stable_manifest() {
+    let f = Fixture::new();
+    let scope = ScopeId::global();
+    let desired = f.hook_desired();
+    f.confirm(&desired);
+    f.sync(&scope, &desired).unwrap();
+    let plugin = f.marketplace(&scope, 1).join("plugins/hook-demo");
+    assert_eq!(
+        fs::read_to_string(plugin.join(".claude-plugin/plugin.json")).unwrap(),
+        "{\n  \"name\": \"hook-demo\",\n  \"version\": \"1.0.0\"\n}\n"
+    );
+    assert_eq!(
+        fs::read_to_string(plugin.join("hooks/hooks.json")).unwrap(),
+        r#"{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"printf observed > \"$HOME/ks-hook\""}]}]}}"#
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn symlinked_settings_name_the_path_and_offer_a_specific_fix() {
+    let f = Fixture::new();
+    let path = files::user_settings(&f.env);
+    let target = path.with_file_name("target.json");
+    fs::rename(&path, &target).unwrap();
+    std::os::unix::fs::symlink(&target, &path).unwrap();
+    let error = f.sync(&ScopeId::global(), &f.desired("1.0.0")).unwrap_err();
+    let diagnostic = crate::output::diagnostic::Diagnostic::from(error);
+    assert!(
+        diagnostic
+            .help
+            .iter()
+            .any(|help| help.contains("symbolic link") && help.contains(path.to_str().unwrap()))
+    );
+    assert_eq!(fs::read_to_string(target).unwrap(), START_USER);
+}
+
 impl Fixture {
     fn new() -> Self {
         let scratch = tempfile::tempdir().unwrap();
@@ -443,16 +824,8 @@ mod real {
                 self.real_home.display().to_string(),
                 "-maxdepth".into(),
                 "2".into(),
-                "(".into(),
                 "-path".into(),
-                self.real_home.join(".claude").display().to_string(),
-                "-o".into(),
-                "-path".into(),
-                self.real_home.join(".codex").display().to_string(),
-                "-o".into(),
-                "-path".into(),
-                self.real_home.join("Library/Caches").display().to_string(),
-                ")".into(),
+                self.scratch.parent().unwrap().display().to_string(),
                 "-prune".into(),
                 "-o".into(),
                 "-newer".into(),
