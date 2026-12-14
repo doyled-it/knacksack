@@ -149,7 +149,9 @@ impl PackageFile {
         self.delisted
     }
 
-    pub fn resolvable_versions(&self) -> impl Iterator<Item = (&Version, &VersionState)> {
+    pub fn resolvable_versions(
+        &self,
+    ) -> impl DoubleEndedIterator<Item = (&Version, &VersionState)> {
         self.versions
             .iter()
             .filter(|(_, state)| state.yank.is_none())

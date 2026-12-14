@@ -18,6 +18,7 @@ use crate::{
     https_marketplace::{MarketplaceUrl, UrlError},
     names::validate_package_name,
     output::diagnostic::Diagnostic,
+    registry::PackageKey,
     source::{SourceError, SourceId, normalize_subdir, valid_git_tag},
 };
 
@@ -216,7 +217,7 @@ impl Manifest {
                 );
             }
             if let Dependency::Table(spec) = dependency {
-                validate_dependency(&table, spec, &mut error);
+                validate_dependency(&table, name, spec, &mut error);
             }
         }
         for (section, powers) in [("hooks", &self.hooks), ("mcp", &self.mcp)] {
@@ -504,13 +505,18 @@ fn validate_marketplace_remote(table: &str, remote: &MarketplaceRemote, error: &
     }
 }
 
-fn validate_dependency(table: &str, spec: &DependencySpec, error: &mut ManifestError) {
-    let sources = [&spec.git, &spec.marketplace, &spec.path];
+fn validate_dependency(table: &str, name: &str, spec: &DependencySpec, error: &mut ManifestError) {
+    let sources = [&spec.git, &spec.marketplace, &spec.path, &spec.registry];
     if sources.iter().filter(|source| source.is_some()).count() > 1 {
+        let cause = if spec.registry.is_some() {
+            "`registry` cannot be combined with `git`, `marketplace`, or `path`"
+        } else {
+            "only one of `git`, `marketplace`, and `path` can be set"
+        };
         error.push(
             table,
             "conflicting dependency sources",
-            "only one of `git`, `marketplace`, and `path` can be set",
+            cause,
             "keep the source you want to use and remove the others",
         );
     }
@@ -527,7 +533,35 @@ fn validate_dependency(table: &str, spec: &DependencySpec, error: &mut ManifestE
         );
     }
     let git = spec.git.is_some();
-    if pins != 0 && !git && spec.marketplace.is_none() {
+    if let Some(registry) = &spec.registry {
+        match registry.parse::<PackageKey>() {
+            Ok(key) if key.name != name => error.push(
+                table,
+                "registry package name does not match the dependency name",
+                format!(
+                    "`{name}` must have the name `{}` to use registry package `{key}`",
+                    key.name
+                ),
+                format!("rename the dependency to `{}`", key.name),
+            ),
+            Err(reason) => error.push(
+                table,
+                "invalid registry package key",
+                reason.to_string(),
+                "set `registry` to a package in `owner/name` form",
+            ),
+            Ok(_) => {}
+        }
+        if pins != 0 || spec.subdir.is_some() {
+            error.push(
+                table,
+                "registry dependency cannot use Git options",
+                "`registry` cannot be combined with `subdir`, `rev`, `branch`, or `tag`",
+                "remove the Git options and use `version` to select a release",
+            );
+        }
+    }
+    if pins != 0 && !git && spec.marketplace.is_none() && spec.registry.is_none() {
         error.push(
             table,
             "dependency pin requires a remote source",
@@ -535,7 +569,7 @@ fn validate_dependency(table: &str, spec: &DependencySpec, error: &mut ManifestE
             "remove the pin or use a `git` or `marketplace` source",
         );
     }
-    if spec.subdir.is_some() && !git {
+    if spec.subdir.is_some() && !git && spec.registry.is_none() {
         error.push(
             table,
             "dependency subdirectory requires a git source",
@@ -741,6 +775,7 @@ pub(super) fn check_unknown_keys(document: &Table) -> Result<(), ManifestError> 
                         "git",
                         "subdir",
                         "marketplace",
+                        "registry",
                         "path",
                         "rev",
                         "branch",

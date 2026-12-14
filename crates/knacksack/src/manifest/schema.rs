@@ -183,6 +183,8 @@ pub struct DependencySpec {
     pub git: Option<String>,
     pub subdir: Option<String>,
     pub marketplace: Option<String>,
+    /// A registry package in `owner/name` form, with the same name as the dependency.
+    pub registry: Option<String>,
     pub path: Option<String>,
     pub rev: Option<String>,
     pub branch: Option<String>,

@@ -20,6 +20,274 @@ const ONE: &str = "https://example.test/team/one";
 const TWO: &str = "https://example.test/team/two";
 const MARKET: &str = "https://example.test/team/market";
 
+struct ShortRegistry {
+    files: Vec<PackageFile>,
+    now: crate::registry::Timestamp,
+}
+
+impl RegistryProvider for ShortRegistry {
+    fn package(
+        &self,
+        key: &crate::registry::PackageKey,
+    ) -> Result<Option<PackageFile>, super::super::registry::RegistryProviderError> {
+        Ok(self.files.iter().find(|file| &file.key == key).cloned())
+    }
+
+    fn short_name(
+        &self,
+        name: &str,
+    ) -> Result<
+        Option<super::super::registry::ShortName>,
+        super::super::registry::RegistryProviderError,
+    > {
+        Ok(Some(super::super::registry::ShortName {
+            candidates: self
+                .files
+                .iter()
+                .filter(|file| file.key.name == name)
+                .map(|file| file.key.clone())
+                .collect(),
+            effective_now: self.now,
+            cooling_days: 7,
+        }))
+    }
+}
+
+#[test]
+fn short_names_fail_closed_on_marketplace_collisions_and_lookup_failures() {
+    let builtin = "https://github.com/anthropics/claude-plugins-official";
+    let listing = Fixture::new();
+    listing.commit_files(&[
+        (
+            ".claude-plugin/marketplace.json",
+            br#"{"name":"official","plugins":[{"name":"alpha","source":"./plugin"}]}"#,
+            false,
+        ),
+        ("plugin/SKILL.md", b"fixture", false),
+    ]);
+    listing.publish();
+    let manifest = manifest::parse("[dependencies]\nalpha = '^1'").unwrap();
+    let provider = || {
+        Box::new(ShortRegistry {
+            files: vec![registry_tests::fixture(false, false)],
+            now: "2024-03-10T00:00:00Z".parse().unwrap(),
+        })
+    };
+    let project = Project::new(&[(builtin, listing.remote())]);
+    let collision = project
+        .resolve(&manifest, None, Mode::PreferLocked, provider(), 1)
+        .unwrap_err();
+    let diagnostic = Diagnostic::from(collision);
+    assert!(
+        diagnostic
+            .causes
+            .join(" ")
+            .contains("more than one candidate")
+    );
+    assert!(
+        diagnostic
+            .causes
+            .join(" ")
+            .contains("claude-plugins-official")
+    );
+    let offline = Project::new(&[]);
+    let missing = offline
+        .resolve(&manifest, None, Mode::PreferLocked, provider(), 1)
+        .unwrap_err();
+    let diagnostic = Diagnostic::from(missing);
+    assert!(diagnostic.headline.contains("could not check marketplace"));
+    assert!(diagnostic.headline.contains("claude-plugins-official"));
+}
+
+#[test]
+fn fetched_git_dependencies_do_not_use_registry_name_resolution() {
+    struct UnexpectedRegistry;
+    impl RegistryProvider for UnexpectedRegistry {
+        fn short_name(
+            &self,
+            _name: &str,
+        ) -> Result<
+            Option<super::super::registry::ShortName>,
+            super::super::registry::RegistryProviderError,
+        > {
+            panic!("short-name lookup is for root dependencies")
+        }
+        fn package(
+            &self,
+            _key: &crate::registry::PackageKey,
+        ) -> Result<Option<PackageFile>, super::super::registry::RegistryProviderError> {
+            panic!("registry lookup is for root dependencies")
+        }
+    }
+    for dependency in ["'^1'", "{ registry = 'team/alpha' }"] {
+        let repo = Fixture::new();
+        repo.commit_files(&[(
+            "ks.toml",
+            format!("[dependencies]\nalpha = {dependency}\n").as_bytes(),
+            false,
+        )]);
+        repo.publish();
+        let project = Project::new(&[(ONE, repo.remote())]);
+        let manifest =
+            manifest::parse(&format!("[dependencies]\none = {{git = '{ONE}'}}")).unwrap();
+        let error = project
+            .resolve(
+                &manifest,
+                None,
+                Mode::PreferLocked,
+                Box::new(UnexpectedRegistry),
+                1,
+            )
+            .unwrap_err();
+        let diagnostic = Diagnostic::from(error);
+        assert!(
+            diagnostic.causes.join(" ").contains("dependency alpha"),
+            "{:?}",
+            diagnostic.causes
+        );
+    }
+}
+
+#[test]
+fn root_registry_short_names_check_all_marketplaces_and_report_the_choice() {
+    let builtin = "https://github.com/anthropics/claude-plugins-official";
+    let url = "https://github.com/team/repo";
+    let repo = Fixture::new();
+    let commit = repo.commit_files(&[(
+        "plugin/ks.toml",
+        b"[package]\nname = 'alpha'\nversion = '1.0.0'\n",
+        false,
+    )]);
+    repo.tag("v1.0.0", false);
+    repo.publish();
+    let listing = Fixture::new();
+    listing.commit_files(&[(
+        ".claude-plugin/marketplace.json",
+        br#"{"name":"official","plugins":[]}"#,
+        false,
+    )]);
+    listing.publish();
+    let project = Project::new(&[
+        (url, repo.remote()),
+        (builtin, listing.remote()),
+        (MARKET, listing.remote()),
+    ]);
+    let manifest = manifest::parse(&format!(
+        "[dependencies]\nalpha = '^1'\n[marketplaces]\ntools = '{MARKET}'"
+    ))
+    .unwrap();
+    let mut file = registry_tests::fixture(false, false);
+    let state = file.versions.get_mut(&Version::new(1, 0, 0)).unwrap();
+    state.record.commit = commit.to_string();
+    state.record.checksum = tree(&repo.work().join("plugin"));
+    state.record.executables.clear();
+    let now = "2024-03-10T00:00:00Z".parse().unwrap();
+    let old = Box::new(ShortRegistry {
+        files: vec![file.clone()],
+        now,
+    });
+    let output = project
+        .resolve(&manifest, None, Mode::PreferLocked, old, 1)
+        .unwrap();
+    assert_eq!(
+        output.lock.packages[0].via.as_deref(),
+        Some("registry:team/alpha")
+    );
+    let note = &output.short_names[0];
+    assert_eq!(note.name, "alpha");
+    assert_eq!(note.package.to_string(), "team/alpha");
+    assert_eq!(note.first_published.to_string(), "2024-02-29T00:00:00Z");
+    assert_eq!(note.marketplaces_checked, 2);
+    assert!(
+        output
+            .notes
+            .iter()
+            .any(|note| note.contains("only candidate across the registry and 2 marketplaces"))
+    );
+    assert!(
+        project
+            .run(&manifest, Some(&output.lock), Mode::PreferLocked)
+            .unwrap()
+            .unchanged
+    );
+    let cooling = Box::new(ShortRegistry {
+        files: vec![file.clone()],
+        now: "2024-03-01T00:00:00Z".parse().unwrap(),
+    });
+    let diagnostic = Diagnostic::from(
+        project
+            .resolve(&manifest, None, Mode::PreferLocked, cooling, 1)
+            .unwrap_err(),
+    );
+    assert!(diagnostic.causes.join(" ").contains("cooling"));
+
+    let mut competitor = file.clone();
+    competitor.key = "second/alpha".parse().unwrap();
+    for delisted in [false, true] {
+        competitor.delisted = delisted;
+        let provider = Box::new(ShortRegistry {
+            files: vec![file.clone(), competitor.clone()],
+            now,
+        });
+        let diagnostic = Diagnostic::from(
+            project
+                .resolve(&manifest, None, Mode::PreferLocked, provider, 1)
+                .unwrap_err(),
+        );
+        assert!(diagnostic.causes.join(" ").contains("second/alpha"));
+        assert!(diagnostic.causes.join(" ").contains("team/alpha"));
+    }
+    let pins =
+        manifest::parse("[dependencies]\nalpha = { registry = 'team/alpha', version = '^1' }")
+            .unwrap();
+    let provider = Box::new(ShortRegistry {
+        files: vec![file.clone(), competitor],
+        now: "2024-03-01T00:00:00Z".parse().unwrap(),
+    });
+    let output = project
+        .resolve(&pins, None, Mode::PreferLocked, provider, 1)
+        .unwrap();
+    assert!(
+        output
+            .warnings
+            .iter()
+            .all(|warning| !matches!(warning, Warning::Delisted { .. }))
+    );
+    assert!(output.short_names.is_empty());
+    assert_eq!(
+        output.lock.packages[0].via.as_deref(),
+        Some("registry:team/alpha")
+    );
+    assert!(lock_satisfies(&pins, &output.lock));
+    let other =
+        manifest::parse("[dependencies]\nalpha = { registry = 'second/alpha', version = '^1' }")
+            .unwrap();
+    assert!(!lock_satisfies(&other, &output.lock));
+
+    // A delisted package still resolves by its full name, with a warning, and
+    // never through a short name.
+    let mut gone = file;
+    gone.delisted = true;
+    let provider = || {
+        Box::new(ShortRegistry {
+            files: vec![gone.clone()],
+            now,
+        })
+    };
+    let output = project
+        .resolve(&pins, None, Mode::PreferLocked, provider(), 1)
+        .unwrap();
+    assert!(output.warnings.iter().any(
+        |warning| matches!(warning, Warning::Delisted { key } if key.to_string() == "team/alpha")
+    ));
+    let diagnostic = Diagnostic::from(
+        project
+            .resolve(&manifest, None, Mode::PreferLocked, provider(), 1)
+            .unwrap_err(),
+    );
+    assert!(diagnostic.causes.join(" ").contains("delisted"));
+}
+
 #[test]
 fn a_declared_url_without_a_lock_record_is_resolved() {
     use crate::https_marketplace::{
@@ -179,7 +447,6 @@ fn changing_a_url_marketplace_requires_an_unlocked_resolution() {
             .unwrap()
             .unchanged
     );
-
     let url = MarketplaceUrl::parse(WEB).unwrap();
     prime_cache(&cache, &url, OTHER).unwrap();
     let cached = cache
@@ -730,6 +997,11 @@ fn same_name_from_two_sources_surfaces_the_solver_explanation() {
 fn registry_fetch_verifies_the_record_and_keeps_locked_yanks() {
     let repo = Fixture::new();
     let commit = repo.commit_files(&[
+        (
+            "plugin/ks.toml",
+            b"[package]\nname = 'alpha'\nversion = '1.0.0'\n",
+            false,
+        ),
         ("plugin/data", b"verified", false),
         ("other/data", b"another package", false),
     ]);
@@ -766,8 +1038,9 @@ fn registry_fetch_verifies_the_record_and_keeps_locked_yanks() {
     let mut file = registry_tests::fixture(false, false);
     let state = file.versions.get_mut(&version).unwrap();
     state.record.commit = commit.to_string();
+    state.record.executables.clear();
     let wrong = resolve(file.clone(), &existing).unwrap_err();
-    assert!(matches!(wrong, LockError::Fetch(_)));
+    assert!(matches!(wrong, LockError::Mismatch(_)));
     assert!(
         Diagnostic::from(wrong)
             .causes
@@ -811,6 +1084,129 @@ fn registry_fetch_verifies_the_record_and_keeps_locked_yanks() {
     ));
     existing.packages[0].via = None;
     assert!(!lock_satisfies(&manifest, &existing));
+}
+
+#[test]
+fn verified_registry_tree_must_match_each_executable_and_powers_declaration() {
+    let repo = Fixture::new();
+    let package_manifest = "[package]\nname = 'alpha'\nversion = '1.0.0'\n[hooks.setup]\nenv = ['HOME']\n[mcp.example]\nnet = ['example.test']\n";
+    let commit = repo.commit_files(&[
+        ("plugin/ks.toml", package_manifest.as_bytes(), false),
+        ("plugin/hooks/setup.sh", b"fixture", false),
+    ]);
+    repo.tag("v1.0.0", false);
+    repo.publish();
+    let project = Project::new(&[("https://github.com/team/repo", repo.remote())]);
+    let root = manifest::parse("[dependencies]\nalpha = { registry = 'team/alpha' }").unwrap();
+    let package_manifest = manifest::parse(package_manifest).unwrap();
+    let mut file = registry_tests::fixture(false, false);
+    let record = &mut file
+        .versions
+        .get_mut(&Version::new(1, 0, 0))
+        .unwrap()
+        .record;
+    record.checksum = tree(&repo.work().join("plugin"));
+    record.commit = commit.to_string();
+    let actual = crate::executable::executable_parts_digest(
+        &entries_from_dir(&repo.work().join("plugin")).unwrap(),
+    )
+    .unwrap();
+    let wrong = record.executables[0].digest.clone();
+    record.executables[0].digest = actual.clone();
+    record.executables[0].powers = crate::lock::powers_digest(&package_manifest.hooks["setup"]);
+    record.executables.push(crate::registry::ExecutableRecord {
+        kind: ApprovalKind::Mcp,
+        id: "example".into(),
+        digest: actual,
+        powers: crate::lock::powers_digest(&package_manifest.mcp["example"]),
+    });
+    let resolve = |file| {
+        project.resolve(
+            &root,
+            None,
+            Mode::PreferLocked,
+            Box::new(registry_tests::FixtureProvider(Some(file))),
+            1,
+        )
+    };
+    for (change, reason) in [
+        ("digest", "executable digest differs for hook \"setup\""),
+        ("powers", "powers digest differs for hook \"setup\""),
+        ("missing", "ks.toml declares unrecorded mcp \"example\""),
+        ("extra", "ks.toml is missing recorded mcp \"extra\""),
+    ] {
+        let mut changed = file.clone();
+        let executables = &mut changed
+            .versions
+            .get_mut(&Version::new(1, 0, 0))
+            .unwrap()
+            .record
+            .executables;
+        match change {
+            "digest" => executables[0].digest = wrong.clone(),
+            "powers" => executables[0].powers = wrong.clone(),
+            "missing" => {
+                executables.pop();
+            }
+            "extra" => executables[1].id = "extra".into(),
+            _ => unreachable!(),
+        }
+        let diagnostic = Diagnostic::from(resolve(changed).unwrap_err());
+        assert!(
+            diagnostic.headline.contains("team/alpha"),
+            "{}",
+            diagnostic.headline
+        );
+        assert!(
+            diagnostic.causes.join("\n").contains(reason),
+            "{:?}",
+            diagnostic.causes
+        );
+    }
+    let output = resolve(file.clone()).unwrap();
+    assert_eq!(
+        output.lock.packages[0].via.as_deref(),
+        Some("registry:team/alpha")
+    );
+
+    let other =
+        manifest::parse("[dependencies]\nalpha = { registry = 'team/alpha', agents = ['claude'] }")
+            .unwrap();
+    for field in ["source", "commit", "checksum"] {
+        let mut changed = file.clone();
+        let record = &mut changed
+            .versions
+            .get_mut(&Version::new(1, 0, 0))
+            .unwrap()
+            .record;
+        match field {
+            "source" => record.source = "git+https://github.com/team/another".parse().unwrap(),
+            "commit" => record.commit = "b".repeat(40),
+            "checksum" => record.checksum = wrong.clone(),
+            _ => unreachable!(),
+        }
+        let diagnostic = Diagnostic::from(
+            project
+                .resolve(
+                    &other,
+                    Some(&output.lock),
+                    Mode::PreferLocked,
+                    Box::new(registry_tests::FixtureProvider(Some(changed))),
+                    1,
+                )
+                .unwrap_err(),
+        );
+        assert!(
+            diagnostic.headline.contains("does not match the lock"),
+            "{}",
+            diagnostic.headline
+        );
+        assert!(
+            diagnostic.causes.join(" ").contains(field),
+            "{:?}",
+            diagnostic.causes
+        );
+    }
 }
 
 #[test]

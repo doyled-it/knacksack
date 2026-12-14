@@ -26,7 +26,7 @@ pub trait State {
     async fn list_due(&self, now: Timestamp) -> Vec<Hold>;
     async fn remove_hold(&self, id: &str) -> Option<Hold>;
     async fn has_hold_for_owner(&self, owner: &str) -> bool;
-    async fn discard_hold(&self, id: &str, reason: &str);
+    async fn discard_hold(&self, id: &str, reason: &str) -> Option<Hold>;
     async fn hold_failure(&self, id: &str) -> Option<String>;
     async fn counter(&self, key: &str, window_secs: u64) -> u64;
     async fn incr(&self, key: &str, window_secs: u64) -> u64;
@@ -172,11 +172,11 @@ impl<C: Clock> State for MemoryState<C> {
             .any(|hold| hold.verified.key.owner == owner)
     }
 
-    async fn discard_hold(&self, id: &str, reason: &str) {
+    async fn discard_hold(&self, id: &str, reason: &str) -> Option<Hold> {
         let mut data = self.inner.lock().expect("memory state lock");
-        if data.holds.remove(id).is_some() {
-            data.hold_failures.insert(id.into(), reason.into());
-        }
+        let hold = data.holds.remove(id)?;
+        data.hold_failures.insert(id.into(), reason.into());
+        Some(hold)
     }
 
     async fn hold_failure(&self, id: &str) -> Option<String> {

@@ -45,11 +45,8 @@ fn every_command_reaches_its_stub_in_both_binaries() {
         (&["tree"], "tree"),
         (&["why", "example"], "why"),
         (&["list"], "list"),
-        (&["search", "example"], "search"),
-        (&["info", "example"], "info"),
         (&["doctor"], "doctor"),
         (&["adopt"], "adopt"),
-        (&["publish"], "publish"),
         (&["cache", "clean"], "cache clean"),
         (&["completions", "bash"], "completions"),
     ];
@@ -65,6 +62,11 @@ fn every_command_reaches_its_stub_in_both_binaries() {
             "check",
             "version",
             "release",
+            "publish",
+            "yank",
+            "unyank",
+            "search",
+            "info",
             "self update",
         ])
         .map(str::to_owned)
@@ -86,6 +88,23 @@ fn every_command_reaches_its_stub_in_both_binaries() {
 }
 
 #[test]
+fn registry_read_commands_report_the_unconfigured_registry() {
+    let config = tempfile::tempdir().unwrap();
+    for args in [["search", "example"], ["info", "example"]] {
+        for mut binary in binaries() {
+            binary
+                .env("KNACKSACK_CONFIG_DIR", config.path())
+                .env("KNACKSACK_STATE_DIR", config.path().join("state"))
+                .args(args)
+                .assert()
+                .code(1)
+                .stdout(is_empty())
+                .stderr(contains("no registry is configured"));
+        }
+    }
+}
+
+#[test]
 fn self_update_help_describes_check_in_both_binaries() {
     for mut binary in binaries() {
         binary
@@ -98,7 +117,14 @@ fn self_update_help_describes_check_in_both_binaries() {
 
 #[test]
 fn help_and_version_are_available_at_each_command_level() {
-    for path in [&[][..], &["add"], &["lock"], &["marketplace", "build"]] {
+    for path in [
+        &[][..],
+        &["add"],
+        &["lock"],
+        &["marketplace", "build"],
+        &["yank"],
+        &["unyank"],
+    ] {
         for mut binary in binaries() {
             binary
                 .args(path)

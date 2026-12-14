@@ -361,6 +361,7 @@ fn update_dependency(table: &mut dyn TableLike, spec: &DependencySpec) {
         ("git", spec.git.as_deref()),
         ("subdir", spec.subdir.as_deref()),
         ("marketplace", spec.marketplace.as_deref()),
+        ("registry", spec.registry.as_deref()),
         ("path", spec.path.as_deref()),
         ("rev", spec.rev.as_deref()),
         ("branch", spec.branch.as_deref()),
