@@ -572,13 +572,65 @@ pub struct TrustItem {
     pub needs_reprompt: bool,
 }
 
-/// An agent-side trust item paired with a verified lock approval.
-#[derive(Clone, Debug, Eq, PartialEq)]
+/// A hook whose lock approval matches its store tree and declared powers.
+#[derive(Debug)]
 pub struct ApprovedTrust {
-    /// Hook awaiting trust.
-    pub item: TrustItem,
-    /// Lock approval verified by the caller.
-    pub approval: Approval,
+    item: TrustItem,
+    approval: Approval,
+    source: SourceId,
+    freshly_confirmed: std::cell::Cell<bool>,
+}
+
+impl ApprovedTrust {
+    /// Recompute the approval digests and bind the result to the hook being reviewed.
+    pub fn new(
+        scope: &ScopeId,
+        package: &DesiredPackage,
+        item: TrustItem,
+    ) -> Result<Self, AdapterError> {
+        use crate::checksum::{Domain, EntryKind, checksum, entries_from_dir};
+        use knacksack_index::executable::executable_parts_digest;
+        let unapproved = || AdapterError::Unapproved {
+            package: package.name.clone(),
+        };
+        if item.plugin_key != scope.plugin_key(&package.name)?
+            || item.store_checksum != package.checksum
+            || !package.parts.hooks.contains(&item.hook)
+            || item.hook.kind != knacksack_index::ApprovalKind::Hook
+        {
+            return Err(unapproved());
+        }
+        let approval = package.approval_for(&item.hook).ok_or_else(unapproved)?;
+        let entries = entries_from_dir(&package.tree)
+            .map_err(|error| AdapterError::io(&package.tree, error))?;
+        if checksum(Domain::Tree, &entries).map_err(|_| unapproved())? != package.checksum
+            || executable_parts_digest(&entries).map_err(|_| unapproved())? != approval.digest
+        {
+            return Err(unapproved());
+        }
+        let powers = if let Some(entry) = entries.iter().find(|entry| entry.path == "ks.toml") {
+            if entry.kind == EntryKind::Symlink {
+                return Err(unapproved());
+            }
+            let text = std::str::from_utf8(&entry.bytes).map_err(|_| unapproved())?;
+            crate::manifest::parse(text)
+                .map_err(|_| unapproved())?
+                .hooks
+                .remove(&item.hook.id)
+                .unwrap_or_default()
+        } else {
+            crate::manifest::Powers::default()
+        };
+        if crate::lock::powers_digest(&powers) != approval.powers {
+            return Err(unapproved());
+        }
+        Ok(Self {
+            item,
+            approval: approval.clone(),
+            source: package.source.clone(),
+            freshly_confirmed: std::cell::Cell::new(false),
+        })
+    }
 }
 
 /// Problems encountered by an adapter.

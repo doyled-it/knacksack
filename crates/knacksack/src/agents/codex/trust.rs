@@ -102,15 +102,17 @@ impl HookTrust for CodexAdapter {
                 .find(|package| package.plugin_key == approved.item.plugin_key)
                 .ok_or_else(|| conflict("hook approval does not identify an owned plugin"))?;
             if approved.item.store_checksum != package.store_checksum
-                || approved.item.hook.kind != ApprovalKind::Hook
-                || approved.approval.kind != ApprovalKind::Hook
-                || approved.approval.id != approved.item.hook.id
+                || approved.source != package.source
             {
                 return Err(AdapterError::Unapproved {
                     package: package.name.clone(),
                 });
             }
-            local.require_confirmation(&package.name, &package.source, &approved.approval)?;
+            let reprompt = owner.trusted.iter().any(|record| {
+                record.plugin_key == package.plugin_key
+                    && record.store_checksum != package.store_checksum
+            });
+            local.require_hook_confirmation(&package.name, approved, reprompt)?;
             let key = format!("{}:{}", package.plugin_key, approved.item.hook.id);
             let mut candidates = owned_hooks(&observed, package).filter(|hook| hook.key == key);
             let hook = candidates
@@ -153,6 +155,9 @@ impl HookTrust for CodexAdapter {
                     "Codex hook identity or hashes changed before the trust write",
                 ));
             }
+        }
+        for approved in items {
+            approved.freshly_confirmed.set(false);
         }
         for entry in &changes {
             settings.set(entry)?;

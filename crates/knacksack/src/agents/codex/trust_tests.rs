@@ -213,12 +213,16 @@ fn a_second_hook_hash_different_from_the_first_leaves_config_unwritten() {
         plugin_key,
         hook: package.parts.hooks[0].clone(),
         command: command.into(),
-        store_checksum: package.checksum,
+        store_checksum: package.checksum.clone(),
         needs_reprompt: false,
     };
-    let error = CodexAdapter
-        .grant(&env, &scope, &[ApprovedTrust { item, approval }])
-        .unwrap_err();
+    package.approvals = vec![approval];
+    let approved = ApprovedTrust::new(&scope, &package, item).unwrap();
+    LocalTrust::open(&env.state_dir)
+        .unwrap()
+        .confirm_hook(&approved)
+        .unwrap();
+    let error = CodexAdapter.grant(&env, &scope, &[approved]).unwrap_err();
     assert!(error.to_string().contains("hashes changed"));
     assert_eq!(runner.calls().len(), 2);
     assert_eq!(fs::read_to_string(config).unwrap(), initial);
@@ -287,10 +291,11 @@ fn codex_scratch_home_install_grant_refresh_and_uninstall() {
     );
     let pending = CodexAdapter.pending(&env, &scope).unwrap();
     assert_eq!(pending.len(), 1);
-    let approved = ApprovedTrust {
-        item: pending[0].clone(),
-        approval: approval.clone(),
-    };
+    let approved = ApprovedTrust::new(&scope, &hook, pending[0].clone()).unwrap();
+    LocalTrust::open(&env.state_dir)
+        .unwrap()
+        .confirm_hook(&approved)
+        .unwrap();
     CodexAdapter
         .grant(&env, &scope, std::slice::from_ref(&approved))
         .unwrap();
@@ -326,16 +331,16 @@ fn codex_scratch_home_install_grant_refresh_and_uninstall() {
     assert_eq!(pending.len(), 1);
     assert!(pending[0].needs_reprompt);
     assert_eq!(pending[0].store_checksum, hook.checksum);
-    CodexAdapter
-        .grant(
-            &env,
-            &scope,
-            &[ApprovedTrust {
-                item: pending[0].clone(),
-                approval,
-            }],
-        )
+    let approved = ApprovedTrust::new(&scope, &hook, pending[0].clone()).unwrap();
+    assert!(matches!(
+        CodexAdapter.grant(&env, &scope, std::slice::from_ref(&approved)),
+        Err(AdapterError::LocalApprovalRequired { .. })
+    ));
+    LocalTrust::open(&env.state_dir)
+        .unwrap()
+        .confirm_hook(&approved)
         .unwrap();
+    CodexAdapter.grant(&env, &scope, &[approved]).unwrap();
     assert_eq!(rpc::list(&env, &scope).unwrap()[0].trust_status, "trusted");
     let uninstalled = apply(Vec::new()).unwrap();
     assert!(
@@ -383,4 +388,64 @@ fn rpc_reads_skill_paths_and_mcp_status_with_plugin_identity() {
     assert_eq!(servers[0].plugin_id.as_deref(), Some("demo@ks-global"));
     assert_eq!(servers[0].name, "example");
     assert!(servers[0].tools_error.is_some());
+}
+
+#[test]
+fn approval_constructor_checks_lock_digests_and_store_checksum() {
+    let scratch = tempfile::tempdir().unwrap();
+    let scope = ScopeId::global();
+    let mut package = package(scratch.path(), "demo");
+    fs::create_dir_all(package.tree.join("hooks")).unwrap();
+    fs::write(
+        package.tree.join("hooks/hooks.json"),
+        r#"{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"true"}]}]}}"#,
+    )
+    .unwrap();
+    package.parts = parts::parse(&package.tree).unwrap();
+    let entries = entries_from_dir(&package.tree).unwrap();
+    package.checksum = checksum(Domain::Tree, &entries).unwrap();
+    let part = package.parts.hooks[0].clone();
+    let approval = Approval {
+        kind: part.kind,
+        id: part.id.clone(),
+        digest: knacksack_index::executable::executable_parts_digest(&entries).unwrap(),
+        powers: powers_digest(&Default::default()),
+    };
+    let item = crate::agents::TrustItem {
+        plugin_key: scope.plugin_key(&package.name).unwrap(),
+        hook: part,
+        command: "true".into(),
+        store_checksum: package.checksum.clone(),
+        needs_reprompt: false,
+    };
+    package.approvals.push(approval.clone());
+    assert!(ApprovedTrust::new(&scope, &package, item.clone()).is_ok());
+    for wrong in [
+        Approval {
+            digest: package.checksum.clone(),
+            ..approval.clone()
+        },
+        Approval {
+            powers: package.checksum.clone(),
+            ..approval.clone()
+        },
+        Approval {
+            kind: crate::lock::ApprovalKind::Mcp,
+            ..approval.clone()
+        },
+        Approval {
+            id: "other".into(),
+            ..approval.clone()
+        },
+    ] {
+        package.approvals = vec![wrong];
+        assert!(matches!(
+            ApprovedTrust::new(&scope, &package, item.clone()),
+            Err(AdapterError::Unapproved { .. })
+        ));
+    }
+    package.approvals = vec![approval];
+    let mut wrong = item;
+    wrong.store_checksum = package.approvals[0].digest.clone();
+    assert!(ApprovedTrust::new(&scope, &package, wrong).is_err());
 }
