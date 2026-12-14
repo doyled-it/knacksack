@@ -130,4 +130,10 @@ On 2.1.347, the ignored test recorded local confirmation for the fixture's hook 
 
 ## Isolation
 
-The scratch home was printed and a new stamp created before every invocation. The post-run newer-than-stamp scans excluded `~/Library/Caches`, `~/.claude`, and `~/.codex`. The first full scan did not finish and was interrupted. Subsequent standalone probes had a three- or four-second scan budget and printed no hits. The integration test scans two levels and reported no hits in the final run. An earlier run reported a modification time change on `~/Library/Preferences` during the list command, with no attribution to a process. No sign-in command ran, and no model response was obtained.
+The scratch home is printed and a new stamp created before every invocation. The original standalone scans excluded `~/Library/Caches`, `~/.claude`, and `~/.codex` and had a three- or four-second scan budget. The current integration test scans metadata two levels deep, including immediate children of `~/.claude` and `~/.codex`, and prunes only its own scratch directory. It does not inspect file contents or deeper changes. Runs reported modification times on `~/Library/Preferences`, `~/.codex/logs_2.sqlite`, `~/.codex/logs_2.sqlite-wal`, and `~/.codex/models_cache.json`. The scan cannot attribute these changes to a process. No sign-in command ran, and no model response was obtained.
+
+## Limits of the probe
+
+No interactive session ran. The probe leaves two cases unverified: whether interactive startup in a project that is not yet trusted honors `.claude/settings.local.json` enablement, and whether startup in a project subdirectory loads that setting. Uninstall removes all generated marketplace generations for the scope. Whether an already-running session still holds a removed generation is unverified.
+
+The local approval rule uses the hook and MCP server IDs collected by `parts.rs`. It does not cover skill frontmatter hooks, `bin/` commands, `lspServers`, or monitors as separate command-running surfaces.
