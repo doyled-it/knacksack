@@ -391,7 +391,14 @@
       "iteration": "Iteration 3",
       "estimate_days": 8,
       "ref": "doyled-it/knacksack#13",
-      "url": "https://github.com/doyled-it/knacksack/issues/13"
+      "url": "https://github.com/doyled-it/knacksack/issues/13",
+      "merge_requests": [
+        {
+          "ref": "doyled-it/knacksack#60",
+          "url": "https://github.com/doyled-it/knacksack/pull/60",
+          "state": "merged"
+        }
+      ]
     },
     {
       "id": "codex-adapter",
@@ -423,7 +430,14 @@
       "iteration": "Iteration 3",
       "estimate_days": 8,
       "ref": "doyled-it/knacksack#14",
-      "url": "https://github.com/doyled-it/knacksack/issues/14"
+      "url": "https://github.com/doyled-it/knacksack/issues/14",
+      "merge_requests": [
+        {
+          "ref": "doyled-it/knacksack#60",
+          "url": "https://github.com/doyled-it/knacksack/pull/60",
+          "state": "merged"
+        }
+      ]
     },
     {
       "id": "sync-commands",
@@ -771,7 +785,7 @@
       "title": "Search and publish from ks",
       "detail": "search, info, short names with the cooling period, ks publish",
       "epic": "registry",
-      "status": "in_progress",
+      "status": "done",
       "depends_on": [
         "registry-service",
         "resolver"
@@ -786,21 +800,36 @@
         },
         {
           "gate": "R",
-          "passed": false
+          "passed": true,
+          "evidence": "https://github.com/doyled-it/knacksack/pull/61"
         },
         {
           "gate": "G",
-          "passed": false
+          "passed": true,
+          "evidence": "https://github.com/doyled-it/knacksack/blob/main/docs/proof/registry-client.md"
         },
         {
           "gate": "M",
-          "passed": false
+          "passed": true,
+          "evidence": "https://github.com/doyled-it/knacksack/pull/61"
         }
       ],
       "iteration": "Iteration 6",
       "estimate_days": 7,
       "ref": "doyled-it/knacksack#23",
-      "url": "https://github.com/doyled-it/knacksack/issues/23"
+      "url": "https://github.com/doyled-it/knacksack/issues/23",
+      "merge_requests": [
+        {
+          "ref": "doyled-it/knacksack#61",
+          "url": "https://github.com/doyled-it/knacksack/pull/61",
+          "state": "merged"
+        },
+        {
+          "ref": "doyled-it/knacksack#62",
+          "url": "https://github.com/doyled-it/knacksack/pull/62",
+          "state": "merged"
+        }
+      ]
     },
     {
       "id": "distribution",
@@ -1053,6 +1082,12 @@
       "date": "2026-12-14",
       "title": "Michael approved the registry format and service design",
       "text": "Michael ticked U on #21 (index format) and #22 (publish service design); both are Done. He kept the ask-once-per-machine rule for hooks and MCP servers (a deviation from design 8.10) and accepted the MPL-2.0 resolver dependencies under the AGPL licence. Deploying the service still waits for his separate go.",
+      "author": "root"
+    },
+    {
+      "date": "2026-12-14",
+      "title": "Registry client done; installers in review fixes",
+      "text": "PR 61 and PR 62 finished the registry client (#23); root read the recorded output (docs/proof/registry-client.md) and ticked G after three output fixes. PR 60 merged the shared installer interface; the Claude (#13) and Codex (#14) installers are in their review-fix round. Michael decided the registry index will carry declared powers so ks info shows them before install; the registry lead is designing it. Orca restarted and cut the leads mail; root restarted both leads and now answers worker permission prompts itself.",
       "author": "root"
     }
   ],
