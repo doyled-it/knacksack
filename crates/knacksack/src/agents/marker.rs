@@ -516,7 +516,7 @@ pub(super) mod tests {
             without: vec!["agents".into(), "commands".into()],
             kind: PackageKind::Plugin,
             parts: Parts::default(),
-            approved: true,
+            approvals: Vec::new(),
         }
     }
 

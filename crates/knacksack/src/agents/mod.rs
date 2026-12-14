@@ -239,11 +239,31 @@ pub struct DesiredPackage {
     pub kind: PackageKind,
     /// Expected components of the generated plugin after exclusions.
     pub parts: Parts,
-    /// Whether the core verified the required executable approvals.
-    pub approved: bool,
+    /// Lock approvals whose executable and powers digests the core verified
+    /// against this exact package source and store tree.
+    pub approvals: Vec<Approval>,
 }
 
 impl DesiredPackage {
+    /// Whether every executable part has an unambiguous verified lock approval.
+    pub fn approved(&self) -> bool {
+        self.executable_parts()
+            .all(|part| self.approval_for(part).is_some())
+    }
+
+    fn executable_parts(&self) -> impl Iterator<Item = &PartId> {
+        self.parts.hooks.iter().chain(&self.parts.mcp)
+    }
+
+    fn approval_for(&self, part: &PartId) -> Option<&Approval> {
+        let mut matches = self
+            .approvals
+            .iter()
+            .filter(|approval| approval.kind == part.kind && approval.id == part.id);
+        let approval = matches.next()?;
+        matches.all(|other| other == approval).then_some(approval)
+    }
+
     /// Confirm that the generated parts are the same set the core prepared.
     pub fn check_built_parts(&self, parts: &Parts) -> Result<(), AdapterError> {
         if &self.parts != parts {
@@ -290,10 +310,34 @@ impl Desired {
     /// Recheck all executable approvals before applying any changes.
     pub fn check_approvals(&self) -> Result<(), AdapterError> {
         for package in &self.packages {
-            if !package.approved {
+            if !package.approved() {
                 return Err(AdapterError::Unapproved {
                     package: package.name.clone(),
                 });
+            }
+        }
+        Ok(())
+    }
+
+    /// Refuse installation until all verified approvals are confirmed locally.
+    pub fn check_local_approvals(&self, state_dir: &Path) -> Result<(), AdapterError> {
+        self.check_approvals()?;
+        if self
+            .packages
+            .iter()
+            .any(|package| package.executable_parts().next().is_some())
+        {
+            let trust = local_trust::LocalTrust::open(state_dir)?;
+            for package in &self.packages {
+                for part in package.executable_parts() {
+                    let approval =
+                        package
+                            .approval_for(part)
+                            .ok_or_else(|| AdapterError::Unapproved {
+                                package: package.name.clone(),
+                            })?;
+                    trust.require_confirmation(&package.name, &package.source, approval)?;
+                }
             }
         }
         Ok(())
@@ -545,6 +589,13 @@ pub enum AdapterError {
         /// Package lacking approval.
         package: String,
     },
+    /// A verified lock approval still requires confirmation on this machine.
+    LocalApprovalRequired {
+        /// Package containing the executable component.
+        package: String,
+        /// Lock identity for the component that needs confirmation.
+        part: PartId,
+    },
     /// An agent entry has no matching ownership record.
     Foreign {
         /// File containing the entry.
@@ -598,6 +649,12 @@ impl fmt::Display for AdapterError {
     fn fmt(&self, output: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Unapproved { package } => write!(output, "package {package:?} needs approval"),
+            Self::LocalApprovalRequired { package, part } => write!(
+                output,
+                "package {package:?} needs local confirmation for {} {:?}",
+                part.kind.as_str(),
+                part.id
+            ),
             Self::Foreign { file, entry } => write!(
                 output,
                 "entry {entry:?} in {} is not owned by knacksack",
@@ -623,6 +680,15 @@ impl From<AdapterError> for Diagnostic {
                 "package needs approval",
                 format!("{package:?} declares executable parts without verified approval"),
                 "review the declared powers and run ks sync --trust to approve them".into(),
+            ),
+            AdapterError::LocalApprovalRequired { package, part } => (
+                "package needs local confirmation",
+                format!(
+                    "{package:?} declares {} {:?} without confirmation on this machine",
+                    part.kind.as_str(),
+                    part.id
+                ),
+                "run ks sync --trust interactively to review and confirm the approval".into(),
             ),
             AdapterError::Foreign { file, entry } => (
                 "agent settings contain a conflicting entry",
@@ -736,7 +802,7 @@ pub trait Adapter {
     /// Execute a plan and report package outcomes.
     ///
     /// Preflight reads the marker, agent settings, and inputs for this scope.
-    /// Check every approval before writing anything. Refuse foreign settings
+    /// Run `Desired::check_local_approvals` before writing anything. Refuse foreign settings
     /// entries with `AdapterError::Foreign` and report an untrusted project in
     /// `Applied::warnings`. Check the parts in each staged plugin against its
     /// desired parts and return `AdapterError::Conflict` before publishing a
@@ -1009,11 +1075,20 @@ mod contract_tests {
     #[test]
     fn apply_validation_refuses_unapproved_packages_and_changed_parts() {
         let mut package = marker::tests::package("demo");
-        package.approved = false;
+        let part = PartId {
+            kind: crate::lock::ApprovalKind::Hook,
+            id: "hooks/hooks.json:session_start:0:0".into(),
+        };
+        package.parts.hooks.push(part.clone());
         assert!(
             matches!(Desired::new(vec![package.clone()]).unwrap().check_approvals(), Err(AdapterError::Unapproved { package }) if package == "demo")
         );
-        package.approved = true;
+        package.approvals.push(Approval {
+            kind: part.kind,
+            id: part.id,
+            digest: package.checksum.clone(),
+            powers: package.checksum.clone(),
+        });
         assert!(
             Desired::new(vec![package.clone()])
                 .unwrap()
@@ -1029,5 +1104,61 @@ mod contract_tests {
             package.check_built_parts(&parts),
             Err(AdapterError::Conflict { .. })
         ));
+    }
+
+    #[test]
+    fn verified_approvals_match_every_executable_part_and_require_local_confirmation() {
+        use crate::lock::ApprovalKind;
+        let scratch = tempfile::tempdir().unwrap();
+        let mut package = marker::tests::package("demo");
+        let part = PartId {
+            kind: ApprovalKind::Mcp,
+            id: "sample-server".into(),
+        };
+        package.parts.mcp.push(part.clone());
+        let approval = Approval {
+            kind: part.kind,
+            id: part.id.clone(),
+            digest: package.checksum.clone(),
+            powers: package.checksum.clone(),
+        };
+        for approvals in [
+            vec![],
+            vec![Approval {
+                kind: ApprovalKind::Hook,
+                ..approval.clone()
+            }],
+            vec![Approval {
+                id: "different-server".into(),
+                ..approval.clone()
+            }],
+            vec![
+                approval.clone(),
+                Approval {
+                    powers: format!("sha256:{}", "2".repeat(64)).parse().unwrap(),
+                    ..approval.clone()
+                },
+            ],
+        ] {
+            package.approvals = approvals;
+            assert!(!package.approved());
+            assert!(matches!(
+                Desired::new(vec![package.clone()])
+                    .unwrap()
+                    .check_local_approvals(scratch.path()),
+                Err(AdapterError::Unapproved { .. })
+            ));
+        }
+        package.approvals = vec![approval.clone()];
+        assert!(package.approved());
+        let desired = Desired::new(vec![package.clone()]).unwrap();
+        let error = desired.check_local_approvals(scratch.path()).unwrap_err();
+        assert!(matches!(error, AdapterError::LocalApprovalRequired { .. }));
+        assert!(Diagnostic::from(error).help[0].contains("ks sync --trust"));
+        local_trust::LocalTrust::open(scratch.path())
+            .unwrap()
+            .record(&package.name, &package.source, &approval)
+            .unwrap();
+        assert!(desired.check_local_approvals(scratch.path()).is_ok());
     }
 }
