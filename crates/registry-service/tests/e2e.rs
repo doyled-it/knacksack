@@ -376,7 +376,20 @@ fn holds_release_at_cron_time_and_operator_can_reject_a_hold() {
 
         f.manifest("1.0.1", false);
         let held = status(f.publish("v1.0.1", None).await, 202);
-        let reject = json!({"id":held["id"]});
+        assert_eq!(
+            status(
+                f.operator(
+                    "reject-hold",
+                    "unsafe-reason",
+                    json!({"id":held["id"], "reason":"unsafe\u{202e}reason"}),
+                    &[0]
+                )
+                .await,
+                422
+            )["error"]["kind"],
+            "invalid_text"
+        );
+        let reject = json!({"id":held["id"], "reason":"retired before release"});
         status(
             f.operator("reject-hold", "reject", reject.clone(), &[0])
                 .await,

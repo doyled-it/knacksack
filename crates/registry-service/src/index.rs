@@ -677,6 +677,7 @@ impl Event<'_> {
     ) -> Result<Vec<u8>, ServiceError> {
         let mut data = old.unwrap_or_default().to_vec();
         if let Self::Publish(verified, proof) = self {
+            crate::text::check_record(&verified.record)?;
             if let Some(file) = file {
                 authorize_package(file, proof)?;
                 if file.version(&verified.record.version).is_some() {
@@ -748,6 +749,7 @@ impl Event<'_> {
 }
 
 pub(crate) fn check_reason(reason: &str) -> Result<(), ServiceError> {
+    crate::text::check_text(reason, "reason")?;
     if reason.chars().count() > 500 {
         return Err(ServiceError::new(
             "reason_too_long",
@@ -778,6 +780,30 @@ fn check_redaction(old: &[u8], replacement: &[u8]) -> Result<(), ServiceError> {
                 let mut after: Value = serde_json::from_str(after).map_err(|_| invalid())?;
                 if let Some(reason) = after.get("reason").and_then(Value::as_str) {
                     check_reason(reason)?;
+                }
+                if after["type"] == "publish" {
+                    crate::text::check_description(after["description"].as_str())?;
+                    for flag in after["checks"]["flagged"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(Value::as_str)
+                    {
+                        crate::text::check_text(flag, "registry flag")?;
+                    }
+                    for (section, property, field) in [
+                        ("dependencies", "name", "dependency name"),
+                        ("executables", "id", "executable ID"),
+                    ] {
+                        for id in after[section]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .filter_map(|entry| entry[property].as_str())
+                        {
+                            crate::text::check_text(id, field)?;
+                        }
+                    }
                 }
                 remove_free_text(&mut before);
                 remove_free_text(&mut after);

@@ -155,6 +155,77 @@ fn stored_index_round_trips_and_meta_is_signed_by_the_listed_key() {
 }
 
 #[test]
+fn index_rejects_unsafe_event_text_before_writing() {
+    block_on(async {
+        use knacksack_index::{
+            ApprovalKind,
+            registry::{DependencyRecord, ExecutableRecord},
+        };
+        let store = MemoryStore::default();
+        let (keys, online, _) = keys_fixture();
+        store.put(KEYS, &keys, Expect::Absent).await.unwrap();
+        let writer = IndexWriter::new(store, online, TestClock::default(), 48);
+        let (verified, proof) = sample_publish();
+        for field in ["description", "flag", "dependency", "executable"] {
+            let mut publish = verified.clone();
+            let record = &mut publish.record;
+            match field {
+                "description" => record.description = Some("misleading\u{202e}name".into()),
+                "flag" => record.checks.flagged.push("unsafe\tflag".into()),
+                "dependency" => record.dependencies.push(DependencyRecord {
+                    name: "bad\x1bname".into(),
+                    source: record.source.clone(),
+                    req: "*".parse().unwrap(),
+                }),
+                "executable" => record.executables.push(ExecutableRecord {
+                    kind: ApprovalKind::Hook,
+                    id: "bad\nname".into(),
+                    digest: record.checksum.clone(),
+                    powers: record.checksum.clone(),
+                }),
+                _ => unreachable!(),
+            }
+            assert_eq!(
+                writer.publish(&publish, &proof).await.unwrap_err().kind,
+                "invalid_text",
+                "{field}"
+            );
+            assert!(writer.store().get(META).await.is_none());
+        }
+        writer.publish(&verified, &proof).await.unwrap();
+        assert_eq!(
+            writer
+                .yank(
+                    &verified.key,
+                    &verified.record.version,
+                    "unsafe\u{85}reason",
+                    &proof
+                )
+                .await
+                .unwrap_err()
+                .kind,
+            "invalid_text",
+        );
+        assert_eq!(
+            writer
+                .delist(&verified.key, "unsafe\u{200f}reason")
+                .await
+                .unwrap_err()
+                .kind,
+            "invalid_text"
+        );
+        assert_eq!(
+            writer
+                .transfer(&verified.key, 3, 4, "unsafe\treason")
+                .await
+                .unwrap_err()
+                .kind,
+            "invalid_text"
+        );
+    });
+}
+
+#[test]
 fn missing_signing_key_prevents_public_writes() {
     block_on(async {
         let store = MemoryStore::default();

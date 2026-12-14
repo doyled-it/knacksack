@@ -420,7 +420,13 @@ impl<S: Store, G: Signer, C: Clock, H: GitHub, P: State> Service<S, G, C, H, P> 
             }
             "reject-hold" => {
                 let body: RejectHold = json_request(req.body.as_bytes())?;
-                let hold = self.state.remove_hold(&body.id).await.ok_or_else(|| {
+                let hold = if let Some(reason) = body.reason {
+                    check_reason(&reason)?;
+                    self.state.discard_hold(&body.id, &reason).await
+                } else {
+                    self.state.remove_hold(&body.id).await
+                }
+                .ok_or_else(|| {
                     ServiceError::new(
                         "unknown_hold",
                         Status::Unprocessable,
@@ -460,7 +466,12 @@ impl<S: Store, G: Signer, C: Clock, H: GitHub, P: State> Service<S, G, C, H, P> 
                     if now.unix_seconds().abs_diff(hold.release_at.unix_seconds()) / 86_400
                         >= self.cfg.hold_max_age_days =>
                 {
-                    self.state.discard_hold(&hold.id, error.kind).await;
+                    let reason = if check_reason(error.kind).is_ok() {
+                        error.kind
+                    } else {
+                        "hold_release_failed"
+                    };
+                    let _ = self.state.discard_hold(&hold.id, reason).await;
                     self.clear_idle_hold_pin(&hold.verified.key).await?;
                 }
                 Err(_) => {}
@@ -616,6 +627,7 @@ struct Redact {
 #[serde(deny_unknown_fields)]
 struct RejectHold {
     id: String,
+    reason: Option<String>,
 }
 
 #[derive(Deserialize)]

@@ -23,10 +23,10 @@ use crate::{
     names::check_new_name,
     scan::{ScanFile, scan},
     tarball::read_tarball,
+    text::{check_description, check_text},
     traits::{CompareStatus, GitHub, ServiceError, Status},
 };
 
-const MAX_DESCRIPTION_CHARS: usize = 500;
 const MAX_DEPENDENCIES: usize = 100;
 const MAX_FLAGS: usize = 200;
 
@@ -302,19 +302,15 @@ fn finish_loaded(
             "Git tag does not match the manifest package version",
         ));
     }
-    if package.description.as_ref().is_some_and(|description| {
-        description.contains(['\r', '\n']) || description.chars().count() > MAX_DESCRIPTION_CHARS
-    }) {
-        return Err(invalid(
-            "invalid_description",
-            "package description must be one line and at most 500 characters",
-        ));
-    }
+    check_description(package.description.as_deref())?;
 
     let dependencies = dependencies(&manifest)?;
     let tree_checksum = checksum(Domain::Tree, &entries)
         .map_err(|error| invalid("invalid_tree", error.to_string()))?;
     let (executables, mut flags) = check(&entries, &manifest)?;
+    for flag in &flags {
+        check_text(flag, "registry flag")?;
+    }
     if flags.len() > MAX_FLAGS {
         flags.truncate(MAX_FLAGS - 1);
         flags.push("truncated".into());
@@ -458,6 +454,24 @@ fn read_manifest(entries: &[Entry]) -> Result<Manifest, ServiceError> {
         })?;
     let text = std::str::from_utf8(&entry.bytes)
         .map_err(|_| invalid("invalid_manifest", "ks.toml must use UTF-8"))?;
+    if let Ok(document) = text.parse::<toml::Table>() {
+        let description = document
+            .get("package")
+            .and_then(|package| package.get("description"))
+            .and_then(toml::Value::as_str);
+        check_description(description)?;
+        for (section, field) in [
+            ("dependencies", "dependency name"),
+            ("hooks", "hook ID"),
+            ("mcp", "server ID"),
+        ] {
+            if let Some(table) = document.get(section).and_then(toml::Value::as_table) {
+                for id in table.keys() {
+                    check_text(id, field)?;
+                }
+            }
+        }
+    }
     manifest::parse(text).map_err(|error| invalid("invalid_manifest", error.to_string()))
 }
 

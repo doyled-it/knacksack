@@ -693,3 +693,24 @@ fn rejects_an_executable_selector_that_omits_a_declared_part() {
     .unwrap_err();
     assert_eq!(error.kind, "invalid_exec_selection");
 }
+#[test]
+fn unsafe_manifest_text_is_reported_before_semantic_validation() {
+    use knacksack_index::checksum::{Entry, EntryKind};
+    for value in [
+        "[package]\nname = 'demo'\nversion = '1.0.0'\ndescription = \"unsafe\\u202Etext\"",
+        "[dependencies]\n\"dependency\\u001B\" = '*'",
+        "[hooks.\"hook\\u200F\"]",
+        "[mcp.\"server\\u007F\"]",
+    ] {
+        let entries = [Entry {
+            path: "ks.toml".into(),
+            kind: EntryKind::File,
+            bytes: value.as_bytes().to_vec(),
+        }];
+        assert_eq!(
+            super::read_manifest(&entries).unwrap_err().kind,
+            "invalid_text",
+            "{value}"
+        );
+    }
+}
