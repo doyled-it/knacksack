@@ -145,6 +145,7 @@ pub(super) fn edit(
     file: &Path,
     original: &str,
     owned: &[ExternalEntry],
+    committed: &[ExternalEntry],
     target: &[ExternalEntry],
 ) -> Result<(String, Vec<ExternalEntry>, Vec<String>), AdapterError> {
     let root = parse(file, original)?;
@@ -188,7 +189,9 @@ pub(super) fn edit(
             let actual = original_value
                 .map(|value| as_value(file, value))
                 .transpose()?;
-            let was_owned = old.iter().any(|entry| entry.path.get(1) == Some(key));
+            let was_owned = committed
+                .iter()
+                .any(|record| record.file == file && record.path == entry.path);
             let mut keep_override = false;
             if let Some(actual) = &actual {
                 let mut matched = false;
@@ -289,7 +292,7 @@ mod tests {
                 r#"{"source":{"source":"directory","path":"<marketplace>"}}"#,
             ),
         ];
-        let (installed, owned, _) = edit(path, original, &[], &target).unwrap();
+        let (installed, owned, _) = edit(path, original, &[], &[], &target).unwrap();
         assert_eq!(
             installed,
             concat!(
@@ -300,7 +303,7 @@ mod tests {
                 "}\r\n",
             ),
         );
-        let (removed, owned, _) = edit(path, &installed, &owned, &[]).unwrap();
+        let (removed, owned, _) = edit(path, &installed, &owned, &owned, &[]).unwrap();
         assert_eq!(removed.as_bytes(), original.as_bytes());
         assert!(owned.is_empty());
     }
@@ -316,7 +319,7 @@ mod tests {
             r#"{"enabledPlugins":{"demo@ks-global":true,"demo@ks-global":false}}"#,
         ] {
             assert!(matches!(
-                edit(path, original, &[], &target),
+                edit(path, original, &[], &[], &target),
                 Err(AdapterError::Unparsable { file, message })
                     if file == path && message.contains("strict JSON")
             ));
@@ -331,6 +334,7 @@ mod tests {
             edit(
                 path,
                 r#"{"enabledPlugins":{"demo@ks-global":true}}"#,
+                &[],
                 &[],
                 &target
             ),

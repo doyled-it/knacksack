@@ -394,6 +394,8 @@ pub enum Step {
         /// Generation to delete.
         generation: u64,
     },
+    /// Delete all generated marketplace directories for the scope.
+    RemoveAllMarketplaceDirs,
     /// Remove a plugin installed through the agent.
     RemoveNative {
         /// Plugin to remove, identified by its `<plugin>@<marketplace>` key.
@@ -429,6 +431,7 @@ impl Step {
             Self::RemoveMarketplaceDir { generation } => {
                 format!("Remove marketplace generation {generation}")
             }
+            Self::RemoveAllMarketplaceDirs => "Remove all marketplace generations".into(),
             Self::RemoveNative { native } => format!("Remove native plugin {}", native.key),
         }
     }

@@ -94,6 +94,9 @@ pub struct Owner {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Pending {
+    /// Validated user settings paths involved in this unfinished apply.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub claude_settings: Vec<PathBuf>,
     /// Intended marketplace generation.
     pub generation: u64,
     /// Intended settings entries.
@@ -153,6 +156,8 @@ pub enum ExternalKind {
     JsonKey,
     /// A JSON settings file created by the adapter.
     JsonFile,
+    /// A project settings directory created by the adapter.
+    JsonDirectory,
     /// A TOML table.
     TomlTable,
     /// A TOML key.
@@ -541,6 +546,7 @@ pub(super) mod tests {
             .packages
             .push(OwnedPackage::from_desired(&scope, &package("demo"), KS_VERSION).unwrap());
         owner.pending = Some(Pending {
+            claude_settings: Vec::new(),
             generation: 2,
             external: vec![ExternalEntry {
                 file: dir.path().join("config.toml"),
@@ -679,6 +685,7 @@ mod review_tests {
         entry.path.clear();
         owner.external.clear();
         owner.pending = Some(Pending {
+            claude_settings: Vec::new(),
             generation: 1,
             external: vec![entry],
         });
@@ -727,6 +734,7 @@ mod review_tests {
             Current::No(_)
         ));
         owner.pending = Some(Pending {
+            claude_settings: Vec::new(),
             generation: 1,
             external: vec![],
         });

@@ -346,6 +346,41 @@ fn prune_through(parent: &Path, committed: u64, attempted: u64) -> Result<(), Ad
     Ok(())
 }
 
+pub(super) fn stray_stages(parent: &Path) -> Result<Vec<PathBuf>, AdapterError> {
+    let entries = match fs::read_dir(parent) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(AdapterError::io(parent, error)),
+    };
+    let mut stages = Vec::new();
+    for entry in entries {
+        let entry = entry.map_err(|error| AdapterError::io(parent, error))?;
+        let name = entry.file_name();
+        if let Some(generation) = name
+            .to_str()
+            .and_then(|name| name.strip_prefix(".marketplace-")?.strip_suffix(".stage"))
+            && generation
+                .parse::<u64>()
+                .is_ok_and(|number| number > 0 && number.to_string() == generation)
+            && entry
+                .file_type()
+                .map_err(|error| AdapterError::io(&entry.path(), error))?
+                .is_dir()
+        {
+            stages.push(entry.path());
+        }
+    }
+    stages.sort();
+    Ok(stages)
+}
+
+pub(super) fn remove_stray_stages(parent: &Path) -> Result<(), AdapterError> {
+    for stage in stray_stages(parent)? {
+        remove_directory(&stage)?;
+    }
+    Ok(())
+}
+
 pub(super) fn has_executables(generation: &Path) -> bool {
     fs::read_dir(generation.join("plugins")).is_ok_and(|mut plugins| {
         plugins.any(|entry| {

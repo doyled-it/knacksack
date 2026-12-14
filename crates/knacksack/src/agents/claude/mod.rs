@@ -68,7 +68,7 @@ impl Adapter for ClaudeAdapter {
         };
         let identity = OwnerIdentity::new(AGENT, scope);
         if owned.as_ref().map_or(desired.packages.is_empty(), |owner| {
-            owner.is_current(desired, &identity) == Current::Yes
+            !desired.packages.is_empty() && owner.is_current(desired, &identity) == Current::Yes
         }) {
             return Ok(plan);
         }
@@ -84,7 +84,10 @@ impl Adapter for ClaudeAdapter {
                 _ => None,
             })
             .collect();
-        if let Some(owner) = owned.as_ref().filter(|owner| owner.generation > 1) {
+        if let Some(owner) = owned
+            .as_ref()
+            .filter(|owner| !requested.is_empty() && owner.generation > 1)
+        {
             plan.steps.push(Step::RemoveMarketplaceDir {
                 generation: owner.generation - 1,
             });
@@ -99,6 +102,7 @@ impl Adapter for ClaudeAdapter {
             if generation != 0 {
                 plan.steps.push(Step::UnregisterMarketplace { generation });
             }
+            plan.steps.push(Step::RemoveAllMarketplaceDirs);
         } else {
             let generation = next_generation(owned.as_ref())?;
             plan.steps.push(Step::Materialise { generation });
@@ -145,6 +149,9 @@ impl Adapter for ClaudeAdapter {
         let dir = state::scope_dir(&env.state_dir, AGENT, scope);
         let scope_lock = ScopeLock::acquire(&dir, LOCK_TIMEOUT)?;
         let owned = self.owned(env, scope)?;
+        if owned.is_none() {
+            marketplace::remove_stray_stages(&dir)?;
+        }
         if desired.packages.is_empty() && owned.is_none() {
             drop(scope_lock);
             finish_scope_removal(&dir)?;
@@ -226,7 +233,17 @@ impl Adapter for ClaudeAdapter {
             .into_iter()
             .filter(|entry| !edits.iter().any(|edit| edit.unconfirmed.contains(entry)))
             .collect();
+        let mut claude_settings = previous
+            .pending
+            .take()
+            .map_or_else(Vec::new, |pending| pending.claude_settings);
+        if let Some(path) = &next.claude_settings
+            && !claude_settings.contains(path)
+        {
+            claude_settings.push(path.clone());
+        }
         previous.pending = Some(Pending {
+            claude_settings,
             generation: next.generation,
             external: next.external.clone(),
         });
@@ -331,6 +348,17 @@ impl Adapter for ClaudeAdapter {
                     Err(error) => inspection.drift.push(error.to_string()),
                 }
             }
+        } else {
+            inspection.drift.extend(
+                marketplace::stray_stages(&state::scope_dir(&env.state_dir, AGENT, scope))?
+                    .iter()
+                    .map(|path| {
+                        format!(
+                            "Abandoned marketplace staging directory {}. Run ks sync.",
+                            path.display()
+                        )
+                    }),
+            );
         }
         match files::orphans(env, scope, &recorded(owned.as_ref())) {
             Ok(orphans) => inspection.orphans = orphans,
@@ -339,6 +367,7 @@ impl Adapter for ClaudeAdapter {
         Ok(inspection)
     }
 
+    /// The adapter trait cannot return inventory warnings yet (#16).
     fn list_native(&self, env: &AgentEnv) -> Result<Vec<NativePlugin>, AdapterError> {
         let mut managed = BTreeSet::new();
         for scope in self.scopes(env)? {
@@ -466,9 +495,11 @@ fn current(env: &AgentEnv, scope: &ScopeId, desired: &Desired, owned: &Owned) ->
     let Some(owner) = owned else {
         return if desired.packages.is_empty() {
             let dir = state::scope_dir(&env.state_dir, AGENT, scope);
-            if fs::read_dir(dir).is_ok_and(|mut entries| {
-                entries.all(|entry| entry.is_ok_and(|entry| entry.file_name() == "scope.lock"))
-            }) {
+            if marketplace::stray_stages(&dir).is_ok_and(|stages| !stages.is_empty())
+                || fs::read_dir(dir).is_ok_and(|mut entries| {
+                    entries.all(|entry| entry.is_ok_and(|entry| entry.file_name() == "scope.lock"))
+                })
+            {
                 Current::No("scope folder still needs cleanup".into())
             } else {
                 Current::Yes

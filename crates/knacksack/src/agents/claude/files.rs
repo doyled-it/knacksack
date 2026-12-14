@@ -24,6 +24,8 @@ pub(super) struct Edit {
     original: Option<Snapshot>,
     updated: String,
     remove: bool,
+    create_dir: bool,
+    prune_dir: bool,
 }
 
 struct Snapshot {
@@ -75,11 +77,11 @@ pub(super) fn target(
 fn check_ownership(
     env: &AgentEnv,
     scope: &ScopeId,
-    prior_user: Option<&Path>,
+    prior_users: &[&Path],
     record: &ExternalEntry,
 ) -> Result<(), AdapterError> {
     let user_file = record.file == user_settings(env)
-        || (prior_user == Some(record.file.as_path())
+        || (prior_users.contains(&record.file.as_path())
             && record
                 .file
                 .file_name()
@@ -90,6 +92,12 @@ fn check_ownership(
     let marketplace = scope.marketplace_name();
     let valid = record.file.is_absolute()
         && match record.kind {
+            ExternalKind::JsonDirectory => {
+                scope.root().is_some()
+                    && plugin_file
+                    && record.path == ["$directory"]
+                    && record.value == "{}"
+            }
             ExternalKind::JsonFile => {
                 (user_file || plugin_file) && record.path == ["$file"] && record.value == "{}"
             }
@@ -138,14 +146,20 @@ pub(super) fn prepare(
     wanted: &[ExternalEntry],
 ) -> Result<Vec<Edit>, AdapterError> {
     let default = env.home.join(".claude/settings.json");
-    let prior_user = prior
-        .and_then(|owner| owner.claude_settings.as_deref())
-        .unwrap_or(&default);
+    let mut prior_users = vec![
+        prior
+            .and_then(|owner| owner.claude_settings.as_deref())
+            .unwrap_or(&default),
+    ];
+    let committed = prior.map_or(&[][..], |owner| owner.external.as_slice());
+    if let Some(pending) = prior.and_then(|owner| owner.pending.as_ref()) {
+        prior_users.extend(pending.claude_settings.iter().map(PathBuf::as_path));
+    }
     for record in owned {
-        check_ownership(env, scope, Some(prior_user), record)?;
+        check_ownership(env, scope, &prior_users, record)?;
     }
     for record in wanted {
-        check_ownership(env, scope, None, record)?;
+        check_ownership(env, scope, &[], record)?;
     }
     let files: BTreeSet<_> = owned
         .iter()
@@ -170,15 +184,37 @@ pub(super) fn prepare(
                 .as_ref()
                 .map_or("{}\n", |snapshot| snapshot.text.as_str());
             let unconfirmed = unconfirmed_creations(prior, &from, text);
-            from.retain(|entry| !unconfirmed.contains(entry));
-            let (updated, mut entries, overrides) = settings::edit(path, text, &from, &to)?;
+            from.retain(|entry| entry.path.len() == 2 || !unconfirmed.contains(entry));
+            let (updated, mut entries, overrides) =
+                settings::edit(path, text, &from, committed, &to)?;
+            let parent = path.parent().expect("absolute settings file has a parent");
+            let created_dir = from
+                .iter()
+                .any(|entry| entry.kind == ExternalKind::JsonDirectory);
+            let create_dir = !to.is_empty()
+                && scope
+                    .root()
+                    .is_some_and(|root| path == &project_settings(root))
+                && !parent
+                    .try_exists()
+                    .map_err(|error| AdapterError::io(parent, error))?;
+            if !to.is_empty() && (create_dir || created_dir) {
+                entries.push(ExternalEntry {
+                    file: path.clone(),
+                    kind: ExternalKind::JsonDirectory,
+                    path: vec!["$directory".into()],
+                    value: "{}".into(),
+                });
+            }
             let created = from
                 .iter()
                 .any(|entry| entry.kind == ExternalKind::JsonFile);
             let remove = created
-                && original.is_some()
                 && to.is_empty()
+                && original.is_some()
                 && serde_json::from_str::<Value>(&updated).is_ok_and(|value| value == json!({}));
+            let prune_dir =
+                created_dir && to.is_empty() && (remove || original.is_none() && parent.is_dir());
             if !to.is_empty() && (created || original.is_none()) {
                 entries.push(ExternalEntry {
                     file: path.clone(),
@@ -195,6 +231,8 @@ pub(super) fn prepare(
                 original,
                 updated,
                 remove,
+                create_dir,
+                prune_dir,
             })
         })
         .collect()
@@ -213,32 +251,39 @@ fn unconfirmed_creations(
     let Ok(value) = serde_json::from_str::<Value>(text) else {
         return Vec::new();
     };
+    let committed = |entry: &ExternalEntry| {
+        owner
+            .external
+            .iter()
+            .any(|record| record.file == entry.file && record.path == entry.path)
+    };
+    let written_leaf = |leaf: &ExternalEntry| {
+        let [section, key] = leaf.path.as_slice() else {
+            return false;
+        };
+        value
+            .get(section)
+            .and_then(|section| section.get(key))
+            .is_some_and(|actual| {
+                (section == PLUGINS && actual.is_boolean() && committed(leaf))
+                    || serde_json::from_str::<Value>(&leaf.value)
+                        .is_ok_and(|expected| actual == &expected)
+            })
+    };
     entries
         .iter()
         .filter(|entry| {
-            let is_file = entry.kind == ExternalKind::JsonFile;
-            let is_container = entry.kind == ExternalKind::JsonKey && entry.path.len() == 1;
-            // Pending creation alone cannot establish ownership. Another writer may
-            // have created an empty file or container before the publish succeeded.
-            (is_file || is_container)
-                && pending.external.contains(entry)
-                && !owner.external.contains(entry)
-                && !entries.iter().any(|leaf| {
-                    let [section, key] = leaf.path.as_slice() else {
-                        return false;
-                    };
-                    if !is_file && entry.path.first() != Some(section) {
-                        return false;
-                    }
-                    value
-                        .get(section)
-                        .and_then(|section| section.get(key))
-                        .is_some_and(|actual| {
-                            (section == PLUGINS && actual.is_boolean())
-                                || serde_json::from_str::<Value>(&leaf.value)
-                                    .is_ok_and(|expected| actual == &expected)
-                        })
-                })
+            if !pending.external.contains(entry) || committed(entry) {
+                return false;
+            }
+            // Recovery cannot promote a pending leaf or creation without a matching write.
+            if entry.path.len() == 2 {
+                return !written_leaf(entry);
+            }
+            !entries.iter().any(|leaf| {
+                (entry.kind != ExternalKind::JsonKey || entry.path.first() == leaf.path.first())
+                    && written_leaf(leaf)
+            })
         })
         .cloned()
         .collect()
@@ -280,6 +325,7 @@ impl Snapshot {
 impl Edit {
     pub fn changed(&self) -> bool {
         self.remove
+            || self.prune_dir
             || self
                 .original
                 .as_ref()
@@ -299,22 +345,68 @@ impl Edit {
     }
 
     fn write_once(&self) -> Result<(), AdapterError> {
+        let parent = self
+            .path
+            .parent()
+            .expect("absolute settings file has a parent");
         match (&self.original, Snapshot::read(&self.path)?) {
             (Some(original), Some(current)) if original.text == current.text => {
                 if self.remove {
                     remove_file(&self.path)?;
-                    sync_dir(
-                        self.path
-                            .parent()
-                            .expect("absolute settings file has a parent"),
-                    )
+                    sync_dir(parent)?;
                 } else {
-                    state::write_if_unchanged(&self.path, &current.stamp, self.updated.as_bytes())
+                    state::write_if_unchanged(&self.path, &current.stamp, self.updated.as_bytes())?;
                 }
             }
-            (None, None) => write_new(&self.path, self.updated.as_bytes()),
-            _ => Err(changed(&self.path)),
+            (None, None) if !self.prune_dir => {
+                if self.create_dir {
+                    fs::create_dir(parent).map_err(|error| {
+                        if error.kind() == io::ErrorKind::AlreadyExists {
+                            changed(&self.path)
+                        } else {
+                            AdapterError::io(parent, error)
+                        }
+                    })?;
+                }
+                if let Err(error) = write_new(&self.path, self.updated.as_bytes()) {
+                    if self.create_dir {
+                        let _ = fs::remove_dir(parent);
+                    }
+                    return Err(error);
+                }
+                if self.create_dir {
+                    sync_dir(
+                        parent
+                            .parent()
+                            .expect("project settings have a project root"),
+                    )?;
+                }
+            }
+            (None, None) => (),
+            _ => return Err(changed(&self.path)),
         }
+        if self.prune_dir {
+            match parent.symlink_metadata() {
+                Ok(metadata) if metadata.is_dir() && !crate::agents::parts::is_link(&metadata) => {}
+                Ok(_) => return Ok(()),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+                Err(error) => return Err(AdapterError::io(parent, error)),
+            }
+            match fs::remove_dir(parent) {
+                Ok(()) => sync_dir(
+                    parent
+                        .parent()
+                        .expect("project settings have a project root"),
+                )?,
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        io::ErrorKind::NotFound | io::ErrorKind::DirectoryNotEmpty
+                    ) => {}
+                Err(error) => return Err(AdapterError::io(parent, error)),
+            }
+        }
+        Ok(())
     }
 }
 
