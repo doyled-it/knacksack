@@ -127,15 +127,15 @@ A client stores the highest `serial` it has accepted and refuses a lower one, an
 
 ## Short-name hint
 
-`v1/s/<short>.json` is `{"v":1,"short":"<short>","candidates":[{"owner":"...","name":"..."}]}`. A client treats it as a list of files to read. It reads each candidate's package file, trusts only that file, and ignores a candidate whose file is missing or whose name differs from `short`.
+`v1/s/<short>.json` is `{"v":1,"short":"<short>","candidates":[{"owner":"...","name":"..."}]}`. A client treats it as a list of files to read. It reads each candidate's package file, trusts only that file, and ignores a candidate whose name differs from `short`. A candidate that the hint names and the snapshot does not list is an error, because the hint would otherwise hide a package from the ambiguity check.
 
 ## Short-name resolution
 
 `ks add <short>` resolves to a registry package only when all of these hold:
 
 1. Exactly one candidate exists across the hint and the user's own sources. Two candidates make an error that lists the full names.
-2. The package's `identity.created_at` is at least `cooling_days` before the client's effective time, which is the later of its own clock and the snapshot's `generated_at`. A user setting may lengthen the period and never shorten it.
-3. The package is not delisted.
+2. The package's `identity.created_at` is at least `cooling_days` before the client's effective time, which is the `generated_at` of the signed `meta.json`, never the local clock. A user setting may lengthen the period and never shorten it.
+3. The package is not delisted. A delisted candidate still counts toward rule 1, so delisting a package never makes another candidate unambiguous.
 
 A full `owner/name` skips these rules. A minimum release age for upgrades is a client policy and has no field in the index.
 
