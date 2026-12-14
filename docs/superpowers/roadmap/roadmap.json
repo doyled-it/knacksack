@@ -681,7 +681,7 @@
       "title": "Fix the registry index format",
       "detail": "Index schema, namespacing, cooling period, yank; agreed before the lock format freezes",
       "epic": "registry",
-      "status": "in_review",
+      "status": "done",
       "depends_on": [
         "agent-proof",
         "manifest-lock"
@@ -701,7 +701,10 @@
         },
         {
           "gate": "U",
-          "passed": false
+          "passed": true,
+          "evidence": "https://github.com/doyled-it/knacksack/issues/21",
+          "approved_by": "Michael",
+          "approved_on": "2026-12-14"
         }
       ],
       "iteration": "Iteration 3",
@@ -721,7 +724,7 @@
       "title": "Run the publish service",
       "detail": "Cloudflare function: GitHub Actions OIDC and device-flow sign-in, checksum check, static index, static scan, yank; security review",
       "epic": "registry",
-      "status": "in_review",
+      "status": "done",
       "depends_on": [
         "registry-index"
       ],
@@ -745,7 +748,10 @@
         },
         {
           "gate": "U",
-          "passed": false
+          "passed": true,
+          "evidence": "https://github.com/doyled-it/knacksack/issues/22",
+          "approved_by": "Michael",
+          "approved_on": "2026-12-14"
         }
       ],
       "iteration": "Iteration 5",
@@ -1041,6 +1047,12 @@
       "date": "2026-12-14",
       "title": "HTTPS marketplaces done; installers and registry client building",
       "text": "PR 57 finished #37, so the core epic is complete. The installers (#13, #14) and the registry client (#23) have provisional design passes and are being built; the shared installer interface is in a review fix round. Orca restarted between 12 and 14 December and the workers resumed.",
+      "author": "root"
+    },
+    {
+      "date": "2026-12-14",
+      "title": "Michael approved the registry format and service design",
+      "text": "Michael ticked U on #21 (index format) and #22 (publish service design); both are Done. He kept the ask-once-per-machine rule for hooks and MCP servers (a deviation from design 8.10) and accepted the MPL-2.0 resolver dependencies under the AGPL licence. Deploying the service still waits for his separate go.",
       "author": "root"
     }
   ],
