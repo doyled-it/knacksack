@@ -1,4 +1,4 @@
-//! Marketplace files read from Git and resolved to Git identities.
+//! Parse marketplace manifests and resolve their plugin sources to Git identities.
 
 use std::collections::{BTreeMap, btree_map::Entry};
 use std::fmt;
@@ -31,6 +31,19 @@ pub struct Marketplace {
     pub plugin_root: Option<String>,
     pub renames: BTreeMap<String, Option<String>>,
     pub plugins: Vec<PluginEntry>,
+}
+
+#[derive(Clone, Copy)]
+pub enum MarketplaceSource<'a> {
+    Git {
+        path: &'a str,
+        identity: &'a SourceId,
+        fetch: &'a FetchUrl,
+        commit: &'a Commit,
+    },
+    Url {
+        key: &'a str,
+    },
 }
 
 impl fmt::Debug for Marketplace {
@@ -197,7 +210,15 @@ impl Marketplace {
                 )
             })?;
             if let Some(blob) = blob {
-                return Self::parse(path, &blob, marketplace_identity, marketplace_fetch, commit);
+                return Self::parse_bytes(
+                    &blob,
+                    MarketplaceSource::Git {
+                        path,
+                        identity: marketplace_identity,
+                        fetch: marketplace_fetch,
+                        commit,
+                    },
+                );
             }
         }
         Err(MarketplaceError(
@@ -221,6 +242,7 @@ impl Marketplace {
         groups
     }
 
+    #[cfg(test)]
     fn parse(
         path: &str,
         blob: &[u8],
@@ -228,7 +250,32 @@ impl Marketplace {
         fetch: &FetchUrl,
         commit: &Commit,
     ) -> Result<Self, MarketplaceError> {
-        let invalid = |cause| invalid_manifest(path, cause);
+        Self::parse_bytes(
+            blob,
+            MarketplaceSource::Git {
+                path,
+                identity,
+                fetch,
+                commit,
+            },
+        )
+    }
+
+    pub fn parse_bytes(
+        blob: &[u8],
+        source: MarketplaceSource<'_>,
+    ) -> Result<Self, MarketplaceError> {
+        let (path, help) = match source {
+            MarketplaceSource::Git { path, .. } => (
+                path,
+                format!("correct the `{path}` file in the marketplace repository"),
+            ),
+            MarketplaceSource::Url { key } => (
+                key,
+                "correct the marketplace manifest at this URL".to_owned(),
+            ),
+        };
+        let invalid = |cause| invalid_manifest(path, cause, &help);
         let blob = blob.strip_prefix(b"\xef\xbb\xbf").unwrap_or(blob);
         if blob
             .iter()
@@ -318,14 +365,18 @@ impl Marketplace {
                     continue;
                 }
             };
-            plugins.push(raw.resolve(index, plugin_root.as_deref(), identity, fetch, commit));
+            plugins.push(raw.resolve(index, plugin_root.as_deref(), source));
         }
-        Ok(Self {
+        let mut marketplace = Self {
             name,
             plugin_root,
             renames,
             plugins,
-        })
+        };
+        if matches!(source, MarketplaceSource::Url { .. }) {
+            crate::https_marketplace::restrict_to_https_sources(&mut marketplace);
+        }
+        Ok(marketplace)
     }
 }
 
@@ -410,16 +461,14 @@ fn normalize_local_path(path: &str) -> Result<Option<String>, SourceError> {
     normalize_subdir(path).map(Some)
 }
 
-fn invalid_manifest(path: &str, cause: String) -> MarketplaceError {
+fn invalid_manifest(path: &str, cause: String, help: &str) -> MarketplaceError {
     MarketplaceError(
         Diagnostic::new(
             format!("invalid marketplace manifest {path}"),
             ExitCode::Failure,
         )
         .cause(cause)
-        .help(format!(
-            "correct the `{path}` file in the marketplace repository"
-        )),
+        .help(help),
     )
 }
 

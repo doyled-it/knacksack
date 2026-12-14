@@ -13,16 +13,23 @@ use std::{
 };
 
 use semver::VersionReq;
+use serde::Serialize;
 
 use super::{
     catalog::{Catalog, CatalogError, diagnostic_text},
-    directory::{DirectoryOrigin, MarketplaceDirectory},
+    directory::{DirectoryOrigin, HitKind, MarketplaceDirectory},
     model::{Candidate, Candidates, Edge, Origin, Pin, SourceRef},
     version::{CommitId, V, parse_tag},
 };
 use crate::{
     git::{CacheRepo, Commit, FetchUrl, Git, RefSpec, TagRef},
-    marketplace::{Marketplace, MarketplacePlugin, Pin as MarketplacePin, PluginEntry},
+    https_marketplace::{
+        ChangedBody, HttpsError, HttpsMarketplaceReader, MarketplaceUrl, Origin as ReadOrigin,
+        PluginDiff, cache_changed_body, diff_plugins,
+    },
+    marketplace::{
+        Marketplace, MarketplacePlugin, MarketplaceSource, Pin as MarketplacePin, PluginEntry,
+    },
     output::diagnostic::Diagnostic,
     source::{SourceId, public_url},
 };
@@ -37,9 +44,78 @@ type CommitKey = (SourceId, CommitId);
 type ManifestKey = (SourceId, CommitId, Option<String>);
 
 struct Listing {
-    fetch: FetchUrl,
-    commit: CommitId,
+    kind: ListingKind,
     marketplace: Marketplace,
+}
+
+enum ListingKind {
+    Git {
+        identity: SourceId,
+        fetch: FetchUrl,
+        commit: CommitId,
+    },
+    Https {
+        url: MarketplaceUrl,
+    },
+}
+
+impl Listing {
+    fn key(&self) -> &str {
+        match &self.kind {
+            ListingKind::Git { identity, .. } => identity.as_str(),
+            ListingKind::Https { url } => url.key(),
+        }
+    }
+
+    fn error(&self, message: impl Into<String>) -> CatalogError {
+        match &self.kind {
+            ListingKind::Git { identity, .. } => candidate_error(identity, message),
+            ListingKind::Https { url } => https_error(url, message),
+        }
+    }
+}
+
+#[derive(Debug)]
+pub struct MarketplaceRead {
+    pub url: String,
+    pub checksum: String,
+    pub plugins: usize,
+    pub origin: ReadOrigin,
+    pub first: bool,
+    pub change: Option<MarketplaceChange>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct MarketplaceChange {
+    pub url: String,
+    pub previous_checksum: String,
+    pub checksum: String,
+    pub diff: Option<PluginDiff>,
+}
+
+impl MarketplaceChange {
+    pub fn lines(&self) -> impl Iterator<Item = String> + '_ {
+        let headline = format!(
+            "marketplace content changed at {} from {} to {}",
+            self.url, self.previous_checksum, self.checksum,
+        );
+        std::iter::once(headline).chain(self.diff.iter().flat_map(|diff| {
+            diff.added
+                .iter()
+                .map(|plugin| format!("added marketplace plugin {:?}", plugin.name))
+                .chain(
+                    diff.removed
+                        .iter()
+                        .map(|plugin| format!("removed marketplace plugin {:?}", plugin.name)),
+                )
+                .chain(diff.changed.iter().map(|plugin| {
+                    format!(
+                        "changed source for marketplace plugin {:?} from {} to {}",
+                        plugin.name, plugin.from, plugin.to,
+                    )
+                }))
+        }))
+    }
 }
 
 #[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
@@ -59,35 +135,79 @@ struct Observations {
     warnings: BTreeSet<CatalogWarning>,
     notes: BTreeSet<String>,
     origins: BTreeMap<String, DirectoryOrigin>,
+    reads: BTreeMap<String, MarketplaceRead>,
+    changed_bodies: Vec<(MarketplaceUrl, ChangedBody)>,
 }
 
 pub struct GitCatalog {
     cache_dir: PathBuf,
     git: Git,
     directory: Box<dyn MarketplaceDirectory>,
+    https_reader: Box<dyn HttpsMarketplaceReader>,
+    marketplace_checksums: BTreeMap<String, String>,
     names: Mutex<BTreeMap<SourceId, String>>,
     tags: Memo<SourceId, Discovered<Arc<[TagRef]>>>,
     heads: Memo<(SourceId, String), Discovered<Commit>>,
     marketplaces: Memo<SourceId, Discovered<Arc<Listing>>>,
+    https_marketplaces: Memo<String, Discovered<Arc<Listing>>>,
     commits: Memo<CommitKey, Discovered<()>>,
     manifests: Memo<ManifestKey, Discovered<Vec<Edge>>>,
     observations: Mutex<Observations>,
 }
 
 impl GitCatalog {
-    pub fn new(cache_dir: PathBuf, git: Git, directory: Box<dyn MarketplaceDirectory>) -> Self {
+    pub fn new(
+        cache_dir: PathBuf,
+        git: Git,
+        directory: Box<dyn MarketplaceDirectory>,
+        https_reader: Box<dyn HttpsMarketplaceReader>,
+    ) -> Self {
         Self {
             cache_dir,
             git,
             directory,
+            https_reader,
+            marketplace_checksums: BTreeMap::new(),
             names: Mutex::default(),
             tags: Memo::default(),
             heads: Memo::default(),
             marketplaces: Memo::default(),
+            https_marketplaces: Memo::default(),
             commits: Memo::default(),
             manifests: Memo::default(),
             observations: Mutex::default(),
         }
+    }
+
+    pub fn with_marketplace_checksums(mut self, checksums: BTreeMap<String, String>) -> Self {
+        self.marketplace_checksums = checksums;
+        self
+    }
+
+    pub fn take_marketplace_reads(&self) -> Vec<MarketplaceRead> {
+        std::mem::take(
+            &mut self
+                .observations
+                .lock()
+                .expect("catalog observations")
+                .reads,
+        )
+        .into_values()
+        .collect()
+    }
+
+    pub(super) fn cache_marketplace_changes(&self) -> Result<(), HttpsError> {
+        let bodies = std::mem::take(
+            &mut self
+                .observations
+                .lock()
+                .expect("catalog observations")
+                .changed_bodies,
+        );
+        for (url, body) in bodies {
+            cache_changed_body(&self.cache_dir, &url, body)?;
+        }
+        Ok(())
     }
 
     pub fn take_warnings(&self) -> Vec<CatalogWarning> {
@@ -176,9 +296,9 @@ impl GitCatalog {
         req: VersionReq,
         via: Option<&SourceRef>,
     ) -> Discovered<Edge> {
-        let (key, listing) = self.marketplace(marketplace, via)?;
-        let plugin = find_plugin(&listing.marketplace, &key, name)?;
-        let source = self.plugin_source(&key, &listing.fetch, plugin);
+        let listing = self.marketplace(marketplace, via)?;
+        let plugin = find_plugin(&listing, name)?;
+        let source = self.plugin_source(&listing, plugin);
         let pin = match &plugin.pin {
             _ if plugin.is_local => None,
             MarketplacePin::None => None,
@@ -204,18 +324,16 @@ impl GitCatalog {
         })
     }
 
-    fn plugin_source(
-        &self,
-        key: &SourceId,
-        marketplace_fetch: &FetchUrl,
-        plugin: &MarketplacePlugin,
-    ) -> SourceRef {
+    fn plugin_source(&self, listing: &Listing, plugin: &MarketplacePlugin) -> SourceRef {
         self.register_name(&plugin.source, &plugin.name);
         SourceRef {
             id: plugin.source.clone(),
             fetch: Some(plugin.fetch.clone()),
-            via_marketplace: Some(key.to_string()),
-            marketplace_fetch: Some(marketplace_fetch.clone()),
+            via_marketplace: Some(listing.key().to_owned()),
+            marketplace_fetch: match &listing.kind {
+                ListingKind::Git { fetch, .. } => Some(fetch.clone()),
+                ListingKind::Https { .. } => None,
+            },
             registry: None,
         }
     }
@@ -262,11 +380,7 @@ impl GitCatalog {
             })
     }
 
-    fn marketplace(
-        &self,
-        key: &str,
-        via: Option<&SourceRef>,
-    ) -> Discovered<(SourceId, Arc<Listing>)> {
+    fn marketplace(&self, key: &str, via: Option<&SourceRef>) -> Discovered<Arc<Listing>> {
         let hit = self.directory.resolve(key, via).map_err(|error| {
             let source = via.map_or_else(
                 || SourceId::path(".").expect("valid root path"),
@@ -287,22 +401,131 @@ impl GitCatalog {
         }
         // Aliases share a listing and its transport. The first lookup chooses the
         // fetch URL, and later lookups never change the transport carried by edges.
-        let listing = self.marketplaces.get_or_init(hit.identity.clone(), || {
-            let repo = self.repo(&hit.identity);
+        match hit.kind {
+            HitKind::Git { identity, fetch } => self.git_marketplace(identity, fetch),
+            HitKind::Https { url } => self.https_marketplace(&url, true),
+        }
+    }
+
+    fn git_marketplace(&self, identity: SourceId, fetch: FetchUrl) -> Discovered<Arc<Listing>> {
+        self.marketplaces.get_or_init(identity.clone(), || {
+            let repo = self.repo(&identity);
             let commit = repo
-                .head_of(&hit.fetch, RefSpec::DefaultBranch)
-                .map_err(|error| source_error(&hit.identity, error.into()))?;
-            repo.ensure_commit(&hit.fetch, &commit)
-                .map_err(|error| fetch_error(&hit.identity, error.into()))?;
-            let marketplace = Marketplace::read(&repo, &commit, &hit.identity, &hit.fetch)
-                .map_err(|error| candidate_error(&hit.identity, diagnostic_text(&error.into())))?;
+                .head_of(&fetch, RefSpec::DefaultBranch)
+                .map_err(|error| source_error(&identity, error.into()))?;
+            repo.ensure_commit(&fetch, &commit)
+                .map_err(|error| fetch_error(&identity, error.into()))?;
+            let marketplace = Marketplace::read(&repo, &commit, &identity, &fetch)
+                .map_err(|error| candidate_error(&identity, diagnostic_text(&error.into())))?;
             Ok(Arc::new(Listing {
-                fetch: hit.fetch,
-                commit: CommitId::from(&commit),
+                kind: ListingKind::Git {
+                    identity,
+                    fetch,
+                    commit: CommitId::from(&commit),
+                },
                 marketplace,
             }))
-        })?;
-        Ok((hit.identity, listing))
+        })
+    }
+
+    pub(super) fn prepare_https_marketplace(
+        &self,
+        url: &MarketplaceUrl,
+        prefer_locked: bool,
+    ) -> Discovered<()> {
+        self.https_marketplace(url, prefer_locked).map(|_| ())
+    }
+
+    pub(super) fn locked_https_plugin(
+        &self,
+        key: &str,
+        name: &str,
+    ) -> Option<(SourceId, Option<Commit>)> {
+        let HitKind::Https { url } = self.directory.resolve(key, None).ok()?.kind else {
+            return None;
+        };
+        let listing = self.https_marketplace(&url, true).ok()?;
+        let plugin = find_plugin(&listing, name).ok()?;
+        let rev = match &plugin.pin {
+            MarketplacePin::Rev(rev) => Some(rev.clone()),
+            _ => None,
+        };
+        Some((plugin.source.clone(), rev))
+    }
+
+    fn https_marketplace(
+        &self,
+        url: &MarketplaceUrl,
+        prefer_locked: bool,
+    ) -> Discovered<Arc<Listing>> {
+        self.https_marketplaces
+            .get_or_init(url.key().to_owned(), || {
+                let expected = self
+                    .marketplace_checksums
+                    .get(url.key())
+                    .filter(|_| prefer_locked);
+                let (fetched, changed) =
+                    match self.https_reader.read(url, expected.map(String::as_str)) {
+                        Ok(fetched) => (fetched, None),
+                        Err(HttpsError::Changed { expected, body, .. }) => {
+                            let ChangedBody {
+                                fetched,
+                                previous,
+                                etag,
+                            } = *body;
+                            (fetched, Some((expected, previous, etag)))
+                        }
+                        Err(error) => return Err(https_error(url, diagnostic_text(&error.into()))),
+                    };
+                let source = MarketplaceSource::Url { key: url.key() };
+                let parsed = Marketplace::parse_bytes(&fetched.bytes, source);
+                let checksum = fetched.sha256.clone();
+                let origin = fetched.origin;
+                let mut observations = self.observations.lock().expect("catalog observations");
+                let change = changed.map(|(previous_checksum, previous, etag)| {
+                    let diff = previous
+                        .and_then(|bytes| Marketplace::parse_bytes(&bytes, source).ok())
+                        .zip(parsed.as_ref().ok())
+                        .map(|(old, new)| {
+                            diff_plugins(&plugin_sources(&old), &plugin_sources(new))
+                        });
+                    let change = MarketplaceChange {
+                        url: url.key().to_owned(),
+                        previous_checksum,
+                        checksum: checksum.clone(),
+                        diff,
+                    };
+                    if parsed.is_ok() {
+                        observations.changed_bodies.push((
+                            url.clone(),
+                            ChangedBody {
+                                fetched,
+                                previous: None,
+                                etag,
+                            },
+                        ));
+                    }
+                    change
+                });
+                observations.reads.insert(
+                    url.key().to_owned(),
+                    MarketplaceRead {
+                        url: url.key().to_owned(),
+                        checksum,
+                        plugins: parsed
+                            .as_ref()
+                            .map_or(0, |marketplace| marketplace.plugins.len()),
+                        origin,
+                        first: expected.is_none(),
+                        change,
+                    },
+                );
+                Ok(Arc::new(Listing {
+                    kind: ListingKind::Https { url: url.clone() },
+                    marketplace: parsed
+                        .map_err(|error| https_error(url, diagnostic_text(&error.into())))?,
+                }))
+            })
     }
 }
 
@@ -321,10 +544,13 @@ impl Catalog for GitCatalog {
         let tagged = self.tagged_candidates(src, &tags, package_name.as_deref());
         let default = if tagged.is_empty() {
             let commit = if src.via_marketplace.as_deref() == Some(identity.as_str()) {
-                self.marketplace(identity.as_str(), Some(src))?
-                    .1
-                    .commit
-                    .clone()
+                let listing = self.marketplace(identity.as_str(), Some(src))?;
+                match &listing.kind {
+                    ListingKind::Git { commit, .. } => commit.clone(),
+                    ListingKind::Https { .. } => {
+                        unreachable!("a Git identity selects a Git marketplace")
+                    }
+                }
             } else {
                 CommitId::from(&self.head(&identity, fetch, RefSpec::DefaultBranch)?)
             };
@@ -372,9 +598,9 @@ impl Catalog for GitCatalog {
         name: &str,
         via: Option<&SourceRef>,
     ) -> Discovered<SourceRef> {
-        let (key, listing) = self.marketplace(marketplace, via)?;
-        let plugin = find_plugin(&listing.marketplace, &key, name)?;
-        Ok(self.plugin_source(&key, &listing.fetch, plugin))
+        let listing = self.marketplace(marketplace, via)?;
+        let plugin = find_plugin(&listing, name)?;
+        Ok(self.plugin_source(&listing, plugin))
     }
 }
 
@@ -466,44 +692,57 @@ fn list_tags(
     })
 }
 
-fn find_plugin<'a>(
-    listing: &'a Marketplace,
-    key: &SourceId,
-    name: &str,
-) -> Discovered<&'a MarketplacePlugin> {
-    let missing = || candidate_error(key, format!("marketplace has no plugin named {name:?}"));
-    let resolved = match listing.renames.get(name) {
+fn plugin_sources(listing: &Marketplace) -> Vec<(String, String)> {
+    listing
+        .plugins
+        .iter()
+        .filter_map(|entry| match entry {
+            PluginEntry::Supported(plugin) => {
+                Some((plugin.name.clone(), plugin.source.to_string()))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+fn find_plugin<'a>(listing: &'a Listing, name: &str) -> Discovered<&'a MarketplacePlugin> {
+    let missing = || listing.error(format!("marketplace has no plugin named {name:?}"));
+    let resolved = match listing.marketplace.renames.get(name) {
         Some(Some(renamed)) => renamed,
         Some(None) => return Err(missing()),
         None => name,
     };
-    for entry in &listing.plugins {
+    for entry in &listing.marketplace.plugins {
         match entry {
             PluginEntry::Supported(plugin) if plugin.name == resolved => return Ok(plugin),
             PluginEntry::Unsupported { name, reason, .. } if name == resolved => {
-                return Err(candidate_error(key, diagnostic_text(reason)));
+                return Err(listing.error(diagnostic_text(reason)));
             }
             PluginEntry::Invalid {
                 name: Some(name),
                 diagnostic,
                 ..
             } if name == resolved => {
-                return Err(candidate_error(key, diagnostic_text(diagnostic)));
+                return Err(listing.error(diagnostic_text(diagnostic)));
             }
             _ => {}
         }
     }
     if name != resolved {
-        return Err(candidate_error(
-            key,
-            format!(
-                "marketplace has no plugin named {resolved:?} (renamed from {} to {})",
-                name.escape_debug(),
-                resolved.escape_debug()
-            ),
-        ));
+        return Err(listing.error(format!(
+            "marketplace has no plugin named {resolved:?} (renamed from {} to {})",
+            name.escape_debug(),
+            resolved.escape_debug()
+        )));
     }
     Err(missing())
+}
+
+fn https_error(url: &MarketplaceUrl, message: impl Into<String>) -> CatalogError {
+    candidate_error(
+        &SourceId::path(".").expect("valid root path"),
+        format!("{}: {}", url.key(), message.into()),
+    )
 }
 
 fn source_error(source: &SourceId, diagnostic: Diagnostic) -> CatalogError {

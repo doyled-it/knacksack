@@ -5,9 +5,12 @@ use semver::{Version, VersionReq};
 use super::GitCatalog;
 use crate::{
     git::{FetchUrl, Git, GitEnv, testutil::Fixture},
+    https_marketplace::{HttpsError, MarketplaceUrl, Reader, Response, Transport, prime_cache},
     resolve::{
         catalog::{Catalog, CatalogError},
-        directory::{DirectoryOrigin, MarketplaceDirectory, StaticDirectory},
+        directory::{
+            DirectoryHit, DirectoryOrigin, HitKind, MarketplaceDirectory, StaticDirectory,
+        },
         model::{Candidate, Origin, Pin, SourceRef},
         solve::{Problem, solve},
         version::{CommitId, V},
@@ -20,6 +23,144 @@ const PLUGIN: &str = ".claude-plugin/plugin.json";
 const OTHER_PLUGIN: &str = ".codex-plugin/plugin.json";
 const URL: &str = "https://example.test/team/";
 
+const WEB: &str = "https://example.test/catalog.json";
+const WEB_LISTING: &[u8] = br#"{"name":"web","plugins":[
+    {"name":"tool","source":{"source":"url","url":"https://example.test/team/tool"}}
+]}"#;
+const WEB_CHANGED: &[u8] = br#"{"name":"web","plugins":[
+    {"name":"tool","source":{"source":"url","url":"https://example.test/team/new"}},
+    {"name":"extra","source":{"source":"url","url":"https://example.test/team/extra"}}
+]}"#;
+
+struct MarketplaceTransport(Option<&'static [u8]>);
+
+impl Transport for MarketplaceTransport {
+    fn get(&self, _: &MarketplaceUrl, _: Option<&str>) -> Result<Response, HttpsError> {
+        Ok(Response::Body {
+            bytes: self.0.expect("unexpected marketplace request").to_vec(),
+            etag: None,
+        })
+    }
+}
+
+fn web_catalog(
+    cache: &std::path::Path,
+    body: Option<&'static [u8]>,
+    expected: Option<String>,
+) -> GitCatalog {
+    let manifest =
+        crate::manifest::parse(&format!("[marketplaces]\nweb = {{ url = '{WEB}' }}")).unwrap();
+    let catalog = GitCatalog::new(
+        cache.to_owned(),
+        Git::default(),
+        Box::new(StaticDirectory::from(&manifest.marketplaces)),
+        Box::new(Reader::new(cache.to_owned(), MarketplaceTransport(body))),
+    );
+    catalog.with_marketplace_checksums(
+        expected
+            .map(|checksum| (WEB.to_owned(), checksum))
+            .into_iter()
+            .collect(),
+    )
+}
+
+#[test]
+fn https_marketplace_catalog_uses_the_verified_cache() {
+    let cache = tempfile::tempdir().unwrap();
+    let url = MarketplaceUrl::parse(WEB).unwrap();
+    let checksum = prime_cache(cache.path(), &url, WEB_LISTING).unwrap();
+    let catalog = web_catalog(cache.path(), None, Some(checksum.clone()));
+    let plugin = catalog.lookup("web", "tool", None).unwrap();
+    assert_eq!(plugin.via_marketplace.as_deref(), Some(WEB));
+    assert!(plugin.marketplace_fetch.is_none());
+    assert_eq!(
+        catalog
+            .lookup(WEB, "tool", Some(&plugin))
+            .unwrap()
+            .id
+            .as_str(),
+        "git+https://example.test/team/tool",
+    );
+    let reads = catalog.take_marketplace_reads();
+    assert_eq!(reads.len(), 1);
+    assert_eq!(reads[0].checksum, checksum);
+    assert_eq!(reads[0].origin, crate::https_marketplace::Origin::Cache);
+    assert!(!reads[0].first);
+}
+
+#[test]
+fn https_marketplace_catalog_records_its_first_download() {
+    let cache = tempfile::tempdir().unwrap();
+    let catalog = web_catalog(cache.path(), Some(WEB_LISTING), None);
+    catalog.lookup("web", "tool", None).unwrap();
+    let reads = catalog.take_marketplace_reads();
+    assert_eq!(reads.len(), 1);
+    assert_eq!(reads[0].url, WEB);
+    assert_eq!(reads[0].plugins, 1);
+    assert_eq!(reads[0].origin, crate::https_marketplace::Origin::Network);
+    assert!(reads[0].first);
+}
+
+#[test]
+fn https_marketplace_catalog_diffs_the_previous_locked_snapshot() {
+    let cache = tempfile::tempdir().unwrap();
+    let url = MarketplaceUrl::parse(WEB).unwrap();
+    let expected = prime_cache(cache.path(), &url, WEB_LISTING).unwrap();
+    let current = prime_cache(cache.path(), &url, WEB_CHANGED).unwrap();
+    let catalog = web_catalog(cache.path(), Some(WEB_CHANGED), Some(expected.clone()));
+    assert_eq!(
+        catalog.lookup("web", "tool", None).unwrap().id.as_str(),
+        "git+https://example.test/team/new"
+    );
+    let reads = catalog.take_marketplace_reads();
+    assert_eq!(reads.len(), 1);
+    assert_eq!(reads[0].checksum, current);
+    let change = reads[0].change.as_ref().unwrap();
+    assert_eq!(change.previous_checksum, expected);
+    let diff = change.diff.as_ref().unwrap();
+    assert_eq!(diff.added[0].name, "extra");
+    assert_eq!(diff.changed[0].from, "git+https://example.test/team/tool");
+    assert_eq!(diff.changed[0].to, "git+https://example.test/team/new");
+}
+
+#[test]
+fn https_marketplace_catalog_reports_drift_without_an_unverified_diff() {
+    let cache = tempfile::tempdir().unwrap();
+    let url = MarketplaceUrl::parse(WEB).unwrap();
+    prime_cache(cache.path(), &url, WEB_LISTING).unwrap();
+    let catalog = web_catalog(
+        cache.path(),
+        Some(WEB_CHANGED),
+        Some(format!("sha256:{}", "0".repeat(64))),
+    );
+    catalog.lookup("web", "tool", None).unwrap();
+    let reads = catalog.take_marketplace_reads();
+    let change = reads[0].change.as_ref().unwrap();
+    assert!(change.diff.is_none());
+    assert_eq!(change.lines().count(), 1);
+}
+
+#[test]
+fn directory_resolves_a_declared_https_marketplace_by_name_and_key() {
+    let manifest = crate::manifest::parse(
+        "[marketplaces]\nweb = { url = 'https://EXAMPLE.test:443/catalog.json' }",
+    )
+    .unwrap();
+    let directory = StaticDirectory::from(&manifest.marketplaces);
+    let key = "https://example.test/catalog.json";
+    let mut parent = source(&Fixture::new(), "parent", None);
+    parent.via_marketplace = Some(key.to_owned());
+    for (lookup, via, origin) in [
+        ("web", None, DirectoryOrigin::Root),
+        (key, None, DirectoryOrigin::Https),
+        (key, Some(&parent), DirectoryOrigin::ViaParent),
+    ] {
+        let hit = directory.resolve(lookup, via).unwrap();
+        assert_eq!(hit.origin, origin);
+        assert!(matches!(hit.kind, HitKind::Https { url } if url.key() == key));
+    }
+}
+
 fn source(fixture: &Fixture, name: &str, subdir: Option<&str>) -> SourceRef {
     SourceRef {
         id: SourceId::parse_git(&format!("{URL}{name}"), subdir).unwrap(),
@@ -31,8 +172,8 @@ fn source(fixture: &Fixture, name: &str, subdir: Option<&str>) -> SourceRef {
 }
 
 fn directory(entries: &[(&str, &SourceRef)]) -> StaticDirectory {
-    StaticDirectory {
-        root: entries
+    StaticDirectory::with_fixtures(
+        entries
             .iter()
             .map(|(name, source)| {
                 (
@@ -41,7 +182,14 @@ fn directory(entries: &[(&str, &SourceRef)]) -> StaticDirectory {
                 )
             })
             .collect(),
-    }
+    )
+}
+
+fn git_hit(hit: &DirectoryHit) -> (&SourceId, &FetchUrl) {
+    let HitKind::Git { identity, fetch } = &hit.kind else {
+        panic!("expected a Git marketplace");
+    };
+    (identity, fetch)
 }
 
 fn catalog(directory: StaticDirectory) -> (tempfile::TempDir, GitCatalog) {
@@ -51,7 +199,13 @@ fn catalog(directory: StaticDirectory) -> (tempfile::TempDir, GitCatalog) {
     let config = home.join("gitconfig");
     fs::write(&config, "").unwrap();
     let git = Git::default().with_env(GitEnv::isolated(home, config));
-    let catalog = GitCatalog::new(temp.path().join("cache"), git, Box::new(directory));
+    let cache = temp.path().join("cache");
+    let catalog = GitCatalog::new(
+        cache.clone(),
+        git,
+        Box::new(directory),
+        Box::new(Reader::new(cache, MarketplaceTransport(None))),
+    );
     (temp, catalog)
 }
 
@@ -79,19 +233,19 @@ fn directory_orders_parent_url_root_and_builtin() {
     let mut parent = remote;
     parent.via_marketplace = Some(local.id.to_string());
     let hit = directory.resolve(local.id.as_str(), Some(&parent)).unwrap();
-    assert_eq!(hit.identity, local.id);
+    assert_eq!(git_hit(&hit).0, &local.id);
     assert_eq!(hit.origin, DirectoryOrigin::ViaParent);
-    assert!(matches!(hit.fetch, FetchUrl::Local(path) if path == fixture.remote()));
+    assert!(matches!(git_hit(&hit).1, FetchUrl::Local(path) if path == fixture.remote()));
     parent.id = SourceId::parse_git(&format!("{URL}local"), Some("plugin")).unwrap();
     parent.fetch = Some(FetchUrl::parse("https://example.test/team/local.git").unwrap());
     let hit = directory.resolve(local.id.as_str(), Some(&parent)).unwrap();
     assert_eq!(
-        hit.fetch.ls_remote_command(),
+        git_hit(&hit).1.ls_remote_command(),
         Some("git ls-remote https://example.test/team/local.git".into())
     );
 
     let hit = directory.resolve(&url, None).unwrap();
-    assert_eq!(hit.identity, SourceId::parse_git(&url, None).unwrap());
+    assert_eq!(git_hit(&hit).0, &SourceId::parse_git(&url, None).unwrap());
     assert_eq!(hit.origin, DirectoryOrigin::Url);
     assert_eq!(
         directory.resolve("local", None).unwrap().origin,
@@ -101,17 +255,17 @@ fn directory_orders_parent_url_root_and_builtin() {
     let hit = directory.resolve(official, None).unwrap();
     assert_eq!(hit.origin, DirectoryOrigin::BuiltIn);
     assert_eq!(
-        hit.identity.as_str(),
+        git_hit(&hit).0.as_str(),
         "git+https://github.com/anthropics/claude-plugins-official"
     );
 
-    directory.root.insert(
+    directory.fixtures.insert(
         official.to_owned(),
         (local.id.clone(), local.fetch.unwrap()),
     );
     let hit = directory.resolve(official, None).unwrap();
     assert_eq!(hit.origin, DirectoryOrigin::Root);
-    assert_eq!(hit.identity, local.id);
+    assert_eq!(git_hit(&hit).0, &local.id);
     assert_eq!(
         hit.note,
         Some("root table shadows the built-in `claude-plugins-official`")
@@ -686,7 +840,10 @@ fn marketplace_memo_preserves_first_transport_and_redacts_credentials() {
         let from_parent = catalog.directory.resolve(key, Some(&external)).unwrap();
         assert_eq!(from_parent.origin, DirectoryOrigin::ViaParent);
         let expected_command = FetchUrl::parse(first).unwrap().ls_remote_command();
-        assert_eq!(from_parent.fetch.ls_remote_command(), expected_command);
+        assert_eq!(
+            git_hit(&from_parent).1.ls_remote_command(),
+            expected_command
+        );
         let local = catalog.lookup(second, "local", None).unwrap();
         assert_eq!(local.fetch.unwrap().ls_remote_command(), expected_command);
         let error = catalog.lookup(dotted, "missing", None).unwrap_err();

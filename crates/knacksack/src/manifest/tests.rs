@@ -1,4 +1,4 @@
-use super::{DependencySpec, ManifestDoc, parse};
+use super::{DependencySpec, ManifestDoc, MarketplaceLocation, parse};
 use crate::{ExitCode, output::diagnostic::Diagnostic};
 use std::fmt::Write as _;
 
@@ -14,11 +14,11 @@ fn marketplaces_parse_and_survive_manifest_edits() {
     assert_eq!(manifest.marketplaces.len(), 2);
     assert_eq!(
         manifest.marketplaces["official"],
-        "https://github.com/example/catalog"
+        MarketplaceLocation::Git("https://github.com/example/catalog".to_owned())
     );
     assert_eq!(
         manifest.marketplaces["tools.private"],
-        "ssh://git@example.org/team/tools/catalog.git"
+        MarketplaceLocation::Git("ssh://git@example.org/team/tools/catalog.git".to_owned())
     );
     let mut doc = ManifestDoc::parse(input).unwrap();
     assert_eq!(doc.to_string(), input);
@@ -35,6 +35,55 @@ fn omitted_marketplaces_default_to_empty() {
             .marketplaces
             .is_empty()
     );
+}
+
+#[test]
+fn url_marketplace_declarations_validate_before_resolution() {
+    let manifest =
+        parse("[marketplaces]\ntools = { url = 'https://example.org/catalog.json' }").unwrap();
+    assert_eq!(
+        manifest.marketplaces["tools"],
+        MarketplaceLocation::Url("https://example.org/catalog.json".to_owned())
+    );
+    for (entry, cause, help) in [
+        (
+            "tools = { url = 'https://example.org/catalog.json', extra = true }",
+            "`extra` is not allowed",
+            "use one of: url",
+        ),
+        (
+            "tools = { url = 'http://example.org/catalog.json' }",
+            "must use HTTPS",
+            "use an https marketplace URL",
+        ),
+        (
+            "tools = { url = 'https://secret@example.org/catalog.json' }",
+            "contains user information",
+            "use `marketplaces.<name> = \"https://host/owner/repo\"`",
+        ),
+        (
+            "tools = 'https://github.com/org/repo/catalog.json'",
+            "requires an HTTPS or SSH Git URL",
+            "{ url = \"https://host/path/marketplace.json\" }",
+        ),
+    ] {
+        let diagnostic =
+            Diagnostic::from(parse(&format!("[marketplaces]\n{entry}\n")).unwrap_err());
+        assert_eq!(diagnostic.headline, "invalid ks.toml manifest");
+        assert!(
+            diagnostic.causes.iter().any(|line| line.contains(cause)),
+            "{:?}",
+            diagnostic.causes
+        );
+        assert!(
+            diagnostic.help.iter().any(|line| line.contains(help)),
+            "{:?}",
+            diagnostic.help
+        );
+    }
+    let expanded =
+        parse("[marketplaces.tools]\nurl = 'https://example.org/catalog.json'").unwrap_err();
+    assert!(Diagnostic::from(expanded).causes[0].contains("inline table"));
 }
 
 #[test]
@@ -106,7 +155,7 @@ fn marketplaces_require_string_values() {
     assert_marketplaces_diagnostic(
         "[marketplaces]\nrepo = 42\n",
         "marketplaces.repo: invalid TOML manifest: TOML error at line 2, column 8: \
-         invalid type: integer `42`, expected a string",
+         invalid type: integer `42`, expected a Git URL string or a table with one `url` key",
         r#"use `marketplaces.<name> = "https://host/owner/repo"`"#,
     );
 }

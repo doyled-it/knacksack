@@ -174,6 +174,14 @@ struct RootOptions<'a> {
 /// need catalog discovery. Path content is checked separately. The offline
 /// check cannot see new registry yanks or malware flags.
 pub fn lock_satisfies(manifest: &Manifest, lock: &Lock) -> bool {
+    lock_satisfies_with(manifest, lock, |_, _| None)
+}
+
+pub(super) fn lock_satisfies_with(
+    manifest: &Manifest,
+    lock: &Lock,
+    marketplace_plugin: impl Fn(&str, &str) -> Option<(SourceId, Option<Commit>)>,
+) -> bool {
     let by_source: BTreeMap<_, _> = lock.packages.iter().map(|pkg| (&pkg.source, pkg)).collect();
     let names: BTreeSet<_> = lock.packages.iter().map(|pkg| &pkg.name).collect();
     if by_source.len() != lock.packages.len() || names.len() != lock.packages.len() {
@@ -183,11 +191,15 @@ pub fn lock_satisfies(manifest: &Manifest, lock: &Lock) -> bool {
     let mut roots = BTreeMap::<&SourceId, RootOptions<'_>>::new();
     for (name, dependency) in &manifest.dependencies {
         let (req, spec) = dependency_parts(dependency);
+        let mut marketplace_rev = None;
         let pkg = if let Some(spec) = spec {
-            if spec.marketplace.is_some() {
-                return false;
-            }
-            if let Some(url) = &spec.git {
+            if let Some(marketplace) = &spec.marketplace {
+                let Some((source, rev)) = marketplace_plugin(marketplace, name) else {
+                    return false;
+                };
+                marketplace_rev = rev;
+                by_source.get(&source).copied()
+            } else if let Some(url) = &spec.git {
                 SourceId::parse_git(url, spec.subdir.as_deref())
                     .ok()
                     .and_then(|source| by_source.get(&source).copied())
@@ -214,6 +226,14 @@ pub fn lock_satisfies(manifest: &Manifest, lock: &Lock) -> bool {
                 .commit
                 .as_deref()
                 .is_some_and(|commit| commit.eq_ignore_ascii_case(rev))
+        {
+            return false;
+        }
+        if let Some(rev) = marketplace_rev
+            && spec.is_some_and(|spec| {
+                spec.rev.is_none() && spec.branch.is_none() && spec.tag.is_none()
+            })
+            && pkg.commit.as_deref() != Some(rev.as_str())
         {
             return false;
         }

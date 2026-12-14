@@ -10,11 +10,12 @@ use semver::VersionReq;
 use toml::Table;
 
 use super::{
-    Agent, Dependency, DependencySpec, Manifest, Marketplace, MarketplacePlugin, MarketplaceRemote,
-    Powers,
+    Agent, Dependency, DependencySpec, Manifest, Marketplace, MarketplaceLocation,
+    MarketplacePlugin, MarketplaceRemote, Powers,
 };
 use crate::{
     ExitCode,
+    https_marketplace::{MarketplaceUrl, UrlError},
     names::validate_package_name,
     output::diagnostic::Diagnostic,
     source::{SourceError, SourceId, normalize_subdir, valid_git_tag},
@@ -22,6 +23,8 @@ use crate::{
 
 const MAX_MARKETPLACES: usize = 64;
 const MARKETPLACES_HELP: &str = r#"use `marketplaces.<name> = "https://host/owner/repo"`"#;
+const URL_MARKETPLACE_HELP: &str =
+    r#"use `marketplaces.<name> = { url = "https://host/path/marketplace.json" }`"#;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ManifestProblem {
@@ -232,7 +235,47 @@ pub(crate) fn normalize_plugin_path(path: &str) -> Result<String, SourceError> {
     normalize_subdir(path)
 }
 
-fn validate_marketplaces(marketplaces: &BTreeMap<String, String>, error: &mut ManifestError) {
+pub(super) fn check_url_marketplace_form(
+    text: &str,
+    marketplaces: &BTreeMap<String, MarketplaceLocation>,
+) -> Result<(), ManifestError> {
+    let mut urls = marketplaces
+        .iter()
+        .filter_map(|(name, location)| {
+            matches!(location, MarketplaceLocation::Url(_)).then_some(name)
+        })
+        .peekable();
+    if urls.peek().is_none() {
+        return Ok(());
+    }
+    let document = toml_edit::Document::parse(text)
+        .map_err(|error| ManifestError::toml(text, error.message(), error.span()))?;
+    let table = document
+        .get("marketplaces")
+        .and_then(toml_edit::Item::as_table_like);
+    let mut error = ManifestError {
+        problems: Vec::new(),
+    };
+    for name in urls {
+        if !table
+            .and_then(|table| table.get(name))
+            .is_some_and(toml_edit::Item::is_inline_table)
+        {
+            error.push(
+                &format!("marketplaces.{}", quote_key(name)),
+                "invalid marketplace declaration",
+                "an HTTPS marketplace requires an inline table with one `url` key",
+                URL_MARKETPLACE_HELP,
+            );
+        }
+    }
+    error.finish()
+}
+
+fn validate_marketplaces(
+    marketplaces: &BTreeMap<String, MarketplaceLocation>,
+    error: &mut ManifestError,
+) {
     if marketplaces.len() > MAX_MARKETPLACES {
         error.push(
             "marketplaces",
@@ -245,7 +288,7 @@ fn validate_marketplaces(marketplaces: &BTreeMap<String, String>, error: &mut Ma
         );
         return;
     }
-    for (name, git) in marketplaces {
+    for (name, location) in marketplaces {
         let table = format!("marketplaces.{}", quote_key(name));
         if !validate_package_name(name) {
             error.push(
@@ -255,6 +298,37 @@ fn validate_marketplaces(marketplaces: &BTreeMap<String, String>, error: &mut Ma
                 MARKETPLACES_HELP,
             );
         }
+        let MarketplaceLocation::Git(git) = location else {
+            if let MarketplaceLocation::Url(url) = location
+                && let Err(reason) = MarketplaceUrl::parse(url)
+            {
+                let diagnostic = Diagnostic::from(reason);
+                let help = if reason == UrlError::Credentials {
+                    MARKETPLACES_HELP.to_owned()
+                } else {
+                    diagnostic.help.join(" ")
+                };
+                error.push(
+                    &table,
+                    &diagnostic.headline,
+                    diagnostic.causes.join(" "),
+                    help,
+                );
+            }
+            continue;
+        };
+        let git_help = if git.split_once("://").is_some_and(|(scheme, rest)| {
+            scheme.eq_ignore_ascii_case("https")
+                && rest.split_once('/').is_some_and(|(_, path)| {
+                    path.split(['?', '#'])
+                        .next()
+                        .is_some_and(|path| path.ends_with(".json"))
+                })
+        }) {
+            URL_MARKETPLACE_HELP
+        } else {
+            MARKETPLACES_HELP
+        };
         if git_url_has_credentials(git) {
             error.push(
                 &table,
@@ -267,14 +341,14 @@ fn validate_marketplaces(marketplaces: &BTreeMap<String, String>, error: &mut Ma
                 &table,
                 "invalid marketplace Git URL",
                 "the Git URL cannot contain a query or fragment",
-                MARKETPLACES_HELP,
+                git_help,
             );
         } else if !parse_marketplace_git_url(git).is_ok_and(is_marketplace_repository_root) {
             error.push(
                 &table,
                 "invalid marketplace Git URL",
                 "requires an HTTPS or SSH Git URL for a repository root",
-                MARKETPLACES_HELP,
+                git_help,
             );
         }
     }
@@ -641,6 +715,18 @@ pub(super) fn check_unknown_keys(document: &Table) -> Result<(), ManifestError> 
                         &mut error,
                     );
                 }
+            }
+        }
+    }
+    if let Some(marketplaces) = document.get("marketplaces").and_then(toml::Value::as_table) {
+        for (name, location) in marketplaces {
+            if let Some(location) = location.as_table() {
+                check_fields(
+                    &format!("marketplaces.{}", quote_key(name)),
+                    location,
+                    &["url"],
+                    &mut error,
+                );
             }
         }
     }

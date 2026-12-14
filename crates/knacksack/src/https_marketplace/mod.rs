@@ -10,7 +10,7 @@ mod url;
 mod tests;
 
 use std::fmt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use sha2::{Digest, Sha256};
 
@@ -38,6 +38,16 @@ pub struct Reader<T: Transport> {
     transport: T,
 }
 
+pub trait HttpsMarketplaceReader {
+    fn read(&self, url: &MarketplaceUrl, expected: Option<&str>) -> Result<Fetched, HttpsError>;
+}
+
+impl<T: Transport> HttpsMarketplaceReader for Reader<T> {
+    fn read(&self, url: &MarketplaceUrl, expected: Option<&str>) -> Result<Fetched, HttpsError> {
+        Self::read(self, url, expected)
+    }
+}
+
 #[derive(Debug)]
 pub struct Fetched {
     pub key: String,
@@ -50,6 +60,40 @@ pub struct Fetched {
 pub enum Origin {
     Cache,
     Network,
+}
+
+pub struct ChangedBody {
+    pub fetched: Fetched,
+    pub previous: Option<Vec<u8>>,
+    pub etag: Option<String>,
+}
+
+impl fmt::Debug for ChangedBody {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ChangedBody").finish_non_exhaustive()
+    }
+}
+
+/// Prime the cache with bytes from a known snapshot for offline locked reads.
+/// Returns the checksum that must match the marketplace record in the lock.
+pub fn prime_cache(root: &Path, url: &MarketplaceUrl, bytes: &[u8]) -> Result<String, HttpsError> {
+    if bytes.len() as u64 > MAX_BYTES {
+        return Err(HttpsError::request(
+            url.key(),
+            "marketplace body exceeds 4 MiB",
+        ));
+    }
+    let checksum = checksum(bytes);
+    Entry::open(root, url)?.write(bytes, &checksum, None)?;
+    Ok(checksum)
+}
+
+pub(crate) fn cache_changed_body(
+    root: &Path,
+    url: &MarketplaceUrl,
+    body: ChangedBody,
+) -> Result<(), HttpsError> {
+    Entry::open(root, url)?.write(&body.fetched.bytes, &body.fetched.sha256, body.etag)
 }
 
 impl<T: Transport> Reader<T> {
@@ -108,23 +152,28 @@ impl<T: Transport> Reader<T> {
                 )),
             });
         };
-        let sha256 = checksum(&bytes);
+        let fetched = Fetched {
+            key: url.key().to_owned(),
+            sha256: checksum(&bytes),
+            bytes,
+            origin: Origin::Network,
+        };
         if let Some(expected) = expected
-            && expected != sha256
+            && expected != fetched.sha256
         {
             return Err(HttpsError::Changed {
                 url: url.key().to_owned(),
                 expected: expected.to_owned(),
-                actual: sha256,
+                actual: fetched.sha256.clone(),
+                body: Box::new(ChangedBody {
+                    fetched,
+                    previous: entry.previous(expected),
+                    etag,
+                }),
             });
         }
-        entry.write(&bytes, &sha256, etag)?;
-        Ok(Fetched {
-            key: url.key().to_owned(),
-            bytes,
-            sha256,
-            origin: Origin::Network,
-        })
+        entry.write(&fetched.bytes, &fetched.sha256, etag)?;
+        Ok(fetched)
     }
 }
 
@@ -134,6 +183,7 @@ pub enum HttpsError {
         url: String,
         expected: String,
         actual: String,
+        body: Box<ChangedBody>,
     },
     Request {
         url: String,
@@ -170,6 +220,7 @@ impl fmt::Display for HttpsError {
                 url,
                 expected,
                 actual,
+                ..
             } => {
                 write!(f, "{url} was locked to {expected} but now has {actual}")
             }
@@ -189,7 +240,7 @@ impl From<HttpsError> for Diagnostic {
         let (headline, help) = match &error {
             HttpsError::Changed { .. } => (
                 "marketplace content changed since it was locked",
-                "run `ks update <marketplace>` to accept the new content",
+                "run `ks lock` to accept the new content",
             ),
             HttpsError::Request { .. } | HttpsError::Network { .. } => (
                 "could not fetch the HTTPS marketplace",

@@ -39,6 +39,22 @@ the bytes in that directory, so its checksum can differ from the Git tree checks
 
 See the [checksum format](checksum.md) for the tree and executable checksum definitions.
 
+## HTTPS marketplace records
+
+Every HTTPS marketplace declared in the root manifest has a
+`[[marketplace]]` entry. The table is optional when there are no HTTPS
+marketplaces.
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `url` | String | Canonical HTTPS manifest URL. The scheme and host are lowercase and the default port is omitted. |
+| `checksum` | String | SHA-256 of the exact manifest bytes, as `sha256:` followed by 64 lowercase hexadecimal digits. |
+
+The writer places these entries after `version` and before `[[package]]`
+entries, in URL order. The reader rejects duplicate URLs and unknown
+marketplace fields. Plugins from these marketplaces still record their
+individual Git sources and tree checksums.
+
 ## Approval entries
 
 A package can contain `[[package.approval]]` entries after its fields. An approval identifies a hook or MCP server by kind, ID, executable digest, and powers digest. For a given package, a change to any of these four fields is a new approval.

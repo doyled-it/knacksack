@@ -2,7 +2,8 @@ use serde::Deserialize;
 use serde_json::{Map, Value};
 
 use super::{
-    DeclaredDep, MarketplacePlugin, Pin, PluginEntry, normalize_local_path, validate_string,
+    DeclaredDep, MarketplacePlugin, MarketplaceSource, Pin, PluginEntry, normalize_local_path,
+    validate_string,
 };
 use crate::ExitCode;
 use crate::git::{Commit, FetchUrl, cache::validate_ref_hint};
@@ -38,11 +39,9 @@ impl RawPlugin {
         self,
         index: usize,
         plugin_root: Option<&str>,
-        identity: &SourceId,
-        fetch: &FetchUrl,
-        commit: &Commit,
+        context: MarketplaceSource<'_>,
     ) -> PluginEntry {
-        match self.resolve_source(plugin_root, identity, fetch, commit) {
+        match self.resolve_source(plugin_root, context) {
             Ok(source) => PluginEntry::Supported(MarketplacePlugin {
                 name: self.name,
                 version: self.version,
@@ -67,6 +66,16 @@ impl RawPlugin {
                     diagnostic: reason,
                 }
             }
+            Err(Rejection::RelativePath) => PluginEntry::Unsupported {
+                reason: Diagnostic::new(
+                    format!("marketplace plugin {:?} uses a relative path", self.name),
+                    ExitCode::Failure,
+                )
+                .cause("a marketplace read from a URL has no repository for relative paths")
+                .help("use a public HTTPS Git source for this plugin"),
+                name: self.name,
+                kind: "relative-path".to_owned(),
+            },
             Err(Rejection::Unsupported(kind)) => {
                 let headline = format!(
                     "marketplace plugin {:?} uses an unsupported source kind",
@@ -97,9 +106,7 @@ impl RawPlugin {
     fn resolve_source(
         &self,
         plugin_root: Option<&str>,
-        identity: &SourceId,
-        fetch: &FetchUrl,
-        commit: &Commit,
+        context: MarketplaceSource<'_>,
     ) -> Result<ResolvedSource, Rejection> {
         if let Some(version) = &self.version {
             bounded("version", version)?;
@@ -129,7 +136,7 @@ impl RawPlugin {
         match &self.source {
             Value::String(path) => {
                 reject_local_pins(!self.sha.is_null() || !self.reference.is_null())?;
-                relative_source(path, plugin_root, identity, fetch, commit)
+                relative_source(path, plugin_root, context)
             }
             Value::Object(object) => match required(object, "source")? {
                 "local" => {
@@ -140,13 +147,7 @@ impl RawPlugin {
                             || !self.sha.is_null()
                             || !self.reference.is_null(),
                     )?;
-                    relative_source(
-                        required(object, "path")?,
-                        plugin_root,
-                        identity,
-                        fetch,
-                        commit,
-                    )
+                    relative_source(required(object, "path")?, plugin_root, context)
                 }
                 "url" => remote_source(required(object, "url")?, None, object),
                 "git-subdir" => remote_source(
@@ -179,6 +180,7 @@ impl RawPlugin {
 enum Rejection {
     Invalid(Diagnostic),
     Unsupported(String),
+    RelativePath,
 }
 
 impl From<SourceError> for Rejection {
@@ -208,10 +210,17 @@ fn reject_local_pins(has_pin: bool) -> Result<(), Rejection> {
 fn relative_source(
     path: &str,
     plugin_root: Option<&str>,
-    identity: &SourceId,
-    fetch: &FetchUrl,
-    commit: &Commit,
+    context: MarketplaceSource<'_>,
 ) -> Result<ResolvedSource, Rejection> {
+    let MarketplaceSource::Git {
+        identity,
+        fetch,
+        commit,
+        ..
+    } = context
+    else {
+        return Err(Rejection::RelativePath);
+    };
     bounded("source path", path)?;
     let first_segment = path.split('/').find(|part| !matches!(*part, "." | ""));
     if path.contains("://") || first_segment.is_some_and(|part| part.contains(':')) {

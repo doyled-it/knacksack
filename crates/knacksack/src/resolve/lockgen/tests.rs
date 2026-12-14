@@ -20,6 +20,226 @@ const ONE: &str = "https://example.test/team/one";
 const TWO: &str = "https://example.test/team/two";
 const MARKET: &str = "https://example.test/team/market";
 
+#[test]
+fn a_declared_url_without_a_lock_record_is_resolved() {
+    use crate::https_marketplace::{
+        Fetched, HttpsError, HttpsMarketplaceReader, MarketplaceUrl, Origin,
+    };
+
+    struct Listing;
+    impl HttpsMarketplaceReader for Listing {
+        fn read(
+            &self,
+            url: &MarketplaceUrl,
+            expected: Option<&str>,
+        ) -> Result<Fetched, HttpsError> {
+            assert!(expected.is_none());
+            Ok(Fetched {
+                key: url.key().to_owned(),
+                bytes: br#"{"name":"web","plugins":[]}"#.to_vec(),
+                sha256: format!("sha256:{}", "a".repeat(64)),
+                origin: Origin::Network,
+            })
+        }
+    }
+
+    let project = Project::new(&[]);
+    let dir = project.dir();
+    let cache = project.temp.path().join("cache");
+    let manifest = manifest::parse(
+        "[marketplaces]\nweb = { url = 'https://example.test/catalog.json' }\n[dependencies]\n",
+    )
+    .unwrap();
+    let catalog = CompositeCatalog {
+        git: GitCatalog::new(
+            cache.clone(),
+            project.git.clone(),
+            Box::new(StaticDirectory::from(&manifest.marketplaces)),
+            Box::new(Listing),
+        ),
+        path: PathCatalog::new(dir.clone()),
+        registry: RegistryCatalog::new(Box::new(NoRegistry), Default::default()),
+    };
+    let existing = Lock::new(vec![]);
+    let output = resolve_and_lock(
+        &LockInput {
+            manifest: &manifest,
+            manifest_dir: &dir,
+            existing: Some(&existing),
+            mode: Mode::PreferLocked,
+        },
+        &catalog,
+        &cache,
+        &project.store,
+        &FetchOptions::default(),
+    )
+    .unwrap();
+    assert!(!output.unchanged);
+    assert_eq!(
+        output.lock.marketplaces[0].url,
+        "https://example.test/catalog.json"
+    );
+    assert_eq!(
+        output.notes,
+        [format!(
+            "Fetched marketplace https://example.test/catalog.json sha256:{}, 0 plugins",
+            "a".repeat(64)
+        )]
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn changing_a_url_marketplace_requires_an_unlocked_resolution() {
+    use crate::https_marketplace::{
+        HttpsError, MarketplaceUrl, Reader, Response, Transport, prime_cache,
+    };
+    use sha2::{Digest, Sha256};
+
+    struct NetworkBody(std::cell::Cell<Option<&'static [u8]>>);
+    impl Transport for NetworkBody {
+        fn get(&self, _: &MarketplaceUrl, _: Option<&str>) -> Result<Response, HttpsError> {
+            Ok(Response::Body {
+                bytes: self
+                    .0
+                    .take()
+                    .expect("unexpected marketplace download")
+                    .to_vec(),
+                etag: None,
+            })
+        }
+    }
+
+    const WEB: &str = "https://example.test/catalog.json";
+    const BEFORE: &[u8] = br#"{"name":"web","plugins":[
+        {"name":"tool","source":{"source":"url","url":"https://example.test/team/one"}},
+        {"name":"gone","source":{"source":"url","url":"https://example.test/team/gone"}},
+        {"name":"moved","source":{"source":"url","url":"https://example.test/team/old"}}
+    ]}"#;
+    const AFTER: &[u8] = br#"{"name":"web","plugins":[
+        {"name":"tool","source":{"source":"url","url":"https://example.test/team/one"}},
+        {"name":"extra","source":{"source":"url","url":"https://example.test/team/extra"}},
+        {"name":"moved","source":{"source":"url","url":"https://example.test/team/new"}}
+    ]}"#;
+    const OTHER: &[u8] = br#"{"name":"web","plugins":[]}"#;
+
+    let repository = Fixture::new();
+    repository.commit_index();
+    repository.publish();
+    let project = Project::new(&[(ONE, repository.remote())]);
+    let dir = project.dir();
+    let cache = project.temp.path().join("cache");
+    let manifest = manifest::parse(&format!(
+        "[marketplaces]\nweb = {{ url = '{WEB}' }}\n[dependencies]\ntool = {{ marketplace = 'web' }}\n",
+    ))
+    .unwrap();
+    let run = |existing: Option<&Lock>, mode, body| {
+        let catalog = CompositeCatalog {
+            git: GitCatalog::new(
+                cache.clone(),
+                project.git.clone(),
+                Box::new(StaticDirectory::from(&manifest.marketplaces)),
+                Box::new(Reader::new(
+                    cache.clone(),
+                    NetworkBody(std::cell::Cell::new(body)),
+                )),
+            )
+            .with_marketplace_checksums(marketplace_checksums(existing)),
+            path: PathCatalog::new(dir.clone()),
+            registry: RegistryCatalog::new(Box::new(NoRegistry), Default::default()),
+        };
+        resolve_and_lock(
+            &LockInput {
+                manifest: &manifest,
+                manifest_dir: &dir,
+                existing,
+                mode,
+            },
+            &catalog,
+            &cache,
+            &project.store,
+            &FetchOptions {
+                git: project.git.clone(),
+                ..FetchOptions::default()
+            },
+        )
+    };
+
+    let initial = run(None, Mode::PreferLocked, Some(BEFORE)).unwrap();
+    let old_record = &initial.lock.marketplaces[0];
+    assert_eq!(old_record.url, WEB);
+    assert_eq!(
+        old_record.checksum.to_string(),
+        format!("sha256:{:x}", Sha256::digest(BEFORE))
+    );
+    assert_eq!(initial.marketplaces[0].plugins, 3);
+    assert!(initial.notes[0].contains("Fetched marketplace https://example.test/catalog.json"));
+    assert!(
+        run(Some(&initial.lock), Mode::CheckLocked, None)
+            .unwrap()
+            .unchanged
+    );
+
+    let url = MarketplaceUrl::parse(WEB).unwrap();
+    prime_cache(&cache, &url, OTHER).unwrap();
+    let cached = cache
+        .join("marketplaces/v1")
+        .join(url.cache_name())
+        .join("manifest.json");
+    let error = run(Some(&initial.lock), Mode::CheckLocked, Some(AFTER)).unwrap_err();
+    let diagnostic = Diagnostic::from(error);
+    assert_eq!(diagnostic.code, ExitCode::LockedWouldChange);
+    assert!(
+        diagnostic
+            .causes
+            .iter()
+            .any(|line| line.contains("added marketplace plugin \"extra\""))
+    );
+    assert!(
+        diagnostic
+            .causes
+            .iter()
+            .any(|line| line.contains("removed marketplace plugin \"gone\""))
+    );
+    assert!(
+        diagnostic
+            .causes
+            .iter()
+            .any(|line| line.contains("changed source for marketplace plugin \"moved\""))
+    );
+    assert_eq!(fs::read(&cached).unwrap(), OTHER);
+
+    let accepted = run(Some(&initial.lock), Mode::PreferLocked, Some(AFTER)).unwrap();
+    assert!(!accepted.unchanged);
+    assert_eq!(accepted.lock.packages, initial.lock.packages);
+    assert_eq!(accepted.marketplace_changes.len(), 1);
+    assert_eq!(
+        accepted.marketplace_changes[0]
+            .diff
+            .as_ref()
+            .unwrap()
+            .removed[0]
+            .name,
+        "gone"
+    );
+    assert!(
+        accepted
+            .notes
+            .iter()
+            .any(|line| line.contains("removed marketplace plugin \"gone\""))
+    );
+    assert_eq!(
+        accepted.lock.marketplaces[0].checksum.to_string(),
+        format!("sha256:{:x}", Sha256::digest(AFTER))
+    );
+    assert_eq!(fs::read(&cached).unwrap(), AFTER);
+    assert!(
+        run(Some(&accepted.lock), Mode::CheckLocked, None)
+            .unwrap()
+            .unchanged
+    );
+}
+
 struct Project {
     temp: tempfile::TempDir,
     git: Git,

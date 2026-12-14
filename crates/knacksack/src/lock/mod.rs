@@ -19,6 +19,7 @@ const VERSION: u32 = 1;
 pub struct Lock {
     /// Format version. Use [`Lock::new`] to construct a lock for writing.
     pub version: u32,
+    pub marketplaces: Vec<LockedMarketplace>,
     pub packages: Vec<LockedPackage>,
 }
 
@@ -27,6 +28,7 @@ impl Lock {
     pub fn new(packages: Vec<LockedPackage>) -> Self {
         Self {
             version: VERSION,
+            marketplaces: Vec::new(),
             packages,
         }
     }
@@ -38,6 +40,14 @@ impl Lock {
             _ => true,
         }
     }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LockedMarketplace {
+    pub url: String,
+    /// Checksum of the exact bytes of the HTTPS manifest.
+    pub checksum: Checksum,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, serde::Deserialize)]

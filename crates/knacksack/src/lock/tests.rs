@@ -107,6 +107,55 @@ source = "path+packages/local"
 checksum = "sha256:16084ac55c9e4944269c9b3a3861da926d5fd03c401b7421a1b659727188482c"
 "#;
 
+#[test]
+fn lock_marketplaces_round_trip_in_url_order() {
+    let entry = |url, byte| {
+        format!(
+            "\n[[marketplace]]\nurl = \"https://example.test/{url}\"\nchecksum = \"{}\"\n",
+            digest(byte)
+        )
+    };
+    let a = entry("a", '1');
+    let b = entry("b", '2');
+    let with_records =
+        |entries: &str| GOLDEN.replacen("version = 1\n", &format!("version = 1\n{entries}"), 1);
+    let lock = Lock::parse(&with_records(&format!("{b}{a}"))).unwrap();
+    assert_eq!(lock.marketplaces.len(), 2);
+    assert_eq!(lock.write().unwrap(), with_records(&format!("{a}{b}")));
+    let old = Lock::parse(GOLDEN).unwrap();
+    assert_eq!(old.write().unwrap(), GOLDEN);
+    assert!(old.would_change(&lock));
+}
+
+#[test]
+fn lock_rejects_invalid_marketplace_records() {
+    let record = format!(
+        "[[marketplace]]\nurl = \"https://example.test/catalog.json\"\nchecksum = \"{}\"\n",
+        digest('a'),
+    );
+    for (entries, reason) in [
+        (format!("{record}{record}"), "duplicate marketplace URL"),
+        (format!("{record}extra = 1\n"), "unknown field"),
+        (
+            record.replace("sha256:a", "sha256:A"),
+            "64 lowercase hex digits",
+        ),
+        (
+            record.replace("sha256:a", "sha256:"),
+            "64 lowercase hex digits",
+        ),
+        (
+            record.replace("example.test", "secret@example.test"),
+            "invalid marketplace URL",
+        ),
+        (record.replace("example.test", "EXAMPLE.test"), "canonical"),
+    ] {
+        let error = Lock::parse(&format!("version = 1\n{entries}")).unwrap_err();
+        assert!(error.to_string().contains(reason), "{error}");
+        assert!(!error.to_string().contains("secret"));
+    }
+}
+
 fn fixture() -> Lock {
     let commit = "deadbeef".repeat(5);
     let local = tempfile::tempdir().unwrap();

@@ -100,9 +100,21 @@ impl<'a> Entry<'a> {
         let meta =
             serde_json::to_vec(&meta).map_err(|error| cache_error(&meta_path, error.into()))?;
         let path = self.manifest_path();
+        if let Some(previous) = self.load(&path)
+            && previous.sha256() != sha256
+        {
+            let previous_path = self.directory.join("previous-manifest.json");
+            write_atomic(&self.directory, &previous_path, &previous.bytes)
+                .map_err(|error| cache_error(&previous_path, error))?;
+        }
         write_atomic(&self.directory, &path, bytes).map_err(|error| cache_error(&path, error))?;
         write_atomic(&self.directory, &meta_path, &meta)
             .map_err(|error| cache_error(&meta_path, error))
+    }
+
+    pub fn previous(&self, expected: &str) -> Option<Vec<u8>> {
+        let bytes = read_bounded(&self.directory.join("previous-manifest.json"), MAX_BYTES).ok()?;
+        (checksum(&bytes) == expected).then_some(bytes)
     }
 }
 
