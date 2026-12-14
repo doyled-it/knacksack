@@ -9,6 +9,7 @@ mod tests;
 
 use std::{
     collections::BTreeSet,
+    fs, io,
     path::{Path, PathBuf},
     time::Duration,
 };
@@ -20,7 +21,7 @@ use super::{
     Inspection, NativePlugin, Owned, OwnerIdentity, PackageOutcome, Plan, ScopeId, Step,
     Verification,
     env::CommandOutput,
-    marker::{ExternalEntry, FileStamp, Owner, Pending},
+    marker::{ExternalEntry, ExternalKind, FileStamp, Owner, Pending},
     state::{self, ScopeLock},
 };
 
@@ -142,15 +143,21 @@ impl Adapter for ClaudeAdapter {
             .join(".settings-lock");
         let _user = ScopeLock::acquire(&user_lock, LOCK_TIMEOUT)?;
         let dir = state::scope_dir(&env.state_dir, AGENT, scope);
-        let _scope = ScopeLock::acquire(&dir, LOCK_TIMEOUT)?;
+        let scope_lock = ScopeLock::acquire(&dir, LOCK_TIMEOUT)?;
         let owned = self.owned(env, scope)?;
+        if desired.packages.is_empty() && owned.is_none() {
+            drop(scope_lock);
+            finish_scope_removal(&dir)?;
+            return Ok(Applied::default());
+        }
         if current(env, scope, desired, &owned) == Current::Yes {
             return Ok(Applied::default());
         }
 
-        let old = recorded(owned.as_ref());
+        let mut old = recorded(owned.as_ref());
         let mut previous = owned.unwrap_or_else(|| Owner::new(AGENT, scope));
         let mut next = Owner::new(AGENT, scope);
+        next.claude_settings = Some(files::user_settings(env));
         let stage;
         let mut outcomes;
         if desired.packages.is_empty() {
@@ -180,13 +187,27 @@ impl Adapter for ClaudeAdapter {
         }
 
         let target = files::target(env, scope, next.generation, &next.packages)?;
-        let edits = files::prepare(scope, &old, &target)?;
+        if !target.is_empty() {
+            add_shared_file_ownership(self, env, scope, &mut old)?;
+        }
+        let edits = files::prepare(env, scope, Some(&previous), &old, &target)?;
         next.external = edits
             .iter()
             .flat_map(|edit| edit.entries.iter().cloned())
             .collect();
         let owner_path = state::owner_path(&env.state_dir, AGENT, scope);
-        marketplace::prune(&dir, previous.generation, latest(Some(&previous)))?;
+        let executable_change = previous
+            .packages
+            .iter()
+            .chain(&next.packages)
+            .any(|package| package.has_executable_parts)
+            || [previous.generation, latest(Some(&previous))]
+                .into_iter()
+                .filter(|generation| *generation != 0)
+                .any(|generation| marketplace::has_executables(&market(env, scope, generation)));
+        if !desired.packages.is_empty() {
+            marketplace::prune(&dir, previous.generation, latest(Some(&previous)))?;
+        }
         for package in previous.packages.iter().filter(|package| {
             !desired
                 .packages
@@ -201,7 +222,10 @@ impl Adapter for ClaudeAdapter {
 
         // Keep both earlier versions of each key until all the settings files
         // commit. An interrupted apply can leave either value in each file.
-        previous.external = old;
+        previous.external = old
+            .into_iter()
+            .filter(|entry| !edits.iter().any(|edit| edit.unconfirmed.contains(entry)))
+            .collect();
         previous.pending = Some(Pending {
             generation: next.generation,
             external: next.external.clone(),
@@ -213,21 +237,40 @@ impl Adapter for ClaudeAdapter {
             next.last_files
                 .push(read_stamp(&dest.join(marketplace::MANIFEST))?);
         }
+        let mut warnings = vec![if executable_change {
+            AdapterWarning::NeedsRestartAfterExecutableChange
+        } else {
+            AdapterWarning::NeedsRestart
+        }];
         for edit in edits {
             edit.write()?;
-            if !edit.entries.is_empty() {
-                next.last_files.push(read_stamp(&edit.path)?);
-            }
+            warnings.extend(edit.overrides.into_iter().map(|plugin| {
+                AdapterWarning::PluginEnablementChanged {
+                    file: edit.path.clone(),
+                    plugin,
+                }
+            }));
         }
-        next.write(&owner_path)?;
+        if desired.packages.is_empty() {
+            marketplace::remove_all(&dir)?;
+            files::sync_dir(&dir)?;
+            files::remove_file(&owner_path)?;
+            files::sync_dir(&dir)?;
+            drop(scope_lock);
+            finish_scope_removal(&dir)?;
+        } else {
+            next.write(&owner_path)?;
+        }
 
         Ok(Applied {
             outcomes,
-            warnings: vec![AdapterWarning::NeedsRestart],
+            warnings,
             needs_restart: true,
         })
     }
 
+    /// Settings-loaded plugins can be absent from the inventory, as the adapter
+    /// probe shows. Only report an inventory mismatch for a row the CLI returns.
     fn verify(
         &self,
         env: &AgentEnv,
@@ -299,8 +342,21 @@ impl Adapter for ClaudeAdapter {
     fn list_native(&self, env: &AgentEnv) -> Result<Vec<NativePlugin>, AdapterError> {
         let mut managed = BTreeSet::new();
         for scope in self.scopes(env)? {
-            if let Some(owned) = self.owned(env, &scope)? {
-                managed.extend(owned.packages.into_iter().map(|package| package.plugin_key));
+            match self.owned(env, &scope) {
+                Ok(Some(owned)) => {
+                    managed.extend(owned.packages.into_iter().map(|package| package.plugin_key))
+                }
+                Ok(None) => (),
+                Err(error) => {
+                    let _ = crate::output::diagnostic::Diagnostic::warning(
+                        "could not read a Claude Code ownership marker",
+                    )
+                    .cause(error.to_string())
+                    .render(
+                        &mut io::stderr().lock(),
+                        &crate::output::theme::Theme::plain(80),
+                    );
+                }
             }
         }
         let mut found = BTreeSet::new();
@@ -324,6 +380,51 @@ impl Adapter for ClaudeAdapter {
         }
         Ok(native)
     }
+}
+
+// The agent-wide settings lock serializes cleanup with other Claude applies.
+fn finish_scope_removal(dir: &Path) -> Result<(), AdapterError> {
+    files::remove_file(&dir.join("scope.lock"))?;
+    match fs::remove_dir(dir) {
+        Ok(()) => files::sync_dir(dir.parent().expect("scope has an agent directory")),
+        Err(error)
+            if matches!(
+                error.kind(),
+                io::ErrorKind::NotFound | io::ErrorKind::DirectoryNotEmpty
+            ) =>
+        {
+            Ok(())
+        }
+        Err(error) => Err(AdapterError::io(dir, error)),
+    }
+}
+
+fn add_shared_file_ownership(
+    adapter: &ClaudeAdapter,
+    env: &AgentEnv,
+    scope: &ScopeId,
+    old: &mut Vec<ExternalEntry>,
+) -> Result<(), AdapterError> {
+    let path = files::user_settings(env);
+    for other in adapter
+        .scopes(env)?
+        .into_iter()
+        .filter(|other| other.key() != scope.key())
+    {
+        if let Ok(Some(owner)) = adapter.owned(env, &other) {
+            for entry in owner.external {
+                let shared_container =
+                    entry.kind == ExternalKind::JsonKey && entry.path == [settings::MARKETPLACES];
+                if entry.file == path
+                    && (entry.kind == ExternalKind::JsonFile || shared_container)
+                    && !old.contains(&entry)
+                {
+                    old.push(entry);
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 fn market(env: &AgentEnv, scope: &ScopeId, generation: u64) -> PathBuf {
@@ -364,11 +465,21 @@ fn recorded(owner: Option<&Owner>) -> Vec<ExternalEntry> {
 fn current(env: &AgentEnv, scope: &ScopeId, desired: &Desired, owned: &Owned) -> Current {
     let Some(owner) = owned else {
         return if desired.packages.is_empty() {
-            Current::Yes
+            let dir = state::scope_dir(&env.state_dir, AGENT, scope);
+            if fs::read_dir(dir).is_ok_and(|mut entries| {
+                entries.all(|entry| entry.is_ok_and(|entry| entry.file_name() == "scope.lock"))
+            }) {
+                Current::No("scope folder still needs cleanup".into())
+            } else {
+                Current::Yes
+            }
         } else {
             Current::No("ownership marker is absent".into())
         };
     };
+    if desired.packages.is_empty() {
+        return Current::No("scope still has an ownership marker".into());
+    }
     let result = owner.is_current(desired, &OwnerIdentity::new(AGENT, scope));
     if result != Current::Yes {
         return result;
@@ -395,7 +506,7 @@ fn file_findings(env: &AgentEnv, scope: &ScopeId, owner: &Owner) -> Vec<String> 
         }
     }
     match files::target(env, scope, owner.generation, &owner.packages)
-        .and_then(|target| files::prepare(scope, &owner.external, &target))
+        .and_then(|target| files::prepare(env, scope, Some(owner), &owner.external, &target))
     {
         Ok(edits) => {
             for edit in edits.iter().filter(|edit| edit.changed()) {

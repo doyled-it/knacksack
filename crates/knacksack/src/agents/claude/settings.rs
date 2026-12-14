@@ -68,7 +68,9 @@ impl<'a> ObjectText<'a> {
             }
             offset = end;
         }
-        debug_assert_eq!(offset, text.len());
+        if offset != text.len() {
+            return Err(invalid(file, "settings spans do not match the source text"));
+        }
         Ok(Self { text, properties })
     }
 
@@ -144,7 +146,7 @@ pub(super) fn edit(
     original: &str,
     owned: &[ExternalEntry],
     target: &[ExternalEntry],
-) -> Result<(String, Vec<ExternalEntry>), AdapterError> {
+) -> Result<(String, Vec<ExternalEntry>, Vec<String>), AdapterError> {
     let root = parse(file, original)?;
     let object = root
         .object_value()
@@ -154,6 +156,7 @@ pub(super) fn edit(
     let document = ObjectText::parse(file, body, &object)?;
     let mut top_changes = BTreeMap::new();
     let mut next_owned = target.to_vec();
+    let mut overrides = Vec::new();
     for section in [MARKETPLACES, PLUGINS] {
         let old: Vec<_> = owned
             .iter()
@@ -185,20 +188,31 @@ pub(super) fn edit(
             let actual = original_value
                 .map(|value| as_value(file, value))
                 .transpose()?;
+            let was_owned = old.iter().any(|entry| entry.path.get(1) == Some(key));
+            let mut keep_override = false;
             if let Some(actual) = &actual {
                 let mut matched = false;
                 for entry in old.iter().filter(|entry| entry.path.get(1) == Some(key)) {
                     matched |= *actual == as_value(file, &entry.value)?;
                 }
                 if !matched {
-                    return Err(foreign(file, section, key));
+                    if !was_owned {
+                        return Err(foreign(file, section, key));
+                    }
+                    if section != PLUGINS || !actual.is_boolean() {
+                        return Err(AdapterError::OwnedValueChanged {
+                            file: file.into(),
+                            entry: format!("{section}.{key}"),
+                        });
+                    }
+                    keep_override = true;
                 }
             }
             let replacement = new
                 .iter()
                 .find(|entry| entry.path[1] == *key)
                 .map(|entry| {
-                    if actual.as_ref() == Some(&as_value(file, &entry.value)?) {
+                    if keep_override || actual.as_ref() == Some(&as_value(file, &entry.value)?) {
                         Ok(original_value
                             .expect("parsed value has original text")
                             .to_owned())
@@ -207,6 +221,9 @@ pub(super) fn edit(
                     }
                 })
                 .transpose()?;
+            if keep_override && replacement.is_some() {
+                overrides.push(key.clone());
+            }
             changes.insert(key.clone(), replacement);
         }
 
@@ -233,7 +250,8 @@ pub(super) fn edit(
     result.push_str(&original[..leading]);
     result.push_str(&rewritten);
     result.push_str(&original[leading + body.len()..]);
-    Ok((result, next_owned))
+    as_value(file, &result)?;
+    Ok((result, next_owned, overrides))
 }
 
 #[cfg(test)]
@@ -241,6 +259,13 @@ mod tests {
     use super::*;
     use crate::agents::marker::ExternalKind;
     use std::path::Path;
+
+    #[test]
+    fn inconsistent_settings_spans_return_an_error() {
+        let path = Path::new("settings.json");
+        let parsed = parse(path, "{}").unwrap();
+        assert!(ObjectText::parse(path, "{ }", &parsed.object_value().unwrap()).is_err());
+    }
 
     fn entry(path: &Path, section: &str, key: &str, value: &str) -> ExternalEntry {
         ExternalEntry {
@@ -264,7 +289,7 @@ mod tests {
                 r#"{"source":{"source":"directory","path":"<marketplace>"}}"#,
             ),
         ];
-        let (installed, owned) = edit(path, original, &[], &target).unwrap();
+        let (installed, owned, _) = edit(path, original, &[], &target).unwrap();
         assert_eq!(
             installed,
             concat!(
@@ -275,7 +300,7 @@ mod tests {
                 "}\r\n",
             ),
         );
-        let (removed, owned) = edit(path, &installed, &owned, &[]).unwrap();
+        let (removed, owned, _) = edit(path, &installed, &owned, &[]).unwrap();
         assert_eq!(removed.as_bytes(), original.as_bytes());
         assert!(owned.is_empty());
     }

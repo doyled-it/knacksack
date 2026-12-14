@@ -69,6 +69,9 @@ pub struct Owner {
     pub project_root: Option<PathBuf>,
     /// Marketplace name registered with the agent.
     pub marketplace: String,
+    /// User settings path validated by the Claude adapter when it recorded ownership.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub claude_settings: Option<PathBuf>,
     /// Knacksack version that built the marketplace.
     pub ks_version: String,
     /// Generator revision that built the marketplace.
@@ -115,6 +118,9 @@ pub struct OwnedPackage {
     pub store_checksum: Checksum,
     /// Checksum of the final generated tree, once built.
     pub generated_checksum: Option<Checksum>,
+    /// The package contains a hook or MCP server.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub has_executable_parts: bool,
     /// Agent-specific plugin key.
     pub plugin_key: String,
     /// Components excluded from the generated tree.
@@ -145,6 +151,8 @@ pub struct ExternalEntry {
 pub enum ExternalKind {
     /// An entry in a JSON object.
     JsonKey,
+    /// A JSON settings file created by the adapter.
+    JsonFile,
     /// A TOML table.
     TomlTable,
     /// A TOML key.
@@ -213,6 +221,7 @@ impl Owner {
             scope: scope.key().to_owned(),
             project_root: scope.root().map(Path::to_owned),
             marketplace: scope.marketplace_name(),
+            claude_settings: None,
             ks_version: KS_VERSION.into(),
             generator_version: GENERATOR_VERSION,
             generation: 0,
@@ -399,6 +408,7 @@ impl OwnedPackage {
             source: package.source.clone(),
             store_checksum: package.checksum.clone(),
             generated_checksum: None,
+            has_executable_parts: !package.parts.hooks.is_empty() || !package.parts.mcp.is_empty(),
             plugin_key: scope.plugin_key(&package.name)?,
             without,
             fingerprint: package_fingerprint(package, ks_version),

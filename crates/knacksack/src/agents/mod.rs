@@ -465,6 +465,15 @@ pub enum AdapterWarning {
     },
     /// Existing agent sessions may need to restart.
     NeedsRestart,
+    /// The previous hook or MCP configuration may still run during the first restart.
+    NeedsRestartAfterExecutableChange,
+    /// A user-selected enablement value was preserved.
+    PluginEnablementChanged {
+        /// Settings containing the override.
+        file: PathBuf,
+        /// Plugin with a user-selected value.
+        plugin: String,
+    },
 }
 
 impl AdapterWarning {
@@ -488,6 +497,15 @@ impl AdapterWarning {
                     .help("open the project in the agent to review its trust prompt")
             }
             Self::NeedsRestart => Diagnostic::warning("restart the agent to load the changes"),
+            Self::NeedsRestartAfterExecutableChange => {
+                Diagnostic::warning("restart the agent to load the changes")
+                    .cause("the previous version of a hook or MCP server may run once more")
+                    .help("two restarts may be needed to load the new version")
+            }
+            Self::PluginEnablementChanged { file, plugin } => Diagnostic::warning(format!(
+                "preserving user-selected plugin enablement for {plugin:?}"
+            ))
+            .cause(file.display().to_string()),
         }
     }
 }
@@ -502,7 +520,8 @@ pub struct Plan {
 }
 
 impl Plan {
-    /// Whether the plan has no operations to apply.
+    /// Whether the plan describes no changes against the marker. Check
+    /// `Adapter::current` before skipping apply because drift repair can still be needed.
     pub fn is_empty(&self) -> bool {
         self.steps.is_empty()
     }
@@ -603,6 +622,18 @@ pub enum AdapterError {
         /// Key the adapter refused to change.
         entry: String,
     },
+    /// The marker owns the entry, but its value changed outside the adapter.
+    OwnedValueChanged {
+        /// File containing the entry.
+        file: PathBuf,
+        /// Key the adapter refused to edit.
+        entry: String,
+    },
+    /// The settings file is a symbolic link.
+    SettingsSymlink {
+        /// Link the adapter refused to edit.
+        file: PathBuf,
+    },
     /// A file could not be read in its expected format.
     Unparsable {
         /// File with invalid or unsupported contents.
@@ -660,6 +691,14 @@ impl fmt::Display for AdapterError {
                 "entry {entry:?} in {} is not owned by knacksack",
                 file.display()
             ),
+            Self::OwnedValueChanged { file, entry } => write!(
+                output,
+                "owned entry {entry:?} in {} has a different value",
+                file.display()
+            ),
+            Self::SettingsSymlink { file } => {
+                write!(output, "{} is a symbolic link", file.display())
+            }
             Self::Unparsable { file, message } => {
                 write!(output, "cannot parse {}: {message}", file.display())
             }
@@ -694,6 +733,22 @@ impl From<AdapterError> for Diagnostic {
                 "agent settings contain a conflicting entry",
                 format!("{entry:?} in {} is not owned by knacksack", file.display()),
                 "review the entry and remove or rename it before retrying".into(),
+            ),
+            AdapterError::OwnedValueChanged { file, entry } => (
+                "agent settings contain a changed owned entry",
+                format!(
+                    "knacksack recorded {entry:?} in {} as owned, and its value changed",
+                    file.display()
+                ),
+                "restore the recorded value or remove the entry, then run ks sync".into(),
+            ),
+            AdapterError::SettingsSymlink { file } => (
+                "cannot update a symbolic link to agent settings",
+                file.display().to_string(),
+                format!(
+                    "replace the symbolic link at {} with a regular settings file, then run ks sync",
+                    file.display()
+                ),
             ),
             AdapterError::Unparsable { file, message } => {
                 let help = if message.contains("run ks self update") {
@@ -790,7 +845,9 @@ pub trait Adapter {
     /// Compare the supplied scope, desired packages, marker and detection.
     ///
     /// Planning reads only these inputs. It performs no filesystem I/O and
-    /// launches no processes. Version warnings come from `detection`.
+    /// launches no processes. The steps describe changes against the marker.
+    /// Call `current` before skipping apply because drift repair is outside the plan.
+    /// Version warnings come from `detection`.
     fn plan(
         &self,
         scope: &ScopeId,

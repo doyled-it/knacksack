@@ -10,6 +10,7 @@ use crate::agents::{
     state,
 };
 use crate::checksum::{Checksum, Domain, checksum, entries_from_dir};
+use knacksack_index::executable::executable_parts_digest;
 
 use super::files;
 
@@ -61,9 +62,49 @@ impl Stage {
                 finish: &validate_manifest,
             };
             let dest = self.0.join("plugins").join(&package.name);
-            let result = match build::build_plugin(&spec, &dest) {
+            let checked = entries_from_dir(&package.tree)
+                .map_err(|source| BuildError::Io {
+                    path: package.tree.clone(),
+                    source,
+                })
+                .and_then(|entries| checksum(Domain::Tree, &entries).map_err(BuildError::Checksum));
+            let staged = match checked {
+                Ok(actual) if actual != package.checksum => {
+                    return Err(AdapterError::Conflict {
+                        message: format!(
+                            "store tree for {:?} changed after resolution",
+                            package.name
+                        ),
+                    });
+                }
+                Ok(_) => build::build_plugin(&spec, &dest),
+                Err(error) => Err(error),
+            };
+            let result = match staged {
                 Ok(built) => {
                     package.check_built_parts(&built.parts)?;
+                    if !built.parts.hooks.is_empty() || !built.parts.mcp.is_empty() {
+                        let entries = entries_from_dir(&dest)
+                            .map_err(|error| AdapterError::io(&dest, error))?;
+                        let digest = executable_parts_digest(&entries)
+                            .map_err(|error| AdapterError::io(&dest, error))?;
+                        if package.approvals.iter().any(|approval| {
+                            built
+                                .parts
+                                .hooks
+                                .iter()
+                                .chain(&built.parts.mcp)
+                                .any(|part| part.kind == approval.kind && part.id == approval.id)
+                                && approval.digest != digest
+                        }) {
+                            return Err(AdapterError::Conflict {
+                                message: format!(
+                                    "staged executable content for {:?} differs from its approval",
+                                    package.name
+                                ),
+                            });
+                        }
+                    }
                     let mut record = OwnedPackage::from_desired(scope, package, KS_VERSION)?;
                     record.generated_checksum = Some(built.generated_checksum);
                     packages.push(record);
@@ -199,12 +240,20 @@ pub(super) fn tree_checksum(path: &Path) -> Result<Checksum, AdapterError> {
 }
 
 pub(super) fn prune(parent: &Path, committed: u64, attempted: u64) -> Result<(), AdapterError> {
+    prune_through(parent, committed.saturating_sub(1), attempted)
+}
+
+pub(super) fn remove_all(parent: &Path) -> Result<(), AdapterError> {
+    prune_through(parent, u64::MAX, u64::MAX)
+}
+
+fn prune_through(parent: &Path, committed: u64, attempted: u64) -> Result<(), AdapterError> {
     for entry in fs::read_dir(parent).map_err(|error| AdapterError::io(parent, error))? {
         let entry = entry.map_err(|error| AdapterError::io(parent, error))?;
         let name = entry.file_name();
         let Some(name) = name.to_str() else { continue };
         let (generation, through) = if let Some(generation) = name.strip_prefix("marketplace-") {
-            (generation, committed.saturating_sub(1))
+            (generation, committed)
         } else if let Some(generation) = name
             .strip_prefix(".marketplace-")
             .and_then(|name| name.strip_suffix(".stage"))
@@ -222,6 +271,20 @@ pub(super) fn prune(parent: &Path, committed: u64, attempted: u64) -> Result<(),
         }
     }
     Ok(())
+}
+
+pub(super) fn has_executables(generation: &Path) -> bool {
+    fs::read_dir(generation.join("plugins")).is_ok_and(|mut plugins| {
+        plugins.any(|entry| {
+            let Ok(entry) = entry else { return true };
+            if !entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+                return false;
+            }
+            crate::agents::parts::parse(&entry.path()).map_or(true, |parts| {
+                !parts.hooks.is_empty() || !parts.mcp.is_empty()
+            })
+        })
+    })
 }
 
 fn remove_directory(path: &Path) -> Result<(), AdapterError> {

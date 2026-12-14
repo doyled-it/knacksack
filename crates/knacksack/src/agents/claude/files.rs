@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 
 use crate::agents::{
     AdapterError, Agent, AgentEnv, ScopeId,
-    marker::{ExternalEntry, ExternalKind, FileStamp, OwnedPackage},
+    marker::{ExternalEntry, ExternalKind, FileStamp, OwnedPackage, Owner},
     state,
 };
 
@@ -19,8 +19,11 @@ use super::settings::{self, MARKETPLACES, PLUGINS};
 pub(super) struct Edit {
     pub path: PathBuf,
     pub entries: Vec<ExternalEntry>,
+    pub overrides: Vec<String>,
+    pub unconfirmed: Vec<ExternalEntry>,
     original: Option<Snapshot>,
     updated: String,
+    remove: bool,
 }
 
 struct Snapshot {
@@ -69,37 +72,49 @@ pub(super) fn target(
     Ok(entries)
 }
 
-fn check_ownership(scope: &ScopeId, record: &ExternalEntry) -> Result<(), AdapterError> {
-    let user_file = record
-        .file
-        .file_name()
-        .is_some_and(|name| name == "settings.json");
+fn check_ownership(
+    env: &AgentEnv,
+    scope: &ScopeId,
+    prior_user: Option<&Path>,
+    record: &ExternalEntry,
+) -> Result<(), AdapterError> {
+    let user_file = record.file == user_settings(env)
+        || (prior_user == Some(record.file.as_path())
+            && record
+                .file
+                .file_name()
+                .is_some_and(|name| name == "settings.json"));
     let plugin_file = scope
         .root()
         .map_or(user_file, |root| record.file == project_settings(root));
     let marketplace = scope.marketplace_name();
-    let valid = record.kind == ExternalKind::JsonKey
-        && record.file.is_absolute()
-        && match record.path.as_slice() {
-            [section] => {
-                record.value == "{}"
-                    && match section.as_str() {
-                        MARKETPLACES => user_file,
-                        PLUGINS => plugin_file,
-                        _ => false,
-                    }
+    let valid = record.file.is_absolute()
+        && match record.kind {
+            ExternalKind::JsonFile => {
+                (user_file || plugin_file) && record.path == ["$file"] && record.value == "{}"
             }
-            [section, key] if section == MARKETPLACES => user_file && key == &marketplace,
-            [section, key] if section == PLUGINS => {
-                plugin_file
-                    && record.value == "true"
-                    && key.split_once('@').is_some_and(|(name, _)| {
-                        scope
-                            .plugin_key(name)
-                            .as_ref()
-                            .is_ok_and(|expected| expected == key)
-                    })
-            }
+            ExternalKind::JsonKey => match record.path.as_slice() {
+                [section] => {
+                    record.value == "{}"
+                        && match section.as_str() {
+                            MARKETPLACES => user_file,
+                            PLUGINS => plugin_file,
+                            _ => false,
+                        }
+                }
+                [section, key] if section == MARKETPLACES => user_file && key == &marketplace,
+                [section, key] if section == PLUGINS => {
+                    plugin_file
+                        && record.value == "true"
+                        && key.split_once('@').is_some_and(|(name, _)| {
+                            scope
+                                .plugin_key(name)
+                                .as_ref()
+                                .is_ok_and(|expected| expected == key)
+                        })
+                }
+                _ => false,
+            },
             _ => false,
         };
     if valid {
@@ -116,12 +131,21 @@ fn check_ownership(scope: &ScopeId, record: &ExternalEntry) -> Result<(), Adapte
 }
 
 pub(super) fn prepare(
+    env: &AgentEnv,
     scope: &ScopeId,
+    prior: Option<&Owner>,
     owned: &[ExternalEntry],
     wanted: &[ExternalEntry],
 ) -> Result<Vec<Edit>, AdapterError> {
-    for record in owned.iter().chain(wanted) {
-        check_ownership(scope, record)?;
+    let default = env.home.join(".claude/settings.json");
+    let prior_user = prior
+        .and_then(|owner| owner.claude_settings.as_deref())
+        .unwrap_or(&default);
+    for record in owned {
+        check_ownership(env, scope, Some(prior_user), record)?;
+    }
+    for record in wanted {
+        check_ownership(env, scope, None, record)?;
     }
     let files: BTreeSet<_> = owned
         .iter()
@@ -131,7 +155,7 @@ pub(super) fn prepare(
     files
         .into_iter()
         .map(|path| {
-            let from: Vec<_> = owned
+            let mut from: Vec<_> = owned
                 .iter()
                 .filter(|entry| entry.file == *path)
                 .cloned()
@@ -145,14 +169,78 @@ pub(super) fn prepare(
             let text = original
                 .as_ref()
                 .map_or("{}\n", |snapshot| snapshot.text.as_str());
-            let (updated, entries) = settings::edit(path, text, &from, &to)?;
+            let unconfirmed = unconfirmed_creations(prior, &from, text);
+            from.retain(|entry| !unconfirmed.contains(entry));
+            let (updated, mut entries, overrides) = settings::edit(path, text, &from, &to)?;
+            let created = from
+                .iter()
+                .any(|entry| entry.kind == ExternalKind::JsonFile);
+            let remove = created
+                && original.is_some()
+                && to.is_empty()
+                && serde_json::from_str::<Value>(&updated).is_ok_and(|value| value == json!({}));
+            if !to.is_empty() && (created || original.is_none()) {
+                entries.push(ExternalEntry {
+                    file: path.clone(),
+                    kind: ExternalKind::JsonFile,
+                    path: vec!["$file".into()],
+                    value: "{}".into(),
+                });
+            }
             Ok(Edit {
                 path: path.clone(),
                 entries,
+                overrides,
+                unconfirmed,
                 original,
                 updated,
+                remove,
             })
         })
+        .collect()
+}
+
+fn unconfirmed_creations(
+    prior: Option<&Owner>,
+    entries: &[ExternalEntry],
+    text: &str,
+) -> Vec<ExternalEntry> {
+    let Some((owner, pending)) =
+        prior.and_then(|owner| owner.pending.as_ref().map(|pending| (owner, pending)))
+    else {
+        return Vec::new();
+    };
+    let Ok(value) = serde_json::from_str::<Value>(text) else {
+        return Vec::new();
+    };
+    entries
+        .iter()
+        .filter(|entry| {
+            let is_file = entry.kind == ExternalKind::JsonFile;
+            let is_container = entry.kind == ExternalKind::JsonKey && entry.path.len() == 1;
+            // Pending creation alone cannot establish ownership. Another writer may
+            // have created an empty file or container before the publish succeeded.
+            (is_file || is_container)
+                && pending.external.contains(entry)
+                && !owner.external.contains(entry)
+                && !entries.iter().any(|leaf| {
+                    let [section, key] = leaf.path.as_slice() else {
+                        return false;
+                    };
+                    if !is_file && entry.path.first() != Some(section) {
+                        return false;
+                    }
+                    value
+                        .get(section)
+                        .and_then(|section| section.get(key))
+                        .is_some_and(|actual| {
+                            (section == PLUGINS && actual.is_boolean())
+                                || serde_json::from_str::<Value>(&leaf.value)
+                                    .is_ok_and(|expected| actual == &expected)
+                        })
+                })
+        })
+        .cloned()
         .collect()
 }
 
@@ -165,7 +253,10 @@ impl Snapshot {
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
             Err(error) => return Err(check(error)),
         };
-        if !metadata.is_file() || crate::agents::parts::is_link(&metadata) {
+        if crate::agents::parts::is_link(&metadata) {
+            return Err(AdapterError::SettingsSymlink { file: path.into() });
+        }
+        if !metadata.is_file() {
             return Err(AdapterError::io(path, "settings must be a regular file"));
         }
         let stamp = FileStamp::read(path).map_err(check)?;
@@ -188,23 +279,50 @@ impl Snapshot {
 
 impl Edit {
     pub fn changed(&self) -> bool {
-        self.original
-            .as_ref()
-            .map_or("{}\n", |snapshot| snapshot.text.as_str())
-            != self.updated
+        self.remove
+            || self
+                .original
+                .as_ref()
+                .map_or("{}\n", |snapshot| snapshot.text.as_str())
+                != self.updated
     }
 
     pub fn write(&self) -> Result<(), AdapterError> {
         if !self.changed() {
             return Ok(());
         }
+        let result = self.write_once();
+        if matches!(result, Err(AdapterError::Conflict { .. })) {
+            return self.write_once();
+        }
+        result
+    }
+
+    fn write_once(&self) -> Result<(), AdapterError> {
         match (&self.original, Snapshot::read(&self.path)?) {
             (Some(original), Some(current)) if original.text == current.text => {
-                state::write_if_unchanged(&self.path, &current.stamp, self.updated.as_bytes())
+                if self.remove {
+                    remove_file(&self.path)?;
+                    sync_dir(
+                        self.path
+                            .parent()
+                            .expect("absolute settings file has a parent"),
+                    )
+                } else {
+                    state::write_if_unchanged(&self.path, &current.stamp, self.updated.as_bytes())
+                }
             }
             (None, None) => write_new(&self.path, self.updated.as_bytes()),
             _ => Err(changed(&self.path)),
         }
+    }
+}
+
+pub(super) fn remove_file(path: &Path) -> Result<(), AdapterError> {
+    match fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(AdapterError::io(path, error)),
     }
 }
 
