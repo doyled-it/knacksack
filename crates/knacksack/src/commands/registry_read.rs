@@ -4,6 +4,7 @@ use serde_json::{Value, json};
 
 use crate::{
     ExitCode, Globals,
+    lock::ApprovalKind,
     output::{diagnostic::Diagnostic, sanitize::text},
     registry::{PackageFile, PackageKey, YankKind, cooling_elapsed},
     registry_client::{RegistryClient, Transport},
@@ -67,7 +68,7 @@ pub(super) fn run_info(globals: &Globals, name: &str) -> ExitCode {
             let _ = writeln!(out, "Registry candidates for {}{status}", text(short));
         }
         for package in &packages {
-            let _ = package.write_info(&mut out);
+            let _ = package.write_info(&mut out, globals.verbose > 0);
         }
     }
     ExitCode::Success
@@ -196,24 +197,30 @@ impl PackageView {
         })
     }
 
-    fn write_info(&self, out: &mut impl Write) -> io::Result<()> {
+    /// Plain summary by default; `verbose` adds the full commit, numeric IDs, raw
+    /// executable IDs and digests.
+    fn write_info(&self, out: &mut impl Write, verbose: bool) -> io::Result<()> {
         write!(out, "{}", self.file.key)?;
         self.write_markers(out)?;
         writeln!(out)?;
         if let Some((version, state)) = self.file.versions.last_key_value() {
+            let commit = state.record.commit.to_string();
+            let commit = if verbose {
+                commit.as_str()
+            } else {
+                commit.get(..7).unwrap_or(&commit)
+            };
             writeln!(
                 out,
-                "  Latest version: {version}\n  Source: {}\n  Commit: {}",
+                "  Latest version: {version}\n  Source: {}\n  Commit: {commit}",
                 text(state.record.source.as_str()),
-                state.record.commit
             )?;
         }
-        let (owner_id, repo_id) = self.file.latest_ids();
-        writeln!(
-            out,
-            "  Created: {}\n  Owner ID: {owner_id}\n  Repository ID: {repo_id}",
-            self.file.created_at
-        )?;
+        writeln!(out, "  Created: {}", self.file.created_at)?;
+        if verbose {
+            let (owner_id, repo_id) = self.file.latest_ids();
+            writeln!(out, "  Owner ID: {owner_id}\n  Repository ID: {repo_id}")?;
+        }
         for (version, state) in &self.file.versions {
             write!(out, "  {version}")?;
             if let Some(kind) = state.yank {
@@ -227,13 +234,18 @@ impl PackageView {
                 writeln!(out, "    {}", text(description))?;
             }
             for part in &state.record.executables {
-                writeln!(
-                    out,
-                    "    {} {}\n      Powers digest: {}",
-                    part.kind.as_str(),
-                    text(&part.id),
-                    part.powers
-                )?;
+                if verbose {
+                    writeln!(
+                        out,
+                        "    {} {}\n      Digest: {}\n      Powers digest: {}",
+                        part.kind.as_str(),
+                        text(&part.id),
+                        part.digest,
+                        part.powers
+                    )?;
+                } else {
+                    writeln!(out, "    {}", text(&executable_line(part.kind, &part.id)))?;
+                }
             }
             for flag in &state.record.checks.flagged {
                 writeln!(out, "    Flag: {}", text(flag))?;
@@ -265,6 +277,27 @@ impl PackageView {
     }
 }
 
+/// Read an executable ID as a person would. A hook ID is
+/// `<hooks file>:<event>:<group>:<hook>` and an MCP ID is the server name. An ID that
+/// does not fit falls back to the raw text.
+fn executable_line(kind: ApprovalKind, id: &str) -> String {
+    match kind {
+        ApprovalKind::Mcp => format!("MCP server: {id}"),
+        ApprovalKind::Hook => {
+            let parsed = id
+                .rsplitn(3, ':')
+                .nth(2)
+                .and_then(|rest| rest.rsplit_once(':'));
+            match parsed {
+                Some((file, event)) if !file.is_empty() && !event.is_empty() => {
+                    format!("hook: {event} ({file})")
+                }
+                _ => format!("hook: {id}"),
+            }
+        }
+    }
+}
+
 fn yank_name(kind: YankKind) -> &'static str {
     match kind {
         YankKind::Yank => "yank",
@@ -276,6 +309,19 @@ fn yank_name(kind: YankKind) -> &'static str {
 mod tests {
     use super::*;
     use crate::registry_client::client_tests::signed_client;
+
+    #[test]
+    fn executables_read_as_a_person_would() {
+        assert_eq!(
+            executable_line(ApprovalKind::Hook, "hooks/hooks.json:pre_tool_use:0:1"),
+            "hook: pre_tool_use (hooks/hooks.json)"
+        );
+        assert_eq!(
+            executable_line(ApprovalKind::Mcp, "files"),
+            "MCP server: files"
+        );
+        assert_eq!(executable_line(ApprovalKind::Hook, "setup"), "hook: setup");
+    }
 
     #[test]
     fn search_limits_results_and_info_exposes_yanks_and_sanitizes_human_text() {
@@ -309,11 +355,20 @@ mod tests {
         assert_eq!(values["versions"][0]["description"], "Test\u{1b} package");
         assert_eq!(values["versions"][1]["yank"], "malware");
         let mut human = Vec::new();
-        short[0].write_info(&mut human).unwrap();
+        short[0].write_info(&mut human, false).unwrap();
         let human = String::from_utf8(human).unwrap();
         assert!(human.contains("Test package"));
         assert!(human.contains("malware found"));
-        assert!(human.contains("hook setup"));
+        assert!(human.contains("hook: setup"));
         assert!(!human.contains(['\x1b', '\u{202e}']));
+        // The default view has no full commit, numeric IDs or digests.
+        assert!(human.contains("Commit: aaaaaaa\n"));
+        assert!(!human.contains("Owner ID") && !human.contains("sha256:"));
+        let mut verbose = Vec::new();
+        short[0].write_info(&mut verbose, true).unwrap();
+        let verbose = String::from_utf8(verbose).unwrap();
+        assert!(verbose.contains("Commit: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n"));
+        assert!(verbose.contains("Owner ID: 3") && verbose.contains("Powers digest: sha256:"));
+        assert!(verbose.contains("hook setup"));
     }
 }

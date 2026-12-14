@@ -20,9 +20,6 @@ pub(super) fn publish(globals: &Globals, tag: Option<&str>, dry_run: bool) -> Ex
                 field("tag"),
                 field("commit").get(..7).unwrap_or_default()
             ));
-            if !globals.json {
-                let _ = writeln!(io::stdout().lock(), "{request}");
-            }
             return Ok(super::success(
                 globals,
                 &status,
