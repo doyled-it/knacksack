@@ -152,7 +152,7 @@ fn verifies_tree_and_executable_checksums_for_a_monorepo_tag() {
     assert_eq!(verified.record.executables[0].digest, expected);
     assert_eq!(
         verified.record.executables[0].powers,
-        powers_digest(&Powers::default())
+        Powers::default().table().digest()
     );
     let mut tree = parts.to_vec();
     tree.push(Entry {
@@ -233,6 +233,144 @@ fn rejects_missing_identity_for_a_known_key() {
 }
 
 #[test]
+fn records_the_declared_powers_in_canonical_form_with_a_matching_digest() {
+    let manifest = format!(
+        "{PACKAGE}\n[hooks.start]\nnet = ['b.example', 'a.example', 'a.example']\nexec = ['git']\n[hooks.start.fs]\nread = ['~/.config/demo']\n[mcp.files]\n"
+    );
+    let verified = verify(&github(&manifest), None).unwrap();
+    let parts = &verified.record.executables;
+    assert_eq!(parts.len(), 2);
+    let hook = &parts[0];
+    assert_eq!(hook.id, "start");
+    assert_eq!(hook.declared.net, ["a.example", "b.example"]);
+    assert_eq!(hook.declared.exec, ["git"]);
+    assert_eq!(hook.declared.fs.read, ["~/.config/demo"]);
+    assert!(hook.declared.fs.write.is_empty() && hook.declared.env.is_empty());
+    let server = &parts[1];
+    assert!(server.declared.is_empty());
+    for part in parts {
+        assert_eq!(part.declared.digest(), part.powers);
+        assert!(part.declared.check_shape().is_ok());
+    }
+    let line = publish_event(&verified.record, now()).to_string();
+    assert!(line.contains(r#""declared":{"fs":{"read":["~/.config/demo"],"write":[]},"net":["a.example","b.example"],"env":[],"exec":["git"]}"#));
+}
+
+#[test]
+fn a_table_that_does_not_match_its_digest_is_never_written() {
+    let mut verified = verify(&github(&format!("{PACKAGE}{HOOK}")), None).unwrap();
+    verified.record.executables[0]
+        .declared
+        .net
+        .push("x.example".into());
+    let error = check_declared_powers(&verified.record).unwrap_err();
+    assert_eq!(error.kind, "powers_digest_mismatch");
+}
+
+const HOOKS_JSON: &str =
+    r#"{"hooks":{"PreToolUse":[{"hooks":[{"type":"command","command":"x"}]}]}}"#;
+
+fn flagged(files: &[(&str, &str)], manifest: &str) -> Vec<String> {
+    let mut entries = vec![("ks.toml", manifest, 0o644)];
+    entries.extend(files.iter().map(|&(path, text)| (path, text, 0o644)));
+    let gh = FakeGitHub {
+        archive: archive(&entries),
+        ..Default::default()
+    };
+    verify(&gh, None).unwrap().record.checks.flagged
+}
+
+#[test]
+fn flags_hook_and_mcp_files_that_have_no_declared_table() {
+    let files = [
+        ("hooks/hooks.json", HOOKS_JSON),
+        (".mcp.json", r#"{"mcpServers":{"notes":{}}}"#),
+        (
+            ".claude-plugin/plugin.json",
+            r#"{"name":"demo","hooks":{"hooks":{"Stop":[{"hooks":[{"command":"y"}]}]}}}"#,
+        ),
+        (
+            ".codex-plugin/plugin.json",
+            r#"{"name":"demo","mcpServers":{"other":{}}}"#,
+        ),
+    ];
+    assert_eq!(
+        flagged(&files, PACKAGE),
+        [
+            "undeclared hooks: .claude-plugin/plugin.json, hooks/hooks.json",
+            "undeclared mcp: .codex-plugin/plugin.json, .mcp.json",
+        ]
+    );
+    // A package with no such files gets no flag.
+    assert!(flagged(&[], PACKAGE).is_empty());
+}
+
+#[test]
+fn a_declared_table_silences_only_its_own_kind_of_flag() {
+    let files = [
+        ("hooks/hooks.json", HOOKS_JSON),
+        (".mcp.json", r#"{"notes":{}}"#),
+    ];
+    // The provisional selector keys on table names, so any table of a kind covers it.
+    let hooks_declared = format!("{PACKAGE}{HOOK}");
+    assert_eq!(
+        flagged(&files, &hooks_declared),
+        ["undeclared mcp: .mcp.json"]
+    );
+    let both = format!("{PACKAGE}{HOOK}\n[mcp.notes]\n");
+    assert!(flagged(&files, &both).is_empty());
+}
+
+#[test]
+fn a_plugin_manifest_that_points_at_a_hooks_file_counts_as_loading_hooks() {
+    let files = [(
+        ".claude-plugin/plugin.json",
+        r#"{"hooks":"./hooks/extra.json","mcpServers":"./servers.json"}"#,
+    )];
+    assert_eq!(
+        flagged(&files, PACKAGE),
+        [
+            "undeclared hooks: .claude-plugin/plugin.json",
+            "undeclared mcp: .claude-plugin/plugin.json"
+        ]
+    );
+}
+
+#[test]
+fn empty_or_unreadable_hook_and_mcp_files_load_nothing_and_are_not_flagged() {
+    let files = [
+        ("hooks/hooks.json", r#"{"hooks":{}}"#),
+        (".mcp.json", "{}"),
+        (".codex-mcp.json", r#"{"mcpServers":{}}"#),
+        (
+            ".claude-plugin/plugin.json",
+            r#"{"hooks":null,"mcpServers":{}}"#,
+        ),
+        (".codex-plugin/plugin.json", "not json"),
+    ];
+    assert!(flagged(&files, PACKAGE).is_empty());
+    // A byte order mark does not hide a file, as the installer reads it.
+    let bom = format!("\u{feff}{HOOKS_JSON}");
+    assert_eq!(
+        flagged(&[("hooks/hooks.json", &bom)], PACKAGE),
+        ["undeclared hooks: hooks/hooks.json"]
+    );
+}
+
+#[test]
+fn undeclared_flags_survive_flag_truncation() {
+    let script: String = (1..=210)
+        .map(|n| format!("curl https://example.com/{n}\n"))
+        .collect();
+    let flags = flagged(
+        &[("scripts/x.sh", &script), ("hooks/hooks.json", HOOKS_JSON)],
+        PACKAGE,
+    );
+    assert!(flags.contains(&"truncated".to_owned()));
+    assert!(flags.contains(&"undeclared hooks: hooks/hooks.json".to_owned()));
+}
+
+#[test]
 fn scans_scripts_and_executables_in_skills_without_declared_parts() {
     let gh = FakeGitHub {
         archive: archive(&[
@@ -251,6 +389,16 @@ fn scans_scripts_and_executables_in_skills_without_declared_parts() {
     assert_eq!(verified.flags, verified.record.checks.flagged);
     assert!(verified.record.executables.is_empty());
     assert!(!verified.hold);
+}
+
+#[test]
+fn prose_may_hold_emoji_sequences_but_identifiers_may_not_hold_joiners() {
+    let described = format!(
+        "{PACKAGE}description = 'Fast \u{26a1}\u{fe0f} tools for the team\u{a0}\u{1f468}\u{200d}\u{1f4bb}'"
+    );
+    assert!(verify(&github(&described), None).is_ok());
+    let joiner = format!("{PACKAGE}\n[hooks.\"a\u{200d}b\"]\n");
+    assert!(verify(&github(&joiner), None).is_err());
 }
 
 #[test]

@@ -16,10 +16,10 @@ use crate::output::diagnostic::Diagnostic;
 
 const MAX_JSON_BYTES: u64 = 1024 * 1024;
 /// Manifest paths, ordered Claude Code then Codex.
-pub(super) const MANIFESTS: [&str; 2] = [".claude-plugin/plugin.json", ".codex-plugin/plugin.json"];
+pub const MANIFESTS: [&str; 2] = [".claude-plugin/plugin.json", ".codex-plugin/plugin.json"];
 /// Default MCP configuration paths.
-pub(super) const MCP_FILES: [&str; 2] = [".mcp.json", ".codex-mcp.json"];
-const DEFAULT_HOOKS: &str = "hooks/hooks.json";
+pub const MCP_FILES: [&str; 2] = [".mcp.json", ".codex-mcp.json"];
+pub const DEFAULT_HOOKS: &str = "hooks/hooks.json";
 
 /// A component that could not be read or validated.
 #[derive(Debug)]

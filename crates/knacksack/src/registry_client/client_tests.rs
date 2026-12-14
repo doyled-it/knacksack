@@ -694,6 +694,16 @@ fn an_unconfigured_registry_refuses_write_commands() {
     assert!(memory.0.borrow().calls.is_empty());
 }
 
+#[test]
+fn data_that_fails_verification_names_a_next_step() {
+    let diagnostic = crate::output::diagnostic::Diagnostic::from(
+        super::client::ClientError::invalid("line 2: declared powers do not match"),
+    );
+    assert_eq!(diagnostic.headline, "could not read the registry");
+    assert_eq!(diagnostic.causes, ["line 2: declared powers do not match"]);
+    assert_eq!(diagnostic.help.len(), 1);
+}
+
 /// Signed index files for a registry that holds `sparse` package and hint files.
 /// Used by the ignored transcript harness in `proof_tests`.
 pub(super) fn signed_files(sparse: Vec<(String, Vec<u8>)>) -> BTreeMap<String, Vec<u8>> {

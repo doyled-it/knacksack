@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 use crate::{
     ExitCode, Globals,
     lock::ApprovalKind,
-    output::{diagnostic::Diagnostic, sanitize::text},
+    output::{diagnostic::Diagnostic, powers::write_powers, sanitize::text, theme::Theme},
     registry::{PackageFile, PackageKey, YankKind, cooling_elapsed},
     registry_client::{RegistryClient, Transport},
 };
@@ -50,6 +50,7 @@ pub(super) fn run_info(globals: &Globals, name: &str) -> ExitCode {
         Err(error) => return super::report_sanitized(globals, &error),
     };
     let short = (!name.contains('/')).then_some(name);
+    let theme = Theme::for_stdout(globals);
     let mut out = io::stdout().lock();
     if globals.json {
         let packages: Vec<_> = packages.iter().map(PackageView::info_json).collect();
@@ -68,7 +69,7 @@ pub(super) fn run_info(globals: &Globals, name: &str) -> ExitCode {
             let _ = writeln!(out, "Registry candidates for {}{status}", text(short));
         }
         for package in &packages {
-            let _ = package.write_info(&mut out, globals.verbose > 0);
+            let _ = package.write_info(&mut out, &theme, globals.verbose > 0);
         }
     }
     ExitCode::Success
@@ -171,6 +172,31 @@ impl PackageView {
         Ok(())
     }
 
+    /// Whether any version a resolution could pick has hooks or MCP servers.
+    fn executable_markers(&self) -> [(bool, &'static str); 2] {
+        // A package whose hook or server files have no declared table has no
+        // executable record, so the service's flag stands in for it.
+        let has = |kind: ApprovalKind, flag: &str| {
+            self.file.resolvable_versions().any(|(_, state)| {
+                state
+                    .record
+                    .executables
+                    .iter()
+                    .any(|part| part.kind == kind)
+                    || state
+                        .record
+                        .checks
+                        .flagged
+                        .iter()
+                        .any(|text| text.starts_with(flag))
+            })
+        };
+        [
+            (has(ApprovalKind::Hook, "undeclared hooks: "), "hook"),
+            (has(ApprovalKind::Mcp, "undeclared mcp: "), "mcp"),
+        ]
+    }
+
     fn write_search(&self, out: &mut impl Write) -> io::Result<()> {
         write!(out, "{}", self.file.key)?;
         let latest = self.file.resolvable_versions().next_back();
@@ -178,6 +204,11 @@ impl PackageView {
             write!(out, " {version}")?;
         }
         self.write_markers(out)?;
+        for (present, label) in self.executable_markers() {
+            if present {
+                write!(out, " [{label}]")?;
+            }
+        }
         if let Some(description) = latest.and_then(|(_, state)| state.record.description.as_deref())
         {
             write!(out, "  {}", text(description))?;
@@ -194,12 +225,15 @@ impl PackageView {
             "in_cooling": self.cooling,
             "delisted": self.file.delisted,
             "malware": self.malware,
+            "hooks": self.executable_markers()[0].0,
+            "mcp": self.executable_markers()[1].0,
         })
     }
 
     /// Plain summary by default; `verbose` adds the full commit, numeric IDs, raw
     /// executable IDs and digests.
-    fn write_info(&self, out: &mut impl Write, verbose: bool) -> io::Result<()> {
+    fn write_info(&self, out: &mut impl Write, theme: &Theme, verbose: bool) -> io::Result<()> {
+        let newest_resolvable = self.file.resolvable_versions().next_back().map(|(v, _)| v);
         write!(out, "{}", self.file.key)?;
         self.write_markers(out)?;
         writeln!(out)?;
@@ -243,8 +277,12 @@ impl PackageView {
                         part.digest,
                         part.powers
                     )?;
+                    write_powers(out, theme, "      ", &part.declared)?;
                 } else {
                     writeln!(out, "    {}", text(&executable_line(part.kind, &part.id)))?;
+                    if newest_resolvable == Some(version) {
+                        write_powers(out, theme, "      ", &part.declared)?;
+                    }
                 }
             }
             for flag in &state.record.checks.flagged {
@@ -258,7 +296,7 @@ impl PackageView {
         let versions: Vec<_> = self.file.versions.iter().map(|(version, state)| {
             let record = &state.record;
             let executables: Vec<_> = record.executables.iter().map(|part| json!({
-                "kind": part.kind.as_str(), "id": part.id, "digest": part.digest, "powers": part.powers,
+                "kind": part.kind.as_str(), "id": part.id, "digest": part.digest, "powers": part.powers, "declared": part.declared,
             })).collect();
             json!({
                 "version": version, "source": record.source.as_str(), "commit": record.commit,
@@ -324,6 +362,21 @@ mod tests {
     }
 
     #[test]
+    fn search_marks_a_package_whose_hook_or_server_files_declare_no_table() {
+        let temp = tempfile::tempdir().unwrap();
+        let original = include_str!("../../tests/fixtures/registry/good.jsonl").replace(
+            r#""flagged":[]"#,
+            r#""flagged":["undeclared mcp: .mcp.json"]"#,
+        );
+        let sparse = vec![("v1/p/team/alpha.jsonl".into(), original.into_bytes())];
+        let client = signed_client(&temp.path().join("state"), sparse);
+        let found = info(&client, "team/alpha").unwrap();
+        // The fixture's own hook still shows, and the flag adds the server marker.
+        assert_eq!(found[0].executable_markers()[1], (true, "mcp"));
+        assert_eq!(found[0].search_json()["mcp"], true);
+    }
+
+    #[test]
     fn search_limits_results_and_info_exposes_yanks_and_sanitizes_human_text() {
         let temp = tempfile::tempdir().unwrap();
         let original = include_str!("../../tests/fixtures/registry/good.jsonl")
@@ -355,7 +408,9 @@ mod tests {
         assert_eq!(values["versions"][0]["description"], "Test\u{1b} package");
         assert_eq!(values["versions"][1]["yank"], "malware");
         let mut human = Vec::new();
-        short[0].write_info(&mut human, false).unwrap();
+        short[0]
+            .write_info(&mut human, &Theme::plain(80), false)
+            .unwrap();
         let human = String::from_utf8(human).unwrap();
         assert!(human.contains("Test package"));
         assert!(human.contains("malware found"));
@@ -363,12 +418,45 @@ mod tests {
         assert!(!human.contains(['\x1b', '\u{202e}']));
         // The default view has no full commit, numeric IDs or digests.
         assert!(human.contains("Commit: aaaaaaa\n"));
+        // The newest resolvable version (1.0.0) shows its declared powers. The yanked
+        // 1.1.0 shows its executable line only.
+        assert_eq!(
+            human
+                .matches("declares (set by the publisher, not enforced):")
+                .count(),
+            1
+        );
+        assert!(human.contains(
+            "        reads `~/.config/team`\n        connects to `api.example.com`\n        runs `git`\n"
+        ));
         assert!(!human.contains("Owner ID") && !human.contains("sha256:"));
         let mut verbose = Vec::new();
-        short[0].write_info(&mut verbose, true).unwrap();
+        short[0]
+            .write_info(&mut verbose, &Theme::plain(80), true)
+            .unwrap();
         let verbose = String::from_utf8(verbose).unwrap();
         assert!(verbose.contains("Commit: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n"));
         assert!(verbose.contains("Owner ID: 3") && verbose.contains("Powers digest: sha256:"));
         assert!(verbose.contains("hook setup"));
+        assert_eq!(
+            verbose
+                .matches("declares (set by the publisher, not enforced):")
+                .count(),
+            2
+        );
+        let json = short[0].info_json();
+        assert_eq!(
+            json["versions"][0]["executables"][0]["declared"]["exec"][0],
+            "git"
+        );
+        let mut search = Vec::new();
+        short[0].write_search(&mut search).unwrap();
+        let search = String::from_utf8(search).unwrap();
+        assert!(
+            search.starts_with("team/alpha 1.0.0 [delisted] [malware] [hook]"),
+            "{search}"
+        );
+        assert_eq!(short[0].search_json()["hooks"], true);
+        assert_eq!(short[0].search_json()["mcp"], false);
     }
 }

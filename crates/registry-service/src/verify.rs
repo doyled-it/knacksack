@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use knacksack::{
-    lock::powers_digest,
+    agents::parts,
     manifest::{self, Agent, Dependency, Manifest, Powers},
 };
 use knacksack_index::{
@@ -23,7 +23,7 @@ use crate::{
     names::check_new_name,
     scan::{ScanFile, scan},
     tarball::read_tarball,
-    text::{check_description, check_text},
+    text::{check_description, check_entry_text, check_text},
     traits::{CompareStatus, GitHub, ServiceError, Status},
 };
 
@@ -308,12 +308,20 @@ fn finish_loaded(
     let tree_checksum = checksum(Domain::Tree, &entries)
         .map_err(|error| invalid("invalid_tree", error.to_string()))?;
     let (executables, mut flags) = check(&entries, &manifest)?;
+    flags.sort_unstable();
+    flags.dedup();
+    // Scan flags are one per hit and can be many, so cut those and keep the flags
+    // that say a hook or server was not declared.
+    let undeclared = undeclared_flags(&entries, &manifest);
+    if flags.len() + undeclared.len() > MAX_FLAGS {
+        flags.truncate(MAX_FLAGS - 1 - undeclared.len());
+        flags.push("truncated".into());
+    }
+    flags.extend(undeclared);
+    flags.sort_unstable();
+    flags.dedup();
     for flag in &flags {
         check_text(flag, "registry flag")?;
-    }
-    if flags.len() > MAX_FLAGS {
-        flags.truncate(MAX_FLAGS - 1);
-        flags.push("truncated".into());
     }
     let hold = executable_changes(state.existing, &executables);
     let agents = [Agent::Claude, Agent::Codex]
@@ -347,6 +355,7 @@ fn finish_loaded(
     } else {
         None
     };
+    check_declared_powers(&record)?;
     if publish_event(&record, now).to_string().len() > MAX_PACKAGE_LINE_BYTES {
         return Err(invalid(
             "publish_line_too_long",
@@ -467,7 +476,7 @@ fn read_manifest(entries: &[Entry]) -> Result<Manifest, ServiceError> {
         ] {
             if let Some(table) = document.get(section).and_then(toml::Value::as_table) {
                 for id in table.keys() {
-                    check_text(id, field)?;
+                    check_entry_text(id, field)?;
                 }
             }
         }
@@ -520,6 +529,100 @@ fn dependencies(manifest: &Manifest) -> Result<Vec<DependencyRecord>, ServiceErr
         .collect()
 }
 
+/// Refuse a record whose declared powers do not hash to its powers digest, so the
+/// index never holds a table that a client would reject.
+fn check_declared_powers(record: &PublishRecord) -> Result<(), ServiceError> {
+    for executable in &record.executables {
+        executable
+            .check_declared()
+            .map_err(|error| invalid("powers_digest_mismatch", error.to_string()))?;
+    }
+    Ok(())
+}
+
+/// Hook and MCP files an agent loads that the manifest declares no powers table for.
+/// The provisional executable selector only sees declared tables, so this keeps the
+/// gap visible as a flag. A file counts only when the installer would load a hook or
+/// server from it, and the file names come from the installer's own constants.
+fn undeclared_flags(entries: &[Entry], manifest: &Manifest) -> Vec<String> {
+    use serde_json::Value;
+    let read = |path: &str| -> Option<Value> {
+        let entry = entries
+            .iter()
+            .find(|entry| entry.path == path && entry.kind != EntryKind::Symlink)?;
+        let bytes = entry
+            .bytes
+            .strip_prefix(b"\xef\xbb\xbf")
+            .unwrap_or(&entry.bytes);
+        serde_json::from_slice(bytes).ok()
+    };
+    let has_hooks = |events: &Value| {
+        events.as_object().is_some_and(|events| {
+            events.values().any(|groups| {
+                groups.as_array().is_some_and(|groups| {
+                    groups.iter().any(|group| {
+                        group
+                            .get("hooks")
+                            .and_then(Value::as_array)
+                            .is_some_and(|hooks| !hooks.is_empty())
+                    })
+                })
+            })
+        })
+    };
+    let has_servers = |servers: &Value| servers.as_object().is_some_and(|map| !map.is_empty());
+    // A string names another file, which the installer then requires, so it counts.
+    let hooks_in_plugin = |value: &Value| match value.get("hooks") {
+        Some(Value::String(_)) => true,
+        Some(inline) => has_hooks(inline.get("hooks").unwrap_or(inline)),
+        None => false,
+    };
+    let servers_in_plugin = |value: &Value| match value.get("mcpServers") {
+        Some(Value::String(_)) => true,
+        Some(inline) => has_servers(inline),
+        None => false,
+    };
+
+    let mut hooks: Vec<&str> = Vec::new();
+    let mut mcp: Vec<&str> = Vec::new();
+    if read(parts::DEFAULT_HOOKS)
+        .and_then(|file| file.get("hooks").map(has_hooks))
+        .unwrap_or(false)
+    {
+        hooks.push(parts::DEFAULT_HOOKS);
+    }
+    for path in parts::MCP_FILES {
+        let loads = read(path).is_some_and(|file| match file.get("mcpServers") {
+            Some(wrapped) => has_servers(wrapped),
+            None => has_servers(&file),
+        });
+        if loads {
+            mcp.push(path);
+        }
+    }
+    for path in parts::MANIFESTS {
+        if let Some(file) = read(path) {
+            if hooks_in_plugin(&file) {
+                hooks.push(path);
+            }
+            if servers_in_plugin(&file) {
+                mcp.push(path);
+            }
+        }
+    }
+    let mut flags = Vec::new();
+    for (label, declared, mut found) in [
+        ("hooks", !manifest.hooks.is_empty(), hooks),
+        ("mcp", !manifest.mcp.is_empty(), mcp),
+    ] {
+        found.sort_unstable();
+        if !declared && !found.is_empty() {
+            flags.push(format!("undeclared {label}: {}", found.join(", ")));
+        }
+    }
+    flags
+}
+
 fn declared_parts(manifest: &Manifest) -> impl Iterator<Item = (ApprovalKind, &String, &Powers)> {
     manifest
         .hooks
@@ -553,15 +656,17 @@ fn check_provisional(
     let mut flags = BTreeSet::new();
     let executables = declared_parts(manifest)
         .map(|(kind, id, powers)| {
-            let declared = powers_digest(powers);
-            if scanned.insert(declared.clone()) {
+            let declared = powers.table();
+            let powers_digest = declared.digest();
+            if scanned.insert(powers_digest.clone()) {
                 flags.extend(scan(&files, powers));
             }
             ExecutableRecord {
                 kind,
                 id: id.clone(),
                 digest: digest.clone(),
-                powers: declared,
+                powers: powers_digest,
+                declared,
             }
         })
         .collect();
@@ -595,11 +700,13 @@ fn check_executables(
         let files = scan_files(&part.entries);
         scanned_paths.extend(files.iter().map(|file| file.path.to_owned()));
         flags.extend(scan(&files, powers));
+        let declared = powers.table();
         executables.push(ExecutableRecord {
             kind: part.kind,
             id: part.id,
             digest,
-            powers: powers_digest(powers),
+            powers: declared.digest(),
+            declared,
         });
     }
     if !powers_by_part.is_empty() {
@@ -647,7 +754,7 @@ pub(crate) fn publish_event(record: &PublishRecord, now: Timestamp) -> serde_jso
         "v": 1, "type": "publish", "version": record.version, "source": record.source.as_str(),
         "commit": record.commit, "tag": record.tag, "checksum": record.checksum,
         "dependencies": record.dependencies.iter().map(|dep| json!({"name": dep.name, "req": dep.req, "source": dep.source.as_str()})).collect::<Vec<_>>(),
-        "executables": record.executables.iter().map(|part| json!({"kind": part.kind.as_str(), "id": part.id, "digest": part.digest, "powers": part.powers})).collect::<Vec<_>>(),
+        "executables": record.executables.iter().map(|part| json!({"kind": part.kind.as_str(), "id": part.id, "digest": part.digest, "powers": part.powers, "declared": part.declared})).collect::<Vec<_>>(),
         "agents": record.agents.iter().map(|agent| agent.as_str()).collect::<Vec<_>>(),
         "description": record.description, "checks": {"manifest_valid": record.checks.manifest_valid, "flagged": record.checks.flagged},
         "publisher": publisher, "published_at": now.to_string()
