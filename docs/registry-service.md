@@ -59,7 +59,7 @@ Reserved names such as `ks`, `knacksack` and `registry` are refused, as are name
 
 ### Static scan
 
-The scan reads scripts that hooks and servers can run and flags network use with no `net` declared, writes outside `fs.write`, secret-looking environment reads with no `env`, programs outside `exec`, and decode-and-execute patterns. It is a heuristic and a second net. The declared and enforced powers, applied by the sandbox on the user's machine, are the control.
+The scan reads scripts that hooks and servers can run and flags network use with no `net` declared, writes outside `fs.write`, secret-looking environment reads with no `env`, programs outside `exec`, and decode-and-execute patterns. It also flags hook and MCP files that agents load (`hooks/hooks.json`, `.mcp.json`, `.codex-mcp.json`, and `hooks` or `mcpServers` in a plugin manifest) when `ks.toml` declares no matching `[hooks.*]` or `[mcp.*]` table, naming the files, for example `undeclared hooks: hooks/hooks.json`. It is a heuristic and a second net. The declared and enforced powers, applied by the sandbox on the user's machine, are the control.
 
 ### Holds
 

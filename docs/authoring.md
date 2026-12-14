@@ -133,6 +133,12 @@ Run `ks check` from the root of the skill, plugin, or marketplace. It checks
 hook or MCP powers table has a corresponding component. Declare powers in
 `[hooks.<event>]` and `[mcp.<server>]`. Undeclared powers trigger a warning.
 
+The registry shows each declared power to people in plain words before install, so
+entries are short and plain: at most 32 entries per list, 128 bytes per entry and 4096
+bytes per table. An entry has no quotes, backticks, control or invisible characters.
+`env` entries are variable names, and `net` and `exec` entries have no spaces. A
+filesystem entry is a rooted path without `..`.
+
 Both agents are targets by default. Use `agents` at the top level or in
 `[package]` to narrow the targets. Codex ignores a plugin's `agents/`
 directory. For a Claude-only plugin, set `agents = ["claude"]` in `[package]`.
