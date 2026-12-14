@@ -93,7 +93,9 @@ impl LocalTrust {
             .split_once('@')
             .expect("validated plugin key");
         self.record_key(package, &approved.source, hook_key(package, approved))?;
-        approved.freshly_confirmed.set(true);
+        approved
+            .freshly_confirmed
+            .replace(Some(self.directory.clone()));
         Ok(())
     }
 
@@ -104,7 +106,7 @@ impl LocalTrust {
         reprompt: bool,
     ) -> Result<(), AdapterError> {
         let key = hook_key(package, approved);
-        if (reprompt && !approved.freshly_confirmed.get())
+        if (reprompt && approved.freshly_confirmed.borrow().as_deref() != Some(&self.directory))
             || !self
                 .records
                 .approvals

@@ -108,10 +108,11 @@ impl HookTrust for CodexAdapter {
                     package: package.name.clone(),
                 });
             }
-            let reprompt = owner.trusted.iter().any(|record| {
-                record.plugin_key == package.plugin_key
-                    && record.store_checksum != package.store_checksum
-            });
+            let reprompt = approved.item.needs_reprompt
+                || owner.trusted.iter().any(|record| {
+                    record.plugin_key == package.plugin_key
+                        && record.store_checksum != package.store_checksum
+                });
             local.require_hook_confirmation(&package.name, approved, reprompt)?;
             let key = format!("{}:{}", package.plugin_key, approved.item.hook.id);
             let mut candidates = owned_hooks(&observed, package).filter(|hook| hook.key == key);
@@ -157,7 +158,7 @@ impl HookTrust for CodexAdapter {
             }
         }
         for approved in items {
-            approved.freshly_confirmed.set(false);
+            approved.freshly_confirmed.take();
         }
         for entry in &changes {
             settings.set(entry)?;

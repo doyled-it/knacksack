@@ -578,7 +578,7 @@ pub struct ApprovedTrust {
     item: TrustItem,
     approval: Approval,
     source: SourceId,
-    freshly_confirmed: std::cell::Cell<bool>,
+    freshly_confirmed: std::cell::RefCell<Option<PathBuf>>,
 }
 
 impl ApprovedTrust {
@@ -628,7 +628,7 @@ impl ApprovedTrust {
             item,
             approval: approval.clone(),
             source: package.source.clone(),
-            freshly_confirmed: std::cell::Cell::new(false),
+            freshly_confirmed: std::cell::RefCell::new(None),
         })
     }
 }
