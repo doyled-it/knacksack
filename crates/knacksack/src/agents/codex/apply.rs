@@ -1,0 +1,604 @@
+use std::{collections::BTreeSet, fs, io::ErrorKind, path::Path};
+
+use crate::agents::{
+    Adapter, AdapterError, AdapterWarning, Agent, AgentEnv, Applied, Current, Desired,
+    PackageOutcome, Plan, ScopeId, Step,
+    build::{self, BuildSpec, MarketplaceEntry, NoRewrite},
+    marker::{ExternalEntry, FileStamp, OwnedPackage, Owner, Pending},
+    state::{self, ScopeLock},
+};
+
+use super::{
+    CodexAdapter, MANIFEST, TIMEOUT, cli, generated, marketplace,
+    settings::{self, Settings},
+    stamps,
+};
+
+pub(super) fn next_generation(owner: Option<&Owner>) -> Result<u64, AdapterError> {
+    let generation = owner.map_or(0, |owner| {
+        owner.pending.as_ref().map_or(owner.generation, |pending| {
+            pending.generation.max(owner.generation)
+        })
+    });
+    generation
+        .checked_add(1)
+        .ok_or_else(|| AdapterError::Conflict {
+            message: "marketplace generation overflow".into(),
+        })
+}
+
+pub(super) fn drift(
+    env: &AgentEnv,
+    scope: &ScopeId,
+    owner: &Owner,
+) -> Result<Vec<String>, AdapterError> {
+    let mut findings = Vec::new();
+    if owner.pending.is_some() {
+        findings.push("Codex update is pending".into());
+    }
+    if !owner.packages.is_empty() {
+        let manifest = marketplace(env, scope, owner.generation).join(MANIFEST);
+        let matches = FileStamp::read(&manifest)
+            .ok()
+            .is_some_and(|current| owner.last_files.contains(&current));
+        if !matches {
+            findings.push(format!("{} changed or is missing", manifest.display()));
+        }
+    }
+    let user = Settings::read(settings::user_path(env))?;
+    let project = settings::project_path(scope)
+        .map(Settings::read)
+        .transpose()?;
+    for entry in &owner.external {
+        if !user.matches(entry) && !project.as_ref().is_some_and(|doc| doc.matches(entry)) {
+            findings.push(format!(
+                "{} in {} changed or is missing",
+                entry.path.join("."),
+                entry.file.display()
+            ));
+        }
+    }
+    Ok(findings)
+}
+
+pub(super) fn lock_user_settings(env: &AgentEnv) -> Result<ScopeLock, AdapterError> {
+    ScopeLock::acquire(&env.state_dir.join("codex-settings"), TIMEOUT)
+}
+
+pub(super) fn apply(
+    env: &AgentEnv,
+    scope: &ScopeId,
+    desired: &Desired,
+    plan: &Plan,
+) -> Result<Applied, AdapterError> {
+    let native: Vec<_> = plan
+        .steps
+        .iter()
+        .filter_map(|step| match step {
+            Step::RemoveNative { native } => Some(native),
+            _ => None,
+        })
+        .collect();
+    if native.is_empty() && CodexAdapter.current(env, scope, desired)? == Current::Yes {
+        return Ok(Applied {
+            warnings: plan.warnings.clone(),
+            ..Applied::default()
+        });
+    }
+    if !desired.packages.is_empty() && scope.is_orphan() {
+        return Err(AdapterError::Conflict {
+            message: format!("project for Codex scope {:?} is missing", scope.key()),
+        });
+    }
+    desired.check_local_approvals(&env.state_dir)?;
+    let state = state::scope_dir(&env.state_dir, Agent::Codex, scope);
+    let _scope_lock = ScopeLock::acquire(&state, TIMEOUT)?;
+    let _settings_lock = lock_user_settings(env)?;
+    let marker = state::owner_path(&env.state_dir, Agent::Codex, scope);
+    let mut owner = CodexAdapter
+        .owned(env, scope)?
+        .unwrap_or_else(|| Owner::new(Agent::Codex, scope));
+    let user_file = settings::user_path(env);
+    let project_file = settings::project_path(scope);
+    let user = Settings::read(user_file.clone())?;
+    let project = project_file.clone().map(Settings::read).transpose()?;
+    let mut applied = Applied {
+        warnings: plan.warnings.clone(),
+        ..Applied::default()
+    };
+    if let Some(root) = scope.root().filter(|_| !desired.packages.is_empty())
+        && user
+            .get(&["projects", path_str(root)?, "trust_level"])
+            .and_then(toml_edit::Item::as_str)
+            != Some("trusted")
+    {
+        applied.warnings.push(AdapterWarning::ProjectNotTrusted {
+            project: root.to_owned(),
+        });
+    }
+    let ownership = owned_settings(&owner, &user_file, project_file.as_deref());
+    let mut keys: BTreeSet<_> = owner
+        .packages
+        .iter()
+        .map(|package| package.plugin_key.clone())
+        .collect();
+    keys.extend(
+        ownership
+            .iter()
+            .filter_map(|entry| match entry.path.as_slice() {
+                [group, key, leaf] if group == "plugins" && leaf == "enabled" => Some(key.clone()),
+                _ => None,
+            }),
+    );
+    for package in &desired.packages {
+        let plugin = scope.plugin_key(&package.name)?;
+        keys.insert(plugin.clone());
+        for part in &package.parts.hooks {
+            let key = format!("{plugin}:{}", part.id);
+            user.check_table(&["hooks", "state", &key], &ownership)?;
+        }
+    }
+    user.check_table(&["marketplaces", &owner.marketplace], &ownership)?;
+    for key in &keys {
+        user.check_table(&["plugins", key], &ownership)?;
+        if let Some(project) = &project {
+            project.check_table(&["plugins", key], &ownership)?;
+        }
+    }
+    for entry in &ownership {
+        if let [hooks, state, key, _] = entry.path.as_slice() {
+            user.check_table(&[hooks, state, key], &ownership)?;
+        }
+    }
+    if !native.is_empty() {
+        let installed = CodexAdapter.list_native(env)?;
+        for plugin in native {
+            let result = if installed.contains(plugin) {
+                cli::run(
+                    env,
+                    &cli::spec(env, ["plugin", "remove", &plugin.key, "--json"]),
+                )
+                .map(|_| ())
+            } else {
+                Err(AdapterError::Conflict {
+                    message: format!("{} is no longer a native plugin", plugin.key),
+                })
+            };
+            record(&mut applied, &plugin.name, result);
+        }
+    }
+    if CodexAdapter.current(env, scope, desired)? == Current::Yes {
+        return Ok(applied);
+    }
+
+    let generation = next_generation(Some(&owner))?;
+    let selected_root = marketplace(env, scope, generation);
+    let packages = stage(env, scope, desired, &owner, generation, &mut applied)?;
+    if packages.is_empty()
+        && !desired.packages.is_empty()
+        && owner.packages.is_empty()
+        && owner.pending.is_none()
+    {
+        return Ok(applied);
+    }
+    let user_enabled = project.is_none();
+    let mut external = Vec::new();
+    if !packages.is_empty() {
+        external.push(settings::entry(
+            &user_file,
+            &["marketplaces", &owner.marketplace, "source_type"],
+            "local",
+        ));
+        external.push(settings::entry(
+            &user_file,
+            &["marketplaces", &owner.marketplace, "source"],
+            path_str(&selected_root)?,
+        ));
+    }
+    for package in &packages {
+        external.push(settings::entry(
+            &user_file,
+            &["plugins", &package.plugin_key, "enabled"],
+            user_enabled,
+        ));
+        if let Some(project) = &project_file {
+            external.push(settings::entry(
+                project,
+                &["plugins", &package.plugin_key, "enabled"],
+                true,
+            ));
+        }
+    }
+    let kept_keys = retained_trust(&owner, &packages);
+    external.extend(ownership.iter().filter(|entry| matches!(entry.path.as_slice(),
+        [hooks, _, key, _] if hooks == "hooks" && kept_keys.contains(key) && owner.external.contains(entry))).cloned());
+    let mut recovery = ownership.clone();
+    for entry in &external {
+        if !recovery.contains(entry) {
+            recovery.push(entry.clone());
+        }
+    }
+    if !user_enabled {
+        recovery.extend(packages.iter().map(|package| {
+            settings::entry(
+                &user_file,
+                &["plugins", &package.plugin_key, "enabled"],
+                true,
+            )
+        }));
+    }
+    owner.pending = Some(Pending {
+        generation,
+        external: recovery,
+    });
+    owner.write(&marker)?;
+    let allowed = &owner
+        .pending
+        .as_ref()
+        .expect("pending ownership was written")
+        .external;
+
+    let mut user = Settings::read(user_file.clone())?;
+    for entry in &ownership {
+        if let [hooks, state, key, _] = entry.path.as_slice() {
+            user.check_table(&[hooks, state, key], &ownership)?;
+            if !external.contains(entry) {
+                user.remove(entry);
+            }
+        }
+    }
+    user.write()?;
+    let wanted: BTreeSet<_> = packages
+        .iter()
+        .map(|package| package.plugin_key.as_str())
+        .collect();
+    for key in keys.iter().filter(|key| !wanted.contains(key.as_str())) {
+        Settings::read(user_file.clone())?.check_table(&["plugins", key], &ownership)?;
+        record(
+            &mut applied,
+            key.split_once('@').map_or(key, |(name, _)| name),
+            cli::run(env, &cli::spec(env, ["plugin", "remove", key, "--json"])).map(|_| ()),
+        );
+    }
+    let settings = Settings::read(user_file.clone())?;
+    settings.check_table(&["marketplaces", &owner.marketplace], &ownership)?;
+    let old_source = settings
+        .get(&["marketplaces", &owner.marketplace, "source"])
+        .and_then(toml_edit::Item::as_str);
+    let desired_source = (!packages.is_empty())
+        .then(|| path_str(&selected_root))
+        .transpose()?;
+    if old_source != desired_source {
+        if settings
+            .get(&["marketplaces", &owner.marketplace])
+            .is_some()
+        {
+            cli::run(
+                env,
+                &cli::spec(env, ["plugin", "marketplace", "remove", &owner.marketplace]),
+            )?;
+        }
+        if let Some(path) = desired_source {
+            let dir = env.codex_dir();
+            fs::create_dir_all(&dir).map_err(|error| AdapterError::io(&dir, error))?;
+            cli::run(env, &cli::spec(env, ["plugin", "marketplace", "add", path]))?;
+        }
+    }
+
+    for package in &packages {
+        if applied
+            .outcomes
+            .iter()
+            .any(|outcome| outcome.package == package.name && outcome.result.is_err())
+        {
+            continue;
+        }
+        let user = Settings::read(user_file.clone())?;
+        user.check_table(&["plugins", &package.plugin_key], allowed)?;
+        if user
+            .get(&["marketplaces", &owner.marketplace, "source"])
+            .and_then(toml_edit::Item::as_str)
+            != desired_source
+            || user
+                .get(&["marketplaces", &owner.marketplace, "source_type"])
+                .and_then(toml_edit::Item::as_str)
+                != Some("local")
+        {
+            return Err(AdapterError::Foreign {
+                file: user.file,
+                entry: format!("marketplaces.{}", owner.marketplace),
+            });
+        }
+        let before = owner
+            .packages
+            .iter()
+            .find(|before| before.plugin_key == package.plugin_key);
+        let installed = user
+            .get(&["plugins", &package.plugin_key, "enabled"])
+            .and_then(toml_edit::Item::as_bool)
+            .is_some();
+        let result = if !installed
+            || before.is_none_or(|before| before.generated_checksum != package.generated_checksum)
+        {
+            cli::run(
+                env,
+                &cli::spec(env, ["plugin", "add", &package.plugin_key, "--json"]),
+            )
+            .map(|_| ())
+        } else {
+            Ok(())
+        };
+        if !user_enabled {
+            let mut user = Settings::read(user_file.clone())?;
+            let path = ["plugins", &package.plugin_key, "enabled"];
+            if user.get(&path).is_some() {
+                user.check_table(&path[..2], allowed)?;
+                user.set(&settings::entry(&user_file, &path, false))?;
+                user.write()?;
+            }
+        }
+        record(&mut applied, &package.name, result);
+    }
+    if let Some(mut project) = project_file.map(Settings::read).transpose()? {
+        for key in &keys {
+            project.check_table(&["plugins", key], &ownership)?;
+        }
+        for entry in &ownership {
+            if entry.file == project.file && !external.contains(entry) {
+                project.remove(entry);
+            }
+        }
+        for entry in &external {
+            if entry.file == project.file {
+                project.set(entry)?;
+            }
+        }
+        project.write()?;
+    }
+    applied.needs_restart = true;
+    add_restart(&mut applied);
+    if applied
+        .outcomes
+        .iter()
+        .any(|outcome| outcome.result.is_err())
+    {
+        return Ok(applied);
+    }
+
+    let user = Settings::read(user_file)?;
+    let project = settings::project_path(scope)
+        .map(Settings::read)
+        .transpose()?;
+    if let Some(entry) = external.iter().find(|entry| {
+        !user.matches(entry) && !project.as_ref().is_some_and(|doc| doc.matches(entry))
+    }) {
+        return Err(AdapterError::Conflict {
+            message: format!("{} changed during Codex setup", entry.file.display()),
+        });
+    }
+    collect_generations(&state, owner.generation, generation, packages.is_empty())?;
+    if packages.is_empty() {
+        fs::remove_file(&marker).map_err(|error| AdapterError::io(&marker, error))?;
+        return Ok(applied);
+    }
+    let mut next = Owner::new(Agent::Codex, scope);
+    next.generation = generation;
+    next.last_files = stamps(env, scope, generation, &external)?;
+    next.external = external;
+    next.trusted = owner
+        .trusted
+        .into_iter()
+        .filter_map(|mut record| {
+            if wanted.contains(record.plugin_key.as_str()) {
+                record.keys.retain(|key| kept_keys.contains(key));
+                Some(record)
+            } else {
+                None
+            }
+        })
+        .collect();
+    next.packages = packages;
+    next.write(&marker)?;
+    Ok(applied)
+}
+
+fn stage(
+    env: &AgentEnv,
+    scope: &ScopeId,
+    desired: &Desired,
+    owner: &Owner,
+    generation: u64,
+    applied: &mut Applied,
+) -> Result<Vec<OwnedPackage>, AdapterError> {
+    if desired.packages.is_empty() {
+        return Ok(Vec::new());
+    }
+    let dir = marketplace(env, scope, generation);
+    let private = dir.with_extension("staging");
+    remove_dir(&private)?;
+    remove_dir(&dir)?;
+    let plugin_dir = private.join("plugins");
+    fs::create_dir_all(&plugin_dir).map_err(|error| AdapterError::io(&plugin_dir, error))?;
+    let result = (|| {
+        let mut packages = Vec::new();
+        for package in &desired.packages {
+            let mut entry =
+                OwnedPackage::from_desired(scope, package, super::super::marker::KS_VERSION)?;
+            let dest = plugin_dir.join(&package.name);
+            match generated::build(package, &dest) {
+                Ok(hash) => {
+                    entry.generated_checksum = Some(hash);
+                    packages.push(entry);
+                }
+                Err(error) => {
+                    record(applied, &package.name, Err(error));
+                    remove_dir(&dest)?;
+                    if let Some(previous) = owner
+                        .packages
+                        .iter()
+                        .find(|previous| previous.plugin_key == entry.plugin_key)
+                    {
+                        let tree = marketplace(env, scope, owner.generation)
+                            .join("plugins")
+                            .join(&previous.name);
+                        let output = build::build_plugin(
+                            &BuildSpec {
+                                name: &previous.name,
+                                version: previous.version.as_ref(),
+                                agent: Agent::Codex,
+                                kind: crate::agents::PackageKind::Plugin,
+                                tree: &tree,
+                                without: &[],
+                                rewrite: &NoRewrite,
+                                finish: &|_| Ok(()),
+                            },
+                            &dest,
+                        )
+                        .map_err(|error| AdapterError::io(&dest, error))?;
+                        if Some(output.generated_checksum) != previous.generated_checksum {
+                            return Err(AdapterError::io(&tree, "previous generation has changed"));
+                        }
+                        packages.push(previous.clone());
+                    }
+                }
+            }
+        }
+        if !packages.is_empty() {
+            let items: Vec<_> = packages
+                .iter()
+                .map(|package| MarketplaceEntry {
+                    name: package.name.clone(),
+                    version: package.version.clone(),
+                    relative_dir: Path::new("plugins").join(&package.name),
+                })
+                .collect();
+            build::write_marketplace(Agent::Codex, &scope.marketplace_name(), &private, &items)
+                .map_err(|error| AdapterError::io(&private, error))?;
+            state::rename(&private, &dir).map_err(|error| AdapterError::io(&dir, error))?;
+        }
+        Ok(packages)
+    })();
+    remove_dir(&private)?;
+    result
+}
+
+fn retained_trust(owner: &Owner, packages: &[OwnedPackage]) -> BTreeSet<String> {
+    owner
+        .trusted
+        .iter()
+        .filter(|record| {
+            let old = owner
+                .packages
+                .iter()
+                .find(|package| package.plugin_key == record.plugin_key);
+            let new = packages
+                .iter()
+                .find(|package| package.plugin_key == record.plugin_key);
+            old.zip(new).is_some_and(|(old, new)| {
+                old.store_checksum == new.store_checksum
+                    && old.generated_checksum == new.generated_checksum
+                    && record.store_checksum == new.store_checksum
+            })
+        })
+        .flat_map(|record| record.keys.iter().cloned())
+        .collect()
+}
+
+pub(super) fn owned_settings(
+    owner: &Owner,
+    user: &Path,
+    project: Option<&Path>,
+) -> Vec<ExternalEntry> {
+    let mut seen = BTreeSet::new();
+    let valid_plugin = |key: &str| {
+        key.split_once('@').is_some_and(|(name, market)| {
+            knacksack_index::names::validate_package_name(name) && market == owner.marketplace
+        })
+    };
+    owner
+        .external
+        .iter()
+        .chain(owner.pending.iter().flat_map(|pending| &pending.external))
+        .filter(|entry| match entry.path.as_slice() {
+            [group, name, leaf] if group == "marketplaces" => {
+                entry.file == user
+                    && name == &owner.marketplace
+                    && matches!(leaf.as_str(), "source" | "source_type")
+            }
+            [group, key, leaf] if group == "plugins" => {
+                (entry.file == user || project == Some(entry.file.as_path()))
+                    && valid_plugin(key)
+                    && leaf == "enabled"
+            }
+            [group, state, key, leaf] if group == "hooks" => {
+                entry.file == user
+                    && state == "state"
+                    && key
+                        .split_once(':')
+                        .is_some_and(|(plugin, _)| valid_plugin(plugin))
+                    && matches!(leaf.as_str(), "trusted_hash" | "trusted_content_hash")
+            }
+            _ => false,
+        })
+        .filter(|entry| seen.insert((&entry.file, &entry.path, &entry.value)))
+        .cloned()
+        .collect()
+}
+
+fn collect_generations(
+    state: &Path,
+    previous: u64,
+    current: u64,
+    uninstall: bool,
+) -> Result<(), AdapterError> {
+    let files = fs::read_dir(state).map_err(|error| AdapterError::io(state, error))?;
+    for file in files {
+        let file = file.map_err(|error| AdapterError::io(state, error))?;
+        let name = file.file_name();
+        let generation = name
+            .to_str()
+            .and_then(|name| name.strip_prefix("marketplace-"));
+        let remove = generation.is_some_and(|number| {
+            if let Some(number) = number.strip_suffix(".staging") {
+                return number.parse::<u64>().is_ok_and(|number| number <= current);
+            }
+            number.parse::<u64>().is_ok_and(|number| {
+                number <= current && (uninstall || number != previous && number != current)
+            })
+        });
+        if remove {
+            remove_dir(&file.path())?;
+        }
+    }
+    Ok(())
+}
+
+fn remove_dir(path: &Path) -> Result<(), AdapterError> {
+    match fs::remove_dir_all(path) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(AdapterError::io(path, error)),
+    }
+}
+
+pub(super) fn path_str(path: &Path) -> Result<&str, AdapterError> {
+    path.to_str()
+        .ok_or_else(|| AdapterError::io(path, "Codex requires a Unicode path"))
+}
+
+fn record(applied: &mut Applied, package: &str, result: Result<(), AdapterError>) {
+    if result.is_ok() {
+        applied.needs_restart = true;
+        add_restart(applied);
+    }
+    applied.outcomes.push(PackageOutcome {
+        package: package.into(),
+        result: result.map_err(|error| error.to_string()),
+    });
+}
+
+fn add_restart(applied: &mut Applied) {
+    if !applied.warnings.contains(&AdapterWarning::NeedsRestart) {
+        applied.warnings.push(AdapterWarning::NeedsRestart);
+    }
+}

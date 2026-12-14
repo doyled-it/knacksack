@@ -4,6 +4,7 @@
 //! `Adapter` trait is implemented per agent. The shared pieces live here.
 
 pub mod build;
+pub mod codex;
 pub mod env;
 pub mod local_trust;
 pub mod marker;

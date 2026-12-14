@@ -157,3 +157,50 @@ succeeded, and the list still reported the plugin installed with the new
 marketplace source.
 Removing the plugin and then the marketplace restored the test user config to
 its starting bytes, including the existing comment and model setting.
+
+## Adapter verification
+
+The adapter derives the cache location from the Codex home and the owned plugin
+key. It checks that the cache path consists of real directories, rejects
+symlinks anywhere in the installed tree, and compares all regular file bytes
+and executable flags with the generated plugin. It excludes only additional
+regular skill files at paths derived from its command files. The
+[0.170.0 command migration source](https://github.com/openai/codex/blob/rust-v0.170.0/codex-rs/core-plugins/src/command_migration.rs)
+defines the command-derived skill names and the 4,000-byte limit.
+
+For command comparison the adapter substitutes the verified cache directory
+for each literal `${PLUGIN_ROOT}` token, then compares the result byte for
+byte with the RPC command. A remaining `${...}` expression causes refusal,
+including the Claude-compatible fallback in the probe fixture. A relocatable
+Codex hook can use the direct `${PLUGIN_ROOT}` form. The ignored lifecycle
+test uses that form.
+
+The adapter re-reads the two agent-generated hashes immediately before
+writing trust, then re-reads the settings file to check that the keys survived
+the write. A concurrent Codex process can still write after this check.
+During a project refresh, Codex briefly writes `enabled = true` at user
+scope. The adapter restores the user setting to false after each add.
+
+The ignored lifecycle test passed with Codex 0.170.0. It installed a skill
+plugin and hook plugin, confirmed the hook's `trusted` status, changed a
+non-executable file, rejected the previous grant and confirmed that a fresh
+approval restored trust. On uninstall the original user config bytes matched
+exactly. The post-run real-home mtime listing showed one hit,
+`<home>/.claude.json`. The listing establishes a timestamp change only. The
+test invoked just Codex with a scratch `HOME` and `CODEX_HOME`.
+
+A follow-up registered an inline Claude hook source by pointing the Codex
+manifest at `.claude-plugin/plugin.json`. Codex rejected the original plugin
+metadata in that file because its standalone hook parser accepts only
+`description` and `hooks`. With only the hook configuration present, Codex
+reported both hooks with `.claude-plugin/plugin.json` as the source in their
+keys. The adapter converts the generated copy in place and keeps the lock's
+hook IDs. A plugin with hooks from multiple files requires consolidation into
+one hook source under the shared manifest format. In the probe, selecting the
+inline source while leaving a default hook file present loaded only the
+selected source.
+
+The repeat lifecycle run also passed and its real-home mtime listing had no
+hits. Verification queries skills in the target scope and requests MCP status
+by server name for owned plugins. It checks the plugin cache before requesting
+MCP tool status.

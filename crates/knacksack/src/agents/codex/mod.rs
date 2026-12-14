@@ -1,0 +1,405 @@
+//! Install generated plugins through the Codex CLI.
+
+mod apply;
+mod cli;
+mod generated;
+mod rpc;
+mod settings;
+#[cfg(test)]
+mod tests;
+mod trust;
+
+use std::{
+    collections::BTreeSet,
+    path::{Path, PathBuf},
+    time::Duration,
+};
+
+use super::{
+    Adapter, AdapterError, AdapterWarning, Agent, AgentEnv, Applied, Current, Desired, Detection,
+    HookTrust, Inspection, NativePlugin, Owned, OwnerIdentity, Plan, ScopeId, Step, Verification,
+    marker::{FileStamp, OwnedPackage},
+    state,
+};
+use crate::author::codex::MARKETPLACE_FILE as MANIFEST;
+
+const TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Installs locked packages into Codex.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct CodexAdapter;
+
+impl Adapter for CodexAdapter {
+    fn agent(&self) -> Agent {
+        Agent::Codex
+    }
+
+    fn detect(&self, env: &AgentEnv) -> Result<Detection, AdapterError> {
+        let mut spec = cli::spec(env, ["--version"]);
+        spec.timeout = Duration::from_secs(5);
+        let output = cli::run(env, &spec)?;
+        Ok(Detection::classify(Agent::Codex, output.stdout))
+    }
+
+    fn current(
+        &self,
+        env: &AgentEnv,
+        scope: &ScopeId,
+        desired: &Desired,
+    ) -> Result<Current, AdapterError> {
+        let Some(owner) = self.owned(env, scope)? else {
+            return Ok(if desired.packages.is_empty() {
+                Current::Yes
+            } else {
+                Current::No("ownership marker is absent".into())
+            });
+        };
+        let current = owner.is_current(desired, &OwnerIdentity::new(Agent::Codex, scope));
+        if current != Current::Yes {
+            return Ok(current);
+        }
+        let drift = apply::drift(env, scope, &owner)?;
+        Ok(if drift.is_empty() {
+            Current::Yes
+        } else {
+            Current::No(drift.join(", "))
+        })
+    }
+
+    fn plan(
+        &self,
+        scope: &ScopeId,
+        desired: &Desired,
+        owned: &Owned,
+        detection: &Detection,
+    ) -> Result<Plan, AdapterError> {
+        let mut plan = Plan::default();
+        plan.warnings
+            .extend(detection.version_warning(Agent::Codex));
+        for package in &desired.packages {
+            scope.plugin_key(&package.name)?;
+            if !package.parts.agents.is_empty() {
+                plan.warnings.push(AdapterWarning::AgentsIgnored {
+                    package: package.name.clone(),
+                    names: package.parts.agents.clone(),
+                });
+            }
+        }
+        if owned.as_ref().is_some_and(|owner| {
+            owner.is_current(desired, &OwnerIdentity::new(Agent::Codex, scope)) == Current::Yes
+        }) {
+            return Ok(plan);
+        }
+        if let Some(owner) = owned {
+            for package in &owner.packages {
+                if !desired
+                    .packages
+                    .iter()
+                    .any(|wanted| wanted.name == package.name)
+                {
+                    plan.steps.push(Step::RemovePlugin {
+                        plugin: package.plugin_key.clone(),
+                    });
+                }
+            }
+        }
+        if desired.packages.is_empty() {
+            if let Some(owner) = owned {
+                plan.steps.push(Step::UnregisterMarketplace {
+                    generation: owner.generation,
+                });
+                plan.steps.push(Step::RemoveMarketplaceDir {
+                    generation: owner.generation,
+                });
+            }
+            return Ok(plan);
+        }
+        let generation = apply::next_generation(owned.as_ref())?;
+        plan.steps.push(Step::Materialise { generation });
+        plan.steps.push(Step::RegisterMarketplace { generation });
+        for package in &desired.packages {
+            let wanted = OwnedPackage::from_desired(scope, package, super::marker::KS_VERSION)?;
+            let may_change = owned.as_ref().is_none_or(|owner| {
+                owner.pending.is_some()
+                    || owner
+                        .packages
+                        .iter()
+                        .all(|previous| previous.fingerprint != wanted.fingerprint)
+            });
+            if may_change {
+                plan.steps.push(Step::InstallPlugin {
+                    plugin: wanted.plugin_key.clone(),
+                });
+            }
+            if scope.root().is_some() {
+                plan.steps.push(Step::ScopeEnable {
+                    plugin: wanted.plugin_key,
+                    enabled: true,
+                });
+            }
+        }
+        Ok(plan)
+    }
+
+    fn apply(
+        &self,
+        env: &AgentEnv,
+        scope: &ScopeId,
+        desired: &Desired,
+        plan: &Plan,
+    ) -> Result<Applied, AdapterError> {
+        apply::apply(env, scope, desired, plan)
+    }
+
+    fn verify(
+        &self,
+        env: &AgentEnv,
+        scope: &ScopeId,
+        owned: &Owned,
+    ) -> Result<Verification, AdapterError> {
+        let Some(owner) = owned else {
+            return Ok(Verification::default());
+        };
+        let installed = cli::list(env)?;
+        let mut findings = apply::drift(env, scope, owner)?;
+        let active = if let Some(root) = scope.root() {
+            settings::Settings::read(settings::user_path(env))?
+                .get(&["projects", apply::path_str(root)?, "trust_level"])
+                .and_then(toml_edit::Item::as_str)
+                == Some("trusted")
+        } else {
+            true
+        };
+        let hooks = if active {
+            rpc::list(env, scope)?
+        } else {
+            Vec::new()
+        };
+        let mut skills = None;
+        for package in &owner.packages {
+            let installed = installed
+                .iter()
+                .find(|row| row.plugin_id == package.plugin_key);
+            match installed {
+                None => findings.push(format!("{} is missing from Codex", package.plugin_key)),
+                Some(row) => {
+                    if row.enabled != scope.root().is_none() {
+                        findings.push(format!(
+                            "unexpected user enablement for {}",
+                            package.plugin_key
+                        ));
+                    }
+                    if let Some(expected) = &package.version
+                        && row.version.as_deref() != Some(&expected.to_string())
+                    {
+                        findings.push(format!(
+                            "{} does not report version {expected}",
+                            package.plugin_key
+                        ));
+                    }
+                }
+            }
+            let mut observed = BTreeSet::new();
+            for hook in trust::owned_hooks(&hooks, package) {
+                observed.insert(trust::checked_id(hook, package)?);
+                if hook.trust_status != "trusted" {
+                    findings.push(format!("{} is {}", hook.key, hook.trust_status));
+                }
+            }
+            if active {
+                let built = marketplace(env, scope, owner.generation)
+                    .join("plugins")
+                    .join(&package.name);
+                match super::parts::parse(&built) {
+                    Ok(mut expected) => {
+                        if !expected.mcp.is_empty()
+                            && let Err(error) = trust::verify_mcp_cache(
+                                env,
+                                &built,
+                                package,
+                                installed.and_then(|row| row.version.as_deref()),
+                            )
+                        {
+                            findings.push(format!("{}: {error}", package.plugin_key));
+                            expected.mcp.clear();
+                        }
+                        verify_components(
+                            env,
+                            scope,
+                            package,
+                            &expected,
+                            &observed,
+                            &mut skills,
+                            &mut findings,
+                        )?;
+                    }
+                    Err(error) => findings.push(error.to_string()),
+                }
+            }
+        }
+        Ok(Verification { findings })
+    }
+
+    fn hook_trust(&self) -> Option<&dyn HookTrust> {
+        Some(self)
+    }
+
+    fn inspect(&self, env: &AgentEnv, scope: &ScopeId) -> Result<Inspection, AdapterError> {
+        let mut inspection = Inspection::default();
+        if scope.is_orphan() {
+            inspection.orphaned_scopes.push(scope.key().into());
+        }
+        let owned = self.owned(env, scope)?;
+        let user = settings::Settings::read(settings::user_path(env))?;
+        let market = scope.marketplace_name();
+        if let Some(plugins) = user
+            .get(&["plugins"])
+            .and_then(toml_edit::Item::as_table_like)
+        {
+            let project = settings::project_path(scope);
+            let keys: BTreeSet<_> = owned
+                .iter()
+                .flat_map(|owner| {
+                    apply::owned_settings(owner, &user.file, project.as_deref())
+                        .into_iter()
+                        .filter_map(|entry| match entry.path.as_slice() {
+                            [group, key, _] if group == "plugins" => Some(key.clone()),
+                            _ => None,
+                        })
+                })
+                .collect();
+            inspection
+                .orphans
+                .extend(plugins.iter().filter_map(|(key, _)| {
+                    key.split_once('@')
+                        .filter(|(_, suffix)| *suffix == market && !keys.contains(key))
+                        .map(|_| key.to_owned())
+                }));
+        }
+        let Some(owner) = owned else {
+            if user.get(&["marketplaces", &market]).is_some() {
+                inspection.orphans.push(market);
+            }
+            return Ok(inspection);
+        };
+        inspection.drift = apply::drift(env, scope, &owner)?;
+        let root = marketplace(env, scope, owner.generation);
+        for package in owner.packages {
+            let path = root.join("plugins").join(&package.name);
+            if generated::directory_checksum(&path).ok().as_ref()
+                != package.generated_checksum.as_ref()
+            {
+                inspection.drift.push(format!(
+                    "{} differs from the generated checksum",
+                    path.display()
+                ));
+            }
+        }
+        Ok(inspection)
+    }
+
+    fn list_native(&self, env: &AgentEnv) -> Result<Vec<NativePlugin>, AdapterError> {
+        let mut managed = BTreeSet::new();
+        for scope in self.scopes(env)? {
+            if let Some(owner) = self.owned(env, &scope)? {
+                managed.extend(owner.packages.into_iter().map(|package| package.plugin_key));
+                for entry in owner
+                    .pending
+                    .into_iter()
+                    .flat_map(|pending| pending.external)
+                {
+                    if let [group, plugin, leaf] = entry.path.as_slice()
+                        && group == "plugins"
+                        && leaf == "enabled"
+                    {
+                        managed.insert(plugin.clone());
+                    }
+                }
+            }
+        }
+        Ok(cli::list(env)?
+            .into_iter()
+            .filter(|row| !managed.contains(&row.plugin_id))
+            .map(|row| NativePlugin {
+                key: row.plugin_id,
+                name: row.name,
+                marketplace: row.marketplace_name,
+            })
+            .collect())
+    }
+}
+
+fn verify_components(
+    env: &AgentEnv,
+    scope: &ScopeId,
+    package: &OwnedPackage,
+    expected: &super::Parts,
+    observed_hooks: &BTreeSet<super::PartId>,
+    skills: &mut Option<Vec<rpc::Skill>>,
+    findings: &mut Vec<String>,
+) -> Result<(), AdapterError> {
+    for hook in &expected.hooks {
+        if !observed_hooks.contains(hook) {
+            findings.push(format!(
+                "{}:{} is missing from Codex",
+                package.plugin_key, hook.id
+            ));
+        }
+    }
+    if !expected.skills.is_empty() {
+        if skills.is_none() {
+            *skills = Some(rpc::skills(env, scope)?);
+        }
+        let skills = skills.as_ref().expect("skill list was loaded");
+        for name in &expected.skills {
+            let suffix = Path::new("skills").join(name).join("SKILL.md");
+            if !skills.iter().any(|skill| {
+                skill.plugin_id.as_deref() == Some(&package.plugin_key)
+                    && skill.path.ends_with(&suffix)
+            }) {
+                findings.push(format!(
+                    "skill {name:?} from {} is missing from Codex",
+                    package.plugin_key
+                ));
+            }
+        }
+    }
+    for server in &expected.mcp {
+        let servers = rpc::mcp(env, scope, &server.id)?;
+        match servers.iter().find(|row| {
+            row.plugin_id.as_deref() == Some(&package.plugin_key) && row.name == server.id
+        }) {
+            Some(row) if row.tools_error.is_none() => {}
+            Some(_) => findings.push(format!(
+                "MCP server {:?} from {} could not list tools",
+                server.id, package.plugin_key
+            )),
+            None => findings.push(format!(
+                "MCP server {:?} from {} is missing from Codex",
+                server.id, package.plugin_key
+            )),
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn marketplace(env: &AgentEnv, scope: &ScopeId, generation: u64) -> PathBuf {
+    state::marketplace_dir(&env.state_dir, Agent::Codex, scope, generation)
+}
+
+pub(super) fn stamps(
+    env: &AgentEnv,
+    scope: &ScopeId,
+    generation: u64,
+    external: &[super::marker::ExternalEntry],
+) -> Result<Vec<FileStamp>, AdapterError> {
+    let mut files = BTreeSet::from([marketplace(env, scope, generation).join(MANIFEST)]);
+    files.extend(external.iter().map(|entry| entry.file.clone()));
+    files
+        .into_iter()
+        .map(|file| FileStamp::read(&file).map_err(|error| AdapterError::io(&file, error)))
+        .collect()
+}
+
+#[cfg(test)]
+mod trust_tests;

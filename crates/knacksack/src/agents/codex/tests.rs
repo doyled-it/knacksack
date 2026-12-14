@@ -1,0 +1,410 @@
+use std::{
+    fs,
+    path::Path,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+};
+
+use crate::agents::{
+    Adapter, AdapterError, AdapterWarning, Agent, AgentEnv, Current, Desired, DesiredPackage,
+    Detection, PackageKind, ScopeId, Step,
+    env::{CommandOutput, FakeRunner, RunError},
+    parts,
+};
+use crate::checksum::{Domain, checksum, entries_from_dir};
+use crate::source::SourceId;
+
+use super::CodexAdapter;
+
+pub(super) fn package(base: &Path, name: &str) -> DesiredPackage {
+    let tree = base.join(name);
+    fs::create_dir_all(tree.join("skills/skill")).unwrap();
+    fs::write(
+        tree.join("skills/skill/SKILL.md"),
+        "---\nname: skill\ndescription: A sample skill.\n---\nSample.\n",
+    )
+    .unwrap();
+    DesiredPackage {
+        name: name.into(),
+        version: Some("1.0.0".parse().unwrap()),
+        source: SourceId::path(name).unwrap(),
+        checksum: checksum(Domain::Tree, &entries_from_dir(&tree).unwrap()).unwrap(),
+        parts: parts::parse(&tree).unwrap(),
+        tree,
+        without: vec![],
+        kind: PackageKind::Plugin,
+        approvals: vec![],
+    }
+}
+
+fn success() -> CommandOutput {
+    CommandOutput {
+        status: 0,
+        stdout: String::new(),
+        stderr: String::new(),
+    }
+}
+
+fn fixture() -> (
+    tempfile::TempDir,
+    AgentEnv,
+    Arc<FakeRunner>,
+    Arc<AtomicBool>,
+) {
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path().canonicalize().unwrap();
+    let config_dir = home.join(".codex");
+    fs::create_dir_all(&config_dir).unwrap();
+    let config = config_dir.join("config.toml");
+    let interrupt = Arc::new(AtomicBool::new(false));
+    let fail = interrupt.clone();
+    let runner = Arc::new(FakeRunner::with_handler(move |spec| {
+        let mut doc = fs::read_to_string(&config)
+            .unwrap_or_default()
+            .parse::<toml_edit::DocumentMut>()
+            .unwrap();
+        let args: Vec<_> = spec.args.iter().map(String::as_str).collect();
+        match args.as_slice() {
+            ["plugin", "marketplace", "add", path] => {
+                if fail.swap(false, Ordering::SeqCst) {
+                    return Err(RunError::TimedOut { secs: 30 });
+                }
+                let manifest: serde_json::Value = serde_json::from_slice(
+                    &fs::read(Path::new(path).join(super::MANIFEST)).unwrap(),
+                )
+                .unwrap();
+                let name = manifest["name"].as_str().unwrap();
+                doc["marketplaces"][name]["source"] = toml_edit::value(*path);
+                doc["marketplaces"][name]["source_type"] = toml_edit::value("local");
+            }
+            ["plugin", "marketplace", "remove", name] => {
+                doc["marketplaces"]
+                    .as_table_like_mut()
+                    .unwrap()
+                    .remove(name);
+                if doc["marketplaces"].as_table_like().unwrap().is_empty() {
+                    doc.remove("marketplaces");
+                }
+            }
+            ["plugin", "add", key, "--json"] => {
+                if key.starts_with("unavailable@") {
+                    return Err(RunError::TimedOut { secs: 30 });
+                }
+                doc["plugins"][key]["enabled"] = toml_edit::value(true);
+            }
+            ["plugin", "remove", key, "--json"] => {
+                if let Some(table) = doc
+                    .get_mut("plugins")
+                    .and_then(toml_edit::Item::as_table_like_mut)
+                {
+                    table.remove(key);
+                    if table.is_empty() {
+                        doc.remove("plugins");
+                    }
+                }
+            }
+            unexpected => panic!("unexpected command: {unexpected:?}"),
+        }
+        fs::write(&config, doc.to_string()).unwrap();
+        Ok(success())
+    }));
+    let env = AgentEnv::new(home.clone(), home.join("state"), runner.clone());
+    (temp, env, runner, interrupt)
+}
+
+fn plan(env: &AgentEnv, scope: &ScopeId, desired: &Desired) -> crate::agents::Plan {
+    CodexAdapter
+        .plan(
+            scope,
+            desired,
+            &CodexAdapter.owned(env, scope).unwrap(),
+            &Detection::classify(Agent::Codex, "codex-cli 0.170.0"),
+        )
+        .unwrap()
+}
+
+#[test]
+fn applies_golden_marketplace_and_project_settings_then_skips_a_noop() {
+    let (_temp, env, runner, _) = fixture();
+    let project = env.home.join("project");
+    fs::create_dir_all(project.join(".codex")).unwrap();
+    let scope = ScopeId::project(&project).unwrap();
+    let key = scope.plugin_key("sample").unwrap();
+    let user = env.codex_dir().join("config.toml");
+    let project_config = project.join(".codex/config.toml");
+    let original = "# preserve this\nmodel = 'model'\n";
+    fs::write(&user, original).unwrap();
+    fs::write(&project_config, original).unwrap();
+    let desired = Desired::new(vec![package(&env.home, "sample")]).unwrap();
+    let initial = plan(&env, &scope, &desired);
+    assert!(initial.steps.contains(&Step::InstallPlugin {
+        plugin: key.clone()
+    }));
+    assert!(runner.calls().is_empty());
+    let applied = CodexAdapter
+        .apply(&env, &scope, &desired, &initial)
+        .unwrap();
+    assert!(applied.outcomes[0].result.is_ok());
+    assert!(applied.warnings.contains(&AdapterWarning::NeedsRestart));
+    assert!(
+        applied
+            .warnings
+            .contains(&AdapterWarning::ProjectNotTrusted {
+                project: project.clone()
+            })
+    );
+    assert_eq!(
+        fs::read_to_string(&project_config).unwrap(),
+        format!("{original}\n[plugins.\"{key}\"]\nenabled = true\n")
+    );
+    let owner = CodexAdapter.owned(&env, &scope).unwrap().unwrap();
+    let root = crate::agents::state::marketplace_dir(
+        &env.state_dir,
+        Agent::Codex,
+        &scope,
+        owner.generation,
+    );
+    assert_eq!(
+        fs::read_to_string(root.join(super::MANIFEST)).unwrap(),
+        concat!(
+            "{\n  \"name\": \"MARKET\",\n  \"plugins\": [\n    {\n",
+            "      \"name\": \"sample\",\n      \"source\": {\n",
+            "        \"source\": \"local\",\n        \"path\": \"./plugins/sample\"\n      },\n",
+            "      \"policy\": {\n        \"installation\": \"AVAILABLE\",\n",
+            "        \"authentication\": \"ON_INSTALL\"\n      },\n",
+            "      \"category\": \"Productivity\"\n    }\n  ]\n}\n",
+        )
+        .replace("MARKET", &scope.marketplace_name())
+    );
+    assert_eq!(
+        fs::read_to_string(root.join("plugins/sample/.codex-plugin/plugin.json")).unwrap(),
+        "{\n  \"name\": \"sample\",\n  \"version\": \"1.0.0\",\n  \"skills\": \"./skills/\"\n}\n"
+    );
+    let call_count = runner.calls().len();
+    assert_eq!(
+        CodexAdapter.current(&env, &scope, &desired).unwrap(),
+        Current::Yes
+    );
+    let no_op = plan(&env, &scope, &desired);
+    assert!(no_op.is_empty());
+    assert!(
+        !CodexAdapter
+            .apply(&env, &scope, &desired, &no_op)
+            .unwrap()
+            .needs_restart
+    );
+    assert_eq!(runner.calls().len(), call_count);
+    let empty = Desired::new(vec![]).unwrap();
+    CodexAdapter
+        .apply(&env, &scope, &empty, &plan(&env, &scope, &empty))
+        .unwrap();
+    assert_eq!(fs::read_to_string(project_config).unwrap(), original);
+    assert_eq!(fs::read_to_string(user).unwrap(), original);
+}
+
+#[test]
+fn resumes_after_marketplace_removal_before_registration() {
+    let (_temp, env, runner, interrupt) = fixture();
+    let scope = ScopeId::global();
+    let desired = Desired::new(vec![package(&env.home, "sample")]).unwrap();
+    CodexAdapter
+        .apply(&env, &scope, &desired, &plan(&env, &scope, &desired))
+        .unwrap();
+    let mut updated = desired.clone();
+    let tree = &updated.packages[0].tree;
+    fs::write(tree.join("extra.md"), "changed").unwrap();
+    updated.packages[0].checksum =
+        checksum(Domain::Tree, &entries_from_dir(tree).unwrap()).unwrap();
+    interrupt.store(true, Ordering::SeqCst);
+    assert!(
+        CodexAdapter
+            .apply(&env, &scope, &updated, &plan(&env, &scope, &updated))
+            .is_err()
+    );
+    assert!(
+        CodexAdapter
+            .owned(&env, &scope)
+            .unwrap()
+            .unwrap()
+            .pending
+            .is_some()
+    );
+    CodexAdapter
+        .apply(&env, &scope, &updated, &plan(&env, &scope, &updated))
+        .unwrap();
+    assert_eq!(
+        CodexAdapter.current(&env, &scope, &updated).unwrap(),
+        Current::Yes
+    );
+    assert_eq!(
+        runner
+            .calls()
+            .iter()
+            .filter(|call| call.args == ["plugin", "marketplace", "remove", "ks-global"])
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn refuses_foreign_plugin_entries_and_malformed_config_before_calling_cli() {
+    let (_temp, env, runner, _) = fixture();
+    let scope = ScopeId::global();
+    let desired = Desired::new(vec![package(&env.home, "sample")]).unwrap();
+    let plan = plan(&env, &scope, &desired);
+    let file = env.codex_dir().join("config.toml");
+    for (text, foreign) in [
+        ("[plugins.\"sample@ks-global\"]\nenabled = true\n", true),
+        ("broken = [", false),
+    ] {
+        fs::write(&file, text).unwrap();
+        let result = CodexAdapter.apply(&env, &scope, &desired, &plan);
+        assert!(if foreign {
+            matches!(result, Err(AdapterError::Foreign { .. }))
+        } else {
+            matches!(result, Err(AdapterError::Unparsable { .. }))
+        });
+        assert_eq!(fs::read_to_string(&file).unwrap(), text);
+        assert!(runner.calls().is_empty());
+    }
+}
+
+#[test]
+fn a_failed_plugin_add_preserves_other_package_results_and_recovery() {
+    let (_temp, env, _, _) = fixture();
+    let scope = ScopeId::global();
+    let desired = Desired::new(vec![
+        package(&env.home, "unavailable"),
+        package(&env.home, "working"),
+    ])
+    .unwrap();
+    let applied = CodexAdapter
+        .apply(&env, &scope, &desired, &plan(&env, &scope, &desired))
+        .unwrap();
+    assert_eq!(applied.outcomes.len(), 2);
+    assert_eq!(applied.outcomes[0].package, "unavailable");
+    assert!(applied.outcomes[0].result.is_err());
+    assert_eq!(applied.outcomes[1].package, "working");
+    assert!(applied.outcomes[1].result.is_ok());
+    assert!(
+        CodexAdapter
+            .owned(&env, &scope)
+            .unwrap()
+            .unwrap()
+            .pending
+            .is_some()
+    );
+    let installed = fs::read_to_string(env.codex_dir().join("config.toml")).unwrap();
+    assert!(installed.contains("working@ks-global"));
+    assert!(!installed.contains("unavailable@ks-global"));
+}
+
+#[test]
+fn project_refresh_disables_the_user_entry_again_after_reinstall() {
+    let (_temp, env, runner, _) = fixture();
+    let project = env.home.join("project");
+    fs::create_dir_all(&project).unwrap();
+    let scope = ScopeId::project(&project).unwrap();
+    let key = scope.plugin_key("sample").unwrap();
+    let mut desired = Desired::new(vec![package(&env.home, "sample")]).unwrap();
+    let user_file = env.codex_dir().join("config.toml");
+    let mut user = toml_edit::DocumentMut::new();
+    user["projects"][project.to_str().unwrap()]["trust_level"] = toml_edit::value("trusted");
+    fs::write(&user_file, user.to_string()).unwrap();
+    let installed = CodexAdapter
+        .apply(&env, &scope, &desired, &plan(&env, &scope, &desired))
+        .unwrap();
+    assert!(
+        !installed
+            .warnings
+            .iter()
+            .any(|warning| matches!(warning, AdapterWarning::ProjectNotTrusted { .. }))
+    );
+    let package = &mut desired.packages[0];
+    fs::write(package.tree.join("notes.md"), "updated").unwrap();
+    package.checksum = checksum(Domain::Tree, &entries_from_dir(&package.tree).unwrap()).unwrap();
+    CodexAdapter
+        .apply(&env, &scope, &desired, &plan(&env, &scope, &desired))
+        .unwrap();
+    let user = fs::read_to_string(&user_file)
+        .unwrap()
+        .parse::<toml_edit::DocumentMut>()
+        .unwrap();
+    assert_eq!(user["plugins"][&key]["enabled"].as_bool(), Some(false));
+    assert_eq!(
+        runner
+            .calls()
+            .iter()
+            .filter(|call| call.args == ["plugin", "add", &key, "--json"])
+            .count(),
+        2
+    );
+}
+
+#[test]
+fn generated_mcp_uses_plugin_cwd_and_translates_mcp_args() {
+    let (_temp, env, _, _) = fixture();
+    let mut pkg = package(&env.home, "sample");
+    fs::write(pkg.tree.join(".mcp.json"), r#"{"mcpServers":{"demo":{"command":"python3","args":["${CLAUDE_PLUGIN_ROOT}/bin/demo.py"]}}}"#).unwrap();
+    pkg.parts = parts::parse(&pkg.tree).unwrap();
+    pkg.checksum = checksum(Domain::Tree, &entries_from_dir(&pkg.tree).unwrap()).unwrap();
+    let dest = env.home.join("built");
+    super::generated::build(&pkg, &dest).unwrap();
+    assert_eq!(
+        fs::read_to_string(dest.join(".codex-mcp.json")).unwrap(),
+        "{\n  \"mcpServers\": {\n    \"demo\": {\n      \"command\": \"python3\",\n      \"args\": [\n        \"./bin/demo.py\"\n      ],\n      \"cwd\": \".\"\n    }\n  }\n}\n"
+    );
+}
+
+#[test]
+fn claude_inline_hooks_keep_the_approval_id_in_the_codex_copy() {
+    let (_temp, env, _, _) = fixture();
+    let mut package = package(&env.home, "sample");
+    let manifest = package.tree.join(".claude-plugin/plugin.json");
+    fs::create_dir_all(manifest.parent().unwrap()).unwrap();
+    fs::write(&manifest, serde_json::json!({
+        "name": "sample",
+        "hooks": {"hooks": {"SessionStart": [{"hooks": [{"type":"command", "command":"printf hi"}]}]}}
+    }).to_string()).unwrap();
+    package.parts = parts::parse(&package.tree).unwrap();
+    package.checksum = checksum(Domain::Tree, &entries_from_dir(&package.tree).unwrap()).unwrap();
+    let dest = env.home.join("built");
+    super::generated::build(&package, &dest).unwrap();
+    let codex: serde_json::Value =
+        serde_json::from_slice(&fs::read(dest.join(".codex-plugin/plugin.json")).unwrap()).unwrap();
+    assert_eq!(codex["hooks"], "./.claude-plugin/plugin.json");
+    let actual = parts::hook_commands(&dest).unwrap();
+    assert_eq!(
+        actual,
+        [(package.parts.hooks[0].clone(), "printf hi".into())]
+    );
+    let hooks: serde_json::Value =
+        serde_json::from_slice(&fs::read(dest.join(".claude-plugin/plugin.json")).unwrap())
+            .unwrap();
+    assert_eq!(hooks.as_object().unwrap().len(), 1);
+    assert!(hooks["hooks"]["SessionStart"].is_array());
+}
+
+#[test]
+fn inspection_reports_unrecorded_entries_without_starting_codex() {
+    let (_temp, env, runner, _) = fixture();
+    let scope = ScopeId::global();
+    let desired = Desired::new(vec![package(&env.home, "sample")]).unwrap();
+    CodexAdapter
+        .apply(&env, &scope, &desired, &plan(&env, &scope, &desired))
+        .unwrap();
+    let calls = runner.calls().len();
+    let path = env.codex_dir().join("config.toml");
+    let mut config = fs::read_to_string(&path)
+        .unwrap()
+        .parse::<toml_edit::DocumentMut>()
+        .unwrap();
+    config["plugins"]["manually-added@ks-global"]["enabled"] = toml_edit::value(true);
+    fs::write(path, config.to_string()).unwrap();
+    let inspection = CodexAdapter.inspect(&env, &scope).unwrap();
+    assert!(inspection.drift.is_empty());
+    assert_eq!(inspection.orphans, ["manually-added@ks-global"]);
+    assert_eq!(calls, runner.calls().len());
+}
