@@ -315,12 +315,9 @@ fn detection_and_inventory_use_bounded_commands_and_file_state_is_authoritative(
     };
     f.runner
         .push("claude", &["--version"], reply("2.1.347 (Claude Code)\n"));
-    assert!(
-        adapter
-            .detect(&f.env)
-            .unwrap()
-            .version_warning(Agent::Claude)
-            .is_some()
+    assert_eq!(
+        adapter.detect(&f.env).unwrap().support,
+        crate::agents::VersionSupport::Tested
     );
     f.runner
         .push("claude", &["plugin", "list", "--json"], reply(NATIVE_LIST));

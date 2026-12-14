@@ -191,11 +191,11 @@ impl Detection {
             token.trim_end_matches('.').parse::<Version>().ok()
         });
         let tested = match agent {
-            Agent::Claude => Version::new(2, 1, 345),
-            Agent::Codex => Version::new(0, 170, 0),
+            Agent::Claude => &[Version::new(2, 1, 345), Version::new(2, 1, 347)][..],
+            Agent::Codex => &[Version::new(0, 170, 0)][..],
         };
         let support = match &version {
-            Some(version) if *version == tested => VersionSupport::Tested,
+            Some(version) if tested.contains(version) => VersionSupport::Tested,
             Some(_) => VersionSupport::Untested,
             None => VersionSupport::Unknown,
         };
@@ -904,6 +904,12 @@ mod tests {
                 Agent::Claude,
                 "Claude Code v2.1.345 (build)",
                 Some("2.1.345"),
+                VersionSupport::Tested,
+            ),
+            (
+                Agent::Claude,
+                "2.1.347 (Claude Code)",
+                Some("2.1.347"),
                 VersionSupport::Tested,
             ),
             (
