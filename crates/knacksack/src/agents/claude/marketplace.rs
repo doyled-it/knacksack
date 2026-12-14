@@ -9,7 +9,7 @@ use crate::agents::{
     marker::{KS_VERSION, OwnedPackage},
     state,
 };
-use crate::checksum::{Checksum, Domain, checksum, entries_from_dir};
+use crate::checksum::{Checksum, Domain, Entry, EntryKind, checksum, entries_from_dir};
 use knacksack_index::executable::executable_parts_digest;
 
 use super::files;
@@ -62,49 +62,47 @@ impl Stage {
                 finish: &validate_manifest,
             };
             let dest = self.0.join("plugins").join(&package.name);
-            let checked = entries_from_dir(&package.tree)
-                .map_err(|source| BuildError::Io {
-                    path: package.tree.clone(),
-                    source,
-                })
-                .and_then(|entries| checksum(Domain::Tree, &entries).map_err(BuildError::Checksum));
-            let staged = match checked {
-                Ok(actual) if actual != package.checksum => {
-                    return Err(AdapterError::Conflict {
-                        message: format!(
-                            "store tree for {:?} changed after resolution",
-                            package.name
-                        ),
-                    });
-                }
-                Ok(_) => build::build_plugin(&spec, &dest),
-                Err(error) => Err(error),
-            };
-            let result = match staged {
-                Ok(built) => {
-                    package.check_built_parts(&built.parts)?;
-                    if !built.parts.hooks.is_empty() || !built.parts.mcp.is_empty() {
-                        let entries = entries_from_dir(&dest)
-                            .map_err(|error| AdapterError::io(&dest, error))?;
+            let source = entries_from_dir(&package.tree).map_err(|source| BuildError::Io {
+                path: package.tree.clone(),
+                source,
+            });
+            let staged = match source {
+                Ok(entries) => {
+                    verify_store_checksum(&package.tree, &package.checksum, &entries)?;
+                    let has_executable_parts =
+                        !package.parts.hooks.is_empty() || !package.parts.mcp.is_empty();
+                    if has_executable_parts {
                         let digest = executable_parts_digest(&entries)
-                            .map_err(|error| AdapterError::io(&dest, error))?;
+                            .map_err(|error| AdapterError::io(&package.tree, error))?;
                         if package.approvals.iter().any(|approval| {
-                            built
+                            package
                                 .parts
                                 .hooks
                                 .iter()
-                                .chain(&built.parts.mcp)
+                                .chain(&package.parts.mcp)
                                 .any(|part| part.kind == approval.kind && part.id == approval.id)
                                 && approval.digest != digest
                         }) {
                             return Err(AdapterError::Conflict {
                                 message: format!(
-                                    "staged executable content for {:?} differs from its approval",
+                                    "source executable content for {:?} differs from its approval",
                                     package.name
                                 ),
                             });
                         }
                     }
+                    let staged = build::build_plugin(&spec, &dest);
+                    verify_store_after_copy(&package.tree, &package.checksum)?;
+                    if has_executable_parts && staged.is_ok() {
+                        verify_staged_files(&spec, entries, &dest)?;
+                    }
+                    staged
+                }
+                Err(error) => Err(error),
+            };
+            let result = match staged {
+                Ok(built) => {
+                    package.check_built_parts(&built.parts)?;
                     let mut record = OwnedPackage::from_desired(scope, package, KS_VERSION)?;
                     record.generated_checksum = Some(built.generated_checksum);
                     packages.push(record);
@@ -169,6 +167,81 @@ impl Drop for Stage {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.0);
     }
+}
+
+fn verify_store_checksum(
+    path: &Path,
+    expected: &Checksum,
+    entries: &[Entry],
+) -> Result<(), AdapterError> {
+    let actual = checksum(Domain::Tree, entries).map_err(|error| AdapterError::io(path, error))?;
+    if &actual != expected {
+        return Err(AdapterError::Conflict {
+            message: format!("store tree at {} changed after resolution", path.display()),
+        });
+    }
+    Ok(())
+}
+
+fn verify_store_after_copy(path: &Path, expected: &Checksum) -> Result<(), AdapterError> {
+    let entries = entries_from_dir(path).map_err(|error| AdapterError::Conflict {
+        message: format!(
+            "store tree at {} could not be re-read after copying ({error})",
+            path.display()
+        ),
+    })?;
+    verify_store_checksum(path, expected, &entries)
+}
+
+fn verify_staged_files(
+    spec: &BuildSpec<'_>,
+    mut expected: Vec<Entry>,
+    dest: &Path,
+) -> Result<(), AdapterError> {
+    let exclusions = build::exclusions(spec.tree, spec.without)
+        .map_err(|error| AdapterError::io(spec.tree, error))?;
+    expected.retain(|entry| {
+        !exclusions
+            .removed
+            .iter()
+            .any(|path| Path::new(&entry.path).starts_with(path))
+    });
+    for entry in &mut expected {
+        if let Some(json) = exclusions.json.get(Path::new(&entry.path)) {
+            entry.bytes = build::json_bytes(Path::new(&entry.path), json)
+                .map_err(|error| AdapterError::io(dest, error))?;
+        }
+        if spec.kind == crate::agents::PackageKind::BareSkill {
+            entry.path = format!("skills/{}/{}", spec.name, entry.path);
+        }
+    }
+    let mut actual = entries_from_dir(dest).map_err(|error| AdapterError::io(dest, error))?;
+    let manifest = crate::agents::parts::MANIFESTS[0];
+    if !expected.iter().any(|entry| entry.path == manifest) {
+        // A generated manifest contributes no executable configuration.
+        actual.retain(|entry| {
+            !(entry.path == manifest
+                && entry.kind == EntryKind::File
+                && serde_json::from_slice::<serde_json::Value>(&entry.bytes).is_ok_and(|value| {
+                    value.as_object().is_some_and(|object| {
+                        object
+                            .keys()
+                            .all(|key| matches!(key.as_str(), "name" | "version" | "description"))
+                    })
+                }))
+        });
+    }
+    expected.sort_unstable_by(|left, right| left.path.cmp(&right.path));
+    actual.sort_unstable_by(|left, right| left.path.cmp(&right.path));
+    if actual != expected {
+        return Err(AdapterError::Conflict {
+            message: format!(
+                "staged files for {:?} differ from the approved source after exclusions",
+                spec.name
+            ),
+        });
+    }
+    Ok(())
 }
 
 fn validate_manifest(ctx: FinishCtx<'_>) -> Result<(), BuildError> {
@@ -297,4 +370,26 @@ fn remove_directory(path: &Path) -> Result<(), AdapterError> {
         return Err(AdapterError::io(path, "expected a marketplace directory"));
     }
     fs::remove_dir_all(path).map_err(|error| AdapterError::io(path, error))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn post_copy_source_check_detects_a_changed_tree() {
+        let tree = tempfile::tempdir().unwrap();
+        let file = tree.path().join("SKILL.md");
+        fs::write(&file, "before copy").unwrap();
+        let expected = checksum(Domain::Tree, &entries_from_dir(tree.path()).unwrap()).unwrap();
+        let staged = tempfile::tempdir().unwrap();
+        let copied = staged.path().join("SKILL.md");
+        fs::copy(&file, &copied).unwrap();
+        fs::write(&file, "after copy").unwrap();
+        assert!(matches!(
+            verify_store_after_copy(tree.path(), &expected),
+            Err(AdapterError::Conflict { .. })
+        ));
+        assert_eq!(fs::read_to_string(copied).unwrap(), "before copy");
+    }
 }
