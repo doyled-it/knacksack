@@ -51,6 +51,7 @@ pub struct Verified {
 
 pub enum ClientError {
     Unconfigured(Diagnostic),
+    Unreachable(String),
     Invalid(String),
     DigestMismatch(String),
 }
@@ -65,7 +66,9 @@ impl fmt::Display for ClientError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Unconfigured(diagnostic) => f.write_str(&diagnostic.headline),
-            Self::Invalid(message) | Self::DigestMismatch(message) => f.write_str(message),
+            Self::Unreachable(message) | Self::Invalid(message) | Self::DigestMismatch(message) => {
+                f.write_str(message)
+            }
         }
     }
 }
@@ -82,6 +85,11 @@ impl From<ClientError> for Diagnostic {
     fn from(error: ClientError) -> Self {
         match error {
             ClientError::Unconfigured(diagnostic) => diagnostic,
+            ClientError::Unreachable(message) => {
+                Diagnostic::new("could not reach the registry", ExitCode::Failure)
+                    .cause(message)
+                    .help(crate::resolve::registry::UNREACHABLE_HELP)
+            }
             error => Diagnostic::new("could not read the registry", ExitCode::Failure)
                 .cause(error.to_string()),
         }
@@ -338,6 +346,11 @@ impl<T: Transport> RegistryClient<T> {
             snapshot.check_file(path, bytes)?;
             Ok(parse(verify::text(bytes)?)?)
         })
+        .map_err(|error| match error {
+            // Name the file, because the parser only knows the line.
+            ClientError::Invalid(message) => ClientError::invalid(format!("{path}: {message}")),
+            other => other,
+        })
     }
 
     fn read_verified<R>(
@@ -390,7 +403,7 @@ impl<T: Transport> RegistryClient<T> {
         }
         let limit = req.max_bytes;
         let response = self.transport.get(req).map_err(|error| {
-            ClientError::invalid(format!("could not fetch registry file {path}: {error}"))
+            ClientError::Unreachable(format!("could not fetch registry file {path}: {error}"))
         })?;
         if let Response::Body { status, bytes, .. } = &response {
             if *status != 200 {
@@ -412,6 +425,7 @@ impl<T: Transport> RegistryProvider for RegistryClient<T> {
     fn package(&self, key: &PackageKey) -> Result<Option<PackageFile>, RegistryProviderError> {
         self.package_file(key).map_err(|error| match error {
             ClientError::Unconfigured(_) => RegistryProviderError::NoRegistry(key.clone()),
+            ClientError::Unreachable(message) => RegistryProviderError::Unreachable(message),
             error => RegistryProviderError::Unavailable(error.to_string()),
         })
     }
@@ -427,9 +441,10 @@ impl<T: Transport> RegistryProvider for RegistryClient<T> {
                 cooling_days: self.cooling_days()?,
             })
         };
-        read()
-            .map(Some)
-            .map_err(|error| RegistryProviderError::Unavailable(error.to_string()))
+        read().map(Some).map_err(|error| match error {
+            ClientError::Unreachable(message) => RegistryProviderError::Unreachable(message),
+            error => RegistryProviderError::Unavailable(error.to_string()),
+        })
     }
 }
 

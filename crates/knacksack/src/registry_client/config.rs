@@ -246,9 +246,7 @@ impl RegistryConfig {
         if self.host == "registry.invalid" || self.roots.is_empty() {
             return Err(
                 Diagnostic::new("no registry is configured", ExitCode::Failure)
-                    .cause(
-                        "the built-in default is a placeholder until the registry service exists",
-                    )
+                    .cause("registry.toml sets no URL or root keys")
                     .help(format!(
                         "set url and root_keys (key_id and public) in {}",
                         self.path.display()

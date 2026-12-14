@@ -24,10 +24,16 @@ pub struct ShortName {
     pub cooling_days: u32,
 }
 
+/// Shared with the registry commands so every read failure gives the same advice.
+pub(crate) const UNREACHABLE_HELP: &str =
+    "check the registry URL in registry.toml, your network and proxy settings, then retry";
+
 #[derive(Debug)]
 pub enum RegistryProviderError {
     NoRegistry(PackageKey),
     Configuration(Diagnostic),
+    /// The registry could not be reached over the network.
+    Unreachable(String),
     Unavailable(String),
 }
 
@@ -36,7 +42,7 @@ impl fmt::Display for RegistryProviderError {
         match self {
             Self::NoRegistry(_) => f.write_str("no registry configured"),
             Self::Configuration(diagnostic) => f.write_str(&diagnostic.headline),
-            Self::Unavailable(message) => f.write_str(message),
+            Self::Unreachable(message) | Self::Unavailable(message) => f.write_str(message),
         }
     }
 }
@@ -51,6 +57,11 @@ impl From<RegistryProviderError> for Diagnostic {
                 .cause(format!("cannot look up {key}"))
                 .help("add `git =` or `marketplace =` to the dependency"),
             RegistryProviderError::Configuration(diagnostic) => diagnostic,
+            RegistryProviderError::Unreachable(message) => {
+                Diagnostic::new("could not reach the registry", ExitCode::Failure)
+                    .cause(message)
+                    .help(UNREACHABLE_HELP)
+            }
             RegistryProviderError::Unavailable(_) => diagnostic,
         }
     }

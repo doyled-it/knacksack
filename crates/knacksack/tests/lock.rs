@@ -379,7 +379,9 @@ fn configured_registry_is_used_only_when_the_lock_needs_resolution() {
         .command()
         .assert()
         .code(1)
-        .stderr(contains("could not fetch registry file v1/keys.json"));
+        .stderr(contains("error: could not reach the registry"))
+        .stderr(contains("could not fetch registry file v1/keys.json"))
+        .stderr(contains("help: check the registry URL in registry.toml"));
     // Serial floors live in the scratch state folder, on every platform.
     assert!(project.root.join("state").join("registry").is_dir());
     let locked = concat!(

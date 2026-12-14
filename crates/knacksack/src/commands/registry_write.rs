@@ -13,7 +13,13 @@ pub(super) fn publish(globals: &Globals, tag: Option<&str>, dry_run: bool) -> Ex
     let result = (|| {
         let request = publish::prepare(tag)?;
         if dry_run {
-            let status = Status::new("Would publish");
+            let field = |name: &str| request[name].as_str().unwrap_or_default();
+            let status = Status::new("Would publish").summary(format!(
+                "{} {} at commit {}",
+                field("repo"),
+                field("tag"),
+                field("commit").get(..7).unwrap_or_default()
+            ));
             if !globals.json {
                 let _ = writeln!(io::stdout().lock(), "{request}");
             }

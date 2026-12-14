@@ -83,13 +83,14 @@ pub fn explain_with(error: &SolveError, verbose: bool) -> Diagnostic {
         }
         SolveError::LockedMalware { source, version } => Diagnostic::new(
             format!(
-                "your lock contains malware: {} {version}",
+                "locked version {version} of {} is flagged as malware",
                 short_source(source)
             ),
             ExitCode::Failure,
         )
-        .help("`ks update <name>` requires a clean version")
-        .help("remove the dependency or pin another source"),
+        .cause("the registry yanked this version as malware")
+        .help("run `ks update <name>` once the owner publishes a clean version")
+        .help("or remove the dependency, or pin another source"),
         SolveError::RetryableCandidate(skip) => Diagnostic::new(
             format!(
                 "could not read {} {}",

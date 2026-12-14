@@ -669,3 +669,21 @@ fn range_text_fills_only_the_known_prerelease_hole() {
         "every version except `2.0.0`",
     );
 }
+
+#[test]
+fn a_locked_malware_version_says_why_and_how_to_move_on() {
+    let source = src("https://github.com/team/repo");
+    let diagnostic = explain(&SolveError::LockedMalware {
+        source: source.id,
+        version: "1.0.0".parse().unwrap(),
+    });
+    assert_eq!(
+        diagnostic.headline,
+        "locked version 1.0.0 of example.org/https:/github.com/team/repo is flagged as malware"
+    );
+    assert_eq!(
+        diagnostic.causes,
+        ["the registry yanked this version as malware"]
+    );
+    assert_eq!(diagnostic.help.len(), 2);
+}
