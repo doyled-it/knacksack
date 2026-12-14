@@ -1,6 +1,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use knacksack::manifest::{self, Agent, Dependency, Manifest, Powers};
+use knacksack::{
+    agents::parts,
+    manifest::{self, Agent, Dependency, Manifest, Powers},
+};
 use knacksack_index::{
     ApprovalKind,
     checksum::{Domain, Entry, EntryKind, checksum},
@@ -20,7 +23,7 @@ use crate::{
     names::check_new_name,
     scan::{ScanFile, scan},
     tarball::read_tarball,
-    text::{check_description, check_text},
+    text::{check_description, check_entry_text, check_text},
     traits::{CompareStatus, GitHub, ServiceError, Status},
 };
 
@@ -305,15 +308,20 @@ fn finish_loaded(
     let tree_checksum = checksum(Domain::Tree, &entries)
         .map_err(|error| invalid("invalid_tree", error.to_string()))?;
     let (executables, mut flags) = check(&entries, &manifest)?;
-    flags.extend(undeclared_flags(&entries, &manifest));
+    flags.sort_unstable();
+    flags.dedup();
+    // Scan flags are one per hit and can be many, so cut those and keep the flags
+    // that say a hook or server was not declared.
+    let undeclared = undeclared_flags(&entries, &manifest);
+    if flags.len() + undeclared.len() > MAX_FLAGS {
+        flags.truncate(MAX_FLAGS - 1 - undeclared.len());
+        flags.push("truncated".into());
+    }
+    flags.extend(undeclared);
     flags.sort_unstable();
     flags.dedup();
     for flag in &flags {
         check_text(flag, "registry flag")?;
-    }
-    if flags.len() > MAX_FLAGS {
-        flags.truncate(MAX_FLAGS - 1);
-        flags.push("truncated".into());
     }
     let hold = executable_changes(state.existing, &executables);
     let agents = [Agent::Claude, Agent::Codex]
@@ -468,7 +476,7 @@ fn read_manifest(entries: &[Entry]) -> Result<Manifest, ServiceError> {
         ] {
             if let Some(table) = document.get(section).and_then(toml::Value::as_table) {
                 for id in table.keys() {
-                    check_text(id, field)?;
+                    check_entry_text(id, field)?;
                 }
             }
         }
@@ -534,50 +542,81 @@ fn check_declared_powers(record: &PublishRecord) -> Result<(), ServiceError> {
 
 /// Hook and MCP files an agent loads that the manifest declares no powers table for.
 /// The provisional executable selector only sees declared tables, so this keeps the
-/// gap visible as a flag.
+/// gap visible as a flag. A file counts only when the installer would load a hook or
+/// server from it, and the file names come from the installer's own constants.
 fn undeclared_flags(entries: &[Entry], manifest: &Manifest) -> Vec<String> {
-    const HOOK_FILES: [&str; 1] = ["hooks/hooks.json"];
-    const MCP_FILES: [&str; 2] = [".mcp.json", ".codex-mcp.json"];
-    const PLUGIN_FILES: [&str; 2] = [".claude-plugin/plugin.json", ".codex-plugin/plugin.json"];
-    let has = |path: &str| {
-        entries
+    use serde_json::Value;
+    let read = |path: &str| -> Option<Value> {
+        let entry = entries
             .iter()
-            .any(|entry| entry.path == path && entry.kind != EntryKind::Symlink)
+            .find(|entry| entry.path == path && entry.kind != EntryKind::Symlink)?;
+        let bytes = entry
+            .bytes
+            .strip_prefix(b"\xef\xbb\xbf")
+            .unwrap_or(&entry.bytes);
+        serde_json::from_slice(bytes).ok()
     };
-    let plugin_has = |path: &str, key: &str| {
-        entries
-            .iter()
-            .find(|entry| entry.path == path && entry.kind != EntryKind::Symlink)
-            .and_then(|entry| serde_json::from_slice::<serde_json::Value>(&entry.bytes).ok())
-            .is_some_and(|value| value.get(key).is_some())
+    let has_hooks = |events: &Value| {
+        events.as_object().is_some_and(|events| {
+            events.values().any(|groups| {
+                groups.as_array().is_some_and(|groups| {
+                    groups.iter().any(|group| {
+                        group
+                            .get("hooks")
+                            .and_then(Value::as_array)
+                            .is_some_and(|hooks| !hooks.is_empty())
+                    })
+                })
+            })
+        })
     };
-    let mut flags = Vec::new();
-    for (label, declared, files, key) in [
-        (
-            "hooks",
-            !manifest.hooks.is_empty(),
-            &HOOK_FILES[..],
-            "hooks",
-        ),
-        (
-            "mcp",
-            !manifest.mcp.is_empty(),
-            &MCP_FILES[..],
-            "mcpServers",
-        ),
-    ] {
-        if declared {
-            continue;
+    let has_servers = |servers: &Value| servers.as_object().is_some_and(|map| !map.is_empty());
+    // A string names another file, which the installer then requires, so it counts.
+    let hooks_in_plugin = |value: &Value| match value.get("hooks") {
+        Some(Value::String(_)) => true,
+        Some(inline) => has_hooks(inline.get("hooks").unwrap_or(inline)),
+        None => false,
+    };
+    let servers_in_plugin = |value: &Value| match value.get("mcpServers") {
+        Some(Value::String(_)) => true,
+        Some(inline) => has_servers(inline),
+        None => false,
+    };
+
+    let mut hooks: Vec<&str> = Vec::new();
+    let mut mcp: Vec<&str> = Vec::new();
+    if read(parts::DEFAULT_HOOKS)
+        .and_then(|file| file.get("hooks").map(has_hooks))
+        .unwrap_or(false)
+    {
+        hooks.push(parts::DEFAULT_HOOKS);
+    }
+    for path in parts::MCP_FILES {
+        let loads = read(path).is_some_and(|file| match file.get("mcpServers") {
+            Some(wrapped) => has_servers(wrapped),
+            None => has_servers(&file),
+        });
+        if loads {
+            mcp.push(path);
         }
-        let mut found: Vec<&str> = files.iter().copied().filter(|path| has(path)).collect();
-        found.extend(
-            PLUGIN_FILES
-                .iter()
-                .copied()
-                .filter(|path| plugin_has(path, key)),
-        );
+    }
+    for path in parts::MANIFESTS {
+        if let Some(file) = read(path) {
+            if hooks_in_plugin(&file) {
+                hooks.push(path);
+            }
+            if servers_in_plugin(&file) {
+                mcp.push(path);
+            }
+        }
+    }
+    let mut flags = Vec::new();
+    for (label, declared, mut found) in [
+        ("hooks", !manifest.hooks.is_empty(), hooks),
+        ("mcp", !manifest.mcp.is_empty(), mcp),
+    ] {
         found.sort_unstable();
-        if !found.is_empty() {
+        if !declared && !found.is_empty() {
             flags.push(format!("undeclared {label}: {}", found.join(", ")));
         }
     }

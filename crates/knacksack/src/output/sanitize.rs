@@ -3,7 +3,17 @@ use std::borrow::Cow;
 
 use super::diagnostic::Diagnostic;
 
-pub use knacksack_index::text::is_unsafe;
+pub use knacksack_index::text::{is_unsafe, is_unsafe_entry};
+
+/// Strip a declared power entry for display: the wider entry list, and backticks
+/// become apostrophes so an entry cannot close the span it is shown in.
+pub fn entry(input: &str) -> String {
+    input
+        .chars()
+        .filter(|&ch| !is_unsafe_entry(ch))
+        .map(|ch| if ch == '`' { '\'' } else { ch })
+        .collect()
+}
 
 pub fn text(input: &str) -> Cow<'_, str> {
     if !input.chars().any(is_unsafe) {

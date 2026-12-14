@@ -89,6 +89,9 @@ impl PowerTable {
                 ));
             }
             for entry in list {
+                if entry.is_empty() {
+                    return Err(format!("powers {field} has an empty entry"));
+                }
                 if entry.len() > MAX_POWER_ENTRY_BYTES {
                     return Err(format!(
                         "powers {field} has an entry longer than {MAX_POWER_ENTRY_BYTES} bytes"
@@ -170,6 +173,9 @@ mod tests {
         let mut duplicate = ok.clone();
         duplicate.net = strings(&["a", "a"]);
         assert!(duplicate.check_shape().unwrap_err().contains("duplicates"));
+        let mut empty = ok.clone();
+        empty.net = strings(&["", "a"]);
+        assert!(empty.check_shape().unwrap_err().contains("empty"));
         let mut long = ok.clone();
         long.exec = vec!["x".repeat(MAX_POWER_ENTRY_BYTES + 1)];
         assert!(long.check_shape().unwrap_err().contains("longer"));

@@ -10,7 +10,7 @@ use std::io::{self, Write};
 
 use knacksack_index::powers::PowerTable;
 
-use super::{sanitize::text, theme::Theme};
+use super::{sanitize::entry as clean, theme::Theme};
 
 /// Said once above every table. #18 (sandbox) changes this wording when enforcement
 /// exists, so keep it in this one place.
@@ -43,24 +43,40 @@ pub fn power_lines(table: &PowerTable) -> Vec<PowerLine> {
     let mut lines = Vec::new();
     for (index, (verb, entries, is_path)) in groups.into_iter().enumerate() {
         for entry in entries {
+            // Judge the text that is shown, so a hidden character cannot hide a grant.
+            let entry = clean(entry);
             lines.push(PowerLine {
                 verb,
-                broad: broad(entry, is_path, index == 2),
-                entry: text(entry).into_owned(),
+                broad: broad(&entry, is_path, index == 2),
+                entry,
             });
         }
     }
     lines
 }
 
-/// A grant that covers a whole home, disk, folder tree or host family.
+/// A grant that covers a whole home, disk, folder tree or host family. Paths are judged
+/// after dropping empty and `.` components, so `/./` and `~/.` count as `/` and `~`.
 fn broad(entry: &str, is_path: bool, is_net: bool) -> bool {
     if is_path {
-        let bytes = entry.as_bytes();
-        return matches!(entry, "~" | "~/" | "/" | "." | "./")
-            || matches!(bytes, [drive, b':'] | [drive, b':', b'/' | b'\\'] if drive.is_ascii_alphabetic());
+        let path = entry.replace('\\', "/");
+        let bytes = path.as_bytes();
+        let rest = if let Some(rest) = path.strip_prefix('~') {
+            rest
+        } else if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+            &path[2..]
+        } else {
+            path.as_str()
+        };
+        return rest
+            .split('/')
+            .all(|component| component.is_empty() || component == ".");
     }
-    is_net && (entry == "*" || entry.starts_with("*."))
+    if is_net {
+        let host = entry.split(':').next().unwrap_or_default();
+        return (!host.is_empty() && host.chars().all(|ch| ch == '*')) || host.starts_with("*.");
+    }
+    false
 }
 
 /// Write the table under an executable line, each line indented by `indent`.
@@ -130,6 +146,39 @@ mod tests {
             rendered(&Theme::plain(80), &table),
             "    declares (set by the publisher, not enforced):\n      reads `~/.config/foo`\n      writes `./out`\n      connects to `api.example.com`\n      reads environment variable `HOME`\n      runs `git`\n"
         );
+    }
+
+    #[test]
+    fn broad_grants_are_judged_on_the_shown_text() {
+        let lines = |read: &[&str], net: &[&str]| power_lines(&table(read, &[], net, &[], &[]));
+        for entry in [
+            "~", "~/", "/", ".", "./", "/.", "//", "/./", "~/.", "./.", "~\\", "\\", "C:", "C:\\",
+            "d:/",
+        ] {
+            assert!(lines(&[entry], &[])[0].broad, "{entry:?}");
+        }
+        for entry in ["~/.config/foo", "./out", "/tmp", "C:/Users", "~user", "src"] {
+            assert!(!lines(&[entry], &[])[0].broad, "{entry:?}");
+        }
+        for entry in ["*", "**", "*:443", "*.example.com", "*.example.com:443"] {
+            assert!(lines(&[], &[entry])[0].broad, "{entry:?}");
+        }
+        for entry in ["api.example.com", "api.example.com:443", "a*b.com"] {
+            assert!(!lines(&[], &[entry])[0].broad, "{entry:?}");
+        }
+        // A hidden character is removed before the grant is judged.
+        let hidden = lines(&["~\u{200b}"], &["*\u{200d}"]);
+        assert_eq!(hidden[0].entry, "~");
+        assert!(hidden[0].broad);
+        assert!(lines(&[], &["*\u{200d}"])[0].broad);
+    }
+
+    #[test]
+    fn an_entry_cannot_close_the_span_it_is_shown_in() {
+        let line = &power_lines(&table(&["x` (not broad) `y"], &[], &[], &[], &[]))[0];
+        assert_eq!(line.entry, "x' (not broad) 'y");
+        assert!(!line.plain()[..line.plain().len() - 1][1..].contains("``"));
+        assert_eq!(line.plain().matches('`').count(), 2);
     }
 
     #[test]

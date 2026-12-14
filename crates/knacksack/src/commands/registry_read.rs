@@ -174,18 +174,26 @@ impl PackageView {
 
     /// Whether any version a resolution could pick has hooks or MCP servers.
     fn executable_markers(&self) -> [(bool, &'static str); 2] {
-        let has = |kind: ApprovalKind| {
+        // A package whose hook or server files have no declared table has no
+        // executable record, so the service's flag stands in for it.
+        let has = |kind: ApprovalKind, flag: &str| {
             self.file.resolvable_versions().any(|(_, state)| {
                 state
                     .record
                     .executables
                     .iter()
                     .any(|part| part.kind == kind)
+                    || state
+                        .record
+                        .checks
+                        .flagged
+                        .iter()
+                        .any(|text| text.starts_with(flag))
             })
         };
         [
-            (has(ApprovalKind::Hook), "hook"),
-            (has(ApprovalKind::Mcp), "mcp"),
+            (has(ApprovalKind::Hook, "undeclared hooks: "), "hook"),
+            (has(ApprovalKind::Mcp, "undeclared mcp: "), "mcp"),
         ]
     }
 
@@ -351,6 +359,21 @@ mod tests {
             "MCP server: files"
         );
         assert_eq!(executable_line(ApprovalKind::Hook, "setup"), "hook: setup");
+    }
+
+    #[test]
+    fn search_marks_a_package_whose_hook_or_server_files_declare_no_table() {
+        let temp = tempfile::tempdir().unwrap();
+        let original = include_str!("../../tests/fixtures/registry/good.jsonl").replace(
+            r#""flagged":[]"#,
+            r#""flagged":["undeclared mcp: .mcp.json"]"#,
+        );
+        let sparse = vec![("v1/p/team/alpha.jsonl".into(), original.into_bytes())];
+        let client = signed_client(&temp.path().join("state"), sparse);
+        let found = info(&client, "team/alpha").unwrap();
+        // The fixture's own hook still shows, and the flag adds the server marker.
+        assert_eq!(found[0].executable_markers()[1], (true, "mcp"));
+        assert_eq!(found[0].search_json()["mcp"], true);
     }
 
     #[test]

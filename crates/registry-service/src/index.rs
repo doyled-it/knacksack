@@ -801,7 +801,7 @@ fn check_redaction(old: &[u8], replacement: &[u8]) -> Result<(), ServiceError> {
                             .flatten()
                             .filter_map(|entry| entry[property].as_str())
                         {
-                            crate::text::check_text(id, field)?;
+                            crate::text::check_entry_text(id, field)?;
                         }
                     }
                 }

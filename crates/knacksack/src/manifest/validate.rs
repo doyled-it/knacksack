@@ -720,7 +720,7 @@ fn validate_powers(table: &str, powers: &Powers, error: &mut ManifestError) {
 /// Why an entry could mislead a reader, if it could. Entries are shown to people in
 /// plain words, so they must not hide, reorder, or pose as the sentence around them.
 fn powers_entry_problem(field: &str, entry: &str) -> Option<&'static str> {
-    if entry.chars().any(crate::text::is_unsafe) {
+    if entry.chars().any(crate::text::is_unsafe_entry) {
         return Some("contains a control, invisible, or look-alike space character");
     }
     if entry.contains(['`', '"', '\'']) {
