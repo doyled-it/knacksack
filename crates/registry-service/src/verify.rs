@@ -631,14 +631,29 @@ fn undeclared_flags(entries: &[Entry], manifest: &Manifest) -> Vec<String> {
             // The file names alone would let a later version change what a file
             // loads and keep the same flag, so the loaded part is hashed as well.
             for (path, part) in &found {
-                for text in [label, path, &part.to_string()] {
-                    content.update((text.len() as u64).to_le_bytes());
-                    content.update(text.as_bytes());
+                let part = part.to_string();
+                let mut fields = vec![label.as_bytes(), path.as_bytes(), part.as_bytes()];
+                // A string names another file that the installer loads, so its bytes count.
+                let target = serde_json::from_str::<String>(&part)
+                    .ok()
+                    .and_then(|name| normalize_subdir(&name).ok());
+                if let Some(entry) =
+                    target.and_then(|target| entries.iter().find(|entry| entry.path == target))
+                {
+                    fields.push(&entry.bytes);
+                }
+                for bytes in fields {
+                    content.update((bytes.len() as u64).to_le_bytes());
+                    content.update(bytes);
                 }
             }
         }
     }
     if !flags.is_empty() {
+        // Declared hooks are held on this same digest, so the scripts they run count.
+        let parts =
+            executable_parts_digest(entries).map_or_else(|e| e.to_string(), |d| d.to_string());
+        content.update(parts.as_bytes());
         flags.push(format!("{CONTENT_PREFIX}sha256:{:x}", content.finalize()));
     }
     flags

