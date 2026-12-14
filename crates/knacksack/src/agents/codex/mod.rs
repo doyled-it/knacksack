@@ -54,6 +54,9 @@ impl Adapter for CodexAdapter {
                 Current::No("ownership marker is absent".into())
             });
         };
+        if !owner.failures.is_empty() {
+            return Ok(Current::No("Codex package failures remain".into()));
+        }
         let current = owner.is_current(desired, &OwnerIdentity::new(Agent::Codex, scope));
         if current != Current::Yes {
             return Ok(current);
@@ -66,6 +69,9 @@ impl Adapter for CodexAdapter {
         })
     }
 
+    /// Predict installation from recorded input fingerprints. Apply checks generated
+    /// checksums and tracked plugin tables, so it may skip or repair installations.
+    /// Doctor reports untrusted projects on the no-op path.
     fn plan(
         &self,
         scope: &ScopeId,
@@ -86,7 +92,9 @@ impl Adapter for CodexAdapter {
             }
         }
         if owned.as_ref().is_some_and(|owner| {
-            owner.is_current(desired, &OwnerIdentity::new(Agent::Codex, scope)) == Current::Yes
+            owner.failures.is_empty()
+                && owner.is_current(desired, &OwnerIdentity::new(Agent::Codex, scope))
+                    == Current::Yes
         }) {
             return Ok(plan);
         }
@@ -114,13 +122,24 @@ impl Adapter for CodexAdapter {
             }
             return Ok(plan);
         }
-        let generation = apply::next_generation(owned.as_ref())?;
-        plan.steps.push(Step::Materialise { generation });
-        plan.steps.push(Step::RegisterMarketplace { generation });
+        let reuse = owned
+            .as_ref()
+            .map(|owner| apply::reusable_layout(scope, desired, owner))
+            .transpose()?
+            .unwrap_or(false);
+        if !reuse {
+            let generation = apply::next_generation(owned.as_ref())?;
+            plan.steps.push(Step::Materialise { generation });
+            plan.steps.push(Step::RegisterMarketplace { generation });
+        }
         for package in &desired.packages {
             let wanted = OwnedPackage::from_desired(scope, package, super::marker::KS_VERSION)?;
             let may_change = owned.as_ref().is_none_or(|owner| {
                 owner.pending.is_some()
+                    || owner
+                        .failures
+                        .iter()
+                        .any(|failure| failure.package.name == package.name)
                     || owner
                         .packages
                         .iter()

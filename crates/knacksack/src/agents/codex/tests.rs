@@ -47,7 +47,7 @@ fn success() -> CommandOutput {
     }
 }
 
-fn fixture() -> (
+pub(super) fn fixture() -> (
     tempfile::TempDir,
     AgentEnv,
     Arc<FakeRunner>,
@@ -114,7 +114,7 @@ fn fixture() -> (
     (temp, env, runner, interrupt)
 }
 
-fn plan(env: &AgentEnv, scope: &ScopeId, desired: &Desired) -> crate::agents::Plan {
+pub(super) fn plan(env: &AgentEnv, scope: &ScopeId, desired: &Desired) -> crate::agents::Plan {
     CodexAdapter
         .plan(
             scope,
@@ -273,7 +273,7 @@ fn refuses_foreign_plugin_entries_and_malformed_config_before_calling_cli() {
 
 #[test]
 fn a_failed_plugin_add_preserves_other_package_results_and_recovery() {
-    let (_temp, env, _, _) = fixture();
+    let (_temp, env, runner, _) = fixture();
     let scope = ScopeId::global();
     let desired = Desired::new(vec![
         package(&env.home, "unavailable"),
@@ -288,14 +288,57 @@ fn a_failed_plugin_add_preserves_other_package_results_and_recovery() {
     assert!(applied.outcomes[0].result.is_err());
     assert_eq!(applied.outcomes[1].package, "working");
     assert!(applied.outcomes[1].result.is_ok());
-    assert!(
-        CodexAdapter
-            .owned(&env, &scope)
-            .unwrap()
-            .unwrap()
-            .pending
-            .is_some()
+    let owner = CodexAdapter.owned(&env, &scope).unwrap().unwrap();
+    assert!(owner.pending.is_none());
+    assert_eq!(
+        owner
+            .packages
+            .iter()
+            .map(|package| package.name.as_str())
+            .collect::<Vec<_>>(),
+        ["working"]
     );
+    let calls = runner.calls().len();
+    let repeat_plan = plan(&env, &scope, &desired);
+    assert!(!repeat_plan.steps.iter().any(|step| matches!(
+        step,
+        Step::Materialise { .. } | Step::RegisterMarketplace { .. }
+    )));
+    let repeated = CodexAdapter
+        .apply(&env, &scope, &desired, &repeat_plan)
+        .unwrap();
+    assert!(!repeated.needs_restart);
+    assert!(!repeated.warnings.contains(&AdapterWarning::NeedsRestart));
+    assert!(
+        repeated
+            .outcomes
+            .iter()
+            .any(|outcome| outcome.package == "unavailable" && outcome.result.is_err())
+    );
+    assert!(
+        runner.calls()[calls..]
+            .iter()
+            .all(|call| call.args == ["plugin", "add", "unavailable@ks-global", "--json"])
+    );
+    let repeated_owner = CodexAdapter.owned(&env, &scope).unwrap().unwrap();
+    assert!(repeated_owner.pending.is_none());
+    assert_eq!(repeated_owner.generation, owner.generation);
+    let generations = fs::read_dir(crate::agents::state::scope_dir(
+        &env.state_dir,
+        Agent::Codex,
+        &scope,
+    ))
+    .unwrap()
+    .filter(|entry| {
+        entry
+            .as_ref()
+            .unwrap()
+            .file_name()
+            .to_string_lossy()
+            .starts_with("marketplace-")
+    })
+    .count();
+    assert_eq!(generations, 1);
     let installed = fs::read_to_string(env.codex_dir().join("config.toml")).unwrap();
     assert!(installed.contains("working@ks-global"));
     assert!(!installed.contains("unavailable@ks-global"));
@@ -407,4 +450,83 @@ fn inspection_reports_unrecorded_entries_without_starting_codex() {
     assert!(inspection.drift.is_empty());
     assert_eq!(inspection.orphans, ["manually-added@ks-global"]);
     assert_eq!(calls, runner.calls().len());
+}
+
+#[test]
+fn plan_warns_once_about_ignored_agents_without_calling_codex() {
+    let (_temp, env, runner, _) = fixture();
+    let mut package = package(&env.home, "sample");
+    fs::create_dir_all(package.tree.join("agents")).unwrap();
+    fs::write(package.tree.join("agents/persona.md"), "Agent").unwrap();
+    package.parts = parts::parse(&package.tree).unwrap();
+    let desired = Desired::new(vec![package]).unwrap();
+    let warnings = plan(&env, &ScopeId::global(), &desired).warnings;
+    assert_eq!(
+        warnings,
+        [AdapterWarning::AgentsIgnored {
+            package: "sample".into(),
+            names: vec!["persona".into()]
+        }]
+    );
+    assert!(runner.calls().is_empty());
+}
+
+#[test]
+fn interruption_table_recovers_install_before_edit_and_uninstall_after_plugin_removal() {
+    for uninstall in [false, true] {
+        let (_temp, env, runner, _) = fixture();
+        let scope = ScopeId::global();
+        let package = package(&env.home, "sample");
+        let wanted = Desired::new(vec![package]).unwrap();
+        let empty = Desired::new(vec![]).unwrap();
+        let desired = if uninstall {
+            CodexAdapter
+                .apply(&env, &scope, &wanted, &plan(&env, &scope, &wanted))
+                .unwrap();
+            runner.push(
+                "codex",
+                &["plugin", "marketplace", "remove", "ks-global"],
+                Err(RunError::TimedOut { secs: 30 }),
+            );
+            &empty
+        } else {
+            let root =
+                crate::agents::state::marketplace_dir(&env.state_dir, Agent::Codex, &scope, 1);
+            runner.push(
+                "codex",
+                &["plugin", "marketplace", "add", root.to_str().unwrap()],
+                Err(RunError::TimedOut { secs: 30 }),
+            );
+            &wanted
+        };
+        assert!(
+            CodexAdapter
+                .apply(&env, &scope, desired, &plan(&env, &scope, desired))
+                .is_err()
+        );
+        assert!(
+            CodexAdapter
+                .owned(&env, &scope)
+                .unwrap()
+                .unwrap()
+                .pending
+                .is_some()
+        );
+        let text = fs::read_to_string(env.codex_dir().join("config.toml")).unwrap_or_default();
+        assert!(!text.contains("sample@ks-global"));
+        assert_eq!(text.contains("marketplaces"), uninstall);
+        CodexAdapter
+            .apply(&env, &scope, desired, &plan(&env, &scope, desired))
+            .unwrap();
+        let owner = CodexAdapter.owned(&env, &scope).unwrap();
+        if uninstall {
+            assert!(owner.is_none());
+        } else {
+            assert!(owner.unwrap().pending.is_none());
+        }
+        assert_eq!(
+            CodexAdapter.current(&env, &scope, desired).unwrap(),
+            Current::Yes
+        );
+    }
 }

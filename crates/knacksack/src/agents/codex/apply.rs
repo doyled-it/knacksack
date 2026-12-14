@@ -1,10 +1,15 @@
-use std::{collections::BTreeSet, fs, io::ErrorKind, path::Path};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs,
+    io::ErrorKind,
+    path::Path,
+};
 
 use crate::agents::{
     Adapter, AdapterError, AdapterWarning, Agent, AgentEnv, Applied, Current, Desired,
     PackageOutcome, Plan, ScopeId, Step,
     build::{self, BuildSpec, MarketplaceEntry, NoRewrite},
-    marker::{ExternalEntry, FileStamp, OwnedPackage, Owner, Pending},
+    marker::{ExternalEntry, FileStamp, OwnedPackage, Owner, PackageFailure, Pending},
     state::{self, ScopeLock},
 };
 
@@ -27,6 +32,37 @@ pub(super) fn next_generation(owner: Option<&Owner>) -> Result<u64, AdapterError
         })
 }
 
+pub(super) fn reusable_layout(
+    scope: &ScopeId,
+    desired: &Desired,
+    owner: &Owner,
+) -> Result<bool, AdapterError> {
+    use crate::agents::marker::{GENERATOR_VERSION, KS_VERSION};
+    if owner.pending.is_some()
+        || owner.failures.is_empty()
+        || owner.generator_version != GENERATOR_VERSION
+        || owner.ks_version != KS_VERSION
+    {
+        return Ok(false);
+    }
+    let previous: BTreeMap<_, _> = owner
+        .packages
+        .iter()
+        .chain(owner.failures.iter().map(|failure| &failure.package))
+        .map(|package| (package.name.as_str(), &package.fingerprint))
+        .collect();
+    if previous.len() != desired.packages.len() {
+        return Ok(false);
+    }
+    for package in &desired.packages {
+        let wanted = OwnedPackage::from_desired(scope, package, KS_VERSION)?;
+        if previous.get(package.name.as_str()) != Some(&&wanted.fingerprint) {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
 pub(super) fn drift(
     env: &AgentEnv,
     scope: &ScopeId,
@@ -36,7 +72,12 @@ pub(super) fn drift(
     if owner.pending.is_some() {
         findings.push("Codex update is pending".into());
     }
-    if !owner.packages.is_empty() {
+    if !owner.packages.is_empty()
+        || owner
+            .failures
+            .iter()
+            .any(|failure| failure.package.generated_checksum.is_some())
+    {
         let manifest = marketplace(env, scope, owner.generation).join(MANIFEST);
         let matches = FileStamp::read(&manifest)
             .ok()
@@ -164,23 +205,56 @@ pub(super) fn apply(
                     message: format!("{} is no longer a native plugin", plugin.key),
                 })
             };
+            applied.needs_restart |= result.is_ok();
             record(&mut applied, &plugin.name, result);
         }
     }
     if CodexAdapter.current(env, scope, desired)? == Current::Yes {
+        if applied.needs_restart {
+            add_restart(&mut applied);
+        }
         return Ok(applied);
     }
 
-    let generation = next_generation(Some(&owner))?;
+    let active = marketplace(env, scope, owner.generation);
+    let reuse = reusable_layout(scope, desired, &owner)?
+        && drift(env, scope, &owner)?.is_empty()
+        && owner.failures.iter().all(|failure| {
+            failure
+                .package
+                .generated_checksum
+                .as_ref()
+                .is_none_or(|hash| {
+                    generated::directory_checksum(
+                        &active.join("plugins").join(&failure.package.name),
+                    )
+                    .as_ref()
+                        == Ok(hash)
+                })
+        });
+    let generation = if reuse {
+        owner.generation
+    } else {
+        next_generation(Some(&owner))?
+    };
     let selected_root = marketplace(env, scope, generation);
-    let packages = stage(env, scope, desired, &owner, generation, &mut applied)?;
-    if packages.is_empty()
-        && !desired.packages.is_empty()
-        && owner.packages.is_empty()
-        && owner.pending.is_none()
-    {
-        return Ok(applied);
-    }
+    let packages = if reuse {
+        let mut packages = owner.packages.clone();
+        for failure in &owner.failures {
+            if failure.package.generated_checksum.is_some() {
+                packages.push(failure.package.clone());
+            } else {
+                applied.outcomes.push(PackageOutcome {
+                    package: failure.package.name.clone(),
+                    result: Err(failure.message.clone()),
+                });
+            }
+        }
+        packages.sort_by(|left, right| left.name.cmp(&right.name));
+        packages
+    } else {
+        stage(env, scope, desired, &owner, generation, &mut applied)?
+    };
     let user_enabled = project.is_none();
     let mut external = Vec::new();
     if !packages.is_empty() {
@@ -209,7 +283,7 @@ pub(super) fn apply(
             ));
         }
     }
-    let kept_keys = retained_trust(&owner, &packages);
+    let mut kept_keys = retained_trust(&owner, &packages);
     external.extend(ownership.iter().filter(|entry| matches!(entry.path.as_slice(),
         [hooks, _, key, _] if hooks == "hooks" && kept_keys.contains(key) && owner.external.contains(entry))).cloned());
     let mut recovery = ownership.clone();
@@ -242,7 +316,8 @@ pub(super) fn apply(
     for entry in &ownership {
         if let [hooks, state, key, _] = entry.path.as_slice() {
             user.check_table(&[hooks, state, key], &ownership)?;
-            if !external.contains(entry) {
+            if !external.contains(entry) && user.matches(entry) {
+                applied.needs_restart = true;
                 user.remove(entry);
             }
         }
@@ -254,10 +329,12 @@ pub(super) fn apply(
         .collect();
     for key in keys.iter().filter(|key| !wanted.contains(key.as_str())) {
         Settings::read(user_file.clone())?.check_table(&["plugins", key], &ownership)?;
+        cli::run(env, &cli::spec(env, ["plugin", "remove", key, "--json"]))?;
+        applied.needs_restart = true;
         record(
             &mut applied,
             key.split_once('@').map_or(key, |(name, _)| name),
-            cli::run(env, &cli::spec(env, ["plugin", "remove", key, "--json"])).map(|_| ()),
+            Ok(()),
         );
     }
     let settings = Settings::read(user_file.clone())?;
@@ -269,6 +346,7 @@ pub(super) fn apply(
         .then(|| path_str(&selected_root))
         .transpose()?;
     if old_source != desired_source {
+        applied.needs_restart = true;
         if settings
             .get(&["marketplaces", &owner.marketplace])
             .is_some()
@@ -317,9 +395,9 @@ pub(super) fn apply(
             .get(&["plugins", &package.plugin_key, "enabled"])
             .and_then(toml_edit::Item::as_bool)
             .is_some();
-        let result = if !installed
-            || before.is_none_or(|before| before.generated_checksum != package.generated_checksum)
-        {
+        let add = !installed
+            || before.is_none_or(|before| before.generated_checksum != package.generated_checksum);
+        let result = if add {
             cli::run(
                 env,
                 &cli::spec(env, ["plugin", "add", &package.plugin_key, "--json"]),
@@ -328,6 +406,40 @@ pub(super) fn apply(
         } else {
             Ok(())
         };
+        if result.is_err() {
+            let user = Settings::read(user_file.clone())?;
+            let path = ["plugins", &package.plugin_key];
+            user.check_table(&path, allowed)?;
+            if user.get(&path).is_some() {
+                cli::run(
+                    env,
+                    &cli::spec(env, ["plugin", "remove", &package.plugin_key, "--json"]),
+                )?;
+                applied.needs_restart = true;
+            }
+            let mut user = Settings::read(user_file.clone())?;
+            for entry in &ownership {
+                if let [group, state, key, _] = entry.path.as_slice()
+                    && group == "hooks"
+                    && key
+                        .split_once(':')
+                        .is_some_and(|(plugin, _)| plugin == package.plugin_key)
+                {
+                    user.check_table(&[group, state, key], &ownership)?;
+                    applied.needs_restart |= user.matches(entry);
+                    user.remove(entry);
+                    kept_keys.remove(key);
+                }
+            }
+            user.write()?;
+            external.retain(|entry| {
+                !matches!(entry.path.as_slice(), [group, key, _] if group == "plugins" && *key == package.plugin_key)
+                    && !matches!(entry.path.as_slice(), [group, _, key, _] if group == "hooks" && key.split_once(':').is_some_and(|(plugin, _)| plugin == package.plugin_key))
+            });
+            record(&mut applied, &package.name, result);
+            continue;
+        }
+        applied.needs_restart |= add;
         if !user_enabled {
             let mut user = Settings::read(user_file.clone())?;
             let path = ["plugins", &package.plugin_key, "enabled"];
@@ -345,25 +457,44 @@ pub(super) fn apply(
         }
         for entry in &ownership {
             if entry.file == project.file && !external.contains(entry) {
+                applied.needs_restart |= project.matches(entry);
                 project.remove(entry);
             }
         }
         for entry in &external {
             if entry.file == project.file {
+                applied.needs_restart |= !project.matches(entry);
                 project.set(entry)?;
             }
         }
         project.write()?;
     }
-    applied.needs_restart = true;
-    add_restart(&mut applied);
-    if applied
-        .outcomes
-        .iter()
-        .any(|outcome| outcome.result.is_err())
-    {
-        return Ok(applied);
+    if applied.needs_restart {
+        add_restart(&mut applied);
     }
+    let failures: Vec<_> = desired
+        .packages
+        .iter()
+        .filter_map(|wanted| {
+            let error = applied
+                .outcomes
+                .iter()
+                .find(|outcome| outcome.package == wanted.name)?
+                .result
+                .as_ref()
+                .err()?;
+            Some((wanted, error.clone()))
+        })
+        .map(|(wanted, message)| {
+            let mut package =
+                OwnedPackage::from_desired(scope, wanted, super::super::marker::KS_VERSION)?;
+            package.generated_checksum = packages
+                .iter()
+                .find(|staged| staged.fingerprint == package.fingerprint)
+                .and_then(|staged| staged.generated_checksum.clone());
+            Ok(PackageFailure { package, message })
+        })
+        .collect::<Result<_, AdapterError>>()?;
 
     let user = Settings::read(user_file)?;
     let project = settings::project_path(scope)
@@ -376,14 +507,16 @@ pub(super) fn apply(
             message: format!("{} changed during Codex setup", entry.file.display()),
         });
     }
-    collect_generations(&state, owner.generation, generation, packages.is_empty())?;
-    if packages.is_empty() {
+    if packages.is_empty() && failures.is_empty() {
+        collect_generations(&state, owner.generation, generation, true)?;
         fs::remove_file(&marker).map_err(|error| AdapterError::io(&marker, error))?;
         return Ok(applied);
     }
     let mut next = Owner::new(Agent::Codex, scope);
     next.generation = generation;
-    next.last_files = stamps(env, scope, generation, &external)?;
+    if !packages.is_empty() {
+        next.last_files = stamps(env, scope, generation, &external)?;
+    }
     next.external = external;
     next.trusted = owner
         .trusted
@@ -397,8 +530,17 @@ pub(super) fn apply(
             }
         })
         .collect();
-    next.packages = packages;
+    next.packages = packages
+        .into_iter()
+        .filter(|package| {
+            !failures
+                .iter()
+                .any(|failure| failure.package.fingerprint == package.fingerprint)
+        })
+        .collect();
+    next.failures = failures;
     next.write(&marker)?;
+    collect_generations(&state, owner.generation, generation, false)?;
     Ok(applied)
 }
 
@@ -587,10 +729,6 @@ pub(super) fn path_str(path: &Path) -> Result<&str, AdapterError> {
 }
 
 fn record(applied: &mut Applied, package: &str, result: Result<(), AdapterError>) {
-    if result.is_ok() {
-        applied.needs_restart = true;
-        add_restart(applied);
-    }
     applied.outcomes.push(PackageOutcome {
         package: package.into(),
         result: result.map_err(|error| error.to_string()),
