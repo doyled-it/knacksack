@@ -2,7 +2,7 @@
 
 <!-- diataxis: reference -->
 
-Tested Claude Code 2.1.347 on macOS on December 14, 2026. The earlier [agent proof](agent-assumptions.md) used 2.1.345. This probe tests the command-line inventory and what a new session loads from the same settings.
+Tested Claude Code 2.1.347 on macOS on December 14, 2026. This probe tests the command-line inventory and what a new session loads from the same settings. An earlier session probe used version 2.1.345. [Earlier agent proof](agent-assumptions.md)
 
 ## Commands and fixtures
 
@@ -117,6 +117,17 @@ All sessions emitted an init event before returning exit 1 with `Not logged in`.
 
 Immediately after the swap, the init event's proofkit path and the marketplace registry referred to generation 2. The installed-plugin inventory still recorded version 1.0.0, and the SessionStart hook log reported 1.0.0 for that first session. The following session ran the 1.1.0 hook. The session-start probe runs installed hooks, so it is only used for ignored integration tests under a scratch home.
 
+In a second swap with both manifests set to 1.0.0, the fixture's hook logged `generation=first` before the swap and in the first startup after it. The next startup logged `generation=second`. The three startups took 1.23 s, 0.92 s, and 3.20 s. All three reported the skill and connected MCP server.
+
+## Adapter integration test
+
+```sh
+KS_TEST_CLAUDE="$(command -v claude)" \
+  cargo test -p knacksack --lib --locked installs_skill_and_hook_in_a_real_scratch_home -- --ignored --nocapture
+```
+
+On 2.1.347, the ignored test recorded local confirmation for the fixture's hook approval and then observed the global skill and the project hook plugin in the session's init event. The hook wrote its expected scratch-only marker, the inventory check finished, and uninstall restored both settings files byte for byte. The test stops startup when it captures the init event.
+
 ## Isolation
 
-The scratch home was printed and a new stamp created before every invocation. The post-run newer-than-stamp scans excluded `~/Library/Caches`, `~/.claude`, and `~/.codex`. The first full scan did not finish and was interrupted. Subsequent scans had a three- or four-second budget and printed no hits, so this is a bounded audit. No sign-in command ran, and no model response was obtained.
+The scratch home was printed and a new stamp created before every invocation. The post-run newer-than-stamp scans excluded `~/Library/Caches`, `~/.claude`, and `~/.codex`. The first full scan did not finish and was interrupted. Subsequent standalone probes had a three- or four-second scan budget and printed no hits. The integration test scans two levels and reported no hits in the final run. An earlier run reported a modification time change on `~/Library/Preferences` during the list command, with no attribution to a process. No sign-in command ran, and no model response was obtained.

@@ -181,11 +181,14 @@ pub(super) fn edit(
             if changes.contains_key(key) {
                 continue;
             }
-            if let Some(actual) = table.get(key) {
-                let actual = as_value(file, actual)?;
+            let original_value = table.get(key);
+            let actual = original_value
+                .map(|value| as_value(file, value))
+                .transpose()?;
+            if let Some(actual) = &actual {
                 let mut matched = false;
                 for entry in old.iter().filter(|entry| entry.path.get(1) == Some(key)) {
-                    matched |= actual == as_value(file, &entry.value)?;
+                    matched |= *actual == as_value(file, &entry.value)?;
                 }
                 if !matched {
                     return Err(foreign(file, section, key));
@@ -194,7 +197,16 @@ pub(super) fn edit(
             let replacement = new
                 .iter()
                 .find(|entry| entry.path[1] == *key)
-                .map(|entry| entry.value.clone());
+                .map(|entry| {
+                    if actual.as_ref() == Some(&as_value(file, &entry.value)?) {
+                        Ok(original_value
+                            .expect("parsed value has original text")
+                            .to_owned())
+                    } else {
+                        Ok(entry.value.clone())
+                    }
+                })
+                .transpose()?;
             changes.insert(key.clone(), replacement);
         }
 
