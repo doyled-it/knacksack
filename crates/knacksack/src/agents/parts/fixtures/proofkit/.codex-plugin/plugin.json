@@ -1,0 +1,8 @@
+{
+  "name": "proofkit",
+  "version": "@VERSION@",
+  "description": "knacksack proof fixture",
+  "skills": "./skills/",
+  "hooks": "./hooks/hooks.json",
+  "mcpServers": "./.codex-mcp.json"
+}
