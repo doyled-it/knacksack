@@ -637,9 +637,13 @@ fn undeclared_flags(entries: &[Entry], manifest: &Manifest) -> Vec<String> {
                 let target = serde_json::from_str::<String>(&part)
                     .ok()
                     .and_then(|name| normalize_subdir(&name).ok());
-                if let Some(entry) =
-                    target.and_then(|target| entries.iter().find(|entry| entry.path == target))
+                // Compare without case, because the installer can resolve the name that way.
+                let target = target.map(|target| target.to_lowercase());
+                for entry in entries
+                    .iter()
+                    .filter(|entry| target.as_deref() == Some(entry.path.to_lowercase().as_str()))
                 {
+                    fields.push(entry.path.as_bytes());
                     fields.push(&entry.bytes);
                 }
                 for bytes in fields {
