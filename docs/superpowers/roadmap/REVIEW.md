@@ -71,14 +71,20 @@ Each was made by root (or an epic lead, confirmed by root) without Michael. Newe
 - 2026-12-11, agents epic design (#13, #14; provisional D gate by root, after a fresh-agent stress test): one Adapter trait for Claude and Codex; a new state folder (KNACKSACK_STATE_DIR; ~/.local/share/knacksack, ~/Library/Application Support/knacksack, %LOCALAPPDATA%\knacksack\data) so clearing the cache never breaks installs; Claude project installs go in .claude/settings.local.json if a probe confirms Claude reads it; new dependency jsonc-parser for format-preserving JSON edits; Codex hook trust reads currentHash through `codex app-server` because there is no CLI route; untested agent versions warn and continue. Deviation from design 8.10, your call: the first time a machine would install a package's hooks or MCP servers, ks asks once even if the lock already holds an approval made elsewhere, so a lock change arriving in a pull request cannot by itself run new code on a teammate's machine. Codex also asks again when any file of a plugin with hooks changes, because Codex trusts the whole plugin.
 - 2026-12-11, #37 wiring (PR 57, merged; #37 done): with a warm cache that matches the lock, plain ks lock does not notice a server-side change to a marketplace file; ks update (#15) will refetch with a conditional request and own that. prime_cache is public so integration tests can seed the cache; it only writes bytes the checksum check verifies on read.
 
+## Decided by Michael
+
+- 2026-12-14: kept the ask-once-per-machine rule. The first time a machine would install a package's hooks or MCP servers, ks asks once even if the lock already holds an approval made elsewhere; `--trust` covers CI. This replaces design 8.10's "not asked again".
+- 2026-12-14: accepted the MPL-2.0 resolver dependencies (pubgrub, version-ranges, and priority-queue, which is also LGPL-3.0-or-later). None marks its files incompatible with secondary licences, so knacksack stays AGPL-3.0-or-later as a whole, with THIRD-PARTY-NOTICES.md shipped.
+- 2026-12-14: approved the #21 registry index format (U gate).
+- 2026-12-14: approved the #22 publish service design (U gate). Deploying it still waits for his go below.
+
 ## Waiting for Michael's go (outward steps)
 
 - #24 distribution: everything in RELEASING.md. First create the github-release, crates-io and homebrew environments with required reviewers, then the tap repo `doyled-it/homebrew-knacksack`, the tap token and crates.io token, then the first tag. Nothing outward has been done.
 - #22 registry service: the operator checklist in docs/registry-service.md (once merged): hosting account and the $5 a month plan, the offline root key and online key custody and rotation, operator keys, the domain, an abuse contact and the takedown procedure.
 - #24 and the crate split: the first real release publishes knacksack-index before knacksack, and the crates.io token must be allowed to create that crate name.
-- #22 publish service: the U gate (your approval), and the operator checklist in docs/registry-service.md.
+- #22 publish service: the operator checklist in docs/registry-service.md.
 - #23: pin the real registry root keys in the client before 0.1.0 if the registry ships with it.
-- #21 registry index: the U gate (your approval of the published index format).
 
 ## Nits accepted without a fix
 
