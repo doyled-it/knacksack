@@ -188,7 +188,8 @@ all rows.
 Sync asks once before installing hooks or MCP servers that need confirmation.
 The prompt groups parts by package and shows what each part runs, its declared
 powers, and why it needs confirmation. Each selectable number covers one hook
-event or one MCP server.
+event or one MCP server. A part with no powers table says `does not say what it
+may do` and tells you to assume unrestricted reads, writes and network access.
 
 | Situation | Example reason |
 | --- | --- |
@@ -252,7 +253,8 @@ once the Codex marker records the grant. A changed checksum requires new
 confirmation. A revoked hook without an unfinished grant stays untrusted.
 Once sync records that revocation, later no-op runs leave the hook alone.
 
-See the [lock format](lock.md) and [dependency resolution](resolution.md).
+See the [lock format](lock.md), [dependency resolution](resolution.md), and
+[recorded powers scenarios](proof/powers.md).
 
 ### Exclusion selectors
 

@@ -134,7 +134,8 @@ hook or MCP powers table has a corresponding component. Declare powers in
 `[hooks."<file>:<event>:<group>:<hook>"]` and `[mcp.<server>]`. Use the hook
 ID reported by `ks info -v` or the MCP server name. A powers table whose ID
 matches no executable part causes `ks check` to fail. Undeclared powers
-trigger a warning.
+trigger a warning. The registry also rejects unmatched tables with
+`unknown_executable`.
 
 The registry shows each declared power to people in plain words before install, so
 entries are short and plain: at most 32 entries per list, 128 bytes per entry and 4096

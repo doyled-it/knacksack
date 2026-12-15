@@ -127,7 +127,7 @@ fn sample_registry() -> BTreeMap<String, Vec<u8>> {
                             [
                                 &["~/.config/example"],
                                 &[],
-                                &["api.example.com"],
+                                &["api.example.test"],
                                 &[],
                                 &["git"],
                             ],
@@ -188,7 +188,7 @@ fn sample_registry() -> BTreeMap<String, Vec<u8>> {
                     &[
                         // What the service writes: a digest of the loaded parts, then the files.
                         &format!("undeclared content: sha256:{}", "5c".repeat(32)),
-                        "undeclared mcp: .mcp.json",
+                        "undeclared mcp: notes",
                     ],
                     vec![],
                 ),
@@ -208,10 +208,10 @@ fn sample_registry() -> BTreeMap<String, Vec<u8>> {
                     vec![part(
                         "hook",
                         "hooks/hooks.json:pre_tool_use:0:0",
-                        [&[], &[], &["api.example.com"], &[], &["git"]],
+                        [&[], &[], &["api.example.test"], &[], &["git"]],
                     )],
                 )
-                .replace("api.example.com", "evil.example.com"),
+                .replace("api.example.test", "other.example.test"),
             ],
         ),
         file(

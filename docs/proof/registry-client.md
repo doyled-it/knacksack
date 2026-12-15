@@ -135,11 +135,13 @@ team/example
   1.2.0
     Example skill pack
     hook: pre_tool_use (hooks/hooks.json)
+      reads `~/.config/example`, writes nothing, connects to `api.example.test`, reads no environment variables, starts only `git`
       declares (set by the publisher, not enforced):
         reads `~/.config/example`
-        connects to `api.example.com`
+        connects to `api.example.test`
         runs `git`
     MCP server: notes
+      reads `~/Documents/notes`, writes `~/Documents/notes`, reaches no servers, reads environment variables `HOME`, does not name a program it starts
       declares (set by the publisher, not enforced):
         reads `~/Documents/notes`
         writes `~/Documents/notes`
@@ -181,11 +183,13 @@ team/example
   1.2.0
     Example skill pack
     hook: pre_tool_use (hooks/hooks.json)
+      reads `~/.config/example`, writes nothing, connects to `api.example.test`, reads no environment variables, starts only `git`
       declares (set by the publisher, not enforced):
         reads `~/.config/example`
-        connects to `api.example.com`
+        connects to `api.example.test`
         runs `git`
     MCP server: notes
+      reads `~/Documents/notes`, writes `~/Documents/notes`, reaches no servers, reads environment variables `HOME`, does not name a program it starts
       declares (set by the publisher, not enforced):
         reads `~/Documents/notes`
         writes `~/Documents/notes`
@@ -208,14 +212,16 @@ team/example
     Example skill pack
     hook hooks/hooks.json:pre_tool_use:0:0
       Digest: sha256:1111111111111111111111111111111111111111111111111111111111111111
-      Powers digest: sha256:8ca439a8350d6075357129b5b3a0e69c845cc84722a102e786cadd4aad60e518
+      Powers digest: sha256:885a2efef88fbcdaf1310285b83e98978750534c07974622a952d13b731c46ab
+      reads `~/.config/example`, writes nothing, connects to `api.example.test`, reads no environment variables, starts only `git`
       declares (set by the publisher, not enforced):
         reads `~/.config/example`
-        connects to `api.example.com`
+        connects to `api.example.test`
         runs `git`
     mcp notes
       Digest: sha256:1111111111111111111111111111111111111111111111111111111111111111
       Powers digest: sha256:490b4d05a3ea2896b31f649fd727c4416761a186fc8bb54e7b9a774276afb276
+      reads `~/Documents/notes`, writes `~/Documents/notes`, reaches no servers, reads environment variables `HOME`, does not name a program it starts
       declares (set by the publisher, not enforced):
         reads `~/Documents/notes`
         writes `~/Documents/notes`
@@ -232,6 +238,7 @@ other/fresh [in cooling]
   1.0.0
     A new package
     hook: session_start (hooks/hooks.json)
+      reads `~` (broad), writes `/tmp`, connects to `*` (broad), reads environment variables `HOME` and `PATH`, starts only `curl` and `sh`
       declares (set by the publisher, not enforced):
         reads `~` (broad)
         writes `/tmp`
@@ -251,7 +258,8 @@ team/undeclared
   Created: 2026-09-01T00:00:00Z
   1.0.0
     Ships a server without declaring its powers
-    Flag: undeclared mcp: .mcp.json
+    Flag: undeclared mcp: notes
+      does not say what it may do: assume it can read and write anything and reach any server
 [exit 0]
 
 $ ks info -v team/undeclared
@@ -265,7 +273,8 @@ team/undeclared
   1.0.0
     Ships a server without declaring its powers
     Flag: undeclared content: sha256:5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c
-    Flag: undeclared mcp: .mcp.json
+    Flag: undeclared mcp: notes
+      does not say what it may do: assume it can read and write anything and reach any server
 [exit 0]
 
 $ ks info team/tampered

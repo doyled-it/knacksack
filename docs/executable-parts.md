@@ -6,6 +6,8 @@ Knacksack hashes each hook and MCP server using its own definition, extra
 loader fields, and the package's shared code. A hook definition edit affects
 that hook. A shared code edit affects every part in the package.
 
+See the [recorded approval prompts](proof/powers.md) for examples of both edits.
+
 ## Loaders and part IDs
 
 | Loader | Parts it defines |

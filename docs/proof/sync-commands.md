@@ -2,16 +2,23 @@
 
 <!-- diataxis: reference -->
 
-Recorded output of the built `ks` binary driving the real Claude Code and Codex CLIs on macOS. Windows is covered by CI only. Every command ran from one `env -i HOME=<scratch>` environment, so no agent could reach the real home. Paths below show `<scratch>` for the scratch HOME.
+Recorded output of the built `ks` binary driving the real Claude Code and Codex CLIs on macOS. Every agent command ran under `env -i HOME=<scratch>`. Paths below show `<scratch>` for the scratch HOME.
 
 ## Environment
 
 ```text
+HOME=<scratch>
 ks: knacksack 0.1.0
-claude: 2.1.347 (Claude Code)
-codex: codex-cli 0.170.0
+$ claude --version
+HOME=<scratch>
+2.1.347 (Claude Code)
+[real-home audit: agent config identical]
+$ codex --version
+HOME=<scratch>
+codex-cli 0.170.0
+[real-home audit: agent config identical]
 git: git version 2.54.0 (Apple Git-157)
-machine: Darwin arm64, load averages 53.62 47.04 49.20
+machine: Darwin arm64, load averages 56.89 57.84 50.08
 scratch HOME: <scratch>
 ```
 
@@ -20,15 +27,17 @@ scratch HOME: <scratch>
 `hooky` has a skill, a hook and a stdio MCP server, so adding it asks once. The first answer is no: nothing is written.
 
 ```text
+HOME=<scratch>
 $ ks add hooky --git https://example.test/hooky.git   (terminal, answer: n)
 hooky 1.0.0, for Claude Code and Codex:
-  hook: session_start (hooks/hooks.json) runs `"${PLUGIN_ROOT}/bin/demo-hook.sh"`
+  1. hook: session_start (hooks/hooks.json) runs `"${PLUGIN_ROOT}/bin/demo-hook.sh"`
     new
-    declares no powers (set by the publisher, not enforced)
-  MCP server: demo-mcp runs `python3 ${CLAUDE_PLUGIN_ROOT}/bin/mcp-server.py`
+    does not say what it may do: assume it can read and write anything and reach any server
+  2. MCP server: demo-mcp runs `python3 ${CLAUDE_PLUGIN_ROOT}/bin/mcp-server.py`
     new
-    declares no powers (set by the publisher, not enforced)
-Install these? [y/N] n
+    does not say what it may do: assume it can read and write anything and reach any server
+Enter s to skip selected hooks or MCP servers.
+Install these? [y/N/s] n
 error: installation declined
   help: leave a part out with `without = [...]` in ks.toml
 [exit 1]
@@ -42,6 +51,7 @@ ls: <scratch>/state/agents: No such file or directory
 Without a terminal and without `--trust` the command refuses and writes nothing.
 
 ```text
+HOME=<scratch>
 $ ks add hooky --git https://example.test/hooky.git
 error: hooky's hook and MCP server need confirmation on this machine
   help: run `ks add hooky --git https://example.test/hooky.git` in a terminal,
@@ -53,16 +63,18 @@ error: hooky's hook and MCP server need confirmation on this machine
 Answering yes installs into both agents.
 
 ```text
+HOME=<scratch>
 $ ks add hooky --git https://example.test/hooky.git   (terminal, answer: y)
 hooky 1.0.0, for Claude Code and Codex:
-  hook: session_start (hooks/hooks.json) runs `"${PLUGIN_ROOT}/bin/demo-hook.sh"`
+  1. hook: session_start (hooks/hooks.json) runs `"${PLUGIN_ROOT}/bin/demo-hook.sh"`
     new
-    declares no powers (set by the publisher, not enforced)
-  MCP server: demo-mcp runs `python3 ${CLAUDE_PLUGIN_ROOT}/bin/mcp-server.py`
+    does not say what it may do: assume it can read and write anything and reach any server
+  2. MCP server: demo-mcp runs `python3 ${CLAUDE_PLUGIN_ROOT}/bin/mcp-server.py`
     new
-    declares no powers (set by the publisher, not enforced)
-Install these? [y/N] y
-Installed 1 package in 8.86s
+    does not say what it may do: assume it can read and write anything and reach any server
+Enter s to skip selected hooks or MCP servers.
+Install these? [y/N/s] y
+Installed 1 package in 8.82s
 warning: restart Claude Code to load the changes
 warning: restart Codex to load the changes
 warning: Codex does not start MCP servers from project plugins
@@ -87,70 +99,73 @@ version = 1
 name = "hooky"
 version = "1.0.0"
 source = "git+https://example.test/hooky"
-commit = "6913b9d97e0af8e88a1df43f0f556e0e8625cde0"
+commit = "3a4818d47c10e0df6d24be599fa5883ec729e631"
 checksum = "sha256:dedba13087f7e716de9c58c699a18f27ce1c7f4404f10738eb0a401d167a0352"
 
 [[package.approval]]
 kind = "hook"
 id = "hooks/hooks.json:session_start:0:0"
-digest = "sha256:d268a04043b4fc3c72a7c23e1ba879e38cd7ee4d7100f0f1640243c3d6dca55a"
+digest = "sha256:b0fbb9d5cfabfc25206e0771eaabf54f60788a677440985d146e6d24fe819a09"
 powers = "sha256:b0c30e18c88e42dd7b84acd068e03296d70f30c03764b07b6d48f959cbaa25ee"
 
 [[package.approval]]
 kind = "mcp"
 id = "demo-mcp"
-digest = "sha256:d268a04043b4fc3c72a7c23e1ba879e38cd7ee4d7100f0f1640243c3d6dca55a"
+digest = "sha256:644bce77ae3eafecd2c44697dfc0ec9eec3e60ef829cfffc20e41fd4365cf810"
 powers = "sha256:b0c30e18c88e42dd7b84acd068e03296d70f30c03764b07b6d48f959cbaa25ee"
 ```
 
 What the agents were told (settings the adapters wrote in the scratch HOME):
 
 ```text
+HOME=<scratch>
 --- <scratch>/.claude: no project settings file in the user folder is rewritten except the marketplace registration
-{"extraKnownMarketplaces": {"ks-p-e2cc0040": {"source":{"source":"directory","path":"<scratch>/state/agents/claude/p-e2cc0040/marketplace-1"}}}}
+{"extraKnownMarketplaces": {"ks-p-b974cdd9": {"source":{"source":"directory","path":"<scratch>/state/agents/claude/p-b974cdd9/marketplace-1"}}}}
 
 --- project .claude/settings.local.json
-{"enabledPlugins": {"hooky@ks-p-e2cc0040": true}}
+{"enabledPlugins": {"hooky@ks-p-b974cdd9": true}}
 
 --- <scratch>/.codex/config.toml
 [projects."<scratch>/work/proj"]
 trust_level = "trusted"
 
-[marketplaces.ks-p-e2cc0040]
+[marketplaces.ks-p-b974cdd9]
 source_type = "local"
-source = "<scratch>/state/agents/codex/p-e2cc0040/marketplace-1"
+source = "<scratch>/state/agents/codex/p-b974cdd9/marketplace-1"
 
-[plugins."hooky@ks-p-e2cc0040"]
+[plugins."hooky@ks-p-b974cdd9"]
 enabled = false
 
-[hooks.state."hooky@ks-p-e2cc0040:hooks/hooks.json:session_start:0:0"]
+[hooks.state."hooky@ks-p-b974cdd9:hooks/hooks.json:session_start:0:0"]
 trusted_hash = "sha256:3d9ef310c59420ca20ea3c251071c43cef8f2aa7cd726de60d49882536e09f50"
 trusted_content_hash = "sha256:0408fa9316677cdcedc7e1a8a0992afc3135ebc8bd3ec16fb652291cb114af84"
 --- project .codex/config.toml
-[plugins."hooky@ks-p-e2cc0040"]
+[plugins."hooky@ks-p-b974cdd9"]
 enabled = true
 ```
 
 ```text
+HOME=<scratch>
 --- agent config in the real home, before and after (expect identical) ---
 identical
 --- files under <home> newer than the stamp, minus other applications (expect none) ---
 pruned roots (relative to the home): Library,Documents,Downloads,Desktop,Movies,Music,Public,Applications,.docker,.cargo,.rustup,.npm,.gradle,.m2,.local/share/uv,.config/gitlab-watch,.codex/sessions,.codex/logs_*,.codex/state_*,.codex/thread_history_*,.codex/models_cache.json,.codex/tmp,.claude.json,.claude.json.lock,.codex/cloud-config-bundle-cache.json,.cache,.Trash,projects,Pictures,orca,.claude/projects,.claude/sessions,.claude/history.jsonl,.claude/file-history,.claude/backups,.claude/remote-settings.json,.claude/remote-settings.json.synced-at,.claude/remote-settings.json.signature.json,.claude/shell-snapshots,.claude/todos,.claude/session-env,.claude/paste-cache,.claude/plans,.claude/tasks,.claude/downloads,.claude/cache,.claude/debug,.claude/logs,
 <home>/.config/claude-handoff/state.json
 <home>/.claude/policy-limits.json.signature.json
-<home>/.claude/skills/synced/cab5f635-ebc9-4eac-8257-e5016b7611ee_49670c22-ad1e-4885-bba9-a42dbc7f34ac/manifest.json
-<home>/.claude/skills/synced/cab5f635-ebc9-4eac-8257-e5016b7611ee_49670c22-ad1e-4885-bba9-a42dbc7f34ac/.last-complete-round
 <home>/.claude/policy-limits.json.stamp.json
-<home>/.codex/history.jsonl
 (~/Library is pruned above except its Keychains folder, where an agent sign-in would write. The OS touches login.keychain-db all day, so a bare mtime there proves nothing; no sign-in command is ever run:)
+<home>/Library/Keychains
+<home>/Library/Keychains/login.keychain-db
+<home>/Library/Keychains/<id>/keychain-2.db-wal
 --- end of list ---
 ```
 
 ## 2. A no-op sync, and its timing
 
 ```text
+HOME=<scratch>
 $ ks sync
-Audited 1 package in 33ms
+Audited 1 package in 2ms
 [exit 0]
 [real-home audit: agent config identical]
 ```
@@ -158,18 +173,20 @@ Audited 1 package in 33ms
 Thirty consecutive runs of the no-op `ks sync`, with two baselines measured in the same loop: `ks --version` (process start and argument parsing only) and `/usr/bin/true` (the cost of starting any process while the machine is this busy). Wall time per run in milliseconds, release build.
 
 ```text
-load averages at start: 37.10 42.24 46.95
-ks sync (no-op)    runs 30  min 48.1  median 75.4  p90 252.3  worst 412.0
-ks --version       runs 30  min 85.6  median 158.0  p90 214.2  worst 301.5
-/usr/bin/true      runs 30  min 43.4  median 146.7  p90 206.0  worst 240.3
-load averages at end: 37.30 42.00 46.76
+HOME=<scratch>
+load averages at start: 40.44 51.81 48.79
+ks sync (no-op)    runs 30  min 22.8  median 72.4  p90 131.0  worst 233.6
+ks --version       runs 30  min 35.3  median 46.3  p90 58.5  worst 65.4
+/usr/bin/true      runs 30  min 8.6  median 15.0  p90 19.1  worst 23.3
+load averages at end: 40.40 51.62 48.73
 ```
 
 ## 3. add a skill, then tree, why and list
 
 ```text
+HOME=<scratch>
 $ ks add plain --git https://example.test/plain.git
-Installed 1 package in 7.41s
+Installed 1 package in 5.62s
 warning: restart Claude Code to load the changes
 warning: restart Codex to load the changes
 [exit 0]
@@ -189,18 +206,20 @@ plain  1.0.0  git+https://example.test/plain  claude: installed  codex: installe
 
 ## 4. A fresh machine from the committed lock
 
-A second scratch HOME gets only `ks.toml` and `ks.lock`. The lock already holds the approvals, so the prompt says the lock approves the parts and asks for confirmation on this machine.
+A second scratch HOME gets only `ks.toml` and `ks.lock`. The lock holds the approvals, and the prompt explains why this machine still needs to confirm the parts.
 
 ```text
+HOME=<scratch>
 $ ks sync   (terminal, answer: n)
 hooky 1.0.0, for Claude Code and Codex:
-  hook: session_start (hooks/hooks.json) runs `"${PLUGIN_ROOT}/bin/demo-hook.sh"`
+  1. hook: session_start (hooks/hooks.json) runs `"${PLUGIN_ROOT}/bin/demo-hook.sh"`
     the lock approves this; confirm it on this machine
-    declares no powers (set by the publisher, not enforced)
-  MCP server: demo-mcp runs `python3 ${CLAUDE_PLUGIN_ROOT}/bin/mcp-server.py`
+    does not say what it may do: assume it can read and write anything and reach any server
+  2. MCP server: demo-mcp runs `python3 ${CLAUDE_PLUGIN_ROOT}/bin/mcp-server.py`
     the lock approves this; confirm it on this machine
-    declares no powers (set by the publisher, not enforced)
-Install these? [y/N] n
+    does not say what it may do: assume it can read and write anything and reach any server
+Enter s to skip selected hooks or MCP servers.
+Install these? [y/N/s] n
 error: installation declined
   help: leave a part out with `without = [...]` in ks.toml
 [exit 1]
@@ -217,8 +236,9 @@ error: hooky's hook and MCP server need confirmation on this machine
 Unattended, with `--trust`, as CI would run it. The lock is not edited.
 
 ```text
+HOME=<scratch>
 $ ks sync --locked --trust
-Installed 2 packages in 3.30s
+Installed 2 packages in 2.30s
 warning: restart Claude Code to load the changes
 warning: restart Codex to load the changes
 warning: Codex does not start MCP servers from project plugins
@@ -229,7 +249,7 @@ warning: Codex does not start MCP servers from project plugins
 [real-home audit: agent config identical]
 ks.lock unchanged
 $ ks sync
-Audited 2 packages in 28ms
+Audited 2 packages in 8ms
 [exit 0]
 [real-home audit: agent config identical]
 $ ks list
@@ -239,26 +259,28 @@ plain  1.0.0  git+https://example.test/plain  claude: installed  codex: installe
 ```
 
 ```text
+HOME=<scratch>
 --- agent config in the real home, before and after (expect identical) ---
 identical
 --- files under <home> newer than the stamp, minus other applications (expect none) ---
 pruned roots (relative to the home): Library,Documents,Downloads,Desktop,Movies,Music,Public,Applications,.docker,.cargo,.rustup,.npm,.gradle,.m2,.local/share/uv,.config/gitlab-watch,.codex/sessions,.codex/logs_*,.codex/state_*,.codex/thread_history_*,.codex/models_cache.json,.codex/tmp,.claude.json,.claude.json.lock,.codex/cloud-config-bundle-cache.json,.cache,.Trash,projects,Pictures,orca,.claude/projects,.claude/sessions,.claude/history.jsonl,.claude/file-history,.claude/backups,.claude/remote-settings.json,.claude/remote-settings.json.synced-at,.claude/remote-settings.json.signature.json,.claude/shell-snapshots,.claude/todos,.claude/session-env,.claude/paste-cache,.claude/plans,.claude/tasks,.claude/downloads,.claude/cache,.claude/debug,.claude/logs,
+<home>/.config/claude-handoff/state.json
 <home>/.claude/policy-limits.json.signature.json
 <home>/.claude/policy-limits.json.stamp.json
-<home>/.codex/history.jsonl
 (~/Library is pruned above except its Keychains folder, where an agent sign-in would write. The OS touches login.keychain-db all day, so a bare mtime there proves nothing; no sign-in command is ever run:)
 <home>/Library/Keychains
 <home>/Library/Keychains/login.keychain-db
-<home>/Library/Keychains/B9C0DF7A-7CA2-5EE0-A1F3-458D6CB3CC34/keychain-2.db-wal
-<home>/Library/Keychains/B9C0DF7A-7CA2-5EE0-A1F3-458D6CB3CC34/keychain-2.db
+<home>/Library/Keychains/<id>/keychain-2.db-wal
+<home>/Library/Keychains/<id>/keychain-2.db
 --- end of list ---
 ```
 
 ## 5. update, with a diff and an approvals diff
 
-Both fixture repositories publish 1.1.0. In `hooky` the hook command changed.
+Both fixture repositories publish 1.1.0. In `hooky` the hook command and shared scripts changed.
 
 ```text
+HOME=<scratch>
 $ ks outdated
 Package  Current  Compatible  Latest  Registry
 hooky    1.0.0    1.1.0       1.1.0   -
@@ -267,16 +289,16 @@ plain    1.0.0    1.1.0       1.1.0   -
 $ ks update --dry-run
 hooky 1.0.0 -> 1.1.0
 plain 1.0.0 -> 1.1.0
-hooky's hook: session_start (hooks/hooks.json) changed since you approved 1.0.0
-hooky's MCP server: demo-mcp changed since you approved 1.0.0
+hooky's hook: session_start (hooks/hooks.json) (the code it runs and its definition changed since you approved 1.0.0)
+hooky's MCP server: demo-mcp (the code it runs changed since you approved 1.0.0)
 Hooks and MCP servers that need your confirmation
 hooky 1.1.0, for Claude Code and Codex:
   hook: session_start (hooks/hooks.json) runs `"${PLUGIN_ROOT}/bin/demo-hook.sh" --quiet`
-    changed since you approved 1.0.0
-    declares no powers (set by the publisher, not enforced)
+    the code it runs and its definition changed since you approved 1.0.0
+    does not say what it may do: assume it can read and write anything and reach any server
   MCP server: demo-mcp runs `python3 ${CLAUDE_PLUGIN_ROOT}/bin/mcp-server.py`
-    changed since you approved 1.0.0
-    declares no powers (set by the publisher, not enforced)
+    the code it runs changed since you approved 1.0.0
+    does not say what it may do: assume it can read and write anything and reach any server
 [exit 0]
 [real-home audit: agent config identical]
 --- dry run wrote nothing:
@@ -286,19 +308,21 @@ hooky 1.1.0, for Claude Code and Codex:
 Declining leaves the lock and the agents as they were.
 
 ```text
+HOME=<scratch>
 $ ks update   (terminal, answer: n)
 hooky 1.0.0 -> 1.1.0
 plain 1.0.0 -> 1.1.0
-hooky's hook: session_start (hooks/hooks.json) changed since you approved 1.0.0
-hooky's MCP server: demo-mcp changed since you approved 1.0.0
+hooky's hook: session_start (hooks/hooks.json) (the code it runs and its definition changed since you approved 1.0.0)
+hooky's MCP server: demo-mcp (the code it runs changed since you approved 1.0.0)
 hooky 1.1.0, for Claude Code and Codex:
-  hook: session_start (hooks/hooks.json) runs `"${PLUGIN_ROOT}/bin/demo-hook.sh" --quiet`
-    changed since you approved 1.0.0
-    declares no powers (set by the publisher, not enforced)
-  MCP server: demo-mcp runs `python3 ${CLAUDE_PLUGIN_ROOT}/bin/mcp-server.py`
-    changed since you approved 1.0.0
-    declares no powers (set by the publisher, not enforced)
-Install these? [y/N] n
+  1. hook: session_start (hooks/hooks.json) runs `"${PLUGIN_ROOT}/bin/demo-hook.sh" --quiet`
+    the code it runs and its definition changed since you approved 1.0.0
+    does not say what it may do: assume it can read and write anything and reach any server
+  2. MCP server: demo-mcp runs `python3 ${CLAUDE_PLUGIN_ROOT}/bin/mcp-server.py`
+    the code it runs changed since you approved 1.0.0
+    does not say what it may do: assume it can read and write anything and reach any server
+Enter s to skip selected hooks or MCP servers.
+Install these? [y/N/s] n
 error: installation declined
   help: leave a part out with `without = [...]` in ks.toml
 [exit 1]
@@ -309,20 +333,22 @@ error: installation declined
 Accepting updates the lock, the generated marketplaces and Codex.
 
 ```text
+HOME=<scratch>
 $ ks update   (terminal, answer: y)
 hooky 1.0.0 -> 1.1.0
 plain 1.0.0 -> 1.1.0
-hooky's hook: session_start (hooks/hooks.json) changed since you approved 1.0.0
-hooky's MCP server: demo-mcp changed since you approved 1.0.0
+hooky's hook: session_start (hooks/hooks.json) (the code it runs and its definition changed since you approved 1.0.0)
+hooky's MCP server: demo-mcp (the code it runs changed since you approved 1.0.0)
 hooky 1.1.0, for Claude Code and Codex:
-  hook: session_start (hooks/hooks.json) runs `"${PLUGIN_ROOT}/bin/demo-hook.sh" --quiet`
-    changed since you approved 1.0.0
-    declares no powers (set by the publisher, not enforced)
-  MCP server: demo-mcp runs `python3 ${CLAUDE_PLUGIN_ROOT}/bin/mcp-server.py`
-    changed since you approved 1.0.0
-    declares no powers (set by the publisher, not enforced)
-Install these? [y/N] y
-Updated 2 packages in 12.65s
+  1. hook: session_start (hooks/hooks.json) runs `"${PLUGIN_ROOT}/bin/demo-hook.sh" --quiet`
+    the code it runs and its definition changed since you approved 1.0.0
+    does not say what it may do: assume it can read and write anything and reach any server
+  2. MCP server: demo-mcp runs `python3 ${CLAUDE_PLUGIN_ROOT}/bin/mcp-server.py`
+    the code it runs changed since you approved 1.0.0
+    does not say what it may do: assume it can read and write anything and reach any server
+Enter s to skip selected hooks or MCP servers.
+Install these? [y/N/s] y
+Updated 2 packages in 2.93s
 warning: restart Claude Code to load the changes
   cause: the previous version of a hook or MCP server may run once more
   help: two restarts may be needed to load the new version
@@ -346,70 +372,34 @@ Audited 2 packages in 2ms
 ```
 
 ```text
+HOME=<scratch>
 --- agent config in the real home, before and after (expect identical) ---
 identical
 --- files under <home> newer than the stamp, minus other applications (expect none) ---
 pruned roots (relative to the home): Library,Documents,Downloads,Desktop,Movies,Music,Public,Applications,.docker,.cargo,.rustup,.npm,.gradle,.m2,.local/share/uv,.config/gitlab-watch,.codex/sessions,.codex/logs_*,.codex/state_*,.codex/thread_history_*,.codex/models_cache.json,.codex/tmp,.claude.json,.claude.json.lock,.codex/cloud-config-bundle-cache.json,.cache,.Trash,projects,Pictures,orca,.claude/projects,.claude/sessions,.claude/history.jsonl,.claude/file-history,.claude/backups,.claude/remote-settings.json,.claude/remote-settings.json.synced-at,.claude/remote-settings.json.signature.json,.claude/shell-snapshots,.claude/todos,.claude/session-env,.claude/paste-cache,.claude/plans,.claude/tasks,.claude/downloads,.claude/cache,.claude/debug,.claude/logs,
-<home>/.dspy_cache/015/cache.db-shm
-<home>/.dspy_cache/015/cache.db-wal
-<home>/.dspy_cache/012/cache.db-shm
-<home>/.dspy_cache/012/cache.db-wal
-<home>/.dspy_cache/012/cache.db
-<home>/.dspy_cache/013/cache.db-shm
-<home>/.dspy_cache/013/cache.db-wal
-<home>/.dspy_cache/013/cache.db
-<home>/.dspy_cache/014/cache.db-shm
-<home>/.dspy_cache/014/cache.db-wal
-<home>/.dspy_cache/007/cache.db-shm
-<home>/.dspy_cache/007/cache.db-wal
-<home>/.dspy_cache/000/cache.db-shm
-<home>/.dspy_cache/000/cache.db-wal
-<home>/.dspy_cache/000/cache.db
-<home>/.dspy_cache/009/cache.db-shm
-<home>/.dspy_cache/009/cache.db-wal
-<home>/.dspy_cache/008/cache.db-shm
-<home>/.dspy_cache/008/cache.db-wal
-<home>/.dspy_cache/001/cache.db-shm
-<home>/.dspy_cache/001/cache.db-wal
-<home>/.dspy_cache/001/cache.db
-<home>/.dspy_cache/006/cache.db-shm
-<home>/.dspy_cache/006/cache.db-wal
-<home>/.dspy_cache/011/cache.db-shm
-<home>/.dspy_cache/011/cache.db-wal
-<home>/.dspy_cache/010/cache.db-shm
-<home>/.dspy_cache/010/cache.db-wal
-<home>/.dspy_cache/010/cache.db
-<home>/.dspy_cache/003/cache.db-shm
-<home>/.dspy_cache/003/cache.db-wal
-<home>/.dspy_cache/004/cache.db-shm
-<home>/.dspy_cache/004/cache.db-wal
-<home>/.dspy_cache/005/cache.db-shm
-<home>/.dspy_cache/005/cache.db-wal
-<home>/.dspy_cache/002/cache.db-shm
-<home>/.dspy_cache/002/cache.db-wal
 <home>/.codex/history.jsonl
 (~/Library is pruned above except its Keychains folder, where an agent sign-in would write. The OS touches login.keychain-db all day, so a bare mtime there proves nothing; no sign-in command is ever run:)
-<home>/Library/Keychains
-<home>/Library/Keychains/login.keychain-db
-<home>/Library/Keychains/B9C0DF7A-7CA2-5EE0-A1F3-458D6CB3CC34/keychain-2.db-wal
 --- end of list ---
 ```
 
 ## 6. --locked exits 4 when the lock would change
 
 ```text
+HOME=<scratch>
 $ ks sync --locked
 error: ks.lock is out of date
   help: run `ks sync`
 [exit 4]
 [real-home audit: agent config identical]
+ks.lock unchanged
 ```
 
 ## 7. remove
 
 ```text
+HOME=<scratch>
 $ ks remove plain
-Removed 1 dependency in 1.82s
+Removed 1 dependency in 2.01s
 warning: restart Claude Code to load the changes
 warning: restart Codex to load the changes
 [exit 0]
@@ -418,62 +408,20 @@ $ ks list
 hooky  1.1.0  git+https://example.test/hooky  claude: installed  codex: installed
 [exit 0]
 $ ks sync
-Audited 1 package in 2ms
+Audited 1 package in 6ms
 [exit 0]
 [real-home audit: agent config identical]
 ```
 
 ```text
+HOME=<scratch>
 --- agent config in the real home, before and after (expect identical) ---
 identical
 --- files under <home> newer than the stamp, minus other applications (expect none) ---
 pruned roots (relative to the home): Library,Documents,Downloads,Desktop,Movies,Music,Public,Applications,.docker,.cargo,.rustup,.npm,.gradle,.m2,.local/share/uv,.config/gitlab-watch,.codex/sessions,.codex/logs_*,.codex/state_*,.codex/thread_history_*,.codex/models_cache.json,.codex/tmp,.claude.json,.claude.json.lock,.codex/cloud-config-bundle-cache.json,.cache,.Trash,projects,Pictures,orca,.claude/projects,.claude/sessions,.claude/history.jsonl,.claude/file-history,.claude/backups,.claude/remote-settings.json,.claude/remote-settings.json.synced-at,.claude/remote-settings.json.signature.json,.claude/shell-snapshots,.claude/todos,.claude/session-env,.claude/paste-cache,.claude/plans,.claude/tasks,.claude/downloads,.claude/cache,.claude/debug,.claude/logs,
 <home>/.config/claude-handoff/state.json
-<home>/.claude/policy-limits.json.signature.json
-<home>/.claude/policy-limits.json.stamp.json
-<home>/.dspy_cache/015/cache.db-shm
-<home>/.dspy_cache/015/cache.db-wal
-<home>/.dspy_cache/012/cache.db-shm
-<home>/.dspy_cache/012/cache.db-wal
-<home>/.dspy_cache/012/cache.db
-<home>/.dspy_cache/013/cache.db-shm
-<home>/.dspy_cache/013/cache.db-wal
-<home>/.dspy_cache/013/cache.db
-<home>/.dspy_cache/014/cache.db-shm
-<home>/.dspy_cache/014/cache.db-wal
-<home>/.dspy_cache/007/cache.db-shm
-<home>/.dspy_cache/007/cache.db-wal
-<home>/.dspy_cache/000/cache.db-shm
-<home>/.dspy_cache/000/cache.db-wal
-<home>/.dspy_cache/000/cache.db
-<home>/.dspy_cache/009/cache.db-shm
-<home>/.dspy_cache/009/cache.db-wal
-<home>/.dspy_cache/008/cache.db-shm
-<home>/.dspy_cache/008/cache.db-wal
-<home>/.dspy_cache/001/cache.db-shm
-<home>/.dspy_cache/001/cache.db-wal
-<home>/.dspy_cache/001/cache.db
-<home>/.dspy_cache/006/cache.db-shm
-<home>/.dspy_cache/006/cache.db-wal
-<home>/.dspy_cache/011/cache.db-shm
-<home>/.dspy_cache/011/cache.db-wal
-<home>/.dspy_cache/010/cache.db-shm
-<home>/.dspy_cache/010/cache.db-wal
-<home>/.dspy_cache/010/cache.db
-<home>/.dspy_cache/003/cache.db-shm
-<home>/.dspy_cache/003/cache.db-wal
-<home>/.dspy_cache/004/cache.db-shm
-<home>/.dspy_cache/004/cache.db-wal
-<home>/.dspy_cache/005/cache.db-shm
-<home>/.dspy_cache/005/cache.db-wal
-<home>/.dspy_cache/002/cache.db-shm
-<home>/.dspy_cache/002/cache.db-wal
 <home>/.codex/history.jsonl
 (~/Library is pruned above except its Keychains folder, where an agent sign-in would write. The OS touches login.keychain-db all day, so a bare mtime there proves nothing; no sign-in command is ever run:)
-<home>/Library/Keychains
-<home>/Library/Keychains/login.keychain-db
-<home>/Library/Keychains/B9C0DF7A-7CA2-5EE0-A1F3-458D6CB3CC34/keychain-2.db-wal
-<home>/Library/Keychains/B9C0DF7A-7CA2-5EE0-A1F3-458D6CB3CC34/keychain-2.db
 --- end of list ---
 ```
 
@@ -482,6 +430,7 @@ pruned roots (relative to the home): Library,Documents,Downloads,Desktop,Movies,
 The lock names a registry package whose tree is already in the local store, so no download is needed. The registry address is unreachable. The package is not installed on this machine yet, so it has to be checked first and the run stops before any change. `--skip-registry-check` installs from the lock, still verifies the tree checksum, and prints one warning.
 
 ```text
+HOME=<scratch>
 [dependencies]
 hooky = { git = "https://example.test/hooky.git", version = "^1.0.0" }
 regplain = { registry = "team/regplain", version = "^1.1.0" }
@@ -491,7 +440,7 @@ name = "regplain"
 version = "1.1.0"
 source = "git+https://github.com/team/regplain"
 via = "registry:team/regplain"
-commit = "9b777a133c9acb7c2f566b6fd048a3131d93978f"
+commit = "ca2a8033b716e7344c2418c3d9540743e7d079cc"
 checksum = "sha256:d6dd211445cc43ae4bbf406ed16574047b0e5131fdf0efb6c6c9c5f961cf3fdd"
 $ ks sync
 error: could not reach the registry
@@ -508,7 +457,7 @@ hooky     1.1.0  git+https://example.test/hooky        claude: installed  codex:
 regplain  1.1.0  git+https://github.com/team/regplain  claude: missing    codex: missing
 [exit 0]
 $ ks sync --skip-registry-check
-Installed 1 package in 2.01s
+Installed 1 package in 2.67s
 warning: registry recheck skipped
   cause: not checked for yanks: regplain
 warning: restart Claude Code to load the changes
@@ -524,6 +473,7 @@ regplain  1.1.0  git+https://github.com/team/regplain  claude: installed  codex:
 ## 9. outdated
 
 ```text
+HOME=<scratch>
 $ ks outdated
 Package   Current  Compatible  Latest  Registry
 hooky     1.1.0    1.1.0       1.1.0   -
@@ -533,20 +483,21 @@ regplain  1.1.0    -           -       not configured
 
 ## 10. Global scope, and what real Codex does with it
 
-A third scratch HOME installs `hooky` with `--global`. Codex loads a plugin's MCP server only when the plugin is enabled in the user config, which global scope does. The project-scope runs above enable the plugin in the project's `.codex/config.toml`; there Codex 0.170.0 loads the hook and the skill but not the MCP server. The project-scope install in section 1 says so once, with the command that fixes it.
+A third scratch HOME installs `hooky` with `--global`. Codex loads a plugin's MCP server only when the plugin is enabled in the user config, which global scope does. The project-scope runs above enable the plugin in the project's `.codex/config.toml`; there Codex loads the hook and the skill but not the MCP server. The project-scope install in section 1 says so once, with the command that fixes it.
 
 ```text
-scratch HOME: <scratch>
+HOME=<scratch>
 $ ks add --global hooky --git https://example.test/hooky.git   (terminal, answer: y)
 hooky 1.1.0, for Claude Code and Codex:
-  hook: session_start (hooks/hooks.json) runs `"${PLUGIN_ROOT}/bin/demo-hook.sh" --quiet`
+  1. hook: session_start (hooks/hooks.json) runs `"${PLUGIN_ROOT}/bin/demo-hook.sh" --quiet`
     new
-    declares no powers (set by the publisher, not enforced)
-  MCP server: demo-mcp runs `python3 ${CLAUDE_PLUGIN_ROOT}/bin/mcp-server.py`
+    does not say what it may do: assume it can read and write anything and reach any server
+  2. MCP server: demo-mcp runs `python3 ${CLAUDE_PLUGIN_ROOT}/bin/mcp-server.py`
     new
-    declares no powers (set by the publisher, not enforced)
-Install these? [y/N] y
-Installed 1 package in 4.02s
+    does not say what it may do: assume it can read and write anything and reach any server
+Enter s to skip selected hooks or MCP servers.
+Install these? [y/N/s] y
+Installed 1 package in 3.09s
 warning: restart Claude Code to load the changes
 warning: restart Codex to load the changes
 note: created <scratch>/config/ks.toml
@@ -558,10 +509,11 @@ $ ks list --global
 hooky  1.1.0  git+https://example.test/hooky  claude: installed  codex: installed
 [exit 0]
 $ ks sync --global
-Audited 1 package in 2ms
+Audited 1 package in 5ms
 [exit 0]
 [real-home audit: agent config identical]
 --- what Codex reports for the MCP server (mcpServerStatus/list, no model, no login):
+[real-home audit: agent config identical]
 server: demo-mcp from hooky tools: ['ping']
 --- files ks wrote for global scope:
 <scratch>/config/ks.toml
@@ -569,30 +521,32 @@ server: demo-mcp from hooky tools: ['ping']
 ```
 
 ```text
+HOME=<scratch>
 --- agent config in the real home, before and after (expect identical) ---
 identical
 --- files under <home> newer than the stamp, minus other applications (expect none) ---
 pruned roots (relative to the home): Library,Documents,Downloads,Desktop,Movies,Music,Public,Applications,.docker,.cargo,.rustup,.npm,.gradle,.m2,.local/share/uv,.config/gitlab-watch,.codex/sessions,.codex/logs_*,.codex/state_*,.codex/thread_history_*,.codex/models_cache.json,.codex/tmp,.claude.json,.claude.json.lock,.codex/cloud-config-bundle-cache.json,.cache,.Trash,projects,Pictures,orca,.claude/projects,.claude/sessions,.claude/history.jsonl,.claude/file-history,.claude/backups,.claude/remote-settings.json,.claude/remote-settings.json.synced-at,.claude/remote-settings.json.signature.json,.claude/shell-snapshots,.claude/todos,.claude/session-env,.claude/paste-cache,.claude/plans,.claude/tasks,.claude/downloads,.claude/cache,.claude/debug,.claude/logs,
+<home>/.claude/skills/synced/<id>_<id>/manifest.json
+<home>/.claude/skills/synced/<id>_<id>/.last-complete-round
 (~/Library is pruned above except its Keychains folder, where an agent sign-in would write. The OS touches login.keychain-db all day, so a bare mtime there proves nothing; no sign-in command is ever run:)
 --- end of list ---
 ```
 
-Every command that can start an agent is followed by a one-line audit: the real home's agent config, hashed before and after that one command, was identical each time. Each section also ends with a list of files in the real home that changed since the section began. That list holds only paths other live processes write all day: the OS touches the login keychain, other Claude Code and Codex sessions write their own markers, history and locks, and other tools keep caches there. No command here signs in, and every agent command ran under `env -i HOME=<scratch>`.
+Each one-line audit compares real-home agent config hashes and directory counts around the preceding command. The broader mtime scans also pick up writes from other live sessions and the OS. Every agent command uses the scratch HOME and runs without signing in.
 
 ## Findings
 
-The no-op `ks sync` in section 2 is not measurably slower than `ks --version`, which only starts the process: the difference between the rows is smaller than the spread within each row. Both slow down together when the machine's load average is high, and `/usr/bin/true` shows what starting any process costs at that load. The load averages are printed with the timings. Project scope on Codex 0.170.0 loads the hook and the skill but not the plugin's MCP server, so ks warns once when such a package is installed or updated. Global scope has no such gap. Updating a package that has hooks or MCP servers asks again for every new version, on both agents.
+The timing block includes two process-launch baselines and the machine's load averages. Project scope on Codex 0.170.0 loads the hook and the skill. Its MCP server loads in global scope. This update changes shared scripts, so both the hook and the MCP server ask again. [The powers transcript](powers.md) exercises edits that preserve an approval.
 
 ## What read badly, and what changed
 
 - Fixed: the trust prompt printed one long line per part with the raw hook ID, such as `hooks/hooks.json:session_start:0:0`, and a trailing "powers not declared". It now has one header per package (`hooky 1.0.0, for Claude Code and Codex:`), then `hook: session_start (hooks/hooks.json) runs ...` or `MCP server: demo-mcp runs ...`, the reason it asks, and the declared powers in the same words `ks info` uses. Raw IDs appear only with `-v` and in `--json`. The version after the command in an earlier recording was an argument in the fixture's own hook command, so it was correct; the fixture no longer adds it, which makes the lines easier to read.
-- Fixed: `ks update` printed "added approval" and then "dropped approval" for the same part, and the prompt called it "new". A part in both locks now gets one line: `changed since you approved 1.0.0`, or `unchanged since 1.0.0, but still needs your confirmation`. `new` is only for a part the old lock lacked and `removed` only for a part a surviving package dropped.
+- Fixed: `ks update` printed "added approval" and then "dropped approval" for the same part, and the prompt called it "new". A part in both locks now gets one reason line, such as `the code it runs changed since you approved 1.0.0` or `the lock approves this; confirm it on this machine`. `new` is only for a part the old lock lacked and `removed` only for a part a surviving package dropped.
 - Fixed: "Executable parts that need confirmation" and "executable parts need confirmation" were jargon. The dry-run heading says "Hooks and MCP servers that need your confirmation", and the error without a terminal names them: `hooky's hook and MCP server need confirmation on this machine`.
 - Fixed: "restart the agent to load the changes" printed twice, the second time with no cause, and it carried the "previous version ... may run once more" cause on a skill-only add and on removing a skill. It now prints once for each agent that changed, names Claude Code or Codex, and adds the cause only when an installed hook or MCP package was changed or removed.
 - Fixed: "codex verification finding: MCP server ... is missing from Codex" printed after every project-scope command, including ones that did not touch the package. Codex 0.170.0 never starts MCP servers from a plugin enabled only in a project, so verification no longer expects one there. Installing or updating such a package warns once, in words, and names the command that gives the server to Codex. A real verification finding now reads `<agent> does not match what ks installed`.
 - Fixed: "registry recheck skipped" listed bare package names. The cause now reads `not checked for yanks: regplain`.
 - Fixed: `ks outdated` put "unreachable: no registry is configured" in an extra column after Registry. The Registry column now says `not configured` (or `unreachable`, with the detail in the note), and the columns stay aligned.
 - Fixed: `ks list` columns did not line up once a longer package name appeared. They now align across all rows, including the per-agent columns.
-- Not changed: after a version bump the MCP server line also says `changed since you approved`, although only the hook command changed. The approval digest covers a package's hooks and MCP servers together until the executable-parts rule is settled in #17.
 - Not changed: two hooks on the same event in one file show the same label. Their commands differ, and `-v` shows the full IDs.
 - Not changed: the `ks add -g` command in the Codex warning uses the package's canonical Git address, which may lack a trailing `.git`.

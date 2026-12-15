@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Run a command on a pseudo terminal and answer its [y/N] prompt.
+"""Run a command on a pseudo terminal and answer its install prompt.
 
-usage: pty-answer.py <answer> <command> [args...]
+usage: pty-answer.py <answer or s:numbers> <command> [args...]
 
 The command sees a terminal on stdin, stdout and stderr, so a prompt that is
 shown only to people appears. The answer is typed once the prompt text shows.
@@ -13,6 +13,7 @@ import select
 import sys
 
 answer, argv = sys.argv[1], sys.argv[2:]
+answer, _, numbers = answer.partition(":")
 pid, fd = pty.fork()
 if pid == 0:
     os.execvp(argv[0], argv)
@@ -33,9 +34,16 @@ while True:
     sys.stdout.write(chunk.decode("utf-8", "replace").replace("\r\n", "\n"))
     sys.stdout.flush()
     buffer += chunk
-    if not sent and b"[y/N]" in buffer:
+    if b"Hooks need review" in buffer:
+        os.kill(pid, 9)
+        os.waitpid(pid, 0)
+        sys.exit(125)
+    if not sent and (b"[y/N]" in buffer or b"[y/N/s]" in buffer):
         os.write(fd, (answer + "\n").encode())
         sent = True
+    if numbers and b"Skip which? (numbers, for example 1,3) " in buffer:
+        os.write(fd, (numbers + "\n").encode())
+        numbers = ""
 _, status = os.waitpid(pid, 0)
 print(f"[exit {os.waitstatus_to_exitcode(status)}]")
 sys.exit(os.waitstatus_to_exitcode(status))
