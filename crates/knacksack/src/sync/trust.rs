@@ -165,7 +165,7 @@ impl Needed {
                 .hook_event()
                 .map(|event| format!("hook:{event}"))
                 .expect("a discovered hook ID includes an event"),
-            ApprovalKind::Mcp => format!("mcp:{}", self.id),
+            kind => format!("{}:{}", kind.as_str(), self.id),
         };
         PartKey {
             package: self.package.clone(),
@@ -219,13 +219,10 @@ impl Needed {
 
 impl Needed {
     fn label(&self, verbose: bool) -> String {
-        if verbose {
-            match self.part_kind {
-                ApprovalKind::Hook => format!("hook: {}", review_field(&self.id)),
-                ApprovalKind::Mcp => format!("MCP server: {}", review_field(&self.id)),
-            }
-        } else {
-            review_field(&executable_label(self.part_kind, &self.id))
+        match (verbose, self.part_kind) {
+            (true, ApprovalKind::Hook) => format!("hook: {}", review_field(&self.id)),
+            (true, ApprovalKind::Mcp) => format!("MCP server: {}", review_field(&self.id)),
+            (_, kind) => review_field(&executable_label(kind, &self.id)),
         }
     }
 

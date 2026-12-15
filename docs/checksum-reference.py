@@ -93,8 +93,11 @@ MANIFEST_INERT = {
     "dependencies",
     "hooks",
     "mcpServers",
+    "lspServers",
+    "monitors",
 }
 MCP_FILES = (".mcp.json", ".codex-mcp.json")
+COMMAND_SETTINGS = ("statusLine", "subagentStatusLine")
 TEXT_AND_IMAGES = {
     "rst",
     "adoc",
@@ -220,8 +223,7 @@ def folded_path(path):
     return unicodedata.normalize("NFC", normalized.translate(SIMPLE_FOLD_EXCEPTIONS))
 
 
-def linked_paths(entries):
-    tree = {folded_path(entry["path"]): entry for entry in entries}
+def link_resolver(tree):
     directories = {""}
     for path in tree:
         while "/" in path:
@@ -266,6 +268,12 @@ def linked_paths(entries):
                 current = current.rpartition("/")[0]
         return current
 
+    return resolve
+
+
+def linked_paths(entries):
+    tree = {folded_path(entry["path"]): entry for entry in entries}
+    resolve = link_resolver(tree)
     targets = set()
     for entry in entries:
         if entry["kind"] == "l":
@@ -396,6 +404,8 @@ def executable_parts(entries):
     loaded = {}
     remainders = {}
     definitions = {}
+    module_tree = None
+    resolve_module_link = None
 
     def load(requested, role, required=False):
         matches = paths.get(folded_path(requested), [])
@@ -415,21 +425,49 @@ def executable_parts(entries):
             raw = entry_bytes(entry)
             if len(raw) > 1024 * 1024:
                 raise ValueError("JSON file exceeds the 1048576 byte limit")
-            value = object_field(strict_json(raw))
+            value = strict_json(raw)
             loaded[path] = value
-            remainders[path] = value.copy()
+            remainders[path] = value.copy() if isinstance(value, dict) else {}
         value = loaded[path]
-        excluded = MANIFEST_INERT if role == "manifest" else {role}
-        if role == "mcpServers" and role not in value:
-            excluded = value.keys()
+        if role != "monitors":
+            object_field(value)
+        remainder = remainders[path]
+        if role == "manifest":
+            excluded = MANIFEST_INERT
+            experimental = remainder.get("experimental")
+            if isinstance(experimental, dict) and "monitors" in experimental:
+                experimental = experimental.copy()
+                experimental.pop("monitors")
+                if experimental:
+                    remainder["experimental"] = experimental
+                else:
+                    remainder.pop("experimental")
+        elif role in {"mcpServers", "lspServers"}:
+            excluded = {role} if role in value else value.keys()
+        elif role == "hooks":
+            excluded = {"hooks", "modules"}
+        elif role == "settings":
+            excluded = {"hooks"} | {
+                key for key in COMMAND_SETTINGS if command_setting(value.get(key))
+            }
+        else:
+            excluded = {role}
         for field in excluded:
-            remainders[path].pop(field, None)
+            remainder.pop(field, None)
         return path, value
 
     def object_field(value):
         if not isinstance(value, dict):
             raise TypeError("expected an object")
         return value
+
+    def array_field(value, field):
+        if not isinstance(value, list):
+            raise TypeError(f"{field} must be a JSON array")
+        return value
+
+    def command_setting(value):
+        return isinstance(value, dict) and isinstance(value.get("command"), str)
 
     def add(kind, part_id, path, definition):
         key = (kind, part_id)
@@ -457,16 +495,30 @@ def executable_parts(entries):
                         {"event": event, "group": metadata, "hook": object_field(hook)},
                     )
 
-    def add_mcp(path, servers):
+    def check_name(name, kind):
+        if not isinstance(name, str) or not re.fullmatch(
+            r"[A-Za-z0-9._-]{1,128}", name
+        ):
+            raise ValueError(f"invalid {kind} name {name!r}")
+
+    def add_servers(path, servers, kind):
         for name, server in object_field(servers).items():
-            if not re.fullmatch(r"[A-Za-z0-9._-]{1,128}", name):
-                raise ValueError(f"invalid MCP server name {name!r}")
-            add("mcp", name, path, object_field(server))
+            check_name(name, kind.upper() + " server")
+            add(kind, name, path, object_field(server))
+
+    def add_monitors(path, monitors):
+        for monitor in array_field(monitors, "monitors"):
+            monitor = object_field(monitor)
+            name = monitor.get("name")
+            check_name(name, "monitor")
+            if not isinstance(monitor.get("command"), str):
+                raise TypeError(f"monitor {name!r} must have a string command")
+            add("monitor", name, path, monitor)
 
     manifests = [found for path in MANIFESTS if (found := load(path, "manifest"))]
-    for field, defaults, add_parts in (
-        ("hooks", ("hooks/hooks.json",), add_hooks),
-        ("mcpServers", MCP_FILES, add_mcp),
+    for field, defaults in (
+        ("hooks", ("hooks/hooks.json",)),
+        ("mcpServers", MCP_FILES),
     ):
         requested = dict.fromkeys(defaults, False)
         for path, manifest in manifests:
@@ -482,7 +534,10 @@ def executable_parts(entries):
                             "inline hooks wrapper may only contain `hooks`"
                         )
                     inline = inline[field]
-                add_parts(path, inline)
+                if field == "hooks":
+                    add_hooks(path, inline)
+                else:
+                    add_servers(path, inline, "mcp")
             else:
                 raise TypeError(f"{field} must be an object or a relative file path")
         layouts = dict(
@@ -491,9 +546,80 @@ def executable_parts(entries):
             if (found := load(path, field, required))
         )
         for path, layout in layouts.items():
-            add_parts(
-                path, layout.get(field, layout if field == "mcpServers" else None)
-            )
+            if field == "mcpServers":
+                add_servers(path, layout.get(field, layout), "mcp")
+                continue
+            if "hooks" in layout or "modules" not in layout:
+                add_hooks(path, layout.get("hooks"))
+            if "modules" in layout:
+                for relative in array_field(layout["modules"], "modules"):
+                    if not isinstance(relative, str):
+                        raise TypeError("modules must contain string paths")
+                    part_id = relative_path(relative)
+                    matches = paths.get(folded_path(part_id), [])
+                    if len(matches) != 1:
+                        raise ValueError(f"expected one matching module file {part_id!r}")
+                    if matches[0]["kind"] == "l":
+                        if module_tree is None:
+                            module_tree = {
+                                key: items[0] for key, items in paths.items()
+                                if len(items) == 1
+                            }
+                            resolve_module_link = link_resolver(module_tree)
+                        try:
+                            target = resolve_module_link(matches[0])
+                        except ValueError:
+                            target = None
+                        if target not in module_tree:
+                            raise ValueError(
+                                f"module file {part_id!r} must resolve inside the plugin"
+                            )
+                    add("module", part_id, path, part_id)
+
+    def wrapped(value, field):
+        return value.get(field, value) if isinstance(value, dict) else value
+
+    lsp_paths = set()
+    if found := load(".lsp.json", "lspServers"):
+        path, value = found
+        add_servers(path, wrapped(value, "lspServers"), "lsp")
+        lsp_paths.add(folded_path(path))
+    if found := load("monitors/monitors.json", "monitors"):
+        path, value = found
+        add_monitors(path, wrapped(value, "monitors"))
+
+    for path, manifest in manifests:
+        if "lspServers" in manifest:
+            value = manifest["lspServers"]
+            for item in value if isinstance(value, list) else [value]:
+                if isinstance(item, str):
+                    requested = relative_path(item)
+                    folded = folded_path(requested)
+                    if folded in lsp_paths:
+                        continue
+                    lsp_paths.add(folded)
+                    loader, layout = load(requested, "lspServers", True)
+                    add_servers(loader, wrapped(layout, "lspServers"), "lsp")
+                else:
+                    add_servers(path, item, "lsp")
+        experimental = manifest.get("experimental")
+        monitor_sources = [manifest["monitors"]] if "monitors" in manifest else []
+        if isinstance(experimental, dict) and "monitors" in experimental:
+            monitor_sources.append(experimental["monitors"])
+        for value in monitor_sources:
+            if isinstance(value, str):
+                loader, layout = load(relative_path(value), "monitors", True)
+                add_monitors(loader, wrapped(layout, "monitors"))
+            else:
+                add_monitors(path, value)
+
+    if found := load("settings.json", "settings"):
+        path, value = found
+        if "hooks" in value:
+            add_hooks(path, value["hooks"])
+        for key in COMMAND_SETTINGS:
+            if command_setting(value.get(key)):
+                add("setting", key, path, value[key])
 
     strings = {
         text
@@ -534,6 +660,10 @@ def executable_parts(entries):
                 for candidate in candidates[1:]
             ):
                 raise ValueError(f"duplicate hook ID {part_id!r}")
+        if kind in {"lsp", "monitor"} and len(candidates) > 1:
+            first = canonical_json(candidates[0][1])
+            if any(canonical_json(value) != first for _, value in candidates[1:]):
+                raise ValueError(f"duplicate {kind} ID {part_id!r}")
         unique = []
         for candidate in candidates:
             # Comparing canonical bytes preserves the distinction between bools and integers.

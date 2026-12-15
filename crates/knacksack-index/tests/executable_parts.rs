@@ -209,7 +209,7 @@ fn executable_unknown_manifest_fields_are_shared_remainders() {
     let mut after = before.clone();
     after[2] = file(
         ".codex-plugin/plugin.json",
-        r#"{"name":"sample","version":"1","lspServers":{"one":{}}}"#,
+        r#"{"name":"sample","version":"1","experimental":{"themes":{"dark":{}}}}"#,
     );
     assert_eq!(changed(&before, &after).len(), 4);
     assert_eq!(discover(&before).code_digest, discover(&after).code_digest);
@@ -302,7 +302,7 @@ fn executable_parts_match_public_vectors() {
         }
         previous.insert(vector.name, entries);
     }
-    assert_eq!(previous.len(), 87);
+    assert_eq!(previous.len(), 100);
 }
 
 #[test]

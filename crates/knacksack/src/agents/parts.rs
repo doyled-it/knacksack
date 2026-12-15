@@ -212,6 +212,10 @@ impl PluginFiles for View<'_> {
         self.read_json(path).map_err(|error| error.cause)
     }
 
+    fn json_value(&self, path: &str) -> Result<Option<Value>, String> {
+        self.read_json_value(path).map_err(|error| error.cause)
+    }
+
     fn resolve_json(&self, path: &str) -> Result<Option<(String, JsonObject)>, String> {
         self.resolved_json(path).map_err(|error| error.cause)
     }
@@ -384,6 +388,18 @@ impl View<'_> {
 
     /// Read an edited or unchanged JSON component if it is visible.
     pub(super) fn read_json(&self, relative: &str) -> Result<Option<JsonObject>, PartsError> {
+        self.read_json_value(relative)?
+            .map(|value| match value {
+                Value::Object(object) => Ok(object),
+                _ => Err(PartsError::new(
+                    self.root.join(relative),
+                    "expected a JSON object",
+                )),
+            })
+            .transpose()
+    }
+
+    fn read_json_value(&self, relative: &str) -> Result<Option<Value>, PartsError> {
         let path = self.root.join(relative);
         let Some(meta) = self.metadata(Path::new(relative))? else {
             return Ok(None);
@@ -393,7 +409,7 @@ impl View<'_> {
         }
 
         if let Some(json) = self.json.get(Path::new(relative)) {
-            return Ok(Some(json.clone()));
+            return Ok(Some(Value::Object(json.clone())));
         }
         let mut bytes = Vec::new();
         File::open(&path)
@@ -405,10 +421,9 @@ impl View<'_> {
                 format!("JSON file exceeds the {MAX_JSON_BYTES} byte limit"),
             ));
         }
-        match executable::read_loader_json(&bytes).map_err(|error| PartsError::new(&path, error))? {
-            Value::Object(object) => Ok(Some(object)),
-            _ => Err(PartsError::new(path, "expected a JSON object")),
-        }
+        executable::read_loader_json(&bytes)
+            .map(Some)
+            .map_err(|error| PartsError::new(path, error))
     }
 
     /// Enumerate visible components in a conventional directory.

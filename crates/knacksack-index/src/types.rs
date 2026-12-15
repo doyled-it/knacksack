@@ -24,11 +24,15 @@ impl Agent {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd, Deserialize)]
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd, Deserialize, serde::Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ApprovalKind {
     Hook,
     Mcp,
+    Lsp,
+    Monitor,
+    Module,
+    Setting,
 }
 
 impl ApprovalKind {
@@ -36,6 +40,10 @@ impl ApprovalKind {
         match self {
             Self::Hook => "hook",
             Self::Mcp => "mcp",
+            Self::Lsp => "lsp",
+            Self::Monitor => "monitor",
+            Self::Module => "module",
+            Self::Setting => "setting",
         }
     }
 }

@@ -52,12 +52,8 @@ pub(crate) fn approvals(
     mut trees: Option<&mut Trees<'_>>,
 ) -> Vec<String> {
     let label = |approval: &Approval| {
-        if verbose {
-            let name = match approval.kind {
-                ApprovalKind::Hook => "hook",
-                ApprovalKind::Mcp => "MCP server",
-            };
-            format!("{name}: {}", approval.id)
+        if verbose && approval.kind == ApprovalKind::Hook {
+            format!("hook: {}", approval.id)
         } else {
             executable_label(approval.kind, &approval.id)
         }

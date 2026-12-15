@@ -369,10 +369,7 @@ fn disk_discovery_agrees_with_entry_discovery_on_part_ids() {
             .parts
             .into_iter()
             .map(|part| {
-                let kind = match part.kind {
-                    PartKind::Hook => "hook",
-                    PartKind::Mcp => "mcp",
-                };
+                let kind = part.kind.as_str();
                 (kind, part.id)
             })
             .collect()

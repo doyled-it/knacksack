@@ -41,7 +41,7 @@ fn descendants<'a, 'tree>(
         .take_while(move |(key, _)| key.starts_with(&prefix))
 }
 
-fn resolve(tree: &BTreeMap<String, &Entry>, link: &Entry) -> Option<String> {
+pub(super) fn resolve(tree: &BTreeMap<String, &Entry>, link: &Entry) -> Option<String> {
     let path = fold_package_path(&link.path);
     let mut current = path
         .rsplit_once('/')

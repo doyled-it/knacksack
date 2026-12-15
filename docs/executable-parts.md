@@ -2,9 +2,9 @@
 
 <!-- diataxis: reference -->
 
-Knacksack hashes each hook and MCP server using its own definition, extra
-loader fields, and the package's shared code. A hook definition edit affects
-that hook. A shared code edit affects every part in the package.
+Knacksack hashes each executable part using its own definition, extra loader
+fields, and the package's shared code. A definition edit affects that part.
+A shared code edit affects every part in the package.
 
 Before it installs a package, `ks` decides which of its files count as programs and asks you about them. This page is that rule. Read it to learn what triggers the [confirmation prompt](manage-packages.md#confirm-hooks-and-mcp-servers).
 
@@ -14,9 +14,19 @@ See the [recorded approval prompts](https://github.com/doyled-it/knacksack/blob/
 
 | Loader | Parts it defines |
 | --- | --- |
-| `hooks/hooks.json` and files named by `hooks` | Groups under the `hooks` key |
+| `hooks/hooks.json` and files named by `hooks` | Hook groups under `hooks` and module paths under `modules` |
 | `.mcp.json`, `.codex-mcp.json`, and files named by `mcpServers` | Servers under `mcpServers`, or a bare map of servers |
-| `.claude-plugin/plugin.json` and `.codex-plugin/plugin.json` | Inline `hooks` and `mcpServers`, or references to their files |
+| `.lsp.json` and files named by `lspServers` | Servers under `lspServers`, or a bare map of servers |
+| `monitors/monitors.json` and files named by `experimental.monitors` or `monitors` | A bare monitor array or an array under `monitors` |
+| `settings.json` at the plugin root | Hooks under `hooks` and command objects under `statusLine` and `subagentStatusLine` |
+| `.claude-plugin/plugin.json` and `.codex-plugin/plugin.json` | Inline definitions or file references for `hooks`, `mcpServers`, `lspServers`, `experimental.monitors`, and `monitors` |
+
+Manifest `lspServers` accepts a relative path, a server map, or an array
+mixing these forms. `experimental.monitors` and the legacy `monitors` key
+accept a relative path or an inline array. A monitor needs a string `name`
+and a string `command`. A command setting needs an object with a string
+`command`. A hooks file can list only modules. Each module entry must be a
+relative path to an existing file inside the package.
 
 Match loader paths using NFC normalization and Unicode simple case folding
 with the store's lowercase rule. Hook IDs use the tree's spelling. Loader
@@ -27,16 +37,20 @@ be at most 1 MiB. The JSON reader strips a leading UTF-8 BOM and rejects
 duplicate keys at every depth.
 
 Hook IDs use `<file>:<event in snake_case>:<group index>:<hook index>`. Both
-indices start at zero. An MCP server's ID is its server name. A hook's
-definition is an object with keys `event`, `group`, and `hook`. The value of
-`event` is the original event spelling. The value of `group` contains the
+indices start at zero. A server or monitor uses its name as its ID. Names
+are 1 to 128 ASCII letters, digits, dots, underscores, or hyphens. A module's
+ID and definition are its normalized path. A command setting's ID is its
+top-level key. A server, monitor, or command setting uses its configuration
+object as its definition. A hook's definition has three keys. The `event`
+key holds the original event spelling. The `group` key contains the
 group's fields except its `hooks` array. The value of `hook` is the handler
-object. An MCP server's definition is its server object. When several
-loaders define the same server name, one part covers all definitions. Hook
-entries with the same ID must agree on the command and handler type. Every
+object. When several loaders define the same name for a given kind, one part
+covers all definitions. LSP and monitor definitions for the same name must
+agree. Hook entries with the same ID must agree on the command and handler type. Every
 part hashes a JSON array of `[loader path, definition]` pairs sorted by UTF-8
 loader path, including parts with a single definition. The reported
-definition path is the first loader path.
+definition path is the first loader path. A part's reach is the sorted set
+of its definition paths and the shared code paths.
 
 ## Shared code and extra loader fields
 
@@ -71,13 +85,16 @@ and paragraph separator. Command Markdown body shell lines and
 frontmatter keys such as `allowed-tools` remain under the agent's tool prompts.
 Files outside the package tree are outside the checksum.
 
-A hook loader contributes all top-level fields except `hooks`. A wrapped
-MCP loader contributes all top-level fields except `mcpServers`, and a bare
-MCP loader contributes no extra fields. A plugin manifest contributes every
-field except `hooks`, `mcpServers`, `name`, `version`, `description`,
+A hook loader contributes all top-level fields except `hooks` and `modules`.
+A wrapped MCP, LSP, or monitor loader contributes the fields outside its
+`mcpServers`, `lspServers`, or `monitors` key. A bare loader contributes no
+extra fields. A settings loader keeps all fields except `hooks` and settings
+that define command parts. A plugin manifest contributes every field except
+`hooks`, `mcpServers`, `lspServers`, `monitors`, `name`, `version`, `description`,
 `author`, `homepage`, `repository`, `license`, `keywords`, `interface`,
-`skills`, `commands`, `agents`, and `dependencies`. Fields such as `lspServers` and `monitors`
-contribute to every part. An inline hook wrapper may contain only its
+`skills`, `commands`, `agents`, and `dependencies`. Within `experimental`,
+only `monitors` is removed. If that leaves the object empty, it contributes
+no extra fields. An inline hook wrapper may contain only its
 inner `hooks` key. A sibling key is a loader error. Empty extra-field
 objects contribute no bytes.
 
@@ -90,7 +107,7 @@ format keeps the `knacksack-part-v1` tag with the updated definition array.
 
 | Field | Encoding |
 | --- | --- |
-| Kind | ASCII `hook` or `mcp` |
+| Kind | ASCII `hook`, `mcp`, `lsp`, `monitor`, `module`, or `setting` |
 | Part ID | UTF-8 |
 | Definition | Canonical JSON array of loader path and definition pairs |
 | Loader path and extra fields | For each nonempty object in UTF-8 loader path order, append two fields. The first is the UTF-8 path and the second is the canonical JSON object. |
@@ -111,7 +128,8 @@ noninteger numbers.
 ## Accepted gaps
 
 - Loader and link paths use NFC normalization and the store's Unicode simple case folding rule. Some filesystems equate characters that Unicode simple case folding leaves distinct.
-- A package with no hooks or MCP servers has no approval parts, so `ks` never asks for its approval. Markdown frontmatter hooks, `monitors/monitors.json`, `.lsp.json`, and manifest `lspServers` contribute to part digests only once a package has a hook or MCP server. The approval prompt covers only those two part kinds.
+- Markdown frontmatter still contributes the raw block described above. JSON loaders define the hook parts described on this page.
+- Programs under `bin/` and scripts under `workflows/` can contribute shared code. They have no dedicated part IDs.
 - The named-file rule matches literal path and base-name substrings. File names formed at run time by a glob or concatenation can fall outside that check.
 - An array in a manifest's `hooks` or `mcpServers` field is a loader error.
 
@@ -421,8 +439,9 @@ paths from the base. The Rust integration tests and the
     "shared": [],
     "code": "sha256:b18aef64fec6afd4ae19e37665b12d36f66169d813701e03bc3712cf1a4c3964",
     "parts": {
-      "hook:config/setup.json:session_start:0:0": {"path": "config/setup.json", "digest": "sha256:aa8ae74f14f3357bf61252460b326e0245251af9b2519501ed06b2abd4e14e49"},
-      "mcp:one": {"path": ".mcp.json", "digest": "sha256:538bf1570a954226ebe3737dc3960c3cf0207300d55987ed5e18ee3f82375084"}
+      "hook:config/setup.json:session_start:0:0": {"path": "config/setup.json", "digest": "sha256:5ddc339a69aa15350afbc3a455747f336ece798de698e5892c83e31802383ec1"},
+      "mcp:one": {"path": ".mcp.json", "digest": "sha256:7987d60aee2e677dc5b52ad3734f03d67ad0dbd71124946a1a216977d16187ae"},
+      "lsp:ls": {"path": ".claude-plugin/plugin.json", "digest": "sha256:57fa925261fa1c58607163ea1878314c7a5ae17433c07688414640ffe1eacf9b"}
     }
   }
 }
@@ -1913,6 +1932,227 @@ paths from the base. The Rust integration tests and the
       "hook:hooks/hooks.json:session_start:0:1": {"path": "hooks/hooks.json", "digest": "sha256:cb8f68d11ed8b535dbe54ce8263ec6b804adc6d597e7b29d36d72a221b9c9121"},
       "mcp:one": {"path": ".mcp.json", "digest": "sha256:2134a796317c9a21ca5583a05981c1e72a14d0a828ece17c8445a2113ee6059b"},
       "mcp:two": {"path": ".mcp.json", "digest": "sha256:17878e42ff81a0ccb4cf96494b59bd1334355516736e7bbdf66290c8e26a62c8"}
+    }
+  }
+}
+```
+
+### LSP server in a file
+
+```executable-parts-vector
+{
+  "name": "LSP server in a file",
+  "entries": [
+    {"path":".lsp.json","kind":"f","text":"{\"server\":{\"command\":\"serve\",\"args\":[\"README.md\"]}}"},
+    {"path":"README.md","kind":"f","text":"original script"}
+  ],
+  "expected": {
+    "shared": ["README.md"],
+    "code": "sha256:f8d250472bc5eeada4324f34233a11bdb7f26065b14c938c9e2e0c9b2fcd38d7",
+    "parts": {
+      "lsp:server": {"path": ".lsp.json", "digest": "sha256:b3d1ba76dd906aadb2ebe97a737a676e2149eab9cafb6168e52248596e4d72a1"}
+    }
+  }
+}
+```
+
+### Edit script named in LSP args
+
+```executable-parts-vector
+{
+  "name": "Edit script named in LSP args",
+  "base": "LSP server in a file",
+  "entries": [
+    {"path":"README.md","kind":"f","text":"edited script"}
+  ],
+  "expected": {
+    "shared": ["README.md"],
+    "code": "sha256:15505b09c833e6b1b955d544455b2e164ef35b9f55ed9e110052fe80840f816c",
+    "parts": {
+      "lsp:server": {"path": ".lsp.json", "digest": "sha256:4ee39dfc944b583b5c93486e129bba18483ce40626eb8408cf0e60dfe2211d69"}
+    }
+  }
+}
+```
+
+### Inline LSP server
+
+```executable-parts-vector
+{
+  "name": "Inline LSP server",
+  "entries": [
+    {"path":".claude-plugin/plugin.json","kind":"f","text":"{\"lspServers\":{\"inline\":{\"command\":\"serve\"}}}"}
+  ],
+  "expected": {
+    "shared": [],
+    "code": "sha256:b18aef64fec6afd4ae19e37665b12d36f66169d813701e03bc3712cf1a4c3964",
+    "parts": {
+      "lsp:inline": {"path": ".claude-plugin/plugin.json", "digest": "sha256:3008d3be0feb356417f58627d8ccba18156a36ea5873028e2b6fb59b6f9e3983"}
+    }
+  }
+}
+```
+
+### LSP manifest array
+
+```executable-parts-vector
+{
+  "name": "LSP manifest array",
+  "base": "Inline LSP server",
+  "entries": [
+    {"path":".claude-plugin/plugin.json","kind":"f","text":"{\"lspServers\":[\"./config/lsp.json\",{\"inline\":{\"command\":\"serve\"}},\"CONFIG/LSP.JSON\"]}"},
+    {"path":"config/lsp.json","kind":"f","text":"{\"lspServers\":{\"referenced\":{\"command\":\"start\"}},\"future\":\"value\"}"}
+  ],
+  "expected": {
+    "shared": [],
+    "code": "sha256:b18aef64fec6afd4ae19e37665b12d36f66169d813701e03bc3712cf1a4c3964",
+    "parts": {
+      "lsp:referenced": {"path": "config/lsp.json", "digest": "sha256:39c1e1b00913fd5321a8d49d0dd4417b2cfdc3710d5c01b35771a0725ee4a496"},
+      "lsp:inline": {"path": ".claude-plugin/plugin.json", "digest": "sha256:a6b5a50c12021ab8af997d875c652077974ccbaa5ce462013fdc8b6c6755ecae"}
+    }
+  }
+}
+```
+
+### Identical LSP definitions
+
+```executable-parts-vector
+{
+  "name": "Identical LSP definitions",
+  "base": "Inline LSP server",
+  "entries": [
+    {"path":".lsp.json","kind":"f","text":"{\"inline\":{\"command\":\"serve\"}}"}
+  ],
+  "expected": {
+    "shared": [],
+    "code": "sha256:b18aef64fec6afd4ae19e37665b12d36f66169d813701e03bc3712cf1a4c3964",
+    "parts": {
+      "lsp:inline": {"path": ".claude-plugin/plugin.json", "digest": "sha256:bc3cbb44a4bdc09c54b796b0c69460e107185601980d069a8df18a96b90bae46"}
+    }
+  }
+}
+```
+
+### Conflicting LSP definitions
+
+```executable-parts-vector
+{
+  "name": "Conflicting LSP definitions",
+  "base": "Identical LSP definitions",
+  "entries": [
+    {"path":".lsp.json","kind":"f","text":"{\"inline\":{\"command\":\"different\"}}"}
+  ],
+  "expect_error": "duplicate lsp ID"
+}
+```
+
+### Monitor in a file
+
+```executable-parts-vector
+{
+  "name": "Monitor in a file",
+  "entries": [
+    {"path":"monitors/monitors.json","kind":"f","text":"[{\"name\":\"watch\",\"command\":\"watch\",\"when\":\"skill\"}]"}
+  ],
+  "expected": {
+    "shared": [],
+    "code": "sha256:b18aef64fec6afd4ae19e37665b12d36f66169d813701e03bc3712cf1a4c3964",
+    "parts": {
+      "monitor:watch": {"path": "monitors/monitors.json", "digest": "sha256:f433d63837e1ee502d73e7eb0b03f235418a9f5633baff930ff29a3539e783ae"}
+    }
+  }
+}
+```
+
+### Monitors in a manifest
+
+```executable-parts-vector
+{
+  "name": "Monitors in a manifest",
+  "entries": [
+    {"path":".claude-plugin/plugin.json","kind":"f","text":"{\"experimental\":{\"monitors\":\"./config/watch.json\",\"themes\":{\"dark\":{}}},\"monitors\":[{\"name\":\"inline\",\"command\":\"inline-watch\"}]}"},
+    {"path":"config/watch.json","kind":"f","text":"{\"monitors\":[{\"name\":\"wrapped\",\"command\":\"watch\"}],\"future\":\"value\"}"}
+  ],
+  "expected": {
+    "shared": [],
+    "code": "sha256:b18aef64fec6afd4ae19e37665b12d36f66169d813701e03bc3712cf1a4c3964",
+    "parts": {
+      "monitor:inline": {"path": ".claude-plugin/plugin.json", "digest": "sha256:29619ffa6c1d52796f2d3f03ea0de6727342ce71daf70edf69c950d3d58613d1"},
+      "monitor:wrapped": {"path": "config/watch.json", "digest": "sha256:cba546be55ea8abda6449c9a58ebc106f4d247cca88e057e5f9913f87e763c48"}
+    }
+  }
+}
+```
+
+### Module-only hooks loader
+
+```executable-parts-vector
+{
+  "name": "Module-only hooks loader",
+  "entries": [
+    {"path":"hooks/hooks.json","kind":"f","text":"{\"modules\":[\"./code/mod.js\"]}"},
+    {"path":"code/mod.js","kind":"f","text":"export {};"}
+  ],
+  "expected": {
+    "shared": ["code/mod.js"],
+    "code": "sha256:51a6eb06cfd5eb42048581d5777e7a74a41840be9829ae70cced61e5a5620e82",
+    "parts": {
+      "module:code/mod.js": {"path": "hooks/hooks.json", "digest": "sha256:da4b439feacf413804db3b1118982fedd27f06fcef6d4205f378fe2885523008"}
+    }
+  }
+}
+```
+
+### Missing module
+
+```executable-parts-vector
+{
+  "name": "Missing module",
+  "base": "Module-only hooks loader",
+  "remove": ["code/mod.js"],
+  "entries": [],
+  "expect_error": "module file"
+}
+```
+
+### Escaping module
+
+```executable-parts-vector
+{
+  "name": "Escaping module",
+  "entries": [
+    {"path":"hooks/hooks.json","kind":"f","text":"{\"modules\":[\"../mod.js\"]}"}
+  ],
+  "expect_error": "invalid component path"
+}
+```
+
+### Invalid module entry
+
+```executable-parts-vector
+{
+  "name": "Invalid module entry",
+  "entries": [
+    {"path":"hooks/hooks.json","kind":"f","text":"{\"modules\":[42]}"}
+  ],
+  "expect_error": "modules must contain string paths"
+}
+```
+
+### Command settings
+
+```executable-parts-vector
+{
+  "name": "Command settings",
+  "entries": [
+    {"path":"settings.json","kind":"f","text":"{\"statusLine\":{\"type\":\"command\",\"command\":\"status\"},\"subagentStatusLine\":{\"type\":\"command\"},\"hooks\":{\"Stop\":[{\"hooks\":[{}]}]},\"agent\":\"demo\"}"}
+  ],
+  "expected": {
+    "shared": [],
+    "code": "sha256:b18aef64fec6afd4ae19e37665b12d36f66169d813701e03bc3712cf1a4c3964",
+    "parts": {
+      "hook:settings.json:stop:0:0": {"path": "settings.json", "digest": "sha256:7b407d277151c3d2e422aa493aa57c98a495054d74e01e5df2c610074bbb3cfc"},
+      "setting:statusLine": {"path": "settings.json", "digest": "sha256:0e201280c6f235db3e7b335236550f71dfa995eaf97889bc12d1cc387aca9af4"}
     }
   }
 }

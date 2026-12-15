@@ -791,10 +791,7 @@ fn approval_upgrade(edit: &str, without: &[&str], expected: &[&str]) {
         .parts
         .into_iter()
         .map(|part| Approval {
-            kind: match part.kind {
-                crate::executable::PartKind::Hook => ApprovalKind::Hook,
-                crate::executable::PartKind::Mcp => ApprovalKind::Mcp,
-            },
+            kind: part.kind.into(),
             id: part.id,
             digest: Checksum::from_digest(part.digest),
             powers: crate::lock::powers_digest(&manifest::Powers::default()),

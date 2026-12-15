@@ -1,26 +1,64 @@
-use std::{collections::BTreeMap, rc::Rc};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    rc::Rc,
+};
 
 use serde_json::{Value, json};
 
-use super::{ExecutableError, JsonObject, PluginFiles};
-use crate::source::normalize_subdir;
+use super::{ExecutableError, JsonObject, PartSource, PluginFiles};
+use crate::{checksum::fold_package_path, source::normalize_subdir};
 
 /// Manifest paths, ordered Claude Code then Codex.
 pub const MANIFESTS: [&str; 2] = [".claude-plugin/plugin.json", ".codex-plugin/plugin.json"];
 /// Default MCP configuration paths.
 pub const MCP_FILES: [&str; 2] = [".mcp.json", ".codex-mcp.json"];
 pub const DEFAULT_HOOKS: &str = "hooks/hooks.json";
+const DEFAULT_LSP: &str = ".lsp.json";
+const DEFAULT_MONITORS: &str = "monitors/monitors.json";
+const SETTINGS_FILE: &str = "settings.json";
+pub(super) const COMMAND_SETTINGS: [&str; 2] = ["statusLine", "subagentStatusLine"];
 
 #[derive(Clone, Copy)]
 pub(super) enum Loader {
     Manifest,
     Hooks,
     Mcp,
+    Lsp,
+    Monitors,
+    Settings,
 }
 
 pub type ManifestFiles = Vec<(String, JsonObject)>;
 
-pub(super) type LoadResult = Result<Option<(String, JsonObject)>, ExecutableError>;
+pub(super) type LoadResult = Result<Option<(String, Value)>, ExecutableError>;
+
+pub(super) struct Definition {
+    pub source: PartSource,
+    pub id: String,
+    pub path: String,
+    pub value: Value,
+}
+
+impl Definition {
+    fn new(source: PartSource, id: &str, path: &str, value: Value) -> Self {
+        Self {
+            source,
+            id: id.to_owned(),
+            path: path.to_owned(),
+            value,
+        }
+    }
+
+    pub(super) fn hook(hook: HookDefinition) -> Self {
+        let value = hook.definition();
+        Self {
+            source: PartSource::PluginHook,
+            id: hook.id,
+            path: hook.path,
+            value,
+        }
+    }
+}
 
 /// The definition of one hook, with its original event and group metadata.
 #[derive(Debug)]
@@ -51,7 +89,7 @@ pub fn collect_hooks(
     files: &dyn PluginFiles,
     manifests: &ManifestFiles,
 ) -> Result<Vec<HookDefinition>, ExecutableError> {
-    hooks(manifests, |path, _| read(files, path))
+    hooks(manifests, |path, _| read(files, path)).map(|(hooks, _)| hooks)
 }
 
 /// Collect server definitions from plugin manifests and their conventional and named loaders.
@@ -65,14 +103,18 @@ pub fn collect_mcp(
 fn read(files: &dyn PluginFiles, path: &str) -> LoadResult {
     files
         .resolve_json(path)
+        .map(|found| found.map(|(path, object)| (path, Value::Object(object))))
         .map_err(|error| ExecutableError::loader(path, error))
 }
+
+type Hooks = (Vec<HookDefinition>, Vec<Definition>);
 
 pub(super) fn hooks(
     manifests: &ManifestFiles,
     load: impl FnMut(&str, Loader) -> LoadResult,
-) -> Result<Vec<HookDefinition>, ExecutableError> {
-    let mut definitions = Vec::new();
+) -> Result<Hooks, ExecutableError> {
+    let mut hooks = Vec::new();
+    let mut modules = Vec::new();
     components(
         manifests,
         "hooks",
@@ -80,6 +122,18 @@ pub(super) fn hooks(
         Loader::Hooks,
         load,
         |path, object, inline| {
+            let listed_modules = object.get("modules").filter(|_| !inline);
+            if let Some(value) = listed_modules {
+                let paths = as_array(path, "modules", value)?;
+                for entry in paths {
+                    let relative = entry.as_str().ok_or_else(|| {
+                        ExecutableError::loader(path, "modules must contain string paths")
+                    })?;
+                    let id = component_path(path, relative)?;
+                    let definition = Value::String(id.clone());
+                    modules.push(Definition::new(PartSource::Module, &id, path, definition));
+                }
+            }
             let events = match object.get("hooks") {
                 Some(_) if inline && object.len() != 1 => {
                     return Err(ExecutableError::loader(
@@ -89,13 +143,14 @@ pub(super) fn hooks(
                 }
                 Some(value) => as_object(path, "hooks", value)?,
                 None if inline => object,
+                None if listed_modules.is_some() => return Ok(()),
                 None => return Err(ExecutableError::loader(path, "missing hooks object")),
             };
-            definitions.extend(hook_events(path, events)?);
+            hooks.extend(hook_events(path, events)?);
             Ok(())
         },
     )?;
-    Ok(definitions)
+    Ok((hooks, modules))
 }
 
 /// Enumerate hooks in one event map, ordered by normalized event and numeric indices.
@@ -183,14 +238,7 @@ pub(super) fn mcp(
                 _ => object,
             };
             for (name, server) in servers {
-                if !valid_server_name(name) {
-                    return Err(ExecutableError::loader(
-                        path,
-                        format!(
-                            "invalid MCP server name {name:?}. Expected 1 to 128 ASCII letters, digits, dots, underscores or hyphens"
-                        ),
-                    ));
-                }
+                check_name(path, "MCP server", name)?;
                 definitions.push(McpDefinition {
                     id: name.clone(),
                     path: path.to_owned(),
@@ -211,6 +259,189 @@ pub fn valid_server_name(name: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || b"._-".contains(&byte))
 }
 
+pub(super) fn lsp(
+    manifests: &ManifestFiles,
+    mut load: impl FnMut(&str, Loader) -> LoadResult,
+) -> Result<Vec<Definition>, ExecutableError> {
+    let mut definitions = Vec::new();
+    let mut loaded_paths = BTreeSet::new();
+    if let Some((path, value)) = load(DEFAULT_LSP, Loader::Lsp)? {
+        lsp_servers(&mut definitions, &path, &value, false)?;
+        loaded_paths.insert(fold_package_path(&path));
+    }
+    for (path, manifest) in manifests {
+        let Some(value) = manifest.get("lspServers") else {
+            continue;
+        };
+        let entries = value
+            .as_array()
+            .map_or_else(|| std::slice::from_ref(value), Vec::as_slice);
+        for entry in entries {
+            if let Some(relative) = entry.as_str() {
+                let requested = component_path(path, relative)?;
+                if loaded_paths.insert(fold_package_path(&requested)) {
+                    let (loader, value) =
+                        load_required(&requested, "lspServers", Loader::Lsp, &mut load)?;
+                    lsp_servers(&mut definitions, &loader, &value, false)?;
+                }
+            } else {
+                lsp_servers(&mut definitions, path, entry, true)?;
+            }
+        }
+    }
+    Ok(definitions)
+}
+
+fn lsp_servers(
+    definitions: &mut Vec<Definition>,
+    path: &str,
+    value: &Value,
+    inline: bool,
+) -> Result<(), ExecutableError> {
+    let servers = if inline {
+        value
+    } else {
+        value.get("lspServers").unwrap_or(value)
+    };
+    for (name, server) in as_object(path, "lspServers", servers)? {
+        check_name(path, "LSP server", name)?;
+        as_object(path, "LSP server", server)?;
+        definitions.push(Definition::new(PartSource::Lsp, name, path, server.clone()));
+    }
+    Ok(())
+}
+
+pub(super) fn monitors(
+    manifests: &ManifestFiles,
+    mut load: impl FnMut(&str, Loader) -> LoadResult,
+) -> Result<Vec<Definition>, ExecutableError> {
+    let mut definitions = Vec::new();
+    if let Some((path, value)) = load(DEFAULT_MONITORS, Loader::Monitors)? {
+        add_monitors(
+            &mut definitions,
+            &path,
+            value.get("monitors").unwrap_or(&value),
+        )?;
+    }
+    for (path, manifest) in manifests {
+        for value in [
+            manifest.get("monitors"),
+            manifest
+                .get("experimental")
+                .and_then(|value| value.get("monitors")),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            if let Some(relative) = value.as_str() {
+                let requested = component_path(path, relative)?;
+                let (loader, value) =
+                    load_required(&requested, "monitors", Loader::Monitors, &mut load)?;
+                add_monitors(
+                    &mut definitions,
+                    &loader,
+                    value.get("monitors").unwrap_or(&value),
+                )?;
+            } else {
+                add_monitors(&mut definitions, path, value)?;
+            }
+        }
+    }
+    Ok(definitions)
+}
+
+fn add_monitors(
+    definitions: &mut Vec<Definition>,
+    path: &str,
+    value: &Value,
+) -> Result<(), ExecutableError> {
+    for monitor in as_array(path, "monitors", value)? {
+        let fields = as_object(path, "monitor", monitor)?;
+        let name = fields
+            .get("name")
+            .and_then(Value::as_str)
+            .ok_or_else(|| ExecutableError::loader(path, "monitor must have a string name"))?;
+        check_name(path, "monitor", name)?;
+        if fields.get("command").and_then(Value::as_str).is_none() {
+            return Err(ExecutableError::loader(
+                path,
+                format!("monitor {name:?} must have a string command"),
+            ));
+        }
+        definitions.push(Definition::new(
+            PartSource::Monitor,
+            name,
+            path,
+            monitor.clone(),
+        ));
+    }
+    Ok(())
+}
+
+pub(super) fn settings(
+    mut load: impl FnMut(&str, Loader) -> LoadResult,
+) -> Result<Vec<Definition>, ExecutableError> {
+    let Some((path, value)) = load(SETTINGS_FILE, Loader::Settings)? else {
+        return Ok(Vec::new());
+    };
+    let mut definitions = Vec::new();
+    if let Some(hooks) = value.get("hooks") {
+        definitions.extend(
+            hook_events(&path, as_object(&path, "hooks", hooks)?)?
+                .into_iter()
+                .map(Definition::hook),
+        );
+    }
+    for key in COMMAND_SETTINGS {
+        if let Some(setting) = value.get(key).filter(|value| command_setting(value)) {
+            definitions.push(Definition::new(
+                PartSource::Setting,
+                key,
+                &path,
+                setting.clone(),
+            ));
+        }
+    }
+    Ok(definitions)
+}
+
+pub(super) fn command_setting(value: &Value) -> bool {
+    value.get("command").is_some_and(Value::is_string)
+}
+
+fn check_name(path: &str, kind: &str, name: &str) -> Result<(), ExecutableError> {
+    if valid_server_name(name) {
+        Ok(())
+    } else {
+        Err(ExecutableError::loader(
+            path,
+            format!(
+                "invalid {kind} name {name:?}. Expected 1 to 128 ASCII letters, digits, dots, underscores or hyphens"
+            ),
+        ))
+    }
+}
+
+fn load_required(
+    path: &str,
+    field: &str,
+    loader: Loader,
+    load: &mut impl FnMut(&str, Loader) -> LoadResult,
+) -> Result<(String, Value), ExecutableError> {
+    load(path, loader)?.ok_or_else(|| {
+        ExecutableError::loader(path, format!("the manifest's {field} file is missing"))
+    })
+}
+
+fn component_path(path: &str, relative: &str) -> Result<String, ExecutableError> {
+    normalize_subdir(relative)
+        .ok()
+        .filter(|_| !relative.contains(':'))
+        .ok_or_else(|| {
+            ExecutableError::loader(path, format!("invalid component path {relative:?}. Expected a relative file path inside the plugin"))
+        })
+}
+
 fn components(
     manifests: &ManifestFiles,
     field: &str,
@@ -228,13 +459,7 @@ fn components(
         match manifest.get(field) {
             None => (),
             Some(Value::String(relative)) => {
-                let normalized = normalize_subdir(relative)
-                    .ok()
-                    .filter(|_| !relative.contains(':'))
-                    .ok_or_else(|| {
-                        ExecutableError::loader(path, format!("invalid component path {relative:?}. Expected a relative file path inside the plugin"))
-                    })?;
-                paths.insert(normalized, true);
+                paths.insert(component_path(path, relative)?, true);
             }
             Some(Value::Object(inline)) => {
                 objects.insert((path.clone(), true), inline.clone());
@@ -250,8 +475,11 @@ fn components(
     // A default path and a reference may resolve to the same entry. Read its parts once.
     for (requested, required) in paths {
         match load(&requested, loader)? {
-            Some((path, json)) => {
+            Some((path, Value::Object(json))) => {
                 objects.insert((path, false), json);
+            }
+            Some((path, _)) => {
+                return Err(ExecutableError::loader(&path, "expected a JSON object"));
             }
             None if required => {
                 return Err(ExecutableError::loader(
@@ -276,4 +504,11 @@ fn as_object<'a>(
     value
         .as_object()
         .ok_or_else(|| ExecutableError::loader(path, format!("{field} must be a JSON object")))
+}
+
+fn as_array<'a>(path: &str, field: &str, value: &'a Value) -> Result<&'a [Value], ExecutableError> {
+    value
+        .as_array()
+        .map(Vec::as_slice)
+        .ok_or_else(|| ExecutableError::loader(path, format!("{field} must be a JSON array")))
 }

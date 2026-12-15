@@ -1,5 +1,6 @@
-//! Discover plugin hooks and MCP servers and hash each part with the code it can run.
+//! Discover executable plugin parts and hash each with the code it can run.
 
+pub mod applicability;
 mod discover;
 mod json;
 mod links;
@@ -12,6 +13,8 @@ use sha2::{Digest, Sha256};
 
 use crate::checksum::{ChecksumError, Domain, Entry, EntryKind, checksum_bytes, fold_package_path};
 
+pub use applicability::{PartSource, Runs, runs, runs_on_any};
+use discover::Definition;
 pub use discover::{
     DEFAULT_HOOKS, HookDefinition, MANIFESTS, MCP_FILES, ManifestFiles, McpDefinition,
     collect_hooks, collect_mcp, hook_events, snake_case, valid_server_name,
@@ -26,6 +29,11 @@ pub const MAX_LOADER_BYTES: usize = 1024 * 1024;
 /// Read a loader's JSON object by its package-relative path.
 pub trait PluginFiles {
     fn json(&self, path: &str) -> Result<Option<JsonObject>, String>;
+
+    /// Read a loader that can contain a top-level array.
+    fn json_value(&self, path: &str) -> Result<Option<Value>, String> {
+        self.json(path).map(|value| value.map(Value::Object))
+    }
 
     /// Read a loader by reference and return the path spelling used by the package.
     fn resolve_json(&self, path: &str) -> Result<Option<(String, JsonObject)>, String> {
@@ -52,6 +60,15 @@ impl<'a> EntryFiles<'a> {
 
 impl PluginFiles for EntryFiles<'_> {
     fn json(&self, path: &str) -> Result<Option<JsonObject>, String> {
+        self.json_value(path)?
+            .map(|value| match value {
+                Value::Object(object) => Ok(object),
+                _ => Err("expected a JSON object".into()),
+            })
+            .transpose()
+    }
+
+    fn json_value(&self, path: &str) -> Result<Option<Value>, String> {
         let Some(entry) = self.entries.get(path) else {
             return Ok(None);
         };
@@ -63,18 +80,23 @@ impl PluginFiles for EntryFiles<'_> {
                 "JSON file exceeds the {MAX_LOADER_BYTES} byte limit"
             ));
         }
-        let value = read_loader_json(&entry.bytes).map_err(|error| error.to_string())?;
-        match value {
-            Value::Object(object) => Ok(Some(object)),
-            _ => Err("expected a JSON object".into()),
-        }
+        read_loader_json(&entry.bytes)
+            .map(Some)
+            .map_err(|error| error.to_string())
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+#[derive(
+    Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd, serde::Deserialize, serde::Serialize,
+)]
+#[serde(rename_all = "lowercase")]
 pub enum PartKind {
     Hook,
     Mcp,
+    Lsp,
+    Monitor,
+    Module,
+    Setting,
 }
 
 impl From<PartKind> for crate::ApprovalKind {
@@ -82,6 +104,10 @@ impl From<PartKind> for crate::ApprovalKind {
         match kind {
             PartKind::Hook => Self::Hook,
             PartKind::Mcp => Self::Mcp,
+            PartKind::Lsp => Self::Lsp,
+            PartKind::Monitor => Self::Monitor,
+            PartKind::Module => Self::Module,
+            PartKind::Setting => Self::Setting,
         }
     }
 }
@@ -91,6 +117,10 @@ impl PartKind {
         match self {
             Self::Hook => "hook",
             Self::Mcp => "mcp",
+            Self::Lsp => "lsp",
+            Self::Monitor => "monitor",
+            Self::Module => "module",
+            Self::Setting => "setting",
         }
     }
 }
@@ -98,11 +128,14 @@ impl PartKind {
 #[derive(Debug)]
 pub struct ExecPart {
     pub kind: PartKind,
+    pub source: PartSource,
     pub id: String,
     pub digest: [u8; 32],
     /// Fingerprint of this definition and the loader remainders, before framing shared code.
     pub definition_digest: [u8; 32],
     pub definition_path: String,
+    /// Every loader that defines the part, in path order.
+    pub definition_paths: Vec<String>,
 }
 
 #[derive(Debug)]
@@ -112,6 +145,17 @@ pub struct ExecutableParts {
     /// Original, non-symlink loader files in path order.
     pub loaders: Vec<Entry>,
     pub code_digest: [u8; 32],
+}
+
+impl ExecutableParts {
+    /// Package-relative paths to the part's definitions and shared code.
+    pub fn reach(&self, part: &ExecPart) -> Vec<String> {
+        let mut paths = part.definition_paths.clone();
+        paths.extend(self.shared.iter().map(|entry| entry.path.clone()));
+        paths.sort_unstable();
+        paths.dedup();
+        paths
+    }
 }
 
 #[derive(Debug)]
@@ -170,7 +214,7 @@ const INERT_MANIFEST_FIELDS: [&str; 13] = [
 struct LoaderView<'a> {
     paths: BTreeMap<String, Vec<&'a Entry>>,
     files: &'a dyn PluginFiles,
-    loaded: BTreeMap<String, (JsonObject, JsonObject)>,
+    loaded: BTreeMap<String, (Value, JsonObject)>,
 }
 
 impl<'a> LoaderView<'a> {
@@ -209,45 +253,209 @@ impl<'a> LoaderView<'a> {
         if !self.loaded.contains_key(path) {
             let json = self
                 .files
-                .json(path)
+                .json_value(path)
                 .map_err(|cause| ExecutableError::loader(path, cause))?
                 .ok_or_else(|| ExecutableError::loader(path, "listed loader could not be read"))?;
-            self.loaded.insert(path.clone(), (json.clone(), json));
+            let remainder = json.as_object().cloned().unwrap_or_default();
+            self.loaded.insert(path.clone(), (json, remainder));
         }
-        let (object, remainder) = self.loaded.get_mut(path).expect("loader was inserted");
+        let (value, remainder) = self.loaded.get_mut(path).expect("loader was inserted");
+        if !matches!(role, discover::Loader::Monitors) && !value.is_object() {
+            return Err(ExecutableError::loader(path, "expected a JSON object"));
+        }
         match role {
             discover::Loader::Manifest => {
-                for field in INERT_MANIFEST_FIELDS
-                    .into_iter()
-                    .chain(["hooks", "mcpServers"])
-                {
+                for field in INERT_MANIFEST_FIELDS.into_iter().chain([
+                    "hooks",
+                    "mcpServers",
+                    "lspServers",
+                    "monitors",
+                ]) {
                     remainder.remove(field);
+                }
+                if let Some(experimental) = remainder
+                    .get_mut("experimental")
+                    .and_then(Value::as_object_mut)
+                    && experimental.remove("monitors").is_some()
+                    && experimental.is_empty()
+                {
+                    remainder.remove("experimental");
                 }
             }
             discover::Loader::Hooks => {
                 remainder.remove("hooks");
+                remainder.remove("modules");
             }
-            discover::Loader::Mcp if object.contains_key("mcpServers") => {
-                remainder.remove("mcpServers");
+            discover::Loader::Mcp | discover::Loader::Lsp => {
+                let field = if matches!(role, discover::Loader::Mcp) {
+                    "mcpServers"
+                } else {
+                    "lspServers"
+                };
+                if value.get(field).is_some() {
+                    remainder.remove(field);
+                } else {
+                    remainder.clear();
+                }
             }
-            discover::Loader::Mcp => remainder.clear(),
+            discover::Loader::Monitors => {
+                remainder.remove("monitors");
+            }
+            discover::Loader::Settings => {
+                remainder.remove("hooks");
+                for key in discover::COMMAND_SETTINGS {
+                    if value.get(key).is_some_and(discover::command_setting) {
+                        remainder.remove(key);
+                    }
+                }
+            }
         }
-        Ok(Some((path.clone(), object.clone())))
+        Ok(Some((path.clone(), value.clone())))
+    }
+
+    fn check_modules(&self, modules: &[Definition]) -> Result<(), ExecutableError> {
+        let mut tree = None;
+        for module in modules {
+            let entries = self.paths.get(&fold_package_path(&module.id));
+            let entry = match entries.map(Vec::as_slice) {
+                Some([entry]) => *entry,
+                None => {
+                    return Err(ExecutableError::loader(
+                        &module.path,
+                        format!("module file {:?} is missing", module.id),
+                    ));
+                }
+                Some(_) => {
+                    return Err(ExecutableError::loader(
+                        &module.path,
+                        format!("multiple entries match module file {:?}", module.id),
+                    ));
+                }
+            };
+            if entry.kind == EntryKind::Symlink {
+                let tree = tree.get_or_insert_with(|| {
+                    self.paths
+                        .iter()
+                        .filter_map(|(path, matches)| match matches.as_slice() {
+                            [entry] => Some((path.clone(), *entry)),
+                            _ => None,
+                        })
+                        .collect()
+                });
+                if !links::resolve(tree, entry).is_some_and(|path| tree.contains_key(&path)) {
+                    return Err(ExecutableError::loader(
+                        &module.path,
+                        format!(
+                            "module file {:?} must resolve to a file inside the plugin",
+                            module.id
+                        ),
+                    ));
+                }
+            }
+        }
+        Ok(())
     }
 }
 
-type Definitions = (Vec<HookDefinition>, Vec<McpDefinition>);
+struct PartDefinitions {
+    source: PartSource,
+    id: String,
+    candidates: Vec<(String, Value)>,
+}
 
-fn discover(loaders: &mut LoaderView<'_>) -> Result<Definitions, ExecutableError> {
+fn discover(loaders: &mut LoaderView<'_>) -> Result<Vec<PartDefinitions>, ExecutableError> {
     let mut manifests = Vec::new();
     for manifest in MANIFESTS {
-        if let Some(value) = loaders.load(manifest, discover::Loader::Manifest)? {
-            manifests.push(value);
+        if let Some((path, Value::Object(object))) =
+            loaders.load(manifest, discover::Loader::Manifest)?
+        {
+            manifests.push((path, object));
         }
     }
-    let hooks = discover::hooks(&manifests, |path, role| loaders.load(path, role))?;
+    let (hooks, modules) = discover::hooks(&manifests, |path, role| loaders.load(path, role))?;
+    loaders.check_modules(&modules)?;
     let mcp = discover::mcp(&manifests, |path, role| loaders.load(path, role))?;
-    Ok((hooks, mcp))
+    let lsp = discover::lsp(&manifests, |path, role| loaders.load(path, role))?;
+    let monitors = discover::monitors(&manifests, |path, role| loaders.load(path, role))?;
+    let settings = discover::settings(|path, role| loaders.load(path, role))?;
+    let mcp = mcp.into_iter().map(|server| Definition {
+        source: PartSource::Mcp,
+        id: server.id,
+        path: server.path,
+        value: Value::Object(server.server),
+    });
+    group_definitions(
+        hooks
+            .into_iter()
+            .map(Definition::hook)
+            .chain(mcp)
+            .chain(lsp)
+            .chain(monitors)
+            .chain(modules)
+            .chain(settings),
+    )
+}
+
+fn group_definitions(
+    definitions: impl IntoIterator<Item = Definition>,
+) -> Result<Vec<PartDefinitions>, ExecutableError> {
+    let mut positions = BTreeMap::new();
+    let mut grouped = Vec::<PartDefinitions>::new();
+    for Definition {
+        source,
+        id,
+        path,
+        value,
+    } in definitions
+    {
+        let position = *positions
+            .entry((source.kind(), id.clone()))
+            .or_insert_with(|| {
+                let position = grouped.len();
+                grouped.push(PartDefinitions {
+                    source,
+                    id: id.clone(),
+                    candidates: Vec::new(),
+                });
+                position
+            });
+        grouped[position].candidates.push((path, value));
+    }
+    for PartDefinitions {
+        source,
+        id,
+        candidates,
+    } in &mut grouped
+    {
+        candidates.sort_by(|a, b| a.0.cmp(&b.0));
+        let (_, first) = &candidates[0];
+        let kind = source.kind();
+        for (path, other) in &candidates[1..] {
+            match kind {
+                PartKind::Hook
+                    if hook_command(&first["hook"]) != hook_command(&other["hook"])
+                        || hook_type(&first["hook"]) != hook_type(&other["hook"]) =>
+                {
+                    return Err(ExecutableError::DuplicatePart {
+                        kind,
+                        id: id.clone(),
+                    });
+                }
+                PartKind::Lsp | PartKind::Monitor if first != other => {
+                    return Err(ExecutableError::loader(
+                        path,
+                        format!(
+                            "conflicting definitions for duplicate {} ID {id:?}",
+                            kind.as_str()
+                        ),
+                    ));
+                }
+                _ => (),
+            }
+        }
+        candidates.dedup();
+    }
+    Ok(grouped)
 }
 
 /// Compute each part's digest over its definition, loader remainders and shared code.
@@ -257,14 +465,13 @@ pub fn executable_parts(
 ) -> Result<ExecutableParts, ExecutableError> {
     let mut loaders = LoaderView::new(entries, files);
     let definitions = discover(&mut loaders)?;
-    let (shared, code_digest) = shared_code(entries, &loaders, &definitions, false)?;
+    let (shared, code_digest) = shared_code(entries, &loaders, &definitions)?;
     let mut loader_entries: Vec<_> = entries
         .iter()
         .filter(|entry| loaders.loaded.contains_key(&entry.path))
         .cloned()
         .collect();
     loader_entries.sort_unstable_by(|a, b| a.path.cmp(&b.path));
-    let (hooks, mcp) = definitions;
     let mut remainders = Vec::new();
     for (path, (_, remainder)) in loaders.loaded {
         if !remainder.is_empty() {
@@ -273,45 +480,19 @@ pub fn executable_parts(
         }
     }
 
-    let hooks = hooks.into_iter().map(|hook| {
-        let definition = hook.definition();
-        (PartKind::Hook, hook.id, hook.path, definition)
-    });
-    let mcp = mcp.into_iter().map(|server| {
-        (
-            PartKind::Mcp,
-            server.id,
-            server.path,
-            Value::Object(server.server),
-        )
-    });
-    let mut positions = BTreeMap::new();
-    let mut grouped = Vec::<(_, _, Vec<_>)>::new();
-    for (kind, id, path, definition) in hooks.chain(mcp) {
-        let position = *positions.entry((kind, id.clone())).or_insert_with(|| {
-            let position = grouped.len();
-            grouped.push((kind, id.clone(), Vec::new()));
-            position
-        });
-        grouped[position].2.push((path, definition));
-    }
-
     let mut parts = Vec::new();
-    for (kind, id, mut definitions) in grouped {
-        definitions.sort_by(|a, b| a.0.cmp(&b.0));
-        if kind == PartKind::Hook && definitions.len() > 1 {
-            let handler = &definitions[0].1["hook"];
-            if definitions.iter().skip(1).any(|(_, definition)| {
-                let other = &definition["hook"];
-                hook_command(handler) != hook_command(other)
-                    || hook_type(handler) != hook_type(other)
-            }) {
-                return Err(ExecutableError::DuplicatePart { kind, id });
-            }
-        }
-        definitions.dedup();
-        let definition_path = definitions[0].0.clone();
-        let definition = serde_json::to_value(definitions).expect("JSON definitions serialize");
+    for PartDefinitions {
+        source,
+        id,
+        candidates,
+    } in definitions
+    {
+        let kind = source.kind();
+        let mut definition_paths: Vec<_> =
+            candidates.iter().map(|(path, _)| path.clone()).collect();
+        definition_paths.dedup();
+        let definition_path = definition_paths[0].clone();
+        let definition = serde_json::to_value(candidates).expect("JSON definitions serialize");
         let mut hasher = Sha256::new_with_prefix(b"knacksack-part-v1\0");
         let definition = canonical_json(&definition)?;
         for field in [
@@ -326,10 +507,12 @@ pub fn executable_parts(
         frame(&mut hasher, &code_digest);
         parts.push(ExecPart {
             kind,
+            source,
             id,
             digest: hasher.finalize().into(),
             definition_digest,
             definition_path,
+            definition_paths,
         });
     }
     Ok(ExecutableParts {
@@ -354,8 +537,7 @@ fn hook_type(handler: &Value) -> Option<&str> {
 fn shared_code(
     entries: &[Entry],
     loaders: &LoaderView<'_>,
-    definitions: &Definitions,
-    include_loaders: bool,
+    definitions: &[PartDefinitions],
 ) -> Result<(Vec<Entry>, [u8; 32]), ExecutableError> {
     let paths = SharedPaths::new(entries, loaders, definitions);
     let mut shared = Vec::new();
@@ -366,19 +548,6 @@ fn shared_code(
                 kind: entry.kind,
                 bytes: bytes.into(),
             });
-        } else if include_loaders && let Some((object, _)) = loaders.loaded.get(&entry.path) {
-            let definition = if is_manifest(&entry.path) {
-                manifest_code(object)
-            } else {
-                object.clone()
-            };
-            if !definition.is_empty() {
-                shared.push(Entry {
-                    path: entry.path.clone(),
-                    kind: entry.kind,
-                    bytes: canonical_json(&Value::Object(definition))?,
-                });
-            }
         }
     }
     shared.sort_unstable_by(|a, b| a.path.cmp(&b.path));
@@ -433,10 +602,12 @@ pub fn is_inert_update(before: &[Entry], after: &[Entry]) -> Result<bool, Execut
             && !before_paths.requires_full_bytes(path)
             && !after_paths.requires_full_bytes(path)
         {
-            let old =
-                before_loader.map_or_else(JsonObject::new, |(object, _)| manifest_code(object));
-            let new =
-                after_loader.map_or_else(JsonObject::new, |(object, _)| manifest_code(object));
+            let old = before_loader
+                .and_then(|(value, _)| value.as_object())
+                .map_or_else(JsonObject::new, manifest_code);
+            let new = after_loader
+                .and_then(|(value, _)| value.as_object())
+                .map_or_else(JsonObject::new, manifest_code);
             if old == new {
                 continue;
             }
@@ -459,18 +630,15 @@ struct SharedPaths<'a> {
 }
 
 impl<'a> SharedPaths<'a> {
-    fn new(entries: &'a [Entry], loaders: &LoaderView<'_>, definitions: &Definitions) -> Self {
-        let (hooks, servers) = definitions;
+    fn new(
+        entries: &'a [Entry],
+        loaders: &LoaderView<'_>,
+        definitions: &[PartDefinitions],
+    ) -> Self {
         let mut strings = BTreeSet::new();
-        for hook in hooks {
-            strings.insert(fold_package_path(&hook.event));
-            for value in hook.group.values().chain(hook.handler.values()) {
-                collect_strings(value, &mut strings);
-            }
-        }
-        for value in servers
+        for value in definitions
             .iter()
-            .flat_map(|server| server.server.values())
+            .flat_map(|part| part.candidates.iter().map(|(_, value)| value))
             .chain(
                 loaders
                     .loaded
@@ -623,4 +791,185 @@ fn frame(output: &mut impl std::io::Write, field: &[u8]) {
         .write_all(&(field.len() as u64).to_be_bytes())
         .expect("digest input is in memory");
     output.write_all(field).expect("digest input is in memory");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn file(path: &str, text: &str) -> Entry {
+        Entry {
+            path: path.into(),
+            kind: EntryKind::File,
+            bytes: text.as_bytes().into(),
+        }
+    }
+
+    #[test]
+    fn reach_includes_the_definition_and_shared_script() {
+        let entries = [
+            file("hooks/hooks.json", r#"{"hooks":{"Stop":[{"hooks":[{}]}]}}"#),
+            file("script.sh", "exit 0"),
+            file("README.md", "docs"),
+        ];
+        let result = executable_parts(&entries, &EntryFiles::new(&entries)).unwrap();
+        let hook = &result.parts[0];
+        assert_eq!(hook.source, PartSource::PluginHook);
+        assert_eq!(hook.definition_paths, ["hooks/hooks.json"]);
+        assert_eq!(result.reach(hook), ["hooks/hooks.json", "script.sh"]);
+    }
+
+    #[test]
+    fn json_parts_have_their_own_remainders_and_reach() {
+        let entries = [
+            file(
+                ".claude-plugin/plugin.json",
+                r#"{"lspServers":["./lsp.json",{"local":{}}],"experimental":{"monitors":[{"name":"inline","command":"sh NOTICE"}],"themes":{"dark":{}}}}"#,
+            ),
+            file(".lsp.json", r#"{"server":{"args":["README.md"]}}"#),
+            file(
+                "lsp.json",
+                r#"{"lspServers":{"server":{"args":["README.md"]}}}"#,
+            ),
+            file(
+                "monitors/monitors.json",
+                r#"[{"name":"watch","command":"watch"}]"#,
+            ),
+            file("hooks/hooks.json", r#"{"modules":["./src/mod.js"]}"#),
+            file("src/mod.js", "export {};"),
+            file(
+                "settings.json",
+                r#"{"statusLine":{"command":"show"},"subagentStatusLine":{"type":"command"},"hooks":{"Stop":[{"hooks":[{}]}]}}"#,
+            ),
+            file("README.md", "read"),
+            file("NOTICE", "read"),
+        ];
+        let result = executable_parts(&entries, &EntryFiles::new(&entries)).unwrap();
+        let find = |kind, id| {
+            result
+                .parts
+                .iter()
+                .find(|part| part.kind == kind && part.id == id)
+                .unwrap()
+        };
+        let server = find(PartKind::Lsp, "server");
+        assert_eq!(server.source, PartSource::Lsp);
+        assert_eq!(server.definition_paths, [".lsp.json", "lsp.json"]);
+        assert_eq!(
+            result.reach(server),
+            [".lsp.json", "NOTICE", "README.md", "lsp.json", "src/mod.js"]
+        );
+        assert_eq!(find(PartKind::Lsp, "local").source, PartSource::Lsp);
+        assert_eq!(
+            find(PartKind::Monitor, "inline").source,
+            PartSource::Monitor
+        );
+        assert_eq!(find(PartKind::Monitor, "watch").source, PartSource::Monitor);
+        assert_eq!(
+            find(PartKind::Module, "src/mod.js").source,
+            PartSource::Module
+        );
+        assert_eq!(
+            find(PartKind::Setting, "statusLine").source,
+            PartSource::Setting
+        );
+        assert_eq!(
+            find(PartKind::Hook, "settings.json:stop:0:0").source,
+            PartSource::PluginHook
+        );
+        assert_eq!(result.parts.len(), 7);
+        let mut after = entries.clone();
+        after[7].bytes.push(b'!');
+        assert!(!is_inert_update(&entries, &after).unwrap());
+    }
+
+    #[test]
+    fn strict_json_is_used_for_monitor_arrays() {
+        for (invalid, message) in [
+            (
+                r#"[{"name":"watch","name":"duplicate","command":"watch"}]"#,
+                "duplicate",
+            ),
+            (
+                r#"[{"name":"watch","command":"watch","interval":1.5}]"#,
+                "signed 64-bit JSON integer",
+            ),
+        ] {
+            let entries = [file("monitors/monitors.json", invalid)];
+            let error = executable_parts(&entries, &EntryFiles::new(&entries)).unwrap_err();
+            assert!(error.to_string().contains(message), "{error}");
+        }
+        let entries = [file(
+            "monitors/monitors.json",
+            "\u{feff}[{\"name\":\"watch\",\"command\":\"watch\"}]",
+        )];
+        let result = executable_parts(&entries, &EntryFiles::new(&entries)).unwrap();
+        assert_eq!(result.parts[0].id, "watch");
+    }
+
+    #[test]
+    fn module_links_must_resolve_to_files_inside_the_package() {
+        let loader = file("hooks/hooks.json", r#"{"modules":["code/alias.js"]}"#);
+        let mut link = file("code/alias.js", "../../outside.js");
+        link.kind = EntryKind::Symlink;
+        let outside = [loader.clone(), link.clone()];
+        let error = executable_parts(&outside, &EntryFiles::new(&outside)).unwrap_err();
+        assert!(error.to_string().contains("module file"), "{error}");
+
+        link.bytes = b"../script.md".to_vec();
+        let inside = [loader, link, file("script.md", "export {};")];
+        let result = executable_parts(&inside, &EntryFiles::new(&inside)).unwrap();
+        assert_eq!(
+            result.reach(&result.parts[0]),
+            ["code/alias.js", "hooks/hooks.json", "script.md"]
+        );
+    }
+
+    #[test]
+    fn new_kinds_use_lowercase_names() {
+        for (kind, name) in [
+            (PartKind::Lsp, "lsp"),
+            (PartKind::Monitor, "monitor"),
+            (PartKind::Module, "module"),
+            (PartKind::Setting, "setting"),
+        ] {
+            let json = format!("\"{name}\"");
+            let approval = crate::ApprovalKind::from(kind);
+            assert_eq!(kind.as_str(), name);
+            assert_eq!(approval.as_str(), name);
+            assert_eq!(serde_json::from_str::<PartKind>(&json).unwrap(), kind);
+            assert_eq!(
+                serde_json::from_str::<crate::ApprovalKind>(&json).unwrap(),
+                approval
+            );
+        }
+    }
+
+    #[test]
+    fn applicability_covers_every_part_source() {
+        use crate::Agent::{Claude, Codex};
+        use PartSource::*;
+        use Runs::{No, Yes};
+
+        let codex_ignored = No("Codex does not load this");
+        for (source, claude, codex) in [
+            (PluginHook, Yes, Yes),
+            (SkillFrontmatterHook, Yes, codex_ignored),
+            (CommandFrontmatterHook, Yes, codex_ignored),
+            (
+                AgentFrontmatterHook,
+                No("Claude Code ignores hooks in plugin agents"),
+                codex_ignored,
+            ),
+            (Mcp, Yes, Yes),
+            (Lsp, Yes, codex_ignored),
+            (Monitor, Yes, codex_ignored),
+            (Module, Yes, codex_ignored),
+            (Setting, Yes, codex_ignored),
+        ] {
+            assert_eq!(runs(Claude, source), claude, "{source:?}");
+            assert_eq!(runs(Codex, source), codex, "{source:?}");
+            assert_eq!(runs_on_any(source), [claude, codex].contains(&Yes));
+        }
+    }
 }

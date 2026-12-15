@@ -264,7 +264,7 @@ fn rejects_malformed_publish_fields() {
         (
             "/executables/0/kind",
             serde_json::json!("daemon"),
-            "unknown variant `daemon`, expected `hook` or `mcp`",
+            "unknown variant `daemon`, expected one of `hook`, `mcp`, `lsp`, `monitor`, `module`, `setting`",
         ),
         (
             "/executables/0/id",

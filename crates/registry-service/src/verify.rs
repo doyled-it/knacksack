@@ -526,17 +526,12 @@ fn check_executables(
     let mut scanned_powers = BTreeSet::new();
     for part in parts {
         check_entry_text(&part.id, "executable ID")?;
-        let (kind, powers, undeclared_ids) = match part.kind {
-            PartKind::Hook => (
-                ApprovalKind::Hook,
-                manifest.hooks.get(&part.id),
-                &mut undeclared_hooks,
-            ),
-            PartKind::Mcp => (
-                ApprovalKind::Mcp,
-                manifest.mcp.get(&part.id),
-                &mut undeclared_mcp,
-            ),
+        let (powers, undeclared_ids) = match part.kind {
+            PartKind::Hook => (manifest.hooks.get(&part.id), Some(&mut undeclared_hooks)),
+            PartKind::Mcp => (manifest.mcp.get(&part.id), Some(&mut undeclared_mcp)),
+            PartKind::Lsp | PartKind::Monitor | PartKind::Module | PartKind::Setting => {
+                (None, None)
+            }
         };
 
         let scan_powers = powers.unwrap_or(&empty);
@@ -548,14 +543,16 @@ fn check_executables(
 
         if powers.is_some() {
             executables.push(ExecutableRecord {
-                kind,
+                kind: part.kind.into(),
                 id: part.id,
                 digest: Checksum::from_digest(part.digest),
                 powers: powers_digest,
                 declared,
             });
         } else {
-            undeclared_ids.push(part.id);
+            if let Some(ids) = undeclared_ids {
+                ids.push(part.id);
+            }
             undeclared_digests.push(part.digest);
         }
     }

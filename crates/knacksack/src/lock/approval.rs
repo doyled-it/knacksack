@@ -37,7 +37,7 @@ impl Approval {
                         .strip_prefix("hook:")
                         .is_some_and(|event| self.hook_event() == Some(event))
             }
-            ApprovalKind::Mcp => exclusion.strip_prefix("mcp:") == Some(self.id.as_str()),
+            kind => exclusion.split_once(':') == Some((kind.as_str(), self.id.as_str())),
         }
     }
 
@@ -49,6 +49,10 @@ impl Approval {
         let powers = match kind {
             ApprovalKind::Hook => manifest.hooks.get(&part.id),
             ApprovalKind::Mcp => manifest.mcp.get(&part.id),
+            ApprovalKind::Lsp
+            | ApprovalKind::Monitor
+            | ApprovalKind::Module
+            | ApprovalKind::Setting => None,
         };
         (
             Self {

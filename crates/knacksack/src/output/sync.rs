@@ -136,11 +136,14 @@ pub(crate) fn review(globals: &Globals, needed: &[Needed]) {
     );
 }
 
-/// Name an executable part the way `ks info` does, without its raw id: `hook: <event>
-/// (<file>)` or `MCP server: <name>`. Anything that does not parse falls back to the id.
+/// Name an executable part the way `ks info` does.
 pub(crate) fn executable_label(kind: ApprovalKind, id: &str) -> String {
     match kind {
         ApprovalKind::Mcp => format!("MCP server: {id}"),
+        ApprovalKind::Lsp => format!("language server: {id}"),
+        ApprovalKind::Monitor => format!("monitor: {id}"),
+        ApprovalKind::Module => format!("module: {id}"),
+        ApprovalKind::Setting => format!("status line: {id}"),
         ApprovalKind::Hook => {
             let parsed = id
                 .rsplitn(3, ':')
