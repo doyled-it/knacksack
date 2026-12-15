@@ -11,6 +11,7 @@ use knacksack_index::{
     executable::{self, ExecutableError, PluginFiles},
 };
 
+use executable::ManifestFiles;
 pub use executable::{DEFAULT_HOOKS, MANIFESTS, MCP_FILES};
 pub(super) use executable::{JsonObject, valid_server_name};
 use serde_json::Value;
@@ -83,8 +84,6 @@ pub(crate) struct ExecutableCommand {
     pub(crate) command: String,
 }
 
-type Manifests = Vec<(&'static str, JsonObject)>;
-
 /// A plugin tree with staged file removals and JSON edits applied in memory.
 pub(super) struct View<'a> {
     /// Root of the source tree.
@@ -137,7 +136,7 @@ impl<'a> View<'a> {
     }
 
     /// Read manifests that are visible in the view.
-    pub(super) fn manifests(&self) -> Result<Manifests, PartsError> {
+    pub(super) fn manifests(&self) -> Result<ManifestFiles, PartsError> {
         let dir = self.root;
         let meta = dir
             .symlink_metadata()
@@ -148,8 +147,8 @@ impl<'a> View<'a> {
         }
         let mut manifests = Vec::new();
         for path in MANIFESTS {
-            if let Some(json) = self.read_json(path)? {
-                manifests.push((path, json));
+            if let Some(loader) = self.resolved_json(path)? {
+                manifests.push(loader);
             }
         }
         Ok(manifests)
@@ -168,17 +167,17 @@ impl PluginFiles for View<'_> {
     fn json(&self, path: &str) -> Result<Option<JsonObject>, String> {
         self.read_json(path).map_err(|error| error.cause)
     }
+
+    fn resolve_json(&self, path: &str) -> Result<Option<(String, JsonObject)>, String> {
+        self.resolved_json(path).map_err(|error| error.cause)
+    }
 }
 
 fn collect_hooks(
     view: &View<'_>,
-    manifests: &Manifests,
+    manifests: &ManifestFiles,
 ) -> Result<Vec<ExecutableCommand>, PartsError> {
-    let manifests = manifests
-        .iter()
-        .map(|(path, json)| (path.to_string(), json.clone()))
-        .collect();
-    let definitions = executable::collect_hooks(view, &manifests)
+    let definitions = executable::collect_hooks(view, manifests)
         .map_err(|error| discovery_error(view.root, error))?;
     let mut commands: Vec<ExecutableCommand> = Vec::new();
     let mut ids = BTreeMap::new();
@@ -220,13 +219,9 @@ fn collect_hooks(
 
 fn collect_mcp(
     view: &View<'_>,
-    manifests: &Manifests,
+    manifests: &ManifestFiles,
 ) -> Result<BTreeMap<PartId, BTreeSet<String>>, PartsError> {
-    let manifests = manifests
-        .iter()
-        .map(|(path, json)| (path.to_string(), json.clone()))
-        .collect();
-    let definitions = executable::collect_mcp(view, &manifests)
+    let definitions = executable::collect_mcp(view, manifests)
         .map_err(|error| discovery_error(view.root, error))?;
     let mut descriptions = BTreeMap::<_, BTreeSet<_>>::new();
     for server in definitions {
@@ -288,6 +283,61 @@ pub(super) fn component_path(manifest: &Path, relative: &str) -> Result<String, 
 }
 
 impl View<'_> {
+    /// Resolve a path using the actual spelling of each visible component.
+    pub(super) fn loader_path(&self, requested: &str) -> Result<Option<String>, PartsError> {
+        let mut relative = PathBuf::new();
+        let mut segments = requested.split('/').peekable();
+        while let Some(segment) = segments.next() {
+            let folded = segment.to_lowercase();
+            let parent = self.root.join(&relative);
+            let children = match fs::read_dir(&parent) {
+                Ok(children) => children,
+                Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+                Err(error) => return Err(PartsError::new(parent, error)),
+            };
+            let mut found = None;
+            for child in children {
+                let child = child.map_err(|error| PartsError::new(&parent, error))?;
+                let name = child.file_name();
+                let Some(name) = name.to_str() else { continue };
+                if name.to_lowercase() != folded {
+                    continue;
+                }
+                let path = relative.join(name);
+                if self.removed.contains(&path) {
+                    continue;
+                }
+                if found.replace(path).is_some() {
+                    return Err(PartsError::new(
+                        self.root.join(requested),
+                        "multiple loader paths differ only in case",
+                    ));
+                }
+            }
+            let Some(path) = found else { return Ok(None) };
+            relative = path;
+            if segments.peek().is_some()
+                && !self.metadata(&relative)?.is_some_and(|meta| meta.is_dir())
+            {
+                return Ok(None);
+            }
+        }
+        Ok(Some(
+            relative
+                .iter()
+                .map(|name| name.to_str().expect("resolved UTF-8"))
+                .collect::<Vec<_>>()
+                .join("/"),
+        ))
+    }
+
+    fn resolved_json(&self, requested: &str) -> Result<Option<(String, JsonObject)>, PartsError> {
+        let Some(path) = self.loader_path(requested)? else {
+            return Ok(None);
+        };
+        Ok(self.read_json(&path)?.map(|json| (path, json)))
+    }
+
     /// Read an edited or unchanged JSON component if it is visible.
     pub(super) fn read_json(&self, relative: &str) -> Result<Option<JsonObject>, PartsError> {
         let path = self.root.join(relative);
@@ -395,6 +445,21 @@ fn reject_link(path: &Path, meta: &Metadata) -> Result<(), PartsError> {
         ));
     }
     Ok(())
+}
+
+#[cfg(test)]
+pub(crate) fn hook_digest(entries: &[crate::checksum::Entry]) -> crate::checksum::Checksum {
+    use crate::executable::{EntryFiles, PartKind, executable_parts};
+    let executable = executable_parts(entries, &EntryFiles::new(entries)).unwrap();
+    let hooks: Vec<_> = executable
+        .parts
+        .iter()
+        .filter(|part| part.kind == PartKind::Hook)
+        .collect();
+    let [hook] = hooks.as_slice() else {
+        panic!("expected one hook")
+    };
+    crate::checksum::Checksum::from_digest(hook.digest)
 }
 
 #[cfg(test)]

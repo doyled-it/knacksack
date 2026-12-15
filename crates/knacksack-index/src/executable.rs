@@ -10,9 +10,7 @@ use std::fmt;
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 
-use crate::checksum::{
-    Checksum, ChecksumError, Domain, Entry, EntryKind, checksum_bytes, fold_package_path,
-};
+use crate::checksum::{ChecksumError, Domain, Entry, EntryKind, checksum_bytes, fold_package_path};
 
 pub use discover::{
     DEFAULT_HOOKS, HookDefinition, MANIFESTS, MCP_FILES, ManifestFiles, McpDefinition,
@@ -28,6 +26,12 @@ pub const MAX_LOADER_BYTES: usize = 1024 * 1024;
 /// Read a loader's JSON object by its package-relative path.
 pub trait PluginFiles {
     fn json(&self, path: &str) -> Result<Option<JsonObject>, String>;
+
+    /// Read a loader by reference and return the path spelling used by the package.
+    fn resolve_json(&self, path: &str) -> Result<Option<(String, JsonObject)>, String> {
+        self.json(path)
+            .map(|json| json.map(|json| (path.to_owned(), json)))
+    }
 }
 
 /// Read loaders directly from the same immutable entries used for the digest.
@@ -73,6 +77,15 @@ pub enum PartKind {
     Mcp,
 }
 
+impl From<PartKind> for crate::ApprovalKind {
+    fn from(kind: PartKind) -> Self {
+        match kind {
+            PartKind::Hook => Self::Hook,
+            PartKind::Mcp => Self::Mcp,
+        }
+    }
+}
+
 impl PartKind {
     pub fn as_str(self) -> &'static str {
         match self {
@@ -87,6 +100,8 @@ pub struct ExecPart {
     pub kind: PartKind,
     pub id: String,
     pub digest: [u8; 32],
+    /// Fingerprint of this definition and the loader remainders, before framing shared code.
+    pub definition_digest: [u8; 32],
     pub definition_path: String,
 }
 
@@ -307,11 +322,13 @@ pub fn executable_parts(
             frame(&mut hasher, field);
         }
         hasher.update(&remainders);
+        let definition_digest = hasher.clone().finalize().into();
         frame(&mut hasher, &code_digest);
         parts.push(ExecPart {
             kind,
             id,
             digest: hasher.finalize().into(),
+            definition_digest,
             definition_path,
         });
     }
@@ -332,16 +349,6 @@ fn hook_command(handler: &Value) -> &str {
 
 fn hook_type(handler: &Value) -> Option<&str> {
     handler.get("type").and_then(Value::as_str)
-}
-
-/// Temporary digest for client callers that still compare one digest per package.
-#[doc(hidden)]
-pub fn package_code_digest(entries: &[Entry]) -> Result<Checksum, ExecutableError> {
-    let files = EntryFiles::new(entries);
-    let mut loaders = LoaderView::new(entries, &files);
-    let definitions = discover(&mut loaders)?;
-    let (_, digest) = shared_code(entries, &loaders, &definitions, true)?;
-    Ok(Checksum::from_digest(digest))
 }
 
 fn shared_code(

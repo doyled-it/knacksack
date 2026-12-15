@@ -5,15 +5,62 @@ use std::collections::BTreeSet;
 use knacksack_index::ApprovalKind;
 
 use super::Lock;
-use crate::{checksum::Checksum, manifest::Powers, source::SourceId};
+use crate::{
+    checksum::{Checksum, Entry, EntryKind},
+    executable::ExecPart,
+    manifest::{self, Manifest, Powers},
+    source::SourceId,
+};
 
 #[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Approval {
     pub kind: ApprovalKind,
     pub id: String,
+    /// Digest of this part, its loader remainders, and shared package code.
     pub digest: Checksum,
     pub powers: Checksum,
+}
+
+impl Approval {
+    pub(crate) fn excluded_by(&self, exclusion: &str) -> bool {
+        match self.kind {
+            ApprovalKind::Hook => exclusion == "hooks",
+            ApprovalKind::Mcp => exclusion.strip_prefix("mcp:") == Some(self.id.as_str()),
+        }
+    }
+
+    pub(crate) fn for_part<'a>(
+        part: &ExecPart,
+        manifest: &'a Manifest,
+    ) -> (Self, Option<&'a Powers>) {
+        let kind = ApprovalKind::from(part.kind);
+        let powers = match kind {
+            ApprovalKind::Hook => manifest.hooks.get(&part.id),
+            ApprovalKind::Mcp => manifest.mcp.get(&part.id),
+        };
+        (
+            Self {
+                kind,
+                id: part.id.clone(),
+                digest: Checksum::from_digest(part.digest),
+                powers: powers.map_or_else(|| powers_digest(&Powers::default()), powers_digest),
+            },
+            powers,
+        )
+    }
+}
+
+/// Read the powers declarations from the same tree listing as the executable parts.
+pub(crate) fn approval_manifest(entries: &[Entry]) -> Result<Manifest, String> {
+    let Some(entry) = entries.iter().find(|entry| entry.path == "ks.toml") else {
+        return Ok(Manifest::default());
+    };
+    if entry.kind == EntryKind::Symlink {
+        return Err("ks.toml cannot be a symlink".into());
+    }
+    let text = std::str::from_utf8(&entry.bytes).map_err(|error| format!("ks.toml: {error}"))?;
+    manifest::parse(text).map_err(|error| error.to_string())
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]

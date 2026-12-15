@@ -84,16 +84,16 @@ each declared HTTPS marketplace with a conditional request when its cache
 has a verified ETag.
 
 The diff shows package versions or short commits, package additions and
-removals, marketplace changes, and approval changes. A part present in both
-locks gets one line, such as `hooky's hook: session_start (hooks/hooks.json)
-changed since you approved 1.0.0`, or `is unchanged since 1.0.0, but still
-needs your confirmation`. `is new` is only for a part the old lock lacked and
-`is removed` only for a part a surviving package dropped. A changed tree
-requires a fresh confirmation for its hooks and MCP servers even when
-the executable digest stayed the same. Use `--trust` to accept the listed
-parts. Use `--dry-run` to show the diff and required confirmations without
-writing files or running agents. Resolution and fetch failures leave the
-existing lock in place.
+removals, marketplace changes, and approval changes. When the package tree
+changes, a part present in both locks gets one line. It can say the part is
+unchanged, its definition changed, the code it runs changed, or both changed.
+The line also reports changes to declared powers. If the part digest changed
+and the earlier tree is unavailable, the line reports a change without naming
+its cause. `is new` applies to a part the old lock lacked and `is removed` to a
+part a surviving package dropped. Parts excluded by `without` are omitted.
+Use `--trust` to accept the listed parts. Use `--dry-run` to show the diff and
+required confirmations without writing files or running agents. Resolution and
+fetch failures leave the existing lock in place.
 
 On remove, update, and sync, `--agent` restricts the current run.
 
@@ -186,24 +186,51 @@ all rows.
 ## Hook and MCP approvals
 
 Sync asks once before installing hooks or MCP servers that need confirmation.
-The prompt has one header per package, such as `hooky 1.0.0, for Claude Code
-and Codex:`, and a short line for each part in the style of `ks info`:
-`hook: session_start (hooks/hooks.json) runs `<command>``, or
-`MCP server: demo-mcp runs `<command>``. Under each part it says why it
-asks (`new`, `changed since you approved 1.0.0`, `unchanged since 1.0.0, but
-still needs your confirmation`, `the lock approves this; confirm it on this
-machine`, `this hook has not been confirmed for Codex on this machine`, or
-`content changed since you confirmed it`) and what the publisher declared it
-may do, in the same words as `ks info`. Raw hook IDs appear only with `-v`
-and in `--json`. Enter `y` at `Install these? [y/N]` to proceed. Declining
+The prompt has one header per package and a short line for each hook or MCP
+server, in the same style as `ks info`. Under each part it shows the declared
+powers and why the part needs confirmation.
+
+| Situation | Example reason |
+| --- | --- |
+| New part | `new` |
+| Definition changed | `the definition changed since you approved 1.0.0` |
+| Shared code changed | `the code it runs changed since you approved 1.0.0` |
+| Definition and shared code changed | `the code it runs and its definition changed since you approved 1.0.0` |
+| Declared powers changed | `the declared powers changed since you approved 1.0.0` |
+| Earlier executable content unavailable | `changed since you approved 1.0.0` |
+| Same tree with an older approval digest | `approved under an older digest format` |
+| Local confirmation needed | `the lock approves this; confirm it on this machine` |
+| First confirmation for Codex | `this hook has not been confirmed for Codex on this machine` |
+| Codex confirmation for a new store checksum | `content changed since you confirmed it` |
+
+When content and powers both changed, the reason mentions both. Raw hook IDs
+appear only with `-v` and in `--json`. Enter `y` at `Install these? [y/N]` to proceed. Declining
 leaves the manifest, lock, approval records, and agent settings unchanged.
 Without a terminal the error names the parts, for example `hooky's hook and
 MCP server need confirmation on this machine`.
+
+In `--json` output, each `needed` entry includes `history`. The string `"new"`
+means the earlier lock had no approval for that part. An `unchanged` object
+includes the previously approved revision in `approved`. A `changed` object
+includes `approved` and these fields.
+
+| Field | Meaning |
+| --- | --- |
+| `history.changed.reason` | `changed`, `definition_changed`, `code_changed`, `code_and_definition_changed`, `powers_changed`, or `older_digest_format`. |
+| `history.changed.powers_changed` | Boolean that reports a change to declared powers, including alongside an executable change. |
 
 Use `ks sync --trust` to accept all listed parts in an unattended run.
 With `--locked`, sync exits 4 if it would add a lock approval. Use
 `ks sync --locked --trust` when the lock already approves the parts and
 this machine still needs to confirm them.
+
+For a package from the same source, sync reuses an approval when that part's
+digest and powers still match. Editing only a skill's Markdown body normally
+keeps existing approvals. A definition-only edit affects that part's approval.
+A change to shared code requires approval for every executable part in the
+package. A part excluded by `without` loses its carried approval during
+resolution. Codex still requires confirmation for a hook when the package's
+store checksum changes.
 
 Before granting a confirmed hook in Codex, sync writes
 `pending-hook-grants.json` in the scope's command state directory. Each

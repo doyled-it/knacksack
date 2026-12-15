@@ -17,12 +17,13 @@ use crate::{
     lock::{Approval, ApprovalKind, Lock},
     output::{
         diagnostic::Diagnostic,
+        powers::POWERS_CHANGED,
         sync::{executable_label, review_field},
     },
 };
 use knacksack_index::powers::PowerTable;
 
-use super::{desired, engine::Report};
+use super::{desired, diff, engine::Report};
 
 /// The reason an executable part needs confirmation.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
@@ -54,9 +55,55 @@ pub enum History {
     /// The previous lock had no approval for this part.
     New,
     /// The previous lock approved this part with other content or powers.
-    Changed { approved: String },
-    /// The previous lock approved this exact part, but the package changed so it asks again.
+    Changed {
+        approved: String,
+        reason: ChangeReason,
+        /// Whether the declared powers changed, including when the content also changed.
+        powers_changed: bool,
+    },
+    /// The previous lock approved this exact part.
     Unchanged { approved: String },
+}
+
+/// The difference between a part and its earlier approval.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ChangeReason {
+    /// The earlier part digest cannot be verified from the available trees.
+    Changed,
+    /// The part or its extra loader fields changed.
+    DefinitionChanged,
+    /// The package's shared code changed.
+    CodeChanged,
+    /// The definition and shared code both changed.
+    CodeAndDefinitionChanged,
+    /// The same tree was approved with a different digest format.
+    OlderDigestFormat,
+    /// The publisher changed this part's declared powers.
+    PowersChanged,
+}
+
+impl ChangeReason {
+    pub(super) fn description(self, approved: &str, powers_changed: bool) -> String {
+        let change = match self {
+            Self::Changed => "changed",
+            Self::DefinitionChanged => "the definition changed",
+            Self::CodeChanged => "the code it runs changed",
+            Self::CodeAndDefinitionChanged => "the code it runs and its definition changed",
+            Self::OlderDigestFormat => "approved under an older digest format",
+            Self::PowersChanged => POWERS_CHANGED,
+        };
+        let change = if powers_changed && self != Self::PowersChanged {
+            format!("{change}, and {POWERS_CHANGED}")
+        } else {
+            change.into()
+        };
+        if self == Self::OlderDigestFormat {
+            change
+        } else {
+            format!("{change} since you approved {}", review_field(approved))
+        }
+    }
 }
 
 /// An executable part shown to the user before any installation.
@@ -156,13 +203,15 @@ impl Needed {
             return "content changed since you confirmed it".into();
         }
         match (&self.case, &self.history) {
-            (Case::New, History::Changed { approved }) => {
-                format!("changed since you approved {}", review_field(approved))
-            }
-            (Case::New, History::Unchanged { approved }) => format!(
-                "unchanged since {}, but still needs your confirmation",
-                review_field(approved)
-            ),
+            (
+                Case::New,
+                History::Changed {
+                    approved,
+                    reason,
+                    powers_changed,
+                },
+            ) => reason.description(approved, *powers_changed),
+            (Case::New, History::Unchanged { .. }) => Case::Local.description().into(),
             (case, _) => case.description().into(),
         }
     }
@@ -396,7 +445,12 @@ pub(super) fn prepare(
 }
 
 /// Tell each part that asks again what the previous lock said about it.
-pub(super) fn describe_history(needed: &mut [Needed], previous: &Lock, current: &Lock) {
+pub(super) fn describe_history(
+    needed: &mut [Needed],
+    previous: &Lock,
+    current: &Lock,
+    trees: &mut diff::Trees<'_>,
+) {
     for part in needed.iter_mut().filter(|part| part.case == Case::New) {
         let Some(package) = current
             .packages
@@ -405,11 +459,11 @@ pub(super) fn describe_history(needed: &mut [Needed], previous: &Lock, current: 
         else {
             continue;
         };
-        part.set_history(super::diff::history(
-            previous,
-            &package.name,
-            &package.source,
+        part.set_history(diff::history(
+            diff::previous_package(previous, package),
+            package,
             &part.approval,
+            trees,
         ));
     }
 }
@@ -745,10 +799,12 @@ mod tests {
     }
 
     #[test]
-    fn the_reason_says_changed_unchanged_or_new_from_the_old_lock() {
+    fn the_reason_explains_an_unchanged_approval_that_still_needs_confirmation() {
         let mut changed = hook(Case::New);
         changed.set_history(History::Changed {
             approved: "1.0.0".into(),
+            reason: ChangeReason::Changed,
+            powers_changed: false,
         });
         let mut unchanged = mcp(Case::New);
         unchanged.set_history(History::Unchanged {
@@ -756,9 +812,7 @@ mod tests {
         });
         let lines = review_lines(&[changed, unchanged, hook(Case::Codex)], false);
         assert!(lines.contains(&"    changed since you approved 1.0.0".into()));
-        assert!(
-            lines.contains(&"    unchanged since 1.0.0, but still needs your confirmation".into())
-        );
+        assert!(lines.contains(&format!("    {}", Case::Local.description())));
         assert!(
             lines
                 .contains(&"    this hook has not been confirmed for Codex on this machine".into())

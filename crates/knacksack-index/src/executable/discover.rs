@@ -64,8 +64,7 @@ pub fn collect_mcp(
 
 fn read(files: &dyn PluginFiles, path: &str) -> LoadResult {
     files
-        .json(path)
-        .map(|value| value.map(|json| (path.to_owned(), json)))
+        .resolve_json(path)
         .map_err(|error| ExecutableError::loader(path, error))
 }
 

@@ -761,6 +761,156 @@ fn path_checksums_refresh_offline_and_drop_stale_approval() {
     assert!(pkg.agent_trust.is_empty());
 }
 
+fn approval_upgrade(edit: &str, without: &[&str], expected: &[&str]) {
+    use crate::executable::{EntryFiles, executable_parts};
+
+    let source = "https://example.org/team/demo";
+    let repo = Fixture::new();
+    let hooks = br#"{"hooks":{"SessionStart":[{"hooks":[{"command":"original"}]}]}}"#;
+    let changed_hook = br#"{"hooks":{"SessionStart":[{"hooks":[{"command":"changed"}]}]}}"#;
+    let mcp = br#"{"server":{"command":"serve"}}"#;
+    repo.commit_files(&[
+        ("hooks/hooks.json", hooks, false),
+        (".mcp.json", mcp, false),
+        ("skills/demo/SKILL.md", b"original", false),
+        ("helper.py", b"original", false),
+    ]);
+    repo.tag("v1.0.0", false);
+    repo.publish();
+    let project = Project::new(&[(source, repo.remote())]);
+    let manifest =
+        manifest::parse(&format!("[dependencies]\ndemo = {{git = '{source}'}}")).unwrap();
+    let mut old = project
+        .run(&manifest, None, Mode::PreferLocked)
+        .unwrap()
+        .lock;
+    let package = &mut old.packages[0];
+    let entries = entries_from_dir(&project.store.tree_path(&package.checksum)).unwrap();
+    package.approvals = executable_parts(&entries, &EntryFiles::new(&entries))
+        .unwrap()
+        .parts
+        .into_iter()
+        .map(|part| Approval {
+            kind: match part.kind {
+                crate::executable::PartKind::Hook => ApprovalKind::Hook,
+                crate::executable::PartKind::Mcp => ApprovalKind::Mcp,
+            },
+            id: part.id,
+            digest: Checksum::from_digest(part.digest),
+            powers: crate::lock::powers_digest(&manifest::Powers::default()),
+        })
+        .collect();
+
+    let (path, bytes): (&str, &[u8]) = match edit {
+        "skill" => ("skills/demo/SKILL.md", b"updated"),
+        "hook" => ("hooks/hooks.json", changed_hook),
+        "code" => ("helper.py", b"updated"),
+        "mcp" => (".mcp.json", br#"{"server":{"command":"changed"}}"#),
+        "powers" => (
+            "ks.toml",
+            b"[hooks.\"hooks/hooks.json:session_start:0:0\"]\nenv = ['HOME']\n",
+        ),
+        _ => unreachable!(),
+    };
+    repo.commit_files(&[(path, bytes, false)]);
+    repo.tag("v1.1.0", false);
+    repo.publish();
+    let mut manifest = manifest;
+    let manifest::Dependency::Table(spec) = manifest.dependencies.get_mut("demo").unwrap() else {
+        panic!("expected dependency options");
+    };
+    spec.without = without.iter().map(|entry| (*entry).to_owned()).collect();
+    let updated = project
+        .run(&manifest, Some(&old), Mode::Upgrade(UpgradeSpec::All))
+        .unwrap()
+        .lock;
+    assert_eq!(updated.packages[0].version, Some(Version::new(1, 1, 0)));
+    assert_eq!(
+        updated.packages[0].approvals,
+        old.packages[0]
+            .approvals
+            .iter()
+            .filter(|approval| expected.contains(&approval.id.as_str()))
+            .cloned()
+            .collect::<Vec<_>>()
+    );
+    let checked = project
+        .run(&manifest, Some(&updated), Mode::CheckLocked)
+        .unwrap();
+    assert!(checked.unchanged);
+    assert_eq!(checked.lock.write().unwrap(), updated.write().unwrap());
+}
+
+#[test]
+fn approval_carry_over_survives_a_skill_edit_and_locked_recheck() {
+    approval_upgrade(
+        "skill",
+        &[],
+        &["hooks/hooks.json:session_start:0:0", "server"],
+    );
+}
+
+#[test]
+fn approval_carry_over_keeps_only_the_part_with_the_same_definition() {
+    approval_upgrade("hook", &[], &["server"]);
+}
+
+#[test]
+fn approval_carry_over_drops_every_part_when_shared_code_changes() {
+    approval_upgrade("code", &[], &[]);
+}
+
+#[test]
+fn approval_carry_over_drops_hooks_excluded_by_without_on_a_skill_only_update() {
+    approval_upgrade("skill", &["hooks"], &["server"]);
+}
+
+#[test]
+fn approval_carry_over_drops_only_the_named_mcp_exclusion() {
+    approval_upgrade(
+        "skill",
+        &["mcp:server"],
+        &["hooks/hooks.json:session_start:0:0"],
+    );
+}
+
+#[test]
+fn approval_carry_over_drops_only_the_edited_mcp_server() {
+    approval_upgrade("mcp", &[], &["hooks/hooks.json:session_start:0:0"]);
+}
+
+#[test]
+fn approval_carry_over_drops_only_the_part_whose_powers_changed() {
+    approval_upgrade("powers", &[], &["server"]);
+}
+
+#[test]
+fn approval_carry_over_requires_the_same_source_even_for_identical_trees() {
+    use crate::executable::{EntryFiles, executable_parts};
+    let project = Project::new(&[]);
+    let file = br#"{"demo":{"command":"serve"}}"#;
+    for dir in ["original", "replacement"] {
+        let dir = project.dir().join(dir);
+        fs::create_dir(&dir).unwrap();
+        fs::write(dir.join(".mcp.json"), file).unwrap();
+    }
+    let before = manifest::parse("[dependencies]\ndemo = {path = 'original'}").unwrap();
+    let after = manifest::parse("[dependencies]\ndemo = {path = 'replacement'}").unwrap();
+    let mut old = project.run(&before, None, Mode::PreferLocked).unwrap().lock;
+    let entries = entries_from_dir(&project.dir().join("original")).unwrap();
+    let parts = executable_parts(&entries, &EntryFiles::new(&entries)).unwrap();
+    old.packages[0].approvals = vec![Approval::for_part(&parts.parts[0], &Default::default()).0];
+
+    let new = project
+        .run(&after, Some(&old), Mode::PreferLocked)
+        .unwrap()
+        .lock;
+    assert_eq!(old.packages[0].name, new.packages[0].name);
+    assert_eq!(old.packages[0].checksum, new.packages[0].checksum);
+    assert_ne!(old.packages[0].source, new.packages[0].source);
+    assert!(new.packages[0].approvals.is_empty());
+}
+
 #[test]
 fn lexical_path_escape_is_rejected() {
     let project = Project::new(&[]);
@@ -1089,10 +1239,20 @@ fn registry_fetch_verifies_the_record_and_keeps_locked_yanks() {
 #[test]
 fn verified_registry_tree_must_match_each_executable_and_powers_declaration() {
     let repo = Fixture::new();
-    let package_manifest = "[package]\nname = 'alpha'\nversion = '1.0.0'\n[hooks.setup]\nenv = ['HOME']\n[mcp.example]\nnet = ['example.test']\n";
+    let package_manifest = "[package]\nname = 'alpha'\nversion = '1.0.0'\n[hooks.\"hooks/hooks.json:session_start:0:0\"]\nenv = ['HOME']\n[mcp.example]\nnet = ['example.org']\n";
     let commit = repo.commit_files(&[
         ("plugin/ks.toml", package_manifest.as_bytes(), false),
         ("plugin/hooks/setup.sh", b"fixture", false),
+        (
+            "plugin/hooks/hooks.json",
+            br#"{"hooks":{"SessionStart":[{"hooks":[{"command":"setup.sh"}]}]}}"#,
+            false,
+        ),
+        (
+            "plugin/.mcp.json",
+            br#"{"example":{"url":"https://example.org"}}"#,
+            false,
+        ),
     ]);
     repo.tag("v1.0.0", false);
     repo.publish();
@@ -1107,19 +1267,24 @@ fn verified_registry_tree_must_match_each_executable_and_powers_declaration() {
         .record;
     record.checksum = tree(&repo.work().join("plugin"));
     record.commit = commit.to_string();
-    let actual = crate::executable::package_code_digest(
-        &entries_from_dir(&repo.work().join("plugin")).unwrap(),
-    )
-    .unwrap();
+    use crate::executable::{EntryFiles, executable_parts};
+    let entries = entries_from_dir(&repo.work().join("plugin")).unwrap();
+    let actual: Vec<_> = executable_parts(&entries, &EntryFiles::new(&entries))
+        .unwrap()
+        .parts
+        .iter()
+        .map(|part| Approval::for_part(part, &package_manifest).0)
+        .collect();
     let wrong = record.executables[0].digest.clone();
-    record.executables[0].digest = actual.clone();
-    record.executables[0].declared = package_manifest.hooks["setup"].table();
+    record.executables[0].id = actual[0].id.clone();
+    record.executables[0].digest = actual[0].digest.clone();
+    record.executables[0].declared = package_manifest.hooks[&actual[0].id].table();
     record.executables[0].powers = record.executables[0].declared.digest();
     let declared = package_manifest.mcp["example"].table();
     record.executables.push(crate::registry::ExecutableRecord {
         kind: ApprovalKind::Mcp,
         id: "example".into(),
-        digest: actual,
+        digest: actual[1].digest.clone(),
         powers: declared.digest(),
         declared,
     });
@@ -1133,8 +1298,14 @@ fn verified_registry_tree_must_match_each_executable_and_powers_declaration() {
         )
     };
     for (change, reason) in [
-        ("digest", "executable digest differs for hook \"setup\""),
-        ("powers", "powers digest differs for hook \"setup\""),
+        (
+            "digest",
+            "executable digest differs for hook \"hooks/hooks.json:session_start:0:0\"",
+        ),
+        (
+            "powers",
+            "powers digest differs for hook \"hooks/hooks.json:session_start:0:0\"",
+        ),
         ("missing", "ks.toml declares unrecorded mcp \"example\""),
         ("extra", "ks.toml is missing recorded mcp \"extra\""),
     ] {

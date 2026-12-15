@@ -22,7 +22,8 @@ use crate::{
     scope::ScopePaths,
 };
 
-const SCHEMA: u32 = 2;
+// Earlier stamps may have verified package-wide approvals.
+const SCHEMA: u32 = 3;
 const KS_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// Paths and identity for one scope. Acquire the command lock before reading inputs.
