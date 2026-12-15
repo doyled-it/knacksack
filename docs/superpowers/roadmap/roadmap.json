@@ -511,7 +511,10 @@
       "gates": [
         {
           "gate": "D",
-          "passed": false
+          "passed": true,
+          "evidence": "https://github.com/doyled-it/knacksack/issues/16",
+          "approved_by": "Michael Doyle",
+          "approved_on": "2026-12-14"
         },
         {
           "gate": "R",
@@ -543,7 +546,10 @@
       "gates": [
         {
           "gate": "D",
-          "passed": false
+          "passed": true,
+          "evidence": "https://github.com/doyled-it/knacksack/issues/17",
+          "approved_by": "Michael Doyle",
+          "approved_on": "2026-12-14"
         },
         {
           "gate": "R",
@@ -911,7 +917,10 @@
       "gates": [
         {
           "gate": "D",
-          "passed": false
+          "passed": true,
+          "evidence": "https://github.com/doyled-it/knacksack/issues/25",
+          "approved_by": "Michael Doyle",
+          "approved_on": "2026-12-14"
         },
         {
           "gate": "R",
@@ -1150,6 +1159,12 @@
           "text": "Real Codex 0.170.0 does not start MCP servers from plugins enabled only in a project. ks warns once at install and suggests ks add -g; it does not enable project plugins at user level."
         }
       ]
+    },
+    {
+      "date": "2026-12-14",
+      "author": "root",
+      "title": "Michael approved the doctor, powers and docs designs",
+      "text": "D passed for #16 adopt-doctor, #17 powers and #25 docs-site; all three are building. Each needs R, its quality or screen gate, and M. The docs site will live at knacksack.doyled-it.com once Michael gives the go to deploy."
     }
   ],
   "agreed_by": "Michael Doyle",
