@@ -156,7 +156,7 @@ layout: 2 problem(s)
   install.html at 390px: table 1 scrolls sideways (382px of content in 350px)
   lock.html at 390px: table 1 scrolls sideways (425px of content in 350px)
 --- CNAME in the built site
-knacksack.doyled-it.com
+none
 --- built pages
 404.html authoring.html checksum.html commands.html concepts.html environment.html executable-parts.html getting-started.html index.html install.html lock.html manage-packages.html manifest.html migrate.html planned.html registry-index.html resolution.html toc.html 
 ```
@@ -180,18 +180,7 @@ assertion `left == right` failed: every visible command needs a `## ks <path>` s
 
 ## 7. Hosting
 
-The built site contains a `CNAME` file with `knacksack.doyled-it.com`, and every link in it is relative, so the site works at that domain or under any path. There is no deploy job and no GitHub Pages setting has been changed. When the owner says go, the steps are:
-
-```text
-DNS record to add at the doyled-it.com DNS host:
-  knacksack.doyled-it.com. CNAME doyled-it.github.io.
-GitHub settings, in the doyled-it/knacksack repository (not done):
-  Settings > Pages > Build and deployment > Source: GitHub Actions
-  Settings > Pages > Custom domain: knacksack.doyled-it.com
-  Settings > Pages > Enforce HTTPS (available once the DNS record resolves)
-Workflow change (not done): a deploy job using actions/upload-pages-artifact and
-actions/deploy-pages, in a reviewed change of its own.
-```
+The site is hosted on Cloudflare Workers static assets. `wrangler.jsonc` defines an assets-only Worker that serves `target/docs-site` with `not_found_handling` set to `404-page`. The built site has no `CNAME` file, and every link in it is relative, so the site works at any domain or path. The build runs from one command, `python3 -I scripts/docs_site.py build`, and the deploy command is `npx wrangler deploy`. There is no deploy job and no Cloudflare token in the repository. The one-time dashboard steps are in `RELEASING.md` and are not done.
 
 ## Screen inspection (author's pass, before gate S)
 

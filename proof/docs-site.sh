@@ -161,7 +161,7 @@ for line in problems[:4]:
     print("  " + line)
 PY
 echo "--- CNAME in the built site"
-cat target/docs-site/CNAME
+[ -e target/docs-site/CNAME ] && echo "present" || echo "none"
 echo "--- built pages"
 find target/docs-site -maxdepth 1 -name '*.html' | sed 's#.*/##' | sort | tr '\n' ' '
 echo
@@ -189,23 +189,7 @@ git diff --stat -- docs/commands.md | tail -1
 endblock
 
 heading "7. Hosting"
-para "The built site contains a \`CNAME\` file with \`knacksack.doyled-it.com\`, and every link in it is relative, so the site works at that domain or under any path. There is no deploy job and no GitHub Pages setting has been changed. When the owner says go, the steps are:"
-block
-python3 -I -c "
-import sys; sys.path.insert(0, '$REPO/scripts')
-import docs_site
-print('DNS record to add at the doyled-it.com DNS host:')
-print('  ' + docs_site.dns_record(docs_site.DOMAIN, docs_site.GITHUB_OWNER))
-"
-cat <<'D'
-GitHub settings, in the doyled-it/knacksack repository (not done):
-  Settings > Pages > Build and deployment > Source: GitHub Actions
-  Settings > Pages > Custom domain: knacksack.doyled-it.com
-  Settings > Pages > Enforce HTTPS (available once the DNS record resolves)
-Workflow change (not done): a deploy job using actions/upload-pages-artifact and
-actions/deploy-pages, in a reviewed change of its own.
-D
-endblock
+para "The site is hosted on Cloudflare Workers static assets. \`wrangler.jsonc\` defines an assets-only Worker that serves \`target/docs-site\` with \`not_found_handling\` set to \`404-page\`. The built site has no \`CNAME\` file, and every link in it is relative, so the site works at any domain or path. The build runs from one command, \`python3 -I scripts/docs_site.py build\`, and the deploy command is \`npx wrangler deploy\`. There is no deploy job and no Cloudflare token in the repository. The one-time dashboard steps are in \`RELEASING.md\` and are not done."
 
 if [ -f "$PROOF_DIR/docs-site-notes.md" ]; then
   printf '\n'
