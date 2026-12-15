@@ -14,7 +14,7 @@ use crate::checksum::{ChecksumError, Domain, Entry, EntryKind, checksum_bytes, f
 
 pub use discover::{
     DEFAULT_HOOKS, HookDefinition, MANIFESTS, MCP_FILES, ManifestFiles, McpDefinition,
-    collect_hooks, collect_mcp, hook_events, valid_server_name,
+    collect_hooks, collect_mcp, hook_events, snake_case, valid_server_name,
 };
 pub use json::{canonical_json, read_json_strict, read_loader_json};
 

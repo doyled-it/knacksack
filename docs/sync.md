@@ -186,9 +186,9 @@ all rows.
 ## Hook and MCP approvals
 
 Sync asks once before installing hooks or MCP servers that need confirmation.
-The prompt has one header per package and a short line for each hook or MCP
-server, in the same style as `ks info`. Under each part it shows the declared
-powers and why the part needs confirmation.
+The prompt groups parts by package and shows what each part runs, its declared
+powers, and why it needs confirmation. Each selectable number covers one hook
+event or one MCP server.
 
 | Situation | Example reason |
 | --- | --- |
@@ -204,8 +204,18 @@ powers and why the part needs confirmation.
 | Codex confirmation for a new store checksum | `content changed since you confirmed it` |
 
 When content and powers both changed, the reason mentions both. Raw hook IDs
-appear only with `-v` and in `--json`. Enter `y` at `Install these? [y/N]` to proceed. Declining
-leaves the manifest, lock, approval records, and agent settings unchanged.
+appear only with `-v` and in `--json`. Enter `y` to accept the listed parts.
+At `Install these? [y/N/s]`, enter `s` and then the numbers to skip, such as
+`1,3`. Sync asks again for an invalid list and declines after three invalid
+attempts. A valid list accepts the remaining parts in the same review.
+
+Only direct dependencies in the root `ks.toml` can be skipped at the prompt.
+To exclude part of a transitive dependency, add it directly with
+`ks add <pkg> --without <entry>`. Use `hook:session_start` for every hook of the
+`session_start` event, `hooks` for all hooks, or `mcp:<name>` for one server.
+Sync records skips as `without` entries in the manifest, writes the lock, then
+applies the installation. Declining leaves the manifest, lock, approval records,
+and agent settings unchanged.
 Without a terminal the error names the parts, for example `hooky's hook and
 MCP server need confirmation on this machine`.
 
@@ -220,7 +230,8 @@ includes `approved` and these fields.
 | `history.changed.powers_changed` | Boolean that reports a change to declared powers, including alongside an executable change. |
 
 Use `ks sync --trust` to accept all listed parts in an unattended run.
-With `--locked`, sync exits 4 if it would add a lock approval. Use
+With `--locked`, the prompt offers acceptance or decline, and sync exits 4
+if it would add a lock approval. Use
 `ks sync --locked --trust` when the lock already approves the parts and
 this machine still needs to confirm them.
 

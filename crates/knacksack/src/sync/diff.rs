@@ -45,11 +45,11 @@ pub(super) fn packages(old: &Lock, new: &Lock) -> Vec<String> {
 /// Describe each executable part whose approval differs between the two locks.
 /// A part present in both locks is described once. An update can keep an approval
 /// even when the package tree changed.
-pub(super) fn approvals(
+pub(crate) fn approvals(
     old: &Lock,
     new: &Lock,
     verbose: bool,
-    trees: &mut Trees<'_>,
+    mut trees: Option<&mut Trees<'_>>,
 ) -> Vec<String> {
     let label = |approval: &Approval| {
         if verbose {
@@ -63,6 +63,7 @@ pub(super) fn approvals(
         }
     };
     let mut lines = Vec::new();
+    let lock_only = trees.is_none();
     for package in &new.packages {
         let previous = previous_package(old, package);
         let skipped = |approval: &Approval| {
@@ -74,8 +75,24 @@ pub(super) fn approvals(
         for approval in package
             .approvals
             .iter()
-            .filter(|approval| !skipped(approval))
+            .filter(|approval| lock_only || !skipped(approval))
         {
+            let Some(trees) = trees.as_deref_mut() else {
+                let action = match previous.and_then(|old| previous_approval(old, approval)) {
+                    Some(earlier) if earlier == approval => continue,
+                    Some(_) => "changed",
+                    None => "added",
+                };
+                lines.push(format!(
+                    "{} {} {action} approval for {} (executable digest {}, declaration digest {})",
+                    package.name,
+                    revision(package),
+                    label(approval),
+                    approval.digest,
+                    approval.powers,
+                ));
+                continue;
+            };
             let review = history(previous, package, approval, trees);
             let state = match &review {
                 History::New => "is new".to_owned(),
@@ -122,6 +139,7 @@ pub(super) fn approvals(
         }
         for approval in previous
             .into_iter()
+            .filter(|_| trees.is_some())
             .flat_map(|old| &old.approvals)
             .filter(|approval| !skipped(approval))
         {
@@ -199,7 +217,7 @@ pub(super) fn previous_package<'a>(
 }
 
 /// Recompute review history from verified trees.
-pub(super) struct Trees<'a> {
+pub(crate) struct Trees<'a> {
     store: &'a Store,
     preview: &'a Store,
     cached: BTreeMap<Checksum, Option<TreeDigests>>,
@@ -301,7 +319,7 @@ mod tests {
     fn approval_lines(old: &Lock, new: &Lock, verbose: bool) -> Vec<String> {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open(dir.path()).unwrap();
-        approvals(old, new, verbose, &mut Trees::new(&store, &store))
+        approvals(old, new, verbose, Some(&mut Trees::new(&store, &store)))
     }
 
     fn digest(text: &str) -> crate::checksum::Checksum {
@@ -418,7 +436,7 @@ mod tests {
         let old = locked("1.0.0", "fs.write=['~/.cache/x']", &store);
         let new = locked("1.1.0", "net=['example.org']", &preview);
         assert_eq!(
-            approvals(&old, &new, false, &mut Trees::new(&store, &preview)),
+            approvals(&old, &new, false, Some(&mut Trees::new(&store, &preview))),
             [
                 "demo's MCP server: demo (the declared powers changed since you approved 1.0.0)",
                 "  no longer writes `~/.cache/x`",
@@ -427,7 +445,7 @@ mod tests {
         );
         std::fs::remove_dir_all(store.tree_path(&old.packages[0].checksum)).unwrap();
         assert_eq!(
-            approvals(&old, &new, false, &mut Trees::new(&store, &preview)),
+            approvals(&old, &new, false, Some(&mut Trees::new(&store, &preview))),
             [
                 "demo's MCP server: demo (the declared powers changed since you approved 1.0.0)",
                 "  earlier powers are not available",
@@ -445,6 +463,22 @@ mod tests {
             let new = Lock::new(vec![updated]);
             assert!(approval_lines(&old, &new, false).is_empty());
         }
+    }
+
+    #[test]
+    fn lock_review_reports_an_added_approval_even_when_the_part_is_excluded() {
+        let old = Lock::new(Vec::new());
+        let mut updated = package(
+            "demo",
+            "1.1.0",
+            "new",
+            vec![approval(ApprovalKind::Hook, HOOK, "new")],
+        );
+        updated.without.push("hook:session_start".into());
+        let new = Lock::new(vec![updated]);
+        let warnings = approvals(&old, &new, false, None);
+        assert_eq!(warnings.len(), 1);
+        assert!(warnings[0].starts_with("demo 1.1.0 added approval for hook: session_start"));
     }
 
     #[test]

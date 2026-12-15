@@ -11,11 +11,15 @@ use std::{
 
 use crate::{
     ExitCode,
+    agents::build::inspect_exclusions,
+    lock::Lock,
     manifest::{
-        self, Agent, Manifest, Marketplace, MarketplacePlugin, MarketplaceRemote, Package, Powers,
+        self, Agent, Dependency, Manifest, Marketplace, MarketplacePlugin, MarketplaceRemote,
+        Package, Powers,
     },
     output::diagnostic::Diagnostic,
     source::public_url,
+    store::{Store, StoreEnv, cache_dir},
 };
 
 use super::{
@@ -44,7 +48,7 @@ impl Findings {
         });
     }
 
-    fn warning(&mut self, diagnostic: Diagnostic) {
+    pub(crate) fn warning(&mut self, diagnostic: Diagnostic) {
         self.warnings.push(Finding {
             diagnostic,
             plugin: None,
@@ -77,7 +81,7 @@ pub(crate) fn inspect(
     root: &Path,
     remote: bool,
     findings: &mut Findings,
-) -> Result<Kind, Diagnostic> {
+) -> Result<Option<Kind>, Diagnostic> {
     let text = optional(fs::read_to_string(root.join("ks.toml"))).map_err(|error| {
         problem("cannot read ks.toml")
             .cause(error.to_string())
@@ -91,16 +95,35 @@ pub(crate) fn inspect(
     let marketplace = manifest
         .as_ref()
         .is_some_and(|manifest| manifest.marketplace.is_some());
-    let kind = detect_kind(root, marketplace).map_err(|error| {
-        problem("cannot detect an authoring folder")
-            .cause(relative_error(root, &error))
-            .help("run ks new --skill, ks new --plugin, or ks new --marketplace to create one")
-    })?;
+    let kind =
+        match detect_kind(root, marketplace) {
+            Ok(kind) => kind,
+            Err(_)
+                if !marketplace
+                    && manifest.as_ref().is_some_and(|manifest| {
+                        manifest.package.is_none() && has_exclusions(manifest)
+                    }) =>
+            {
+                check_without(
+                    root,
+                    root,
+                    manifest.as_ref().expect("a manifest has exclusions"),
+                    findings,
+                );
+                return Ok(None);
+            }
+            Err(error) => return Err(problem("cannot detect an authoring folder")
+                .cause(relative_error(root, &error))
+                .help(
+                    "run ks new --skill, ks new --plugin, or ks new --marketplace to create one",
+                )),
+        };
     let manifest = manifest.ok_or_else(|| {
         problem("cannot read ks.toml")
             .cause("the current folder has no ks.toml manifest")
             .help("add ks.toml to this folder")
     })?;
+    check_without(root, root, &manifest, findings);
     match kind {
         Kind::Skill => {
             let expected = root.file_name().unwrap_or_default().to_string_lossy();
@@ -116,7 +139,117 @@ pub(crate) fn inspect(
             findings,
         ),
     }
-    Ok(kind)
+    Ok(Some(kind))
+}
+
+fn has_exclusions(manifest: &Manifest) -> bool {
+    manifest
+        .dependencies
+        .values()
+        .any(|dep| matches!(dep, Dependency::Table(spec) if !spec.without.is_empty()))
+}
+
+fn check_without(root: &Path, report_root: &Path, manifest: &Manifest, findings: &mut Findings) {
+    if !has_exclusions(manifest) {
+        return;
+    }
+    let mut local = None;
+    let manifest_path = build::relative_path(report_root, &root.join("ks.toml"));
+    for (name, dependency) in &manifest.dependencies {
+        let Dependency::Table(spec) = dependency else {
+            continue;
+        };
+        if spec.without.is_empty() {
+            continue;
+        }
+        let package = if let Some(path) = &spec.path {
+            root.join(path)
+        } else {
+            let (lock, store) = local.get_or_insert_with(|| {
+                let lock = fs::read_to_string(root.join("ks.lock"))
+                    .ok()
+                    .and_then(|text| Lock::parse(&text).ok());
+                let store = cache_dir(&StoreEnv::from_process())
+                    .ok()
+                    .and_then(|cache| Store::open(cache).ok());
+                (lock, store)
+            });
+            let Some(package) = lock
+                .as_ref()
+                .and_then(|lock| lock.packages.iter().find(|package| &package.name == name))
+            else {
+                continue;
+            };
+            let Some(store) = store
+                .as_ref()
+                .filter(|store| store.contains(&package.checksum))
+            else {
+                continue;
+            };
+            store.tree_path(&package.checksum)
+        };
+        let (unmatched, files) = match inspect_exclusions(&package, &spec.without) {
+            Ok(audit) => audit,
+            Err(error) => {
+                findings.warning(
+                    Diagnostic::warning(format!(
+                        "cannot check exclusions for `{name}` in `{manifest_path}`"
+                    ))
+                    .cause(
+                        error
+                            .to_string()
+                            .replace(&format!("{}/", package.display()), ""),
+                    ),
+                );
+                continue;
+            }
+        };
+        for selector in &unmatched {
+            findings.warning(Diagnostic::warning(format!(
+                "`{selector}` matches no part of `{name}` in `{manifest_path}`"
+            )));
+        }
+        for file in files {
+            let path = package.join(&file);
+            let Ok(text) = fs::read_to_string(&path) else {
+                continue;
+            };
+            for selector in spec
+                .without
+                .iter()
+                .collect::<std::collections::BTreeSet<_>>()
+            {
+                if !unmatched.contains(&selector.as_str()) && names_exclusion(&text, selector) {
+                    let path = if path.starts_with(report_root) {
+                        build::relative_path(report_root, &path)
+                    } else {
+                        file.display().to_string()
+                    };
+                    findings.warning(Diagnostic::warning(format!(
+                        "`{path}` in `{name}` refers to excluded part `{selector}`"
+                    )));
+                }
+            }
+        }
+    }
+}
+
+fn names_exclusion(text: &str, selector: &str) -> bool {
+    let token = |c: char| c.is_alphanumeric() || matches!(c, '-' | '_' | '/' | ':' | '.');
+    let names = |name: &str| {
+        text.match_indices(name).any(|(index, _)| {
+            let before = text[..index].chars().next_back();
+            let after = text[index + name.len()..].chars().next();
+            !before.is_some_and(token) && !after.is_some_and(token)
+        })
+    };
+    names(selector)
+        || selector
+            .strip_prefix("mcp:")
+            .is_some_and(|server| text.contains(&format!("mcp__{server}__")))
+        || selector.starts_with("skills/") && names(&format!("{selector}/SKILL.md"))
+        || selector.strip_prefix("hook:").is_some_and(names)
+        || selector == "hooks" && names("hooks/hooks.json")
 }
 
 fn check_skill(root: &Path, path: &str, expected: &str, findings: &mut Findings) {
@@ -322,6 +455,7 @@ fn check_marketplace(root: &Path, marketplace: &Marketplace, probe: bool, findin
     for (path, manifest) in plan.plugins {
         let mut plugin = Findings::default();
         // The build plan already compares the generated plugin metadata.
+        check_without(&root.join(&path), root, &manifest, &mut plugin);
         check_plugin(&root.join(&path), root, &manifest, false, &mut plugin);
         findings.problems.extend(
             plugin

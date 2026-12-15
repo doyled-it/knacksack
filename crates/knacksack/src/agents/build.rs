@@ -709,14 +709,52 @@ impl TreePaths {
 pub(super) fn exclusions<'a>(root: &'a Path, without: &[String]) -> Result<View<'a>, BuildError> {
     let mut view = View::new(root);
     for name in without.iter().collect::<BTreeSet<_>>() {
-        exclude(&mut view, name)?;
+        if !exclude(&mut view, name)? && !name.starts_with("hook:") {
+            return Err(BuildError::UnknownComponent { name: name.clone() });
+        }
     }
     Ok(view)
 }
 
-fn exclude(view: &mut View<'_>, name: &str) -> Result<(), BuildError> {
+/// Review each selector against the original tree, then find files left by all selectors.
+pub(crate) fn inspect_exclusions<'a>(
+    root: &Path,
+    without: &'a [String],
+) -> Result<(Vec<&'a str>, BTreeSet<PathBuf>), BuildError> {
+    let mut unmatched = Vec::new();
+    let mut view = View::new(root);
+    for selector in without.iter().collect::<BTreeSet<_>>() {
+        if !exclude(&mut View::new(root), selector)? {
+            unmatched.push(selector.as_str());
+        }
+        exclude(&mut view, selector)?;
+    }
+    let mut markdown = BTreeSet::new();
+    if view
+        .metadata(Path::new("SKILL.md"))?
+        .is_some_and(|metadata| metadata.is_file())
+    {
+        markdown.insert(PathBuf::from("SKILL.md"));
+    }
+    for kind in ["skills", "commands", "agents"] {
+        let skills = kind == "skills";
+        for name in view.component_names(kind, skills)? {
+            let path = if skills {
+                Path::new(kind).join(name).join("SKILL.md")
+            } else {
+                Path::new(kind).join(format!("{name}.md"))
+            };
+            markdown.insert(path);
+        }
+    }
+    Ok((unmatched, markdown))
+}
+
+fn exclude(view: &mut View<'_>, name: &str) -> Result<bool, BuildError> {
     let matched = if name == "hooks" {
         exclude_hooks(view)?
+    } else if let Some(event) = name.strip_prefix("hook:") {
+        view.exclude_hook_event(event)?
     } else if let Some(server) = name
         .strip_prefix("mcp:")
         .filter(|server| parts::valid_server_name(server))
@@ -746,13 +784,7 @@ fn exclude(view: &mut View<'_>, name: &str) -> Result<(), BuildError> {
     } else {
         false
     };
-    if matched {
-        Ok(())
-    } else {
-        Err(BuildError::UnknownComponent {
-            name: name.to_owned(),
-        })
-    }
+    Ok(matched)
 }
 
 fn exclude_hooks(view: &mut View<'_>) -> Result<bool, BuildError> {

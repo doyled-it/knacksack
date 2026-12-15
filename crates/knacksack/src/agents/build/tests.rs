@@ -137,6 +137,51 @@ fn applies_without_before_rewrite() {
 }
 
 #[test]
+fn excludes_a_hook_event_from_every_loader() {
+    let tree = tempdir().unwrap();
+    let parent = tempdir().unwrap();
+    let event = r#"{"SessionStart":[{"hooks":[{},{}]}],"PreToolUse":[{"hooks":[{}]}]}"#;
+    for path in ["hooks/hooks.json", "custom.json"] {
+        put(tree.path(), path, &format!(r#"{{"hooks":{event}}}"#));
+    }
+    put(
+        tree.path(),
+        ".claude-plugin/plugin.json",
+        r#"{"name":"example","hooks":"./custom.json"}"#,
+    );
+    put(
+        tree.path(),
+        ".codex-plugin/plugin.json",
+        &format!(r#"{{"name":"example","hooks":{{"hooks":{event}}}}}"#),
+    );
+    let dest = parent.path().join("plugin");
+    let without = ["hook:session_start".into(), "hook:unknown".into()];
+    let result = build_plugin(
+        &BuildSpec {
+            without: &without,
+            ..spec(tree.path())
+        },
+        &dest,
+    )
+    .unwrap();
+    assert_eq!(result.parts.hooks.len(), 3);
+    for path in [
+        "hooks/hooks.json",
+        "custom.json",
+        ".codex-plugin/plugin.json",
+    ] {
+        let generated = fs::read_to_string(dest.join(path)).unwrap();
+        assert!(!generated.contains("SessionStart"), "{path}");
+        assert!(generated.contains("PreToolUse"), "{path}");
+        assert!(
+            fs::read_to_string(tree.path().join(path))
+                .unwrap()
+                .contains("SessionStart")
+        );
+    }
+}
+
+#[test]
 fn reports_unknown_or_missing_components_without_leaving_a_stage() {
     let tree = tempdir().unwrap();
     let parent = tempdir().unwrap();

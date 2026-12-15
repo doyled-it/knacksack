@@ -119,6 +119,49 @@ impl<'a> View<'a> {
         })
     }
 
+    /// Mask one event in the conventional, referenced and inline hook loaders.
+    pub(super) fn exclude_hook_event(&mut self, event: &str) -> Result<bool, PartsError> {
+        let remove_event = |hooks: &mut JsonObject| {
+            let before = hooks.len();
+            hooks.retain(|name, _| executable::snake_case(name) != event);
+            before != hooks.len()
+        };
+        let mut matched = false;
+        let mut paths = BTreeSet::from([DEFAULT_HOOKS.to_owned()]);
+        for (path, mut manifest) in self.manifests()? {
+            match manifest.get_mut("hooks") {
+                Some(Value::String(relative)) => {
+                    paths.insert(component_path(&self.root.join(&path), relative)?);
+                }
+                Some(Value::Object(events)) => {
+                    let events = if let Some(wrapped) = events.get_mut("hooks") {
+                        let Some(wrapped) = wrapped.as_object_mut() else {
+                            continue;
+                        };
+                        wrapped
+                    } else {
+                        events
+                    };
+                    if remove_event(events) {
+                        matched = true;
+                        self.json.insert(path.into(), manifest);
+                    }
+                }
+                _ => {}
+            }
+        }
+        for requested in paths {
+            if let Some((path, mut loader)) = self.resolved_json(&requested)?
+                && let Some(Value::Object(events)) = loader.get_mut("hooks")
+                && remove_event(events)
+            {
+                matched = true;
+                self.json.insert(path.into(), loader);
+            }
+        }
+        Ok(matched)
+    }
+
     pub(super) fn executable_commands(&self) -> Result<Vec<ExecutableCommand>, PartsError> {
         let manifests = self.manifests()?;
         let mut commands = collect_hooks(self, &manifests)?;

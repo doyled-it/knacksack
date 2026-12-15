@@ -178,6 +178,16 @@ command.
 Run `ks marketplace build` to refresh stale files. For a build-only check
 in CI, run `ks marketplace build --check` to compare without writing.
 
+For dependencies with `without` entries, `ks check` inspects local path packages
+and package trees already in the cache for the working lock. It warns when a
+selector matches no part or a remaining skill, command, or agent file refers to
+an excluded part.
+
+Run `ks check --against HEAD~1` from the folder containing `ks.lock` to review
+trust changes. It prints one warning per added or changed approval, with the
+package version, part, and digests. If the Git ref has no lock, every approval in
+the working lock is new. An unchanged set of approvals produces no warnings.
+
 `ks check` exits 1 for errors and 0 when there are only warnings.
 `ks check --json` writes one document to stdout with `problems` and
 `warnings` arrays. Marketplace results also include a `remote_plugins` count. Findings from a listed plugin include a `plugin` field

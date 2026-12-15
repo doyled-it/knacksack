@@ -638,7 +638,7 @@ fn sync_resumes_failed_and_interrupted_grants_without_retrusting_a_revocation() 
 
     struct CountPrompt(Cell<usize>);
     impl Prompter for CountPrompt {
-        fn confirm(&self, needed: &[Needed]) -> Answer {
+        fn confirm(&self, needed: &[Needed], _: &[crate::sync::trust::PartKey]) -> Answer {
             assert_eq!(needed.len(), 1);
             assert!(needed[0].description().contains(Case::Codex.description()));
             self.0.set(self.0.get() + 1);
@@ -647,7 +647,7 @@ fn sync_resumes_failed_and_interrupted_grants_without_retrusting_a_revocation() 
     }
     struct Decline;
     impl Prompter for Decline {
-        fn confirm(&self, _: &[Needed]) -> Answer {
+        fn confirm(&self, _: &[Needed], _: &[crate::sync::trust::PartKey]) -> Answer {
             Answer::Declined
         }
     }

@@ -271,6 +271,9 @@ pub(crate) enum Command {
         /// Verify marketplace Git sources and pins against advertised refs
         #[arg(long)]
         remote: bool,
+        /// Report new or changed lock approvals since this Git ref
+        #[arg(long, value_name = "git-ref")]
+        against: Option<String>,
     },
     /// Bump or set the package version
     Version {

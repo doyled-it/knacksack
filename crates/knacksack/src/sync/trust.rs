@@ -1,6 +1,7 @@
 //! Review executable parts and resume explicitly accepted Codex grants.
 
 use std::{
+    collections::{BTreeMap, BTreeSet},
     fs,
     io::{self, Write},
     path::{Path, PathBuf},
@@ -132,9 +133,28 @@ pub struct Needed {
     grant: Option<GrantEvidence>,
 }
 
-#[cfg(test)]
 impl Needed {
+    pub(super) fn same_approval(&self, other: &Self) -> bool {
+        self.package == other.package && self.approval == other.approval
+    }
+
+    pub(crate) fn key(&self) -> PartKey {
+        let selector = match self.part_kind {
+            ApprovalKind::Hook => self
+                .approval
+                .hook_event()
+                .map(|event| format!("hook:{event}"))
+                .expect("a discovered hook ID includes an event"),
+            ApprovalKind::Mcp => format!("mcp:{}", self.id),
+        };
+        PartKey {
+            package: self.package.clone(),
+            selector,
+        }
+    }
+
     /// A part for renderer tests.
+    #[cfg(test)]
     pub(crate) fn fixture(
         package: &str,
         version: Option<&str>,
@@ -168,6 +188,7 @@ impl Needed {
             grant: None,
         }
     }
+    #[cfg(test)]
     pub(crate) fn with_powers(mut self, powers: PowerTable) -> Self {
         self.powers_declared = true;
         self.powers = powers;
@@ -249,38 +270,118 @@ pub(crate) fn write_review_lines(
             continue;
         }
         shown.push(header);
-        let names: Vec<_> = part
-            .agents
-            .iter()
-            .map(|name| match *name {
-                "claude" => "Claude Code",
-                "codex" => "Codex",
-                other => other,
-            })
-            .collect();
-        let version = part
-            .version
-            .as_deref()
-            .map_or_else(|| "(untagged)".to_owned(), review_field);
-        writeln!(
-            out,
-            "{} {version}, for {}:",
-            review_field(&part.package),
-            names.join(" and ")
-        )?;
+        write_header(out, part, part.agents.iter().copied())?;
         for part in needed
             .iter()
             .filter(|other| (other.package.as_str(), other.agents.as_slice()) == header)
         {
-            writeln!(out, "  {} {}", part.label(verbose), part.action())?;
-            writeln!(out, "    {}", part.reason())?;
-            write_review(
-                out,
-                theme,
-                "    ",
-                part.powers_declared.then_some(&part.powers),
-                true,
-            )?;
+            write_part(out, theme, part, verbose, "  ", "")?;
+        }
+    }
+    Ok(())
+}
+
+fn write_header<'a>(
+    out: &mut impl Write,
+    part: &Needed,
+    agents: impl Iterator<Item = &'a str>,
+) -> io::Result<()> {
+    let names: BTreeSet<_> = agents
+        .map(|name| match name {
+            "claude" => "Claude Code",
+            "codex" => "Codex",
+            other => other,
+        })
+        .collect();
+    let version = part
+        .version
+        .as_deref()
+        .map_or_else(|| "(untagged)".to_owned(), review_field);
+    writeln!(
+        out,
+        "{} {version}, for {}:",
+        review_field(&part.package),
+        names.into_iter().collect::<Vec<_>>().join(" and ")
+    )
+}
+
+fn write_part(
+    out: &mut impl Write,
+    theme: &Theme,
+    part: &Needed,
+    verbose: bool,
+    indent: &str,
+    number: &str,
+) -> io::Result<()> {
+    writeln!(
+        out,
+        "{indent}{number}{} {}",
+        part.label(verbose),
+        part.action()
+    )?;
+    let details = format!("{indent}  ");
+    writeln!(out, "{details}{}", part.reason())?;
+    write_review(
+        out,
+        theme,
+        &details,
+        part.powers_declared.then_some(&part.powers),
+        true,
+    )
+}
+
+pub(crate) fn write_prompt_lines(
+    out: &mut impl Write,
+    theme: &Theme,
+    needed: &[Needed],
+    skippable: &[PartKey],
+    verbose: bool,
+) -> io::Result<()> {
+    if skippable.is_empty() {
+        return write_review_lines(out, theme, needed, verbose);
+    }
+    let mut packages = BTreeMap::<_, Vec<_>>::new();
+    for part in needed {
+        packages.entry(&part.package).or_default().push(part);
+    }
+    for (package, parts) in packages {
+        write_header(
+            out,
+            parts[0],
+            parts.iter().flat_map(|part| part.agents.iter().copied()),
+        )?;
+        for (index, key) in skippable
+            .iter()
+            .enumerate()
+            .filter(|(_, key)| key.package == *package)
+        {
+            let members: Vec<_> = parts
+                .iter()
+                .copied()
+                .filter(|part| part.key() == *key)
+                .collect();
+            if let [part] = members.as_slice() {
+                let number = format!("{}. ", index + 1);
+                write_part(out, theme, part, verbose, "  ", &number)?;
+            } else {
+                let event =
+                    review_field(key.selector.strip_prefix("hook:").unwrap_or(&key.selector));
+                writeln!(
+                    out,
+                    "  {}. hook: {event} ({} hooks)",
+                    index + 1,
+                    members.len()
+                )?;
+                for part in members {
+                    write_part(out, theme, part, verbose, "    ", "")?;
+                }
+            }
+        }
+        for part in parts
+            .into_iter()
+            .filter(|part| !skippable.contains(&part.key()))
+        {
+            write_part(out, theme, part, verbose, "  ", "")?;
         }
     }
     Ok(())
@@ -331,19 +432,29 @@ fn blocked_headline(needed: &[Needed]) -> String {
 }
 
 /// The outcome of asking for one confirmation for the whole run.
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Answer {
     /// The user accepted the listed parts.
     Accepted,
+    /// The user accepted the review with these groups excluded.
+    Skip(Vec<PartKey>),
     /// The user declined or closed the prompt.
     Declined,
     /// This invocation cannot display a prompt.
     Unavailable,
 }
 
+/// One persisted exclusion for a direct dependency.
+#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub struct PartKey {
+    pub(crate) package: String,
+    pub(crate) selector: String,
+}
+
 /// A terminal or test implementation of the single confirmation.
 pub trait Prompter {
     /// Ask once for the given executable parts.
-    fn confirm(&self, needed: &[Needed]) -> Answer;
+    fn confirm(&self, needed: &[Needed], skippable: &[PartKey]) -> Answer;
 }
 
 pub(super) fn prepare(
@@ -495,6 +606,43 @@ pub(super) fn add_lock_approvals(lock: &mut Lock, needed: &[Needed]) {
             package.approvals.push(part.approval.clone());
         }
     }
+}
+
+pub(super) fn apply_skips(
+    text: &str,
+    direct: &crate::manifest::Manifest,
+    lock: &mut Lock,
+    skipped: Vec<PartKey>,
+) -> Result<String, Diagnostic> {
+    let mut document = crate::manifest::ManifestDoc::parse(text)?;
+    let mut by_package = BTreeMap::<_, Vec<_>>::new();
+    for key in skipped {
+        by_package
+            .entry(key.package)
+            .or_default()
+            .push(key.selector);
+    }
+    for (name, selectors) in by_package {
+        let mut spec = super::edit::spec_of(direct, &name);
+        let package = lock
+            .packages
+            .iter_mut()
+            .find(|package| package.name == name)
+            .expect("the skipped groups came from the lock");
+        package
+            .approvals
+            .retain(|part| !selectors.iter().any(|selector| part.excluded_by(selector)));
+        for selector in selectors {
+            if !package.without.contains(&selector) {
+                package.without.push(selector.clone());
+            }
+            if !spec.without.contains(&selector) {
+                spec.without.push(selector);
+            }
+        }
+        document.add_dependency(&name, &spec)?;
+    }
+    Ok(document.to_string())
 }
 
 pub(super) fn record_local(
@@ -724,14 +872,38 @@ impl Evidence {
     }
 }
 
-pub(super) fn blocked(case: Answer, command: &str, needed: &[Needed]) -> Diagnostic {
+pub(super) fn blocked(
+    case: Answer,
+    command: &str,
+    needed: &[Needed],
+    direct: &crate::manifest::Manifest,
+    global: bool,
+) -> Diagnostic {
     match case {
-        Answer::Declined => Diagnostic::new("installation declined", ExitCode::Failure)
-            .help("leave a part out with `without = [...]` in ks.toml"),
+        Answer::Declined => {
+            let mut diagnostic = Diagnostic::new("installation declined", ExitCode::Failure);
+            if needed
+                .iter()
+                .any(|part| direct.dependencies.contains_key(&part.package))
+            {
+                diagnostic = diagnostic.help("leave a part out with `without = [...]` in ks.toml");
+            }
+            for key in needed.iter().map(Needed::key).collect::<BTreeSet<_>>() {
+                if !direct.dependencies.contains_key(&key.package) {
+                    let scope = if global { " -g" } else { "" };
+                    diagnostic = diagnostic.help(format!(
+                        "run `ks add {} --without {}{scope}` to exclude this part",
+                        super::edit::quote_argument(&key.package),
+                        super::edit::quote_argument(&key.selector)
+                    ));
+                }
+            }
+            diagnostic
+        }
         Answer::Unavailable => Diagnostic::new(blocked_headline(needed), ExitCode::Failure).help(
             format!("run `{command}` in a terminal, or run `{command} --trust`"),
         ),
-        Answer::Accepted => unreachable!("accepted prompts do not block"),
+        Answer::Accepted | Answer::Skip(_) => unreachable!("accepted prompts do not block"),
     }
 }
 
@@ -876,7 +1048,13 @@ mod tests {
 
     #[test]
     fn the_unattended_error_names_the_parts_that_need_confirmation() {
-        let one = blocked(Answer::Unavailable, "ks sync", &[hook(Case::New)]);
+        let one = blocked(
+            Answer::Unavailable,
+            "ks sync",
+            &[hook(Case::New)],
+            &Default::default(),
+            false,
+        );
         assert_eq!(
             one.headline,
             "hooky's hook needs confirmation on this machine"
@@ -885,6 +1063,8 @@ mod tests {
             Answer::Unavailable,
             "ks sync",
             &[hook(Case::New), mcp(Case::New)],
+            &Default::default(),
+            false,
         );
         assert_eq!(
             two.headline,
@@ -900,6 +1080,8 @@ mod tests {
             Answer::Unavailable,
             "ks sync",
             &[hook(Case::New), hook(Case::Local), other],
+            &Default::default(),
+            false,
         );
         assert_eq!(
             many.headline,

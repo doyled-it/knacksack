@@ -100,7 +100,7 @@ impl Operation<'_> {
     }
 }
 
-fn quote_argument(arg: &str) -> String {
+pub(super) fn quote_argument(arg: &str) -> String {
     if !arg.is_empty()
         && arg
             .bytes()
@@ -130,7 +130,7 @@ pub fn parse_spec(spec: &str) -> Result<(String, Option<VersionReq>), String> {
     Ok((name.into(), version))
 }
 
-fn spec_of(manifest: &Manifest, name: &str) -> DependencySpec {
+pub(super) fn spec_of(manifest: &Manifest, name: &str) -> DependencySpec {
     match manifest.dependencies.get(name) {
         Some(Dependency::Table(spec)) => (**spec).clone(),
         Some(Dependency::Version(req)) => DependencySpec {

@@ -23,9 +23,20 @@ pub struct Approval {
 }
 
 impl Approval {
+    pub(crate) fn hook_event(&self) -> Option<&str> {
+        (self.kind == ApprovalKind::Hook)
+            .then(|| self.id.rsplit(':').nth(2))
+            .flatten()
+    }
+
     pub(crate) fn excluded_by(&self, exclusion: &str) -> bool {
         match self.kind {
-            ApprovalKind::Hook => exclusion == "hooks",
+            ApprovalKind::Hook => {
+                exclusion == "hooks"
+                    || exclusion
+                        .strip_prefix("hook:")
+                        .is_some_and(|event| self.hook_event() == Some(event))
+            }
             ApprovalKind::Mcp => exclusion.strip_prefix("mcp:") == Some(self.id.as_str()),
         }
     }

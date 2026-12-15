@@ -73,6 +73,125 @@ fn checks_a_new_marketplace_without_errors() {
 }
 
 #[test]
+fn warns_about_dead_exclusions_and_references_in_remaining_files() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    put(
+        root,
+        "ks.toml",
+        "[dependencies]\npart = { path = 'part', without = ['mcp:demo', 'hook:nonexistent'] }\n",
+    );
+    put(
+        root,
+        "part/.mcp.json",
+        r#"{"demo":{"command":"echo demo"}}"#,
+    );
+    put(
+        root,
+        "part/skills/example/SKILL.md",
+        "---\nname: example\ndescription: Example\n---\nUse `mcp:demo` to get the result.\n",
+    );
+    let output = ks(root, &["check", "--json"]).assert().success();
+    let warnings = document(&output)["warnings"].as_array().unwrap().clone();
+    assert_eq!(warnings.len(), 2);
+    assert!(
+        warnings
+            .iter()
+            .any(|warning| warning.to_string().contains("hook:nonexistent"))
+    );
+    assert!(warnings.iter().any(|warning| {
+        let warning = warning.to_string();
+        warning.contains("part/skills/example/SKILL.md") && warning.contains("mcp:demo")
+    }));
+}
+
+#[test]
+fn compares_approval_changes_at_a_git_ref() {
+    use std::process::Command as Git;
+
+    let (_dir, root) = scaffold("--plugin");
+    let git = |args: &[&str]| {
+        let mut git = Git::new("git");
+        git.env_clear()
+            .current_dir(&root)
+            .env("HOME", &root)
+            .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", root.join("empty-git-config"))
+            .args([
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@example.org",
+                "-c",
+                "commit.gpgsign=false",
+            ])
+            .args(args);
+        #[cfg(windows)]
+        if let Some(system_root) = std::env::var_os("SystemRoot") {
+            git.env("SystemRoot", system_root);
+        }
+        let result = git.output().unwrap();
+        assert!(
+            result.status.success(),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+    };
+    let package = |digest: char, extra: bool| {
+        let hex = |c: char| format!("sha256:{}", c.to_string().repeat(64));
+        let approval = |name, digest| {
+            format!(
+                r#"[[package.approval]]
+kind = "mcp"
+id = "{name}"
+digest = "{}"
+powers = "{}"
+"#,
+                hex(digest),
+                hex('e')
+            )
+        };
+        let mut approvals = vec![approval("changed", digest), approval("unchanged", 'a')];
+        if extra {
+            approvals.push(approval("added", 'b'));
+        }
+        format!(
+            "version = 1\n\n[[package]]\nname = \"sample\"\nsource = \"path+sample\"\nversion = \"1.0.0\"\nchecksum = \"{}\"\n{}",
+            hex('c'),
+            approvals.join("\n")
+        )
+    };
+    git(&["init", "-q"]);
+    git(&["commit", "--allow-empty", "-qm", "no lock"]);
+    put(&root, "ks.lock", &package('a', false));
+    git(&["add", "ks.lock"]);
+    git(&["commit", "-qm", "prior approvals"]);
+    put(&root, "ks.lock", &package('d', true));
+    git(&["add", "ks.lock"]);
+    git(&["commit", "-qm", "updated approvals"]);
+    let check = |reference| {
+        let mut cmd = ks(&root, &["check", "--against", reference, "--quiet"]);
+        cmd.env("PATH", std::env::var_os("PATH").unwrap_or_default());
+        cmd
+    };
+    let output = check("HEAD~1").assert().success();
+    let stderr = String::from_utf8_lossy(&output.get_output().stderr);
+    assert_eq!(stderr.matches("warning:").count(), 2);
+    assert!(stderr.contains("MCP server: added") && stderr.contains("MCP server: changed"));
+    check("HEAD").assert().success().stdout("").stderr("");
+    let output = check("HEAD~2").assert().success();
+    let stderr = String::from_utf8_lossy(&output.get_output().stderr);
+    assert_eq!(stderr.matches("warning:").count(), 3);
+    assert!(stderr.contains("sample 1.0.0 added approval"));
+    check("missing-ref").assert().code(1).stderr(
+        contains("error:")
+            .and(contains("cause:"))
+            .and(contains("help:")),
+    );
+}
+
+#[test]
 fn differentiates_an_empty_folder_from_a_skill_missing_its_manifest() {
     let dir = tempdir().unwrap();
     ks(dir.path(), &["check", "--json"])

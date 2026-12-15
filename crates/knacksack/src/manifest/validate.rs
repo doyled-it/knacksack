@@ -610,7 +610,7 @@ fn validate_dependency(table: &str, name: &str, spec: &DependencySpec, error: &m
     for entry in &spec.without {
         if !valid_without(entry) {
             error.push(table, "invalid `without` entry", format!("`{entry}` is not a valid selector"),
-                "use `hooks`, `agents`, `commands`, `skills/<name>`, `mcp:<name>`, or `hooks:<name>`");
+                "use `hooks`, `agents`, `commands`, `skills/<name>`, `mcp:<name>`, or `hook:<event>`");
         }
     }
 }
@@ -638,9 +638,9 @@ fn validate_agents(table: &str, agents: &[Agent], error: &mut ManifestError) {
     }
 }
 
-fn valid_without(entry: &str) -> bool {
+pub(crate) fn valid_without(entry: &str) -> bool {
     matches!(entry, "hooks" | "agents" | "commands")
-        || ["skills/", "mcp:", "hooks:"]
+        || ["skills/", "mcp:", "hooks:", "hook:"]
             .into_iter()
             .filter_map(|prefix| entry.strip_prefix(prefix))
             .any(|name| {

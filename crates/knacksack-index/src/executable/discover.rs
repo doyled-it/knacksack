@@ -138,7 +138,8 @@ pub fn hook_events(
     Ok(result)
 }
 
-fn snake_case(event: &str) -> String {
+/// Normalize a hook event to its spelling in part IDs.
+pub fn snake_case(event: &str) -> String {
     let mut result = String::new();
     let mut previous = None;
     let mut chars = event.chars().peekable();

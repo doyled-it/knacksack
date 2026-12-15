@@ -12,7 +12,7 @@ use super::{diagnostic::Diagnostic, powers::DECLARATION_REMOVED, sanitize, theme
 use crate::{
     ExitCode, Globals,
     lock::{ApprovalKind, Lock, LockedPackage},
-    sync::trust::{Answer, Needed, Prompter, write_review_lines},
+    sync::trust::{Answer, Needed, PartKey, Prompter, write_prompt_lines, write_review_lines},
 };
 
 /// Prompt on stderr only when the input and output are terminals.
@@ -28,7 +28,7 @@ impl<'a> TerminalPrompter<'a> {
 }
 
 impl Prompter for TerminalPrompter<'_> {
-    fn confirm(&self, needed: &[Needed]) -> Answer {
+    fn confirm(&self, needed: &[Needed], skippable: &[PartKey]) -> Answer {
         if self.globals.json || !io::stdin().is_terminal() || !io::stderr().is_terminal() {
             return Answer::Unavailable;
         }
@@ -38,6 +38,7 @@ impl Prompter for TerminalPrompter<'_> {
             &mut AutoStream::new(io::stderr().lock(), colour),
             &theme,
             needed,
+            skippable,
             self.globals.verbose > 0,
         )
     }
@@ -48,12 +49,18 @@ fn confirm_from(
     output: &mut impl Write,
     theme: &Theme,
     needed: &[Needed],
+    skippable: &[PartKey],
     verbose: bool,
 ) -> Answer {
-    if write_review_lines(output, theme, needed, verbose).is_err() {
+    if write_prompt_lines(output, theme, needed, skippable, verbose).is_err() {
         return Answer::Declined;
     }
-    if write!(output, "Install these? [y/N] ")
+    let question = if skippable.is_empty() {
+        "Install these? [y/N] "
+    } else {
+        "Install these? [y/N/s] "
+    };
+    if write!(output, "{question}")
         .and_then(|()| output.flush())
         .is_err()
     {
@@ -61,16 +68,58 @@ fn confirm_from(
     }
     let mut answer = String::new();
     let limit = 64;
-    if input
+    if !input
         .take(limit + 1)
         .read_line(&mut answer)
         .is_ok_and(|size| size <= limit as usize)
-        && answer.trim() == "y"
     {
-        Answer::Accepted
-    } else {
-        Answer::Declined
+        return Answer::Declined;
     }
+    match answer.trim() {
+        "y" => Answer::Accepted,
+        "s" if !skippable.is_empty() => read_skips(input, output, skippable),
+        _ => Answer::Declined,
+    }
+}
+
+fn read_skips(input: &mut impl BufRead, output: &mut impl Write, skippable: &[PartKey]) -> Answer {
+    let limit = 64.max(skippable.len() * (skippable.len().to_string().len() + 1) + 1);
+    for _ in 0..3 {
+        if write!(output, "\nSkip which? (numbers, for example 1,3) ")
+            .and_then(|()| output.flush())
+            .is_err()
+        {
+            break;
+        }
+        let mut line = Vec::new();
+        match input.take((limit + 1) as u64).read_until(b'\n', &mut line) {
+            Ok(0) | Err(_) => break,
+            Ok(size) if size > limit => {
+                if !line.ends_with(b"\n") && input.skip_until(b'\n').is_err() {
+                    break;
+                }
+                continue;
+            }
+            Ok(_) => {}
+        }
+        if let Ok(text) = std::str::from_utf8(&line)
+            && let Some(choices) = text
+                .trim()
+                .split(',')
+                .map(|entry| {
+                    let entry = entry.trim();
+                    if !entry.bytes().all(|byte| byte.is_ascii_digit()) {
+                        return None;
+                    }
+                    let index = entry.parse::<usize>().ok()?.checked_sub(1)?;
+                    skippable.get(index).cloned()
+                })
+                .collect::<Option<std::collections::BTreeSet<_>>>()
+        {
+            return Answer::Skip(choices.into_iter().collect());
+        }
+    }
+    Answer::Declined
 }
 
 pub(crate) fn review(globals: &Globals, needed: &[Needed]) {
@@ -210,7 +259,14 @@ mod prompt_tests {
     fn prompt_accepts_only_a_bounded_yes_from_its_reader() {
         for (raw, accepted) in [("y\n", true), ("N\n", false), ("\n", false), ("", false)] {
             let mut out = Vec::new();
-            let answer = confirm_from(&mut raw.as_bytes(), &mut out, &Theme::plain(80), &[], false);
+            let answer = confirm_from(
+                &mut raw.as_bytes(),
+                &mut out,
+                &Theme::plain(80),
+                &[],
+                &[],
+                false,
+            );
             assert_eq!(matches!(answer, Answer::Accepted), accepted);
             assert_eq!(out, b"Install these? [y/N] ");
         }
@@ -221,10 +277,78 @@ mod prompt_tests {
                 &mut Vec::new(),
                 &Theme::plain(80),
                 &[],
+                &[],
                 false
             ),
             Answer::Declined
         ));
+    }
+
+    #[test]
+    fn prompt_skips_numbered_groups_and_retries_invalid_numbers() {
+        use crate::sync::trust::Case;
+        let needed = [
+            (ApprovalKind::Hook, "hooks/hooks.json:session_start:0:0"),
+            (ApprovalKind::Hook, "extra.json:session_start:0:0"),
+            (ApprovalKind::Mcp, "keep"),
+            (ApprovalKind::Mcp, "omit"),
+        ]
+        .map(|(kind, id)| {
+            Needed::fixture(
+                "demo",
+                None,
+                &["claude"],
+                kind,
+                id,
+                "echo fixture",
+                Case::New,
+            )
+        });
+        let mut out = Vec::new();
+        let options = [needed[0].key(), needed[2].key(), needed[3].key()];
+        let answer = confirm_from(
+            &mut b"s\n4\n1,3\n".as_slice(),
+            &mut out,
+            &Theme::plain(80),
+            &needed,
+            &options,
+            false,
+        );
+        assert_eq!(
+            answer,
+            Answer::Skip(vec![options[0].clone(), options[2].clone()])
+        );
+        let output = String::from_utf8(out).unwrap();
+        assert!(output.ends_with(
+            "Install these? [y/N/s] \nSkip which? (numbers, for example 1,3) \nSkip which? (numbers, for example 1,3) "
+        ));
+        assert_eq!(output.matches("1. hook: session_start").count(), 1);
+        let attempt = |raw: &[u8], options: &[PartKey]| {
+            let mut output = Vec::new();
+            let answer = confirm_from(
+                &mut &raw[..],
+                &mut output,
+                &Theme::plain(80),
+                &needed,
+                options,
+                false,
+            );
+            (answer, String::from_utf8(output).unwrap())
+        };
+        assert_eq!(attempt(b"y\n", &options).0, Answer::Accepted);
+        assert_eq!(attempt(b"N\n", &options).0, Answer::Declined);
+        let (answer, output) = attempt(b"s\n0\n1,\nwrong\n1\n", &options);
+        assert_eq!(answer, Answer::Declined);
+        assert_eq!(
+            output
+                .matches("Skip which? (numbers, for example 1,3)")
+                .count(),
+            3
+        );
+        let (answer, output) = attempt(b"s\n1\n", &[]);
+        assert_eq!(answer, Answer::Declined);
+        assert!(output.ends_with("Install these? [y/N] "));
+        assert!(!output.contains("Skip which?"));
     }
 
     #[test]
@@ -263,6 +387,7 @@ mod prompt_tests {
             &mut out,
             &Theme::plain(80),
             &parts,
+            &[],
             false,
         );
         assert_eq!(
