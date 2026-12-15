@@ -14,7 +14,7 @@ If you installed plugins with `claude plugin install` or `codex plugin add`, you
 | `codex plugin add <plugin>@<marketplace>` | `ks add <plugin>` | Pass a source (`--git`, `--marketplace`, `--registry` or `--path`) when the name is ambiguous. |
 | `claude plugin marketplace add <source>`, `codex plugin marketplace add <source>` | Add an entry to `[marketplaces]` in `ks.toml` | A string is a Git repository. A table with `url` is an HTTPS marketplace manifest. See [ks.toml](manifest.md#marketplaces). |
 | `claude plugin update <plugin>` | `ks update <plugin>` | `ks outdated` shows what is available first. |
-| `claude plugin uninstall <plugin>`, `codex plugin remove <plugin>` | `ks remove <plugin>` | Removes only what `ks` installed. |
+| `claude plugin uninstall <plugin>`, `codex plugin remove <plugin>@<marketplace>` | `ks remove <plugin>` | Removes only what `ks` installed. |
 | `claude plugin list`, `codex plugin list` | `ks list` | `ks list` shows packages in the lock and their status in each agent. It does not show plugins you installed another way. |
 
 `ks add` installs for every agent that is present. Use `--agent claude` or `--agent codex` to install for one.
@@ -52,10 +52,10 @@ Then, for each plugin you want to move:
 
    ```sh
    claude plugin uninstall example-tools
-   codex plugin remove example-tools
+   codex plugin remove example-tools@<marketplace>
    ```
 
-   Use the plugin name exactly as `claude plugin list` or `codex plugin list` shows it. `claude plugin uninstall` removes the user-scope install by default. If you installed the plugin for a project or locally, add `--scope project` or `--scope local`.
+   Use the plugin name exactly as `claude plugin list` or `codex plugin list` shows it. `codex plugin remove` also accepts the marketplace as `--marketplace <marketplace>`. `claude plugin uninstall` removes the user-scope install by default. If you installed the plugin for a project or locally, add `--scope project` or `--scope local`.
 
 5. Commit `ks.toml` and `ks.lock` so the rest of your team gets the same installation with `ks sync`.
 

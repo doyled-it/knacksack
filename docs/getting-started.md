@@ -111,7 +111,7 @@ ks tree
 hello-skill untagged
 ```
 
-Open `ks.toml`. It has one line, which `ks add` wrote for you.
+Open `ks.toml`. `ks add` wrote one entry for you.
 
 ```toml
 [dependencies]

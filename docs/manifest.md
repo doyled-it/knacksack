@@ -62,7 +62,7 @@ A source key (`git`, `marketplace`, `registry` or `path`) says where the package
 - Each `without` entry is `hooks`, `agents`, `commands`, `skills/<name>`, `mcp:<name>` or `hooks:<name>`.
 - A dependency name follows the package name rule: 1 to 64 characters of lowercase letters, digits, `.`, `_` and `-`, starting with a letter or digit.
 
- A bare name or a name with only `version` is a short name, resolved only in the root manifest: `ks` checks the registry, every marketplace you declare and the built-in one. The [resolution page](resolution.md) explains the order and the pins.
+A bare name or a name with only `version` is a short name, resolved only in the root manifest: `ks` checks the registry, every marketplace you declare and the built-in one. The [resolution page](resolution.md) explains the order and the pins.
 
 ## [marketplaces]
 

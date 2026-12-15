@@ -30,7 +30,14 @@ const GLOBAL_FLAGS: &[&str] = &[
 fn docs_dir() -> Option<PathBuf> {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
     let docs = root.join("docs");
-    if root.join("Cargo.toml").is_file() && docs.join("commands.md").is_file() {
+    let in_workspace = fs::read_to_string(root.join("Cargo.toml"))
+        .is_ok_and(|manifest| manifest.contains("[workspace]"));
+    if in_workspace {
+        // In a checkout the documentation is part of the product: a missing page is a failure.
+        assert!(
+            docs.join("commands.md").is_file(),
+            "docs/commands.md is missing from the workspace checkout"
+        );
         Some(docs)
     } else {
         eprintln!(

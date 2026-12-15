@@ -106,6 +106,7 @@ S
 endblock
 
 heading "2. The real home was not touched"
+para "The agent config hashes must be identical. The list of newer files holds only paths that other live processes write all day (other Claude Code and Codex sessions, sync and handoff tools, the OS keychain). No command here signs in, and every agent command ran under \`env -i HOME=<scratch>\`."
 block
 home_check
 endblock
@@ -126,6 +127,11 @@ for c in "claude plugin --help" "codex plugin --help"; do
   printf '$ %s   (subcommand names only)\n' "$c"
   # shellcheck disable=SC2086
   env -i HOME="$SCRATCH" PATH="$AGENT_PATH" $c 2>&1 | grep -E '^  (install|uninstall|update|list|marketplace|add|remove)[ |]' | cut -c1-70
+done
+for c in "claude plugin uninstall --help" "codex plugin remove --help"; do
+  printf '$ %s   (the lines the page relies on)\n' "$c"
+  # shellcheck disable=SC2086
+  env -i HOME="$SCRATCH" PATH="$AGENT_PATH" $c 2>&1 | grep -E 'scope|PLUGIN@MARKETPLACE|--marketplace' | head -3 | cut -c1-110
 done
 endblock
 
@@ -150,7 +156,9 @@ block
 echo '$ cargo test -p knacksack --test docs_commands'
 cargo test -q --locked -p knacksack --test docs_commands 2>&1 | tail -3
 cp docs/commands.md "$SCRATCH/commands.md.bak"
-trap 'cp "$SCRATCH/commands.md.bak" "$REPO/docs/commands.md"' EXIT INT TERM HUP
+restore_commands() { cp "$SCRATCH/commands.md.bak" "$REPO/docs/commands.md"; }
+trap restore_commands EXIT
+trap 'exit 1' INT TERM HUP
 sed 's/^| `--without <part>`/| `--withouX <part>`/' "$SCRATCH/commands.md.bak" > docs/commands.md
 echo '--- after renaming one flag in docs/commands.md'
 cargo test -q --locked -p knacksack --test docs_commands 2>&1 | grep -m2 "does not document\|, which .ks\|panicked"

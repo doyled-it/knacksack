@@ -281,6 +281,8 @@ def html_problems(build_dir, domain):
             if not target.is_file():
                 problems.append(f"{rel}: asset {asset} points at a missing file")
         for href in page.links:
+            if "target/" in href:
+                problems.append(f"{rel}: link {href} points into the build folder")
             if re.match(r"^[a-z][a-z0-9+.-]*:", href, re.I) or href.startswith("//"):
                 continue
             if href.startswith("/"):

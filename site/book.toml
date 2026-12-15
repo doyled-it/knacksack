@@ -16,7 +16,6 @@ create-missing = false
 default-theme = "light"
 preferred-dark-theme = "coal"
 git-repository-url = "https://github.com/doyled-it/knacksack"
-edit-url-template = "https://github.com/doyled-it/knacksack/edit/main/docs/{path}"
 additional-css = ["theme/knack.css"]
 no-section-label = true
 # GitHub Pages reads this file from the built site to serve the custom domain.

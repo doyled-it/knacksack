@@ -21,7 +21,7 @@ These options work on every command.
 | `-h`, `--help` | Print help. |
 | `-V`, `--version` | Print the version. |
 
-A project is a folder whose `ks.toml` has a `[dependencies]` table, or that has a `ks.lock` beside the manifest. `ks` looks in the current folder and its parents, and stops at the first Git repository root or at your home folder. A folder whose `ks.toml` describes a package you author (a `[package]` table and no dependencies) is not a project: `ks add` refuses to run there. The global scope keeps its files in the knacksack config folder ([`KNACKSACK_CONFIG_DIR`](environment.md) overrides it).
+A project is a folder whose `ks.toml` has a `[dependencies]` table, or that has a `ks.lock` beside the manifest. `ks` looks in the current folder and its parents, and stops at the first Git repository root or at your home folder. If neither is an ancestor, only the current folder is checked. A folder whose `ks.toml` describes a package you author (a `[package]` table and no dependencies) is not a project: `ks add` refuses to run there. The global scope keeps its files in the knacksack config folder ([`KNACKSACK_CONFIG_DIR`](environment.md) overrides it).
 
 Data goes to stdout and messages to stderr.
 

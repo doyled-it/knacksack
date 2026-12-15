@@ -207,6 +207,10 @@ class HtmlCheckTests(unittest.TestCase):
         for name in ("gone.png", "gone.js", "gone.css"):
             self.assertIn(name, text)
 
+    def test_a_link_into_the_build_folder_is_reported(self):
+        self.page("index.html", '<h1>H</h1><a href="https://github.com/x/y/edit/main/docs/../target/docs-stage/a.md">Edit</a>')
+        self.assertIn("build folder", "\n".join(docs_site.html_problems(self.build, "knacksack.doyled-it.com")))
+
     def test_cname_must_match(self):
         self.page("index.html", "<h1>H</h1>")
         write(self.build, "CNAME", "other.example.org\n")
@@ -268,7 +272,9 @@ class MdbookDownloadTests(unittest.TestCase):
             def __exit__(self, *args):
                 return False
 
-        with tempfile.TemporaryDirectory() as tmp:
+        import contextlib
+
+        with tempfile.TemporaryDirectory() as tmp, contextlib.redirect_stderr(io.StringIO()):
             with (
                 mock.patch.object(docs_site, "TOOLS", Path(tmp)),
                 mock.patch.object(docs_site, "_platform", return_value="aarch64-apple-darwin"),
