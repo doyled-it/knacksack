@@ -8,10 +8,6 @@ These commands are in the command list and in `ks --help`, but they do nothing y
 
 Create a package manifest. Until it exists, `ks add` creates a `ks.toml` when a project has none, and `ks new` creates a manifest for a skill, plugin or marketplace you author. The format is on the [ks.toml page](manifest.md).
 
-## ks doctor
-
-Report duplicate copies of a package, marketplaces that have gone stale, and installs that knacksack does not manage, with the command that fixes each. Until it exists, `ks list` shows what knacksack installed, and `claude plugin list` and `codex plugin list` show what the agents have.
-
 ## ks adopt
 
 Bring packages you installed with the agents' own commands under knacksack's management, without installing them again by hand. It is meant to show a dry run first, then for each package install knacksack's copy, check that the agent loads it, and only then remove the agent's own copy. Until it exists, follow the manual steps in [migrate from claude plugin and codex plugin](migrate.md).

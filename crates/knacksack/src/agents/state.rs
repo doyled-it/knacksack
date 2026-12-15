@@ -110,6 +110,12 @@ pub fn owner_path(state: &Path, agent: Agent, scope: &ScopeId) -> PathBuf {
     scope_dir(state, agent, scope).join("owner.json")
 }
 
+/// Whether a recorded project is absent and its parent directory is accessible.
+pub(crate) fn missing_project_with_parent(project: &Path) -> bool {
+    project.parent().is_some_and(Path::is_dir)
+        && fs::symlink_metadata(project).is_err_and(|error| error.kind() == io::ErrorKind::NotFound)
+}
+
 /// Enumerate scope directories in key order, including missing projects.
 ///
 /// A directory without a matching readable marker is returned as a project
@@ -192,21 +198,23 @@ impl ScopeLock {
 
     /// Return an empty result if the scope lock stays busy through the deadline.
     pub(crate) fn wait(scope_dir: &Path, timeout: Duration) -> Result<Option<Self>, AdapterError> {
-        fs::create_dir_all(scope_dir).map_err(|error| AdapterError::io(scope_dir, error))?;
         let path = scope_dir.join("scope.lock");
-        let file = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(&path)
-            .map_err(|error| AdapterError::io(&path, error))?;
         let start = Instant::now();
         loop {
-            match file.try_lock() {
-                Ok(()) => return Ok(Some(Self { file })),
-                Err(TryLockError::WouldBlock) => (),
-                Err(TryLockError::Error(error)) => return Err(AdapterError::io(&path, error)),
+            fs::create_dir_all(scope_dir).map_err(|error| AdapterError::io(scope_dir, error))?;
+            let lock = match OpenOptions::new()
+                .read(true)
+                .write(true)
+                .create(true)
+                .truncate(false)
+                .open(&path)
+            {
+                Ok(file) => Self::try_lock_file(file, &path)?,
+                Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+                Err(error) => return Err(AdapterError::io(&path, error)),
+            };
+            if lock.is_some() {
+                return Ok(lock);
             }
             let remaining = timeout.saturating_sub(start.elapsed());
             if remaining.is_zero() {
@@ -214,6 +222,28 @@ impl ScopeLock {
             }
             thread::sleep(remaining.min(Duration::from_millis(10)));
         }
+    }
+
+    fn try_lock_file(file: File, path: &Path) -> Result<Option<Self>, AdapterError> {
+        match file.try_lock() {
+            Ok(()) => (),
+            Err(TryLockError::WouldBlock) => return Ok(None),
+            Err(TryLockError::Error(error)) => return Err(AdapterError::io(path, error)),
+        }
+        // Stale cleanup can unlink a scope lock between open and try_lock on Unix.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt as _;
+            if file
+                .metadata()
+                .map_err(|error| AdapterError::io(path, error))?
+                .nlink()
+                == 0
+            {
+                return Ok(None);
+            }
+        }
+        Ok(Some(Self { file }))
     }
 }
 
@@ -320,6 +350,35 @@ pub(super) fn rename(from: &Path, to: &Path) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn a_waiter_cannot_take_a_removed_scope_lock() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("scope.lock");
+        let old = ScopeLock::acquire(dir.path(), Duration::ZERO).unwrap();
+        let waiter = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&path)
+            .unwrap();
+        fs::remove_file(&path).unwrap();
+        drop(old);
+        let current = ScopeLock::acquire(dir.path(), Duration::ZERO).unwrap();
+
+        assert!(ScopeLock::try_lock_file(waiter, &path).unwrap().is_none());
+        assert!(
+            ScopeLock::wait(dir.path(), Duration::ZERO)
+                .unwrap()
+                .is_none()
+        );
+        drop(current);
+        assert!(
+            ScopeLock::wait(dir.path(), Duration::ZERO)
+                .unwrap()
+                .is_some()
+        );
+    }
 
     #[test]
     fn state_location_uses_platform_defaults_and_absolute_override() {

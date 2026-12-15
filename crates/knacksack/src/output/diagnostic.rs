@@ -28,6 +28,10 @@ impl Diagnostic {
         Self::new(headline, ExitCode::Success)
     }
 
+    pub(crate) fn problem(headline: impl Into<String>) -> Self {
+        Self::new(headline, ExitCode::Failure)
+    }
+
     pub fn cause(mut self, cause: impl Into<String>) -> Self {
         self.causes.push(cause.into());
         self
@@ -53,6 +57,15 @@ impl Diagnostic {
         } else {
             theme.paint(Theme::error_label(), "error")
         };
+        self.render_labelled(out, theme, &label)
+    }
+
+    pub(crate) fn render_labelled(
+        &self,
+        out: &mut impl Write,
+        theme: &Theme,
+        label: &str,
+    ) -> io::Result<()> {
         writeln!(out, "{label}: {}", terminal_text(&self.headline))?;
         for cause in &self.causes {
             render_entry(out, theme, "cause", Style::new(), cause)?;

@@ -78,8 +78,13 @@ impl Session {
         self.commands.join("synced.json")
     }
 
-    pub(super) fn grant_evidence_path(&self) -> PathBuf {
+    pub(crate) fn grant_evidence_path(&self) -> PathBuf {
         self.commands.join("pending-hook-grants.json")
+    }
+
+    /// Locate the command lock for cleanup of a removed scope.
+    pub(crate) fn command_lock_path(&self) -> PathBuf {
+        self.commands.join("scope.lock")
     }
 
     /// Directory relative to which path dependencies are declared.

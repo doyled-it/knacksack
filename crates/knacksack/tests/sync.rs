@@ -862,6 +862,65 @@ struct GitProject<'a> {
 }
 
 #[cfg(unix)]
+#[test]
+fn doctor_codex_mcp_notice_clears_after_the_same_global_add() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let git = GitProject::new(root);
+    let repo = git.repo("server");
+    fs::write(
+        repo.join(".mcp.json"),
+        r#"{"mcpServers":{"fixture":{"command":"fixture-server"}}}"#,
+    )
+    .unwrap();
+    let commit = git.commit(&repo, "fixture server", Some("v1.0.0"));
+    fs::write(root.join("ks.toml"), format!(
+        "[dependencies]\nserver = {{ git = 'https://example.test/team/server', rev = '{commit}', agents = ['codex'] }}\n"
+    )).unwrap();
+    git.command().arg("lock").assert().success();
+    let findings = || {
+        let result = git
+            .command()
+            .args(["doctor", "--offline", "--json"])
+            .output()
+            .unwrap();
+        let json: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
+        json["findings"].as_array().unwrap().clone()
+    };
+    assert!(
+        findings()
+            .iter()
+            .all(|finding| finding["id"] != "codex_project_mcp")
+    );
+    scripted_agents(root);
+    assert!(
+        findings()
+            .iter()
+            .any(|finding| finding["id"] == "codex_project_mcp")
+    );
+    git.command()
+        .args([
+            "add",
+            "-g",
+            "server",
+            "--agent",
+            "codex",
+            "--git",
+            "https://example.test/team/server",
+            "--rev",
+            &commit,
+            "--trust",
+        ])
+        .assert()
+        .success();
+    assert!(
+        findings()
+            .iter()
+            .all(|finding| finding["id"] != "codex_project_mcp")
+    );
+}
+
+#[cfg(unix)]
 impl<'a> GitProject<'a> {
     fn new(root: &'a Path) -> Self {
         use std::{os::unix::fs::symlink, process::Command};

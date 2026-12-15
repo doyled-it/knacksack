@@ -74,7 +74,7 @@ impl CodexAdapter {
         if current != Current::Yes {
             return Ok(current);
         }
-        let drift = apply::drift(env, scope, owner)?;
+        let drift = apply::drift(env, scope, owner, false)?;
         Ok(if drift.is_empty() {
             Current::Yes
         } else {
@@ -244,13 +244,16 @@ impl Adapter for CodexAdapter {
             return Ok(Verification::default());
         };
         let installed = cli::list(env)?;
-        let mut issues: Vec<_> = apply::drift(env, scope, owner)?
+        let mut issues: Vec<_> = apply::drift(env, scope, owner, true)?
             .into_iter()
             .map(|detail| VerifyIssue::new(VerifyKind::Drift, None, detail))
             .collect();
+        let user = settings::Settings::read(settings::user_path(env))?;
+        let project = settings::project_path(scope)
+            .map(settings::Settings::read_project)
+            .transpose()?;
         let active = if let Some(root) = scope.root() {
-            settings::Settings::read(settings::user_path(env))?
-                .get(&["projects", apply::path_str(root)?, "trust_level"])
+            user.get(&["projects", apply::path_str(root)?, "trust_level"])
                 .and_then(toml_edit::Item::as_str)
                 == Some("trusted")
         } else {
@@ -266,6 +269,19 @@ impl Adapter for CodexAdapter {
             let mut report = |kind, detail| {
                 issues.push(VerifyIssue::new(kind, Some(&package.plugin_key), detail))
             };
+            if project
+                .as_ref()
+                .unwrap_or(&user)
+                .get(&["plugins", &package.plugin_key, "enabled"])
+                .and_then(toml_edit::Item::as_bool)
+                == Some(false)
+            {
+                report(
+                    VerifyKind::Disabled,
+                    format!("{} is disabled in Codex", package.plugin_key),
+                );
+                continue;
+            }
             let installed = installed
                 .iter()
                 .find(|row| row.plugin_id == package.plugin_key);
@@ -285,6 +301,9 @@ impl Adapter for CodexAdapter {
                             kind,
                             format!("unexpected user enablement for {}", package.plugin_key),
                         );
+                        if kind == VerifyKind::Disabled {
+                            continue;
+                        }
                     }
                     if let Some(expected) = &package.version
                         && row.version.as_deref() != Some(&expected.to_string())
@@ -418,7 +437,7 @@ impl Adapter for CodexAdapter {
                 project: root.into(),
             });
         }
-        inspection.drift = apply::drift(env, scope, &owner)?;
+        inspection.drift = apply::drift(env, scope, &owner, true)?;
         let root = marketplace(env, scope, owner.generation);
         for package in owner.packages {
             let path = root.join("plugins").join(&package.name);
@@ -495,6 +514,10 @@ impl Adapter for CodexAdapter {
             })
             .collect();
         Ok(native)
+    }
+
+    fn registered_marketplaces(&self, env: &AgentEnv) -> Result<Vec<String>, AdapterError> {
+        cli::marketplaces(env).map_err(super::native::redact_command_error)
     }
 
     fn native_source(

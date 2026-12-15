@@ -540,15 +540,59 @@ impl AdapterWarning {
 }
 
 /// Inspectable operations and warnings produced by planning.
+///
+/// Construct an empty plan with [`Plan::default`].
+///
+/// ```compile_fail
+/// let _ = knacksack::agents::Plan {
+///     steps: vec![],
+///     warnings: vec![],
+///     stale_cleanup: false,
+/// };
+/// ```
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
+#[non_exhaustive]
 pub struct Plan {
     /// Operations in apply order.
     pub steps: Vec<Step>,
     /// Warnings discovered during planning.
     pub warnings: Vec<AdapterWarning>,
+    stale_cleanup: bool,
 }
 
 impl Plan {
+    /// Build an installation plan with ordered operations and warnings.
+    pub fn new(steps: Vec<Step>, warnings: Vec<AdapterWarning>) -> Self {
+        Self {
+            steps,
+            warnings,
+            ..Self::default()
+        }
+    }
+
+    /// Build a removal plan for a stale project.
+    pub(crate) fn stale_cleanup() -> Self {
+        Self {
+            stale_cleanup: true,
+            ..Self::default()
+        }
+    }
+
+    /// Whether apply must recheck project availability and retain the marker on failure.
+    pub(crate) fn is_stale_cleanup(&self) -> bool {
+        self.stale_cleanup
+    }
+
+    /// Check the cleanup condition under the same locks used to edit settings.
+    pub(crate) fn check_stale_cleanup(&self, scope: &ScopeId) -> Result<(), AdapterError> {
+        if self.stale_cleanup && !scope.root().is_some_and(state::missing_project_with_parent) {
+            return Err(AdapterError::Conflict {
+                message: "the recorded project or its parent changed".into(),
+            });
+        }
+        Ok(())
+    }
+
     /// Whether the plan describes no changes against the marker. Check
     /// `Adapter::current` before skipping apply because drift repair can still be needed.
     pub fn is_empty(&self) -> bool {
@@ -1076,6 +1120,11 @@ pub trait Adapter {
         })
     }
 
+    /// List the names of the marketplaces an agent registered.
+    fn registered_marketplaces(&self, _env: &AgentEnv) -> Result<Vec<String>, AdapterError> {
+        Ok(Vec::new())
+    }
+
     /// Resolve the marketplace source of a native install.
     fn native_source(
         &self,
@@ -1287,13 +1336,13 @@ mod contract_tests {
             _: &Owned,
             detection: &Detection,
         ) -> Result<Plan, AdapterError> {
-            Ok(Plan {
-                warnings: detection
+            Ok(Plan::new(
+                Vec::new(),
+                detection
                     .version_warning(self.agent())
                     .into_iter()
                     .collect(),
-                ..Plan::default()
-            })
+            ))
         }
 
         fn apply(
