@@ -30,7 +30,7 @@ pub(crate) enum Severity {
 }
 
 /// A diagnosis with context and a way to address it when available.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Eq, PartialEq, Serialize)]
 pub(crate) struct Finding {
     pub id: &'static str,
     pub severity: Severity,
@@ -156,8 +156,24 @@ impl Doctor<'_> {
     /// Read agent inventory once and find abandoned project state.
     pub(crate) fn machine(&self, selected: Option<&Selected<'_>>) -> Machine {
         let mut result = Machine::default();
+        let mut versions = Vec::new();
         for adapter in self.adapters {
-            inventory::collect(self, *adapter, selected, &mut result.findings);
+            inventory::collect(
+                self,
+                *adapter,
+                selected,
+                &mut result.findings,
+                &mut versions,
+            );
+        }
+        if !versions.is_empty() {
+            result.findings.push(Finding::new(
+                "agent_versions",
+                Severity::Note,
+                None,
+                None,
+                Diagnostic::warning(format!("agent versions: {}", versions.join(", "))),
+            ));
         }
         stale::collect(self, &mut result);
         result

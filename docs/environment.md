@@ -23,7 +23,7 @@ Holds downloaded package trees and repositories. It is safe to delete. Override 
 
 ### State
 
-Holds the marketplaces `ks` generates for your agents, ownership markers and command locks. Do not delete it: Claude Code loads plugins from it. Override with `KNACKSACK_STATE_DIR`.
+Holds the marketplaces `ks` generates for your agents, ownership markers, command locks, and the `version-warnings/` history. Do not delete it: Claude Code loads plugins from it. Override with `KNACKSACK_STATE_DIR`.
 
 - Linux: `~/.local/share/knacksack`
 - macOS: `~/Library/Application Support/knacksack`

@@ -1,0 +1,251 @@
+//! Plan adoption and retire native copies after managed verification.
+
+mod plan;
+mod removal;
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use serde::Serialize;
+
+use crate::{
+    agents::{Adapter, Agent, AgentEnv, NativePlugin, NativeScope, NativeSource, same_project},
+    lock::{Lock, LockedPackage},
+    output::diagnostic::Diagnostic,
+    store::Store,
+    sync::{edit::AddSpec, session::Session},
+};
+
+pub(crate) use plan::Planner;
+pub(crate) use removal::{Confirmation, remove};
+
+#[derive(Clone)]
+pub(crate) struct Candidate {
+    pub agent: Agent,
+    pub native: NativePlugin,
+    pub source: NativeSource,
+}
+
+impl Candidate {
+    pub fn note_key(&self) -> (&'static str, String, NativeScope) {
+        (
+            self.agent.as_str(),
+            self.native.key.clone(),
+            self.native.scope,
+        )
+    }
+
+    pub fn note(&self, detail: &str) -> String {
+        format!("{} ({}): {detail}", self.native.key, self.agent.as_str())
+    }
+}
+
+pub(crate) struct Package {
+    pub already_declared: bool,
+    pub edit: Option<AddSpec>,
+    pub locked: LockedPackage,
+    pub rows: Vec<Candidate>,
+    pub unconfirmed_tags: BTreeSet<&'static str>,
+    pub ready: bool,
+}
+
+#[derive(Default)]
+pub(crate) struct Plan {
+    pub packages: Vec<Package>,
+    pub skipped: Vec<Skipped>,
+    pub warnings: Vec<Diagnostic>,
+    pub notes: Vec<String>,
+    pub preview_rows: Vec<Candidate>,
+    pub preview_notes: BTreeMap<(&'static str, String, NativeScope), String>,
+    pub implicit_selection: bool,
+}
+
+#[derive(Serialize)]
+pub(crate) struct Skipped {
+    pub plugin: String,
+    pub reason: String,
+    #[serde(skip)]
+    pub help: Option<String>,
+    #[serde(skip)]
+    pub row: Option<(Agent, NativeScope)>,
+    #[serde(skip)]
+    pub problem: bool,
+    #[serde(skip)]
+    pub previewed: bool,
+}
+
+impl Skipped {
+    pub fn new(plugin: impl Into<String>, reason: impl Into<String>) -> Self {
+        Self {
+            plugin: plugin.into(),
+            reason: reason.into(),
+            help: None,
+            row: None,
+            problem: true,
+            previewed: false,
+        }
+    }
+
+    pub fn candidate(candidate: &Candidate, reason: impl Into<String>) -> Self {
+        Self {
+            row: Some((candidate.agent, candidate.native.scope)),
+            ..Self::new(&candidate.native.key, reason)
+        }
+    }
+
+    pub fn help(mut self, help: String) -> Self {
+        self.help = Some(help);
+        self
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct ResultSet {
+    pub adopted: BTreeSet<String>,
+    pub already_declared: BTreeSet<String>,
+    pub removed: Vec<Removed>,
+    pub skipped: Vec<Skipped>,
+    pub notes: Vec<String>,
+    pub warnings: Vec<Diagnostic>,
+}
+
+pub(crate) fn marketplace_unreachable(reason: &str) -> bool {
+    reason.contains("git ls-remote") || reason.contains("could not read the HTTPS marketplace")
+}
+
+#[derive(Serialize)]
+pub(crate) struct Removed {
+    pub agent: &'static str,
+    pub plugin: String,
+    pub scope: String,
+}
+
+pub(crate) struct Adoption<'a> {
+    pub env: &'a AgentEnv,
+    pub session: &'a Session,
+    pub adapters: &'a [&'a dyn Adapter],
+    pub store: &'a Store,
+}
+
+impl Adoption<'_> {
+    pub fn preview_edits(&self, plan: &mut Plan) {
+        plan.preview_notes = removal::preview_edits(self, &plan.packages);
+    }
+    fn adapter(&self, agent: Agent) -> &dyn Adapter {
+        self.adapters
+            .iter()
+            .copied()
+            .find(|a| a.agent() == agent)
+            .expect("candidate came from a selected adapter")
+    }
+
+    pub fn collect(&self, names: &[String], agent: Option<Agent>) -> Plan {
+        let root = self.session.scope.root();
+        let mut plan = Plan {
+            implicit_selection: names.is_empty(),
+            ..Plan::default()
+        };
+        let mut matched = BTreeSet::new();
+        for adapter in self
+            .adapters
+            .iter()
+            .copied()
+            .filter(|a| agent.is_none_or(|agent| a.agent() == agent))
+        {
+            let agent = adapter.agent();
+            if !self.env.has_executable(agent.as_str()) {
+                continue;
+            }
+            if root.is_some() && agent == Agent::Codex {
+                plan.notes.push(
+                    "Codex native plugins use user scope. Run `ks adopt -g --agent codex`.".into(),
+                );
+                continue;
+            }
+            let inventory = match adapter.list_native(self.env) {
+                Ok(inventory) => inventory,
+                Err(error) => {
+                    plan.skipped.push(
+                        Skipped::new(agent.as_str(), error.to_string())
+                            .help(format!("`{} plugin list --json`", agent.as_str())),
+                    );
+                    continue;
+                }
+            };
+            plan.warnings.extend(inventory.warnings);
+            let user_keys: BTreeSet<_> = inventory
+                .plugins
+                .iter()
+                .filter(|row| row.scope == NativeScope::User && row.enabled)
+                .map(|row| row.key.clone())
+                .collect();
+            let mut noted = BTreeSet::new();
+            for native in inventory.plugins {
+                let eligible = match native.scope {
+                    NativeScope::User => root.is_none(),
+                    NativeScope::Project | NativeScope::Local => {
+                        root.is_some() && same_project(native.project.as_deref(), root)
+                    }
+                };
+                if !eligible || native.marketplace == "builtin" {
+                    continue;
+                }
+                let mut selected = names.is_empty();
+                for name in names
+                    .iter()
+                    .filter(|name| **name == native.key || **name == native.name)
+                {
+                    matched.insert(name);
+                    selected = true;
+                }
+                if !selected {
+                    continue;
+                }
+                if root.is_some()
+                    && user_keys.contains(&native.key)
+                    && noted.insert(native.key.clone())
+                {
+                    plan.notes.push(format!(
+                        "The user-scope copy of {} remains installed after project adoption.",
+                        native.key
+                    ));
+                }
+                let source = adapter
+                    .native_source(self.env, &native)
+                    .unwrap_or_else(|error| NativeSource::Unknown {
+                        why: error.to_string(),
+                    });
+                plan.preview_rows.push(Candidate {
+                    agent,
+                    native,
+                    source,
+                });
+            }
+        }
+        for name in names.iter().filter(|name| !matched.contains(name)) {
+            plan.skipped.push(Skipped::new(
+                name,
+                "no matching native installation in this scope",
+            ));
+        }
+        plan
+    }
+
+    pub fn owned_matches(&self, row: &Candidate, locked: &LockedPackage) -> bool {
+        self.adapter(row.agent)
+            .owned(self.env, &self.session.scope)
+            .ok()
+            .flatten()
+            .is_some_and(|owner| {
+                owner.pending.is_none()
+                    && owner.packages.iter().any(|package| {
+                        package.name == locked.name
+                            && package.source == locked.source
+                            && package.store_checksum == locked.checksum
+                    })
+            })
+    }
+}
+
+fn locked_package<'a>(lock: &'a Lock, name: &str) -> Option<&'a LockedPackage> {
+    lock.packages.iter().find(|package| package.name == name)
+}

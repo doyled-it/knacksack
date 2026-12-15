@@ -469,6 +469,34 @@ fn doctor_checks_the_signed_loopback_registry() {
 }
 
 #[test]
+#[ignore = "prints the doctor registry transcript; see docs/proof/adopt-doctor.md"]
+fn doctor_registry_transcript() {
+    let config = PathBuf::from(env::var("KNACKSACK_CONFIG_DIR").expect("set KNACKSACK_CONFIG_DIR"));
+    let port = serve(sample_registry(), Replies::default());
+    fs::create_dir_all(&config).unwrap();
+    fs::write(
+        config.join("registry.toml"),
+        format!(
+            "url = 'http://127.0.0.1:{port}'\nroot_keys = [{{ key_id = 'root', public = '{}' }}]\n",
+            public(1)
+        ),
+    )
+    .unwrap();
+    fs::write(config.join("ks.toml"), "[dependencies]\n").unwrap();
+    let mut lock = String::from("version = 1\n");
+    for (name, version) in [("example", "1.1.0"), ("risky", "1.0.0")] {
+        lock.push_str(&format!(
+            "\n[[package]]\nname = '{name}'\nversion = '{version}'\nsource = 'git+https://github.com/team/repo'\nvia = 'registry:team/{name}'\ncommit = '{COMMIT}'\nchecksum = '{ZEROS}'\n"
+        ));
+    }
+    fs::write(config.join("ks.lock"), lock).unwrap();
+    section("Doctor: a yanked and a malware-flagged locked package");
+    ks(&["doctor", "-g"]);
+    section("Doctor offline");
+    ks(&["doctor", "-g", "--offline"]);
+}
+
+#[test]
 #[ignore = "prints the registry client transcript; see the module documentation"]
 fn registry_client_transcript() {
     let config = PathBuf::from(env::var("KNACKSACK_CONFIG_DIR").expect("set KNACKSACK_CONFIG_DIR"));
