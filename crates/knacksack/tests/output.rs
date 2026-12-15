@@ -14,10 +14,11 @@ const CAUSE_100: &str = concat!(
     "         published with that name in either source\n",
 );
 const HELP: &str = "  help: run `ks search superpowers` to see close matches\n";
-const STUB_DIAGNOSTIC: &str = concat!(
-    "error: `ks cache clean` is not implemented yet\n",
-    "  cause: this command is planned for v1 and has no behaviour yet\n",
-    "  help: follow progress at https://github.com/doyled-it/knacksack/issues\n",
+// `ks init -g` with a relative config folder fails the same way on every machine.
+const CONFIG_DIAGNOSTIC: &str = concat!(
+    "error: no global knacksack config directory found\n",
+    "  cause: the config directory must have an absolute path\n",
+    "  help: set KNACKSACK_CONFIG_DIR\n",
 );
 
 fn binaries() -> [Command; 2] {
@@ -133,18 +134,19 @@ fn demo_json_sends_one_error_document_to_stdout_and_suppresses_status() {
 fn json_stdout_stays_plain_with_colour_forced() {
     for mut binary in binaries() {
         let assert = binary
-            .args(["cache", "clean", "--json", "--color", "always"])
+            .env("KNACKSACK_CONFIG_DIR", "relative")
+            .args(["init", "-g", "--json", "--color", "always"])
             .assert()
-            .code(3);
+            .code(1);
         let output = assert.get_output();
         assert!(output.stderr.contains(&0x1b));
         assert!(!output.stdout.contains(&0x1b));
-        assert_stub_json(&output.stdout);
+        assert_config_json(&output.stdout);
     }
 }
 
 #[test]
-fn quiet_and_verbose_stubs_report_the_same_diagnostic() {
+fn quiet_and_verbose_report_the_same_diagnostic() {
     for (args, json_mode) in [
         (&["-q", "--json"][..], true),
         (&["-v"][..], false),
@@ -152,14 +154,15 @@ fn quiet_and_verbose_stubs_report_the_same_diagnostic() {
     ] {
         for mut binary in binaries() {
             let assert = binary
-                .args(["cache", "clean"])
+                .env("KNACKSACK_CONFIG_DIR", "relative")
+                .args(["init", "-g"])
                 .args(args)
                 .assert()
-                .code(3)
-                .stderr(STUB_DIAGNOSTIC);
+                .code(1)
+                .stderr(CONFIG_DIAGNOSTIC);
             let stdout = &assert.get_output().stdout;
             if json_mode {
-                assert_stub_json(stdout);
+                assert_config_json(stdout);
             } else {
                 assert!(stdout.is_empty());
             }
@@ -167,7 +170,7 @@ fn quiet_and_verbose_stubs_report_the_same_diagnostic() {
     }
 }
 
-fn assert_stub_json(stdout: &[u8]) {
+fn assert_config_json(stdout: &[u8]) {
     assert_eq!(stdout.last(), Some(&b'\n'));
     assert_eq!(stdout.split(|&byte| byte == b'\n').count(), 2);
     assert_eq!(
@@ -175,10 +178,10 @@ fn assert_stub_json(stdout: &[u8]) {
         json!({
             "status": "error",
             "error": {
-                "headline": "`ks cache clean` is not implemented yet",
-                "cause": ["this command is planned for v1 and has no behaviour yet"],
-                "help": ["follow progress at https://github.com/doyled-it/knacksack/issues"],
-                "code": 3
+                "headline": "no global knacksack config directory found",
+                "cause": ["the config directory must have an absolute path"],
+                "help": ["set KNACKSACK_CONFIG_DIR"],
+                "code": 1
             }
         })
     );

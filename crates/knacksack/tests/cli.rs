@@ -104,57 +104,39 @@ fn declaration_note_has_one_source() {
 }
 
 #[test]
-fn every_command_reaches_its_stub_in_both_binaries() {
-    let commands: &[(&[&str], &str)] = &[
-        (&["init"], "init"),
-        (&["cache", "clean"], "cache clean"),
-        (&["completions", "bash"], "completions"),
-    ];
-
+fn every_visible_command_has_a_test_row() {
     let actual: BTreeSet<_> = knacksack::command_paths().into_iter().collect();
-    let expected: BTreeSet<_> = commands
-        .iter()
-        .map(|&(_, path)| path)
-        .chain([
-            "lock",
-            "sync",
-            "add",
-            "adopt",
-            "remove",
-            "update",
-            "outdated",
-            "tree",
-            "why",
-            "list",
-            "doctor",
-            "marketplace build",
-            "new",
-            "check",
-            "version",
-            "release",
-            "publish",
-            "yank",
-            "unyank",
-            "search",
-            "info",
-            "self update",
-        ])
-        .map(str::to_owned)
-        .collect();
+    let expected: BTreeSet<_> = [
+        "init",
+        "cache clean",
+        "completions",
+        "lock",
+        "sync",
+        "add",
+        "adopt",
+        "remove",
+        "update",
+        "outdated",
+        "tree",
+        "why",
+        "list",
+        "doctor",
+        "marketplace build",
+        "new",
+        "check",
+        "version",
+        "release",
+        "publish",
+        "yank",
+        "unyank",
+        "search",
+        "info",
+        "self update",
+    ]
+    .into_iter()
+    .map(str::to_owned)
+    .collect();
     assert_eq!(actual, expected, "every visible leaf needs a test row");
-
-    for (args, path) in commands {
-        for mut binary in binaries() {
-            binary
-                .args(*args)
-                .assert()
-                .code(3)
-                .stdout(is_empty())
-                .stderr(contains(format!(
-                    "error: `ks {path}` is not implemented yet"
-                )));
-        }
-    }
 }
 
 #[test]
@@ -251,13 +233,20 @@ fn usage_errors_keep_stdout_empty_in_json_mode() {
 
 #[test]
 fn global_options_work_after_subcommands() {
+    let config = tempfile::tempdir().unwrap();
     for args in [
         &["cache", "clean", "-q", "--color", "never"][..],
         &["cache", "clean", "-vv", "--color", "always"],
     ] {
-        isolated(cargo_bin_cmd!("ks")).args(args).assert().code(3);
+        isolated(cargo_bin_cmd!("ks"))
+            .env("HOME", config.path().join("home"))
+            .env("KNACKSACK_CACHE_DIR", config.path().join("cache"))
+            .env("KNACKSACK_STATE_DIR", config.path().join("state"))
+            .env("KNACKSACK_CONFIG_DIR", config.path().join("config"))
+            .args(args)
+            .assert()
+            .code(0);
     }
-    let config = tempfile::tempdir().unwrap();
     isolated(cargo_bin_cmd!("ks"))
         .env("KNACKSACK_CONFIG_DIR", config.path())
         .args(["list", "--global", "--json", "--color", "auto"])
