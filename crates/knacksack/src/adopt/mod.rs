@@ -40,6 +40,8 @@ pub(crate) struct Plan {
     pub warnings: Vec<Diagnostic>,
     pub notes: Vec<String>,
     pub preview_rows: Vec<Candidate>,
+    pub preview_notes: Vec<String>,
+    pub implicit_selection: bool,
 }
 
 #[derive(Serialize)]
@@ -50,6 +52,8 @@ pub(crate) struct Skipped {
     pub help: Option<String>,
     #[serde(skip)]
     pub row: Option<(Agent, NativeScope)>,
+    #[serde(skip)]
+    pub problem: bool,
 }
 
 impl Skipped {
@@ -59,6 +63,7 @@ impl Skipped {
             reason: reason.into(),
             help: None,
             row: None,
+            problem: true,
         }
     }
 
@@ -84,6 +89,10 @@ pub(crate) struct ResultSet {
     pub warnings: Vec<Diagnostic>,
 }
 
+pub(crate) fn marketplace_unreachable(reason: &str) -> bool {
+    reason.contains("git ls-remote") || reason.contains("could not read the HTTPS marketplace")
+}
+
 #[derive(Serialize)]
 pub(crate) struct Removed {
     pub agent: &'static str,
@@ -99,6 +108,9 @@ pub(crate) struct Adoption<'a> {
 }
 
 impl Adoption<'_> {
+    pub fn preview_edits(&self, plan: &mut Plan) {
+        plan.preview_notes = removal::preview_edits(self, &plan.packages);
+    }
     fn adapter(&self, agent: Agent) -> &dyn Adapter {
         self.adapters
             .iter()
@@ -109,7 +121,10 @@ impl Adoption<'_> {
 
     pub fn collect(&self, names: &[String], agent: Option<Agent>) -> Plan {
         let root = self.session.scope.root();
-        let mut plan = Plan::default();
+        let mut plan = Plan {
+            implicit_selection: names.is_empty(),
+            ..Plan::default()
+        };
         let mut matched = BTreeSet::new();
         for adapter in self
             .adapters
@@ -118,13 +133,13 @@ impl Adoption<'_> {
             .filter(|a| agent.is_none_or(|agent| a.agent() == agent))
         {
             let agent = adapter.agent();
+            if !self.env.has_executable(agent.as_str()) {
+                continue;
+            }
             if root.is_some() && agent == Agent::Codex {
                 plan.notes.push(
                     "Codex native plugins use user scope. Run `ks adopt -g --agent codex`.".into(),
                 );
-                continue;
-            }
-            if !self.env.has_executable(agent.as_str()) {
                 continue;
             }
             let inventory = match adapter.list_native(self.env) {
@@ -138,6 +153,13 @@ impl Adoption<'_> {
                 }
             };
             plan.warnings.extend(inventory.warnings);
+            let user_keys: BTreeSet<_> = inventory
+                .plugins
+                .iter()
+                .filter(|row| row.scope == NativeScope::User && row.enabled)
+                .map(|row| row.key.clone())
+                .collect();
+            let mut noted = BTreeSet::new();
             for native in inventory.plugins {
                 let eligible = match native.scope {
                     NativeScope::User => root.is_none(),
@@ -158,6 +180,15 @@ impl Adoption<'_> {
                 }
                 if !selected {
                     continue;
+                }
+                if root.is_some()
+                    && user_keys.contains(&native.key)
+                    && noted.insert(native.key.clone())
+                {
+                    plan.notes.push(format!(
+                        "The user-scope copy of {} remains installed after project adoption.",
+                        native.key
+                    ));
                 }
                 let source = adapter
                     .native_source(self.env, &native)

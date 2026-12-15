@@ -70,6 +70,11 @@ impl Planner<'_> {
             };
             if let Some(reason) = reason {
                 let mut skip = Skipped::candidate(row, reason);
+                if matches!(row.source, NativeSource::Local { .. })
+                    || reason == "the marketplace address contains credentials"
+                {
+                    skip.problem = !output.implicit_selection;
+                }
                 if reason == "the marketplace is no longer registered" {
                     skip.help = Some(format!(
                         "`{} plugin marketplace add <marketplace-source>`",
@@ -98,7 +103,19 @@ impl Planner<'_> {
                     Some((row, draft))
                 }
                 Err(reason) => {
-                    output.skipped.push(Skipped::candidate(&row, reason));
+                    let mut skip = Skipped::candidate(&row, &reason);
+                    if super::marketplace_unreachable(&reason) {
+                        let global = if self.adoption.session.scope.root().is_none() {
+                            " -g"
+                        } else {
+                            ""
+                        };
+                        skip.help = Some(format!(
+                            "Once the marketplace is reachable, retry with `ks adopt{global} {}`.",
+                            row.native.key
+                        ));
+                    }
+                    output.skipped.push(skip);
                     None
                 }
             })
@@ -150,9 +167,10 @@ impl Planner<'_> {
         let joint = match joint {
             Ok(lock) if identities_match(&lock, &output.packages) => lock,
             _ => {
+                let baseline = self.resolve(self.text, &[], self.prior)?;
                 let mut accepted = Vec::new();
                 let mut edits = Vec::new();
-                let mut lock = self.prior.cloned().unwrap_or_else(|| Lock::new(Vec::new()));
+                let mut lock = baseline;
                 for package in std::mem::take(&mut output.packages) {
                     edits.extend(package.edit.clone());
                     accepted.push(package);
@@ -313,11 +331,7 @@ impl Planner<'_> {
             .into_iter()
             .flat_map(|lock| &lock.packages)
             .find(|locked| {
-                &locked.source == source
-                    && matches!(
-                        manifest.dependencies.get(&locked.name),
-                        Some(Dependency::Table(_))
-                    )
+                &locked.source == source && manifest.dependencies.contains_key(&locked.name)
             })
             .map(|locked| locked.name.as_str());
         let name = managed_name.unwrap_or(first.native.name.as_str());
@@ -326,6 +340,7 @@ impl Planner<'_> {
         }
         let existing = manifest.dependencies.get(name);
         let prior = self.prior.and_then(|lock| locked_package(lock, name));
+        let shorthand = matches!(existing, Some(Dependency::Version(_)));
         let prior_spec = match existing {
             Some(Dependency::Table(spec)) => Some(spec.as_ref()),
             _ => None,
@@ -378,11 +393,19 @@ impl Planner<'_> {
         {
             edit.marketplace = None;
         }
-        let edited = prior_spec != Some(&edit.dependency) || edit.marketplace.is_some();
+        let edited =
+            !shorthand && (prior_spec != Some(&edit.dependency) || edit.marketplace.is_some());
         let ready = !edited
             && prior.is_some_and(|prior| {
                 prior.source == locked.source
-                    && pin_matches(&edit.dependency, prior)
+                    && if let Some(Dependency::Version(req)) = existing {
+                        prior
+                            .version
+                            .as_ref()
+                            .is_some_and(|version| req.matches(version))
+                    } else {
+                        pin_matches(&edit.dependency, prior)
+                    }
                     && drafts
                         .iter()
                         .all(|(row, _)| self.adoption.owned_matches(row, prior))
@@ -452,7 +475,9 @@ fn proposal(row: &Candidate) -> Result<AddSpec, String> {
     };
     Ok(AddSpec {
         name: native.name.clone(),
-        marketplace: Some((native.marketplace.clone(), location)),
+        marketplace: (native.marketplace != BUILT_IN_NAME
+            || identity(&location) != identity(&MarketplaceLocation::Git(BUILT_IN_URL.into())))
+        .then(|| (native.marketplace.clone(), location)),
         dependency: DependencySpec {
             marketplace: Some(native.marketplace.clone()),
             version,
@@ -555,4 +580,103 @@ pub(super) fn reason(error: Diagnostic) -> String {
 
 pub(super) fn failure(message: impl Into<String>) -> Diagnostic {
     Diagnostic::new(message, ExitCode::Failure)
+}
+
+#[cfg(test)]
+mod review_tests {
+    use super::*;
+    use crate::{
+        agents::{AgentEnv, NativePlugin, NativeScope, ScopeId, env::FakeRunner},
+        scope::ScopePaths,
+        store::Store,
+        sync::session::Session,
+    };
+    use std::sync::Arc;
+
+    #[test]
+    fn preserves_shorthand_dependency_after_matching_its_registry_locked_source() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let env = AgentEnv::new(
+            root.join("home"),
+            root.join("state"),
+            Arc::new(FakeRunner::new()),
+        );
+        let session = Session::new(
+            ScopePaths {
+                manifest: root.join("ks.toml"),
+                lock: root.join("ks.lock"),
+            },
+            ScopeId::global(),
+            &env.state_dir,
+        );
+        let store = Store::open(root.join("cache")).unwrap();
+        let adoption = Adoption {
+            env: &env,
+            session: &session,
+            adapters: &[&crate::agents::claude::ClaudeAdapter],
+            store: &store,
+        };
+        let text = "[dependencies]\ndemo = \"^1\" # keep this range\n";
+        let manifest = manifest::parse(text).unwrap();
+        let lock = Lock::parse(&format!(
+            "version = 1\n[[package]]\nname = 'demo'\nversion = '1.4.0'\nsource = 'git+https://github.com/team/demo?subdir=demo'\nvia = 'registry:team/demo'\ncommit = '{}'\nchecksum = 'sha256:{}'\n",
+            "a".repeat(40), "0".repeat(64)
+        )).unwrap();
+        let row = Candidate {
+            agent: Agent::Claude,
+            source: NativeSource::Git {
+                url: "https://github.com/team/demo".into(),
+                ref_: None,
+                subdir: Some("demo".into()),
+            },
+            native: NativePlugin {
+                key: "demo@native".into(),
+                name: "demo".into(),
+                marketplace: "native".into(),
+                scope: NativeScope::User,
+                project: None,
+                version: Some("1.4.0".into()),
+                enabled: true,
+                install_path: None,
+                read_from_folder: None,
+                commit: Some("b".repeat(40)),
+                subdir: Some("demo".into()),
+                marketplace_source: None,
+            },
+        };
+        let planner = Planner {
+            adoption: &adoption,
+            text,
+            prior: Some(&lock),
+            cache: root,
+            fetch: &FetchOptions::default(),
+            catalog: &|manifest, cache, prior| {
+                lockgen::catalog_for(
+                    manifest,
+                    cache,
+                    Default::default(),
+                    root,
+                    Box::new(crate::resolve::registry::NoRegistry),
+                    prior,
+                )
+            },
+        };
+        planner
+            .check_declared_source(&manifest, "demo", &lock.packages[0].source, Some(&row))
+            .unwrap();
+        let draft = Draft {
+            edit: proposal(&row).unwrap(),
+            locked: lock.packages[0].clone(),
+            tag_confirmed: true,
+        };
+        let package = planner.package(&manifest, &[(row, draft)]).unwrap();
+        assert!(package.edit.is_none(), "the shorthand must remain verbatim");
+        assert!(package.locked.agents.is_empty());
+        let plan = Plan {
+            packages: vec![package],
+            ..Plan::default()
+        };
+        assert!(crate::output::adopt::adoption_prompt(&plan).contains("revision changes"));
+    }
 }

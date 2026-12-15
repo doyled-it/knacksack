@@ -30,7 +30,7 @@ pub(crate) enum Severity {
 }
 
 /// A diagnosis with context and a way to address it when available.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Eq, PartialEq, Serialize)]
 pub(crate) struct Finding {
     pub id: &'static str,
     pub severity: Severity,

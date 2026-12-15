@@ -1098,8 +1098,17 @@ fn existing_claude_approval_does_not_confirm_codex_or_a_changed_store_tree() {
 
 #[test]
 fn add_prompts_once_and_decline_preserves_the_manifest_and_lock() {
+    check_dependency_edit_trust(false);
+}
+
+#[test]
+fn adoption_batch_decline_preserves_scope_and_trust() {
+    check_dependency_edit_trust(true);
+}
+
+fn check_dependency_edit_trust(batch: bool) {
     use super::{
-        edit::{Add, Operation},
+        edit::{Add, AddSpec, Operation},
         trust::{Answer, Case, Needed, Prompter},
     };
     use crate::{
@@ -1108,11 +1117,12 @@ fn add_prompts_once_and_decline_preserves_the_manifest_and_lock() {
     };
     use std::cell::Cell;
 
-    struct Prompt(Cell<usize>, Answer);
+    struct Prompt(Cell<usize>, Answer, usize);
     impl Prompter for Prompt {
         fn confirm(&self, parts: &[Needed]) -> Answer {
             self.0.set(self.0.get() + 1);
-            assert!(matches!(parts, [part] if part.case == Case::New));
+            assert_eq!(parts.len(), self.2);
+            assert!(parts.iter().all(|part| part.case == Case::New));
             match self.1 {
                 Answer::Accepted => Answer::Accepted,
                 _ => Answer::Declined,
@@ -1129,6 +1139,13 @@ fn add_prompts_once_and_decline_preserves_the_manifest_and_lock() {
         br#"{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"echo fixture"}]}]}}"#,
     )
     .unwrap();
+    if batch {
+        fs::write(
+            scope.join("plugin/.mcp.json"),
+            br#"{"mcpServers":{"fixture":{"command":"fixture"}}}"#,
+        )
+        .unwrap();
+    }
     let runner = Arc::new(FakeRunner::with_handler(|spec| {
         let output = match spec.args.as_slice() {
             [arg] if arg == "--version" => "2.1.347",
@@ -1168,16 +1185,27 @@ fn add_prompts_once_and_decline_preserves_the_manifest_and_lock() {
         fetch: &fetch,
     };
     let run = |prompt: &Prompt| {
+        let dependency = manifest::DependencySpec {
+            path: Some("plugin".into()),
+            ..Default::default()
+        };
+        let names = [("demo".into(), None)];
+        let operation = if batch {
+            Operation::AddMany(vec![AddSpec {
+                name: "demo".into(),
+                marketplace: None,
+                dependency: dependency.clone(),
+            }])
+        } else {
+            Operation::Add(Add {
+                specs: &names,
+                overrides: &dependency,
+            })
+        };
         engine
             .sync(
                 &Request {
-                    operation: Operation::Add(Add {
-                        specs: &[("demo".into(), None)],
-                        overrides: &manifest::DependencySpec {
-                            path: Some("plugin".into()),
-                            ..Default::default()
-                        },
-                    }),
+                    operation,
                     prompter: Some(prompt),
                     ..Default::default()
                 },
@@ -1195,13 +1223,16 @@ fn add_prompts_once_and_decline_preserves_the_manifest_and_lock() {
             )
             .unwrap()
     };
-    let decline = Prompt(Cell::new(0), Answer::Declined);
+    let count = if batch { 2 } else { 1 };
+    let decline = Prompt(Cell::new(0), Answer::Declined, count);
     let report = run(&decline);
     assert!(report.blocked.is_some());
     assert_eq!(decline.0.get(), 1);
     assert_eq!(crate::checksum::entries_from_dir(&scope).unwrap(), before);
     assert!(!session.stamp_path().exists());
-    let accept = Prompt(Cell::new(0), Answer::Accepted);
+    assert!(!env.state_dir.join("trust/local-approvals.json").exists());
+    assert!(ClaudeAdapter.owned(&env, &session.scope).unwrap().is_none());
+    let accept = Prompt(Cell::new(0), Answer::Accepted, count);
     let report = run(&accept);
     assert!(report.blocked.is_none() && report.failed.is_empty());
     assert_eq!(accept.0.get(), 1);
@@ -1210,7 +1241,7 @@ fn add_prompts_once_and_decline_preserves_the_manifest_and_lock() {
             .unwrap()
             .contains("demo")
     );
-    assert_eq!(report.lock.packages[0].approvals.len(), 1);
+    assert_eq!(report.lock.packages[0].approvals.len(), count);
 }
 
 #[test]

@@ -12,6 +12,8 @@ Doctor checks managed settings and generated files against ks ownership records.
 It reports differences found by the agents, duplicate plugin names, plugins
 installed outside ks, unused marketplaces, and state for missing projects.
 It checks the selected lock for yanked versions and malware takedowns.
+Terminal output groups findings under `This project` or `Global scope` and
+`Machine-wide checks` when those groups have findings.
 
 Doctor starts agent processes to list installed plugins and to read marketplace
 details for duplicate checks and verbose output. For
@@ -82,7 +84,7 @@ excluded from native inventory.
 | `--trust` | Confirm hooks and MCP servers that require approval. |
 | `--agent claude\|codex` | Consider native copies on one agent. |
 | `--remove-project-scope` | Allow removal from the shared Claude Code project settings. |
-| `--json` | Emit one object with `status`, `adopted`, `removed`, and `skipped`. |
+| `--json` | Emit one JSON object for the outcome or command error. |
 
 Adopt declares the original Git or HTTPS marketplace in `[marketplaces]` and
 adds a dependency with the installed commit or an exact version requirement.
@@ -90,7 +92,11 @@ It restricts a dependency to the agent on which it found the native copy. When
 both agents use the same package source and subdirectory, they share one
 dependency. Local-directory marketplaces, credentialed addresses, and
 conflicting aliases or package sources are reported as blockers. A missing
-project `ks.toml` is created when there is a dependency to add.
+project `ks.toml` is created when there is a dependency to add. Adopt uses
+the nearest Git ancestor below your home folder. If there is none, it uses
+the current directory. Use `ks adopt -g` from your home folder for user-scope
+plugins. If an existing shorthand dependency resolves to the same source,
+adopt keeps its version range and agent targets.
 Native plugins that are also dependencies of other adopted plugins become
 direct dependencies. Removing the parent with `ks remove` leaves those direct
 dependencies in place.
@@ -100,31 +106,39 @@ copy before removing the native copy. Codex verification checks the installed
 plugin and its expected parts through the app-server. Claude Code has no
 loaded-plugin query. Its gate checks the managed settings, generated
 marketplace and plugin files, and `claude plugin validate`. If adoption was
-interrupted, rerun the command to finish installing or retry native removal.
+interrupted after the manifest was written, rerun the command to finish sync
+before the removal checks. If the matching managed copy is already installed,
+the rerun goes directly to those checks.
 
 Removing a Claude Code project-scope plugin edits `.claude/settings.json`.
 Approve that removal for each plugin at the terminal or pass
 `--remove-project-scope`. Teammates get the plugin from the committed
 `ks.toml` when they run `ks sync`. Local-scope removal uses local settings.
+A user-scope copy of the same plugin stays installed alongside the project copy.
+If you leave the project-scope copy in place, adopt gives the command to
+remove it later.
 When matching source files are available, adopt checks for local edits and
 asks separately before removing a modified copy. It reports when the check
-could not be made.
+could not be made in the preview. The reinstall journal cannot restore
+edits made to the native cached files.
 
 Before each removal, adopt records the reinstall command in
 `adopt-journal.jsonl` in the [state directory](environment.md#folders).
 Run that command to reinstall the native copy. Claude Code is invoked with
 `--keep-data` to preserve persistent plugin data. Codex removes the agent's
 cached copy and offers no `--keep-data` flag. Marketplace registrations stay
-in place. If a removal fails, adopt leaves both copies and prints the command
-to finish it.
+in place. If a removal fails, adopt leaves both copies, records
+`"event":"removal_failed"` in the journal, and prints how to finish.
 
 | Exit code | Meaning |
 | --- | --- |
-| 0 | The command succeeded, including when there was nothing to adopt. |
-| 1 | A requested plugin could not be adopted, a removal was blocked, or an operation failed. |
+| 0 | Adoption succeeded, there was nothing to adopt, you declined adoption or shared-settings removal, or an unnamed local-directory or credentialed marketplace plugin was skipped. |
+| 1 | A plugin failed resolution or verification, an explicitly named plugin was skipped, a removal failed or was blocked, or the command failed. Without a terminal, adoption requires `--yes`. |
 | 2 | Invalid command-line usage. |
+| 4 | `--locked` prevented a change to the lockfile. |
 
 JSON `status` is `ok` or `problems`. `adopted` contains package names,
 `removed` contains objects with `agent`, `plugin`, and `scope`, and
 `skipped` contains objects with `plugin` and `reason`. With `--json --dry-run`,
-the preview table goes to standard error.
+the preview table goes to standard error. A command error such as a refused
+lockfile change uses `{"status":"error","error":{...}}`.

@@ -147,6 +147,61 @@ esac
             .stderr(contains("plugin marketplace remove unused"));
     }
 
+    #[test]
+    fn prints_scope_headings_and_lists_a_machine_finding_once_even_with_fix() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        fs::write(root.join("ks.toml"), "[dependencies]\n").unwrap();
+        let scope = ScopeId::project(root).unwrap();
+        fs::create_dir_all(root.join(".claude")).unwrap();
+        fs::write(
+            root.join(".claude/settings.local.json"),
+            serde_json::json!({
+                "enabledPlugins": { (format!("stray@{}", scope.marketplace_name())): true }
+            })
+            .to_string(),
+        )
+        .unwrap();
+        agent(root, "claude", &CLAUDE.replace(
+            r#""plugin marketplace list --json") printf '[]\n' ;;"#,
+            r#""plugin marketplace list --json") printf '%s\n' '[{"name":"unused","source":"directory"},{"name":"unused","source":"directory"}]' ;;"#,
+        ));
+        for args in [vec!["doctor", "-v"], vec!["doctor", "-v", "--fix"]] {
+            let result = command(root).args(args).assert().success();
+            let err = String::from_utf8_lossy(&result.get_output().stderr);
+            assert!(err.contains("This project\n"), "{err}");
+            assert!(err.contains("Machine-wide checks\n"), "{err}");
+            assert_eq!(
+                err.matches("plugin marketplace remove unused").count(),
+                1,
+                "{err}"
+            );
+        }
+    }
+
+    #[test]
+    fn repair_does_not_repeat_the_machine_version_note() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let generated = install(root);
+        agent(root, "claude", &CLAUDE.replace("2.1.347", "9.0.0"));
+        fs::remove_dir_all(generated).unwrap();
+        let result = command(root)
+            .args(["doctor", "--fix", "--offline", "-v"])
+            .assert()
+            .success();
+        let output = String::from_utf8_lossy(&result.get_output().stderr);
+        assert_eq!(
+            output.matches("untested claude version").count(),
+            1,
+            "{output}"
+        );
+        assert!(
+            output.contains("Machine-wide checks\nnote: untested claude version"),
+            "{output}"
+        );
+    }
+
     fn install(root: &Path) -> std::path::PathBuf {
         agent(root, "claude", CLAUDE);
         install_claude(root, "demo = { path = 'skill', agents = ['claude'] }")

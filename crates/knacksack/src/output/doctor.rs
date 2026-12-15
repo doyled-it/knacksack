@@ -32,10 +32,23 @@ pub(crate) fn print(
             );
         }
         let visible = |finding: &&Finding| !globals.quiet || finding.severity != Severity::Note;
-        for finding in scoped.iter().filter(visible) {
-            let _ = render(&mut stderr, &theme, finding);
+        let scope_title = if globals.global {
+            "Global scope"
+        } else {
+            "This project"
+        };
+        let mut visible_scope = scoped
+            .iter()
+            .filter(visible)
+            .filter(|finding| !machine.contains(finding))
+            .peekable();
+        if visible_scope.peek().is_some() {
+            let _ = writeln!(stderr, "{scope_title}");
+            for finding in visible_scope {
+                let _ = render(&mut stderr, &theme, finding);
+            }
         }
-        let mut visible_machine = machine.iter().filter(visible).peekable();
+        let mut visible_machine = unique(machine).into_iter().filter(visible).peekable();
         if visible_machine.peek().is_some() {
             let _ = writeln!(stderr, "Machine-wide checks");
             for finding in visible_machine {
@@ -66,8 +79,22 @@ fn has_problems(scoped: &[Finding], machine: &[Finding]) -> bool {
 }
 
 pub(crate) fn json_document(scoped: &[Finding], machine: &[Finding]) -> serde_json::Value {
-    let findings: Vec<_> = scoped.iter().chain(machine).collect();
+    let findings: Vec<_> = scoped
+        .iter()
+        .filter(|finding| !machine.contains(finding))
+        .chain(unique(machine))
+        .collect();
     json!({"status": if has_problems(scoped, machine) { "problems" } else { "ok" }, "findings": findings})
+}
+
+fn unique(findings: &[Finding]) -> Vec<&Finding> {
+    let mut result = Vec::new();
+    for finding in findings {
+        if !result.contains(&finding) {
+            result.push(finding);
+        }
+    }
+    result
 }
 fn render(out: &mut impl Write, theme: &Theme, finding: &Finding) -> io::Result<()> {
     let diagnostic = sanitize::diagnostic(&finding.diagnostic());

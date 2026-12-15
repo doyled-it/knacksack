@@ -53,6 +53,10 @@ mod unix {
     use std::{os::unix::fs::PermissionsExt, process::Command};
 
     fn fixture(root: &Path) -> String {
+        fixture_with(root, |_| {}, &[])
+    }
+
+    fn fixture_with(root: &Path, populate: impl FnOnce(&Path), tags: &[&str]) -> String {
         let git = Command::new("which").arg("git").output().unwrap();
         fs::create_dir_all(root.join("bin")).unwrap();
         std::os::unix::fs::symlink(
@@ -98,9 +102,13 @@ mod unix {
             String::from_utf8(output.stdout).unwrap().trim().to_owned()
         };
         git(&["init", "-b", "main"]);
+        populate(&repo);
         git(&["add", "."]);
         git(&["commit", "-m", "Fixture"]);
         git(&["tag", "v1.4.0"]);
+        for tag in tags {
+            git(&["tag", tag]);
+        }
         git(&["rev-parse", "HEAD"])
     }
 
@@ -168,7 +176,11 @@ esac
             .args(["adopt", "--dry-run"])
             .assert()
             .success()
-            .stdout(contains("1.0.0 -> 1.4.0"));
+            .stdout(contains("1.0.0 -> 1.4.0"))
+            .stdout(contains("Version | Note"))
+            .stdout(contains("demo = {"))
+            .stdout(contains(format!("rev = \"{}\"", &commit[..7])))
+            .stdout(contains("native = \"https://example.test/team/market\""));
         assert!(!root.join("ks.toml").exists());
         command(&root)
             .args(["adopt", "--yes"])
@@ -253,8 +265,9 @@ esac
         command(&root)
             .args(["adopt", "--yes"])
             .assert()
-            .code(1)
-            .stderr(contains(".claude/settings.json"));
+            .success()
+            .stderr(contains("demo@native remains installed"))
+            .stderr(contains("ks adopt --remove-project-scope demo@native"));
         assert!(!root.join("home/removed").exists());
         assert!(
             fs::read_to_string(&settings)
@@ -280,19 +293,37 @@ esac
         let commit = fixture(&root);
         claude(&root, &commit, true, "1.4.0");
         let agent = root.join("bin/claude");
-        let user = r#"{"id":"demo@native","scope":"user","version":"1.4.0","enabled":true}"#;
-        let script = fs::read_to_string(&agent)
-            .unwrap()
-            .replace("'[]\n'", &format!("'[{user}]\n'"))
-            .replace("'%s\n' '[", &format!("'%s\n' '[{user},"));
-        fs::write(
-            agent,
-            script.replace(
-                &format!("[{user},{{\"name\":\"native\""),
-                "[{\"name\":\"native\"",
-            ),
-        )
-        .unwrap();
+        let link = root.join("project-link");
+        std::os::unix::fs::symlink(&root, &link).unwrap();
+        let user =
+            serde_json::json!({"id":"demo@native","scope":"user","version":"1.4.0","enabled":true});
+        let local = serde_json::json!({"id":"demo@native","scope":"local","version":"1.4.0","enabled":true,"projectPath":link});
+        let both = serde_json::json!([user, local]);
+        let user_only = serde_json::json!([user]);
+        let script = fs::read_to_string(&agent).unwrap().lines().map(|line| {
+            if line.trim_start().starts_with(r#"if [ -f "$HOME/removed" ]; then printf"#) {
+                format!(r#"    if [ -f "$HOME/removed" ]; then printf '%s\n' '{user_only}'; else printf '%s\n' '{both}'; fi ;;"#)
+            } else { line.to_owned() }
+        }).collect::<Vec<_>>().join("\n");
+        fs::write(&agent, script).unwrap();
+        let inventory = || {
+            let output = Command::new(&agent)
+                .env_clear()
+                .env("HOME", root.join("home"))
+                .env("PATH", root.join("bin"))
+                .args(["plugin", "list", "--json"])
+                .output()
+                .unwrap();
+            assert!(output.status.success());
+            serde_json::from_slice::<Vec<serde_json::Value>>(&output.stdout).unwrap()
+        };
+        assert_eq!(
+            inventory()
+                .iter()
+                .map(|row| row["scope"].as_str().unwrap().to_owned())
+                .collect::<Vec<_>>(),
+            ["user", "local"]
+        );
         fs::write(root.join(".git"), "").unwrap();
         fs::create_dir(root.join("nested")).unwrap();
         command(&root)
@@ -300,11 +331,14 @@ esac
             .args(["adopt", "--yes"])
             .assert()
             .success()
-            .stderr(contains("Removed 1 native copy"));
+            .stderr(contains("Removed 1 native copy"))
+            .stderr(contains("user-scope copy of demo@native remains installed"));
         assert!(root.join("ks.toml").is_file());
         let removal = fs::read_to_string(root.join("home/removed")).unwrap();
         assert!(removal.contains("--scope local --keep-data"));
         assert!(!removal.contains("--scope user"));
+        assert_eq!(inventory()[0]["scope"], "user");
+        assert_eq!(inventory().len(), 1);
     }
 
     #[test]
@@ -321,7 +355,8 @@ esac
             .args(["adopt", "--dry-run"])
             .assert()
             .code(1)
-            .stdout(contains("alias points to different sources"));
+            .stdout(contains("alias conflict"))
+            .stderr(contains("alias points to different sources"));
         assert!(!root.join("ks.lock").exists());
     }
 
@@ -343,7 +378,7 @@ esac
         let output = command(&root)
             .args(["adopt", "--dry-run", "--json"])
             .assert()
-            .code(1);
+            .success();
         let json = String::from_utf8_lossy(&output.get_output().stdout);
         assert!(json.contains("contains credentials"));
         assert!(!json.contains("fixture-secret"));
@@ -373,6 +408,7 @@ case "$*" in
   "plugin marketplace add "*)
     printf '%s\n' "$4" > "$HOME/market"
     printf '\n[marketplaces.ks-global]\nsource = "%s"\nsource_type = "local"\n' "$4" >> "$config" ;;
+  "plugin marketplace list --json") printf '{"marketplaces":[{"name":"native"}]}\n' ;;
   "plugin add demo@ks-global --json")
     printf '\n[plugins."demo@ks-global"]\nenabled = true\n' >> "$config"
     printf installed > "$HOME/managed"
@@ -478,7 +514,12 @@ esac
                 .unwrap()
                 .lines()
                 .count(),
-            2
+            3
+        );
+        assert!(
+            fs::read_to_string(root.join("state/adopt-journal.jsonl"))
+                .unwrap()
+                .contains(r#""event":"removal_failed""#)
         );
     }
 
@@ -562,9 +603,376 @@ esac
             .args(["adopt", "-g", "--yes"])
             .assert()
             .success()
-            .stderr(contains("Removed 2 native copies"));
+            .stderr(contains("Removed 2 native copies"))
+            .stderr(contains("claude plugin marketplace remove native"))
+            .stderr(contains("codex plugin marketplace remove native"));
         let manifest = fs::read_to_string(root.join("config/ks.toml")).unwrap();
         assert!(!manifest.contains("agents"), "{manifest}");
         assert!(!manifest.contains("alternate"), "{manifest}");
+    }
+
+    #[test]
+    fn live_adoption_without_confirmation_has_a_command_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let commit = fixture(&root);
+        claude(&root, &commit, true, "1.4.0");
+        let result = command(&root)
+            .args(["adopt", "--json"])
+            .assert()
+            .code(1)
+            .stderr(contains("adoption requires confirmation"));
+        let json: serde_json::Value = serde_json::from_slice(&result.get_output().stdout).unwrap();
+        assert_eq!(json["status"], "error");
+        assert!(json["error"].is_object());
+        for path in [
+            "ks.toml",
+            "ks.lock",
+            "state/adopt-journal.jsonl",
+            "home/removed",
+        ] {
+            assert!(!root.join(path).exists(), "{path}");
+        }
+        command(&root)
+            .args(["adopt", "--yes", "--locked", "--json"])
+            .assert()
+            .code(4)
+            .stdout(contains(r#""status":"error""#));
+    }
+
+    #[test]
+    fn codex_gate_failure_keeps_both_copies_and_gives_a_finishing_command() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        fixture(&root);
+        codex(&root, "https://example.test/team/market");
+        let script = root.join("bin/codex");
+        fs::write(
+            &script,
+            fs::read_to_string(&script).unwrap().replace(
+                r#""marketplaceName":"ks-global","version":"1.4.0""#,
+                r#""marketplaceName":"ks-global","version":"9.0.0""#,
+            ),
+        )
+        .unwrap();
+        command(&root)
+            .args(["adopt", "-g", "--yes"])
+            .assert()
+            .code(1)
+            .stderr(contains("ks doctor -g --fix"))
+            .stderr(contains("ks adopt -g demo@native"));
+        assert!(root.join("home/managed").is_file());
+        assert!(!root.join("home/codex-removed").exists());
+        assert!(!root.join("state/adopt-journal.jsonl").exists());
+    }
+
+    #[test]
+    fn existing_scope_failure_is_reported_once_without_blame() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let commit = fixture(&root);
+        claude(&root, &commit, true, "1.4.0");
+        fs::write(
+            root.join("ks.toml"),
+            "[dependencies]\nmissing = { path = 'missing' }\n",
+        )
+        .unwrap();
+        let result = command(&root)
+            .args(["adopt", "--dry-run", "--json"])
+            .assert()
+            .code(1);
+        let json: serde_json::Value = serde_json::from_slice(&result.get_output().stdout).unwrap();
+        assert_eq!(json["status"], "error");
+        let error = String::from_utf8_lossy(&result.get_output().stderr);
+        assert!(error.contains("missing"));
+        assert!(!error.contains("cannot resolve with the other adoptions"));
+    }
+
+    #[test]
+    fn absent_codex_is_quiet_and_home_refusal_gives_adopt_help() {
+        let dir = tempfile::tempdir().unwrap();
+        command(dir.path())
+            .args(["adopt", "--dry-run"])
+            .assert()
+            .success()
+            .stderr("");
+        command(dir.path())
+            .current_dir(dir.path().join("home"))
+            .args(["adopt", "--dry-run"])
+            .assert()
+            .code(1)
+            .stderr(contains("cannot create ks.toml in your home folder"))
+            .stderr(contains("ks adopt -g"));
+    }
+
+    #[test]
+    fn dry_run_shows_missing_edit_evidence_and_merges_equal_agent_rows() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let commit = fixture(&root);
+        claude_with(&root, &commit, true, "1.4.0", "user", None);
+        codex(&root, "https://example.test/team/market");
+        let output = command(&root)
+            .args(["adopt", "-g", "--dry-run"])
+            .assert()
+            .success();
+        let text = String::from_utf8_lossy(&output.get_output().stdout);
+        assert!(text.contains("claude, codex"), "{text}");
+        assert!(text.contains("local edits could not be checked"), "{text}");
+        assert!(
+            text.lines().all(|line| line.chars().count() <= 100),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn dry_run_groups_identical_blockers_and_prints_the_detail_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        claude_with(&root, &"a".repeat(40), true, "1.4.0", "user", None);
+        let agent = root.join("bin/claude");
+        fs::write(
+            &agent,
+            fs::read_to_string(&agent).unwrap().replace(
+                "https://example.test/team/market",
+                "https://secret@example.test/team/market",
+            ),
+        )
+        .unwrap();
+        codex(&root, "https://secret@example.test/team/market");
+        let result = command(&root)
+            .args(["adopt", "-g", "--dry-run"])
+            .assert()
+            .success();
+        let out = String::from_utf8_lossy(&result.get_output().stdout);
+        let err = String::from_utf8_lossy(&result.get_output().stderr);
+        assert_eq!(
+            out.lines()
+                .filter(|line| line.starts_with("demo@native"))
+                .count(),
+            1,
+            "{out}"
+        );
+        assert!(out.contains("claude, codex"));
+        assert_eq!(
+            err.matches("the marketplace address contains credentials")
+                .count(),
+            1,
+            "{err}"
+        );
+        assert!(!err.contains("--dry-run"));
+        command(&root)
+            .args(["adopt", "-g", "--dry-run", "demo"])
+            .assert()
+            .code(1);
+    }
+
+    #[test]
+    fn local_marketplace_is_an_informational_skip_unless_requested() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        claude(&root, &"a".repeat(40), true, "1.4.0");
+        let agent = root.join("bin/claude");
+        let script = fs::read_to_string(&agent).unwrap().replace(
+            r#""source":"git","url":"https://example.test/team/market""#,
+            r#""source":"directory","path":"/example/local-marketplace""#,
+        );
+        fs::write(&agent, script).unwrap();
+        command(&root)
+            .args(["adopt", "--dry-run"])
+            .assert()
+            .success()
+            .stdout(contains("not adopted: local source"))
+            .stderr(contains("note: demo@native"))
+            .stderr(contains("the marketplace is a local directory or file"));
+        command(&root)
+            .args(["adopt", "--dry-run", "demo"])
+            .assert()
+            .code(1)
+            .stderr(contains("warning: demo@native"));
+        assert!(!root.join("ks.toml").exists());
+    }
+
+    #[test]
+    fn claude_gate_checks_settings_and_generated_files_before_removal() {
+        use knacksack::agents::{Agent, ScopeId, state::marketplace_dir};
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let commit = fixture(&root);
+        claude(&root, &commit, false, "1.4.0");
+        command(&root).args(["adopt", "--yes"]).assert().code(1);
+        claude(&root, &commit, true, "1.4.0");
+        let scope = ScopeId::project(&root).unwrap();
+        let market = marketplace_dir(&root.join("state"), Agent::Claude, &scope, 1);
+        let settings = root.join(".claude/settings.local.json");
+        let original = fs::read_to_string(&settings).unwrap();
+        let gate = |reason| {
+            command(&root)
+                .args(["adopt", "--yes"])
+                .assert()
+                .code(1)
+                .stderr(contains(reason));
+            assert!(!root.join("home/removed").exists());
+            assert!(!root.join("state/adopt-journal.jsonl").exists());
+        };
+        fs::write(&settings, "{}").unwrap();
+        gate("Managed settings");
+        fs::write(&settings, original.replace("true", "false")).unwrap();
+        gate("is disabled");
+        fs::write(&settings, original).unwrap();
+        let held = market.with_extension("held");
+        fs::rename(&market, &held).unwrap();
+        gate("has changed");
+        fs::rename(&held, &market).unwrap();
+        fs::write(market.join("plugins/demo/extra.txt"), "changed").unwrap();
+        gate("has changed");
+    }
+
+    #[test]
+    fn clean_native_files_allow_removal_without_an_edit_warning() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let commit = fixture(&root);
+        let install = root.join("home/market.git/demo");
+        claude_with(&root, &commit, true, "1.4.0", "local", Some(&install));
+        let output = command(&root).args(["adopt", "--yes"]).assert().success();
+        let warnings = String::from_utf8_lossy(&output.get_output().stderr);
+        assert!(!warnings.contains("local edits"), "{warnings}");
+        assert!(root.join("home/removed").exists());
+    }
+
+    #[test]
+    fn hook_and_mcp_adoption_requires_separate_unattended_trust() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let commit = fixture_with(
+            &root,
+            |repo| {
+                fs::create_dir(repo.join("demo/hooks")).unwrap();
+                fs::write(repo.join("demo/hooks/hooks.json"), r#"{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"echo fixture"}]}]}}"#).unwrap();
+                fs::write(
+                    repo.join("demo/.mcp.json"),
+                    r#"{"mcpServers":{"fixture":{"command":"fixture"}}}"#,
+                )
+                .unwrap();
+            },
+            &[],
+        );
+        claude(&root, &commit, true, "1.4.0");
+        command(&root)
+            .args(["adopt", "--yes"])
+            .assert()
+            .code(1)
+            .stderr(contains("--trust"));
+        for path in [
+            "ks.toml",
+            "ks.lock",
+            "state/adopt-journal.jsonl",
+            "state/trust/local-approvals.json",
+            ".claude/settings.local.json",
+            "home/removed",
+        ] {
+            assert!(!root.join(path).exists(), "{path}");
+        }
+        command(&root)
+            .args(["adopt", "--yes", "--trust"])
+            .assert()
+            .success();
+        let lock = knacksack::lock::Lock::parse(&fs::read_to_string(root.join("ks.lock")).unwrap())
+            .unwrap();
+        assert_eq!(lock.packages[0].approvals.len(), 2);
+        assert!(root.join("home/removed").exists());
+    }
+
+    #[test]
+    fn the_builtin_marketplace_uses_its_reserved_alias_without_a_shadow_entry() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let commit = fixture(&root);
+        claude(&root, &commit, true, "1.4.0");
+        let agent = root.join("bin/claude");
+        let original = fs::read_to_string(&agent)
+            .unwrap()
+            .replace("demo@native", "demo@claude-plugins-official")
+            .replace(r#""name":"native""#, r#""name":"claude-plugins-official""#);
+        fs::write(&agent, &original).unwrap();
+        let records = root.join("home/.claude/plugins/installed_plugins.json");
+        fs::write(
+            &records,
+            fs::read_to_string(&records)
+                .unwrap()
+                .replace("demo@native", "demo@claude-plugins-official"),
+        )
+        .unwrap();
+        command(&root)
+            .args(["adopt", "--dry-run"])
+            .assert()
+            .code(1)
+            .stdout(contains("alias conflict"));
+        let builtin = "https://github.com/anthropics/claude-plugins-official";
+        fs::write(
+            &agent,
+            original.replace("https://example.test/team/market", builtin),
+        )
+        .unwrap();
+        let config = root.join("home/.gitconfig");
+        let settings = fs::read_to_string(&config)
+            .unwrap()
+            .replace("https://example.test/team/market", builtin);
+        fs::write(config, settings).unwrap();
+        command(&root).args(["adopt", "--yes"]).assert().success();
+        let manifest = fs::read_to_string(root.join("ks.toml")).unwrap();
+        assert!(manifest.contains("claude-plugins-official"));
+        assert!(!manifest.contains("[marketplaces]"));
+    }
+
+    #[test]
+    fn joint_solve_names_the_plugin_that_conflicts_with_an_accepted_candidate() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let commit = fixture_with(
+            &root,
+            |repo| {
+                fs::write(repo.join(".claude-plugin/marketplace.json"), r#"{"name":"native","owner":{"name":"Fixture"},"plugins":[{"name":"demo","source":"./demo"},{"name":"second","source":"./second"}]}"#).unwrap();
+                for (name, version) in [("demo", "1.0.0"), ("second", "2.0.0")] {
+                    fs::create_dir_all(repo.join(name).join(".claude-plugin")).unwrap();
+                    fs::write(
+                        repo.join(name).join(".claude-plugin/plugin.json"),
+                        format!(r#"{{"name":"{name}","version":"1.4.0"}}"#),
+                    )
+                    .unwrap();
+                    fs::write(repo.join(name).join("ks.toml"), format!("[dependencies]\nshared = {{ git = 'https://example.test/team/market', subdir = 'shared', version = '={version}' }}\n")).unwrap();
+                }
+                fs::create_dir(repo.join("shared")).unwrap();
+                fs::write(repo.join("shared/SKILL.md"), "Shared fixture").unwrap();
+            },
+            &["shared--v1.0.0", "shared--v2.0.0"],
+        );
+        claude(&root, &commit, true, "1.4.0");
+        let agent = root.join("bin/claude");
+        let script = fs::read_to_string(&agent).unwrap().lines().map(|line| {
+            if line.trim_start().starts_with(r#"if [ -f "$HOME/removed" ]; then printf"#) {
+                let inventory = serde_json::json!([
+                    {"id":"demo@native","scope":"local","version":"1.4.0","enabled":true,"projectPath":root},
+                    {"id":"second@native","scope":"local","version":"1.4.0","enabled":true,"projectPath":root}
+                ]);
+                format!(r#"    printf '%s\n' '{inventory}' ;;"#)
+            } else { line.into() }
+        }).collect::<Vec<_>>().join("\n");
+        fs::write(&agent, script).unwrap();
+        let result = command(&root)
+            .args(["adopt", "--dry-run", "--json"])
+            .assert()
+            .code(1);
+        let json: serde_json::Value = serde_json::from_slice(&result.get_output().stdout).unwrap();
+        assert_eq!(json["skipped"].as_array().unwrap().len(), 1, "{json}");
+        assert_eq!(json["skipped"][0]["plugin"], "second@native");
+        assert!(
+            json["skipped"][0]["reason"]
+                .as_str()
+                .unwrap()
+                .contains("with the other adoptions"),
+            "{json}"
+        );
     }
 }

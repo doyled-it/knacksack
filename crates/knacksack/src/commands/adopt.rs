@@ -2,7 +2,7 @@
 
 use crate::{
     ExitCode, Globals,
-    adopt::{self, Adoption, Planner, ResultSet, Skipped},
+    adopt::{self, Adoption, Planner, ResultSet},
     agents::AgentEnv,
     cli::AdoptArgs,
     fetch::FetchOptions,
@@ -14,6 +14,7 @@ use crate::{
         edit::Operation,
         engine::{Engine, Request},
         session::Session,
+        trust::Answer,
     },
 };
 
@@ -21,28 +22,18 @@ use super::{lock::ProcessRegistry, scope, sync::ADAPTERS};
 
 pub(super) fn run(globals: &Globals, options: &AdoptArgs) -> ExitCode {
     let mut report = ResultSet::default();
-    if let Err(error) = execute(globals, options, &mut report) {
-        let reason = std::iter::once(error.headline)
-            .chain(error.causes)
-            .collect::<Vec<_>>()
-            .join(": ");
-        let help = if error.help.is_empty() {
-            invocation(globals).into()
-        } else {
-            error.help.join(" ")
-        };
-        report
-            .skipped
-            .push(Skipped::new("adopt", reason).help(help));
+    match execute(globals, options, &mut report) {
+        Err(error) => super::report_sanitized(globals, &error),
+        Ok(false) => render::unchanged(),
+        Ok(true) => render::finish(globals, &report, options.dry_run),
     }
-    render::finish(globals, &report, options.dry_run)
 }
 
 fn execute(
     globals: &Globals,
     options: &AdoptArgs,
     report: &mut ResultSet,
-) -> Result<(), Diagnostic> {
+) -> Result<bool, Diagnostic> {
     let env = AgentEnv::from_process_with_real_runner()?;
     let paths = scope::adopt_paths(globals)?;
     let id = scope::scope_id(globals, &paths)?;
@@ -87,6 +78,9 @@ fn execute(
         },
     }
     .prepare(&mut plan)?;
+    if options.dry_run || (!globals.quiet && !globals.json) {
+        adoption.preview_edits(&mut plan);
+    }
     render::preview(
         globals,
         &plan,
@@ -97,26 +91,15 @@ fn execute(
     report.warnings.append(&mut plan.warnings);
     report.notes.append(&mut plan.notes);
     if options.dry_run || plan.packages.is_empty() {
-        return Ok(());
+        return Ok(true);
     }
     if !options.yes
-        && !render::confirm(
+        && !adoption_confirmed(
+            render::confirm(globals, &render::adoption_prompt(&plan)),
             globals,
-            &format!(
-                "Adopt {} {}?",
-                plan.packages.len(),
-                if plan.packages.len() == 1 {
-                    "plugin"
-                } else {
-                    "plugins"
-                }
-            ),
-        )
+        )?
     {
-        return Err(
-            Diagnostic::new("adoption requires confirmation", ExitCode::Failure)
-                .help(format!("`{} --yes`", invocation(globals))),
-        );
+        return Ok(false);
     }
     let lock = if plan.packages.iter().all(|package| package.ready) {
         existing.expect("a ready package has a lock")
@@ -192,7 +175,22 @@ fn execute(
         |request| render::confirm_removal(globals, request),
         report,
     );
-    Ok(())
+    report
+        .notes
+        .retain(|note| !plan.preview_notes.contains(note));
+    Ok(true)
+}
+
+fn adoption_confirmed(answer: Answer, globals: &Globals) -> Result<bool, Diagnostic> {
+    match answer {
+        Answer::Accepted => Ok(true),
+        Answer::Declined => Ok(false),
+        Answer::Unavailable => Err(Diagnostic::new(
+            "adoption requires confirmation",
+            ExitCode::Failure,
+        )
+        .help(format!("`{} --yes`", invocation(globals)))),
+    }
 }
 
 fn invocation(globals: &Globals) -> &'static str {
@@ -200,5 +198,27 @@ fn invocation(globals: &Globals) -> &'static str {
         "ks adopt -g"
     } else {
         "ks adopt"
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::output::colour::ColorChoice;
+
+    #[test]
+    fn refusal_is_a_no_op_but_an_unavailable_prompt_requires_yes() {
+        let globals = Globals {
+            global: false,
+            quiet: false,
+            json: false,
+            verbose: 0,
+            locked: false,
+            color: ColorChoice::Never,
+        };
+        assert!(!adoption_confirmed(Answer::Declined, &globals).unwrap());
+        let error = adoption_confirmed(Answer::Unavailable, &globals).unwrap_err();
+        assert_eq!(error.code, ExitCode::Failure);
+        assert_eq!(error.help, ["`ks adopt --yes`"]);
     }
 }
