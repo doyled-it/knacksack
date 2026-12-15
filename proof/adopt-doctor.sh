@@ -213,10 +213,10 @@ cd "$PROJ" || exit 1
 block
 echo "--- .claude/settings.json before"
 cat .claude/settings.json
-ask y,n adopt
+ask "y;n" adopt
 echo "--- .claude/settings.json after the declined removal"
 cat .claude/settings.json
-ask y,y adopt
+ask "y;y" adopt
 echo "--- .claude/settings.json after the approved removal"
 cat .claude/settings.json
 echo "--- ks.toml"

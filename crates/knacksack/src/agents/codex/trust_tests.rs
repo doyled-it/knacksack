@@ -1,5 +1,6 @@
 use std::{fs, path::Path, sync::Arc};
 
+use crate::agents::parts::hook_digest;
 use serde_json::json;
 
 use crate::{
@@ -199,10 +200,7 @@ fn a_second_hook_hash_different_from_the_first_leaves_config_unwritten() {
     let approval = Approval {
         kind: package.parts.hooks[0].kind,
         id: id.into(),
-        digest: knacksack_index::executable::executable_parts_digest(
-            &entries_from_dir(&package.tree).unwrap(),
-        )
-        .unwrap(),
+        digest: hook_digest(&entries_from_dir(&package.tree).unwrap()),
         powers: powers_digest(&Default::default()),
     };
     LocalTrust::open(&env.state_dir)
@@ -266,10 +264,7 @@ fn codex_scratch_home_install_grant_refresh_and_uninstall() {
     let approval = Approval {
         kind: hook.parts.hooks[0].kind,
         id: hook.parts.hooks[0].id.clone(),
-        digest: knacksack_index::executable::executable_parts_digest(
-            &entries_from_dir(&hook.tree).unwrap(),
-        )
-        .unwrap(),
+        digest: hook_digest(&entries_from_dir(&hook.tree).unwrap()),
         powers: powers_digest(&Default::default()),
     };
     hook.approvals = vec![approval.clone()];
@@ -416,7 +411,7 @@ fn approval_constructor_checks_lock_digests_and_store_checksum() {
     let approval = Approval {
         kind: part.kind,
         id: part.id.clone(),
-        digest: knacksack_index::executable::executable_parts_digest(&entries).unwrap(),
+        digest: hook_digest(&entries),
         powers: powers_digest(&Default::default()),
     };
     let item = crate::agents::TrustItem {
@@ -493,7 +488,7 @@ impl TrustCase {
         let approval = Approval {
             kind: id.kind,
             id: id.id.clone(),
-            digest: knacksack_index::executable::executable_parts_digest(&entries).unwrap(),
+            digest: hook_digest(&entries),
             powers: powers_digest(&Default::default()),
         };
         LocalTrust::open(&env.state_dir)
@@ -622,6 +617,234 @@ impl TrustCase {
 }
 
 #[test]
+fn skipping_a_hook_cannot_authorize_a_newly_eligible_agent() {
+    use crate::{
+        agents::{claude::ClaudeAdapter, env::CommandOutput},
+        fetch::FetchOptions,
+        lock::Lock,
+        output::theme::Theme,
+        resolve::{lockgen::catalog_for, registry::NoRegistry},
+        scope::ScopePaths,
+        sync::{
+            engine::{Engine, Request},
+            session::Session,
+            trust::{Answer, Needed, PartKey, Prompter, write_prompt_lines},
+        },
+    };
+    use std::cell::Cell;
+
+    struct Prompt<'a> {
+        header: &'a str,
+        calls: Cell<usize>,
+        skip: bool,
+    }
+    impl Prompter for Prompt<'_> {
+        fn confirm(&self, needed: &[Needed], skippable: &[PartKey]) -> Answer {
+            self.calls.set(self.calls.get() + 1);
+            let mut prompt = Vec::new();
+            write_prompt_lines(&mut prompt, &Theme::plain(80), needed, skippable, false).unwrap();
+            assert_eq!(
+                String::from_utf8(prompt).unwrap().lines().next(),
+                Some(self.header)
+            );
+            if self.skip {
+                assert_eq!(skippable.len(), 2);
+                Answer::Skip(vec![skippable[1].clone()])
+            } else {
+                assert_eq!(skippable.len(), 1);
+                Answer::Accepted
+            }
+        }
+    }
+
+    let (_scratch, env, runner, _) = super::tests::fixture();
+    fs::create_dir_all(env.claude_dir()).unwrap();
+    let mut plugin = package(&env.home, "demo");
+    plugin.version = None;
+    fs::remove_dir_all(plugin.tree.join("skills")).unwrap();
+    let hook_file = "hooks/hooks.json";
+    fs::create_dir_all(plugin.tree.join("hooks")).unwrap();
+    fs::write(
+        plugin.tree.join(hook_file),
+        r#"{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"true"}]}]}}"#,
+    )
+    .unwrap();
+    fs::create_dir_all(plugin.tree.join(".claude-plugin")).unwrap();
+    fs::write(
+        plugin.tree.join(".claude-plugin/plugin.json"),
+        r#"{"name":"demo","hooks":"./other.json"}"#,
+    )
+    .unwrap();
+    fs::write(
+        plugin.tree.join("other.json"),
+        r#"{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"true"}]}]}}"#,
+    )
+    .unwrap();
+    fs::write(
+        plugin.tree.join("ks.toml"),
+        "[package]\nname='demo'\nversion='1.0.0'\n",
+    )
+    .unwrap();
+    plugin.checksum = checksum(Domain::Tree, &entries_from_dir(&plugin.tree).unwrap()).unwrap();
+
+    let session = Session::new(
+        ScopePaths {
+            manifest: env.home.join("ks.toml"),
+            lock: env.home.join("ks.lock"),
+        },
+        ScopeId::global(),
+        &env.state_dir,
+    );
+    let initial = "[dependencies]\ndemo={path='demo',agents=['claude','codex']}\n";
+    let lock_before = Lock::new(Vec::new()).write().unwrap();
+    fs::write(&session.paths.manifest, initial).unwrap();
+    fs::write(&session.paths.lock, &lock_before).unwrap();
+    let cache = env.home.join("cache");
+    let fetch = FetchOptions::default();
+    let engine = Engine {
+        session: &session,
+        env: &env,
+        adapters: &[&ClaudeAdapter, &CodexAdapter],
+        cache_dir: &cache,
+        stamp: &session.stamp_path(),
+        fetch: &fetch,
+    };
+    let reply = |program: &str, args: &[&str], stdout: &str| {
+        runner.push(
+            program,
+            args,
+            Ok(CommandOutput {
+                status: 0,
+                stdout: stdout.into(),
+                stderr: String::new(),
+            }),
+        );
+    };
+    for _ in 0..3 {
+        reply("claude", &["--version"], "2.1.347");
+        reply("codex", &["--version"], "codex-cli 0.170.0");
+    }
+    reply("claude", &["plugin", "list", "--json"], "[]");
+    let run = |prompt: &Prompt| {
+        engine.sync(
+            &Request {
+                prompter: Some(prompt),
+                ..Default::default()
+            },
+            || {
+                Ok((
+                    fs::read_to_string(&session.paths.manifest).unwrap(),
+                    Some(fs::read_to_string(&session.paths.lock).unwrap()),
+                ))
+            },
+            |manifest, cache, old| {
+                catalog_for(
+                    manifest,
+                    cache,
+                    fetch.git.clone(),
+                    &env.home,
+                    Box::new(NoRegistry),
+                    old,
+                )
+            },
+        )
+    };
+    let first = Prompt {
+        header: "demo (untagged), for Claude Code:",
+        calls: Cell::new(0),
+        skip: true,
+    };
+    let Err(error) = run(&first) else {
+        panic!("the newly eligible agent needs a review");
+    };
+    assert_eq!(first.calls.get(), 1);
+    assert_eq!(
+        error.headline,
+        "the exclusions exposed an executable part that was not reviewed"
+    );
+    assert_eq!(
+        error.causes,
+        ["an executable part in \"demo\" was not reviewed for Codex"]
+    );
+    assert_eq!(
+        error.help,
+        [
+            "edit `without` in ks.toml and rerun the command to review the remaining parts",
+            "the skip changed which agents the package installs for. Run the command again to review those agents",
+        ]
+    );
+    assert_eq!(
+        fs::read_to_string(&session.paths.manifest).unwrap(),
+        initial
+    );
+    assert_eq!(
+        fs::read_to_string(&session.paths.lock).unwrap(),
+        lock_before
+    );
+    assert!(!env.state_dir.join("trust").exists());
+    assert!(
+        !session
+            .stamp_path()
+            .with_file_name("pending-hook-grants.json")
+            .exists()
+    );
+    assert!(!env.codex_dir().join("config.toml").exists());
+    assert!(!env.claude_dir().join("settings.json").exists());
+    assert!(!env.state_dir.join("agents").exists());
+    assert!(runner.calls().iter().all(|call| call.args == ["--version"]));
+
+    // Record the exclusion as the diagnostic instructs, then review both agents.
+    fs::write(
+        &session.paths.manifest,
+        "[dependencies]\ndemo={path='demo',agents=['claude','codex'],without=['hook:stop']}\n",
+    )
+    .unwrap();
+    plugin.without.push("hook:stop".into());
+    plugin.parts =
+        crate::agents::build::parts_after_without(&plugin.tree, &plugin.without).unwrap();
+    let native_cache = env.codex_dir().join("plugins/cache/ks-global/demo/1.0.0");
+    fs::create_dir_all(native_cache.parent().unwrap()).unwrap();
+    super::generated::build(&plugin, &native_cache).unwrap();
+    let hook = |status| {
+        json!({
+            "key":"demo@ks-global:hooks/hooks.json:session_start:0:0",
+            "pluginId":"demo@ks-global","source":"plugin","sourcePath":native_cache.join(hook_file),
+            "handlerType":"command","command":"true","trustStatus":status,
+            "currentHash":format!("sha256:{}/sha256:{}", "1".repeat(64), "2".repeat(64))
+        })
+    };
+    for status in ["untrusted", "untrusted", "untrusted", "trusted"] {
+        let response = json!({"id":2,"result":{"data":[{"hooks":[hook(status)]}]}});
+        reply(
+            "codex",
+            &["app-server", "--stdio"],
+            &format!("{response}\n"),
+        );
+    }
+    reply(
+        "codex",
+        &["plugin", "list", "--json"],
+        r#"{"installed":[{"pluginId":"demo@ks-global","name":"demo","marketplaceName":"ks-global","enabled":true,"version":"1.0.0"}]}"#,
+    );
+    let retry = Prompt {
+        header: "demo (untagged), for Claude Code and Codex:",
+        calls: Cell::new(0),
+        skip: false,
+    };
+    let report = run(&retry).unwrap();
+    assert!(
+        report.blocked.is_none() && report.failed.is_empty(),
+        "{:?}",
+        report.failed
+    );
+    assert_eq!(retry.calls.get(), 1);
+    assert_eq!(report.lock.packages[0].approvals.len(), 1);
+    assert!(report.hook_trust_updated);
+    assert!(ClaudeAdapter.owned(&env, &session.scope).unwrap().is_some());
+    assert!(CodexAdapter.owned(&env, &session.scope).unwrap().is_some());
+}
+
+#[test]
 fn sync_resumes_failed_and_interrupted_grants_without_retrusting_a_revocation() {
     use crate::{
         agents::{
@@ -643,7 +866,7 @@ fn sync_resumes_failed_and_interrupted_grants_without_retrusting_a_revocation() 
 
     struct CountPrompt(Cell<usize>);
     impl Prompter for CountPrompt {
-        fn confirm(&self, needed: &[Needed]) -> Answer {
+        fn confirm(&self, needed: &[Needed], _: &[crate::sync::trust::PartKey]) -> Answer {
             assert_eq!(needed.len(), 1);
             assert!(needed[0].description().contains(Case::Codex.description()));
             self.0.set(self.0.get() + 1);
@@ -652,7 +875,7 @@ fn sync_resumes_failed_and_interrupted_grants_without_retrusting_a_revocation() 
     }
     struct Decline;
     impl Prompter for Decline {
-        fn confirm(&self, _: &[Needed]) -> Answer {
+        fn confirm(&self, _: &[Needed], _: &[crate::sync::trust::PartKey]) -> Answer {
             Answer::Declined
         }
     }
@@ -911,7 +1134,7 @@ fn changed_content_revokes_trust_and_refuses_grant_without_fresh_confirmation() 
     let mut case = TrustCase::new("true", false);
     case.grant();
     let stale = case.approved(true);
-    fs::write(case.package.tree.join("extra.txt"), "changed").unwrap();
+    fs::write(case.package.tree.join("extra.md"), "changed").unwrap();
     case.package.checksum =
         checksum(Domain::Tree, &entries_from_dir(&case.package.tree).unwrap()).unwrap();
     case.apply(vec![case.package.clone()]);
@@ -1082,8 +1305,7 @@ fn approval_constructor_uses_manifest_powers_and_rejects_a_changed_store_tree() 
     .unwrap();
     let entries = entries_from_dir(&case.package.tree).unwrap();
     case.package.checksum = checksum(Domain::Tree, &entries).unwrap();
-    case.package.approvals[0].digest =
-        knacksack_index::executable::executable_parts_digest(&entries).unwrap();
+    case.package.approvals[0].digest = hook_digest(&entries);
     let item = crate::agents::TrustItem {
         plugin_key: "demo@ks-global".into(),
         hook: case.package.parts.hooks[0].clone(),

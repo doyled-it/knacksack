@@ -20,6 +20,7 @@ use super::{
 use crate::ExitCode;
 use crate::checksum::{
     Checksum, ChecksumError, Domain, Entry, EntryKind, checksum, entries_from_dir,
+    fold_package_path,
 };
 use crate::output::diagnostic::Diagnostic;
 use crate::store::{Limits, NamePolicy, StoreError, policy::check_entries};
@@ -709,14 +710,61 @@ impl TreePaths {
 pub(super) fn exclusions<'a>(root: &'a Path, without: &[String]) -> Result<View<'a>, BuildError> {
     let mut view = View::new(root);
     for name in without.iter().collect::<BTreeSet<_>>() {
-        exclude(&mut view, name)?;
+        if !exclude(&mut view, name)? && !name.starts_with("hook:") {
+            return Err(BuildError::UnknownComponent { name: name.clone() });
+        }
     }
     Ok(view)
 }
 
-fn exclude(view: &mut View<'_>, name: &str) -> Result<(), BuildError> {
+/// Review each selector against the original tree, then find files left by all selectors.
+pub(crate) fn inspect_exclusions<'a>(
+    root: &Path,
+    without: &'a [String],
+) -> Result<(Vec<&'a str>, BTreeSet<PathBuf>), BuildError> {
+    let mut unmatched = Vec::new();
+    let mut view = View::new(root);
+    for selector in without.iter().collect::<BTreeSet<_>>() {
+        if !exclude(&mut View::new(root), selector)? {
+            unmatched.push(selector.as_str());
+        }
+        exclude(&mut view, selector)?;
+    }
+    let mut markdown = BTreeSet::new();
+    if view
+        .metadata(Path::new("SKILL.md"))?
+        .is_some_and(|metadata| metadata.is_file())
+    {
+        markdown.insert(PathBuf::from("SKILL.md"));
+    }
+    for kind in ["skills", "commands", "agents"] {
+        let skills = kind == "skills";
+        for name in view.component_names(kind, skills)? {
+            let path = if skills {
+                Path::new(kind).join(name).join("SKILL.md")
+            } else {
+                Path::new(kind).join(format!("{name}.md"))
+            };
+            markdown.insert(path);
+        }
+    }
+    Ok((unmatched, markdown))
+}
+
+fn exclude(view: &mut View<'_>, name: &str) -> Result<bool, BuildError> {
     let matched = if name == "hooks" {
         exclude_hooks(view)?
+    } else if matches!(name, "commands" | "agents") {
+        if view.component_names(name, false)?.is_empty() {
+            false
+        } else {
+            let path = view
+                .loader_path(name)?
+                .expect("the component directory exists");
+            view.removed.insert(path.into())
+        }
+    } else if let Some(event) = name.strip_prefix("hook:") {
+        view.exclude_hook_event(event)?
     } else if let Some(server) = name
         .strip_prefix("mcp:")
         .filter(|server| parts::valid_server_name(server))
@@ -746,19 +794,16 @@ fn exclude(view: &mut View<'_>, name: &str) -> Result<(), BuildError> {
     } else {
         false
     };
-    if matched {
-        Ok(())
-    } else {
-        Err(BuildError::UnknownComponent {
-            name: name.to_owned(),
-        })
-    }
+    Ok(matched)
 }
 
 fn exclude_hooks(view: &mut View<'_>) -> Result<bool, BuildError> {
-    let hooks = Path::new("hooks");
-    let mut matched = view.metadata(hooks)?.is_some_and(|meta| meta.is_dir())
-        && view.removed.insert(hooks.to_owned());
+    let mut matched = false;
+    if let Some(hooks) = view.loader_path("hooks")? {
+        let hooks = PathBuf::from(hooks);
+        matched =
+            view.metadata(&hooks)?.is_some_and(|meta| meta.is_dir()) && view.removed.insert(hooks);
+    }
     for (manifest, mut json) in view.manifests()? {
         if json.shift_remove("hooks").is_some() {
             view.json.insert(manifest.into(), json);
@@ -777,9 +822,13 @@ fn exclude_mcp(view: &mut View<'_>, server: &str) -> Result<bool, BuildError> {
             paths.insert(parts::component_path(&dir.join(path), relative)?);
         }
     }
+    let paths = paths
+        .into_iter()
+        .map(|path| view.loader_path(&path))
+        .collect::<Result<BTreeSet<_>, _>>()?;
     let mut deleted = BTreeSet::new();
     let mut matched = false;
-    for path in paths {
+    for path in paths.into_iter().flatten() {
         let Some(mut json) = view.read_json(&path)? else {
             continue;
         };
@@ -796,16 +845,17 @@ fn exclude_mcp(view: &mut View<'_>, server: &str) -> Result<bool, BuildError> {
         matched = true;
         if servers.is_empty() {
             view.removed.insert(PathBuf::from(&path));
-            deleted.insert(path);
+            deleted.insert(fold_package_path(&path));
         } else {
             view.json.insert(path.into(), json);
         }
     }
     for (path, json) in &mut manifests {
-        let disk = dir.join(*path);
+        let disk = dir.join(path.as_str());
         match json.get_mut("mcpServers") {
             Some(Value::String(relative))
-                if deleted.contains(&parts::component_path(&disk, relative)?) =>
+                if deleted
+                    .contains(&fold_package_path(&parts::component_path(&disk, relative)?)) =>
             {
                 json.shift_remove("mcpServers");
             }
@@ -815,7 +865,8 @@ fn exclude_mcp(view: &mut View<'_>, server: &str) -> Result<bool, BuildError> {
             }
             _ => continue,
         }
-        view.json.insert((*path).into(), std::mem::take(json));
+        view.json
+            .insert(PathBuf::from(path.as_str()), std::mem::take(json));
     }
     Ok(matched)
 }

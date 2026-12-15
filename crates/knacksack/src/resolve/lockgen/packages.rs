@@ -11,10 +11,10 @@ use super::{LockError, LockInput, Mode};
 use crate::{
     ExitCode,
     checksum::{Checksum, Domain, Entry, EntryKind, checksum},
-    executable::executable_parts_digest,
+    executable::{EntryFiles, executable_parts},
     fetch::{FetchError, FetchOptions, FetchRequest, Target, fetch_all},
     git::{CacheRepo, Commit, FetchUrl, read_entries},
-    lock::{ApprovalKind, DepRef, Lock, LockedPackage, powers_digest},
+    lock::{Approval, ApprovalKind, DepRef, Lock, LockedPackage, approval_manifest},
     manifest::{self, Agent},
     output::diagnostic::Diagnostic,
     registry::{Fetched, Mismatch, PackageKey, PublishRecord, verify_record},
@@ -88,8 +88,15 @@ pub(super) fn build(
         let source = &chosen.source.id;
         let name = names[source];
         if let Some(path) = path_source(source) {
-            let checksum = path_checksum(input.manifest_dir, path, name)?;
-            materialized.insert(source, (None, None, checksum));
+            let entries = read_path_entries(input.manifest_dir, path, name)?;
+            let checksum = hash_path_entries(name, &entries, Limits::default())?;
+            let approvals = carry_approvals(
+                name,
+                &entries,
+                existing.get(source).copied(),
+                without.get(source),
+            )?;
+            materialized.insert(source, (None, None, checksum, approvals));
         } else {
             let (request, via) = fetch_request(chosen, name, previous(source))?;
             git_packages.push((chosen, via));
@@ -161,13 +168,22 @@ pub(super) fn build(
                 actual: fetched.checksum,
             }));
         }
-        materialized.insert(source, (Some(commit), via, fetched.checksum));
+        let entries = store
+            .verified_entries(&fetched.checksum)
+            .map_err(|error| named_fetch_error(&request.name, error.into()))?;
+        let approvals = carry_approvals(
+            &request.name,
+            &entries,
+            existing.get(source).copied(),
+            without.get(source),
+        )?;
+        materialized.insert(source, (Some(commit), via, fetched.checksum, approvals));
     }
 
     let mut locked = Vec::with_capacity(solution.chosen.len());
     for chosen in &solution.chosen {
         let source = &chosen.source.id;
-        let (commit, via, checksum) = materialized
+        let (commit, via, checksum, approvals) = materialized
             .remove(source)
             .expect("selected tree was materialized");
         let trusted = existing.get(source).filter(|pkg| pkg.checksum == checksum);
@@ -196,7 +212,7 @@ pub(super) fn build(
             dependencies,
             without: without.remove(source).into_iter().flatten().collect(),
             agents: Vec::new(),
-            approvals: trusted.map_or_else(Vec::new, |pkg| pkg.approvals.clone()),
+            approvals,
             agent_trust: trusted.map_or_else(BTreeMap::new, |pkg| pkg.agent_trust.clone()),
         });
     }
@@ -219,6 +235,48 @@ pub(super) fn build(
     }
     locked.sort_unstable_by(|a, b| a.source.cmp(&b.source));
     Ok((Lock::new(locked), recheck_warnings))
+}
+
+fn carry_approvals(
+    name: &str,
+    entries: &[Entry],
+    old: Option<&LockedPackage>,
+    without: Option<&BTreeSet<String>>,
+) -> Result<Vec<Approval>, LockError> {
+    let Some(old) = old else {
+        return Ok(Vec::new());
+    };
+    let mut eligible = old
+        .approvals
+        .iter()
+        .filter(|approval| {
+            !without
+                .into_iter()
+                .flatten()
+                .any(|exclusion| approval.excluded_by(exclusion))
+        })
+        .peekable();
+    if eligible.peek().is_none() {
+        return Ok(Vec::new());
+    }
+    let executable = executable_parts(entries, &EntryFiles::new(entries))
+        .map_err(|error| executable_error(name, error))?;
+    let manifest = approval_manifest(entries).map_err(|error| executable_error(name, error))?;
+    let computed: BTreeSet<_> = executable
+        .parts
+        .iter()
+        .map(|part| Approval::for_part(part, &manifest).0)
+        .collect();
+    Ok(eligible
+        .filter(|approval| computed.contains(*approval))
+        .cloned()
+        .collect())
+}
+
+fn executable_error(name: &str, error: impl std::fmt::Display) -> LockError {
+    LockError::Mismatch(Diagnostic::from(
+        crate::agents::AdapterError::invalid_package(name, error),
+    ))
 }
 
 pub(super) fn lock_names(solution: &Solution) -> Result<BTreeMap<&SourceId, &str>, LockError> {
@@ -409,20 +467,31 @@ fn verify_registry_tree(
         diagnostic.causes.extend(Diagnostic::from(error).causes);
         LockError::Mismatch(diagnostic)
     })?;
-    let digest =
-        executable_parts_digest(&entries).map_err(|error| manifest_error(&error.to_string()))?;
-    let executables = manifest
-        .hooks
+    let executable = executable_parts(&entries, &EntryFiles::new(&entries))
+        .map_err(|error| executable_error(&request.name, error))?;
+    let executables: Vec<_> = executable
+        .parts
         .iter()
-        .map(|(id, powers)| (ApprovalKind::Hook, id, powers))
-        .chain(
-            manifest
-                .mcp
-                .iter()
-                .map(|(id, powers)| (ApprovalKind::Mcp, id, powers)),
-        )
-        .map(|(kind, id, powers)| (kind, id.clone(), digest.clone(), powers_digest(powers)))
+        .filter_map(|part| {
+            let (approval, declared) = Approval::for_part(part, &manifest);
+            declared.map(|_| (approval.kind, approval.id, approval.digest, approval.powers))
+        })
         .collect();
+    for (kind, declarations) in [
+        (ApprovalKind::Hook, &manifest.hooks),
+        (ApprovalKind::Mcp, &manifest.mcp),
+    ] {
+        if let Some(id) = declarations.keys().find(|id| {
+            !executables
+                .iter()
+                .any(|(actual_kind, actual_id, _, _)| kind == *actual_kind && *id == actual_id)
+        }) {
+            return Err(manifest_error(&format!(
+                "ks.toml declares {} {id:?} but no such part was found",
+                kind.as_str()
+            )));
+        }
+    }
     let fetched = Fetched {
         commit: commit.to_string(),
         tree_checksum: actual,
@@ -488,12 +557,23 @@ fn path_source(source: &SourceId) -> Option<&str> {
 }
 
 fn path_checksum(base: &Path, relative: &str, name: &str) -> Result<Checksum, LockError> {
+    let entries = read_path_entries(base, relative, name)?;
+    hash_path_entries(name, &entries, Limits::default())
+}
+
+/// Read a path package only when its contents still match the lock.
+pub(crate) fn verified_path_entries(base: &Path, package: &LockedPackage) -> Option<Vec<Entry>> {
+    let relative = path_source(&package.source)?;
+    let entries = read_path_entries(base, relative, &package.name).ok()?;
+    let checksum = hash_path_entries(&package.name, &entries, Limits::default()).ok()?;
+    (checksum == package.checksum).then_some(entries)
+}
+
+fn read_path_entries(base: &Path, relative: &str, name: &str) -> Result<Vec<Entry>, LockError> {
     let directory = package_directory(base, relative)
         .map_err(|message| LockError::Root(path_package_diagnostic(relative, &message)))?;
-    let limits = Limits::default();
-    let entries = path_entries(&directory, limits)
-        .map_err(|diagnostic| path_policy_error(name, diagnostic))?;
-    hash_path_entries(name, &entries, limits)
+    path_entries(&directory, Limits::default())
+        .map_err(|diagnostic| path_policy_error(name, diagnostic))
 }
 
 pub(super) fn hash_path_entries(

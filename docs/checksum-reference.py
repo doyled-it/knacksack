@@ -4,9 +4,11 @@ import hashlib
 import json
 import re
 import sys
+import unicodedata
+from collections import deque
 from pathlib import Path
 
-TAGS = {"tree": b"knacksack-tree-v1\0", "exec": b"knacksack-exec-v1\0"}
+TAGS = {"tree": b"knacksack-tree-v1\0", "exec": b"knacksack-exec-v2\0"}
 SEGMENT_ERRORS = {
     "": "EmptySegment",
     ".": "DotSegment",
@@ -54,7 +56,7 @@ def checksum(domain, entries):
         if kind not in {"f", "x", "l"}:
             raise ValueError(f"invalid kind {kind!r}")
         digest.update(kind.encode("ascii"))
-        for field in (path.encode("utf-8"), bytes.fromhex(entry["bytes_hex"])):
+        for field in (path.encode("utf-8"), entry_bytes(entry)):
             digest.update(len(field).to_bytes(8, "big"))
             digest.update(field)
     return "sha256:" + digest.hexdigest()
@@ -74,23 +76,522 @@ def read_vectors(text):
         yield json.loads(payload)
 
 
-def verify_executable_parts(vector):
-    selected = [
-        entry
-        for entry in vector["entries"]
-        if entry["kind"] == "x"
-        or entry["path"].startswith(("hooks/", "bin/", "scripts/", "mcp/"))
-    ]
-    paths = sorted(
-        (entry["path"] for entry in selected), key=lambda path: path.encode("utf-8")
+MANIFESTS = (".claude-plugin/plugin.json", ".codex-plugin/plugin.json")
+MANIFEST_INERT = {
+    "name",
+    "version",
+    "description",
+    "author",
+    "homepage",
+    "repository",
+    "license",
+    "keywords",
+    "interface",
+    "skills",
+    "commands",
+    "agents",
+    "dependencies",
+    "hooks",
+    "mcpServers",
+}
+MCP_FILES = (".mcp.json", ".codex-mcp.json")
+TEXT_AND_IMAGES = {
+    "rst",
+    "adoc",
+    "png",
+    "jpg",
+    "jpeg",
+    "gif",
+    "svg",
+    "webp",
+    "ico",
+    "pdf",
+}
+ASCII_LOWER = str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz")
+INERT_PREFIXES = ("license", "copying", "notice", "authors", "changelog", "readme")
+INERT_NAMES = {".gitignore", ".gitattributes", ".editorconfig"}
+MARKETPLACES = {".claude-plugin/marketplace.json", ".agents/plugins/marketplace.json"}
+
+
+def entry_bytes(entry):
+    if "text" in entry:
+        return entry["text"].encode("utf-8")
+    return bytes.fromhex(entry["bytes_hex"])
+
+
+def framed(field):
+    return len(field).to_bytes(8, "big") + field
+
+
+def strict_json(raw):
+    def unique(pairs):
+        result = {}
+        for key, value in pairs:
+            if key in result:
+                raise ValueError(f"duplicate JSON key {key!r}")
+            result[key] = value
+        return result
+
+    def reject(text):
+        raise ValueError(f"invalid JSON number {text!r}")
+
+    value = json.loads(
+        raw.decode("utf-8-sig"),
+        object_pairs_hook=unique,
+        parse_int=lambda text: -0.0 if text == "-0" else int(text),
+        parse_constant=reject,
     )
-    expected = vector["selected"]
-    if paths != expected:
-        raise ValueError(f"expected selected paths {expected!r}, got {paths!r}")
-    actual = checksum("exec", selected)
-    expected = vector["checksum"]
+    # Reject unpaired surrogates even where the field is inert.
+    json.dumps(value, ensure_ascii=False, allow_nan=False).encode("utf-8")
+    return value
+
+
+def canonical_json(value):
+    def quoted(text):
+        result = ['"']
+        for char in text:
+            if char in {'"', "\\"}:
+                result.append("\\" + char)
+            elif ord(char) < 32:
+                result.append(f"\\u{ord(char):04x}")
+            else:
+                result.append(char)
+        return "".join(result) + '"'
+
+    def encode(item):
+        if isinstance(item, dict):
+            fields = sorted(item, key=lambda key: key.encode("utf-8"))
+            return (
+                "{"
+                + ",".join(quoted(key) + ":" + encode(item[key]) for key in fields)
+                + "}"
+            )
+        if isinstance(item, (tuple, list)):
+            return "[" + ",".join(map(encode, item)) + "]"
+        if isinstance(item, str):
+            return quoted(item)
+        if (
+            isinstance(item, float)
+            or type(item) is int
+            and not -(2**63) <= item < 2**63
+        ):
+            raise ValueError("expected a signed 64-bit JSON integer")
+        return json.dumps(item, allow_nan=False)
+
+    return encode(value).encode("utf-8")
+
+
+SIMPLE_FOLD_EXCEPTIONS = str.maketrans(
+    {
+        "µ": "μ",
+        "ſ": "s",
+        "\u0345": "ι",
+        "ς": "σ",
+        "ϐ": "β",
+        "ϑ": "θ",
+        "ϕ": "φ",
+        "ϖ": "π",
+        "ϰ": "κ",
+        "ϱ": "ρ",
+        "ϵ": "ε",
+        "ᲀ": "в",
+        "ᲁ": "д",
+        "ᲂ": "о",
+        "ᲃ": "с",
+        "ᲄ": "т",
+        "ᲅ": "т",
+        "ᲆ": "ъ",
+        "ᲇ": "ѣ",
+        "ᲈ": "ꙋ",
+        "\u1c89": "\u1c8a",
+        "ẛ": "ṡ",
+        "ι": "ι",
+        "ΐ": "ΐ",
+        "ΰ": "ΰ",
+        "ﬅ": "ﬆ",
+    }
+    | {chr(cp): chr(cp - 8) for cp in range(0x13F8, 0x13FE)}
+    | {chr(cp): chr(cp - 0x97D0) for cp in range(0xAB70, 0xABC0)}
+)
+
+
+def folded_path(path):
+    normalized = unicodedata.normalize("NFC", path).lower()
+    return unicodedata.normalize("NFC", normalized.translate(SIMPLE_FOLD_EXCEPTIONS))
+
+
+def linked_paths(entries):
+    tree = {folded_path(entry["path"]): entry for entry in entries}
+    directories = {""}
+    for path in tree:
+        while "/" in path:
+            path = path.rsplit("/", 1)[0]
+            directories.add(path)
+
+    def target_parts(link):
+        target = entry_bytes(link).decode("utf-8")
+        if (
+            not target
+            or target.startswith("/")
+            or re.search(r"^[A-Za-z]:|[\\\x00]", target)
+        ):
+            raise ValueError("unresolved symlink")
+        return target.split("/")
+
+    def resolve(link):
+        current = folded_path(link["path"]).rpartition("/")[0]
+        pending = deque(target_parts(link))
+        remaining_links = 39
+        while pending:
+            if current in tree:
+                return None
+            segment = pending.popleft()
+            if segment in ("", "."):
+                continue
+            if segment == "..":
+                if not current:
+                    return None
+                current = current.rpartition("/")[0]
+                continue
+            current = "/".join(filter(None, (current, folded_path(segment))))
+            entry = tree.get(current)
+            if entry is None:
+                if current not in directories:
+                    return None
+            elif entry["kind"] == "l":
+                if not remaining_links:
+                    return None
+                remaining_links -= 1
+                pending.extendleft(reversed(target_parts(entry)))
+                current = current.rpartition("/")[0]
+        return current
+
+    targets = set()
+    for entry in entries:
+        if entry["kind"] == "l":
+            try:
+                target = resolve(entry)
+            except ValueError:
+                continue
+            if target is not None:
+                targets.add(target)
+    return {
+        entry["path"]
+        for path, entry in tree.items()
+        if path in targets or any(target in targets for target in parent_paths(path))
+    }
+
+
+def parent_paths(path):
+    while path:
+        path = path.rpartition("/")[0]
+        yield path
+
+
+def document_basename(name):
+    stem, dot, extension = name.rpartition(".")
+    if not dot or extension not in {"md", "mdx", "txt", "rst", "adoc"}:
+        stem = name
+    return any(
+        stem.startswith(prefix)
+        and re.fullmatch(r"(?:[-_][a-z0-9_-]*)?", stem[len(prefix) :])
+        for prefix in INERT_PREFIXES
+    )
+
+
+def name_strings(value):
+    if isinstance(value, str):
+        yield folded_path(value)
+    elif isinstance(value, dict):
+        for item in value.values():
+            yield from name_strings(item)
+    elif isinstance(value, list):
+        for item in value:
+            yield from name_strings(item)
+
+
+def shared_entry(entry, loaded, linked, strings):
+    if entry["kind"] != "f" or entry["path"] in linked:
+        return entry
+    actual = entry["path"]
+    path = actual.translate(ASCII_LOWER)
+    name = path.rsplit("/", 1)[-1]
+    suffix = name.rpartition(".")[2] if "." in name else ""
+    markdown = suffix in {"md", "mdx"}
+    inert_candidate = (
+        actual in loaded
+        or markdown
+        or suffix in TEXT_AND_IMAGES
+        or name in INERT_NAMES
+        or path in MARKETPLACES
+        or path == "ks.toml"
+        or document_basename(name)
+    )
+    if not inert_candidate:
+        return entry
+    folded = folded_path(actual)
+    basename = folded.rsplit("/", 1)[-1]
+    if any(folded in text or basename in text for text in strings):
+        return entry
+    if not markdown or actual in loaded:
+        return None
+
+    block = markdown_frontmatter(entry_bytes(entry))
+    if block is not None and (
+        b"\\" in block or b"hooks" in block.lower() or b"mcpservers" in block.lower()
+    ):
+        return {"path": actual, "kind": "f", "bytes_hex": block.hex()}
+    return None
+
+
+MARKDOWN_LINE_BREAK = re.compile(rb"\r\n|[\r\n\v\f]|\xc2\x85|\xe2\x80[\xa8\xa9]")
+UNICODE_WHITESPACE = (
+    " \t\r\n\v\f\x85\xa0\u1680\u2000\u2001\u2002\u2003\u2004\u2005"
+    "\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000"
+)
+
+
+def trimmed_line(line):
+    try:
+        return line.decode("utf-8").strip(UNICODE_WHITESPACE)
+    except UnicodeDecodeError:
+        return ""
+
+
+def markdown_frontmatter(raw):
+    raw = raw.removeprefix(b"\xef\xbb\xbf")
+    breaks = MARKDOWN_LINE_BREAK.finditer(raw)
+    opening = next(breaks, None)
+    if opening is None or not raw.startswith(b"---"):
+        return None
+    start = opening.end()
+    line = start
+    for boundary in breaks:
+        if trimmed_line(raw[line : boundary.start()]).startswith("---"):
+            return raw[start:line]
+        line = boundary.end()
+    if trimmed_line(raw[line:]).startswith("---"):
+        return raw[start:line]
+    return raw[start:]
+
+
+def relative_path(path):
+    if path.startswith("/") or re.search(r"[:?#\\\x00-\x1f\x7f-\x9f]", path):
+        raise ValueError(f"invalid component path {path!r}")
+    segments = [segment for segment in path.split("/") if segment not in {"", "."}]
+    if not segments or ".." in segments:
+        raise ValueError(f"invalid component path {path!r}")
+    return "/".join(segments)
+
+
+def hook_event_id(event):
+    event = re.sub(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])", "_", event)
+    return event.translate(ASCII_LOWER)
+
+
+def executable_parts(entries):
+    paths = {}
+    for entry in entries:
+        paths.setdefault(folded_path(entry["path"]), []).append(entry)
+    loaded = {}
+    remainders = {}
+    definitions = {}
+
+    def load(requested, role, required=False):
+        matches = paths.get(folded_path(requested), [])
+        if not matches:
+            if required:
+                raise ValueError(f"missing loader {requested!r}")
+            return None
+        if len(matches) != 1:
+            raise ValueError(
+                f"multiple loader paths differ only by case or Unicode form, or repeat: {requested}"
+            )
+        entry = matches[0]
+        path = entry["path"]
+        if entry["kind"] == "l":
+            raise ValueError(f"symlink loader {path!r}")
+        if path not in loaded:
+            raw = entry_bytes(entry)
+            if len(raw) > 1024 * 1024:
+                raise ValueError("JSON file exceeds the 1048576 byte limit")
+            value = object_field(strict_json(raw))
+            loaded[path] = value
+            remainders[path] = value.copy()
+        value = loaded[path]
+        excluded = MANIFEST_INERT if role == "manifest" else {role}
+        if role == "mcpServers" and role not in value:
+            excluded = value.keys()
+        for field in excluded:
+            remainders[path].pop(field, None)
+        return path, value
+
+    def object_field(value):
+        if not isinstance(value, dict):
+            raise TypeError("expected an object")
+        return value
+
+    def add(kind, part_id, path, definition):
+        key = (kind, part_id)
+        definitions.setdefault(key, []).append((path, definition))
+
+    def add_hooks(path, events):
+        events = object_field(events)
+        for event in sorted(events, key=lambda key: (hook_event_id(key), key)):
+            groups = events[event]
+            if not event or ":" in event or not isinstance(groups, list):
+                raise ValueError(f"invalid hook event {event!r}")
+            for group_index, group in enumerate(groups):
+                metadata = object_field(group).copy()
+                hooks = metadata.pop("hooks", None)
+                if not isinstance(hooks, list):
+                    raise TypeError("expected a hooks array")
+                for hook_index, hook in enumerate(hooks):
+                    part_id = (
+                        f"{path}:{hook_event_id(event)}:{group_index}:{hook_index}"
+                    )
+                    add(
+                        "hook",
+                        part_id,
+                        path,
+                        {"event": event, "group": metadata, "hook": object_field(hook)},
+                    )
+
+    def add_mcp(path, servers):
+        for name, server in object_field(servers).items():
+            if not re.fullmatch(r"[A-Za-z0-9._-]{1,128}", name):
+                raise ValueError(f"invalid MCP server name {name!r}")
+            add("mcp", name, path, object_field(server))
+
+    manifests = [found for path in MANIFESTS if (found := load(path, "manifest"))]
+    for field, defaults, add_parts in (
+        ("hooks", ("hooks/hooks.json",), add_hooks),
+        ("mcpServers", MCP_FILES, add_mcp),
+    ):
+        requested = dict.fromkeys(defaults, False)
+        for path, manifest in manifests:
+            if field not in manifest:
+                continue
+            inline = manifest[field]
+            if isinstance(inline, str):
+                requested[relative_path(inline)] = True
+            elif isinstance(inline, dict):
+                if field == "hooks" and field in inline:
+                    if len(inline) != 1:
+                        raise ValueError(
+                            "inline hooks wrapper may only contain `hooks`"
+                        )
+                    inline = inline[field]
+                add_parts(path, inline)
+            else:
+                raise TypeError(f"{field} must be an object or a relative file path")
+        layouts = dict(
+            found
+            for path, required in requested.items()
+            if (found := load(path, field, required))
+        )
+        for path, layout in layouts.items():
+            add_parts(
+                path, layout.get(field, layout if field == "mcpServers" else None)
+            )
+
+    strings = {
+        text
+        for candidates in definitions.values()
+        for _, definition in candidates
+        for text in name_strings(definition)
+    }
+    for remainder in remainders.values():
+        strings.update(name_strings(remainder))
+    linked = linked_paths(entries)
+    shared = [
+        found
+        for entry in entries
+        if (found := shared_entry(entry, loaded, linked, strings))
+    ]
+    code = checksum("exec", shared)
+    tail = b"".join(
+        framed(path.encode("utf-8")) + framed(canonical_json(remainders[path]))
+        for path in sorted(remainders)
+        if remainders[path]
+    ) + framed(bytes.fromhex(code.removeprefix("sha256:")))
+    parts = {}
+    for (kind, part_id), candidates in definitions.items():
+        candidates.sort(key=lambda pair: pair[0])
+        path = candidates[0][0]
+        if kind == "hook" and len(candidates) > 1:
+
+            def handler(part):
+                hook = part[1]["hook"]
+                command, handler_type = hook.get("command"), hook.get("type")
+                return (
+                    command if isinstance(command, str) else "",
+                    handler_type if isinstance(handler_type, str) else None,
+                )
+
+            if any(
+                handler(candidate) != handler(candidates[0])
+                for candidate in candidates[1:]
+            ):
+                raise ValueError(f"duplicate hook ID {part_id!r}")
+        unique = []
+        for candidate in candidates:
+            # Comparing canonical bytes preserves the distinction between bools and integers.
+            encoded = canonical_json(candidate)
+            if not unique or encoded != unique[-1][1]:
+                unique.append((candidate, encoded))
+        definition = [pair for pair, _ in unique]
+        digest = hashlib.sha256(b"knacksack-part-v1\0")
+        for field in (
+            kind.encode("utf-8"),
+            part_id.encode("utf-8"),
+            canonical_json(definition),
+        ):
+            digest.update(framed(field))
+        digest.update(tail)
+        parts[f"{kind}:{part_id}"] = {
+            "path": path,
+            "digest": "sha256:" + digest.hexdigest(),
+        }
+    return {
+        "shared": sorted(entry["path"] for entry in shared),
+        "code": code,
+        "parts": parts,
+    }
+
+
+def executable_entries(vector, previous):
+    entries = previous.get(vector.get("base"), []).copy()
+    edits = dict.fromkeys(vector.get("remove", []))
+    for entry in vector["entries"]:
+        edits[entry["path"]] = entry
+    entries = [entry for entry in entries if entry["path"] not in edits]
+    entries.extend(entry for entry in edits.values() if entry is not None)
+    return entries
+
+
+def verify(vector, previous):
+    if "domain" in vector:
+        try:
+            actual = {"checksum": checksum(vector["domain"], vector["entries"])}
+        except ChecksumError as error:
+            actual = {"expect_error": error.kind}
+        expected = {
+            key: vector[key] for key in ("checksum", "expect_error") if key in vector
+        }
+    else:
+        entries = executable_entries(vector, previous)
+        previous[vector["name"]] = entries
+        try:
+            actual = executable_parts(entries)
+        except (TypeError, ValueError) as error:
+            expected_error = vector.get("expect_error")
+            if expected_error and expected_error in str(error):
+                return
+            raise
+        expected = vector.get("expected", {"expect_error": vector.get("expect_error")})
     if actual != expected:
-        raise ValueError(f"expected checksum {expected}, got checksum {actual}")
+        raise ValueError(f"expected {expected!r}, got {actual!r}")
 
 
 def main():
@@ -99,48 +600,35 @@ def main():
         print(f"usage: {sys.argv[0]} [VECTOR_FILE]", file=sys.stderr)
         return 1
 
-    path = Path(args[0]) if args else Path(__file__).with_name("checksum.md")
-    name = str(path)
-    try:
-        count = 0
-        executable_names = []
-        for vector in read_vectors(path.read_text(encoding="utf-8")):
+    paths = (
+        [Path(args[0])]
+        if args
+        else [
+            Path(__file__).with_name(name)
+            for name in ("checksum.md", "executable-parts.md")
+        ]
+    )
+    failed = False
+    for path in paths:
+        previous = {}
+        try:
+            vectors = list(read_vectors(path.read_text(encoding="utf-8")))
+            if not vectors:
+                raise ValueError("no checksum vectors found")
+        except (OSError, ValueError) as error:
+            print(f"FAIL {path.name}: {error}", file=sys.stderr)
+            failed = True
+            continue
+        for vector in vectors:
             name = vector["name"]
-            if "selected" in vector:
-                verify_executable_parts(vector)
-                executable_names.append(name)
-                count += 1
-                continue
-            expected_field = "checksum" if "checksum" in vector else "expect_error"
-            expected = vector[expected_field]
             try:
-                actual = checksum(vector["domain"], vector["entries"])
-            except ChecksumError as error:
-                actual_field, actual = "expect_error", error.kind
+                verify(vector, previous)
+            except (ValueError, KeyError, TypeError, AttributeError) as error:
+                print(f"FAIL {name}: {error}", file=sys.stderr)
+                failed = True
             else:
-                actual_field = "checksum"
-            if (actual_field, actual) != (expected_field, expected):
-                print(
-                    f"{name}: expected {expected_field} {expected}, got {actual_field} {actual}",
-                    file=sys.stderr,
-                )
-                return 1
-            count += 1
-        if path.name == "executable-parts.md":
-            expected_names = ["P1", "P2", "P3", "P4", "P5", "P6"]
-            if executable_names != expected_names:
-                name = str(path)
-                raise ValueError(
-                    f"expected executable parts vectors {expected_names!r}, got {executable_names!r}"
-                )
-        if not count:
-            raise ValueError("no checksum vectors found")
-    except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
-        print(f"{name}: {error}", file=sys.stderr)
-        return 1
-
-    print("OK")
-    return 0
+                print(f"PASS {name}")
+    return int(failed)
 
 
 if __name__ == "__main__":

@@ -144,7 +144,7 @@ pub fn parse_spec(spec: &str) -> Result<(String, Option<VersionReq>), String> {
     Ok((name.into(), version))
 }
 
-fn spec_of(manifest: &Manifest, name: &str) -> DependencySpec {
+pub(super) fn spec_of(manifest: &Manifest, name: &str) -> DependencySpec {
     match manifest.dependencies.get(name) {
         Some(Dependency::Table(spec)) => (**spec).clone(),
         Some(Dependency::Version(req)) => DependencySpec {

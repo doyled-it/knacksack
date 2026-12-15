@@ -187,6 +187,67 @@ impl Git {
         self.capture(Location::Outside(&scratch.0), args, local, STDOUT_CAP)
     }
 
+    /// Read a file from a commit relative to a working directory in the repository.
+    pub(crate) fn worktree_file_at_ref(
+        &self,
+        root: &Path,
+        git_ref: &str,
+        file: &str,
+    ) -> Result<Option<Vec<u8>>, Diagnostic> {
+        self.check_version()?;
+        let commit = self.capture(
+            Location::Worktree(root),
+            &["rev-parse", "--verify", "--end-of-options", &format!("{git_ref}^{{commit}}")],
+            false,
+            4096,
+        ).map_err(|error| {
+            let cause = match &error {
+                GitError::CommandFailed { stderr, .. } => stderr.lines().next()
+                    .map_or_else(|| error.to_string(), |line| crate::output::sanitize::text(line).into_owned()),
+                _ => error.to_string(),
+            };
+            Diagnostic::new("cannot resolve Git ref", ExitCode::Failure)
+                .cause(cause)
+                .help("pass an existing commit, branch, or tag to `ks check --against`. Create a commit first if the repository is empty")
+        })?;
+        let commit = std::str::from_utf8(&commit)
+            .map_err(|_| GitError::InvalidOutput("expected a Git commit ID"))?
+            .trim();
+        let entry = self.capture(
+            Location::Worktree(root),
+            &["ls-tree", "-z", commit, "--", file],
+            false,
+            4096,
+        )?;
+        if entry.is_empty() {
+            return Ok(None);
+        }
+        let header = std::str::from_utf8(&entry)
+            .ok()
+            .and_then(|entry| entry.split_once('\t'))
+            .map(|(header, _)| header);
+        let object = header
+            .and_then(|header| {
+                header
+                    .strip_prefix("100644 blob ")
+                    .or_else(|| header.strip_prefix("100755 blob "))
+            })
+            .ok_or_else(|| {
+                Diagnostic::new(
+                    format!("cannot read {file} at the Git ref"),
+                    ExitCode::Failure,
+                )
+                .cause("the Git tree entry is not a regular file")
+                .help("pass a ref with a regular lockfile or no lockfile")
+            })?;
+        Ok(Some(self.capture(
+            Location::Worktree(root),
+            &["cat-file", "blob", object],
+            false,
+            STDOUT_CAP,
+        )?))
+    }
+
     fn capture<S: AsRef<OsStr>>(
         &self,
         location: Location<'_>,
@@ -258,6 +319,10 @@ impl Git {
             }
             Location::Outside(cwd) => {
                 command.current_dir(cwd).env("GIT_CEILING_DIRECTORIES", cwd);
+            }
+            Location::Worktree(cwd) => {
+                // Git 2.44 and newer honor this variable. Older versions ignore it.
+                command.current_dir(cwd).env("GIT_NO_LAZY_FETCH", "1");
             }
         }
         // Preserve SSH commands, credential helpers and proxy configuration.
@@ -436,6 +501,7 @@ fn finish<T>(
 enum Location<'a> {
     Bare(&'a Path),
     Outside(&'a Path),
+    Worktree(&'a Path),
 }
 
 struct Pipes<T> {

@@ -194,7 +194,7 @@ fn execute(
 fn adoption_confirmed(answer: Answer, globals: &Globals) -> Result<bool, Diagnostic> {
     match answer {
         Answer::Accepted => Ok(true),
-        Answer::Declined => Ok(false),
+        Answer::Declined | Answer::Skip(_) => Ok(false),
         Answer::Unavailable => Err(Diagnostic::new(
             "adoption requires confirmation",
             ExitCode::Failure,

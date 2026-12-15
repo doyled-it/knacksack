@@ -45,6 +45,18 @@ fn rejected_dependency_edits_leave_the_original_text() {
 }
 
 #[test]
+fn accepts_named_command_and_agent_exclusions() {
+    let manifest = parse(
+        "[dependencies]\ndemo = { path = 'demo', without = ['commands/omit', 'agents/omit'] }\n",
+    )
+    .unwrap();
+    let Dependency::Table(spec) = &manifest.dependencies["demo"] else {
+        panic!("expected a dependency table");
+    };
+    assert_eq!(spec.without, ["commands/omit", "agents/omit"]);
+}
+
+#[test]
 fn rejected_version_edit_leaves_the_original_text() {
     let input = "[package]\nname = 'Bad'\nversion = '1.0.0'\n";
     let mut doc = ManifestDoc::parse(input).unwrap();
@@ -148,13 +160,14 @@ fn validates_sources_pins_subdir_and_git_version() {
 
 #[test]
 fn validates_without_selectors() {
-    parse("[dependencies]\nx = { without = ['hooks', 'agents', 'commands', 'skills/tool', 'mcp:server', 'hooks:pre-task'] }\n").unwrap();
+    parse("[dependencies]\nx = { without = ['hooks', 'agents', 'commands', 'skills/tool', 'mcp:server', 'hook:pre_task'] }\n").unwrap();
     for invalid in [
         "skill/tool",
         "skills/",
         "skills/a/b",
         "mcp:",
         "hooks: ",
+        "hooks:session_start",
         "mcp:a:b",
         "",
     ] {
@@ -164,6 +177,15 @@ fn validates_without_selectors() {
         .unwrap_err();
         assert_eq!(error.problems[0].headline, "invalid `without` entry");
     }
+}
+
+#[test]
+fn hook_exclusions_suggest_the_snake_case_event() {
+    let error = parse("[dependencies]\nx = { without = ['hook:SessionStart'] }\n").unwrap_err();
+    assert_eq!(
+        error.problems[0].help,
+        "write `hook:session_start` with the event in snake_case"
+    );
 }
 
 #[test]
@@ -415,6 +437,29 @@ fn edits_existing_dependencies_and_version_in_place() {
     assert!(doc.remove_dependency("first").unwrap());
     assert_edit(&doc, &updated.replace("'first' = '^2' # first tail\n", ""));
     assert!(!doc.remove_dependency("missing").unwrap());
+}
+
+#[test]
+fn appending_an_inline_exclusion_preserves_spacing_at_the_closing_brace() {
+    for closing_space in [" ", ""] {
+        let input = format!(
+            "[dependencies]\nhooky  = {{ git = 'https://example.test/hooky.git', version = \"^1.0.4\"{closing_space}}} # keep\n"
+        );
+        let mut doc = ManifestDoc::parse(&input).unwrap();
+        let Dependency::Table(mut spec) =
+            parse(&input).unwrap().dependencies.remove("hooky").unwrap()
+        else {
+            panic!("expected an inline dependency table");
+        };
+        spec.without.push("hook:session_start".into());
+        doc.add_dependency("hooky", &spec).unwrap();
+        assert_edit(
+            &doc,
+            &format!(
+                "[dependencies]\nhooky  = {{ git = 'https://example.test/hooky.git', version = \"^1.0.4\", without = [\"hook:session_start\"]{closing_space}}} # keep\n"
+            ),
+        );
+    }
 }
 
 #[test]

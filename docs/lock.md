@@ -59,19 +59,23 @@ individual Git sources and tree checksums.
 
 ## Approval entries
 
-A package can contain `[[package.approval]]` entries after its fields. An approval identifies a hook or MCP server by kind, ID, executable digest, and powers digest. For a given package, a change to any of these four fields is a new approval.
+A package can contain `[[package.approval]]` entries after its fields. An approval identifies a hook or MCP server by kind, ID, part digest, and powers digest. For a given package, a change to any of these four fields is a new approval.
 
 | Field | Type | Meaning |
 | --- | --- | --- |
 | `kind` | String | `hook` or `mcp`. |
 | `id` | String | Nonempty ID of the hook or MCP server. |
-| `digest` | String | Caller-supplied checksum of the approved executable parts in the executable checksum domain. |
+| `digest` | String | SHA-256 [digest of this part](executable-parts.md), including its definition, extra loader fields, and the package's shared code. |
 | `powers` | String | Digest of the hook or server's declared powers. |
 
 Approval lookup requires the package name, source, kind, ID, and both digests
 to match. The writer sorts approval entries by `(kind, id)` and writes their fields
 in the order shown above. The reader rejects duplicate `(kind, id)` pairs within
-a package, even when their digests differ.
+a package, even when their digests differ. When resolving a package from the
+same source, the lock keeps approvals only for parts whose kind, ID, part digest,
+and powers digest all match the new tree. Existing version 1 locks remain
+readable. A recorded package-wide digest requires fresh approval the next time
+sync reviews the part.
 
 The powers digest is SHA-256 over the ASCII tag `knacksack-powers-v1` followed by a zero byte, then the fields `fs.read`, `fs.write`, `net`, `env`, and `exec` in that order. For each field, hash the literal field name, a count of distinct entries as an unsigned 64-bit big-endian integer, then each distinct entry in UTF-8 byte order. Each entry consists of its byte length as an unsigned 64-bit big-endian integer followed by its UTF-8 bytes. Missing and empty fields both encode a zero count. The resulting text has the same `sha256:` form as the other checksums.
 

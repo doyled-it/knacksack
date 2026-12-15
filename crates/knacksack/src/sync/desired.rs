@@ -7,9 +7,9 @@ use crate::{
         AdapterError, Agent, Desired, DesiredPackage, PackageKind, build,
         codex::has_multiple_hook_files, parts::MANIFESTS, support::loadable,
     },
-    checksum::{Domain, EntryKind, checksum, entries_from_dir},
-    executable::executable_parts_digest,
-    lock::{Approval, Lock, LockedPackage, powers_digest},
+    checksum::{Domain, checksum, entries_from_dir},
+    executable::{EntryFiles, executable_parts},
+    lock::{Approval, Lock, LockedPackage, approval_manifest},
     manifest,
     store::Store,
 };
@@ -159,8 +159,11 @@ pub fn package(
                 finish: &|_| Ok(()),
             }
             .expected_parts()
-            .map_err(|error| AdapterError::Conflict {
-                message: error.to_string(),
+            .map_err(|error| match &error {
+                build::BuildError::Parts(_) => AdapterError::invalid_package(&locked.name, error),
+                _ => AdapterError::Conflict {
+                    message: error.to_string(),
+                },
             })?;
             let approvals = if matches!(mode, Mode::Full) {
                 verified_approvals(locked, &parts, &tree)?
@@ -209,40 +212,27 @@ pub(super) fn computed_approvals(
     if parts.hooks.is_empty() && parts.mcp.is_empty() {
         return Ok(Vec::new());
     }
+    let entries = entries_from_dir(tree).map_err(|error| AdapterError::io(tree, error))?;
     let unapproved = || AdapterError::Unapproved {
         package: name.to_owned(),
     };
-    let entries = entries_from_dir(tree).map_err(|error| AdapterError::io(tree, error))?;
     if checksum(Domain::Tree, &entries).map_err(|_| unapproved())? != *expected {
         return Err(unapproved());
     }
-    let digest = executable_parts_digest(&entries).map_err(|_| unapproved())?;
-    let manifest = if let Some(entry) = entries.iter().find(|entry| entry.path == "ks.toml") {
-        if entry.kind == EntryKind::Symlink {
-            return Err(unapproved());
-        }
-        let text = std::str::from_utf8(&entry.bytes).map_err(|_| unapproved())?;
-        manifest::parse(text).map_err(|_| unapproved())?
-    } else {
-        manifest::Manifest::default()
-    };
-    let approvals = |ids: &[crate::agents::PartId], powers: &BTreeMap<String, manifest::Powers>| {
-        ids.iter()
-            .map(|part| {
-                let declaration = powers.get(&part.id);
-                (
-                    Approval {
-                        kind: part.kind,
-                        id: part.id.clone(),
-                        digest: digest.clone(),
-                        powers: powers_digest(declaration.unwrap_or(&manifest::Powers::default())),
-                    },
-                    declaration.cloned(),
-                )
-            })
-            .collect::<Vec<_>>()
-    };
-    let mut result = approvals(&parts.hooks, &manifest.hooks);
-    result.extend(approvals(&parts.mcp, &manifest.mcp));
-    Ok(result)
+    let executable = executable_parts(&entries, &EntryFiles::new(&entries))
+        .map_err(|error| AdapterError::invalid_package(name, error))?;
+    let surviving = parts.hooks.iter().chain(&parts.mcp);
+    let manifest =
+        approval_manifest(&entries).map_err(|error| AdapterError::invalid_package(name, error))?;
+    surviving
+        .map(|part| {
+            let definition = executable
+                .parts
+                .iter()
+                .find(|definition| part.kind == definition.kind.into() && part.id == definition.id)
+                .ok_or_else(unapproved)?;
+            let (approval, powers) = Approval::for_part(definition, &manifest);
+            Ok((approval, powers.cloned()))
+        })
+        .collect()
 }

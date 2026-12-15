@@ -1,5 +1,6 @@
 use std::{fs, sync::Arc};
 
+use crate::agents::parts::hook_digest;
 use crate::{
     agents::{
         DesiredPackage, PackageKind, Parts,
@@ -862,7 +863,7 @@ impl Fixture {
         let approval = Approval {
             kind: parts.hooks[0].kind,
             id: parts.hooks[0].id.clone(),
-            digest: knacksack_index::executable::executable_parts_digest(&entries).unwrap(),
+            digest: hook_digest(&entries),
             powers: checksum.clone(),
         };
         Desired::new(vec![DesiredPackage {
@@ -1367,8 +1368,7 @@ fn approved_hooks_survive_excluding_a_skill_with_an_executable() {
     fs::set_permissions(&executable, fs::Permissions::from_mode(0o755)).unwrap();
     let entries = entries_from_dir(&package.tree).unwrap();
     package.checksum = checksum(Domain::Tree, &entries).unwrap();
-    package.approvals[0].digest =
-        knacksack_index::executable::executable_parts_digest(&entries).unwrap();
+    package.approvals[0].digest = hook_digest(&entries);
     package.without = vec!["skills/extra".into()];
     desired.packages.extend(f.desired("1.0.0").packages);
     let desired = Desired::new(desired.packages).unwrap();

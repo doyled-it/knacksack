@@ -15,7 +15,6 @@ use crate::{
         edit::Operation,
         engine::{Engine, Request},
         session::Session,
-        trust::review_lines,
     },
 };
 
@@ -84,7 +83,7 @@ pub(super) fn run_operation(
     let installed = report.installed.len();
     if let Some(error) = &report.blocked {
         if dry_run && !globals.json {
-            output::sync::lines(review_lines(&report.needed, globals.verbose > 0));
+            output::sync::review(globals, &report.needed);
         }
         return output::sync::failure(
             globals,
@@ -139,7 +138,7 @@ pub(super) fn run_operation(
             }
             if !report.needed.is_empty() {
                 output::sync::lines(["Hooks and MCP servers that need your confirmation"]);
-                output::sync::lines(review_lines(&report.needed, globals.verbose > 0));
+                output::sync::review(globals, &report.needed);
             }
         }
         return output::sync::data(globals, fields);
@@ -214,7 +213,7 @@ fn execute(
     let cache = cache_dir(&StoreEnv::from_process())?;
     let show_diff = |lines: &[String]| {
         if !globals.json {
-            output::sync::lines(lines);
+            output::sync::diff(globals, lines);
         }
     };
     let preview = dry_run

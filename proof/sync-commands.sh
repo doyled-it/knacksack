@@ -16,7 +16,9 @@ KS=${1:-$REPO/target/release/ks}
 SCRATCH=$(cd "$(mktemp -d)" && pwd -P)
 export SCRATCH
 scratch_init
-AGENT_PATH=/usr/bin:/bin:$(dirname "$(command -v claude)"):$(dirname "$(command -v codex)")
+CLAUDE=$(command -v claude) || { echo "claude is required" >&2; exit 1; }
+CODEX=$(command -v codex) || { echo "codex is required" >&2; exit 1; }
+AGENT_PATH=/usr/bin:/bin:$(dirname "$CLAUDE"):$(dirname "$CODEX")
 PTY=$PROOF_DIR/pty-answer.py
 TIMES=30
 
@@ -31,7 +33,7 @@ audit_wanted() {
   for word in "$@"; do
     case "$word" in
       -*) ;;
-      add | remove | update | sync | lock) return 0 ;;
+      add | remove | update | sync | lock | claude | codex) return 0 ;;
       *) return 1 ;;
     esac
   done
@@ -55,10 +57,12 @@ run() {
   printf '$ ks %s\n' "$*"
   audit_before "$@"
   # shellcheck disable=SC2046
-  $(kenv "$SCRATCH") ${RUN_ENV:-} "$KS" "$@" 2>&1 </dev/null
+  $(kenv "$SCRATCH") ${RUN_ENV:-} "$KS" "$@" > "$SCRATCH/command.out" 2>&1 </dev/null
   rc=$?
+  cat "$SCRATCH/command.out"
   echo "[exit $rc]"
   audit_after "$@"
+  if grep -Fq 'Hooks need review' "$SCRATCH/command.out"; then exit 1; fi
   return 0
 }
 
@@ -69,12 +73,15 @@ ask() {
   printf '$ ks %s   (terminal, answer: %s)\n' "$*" "$answer"
   audit_before "$@"
   # shellcheck disable=SC2046
-  python3 -I "$PTY" "$answer" $(kenv "$SCRATCH") ${RUN_ENV:-} "$KS" "$@" 2>&1
+  python3 -I "$PTY" "$answer" $(kenv "$SCRATCH") ${RUN_ENV:-} "$KS" "$@" > "$SCRATCH/command.out" 2>&1
+  rc=$?
+  cat "$SCRATCH/command.out"
   audit_after "$@"
+  if [ "$rc" -ge 124 ]; then exit 1; fi
   return 0
 }
 
-block() { printf '\n```text\n'; }
+block() { printf '\n```text\nHOME=%s\n' "$SCRATCH"; }
 endblock() { printf '```\n'; }
 heading() { printf '\n## %s\n' "$1"; }
 para() { printf '\n%s\n' "$1"; }
@@ -85,13 +92,17 @@ echo "# Sync commands transcript"
 echo
 echo "<!-- diataxis: reference -->"
 echo
-echo "Recorded output of the built \`ks\` binary driving the real Claude Code and Codex CLIs on macOS. Windows is covered by CI only. Every command ran from one \`env -i HOME=<scratch>\` environment, so no agent could reach the real home. Paths below show \`<scratch>\` for the scratch HOME."
+echo "Recorded output of the built \`ks\` binary driving the real Claude Code and Codex CLIs on macOS. Every agent command ran under \`env -i HOME=<scratch>\`. Paths below show \`<scratch>\` for the scratch HOME."
 
 heading "Environment"
 block
 echo "ks: $("$KS" --version 2>&1 | head -1)"
-echo "claude: $(claude --version 2>&1 | head -1)"
-echo "codex: $(codex --version 2>&1 | head -1)"
+for cli in claude codex; do
+  printf '$ %s --version\n' "$cli"
+  audit_before "$cli"
+  agent "$cli" --version || exit 1
+  audit_after "$cli"
+done
 echo "git: $(git --version)"
 echo "machine: $(uname -sm), load averages $(uptime | sed 's/.*load averages*: //')"
 echo "scratch HOME: $SCRATCH"
@@ -154,16 +165,20 @@ block
 measure() {
   label=$1
   shift
-  times=""
-  i=0
-  while [ "$i" -lt "$TIMES" ]; do
-    s=$(python3 -c 'import time;print(time.perf_counter_ns())')
-    "$@" >/dev/null 2>&1
-    e=$(python3 -c 'import time;print(time.perf_counter_ns())')
-    times="$times $(( (e - s) / 1000 ))"
-    i=$((i + 1))
-  done
-  echo "$times" | tr ' ' '\n' | grep -v '^$' | sort -n | awk -v l="$label" '{a[NR]=$1} END{printf "%-18s runs %d  min %.1f  median %.1f  p90 %.1f  worst %.1f\n", l, NR, a[1]/1000, a[int((NR+1)/2)]/1000, a[int(NR*0.9)]/1000, a[NR]/1000}'
+  python3 -I -c '
+import statistics, subprocess, sys, time
+label, count, *command = sys.argv[1:]
+count = int(count)
+times = []
+for _ in range(count):
+    started = time.perf_counter_ns()
+    subprocess.run(command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                   stderr=subprocess.DEVNULL, check=True)
+    times.append((time.perf_counter_ns() - started) / 1_000_000)
+times.sort()
+print(f"{label:18} runs {count}  min {times[0]:.1f}  median {statistics.median(times):.1f}  "
+      f"p90 {times[int(count * .9) - 1]:.1f}  worst {times[-1]:.1f}")
+' "$label" "$TIMES" "$@" || exit 1
 }
 echo "load averages at start: $(uptime | sed 's/.*load averages*: //')"
 measure "ks sync (no-op)" $(kenv "$SCRATCH") "$KS" sync
@@ -181,7 +196,7 @@ run list
 endblock
 
 heading "4. A fresh machine from the committed lock"
-para "A second scratch HOME gets only \`ks.toml\` and \`ks.lock\`. The lock already holds the approvals, so the prompt says the lock approves the parts and asks for confirmation on this machine."
+para "A second scratch HOME gets only \`ks.toml\` and \`ks.lock\`. The lock holds the approvals, and the prompt explains why this machine still needs to confirm the parts."
 OLD=$SCRATCH
 NEW=$(cd "$(mktemp -d)" && pwd -P)
 mkdir -p "$NEW/work/proj" "$NEW/.codex"
@@ -215,7 +230,7 @@ home_check
 endblock
 
 heading "5. update, with a diff and an approvals diff"
-para "Both fixture repositories publish 1.1.0. In \`hooky\` the hook command changed."
+para "Both fixture repositories publish 1.1.0. In \`hooky\` the hook command and shared scripts changed."
 SCRATCH=$OLD
 export SCRATCH
 make_repo hooky hooky 1.1.0
@@ -246,10 +261,11 @@ endblock
 
 heading "6. --locked exits 4 when the lock would change"
 block
+cp ks.lock "$SCRATCH/ks.lock.before"
 cp ks.toml "$SCRATCH/ks.toml.before"
 sed 's/\^1\.0\.0/~1.0.0/' ks.toml > ks.toml.new && mv ks.toml.new ks.toml
 run sync --locked
-cmp ks.lock "$SCRATCH/ks.lock.after" 2>/dev/null
+cmp ks.lock "$SCRATCH/ks.lock.before" && echo "ks.lock unchanged"
 cp "$SCRATCH/ks.toml.before" ks.toml
 endblock
 
@@ -292,7 +308,7 @@ run outdated
 endblock
 
 heading "10. Global scope, and what real Codex does with it"
-para "A third scratch HOME installs \`hooky\` with \`--global\`. Codex loads a plugin's MCP server only when the plugin is enabled in the user config, which global scope does. The project-scope runs above enable the plugin in the project's \`.codex/config.toml\`; there Codex 0.170.0 loads the hook and the skill but not the MCP server. The project-scope install in section 1 says so once, with the command that fixes it."
+para "A third scratch HOME installs \`hooky\` with \`--global\`. Codex loads a plugin's MCP server only when the plugin is enabled in the user config, which global scope does. The project-scope runs above enable the plugin in the project's \`.codex/config.toml\`; there Codex loads the hook and the skill but not the MCP server. The project-scope install in section 1 says so once, with the command that fixes it."
 G=$(cd "$(mktemp -d)" && pwd -P)
 mkdir -p "$G/work"
 cp "$OLD/.gitconfig" "$G/.gitconfig"
@@ -304,12 +320,15 @@ touch "$SCRATCH/.stamp"
 home_guard_snapshot "$SCRATCH/guard.before"
 cd "$G/work" || exit 1
 block
-echo "scratch HOME: $SCRATCH"
 ask y add --global hooky --git https://example.test/hooky.git
 run list --global
 run sync --global
 echo "--- what Codex reports for the MCP server (mcpServerStatus/list, no model, no login):"
-env -i HOME="$SCRATCH" PATH="$AGENT_PATH" python3 -I "$PROOF_DIR/codex_rpc.py" "$SCRATCH" '[["mcpServerStatus/list",{}]]' 2>&1 | python3 -c '
+audit_before codex
+agent python3 -I "$PROOF_DIR/codex_rpc.py" "$SCRATCH" '[["mcpServerStatus/list",{}]]' > "$SCRATCH/rpc.out" 2>&1
+audit_after codex
+if grep -Fq 'Hooks need review' "$SCRATCH/rpc.out"; then cat "$SCRATCH/rpc.out"; exit 1; fi
+sed '/^HOME=/d' "$SCRATCH/rpc.out" | python3 -c '
 import sys, json
 for line in sys.stdin:
     reply = json.loads(line)
@@ -322,23 +341,22 @@ endblock
 block
 home_check
 endblock
-para "Every command that can start an agent is followed by a one-line audit: the real home's agent config, hashed before and after that one command, was identical each time. Each section also ends with a list of files in the real home that changed since the section began. That list holds only paths other live processes write all day: the OS touches the login keychain, other Claude Code and Codex sessions write their own markers, history and locks, and other tools keep caches there. No command here signs in, and every agent command ran under \`env -i HOME=<scratch>\`."
+para "Each one-line audit compares real-home agent config hashes and directory counts around the preceding command. The broader mtime scans also pick up writes from other live sessions and the OS. Every agent command uses the scratch HOME and runs without signing in."
 
 heading "Findings"
-para "The no-op \`ks sync\` in section 2 is not measurably slower than \`ks --version\`, which only starts the process: the difference between the rows is smaller than the spread within each row. Both slow down together when the machine's load average is high, and \`/usr/bin/true\` shows what starting any process costs at that load. The load averages are printed with the timings. Project scope on Codex 0.170.0 loads the hook and the skill but not the plugin's MCP server, so ks warns once when such a package is installed or updated. Global scope has no such gap. Updating a package that has hooks or MCP servers asks again for every new version, on both agents."
+para "The timing block includes two process-launch baselines and the machine's load averages. Project scope on Codex 0.170.0 loads the hook and the skill. Its MCP server loads in global scope. This update changes shared scripts, so both the hook and the MCP server ask again. [The powers transcript](powers.md) exercises edits that preserve an approval."
 
 heading "What read badly, and what changed"
 cat <<'LIST'
 
 - Fixed: the trust prompt printed one long line per part with the raw hook ID, such as `hooks/hooks.json:session_start:0:0`, and a trailing "powers not declared". It now has one header per package (`hooky 1.0.0, for Claude Code and Codex:`), then `hook: session_start (hooks/hooks.json) runs ...` or `MCP server: demo-mcp runs ...`, the reason it asks, and the declared powers in the same words `ks info` uses. Raw IDs appear only with `-v` and in `--json`. The version after the command in an earlier recording was an argument in the fixture's own hook command, so it was correct; the fixture no longer adds it, which makes the lines easier to read.
-- Fixed: `ks update` printed "added approval" and then "dropped approval" for the same part, and the prompt called it "new". A part in both locks now gets one line: `changed since you approved 1.0.0`, or `unchanged since 1.0.0, but still needs your confirmation`. `new` is only for a part the old lock lacked and `removed` only for a part a surviving package dropped.
+- Fixed: `ks update` printed "added approval" and then "dropped approval" for the same part, and the prompt called it "new". A part in both locks now gets one reason line, such as `the code it runs changed since you approved 1.0.0` or `the lock approves this; confirm it on this machine`. `new` is only for a part the old lock lacked and `removed` only for a part a surviving package dropped.
 - Fixed: "Executable parts that need confirmation" and "executable parts need confirmation" were jargon. The dry-run heading says "Hooks and MCP servers that need your confirmation", and the error without a terminal names them: `hooky's hook and MCP server need confirmation on this machine`.
 - Fixed: "restart the agent to load the changes" printed twice, the second time with no cause, and it carried the "previous version ... may run once more" cause on a skill-only add and on removing a skill. It now prints once for each agent that changed, names Claude Code or Codex, and adds the cause only when an installed hook or MCP package was changed or removed.
 - Fixed: "codex verification finding: MCP server ... is missing from Codex" printed after every project-scope command, including ones that did not touch the package. Codex 0.170.0 never starts MCP servers from a plugin enabled only in a project, so verification no longer expects one there. Installing or updating such a package warns once, in words, and names the command that gives the server to Codex. A real verification finding now reads `<agent> does not match what ks installed`.
 - Fixed: "registry recheck skipped" listed bare package names. The cause now reads `not checked for yanks: regplain`.
 - Fixed: `ks outdated` put "unreachable: no registry is configured" in an extra column after Registry. The Registry column now says `not configured` (or `unreachable`, with the detail in the note), and the columns stay aligned.
 - Fixed: `ks list` columns did not line up once a longer package name appeared. They now align across all rows, including the per-agent columns.
-- Not changed: after a version bump the MCP server line also says `changed since you approved`, although only the hook command changed. The approval digest covers a package's hooks and MCP servers together until the executable-parts rule is settled in #17.
 - Not changed: two hooks on the same event in one file show the same label. Their commands differ, and `-v` shows the full IDs.
 - Not changed: the `ks add -g` command in the Codex warning uses the package's canonical Git address, which may lack a trailing `.git`.
 LIST

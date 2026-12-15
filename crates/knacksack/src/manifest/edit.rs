@@ -166,8 +166,10 @@ impl ManifestDoc {
                 update_dependency(table, spec);
             } else {
                 let mut value = dependency_value(spec, entry.as_value());
-                key.leaf_decor_mut().set_suffix(" ");
-                value.decor_mut().set_prefix(" ");
+                if entry.as_inline_table().is_none() || value.as_inline_table().is_none() {
+                    key.leaf_decor_mut().set_suffix(" ");
+                    value.decor_mut().set_prefix(" ");
+                }
                 *entry = Item::Value(value);
             }
         } else {
@@ -412,15 +414,25 @@ fn section_mut<'a>(
 }
 
 fn dependency_value(spec: &DependencySpec, previous: Option<&Value>) -> Value {
-    let mut table = previous
-        .and_then(Value::as_inline_table)
-        .cloned()
-        .unwrap_or_default();
+    let previous_table = previous.and_then(Value::as_inline_table);
+    let mut table = previous_table.cloned().unwrap_or_default();
     update_dependency(&mut table, spec);
     if let (1, Some(version)) = (table.len(), spec.version.as_ref())
         && table.contains_key("version")
     {
         return string_value(&version.to_string(), previous);
+    }
+    if let Some((key, value)) = previous_table.and_then(|table| table.iter().last())
+        && table.iter().last().is_some_and(|(last, _)| last != key)
+        && let Some(former_last) = table.get_mut(key)
+    {
+        // Move the whitespace before the closing brace past the appended fields.
+        former_last.decor_mut().set_suffix("");
+        if let Some(suffix) = value.decor().suffix()
+            && let Some((_, last)) = table.iter_mut().last()
+        {
+            last.decor_mut().set_suffix(suffix.clone());
+        }
     }
     with_decor(Value::InlineTable(table), previous)
 }

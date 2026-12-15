@@ -3,7 +3,8 @@
 #
 # make_repo <name> <kind> <version>: commit one plugin folder into the bare
 # repository $SCRATCH/repos/<name>.git and tag it v<version>. kind is
-# "hooky" (a skill, a hook and a stdio MCP server) or "skill" (a bare skill).
+# "hooky" (a skill, a hook and a stdio MCP server), "powers" (the same plugin
+# with a declared hook table), or "skill" (a bare skill).
 
 make_repo() {
   name=$1 kind=$2 version=$3
@@ -17,7 +18,7 @@ make_repo() {
   fi
   find "$work" -mindepth 1 -maxdepth 1 -not -name .git -exec rm -rf {} +
   case $kind in
-    hooky)
+    hooky | powers)
       mkdir -p "$work/.claude-plugin" "$work/.codex-plugin" "$work/skills/$name" "$work/hooks" "$work/bin"
       cat > "$work/.claude-plugin/plugin.json" <<J
 { "name": "$name", "version": "$version", "description": "Fixture plugin with a hook and an MCP server" }
@@ -39,6 +40,17 @@ J
       cat > "$work/.mcp.json" <<J
 { "mcpServers": { "demo-mcp": { "command": "python3", "args": ["\${CLAUDE_PLUGIN_ROOT}/bin/mcp-server.py"] } } }
 J
+      if [ "$kind" = powers ]; then
+        cat > "$work/ks.toml" <<T
+[package]
+name = "$name"
+version = "$version"
+
+[hooks."hooks/hooks.json:session_start:0:0"]
+net = ["example.test"]
+exec = ["git"]
+T
+      fi
       ;;
     skill)
       mkdir -p "$work/skills/$name"
@@ -46,10 +58,18 @@ J
       printf '[package]\nname = "%s"\nversion = "%s"\n' "$name" "$version" > "$work/ks.toml"
       ;;
   esac
-  git -C "$work" add -A
-  git -C "$work" -c user.name=fixture -c user.email=fixture@example.invalid commit -q -m "release $version"
-  git -C "$work" tag "v$version"
-  git -C "$work" push -q origin main "v$version"
+  fixture_release "$work" "$version"
+}
+
+fixture_commit() {
+  git -C "$1" -c core.hooksPath=/dev/null -c commit.gpgsign=false \
+    -c user.name=fixture -c user.email=fixture@example.test commit -q -m "$2"
+}
+
+fixture_release() {
+  git -C "$1" add -A && fixture_commit "$1" "release $2" &&
+    git -C "$1" -c tag.gpgsign=false tag "v$2" &&
+    git -C "$1" -c core.hooksPath=/dev/null push -q origin main "v$2"
 }
 
 # Make https://example.test/<name>.git resolve to the local bare repository.
