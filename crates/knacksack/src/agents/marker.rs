@@ -808,6 +808,7 @@ mod review_tests {
         }
         let desired = Desired {
             packages: vec![one.clone(), one],
+            repair: false,
         };
         assert!(matches!(
             owner.is_current(&desired, &identity),

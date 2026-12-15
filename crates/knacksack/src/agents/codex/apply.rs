@@ -7,7 +7,7 @@ use std::{
 
 use crate::agents::{
     Adapter, AdapterError, AdapterWarning, Agent, AgentEnv, Applied, Current, Desired,
-    PackageOutcome, Plan, ScopeId, Step,
+    PackageOutcome, Plan, ScopeId,
     build::{self, BuildSpec, MarketplaceEntry, NoRewrite},
     marker::{ExternalEntry, FileStamp, OwnedPackage, Owner, PackageFailure, Pending},
     state::{self, ScopeLock},
@@ -38,7 +38,8 @@ pub(super) fn reusable_layout(
     owner: &Owner,
 ) -> Result<bool, AdapterError> {
     use crate::agents::marker::{GENERATOR_VERSION, KS_VERSION};
-    if owner.pending.is_some()
+    if desired.repair
+        || owner.pending.is_some()
         || owner.failures.is_empty()
         || owner.generator_version != GENERATOR_VERSION
         || owner.ks_version != KS_VERSION
@@ -112,15 +113,7 @@ pub(super) fn apply(
     desired: &Desired,
     plan: &Plan,
 ) -> Result<Applied, AdapterError> {
-    let native: Vec<_> = plan
-        .steps
-        .iter()
-        .filter_map(|step| match step {
-            Step::RemoveNative { native } => Some(native),
-            _ => None,
-        })
-        .collect();
-    if native.is_empty()
+    if (!desired.repair || desired.packages.is_empty())
         && CodexAdapter.installation_current(
             env,
             scope,
@@ -205,34 +198,17 @@ pub(super) fn apply(
             user.check_table(&[hooks, state, key], &ownership)?;
         }
     }
-    if !native.is_empty() {
-        let installed = CodexAdapter.list_native(env)?;
-        for plugin in native {
-            let result = if installed.contains(plugin) {
-                cli::run(
-                    env,
-                    &cli::spec(env, ["plugin", "remove", &plugin.key, "--json"]),
-                )
-                .map(|_| ())
-            } else {
-                Err(AdapterError::Conflict {
-                    message: format!("{} is no longer a native plugin", plugin.key),
-                })
-            };
-            applied.needs_restart |= result.is_ok();
-            record(&mut applied, &plugin.name, result);
-        }
-    }
-    if CodexAdapter.installation_current(env, scope, desired, &CodexAdapter.owned(env, scope)?)?
-        == Current::Yes
+    if !desired.repair
+        && CodexAdapter.installation_current(
+            env,
+            scope,
+            desired,
+            &CodexAdapter.owned(env, scope)?,
+        )? == Current::Yes
     {
-        if applied.needs_restart {
-            add_restart(&mut applied);
-        }
         return Ok(applied);
     }
 
-    let managed_outcomes = applied.outcomes.len();
     let active = marketplace(env, scope, owner.generation);
     let reuse = reusable_layout(scope, desired, &owner)?
         && drift(env, scope, &owner)?.is_empty()
@@ -374,7 +350,8 @@ pub(super) fn apply(
         cli::run(env, &cli::spec(env, ["plugin", "remove", key, "--json"]))?;
         applied.needs_restart = true;
         let name = key.split_once('@').map_or(key.as_str(), |(name, _)| name);
-        if !applied.outcomes[managed_outcomes..]
+        if !applied
+            .outcomes
             .iter()
             .any(|outcome| outcome.package == name)
         {
@@ -408,7 +385,8 @@ pub(super) fn apply(
     }
 
     for package in &packages {
-        if applied.outcomes[managed_outcomes..]
+        if applied
+            .outcomes
             .iter()
             .any(|outcome| outcome.package == package.name && outcome.result.is_err())
         {
@@ -438,7 +416,8 @@ pub(super) fn apply(
             .get(&["plugins", &package.plugin_key, "enabled"])
             .and_then(toml_edit::Item::as_bool)
             .is_some();
-        let add = !installed
+        let add = desired.repair
+            || !installed
             || before.is_none_or(|before| before.generated_checksum != package.generated_checksum);
         let result = if add {
             cli::run(
@@ -519,7 +498,8 @@ pub(super) fn apply(
         .packages
         .iter()
         .filter_map(|wanted| {
-            let error = applied.outcomes[managed_outcomes..]
+            let error = applied
+                .outcomes
                 .iter()
                 .find(|outcome| outcome.package == wanted.name)?
                 .result

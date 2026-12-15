@@ -9,10 +9,12 @@ pub mod codex;
 pub mod env;
 pub mod local_trust;
 pub mod marker;
+mod native;
 pub mod parts;
 pub mod state;
 pub mod types;
 
+pub use native::{Native, NativePlugin, NativeScope, NativeSource};
 pub use types::{PackageKind, PartId, Parts};
 
 use std::fmt;
@@ -291,6 +293,8 @@ impl DesiredPackage {
 pub struct Desired {
     /// Packages in ascending name order, with each name present at most once.
     pub packages: Vec<DesiredPackage>,
+    /// Rebuild managed installations even when their recorded inputs match.
+    pub repair: bool,
 }
 
 impl Desired {
@@ -312,7 +316,10 @@ impl Desired {
                 message: format!("duplicate package {:?}", pair[0].name),
             });
         }
-        Ok(Self { packages })
+        Ok(Self {
+            packages,
+            repair: false,
+        })
     }
 
     /// Recheck all executable approvals before applying any changes.
@@ -404,11 +411,6 @@ pub enum Step {
     },
     /// Delete all generated marketplace directories for the scope.
     RemoveAllMarketplaceDirs,
-    /// Remove a plugin installed through the agent.
-    RemoveNative {
-        /// Plugin to remove, identified by its `<plugin>@<marketplace>` key.
-        native: NativePlugin,
-    },
 }
 
 impl Step {
@@ -440,7 +442,6 @@ impl Step {
                 format!("Remove marketplace generation {generation}")
             }
             Self::RemoveAllMarketplaceDirs => "Remove all marketplace generations".into(),
-            Self::RemoveNative { native } => format!("Remove native plugin {}", native.key),
         }
     }
 }
@@ -579,6 +580,62 @@ pub struct Applied {
 pub struct Verification {
     /// Differences from the marker. Empty when the loaded state matches.
     pub findings: Vec<String>,
+    /// Typed differences for callers that can suggest a repair.
+    pub issues: Vec<VerifyIssue>,
+}
+
+impl Verification {
+    /// Build the human-readable findings from the typed issues.
+    pub fn from_issues(issues: Vec<VerifyIssue>) -> Self {
+        Self {
+            findings: issues.iter().map(|issue| issue.detail.clone()).collect(),
+            issues,
+        }
+    }
+}
+
+/// The reason the observed agent state differs from the ownership record.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum VerifyKind {
+    /// A managed setting or generated file changed.
+    Drift,
+    /// An installed plugin is absent.
+    Missing,
+    /// A plugin is disabled.
+    Disabled,
+    /// A project plugin is enabled at user scope.
+    EnabledUnexpectedly,
+    /// The installed version differs from the recorded version.
+    VersionMismatch,
+    /// An expected hook lacks agent-side trust.
+    HookUntrusted,
+    /// An expected plugin component is absent.
+    PartMissing,
+    /// A check could not be completed.
+    CouldNotCheck,
+    /// Another difference in observed state.
+    Other,
+}
+
+/// One verification result with its existing human-readable wording.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct VerifyIssue {
+    /// Classification of the difference.
+    pub kind: VerifyKind,
+    /// Agent-specific plugin key, when the difference concerns a single plugin.
+    pub plugin: Option<String>,
+    /// Human-readable finding.
+    pub detail: String,
+}
+
+impl VerifyIssue {
+    pub(super) fn new(kind: VerifyKind, plugin: Option<&str>, detail: String) -> Self {
+        Self {
+            kind,
+            plugin: plugin.map(str::to_owned),
+            detail,
+        }
+    }
 }
 
 /// Findings from inspecting installed state without an agent process.
@@ -590,17 +647,8 @@ pub struct Inspection {
     pub orphans: Vec<String>,
     /// State scopes without a usable marker or project path.
     pub orphaned_scopes: Vec<String>,
-}
-
-/// A plugin discovered through the agent's native installation.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct NativePlugin {
-    /// Agent-specific identity.
-    pub key: String,
-    /// Plugin name.
-    pub name: String,
-    /// Native marketplace name.
-    pub marketplace: String,
+    /// Conditions discovered without running the agent.
+    pub warnings: Vec<AdapterWarning>,
 }
 
 /// An owned hook still awaiting agent-side trust.
@@ -1011,9 +1059,27 @@ pub trait Adapter {
     }
 
     /// List plugins installed directly through the agent.
-    fn list_native(&self, _env: &AgentEnv) -> Result<Vec<NativePlugin>, AdapterError> {
+    fn list_native(&self, _env: &AgentEnv) -> Result<Native, AdapterError> {
         Err(AdapterError::Unsupported {
             what: "listing native plugins".into(),
+        })
+    }
+
+    /// Resolve the marketplace source of a native install.
+    fn native_source(
+        &self,
+        _env: &AgentEnv,
+        _plugin: &NativePlugin,
+    ) -> Result<NativeSource, AdapterError> {
+        Err(AdapterError::Unsupported {
+            what: "reading native plugin sources".into(),
+        })
+    }
+
+    /// Remove a native install after the caller verifies its managed replacement.
+    fn remove_native(&self, _env: &AgentEnv, _plugin: &NativePlugin) -> Result<(), AdapterError> {
+        Err(AdapterError::Unsupported {
+            what: "removing native plugins".into(),
         })
     }
 }

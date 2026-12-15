@@ -147,6 +147,12 @@ fn applies_golden_marketplace_and_project_settings_then_skips_a_noop() {
         .apply(&env, &scope, &desired, &initial)
         .unwrap();
     assert!(applied.outcomes[0].result.is_ok());
+    assert_eq!(
+        CodexAdapter.inspect(&env, &scope).unwrap().warnings,
+        vec![AdapterWarning::ProjectNotTrusted {
+            project: scope.root().unwrap().into()
+        }]
+    );
     assert!(applied.warnings.contains(&AdapterWarning::NeedsRestart));
     assert!(
         applied
@@ -603,22 +609,30 @@ fn native_removal_cannot_hide_a_same_named_desired_failure() {
     let (_temp, env, runner, _) = fixture();
     let scope = ScopeId::global();
     let desired = Desired::new(vec![package(&env.home, "unavailable")]).unwrap();
-    let mut plan = plan(&env, &scope, &desired);
-    plan.steps.push(Step::RemoveNative {
-        native: crate::agents::NativePlugin {
-            key: "unavailable@native".into(),
-            name: "unavailable".into(),
-            marketplace: "native".into(),
-        },
-    });
-    runner.push("codex", &["plugin", "list", "--json"], Ok(CommandOutput{status: 0, stdout: r#"{"installed":[{"pluginId":"unavailable@native","name":"unavailable","marketplaceName":"native","enabled":true}]}"#.into(), stderr:String::new()}));
-    let applied = CodexAdapter.apply(&env, &scope, &desired, &plan).unwrap();
-    assert!(
-        applied
-            .outcomes
-            .iter()
-            .any(|outcome| outcome.result.is_ok())
+    let inventory = CommandOutput {
+        stdout: r#"{"installed":[{"pluginId":"unavailable@native","name":"unavailable","marketplaceName":"native","enabled":true,"version":"1.0.0","source":{"source":"local","path":"/cache/plugin"},"marketplaceSource":{"sourceType":"git","source":"git@github.com:owner/native.git"}}]}"#.into(),
+        ..success()
+    };
+    for _ in 0..2 {
+        runner.push(
+            "codex",
+            &["plugin", "list", "--json"],
+            Ok(inventory.clone()),
+        );
+    }
+    let native = CodexAdapter.list_native(&env).unwrap().plugins.remove(0);
+    assert_eq!(native.scope, crate::agents::NativeScope::User);
+    assert_eq!(
+        CodexAdapter.native_source(&env, &native).unwrap(),
+        crate::agents::NativeSource::Git {
+            url: "https://github.com/owner/native".into(),
+            ref_: None,
+            subdir: None,
+        }
     );
+    CodexAdapter.remove_native(&env, &native).unwrap();
+    let plan = plan(&env, &scope, &desired);
+    let applied = CodexAdapter.apply(&env, &scope, &desired, &plan).unwrap();
     assert!(
         applied
             .outcomes
@@ -628,6 +642,127 @@ fn native_removal_cannot_hide_a_same_named_desired_failure() {
     let owner = CodexAdapter.owned(&env, &scope).unwrap().unwrap();
     assert!(owner.packages.is_empty());
     assert_eq!(owner.failures[0].package.name, "unavailable");
+}
+
+#[test]
+fn repair_reinstalls_once_and_restores_the_generated_plugin() {
+    let (_temp, env, runner, _) = fixture();
+    let scope = ScopeId::global();
+    let mut desired = Desired::new(vec![package(&env.home, "sample")]).unwrap();
+    let repair = |desired: &Desired| {
+        let plan = plan(&env, &scope, desired);
+        assert!(
+            plan.steps
+                .iter()
+                .any(|step| matches!(step, Step::Materialise { .. }))
+        );
+        assert!(
+            plan.steps
+                .iter()
+                .any(|step| matches!(step, Step::RegisterMarketplace { .. }))
+        );
+        assert!(
+            plan.steps
+                .iter()
+                .any(|step| matches!(step, Step::InstallPlugin { .. }))
+        );
+        CodexAdapter.apply(&env, &scope, desired, &plan).unwrap()
+    };
+    repair(&desired);
+    let active = |generation| super::marketplace(&env, &scope, generation).join("plugins/sample");
+    let original = fs::read(active(1).join("skills/skill/SKILL.md")).unwrap();
+    fs::remove_dir_all(active(1)).unwrap();
+    assert!(!CodexAdapter.inspect(&env, &scope).unwrap().drift.is_empty());
+    desired.repair = true;
+    for generation in [2, 3] {
+        let before = runner.calls().len();
+        let applied = repair(&desired);
+        assert!(applied.outcomes[0].result.is_ok());
+        let calls = runner.calls();
+        assert_eq!(
+            calls[before..]
+                .iter()
+                .filter(|call| call.args == ["plugin", "add", "sample@ks-global", "--json"])
+                .count(),
+            1
+        );
+        assert_eq!(
+            fs::read(active(generation).join("skills/skill/SKILL.md")).unwrap(),
+            original
+        );
+        assert!(CodexAdapter.inspect(&env, &scope).unwrap().drift.is_empty());
+
+        runner.push("codex", &["plugin", "list", "--json"], Ok(CommandOutput {
+            stdout: r#"{"installed":[{"pluginId":"sample@ks-global","name":"sample","marketplaceName":"ks-global","version":"1.0.0","enabled":true}]}"#.into(),
+            ..success()
+        }));
+        for response in [
+            serde_json::json!({"id":2,"result":{"data":[]}}),
+            serde_json::json!({"id":2,"result":{"data":[{"skills":[{"pluginId":"sample@ks-global","path":active(generation).join("skills/skill/SKILL.md")}]}]}}),
+        ] {
+            runner.push(
+                "codex",
+                &["app-server", "--stdio"],
+                Ok(CommandOutput {
+                    status: -1,
+                    stdout: format!("{response}\n"),
+                    stderr: String::new(),
+                }),
+            );
+        }
+        let owner = CodexAdapter.owned(&env, &scope).unwrap();
+        assert!(
+            CodexAdapter
+                .verify(&env, &scope, &owner)
+                .unwrap()
+                .issues
+                .is_empty()
+        );
+    }
+}
+
+#[test]
+fn native_removal_holds_the_settings_lock_and_rejects_a_stale_scope() {
+    use crate::agents::{NativeScope, state::ScopeLock};
+    use std::time::Duration;
+
+    let home = tempfile::tempdir().unwrap();
+    let state = home.path().join("state");
+    let lock = state.join("codex-settings");
+    let runner = Arc::new(FakeRunner::with_handler(move |spec| {
+        assert!(ScopeLock::wait(&lock, Duration::ZERO).unwrap().is_none());
+        match spec.args.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
+            ["plugin", "list", "--json"] => Ok(CommandOutput {
+                stdout: r#"{"installed":[{"pluginId":"sample@native","name":"sample","marketplaceName":"native","version":"1.0.0","enabled":true}]}"#.into(),
+                ..success()
+            }),
+            ["plugin", "remove", "sample@native", "--json"] => Ok(success()),
+            args => panic!("unexpected command {args:?}"),
+        }
+    }));
+    let env = AgentEnv::new(home.path().into(), state, runner.clone());
+    let initial = FakeRunner::new();
+    initial.push("codex", &["plugin", "list", "--json"], Ok(CommandOutput {
+        stdout: r#"{"installed":[{"pluginId":"sample@native","name":"sample","marketplaceName":"native","version":"1.0.0","enabled":true}]}"#.into(),
+        ..success()
+    }));
+    let listing_env = AgentEnv::new(env.home.clone(), env.state_dir.clone(), Arc::new(initial));
+    let mut native = CodexAdapter
+        .list_native(&listing_env)
+        .unwrap()
+        .plugins
+        .remove(0);
+    native.scope = NativeScope::Project;
+    assert!(
+        CodexAdapter
+            .remove_native(&env, &native)
+            .unwrap_err()
+            .to_string()
+            .contains("no longer")
+    );
+    native.scope = NativeScope::User;
+    CodexAdapter.remove_native(&env, &native).unwrap();
+    assert_eq!(runner.calls().len(), 3);
 }
 
 #[cfg(unix)]

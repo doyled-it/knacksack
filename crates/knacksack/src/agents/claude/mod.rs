@@ -8,7 +8,7 @@ mod settings;
 mod tests;
 
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     fs, io,
     path::{Path, PathBuf},
     time::Duration,
@@ -18,8 +18,8 @@ use serde::Deserialize;
 
 use super::{
     Adapter, AdapterError, AdapterWarning, Agent, AgentEnv, Applied, Current, Desired, Detection,
-    Inspection, NativePlugin, Owned, OwnerIdentity, PackageOutcome, Plan, ScopeId, Step,
-    Verification,
+    Inspection, Native, NativePlugin, NativeScope, NativeSource, Owned, OwnerIdentity,
+    PackageOutcome, Plan, ScopeId, Step, Verification, VerifyIssue, VerifyKind,
     env::CommandOutput,
     marker::{ExternalEntry, ExternalKind, FileStamp, Owner, Pending},
     state::{self, ScopeLock},
@@ -68,7 +68,9 @@ impl Adapter for ClaudeAdapter {
         };
         let identity = OwnerIdentity::new(AGENT, scope);
         if owned.as_ref().map_or(desired.packages.is_empty(), |owner| {
-            !desired.packages.is_empty() && owner.is_current(desired, &identity) == Current::Yes
+            !desired.repair
+                && !desired.packages.is_empty()
+                && owner.is_current(desired, &identity) == Current::Yes
         }) {
             return Ok(plan);
         }
@@ -121,17 +123,8 @@ impl Adapter for ClaudeAdapter {
         env: &AgentEnv,
         scope: &ScopeId,
         desired: &Desired,
-        plan: &Plan,
+        _plan: &Plan,
     ) -> Result<Applied, AdapterError> {
-        if plan
-            .steps
-            .iter()
-            .any(|step| matches!(step, Step::RemoveNative { .. }))
-        {
-            return Err(AdapterError::Unsupported {
-                what: "removing native Claude Code plugins".into(),
-            });
-        }
         desired.check_local_approvals(&env.state_dir)?;
         if !desired.packages.is_empty() && scope.is_orphan() {
             return Err(AdapterError::Conflict {
@@ -140,12 +133,7 @@ impl Adapter for ClaudeAdapter {
         }
 
         // Project scopes all update the user settings file.
-        let user_lock = env
-            .state_dir
-            .join("agents")
-            .join(AGENT.as_str())
-            .join(".settings-lock");
-        let _user = ScopeLock::acquire(&user_lock, LOCK_TIMEOUT)?;
+        let _user = lock_user_settings(env)?;
         let dir = state::scope_dir(&env.state_dir, AGENT, scope);
         let scope_lock = ScopeLock::acquire(&dir, LOCK_TIMEOUT)?;
         let owned = self.owned(env, scope)?;
@@ -157,7 +145,7 @@ impl Adapter for ClaudeAdapter {
             finish_scope_removal(&dir)?;
             return Ok(Applied::default());
         }
-        if current(env, scope, desired, &owned) == Current::Yes {
+        if !desired.repair && current(env, scope, desired, &owned) == Current::Yes {
             return Ok(Applied::default());
         }
 
@@ -294,9 +282,12 @@ impl Adapter for ClaudeAdapter {
         scope: &ScopeId,
         owned: &Owned,
     ) -> Result<Verification, AdapterError> {
-        let mut findings = owned
+        let mut issues: Vec<_> = owned
             .as_ref()
-            .map_or_else(Vec::new, |owner| file_findings(env, scope, owner));
+            .map_or_else(Vec::new, |owner| file_findings(env, scope, owner))
+            .into_iter()
+            .map(|detail| VerifyIssue::new(VerifyKind::Drift, None, detail))
+            .collect();
         let cwd = scope
             .root()
             .filter(|root| root.is_dir())
@@ -308,18 +299,18 @@ impl Adapter for ClaudeAdapter {
                         .iter()
                         .any(|plugin| plugin.id == package.plugin_key && !plugin.enabled)
                     {
-                        findings.push(format!(
+                        issues.push(VerifyIssue::new(VerifyKind::Disabled, Some(&package.plugin_key), format!(
                             "Claude Code inventory reports {} disabled. Restart the session and run claude plugin list --json.",
                             package.plugin_key
-                        ));
+                        )));
                     }
                 }
             }
-            Err(error) => findings.push(format!(
+            Err(error) => issues.push(VerifyIssue::new(VerifyKind::CouldNotCheck, None, format!(
                 "Could not read the Claude Code inventory ({error}). Run claude plugin list --json."
-            )),
+            ))),
         }
-        Ok(Verification { findings })
+        Ok(Verification::from_issues(issues))
     }
 
     fn inspect(&self, env: &AgentEnv, scope: &ScopeId) -> Result<Inspection, AdapterError> {
@@ -367,8 +358,8 @@ impl Adapter for ClaudeAdapter {
         Ok(inspection)
     }
 
-    /// The adapter trait cannot return inventory warnings yet (#16).
-    fn list_native(&self, env: &AgentEnv) -> Result<Vec<NativePlugin>, AdapterError> {
+    fn list_native(&self, env: &AgentEnv) -> Result<Native, AdapterError> {
+        let mut native = Native::default();
         let mut managed = BTreeSet::new();
         for scope in self.scopes(env)? {
             match self.owned(env, &scope) {
@@ -376,39 +367,106 @@ impl Adapter for ClaudeAdapter {
                     managed.extend(owned.packages.into_iter().map(|package| package.plugin_key))
                 }
                 Ok(None) => (),
-                Err(error) => {
-                    let _ = crate::output::diagnostic::Diagnostic::warning(
-                        "could not read a Claude Code ownership marker",
-                    )
-                    .cause(error.to_string())
-                    .render(
-                        &mut io::stderr().lock(),
-                        &crate::output::theme::Theme::plain(80),
-                    );
-                }
+                Err(error) => native.warn_marker(AGENT, error),
             }
         }
         let mut found = BTreeSet::new();
-        let mut native = Vec::new();
-        for plugin in inventory(env, None)? {
+        let recorded = installed_plugins(env);
+        for plugin in inventory(env, None).map_err(super::native::redact_command_error)? {
             let Some((name, marketplace)) = plugin.id.split_once('@') else {
                 continue;
             };
-            if marketplace != "builtin"
-                && !name.is_empty()
-                && !marketplace.is_empty()
-                && !managed.contains(&plugin.id)
-                && found.insert(plugin.id.clone())
+            let project = plugin
+                .project_path
+                .filter(|_| plugin.scope != NativeScope::User)
+                .map(project_path);
+            if marketplace == "builtin"
+                || name.is_empty()
+                || marketplace.is_empty()
+                || managed.contains(&plugin.id)
+                || !found.insert((plugin.id.clone(), plugin.scope, project.clone()))
             {
-                native.push(NativePlugin {
-                    name: name.into(),
-                    marketplace: marketplace.into(),
-                    key: plugin.id,
-                });
+                continue;
             }
+            let record = recorded.get(&plugin.id).and_then(|rows| {
+                rows.iter()
+                    .find(|row| row.scope == plugin.scope && row.project_path == project)
+            });
+            native.plugins.push(NativePlugin {
+                name: name.into(),
+                marketplace: marketplace.into(),
+                key: plugin.id,
+                scope: plugin.scope,
+                project,
+                version: plugin.version,
+                enabled: plugin.enabled,
+                install_path: plugin.install_path,
+                read_from_folder: plugin.read_from_folder,
+                commit: record.and_then(|row| row.git_commit_sha.clone()),
+                subdir: record
+                    .and_then(|row| row.entry_declarations.as_ref()?.relative_source.clone()),
+                marketplace_source: None,
+            });
         }
         Ok(native)
     }
+
+    fn native_source(
+        &self,
+        env: &AgentEnv,
+        plugin: &NativePlugin,
+    ) -> Result<NativeSource, AdapterError> {
+        let rows = native_marketplaces(env)?;
+        Ok(rows
+            .into_iter()
+            .find(|row| row.name == plugin.marketplace)
+            .map_or_else(
+                || NativeSource::unknown("the marketplace is no longer registered"),
+                |row| row.source(plugin.subdir.as_deref()),
+            ))
+    }
+
+    fn remove_native(&self, env: &AgentEnv, plugin: &NativePlugin) -> Result<(), AdapterError> {
+        let cwd = match plugin.scope {
+            NativeScope::User => env.home.is_dir().then_some(env.home.as_path()),
+            NativeScope::Project | NativeScope::Local => Some(
+                plugin
+                    .project
+                    .as_deref()
+                    .filter(|root| root.is_absolute() && root.is_dir())
+                    .ok_or_else(|| AdapterError::Conflict {
+                        message: format!("the project for {} is missing", plugin.key),
+                    })?,
+            ),
+        };
+        let _lock = lock_user_settings(env)?;
+        self.list_native(env)?.require(plugin)?;
+        run(
+            env,
+            &[
+                "plugin",
+                "uninstall",
+                &plugin.key,
+                "--scope",
+                plugin.scope.as_str(),
+                "--keep-data",
+                "--json",
+            ],
+            cwd,
+            LIST_TIMEOUT,
+        )
+        .map_err(super::native::redact_command_error)?;
+        Ok(())
+    }
+}
+
+fn lock_user_settings(env: &AgentEnv) -> Result<ScopeLock, AdapterError> {
+    let path = env
+        .state_dir
+        .join("agents")
+        .join(AGENT.as_str())
+        .join(".settings-lock");
+    ScopeLock::acquire(&path, LOCK_TIMEOUT)
 }
 
 // The agent-wide settings lock serializes cleanup with other Claude applies.
@@ -557,9 +615,110 @@ fn read_stamp(path: &Path) -> Result<FileStamp, AdapterError> {
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct InventoryPlugin {
     id: String,
     enabled: bool,
+    #[serde(default)]
+    scope: NativeScope,
+    project_path: Option<PathBuf>,
+    version: Option<String>,
+    install_path: Option<PathBuf>,
+    read_from_folder: Option<PathBuf>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct InstalledPlugin {
+    #[serde(default)]
+    scope: NativeScope,
+    project_path: Option<PathBuf>,
+    git_commit_sha: Option<String>,
+    entry_declarations: Option<EntryDeclarations>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct EntryDeclarations {
+    relative_source: Option<String>,
+}
+
+fn project_path(path: PathBuf) -> PathBuf {
+    if path.is_absolute() {
+        ScopeId::project(&path)
+            .ok()
+            .and_then(|scope| scope.root().map(Path::to_owned))
+            .unwrap_or(path)
+    } else {
+        path
+    }
+}
+
+fn installed_plugins(env: &AgentEnv) -> BTreeMap<String, Vec<InstalledPlugin>> {
+    #[derive(Deserialize)]
+    struct Installed {
+        plugins: BTreeMap<String, Vec<InstalledPlugin>>,
+    }
+    let path = env.claude_dir().join("plugins/installed_plugins.json");
+    let Some(Installed { mut plugins }) = fs::read(&path)
+        .ok()
+        .and_then(|data| serde_json::from_slice(&data).ok())
+    else {
+        return BTreeMap::new();
+    };
+    for row in plugins.values_mut().flatten() {
+        row.project_path = row
+            .project_path
+            .take()
+            .filter(|_| row.scope != NativeScope::User)
+            .map(project_path);
+    }
+    plugins
+}
+
+#[derive(Deserialize)]
+struct NativeMarketplace {
+    name: String,
+    source: String,
+    path: Option<PathBuf>,
+    repo: Option<String>,
+    #[serde(rename = "ref")]
+    ref_: Option<String>,
+    url: Option<String>,
+}
+
+impl NativeMarketplace {
+    fn source(self, subdir: Option<&str>) -> NativeSource {
+        match self.source.as_str() {
+            "directory" | "file" if self.path.is_some() => NativeSource::Local {
+                path: self.path.unwrap(),
+            },
+            "github" if let Some(repo) = self.repo => {
+                let address = if repo.contains("://") || repo.contains(':') {
+                    repo
+                } else {
+                    format!("https://github.com/{repo}")
+                };
+                NativeSource::git(&address, self.ref_, subdir)
+            }
+            "git" if let Some(url) = self.url => NativeSource::git(&url, self.ref_, subdir),
+            "url" if let Some(url) = self.url => NativeSource::https(&url),
+            _ => NativeSource::unknown("the marketplace has an unsupported source"),
+        }
+    }
+}
+
+fn native_marketplaces(env: &AgentEnv) -> Result<Vec<NativeMarketplace>, AdapterError> {
+    const ARGS: &[&str] = &["plugin", "marketplace", "list", "--json"];
+    let output = run(env, ARGS, None, LIST_TIMEOUT).map_err(super::native::redact_command_error)?;
+    serde_json::from_str(&output.stdout).map_err(|error| AdapterError::Command {
+        command: command(ARGS),
+        message: format!(
+            "invalid marketplace list JSON at line {} column {}",
+            error.line(),
+            error.column()
+        ),
+    })
 }
 
 fn inventory(env: &AgentEnv, cwd: Option<&Path>) -> Result<Vec<InventoryPlugin>, AdapterError> {

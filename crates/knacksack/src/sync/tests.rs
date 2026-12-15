@@ -201,6 +201,97 @@ fn light_and_full_match_ownership_and_a_cleaned_cache_stays_offline() {
 }
 
 #[test]
+fn repair_bypasses_a_matching_stamp() {
+    use crate::agents::{env::CommandOutput, state::marketplace_dir};
+
+    let scratch = tempfile::tempdir().unwrap();
+    let root = scratch.path().canonicalize().unwrap();
+    let source = root.join("plugin");
+    fs::create_dir(&source).unwrap();
+    fs::write(
+        source.join("SKILL.md"),
+        "---\nname: demo\ndescription: Demo\n---\nSkill\n",
+    )
+    .unwrap();
+    let cache = root.join("cache");
+    let mut locked = package("demo", SourceId::path("plugin").unwrap());
+    locked.agents = vec![Agent::Claude];
+    locked.checksum = checksum(
+        Domain::Tree,
+        &crate::checksum::entries_from_dir(&source).unwrap(),
+    )
+    .unwrap();
+    store_path_package(&locked, &root, &Store::open(&cache).unwrap()).unwrap();
+    let lock = Lock::new(vec![locked]).write().unwrap();
+    let runner = Arc::new(FakeRunner::with_handler(|spec| {
+        let stdout = match spec
+            .args
+            .iter()
+            .map(String::as_str)
+            .collect::<Vec<_>>()
+            .as_slice()
+        {
+            ["--version"] => "2.1.347",
+            ["plugin", "list", "--json"] => "[]",
+            args => panic!("unexpected arguments {args:?}"),
+        };
+        Ok(CommandOutput {
+            status: 0,
+            stdout: stdout.into(),
+            stderr: String::new(),
+        })
+    }));
+    let env = AgentEnv::new(root.join("home"), root.join("state"), runner.clone());
+    fs::create_dir_all(env.claude_dir()).unwrap();
+    let session = Session::new(
+        ScopePaths {
+            manifest: root.join("ks.toml"),
+            lock: root.join("ks.lock"),
+        },
+        ScopeId::project(&root).unwrap(),
+        &env.state_dir,
+    );
+    let manifest = "[dependencies]\ndemo={path='plugin',agents=['claude']}\n";
+    fs::write(&session.paths.manifest, manifest).unwrap();
+    fs::write(&session.paths.lock, &lock).unwrap();
+    let engine = Engine {
+        session: &session,
+        env: &env,
+        adapters: &[&ClaudeAdapter],
+        cache_dir: &cache,
+        stamp: &session.stamp_path(),
+        fetch: &FetchOptions::default(),
+    };
+    let run = |repair| {
+        engine
+            .sync(
+                &Request {
+                    repair,
+                    locked: true,
+                    ..Request::default()
+                },
+                || Ok((manifest.into(), Some(lock.clone()))),
+                |_, _, _| panic!("the existing lock satisfies the manifest"),
+            )
+            .unwrap()
+    };
+    assert!(run(false).failed.is_empty());
+    let plugin_dir = |generation| {
+        marketplace_dir(&env.state_dir, Agent::Claude, &session.scope, generation)
+            .join("plugins/demo")
+    };
+    fs::remove_dir_all(plugin_dir(1)).unwrap();
+    let calls = runner.calls().len();
+    assert!(run(false).audited);
+    assert_eq!(runner.calls().len(), calls);
+    let report = run(true);
+    assert!(!report.audited);
+    assert!(report.failed.is_empty(), "{:?}", report.failed);
+    assert!(plugin_dir(2).is_dir());
+    assert_eq!(fs::read_to_string(&session.paths.lock).unwrap(), lock);
+}
+
+#[test]
 fn transport_preserves_direct_ssh_and_uses_https_for_transitive_packages() {
     let fixture = Fixture::new();
     let entry = bare_skill();

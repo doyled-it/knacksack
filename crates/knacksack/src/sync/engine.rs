@@ -47,6 +47,8 @@ pub struct Request<'a> {
     pub recheck: Option<&'a dyn Recheck>,
     /// Preview the plan without changing scope files or agent state.
     pub dry_run: bool,
+    /// Rebuild managed installs without taking the stamp fast path.
+    pub repair: bool,
     /// Accept all required executable parts without a terminal prompt.
     pub trust: bool,
     /// Confirmation interface for interactive runs.
@@ -172,6 +174,7 @@ impl Engine<'_> {
                     Stamp::matching(self.stamp, self.session, &manifest_bytes, bytes, lock)
                 });
         if !request.dry_run
+            && !request.repair
             && !edited
             && matches!(request.operation, Operation::Sync)
             && let (Some(lock), Some(kinds)) = (&existing, &stamped_kinds)
@@ -433,6 +436,7 @@ impl Engine<'_> {
             let agent = adapter.agent();
             let mut wanted =
                 desired::for_agent(&report.lock, &prepared, agent).map_err(adapter_error)?;
+            wanted.repair = request.repair;
             let owned = match adapter.owned(self.env, &self.session.scope) {
                 Ok(owned) => owned,
                 Err(error) => {
@@ -507,7 +511,7 @@ impl Engine<'_> {
                             .scope
                             .plugin_key(&package.name)
                             .map_err(adapter_error)?;
-                        if repairing
+                        if wanted.repair || repairing
                             || !owned_matches(&owned, report.lock.packages.iter().find(|locked| locked.name == package.name).expect("desired package came from lock"))
                             || plan.steps.iter().any(|step| matches!(step,
                                 Step::InstallPlugin { plugin } | Step::EnablePlugin { plugin } if plugin == &key))
@@ -860,7 +864,10 @@ impl Engine<'_> {
     ) -> Option<bool> {
         let scope = &self.session.scope;
         let apply = || -> Result<_, AdapterError> {
-            if plan.is_empty() && adapter.current(self.env, scope, desired)? == Current::Yes {
+            if (!desired.repair || desired.packages.is_empty())
+                && plan.is_empty()
+                && adapter.current(self.env, scope, desired)? == Current::Yes
+            {
                 return Ok(None);
             }
             let applied = adapter.apply(self.env, scope, desired, plan)?;

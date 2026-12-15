@@ -1264,6 +1264,7 @@ fn verify_does_not_expect_a_project_plugin_to_start_an_mcp_server() {
     assert!(requests.lock().unwrap().is_empty());
     let global = check(&ScopeId::global());
     assert_eq!(global.len(), 1, "{global:?}");
-    assert!(global[0].contains("demo-mcp"));
+    assert_eq!(global[0].kind, super::VerifyKind::PartMissing);
+    assert!(global[0].detail.contains("demo-mcp"));
     assert_eq!(*requests.lock().unwrap(), ["mcpServerStatus/list"]);
 }

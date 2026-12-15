@@ -266,14 +266,22 @@ fn inventory_reports_disabled_plugin_and_command_failure() {
     let scope = ScopeId::global();
     f.sync(&scope, &f.desired("1.0.0")).unwrap();
     let owner = ClaudeAdapter.owned(&f.env, &scope).unwrap();
-    for (status, stdout, stderr, expected) in [
+    use crate::agents::VerifyKind;
+    for (status, stdout, stderr, expected, kind) in [
         (
             0,
             r#"[{"id":"demo@ks-global","enabled":false}]"#,
             "",
             "demo@ks-global disabled",
+            VerifyKind::Disabled,
         ),
-        (1, "", "inventory unavailable", "inventory unavailable"),
+        (
+            1,
+            "",
+            "inventory unavailable",
+            "inventory unavailable",
+            VerifyKind::CouldNotCheck,
+        ),
     ] {
         f.runner.push(
             "claude",
@@ -285,6 +293,7 @@ fn inventory_reports_disabled_plugin_and_command_failure() {
             }),
         );
         let result = ClaudeAdapter.verify(&f.env, &scope, &owner).unwrap();
+        assert_eq!(result.issues[0].kind, kind);
         assert!(
             result
                 .findings
@@ -313,9 +322,162 @@ fn native_listing_keeps_going_after_an_unreadable_marker() {
             stderr: String::new(),
         }),
     );
+    let native = ClaudeAdapter.list_native(&f.env).unwrap();
+    assert_eq!(native.plugins[0].key, "proofkit@ks-proof");
+    assert_eq!(native.warnings.len(), 1);
+}
+
+#[test]
+fn repair_rebuilds_a_missing_generated_plugin() {
+    let f = Fixture::new();
+    let scope = ScopeId::global();
+    let mut desired = f.desired("1.0.0");
+    f.sync(&scope, &desired).unwrap();
+    fs::remove_dir_all(f.marketplace(&scope, 1).join("plugins/demo")).unwrap();
+    assert!(
+        !ClaudeAdapter
+            .inspect(&f.env, &scope)
+            .unwrap()
+            .drift
+            .is_empty()
+    );
+    desired.repair = true;
+    for generation in [2, 3] {
+        f.sync(&scope, &desired).unwrap();
+        assert!(
+            f.marketplace(&scope, generation)
+                .join("plugins/demo")
+                .is_dir()
+        );
+        assert!(
+            ClaudeAdapter
+                .inspect(&f.env, &scope)
+                .unwrap()
+                .drift
+                .is_empty()
+        );
+        f.runner.push(
+            "claude",
+            &["plugin", "list", "--json"],
+            Ok(CommandOutput {
+                status: 0,
+                stdout: "[]".into(),
+                stderr: String::new(),
+            }),
+        );
+        let owned = ClaudeAdapter.owned(&f.env, &scope).unwrap();
+        assert!(
+            ClaudeAdapter
+                .verify(&f.env, &scope, &owned)
+                .unwrap()
+                .issues
+                .is_empty()
+        );
+    }
+}
+
+#[test]
+fn native_inventory_keeps_both_scopes_and_removes_the_selected_project_row() {
+    use crate::agents::{NativeScope, NativeSource};
+
+    let f = Fixture::new();
+    let scope = f.scope();
+    let project = scope.root().unwrap();
+    let plugin = "demo@native";
+    let list = serde_json::json!([
+        {"id":plugin,"version":"2.0.0","scope":"user","enabled":true,"installPath":"/cache/user"},
+        {"id":plugin,"version":"1.0.0","scope":"project","enabled":false,"projectPath":project,"installPath":"/cache/project"}
+    ]);
+    let installed = f.env.claude_dir().join("plugins/installed_plugins.json");
+    fs::create_dir_all(installed.parent().unwrap()).unwrap();
+    fs::write(&installed, serde_json::json!({"version":2,"plugins":{(plugin):[
+        {"scope":"user","gitCommitSha":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"},
+        {"scope":"project","projectPath":project,"gitCommitSha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+         "entryDeclarations":{"relativeSource":"./plugins/demo"}}
+    ]}}).to_string()).unwrap();
+    let push = |args: &[&str], stdout: String| {
+        f.runner.push(
+            "claude",
+            args,
+            Ok(CommandOutput {
+                status: 0,
+                stdout,
+                stderr: String::new(),
+            }),
+        );
+    };
+    push(&["plugin", "list", "--json"], list.to_string());
+    let native = ClaudeAdapter.list_native(&f.env).unwrap();
+    assert_eq!(native.plugins.len(), 2);
+    let row = native
+        .plugins
+        .iter()
+        .find(|row| row.scope == NativeScope::Project)
+        .unwrap();
+    assert_eq!(row.project.as_deref(), Some(project));
     assert_eq!(
-        ClaudeAdapter.list_native(&f.env).unwrap()[0].key,
-        "proofkit@ks-proof"
+        row.commit.as_deref(),
+        Some("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+    );
+    assert!(!row.enabled);
+    for (repo, expected) in [
+        (
+            "owner/repo",
+            NativeSource::Git {
+                url: "https://github.com/owner/repo".into(),
+                ref_: Some("main".into()),
+                subdir: Some("plugins/demo".into()),
+            },
+        ),
+        (
+            "https://secret@example.org/repo",
+            NativeSource::Unknown {
+                why: "the marketplace address contains credentials".into(),
+            },
+        ),
+    ] {
+        push(&["plugin", "marketplace", "list", "--json"], serde_json::json!([
+            {"name":"native","source":"github","repo":repo,"ref":"main","installLocation":"/cache/market"}
+        ]).to_string());
+        assert_eq!(ClaudeAdapter.native_source(&f.env, row).unwrap(), expected);
+    }
+    let args = [
+        "plugin",
+        "uninstall",
+        plugin,
+        "--scope",
+        "project",
+        "--keep-data",
+        "--json",
+    ];
+    push(&["plugin", "list", "--json"], list.to_string());
+    push(
+        &args,
+        r#"{"outcome":"uninstalled","scope":"project","keptData":true}"#.into(),
+    );
+    ClaudeAdapter.remove_native(&f.env, row).unwrap();
+    assert_eq!(
+        f.runner.calls().last().unwrap().cwd.as_deref(),
+        Some(project)
+    );
+    push(
+        &["plugin", "list", "--json"],
+        serde_json::json!([list[0]]).to_string(),
+    );
+    assert!(
+        ClaudeAdapter
+            .remove_native(&f.env, row)
+            .unwrap_err()
+            .to_string()
+            .contains("no longer")
+    );
+    assert_eq!(
+        f.runner
+            .calls()
+            .iter()
+            .filter(|call| call.args == args)
+            .count(),
+        1
     );
 }
 
@@ -716,11 +878,20 @@ fn detection_and_inventory_use_bounded_commands_and_file_state_is_authoritative(
         .push("claude", &["plugin", "list", "--json"], reply(NATIVE_LIST));
     let native = adapter.list_native(&f.env).unwrap();
     assert_eq!(
-        native,
+        native.plugins,
         [NativePlugin {
             key: "proofkit@ks-proof".into(),
             name: "proofkit".into(),
-            marketplace: "ks-proof".into()
+            marketplace: "ks-proof".into(),
+            scope: crate::agents::NativeScope::User,
+            project: None,
+            version: Some("1.0.0".into()),
+            enabled: true,
+            install_path: Some("<scratch>/.claude/plugins/cache/ks-proof/proofkit/1.0.0".into()),
+            read_from_folder: Some("<marketplace-1>/plugins/proofkit".into()),
+            commit: None,
+            subdir: None,
+            marketplace_source: None,
         }]
     );
     let calls = f.runner.calls();
