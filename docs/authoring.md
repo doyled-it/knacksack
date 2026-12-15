@@ -136,8 +136,16 @@ hook or MCP powers table has a corresponding component. Declare powers in
 The registry shows each declared power to people in plain words before install, so
 entries are short and plain: at most 32 entries per list, 128 bytes per entry and 4096
 bytes per table. An entry has no quotes, backticks, control or invisible characters.
-`env` entries are variable names, and `net` and `exec` entries have no spaces. A
-filesystem entry is a rooted path without `..`.
+An `env` entry starts with an ASCII letter or underscore. The rest may contain
+ASCII letters, digits, underscores, and parentheses, as in `ProgramFiles(x86)`.
+A `net` entry has no spaces. A filesystem entry is a rooted path without `..`.
+
+Use `exec` to name a program. Keep command lines and arguments out of the entry.
+A bare name such as `git` has no spaces. Ordinary spaces are allowed in rooted
+paths such as `C:\Program Files\Git\bin\git.exe`. The path must begin with `/`,
+`~/`, `./`, `.\`, a drive letter followed by `:\` or `:/`, or `\\`. A path with
+spaces must omit `..` components and any space-separated word starting with
+`-`. Tabs and look-alike spaces are rejected.
 
 Both agents are targets by default. Use `agents` at the top level or in
 `[package]` to narrow the targets. Codex ignores a plugin's `agents/`

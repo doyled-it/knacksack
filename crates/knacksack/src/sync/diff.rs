@@ -2,12 +2,15 @@
 
 use std::collections::BTreeMap;
 
+use knacksack_index::powers::PowerTable;
+
 use super::trust::{ChangeReason, History};
 use crate::{
     checksum::Checksum,
     executable::{EntryFiles, ExecPart, executable_parts},
-    lock::{Approval, ApprovalKind, Lock, LockedPackage},
-    output::sync::executable_label,
+    lock::{Approval, ApprovalKind, Lock, LockedPackage, approval_manifest},
+    manifest::Manifest,
+    output::{powers, sync::executable_label},
     store::Store,
 };
 
@@ -39,7 +42,7 @@ pub(super) fn packages(old: &Lock, new: &Lock) -> Vec<String> {
         .collect()
 }
 
-/// One line for each executable part whose approval differs between the two locks.
+/// Describe each executable part whose approval differs between the two locks.
 /// A part present in both locks is described once. An update can keep an approval
 /// even when the package tree changed.
 pub(super) fn approvals(
@@ -73,15 +76,16 @@ pub(super) fn approvals(
             .iter()
             .filter(|approval| !skipped(approval))
         {
-            let state = match history(previous, package, approval, trees) {
+            let history = history(previous, package, approval, trees);
+            let state = match &history {
                 History::New => "is new".to_owned(),
                 History::Changed {
                     approved,
                     reason,
                     powers_changed,
                 } => {
-                    let description = reason.description(&approved, powers_changed);
-                    if reason == ChangeReason::Changed && !powers_changed {
+                    let description = reason.description(approved, *powers_changed);
+                    if *reason == ChangeReason::Changed && !powers_changed {
                         description
                     } else {
                         format!("({description})")
@@ -96,6 +100,25 @@ pub(super) fn approvals(
                 }
             };
             lines.push(format!("{}'s {} {state}", package.name, label(approval)));
+            if matches!(
+                history,
+                History::Changed {
+                    powers_changed: true,
+                    ..
+                }
+            ) && let Some(previous) = previous
+                && let Some(earlier) = previous_approval(previous, approval)
+            {
+                let before = trees.part_powers(&previous.checksum, earlier);
+                let after = trees.part_powers(&package.checksum, approval);
+                match (before, after) {
+                    (Some(before), Some(after)) => {
+                        lines.extend(powers::changes(before.as_ref(), after.as_ref()));
+                    }
+                    (None, _) => lines.push("  earlier powers are not available".to_owned()),
+                    (_, None) => lines.push("  updated powers are not available".to_owned()),
+                }
+            }
         }
         for approval in previous
             .into_iter()
@@ -124,11 +147,7 @@ pub(super) fn history(
     let Some(previous) = previous else {
         return History::New;
     };
-    let Some(earlier) = previous
-        .approvals
-        .iter()
-        .find(|earlier| earlier.kind == approval.kind && earlier.id == approval.id)
-    else {
+    let Some(earlier) = previous_approval(previous, approval) else {
         return History::New;
     };
     let approved = revision(previous);
@@ -163,6 +182,13 @@ pub(super) fn history(
     }
 }
 
+fn previous_approval<'a>(previous: &'a LockedPackage, approval: &Approval) -> Option<&'a Approval> {
+    previous
+        .approvals
+        .iter()
+        .find(|earlier| earlier.kind == approval.kind && earlier.id == approval.id)
+}
+
 pub(super) fn previous_package<'a>(
     old: &'a Lock,
     current: &LockedPackage,
@@ -172,7 +198,7 @@ pub(super) fn previous_package<'a>(
         .find(|previous| previous.name == current.name && previous.source == current.source)
 }
 
-/// Recompute review history from verified trees, keeping only digests for each tree.
+/// Recompute review history from verified trees.
 pub(super) struct Trees<'a> {
     store: &'a Store,
     preview: &'a Store,
@@ -182,6 +208,7 @@ pub(super) struct Trees<'a> {
 struct TreeDigests {
     code: [u8; 32],
     parts: Vec<ExecPart>,
+    manifest: Option<Manifest>,
 }
 
 struct PartDigests {
@@ -198,9 +225,8 @@ impl<'a> Trees<'a> {
         }
     }
 
-    fn part_digests(&mut self, checksum: &Checksum, approval: &Approval) -> Option<PartDigests> {
-        let digests = self
-            .cached
+    fn read(&mut self, checksum: &Checksum) -> Option<&TreeDigests> {
+        self.cached
             .entry(checksum.clone())
             .or_insert_with(|| {
                 let store = if self.store.contains(checksum) {
@@ -213,9 +239,28 @@ impl<'a> Trees<'a> {
                 Some(TreeDigests {
                     code: executable.code_digest,
                     parts: executable.parts,
+                    manifest: approval_manifest(&entries).ok(),
                 })
             })
-            .as_ref()?;
+            .as_ref()
+    }
+
+    fn part_powers(
+        &mut self,
+        checksum: &Checksum,
+        approval: &Approval,
+    ) -> Option<Option<PowerTable>> {
+        let tree = self.read(checksum)?;
+        let part = tree
+            .parts
+            .iter()
+            .find(|part| approval.kind == part.kind.into() && approval.id == part.id)?;
+        let (current, declaration) = Approval::for_part(part, tree.manifest.as_ref()?);
+        (current.powers == approval.powers).then(|| declaration.map(crate::manifest::Powers::table))
+    }
+
+    fn part_digests(&mut self, checksum: &Checksum, approval: &Approval) -> Option<PartDigests> {
+        let digests = self.read(checksum)?;
         digests
             .parts
             .iter()
@@ -320,6 +365,72 @@ mod tests {
             [
                 "hooky's hook: session_start (hooks/hooks.json) changed since you approved 1.0.0",
                 "hooky's MCP server: demo-mcp is unchanged since 1.0.0",
+            ]
+        );
+    }
+
+    #[test]
+    fn changed_powers_name_additions_removals_and_missing_history() {
+        use crate::{
+            checksum::{Entry, EntryKind},
+            lock::approval_manifest,
+            store::{Limits, NamePolicy},
+        };
+
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path().join("cache")).unwrap();
+        let preview = Store::open(dir.path().join("preview")).unwrap();
+        let locked = |version, powers: &str, store: &Store| {
+            let entries = [
+                Entry {
+                    path: ".mcp.json".into(),
+                    kind: EntryKind::File,
+                    bytes: br#"{"demo":{"command":"git"}}"#.to_vec(),
+                },
+                Entry {
+                    path: "ks.toml".into(),
+                    kind: EntryKind::File,
+                    bytes: format!("[mcp.demo]\n{powers}\n").into_bytes(),
+                },
+            ];
+            let part = executable_parts(&entries, &EntryFiles::new(&entries))
+                .unwrap()
+                .parts
+                .remove(0);
+            let manifest = approval_manifest(&entries).unwrap();
+            let mut package = package(
+                "demo",
+                version,
+                "",
+                vec![Approval::for_part(&part, &manifest).0],
+            );
+            package.checksum = checksum(Domain::Tree, &entries).unwrap();
+            store
+                .add_tree(
+                    &entries,
+                    &package.checksum,
+                    NamePolicy::Host,
+                    Limits::default(),
+                )
+                .unwrap();
+            Lock::new(vec![package])
+        };
+        let old = locked("1.0.0", "fs.write=['~/.cache/x']", &store);
+        let new = locked("1.1.0", "net=['example.org']", &preview);
+        assert_eq!(
+            approvals(&old, &new, false, &mut Trees::new(&store, &preview)),
+            [
+                "demo's MCP server: demo (the declared powers changed since you approved 1.0.0)",
+                "  no longer writes `~/.cache/x`",
+                "  now also connects to `example.org`",
+            ]
+        );
+        std::fs::remove_dir_all(store.tree_path(&old.packages[0].checksum)).unwrap();
+        assert_eq!(
+            approvals(&old, &new, false, &mut Trees::new(&store, &preview)),
+            [
+                "demo's MCP server: demo (the declared powers changed since you approved 1.0.0)",
+                "  earlier powers are not available",
             ]
         );
     }

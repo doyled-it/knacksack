@@ -5,12 +5,14 @@ use serde_json::{Value, json};
 use crate::{
     ExitCode, Globals,
     lock::ApprovalKind,
-    output::{diagnostic::Diagnostic, powers::write_powers, sanitize::text, theme::Theme},
+    output::{diagnostic::Diagnostic, powers::write_review, sanitize::text, theme::Theme},
     registry::{PackageFile, PackageKey, UNDECLARED_CONTENT_FLAG, YankKind, cooling_elapsed},
     registry_client::{RegistryClient, Transport},
 };
 
 const SEARCH_LIMIT: usize = 20;
+const UNDECLARED_HOOKS: &str = "undeclared hooks: ";
+const UNDECLARED_MCP: &str = "undeclared mcp: ";
 
 pub(super) fn run_search(globals: &Globals, query: &str) -> ExitCode {
     let result = RegistryClient::from_process().and_then(|client| search(&client, query));
@@ -192,8 +194,8 @@ impl PackageView {
             })
         };
         [
-            (has(ApprovalKind::Hook, "undeclared hooks: "), "hook"),
-            (has(ApprovalKind::Mcp, "undeclared mcp: "), "mcp"),
+            (has(ApprovalKind::Hook, UNDECLARED_HOOKS), "hook"),
+            (has(ApprovalKind::Mcp, UNDECLARED_MCP), "mcp"),
         ]
     }
 
@@ -277,11 +279,11 @@ impl PackageView {
                         part.digest,
                         part.powers
                     )?;
-                    write_powers(out, theme, "      ", &part.declared)?;
+                    write_review(out, theme, "      ", Some(&part.declared), true)?;
                 } else {
                     writeln!(out, "    {}", text(&executable_line(part.kind, &part.id)))?;
                     if newest_resolvable == Some(version) {
-                        write_powers(out, theme, "      ", &part.declared)?;
+                        write_review(out, theme, "      ", Some(&part.declared), true)?;
                     }
                 }
             }
@@ -291,6 +293,9 @@ impl PackageView {
                     continue;
                 }
                 writeln!(out, "    Flag: {}", text(flag))?;
+                if flag.starts_with(UNDECLARED_HOOKS) || flag.starts_with(UNDECLARED_MCP) {
+                    write_review(out, theme, "      ", None, false)?;
+                }
             }
         }
         Ok(())
@@ -390,6 +395,14 @@ mod tests {
                 .map(str::to_owned)
                 .collect::<Vec<_>>()
         };
+        let mut out = Vec::new();
+        found[0]
+            .write_info(&mut out, &Theme::coloured(80), false)
+            .unwrap();
+        assert!(String::from_utf8(out).unwrap().contains(concat!(
+            "    Flag: undeclared mcp: .mcp.json\n",
+            "      \x1b[1m\x1b[33mdoes not say what it may do: assume it can read and write anything and reach any server\x1b[0m\n",
+        )));
         assert_eq!(flag_lines(false), ["    Flag: undeclared mcp: .mcp.json"]);
         assert_eq!(
             flag_lines(true),
@@ -457,6 +470,14 @@ mod tests {
         assert!(human.contains(
             "        reads `~/.config/team`\n        connects to `api.example.com`\n        runs `git`\n"
         ));
+        assert!(human.contains(concat!(
+            "    hook: setup\n",
+            "      reads `~/.config/team`, writes nothing, connects to `api.example.com`, sees no secrets, starts only `git`\n",
+            "      declares (set by the publisher, not enforced):\n",
+            "        reads `~/.config/team`\n",
+            "        connects to `api.example.com`\n",
+            "        runs `git`\n",
+        )));
         assert!(!human.contains("Owner ID") && !human.contains("sha256:"));
         let mut verbose = Vec::new();
         short[0]

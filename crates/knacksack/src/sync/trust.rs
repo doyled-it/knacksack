@@ -1,7 +1,8 @@
 //! Review executable parts and resume explicitly accepted Codex grants.
 
 use std::{
-    fs, io,
+    fs,
+    io::{self, Write},
     path::{Path, PathBuf},
 };
 
@@ -17,8 +18,9 @@ use crate::{
     lock::{Approval, ApprovalKind, Lock},
     output::{
         diagnostic::Diagnostic,
-        powers::POWERS_CHANGED,
+        powers::{POWERS_CHANGED, write_review},
         sync::{executable_label, review_field},
+        theme::Theme,
     },
 };
 use knacksack_index::powers::PowerTable;
@@ -166,6 +168,11 @@ impl Needed {
             grant: None,
         }
     }
+    pub(crate) fn with_powers(mut self, powers: PowerTable) -> Self {
+        self.powers_declared = true;
+        self.powers = powers;
+        self
+    }
 }
 
 impl Needed {
@@ -229,8 +236,12 @@ impl Needed {
 /// The review shown before anything is installed: one header per package, then each part
 /// on a short line, the reason it asks, and what the publisher declared it may do.
 /// Raw part ids appear only with `verbose`.
-pub fn review_lines(needed: &[Needed], verbose: bool) -> Vec<String> {
-    let mut lines = Vec::new();
+pub(crate) fn write_review_lines(
+    out: &mut impl Write,
+    theme: &Theme,
+    needed: &[Needed],
+    verbose: bool,
+) -> io::Result<()> {
     let mut shown: Vec<(&str, &[&'static str])> = Vec::new();
     for part in needed {
         let header = (part.package.as_str(), part.agents.as_slice());
@@ -251,25 +262,28 @@ pub fn review_lines(needed: &[Needed], verbose: bool) -> Vec<String> {
             .version
             .as_deref()
             .map_or_else(|| "(untagged)".to_owned(), review_field);
-        lines.push(format!(
+        writeln!(
+            out,
             "{} {version}, for {}:",
             review_field(&part.package),
             names.join(" and ")
-        ));
+        )?;
         for part in needed
             .iter()
             .filter(|other| (other.package.as_str(), other.agents.as_slice()) == header)
         {
-            lines.push(format!("  {} {}", part.label(verbose), part.action()));
-            lines.push(format!("    {}", part.reason()));
-            lines.extend(
-                crate::output::powers::plain_lines(&part.powers)
-                    .into_iter()
-                    .map(|line| format!("    {line}")),
-            );
+            writeln!(out, "  {} {}", part.label(verbose), part.action())?;
+            writeln!(out, "    {}", part.reason())?;
+            write_review(
+                out,
+                theme,
+                "    ",
+                part.powers_declared.then_some(&part.powers),
+                true,
+            )?;
         }
     }
-    lines
+    Ok(())
 }
 
 /// Name the parts for the error shown when no prompt can run:
@@ -751,6 +765,16 @@ mod tests {
         )
     }
 
+    fn review_lines(needed: &[Needed], verbose: bool) -> Vec<String> {
+        let mut out = Vec::new();
+        write_review_lines(&mut out, &Theme::plain(80), needed, verbose).unwrap();
+        String::from_utf8(out)
+            .unwrap()
+            .lines()
+            .map(str::to_owned)
+            .collect()
+    }
+
     #[test]
     fn the_review_groups_parts_by_package_with_short_lines() {
         assert_eq!(
@@ -759,10 +783,10 @@ mod tests {
                 "hooky 1.0.0, for Claude Code and Codex:",
                 "  hook: session_start (hooks/hooks.json) runs `${PLUGIN_ROOT}/bin/demo-hook.sh`",
                 "    new",
-                "    declares no powers (set by the publisher, not enforced)",
+                "    does not say what it may do: assume it can read and write anything and reach any server",
                 "  MCP server: demo-mcp runs `python3 ${CLAUDE_PLUGIN_ROOT}/bin/mcp-server.py`",
                 "    new",
-                "    declares no powers (set by the publisher, not enforced)",
+                "    does not say what it may do: assume it can read and write anything and reach any server",
             ]
         );
     }

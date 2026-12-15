@@ -9,7 +9,7 @@ use super::{diagnostic::Diagnostic, sanitize, theme::Theme};
 use crate::{
     ExitCode, Globals,
     lock::{ApprovalKind, Lock, LockedPackage},
-    sync::trust::{Answer, Needed, Prompter, review_lines},
+    sync::trust::{Answer, Needed, Prompter, write_review_lines},
 };
 
 /// Prompt on stderr only when the input and output are terminals.
@@ -29,9 +29,11 @@ impl Prompter for TerminalPrompter<'_> {
         if self.globals.json || !io::stdin().is_terminal() || !io::stderr().is_terminal() {
             return Answer::Unavailable;
         }
+        let (theme, colour) = Theme::stderr_with_stream_colour(self.globals);
         confirm_from(
             &mut io::stdin().lock(),
-            &mut io::stderr().lock(),
+            &mut AutoStream::new(io::stderr().lock(), colour),
+            &theme,
             needed,
             self.globals.verbose > 0,
         )
@@ -41,13 +43,12 @@ impl Prompter for TerminalPrompter<'_> {
 fn confirm_from(
     input: &mut impl BufRead,
     output: &mut impl Write,
+    theme: &Theme,
     needed: &[Needed],
     verbose: bool,
 ) -> Answer {
-    for line in review_lines(needed, verbose) {
-        if writeln!(output, "{line}").is_err() {
-            return Answer::Declined;
-        }
+    if write_review_lines(output, theme, needed, verbose).is_err() {
+        return Answer::Declined;
     }
     if write!(output, "Install these? [y/N] ")
         .and_then(|()| output.flush())
@@ -67,6 +68,16 @@ fn confirm_from(
     } else {
         Answer::Declined
     }
+}
+
+pub(crate) fn review(globals: &Globals, needed: &[Needed]) {
+    let theme = Theme::for_stdout(globals);
+    let _ = write_review_lines(
+        &mut io::stdout().lock(),
+        &theme,
+        needed,
+        globals.verbose > 0,
+    );
 }
 
 /// Name an executable part the way `ks info` does, without its raw id: `hook: <event>
@@ -177,13 +188,19 @@ mod prompt_tests {
     fn prompt_accepts_only_a_bounded_yes_from_its_reader() {
         for (raw, accepted) in [("y\n", true), ("N\n", false), ("\n", false), ("", false)] {
             let mut out = Vec::new();
-            let answer = confirm_from(&mut raw.as_bytes(), &mut out, &[], false);
+            let answer = confirm_from(&mut raw.as_bytes(), &mut out, &Theme::plain(80), &[], false);
             assert_eq!(matches!(answer, Answer::Accepted), accepted);
             assert_eq!(out, b"Install these? [y/N] ");
         }
         let long = format!("{}y\n", " ".repeat(1_000_000));
         assert!(matches!(
-            confirm_from(&mut long.as_bytes(), &mut Vec::new(), &[], false),
+            confirm_from(
+                &mut long.as_bytes(),
+                &mut Vec::new(),
+                &Theme::plain(80),
+                &[],
+                false
+            ),
             Answer::Declined
         ));
     }
@@ -200,7 +217,14 @@ mod prompt_tests {
                 "hooks/hooks.json:session_start:0:0",
                 "${PLUGIN_ROOT}/bin/demo-hook.sh",
                 Case::New,
-            ),
+            )
+            .with_powers(knacksack_index::powers::PowerTable::canonical(
+                &["~/.claude/projects".into(), "./".into()],
+                &[],
+                &[],
+                &[],
+                &["git".into()],
+            )),
             Needed::fixture(
                 "hooky",
                 Some("1.0.0"),
@@ -212,16 +236,26 @@ mod prompt_tests {
             ),
         ];
         let mut out = Vec::new();
-        confirm_from(&mut "n\n".as_bytes(), &mut out, &parts, false);
+        confirm_from(
+            &mut "n\n".as_bytes(),
+            &mut out,
+            &Theme::plain(80),
+            &parts,
+            false,
+        );
         assert_eq!(
             String::from_utf8(out).unwrap(),
             "hooky 1.0.0, for Claude Code and Codex:\n\
              \x20 hook: session_start (hooks/hooks.json) runs `${PLUGIN_ROOT}/bin/demo-hook.sh`\n\
              \x20   new\n\
-             \x20   declares no powers (set by the publisher, not enforced)\n\
+             \x20   reads `~/.claude/projects` and files in this project, writes nothing, reaches no servers, sees no secrets, starts only `git`\n\
+             \x20   declares (set by the publisher, not enforced):\n\
+             \x20     reads `./` (broad)\n\
+             \x20     reads `~/.claude/projects`\n\
+             \x20     runs `git`\n\
              \x20 MCP server: demo-mcp runs `python3 server.py`\n\
              \x20   new\n\
-             \x20   declares no powers (set by the publisher, not enforced)\n\
+             \x20   does not say what it may do: assume it can read and write anything and reach any server\n\
              Install these? [y/N] "
         );
     }

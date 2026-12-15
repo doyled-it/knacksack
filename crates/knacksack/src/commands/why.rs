@@ -1,15 +1,25 @@
 //! Explain a locked package's dependency chains.
 
+use std::{
+    io::{self, Write},
+    path::Path,
+};
+
 use serde_json::json;
 
 use crate::{
     ExitCode, Globals,
-    output::{diagnostic::Diagnostic, sync},
+    executable::{EntryFiles, executable_parts},
+    lock::{Approval, LockedPackage, approval_manifest},
+    output::{diagnostic::Diagnostic, powers, sanitize, sync, theme::Theme},
+    resolve::lockgen::verified_path_entries,
+    store::{Store, StoreEnv, cache_dir},
     sync::graph::{Graph, SelectionError},
 };
 
 pub(super) fn run(globals: &Globals, query: &str) -> ExitCode {
-    let result = super::scope::read_graph(globals, "why").and_then(|(manifest, lock)| {
+    let result = super::scope::require_paths(globals, "why").and_then(|paths| {
+        let (manifest, lock) = super::scope::read_graph_at(globals, &paths, "why")?;
         let graph = Graph::new(&manifest, &lock);
         let chains = graph.why(query).map_err(|error| match error {
             SelectionError::Ambiguous(sources) => Diagnostic::new(
@@ -40,14 +50,18 @@ pub(super) fn run(globals: &Globals, query: &str) -> ExitCode {
             }),
         })?;
         if !globals.json {
-            sync::lines(chains.iter().map(|chain| {
-                let names: Vec<_> = chain.iter().map(|p| p.name.as_str()).collect();
-                if let [name] = names.as_slice() {
-                    format!("{name} (direct requirement in ks.toml)")
-                } else {
-                    names.join(" -> ")
-                }
-            }));
+            let theme = Theme::for_stdout(globals);
+            let store = cache_dir(&StoreEnv::from_process())
+                .and_then(Store::open)
+                .ok();
+            let _ = write_explanation(
+                &mut io::stdout().lock(),
+                &theme,
+                &chains,
+                store.as_ref(),
+                paths.manifest.parent().expect("scope paths have a parent"),
+                globals.verbose > 0,
+            );
         }
         Ok(json!({"packages": chains.iter().map(|chain| chain.iter()
             .map(|package| sync::package(package)).collect::<Vec<_>>()).collect::<Vec<_>>()}))
@@ -56,4 +70,66 @@ pub(super) fn run(globals: &Globals, query: &str) -> ExitCode {
         Ok(fields) => sync::data(globals, fields),
         Err(error) => sync::failure(globals, &error, Default::default()),
     }
+}
+
+fn write_explanation(
+    out: &mut impl Write,
+    theme: &Theme,
+    chains: &[Vec<&LockedPackage>],
+    store: Option<&Store>,
+    manifest_dir: &Path,
+    verbose: bool,
+) -> io::Result<()> {
+    for chain in chains {
+        let names: Vec<_> = chain.iter().map(|p| sanitize::text(&p.name)).collect();
+        if let [name] = names.as_slice() {
+            writeln!(out, "{name} (direct requirement in ks.toml)")?;
+        } else {
+            writeln!(out, "{}", names.join(" -> "))?;
+        }
+    }
+    let Some(package) = chains.first().and_then(|chain| chain.last()) else {
+        return Ok(());
+    };
+
+    let skipped = |approval: &Approval| {
+        package
+            .without
+            .iter()
+            .any(|exclusion| approval.excluded_by(exclusion))
+    };
+    let verified = store
+        .and_then(|store| store.verified_entries(&package.checksum).ok())
+        .or_else(|| verified_path_entries(manifest_dir, package))
+        .and_then(|entries| {
+            let parts = executable_parts(&entries, &EntryFiles::new(&entries)).ok()?;
+            let manifest = approval_manifest(&entries).ok()?;
+            Some((parts, manifest))
+        });
+    if let Some((parts, manifest)) = verified {
+        for part in &parts.parts {
+            let (approval, declaration) = Approval::for_part(part, &manifest);
+            if !skipped(&approval) {
+                let label = sync::executable_label(approval.kind, &approval.id);
+                writeln!(out, "  {}", sanitize::entry(&label))?;
+                let table = declaration.map(crate::manifest::Powers::table);
+                powers::write_review(out, theme, "    ", table.as_ref(), verbose)?;
+            }
+        }
+    } else {
+        for approval in package
+            .approvals
+            .iter()
+            .filter(|approval| !skipped(approval))
+        {
+            let label = sync::executable_label(approval.kind, &approval.id);
+            writeln!(out, "  {}", sanitize::entry(&label))?;
+            writeln!(
+                out,
+                "    {}",
+                theme.paint(Theme::warning(), "powers are not available")
+            )?;
+        }
+    }
+    Ok(())
 }

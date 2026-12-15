@@ -166,7 +166,7 @@ impl From<LockError> for Diagnostic {
 }
 
 pub use packages::paths_match;
-pub(crate) use packages::store_path_package;
+pub(crate) use packages::{store_path_package, verified_path_entries};
 pub use roots::lock_satisfies;
 
 /// Retain exactly the locked packages reachable from the remaining direct dependencies.

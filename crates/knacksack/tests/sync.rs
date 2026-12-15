@@ -1781,3 +1781,96 @@ fn restart_and_codex_mcp_warnings_are_per_agent_and_only_when_they_apply() {
         .unwrap_or_else(|| panic!("{changed:?}"));
     assert_eq!(claude["cause"], serde_json::json!([once_more]));
 }
+
+#[test]
+fn why_shows_summary_and_reserves_detail_for_verbose() {
+    use knacksack::{
+        checksum::{Domain, Entry, EntryKind, checksum},
+        lock::{Lock, LockedPackage},
+        store::{Limits, NamePolicy, Store},
+    };
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let entries = [
+        Entry {
+            path: ".mcp.json".into(),
+            kind: EntryKind::File,
+            bytes: br#"{"demo":{"command":"git"},"other":{"command":"git"}}"#.to_vec(),
+        },
+        Entry {
+            path: "ks.toml".into(),
+            kind: EntryKind::File,
+            bytes: b"[mcp.demo]\nexec=['git']\n".to_vec(),
+        },
+    ];
+    let checksum = checksum(Domain::Tree, &entries).unwrap();
+    Store::open(root.join("cache"))
+        .unwrap()
+        .add_tree(&entries, &checksum, NamePolicy::Host, Limits::default())
+        .unwrap();
+    let lock = Lock::new(vec![LockedPackage {
+        name: "demo".into(),
+        version: None,
+        source: "path+demo".parse().unwrap(),
+        via: None,
+        commit: None,
+        checksum,
+        dependencies: vec![],
+        without: vec![],
+        agents: vec![],
+        approvals: vec![],
+        agent_trust: Default::default(),
+    }]);
+    fs::write(root.join("ks.toml"), "[dependencies]\ndemo={path='demo'}\n").unwrap();
+    fs::write(root.join("ks.lock"), lock.write().unwrap()).unwrap();
+
+    let head = "demo (direct requirement in ks.toml)\n  MCP server: demo\n";
+    let declared = "    reads nothing, writes nothing, reaches no servers, sees no secrets, starts only `git`\n";
+    let detail = "    declares (set by the publisher, not enforced):\n      runs `git`\n";
+    let undeclared = "  MCP server: other\n    does not say what it may do: assume it can read and write anything and reach any server\n";
+    command(root)
+        .args(["why", "demo"])
+        .assert()
+        .success()
+        .stdout(format!("{head}{declared}{undeclared}"));
+    command(root)
+        .args(["why", "demo", "-v"])
+        .assert()
+        .success()
+        .stdout(format!("{head}{declared}{detail}{undeclared}"));
+}
+
+#[test]
+fn why_reads_the_locked_path_package_without_a_cached_tree() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::create_dir(root.join("plugin")).unwrap();
+    fs::write(
+        root.join("plugin/.mcp.json"),
+        br#"{"demo":{"command":"git"}}"#,
+    )
+    .unwrap();
+    let manifest = root.join("plugin/ks.toml");
+    fs::write(&manifest, "[mcp.demo]\nexec=['git']\n").unwrap();
+    fs::write(
+        root.join("ks.toml"),
+        "[dependencies]\ndemo={path='plugin'}\n",
+    )
+    .unwrap();
+    command(root).arg("lock").assert().success();
+    command(root)
+        .args(["why", "demo"])
+        .assert().success()
+        .stdout(concat!(
+            "demo (direct requirement in ks.toml)\n",
+            "  MCP server: demo\n",
+            "    reads nothing, writes nothing, reaches no servers, sees no secrets, starts only `git`\n",
+        ));
+    fs::write(&manifest, "[mcp.demo]\nexec=['other']\n").unwrap();
+    command(root)
+        .args(["why", "demo"])
+        .assert()
+        .success()
+        .stdout("demo (direct requirement in ks.toml)\n");
+}

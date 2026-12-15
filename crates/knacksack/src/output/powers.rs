@@ -14,6 +14,12 @@ use super::{sanitize::entry as clean, theme::Theme};
 
 pub(crate) const POWERS_CHANGED: &str = "the declared powers changed";
 
+const READ: &str = "reads";
+const WRITE: &str = "writes";
+const CONNECT: &str = "connects to";
+const ENVIRONMENT: &str = "reads environment variable";
+const RUN: &str = "runs";
+
 /// Said once above every table. #18 (sandbox) changes this wording when enforcement
 /// exists, so keep it in this one place.
 pub const DECLARED_NOTE: &str = "set by the publisher, not enforced";
@@ -36,11 +42,11 @@ impl PowerLine {
 /// The table as sentences, in a fixed order: reads, writes, connects, environment, runs.
 pub fn power_lines(table: &PowerTable) -> Vec<PowerLine> {
     let groups: [(&'static str, &[String], bool); 5] = [
-        ("reads", &table.fs.read, true),
-        ("writes", &table.fs.write, true),
-        ("connects to", &table.net, false),
-        ("reads environment variable", &table.env, false),
-        ("runs", &table.exec, false),
+        (READ, &table.fs.read, true),
+        (WRITE, &table.fs.write, true),
+        (CONNECT, &table.net, false),
+        (ENVIRONMENT, &table.env, false),
+        (RUN, &table.exec, false),
     ];
     let mut lines = Vec::new();
     for (index, (verb, entries, is_path)) in groups.into_iter().enumerate() {
@@ -81,21 +87,84 @@ fn broad(entry: &str, is_path: bool, is_net: bool) -> bool {
     false
 }
 
-fn heading(empty: bool) -> String {
-    if empty {
-        format!("declares no powers ({DECLARED_NOTE})")
-    } else {
-        format!("declares ({DECLARED_NOTE}):")
-    }
+/// Describe the publisher's declaration in one line. An absent table calls for caution.
+pub fn summary(table: Option<&PowerTable>) -> String {
+    let Some(table) = table else {
+        return "does not say what it may do: assume it can read and write anything and reach any server".to_owned();
+    };
+    let lines = power_lines(table);
+    [
+        (READ, READ, "reads nothing"),
+        (WRITE, WRITE, "writes nothing"),
+        (CONNECT, CONNECT, "reaches no servers"),
+        (
+            ENVIRONMENT,
+            "reads environment variables",
+            "sees no secrets",
+        ),
+        (RUN, "starts only", "starts no programs"),
+    ]
+    .into_iter()
+    .map(|(verb, prefix, empty)| {
+        let mut entries = Vec::new();
+        let mut project = false;
+        for line in lines.iter().filter(|line| line.verb == verb) {
+            if matches!(verb, READ | WRITE) && matches!(line.entry.as_str(), "." | "./" | ".\\") {
+                project = true;
+            } else {
+                entries.push(format!("`{}`", line.entry));
+            }
+        }
+        if project {
+            entries.push("files in this project".to_owned());
+        }
+        match entries.split_last() {
+            None => empty.to_owned(),
+            Some((last, [])) => format!("{prefix} {last}"),
+            Some((last, rest)) => format!("{prefix} {} and {last}", rest.join(", ")),
+        }
+    })
+    .collect::<Vec<_>>()
+    .join(", ")
 }
 
-/// The table as plain lines without colour: the heading, then one indented line per power.
-/// The install prompt uses this so it says what `ks info` says.
-pub fn plain_lines(table: &PowerTable) -> Vec<String> {
-    let lines = power_lines(table);
-    let mut out = vec![heading(lines.is_empty())];
-    out.extend(lines.iter().map(|line| format!("  {}", line.plain())));
-    out
+/// Describe entries added to or removed from a verified declaration.
+pub(crate) fn changes(before: Option<&PowerTable>, after: Option<&PowerTable>) -> Vec<String> {
+    let old = before.map(power_lines).unwrap_or_default();
+    let new = after.map(power_lines).unwrap_or_default();
+    let mut lines = Vec::new();
+    for (entries, other, prefix) in [(&old, &new, "no longer"), (&new, &old, "now also")] {
+        lines.extend(
+            entries
+                .iter()
+                .filter(|line| !other.contains(line))
+                .map(|line| format!("  {prefix} {} `{}`", line.verb, line.entry)),
+        );
+    }
+    if after.is_none() {
+        lines.push("  the update removes the powers declaration".to_owned());
+    }
+    lines
+}
+
+/// Write the summary and optionally the full declaration below it.
+pub(crate) fn write_review(
+    out: &mut impl Write,
+    theme: &Theme,
+    indent: &str,
+    table: Option<&PowerTable>,
+    detail: bool,
+) -> io::Result<()> {
+    let summary = summary(table);
+    if let Some(table) = table {
+        writeln!(out, "{indent}{summary}")?;
+        if detail {
+            write_powers(out, theme, indent, table)?;
+        }
+    } else {
+        writeln!(out, "{indent}{}", theme.paint(Theme::warning(), &summary))?;
+    }
+    Ok(())
 }
 
 /// Write the table under an executable line, each line indented by `indent`.
@@ -106,7 +175,12 @@ pub fn write_powers(
     table: &PowerTable,
 ) -> io::Result<()> {
     let lines = power_lines(table);
-    writeln!(out, "{indent}{}", heading(lines.is_empty()))?;
+    let (contents, end) = if lines.is_empty() {
+        (" an empty powers table", "")
+    } else {
+        ("", ":")
+    };
+    writeln!(out, "{indent}declares{contents} ({DECLARED_NOTE}){end}")?;
     for line in lines {
         let broad = if line.broad {
             format!(" {}", theme.paint(Theme::warning(), "(broad)"))
@@ -144,20 +218,26 @@ mod tests {
     }
 
     #[test]
-    fn plain_lines_match_the_info_wording_without_colour() {
-        assert_eq!(
-            plain_lines(&table(&[], &[], &[], &[], &[])),
-            ["declares no powers (set by the publisher, not enforced)"]
-        );
-        assert_eq!(
-            plain_lines(&table(&["~"], &[], &["example.test:443"], &[], &["git"])),
-            [
-                "declares (set by the publisher, not enforced):",
-                "  reads `~` (broad)",
-                "  connects to `example.test:443`",
-                "  runs `git`",
-            ]
-        );
+    fn summary_describes_declared_and_undeclared_powers() {
+        let declared = table(&["~/.claude/projects", "./"], &[], &[], &[], &["git"]);
+        let expected = "reads `~/.claude/projects` and files in this project, writes nothing, reaches no servers, sees no secrets, starts only `git`";
+        let undeclared = "does not say what it may do: assume it can read and write anything and reach any server";
+        assert_eq!(summary(Some(&declared)), expected);
+        assert_eq!(summary(None), undeclared);
+        for theme in [Theme::plain(80), Theme::coloured(80)] {
+            let render = |table| {
+                let mut out = Vec::new();
+                write_review(&mut out, &theme, "  ", table, false).unwrap();
+                String::from_utf8(out).unwrap()
+            };
+            assert_eq!(render(Some(&declared)), format!("  {expected}\n"));
+            let warning = if theme.colour {
+                format!("  \x1b[1m\x1b[33m{undeclared}\x1b[0m\n")
+            } else {
+                format!("  {undeclared}\n")
+            };
+            assert_eq!(render(None), warning);
+        }
     }
 
     fn rendered(theme: &Theme, table: &PowerTable) -> String {
@@ -218,7 +298,7 @@ mod tests {
     fn an_empty_table_says_so_without_claiming_safety() {
         assert_eq!(
             rendered(&Theme::plain(80), &PowerTable::default()),
-            "    declares no powers (set by the publisher, not enforced)\n"
+            "    declares an empty powers table (set by the publisher, not enforced)\n"
         );
     }
 

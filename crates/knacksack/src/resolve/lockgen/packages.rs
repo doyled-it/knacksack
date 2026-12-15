@@ -561,6 +561,14 @@ fn path_checksum(base: &Path, relative: &str, name: &str) -> Result<Checksum, Lo
     hash_path_entries(name, &entries, Limits::default())
 }
 
+/// Read a path package only when its contents still match the lock.
+pub(crate) fn verified_path_entries(base: &Path, package: &LockedPackage) -> Option<Vec<Entry>> {
+    let relative = path_source(&package.source)?;
+    let entries = read_path_entries(base, relative, &package.name).ok()?;
+    let checksum = hash_path_entries(&package.name, &entries, Limits::default()).ok()?;
+    (checksum == package.checksum).then_some(entries)
+}
+
 fn read_path_entries(base: &Path, relative: &str, name: &str) -> Result<Vec<Entry>, LockError> {
     let directory = package_directory(base, relative)
         .map_err(|message| LockError::Root(path_package_diagnostic(relative, &message)))?;
