@@ -138,7 +138,7 @@ The unit tests of the build script, then the build. The build stages only the pa
 ```text
 $ python3 -I -m unittest discover -s scripts -p test_docs_site.py
 ----------------------------------------------------------------------
-Ran 48 tests in 2.540s
+Ran 49 tests in 2.540s
 
 OK
 $ python3 -I scripts/docs_site.py build
