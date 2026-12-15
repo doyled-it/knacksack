@@ -1,0 +1,208 @@
+"""Tests for scripts/docs_site.py. Run: python3 -I -m unittest scripts/test_docs_site.py"""
+
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import docs_site  # noqa: E402
+
+PAGE = """<!DOCTYPE html>
+<html lang="en"><head><title>{title}</title></head>
+<body><a class="skip-link" href="#main">Skip</a>
+<div class="menu-title">knacksack</div>
+<main id="main">{body}</main></body></html>
+"""
+
+
+def write(root, rel, text):
+    path = Path(root) / rel
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+    return path
+
+
+class SummaryTests(unittest.TestCase):
+    def test_pages_lists_local_links_in_order_and_ignores_external(self):
+        text = (
+            "# Summary\n\n[Home](index.md)\n\n# Guides\n\n"
+            "- [A](a.md)\n  - [B](sub/b.md#frag)\n- [Ext](https://example.org/x.md)\n"
+        )
+        self.assertEqual(docs_site.summary_pages(text), ["index.md", "a.md", "sub/b.md"])
+
+
+class StageTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        self.docs = self.root / "docs"
+        self.site = self.root / "site"
+        self.out = self.root / "stage"
+        write(self.docs, "a.md", "<!-- diataxis: how-to -->\n# A\n")
+        write(self.docs, "secret.md", "# Secret\n")
+        write(self.docs, "superpowers/specs/design.md", "# Design\n")
+        write(self.docs, "checksum-reference.py", "print(1)\n")
+        write(self.site, "SUMMARY.md", "# Summary\n\n[A](a.md)\n")
+
+    def test_stage_copies_only_listed_pages_and_the_summary(self):
+        docs_site.stage(self.docs, self.site, self.out)
+        staged = sorted(p.relative_to(self.out).as_posix() for p in self.out.rglob("*") if p.is_file())
+        self.assertEqual(staged, ["SUMMARY.md", "a.md"])
+
+    def test_stage_replaces_a_previous_stage(self):
+        write(self.out, "old.md", "stale\n")
+        docs_site.stage(self.docs, self.site, self.out)
+        self.assertFalse((self.out / "old.md").exists())
+
+    def test_stage_fails_for_a_listed_page_that_does_not_exist(self):
+        write(self.site, "SUMMARY.md", "# Summary\n\n[A](a.md)\n[Gone](gone.md)\n")
+        with self.assertRaises(docs_site.DocsError) as ctx:
+            docs_site.stage(self.docs, self.site, self.out)
+        self.assertIn("gone.md", str(ctx.exception))
+
+    def test_stage_refuses_a_page_outside_the_docs_folder(self):
+        write(self.site, "SUMMARY.md", "# Summary\n\n[Up](../README.md)\n")
+        with self.assertRaises(docs_site.DocsError):
+            docs_site.stage(self.docs, self.site, self.out)
+
+
+class SourceCheckTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.docs = Path(self.tmp.name) / "docs"
+        self.stage = Path(self.tmp.name) / "stage"
+        write(self.docs, "a.md", "x")
+        write(self.docs, "unlisted.md", "x")
+
+    def test_link_to_a_staged_page_is_fine(self):
+        write(self.stage, "a.md", "<!-- diataxis: how-to -->\n[B](b.md#top)\n")
+        write(self.stage, "b.md", "<!-- diataxis: reference -->\n")
+        self.assertEqual(docs_site.source_problems(self.stage, self.docs), [])
+
+    def test_link_to_a_page_that_is_not_on_the_site_is_reported(self):
+        write(self.stage, "a.md", "<!-- diataxis: how-to -->\n[U](unlisted.md)\n")
+        problems = docs_site.source_problems(self.stage, self.docs)
+        self.assertEqual(len(problems), 1)
+        self.assertIn("unlisted.md", problems[0])
+        self.assertIn("not on the site", problems[0])
+
+    def test_link_to_a_missing_page_is_reported(self):
+        write(self.stage, "a.md", "<!-- diataxis: how-to -->\n[U](nope.md)\n")
+        self.assertIn("nope.md", docs_site.source_problems(self.stage, self.docs)[0])
+
+    def test_external_and_fragment_links_are_ignored(self):
+        write(self.stage, "a.md", "<!-- diataxis: how-to -->\n[E](https://example.org/x.md) [F](#here)\n")
+        self.assertEqual(docs_site.source_problems(self.stage, self.docs), [])
+
+    def test_links_inside_code_fences_are_ignored(self):
+        write(self.stage, "a.md", "<!-- diataxis: how-to -->\n```\n[X](nope.md)\n```\n")
+        self.assertEqual(docs_site.source_problems(self.stage, self.docs), [])
+
+    def test_page_without_a_diataxis_marker_is_reported(self):
+        write(self.stage, "a.md", "# A\n")
+        self.assertIn("diataxis", docs_site.source_problems(self.stage, self.docs)[0])
+
+    def test_marker_must_come_after_any_frontmatter_and_name_a_known_type(self):
+        write(self.stage, "a.md", "<!-- diataxis: guide -->\n")
+        self.assertIn("diataxis", docs_site.source_problems(self.stage, self.docs)[0])
+
+    def test_em_dash_and_emoji_are_reported_with_line_numbers(self):
+        write(self.stage, "a.md", "<!-- diataxis: how-to -->\nfine\nbad — dash\nbad \U0001F600 face\n")
+        problems = docs_site.source_problems(self.stage, self.docs)
+        self.assertEqual(len(problems), 2)
+        self.assertIn("a.md:3", problems[0])
+        self.assertIn("a.md:4", problems[1])
+
+    def test_summary_is_not_checked_for_a_marker(self):
+        write(self.stage, "SUMMARY.md", "# Summary\n\n[A](a.md)\n")
+        write(self.stage, "a.md", "<!-- diataxis: how-to -->\n")
+        self.assertEqual(docs_site.source_problems(self.stage, self.docs), [])
+
+
+class HtmlCheckTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.build = Path(self.tmp.name)
+        write(self.build, "CNAME", "knacksack.doyled-it.com\n")
+
+    def page(self, name, body, title="T"):
+        write(self.build, name, PAGE.format(title=title, body=body))
+
+    def test_a_good_site_has_no_problems(self):
+        self.page("index.html", '<h1 id="home">Home</h1><h2>Part</h2><a href="a.html#x">A</a>')
+        self.page("a.html", '<h1>A</h1><h2 id="x">X</h2><img src="i.png" alt="logo">')
+        self.assertEqual(docs_site.html_problems(self.build, "knacksack.doyled-it.com"), [])
+
+    def test_broken_internal_link_and_anchor_are_reported(self):
+        self.page("index.html", '<h1>Home</h1><a href="gone.html">G</a><a href="a.html#nope">N</a>')
+        self.page("a.html", "<h1>A</h1>")
+        text = "\n".join(docs_site.html_problems(self.build, "knacksack.doyled-it.com"))
+        self.assertIn("gone.html", text)
+        self.assertIn("#nope", text)
+
+    def test_missing_lang_title_h1_and_alt_are_reported(self):
+        write(self.build, "index.html", "<html><head></head><body><main><h2>x</h2><img src='a.png'></main></body></html>")
+        text = "\n".join(docs_site.html_problems(self.build, "knacksack.doyled-it.com"))
+        for needle in ("lang", "title", "h1", "alt"):
+            self.assertIn(needle, text)
+
+    def test_two_h1_in_the_main_content_are_reported(self):
+        self.page("index.html", "<h1>One</h1><h1>Two</h1>")
+        self.assertIn("h1", "\n".join(docs_site.html_problems(self.build, "knacksack.doyled-it.com")))
+
+    def test_skipped_heading_level_is_reported(self):
+        self.page("index.html", "<h1>One</h1><h3>Three</h3>")
+        self.assertIn("heading", "\n".join(docs_site.html_problems(self.build, "knacksack.doyled-it.com")))
+
+    def test_missing_skip_link_is_reported(self):
+        write(self.build, "index.html", '<html lang="en"><head><title>T</title></head><body><main id="main"><h1>H</h1></main></body></html>')
+        self.assertIn("skip", "\n".join(docs_site.html_problems(self.build, "knacksack.doyled-it.com")))
+
+    def test_cname_must_match(self):
+        self.page("index.html", "<h1>H</h1>")
+        write(self.build, "CNAME", "other.example.org\n")
+        self.assertIn("CNAME", "\n".join(docs_site.html_problems(self.build, "knacksack.doyled-it.com")))
+
+    def test_absolute_links_to_the_site_root_are_reported(self):
+        self.page("index.html", '<h1>H</h1><a href="/a.html">A</a>')
+        self.page("a.html", "<h1>A</h1>")
+        self.assertIn("relative", "\n".join(docs_site.html_problems(self.build, "knacksack.doyled-it.com")))
+
+
+class ContrastTests(unittest.TestCase):
+    def test_ratio_of_black_on_white_is_21(self):
+        self.assertAlmostEqual(docs_site.contrast_ratio("#000000", "#ffffff"), 21.0, places=2)
+
+    def test_short_hex_is_accepted(self):
+        self.assertAlmostEqual(docs_site.contrast_ratio("#fff", "#000"), 21.0, places=2)
+
+    def test_pairs_below_the_minimum_are_reported(self):
+        css = ".light { --fg: #777777; --bg: #ffffff; }\n.coal { --fg: #ffffff; --bg: #000000; }\n"
+        problems = docs_site.contrast_problems(css, [("--fg", "--bg", 4.5)], ["light", "coal"])
+        self.assertEqual(len(problems), 1)
+        self.assertIn(".light", problems[0])
+        self.assertIn("--fg", problems[0])
+
+    def test_missing_token_is_reported(self):
+        css = ".light { --bg: #ffffff; }\n"
+        problems = docs_site.contrast_problems(css, [("--fg", "--bg", 4.5)], ["light"])
+        self.assertIn("--fg", problems[0])
+
+    def test_token_may_reference_another_token(self):
+        css = ".light { --a: #000; --fg: var(--a); --bg: #fff; }\n"
+        self.assertEqual(docs_site.contrast_problems(css, [("--fg", "--bg", 4.5)], ["light"]), [])
+
+
+class DnsTests(unittest.TestCase):
+    def test_dns_record_text_names_the_cname_target(self):
+        text = docs_site.dns_record("knacksack.doyled-it.com", "doyled-it")
+        self.assertEqual(text, "knacksack.doyled-it.com. CNAME doyled-it.github.io.")
+
+
+if __name__ == "__main__":
+    unittest.main()
