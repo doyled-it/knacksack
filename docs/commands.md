@@ -1,0 +1,310 @@
+<!-- diataxis: reference -->
+
+# Commands
+
+Every command is available as `ks` and as `knacksack`. Commands that do not exist yet are on the [planned commands](planned.md) page.
+
+Run `ks <command> --help` for the options your installed version accepts. Use the [environment page](environment.md) for variables and exit codes.
+
+## Global options
+
+These options work on every command.
+
+| Option | Effect |
+| --- | --- |
+| `-g`, `--global` | Use the global manifest, lock and installation instead of the project's. |
+| `-q`, `--quiet` | Hide status messages. Warnings, notes and errors are still shown. |
+| `-v`, `--verbose` | Show more detail. Repeat the flag for more. |
+| `--json` | Print one JSON document on stdout and no status lines. A failure prints `{"status":"error","error":{...}}` on stdout and the readable message on stderr. |
+| `--locked` | Fail with exit code 4 if the command would change `ks.lock`. |
+| `--color <auto\|always\|never>` | Choose when to use colour. The default is `auto`. |
+| `-h`, `--help` | Print help. |
+| `-V`, `--version` | Print the version. |
+
+A project is the folder that holds `ks.toml`. `ks` looks in the current folder and its parents, and stops at the first Git repository root or at your home folder. The global scope keeps its files in the knacksack config folder ([`KNACKSACK_CONFIG_DIR`](environment.md) overrides it).
+
+Data goes to stdout and messages to stderr.
+
+## ks add
+
+Add packages to the manifest, resolve them, write the lock and install them for your agents.
+
+```sh
+ks add <spec>... [options]
+```
+
+Each `<spec>` is a package name, or `name@<requirement>` with a [SemVer](https://semver.org/) requirement. A bare name looks up the registry and records the selected `owner/name`. If the name is ambiguous, give a source.
+
+| Option | Effect |
+| --- | --- |
+| `--git <url>` | Read the package from this Git repository. |
+| `--subdir <directory>` | Read it from this folder inside the repository. |
+| `--marketplace <name>` | Read it from a marketplace declared in `ks.toml`, or the built-in one. |
+| `--registry <owner/name>` | Select an exact registry package. |
+| `--path <directory>` | Read it from a folder inside the project. The path is relative, uses `/`, and has no `..` parts. |
+| `--rev <commit>`, `--branch <branch>`, `--tag <tag>` | Pin a Git source. |
+| `--without <part>` | Leave a part of the package out. Repeat the option to leave out several. |
+| `--agent <agent>[,<agent>]` | Install for these agents only: `claude`, `codex`. |
+| `--trust` | Accept the hooks and MCP servers listed for confirmation, without a prompt. |
+| `--skip-registry-check` | Skip the online registry check and print one warning naming the unchecked packages. |
+
+Source and pin options need exactly one spec. Adding a name that is already in the manifest updates its entry and keeps the options you leave out. Repeated `--without` and `--agent` options add to the existing lists.
+
+If there is no `ks.toml`, `ks add` creates one in the current folder and reports the path. It never creates one in your home folder.
+
+`ks add` writes `ks.toml`, then `ks.lock`, then installs. If the install step fails, both files keep the new dependency. Run [`ks sync`](#ks-sync) to retry.
+
+## ks remove
+
+Remove direct dependencies, then lock and uninstall what nothing else needs.
+
+```sh
+ks remove <package>... [options]
+```
+
+| Option | Effect |
+| --- | --- |
+| `--agent <agent>[,<agent>]` | Limit this run to these agents. |
+| `--trust` | Accept the listed hooks and MCP servers of the packages that remain, without a prompt. |
+| `--skip-registry-check` | Skip the online registry check. |
+
+A name that is not a direct dependency is reported together with the packages that need it. A package that another dependency still needs stays installed. Removing the last dependency writes an empty lock and removes the installations knacksack made in that scope.
+
+If a package that stays cannot be fetched, the pruned manifest and lock are saved, the command exits 1, and `ks sync` finishes the job once the source is reachable.
+
+## ks sync
+
+Make the installed set match the lock.
+
+```sh
+ks sync [options]
+```
+
+| Option | Effect |
+| --- | --- |
+| `--agent <agent>[,<agent>]` | Limit this run to these agents. The lock keeps each package's requested targets. |
+| `--dry-run` | Resolve in memory and show the planned steps by agent and scope. It may use the network and changes nothing. |
+| `--trust` | Accept the listed hooks and MCP servers without a prompt. |
+| `--skip-registry-check` | Skip the online registry check and print one warning naming the unchecked packages. |
+
+`ks sync` resolves the manifest first if the lock is missing or out of date. With `--locked` it fails with exit code 4 instead of writing the lock, so it is the command to run in CI. When nothing has changed it prints `Audited <n> packages` and neither starts an agent nor opens a network connection.
+
+An agent counts as present when its program is on `PATH`, its config folder exists, or knacksack already installed something for it in this scope. Naming an agent that is not present with `--agent` is an error.
+
+Before installing hooks or MCP servers, `ks sync` asks once. See [add, update and remove packages](manage-packages.md#confirm-hooks-and-mcp-servers) for what the prompt shows.
+
+## ks lock
+
+Resolve the dependencies in `ks.toml` and write `ks.lock`.
+
+```sh
+ks lock [options]
+```
+
+| Option | Effect |
+| --- | --- |
+| `--skip-registry-check` | Skip the online registry check and print one warning naming the unchecked packages. |
+
+An existing lock that already satisfies the manifest is kept, and `ks lock` only replaces the file when the result changes. With `--locked` it reports a stale lock with exit code 4 and leaves the file alone. See [dependency resolution](resolution.md).
+
+## ks update
+
+Refresh package versions in the lock and install the result.
+
+```sh
+ks update [<package>] [options]
+```
+
+| Option | Effect |
+| --- | --- |
+| `--dry-run` | Show the changes and the confirmations they need, without writing files or starting agents. |
+| `--trust` | Accept the listed hooks and MCP servers without a prompt. |
+| `--agent <agent>[,<agent>]` | Limit this run to these agents. |
+| `--skip-registry-check` | Skip the online registry check. |
+
+With no name, every package that can move does. With a name, only that package's version changes. The command prints what changed: versions or short commits, packages added or removed, marketplace changes and changes to hooks or MCP servers. A hook or MCP server whose files changed needs a new confirmation even if its command did not.
+
+If resolution or a fetch fails, the existing lock stays in place.
+
+## ks outdated
+
+Show newer versions of your direct dependencies.
+
+```sh
+ks outdated
+```
+
+For each direct dependency the table shows the locked version, the newest version your requirement allows, the latest version, and the registry status. A package held back by another package shows `held by <package>`. A source that cannot be reached is reported on its row, the other rows are still checked and the command exits 0. `--json` returns the same rows. The command changes nothing.
+
+## ks tree
+
+Show the locked dependency tree, starting from the direct dependencies in `ks.toml`. A package that appears more than once is marked `(*)` after its first appearance. It works offline.
+
+```sh
+ks tree
+```
+
+## ks why
+
+Show every dependency chain that leads to a locked package. If two packages share a name, give the full source to pick one. It works offline.
+
+```sh
+ks why <package>
+```
+
+## ks list
+
+List the locked packages and the status for each agent that is present: `installed`, `missing`, `failed`, or `-` for an agent the package does not target. The status comes from what knacksack recorded, so `ks list` starts no agent and works offline. It prints `No packages` when there is no lock.
+
+```sh
+ks list
+```
+
+## ks search
+
+Search the registry by package name.
+
+```sh
+ks search <query>
+```
+
+The search reads the signed registry snapshot and fetches at most 20 matching package files. A `[hook]` or `[mcp]` mark in the result means the registry flagged hooks or MCP servers the package did not declare. The command needs a configured registry (see [the environment page](environment.md#registry-settings)). Without one it exits 1 with `no registry is configured`.
+
+## ks info
+
+Show verified details for a registry package.
+
+```sh
+ks info <package>
+```
+
+Give a short name or the full `owner/name`. The output shows the commit as seven characters and describes each hook or MCP server in plain words, with the powers its publisher declared. `-v` and `--json` add the full commit, numeric IDs, raw executable IDs and digests. It needs a configured registry, like `ks search`.
+
+## ks new
+
+Create a skill, plugin or marketplace folder.
+
+```sh
+ks new --skill <name>
+ks new --plugin <name>
+ks new --marketplace <name>
+```
+
+| Option | Effect |
+| --- | --- |
+| `--skill` | Create a skill. |
+| `--plugin` | Create a plugin with a starter skill. |
+| `--marketplace` | Create a marketplace. |
+| `--standalone` | Create a separate skill package even when run inside a plugin or marketplace. |
+
+Leave the name out to scaffold in the current folder, which must be empty. The command refuses to overwrite files. See [author a skill, plugin or marketplace](authoring.md).
+
+## ks check
+
+Validate the skill, plugin or marketplace in the current folder.
+
+```sh
+ks check [options]
+```
+
+| Option | Effect |
+| --- | --- |
+| `--remote` | Also contact each Git repository a marketplace lists, to check that the tags it names exist. Each probe stops after 30 seconds. |
+
+Errors give exit code 1. Warnings alone give exit code 0. See [author a skill, plugin or marketplace](authoring.md#check-your-work) for what is checked.
+
+## ks version
+
+Bump or set the package version.
+
+```sh
+ks version <major|minor|patch|version> [options]
+```
+
+| Option | Effect |
+| --- | --- |
+| `--plugin <name>` | In a marketplace, select one of its listed plugins. |
+| `--dry-run` | Show the change without writing files. |
+
+An exact version must be greater than the current one. See [authoring](authoring.md#set-the-package-version).
+
+## ks release
+
+Tag the committed version and create the hosted release.
+
+```sh
+ks release [options]
+```
+
+| Option | Effect |
+| --- | --- |
+| `--plugin <name>` | In a marketplace, select one of its listed plugins. |
+| `--notes <text>` | Set the release notes. |
+| `--host <github\|gitlab>` | Choose the hosting service when the remote's host name does not say. |
+| `--no-push` | Create only the local annotated tag. |
+| `--dry-run` | Check the prerequisites and print the commands that would run. |
+
+See [authoring](authoring.md#release-the-committed-version).
+
+## ks publish
+
+Register a tagged package with the registry.
+
+```sh
+ks publish [options]
+```
+
+| Option | Effect |
+| --- | --- |
+| `--tag <tag>` | Use this existing local tag for the package version. |
+| `--dry-run` | Print the request and contact nothing. With `--json` the request is printed as JSON. |
+
+The request is built from the local tag and the package's GitHub origin. Before the command asks for or sends a token it fetches and verifies the registry's keys against the roots you pinned. It needs a configured registry.
+
+## ks yank
+
+Mark a published version as yanked. New resolutions skip it, and a project that already locked it can still install it, with a warning. A yank that is marked as malware blocks installation instead.
+
+```sh
+ks yank <package> <version> [--reason <text>]
+```
+
+| Option | Effect |
+| --- | --- |
+| `--reason <text>` | Say why the version is being yanked. |
+
+## ks unyank
+
+Restore a version after an ordinary yank.
+
+```sh
+ks unyank <package> <version>
+```
+
+## ks marketplace build
+
+Write a marketplace's catalogs from its `ks.toml`.
+
+```sh
+ks marketplace build [options]
+```
+
+| Option | Effect |
+| --- | --- |
+| `--check` | Compare the generated files with what the build would write, without writing. Use it in CI. |
+
+See [authoring](authoring.md#build-the-marketplace-catalogs).
+
+## ks self update
+
+Update knacksack itself.
+
+```sh
+ks self update [options]
+```
+
+| Option | Effect |
+| --- | --- |
+| `--check` | Report whether an update is available, without downloading or installing. |
+
+Installs made with Cargo or Homebrew report the upgrade command of that package manager instead of replacing the binary.
