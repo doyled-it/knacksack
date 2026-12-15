@@ -267,6 +267,10 @@ fn light_and_full_match_ownership_and_a_cleaned_cache_stays_offline() {
         stamp: &stamp,
         fetch: &FetchOptions::default(),
     };
+    let history = state.join("version-warnings/claude.json");
+    fs::create_dir_all(history.parent().unwrap()).unwrap();
+    let oversized = vec![b'x'; 32 * 1024];
+    fs::write(&history, &oversized).unwrap();
     let report = engine
         .sync(
             &Request::default(),
@@ -280,7 +284,8 @@ fn light_and_full_match_ownership_and_a_cleaned_cache_stays_offline() {
     assert_eq!(report.lock, lock);
     assert!(report.failed.is_empty());
     assert!(runner.calls().is_empty());
-    assert!(!state.join("version-warnings").exists());
+    assert!(report.warnings.is_empty());
+    assert_eq!(fs::read(history).unwrap(), oversized);
     assert!(!cache.exists());
 }
 
@@ -1504,7 +1509,7 @@ fn add_prompts_once_and_publishes_selected_exclusions_before_applying() {
 
 #[test]
 fn adoption_batch_decline_preserves_scope_and_trust() {
-    check_dependency_edit_trust(super::trust::Answer::Declined);
+    check_dependency_edit_trust(super::trust::Answer::Declined, false);
 }
 
 #[test]
@@ -1512,14 +1517,22 @@ fn adoption_batch_refuses_skipping_a_hook_or_mcp() {
     use super::trust::{Answer, PartKey};
 
     for selector in ["hook:session_start", "mcp:fixture"] {
-        check_dependency_edit_trust(Answer::Skip(vec![PartKey {
-            package: "demo".into(),
-            selector: selector.into(),
-        }]));
+        check_dependency_edit_trust(
+            Answer::Skip(vec![PartKey {
+                package: "demo".into(),
+                selector: selector.into(),
+            }]),
+            false,
+        );
     }
 }
 
-fn check_dependency_edit_trust(answer: super::trust::Answer) {
+#[test]
+fn adoption_decline_points_to_sync_for_an_unrelated_dependency() {
+    check_dependency_edit_trust(super::trust::Answer::Declined, true);
+}
+
+fn check_dependency_edit_trust(answer: super::trust::Answer, unrelated: bool) {
     use super::{
         edit::{AddSpec, Operation},
         trust::{Answer, Needed, PartKey, Prompter},
@@ -1582,6 +1595,13 @@ fn check_dependency_edit_trust(answer: super::trust::Answer) {
         &env.state_dir,
     );
     let text = "# keep this comment\n[dependencies]\n";
+    let text = if unrelated {
+        fs::create_dir(scope.join("plain")).unwrap();
+        fs::write(scope.join("plain/SKILL.md"), "---\nname: demo\n---\n").unwrap();
+        "[dependencies]\nother = { path = 'plugin' }\n"
+    } else {
+        text
+    };
     let lock = Lock::new(Vec::new());
     let bytes = lock.write().unwrap();
     fs::write(&session.paths.manifest, text).unwrap();
@@ -1624,7 +1644,7 @@ fn check_dependency_edit_trust(answer: super::trust::Answer) {
                 name: "demo".into(),
                 marketplace: None,
                 dependency: manifest::DependencySpec {
-                    path: Some("plugin".into()),
+                    path: Some(if unrelated { "plain" } else { "plugin" }.into()),
                     ..Default::default()
                 },
             }]),
@@ -1649,6 +1669,13 @@ fn check_dependency_edit_trust(answer: super::trust::Answer) {
     assert_eq!(
         error.headline,
         "adoption requires approval for all executable parts"
+    );
+    assert_eq!(
+        error
+            .help
+            .iter()
+            .any(|line| line == "run `ks sync` first to review or skip the unrelated parts"),
+        unrelated
     );
     assert_eq!(prompt.1.get(), 1);
     assert_eq!(tracked.map(|path| fs::read(path).unwrap()), before);

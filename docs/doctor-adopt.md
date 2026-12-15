@@ -21,10 +21,10 @@ each agent with ks-owned packages in the selected scope, it also runs the
 agent's verification checks. Codex verification starts its app-server to read
 skills, hooks, and MCP status. Codex does not start MCP servers from
 project-scope plugins, so project verification skips their MCP status.
-Verification has a 60-second budget. For each present agent, doctor reports
-the installed version, the exact tested versions, and whether the installed
-version is covered. Coverage includes newer stable patches on a tested major
-and minor version.
+Verification has a 60-second budget. One note lists each detected agent's
+installed version and exact tested versions. The note marks versions outside
+coverage. Coverage includes newer stable patches on a tested major and minor
+version. If detection fails, doctor reports the command failure.
 
 | Option | Effect |
 | --- | --- |
@@ -44,8 +44,8 @@ An absent agent is a problem when a locked package explicitly targets it.
 
 Without `--fix`, doctor leaves ks and agent state unchanged. With `--fix`, it
 prints each action before it runs unless `--quiet` is set. After a managed
-repair, it reports the number of installations repaired for each agent and
-checks again for remaining problems. Doctor names a missing generated plugin
+repair, it reports whether it rebuilt each agent's managed installation from
+the lock and checks again for remaining problems. Doctor names a missing generated plugin
 folder by plugin and shows other missing generated files relative to the state
 directory. Use `-v` to see the underlying filesystem error. Repair uses cached
 trees and can fetch missing trees when online.
@@ -115,6 +115,8 @@ from removed native copies.
 Adopt requires approval for every hook or MCP server in its trust prompt.
 Declining leaves the native copy and the project files intact. Per-part
 skipping is unavailable during adoption because it changes the managed copy.
+If the prompt includes an unrelated dependency already in `ks.toml`, run
+`ks sync` first to review or skip its parts.
 
 Adopt publishes `ks.toml`, writes `ks.lock`, then syncs. It checks the managed
 copy before removing the native copy. Codex verification checks the installed

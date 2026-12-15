@@ -306,29 +306,20 @@ fn repair(
             notices(globals, &report.warnings, &[]);
         }
         for agent in agents {
-            let count = result.as_ref().map_or(0, |report| {
-                report
-                    .agents
-                    .iter()
-                    .filter(|entry| entry.agent == *agent)
-                    .flat_map(|entry| &entry.outcomes)
-                    .filter(|outcome| {
-                        outcome.result.is_ok()
-                            && report
-                                .lock
-                                .packages
-                                .iter()
-                                .any(|locked| locked.name == outcome.package)
-                    })
-                    .count()
+            let rebuilt = result.as_ref().is_ok_and(|report| {
+                report.agents.iter().any(|entry| {
+                    entry.agent == *agent
+                        && !entry.outcomes.is_empty()
+                        && entry.outcomes.iter().all(|outcome| outcome.result.is_ok())
+                })
             });
-            let noun = if count == 1 {
-                "installation"
+            let action = if rebuilt {
+                "Rebuilt"
             } else {
-                "installations"
+                "Could not rebuild"
             };
             render::repair(&format!(
-                "Repaired {count} managed {noun} for {}",
+                "{action} the managed installation for {} from the lock",
                 agent.display_name()
             ));
         }

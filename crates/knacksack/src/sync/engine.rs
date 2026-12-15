@@ -721,16 +721,33 @@ impl Engine<'_> {
                             } else {
                                 ""
                             };
-                            report.blocked = Some(
-                                Diagnostic::new(
+                            let mut diagnostic = Diagnostic::new(
                                     "adoption requires approval for all executable parts",
                                     ExitCode::Failure,
                                 )
                                 .cause("adoption keeps the native plugin's hooks and MCP servers")
                                 .help(format!(
                                     "run `ks adopt{scope}` to review the parts or `ks adopt{scope} --trust` to approve them"
-                                )),
-                            );
+                                ));
+                            let mut adopted = direct.clone();
+                            adopted.dependencies.retain(|name, _| {
+                                reviewed.iter().any(|package| package.name == *name)
+                                    || matches!(&request.operation, Operation::AddMany(specs)
+                                        if specs.iter().any(|spec| spec.name == *name))
+                            });
+                            let related = lockgen::prune(&adopted, &prospective);
+                            if report.needed.iter().any(|part| {
+                                direct.dependencies.contains_key(&part.package)
+                                    && !related
+                                        .packages
+                                        .iter()
+                                        .any(|package| package.name == part.package)
+                            }) {
+                                diagnostic = diagnostic.help(format!(
+                                    "run `ks sync{scope}` first to review or skip the unrelated parts"
+                                ));
+                            }
+                            report.blocked = Some(diagnostic);
                             return Ok(report);
                         }
                         Answer::Skip(keys)

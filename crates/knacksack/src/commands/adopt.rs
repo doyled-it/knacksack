@@ -90,7 +90,7 @@ fn execute(
     }
     render::preview(
         globals,
-        &plan,
+        &mut plan,
         options.dry_run,
         options.remove_project_scope,
     );

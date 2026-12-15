@@ -109,8 +109,7 @@ esac
 
     const CLAUDE_COVERED: &str = concat!(
         "Machine-wide checks\n",
-        "note: Claude Code version 2.1.347 is covered\n",
-        "  cause: tested versions: 2.1.345, 2.1.347\n",
+        "note: agent versions: Claude Code 2.1.347 (tested 2.1.345, 2.1.347)\n",
     );
 
     #[test]
@@ -199,13 +198,15 @@ esac
         let output = String::from_utf8_lossy(&result.get_output().stderr);
         assert_eq!(
             output
-                .matches("Claude Code version 9.0.0 is not covered")
+                .matches("Claude Code 9.0.0 (tested 2.1.345, 2.1.347, not covered)")
                 .count(),
             1,
             "{output}"
         );
         assert!(
-            output.contains("Machine-wide checks\nnote: Claude Code version 9.0.0 is not covered"),
+            output.contains(
+                "note: agent versions: Claude Code 9.0.0 (tested 2.1.345, 2.1.347, not covered)"
+            ),
             "{output}"
         );
     }
@@ -277,7 +278,7 @@ esac
         let root = dir.path();
         fs::write(root.join("ks.toml"), "[dependencies]\n").unwrap();
         agent(root, "claude", &CLAUDE.replace("2.1.347", "2.1.348"));
-        agent(root, "codex", &CODEX.replace("0.170.0", "0.171.0"));
+        agent(root, "codex", CODEX);
         command(root)
             .arg("doctor")
             .assert()
@@ -285,11 +286,57 @@ esac
             .stdout("No problems found\n")
             .stderr(concat!(
                 "Machine-wide checks\n",
-                "note: Claude Code version 2.1.348 is covered\n",
-                "  cause: tested versions: 2.1.345, 2.1.347\n",
-                "note: Codex version 0.171.0 is not covered\n",
-                "  cause: tested versions: 0.170.0\n",
+                "note: agent versions: Claude Code 2.1.348 (tested 2.1.345, 2.1.347), Codex 0.170.0 (tested 0.170.0)\n",
             ));
+        agent(root, "codex", &CODEX.replace("0.170.0", "0.171.0"));
+        command(root)
+            .env("COLUMNS", "100")
+            .arg("doctor")
+            .assert()
+            .success()
+            .stdout("No problems found\n")
+            .stderr(concat!(
+                "Machine-wide checks\n",
+                "note: agent versions: Claude Code 2.1.348 (tested 2.1.345, 2.1.347), Codex 0.171.0 (tested 0.170.0, not covered)\n",
+            ));
+    }
+
+    #[test]
+    fn doctor_reports_failed_detection_once_and_uses_trimmed_unparsed_version_text() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        fs::write(root.join("ks.toml"), "[dependencies]\n").unwrap();
+        agent(
+            root,
+            "claude",
+            &CLAUDE.replace("2.1.347", "  unreleased build  "),
+        );
+        agent(root, "codex", CODEX);
+        fs::write(
+            root.join("bin/codex"),
+            CODEX.replace(r#"printf 'codex-cli 0.170.0\n'"#, "exit 2"),
+        )
+        .unwrap();
+        let result = command(root).args(["doctor", "--json"]).assert().success();
+        let report: serde_json::Value =
+            serde_json::from_slice(&result.get_output().stdout).unwrap();
+        let findings = report["findings"].as_array().unwrap();
+        assert_eq!(
+            findings
+                .iter()
+                .filter(|f| f["id"] == "agent_version_unchecked")
+                .count(),
+            1
+        );
+        let note = findings
+            .iter()
+            .find(|f| f["id"] == "agent_versions")
+            .unwrap();
+        assert_eq!(
+            note["headline"],
+            "agent versions: Claude Code unreleased build (tested 2.1.345, 2.1.347, not covered)"
+        );
+        assert_eq!(note["causes"], serde_json::json!([]));
     }
 
     #[test]
@@ -743,7 +790,14 @@ esac
     fn repair_rebuilds_generated_files_and_then_has_nothing_to_fix() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
-        let generated = install(root);
+        agent(root, "claude", CLAUDE);
+        fs::create_dir(root.join("other-skill")).unwrap();
+        fs::write(root.join("other-skill/SKILL.md"), "---\nname: other\n---\n").unwrap();
+        let generated = install_claude(
+            root,
+            "demo = { path = 'skill' }\nother = { path = 'other-skill' }",
+        );
+        assert!(generated.with_file_name("other").is_dir());
         fs::remove_dir_all(&generated).unwrap();
         command(root)
             .arg("doctor")
@@ -755,7 +809,7 @@ esac
             .assert()
             .success()
             .stderr(contains(
-                "Repaired 1 managed installation for Claude Code\n",
+                "Rebuilt the managed installation for Claude Code from the lock\n",
             ));
         assert!(
             generated

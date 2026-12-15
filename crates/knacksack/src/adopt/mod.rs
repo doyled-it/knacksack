@@ -69,6 +69,8 @@ pub(crate) struct Skipped {
     pub row: Option<(Agent, NativeScope)>,
     #[serde(skip)]
     pub problem: bool,
+    #[serde(skip)]
+    pub previewed: bool,
 }
 
 impl Skipped {
@@ -79,6 +81,7 @@ impl Skipped {
             help: None,
             row: None,
             problem: true,
+            previewed: false,
         }
     }
 

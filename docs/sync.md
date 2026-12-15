@@ -113,7 +113,7 @@ installations alone. `--json` returns the same rows as structured data.
 ## No-op sync and the stamp
 
 A successful full sync stores `synced.json` under
-`<state>/commands/<scope-key>/`. Schema 3 records the scope key, the knacksack
+`<state>/commands/<scope-key>/`. Schema 4 records the scope key, the knacksack
 version, SHA-256 hashes of both scope files, the local package directories to
 rehash, each locked tree's package layout, and the packages skipped for each
 agent.
@@ -123,14 +123,15 @@ When the stamp matches and the agents' owned installations are current,
 connection. The audit uses the recorded package layouts and skips. Removing
 cached trees leaves installed plugins available and preserves this fast path.
 A changed input file, changed path package, or unusable stamp causes a full
-check. Schema 3 rejects older stamps independently of the knacksack version.
+check. Schema 4 rejects older stamps independently of the knacksack version.
 A successful full check replaces the old stamp. The audit skips agent version
 checks and reads no version warning history.
 
 A full sync checks installed agent versions. Coverage includes the exact
 versions tested by ks and newer stable patches on the same major and minor
-version. When an agent reports a new major or minor version, ks warns once for
-that agent and version series and lists the exact tested versions. The history
+version. For a version outside coverage, ks warns once per agent and version
+series and lists the exact tested versions. This also covers a prerelease of
+a newer patch. The history
 lives in the [state directory](environment.md#folders) and is shared across
 scopes. An unreadable history does not suppress warnings. A version older than
 all tested versions warns on every full sync.

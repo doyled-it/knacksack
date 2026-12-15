@@ -18,21 +18,33 @@ use crate::{
 
 use super::{diagnostic::Diagnostic, sanitize, sync, theme::Theme};
 
-pub(crate) fn preview(globals: &Globals, plan: &Plan, dry_run: bool, remove_project_scope: bool) {
+pub(crate) fn preview(
+    globals: &Globals,
+    plan: &mut Plan,
+    dry_run: bool,
+    remove_project_scope: bool,
+) {
     if (globals.json || globals.quiet) && !dry_run {
         return;
     }
-    if globals.json {
-        let _ = write_preview(&mut io::stderr().lock(), plan, remove_project_scope);
+    let rendered = if globals.json {
+        write_preview(&mut io::stderr().lock(), plan, remove_project_scope)
     } else {
-        let _ = write_preview(&mut io::stdout().lock(), plan, remove_project_scope);
+        write_preview(&mut io::stdout().lock(), plan, remove_project_scope)
+    };
+    if let Ok(shown) = rendered {
+        for index in shown {
+            plan.skipped[index].previewed = true;
+        }
     }
 }
 
-fn write_preview(out: &mut impl Write, plan: &Plan, remove_project_scope: bool) -> io::Result<()> {
-    if plan.preview_rows.is_empty() {
-        return Ok(());
-    }
+fn write_preview(
+    out: &mut impl Write,
+    plan: &Plan,
+    remove_project_scope: bool,
+) -> io::Result<BTreeSet<usize>> {
+    let mut shown = BTreeSet::new();
     let mut blocks = Vec::<PreviewGroup>::new();
     for row in &plan.preview_rows {
         let package = plan.packages.iter().find(|package| {
@@ -41,7 +53,7 @@ fn write_preview(out: &mut impl Write, plan: &Plan, remove_project_scope: bool) 
                 .iter()
                 .any(|candidate| candidate.agent == row.agent && candidate.native == row.native)
         });
-        let skip = plan.skipped.iter().find(|skip| {
+        let skip = plan.skipped.iter().enumerate().find(|(_, skip)| {
             skip.plugin == row.native.key
                 && skip
                     .row
@@ -63,12 +75,13 @@ fn write_preview(out: &mut impl Write, plan: &Plan, remove_project_scope: bool) 
                         .unwrap_or("unknown")
                         .to_owned()
                 }),
-            blocker: skip.map(|skip| {
+            blocker: skip.map(|(index, skip)| {
                 if crate::adopt::marketplace_unreachable(&skip.reason) {
                     "cannot reach the marketplace"
                 } else if skip.reason.contains(['\r', '\n']) {
                     "cannot resolve the plugin"
                 } else {
+                    shown.insert(index);
                     &skip.reason
                 }
             }),
@@ -181,7 +194,7 @@ fn write_preview(out: &mut impl Write, plan: &Plan, remove_project_scope: bool) 
             writeln!(out, "{line}")?;
         }
     }
-    Ok(())
+    Ok(shown)
 }
 
 struct PreviewGroup<'a> {
@@ -445,10 +458,15 @@ fn write_outcome(
     for skip in &report.skipped {
         let (problem, causes, helps) = by_plugin.entry(&skip.plugin).or_default();
         *problem |= skip.problem;
-        causes.insert(&skip.reason);
+        if !skip.previewed {
+            causes.insert(&skip.reason);
+        }
         helps.extend(skip.help.as_ref());
     }
     for (plugin, (problem, causes, helps)) in by_plugin {
+        if !problem && causes.is_empty() && helps.is_empty() {
+            continue;
+        }
         let mut error = Diagnostic::warning(plugin);
         for cause in causes {
             error = error.cause(cause);

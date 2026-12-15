@@ -372,7 +372,8 @@ esac
             .stdout(contains(
                 "not adopted: the marketplace alias points to different sources",
             ))
-            .stderr(contains("alias points to different sources"));
+            .stderr(contains("warning: demo@native\n"))
+            .stderr(contains("alias points to different sources").not());
         assert!(!root.join("ks.lock").exists());
     }
 
@@ -791,7 +792,9 @@ esac
         );
         assert!(out.contains("Claude Code and Codex"));
         assert_eq!(
-            err.matches("the marketplace address contains credentials")
+            [out.as_ref(), err.as_ref()]
+                .join("\n")
+                .matches("the marketplace address contains credentials")
                 .count(),
             1,
             "{err}"
@@ -821,13 +824,15 @@ esac
             .stdout(contains(
                 "not adopted: the marketplace is a local directory or file",
             ))
-            .stderr(contains("note: demo@native"))
-            .stderr(contains("the marketplace is a local directory or file"));
+            .stderr("");
         command(&root)
             .args(["adopt", "--dry-run", "demo"])
             .assert()
             .code(1)
-            .stderr(contains("warning: demo@native"));
+            .stdout(contains(
+                "not adopted: the marketplace is a local directory or file",
+            ))
+            .stderr("warning: demo@native\n");
         assert!(!root.join("ks.toml").exists());
     }
 
