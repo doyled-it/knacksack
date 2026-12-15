@@ -909,7 +909,7 @@
       "title": "Publish the docs site",
       "detail": "Getting started, commands, manifest and lock reference, authoring guide, migration from the agents' own commands",
       "epic": "release",
-      "status": "in_progress",
+      "status": "done",
       "depends_on": [
         "sync-commands",
         "author-kit"
@@ -924,21 +924,31 @@
         },
         {
           "gate": "R",
-          "passed": false
+          "passed": true,
+          "evidence": "https://github.com/doyled-it/knacksack/pull/71"
         },
         {
           "gate": "S",
-          "passed": false
+          "passed": true,
+          "evidence": "https://github.com/doyled-it/knacksack/pull/71"
         },
         {
           "gate": "M",
-          "passed": false
+          "passed": true,
+          "evidence": "https://github.com/doyled-it/knacksack/pull/71"
         }
       ],
       "iteration": "Iteration 6",
       "estimate_days": 8,
       "ref": "doyled-it/knacksack#25",
-      "url": "https://github.com/doyled-it/knacksack/issues/25"
+      "url": "https://github.com/doyled-it/knacksack/issues/25",
+      "merge_requests": [
+        {
+          "ref": "doyled-it/knacksack#71",
+          "url": "https://github.com/doyled-it/knacksack/pull/71",
+          "state": "merged"
+        }
+      ]
     },
     {
       "id": "dogfood",
@@ -1165,6 +1175,12 @@
       "author": "root",
       "title": "Michael approved the doctor, powers and docs designs",
       "text": "D passed for #16 adopt-doctor, #17 powers and #25 docs-site; all three are building. Each needs R, its quality or screen gate, and M. The docs site will live at knacksack.doyled-it.com once Michael gives the go to deploy."
+    },
+    {
+      "date": "2026-12-15",
+      "author": "root",
+      "title": "Docs site built; deploy waits for Michael",
+      "text": "PR 71 added the mdBook docs site, built in CI as an artifact, with a browser check that fails on sideways scroll. Root failed the first screen gate on tables (hidden columns, clipped text on phones) and passed the fix at phone, tablet and desktop, light and dark. Publishing to knacksack.doyled-it.com waits for Michael's go; the Planned page is updated when #16 and #17 land."
     }
   ],
   "agreed_by": "Michael Doyle",
