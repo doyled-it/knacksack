@@ -52,7 +52,7 @@ pub(super) fn settings_issue(path: &Path, agent: Agent) -> Option<Diagnostic> {
 }
 
 fn invalid_settings(path: &Path, agent: Agent, error: impl std::fmt::Display) -> Diagnostic {
-    Diagnostic::warning(format!("cannot read {} settings", agent.display_name()))
+    Diagnostic::problem(format!("cannot read {} settings", agent.display_name()))
         .cause(format!("`{}` {error}", path.display()))
         .help(format!("correct `{}` and run `ks doctor`", path.display()))
 }
@@ -201,18 +201,20 @@ pub(super) fn collect(
                 .map(|owner| (scope, owner))
         })
         .collect();
-    let occupied: BTreeSet<_> = native
-        .plugins
-        .iter()
-        .map(|plugin| plugin.marketplace.as_str())
-        .chain(
-            owned
-                .iter()
-                .filter(|(_, owner)| !owner.packages.is_empty() || owner.pending.is_some())
-                .map(|(_, owner)| owner.marketplace.as_str()),
-        )
-        .collect();
-    stale_marketplaces(adapter, env, &occupied, doctor.verbose, findings);
+    if doctor.verbose {
+        let occupied: BTreeSet<_> = native
+            .plugins
+            .iter()
+            .map(|plugin| plugin.marketplace.as_str())
+            .chain(
+                owned
+                    .iter()
+                    .filter(|(_, owner)| !owner.packages.is_empty() || owner.pending.is_some())
+                    .map(|(_, owner)| owner.marketplace.as_str()),
+            )
+            .collect();
+        stale_marketplaces(adapter, env, &occupied, findings);
+    }
     for (scope, owner) in &owned {
         if scope.root().is_some() && selected_scope != Some(scope) {
             continue;
@@ -220,9 +222,11 @@ pub(super) fn collect(
         for package in &owner.packages {
             for native in native.plugins.iter().filter(|native| {
                 native.name == package.name
-                    && (scope.root().is_none()
-                        || native.scope == NativeScope::User
-                        || native.project.as_deref() == scope.root())
+                    && (native.scope == NativeScope::User
+                        || native
+                            .project
+                            .as_deref()
+                            .is_some_and(|path| Some(path) == scope.root().or(selected_project)))
             }) {
                 native_duplicate(doctor, adapter, scope, package, native, findings);
             }
@@ -286,7 +290,6 @@ fn stale_marketplaces(
     adapter: &dyn Adapter,
     env: &AgentEnv,
     occupied: &BTreeSet<&str>,
-    verbose: bool,
     findings: &mut Vec<Finding>,
 ) {
     let agent = adapter.agent();
@@ -320,25 +323,19 @@ fn stale_marketplaces(
             "marketplaces"
         }
     ));
-    if verbose {
-        diagnostic.causes.extend(stale.iter().cloned());
-        diagnostic.help.extend(
-            stale
-                .iter()
-                .filter(|name| !name.starts_with('-'))
-                .map(|name| {
-                    format!(
-                        "`{} plugin marketplace remove {}`",
-                        agent.as_str(),
-                        shell_arg(name)
-                    )
-                }),
-        );
-    } else {
-        diagnostic
-            .help
-            .push("`ks doctor -v` to see the marketplaces and removal commands".into());
-    }
+    diagnostic.causes.extend(stale.iter().cloned());
+    diagnostic.help.extend(
+        stale
+            .iter()
+            .filter(|name| !name.starts_with('-'))
+            .map(|name| {
+                format!(
+                    "`{} plugin marketplace remove {}`",
+                    agent.as_str(),
+                    shell_arg(name)
+                )
+            }),
+    );
     findings.push(Finding::new(
         "stale_marketplaces",
         Severity::Note,
@@ -357,20 +354,30 @@ fn native_duplicate(
     findings: &mut Vec<Finding>,
 ) {
     let root = scope.root().or(doctor.global_root);
+    // A marketplace address alone describes a catalog, not the plugin it lists.
     let different = match adapter.native_source(doctor.env, native) {
-        Ok(NativeSource::Git { url, subdir, .. }) => SourceId::parse_git(&url, subdir.as_deref())
-            .is_ok_and(|native| package.source != native),
+        Ok(NativeSource::Git {
+            url,
+            subdir: Some(subdir),
+            ..
+        }) => SourceId::parse_git(&url, Some(&subdir)).is_ok_and(|native| package.source != native),
         Ok(NativeSource::Local { path }) => root
             .zip(package.source.as_str().strip_prefix("path+"))
             .and_then(|(root, relative)| root.join(relative).canonicalize().ok())
-            .zip(path.canonicalize().ok())
+            .zip(
+                native
+                    .read_from_folder
+                    .clone()
+                    .or_else(|| native.subdir.as_ref().map(|relative| path.join(relative)))
+                    .and_then(|source| source.canonicalize().ok()),
+            )
             .is_some_and(|(left, right)| left != right),
         _ => false,
     };
     let description = if different {
         "a different plugin with the same name"
     } else {
-        "a native copy of a ks-managed plugin"
+        "the same name is installed outside ks and in ks"
     };
     let fix = if different {
         ks(scope, "remove", &format!(" {}", package.name))
@@ -380,21 +387,25 @@ fn native_duplicate(
         } else {
             ""
         };
-        let mut command = format!("`ks adopt{global} {}`", shell_arg(&native.key));
+        let mut command = format!("`ks adopt{global} --dry-run`");
         if let Some(project) = &native.project {
             command.push_str(&format!(" from `{}`", project.display()));
         }
-        command
+        format!(
+            "{command} or {}",
+            ks(scope, "remove", &format!(" {}", package.name))
+        )
     };
     findings.push(Finding::new(
         "duplicate_plugin",
         Severity::Warning,
         Some(adapter.agent()),
         Some(scope),
-        Diagnostic::warning(format!(
-            "{} has {description}",
-            adapter.agent().display_name()
-        ))
+        Diagnostic::warning(if different {
+            format!("{} has {description}", adapter.agent().display_name())
+        } else {
+            format!("in {}, {description}", adapter.agent().display_name())
+        })
         .cause(format!("{} and {}", native.key, package.plugin_key))
         .help(fix),
     ));

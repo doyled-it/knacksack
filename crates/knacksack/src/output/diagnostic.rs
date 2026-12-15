@@ -28,6 +28,10 @@ impl Diagnostic {
         Self::new(headline, ExitCode::Success)
     }
 
+    pub(crate) fn problem(headline: impl Into<String>) -> Self {
+        Self::new(headline, ExitCode::Failure)
+    }
+
     pub fn cause(mut self, cause: impl Into<String>) -> Self {
         self.causes.push(cause.into());
         self

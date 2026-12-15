@@ -13,7 +13,8 @@ It reports differences found by the agents, duplicate plugin names, plugins
 installed outside ks, unused marketplaces, and state for missing projects.
 It checks the selected lock for yanked versions and malware takedowns.
 
-Doctor starts agent processes to list installed plugins and marketplaces. For
+Doctor starts agent processes to list installed plugins and to read marketplace
+details for duplicate checks and verbose output. For
 each agent with ks-owned packages in the selected scope, it also runs the
 agent's verification checks. Codex verification starts its app-server to read
 skills, hooks, and MCP status. Codex does not start MCP servers from
@@ -31,15 +32,21 @@ Verification has a 60-second budget.
 | `--json` | Write one object with `status` and `findings` to standard output. |
 
 The registry check uses the verified registry index and has a 20-second overall
-deadline. It stops on the first transport failure and reports the reason.
+deadline. It stops when a registry request fails and reports the reason.
+An absent agent is a problem when a locked package explicitly targets it.
 
 Without `--fix`, doctor leaves ks and agent state unchanged. With `--fix`, it
-prints each action before it runs and checks managed installations again after
-repair. Repair uses cached trees and can fetch missing trees when online.
+prints each action before it runs unless `--quiet` is set. Doctor checks managed
+installations again after repair. Repair uses cached trees and can fetch
+missing trees when online.
 If repair requires trust approval, doctor gives the sync command that can ask
 for it. Doctor preserves user enablement choices and previous marketplace
 generations during repair. It leaves native installations and unowned settings
 for the user to manage.
+
+Stale-project cleanup removes the project's ks-owned settings before discarding
+its ownership record. If cleanup fails, doctor keeps the record and reports the
+settings that still need review.
 
 | Exit code | Meaning |
 | --- | --- |

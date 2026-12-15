@@ -66,6 +66,7 @@ impl Adapter for ClaudeAdapter {
         let mut plan = Plan {
             steps: Vec::new(),
             warnings: detection.version_warning(AGENT).into_iter().collect(),
+            ..Plan::default()
         };
         let identity = OwnerIdentity::new(AGENT, scope);
         if owned.as_ref().map_or(desired.packages.is_empty(), |owner| {
@@ -124,7 +125,7 @@ impl Adapter for ClaudeAdapter {
         env: &AgentEnv,
         scope: &ScopeId,
         desired: &Desired,
-        _plan: &Plan,
+        plan: &Plan,
     ) -> Result<Applied, AdapterError> {
         desired.check_local_approvals(&env.state_dir)?;
         if !desired.packages.is_empty() && scope.is_orphan() {
@@ -137,6 +138,7 @@ impl Adapter for ClaudeAdapter {
         let _user = lock_user_settings(env)?;
         let dir = state::scope_dir(&env.state_dir, AGENT, scope);
         let scope_lock = ScopeLock::acquire(&dir, LOCK_TIMEOUT)?;
+        plan.check_stale_cleanup(scope)?;
         let owned = self.owned(env, scope)?;
         if owned.is_none() {
             marketplace::remove_stray_stages(&dir)?;
@@ -146,7 +148,10 @@ impl Adapter for ClaudeAdapter {
             finish_scope_removal(&dir)?;
             return Ok(Applied::default());
         }
-        if !desired.repair && current(env, scope, desired, &owned) == Current::Yes {
+        if !desired.repair
+            && !plan.stale_cleanup
+            && current(env, scope, desired, &owned) == Current::Yes
+        {
             return Ok(Applied::default());
         }
 
@@ -248,6 +253,7 @@ impl Adapter for ClaudeAdapter {
         } else {
             AdapterWarning::NeedsRestart
         }];
+        plan.check_stale_cleanup(scope)?;
         for edit in edits {
             edit.write()?;
             warnings.extend(edit.overrides.into_iter().map(|plugin| {

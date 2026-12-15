@@ -23,7 +23,7 @@ use crate::{
 use super::{lock::ProcessRegistry, scope, sync::ADAPTERS};
 
 pub(super) fn run(globals: &Globals, fix: bool, offline: bool, yes: bool) -> ExitCode {
-    match execute(globals, fix, offline, yes) {
+    match execute(globals, Options { fix, offline, yes }) {
         Ok(result) => render::print(
             globals,
             &result.scoped,
@@ -37,6 +37,12 @@ pub(super) fn run(globals: &Globals, fix: bool, offline: bool, yes: bool) -> Exi
             false,
         ),
     }
+}
+
+struct Options {
+    fix: bool,
+    offline: bool,
+    yes: bool,
 }
 
 struct ResultSet {
@@ -74,12 +80,7 @@ impl Inputs {
     }
 }
 
-fn execute(
-    globals: &Globals,
-    fix: bool,
-    offline: bool,
-    yes: bool,
-) -> Result<ResultSet, Diagnostic> {
+fn execute(globals: &Globals, options: Options) -> Result<ResultSet, Diagnostic> {
     let env = AgentEnv::from_process_with_real_runner()?;
     let cache = cache_dir(&StoreEnv::from_process())?;
     let store = Store::open(&cache)?;
@@ -113,6 +114,25 @@ fn execute(
             scope::scope_id(globals, &paths).map(|id| Session::new(paths, id, &env.state_dir))
         })
         .transpose()?;
+    check(
+        globals,
+        options,
+        &cache,
+        &doctor,
+        session,
+        registry_findings,
+    )
+}
+
+fn check(
+    globals: &Globals,
+    Options { fix, offline, yes }: Options,
+    cache: &Path,
+    doctor: &Doctor<'_>,
+    session: Option<Session>,
+    registry: impl FnOnce(&Selected<'_>, bool, bool) -> Vec<Finding>,
+) -> Result<ResultSet, Diagnostic> {
+    let env = doctor.env;
     let mut input_failure = None;
     let mut inputs = session
         .as_ref()
@@ -137,14 +157,16 @@ fn execute(
         && let Some(session) = &session
         && !scoped.repair.is_empty()
     {
-        render::repair(&format!(
-            "Repairing managed installations in {}",
-            session.scope.root().map_or_else(
-                || "global scope".into(),
-                |root| format!("`{}`", root.display())
-            )
-        ));
-        let failures = repair(globals, &env, &cache, session, &scoped.repair, offline);
+        if !globals.quiet {
+            render::repair(&format!(
+                "Repairing managed installations in {}",
+                session.scope.root().map_or_else(
+                    || "global scope".into(),
+                    |root| format!("`{}`", root.display())
+                )
+            ));
+        }
+        let failures = repair(globals, env, cache, session, &scoped.repair, offline);
         inputs = Inputs::read(session)?;
         selected = Some(inputs.selected(session));
         scoped = doctor.scoped(
@@ -156,8 +178,16 @@ fn execute(
     let mut cleanup_failures = Vec::new();
     if fix {
         for stale in doctor.stale_projects() {
-            if render::confirm_removal(yes, stale.project())
-                && let Err(error) = stale.remove(&env.state_dir)
+            if render::confirm_removal(yes, globals.quiet, stale.project())
+                && let Err(error) = stale.remove(
+                    env,
+                    doctor
+                        .adapters
+                        .iter()
+                        .copied()
+                        .find(|adapter| adapter.agent() == stale.agent)
+                        .expect("stale scopes come from these adapters"),
+                )
             {
                 cleanup_failures.push(Finding::failure(
                     "stale_cleanup_failed",
@@ -168,49 +198,9 @@ fn execute(
         }
     }
     if let Some(selected) = &selected {
-        let deadline = Instant::now() + Duration::from_secs(20);
-        let has_registry = selected
-            .lock
-            .iter()
-            .flat_map(|lock| &lock.packages)
-            .any(|package| {
-                package
-                    .via
-                    .as_deref()
-                    .is_some_and(|via| via.starts_with("registry:"))
-            });
-        if has_registry {
-            if offline {
-                scoped.findings.extend(check_registry(
-                    selected,
-                    &NoRegistry,
-                    true,
-                    doctor.verbose,
-                    deadline,
-                ));
-            } else {
-                // Trust state and transfer caches written by registry verification stay in this directory.
-                match tempfile::tempdir() {
-                    Ok(scratch) => {
-                        let registry = ProcessRegistry::doctor(scratch.path(), deadline);
-                        scoped.findings.extend(check_registry(
-                            selected,
-                            &registry,
-                            false,
-                            doctor.verbose,
-                            deadline,
-                        ));
-                    }
-                    Err(error) => scoped.findings.push(Finding::warning(
-                        "registry_unchecked",
-                        Some(&selected.session.scope),
-                        Diagnostic::warning("cannot prepare a read-only registry check")
-                            .cause(error.to_string())
-                            .help("`ks doctor --offline`"),
-                    )),
-                }
-            }
-        }
+        scoped
+            .findings
+            .extend(registry(selected, offline, doctor.verbose));
     }
     let mut machine = doctor.machine(selected.as_ref()).findings;
     machine.extend(cleanup_failures);
@@ -221,6 +211,42 @@ fn execute(
     })
 }
 
+fn registry_findings(selected: &Selected<'_>, offline: bool, verbose: bool) -> Vec<Finding> {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    if offline {
+        return check_registry(selected, &NoRegistry, true, verbose, deadline);
+    }
+    if !selected
+        .lock
+        .iter()
+        .flat_map(|lock| &lock.packages)
+        .any(|package| {
+            package
+                .via
+                .as_deref()
+                .is_some_and(|via| via.starts_with("registry:"))
+        })
+    {
+        return Vec::new();
+    }
+    // Trust state and transfer caches written by registry verification stay in this directory.
+    match tempfile::tempdir() {
+        Ok(scratch) => check_registry(
+            selected,
+            &ProcessRegistry::doctor(scratch.path(), deadline),
+            false,
+            verbose,
+            deadline,
+        ),
+        Err(error) => vec![Finding::warning(
+            "registry_unchecked",
+            Some(&selected.session.scope),
+            Diagnostic::warning("cannot prepare a read-only registry check")
+                .cause(error.to_string())
+                .help("`ks doctor --offline`"),
+        )],
+    }
+}
 fn repair(
     globals: &Globals,
     env: &AgentEnv,
@@ -277,7 +303,7 @@ fn repair(
     );
     let errors = match result {
         Ok(report) => {
-            if !globals.json {
+            if !globals.json && !globals.quiet {
                 notices(globals, &report.warnings, &[]);
             }
             report.blocked.into_iter().chain(report.failed).collect()
@@ -293,4 +319,150 @@ fn repair(
             Finding::failure("repair_failed", Some(&session.scope), error)
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{cell::Cell, collections::BTreeMap, fs, sync::Arc};
+
+    use crate::{
+        agents::{ScopeId, env::FakeRunner},
+        lock::LockedPackage,
+        output::colour::ColorChoice,
+        registry::{PackageFile, PackageKey, YankKind},
+        resolve::registry::{RegistryProvider, RegistryProviderError},
+        scope::ScopePaths,
+    };
+
+    use super::*;
+
+    struct FixtureRegistry {
+        files: BTreeMap<PackageKey, PackageFile>,
+        reads: Cell<usize>,
+    }
+
+    impl RegistryProvider for FixtureRegistry {
+        fn package(&self, key: &PackageKey) -> Result<Option<PackageFile>, RegistryProviderError> {
+            self.reads.set(self.reads.get() + 1);
+            Ok(self.files.get(key).cloned())
+        }
+    }
+
+    #[test]
+    fn doctor_reports_registry_findings_for_the_selected_lock() {
+        let scratch = tempfile::tempdir().unwrap();
+        let root = scratch.path();
+        let env = AgentEnv::new(
+            root.join("home"),
+            root.join("state"),
+            Arc::new(FakeRunner::with_handler(|_| panic!("no agent should run"))),
+        );
+        let cache = root.join("cache");
+        let store = Store::open(&cache).unwrap();
+        let doctor = Doctor {
+            env: &env,
+            adapters: &[],
+            store: &store,
+            global_lock: None,
+            global_root: Some(root),
+            verbose: false,
+        };
+        let manifest = root.join("ks.toml");
+        let lock = root.join("ks.lock");
+        fs::write(&manifest, "[dependencies]\n").unwrap();
+        let fixture = include_str!("../../tests/fixtures/registry/good.jsonl");
+        let mut files = BTreeMap::new();
+        let packages = [("yanked", "1.0.0"), ("flagged", "1.1.0")].map(|(name, version)| {
+            let version = version.parse().unwrap();
+            let key: PackageKey = format!("team/{name}").parse().unwrap();
+            let text = fixture.replace("\"name\":\"alpha\"", &format!("\"name\":\"{name}\""));
+            let mut file = PackageFile::parse(&key, &text).unwrap();
+            file.versions
+                .get_mut(&"1.0.0".parse().unwrap())
+                .unwrap()
+                .yank = Some(YankKind::Yank);
+            let record = &file.version(&version).unwrap().record;
+            let package = LockedPackage {
+                name: name.into(),
+                version: Some(version),
+                source: record.source.clone(),
+                via: Some(format!("registry:{key}")),
+                commit: Some(record.commit.clone()),
+                checksum: record.checksum.clone(),
+                agents: Vec::new(),
+                dependencies: Vec::new(),
+                without: Vec::new(),
+                approvals: Vec::new(),
+                agent_trust: Default::default(),
+            };
+            files.insert(key, file);
+            package
+        });
+        fs::write(&lock, Lock::new(packages.into()).write().unwrap()).unwrap();
+        let registry = FixtureRegistry {
+            files,
+            reads: Cell::new(0),
+        };
+        let globals = Globals {
+            global: true,
+            quiet: false,
+            json: true,
+            verbose: 0,
+            locked: false,
+            color: ColorChoice::Never,
+        };
+        let run = |offline| {
+            let session = Session::new(
+                ScopePaths {
+                    manifest: manifest.clone(),
+                    lock: lock.clone(),
+                },
+                ScopeId::global(),
+                &env.state_dir,
+            );
+            let findings = check(
+                &globals,
+                Options {
+                    fix: false,
+                    offline,
+                    yes: false,
+                },
+                &cache,
+                &doctor,
+                Some(session),
+                |selected, offline, verbose| {
+                    check_registry(
+                        selected,
+                        &registry,
+                        offline,
+                        verbose,
+                        Instant::now() + Duration::from_secs(20),
+                    )
+                },
+            )
+            .unwrap();
+            render::json_document(&findings.scoped, &findings.machine)
+        };
+        let offline = run(true);
+        assert_eq!(offline["status"], "ok");
+        assert_eq!(
+            offline["findings"][0]["headline"],
+            "not checked for yanks: flagged, yanked"
+        );
+        assert_eq!(registry.reads.get(), 0);
+        let online = run(false);
+        assert_eq!(online["status"], "problems");
+        let findings = online["findings"].as_array().unwrap();
+        assert!(
+            findings
+                .iter()
+                .any(|finding| finding["id"] == "yanked" && finding["severity"] == "warning")
+        );
+        assert!(
+            findings
+                .iter()
+                .any(|finding| finding["id"] == "malware" && finding["severity"] == "problem")
+        );
+        assert_eq!(registry.reads.get(), 2);
+    }
 }

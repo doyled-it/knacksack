@@ -18,14 +18,9 @@ pub(crate) fn print(
     machine: &[Finding],
     outside_project: bool,
 ) -> ExitCode {
-    let problems = scoped
-        .iter()
-        .chain(machine)
-        .any(|finding| finding.severity == Severity::Problem);
+    let problems = has_problems(scoped, machine);
     if globals.json {
-        let findings: Vec<_> = scoped.iter().chain(machine).collect();
-        let document =
-            json!({"status": if problems { "problems" } else { "ok" }, "findings": findings});
+        let document = json_document(scoped, machine);
         let _ = writeln!(io::stdout().lock(), "{document}");
     } else {
         let (theme, colour) = Theme::stderr_with_stream_colour(globals);
@@ -40,13 +35,19 @@ pub(crate) fn print(
         for finding in scoped.iter().filter(visible) {
             let _ = render(&mut stderr, &theme, finding);
         }
-        let mut machine = machine.iter().filter(visible).peekable();
-        if machine.peek().is_some() {
+        let mut visible_machine = machine.iter().filter(visible).peekable();
+        if visible_machine.peek().is_some() {
             let _ = writeln!(stderr, "Machine-wide checks");
-            for finding in machine {
+            for finding in visible_machine {
                 let _ = render(&mut stderr, &theme, finding);
             }
-        } else if scoped.is_empty() && !globals.quiet {
+        }
+        if !globals.quiet
+            && scoped
+                .iter()
+                .chain(machine)
+                .all(|finding| finding.severity == Severity::Note)
+        {
             let _ = writeln!(io::stdout().lock(), "No problems found");
         }
     }
@@ -57,6 +58,17 @@ pub(crate) fn print(
     }
 }
 
+fn has_problems(scoped: &[Finding], machine: &[Finding]) -> bool {
+    scoped
+        .iter()
+        .chain(machine)
+        .any(|finding| finding.severity == Severity::Problem)
+}
+
+pub(crate) fn json_document(scoped: &[Finding], machine: &[Finding]) -> serde_json::Value {
+    let findings: Vec<_> = scoped.iter().chain(machine).collect();
+    json!({"status": if has_problems(scoped, machine) { "problems" } else { "ok" }, "findings": findings})
+}
 fn render(out: &mut impl Write, theme: &Theme, finding: &Finding) -> io::Result<()> {
     let diagnostic = sanitize::diagnostic(&finding.diagnostic());
     if finding.severity == Severity::Note {
@@ -70,11 +82,13 @@ pub(crate) fn repair(message: &str) {
     let _ = writeln!(io::stderr().lock(), "{}", sanitize::text(message));
 }
 
-pub(crate) fn confirm_removal(yes: bool, project: &std::path::Path) -> bool {
-    repair(&format!(
-        "Remove stale ks state for `{}`",
-        project.display()
-    ));
+pub(crate) fn confirm_removal(yes: bool, quiet: bool, project: &std::path::Path) -> bool {
+    if !quiet || !yes && io::stdin().is_terminal() && io::stderr().is_terminal() {
+        repair(&format!(
+            "Remove stale ks state for `{}`",
+            project.display()
+        ));
+    }
     if yes {
         return true;
     }
@@ -100,7 +114,7 @@ mod tests {
         let finding = Finding::failure(
             "missing",
             None,
-            Diagnostic::warning("Claude Code does not match what ks installed")
+            Diagnostic::problem("Claude Code does not match what ks installed")
                 .cause("the demo plugin is missing")
                 .help("`ks doctor --fix`"),
         );

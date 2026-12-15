@@ -890,6 +890,12 @@ fn doctor_codex_mcp_notice_clears_after_the_same_global_add() {
     assert!(
         findings()
             .iter()
+            .all(|finding| finding["id"] != "codex_project_mcp")
+    );
+    scripted_agents(root);
+    assert!(
+        findings()
+            .iter()
             .any(|finding| finding["id"] == "codex_project_mcp")
     );
     git.command()
@@ -903,6 +909,7 @@ fn doctor_codex_mcp_notice_clears_after_the_same_global_add() {
             "https://example.test/team/server",
             "--rev",
             &commit,
+            "--trust",
         ])
         .assert()
         .success();

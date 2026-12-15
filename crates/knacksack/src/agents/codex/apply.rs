@@ -139,7 +139,8 @@ pub(super) fn apply(
     desired: &Desired,
     plan: &Plan,
 ) -> Result<Applied, AdapterError> {
-    if (!desired.repair || desired.packages.is_empty())
+    if !plan.stale_cleanup
+        && (!desired.repair || desired.packages.is_empty())
         && CodexAdapter.installation_current(
             env,
             scope,
@@ -161,6 +162,7 @@ pub(super) fn apply(
     let state = state::scope_dir(&env.state_dir, Agent::Codex, scope);
     let _scope_lock = ScopeLock::acquire(&state, TIMEOUT)?;
     let _settings_lock = lock_user_settings(env)?;
+    plan.check_stale_cleanup(scope)?;
     let marker = state::owner_path(&env.state_dir, Agent::Codex, scope);
     let mut owner = CodexAdapter
         .owned(env, scope)?
@@ -242,6 +244,7 @@ pub(super) fn apply(
         }
     }
     if !desired.repair
+        && !plan.stale_cleanup
         && CodexAdapter.installation_current(
             env,
             scope,
@@ -396,7 +399,11 @@ pub(super) fn apply(
         .iter()
         .filter(|key| !wanted.contains(key.as_str()))
     {
-        Settings::read(user_file.clone())?.check_table(&["plugins", key], &ownership)?;
+        let settings = Settings::read(user_file.clone())?;
+        settings.check_table(&["plugins", key], &ownership)?;
+        if plan.stale_cleanup && settings.get(&["plugins", key]).is_none() {
+            continue;
+        }
         cli::run(env, &cli::spec(env, ["plugin", "remove", key, "--json"]))?;
         applied.needs_restart = true;
         let name = key.split_once('@').map_or(key.as_str(), |(name, _)| name);
@@ -416,7 +423,12 @@ pub(super) fn apply(
     let desired_source = (!packages.is_empty())
         .then(|| path_str(&selected_root))
         .transpose()?;
-    if old_source != desired_source {
+    if old_source != desired_source
+        || plan.stale_cleanup
+            && settings
+                .get(&["marketplaces", &owner.marketplace])
+                .is_some()
+    {
         applied.needs_restart = true;
         if settings
             .get(&["marketplaces", &owner.marketplace])
@@ -531,6 +543,7 @@ pub(super) fn apply(
         }
         record(&mut applied, &package.name, result);
     }
+    plan.check_stale_cleanup(scope)?;
     if let Some(mut project) = project_file.map(Settings::read_project).transpose()? {
         for key in &keys {
             project.check_table(&["plugins", key], &ownership)?;
@@ -588,6 +601,16 @@ pub(super) fn apply(
         });
     }
     if packages.is_empty() && failures.is_empty() {
+        if plan.stale_cleanup
+            && let Some(entry) = ownership
+                .iter()
+                .find(|entry| user.get(&entry.path).is_some() && entry.file == user.file)
+        {
+            return Err(AdapterError::OwnedValueChanged {
+                file: user.file.clone(),
+                entry: entry.path.join("."),
+            });
+        }
         collect_generations(&state, owner.generation, generation, true)?;
         fs::remove_file(&marker).map_err(|error| AdapterError::io(&marker, error))?;
         return Ok(applied);

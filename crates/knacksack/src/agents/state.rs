@@ -110,6 +110,12 @@ pub fn owner_path(state: &Path, agent: Agent, scope: &ScopeId) -> PathBuf {
     scope_dir(state, agent, scope).join("owner.json")
 }
 
+/// Whether a recorded project is absent and its parent directory is accessible.
+pub(crate) fn missing_project_with_parent(project: &Path) -> bool {
+    project.parent().is_some_and(Path::is_dir)
+        && fs::symlink_metadata(project).is_err_and(|error| error.kind() == io::ErrorKind::NotFound)
+}
+
 /// Enumerate scope directories in key order, including missing projects.
 ///
 /// A directory without a matching readable marker is returned as a project

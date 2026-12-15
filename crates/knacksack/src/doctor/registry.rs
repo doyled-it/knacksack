@@ -71,7 +71,7 @@ pub(crate) fn check_registry(
             RegistryStatus::Malware => (
                 "malware",
                 Severity::Problem,
-                Diagnostic::warning(format!(
+                Diagnostic::problem(format!(
                     "the locked version of {} was taken down for malware",
                     package.name
                 ))
@@ -94,20 +94,14 @@ pub(crate) fn check_registry(
                 }
                 break;
             }
-            RegistryStatus::Unavailable(Cause::LookupFailed(error)) => {
-                let stop = matches!(
-                    error,
-                    RegistryProviderError::Unreachable(_) | RegistryProviderError::Configuration(_)
-                );
-                (
-                    "registry_unchecked",
-                    Severity::Warning,
-                    Diagnostic::warning("could not check the registry for yanked versions")
-                        .cause(error.to_string())
-                        .help(ks(scope, "doctor", " -v")),
-                    stop,
-                )
-            }
+            RegistryStatus::Unavailable(Cause::LookupFailed(error)) => (
+                "registry_unchecked",
+                Severity::Warning,
+                Diagnostic::warning("could not check the registry for yanked versions")
+                    .cause(error.to_string())
+                    .help(ks(scope, "doctor", " -v")),
+                true,
+            ),
             RegistryStatus::Unavailable(Cause::InvalidLocator(cause) | Cause::NotFound(cause)) => (
                 "registry_unchecked",
                 Severity::Warning,
@@ -230,6 +224,49 @@ mod tests {
         assert_eq!(findings.len(), 1);
         assert_eq!(findings[0].id, "registry_unchecked");
         assert_eq!(findings[0].causes, ["fixture transport failed"]);
+    }
+
+    #[test]
+    fn registry_stops_at_the_first_unavailable_error() {
+        struct Unavailable(Cell<usize>);
+        impl RegistryProvider for Unavailable {
+            fn package(
+                &self,
+                _: &PackageKey,
+            ) -> Result<Option<PackageFile>, RegistryProviderError> {
+                self.0.set(self.0.get() + 1);
+                Err(RegistryProviderError::Unavailable(
+                    "fixture index unavailable".into(),
+                ))
+            }
+        }
+        let root = tempfile::tempdir().unwrap();
+        let session = session(root.path());
+        let (package, _) = package_and_record();
+        let lock = Lock::new(
+            (0..200)
+                .map(|i| LockedPackage {
+                    name: format!("pkg-{i}"),
+                    via: Some(format!("registry:team/pkg-{i}")),
+                    ..package.clone()
+                })
+                .collect(),
+        );
+        let selected = Selected {
+            session: &session,
+            lock: Some(&lock),
+            stamp: None,
+        };
+        let registry = Unavailable(Cell::new(0));
+        let findings = check_registry(
+            &selected,
+            &registry,
+            false,
+            false,
+            Instant::now() + Duration::from_secs(20),
+        );
+        assert_eq!(registry.0.get(), 1);
+        assert_eq!(findings.len(), 1);
     }
 
     #[test]

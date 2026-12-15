@@ -546,9 +546,21 @@ pub struct Plan {
     pub steps: Vec<Step>,
     /// Warnings discovered during planning.
     pub warnings: Vec<AdapterWarning>,
+    /// Recheck that the project is absent and its parent exists before removing owned settings.
+    pub stale_cleanup: bool,
 }
 
 impl Plan {
+    /// Check the cleanup condition under the same locks used to edit settings.
+    pub(crate) fn check_stale_cleanup(&self, scope: &ScopeId) -> Result<(), AdapterError> {
+        if self.stale_cleanup && !scope.root().is_some_and(state::missing_project_with_parent) {
+            return Err(AdapterError::Conflict {
+                message: "the recorded project or its parent changed".into(),
+            });
+        }
+        Ok(())
+    }
+
     /// Whether the plan describes no changes against the marker. Check
     /// `Adapter::current` before skipping apply because drift repair can still be needed.
     pub fn is_empty(&self) -> bool {

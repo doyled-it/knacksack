@@ -25,7 +25,9 @@ impl CommandRunner for VerifyRunner {
     fn run(&self, spec: &CommandSpec) -> Result<CommandOutput, RunError> {
         let remaining = self.deadline.saturating_duration_since(Instant::now());
         if remaining.is_zero() {
-            return Err(RunError::TimedOut { secs: 60 });
+            return Err(RunError::TimedOut {
+                secs: remaining.as_secs(),
+            });
         }
         let mut spec = spec.clone();
         spec.timeout = spec.timeout.min(remaining);
@@ -38,6 +40,7 @@ pub(super) fn agent(
     adapter: &dyn Adapter,
     selected: &Selected<'_>,
     budget: &mut Duration,
+    verbose: bool,
     result: &mut Scoped,
 ) {
     let scope = &selected.session.scope;
@@ -48,17 +51,30 @@ pub(super) fn agent(
             .iter()
             .any(|package| desired::targets(package, agent))
     });
-    if !present && relevant {
+    let explicitly_targeted = selected.lock.is_some_and(|lock| {
+        lock.packages
+            .iter()
+            .any(|package| package.agents.contains(&agent))
+    });
+    if !present && explicitly_targeted {
         result.findings.push(Finding::new(
             "missing_agent",
             Severity::Problem,
             Some(agent),
             Some(scope),
-            Diagnostic::warning(format!("{} was not found", agent.display_name())).help(format!(
+            Diagnostic::problem(format!("{} was not found", agent.display_name())).help(format!(
                 "install {} and run {}",
                 agent.display_name(),
                 ks(scope, "sync", "")
             )),
+        ));
+    } else if !present && relevant && verbose {
+        result.findings.push(Finding::new(
+            "missing_agent",
+            Severity::Note,
+            Some(agent),
+            Some(scope),
+            Diagnostic::warning(format!("agents not found: {}", agent.as_str())),
         ));
     }
     let owned = match adapter.owned(env, scope) {
@@ -84,7 +100,7 @@ pub(super) fn agent(
                 if settings_valid && !inspection.drift.is_empty() {
                     inspected_drift = inspection.drift;
                     let can_repair = repairable(selected, &owned);
-                    let mut diagnostic = Diagnostic::warning(format!(
+                    let mut diagnostic = Diagnostic::problem(format!(
                         "{} managed files or settings have changed",
                         agent.display_name()
                     ));
@@ -228,16 +244,18 @@ fn verification(
         CouldNotCheck => "could_not_check",
         Other => "verify_other",
     };
-    let mut diagnostic = Diagnostic::warning(format!(
-        "{} does not match what ks installed",
-        agent.display_name()
-    ))
-    .cause(issue.detail);
     let severity = if issue.kind == Disabled {
         Severity::Warning
     } else {
         Severity::Problem
     };
+    let headline = format!("{} does not match what ks installed", agent.display_name());
+    let mut diagnostic = if severity == Severity::Problem {
+        Diagnostic::problem(headline)
+    } else {
+        Diagnostic::warning(headline)
+    }
+    .cause(issue.detail);
     match issue.kind {
         Drift | Missing | PartMissing | VersionMismatch => {
             if issue.kind == PartMissing {
@@ -312,6 +330,9 @@ pub(super) fn skipped(selected: &Selected<'_>, findings: &mut Vec<Finding>) {
 }
 
 pub(super) fn codex_gap(doctor: &Doctor<'_>, selected: &Selected<'_>, findings: &mut Vec<Finding>) {
+    if !doctor.env.has_executable(Agent::Codex.as_str()) {
+        return;
+    }
     let scope = &selected.session.scope;
     let Some(project) = scope.root() else { return };
     let Some(lock) = selected.lock else { return };
@@ -426,7 +447,7 @@ mod tests {
             inner,
             deadline: Instant::now(),
         };
-        assert_eq!(runner.run(&spec), Err(RunError::TimedOut { secs: 60 }));
+        assert_eq!(runner.run(&spec), Err(RunError::TimedOut { secs: 0 }));
         let seen = seen.lock().unwrap();
         assert_eq!(seen.len(), 1);
         assert!(seen[0] <= Duration::from_secs(1));

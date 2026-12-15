@@ -1,4 +1,4 @@
-//! Collect findings for doctor without rendering or changing installations.
+//! Collect doctor findings and clean up owned state for stale projects.
 
 mod inventory;
 mod registry;
@@ -10,7 +10,6 @@ use std::{path::Path, time::Duration};
 use serde::Serialize;
 
 use crate::{
-    ExitCode,
     agents::{Adapter, Agent, AgentEnv, ScopeId},
     lock::Lock,
     output::diagnostic::Diagnostic,
@@ -85,16 +84,14 @@ impl Finding {
 
     /// Convert to the shared renderer's diagnostic.
     pub(crate) fn diagnostic(&self) -> Diagnostic {
-        Diagnostic {
-            headline: self.headline.clone(),
-            causes: self.causes.clone(),
-            help: self.fix.clone(),
-            code: if self.severity == Severity::Problem {
-                ExitCode::Failure
-            } else {
-                ExitCode::Success
-            },
-        }
+        let mut diagnostic = if self.severity == Severity::Problem {
+            Diagnostic::problem(&self.headline)
+        } else {
+            Diagnostic::warning(&self.headline)
+        };
+        diagnostic.causes.clone_from(&self.causes);
+        diagnostic.help.clone_from(&self.fix);
+        diagnostic
     }
 }
 
@@ -142,7 +139,14 @@ impl Doctor<'_> {
     pub(crate) fn scoped(&self, selected: &Selected<'_>, verify_budget: &mut Duration) -> Scoped {
         let mut result = Scoped::default();
         for adapter in self.adapters {
-            scoped::agent(self.env, *adapter, selected, verify_budget, &mut result);
+            scoped::agent(
+                self.env,
+                *adapter,
+                selected,
+                verify_budget,
+                self.verbose,
+                &mut result,
+            );
         }
         scoped::skipped(selected, &mut result.findings);
         scoped::codex_gap(self, selected, &mut result.findings);

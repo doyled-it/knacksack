@@ -1,11 +1,11 @@
-use std::{fs, io, path::Path, time::Duration};
+use std::{collections::BTreeSet, fs, io, path::Path};
 
 use crate::{
     ExitCode,
     agents::{
-        Agent, OwnerIdentity, ScopeId,
+        Adapter, Agent, AgentEnv, Desired, OwnerIdentity, Plan, ScopeId,
         marker::Owner,
-        state::{ScopeLock, owner_path, scope_dir},
+        state::{missing_project_with_parent, owner_path, scope_dir},
     },
     output::diagnostic::Diagnostic,
     scope::ScopePaths,
@@ -29,7 +29,8 @@ impl StaleProject {
     }
 
     /// Remove generated state only while the project is absent and its parent is available.
-    pub(crate) fn remove(&self, state: &Path) -> Result<(), Diagnostic> {
+    pub(crate) fn remove(&self, env: &AgentEnv, adapter: &dyn Adapter) -> Result<(), Diagnostic> {
+        let state = &env.state_dir;
         let dir = scope_dir(state, self.agent, &self.scope);
         let marker = owner_path(state, self.agent, &self.scope);
         let failure = |cause: String| {
@@ -52,29 +53,52 @@ impl StaleProject {
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
             Err(error) => return Err(failure(error.to_string())),
         }
-        let _scope = ScopeLock::acquire(&dir, Duration::from_secs(10))?;
-        let owner = Owner::read(&marker, &OwnerIdentity::new(self.agent, &self.scope))?;
-        if owner.is_none() {
+        let Some(owner) = Owner::read(&marker, &OwnerIdentity::new(self.agent, &self.scope))?
+        else {
             return Ok(());
-        }
-        if owner.and_then(|owner| owner.project_root).as_deref() != Some(self.project())
-            || !can_remove(self.project())
+        };
+        if owner.project_root.as_deref() != Some(self.project())
+            || !missing_project_with_parent(self.project())
         {
             return Err(failure("the recorded project or its parent changed".into()));
         }
-        let remove_generated = || -> io::Result<()> {
-            for entry in fs::read_dir(&dir)? {
-                let entry = entry?;
-                let file = entry.file_name();
-                let generation = file
-                    .to_str()
-                    .and_then(|name| name.strip_prefix("marketplace-"));
-                if generation.is_some_and(|suffix| {
-                    suffix.trim_end_matches(".staging").parse::<u64>().is_ok()
-                }) && entry.file_type()?.is_dir()
-                {
-                    fs::remove_dir_all(entry.path())?;
-                }
+        adapter.apply(
+            env,
+            &self.scope,
+            &Desired::new(Vec::new())?,
+            &Plan {
+                stale_cleanup: true,
+                ..Plan::default()
+            },
+        ).map_err(|error| {
+            let mut diagnostic = Diagnostic::from(error);
+            let remaining: BTreeSet<_> = owner.external.iter()
+                .chain(owner.pending.iter().flat_map(|pending| &pending.external))
+                .filter(|entry| entry.path.len() >= 2 && entry.file.is_file())
+                .map(|entry| format!("`{}` in `{}`", entry.path.join("."), entry.file.display()))
+                .collect();
+            if !remaining.is_empty() {
+                diagnostic.causes.extend(remaining);
+                diagnostic.help.clear();
+                diagnostic.help.push("review the recorded keys, remove any remaining owned entries by hand, then run `ks doctor --fix`".into());
+            }
+            diagnostic
+        })?;
+        if !missing(&marker) {
+            return Err(failure(
+                "the agent still owns settings for this project".into(),
+            ));
+        }
+        let finish = || -> io::Result<()> {
+            remove_file(&dir.join("scope.lock"))?;
+            match fs::remove_dir(&dir) {
+                Ok(()) => (),
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        io::ErrorKind::NotFound | io::ErrorKind::DirectoryNotEmpty
+                    ) => {}
+                Err(error) => return Err(error),
             }
             let last_owner = [Agent::Claude, Agent::Codex]
                 .into_iter()
@@ -82,25 +106,24 @@ impl StaleProject {
                 .all(|agent| missing(&owner_path(state, agent, &self.scope)));
             if last_owner {
                 for path in [session.stamp_path(), session.grant_evidence_path()] {
-                    match fs::remove_file(path) {
-                        Ok(()) => (),
-                        Err(error) if error.kind() == io::ErrorKind::NotFound => (),
-                        Err(error) => return Err(error),
-                    }
+                    remove_file(&path)?;
                 }
             }
-            fs::remove_file(&marker)
+            Ok(())
         };
-        remove_generated().map_err(|error| failure(error.to_string()))
+        finish().map_err(|error| failure(error.to_string()))
+    }
+}
+
+fn remove_file(path: &Path) -> io::Result<()> {
+    match fs::remove_file(path) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        result => result,
     }
 }
 
 fn missing(project: &Path) -> bool {
     fs::symlink_metadata(project).is_err_and(|error| error.kind() == io::ErrorKind::NotFound)
-}
-
-fn can_remove(project: &Path) -> bool {
-    project.parent().is_some_and(Path::is_dir) && missing(project)
 }
 
 pub(super) fn collect(doctor: &Doctor<'_>, result: &mut Machine) {
@@ -129,7 +152,7 @@ pub(super) fn collect(doctor: &Doctor<'_>, result: &mut Machine) {
                 continue;
             }
             let path = project.display().to_string();
-            if can_remove(project) {
+            if missing_project_with_parent(project) {
                 removable.push(path);
                 result.stale.push(StaleProject { agent, scope });
             } else {
