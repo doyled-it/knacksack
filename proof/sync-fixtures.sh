@@ -26,8 +26,11 @@ J
 { "name": "$name", "version": "$version", "description": "Fixture plugin with a hook and an MCP server", "skills": "./skills/" }
 J
       printf -- '---\nname: %s\ndescription: Fixture skill for the sync transcript.\n---\nSay hello.\n' "$name" > "$work/skills/$name/SKILL.md"
+      # 1.0.0 runs the script bare; later versions add a flag, so an update changes the hook.
+      flag=""
+      [ "$version" = "1.0.0" ] || flag=" --quiet"
       cat > "$work/hooks/hooks.json" <<J
-{ "hooks": { "SessionStart": [ { "hooks": [ { "type": "command", "command": "\"\${PLUGIN_ROOT}/bin/demo-hook.sh\" $version" } ] } ] } }
+{ "hooks": { "SessionStart": [ { "hooks": [ { "type": "command", "command": "\"\${PLUGIN_ROOT}/bin/demo-hook.sh\"$flag" } ] } ] } }
 J
       printf '#!/bin/sh\necho "hook %s $1"\n' "$version" > "$work/bin/demo-hook.sh"
       chmod +x "$work/bin/demo-hook.sh"

@@ -25,14 +25,40 @@ kenv() {
   echo "env -i HOME=$1 PATH=$AGENT_PATH KNACKSACK_CACHE_DIR=$1/cache KNACKSACK_CONFIG_DIR=$1/config KNACKSACK_STATE_DIR=$1/state NO_COLOR=1"
 }
 
-# run <label-args...>: run ks in the current directory under the scratch HOME,
+# audit_before / audit_after: hash the real home's agent config around one command that
+# can start an agent, so a change can be pinned to that command's few seconds.
+audit_wanted() {
+  for word in "$@"; do
+    case "$word" in
+      -*) ;;
+      add | remove | update | sync | lock) return 0 ;;
+      *) return 1 ;;
+    esac
+  done
+  return 1
+}
+audit_before() { audit_wanted "$@" && home_guard_snapshot "$SCRATCH/guard.cmd.before"; }
+audit_after() {
+  audit_wanted "$@" || return 0
+  home_guard_snapshot "$SCRATCH/guard.cmd.after"
+  if diff "$SCRATCH/guard.cmd.before" "$SCRATCH/guard.cmd.after" >/dev/null; then
+    echo "[real-home audit: agent config identical]"
+  else
+    echo "[real-home audit: CHANGED during this command]"
+    diff "$SCRATCH/guard.cmd.before" "$SCRATCH/guard.cmd.after"
+  fi
+}
+
+# run <args...>: run ks in the current directory under the scratch HOME,
 # showing the command and the exit status. Extra env goes in RUN_ENV.
 run() {
   printf '$ ks %s\n' "$*"
+  audit_before "$@"
   # shellcheck disable=SC2046
   $(kenv "$SCRATCH") ${RUN_ENV:-} "$KS" "$@" 2>&1 </dev/null
   rc=$?
   echo "[exit $rc]"
+  audit_after "$@"
   return 0
 }
 
@@ -41,8 +67,10 @@ ask() {
   answer=$1
   shift
   printf '$ ks %s   (terminal, answer: %s)\n' "$*" "$answer"
+  audit_before "$@"
   # shellcheck disable=SC2046
   python3 -I "$PTY" "$answer" $(kenv "$SCRATCH") ${RUN_ENV:-} "$KS" "$@" 2>&1
+  audit_after "$@"
   return 0
 }
 
@@ -187,7 +215,7 @@ home_check
 endblock
 
 heading "5. update, with a diff and an approvals diff"
-para "Both fixture repositories publish 1.1.0. In \`hooky\` the hook command and the MCP server changed."
+para "Both fixture repositories publish 1.1.0. In \`hooky\` the hook command changed."
 SCRATCH=$OLD
 export SCRATCH
 make_repo hooky hooky 1.1.0
@@ -264,7 +292,7 @@ run outdated
 endblock
 
 heading "10. Global scope, and what real Codex does with it"
-para "A third scratch HOME installs \`hooky\` with \`--global\`. Codex loads a plugin's MCP server only when the plugin is enabled in the user config, which global scope does. The project-scope runs above enable the plugin in the project's \`.codex/config.toml\`; there Codex 0.170.0 loads the hook and the skill but not the MCP server, which is why those runs end with the \`codex verification finding\` warning."
+para "A third scratch HOME installs \`hooky\` with \`--global\`. Codex loads a plugin's MCP server only when the plugin is enabled in the user config, which global scope does. The project-scope runs above enable the plugin in the project's \`.codex/config.toml\`; there Codex 0.170.0 loads the hook and the skill but not the MCP server. The project-scope install in section 1 says so once, with the command that fixes it."
 G=$(cd "$(mktemp -d)" && pwd -P)
 mkdir -p "$G/work"
 cp "$OLD/.gitconfig" "$G/.gitconfig"
@@ -294,7 +322,23 @@ endblock
 block
 home_check
 endblock
-para "Each audit compares agent config in the real home before and after and lists files there that changed since the run began. The listed paths are written by other live processes, not by this transcript: the OS touches the login keychain all day, Claude Code sessions write \`.in_use/<pid>\` markers and lock files named for their process id, and live Codex sessions append to the shared history file. No command here signs in, and every agent command ran under \`env -i HOME=<scratch>\`."
+para "Every command that can start an agent is followed by a one-line audit: the real home's agent config, hashed before and after that one command, was identical each time. Each section also ends with a list of files in the real home that changed since the section began. That list holds only paths other live processes write all day: the OS touches the login keychain, other Claude Code and Codex sessions write their own markers, history and locks, and other tools keep caches there. No command here signs in, and every agent command ran under \`env -i HOME=<scratch>\`."
 
 heading "Findings"
-para "The no-op \`ks sync\` took a median of about 48 ms in section 2, within a few milliseconds of \`ks --version\`, so the time is process start and no agent runs. The slowest runs (worst 152 ms) came while the machine's load average was above 35 and \`ks --version\` itself reached 67 ms. Project scope on Codex 0.170.0 loads the hook and the skill but not the plugin's MCP server; ks reports that as a verification warning, exits 0, and global scope has no such gap. Updating a package that has hooks or MCP servers asks again for every new version, on both agents."
+para "The no-op \`ks sync\` in section 2 is not measurably slower than \`ks --version\`, which only starts the process: the difference between the rows is smaller than the spread within each row. Both slow down together when the machine's load average is high, and \`/usr/bin/true\` shows what starting any process costs at that load. The load averages are printed with the timings. Project scope on Codex 0.170.0 loads the hook and the skill but not the plugin's MCP server, so ks warns once when such a package is installed or updated. Global scope has no such gap. Updating a package that has hooks or MCP servers asks again for every new version, on both agents."
+
+heading "What read badly, and what changed"
+cat <<'LIST'
+
+- Fixed: the trust prompt printed one long line per part with the raw hook ID, such as `hooks/hooks.json:session_start:0:0`, and a trailing "powers not declared". It now has one header per package (`hooky 1.0.0, for Claude Code and Codex:`), then `hook: session_start (hooks/hooks.json) runs ...` or `MCP server: demo-mcp runs ...`, the reason it asks, and the declared powers in the same words `ks info` uses. Raw IDs appear only with `-v` and in `--json`. The version after the command in an earlier recording was an argument in the fixture's own hook command, so it was correct; the fixture no longer adds it, which makes the lines easier to read.
+- Fixed: `ks update` printed "added approval" and then "dropped approval" for the same part, and the prompt called it "new". A part in both locks now gets one line: `changed since you approved 1.0.0`, or `unchanged since 1.0.0, but still needs your confirmation`. `new` is only for a part the old lock lacked and `removed` only for a part a surviving package dropped.
+- Fixed: "Executable parts that need confirmation" and "executable parts need confirmation" were jargon. The dry-run heading says "Hooks and MCP servers that need your confirmation", and the error without a terminal names them: `hooky's hook and MCP server need confirmation on this machine`.
+- Fixed: "restart the agent to load the changes" printed twice, the second time with no cause, and it carried the "previous version ... may run once more" cause on a skill-only add and on removing a skill. It now prints once for each agent that changed, names Claude Code or Codex, and adds the cause only when an installed hook or MCP package was changed or removed.
+- Fixed: "codex verification finding: MCP server ... is missing from Codex" printed after every project-scope command, including ones that did not touch the package. Codex 0.170.0 never starts MCP servers from a plugin enabled only in a project, so verification no longer expects one there. Installing or updating such a package warns once, in words, and names the command that gives the server to Codex. A real verification finding now reads `<agent> does not match what ks installed`.
+- Fixed: "registry recheck skipped" listed bare package names. The cause now reads `not checked for yanks: regplain`.
+- Fixed: `ks outdated` put "unreachable: no registry is configured" in an extra column after Registry. The Registry column now says `not configured` (or `unreachable`, with the detail in the note), and the columns stay aligned.
+- Fixed: `ks list` columns did not line up once a longer package name appeared. They now align across all rows, including the per-agent columns.
+- Not changed: after a version bump the MCP server line also says `changed since you approved`, although only the hook command changed. The approval digest covers a package's hooks and MCP servers together until the executable-parts rule is settled in #17.
+- Not changed: two hooks on the same event in one file show the same label. Their commands differ, and `-v` shows the full IDs.
+- Not changed: the `ks add -g` command in the Codex warning uses the package's canonical Git address, which may lack a trailing `.git`.
+LIST
