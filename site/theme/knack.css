@@ -1,0 +1,276 @@
+/* knacksack docs: layered over mdBook's own stylesheets.
+   Colours come from the tokens in css/variables.css. */
+
+html {
+    font-size: 62.5%;
+}
+
+body {
+    font-family: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+    font-size: 1.7rem;
+    line-height: 1.65;
+}
+
+:root {
+    --content-max-width: 72ch;
+}
+
+.content main {
+    overflow-wrap: break-word;
+}
+
+.content h1,
+.content h2,
+.content h3,
+.content h4 {
+    line-height: 1.25;
+    margin-block-start: 2em;
+    margin-block-end: 0.6em;
+}
+
+.content h1 {
+    font-size: 3.2rem;
+    margin-block-start: 0.5em;
+}
+
+.content h2 {
+    font-size: 2.4rem;
+    padding-block-end: 0.2em;
+    border-block-end: 1px solid var(--table-border-color);
+}
+
+.content h3 {
+    font-size: 1.9rem;
+}
+
+.content p,
+.content li {
+    max-width: 72ch;
+}
+
+.content a {
+    text-decoration: underline;
+    text-underline-offset: 0.15em;
+}
+
+.content a:hover {
+    text-decoration-thickness: 2px;
+}
+
+/* Visible keyboard focus everywhere. */
+:focus-visible {
+    outline: 3px solid var(--focus);
+    outline-offset: 2px;
+}
+
+#main:focus {
+    outline: none;
+}
+
+.skip-link {
+    position: absolute;
+    inset-inline-start: 1rem;
+    inset-block-start: -10rem;
+    z-index: 1000;
+    padding: 0.8rem 1.2rem;
+    background: var(--bg);
+    color: var(--fg);
+    border: 2px solid var(--focus);
+    border-radius: 4px;
+}
+
+.skip-link:focus {
+    inset-block-start: 1rem;
+}
+
+.menu-title {
+    font-weight: 600;
+    font-size: 1.9rem;
+}
+
+/* Code */
+code,
+pre {
+    font-size: 0.9em;
+}
+
+:not(pre) > code {
+    background: var(--code-bg);
+    color: var(--inline-code-color);
+    padding: 0.1em 0.35em;
+    border-radius: 4px;
+}
+
+pre {
+    margin-block: 1rem;
+    border: 1px solid var(--table-border-color);
+    border-radius: 6px;
+    background: var(--code-bg);
+}
+
+pre > code,
+pre > .hljs,
+.hljs {
+    background: var(--code-bg);
+    color: var(--code-fg);
+}
+
+/* One colour for every highlighted span, then the few we colour on purpose.
+   This overrides mdBook's own highlight themes, whose colours do not all meet AA. */
+pre code.hljs span {
+    color: var(--code-fg);
+}
+
+pre code.hljs .hljs-comment,
+pre code.hljs .hljs-quote {
+    color: var(--code-comment);
+    font-style: italic;
+}
+
+pre code.hljs .hljs-keyword,
+pre code.hljs .hljs-selector-tag,
+pre code.hljs .hljs-built_in,
+pre code.hljs .hljs-section {
+    color: var(--code-keyword);
+}
+
+pre code.hljs .hljs-string,
+pre code.hljs .hljs-attr,
+pre code.hljs .hljs-title,
+pre code.hljs .hljs-name {
+    color: var(--code-string);
+}
+
+pre code.hljs .hljs-number,
+pre code.hljs .hljs-literal,
+pre code.hljs .hljs-symbol,
+pre code.hljs .hljs-bullet {
+    color: var(--code-number);
+}
+
+/* Tables: scroll sideways on narrow screens instead of breaking the page. */
+.table-wrapper {
+    max-width: 100%;
+    overflow-x: auto;
+}
+
+table {
+    border-collapse: collapse;
+}
+
+th,
+td {
+    border: 1px solid var(--table-border-color);
+    padding: 0.6rem 1rem;
+    vertical-align: top;
+}
+
+th {
+    text-align: start;
+}
+
+/* Code in a cell wraps at its spaces, so a long command no longer widens the table.
+   break-word splits a single token only when it cannot fit; "anywhere" would let the
+   table shrink a short name such as "version" to a few letters. The last (prose) column
+   keeps a readable minimum width. */
+.content table code {
+    white-space: normal;
+    overflow-wrap: break-word;
+}
+
+td:last-child,
+th:last-child {
+    min-width: 20ch;
+}
+
+/* Muted text for secondary lines. */
+.muted {
+    color: var(--fg-muted);
+}
+
+blockquote {
+    background: var(--quote-bg);
+    border-inline-start: 4px solid var(--border);
+    margin-inline: 0;
+    padding: 0.8rem 1.6rem;
+}
+
+/* Text that must not wrap mid-command stays on one line and scrolls. */
+.content pre {
+    overflow-x: auto;
+}
+
+@media (max-width: 600px) {
+    /* A phone has no room for columns. Each row becomes one block: the first cell is the
+       term, the others follow on their own lines, labelled with their column heading when
+       the table has more than two columns. The script in index.hbs restores the table
+       roles that display:block removes. */
+    .content table,
+    .content thead,
+    .content tbody,
+    .content tr,
+    .content td {
+        display: block;
+    }
+
+    .content thead {
+        position: absolute;
+        width: 1px;
+        height: 1px;
+        overflow: hidden;
+        clip-path: inset(50%);
+        white-space: nowrap;
+    }
+
+    .content tr {
+        border: 1px solid var(--table-border-color);
+        margin-block-end: 0.8rem;
+    }
+
+    .content td {
+        border: 0;
+        min-width: 0;
+        padding: 0.3rem 0.9rem;
+    }
+
+    .content table code {
+        overflow-wrap: anywhere;
+    }
+
+    .content td:first-child {
+        background: var(--table-header-bg);
+        padding-block: 0.5rem;
+    }
+
+    .content table.stack-labels td:not(:first-child)::before {
+        color: var(--fg-muted);
+        content: attr(data-label) ": ";
+        font-weight: 600;
+    }
+
+    body {
+        font-size: 1.6rem;
+    }
+
+    .content h1 {
+        font-size: 2.6rem;
+    }
+
+    .content h2 {
+        font-size: 2.1rem;
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    * {
+        scroll-behavior: auto !important;
+        transition: none !important;
+        animation: none !important;
+    }
+}
+
+@media print {
+    .skip-link {
+        display: none;
+    }
+}

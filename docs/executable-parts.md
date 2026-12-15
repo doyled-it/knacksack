@@ -6,6 +6,8 @@ Knacksack hashes each hook and MCP server using its own definition, extra
 loader fields, and the package's shared code. A hook definition edit affects
 that hook. A shared code edit affects every part in the package.
 
+Before it installs a package, `ks` decides which of its files count as programs and asks you about them. This page is that rule. Read it to learn what triggers the [confirmation prompt](manage-packages.md#confirm-hooks-and-mcp-servers).
+
 See the [recorded approval prompts](proof/powers.md) for examples of both edits.
 
 ## Loaders and part IDs

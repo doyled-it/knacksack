@@ -1,0 +1,33 @@
+# Summary
+
+[knacksack](index.md)
+
+# Start here
+
+- [Tutorial: install a skill from a folder](getting-started.md)
+- [Install knacksack](install.md)
+
+# How-to guides
+
+- [Add, update and remove packages](manage-packages.md)
+- [Author a skill, plugin or marketplace](authoring.md)
+- [Migrate from claude plugin and codex plugin](migrate.md)
+
+# Reference
+
+- [Commands](commands.md)
+- [ks.toml](manifest.md)
+- [Environment variables, folders and exit codes](environment.md)
+- [Planned commands](planned.md)
+
+# Formats
+
+- [ks.lock](lock.md)
+- [Tree checksum](checksum.md)
+- [Executable parts](executable-parts.md)
+- [Registry index](registry-index.md)
+
+# Background
+
+- [How knacksack works](concepts.md)
+- [Dependency resolution](resolution.md)
