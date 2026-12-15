@@ -58,7 +58,7 @@ fn confirm_from(
     let question = if skippable.is_empty() {
         "Install these? [y/N] "
     } else {
-        "Install these? [y/N/s] "
+        "Enter s to skip selected hooks or MCP servers.\nInstall these? [y/N/s] "
     };
     if write!(output, "{question}")
         .and_then(|()| output.flush())
@@ -324,7 +324,7 @@ mod prompt_tests {
         );
         let output = String::from_utf8(out).unwrap();
         assert!(output.ends_with(
-            "Install these? [y/N/s] \nSkipping removes a part for every agent.\nSkip which? (numbers, for example 1,3) \nSkip which? (numbers, for example 1,3) "
+            "Enter s to skip selected hooks or MCP servers.\nInstall these? [y/N/s] \nSkipping removes a part for every agent.\nSkip which? (numbers, for example 1,3) \nSkip which? (numbers, for example 1,3) "
         ));
         assert_eq!(output.matches("1. hook: session_start").count(), 1);
         let attempt = |raw: &[u8], options: &[PartKey]| {
