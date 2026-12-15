@@ -182,6 +182,7 @@ fn index_rejects_unsafe_event_text_before_writing() {
                     id: "bad\nname".into(),
                     digest: record.checksum.clone(),
                     powers: record.checksum.clone(),
+                    declared: Default::default(),
                 }),
                 _ => unreachable!(),
             }

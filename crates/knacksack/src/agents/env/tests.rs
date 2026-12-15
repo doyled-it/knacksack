@@ -121,6 +121,49 @@ fn stops_on_incremental_stdout_and_returns_the_kill_status() {
 
 #[cfg(unix)]
 #[test]
+fn line_protocol_can_reply_while_stdin_remains_open() {
+    let scratch = tempfile::tempdir().unwrap();
+    let mut spec = shell(
+        scratch.path(),
+        "IFS= read -r request || exit 2; exec 3<&0; (read -r extra <&3; : > eof) & \
+         /bin/sleep 0.2; test ! -f eof && printf '%s\n' \"$request\"; wait",
+    );
+    spec.cwd = Some(scratch.path().to_owned());
+    spec.stdin = Some(b"reply\n".to_vec());
+    spec.timeout = Duration::from_secs(2);
+    spec.stop_when = Some(Arc::new(|output| output == "reply\n"));
+    let output = RealRunner.run(&spec).unwrap();
+    assert_eq!(output.stdout, "reply\n");
+    assert_eq!(output.status, -1);
+}
+
+#[cfg(unix)]
+#[test]
+fn line_protocol_timeout_reaps_child_waiting_for_more_input() {
+    let scratch = tempfile::tempdir().unwrap();
+    let mut spec = shell(
+        scratch.path(),
+        "read -r request || exit 2; printf '%s\n' \"$$\" > pid; read -r more",
+    );
+    spec.cwd = Some(scratch.path().to_owned());
+    spec.stdin = Some(b"request\n".to_vec());
+    spec.timeout = Duration::from_secs(1);
+    spec.stop_when = Some(Arc::new(|output| output == "reply\n"));
+    assert_eq!(RealRunner.run(&spec), Err(RunError::TimedOut { secs: 1 }));
+    let pid = std::fs::read_to_string(scratch.path().join("pid")).unwrap();
+    assert!(
+        !Command::new("/bin/kill")
+            .args(["-0", pid.trim()])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .unwrap()
+            .success()
+    );
+}
+
+#[cfg(unix)]
+#[test]
 fn a_grandchild_holding_pipes_does_not_turn_success_into_timeout() {
     let mut spec = test_env().spec(
         "/bin/sh",
@@ -288,4 +331,24 @@ fn windows_child_gets_only_explicit_environment_and_input() {
     assert!(RealRunner.run(&spec).unwrap().stdout.is_empty());
     spec.stdin = Some(b"request\r\n".to_vec());
     assert_eq!(RealRunner.run(&spec).unwrap().stdout.trim(), "received");
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_line_protocol_keeps_stdin_open_after_the_request() {
+    let scratch = tempfile::tempdir().unwrap();
+    let mut spec = shell(scratch.path(), "set /p first= & set /p second= & echo eof");
+    spec.stdin = Some(b"request\r\n".to_vec());
+    spec.timeout = Duration::from_secs(2);
+    spec.stop_when = Some(Arc::new(|stdout| stdout.contains("eof")));
+    assert_eq!(RealRunner.run(&spec), Err(RunError::TimedOut { secs: 2 }));
+
+    let mut spec = shell(
+        scratch.path(),
+        "set /p first= & echo reply & set /p second=",
+    );
+    spec.stdin = Some(b"request\r\n".to_vec());
+    spec.timeout = Duration::from_secs(5);
+    spec.stop_when = Some(Arc::new(|stdout| stdout.contains("reply")));
+    assert_eq!(RealRunner.run(&spec).unwrap().stdout.trim(), "reply");
 }

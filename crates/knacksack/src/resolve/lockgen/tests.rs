@@ -1113,12 +1113,15 @@ fn verified_registry_tree_must_match_each_executable_and_powers_declaration() {
     .unwrap();
     let wrong = record.executables[0].digest.clone();
     record.executables[0].digest = actual.clone();
-    record.executables[0].powers = crate::lock::powers_digest(&package_manifest.hooks["setup"]);
+    record.executables[0].declared = package_manifest.hooks["setup"].table();
+    record.executables[0].powers = record.executables[0].declared.digest();
+    let declared = package_manifest.mcp["example"].table();
     record.executables.push(crate::registry::ExecutableRecord {
         kind: ApprovalKind::Mcp,
         id: "example".into(),
         digest: actual,
-        powers: crate::lock::powers_digest(&package_manifest.mcp["example"]),
+        powers: declared.digest(),
+        declared,
     });
     let resolve = |file| {
         project.resolve(

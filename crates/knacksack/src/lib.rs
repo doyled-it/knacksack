@@ -7,7 +7,7 @@ use terminal_size::{Width, terminal_size_of};
 
 pub use cli::Globals;
 pub use exit::ExitCode;
-pub use knacksack_index::{checksum, executable, names, source};
+pub use knacksack_index::{checksum, executable, names, powers, source, text};
 use output::{
     colour::{ColorChoice, EnvView, stream_colour},
     theme::Theme,

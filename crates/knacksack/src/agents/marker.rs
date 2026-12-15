@@ -69,6 +69,9 @@ pub struct Owner {
     pub project_root: Option<PathBuf>,
     /// Marketplace name registered with the agent.
     pub marketplace: String,
+    /// User settings path validated by the Claude adapter when it recorded ownership.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub claude_settings: Option<PathBuf>,
     /// Knacksack version that built the marketplace.
     pub ks_version: String,
     /// Generator revision that built the marketplace.
@@ -79,6 +82,9 @@ pub struct Owner {
     pub pending: Option<Pending>,
     /// Packages owned by the current generation.
     pub packages: Vec<OwnedPackage>,
+    /// Failed requests and the staged inputs available for retry.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub failures: Vec<PackageFailure>,
     /// Entries written into files owned by the agent.
     pub external: Vec<ExternalEntry>,
     /// Agent-side trust written for owned plugins.
@@ -87,10 +93,23 @@ pub struct Owner {
     pub last_files: Vec<FileStamp>,
 }
 
+/// A failed package operation in a committed marketplace generation.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PackageFailure {
+    /// Requested inputs and the generated checksum, if staging succeeded.
+    pub package: OwnedPackage,
+    /// Failure reported by the adapter.
+    pub message: String,
+}
+
 /// Intended changes recorded before changing the agent's files.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Pending {
+    /// Validated user settings paths involved in this unfinished apply.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub claude_settings: Vec<PathBuf>,
     /// Intended marketplace generation.
     pub generation: u64,
     /// Intended settings entries.
@@ -115,6 +134,9 @@ pub struct OwnedPackage {
     pub store_checksum: Checksum,
     /// Checksum of the final generated tree, once built.
     pub generated_checksum: Option<Checksum>,
+    /// The package contains a hook or MCP server.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub has_executable_parts: bool,
     /// Agent-specific plugin key.
     pub plugin_key: String,
     /// Components excluded from the generated tree.
@@ -145,6 +167,10 @@ pub struct ExternalEntry {
 pub enum ExternalKind {
     /// An entry in a JSON object.
     JsonKey,
+    /// A JSON settings file created by the adapter.
+    JsonFile,
+    /// A project settings directory created by the adapter.
+    JsonDirectory,
     /// A TOML table.
     TomlTable,
     /// A TOML key.
@@ -213,11 +239,13 @@ impl Owner {
             scope: scope.key().to_owned(),
             project_root: scope.root().map(Path::to_owned),
             marketplace: scope.marketplace_name(),
+            claude_settings: None,
             ks_version: KS_VERSION.into(),
             generator_version: GENERATOR_VERSION,
             generation: 0,
             pending: None,
             packages: Vec::new(),
+            failures: Vec::new(),
             external: Vec::new(),
             trusted: Vec::new(),
             last_files: Vec::new(),
@@ -279,6 +307,19 @@ impl Owner {
             if !names.insert(&package.name) {
                 return Err(invalid(format!(
                     "duplicate package name {:?}",
+                    package.name
+                )));
+            }
+        }
+        let mut failed = BTreeSet::new();
+        for failure in &owner.failures {
+            let package = &failure.package;
+            if !knacksack_index::names::validate_package_name(&package.name)
+                || package.plugin_key != format!("{}@{}", package.name, identity.marketplace)
+                || !failed.insert(&package.name)
+            {
+                return Err(invalid(format!(
+                    "invalid or duplicate failed package {:?}",
                     package.name
                 )));
             }
@@ -399,6 +440,7 @@ impl OwnedPackage {
             source: package.source.clone(),
             store_checksum: package.checksum.clone(),
             generated_checksum: None,
+            has_executable_parts: !package.parts.hooks.is_empty() || !package.parts.mcp.is_empty(),
             plugin_key: scope.plugin_key(&package.name)?,
             without,
             fingerprint: package_fingerprint(package, ks_version),
@@ -516,7 +558,7 @@ pub(super) mod tests {
             without: vec!["agents".into(), "commands".into()],
             kind: PackageKind::Plugin,
             parts: Parts::default(),
-            approved: true,
+            approvals: Vec::new(),
         }
     }
 
@@ -531,6 +573,7 @@ pub(super) mod tests {
             .packages
             .push(OwnedPackage::from_desired(&scope, &package("demo"), KS_VERSION).unwrap());
         owner.pending = Some(Pending {
+            claude_settings: Vec::new(),
             generation: 2,
             external: vec![ExternalEntry {
                 file: dir.path().join("config.toml"),
@@ -669,6 +712,7 @@ mod review_tests {
         entry.path.clear();
         owner.external.clear();
         owner.pending = Some(Pending {
+            claude_settings: Vec::new(),
             generation: 1,
             external: vec![entry],
         });
@@ -717,6 +761,7 @@ mod review_tests {
             Current::No(_)
         ));
         owner.pending = Some(Pending {
+            claude_settings: Vec::new(),
             generation: 1,
             external: vec![],
         });

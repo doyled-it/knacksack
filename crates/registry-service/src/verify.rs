@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use knacksack::{
-    lock::powers_digest,
+    agents::parts,
     manifest::{self, Agent, Dependency, Manifest, Powers},
 };
 use knacksack_index::{
@@ -10,12 +10,13 @@ use knacksack_index::{
     executable::{executable_parts_digest, is_executable_part},
     registry::{
         DependencyRecord, ExecutableRecord, MAX_PACKAGE_LINE_BYTES, PackageFile, PackageKey,
-        PublishChecks, PublishRecord, Publisher, Timestamp,
+        PublishChecks, PublishRecord, Publisher, Timestamp, UNDECLARED_CONTENT_FLAG,
     },
     source::{SourceId, normalize_subdir},
 };
 use serde::Deserialize;
 use serde_json::json;
+use sha2::{Digest, Sha256};
 
 use crate::{
     auth::{Proof, canonical_repo, check_first_publish_age, valid_commit, workflow_path},
@@ -23,12 +24,19 @@ use crate::{
     names::check_new_name,
     scan::{ScanFile, scan},
     tarball::read_tarball,
-    text::{check_description, check_text},
+    text::{check_description, check_entry_text, check_text},
     traits::{CompareStatus, GitHub, ServiceError, Status},
 };
 
 const MAX_DEPENDENCIES: usize = 100;
 const MAX_FLAGS: usize = 200;
+/// Starts of the flags `undeclared_flags` writes: one per kind, and a digest of what
+/// those files load, so a changed file with the same name is also a change.
+const UNDECLARED_PREFIXES: [&str; 3] = [
+    "undeclared hooks: ",
+    "undeclared mcp: ",
+    UNDECLARED_CONTENT_FLAG,
+];
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
 #[serde(deny_unknown_fields)]
@@ -308,14 +316,23 @@ fn finish_loaded(
     let tree_checksum = checksum(Domain::Tree, &entries)
         .map_err(|error| invalid("invalid_tree", error.to_string()))?;
     let (executables, mut flags) = check(&entries, &manifest)?;
+    flags.sort_unstable();
+    flags.dedup();
+    // Scan flags are one per hit and can be many, so cut those and keep the flags
+    // that say a hook or server was not declared.
+    let undeclared = undeclared_flags(&entries, &manifest);
+    if flags.len() + undeclared.len() > MAX_FLAGS {
+        flags.truncate(MAX_FLAGS - 1 - undeclared.len());
+        flags.push("truncated".into());
+    }
+    flags.extend(undeclared);
+    flags.sort_unstable();
+    flags.dedup();
     for flag in &flags {
         check_text(flag, "registry flag")?;
     }
-    if flags.len() > MAX_FLAGS {
-        flags.truncate(MAX_FLAGS - 1);
-        flags.push("truncated".into());
-    }
-    let hold = executable_changes(state.existing, &executables);
+    let latest = latest_version(state.existing);
+    let hold = executable_changes(latest, &executables) || undeclared_changes(latest, &flags);
     let agents = [Agent::Claude, Agent::Codex]
         .into_iter()
         .filter(|agent| {
@@ -347,6 +364,7 @@ fn finish_loaded(
     } else {
         None
     };
+    check_declared_powers(&record)?;
     if publish_event(&record, now).to_string().len() > MAX_PACKAGE_LINE_BYTES {
         return Err(invalid(
             "publish_line_too_long",
@@ -467,7 +485,7 @@ fn read_manifest(entries: &[Entry]) -> Result<Manifest, ServiceError> {
         ] {
             if let Some(table) = document.get(section).and_then(toml::Value::as_table) {
                 for id in table.keys() {
-                    check_text(id, field)?;
+                    check_entry_text(id, field)?;
                 }
             }
         }
@@ -520,6 +538,137 @@ fn dependencies(manifest: &Manifest) -> Result<Vec<DependencyRecord>, ServiceErr
         .collect()
 }
 
+/// Refuse a record whose declared powers do not hash to its powers digest, so the
+/// index never holds a table that a client would reject.
+fn check_declared_powers(record: &PublishRecord) -> Result<(), ServiceError> {
+    for executable in &record.executables {
+        executable
+            .check_declared()
+            .map_err(|error| invalid("powers_digest_mismatch", error.to_string()))?;
+    }
+    Ok(())
+}
+
+/// Hook and MCP files an agent loads that the manifest declares no powers table for.
+/// The provisional executable selector only sees declared tables, so this keeps the
+/// gap visible as a flag. A file counts only when the installer would load a hook or
+/// server from it, and the file names come from the installer's own constants.
+fn undeclared_flags(entries: &[Entry], manifest: &Manifest) -> Vec<String> {
+    use serde_json::Value;
+    let read = |path: &str| -> Option<Value> {
+        let entry = entries
+            .iter()
+            .find(|entry| entry.path == path && entry.kind != EntryKind::Symlink)?;
+        let bytes = entry
+            .bytes
+            .strip_prefix(b"\xef\xbb\xbf")
+            .unwrap_or(&entry.bytes);
+        serde_json::from_slice(bytes).ok()
+    };
+    let has_hooks = |events: &Value| {
+        events.as_object().is_some_and(|events| {
+            events.values().any(|groups| {
+                groups.as_array().is_some_and(|groups| {
+                    groups.iter().any(|group| {
+                        group
+                            .get("hooks")
+                            .and_then(Value::as_array)
+                            .is_some_and(|hooks| !hooks.is_empty())
+                    })
+                })
+            })
+        })
+    };
+    let has_servers = |servers: &Value| servers.as_object().is_some_and(|map| !map.is_empty());
+    // A string names another file, which the installer then requires, so it counts.
+    let hooks_in_plugin = |value: &Value| match value.get("hooks") {
+        Some(Value::String(_)) => true,
+        Some(inline) => has_hooks(inline.get("hooks").unwrap_or(inline)),
+        None => false,
+    };
+    let servers_in_plugin = |value: &Value| match value.get("mcpServers") {
+        Some(Value::String(_)) => true,
+        Some(inline) => has_servers(inline),
+        None => false,
+    };
+
+    // Each entry is a file and the part of it that loads something, so a plugin
+    // manifest's version number does not count as content.
+    let mut hooks: Vec<(&str, Value)> = Vec::new();
+    let mut mcp: Vec<(&str, Value)> = Vec::new();
+    if let Some(found) = read(parts::DEFAULT_HOOKS)
+        .and_then(|file| file.get("hooks").cloned())
+        .filter(has_hooks)
+    {
+        hooks.push((parts::DEFAULT_HOOKS, found));
+    }
+    for path in parts::MCP_FILES {
+        let loads = read(path).and_then(|file| {
+            let servers = file.get("mcpServers").cloned().unwrap_or(file);
+            has_servers(&servers).then_some(servers)
+        });
+        if let Some(servers) = loads {
+            mcp.push((path, servers));
+        }
+    }
+    for path in parts::MANIFESTS {
+        if let Some(file) = read(path) {
+            if hooks_in_plugin(&file) {
+                hooks.push((path, file["hooks"].clone()));
+            }
+            if servers_in_plugin(&file) {
+                mcp.push((path, file["mcpServers"].clone()));
+            }
+        }
+    }
+    let mut flags = Vec::new();
+    let mut content = Sha256::new();
+    for (label, declared, mut found) in [
+        ("hooks", !manifest.hooks.is_empty(), hooks),
+        ("mcp", !manifest.mcp.is_empty(), mcp),
+    ] {
+        found.sort_unstable_by(|a, b| a.0.cmp(b.0));
+        if !declared && !found.is_empty() {
+            let paths: Vec<_> = found.iter().map(|(path, _)| *path).collect();
+            flags.push(format!("undeclared {label}: {}", paths.join(", ")));
+            // The file names alone would let a later version change what a file
+            // loads and keep the same flag, so the loaded part is hashed as well.
+            for (path, part) in &found {
+                let part = part.to_string();
+                let mut fields = vec![label.as_bytes(), path.as_bytes(), part.as_bytes()];
+                // A string names another file that the installer loads, so its bytes count.
+                let target = serde_json::from_str::<String>(&part)
+                    .ok()
+                    .and_then(|name| normalize_subdir(&name).ok());
+                // Compare without case, because the installer can resolve the name that way.
+                let target = target.map(|target| target.to_lowercase());
+                for entry in entries
+                    .iter()
+                    .filter(|entry| target.as_deref() == Some(entry.path.to_lowercase().as_str()))
+                {
+                    fields.push(entry.path.as_bytes());
+                    fields.push(&entry.bytes);
+                }
+                for bytes in fields {
+                    content.update((bytes.len() as u64).to_le_bytes());
+                    content.update(bytes);
+                }
+            }
+        }
+    }
+    if !flags.is_empty() {
+        // Declared hooks are held on this same digest, so the scripts they run count.
+        let parts =
+            executable_parts_digest(entries).map_or_else(|e| e.to_string(), |d| d.to_string());
+        content.update(parts.as_bytes());
+        flags.push(format!(
+            "{UNDECLARED_CONTENT_FLAG}sha256:{:x}",
+            content.finalize()
+        ));
+    }
+    flags
+}
+
 fn declared_parts(manifest: &Manifest) -> impl Iterator<Item = (ApprovalKind, &String, &Powers)> {
     manifest
         .hooks
@@ -553,15 +702,17 @@ fn check_provisional(
     let mut flags = BTreeSet::new();
     let executables = declared_parts(manifest)
         .map(|(kind, id, powers)| {
-            let declared = powers_digest(powers);
-            if scanned.insert(declared.clone()) {
+            let declared = powers.table();
+            let powers_digest = declared.digest();
+            if scanned.insert(powers_digest.clone()) {
                 flags.extend(scan(&files, powers));
             }
             ExecutableRecord {
                 kind,
                 id: id.clone(),
                 digest: digest.clone(),
-                powers: declared,
+                powers: powers_digest,
+                declared,
             }
         })
         .collect();
@@ -595,11 +746,13 @@ fn check_executables(
         let files = scan_files(&part.entries);
         scanned_paths.extend(files.iter().map(|file| file.path.to_owned()));
         flags.extend(scan(&files, powers));
+        let declared = powers.table();
         executables.push(ExecutableRecord {
             kind: part.kind,
             id: part.id,
             digest,
-            powers: powers_digest(powers),
+            powers: declared.digest(),
+            declared,
         });
     }
     if !powers_by_part.is_empty() {
@@ -624,18 +777,43 @@ fn scan_files<'a>(entries: impl IntoIterator<Item = &'a Entry>) -> Vec<ScanFile<
         .collect()
 }
 
-fn executable_changes(existing: Option<&PackageFile>, executables: &[ExecutableRecord]) -> bool {
-    let Some(latest) = existing.and_then(|file| {
-        file.versions
-            .values()
-            .filter(|version| version.yank.is_none())
-            .max_by_key(|version| version.record.published_at)
-    }) else {
+/// The version a new publish is compared with: the latest non-yanked one by publish time.
+fn latest_version(existing: Option<&PackageFile>) -> Option<&PublishRecord> {
+    existing?
+        .versions
+        .values()
+        .filter(|version| version.yank.is_none())
+        .max_by_key(|version| version.record.published_at)
+        .map(|version| &version.record)
+}
+
+fn executable_changes(latest: Option<&PublishRecord>, executables: &[ExecutableRecord]) -> bool {
+    let Some(latest) = latest else {
         return !executables.is_empty();
     };
-    let mut previous: Vec<_> = latest.record.executables.iter().collect();
+    let mut previous: Vec<_> = latest.executables.iter().collect();
     previous.sort_unstable_by(|a, b| (a.kind, &a.id).cmp(&(b.kind, &b.id)));
     previous.into_iter().ne(executables.iter())
+}
+
+/// Hook and MCP files that ship with no declared table get the same hold as declared
+/// ones, so leaving the table out never skips it. A first publish is held when the
+/// flag fires, and a later one when its flags differ from the latest version's.
+fn undeclared_changes(latest: Option<&PublishRecord>, flags: &[String]) -> bool {
+    let undeclared = |flags: &[String]| {
+        let mut found: Vec<String> = flags
+            .iter()
+            .filter(|flag| UNDECLARED_PREFIXES.iter().any(|p| flag.starts_with(p)))
+            .cloned()
+            .collect();
+        found.sort_unstable();
+        found
+    };
+    let now = undeclared(flags);
+    match latest {
+        None => !now.is_empty(),
+        Some(latest) => undeclared(&latest.checks.flagged) != now,
+    }
 }
 
 pub(crate) fn publish_event(record: &PublishRecord, now: Timestamp) -> serde_json::Value {
@@ -647,7 +825,7 @@ pub(crate) fn publish_event(record: &PublishRecord, now: Timestamp) -> serde_jso
         "v": 1, "type": "publish", "version": record.version, "source": record.source.as_str(),
         "commit": record.commit, "tag": record.tag, "checksum": record.checksum,
         "dependencies": record.dependencies.iter().map(|dep| json!({"name": dep.name, "req": dep.req, "source": dep.source.as_str()})).collect::<Vec<_>>(),
-        "executables": record.executables.iter().map(|part| json!({"kind": part.kind.as_str(), "id": part.id, "digest": part.digest, "powers": part.powers})).collect::<Vec<_>>(),
+        "executables": record.executables.iter().map(|part| json!({"kind": part.kind.as_str(), "id": part.id, "digest": part.digest, "powers": part.powers, "declared": part.declared})).collect::<Vec<_>>(),
         "agents": record.agents.iter().map(|agent| agent.as_str()).collect::<Vec<_>>(),
         "description": record.description, "checks": {"manifest_valid": record.checks.manifest_valid, "flagged": record.checks.flagged},
         "publisher": publisher, "published_at": now.to_string()

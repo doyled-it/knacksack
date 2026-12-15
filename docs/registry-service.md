@@ -51,7 +51,7 @@ All of these must pass. Nothing is written otherwise.
 6. Every dependency has a canonical `git+` source.
 7. The executable parts and the declared powers produce the `executables` list.
 8. A first publish passes the name rules and comes from an account at least `min_account_age_days` old (14 by default).
-9. The static scan runs and its flags go to `checks.flagged`. A flag never blocks a publish.
+9. The static scan runs and its flags go to `checks.flagged`. A flag never rejects a publish; the undeclared hook and MCP flags can hold it (see Holds).
 
 ### Name rules
 
@@ -59,11 +59,11 @@ Reserved names such as `ks`, `knacksack` and `registry` are refused, as are name
 
 ### Static scan
 
-The scan reads scripts that hooks and servers can run and flags network use with no `net` declared, writes outside `fs.write`, secret-looking environment reads with no `env`, programs outside `exec`, and decode-and-execute patterns. It is a heuristic and a second net. The declared and enforced powers, applied by the sandbox on the user's machine, are the control.
+The scan reads scripts that hooks and servers can run and flags network use with no `net` declared, writes outside `fs.write`, secret-looking environment reads with no `env`, programs outside `exec`, and decode-and-execute patterns. It also flags hook and MCP files that agents load (`hooks/hooks.json`, `.mcp.json`, `.codex-mcp.json`, and `hooks` or `mcpServers` in a plugin manifest) when `ks.toml` declares no `[hooks.*]` or `[mcp.*]` table of that kind, naming the files, for example `undeclared hooks: hooks/hooks.json`. A file counts only when the installer would load a hook or server from it (a BOM is allowed, an empty `{}` is not), and the file names come from the installer. The check is per kind and not per hook, because the provisional selector keys on table names; the executable-parts issue (#17) owns the finer match. These flags are kept when the flag list is cut at 200. It is a heuristic and a second net. The declared and enforced powers, applied by the sandbox on the user's machine, are the control.
 
 ### Holds
 
-A first publish that carries hooks or servers, and any version whose executables differ from those of the latest non-yanked version by publish time, is held for `hold_hours` (24 by default) before the service appends it. The response is `202` with the release time. An operator can reject a hold. When the time passes, a scheduled call to `release_due_holds` re-checks the identity, the workflow pin and the default branch, and appends the line, setting `published_at` at that moment. A hold that still fails after `hold_max_age_days` (7 by default) is dropped with the reason recorded.
+A first publish that carries hooks or servers, and any version whose executables differ from those of the latest non-yanked version by publish time, is held for `hold_hours` (24 by default) before the service appends it. Hook and MCP files that `ks.toml` declares no table for are held the same way: a first publish that gets an `undeclared hooks` or `undeclared mcp` flag, and any version whose set of those flags differs from the latest non-yanked version's, so leaving the table out does not skip the hold. The service also records an `undeclared content: sha256:<hex>` flag (`ks info` shows it only with `-v`, and `--json` keeps it). It is a digest of the part of each such file that loads hooks or servers (a plugin manifest's version number is not part of it), of any file a plugin manifest names for them (matched without regard to case, because an installer can resolve the name that way), and of the executable parts under the provisional selection rule (`hooks/`, `bin/`, `scripts/`, `mcp/` and executable files), which is what a declared hook is held on. A version that keeps a file name and changes what it loads or runs is a difference too. The comparison reads the flags recorded on the previous version, so a version published before these flags existed, or before the content flag, differs once and is held once. A declared table is held on the executable parts only, so a package that declares one and loads its hooks from a plugin manifest or `.mcp.json` is not held when those change; the executable-parts issue (#17) owns that gap. A version that drops all its undeclared files is also a difference and is held. The response is `202` with the release time. An operator can reject a hold. When the time passes, a scheduled call to `release_due_holds` re-checks the identity, the workflow pin and the default branch, and appends the line, setting `published_at` at that moment. A hold that still fails after `hold_max_age_days` (7 by default) is dropped with the reason recorded.
 
 ## What the service writes
 
@@ -84,7 +84,7 @@ Operator requests are signed. The message is `knacksack-operator-v1`, the `deplo
 | Field | Default | Meaning |
 | --- | --- | --- |
 | `oidc_audience` | `knacksack-registry` | Required `aud` of OIDC tokens. |
-| `hold_hours` | 24 | Hold for first publishes with executables and executable changes. |
+| `hold_hours` | 24 | Hold for first publishes with executables or undeclared hook and MCP files, and for changes to either. |
 | `min_account_age_days` | 14 | Minimum age of the owner account for a first publish. |
 | `publishes_per_owner_per_day` | 20 | Daily publish limit for an owner. |
 | `publishes_per_new_owner_per_day` | 5 | Daily limit for an owner with no package and no hold. |

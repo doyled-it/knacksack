@@ -95,6 +95,23 @@ fn rejects_invalid_event_logs() {
         ),
         ("blank-line", "line 2: blank package line"),
         (
+            "powers-digest-mismatch",
+            "line 2: declared powers of hook \"setup\" do not match its powers digest",
+        ),
+        (
+            "powers-unsorted",
+            "line 2: powers net must be sorted by UTF-8 bytes without duplicates",
+        ),
+        ("powers-missing", "line 2: missing field `declared`"),
+        (
+            "powers-extra-key",
+            "line 2: unknown field `cap`, expected one of `fs`, `net`, `env`, `exec`",
+        ),
+        (
+            "powers-too-long",
+            "line 2: powers exec has an entry longer than 128 bytes",
+        ),
+        (
             "early-publish",
             "line 2: published_at is earlier than identity created_at",
         ),

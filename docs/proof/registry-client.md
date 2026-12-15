@@ -13,8 +13,11 @@ Both run with `NO_COLOR=1`, `COLUMNS=80` and a scratch `HOME`, config, state and
 folder. No real credential, token or secret key appears. The sample registry holds:
 `team/example` (versions 1.0.0 to 1.2.0, 1.1.0 yanked, 1.2.0 has a hook), `other/example`
 (a second owner of the short name `example`, created two days before the snapshot),
-`team/risky` (1.0.0 yanked as malware), `team/legacy` (delisted) and `other/fresh`
-(created two days before the snapshot).
+`team/risky` (1.0.0 yanked as malware, with a hook), `team/legacy` (delisted) and `other/fresh`
+(created two days before the snapshot, with a hook that declares broad access), and
+`team/undeclared` (a server whose files have no declared table, so it is flagged, with the content digest flag the service records; `ks info` shows that flag only with `-v`) and
+`team/tampered` (a table that does not match its digest). Hooks and MCP servers carry
+declared powers tables whose digests are real.
 
 To regenerate the harness output:
 
@@ -92,7 +95,7 @@ $ ks --json publish --dry-run
 ```text
 $ ks search example
 other/example 1.0.0 [in cooling]  Another example
-team/example 1.2.0  Example skill pack
+team/example 1.2.0 [hook] [mcp]  Example skill pack
 [exit 0]
 
 $ ks search risky
@@ -107,8 +110,16 @@ No matching registry packages
 ## Harness: info
 
 `ks info example` lists every candidate for the short name and marks it ambiguous. The
-default view shows a short commit and plain executable lines. `-v` adds the full commit,
-numeric owner and repository IDs, raw executable IDs and digests. `--json` keeps all of it.
+default view shows a short commit and plain executable lines. Under the newest
+resolvable version, each hook or MCP server lists what the publisher declared, in plain
+words, with the note that it is not enforced. A broad grant such as `~` or `*` is marked
+`(broad)`. Older versions show only the executable line. `-v` adds the full commit,
+numeric owner and repository IDs, raw executable IDs, digests, and the tables of every
+version. `--json` keeps all of it and adds `declared`.
+
+`ks search` marks a package `[hook]` or `[mcp]` when any version a resolution could pick
+has one. `team/tampered` is a package whose declared table was changed after its digest
+was made: the client refuses the whole file and says which line.
 
 ```text
 $ ks info team/example
@@ -124,6 +135,15 @@ team/example
   1.2.0
     Example skill pack
     hook: pre_tool_use (hooks/hooks.json)
+      declares (set by the publisher, not enforced):
+        reads `~/.config/example`
+        connects to `api.example.com`
+        runs `git`
+    MCP server: notes
+      declares (set by the publisher, not enforced):
+        reads `~/Documents/notes`
+        writes `~/Documents/notes`
+        reads environment variable `HOME`
 [exit 0]
 
 $ ks info team/risky
@@ -161,6 +181,15 @@ team/example
   1.2.0
     Example skill pack
     hook: pre_tool_use (hooks/hooks.json)
+      declares (set by the publisher, not enforced):
+        reads `~/.config/example`
+        connects to `api.example.com`
+        runs `git`
+    MCP server: notes
+      declares (set by the publisher, not enforced):
+        reads `~/Documents/notes`
+        writes `~/Documents/notes`
+        reads environment variable `HOME`
 [exit 0]
 
 $ ks info -v team/example
@@ -179,8 +208,73 @@ team/example
     Example skill pack
     hook hooks/hooks.json:pre_tool_use:0:0
       Digest: sha256:1111111111111111111111111111111111111111111111111111111111111111
-      Powers digest: sha256:2222222222222222222222222222222222222222222222222222222222222222
+      Powers digest: sha256:8ca439a8350d6075357129b5b3a0e69c845cc84722a102e786cadd4aad60e518
+      declares (set by the publisher, not enforced):
+        reads `~/.config/example`
+        connects to `api.example.com`
+        runs `git`
+    mcp notes
+      Digest: sha256:1111111111111111111111111111111111111111111111111111111111111111
+      Powers digest: sha256:490b4d05a3ea2896b31f649fd727c4416761a186fc8bb54e7b9a774276afb276
+      declares (set by the publisher, not enforced):
+        reads `~/Documents/notes`
+        writes `~/Documents/notes`
+        reads environment variable `HOME`
 [exit 0]
+
+$ ks info fresh
+Registry candidates for fresh
+other/fresh [in cooling]
+  Latest version: 1.0.0
+  Source: git+https://github.com/other/repo
+  Commit: aaaaaaa
+  Created: 2026-12-09T00:00:00Z
+  1.0.0
+    A new package
+    hook: session_start (hooks/hooks.json)
+      declares (set by the publisher, not enforced):
+        reads `~` (broad)
+        writes `/tmp`
+        connects to `*` (broad)
+        reads environment variable `HOME`
+        reads environment variable `PATH`
+        runs `curl`
+        runs `sh`
+    Flag: network: hooks/run.sh:3
+[exit 0]
+
+$ ks info team/undeclared
+team/undeclared
+  Latest version: 1.0.0
+  Source: git+https://github.com/team/repo
+  Commit: aaaaaaa
+  Created: 2026-09-01T00:00:00Z
+  1.0.0
+    Ships a server without declaring its powers
+    Flag: undeclared mcp: .mcp.json
+[exit 0]
+
+$ ks info -v team/undeclared
+team/undeclared
+  Latest version: 1.0.0
+  Source: git+https://github.com/team/repo
+  Commit: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+  Created: 2026-09-01T00:00:00Z
+  Owner ID: 81
+  Repository ID: 82
+  1.0.0
+    Ships a server without declaring its powers
+    Flag: undeclared content: sha256:5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c
+    Flag: undeclared mcp: .mcp.json
+[exit 0]
+
+$ ks info team/tampered
+error: could not read the registry
+  cause: v1/p/team/tampered.jsonl: line 2: declared powers of hook
+         "hooks/hooks.json:pre_tool_use:0:0" do not match its powers digest
+  help: retry in a few minutes, and report it to the registry operator if it
+        persists
+[exit 1]
 ```
 
 ## Harness: yank and unyank
@@ -217,7 +311,7 @@ flow waits here for a person to approve in the browser.
 
 ```text
 $ ks publish --dry-run
-Would publish team/example v1.3.0 at commit 26473d8
+Would publish team/example v1.3.0 at commit 251de03
 [exit 0]
 
 $ ks publish
@@ -307,3 +401,13 @@ error: locked version 1.0.0 of github.com/team/repo is flagged as malware
   scratch paths in this transcript are shortened to `<scratch>`, so they do not show it.
 - Not changed: the device-flow prompt prints the code and URL but not how long the
   code stays valid.
+- Added: declared powers appear in the index and in `ks info`, and `ks search` marks
+  packages with hooks or MCP servers. The wording says the table is set by the publisher
+  and not enforced, because nothing enforces it until the sandbox exists.
+- Added: a data failure from the registry (for example a table that does not match its
+  digest) now has a help line.
+- Not changed: a package that ships hook or MCP files but declares no `[hooks.*]` or
+  `[mcp.*]` table has no executable record, so `ks info` shows nothing for it. The
+  service flags it as `undeclared hooks: <files>` or `undeclared mcp: <files>`, and
+  `ks info` prints that flag. The service also records an `undeclared content` digest
+  flag, which `ks info` hides unless `-v` is given; `--json` keeps it.

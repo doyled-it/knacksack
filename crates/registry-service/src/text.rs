@@ -1,4 +1,4 @@
-use knacksack::output::sanitize::is_unsafe;
+use knacksack::output::sanitize::{is_unsafe, is_unsafe_entry};
 use knacksack_index::registry::PublishRecord;
 
 use crate::traits::{ServiceError, Status};
@@ -11,6 +11,18 @@ pub(crate) fn check_text(value: &str, field: &str) -> Result<(), ServiceError> {
             "invalid_text",
             Status::Unprocessable,
             format!("{field} contains a control or directional character"),
+        ));
+    }
+    Ok(())
+}
+
+/// Identifiers and declared power entries get the wider list.
+pub(crate) fn check_entry_text(value: &str, field: &str) -> Result<(), ServiceError> {
+    if value.chars().any(is_unsafe_entry) {
+        return Err(ServiceError::new(
+            "invalid_text",
+            Status::Unprocessable,
+            format!("{field} contains a control, directional or invisible character"),
         ));
     }
     Ok(())
@@ -36,7 +48,12 @@ pub(crate) fn check_record(record: &PublishRecord) -> Result<(), ServiceError> {
         check_text(&dependency.name, "dependency name")?;
     }
     for executable in &record.executables {
-        check_text(&executable.id, "executable ID")?;
+        check_entry_text(&executable.id, "executable ID")?;
+        for (_, list) in executable.declared.lists() {
+            for entry in list {
+                check_entry_text(entry, "declared powers entry")?;
+            }
+        }
     }
     for flag in &record.checks.flagged {
         check_text(flag, "registry flag")?;

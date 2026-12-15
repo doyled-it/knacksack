@@ -3,23 +3,16 @@ use std::borrow::Cow;
 
 use super::diagnostic::Diagnostic;
 
-pub fn is_unsafe(ch: char) -> bool {
-    ch.is_control()
-        || matches!(
-            ch,
-            '\u{061c}'
-                | '\u{200b}'
-                | '\u{200e}'
-                | '\u{200f}'
-                | '\u{2028}'
-                | '\u{2029}'
-                | '\u{202a}'..='\u{202e}'
-                | '\u{2060}'..='\u{2064}'
-                | '\u{2066}'..='\u{2069}'
-                | '\u{feff}'
-                | '\u{fff9}'..='\u{fffb}'
-                | '\u{e0000}'..='\u{e007f}'
-        )
+pub use knacksack_index::text::{is_unsafe, is_unsafe_entry};
+
+/// Strip a declared power entry for display: the wider entry list, and backticks
+/// become apostrophes so an entry cannot close the span it is shown in.
+pub fn entry(input: &str) -> String {
+    input
+        .chars()
+        .filter(|&ch| !is_unsafe_entry(ch))
+        .map(|ch| if ch == '`' { '\'' } else { ch })
+        .collect()
 }
 
 pub fn text(input: &str) -> Cow<'_, str> {
