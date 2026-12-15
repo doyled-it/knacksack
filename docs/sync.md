@@ -85,8 +85,8 @@ has a verified ETag.
 
 The diff shows package versions or short commits, package additions and
 removals, marketplace changes, and approval changes. When the package tree
-changes, a part present in both locks gets one line. It can say the part is
-unchanged, its definition changed, the code it runs changed, or both changed.
+changes, a part present in both locks gets one line. It can report an unchanged
+approval, a definition edit, a change to code shipped with the package, or both edits.
 The line also reports changes to declared powers. If the part digest changed
 and the earlier tree is unavailable, the line reports a change without naming
 its cause. `is new` applies to a part the old lock lacked and `is removed` to a
@@ -195,8 +195,8 @@ may do` and tells you to assume unrestricted reads, writes and network access.
 | --- | --- |
 | New part | `new` |
 | Definition changed | `the definition changed since you approved 1.0.0` |
-| Shared code changed | `the code it runs changed since you approved 1.0.0` |
-| Definition and shared code changed | `the code it runs and its definition changed since you approved 1.0.0` |
+| Shared code changed | `code shipped with this package changed since you approved 1.0.0` |
+| Definition and shared code changed | `code shipped with this package and the part's definition changed since you approved 1.0.0` |
 | Declared powers changed | `the declared powers changed since you approved 1.0.0` |
 | Earlier executable content unavailable | `changed since you approved 1.0.0` |
 | Same tree with an older approval digest | `approved under an older digest format` |

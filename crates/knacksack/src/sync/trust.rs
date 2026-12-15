@@ -91,8 +91,10 @@ impl ChangeReason {
         let change = match self {
             Self::Changed => "changed",
             Self::DefinitionChanged => "the definition changed",
-            Self::CodeChanged => "the code it runs changed",
-            Self::CodeAndDefinitionChanged => "the code it runs and its definition changed",
+            Self::CodeChanged => "code shipped with this package changed",
+            Self::CodeAndDefinitionChanged => {
+                "code shipped with this package and the part's definition changed"
+            }
             Self::OlderDigestFormat => "approved under an older digest format",
             Self::PowersChanged => POWERS_CHANGED,
         };

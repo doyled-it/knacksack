@@ -191,9 +191,11 @@ Run `ks check --against HEAD~1` from the folder containing `ks.lock` to review
 trust changes. It runs the usual checks and compares the working lock with the
 lock at the Git ref. Use a branch, tag, commit ID, or relative ref. This also
 works in a project without authoring files. It prints one warning per added
-or changed approval, with the package version, part, and digests. If the Git
-ref has no lock, every approval in the working lock is new. An unchanged set
-of approvals produces no approval warnings. An unresolved ref is an error.
+or changed approval. Each warning names the version and part. Changes are
+reported as code or definition changes, declared powers changes, or both. Use
+`-v` to see the digests. If the Git ref has no lock, every approval in the
+working lock is new. An unchanged set of approvals produces no approval
+warnings. An unresolved ref is an error.
 
 `ks check` exits 1 for errors and 0 when there are only warnings.
 `ks check --json` writes one document to stdout with `problems` and

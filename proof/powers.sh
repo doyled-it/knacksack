@@ -135,7 +135,7 @@ block
 printf '\n# Edit the shared script.\n' >> "$HOOKY/bin/demo-hook.sh"
 release 1.0.2
 ask 0 y update
-test "$(grep -c '^    the code it runs changed' "$SCRATCH/command.out")" -eq 2
+test "$(grep -c '^    code shipped with this package changed' "$SCRATCH/command.out")" -eq 2
 endblock
 
 heading '4. Edit the hook definition'
@@ -175,7 +175,7 @@ cd "$SKIP"
 block
 ask 0 s:1 add hooky --git "$URL"
 cat ks.toml
-grep -Fq 'hook:session_start' ks.toml
+grep -Fq 'version = "^1.0.4", without = ["hook:session_start"]' ks.toml
 approvals
 test "$(approvals | grep -c '^kind = ')" -eq 1
 approvals | grep -Fq 'kind = "mcp"'
@@ -191,7 +191,8 @@ git add ks.toml ks.lock
 fixture_commit "$PROJECT" 'record updated hook approval'
 block
 run 0 check --against HEAD~1
-seen 'warning:'
+seen 'its declared powers changed'
+if seen 'executable digest'; then exit 1; fi
 BAD=$SCRATCH/work/bad
 mkdir -p "$BAD"
 cp -R "$HOOKY/skills" "$BAD/"
@@ -234,11 +235,15 @@ cat <<'MD'
 
 - The prompt offered `s` without saying what it did. It now says `Enter s to skip selected hooks or MCP servers.` before asking for an answer.
 
+- The lock review printed two long digests and left readers to infer what changed. It now names the kind of change. Add `-v` to see the digests.
+- After a hook script edit, the MCP server said the code it runs changed. Both parts now say code shipped with the package changed. A shared code change affects every executable part in the package.
+- Skipping a hook left a space before the new comma in the manifest. Appending the exclusion now keeps the spacing at the closing brace and places the comma next to the version.
+
 ### Not changed
 
 - Shell lines in command Markdown bodies stay under the agent's tool prompts. They do not enter the shared code digest.
 - Other agents' manifests, such as `gemini-extension.json`, are shared code inputs. A version bump in one of those files can ask again for every part.
-- `ks check --against` names parts and shows digests. The lock records digests for declarations, so this command cannot report the host or file path added to a declaration.
+- `ks check --against` reads lock files, which store the digest of each powers declaration. The warning can identify a powers change. The added host or file path is available in the update review.
 
 See the [executable-parts rule](../executable-parts.md) and the [sync reference](../sync.md).
 MD

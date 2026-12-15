@@ -799,6 +799,7 @@ fn approval_prompt_for_a_hook_definition_edit_leaves_mcp_unchanged() {
             },
         ];
         let mut package = package("demo", SourceId::path("demo").unwrap());
+        package.version = Some("1.0.0".parse().unwrap());
         package.checksum = checksum(Domain::Tree, &entries).unwrap();
         let tree = store
             .add_tree(
@@ -855,13 +856,26 @@ fn approval_prompt_for_a_hook_definition_edit_leaves_mcp_unchanged() {
     assert!(needed[0].description().contains("hook: session_start"));
     assert!(needed[0].description().contains("the definition changed"));
 
-    let needed = review(make("original", b"changed", ""));
-    assert_eq!(needed.len(), 2);
-    assert!(
-        needed
-            .iter()
-            .all(|part| part.description().contains("the code it runs changed"))
+    let shared_edit = make("original", b"changed", "");
+    let mut trees = super::diff::Trees::new(&store, &store);
+    assert_eq!(
+        super::diff::approvals(
+            &previous,
+            &Lock::new(vec![shared_edit.clone()]),
+            false,
+            Some(&mut trees)
+        ),
+        [
+            "demo's hook: session_start (hooks/hooks.json) (code shipped with this package changed since you approved 1.0.0)",
+            "demo's MCP server: server (code shipped with this package changed since you approved 1.0.0)",
+        ]
     );
+    let needed = review(shared_edit);
+    assert_eq!(needed.len(), 2);
+    assert!(needed.iter().all(|part| {
+        part.description()
+            .ends_with("code shipped with this package changed since you approved 1.0.0")
+    }));
 
     let powers = "[hooks.\"hooks/hooks.json:session_start:0:0\"]\nenv = ['HOME']\n";
     let needed = review(make("changed", b"changed", powers));
@@ -871,7 +885,7 @@ fn approval_prompt_for_a_hook_definition_edit_leaves_mcp_unchanged() {
         .unwrap();
     assert!(
         hook.description()
-            .contains("the code it runs and its definition changed")
+            .contains("code shipped with this package and the part's definition changed")
     );
     assert!(hook.description().contains("the declared powers changed"));
     let json = serde_json::to_value(hook).unwrap();
@@ -886,7 +900,10 @@ fn approval_prompt_for_a_hook_definition_edit_leaves_mcp_unchanged() {
         .iter()
         .find(|part| part.description().contains("hook: session_start"))
         .unwrap();
-    assert!(hook.description().contains("the code it runs changed"));
+    assert!(
+        hook.description()
+            .contains("code shipped with this package changed")
+    );
     assert!(hook.description().contains("the declared powers changed"));
 
     fs::remove_dir_all(store.tree_path(&original.checksum)).unwrap();

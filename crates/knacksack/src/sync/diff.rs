@@ -78,19 +78,37 @@ pub(crate) fn approvals(
             .filter(|approval| lock_only || !skipped(approval))
         {
             let Some(trees) = trees.as_deref_mut() else {
-                let action = match previous.and_then(|old| previous_approval(old, approval)) {
-                    Some(earlier) if earlier == approval => continue,
-                    Some(_) => "changed",
-                    None => "added",
-                };
-                lines.push(format!(
-                    "{} {} {action} approval for {} (executable digest {}, declaration digest {})",
+                let (action, reason) =
+                    match previous.and_then(|old| previous_approval(old, approval)) {
+                        Some(earlier) => {
+                            let reason = match (
+                                earlier.digest != approval.digest,
+                                earlier.powers != approval.powers,
+                            ) {
+                                (true, true) => {
+                                    " (its code or definition and its declared powers changed)"
+                                }
+                                (true, false) => " (its code or definition changed)",
+                                (false, true) => " (its declared powers changed)",
+                                (false, false) => continue,
+                            };
+                            ("changed", reason)
+                        }
+                        None => ("added", ""),
+                    };
+                let mut line = format!(
+                    "{} {} {action} approval for {}{reason}",
                     package.name,
                     revision(package),
                     label(approval),
-                    approval.digest,
-                    approval.powers,
-                ));
+                );
+                if verbose {
+                    line.push_str(&format!(
+                        " (executable digest {}, declaration digest {})",
+                        approval.digest, approval.powers,
+                    ));
+                }
+                lines.push(line);
                 continue;
             };
             let review = history(previous, package, approval, trees);

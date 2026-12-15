@@ -174,9 +174,9 @@ fn compares_approval_changes_at_a_git_ref() {
         );
         String::from_utf8(result.stdout).unwrap().trim().to_owned()
     };
-    let package = |digest: char, extra: bool| {
+    let package = |digest, declared, extra: bool| {
         let hex = |c: char| format!("sha256:{}", c.to_string().repeat(64));
-        let approval = |name, digest| {
+        let approval = |name, digest, powers| {
             format!(
                 r#"[[package.approval]]
 kind = "mcp"
@@ -185,12 +185,17 @@ digest = "{}"
 powers = "{}"
 "#,
                 hex(digest),
-                hex('e')
+                hex(powers)
             )
         };
-        let mut approvals = vec![approval("changed", digest), approval("unchanged", 'a')];
+        let mut approvals = vec![
+            approval("code", digest, 'e'),
+            approval("powers", 'a', declared),
+            approval("both", digest, declared),
+            approval("unchanged", 'a', 'e'),
+        ];
         if extra {
-            approvals.push(approval("added", 'b'));
+            approvals.push(approval("added", 'b', 'e'));
         }
         format!(
             "version = 1\n\n[[package]]\nname = \"sample\"\nsource = \"path+sample\"\nversion = \"1.0.0\"\nchecksum = \"{}\"\n{}",
@@ -199,11 +204,12 @@ powers = "{}"
         )
     };
     git(&["init", "-q"]);
-    let check = |reference| {
-        let mut cmd = ks(&root, &["check", "--against", reference, "--quiet"]);
+    let check_with = |reference, verbosity| {
+        let mut cmd = ks(&root, &["check", "--against", reference, verbosity]);
         cmd.env("PATH", std::env::var_os("PATH").unwrap_or_default());
         cmd
     };
+    let check = |reference| check_with(reference, "--quiet");
     check("HEAD").assert().code(1).stderr(
         contains("cannot resolve Git ref")
             .and(contains("fatal: Needed a single revision"))
@@ -216,23 +222,17 @@ powers = "{}"
         .stderr(contains("cannot resolve Git ref"));
     assert!(!root.join("ks.lock").exists());
     git(&["commit", "--allow-empty", "-qm", "no lock"]);
-    put(&root, "ks.lock", &package('a', false));
+    put(&root, "ks.lock", &package('a', 'e', false));
     git(&["add", "subproject/ks.lock"]);
     git(&["commit", "-qm", "prior approvals"]);
     git(&["tag", "prior"]);
     let prior = git(&["rev-parse", "HEAD"]);
-    put(&root, "ks.lock", &package('d', true));
+    put(&root, "ks.lock", &package('d', 'f', true));
     git(&["add", "subproject/ks.lock"]);
     git(&["commit", "-qm", "updated approvals"]);
-    let expected = |action, id, digest: char| {
-        format!(
-            "sample 1.0.0 {action} approval for MCP server: {id} (executable digest sha256:{}, declaration digest sha256:{})",
-            digest.to_string().repeat(64),
-            "e".repeat(64)
-        )
-    };
-    let warnings = |reference| {
-        let output = check(reference).arg("--json").assert().success();
+    let warnings = |reference, verbose: bool| {
+        let mut cmd = check_with(reference, if verbose { "-v" } else { "--quiet" });
+        let output = cmd.arg("--json").assert().success();
         document(&output)["warnings"]
             .as_array()
             .unwrap()
@@ -240,22 +240,36 @@ powers = "{}"
             .map(|warning| warning["headline"].as_str().unwrap().to_owned())
             .collect::<Vec<_>>()
     };
+    let expected = [
+        "sample 1.0.0 changed approval for MCP server: code (its code or definition changed)",
+        "sample 1.0.0 changed approval for MCP server: powers (its declared powers changed)",
+        "sample 1.0.0 changed approval for MCP server: both (its code or definition and its declared powers changed)",
+        "sample 1.0.0 added approval for MCP server: added",
+    ];
     for reference in ["HEAD~1", "prior", &prior] {
-        assert_eq!(
-            warnings(reference),
-            [
-                expected("changed", "changed", 'd'),
-                expected("added", "added", 'b'),
-            ]
-        );
+        assert_eq!(warnings(reference, false), expected);
     }
+    let verbose = expected
+        .into_iter()
+        .zip([('d', 'e'), ('a', 'f'), ('d', 'f'), ('b', 'e')])
+        .map(|(line, (digest, powers))| {
+            format!(
+                "{line} (executable digest sha256:{}, declaration digest sha256:{})",
+                digest.to_string().repeat(64),
+                powers.to_string().repeat(64)
+            )
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(warnings("HEAD~1", true), verbose);
     check("HEAD").assert().success().stdout("").stderr("");
     assert_eq!(
-        warnings("HEAD~2"),
+        warnings("HEAD~2", false),
         [
-            expected("added", "changed", 'd'),
-            expected("added", "unchanged", 'a'),
-            expected("added", "added", 'b'),
+            "sample 1.0.0 added approval for MCP server: code",
+            "sample 1.0.0 added approval for MCP server: powers",
+            "sample 1.0.0 added approval for MCP server: both",
+            "sample 1.0.0 added approval for MCP server: unchanged",
+            "sample 1.0.0 added approval for MCP server: added",
         ]
     );
     check("missing-ref").assert().code(1).stderr(

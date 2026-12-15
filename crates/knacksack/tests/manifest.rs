@@ -428,6 +428,29 @@ fn edits_existing_dependencies_and_version_in_place() {
 }
 
 #[test]
+fn appending_an_inline_exclusion_preserves_spacing_at_the_closing_brace() {
+    for closing_space in [" ", ""] {
+        let input = format!(
+            "[dependencies]\nhooky  = {{ git = 'https://example.test/hooky.git', version = \"^1.0.4\"{closing_space}}} # keep\n"
+        );
+        let mut doc = ManifestDoc::parse(&input).unwrap();
+        let Dependency::Table(mut spec) =
+            parse(&input).unwrap().dependencies.remove("hooky").unwrap()
+        else {
+            panic!("expected an inline dependency table");
+        };
+        spec.without.push("hook:session_start".into());
+        doc.add_dependency("hooky", &spec).unwrap();
+        assert_edit(
+            &doc,
+            &format!(
+                "[dependencies]\nhooky  = {{ git = 'https://example.test/hooky.git', version = \"^1.0.4\", without = [\"hook:session_start\"]{closing_space}}} # keep\n"
+            ),
+        );
+    }
+}
+
+#[test]
 fn adds_a_missing_dependencies_section() {
     let input = "# package\n[package]\nname = 'pkg'\nversion = '1.0.0'\n";
     let mut doc = ManifestDoc::parse(input).unwrap();
