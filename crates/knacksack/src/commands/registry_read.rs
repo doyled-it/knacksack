@@ -341,6 +341,7 @@ fn yank_name(kind: YankKind) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::output::powers::DECLARED_NOTE;
     use crate::registry_client::client_tests::signed_client;
 
     #[test]
@@ -461,23 +462,19 @@ mod tests {
         assert!(human.contains("Commit: aaaaaaa\n"));
         // The newest resolvable version (1.0.0) shows its declared powers. The yanked
         // 1.1.0 shows its executable line only.
-        assert_eq!(
-            human
-                .matches("declares (set by the publisher, not enforced):")
-                .count(),
-            1
-        );
+        let declaration = format!("declares ({DECLARED_NOTE}):");
+        assert_eq!(human.matches(&declaration).count(), 1);
         assert!(human.contains(
             "        reads `~/.config/team`\n        connects to `api.example.com`\n        runs `git`\n"
         ));
-        assert!(human.contains(concat!(
+        assert!(human.contains(&format!(concat!(
             "    hook: setup\n",
             "      reads `~/.config/team`, writes nothing, connects to `api.example.com`, reads no environment variables, starts only `git`\n",
-            "      declares (set by the publisher, not enforced):\n",
+            "      declares ({}):\n",
             "        reads `~/.config/team`\n",
             "        connects to `api.example.com`\n",
             "        runs `git`\n",
-        )));
+        ), DECLARED_NOTE)));
         assert!(!human.contains("Owner ID") && !human.contains("sha256:"));
         let mut verbose = Vec::new();
         short[0]
@@ -487,12 +484,7 @@ mod tests {
         assert!(verbose.contains("Commit: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n"));
         assert!(verbose.contains("Owner ID: 3") && verbose.contains("Powers digest: sha256:"));
         assert!(verbose.contains("hook setup"));
-        assert_eq!(
-            verbose
-                .matches("declares (set by the publisher, not enforced):")
-                .count(),
-            2
-        );
+        assert_eq!(verbose.matches(&declaration).count(), 2);
         let json = short[0].info_json();
         assert_eq!(
             json["versions"][0]["executables"][0]["declared"]["exec"][0],

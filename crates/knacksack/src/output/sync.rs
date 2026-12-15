@@ -258,6 +258,7 @@ pub fn packages(lock: &Lock) -> Vec<Value> {
 #[cfg(test)]
 mod prompt_tests {
     use super::*;
+    use crate::output::powers::DECLARED_NOTE;
 
     #[test]
     fn prompt_accepts_only_a_bounded_yes_from_its_reader() {
@@ -396,11 +397,12 @@ mod prompt_tests {
         );
         assert_eq!(
             String::from_utf8(out).unwrap(),
-            "hooky 1.0.0, for Claude Code and Codex:\n\
-             \x20 hook: session_start (hooks/hooks.json) runs `${PLUGIN_ROOT}/bin/demo-hook.sh`\n\
+            format!(
+                "hooky 1.0.0, for Claude Code and Codex:\n\
+             \x20 hook: session_start (hooks/hooks.json) runs `${{PLUGIN_ROOT}}/bin/demo-hook.sh`\n\
              \x20   new\n\
              \x20   reads `./` (broad) and `~/.claude/projects`, writes nothing, reaches no servers, reads no environment variables, starts only `git`\n\
-             \x20   declares (set by the publisher, not enforced):\n\
+             \x20   declares ({DECLARED_NOTE}):\n\
              \x20     reads `./` (broad)\n\
              \x20     reads `~/.claude/projects`\n\
              \x20     runs `git`\n\
@@ -408,6 +410,7 @@ mod prompt_tests {
              \x20   new\n\
              \x20   does not say what it may do: assume it can read and write anything and reach any server\n\
              Install these? [y/N] "
+            )
         );
     }
 

@@ -116,11 +116,14 @@ fn write_explanation(
                 powers::write_review(out, theme, "    ", table.as_ref(), verbose)?;
             }
         }
+    } else if package.approvals.is_empty() {
+        let warning = theme.paint(
+            Theme::warning(),
+            "could not read this package to list its hooks and MCP servers",
+        );
+        writeln!(out, "  {warning}")?;
     } else {
         let unavailable = theme.paint(Theme::warning(), "powers are not available");
-        if package.approvals.is_empty() {
-            writeln!(out, "  {unavailable}")?;
-        }
         for approval in package
             .approvals
             .iter()

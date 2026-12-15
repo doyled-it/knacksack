@@ -1,4 +1,5 @@
 use assert_cmd::cargo::cargo_bin_cmd;
+use knacksack::output::powers::DECLARED_NOTE;
 #[cfg(unix)]
 use predicates::prelude::PredicateBooleanExt;
 use predicates::str::contains;
@@ -1828,20 +1829,80 @@ fn why_shows_summary_and_reserves_detail_for_verbose() {
     let head = "demo (direct requirement in ks.toml)\n  MCP server: demo\n";
     let declared = "    reads nothing, writes nothing, reaches no servers, reads no environment variables, starts only `git`\n";
     let summary = declared.trim_end();
-    let detail = "    declares (set by the publisher, not enforced):\n      runs `git`\n";
+    let detail = format!("    declares ({DECLARED_NOTE}):\n      runs `git`\n");
     let undeclared = "  MCP server: other\n    does not say what it may do: assume it can read and write anything and reach any server\n";
     command(root)
         .args(["why", "demo"])
         .assert()
         .success()
-        .stdout(format!(
-            "{head}{summary} (set by the publisher, not enforced)\n{undeclared}"
-        ));
+        .stdout(format!("{head}{summary} ({DECLARED_NOTE})\n{undeclared}"));
     command(root)
         .args(["why", "demo", "-v"])
         .assert()
         .success()
         .stdout(format!("{head}{declared}{detail}{undeclared}"));
+}
+
+#[test]
+fn why_warns_when_an_edited_skill_no_longer_matches_the_lock() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let skill = root.join("skill");
+    fs::create_dir(&skill).unwrap();
+    let skill_file = skill.join("SKILL.md");
+    fs::write(&skill_file, "---\nname: demo\n---\nOriginal.\n").unwrap();
+    fs::write(
+        root.join("ks.toml"),
+        "[dependencies]\ndemo = { path = 'skill' }\n",
+    )
+    .unwrap();
+    command(root).arg("lock").assert().success();
+    command(root)
+        .args(["why", "demo"])
+        .assert()
+        .success()
+        .stdout("demo (direct requirement in ks.toml)\n");
+    fs::write(&skill_file, "---\nname: demo\n---\nEdited.\n").unwrap();
+    command(root)
+        .args(["why", "demo", "--color", "always"])
+        .assert()
+        .success()
+        .stdout(concat!(
+            "demo (direct requirement in ks.toml)\n",
+            "  \x1b[1m\x1b[33mcould not read this package to list its hooks and MCP servers\x1b[0m\n",
+        ));
+}
+
+#[cfg(unix)]
+#[test]
+fn why_warns_when_the_git_package_cache_has_been_cleaned() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let project = GitProject::new(&root);
+    let repo = project.repo("demo");
+    fs::write(repo.join("SKILL.md"), "---\nname: demo\n---\nOriginal.\n").unwrap();
+    project.commit(&repo, "skill only", Some("v1.0.0"));
+    fs::write(
+        root.join("ks.toml"),
+        "[dependencies]\ndemo = { git = 'https://example.test/team/demo' }\n",
+    )
+    .unwrap();
+    project.command().arg("lock").assert().success();
+    command(&root)
+        .args(["why", "demo"])
+        .assert()
+        .success()
+        .stdout("demo (direct requirement in ks.toml)\n");
+    // The cache clean subcommand is still a stub.
+    fs::remove_dir_all(root.join("cache")).unwrap();
+    command(&root)
+        .args(["why", "demo", "--color", "never"])
+        .assert()
+        .success()
+        .stdout(concat!(
+            "demo (direct requirement in ks.toml)\n",
+            "  could not read this package to list its hooks and MCP servers\n",
+        ));
 }
 
 #[test]
@@ -1865,11 +1926,11 @@ fn why_reads_the_locked_path_package_without_a_cached_tree() {
     command(root)
         .args(["why", "demo"])
         .assert().success()
-        .stdout(concat!(
+        .stdout(format!(concat!(
             "demo (direct requirement in ks.toml)\n",
             "  MCP server: demo\n",
-            "    reads nothing, writes nothing, reaches no servers, reads no environment variables, starts only `git` (set by the publisher, not enforced)\n",
-        ));
+            "    reads nothing, writes nothing, reaches no servers, reads no environment variables, starts only `git` ({})\n",
+        ), DECLARED_NOTE));
     fs::write(&manifest, "[mcp.demo]\nexec=['other']\n").unwrap();
     for remove in [false, true] {
         if remove {
@@ -1881,7 +1942,7 @@ fn why_reads_the_locked_path_package_without_a_cached_tree() {
             .success()
             .stdout(concat!(
                 "demo (direct requirement in ks.toml)\n",
-                "  \x1b[1m\x1b[33mpowers are not available\x1b[0m\n",
+                "  \x1b[1m\x1b[33mcould not read this package to list its hooks and MCP servers\x1b[0m\n",
             ));
     }
 }

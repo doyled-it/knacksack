@@ -1156,7 +1156,10 @@ fn add_prompts_once_and_publishes_selected_exclusions_before_applying() {
     };
     let decline = Prompt(Cell::new(0), Answer::Declined);
     let report = run(&decline, false).unwrap();
-    assert!(report.blocked.is_some());
+    assert_eq!(
+        report.blocked.unwrap().help,
+        ["answer s at the prompt to skip a part, or pass `--without <part>`"]
+    );
     assert_eq!(decline.0.get(), 1);
     assert_eq!(crate::checksum::entries_from_dir(&scope).unwrap(), before);
     assert!(!session.stamp_path().exists());

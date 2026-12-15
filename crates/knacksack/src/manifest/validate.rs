@@ -614,7 +614,7 @@ fn validate_dependency(table: &str, name: &str, spec: &DependencySpec, error: &m
                 .map(crate::executable::snake_case)
                 .filter(|event| valid_without(&format!("hook:{event}")))
                 .map_or_else(
-                    || "use `hooks`, `agents`, `commands`, `skills/<name>`, `mcp:<name>`, or `hook:<event>`".to_owned(),
+                    || "use `hooks`, `hook:<event>`, `mcp:<name>`, `skills/<name>`, `commands/<name>`, `agents/<name>`, `commands`, or `agents`".to_owned(),
                     |event| format!("write `hook:{event}` with the event in snake_case"),
                 );
             error.push(
@@ -662,7 +662,7 @@ pub(crate) fn valid_without(entry: &str) -> bool {
         || entry
             .strip_prefix("hook:")
             .is_some_and(|event| valid_name(event) && event == crate::executable::snake_case(event))
-        || ["skills/", "mcp:"]
+        || ["skills/", "commands/", "agents/", "mcp:"]
             .into_iter()
             .filter_map(|prefix| entry.strip_prefix(prefix))
             .any(valid_name)

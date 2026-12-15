@@ -45,6 +45,18 @@ fn rejected_dependency_edits_leave_the_original_text() {
 }
 
 #[test]
+fn accepts_named_command_and_agent_exclusions() {
+    let manifest = parse(
+        "[dependencies]\ndemo = { path = 'demo', without = ['commands/omit', 'agents/omit'] }\n",
+    )
+    .unwrap();
+    let Dependency::Table(spec) = &manifest.dependencies["demo"] else {
+        panic!("expected a dependency table");
+    };
+    assert_eq!(spec.without, ["commands/omit", "agents/omit"]);
+}
+
+#[test]
 fn rejected_version_edit_leaves_the_original_text() {
     let input = "[package]\nname = 'Bad'\nversion = '1.0.0'\n";
     let mut doc = ManifestDoc::parse(input).unwrap();

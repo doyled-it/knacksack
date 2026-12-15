@@ -165,7 +165,9 @@ pub(crate) struct AddArgs {
     /// Pin this tag.
     #[arg(long)]
     pub tag: Option<String>,
-    /// Exclude this package part. Repeat to exclude more parts.
+    /// Exclude a package part. Use hooks, hook:<event> (snake_case), mcp:<name>,
+    /// skills/<name>, commands/<name>, agents/<name>, commands, or agents.
+    /// Repeat to exclude more parts.
     #[arg(long, value_name = "PART")]
     pub without: Vec<String>,
     /// Record the agents targeted by the dependency.

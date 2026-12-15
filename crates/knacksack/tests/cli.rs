@@ -33,6 +33,77 @@ fn top_level_help_groups_commands_and_shows_examples() {
 }
 
 #[test]
+fn add_help_lists_exclusion_selectors() {
+    let output = isolated(cargo_bin_cmd!("ks"))
+        .args(["add", "--help"])
+        .assert()
+        .success();
+    let help = String::from_utf8_lossy(&output.get_output().stdout);
+    let without = help.split_once("--without <PART>").unwrap().1;
+    let section = without.split_once("--agent").unwrap().0;
+    for selector in [
+        "hooks",
+        "hook:<event>",
+        "snake_case",
+        "mcp:<name>",
+        "skills/<name>",
+        "commands/<name>",
+        "agents/<name>",
+    ] {
+        assert!(section.contains(selector), "{section}");
+    }
+}
+
+#[test]
+fn declaration_note_has_one_source() {
+    use knacksack::output::powers::DECLARED_NOTE;
+    use std::{fs, path::Path};
+
+    fn find_duplicates(dir: &Path, duplicates: &mut Vec<String>) {
+        for entry in fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                find_duplicates(&path, duplicates);
+                continue;
+            }
+            let source = fs::read_to_string(&path).unwrap();
+            let lines: Vec<_> = source.lines().map(str::trim).collect();
+            let allowed = if path.ends_with("output/powers.rs") {
+                lines
+                    .iter()
+                    .position(|line| line.starts_with("pub const DECLARED_NOTE: &str ="))
+                    .map(|definition| {
+                        let first = lines[..definition]
+                            .iter()
+                            .rposition(|line| !line.starts_with("///"))
+                            .map_or(0, |line| line + 1);
+                        let last = definition + usize::from(lines[definition].ends_with('='));
+                        first..=last
+                    })
+            } else {
+                None
+            };
+            for (number, line) in lines.into_iter().enumerate() {
+                if line.contains(DECLARED_NOTE)
+                    && !allowed
+                        .as_ref()
+                        .is_some_and(|range| range.contains(&number))
+                {
+                    duplicates.push(format!("{}:{}", path.display(), number + 1));
+                }
+            }
+        }
+    }
+
+    let mut duplicates = Vec::new();
+    find_duplicates(
+        &Path::new(env!("CARGO_MANIFEST_DIR")).join("src"),
+        &mut duplicates,
+    );
+    assert!(duplicates.is_empty(), "use DECLARED_NOTE in {duplicates:?}");
+}
+
+#[test]
 fn every_command_reaches_its_stub_in_both_binaries() {
     let commands: &[(&[&str], &str)] = &[
         (&["init"], "init"),

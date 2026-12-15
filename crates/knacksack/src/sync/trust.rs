@@ -26,7 +26,7 @@ use crate::{
 };
 use knacksack_index::powers::PowerTable;
 
-use super::{desired, diff, engine::Report};
+use super::{desired, diff, edit::Operation, engine::Report};
 
 /// The reason an executable part needs confirmation.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
@@ -953,7 +953,7 @@ impl Evidence {
 
 pub(super) fn blocked(
     case: Answer,
-    command: &str,
+    operation: &Operation<'_>,
     needed: &[Needed],
     direct: &crate::manifest::Manifest,
     global: bool,
@@ -965,7 +965,12 @@ pub(super) fn blocked(
                 .iter()
                 .any(|part| direct.dependencies.contains_key(&part.package))
             {
-                diagnostic = diagnostic.help("leave a part out with `without = [...]` in ks.toml");
+                let help = if matches!(operation, Operation::Add(_)) {
+                    "answer s at the prompt to skip a part, or pass `--without <part>`"
+                } else {
+                    "leave a part out with `without = [...]` in ks.toml"
+                };
+                diagnostic = diagnostic.help(help);
             }
             for key in needed.iter().map(Needed::key).collect::<BTreeSet<_>>() {
                 if !direct.dependencies.contains_key(&key.package) {
@@ -979,9 +984,12 @@ pub(super) fn blocked(
             }
             diagnostic
         }
-        Answer::Unavailable => Diagnostic::new(blocked_headline(needed), ExitCode::Failure).help(
-            format!("run `{command}` in a terminal, or run `{command} --trust`"),
-        ),
+        Answer::Unavailable => {
+            let command = operation.invocation(global);
+            Diagnostic::new(blocked_headline(needed), ExitCode::Failure).help(format!(
+                "run `{command}` in a terminal, or run `{command} --trust`"
+            ))
+        }
         Answer::Accepted | Answer::Skip(_) => unreachable!("accepted prompts do not block"),
     }
 }
@@ -1186,10 +1194,32 @@ mod tests {
     }
 
     #[test]
+    fn declining_sync_or_update_points_to_the_existing_manifest() {
+        let manifest =
+            crate::manifest::parse("[dependencies]\nhooky = { path = 'hooky' }\n").unwrap();
+        for operation in [
+            Operation::Sync,
+            Operation::Update(crate::resolve::lockgen::UpgradeSpec::All),
+        ] {
+            let result = blocked(
+                Answer::Declined,
+                &operation,
+                &[hook(Case::New)],
+                &manifest,
+                false,
+            );
+            assert_eq!(
+                result.help,
+                ["leave a part out with `without = [...]` in ks.toml"]
+            );
+        }
+    }
+
+    #[test]
     fn the_unattended_error_names_the_parts_that_need_confirmation() {
         let one = blocked(
             Answer::Unavailable,
-            "ks sync",
+            &Operation::Sync,
             &[hook(Case::New)],
             &Default::default(),
             false,
@@ -1200,7 +1230,7 @@ mod tests {
         );
         let two = blocked(
             Answer::Unavailable,
-            "ks sync",
+            &Operation::Sync,
             &[hook(Case::New), mcp(Case::New)],
             &Default::default(),
             false,
@@ -1217,7 +1247,7 @@ mod tests {
         other.package = "other".into();
         let many = blocked(
             Answer::Unavailable,
-            "ks sync",
+            &Operation::Sync,
             &[hook(Case::New), hook(Case::Local), other],
             &Default::default(),
             false,

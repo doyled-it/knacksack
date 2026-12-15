@@ -653,7 +653,7 @@ impl Engine<'_> {
                             let global = self.session.scope.root().is_none();
                             report.blocked = Some(trust::blocked(
                                 answer,
-                                &request.operation.invocation(global),
+                                &request.operation,
                                 &report.needed,
                                 &direct,
                                 global,

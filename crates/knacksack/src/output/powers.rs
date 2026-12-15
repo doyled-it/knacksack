@@ -1,10 +1,8 @@
 //! Declared powers in plain words.
 //!
-//! `power_lines` is a pure function from the canonical table to sentences, so the
-//! install prompt (#17) can reuse it. Entries are shown inside backticks so they cannot
-//! pose as the sentence around them, and they are sanitized here, at the output
-//! boundary. Nothing here says a power is enforced: until the sandbox exists the table
-//! is only what the publisher declared.
+//! `power_lines` turns a canonical table into sentences. The renderer sanitizes
+//! each entry and wraps it in backticks. The table describes the powers the
+//! publisher declared.
 
 use std::io::{self, Write};
 
@@ -229,7 +227,7 @@ mod tests {
             };
             assert_eq!(
                 render(Some(&declared)),
-                format!("  {expected} (set by the publisher, not enforced)\n")
+                format!("  {expected} ({DECLARED_NOTE})\n")
             );
             let warning = if theme.colour {
                 format!("  \x1b[1m\x1b[33m{undeclared}\x1b[0m\n")
@@ -310,7 +308,9 @@ mod tests {
         );
         assert_eq!(
             rendered(&Theme::plain(80), &table),
-            "    declares (set by the publisher, not enforced):\n      reads `~/.config/foo`\n      writes `./out`\n      connects to `api.example.com`\n      reads environment variable `HOME`\n      runs `git`\n"
+            format!(
+                "    declares ({DECLARED_NOTE}):\n      reads `~/.config/foo`\n      writes `./out`\n      connects to `api.example.com`\n      reads environment variable `HOME`\n      runs `git`\n"
+            )
         );
     }
 
@@ -351,7 +351,7 @@ mod tests {
     fn an_empty_table_says_so_without_claiming_safety() {
         assert_eq!(
             rendered(&Theme::plain(80), &PowerTable::default()),
-            "    declares an empty powers table (set by the publisher, not enforced)\n"
+            format!("    declares an empty powers table ({DECLARED_NOTE})\n")
         );
     }
 
