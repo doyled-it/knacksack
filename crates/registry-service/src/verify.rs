@@ -1,13 +1,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use knacksack::{
-    agents::parts,
-    manifest::{self, Agent, Dependency, Manifest, Powers},
-};
+use knacksack::manifest::{self, Agent, Dependency, Manifest, Powers};
 use knacksack_index::{
     ApprovalKind,
-    checksum::{Domain, Entry, EntryKind, checksum},
-    executable::{executable_parts_digest, is_executable_part},
+    checksum::{Checksum, Domain, Entry, EntryKind, checksum},
+    executable::{EntryFiles, ExecutableParts, PartKind, executable_parts},
     registry::{
         DependencyRecord, ExecutableRecord, MAX_PACKAGE_LINE_BYTES, PackageFile, PackageKey,
         PublishChecks, PublishRecord, Publisher, Timestamp, UNDECLARED_CONTENT_FLAG,
@@ -30,11 +27,11 @@ use crate::{
 
 const MAX_DEPENDENCIES: usize = 100;
 const MAX_FLAGS: usize = 200;
-/// Starts of the flags `undeclared_flags` writes: one per kind, and a digest of what
-/// those files load, so a changed file with the same name is also a change.
+const UNDECLARED_HOOKS_FLAG: &str = "undeclared hooks: ";
+const UNDECLARED_MCP_FLAG: &str = "undeclared mcp: ";
 const UNDECLARED_PREFIXES: [&str; 3] = [
-    "undeclared hooks: ",
-    "undeclared mcp: ",
+    UNDECLARED_HOOKS_FLAG,
+    UNDECLARED_MCP_FLAG,
     UNDECLARED_CONTENT_FLAG,
 ];
 
@@ -64,36 +61,6 @@ pub struct Verified {
     pub workflow_to_pin: Option<String>,
 }
 
-pub trait ExecSelector {
-    fn select(&self, entries: &[Entry], manifest: &Manifest) -> Vec<ExecPart>;
-}
-
-pub struct ExecPart {
-    pub kind: ApprovalKind,
-    pub id: String,
-    pub entries: Vec<Entry>,
-}
-
-/// Uses the shared PROVISIONAL executable selection rule from issue #17.
-pub struct ProvisionalSelector;
-
-impl ExecSelector for ProvisionalSelector {
-    fn select(&self, entries: &[Entry], manifest: &Manifest) -> Vec<ExecPart> {
-        let selected: Vec<_> = entries
-            .iter()
-            .filter(|entry| is_executable_part(&entry.path, entry.kind))
-            .cloned()
-            .collect();
-        declared_parts(manifest)
-            .map(|(kind, id, _)| ExecPart {
-                kind,
-                id: id.clone(),
-                entries: selected.clone(),
-            })
-            .collect()
-    }
-}
-
 pub async fn verify_publish(
     req: &PublishRequest,
     proof: &Proof,
@@ -102,37 +69,8 @@ pub async fn verify_publish(
     state: PublishState<'_>,
     now: Timestamp,
 ) -> Result<Verified, ServiceError> {
-    verify(req, proof, gh, cfg, state, now, check_provisional).await
-}
-
-pub async fn verify_publish_with_selector(
-    req: &PublishRequest,
-    proof: &Proof,
-    gh: &impl GitHub,
-    cfg: &ServiceConfig,
-    state: PublishState<'_>,
-    now: Timestamp,
-    selector: &impl ExecSelector,
-) -> Result<Verified, ServiceError> {
-    verify(req, proof, gh, cfg, state, now, |entries, manifest| {
-        check_executables(selector, entries, manifest)
-    })
-    .await
-}
-
-type ExecutableChecks = (Vec<ExecutableRecord>, Vec<String>);
-
-async fn verify(
-    req: &PublishRequest,
-    proof: &Proof,
-    gh: &impl GitHub,
-    cfg: &ServiceConfig,
-    state: PublishState<'_>,
-    now: Timestamp,
-    check: impl FnOnce(&[Entry], &Manifest) -> Result<ExecutableChecks, ServiceError>,
-) -> Result<Verified, ServiceError> {
     let loaded = load_publish(req, proof, gh, cfg, state).await?;
-    finish_loaded(req, proof, cfg, state, now, loaded, check)
+    finish_publish(req, proof, cfg, state, now, loaded)
 }
 
 pub(crate) struct LoadedPublish {
@@ -239,18 +177,6 @@ pub(crate) fn finish_publish(
     now: Timestamp,
     loaded: LoadedPublish,
 ) -> Result<Verified, ServiceError> {
-    finish_loaded(req, proof, cfg, state, now, loaded, check_provisional)
-}
-
-fn finish_loaded(
-    req: &PublishRequest,
-    proof: &Proof,
-    cfg: &ServiceConfig,
-    state: PublishState<'_>,
-    now: Timestamp,
-    loaded: LoadedPublish,
-    check: impl FnOnce(&[Entry], &Manifest) -> Result<ExecutableChecks, ServiceError>,
-) -> Result<Verified, ServiceError> {
     let LoadedPublish {
         key,
         owner_created_at,
@@ -315,19 +241,7 @@ fn finish_loaded(
     let dependencies = dependencies(&manifest)?;
     let tree_checksum = checksum(Domain::Tree, &entries)
         .map_err(|error| invalid("invalid_tree", error.to_string()))?;
-    let (executables, mut flags) = check(&entries, &manifest)?;
-    flags.sort_unstable();
-    flags.dedup();
-    // Scan flags are one per hit and can be many, so cut those and keep the flags
-    // that say a hook or server was not declared.
-    let undeclared = undeclared_flags(&entries, &manifest);
-    if flags.len() + undeclared.len() > MAX_FLAGS {
-        flags.truncate(MAX_FLAGS - 1 - undeclared.len());
-        flags.push("truncated".into());
-    }
-    flags.extend(undeclared);
-    flags.sort_unstable();
-    flags.dedup();
+    let (executables, flags) = check_executables(&entries, &manifest)?;
     for flag in &flags {
         check_text(flag, "registry flag")?;
     }
@@ -549,232 +463,143 @@ fn check_declared_powers(record: &PublishRecord) -> Result<(), ServiceError> {
     Ok(())
 }
 
-/// Hook and MCP files an agent loads that the manifest declares no powers table for.
-/// The provisional executable selector only sees declared tables, so this keeps the
-/// gap visible as a flag. A file counts only when the installer would load a hook or
-/// server from it, and the file names come from the installer's own constants.
-fn undeclared_flags(entries: &[Entry], manifest: &Manifest) -> Vec<String> {
-    use serde_json::Value;
-    let read = |path: &str| -> Option<Value> {
-        let entry = entries
-            .iter()
-            .find(|entry| entry.path == path && entry.kind != EntryKind::Symlink)?;
-        let bytes = entry
-            .bytes
-            .strip_prefix(b"\xef\xbb\xbf")
-            .unwrap_or(&entry.bytes);
-        serde_json::from_slice(bytes).ok()
-    };
-    let has_hooks = |events: &Value| {
-        events.as_object().is_some_and(|events| {
-            events.values().any(|groups| {
-                groups.as_array().is_some_and(|groups| {
-                    groups.iter().any(|group| {
-                        group
-                            .get("hooks")
-                            .and_then(Value::as_array)
-                            .is_some_and(|hooks| !hooks.is_empty())
-                    })
-                })
-            })
-        })
-    };
-    let has_servers = |servers: &Value| servers.as_object().is_some_and(|map| !map.is_empty());
-    // A string names another file, which the installer then requires, so it counts.
-    let hooks_in_plugin = |value: &Value| match value.get("hooks") {
-        Some(Value::String(_)) => true,
-        Some(inline) => has_hooks(inline.get("hooks").unwrap_or(inline)),
-        None => false,
-    };
-    let servers_in_plugin = |value: &Value| match value.get("mcpServers") {
-        Some(Value::String(_)) => true,
-        Some(inline) => has_servers(inline),
-        None => false,
-    };
+struct FinalSelector;
 
-    // Each entry is a file and the part of it that loads something, so a plugin
-    // manifest's version number does not count as content.
-    let mut hooks: Vec<(&str, Value)> = Vec::new();
-    let mut mcp: Vec<(&str, Value)> = Vec::new();
-    if let Some(found) = read(parts::DEFAULT_HOOKS)
-        .and_then(|file| file.get("hooks").cloned())
-        .filter(has_hooks)
-    {
-        hooks.push((parts::DEFAULT_HOOKS, found));
-    }
-    for path in parts::MCP_FILES {
-        let loads = read(path).and_then(|file| {
-            let servers = file.get("mcpServers").cloned().unwrap_or(file);
-            has_servers(&servers).then_some(servers)
-        });
-        if let Some(servers) = loads {
-            mcp.push((path, servers));
-        }
-    }
-    for path in parts::MANIFESTS {
-        if let Some(file) = read(path) {
-            if hooks_in_plugin(&file) {
-                hooks.push((path, file["hooks"].clone()));
-            }
-            if servers_in_plugin(&file) {
-                mcp.push((path, file["mcpServers"].clone()));
-            }
-        }
-    }
-    let mut flags = Vec::new();
-    let mut content = Sha256::new();
-    for (label, declared, mut found) in [
-        ("hooks", !manifest.hooks.is_empty(), hooks),
-        ("mcp", !manifest.mcp.is_empty(), mcp),
-    ] {
-        found.sort_unstable_by(|a, b| a.0.cmp(b.0));
-        if !declared && !found.is_empty() {
-            let paths: Vec<_> = found.iter().map(|(path, _)| *path).collect();
-            flags.push(format!("undeclared {label}: {}", paths.join(", ")));
-            // The file names alone would let a later version change what a file
-            // loads and keep the same flag, so the loaded part is hashed as well.
-            for (path, part) in &found {
-                let part = part.to_string();
-                let mut fields = vec![label.as_bytes(), path.as_bytes(), part.as_bytes()];
-                // A string names another file that the installer loads, so its bytes count.
-                let target = serde_json::from_str::<String>(&part)
-                    .ok()
-                    .and_then(|name| normalize_subdir(&name).ok());
-                // Compare without case, because the installer can resolve the name that way.
-                let target = target.map(|target| target.to_lowercase());
-                for entry in entries
-                    .iter()
-                    .filter(|entry| target.as_deref() == Some(entry.path.to_lowercase().as_str()))
+impl FinalSelector {
+    fn select(entries: &[Entry], manifest: &Manifest) -> Result<ExecutableParts, ServiceError> {
+        let mut selection = executable_parts(entries, &EntryFiles::new(entries))
+            .map_err(|error| invalid("invalid_executable", error.to_string()))?;
+        selection
+            .parts
+            .sort_unstable_by(|a, b| (a.kind, &a.id).cmp(&(b.kind, &b.id)));
+
+        for (kind, tables) in [
+            (PartKind::Hook, &manifest.hooks),
+            (PartKind::Mcp, &manifest.mcp),
+        ] {
+            for id in tables.keys() {
+                if selection
+                    .parts
+                    .binary_search_by(|part| (part.kind, &part.id).cmp(&(kind, id)))
+                    .is_err()
                 {
-                    fields.push(entry.path.as_bytes());
-                    fields.push(&entry.bytes);
-                }
-                for bytes in fields {
-                    content.update((bytes.len() as u64).to_le_bytes());
-                    content.update(bytes);
+                    return Err(invalid(
+                        "unknown_executable",
+                        format!("powers table names unknown {} {id:?}", kind.as_str()),
+                    ));
                 }
             }
         }
+        Ok(selection)
     }
-    if !flags.is_empty() {
-        // Declared hooks are held on this same digest, so the scripts they run count.
-        let parts =
-            executable_parts_digest(entries).map_or_else(|e| e.to_string(), |d| d.to_string());
-        content.update(parts.as_bytes());
-        flags.push(format!(
+}
+
+type ExecutableChecks = (Vec<ExecutableRecord>, Vec<String>);
+
+fn check_executables(
+    entries: &[Entry],
+    manifest: &Manifest,
+) -> Result<ExecutableChecks, ServiceError> {
+    let ExecutableParts {
+        parts,
+        shared,
+        loaders,
+        ..
+    } = FinalSelector::select(entries, manifest)?;
+    // A loader can also be in shared code. Scan each path once per powers table.
+    let files: Vec<_> = scan_files(&shared)
+        .chain(scan_files(&loaders))
+        .map(|file| (file.path, file))
+        .collect::<BTreeMap<_, _>>()
+        .into_values()
+        .collect();
+    let empty = Powers::default();
+    let mut flags = BTreeSet::new();
+    if parts.is_empty() {
+        flags.extend(scan(&files, &empty));
+    }
+
+    let mut executables = Vec::new();
+    let mut undeclared_hooks = Vec::new();
+    let mut undeclared_mcp = Vec::new();
+    let mut undeclared_digests = Vec::new();
+    let mut scanned_powers = BTreeSet::new();
+    for part in parts {
+        check_entry_text(&part.id, "executable ID")?;
+        let (kind, powers, undeclared_ids) = match part.kind {
+            PartKind::Hook => (
+                ApprovalKind::Hook,
+                manifest.hooks.get(&part.id),
+                &mut undeclared_hooks,
+            ),
+            PartKind::Mcp => (
+                ApprovalKind::Mcp,
+                manifest.mcp.get(&part.id),
+                &mut undeclared_mcp,
+            ),
+        };
+
+        let scan_powers = powers.unwrap_or(&empty);
+        let declared = scan_powers.table();
+        let powers_digest = declared.digest();
+        if scanned_powers.insert(powers_digest.clone()) {
+            flags.extend(scan(&files, scan_powers));
+        }
+
+        if powers.is_some() {
+            executables.push(ExecutableRecord {
+                kind,
+                id: part.id,
+                digest: Checksum::from_digest(part.digest),
+                powers: powers_digest,
+                declared,
+            });
+        } else {
+            undeclared_ids.push(part.id);
+            undeclared_digests.push(part.digest);
+        }
+    }
+
+    let mut undeclared = Vec::new();
+    for (prefix, ids) in [
+        (UNDECLARED_HOOKS_FLAG, undeclared_hooks),
+        (UNDECLARED_MCP_FLAG, undeclared_mcp),
+    ] {
+        if !ids.is_empty() {
+            undeclared.push(format!("{prefix}{}", ids.join(", ")));
+        }
+    }
+    if !undeclared_digests.is_empty() {
+        undeclared_digests.sort_unstable();
+        let mut content = Sha256::new();
+        for digest in undeclared_digests {
+            content.update(digest);
+        }
+        undeclared.push(format!(
             "{UNDECLARED_CONTENT_FLAG}sha256:{:x}",
             content.finalize()
         ));
     }
-    flags
-}
 
-fn declared_parts(manifest: &Manifest) -> impl Iterator<Item = (ApprovalKind, &String, &Powers)> {
-    manifest
-        .hooks
-        .iter()
-        .map(|(id, powers)| (ApprovalKind::Hook, id, powers))
-        .chain(
-            manifest
-                .mcp
-                .iter()
-                .map(|(id, powers)| (ApprovalKind::Mcp, id, powers)),
-        )
-}
-
-fn check_provisional(
-    entries: &[Entry],
-    manifest: &Manifest,
-) -> Result<ExecutableChecks, ServiceError> {
-    let files = scan_files(
-        entries
-            .iter()
-            .filter(|entry| is_executable_part(&entry.path, entry.kind)),
-    );
-    if manifest.hooks.is_empty() && manifest.mcp.is_empty() {
-        let mut flags = scan(&files, &Powers::default());
-        flags.sort_unstable();
-        return Ok((Vec::new(), flags));
+    // Keep the undeclared flags even when the scan exceeds the flag limit.
+    let mut flags: Vec<_> = flags.into_iter().collect();
+    if flags.len() + undeclared.len() > MAX_FLAGS {
+        flags.truncate(MAX_FLAGS - 1 - undeclared.len());
+        flags.push("truncated".into());
     }
-    let digest = executable_parts_digest(entries)
-        .map_err(|error| invalid("invalid_executable", error.to_string()))?;
-    let mut scanned = BTreeSet::new();
-    let mut flags = BTreeSet::new();
-    let executables = declared_parts(manifest)
-        .map(|(kind, id, powers)| {
-            let declared = powers.table();
-            let powers_digest = declared.digest();
-            if scanned.insert(powers_digest.clone()) {
-                flags.extend(scan(&files, powers));
-            }
-            ExecutableRecord {
-                kind,
-                id: id.clone(),
-                digest: digest.clone(),
-                powers: powers_digest,
-                declared,
-            }
-        })
-        .collect();
-    Ok((executables, flags.into_iter().collect()))
+    flags.extend(undeclared);
+    flags.sort_unstable();
+    Ok((executables, flags))
 }
 
-fn check_executables(
-    selector: &impl ExecSelector,
-    entries: &[Entry],
-    manifest: &Manifest,
-) -> Result<ExecutableChecks, ServiceError> {
-    let mut executables = Vec::new();
-    let mut flags = BTreeSet::new();
-    let mut scanned_paths = BTreeSet::new();
-    let mut powers_by_part: BTreeMap<_, _> = declared_parts(manifest)
-        .map(|(kind, id, powers)| ((kind, id.clone()), powers))
-        .collect();
-    let invalid_selection = || {
-        ServiceError::new(
-            "invalid_exec_selection",
-            Status::Unavailable,
-            "executable selector must return exactly one part for each hook and MCP server",
-        )
-    };
-    for part in selector.select(entries, manifest) {
-        let powers = powers_by_part
-            .remove(&(part.kind, part.id.clone()))
-            .ok_or_else(invalid_selection)?;
-        let digest = checksum(Domain::Exec, &part.entries)
-            .map_err(|error| invalid("invalid_executable", error.to_string()))?;
-        let files = scan_files(&part.entries);
-        scanned_paths.extend(files.iter().map(|file| file.path.to_owned()));
-        flags.extend(scan(&files, powers));
-        let declared = powers.table();
-        executables.push(ExecutableRecord {
-            kind: part.kind,
-            id: part.id,
-            digest,
-            powers: declared.digest(),
-            declared,
-        });
-    }
-    if !powers_by_part.is_empty() {
-        return Err(invalid_selection());
-    }
-    let unscanned = entries.iter().filter(|entry| {
-        is_executable_part(&entry.path, entry.kind) && !scanned_paths.contains(&entry.path)
-    });
-    flags.extend(scan(&scan_files(unscanned), &Powers::default()));
-    executables.sort_unstable_by(|a, b| (a.kind, &a.id).cmp(&(b.kind, &b.id)));
-    Ok((executables, flags.into_iter().collect()))
-}
-
-fn scan_files<'a>(entries: impl IntoIterator<Item = &'a Entry>) -> Vec<ScanFile<'a>> {
+fn scan_files(entries: &[Entry]) -> impl Iterator<Item = ScanFile<'_>> {
     entries
-        .into_iter()
+        .iter()
         .filter(|entry| entry.kind != EntryKind::Symlink)
         .map(|entry| ScanFile {
             path: &entry.path,
             bytes: &entry.bytes,
         })
-        .collect()
 }
 
 /// The version a new publish is compared with: the latest non-yanked one by publish time.
@@ -791,14 +616,19 @@ fn executable_changes(latest: Option<&PublishRecord>, executables: &[ExecutableR
     let Some(latest) = latest else {
         return !executables.is_empty();
     };
-    let mut previous: Vec<_> = latest.executables.iter().collect();
-    previous.sort_unstable_by(|a, b| (a.kind, &a.id).cmp(&(b.kind, &b.id)));
-    previous.into_iter().ne(executables.iter())
+    fn identities(
+        records: &[ExecutableRecord],
+    ) -> BTreeSet<(ApprovalKind, &str, &Checksum, &Checksum)> {
+        records
+            .iter()
+            .map(|part| (part.kind, part.id.as_str(), &part.digest, &part.powers))
+            .collect()
+    }
+    identities(&latest.executables) != identities(executables)
 }
 
-/// Hook and MCP files that ship with no declared table get the same hold as declared
-/// ones, so leaving the table out never skips it. A first publish is held when the
-/// flag fires, and a later one when its flags differ from the latest version's.
+/// Undeclared parts hold a first publish and any version whose undeclared flags
+/// differ from those of the latest non-yanked version.
 fn undeclared_changes(latest: Option<&PublishRecord>, flags: &[String]) -> bool {
     let undeclared = |flags: &[String]| {
         let mut found: Vec<String> = flags

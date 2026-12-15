@@ -208,7 +208,7 @@ fn ensure_clean(git: &Git<'_>) -> Result<(), Diagnostic> {
 
 fn ensure_check(root: &Path) -> Result<(), Diagnostic> {
     let mut findings = Findings::default();
-    if let Err(error) = check::inspect(root, false, &mut findings) {
+    if let Err(error) = check::inspect(root, false, false, &mut findings) {
         findings.problem(error);
     }
     if findings.problems.is_empty() {

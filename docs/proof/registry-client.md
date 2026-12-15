@@ -111,8 +111,8 @@ No matching registry packages
 
 `ks info example` lists every candidate for the short name and marks it ambiguous. The
 default view shows a short commit and plain executable lines. Under the newest
-resolvable version, each hook or MCP server lists what the publisher declared, in plain
-words, with the note that it is not enforced. A broad grant such as `~` or `*` is marked
+resolvable version, each hook or MCP server gets one line that starts with "The publisher
+says" and ends with the note that nothing enforces it. `-v` lists the declared entries too. A broad grant such as `~` or `*` is marked
 `(broad)`. Older versions show only the executable line. `-v` adds the full commit,
 numeric owner and repository IDs, raw executable IDs, digests, and the tables of every
 version. `--json` keeps all of it and adds `declared`.
@@ -135,15 +135,9 @@ team/example
   1.2.0
     Example skill pack
     hook: pre_tool_use (hooks/hooks.json)
-      declares (set by the publisher, not enforced):
-        reads `~/.config/example`
-        connects to `api.example.com`
-        runs `git`
+      The publisher says it only reads `~/.config/example`, connects to `api.example.test` and runs `git`. Nothing enforces this yet.
     MCP server: notes
-      declares (set by the publisher, not enforced):
-        reads `~/Documents/notes`
-        writes `~/Documents/notes`
-        reads environment variable `HOME`
+      The publisher says it only reads `~/Documents/notes`, writes `~/Documents/notes` and reads environment variable `HOME`. Nothing enforces this yet.
 [exit 0]
 
 $ ks info team/risky
@@ -181,15 +175,9 @@ team/example
   1.2.0
     Example skill pack
     hook: pre_tool_use (hooks/hooks.json)
-      declares (set by the publisher, not enforced):
-        reads `~/.config/example`
-        connects to `api.example.com`
-        runs `git`
+      The publisher says it only reads `~/.config/example`, connects to `api.example.test` and runs `git`. Nothing enforces this yet.
     MCP server: notes
-      declares (set by the publisher, not enforced):
-        reads `~/Documents/notes`
-        writes `~/Documents/notes`
-        reads environment variable `HOME`
+      The publisher says it only reads `~/Documents/notes`, writes `~/Documents/notes` and reads environment variable `HOME`. Nothing enforces this yet.
 [exit 0]
 
 $ ks info -v team/example
@@ -208,15 +196,17 @@ team/example
     Example skill pack
     hook hooks/hooks.json:pre_tool_use:0:0
       Digest: sha256:1111111111111111111111111111111111111111111111111111111111111111
-      Powers digest: sha256:8ca439a8350d6075357129b5b3a0e69c845cc84722a102e786cadd4aad60e518
-      declares (set by the publisher, not enforced):
+      Powers digest: sha256:885a2efef88fbcdaf1310285b83e98978750534c07974622a952d13b731c46ab
+      The publisher says it only reads `~/.config/example`, connects to `api.example.test` and runs `git`. Nothing enforces this yet.
+      Declared entries:
         reads `~/.config/example`
-        connects to `api.example.com`
+        connects to `api.example.test`
         runs `git`
     mcp notes
       Digest: sha256:1111111111111111111111111111111111111111111111111111111111111111
       Powers digest: sha256:490b4d05a3ea2896b31f649fd727c4416761a186fc8bb54e7b9a774276afb276
-      declares (set by the publisher, not enforced):
+      The publisher says it only reads `~/Documents/notes`, writes `~/Documents/notes` and reads environment variable `HOME`. Nothing enforces this yet.
+      Declared entries:
         reads `~/Documents/notes`
         writes `~/Documents/notes`
         reads environment variable `HOME`
@@ -232,14 +222,7 @@ other/fresh [in cooling]
   1.0.0
     A new package
     hook: session_start (hooks/hooks.json)
-      declares (set by the publisher, not enforced):
-        reads `~` (broad)
-        writes `/tmp`
-        connects to `*` (broad)
-        reads environment variable `HOME`
-        reads environment variable `PATH`
-        runs `curl`
-        runs `sh`
+      The publisher says it only reads `~` (broad), writes `/tmp`, connects to `*` (broad), reads environment variables `HOME` and `PATH` and runs `curl` and `sh`. Nothing enforces this yet.
     Flag: network: hooks/run.sh:3
 [exit 0]
 
@@ -251,7 +234,8 @@ team/undeclared
   Created: 2026-09-01T00:00:00Z
   1.0.0
     Ships a server without declaring its powers
-    Flag: undeclared mcp: .mcp.json
+    Flag: undeclared mcp: notes
+      does not say what it may do: assume it can read and write anything and reach any server
 [exit 0]
 
 $ ks info -v team/undeclared
@@ -265,7 +249,8 @@ team/undeclared
   1.0.0
     Ships a server without declaring its powers
     Flag: undeclared content: sha256:5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c
-    Flag: undeclared mcp: .mcp.json
+    Flag: undeclared mcp: notes
+      does not say what it may do: assume it can read and write anything and reach any server
 [exit 0]
 
 $ ks info team/tampered

@@ -609,8 +609,20 @@ fn validate_dependency(table: &str, name: &str, spec: &DependencySpec, error: &m
     validate_agents(table, &spec.agents, error);
     for entry in &spec.without {
         if !valid_without(entry) {
-            error.push(table, "invalid `without` entry", format!("`{entry}` is not a valid selector"),
-                "use `hooks`, `agents`, `commands`, `skills/<name>`, `mcp:<name>`, or `hooks:<name>`");
+            let help = entry
+                .strip_prefix("hook:")
+                .map(crate::executable::snake_case)
+                .filter(|event| valid_without(&format!("hook:{event}")))
+                .map_or_else(
+                    || "use `hooks`, `hook:<event>`, `mcp:<name>`, `skills/<name>`, `commands/<name>`, `agents/<name>`, `commands`, or `agents`".to_owned(),
+                    |event| format!("write `hook:{event}` with the event in snake_case"),
+                );
+            error.push(
+                table,
+                "invalid `without` entry",
+                format!("`{entry}` is not a valid selector"),
+                help,
+            );
         }
     }
 }
@@ -638,18 +650,22 @@ fn validate_agents(table: &str, agents: &[Agent], error: &mut ManifestError) {
     }
 }
 
-fn valid_without(entry: &str) -> bool {
+pub(crate) fn valid_without(entry: &str) -> bool {
+    let valid_name = |name: &str| {
+        !name.is_empty()
+            && !matches!(name, "." | "..")
+            && !name
+                .chars()
+                .any(|c| c.is_whitespace() || c.is_control() || matches!(c, '/' | '\\' | ':'))
+    };
     matches!(entry, "hooks" | "agents" | "commands")
-        || ["skills/", "mcp:", "hooks:"]
+        || entry
+            .strip_prefix("hook:")
+            .is_some_and(|event| valid_name(event) && event == crate::executable::snake_case(event))
+        || ["skills/", "commands/", "agents/", "mcp:"]
             .into_iter()
             .filter_map(|prefix| entry.strip_prefix(prefix))
-            .any(|name| {
-                !name.is_empty()
-                    && !matches!(name, "." | "..")
-                    && !name.chars().any(|c| {
-                        c.is_whitespace() || c.is_control() || matches!(c, '/' | '\\' | ':')
-                    })
-            })
+            .any(valid_name)
 }
 
 fn validate_powers(table: &str, powers: &Powers, error: &mut ManifestError) {
@@ -730,10 +746,16 @@ fn powers_entry_problem(field: &str, entry: &str) -> Option<&'static str> {
         "net" if !entry.is_ascii() => {
             Some("must be ASCII, with internationalized hosts in punycode")
         }
-        "net" | "exec" if entry.contains(char::is_whitespace) => Some("must not contain spaces"),
+        "net" if entry.contains(char::is_whitespace) => Some("must not contain spaces"),
+        "exec" if entry.contains(|ch: char| ch != ' ' && ch.is_whitespace()) => {
+            Some("must use ordinary spaces in a rooted program path")
+        }
+        "exec" if entry.contains(' ') && !valid_spaced_exec_path(entry) => Some(
+            "may use single spaces in a rooted program path without parent components or options like -x and /c",
+        ),
         "net" if entry.contains([',', ';']) => Some("must not contain commas or semicolons"),
         "env" if !valid_env_name(entry) => Some(
-            "must be an environment variable name: ASCII letters, digits, and `_`, not starting with a digit",
+            "must be an environment variable name starting with an ASCII letter or underscore, followed by ASCII letters, digits, underscores, or parentheses",
         ),
         _ => None,
     }
@@ -744,7 +766,26 @@ fn valid_env_name(name: &str) -> bool {
     bytes
         .next()
         .is_some_and(|first| first == b'_' || first.is_ascii_alphabetic())
-        && bytes.all(|byte| byte == b'_' || byte.is_ascii_alphanumeric())
+        && bytes.all(|byte| matches!(byte, b'_' | b'(' | b')') || byte.is_ascii_alphanumeric())
+}
+
+fn valid_spaced_exec_path(path: &str) -> bool {
+    let rooted = path.starts_with('/')
+        || path.starts_with("~/")
+        || path.starts_with("./")
+        || path.starts_with(".\\")
+        || path.starts_with("\\\\")
+        || matches!(path.as_bytes(), [drive, b':', b'/' | b'\\', ..] if drive.is_ascii_alphabetic());
+    rooted
+        && !path
+            .split(['/', '\\', ' '])
+            .any(|component| component == "..")
+        && path.split(' ').enumerate().all(|(index, word)| {
+            !word.is_empty()
+                && !word.starts_with('-')
+                && (index == 0
+                    || !matches!(word.as_bytes(), [b'/', flag] if flag.is_ascii_alphabetic()))
+        })
 }
 
 fn valid_powers_path(path: &str) -> bool {
@@ -923,5 +964,129 @@ fn git_url_has_credentials(url: &str) -> bool {
         userinfo.contains(':')
     } else {
         true
+    }
+}
+
+#[cfg(test)]
+mod power_entry_tests {
+    use super::powers_entry_problem;
+
+    #[test]
+    fn env_allows_windows_parentheses_after_the_first_character() {
+        assert_eq!(powers_entry_problem("env", "ProgramFiles(x86)"), None);
+        for entry in ["(x)", "A B", "2HOME"] {
+            assert!(powers_entry_problem("env", entry).is_some(), "{entry}");
+        }
+    }
+
+    #[test]
+    fn exec_allows_spaces_in_rooted_program_paths() {
+        for entry in [
+            r"C:\Program Files\Git\bin\git.exe",
+            "C:/Program Files/Git/bin/git.exe",
+            r"\\server\shared programs\git.exe",
+            "./my program",
+            r".\my program.exe",
+            "~/my program",
+            "/bin/my program",
+            "/bin/sh script.sh",
+            "/c tool",
+        ] {
+            assert_eq!(powers_entry_problem("exec", entry), None, "{entry}");
+        }
+        for entry in [
+            "git push --force",
+            "/bin/sh -c x",
+            "./run.sh --force",
+            "../x y",
+            "/bin/x ../y",
+            "/bin/x ..",
+            "/x/.. /y",
+            "/x/.. ",
+            "/bin/git ",
+            "/bin/git  push",
+            " /bin/git",
+            r"C:\Windows\System32\cmd.exe /c calc",
+            r"C:\Windows\System32\cmd.exe /K calc",
+            r"C:Program Files\git.exe",
+            r"~\my program",
+            r"\my program",
+            r"C:\Program Files\..\git.exe",
+            "/bin/my \tprogram",
+            "/bin/my\u{a0}program",
+        ] {
+            assert!(powers_entry_problem("exec", entry).is_some(), "{entry}");
+        }
+    }
+
+    #[test]
+    fn accepted_exec_entries_with_spaces_have_the_shape_of_a_rooted_program_path() {
+        let prefixes = [
+            "", "/", "~/", "./", ".\\", "~\\", "\\\\", "\\", "../", "C:", "C:/", "z:\\", "0:/",
+            "é:/", " /",
+        ];
+        let components = ["git", "git tools", "git -tools", "..", "..notes", ".git"];
+        let endings = [
+            "program name",
+            "program --arg",
+            "program  name",
+            "program ",
+            " program",
+            "program ../name",
+            "program ..",
+            "program/.. ",
+            "program /c calc",
+            "program /K calc",
+            "tool\tname",
+            "tool\u{a0}name",
+        ];
+        let mut accepted = 0;
+        for prefix in prefixes {
+            for first in components {
+                for separator in ["/", "\\"] {
+                    for last in endings {
+                        let entry = format!("{prefix}{first}{separator}{last}");
+                        if !entry.contains(' ') || powers_entry_problem("exec", &entry).is_some() {
+                            continue;
+                        }
+                        accepted += 1;
+                        assert!(
+                            ["/", "~/", "./", ".\\", "\\\\"]
+                                .iter()
+                                .any(|p| entry.starts_with(p))
+                                || matches!(entry.as_bytes(), [drive, b':', b'/' | b'\\', ..]
+                                    if drive.is_ascii_alphabetic()),
+                            "{entry}"
+                        );
+                        assert!(
+                            entry.split(['/', '\\', ' ']).all(|part| part != ".."),
+                            "{entry}"
+                        );
+                        assert!(
+                            entry
+                                .split(' ')
+                                .all(|word| !word.is_empty() && !word.starts_with('-')),
+                            "{entry}"
+                        );
+                        assert!(
+                            entry.split(' ').skip(1).all(|word| {
+                                word.strip_prefix('/').is_none_or(|suffix| {
+                                    suffix.len() != 1 || !suffix.as_bytes()[0].is_ascii_alphabetic()
+                                })
+                            }),
+                            "{entry}"
+                        );
+                        assert!(
+                            !entry.contains(|ch: char| ch != ' ' && ch.is_whitespace()),
+                            "{entry}"
+                        );
+                    }
+                }
+            }
+        }
+        assert!(
+            accepted > 20,
+            "the generated cases must include accepted paths"
+        );
     }
 }

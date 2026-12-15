@@ -24,16 +24,40 @@ pub(super) fn restart(agent: Agent, executable_replaced: bool) -> Diagnostic {
     }
 }
 
-/// Whether a package that already had hooks or MCP servers was changed or removed.
-/// A first install of a hook has no previous version, so it does not count.
-pub(super) fn executable_replaced(before: &[OwnedPackage], after: &[OwnedPackage]) -> bool {
-    before.iter().any(|old| {
-        old.has_executable_parts
-            && after
+/// Whether an installed hook or MCP server of this agent had its definition or code
+/// changed, or was removed. The part digests in the two locks decide, so a skills-only
+/// update leaves the previous hook where it was. A first install has no previous version,
+/// and a changed powers declaration does not replace the program.
+pub(super) fn executable_replaced(
+    previous: &Lock,
+    current: &Lock,
+    before: &[OwnedPackage],
+) -> bool {
+    before
+        .iter()
+        .filter(|owned| owned.has_executable_parts)
+        .any(|owned| {
+            let Some(old) = previous
+                .packages
                 .iter()
-                .find(|new| new.name == old.name)
-                .is_none_or(|new| new.fingerprint != old.fingerprint)
-    })
+                .find(|package| package.name == owned.name)
+            else {
+                return false;
+            };
+            let new = current
+                .packages
+                .iter()
+                .find(|package| package.name == owned.name);
+            old.approvals.iter().any(|approval| {
+                !new.is_some_and(|new| {
+                    new.approvals.iter().any(|kept| {
+                        kept.kind == approval.kind
+                            && kept.id == approval.id
+                            && kept.digest == approval.digest
+                    })
+                })
+            })
+        })
 }
 
 /// Codex starts MCP servers only from plugins enabled in the user config, and a project
@@ -114,7 +138,7 @@ mod tests {
     use crate::{
         agents::{PackageKind, PartId, Parts, ScopeId},
         checksum::{Domain, Entry, EntryKind, checksum},
-        lock::{ApprovalKind, LockedPackage},
+        lock::{Approval, ApprovalKind, LockedPackage},
         source::SourceId,
         store::{Limits, NamePolicy, Store},
         sync::desired as inputs,
@@ -170,16 +194,57 @@ mod tests {
         );
     }
 
+    fn locked_parts(name: &str, parts: &[(ApprovalKind, &str, char, char)]) -> Lock {
+        let mut package = lock_for(name, None).packages.remove(0);
+        package.approvals = parts
+            .iter()
+            .map(|(kind, id, digest, powers)| Approval {
+                kind: *kind,
+                id: (*id).into(),
+                digest: format!("sha256:{}", digest.to_string().repeat(64))
+                    .parse()
+                    .unwrap(),
+                powers: format!("sha256:{}", powers.to_string().repeat(64))
+                    .parse()
+                    .unwrap(),
+            })
+            .collect();
+        Lock::new(vec![package])
+    }
+
     #[test]
-    fn only_a_changed_or_removed_hook_package_counts_as_replaced() {
+    fn only_a_changed_or_removed_hook_or_server_counts_as_replaced() {
+        use ApprovalKind::{Hook, Mcp};
         let hooky = vec![owned("hooky", "1", true)];
         let plain = vec![owned("plain", "2", false)];
         let both = [hooky.clone(), plain.clone()].concat();
-        assert!(!executable_replaced(&[], &hooky));
-        assert!(!executable_replaced(&both, &hooky));
-        assert!(!executable_replaced(&hooky, &both));
-        assert!(executable_replaced(&hooky, &[]));
-        assert!(executable_replaced(&hooky, &[owned("hooky", "3", true)]));
+        let hook = ("hooks/hooks.json:session_start:0:0", 'a');
+        let before = locked_parts(
+            "hooky",
+            &[(Hook, hook.0, hook.1, 'e'), (Mcp, "demo-mcp", 'b', 'e')],
+        );
+        // A first install, a package without parts and a package that gains parts replace nothing.
+        assert!(!executable_replaced(&Lock::new(Vec::new()), &before, &[]));
+        assert!(!executable_replaced(&before, &before, &both[1..]));
+        // The tree changed (new owned fingerprint) but every part digest is the same.
+        let skills_only = vec![owned("hooky", "3", true)];
+        assert!(!executable_replaced(&before, &before, &hooky));
+        assert!(!executable_replaced(&before, &before, &skills_only));
+        // A changed declaration does not replace the program.
+        let powers = locked_parts(
+            "hooky",
+            &[(Hook, hook.0, hook.1, 'f'), (Mcp, "demo-mcp", 'b', 'e')],
+        );
+        assert!(!executable_replaced(&before, &powers, &hooky));
+        // A changed definition or code, a removed part and a removed package do.
+        let edited = locked_parts(
+            "hooky",
+            &[(Hook, hook.0, 'c', 'e'), (Mcp, "demo-mcp", 'b', 'e')],
+        );
+        assert!(executable_replaced(&before, &edited, &hooky));
+        let dropped = locked_parts("hooky", &[(Mcp, "demo-mcp", 'b', 'e')]);
+        assert!(executable_replaced(&before, &dropped, &hooky));
+        assert!(executable_replaced(&before, &Lock::new(Vec::new()), &hooky));
     }
 
     fn lock_for(name: &str, via: Option<&str>) -> Lock {

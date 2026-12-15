@@ -1,5 +1,6 @@
 //! Registry index records, package identities, and checksums.
 
+mod strict_json;
 mod types;
 
 pub mod checksum;

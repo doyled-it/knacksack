@@ -171,6 +171,12 @@ fn a_stamp_rejects_byte_edits_scope_swaps_bad_formats_and_changed_paths() {
     stamp.write(&path).unwrap();
     let text = fs::read_to_string(&path).unwrap();
     let mut unknown: serde_json::Value = serde_json::from_str(&text).unwrap();
+    for earlier in [2, 3] {
+        unknown["schema"] = earlier.into();
+        fs::write(&path, serde_json::to_vec(&unknown).unwrap()).unwrap();
+        assert!(!matches(&bytes));
+    }
+
     unknown["schema"] = 999.into();
     fs::write(&path, unknown.to_string()).unwrap();
     assert!(!matches(&bytes));
@@ -835,6 +841,15 @@ fn preview_reads_hook_parts_without_validating_lock_approvals() {
 
 #[test]
 fn committed_lock_prompts_once_before_writes_and_acceptance_preserves_lock_bytes() {
+    committed_lock_prompts_once(false);
+}
+
+#[test]
+fn committed_old_format_approval_asks_once_and_rewrites_the_digest() {
+    committed_lock_prompts_once(true);
+}
+
+fn committed_lock_prompts_once(old_format: bool) {
     use super::trust::{Answer, Case, Needed, Prompter};
     use crate::agents::env::CommandOutput;
     use std::cell::Cell;
@@ -842,12 +857,18 @@ fn committed_lock_prompts_once_before_writes_and_acceptance_preserves_lock_bytes
     struct FakePrompt {
         calls: Cell<usize>,
         accept: bool,
+        old_format: bool,
     }
     impl Prompter for FakePrompt {
-        fn confirm(&self, needed: &[Needed]) -> Answer {
+        fn confirm(&self, needed: &[Needed], _: &[crate::sync::trust::PartKey]) -> Answer {
             self.calls.set(self.calls.get() + 1);
             assert_eq!(needed.len(), 2);
-            assert!(needed.iter().all(|part| part.case == Case::Local));
+            assert!(needed.iter().all(|part| part.case
+                == if self.old_format {
+                    Case::New
+                } else {
+                    Case::Local
+                }));
             assert!(
                 needed
                     .iter()
@@ -872,7 +893,7 @@ fn committed_lock_prompts_once_before_writes_and_acceptance_preserves_lock_bytes
     fs::create_dir_all(plugin.join("hooks")).unwrap();
     fs::write(
         plugin.join("hooks/hooks.json"),
-        br#"{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"echo fixture"}]}]}}"#,
+        br#"{"hooks":{"SessionStart":[{"hooks":[{"command":"echo fixture","type":"command"}]}]}}"#,
     )
     .unwrap();
     fs::write(
@@ -897,6 +918,12 @@ fn committed_lock_prompts_once_before_writes_and_acceptance_preserves_lock_bytes
     .into_iter()
     .map(|(approval, _)| approval)
     .collect();
+    if old_format {
+        let digest = checksum(Domain::Exec, &entries).unwrap();
+        for approval in &mut package.approvals {
+            approval.digest = digest.clone();
+        }
+    }
     let lock = Lock::new(vec![package]).write().unwrap();
     let manifest = "[dependencies]\ndemo={path='plugin'}\n";
     let runner = Arc::new(FakeRunner::with_handler(|spec| {
@@ -943,12 +970,17 @@ fn committed_lock_prompts_once_before_writes_and_acceptance_preserves_lock_bytes
         engine
             .sync(
                 &Request {
-                    locked: true,
+                    locked: !old_format,
                     trust,
                     prompter: Some(prompter),
                     ..Request::default()
                 },
-                || Ok((manifest.into(), Some(lock.clone()))),
+                || {
+                    Ok((
+                        manifest.into(),
+                        Some(fs::read_to_string(&session.paths.lock).unwrap()),
+                    ))
+                },
                 |_, _, _| panic!("committed path lock should not require resolution"),
             )
             .unwrap()
@@ -956,6 +988,7 @@ fn committed_lock_prompts_once_before_writes_and_acceptance_preserves_lock_bytes
     let no = FakePrompt {
         calls: Cell::new(0),
         accept: false,
+        old_format,
     };
     let declined = run(&no, false);
     assert_eq!(no.calls.get(), 1);
@@ -967,16 +1000,21 @@ fn committed_lock_prompts_once_before_writes_and_acceptance_preserves_lock_bytes
     let yes = FakePrompt {
         calls: Cell::new(0),
         accept: true,
+        old_format,
     };
     let installed = run(&yes, false);
     assert_eq!(yes.calls.get(), 1);
     assert!(installed.blocked.is_none() && installed.failed.is_empty());
-    assert_eq!(fs::read_to_string(&session.paths.lock).unwrap(), lock);
+    let installed_lock = fs::read_to_string(&session.paths.lock).unwrap();
+    assert_eq!(installed_lock == lock, !old_format);
     assert!(env.state_dir.join("trust/local-approvals.json").exists());
     let calls = runner.calls().len();
     assert!(run(&yes, false).audited);
     assert_eq!(yes.calls.get(), 1);
     assert_eq!(runner.calls().len(), calls);
+    if old_format {
+        return;
+    }
     let trust = env.state_dir.join("trust/local-approvals.json");
     fs::remove_file(trust).unwrap();
     fs::remove_file(session.stamp_path()).unwrap();
@@ -984,6 +1022,151 @@ fn committed_lock_prompts_once_before_writes_and_acceptance_preserves_lock_bytes
     assert!(unattended.blocked.is_none() && unattended.failed.is_empty());
     assert_eq!(no.calls.get(), 1);
     assert_eq!(fs::read_to_string(&session.paths.lock).unwrap(), lock);
+}
+
+#[test]
+fn approval_prompt_for_a_hook_definition_edit_leaves_mcp_unchanged() {
+    use super::trust::{self, Evidence};
+    use crate::agents::local_trust::LocalTrust;
+
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path().join("cache")).unwrap();
+    let make = |command: &str, helper: &[u8], powers: &str| {
+        let entries = [
+            Entry {
+                path: "hooks/hooks.json".into(), kind: EntryKind::File,
+                bytes: serde_json::to_vec(&serde_json::json!({"hooks":{"SessionStart":[{"hooks":[{"command": command}]}]}})).unwrap(),
+            },
+            Entry { path: ".mcp.json".into(), kind: EntryKind::File, bytes: br#"{"server":{"command":"serve"}}"#.to_vec() },
+            Entry {
+                path: "helper.py".into(),
+                kind: EntryKind::File,
+                bytes: helper.into(),
+            },
+            Entry {
+                path: "ks.toml".into(),
+                kind: EntryKind::File,
+                bytes: powers.as_bytes().into(),
+            },
+        ];
+        let mut package = package("demo", SourceId::path("demo").unwrap());
+        package.version = Some("1.0.0".parse().unwrap());
+        package.checksum = checksum(Domain::Tree, &entries).unwrap();
+        let tree = store
+            .add_tree(
+                &entries,
+                &package.checksum,
+                NamePolicy::Host,
+                Limits::default(),
+            )
+            .unwrap();
+        let parts = crate::agents::parts::parse(&tree).unwrap();
+        package.approvals =
+            desired::computed_approvals(&package.name, &package.checksum, &parts, &tree)
+                .unwrap()
+                .into_iter()
+                .map(|(approval, _)| approval)
+                .collect();
+        package
+    };
+    let original = make("original", b"original", "");
+    let mut local = LocalTrust::open(dir.path()).unwrap();
+    for approval in &original.approvals {
+        local
+            .record(&original.name, &original.source, approval)
+            .unwrap();
+    }
+    let previous = Lock::new(vec![original.clone()]);
+    let review = |mut changed: LockedPackage| {
+        changed
+            .approvals
+            .retain(|candidate| original.approvals.contains(candidate));
+        let lock = Lock::new(vec![changed]);
+        let prepared = desired::prepare(&lock, &store, desired::Mode::Preview).unwrap();
+        let mut wanted =
+            desired::for_agent(&lock, &prepared, Agent::Claude, &Default::default()).unwrap();
+        let scope = ScopeId::global();
+        let evidence = Evidence::read(&dir.path().join("pending"), &scope).unwrap();
+        let mut needed = Vec::new();
+        trust::prepare(
+            &scope,
+            &mut wanted,
+            Agent::Claude,
+            &lock,
+            &local,
+            &evidence,
+            &mut needed,
+        )
+        .unwrap();
+        let mut trees = super::diff::Trees::new(&store, &store);
+        trust::describe_history(&mut needed, &previous, &lock, &mut trees);
+        needed
+    };
+    let changed = make("changed", b"original", "");
+    let needed = review(changed.clone());
+    assert_eq!(needed.len(), 1);
+    assert!(needed[0].description().contains("hook: session_start"));
+    assert!(needed[0].description().contains("the definition changed"));
+
+    let shared_edit = make("original", b"changed", "");
+    let mut trees = super::diff::Trees::new(&store, &store);
+    assert_eq!(
+        super::diff::approvals(
+            &previous,
+            &Lock::new(vec![shared_edit.clone()]),
+            false,
+            Some(&mut trees)
+        ),
+        [
+            "demo's hook: session_start (hooks/hooks.json) (code shipped with this package changed since you approved 1.0.0)",
+            "demo's MCP server: server (code shipped with this package changed since you approved 1.0.0)",
+        ]
+    );
+    let needed = review(shared_edit);
+    assert_eq!(needed.len(), 2);
+    assert!(needed.iter().all(|part| {
+        part.description()
+            .ends_with("code shipped with this package changed since you approved 1.0.0")
+    }));
+
+    let powers = "[hooks.\"hooks/hooks.json:session_start:0:0\"]\nenv = ['HOME']\n";
+    let needed = review(make("changed", b"changed", powers));
+    let hook = needed
+        .iter()
+        .find(|part| part.description().contains("hook: session_start"))
+        .unwrap();
+    assert!(
+        hook.description()
+            .contains("code shipped with this package and the part's definition changed")
+    );
+    assert!(hook.description().contains("the declared powers changed"));
+    let json = serde_json::to_value(hook).unwrap();
+    assert_eq!(
+        json["history"]["changed"]["reason"],
+        "code_and_definition_changed"
+    );
+    assert_eq!(json["history"]["changed"]["powers_changed"], true);
+
+    let needed = review(make("original", b"changed", powers));
+    let hook = needed
+        .iter()
+        .find(|part| part.description().contains("hook: session_start"))
+        .unwrap();
+    assert!(
+        hook.description()
+            .contains("code shipped with this package changed")
+    );
+    assert!(hook.description().contains("the declared powers changed"));
+
+    fs::remove_dir_all(store.tree_path(&original.checksum)).unwrap();
+    let needed = review(changed);
+    assert_eq!(needed.len(), 1);
+    assert!(
+        needed[0]
+            .description()
+            .contains("changed since you approved")
+    );
+    assert!(!needed[0].description().contains("the definition changed"));
 }
 
 #[test]
@@ -1097,19 +1280,10 @@ fn existing_claude_approval_does_not_confirm_codex_or_a_changed_store_tree() {
 }
 
 #[test]
-fn add_prompts_once_and_decline_preserves_the_manifest_and_lock() {
-    check_dependency_edit_trust(false);
-}
-
-#[test]
-fn adoption_batch_decline_preserves_scope_and_trust() {
-    check_dependency_edit_trust(true);
-}
-
-fn check_dependency_edit_trust(batch: bool) {
+fn add_prompts_once_and_publishes_selected_exclusions_before_applying() {
     use super::{
-        edit::{Add, AddSpec, Operation},
-        trust::{Answer, Case, Needed, Prompter},
+        edit::{Add, Operation},
+        trust::{Answer, Case, Needed, PartKey, Prompter},
     };
     use crate::{
         agents::env::CommandOutput,
@@ -1117,16 +1291,29 @@ fn check_dependency_edit_trust(batch: bool) {
     };
     use std::cell::Cell;
 
-    struct Prompt(Cell<usize>, Answer, usize);
+    struct Prompt(Cell<usize>, Answer);
     impl Prompter for Prompt {
-        fn confirm(&self, parts: &[Needed]) -> Answer {
+        fn confirm(&self, parts: &[Needed], skippable: &[PartKey]) -> Answer {
             self.0.set(self.0.get() + 1);
-            assert_eq!(parts.len(), self.2);
+            assert_eq!(parts.len(), 2);
             assert!(parts.iter().all(|part| part.case == Case::New));
-            match self.1 {
-                Answer::Accepted => Answer::Accepted,
-                _ => Answer::Declined,
-            }
+            assert_eq!(
+                skippable
+                    .iter()
+                    .map(|key| key.selector.as_str())
+                    .collect::<Vec<_>>(),
+                ["hook:session_start", "mcp:kept"]
+            );
+            self.1.clone()
+        }
+    }
+    struct Retry(Cell<usize>);
+    impl Prompter for Retry {
+        fn confirm(&self, parts: &[Needed], skippable: &[PartKey]) -> Answer {
+            self.0.set(self.0.get() + 1);
+            assert!(matches!(parts, [part] if part.key().selector == "mcp:kept"));
+            assert!(matches!(skippable, [part] if part.selector == "mcp:kept"));
+            Answer::Accepted
         }
     }
 
@@ -1139,13 +1326,11 @@ fn check_dependency_edit_trust(batch: bool) {
         br#"{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"echo fixture"}]}]}}"#,
     )
     .unwrap();
-    if batch {
-        fs::write(
-            scope.join("plugin/.mcp.json"),
-            br#"{"mcpServers":{"fixture":{"command":"fixture"}}}"#,
-        )
-        .unwrap();
-    }
+    fs::write(
+        scope.join("plugin/.mcp.json"),
+        br#"{"kept":{"command":"echo fixture"},"last":{},"first":{}}"#,
+    )
+    .unwrap();
     let runner = Arc::new(FakeRunner::with_handler(|spec| {
         let output = match spec.args.as_slice() {
             [arg] if arg == "--version" => "2.1.347",
@@ -1170,9 +1355,11 @@ fn check_dependency_edit_trust(batch: bool) {
         ScopeId::project(&scope).unwrap(),
         &env.state_dir,
     );
-    let text = "# preserve this comment\n[dependencies]\n";
+    let text = "# preserve this comment\r\n[dependencies]\r\n";
     let old_lock = Lock::new(Vec::new()).write().unwrap();
-    fs::write(&session.paths.manifest, text).unwrap();
+    let initial =
+        format!("{text}demo = {{ path = 'plugin', without = ['mcp:last', 'mcp:first'] }}\r\n");
+    fs::write(&session.paths.manifest, &initial).unwrap();
     fs::write(&session.paths.lock, &old_lock).unwrap();
     let before = crate::checksum::entries_from_dir(&scope).unwrap();
     let fetch = FetchOptions::default();
@@ -1184,64 +1371,221 @@ fn check_dependency_edit_trust(batch: bool) {
         stamp: &session.stamp_path(),
         fetch: &fetch,
     };
-    let run = |prompt: &Prompt| {
-        let dependency = manifest::DependencySpec {
-            path: Some("plugin".into()),
-            ..Default::default()
-        };
-        let names = [("demo".into(), None)];
-        let operation = if batch {
-            Operation::AddMany(vec![AddSpec {
-                name: "demo".into(),
-                marketplace: None,
-                dependency: dependency.clone(),
-            }])
-        } else {
-            Operation::Add(Add {
-                specs: &names,
-                overrides: &dependency,
-            })
-        };
-        engine
-            .sync(
-                &Request {
-                    operation,
-                    prompter: Some(prompt),
-                    ..Default::default()
-                },
-                || Ok((text.into(), Some(old_lock.clone()))),
-                |manifest, cache, old| {
-                    catalog_for(
-                        manifest,
-                        cache,
-                        fetch.git.clone(),
-                        &scope,
-                        Box::new(NoRegistry),
-                        old,
-                    )
-                },
-            )
-            .unwrap()
+    let run = |prompt: &dyn Prompter, trust| {
+        engine.sync(
+            &Request {
+                operation: Operation::Add(Add {
+                    specs: &[("demo".into(), None)],
+                    overrides: &manifest::DependencySpec {
+                        path: Some("plugin".into()),
+                        ..Default::default()
+                    },
+                }),
+                prompter: Some(prompt),
+                trust,
+                ..Default::default()
+            },
+            || {
+                let manifest = fs::read_to_string(&session.paths.manifest).unwrap();
+                let lock = if session.paths.lock.is_dir() {
+                    old_lock.clone()
+                } else {
+                    fs::read_to_string(&session.paths.lock).unwrap()
+                };
+                Ok((manifest, Some(lock)))
+            },
+            |manifest, cache, old| {
+                catalog_for(
+                    manifest,
+                    cache,
+                    fetch.git.clone(),
+                    &scope,
+                    Box::new(NoRegistry),
+                    old,
+                )
+            },
+        )
     };
-    let count = if batch { 2 } else { 1 };
-    let decline = Prompt(Cell::new(0), Answer::Declined, count);
-    let report = run(&decline);
-    assert!(report.blocked.is_some());
+    let decline = Prompt(Cell::new(0), Answer::Declined);
+    let report = run(&decline, false).unwrap();
+    assert_eq!(
+        report.blocked.unwrap().help,
+        ["answer s at the prompt to skip a part, or pass `--without <part>`"]
+    );
     assert_eq!(decline.0.get(), 1);
     assert_eq!(crate::checksum::entries_from_dir(&scope).unwrap(), before);
     assert!(!session.stamp_path().exists());
-    assert!(!env.state_dir.join("trust/local-approvals.json").exists());
+    let skip = || {
+        Prompt(
+            Cell::new(0),
+            Answer::Skip(vec![PartKey {
+                package: "demo".into(),
+                selector: "hook:session_start".into(),
+            }]),
+        )
+    };
+    fs::remove_file(&session.paths.lock).unwrap();
+    fs::create_dir(&session.paths.lock).unwrap();
+    let rejected = skip();
+    assert!(run(&rejected, false).is_err());
+    assert_eq!(rejected.0.get(), 1);
+    let partial = fs::read_to_string(&session.paths.manifest).unwrap();
+    assert!(partial.contains("hook:session_start"));
     assert!(ClaudeAdapter.owned(&env, &session.scope).unwrap().is_none());
-    let accept = Prompt(Cell::new(0), Answer::Accepted, count);
-    let report = run(&accept);
+    fs::remove_dir(&session.paths.lock).unwrap();
+    fs::write(&session.paths.lock, &old_lock).unwrap();
+
+    let select = Retry(Cell::new(0));
+    let report = run(&select, false).unwrap();
     assert!(report.blocked.is_none() && report.failed.is_empty());
-    assert_eq!(accept.0.get(), 1);
-    assert!(
-        fs::read_to_string(&session.paths.manifest)
-            .unwrap()
-            .contains("demo")
+    assert_eq!(select.0.get(), 1);
+    assert_eq!(
+        fs::read_to_string(&session.paths.manifest).unwrap(),
+        partial
     );
-    assert_eq!(report.lock.packages[0].approvals.len(), count);
+    assert!(partial.starts_with(text));
+    assert!(!partial.replace("\r\n", "").contains(['\r', '\n']));
+    let lock = Lock::parse(&fs::read_to_string(&session.paths.lock).unwrap()).unwrap();
+    let package = &lock.packages[0];
+    assert_eq!(
+        package.without,
+        ["hook:session_start", "mcp:first", "mcp:last"]
+    );
+    let manifest::Dependency::Table(spec) =
+        &manifest::parse(&partial).unwrap().dependencies["demo"]
+    else {
+        panic!("expected a dependency table");
+    };
+    assert_eq!(spec.without, package.without);
+    assert_eq!(report.lock.packages[0].without, package.without);
+    assert!(matches!(package.approvals.as_slice(), [approval] if approval.id == "kept"));
+    let installed = ClaudeAdapter.owned(&env, &session.scope).unwrap().unwrap();
+    assert_eq!(installed.packages[0].without, package.without);
+
+    fs::remove_file(session.stamp_path()).unwrap();
+    let locked = engine
+        .sync(
+            &Request {
+                locked: true,
+                ..Default::default()
+            },
+            || {
+                Ok((
+                    fs::read_to_string(&session.paths.manifest).unwrap(),
+                    Some(fs::read_to_string(&session.paths.lock).unwrap()),
+                ))
+            },
+            |_, _, _| panic!("a stable skip should not need resolution"),
+        )
+        .unwrap();
+    assert!(locked.blocked.is_none() && locked.lock == lock);
+
+    fs::write(&session.paths.manifest, &initial).unwrap();
+    fs::write(&session.paths.lock, &old_lock).unwrap();
+    fs::remove_file(session.stamp_path()).unwrap();
+    let unattended = skip();
+    let report = run(&unattended, true).unwrap();
+    assert!(report.blocked.is_none() && report.failed.is_empty());
+    assert_eq!(unattended.0.get(), 0);
+    assert_eq!(report.lock.packages[0].without, ["mcp:first", "mcp:last"]);
+    assert_eq!(report.lock.packages[0].approvals.len(), 2);
+
+    fs::write(&session.paths.manifest, &initial).unwrap();
+    fs::write(&session.paths.lock, &old_lock).unwrap();
+    fs::remove_file(session.stamp_path()).unwrap();
+    let select = skip();
+    let report = run(&select, false).unwrap();
+    assert!(report.blocked.is_none() && report.failed.is_empty());
+    assert_eq!(select.0.get(), 1);
+    assert_eq!(report.lock.packages[0].without, package.without);
+    assert_eq!(report.lock.packages[0].approvals, package.approvals);
+}
+
+#[test]
+fn a_transitive_part_cannot_be_skipped_at_the_prompt() {
+    use super::trust::{Answer, Needed, PartKey, Prompter};
+    use crate::resolve::{lockgen::catalog_for, registry::NoRegistry};
+
+    struct Decline;
+    impl Prompter for Decline {
+        fn confirm(&self, parts: &[Needed], skippable: &[PartKey]) -> Answer {
+            assert!(matches!(parts, [part] if part.package == "helper"));
+            assert!(skippable.is_empty());
+            Answer::Declined
+        }
+    }
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let project = root.join("project");
+    fs::create_dir_all(project.join("plugin/helper")).unwrap();
+    fs::write(
+        project.join("plugin/ks.toml"),
+        "[dependencies]\nhelper = { path = 'helper' }\n",
+    )
+    .unwrap();
+    fs::write(
+        project.join("plugin/helper/.mcp.json"),
+        r#"{"server":{"command":"echo fixture"}}"#,
+    )
+    .unwrap();
+    let runner = FakeRunner::new();
+    runner.push(
+        "claude",
+        &["--version"],
+        Ok(crate::agents::env::CommandOutput {
+            status: 0,
+            stdout: "2.1.347".into(),
+            stderr: String::new(),
+        }),
+    );
+    let env = AgentEnv::new(root.join("home"), root.join("state"), Arc::new(runner));
+    fs::create_dir_all(env.claude_dir()).unwrap();
+    let session = Session::new(
+        ScopePaths {
+            manifest: project.join("ks.toml"),
+            lock: project.join("ks.lock"),
+        },
+        ScopeId::project(&project).unwrap(),
+        &env.state_dir,
+    );
+    let text = "[dependencies]\ndemo = { path = 'plugin' }\n";
+    fs::write(&session.paths.manifest, text).unwrap();
+    let fetch = FetchOptions::default();
+    let report = Engine {
+        session: &session,
+        env: &env,
+        adapters: &[&ClaudeAdapter],
+        cache_dir: &root.join("cache"),
+        stamp: &session.stamp_path(),
+        fetch: &fetch,
+    }
+    .sync(
+        &Request {
+            prompter: Some(&Decline),
+            ..Default::default()
+        },
+        || Ok((text.into(), None)),
+        |manifest, cache, old| {
+            catalog_for(
+                manifest,
+                cache,
+                fetch.git.clone(),
+                &project,
+                Box::new(NoRegistry),
+                old,
+            )
+        },
+    )
+    .unwrap();
+    let diagnostic = report.blocked.expect("declining prevents apply");
+    assert!(
+        diagnostic
+            .help
+            .iter()
+            .any(|help| help.contains("ks add helper --without mcp:server"))
+    );
+    assert_eq!(fs::read_to_string(&session.paths.manifest).unwrap(), text);
+    assert!(!session.paths.lock.exists());
 }
 
 #[test]

@@ -14,8 +14,8 @@ pub use schema::{
     Dependency, DependencySpec, FsPowers, Manifest, Marketplace, MarketplaceLocation,
     MarketplacePlugin, MarketplaceRemote, Package, Powers,
 };
-pub(crate) use validate::normalize_plugin_path;
 pub use validate::{ManifestError, ManifestProblem};
+pub(crate) use validate::{normalize_plugin_path, valid_without};
 
 /// Parse the manifest syntax and validate every declared dependency and power.
 pub fn parse(text: &str) -> Result<Manifest, ManifestError> {

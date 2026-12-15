@@ -73,6 +73,234 @@ fn checks_a_new_marketplace_without_errors() {
 }
 
 #[test]
+fn warns_about_dead_exclusions_and_references_in_remaining_files() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    put(
+        root,
+        "ks.toml",
+        "[dependencies]\npart = { path = 'part', without = ['mcp:demo', 'hook:nonexistent'] }\n",
+    );
+    put(
+        root,
+        "part/.mcp.json",
+        r#"{"demo":{"command":"echo demo"}}"#,
+    );
+    put(
+        root,
+        "part/skills/example/SKILL.md",
+        "---\nname: example\ndescription: Example\n---\nUse `mcp:demo` to get the result.\n",
+    );
+    let output = ks(root, &["check", "--json"]).assert().success();
+    let warnings = document(&output)["warnings"].as_array().unwrap().clone();
+    assert_eq!(warnings.len(), 2);
+    assert!(
+        warnings
+            .iter()
+            .any(|warning| warning.to_string().contains("hook:nonexistent"))
+    );
+    assert!(warnings.iter().any(|warning| {
+        let warning = warning.to_string();
+        warning.contains("part/skills/example/SKILL.md") && warning.contains("mcp:demo")
+    }));
+}
+
+#[test]
+fn checks_command_paths_without_warning_about_the_word_commands() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    put(
+        root,
+        "ks.toml",
+        "[dependencies]\ndemo = { path = 'demo', without = ['commands'] }\n",
+    );
+    put(root, "demo/commands/sample.md", "sample");
+    let skill = "---\nname: example\ndescription: Example\n---\n";
+    put(
+        root,
+        "demo/skills/example/SKILL.md",
+        &format!("{skill}Use commands with care.\n"),
+    );
+    let output = ks(root, &["check", "--json"]).assert().success().stderr("");
+    assert_eq!(document(&output)["warnings"], json!([]));
+    put(
+        root,
+        "demo/skills/example/SKILL.md",
+        &format!("{skill}Read `./commands/sample.md`.\n"),
+    );
+    let output = ks(root, &["check", "--json"]).assert().success();
+    let warnings = document(&output)["warnings"].as_array().unwrap().clone();
+    assert_eq!(warnings.len(), 1);
+    assert_eq!(
+        warnings[0]["headline"],
+        "`demo/skills/example/SKILL.md` in `demo` refers to excluded part `commands`"
+    );
+}
+
+#[test]
+fn compares_approval_changes_at_a_git_ref() {
+    use std::process::Command as Git;
+
+    let dir = tempdir().unwrap();
+    let root = dir.path().join("subproject");
+    fs::create_dir(&root).unwrap();
+    put(&root, "ks.toml", "[dependencies]\n");
+    let git = |args: &[&str]| {
+        let mut git = Git::new("git");
+        git.env_clear()
+            .current_dir(dir.path())
+            .env("HOME", &root)
+            .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", root.join("empty-git-config"))
+            .args([
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@example.org",
+                "-c",
+                "commit.gpgsign=false",
+            ])
+            .args(args);
+        #[cfg(windows)]
+        if let Some(system_root) = std::env::var_os("SystemRoot") {
+            git.env("SystemRoot", system_root);
+        }
+        let result = git.output().unwrap();
+        assert!(
+            result.status.success(),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        String::from_utf8(result.stdout).unwrap().trim().to_owned()
+    };
+    let package = |digest, declared, extra: bool| {
+        let hex = |c: char| format!("sha256:{}", c.to_string().repeat(64));
+        let approval = |name, digest, powers| {
+            format!(
+                r#"[[package.approval]]
+kind = "mcp"
+id = "{name}"
+digest = "{}"
+powers = "{}"
+"#,
+                hex(digest),
+                hex(powers)
+            )
+        };
+        let mut approvals = vec![
+            approval("code", digest, 'e'),
+            approval("powers", 'a', declared),
+            approval("both", digest, declared),
+            approval("unchanged", 'a', 'e'),
+        ];
+        if extra {
+            approvals.push(approval("added", 'b', 'e'));
+        }
+        format!(
+            "version = 1\n\n[[package]]\nname = \"sample\"\nsource = \"path+sample\"\nversion = \"1.0.0\"\nchecksum = \"{}\"\n{}",
+            hex('c'),
+            approvals.join("\n")
+        )
+    };
+    git(&["init", "-q"]);
+    let check_with = |reference, verbosity| {
+        let mut cmd = ks(&root, &["check", "--against", reference, verbosity]);
+        cmd.env("PATH", std::env::var_os("PATH").unwrap_or_default());
+        cmd
+    };
+    let check = |reference| check_with(reference, "--quiet");
+    check("HEAD").assert().code(1).stderr(
+        contains("cannot resolve Git ref")
+            .and(contains("fatal: Needed a single revision"))
+            .and(contains("git log --oneline").not()),
+    );
+    ks(&root, &["check", "--against=-n", "--quiet"])
+        .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+        .assert()
+        .code(1)
+        .stderr(contains("cannot resolve Git ref"));
+    assert!(!root.join("ks.lock").exists());
+    git(&["commit", "--allow-empty", "-qm", "no lock"]);
+    put(&root, "ks.lock", &package('a', 'e', false));
+    git(&["add", "subproject/ks.lock"]);
+    git(&["commit", "-qm", "prior approvals"]);
+    git(&["tag", "prior"]);
+    let prior = git(&["rev-parse", "HEAD"]);
+    put(&root, "ks.lock", &package('d', 'f', true));
+    git(&["add", "subproject/ks.lock"]);
+    git(&["commit", "-qm", "updated approvals"]);
+    let warnings = |reference, verbose: bool| {
+        let mut cmd = check_with(reference, if verbose { "-v" } else { "--quiet" });
+        let output = cmd.arg("--json").assert().success();
+        document(&output)["warnings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|warning| warning["headline"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>()
+    };
+    let expected = [
+        "sample 1.0.0: approval for MCP server code changed, its code or definition changed",
+        "sample 1.0.0: approval for MCP server powers changed, its declared powers changed",
+        "sample 1.0.0: approval for MCP server both changed, its code or definition and its declared powers changed",
+        "sample 1.0.0: approval for MCP server added added",
+    ];
+    for reference in ["HEAD~1", "prior", &prior] {
+        assert_eq!(warnings(reference, false), expected);
+    }
+    let verbose = expected
+        .into_iter()
+        .zip([('d', 'e'), ('a', 'f'), ('d', 'f'), ('b', 'e')])
+        .map(|(line, (digest, powers))| {
+            format!(
+                "{line} (executable digest sha256:{}, declaration digest sha256:{})",
+                digest.to_string().repeat(64),
+                powers.to_string().repeat(64)
+            )
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(warnings("HEAD~1", true), verbose);
+    check("HEAD").assert().success().stdout("").stderr("");
+    assert_eq!(
+        warnings("HEAD~2", false),
+        [
+            "sample 1.0.0: approval for MCP server code added",
+            "sample 1.0.0: approval for MCP server powers added",
+            "sample 1.0.0: approval for MCP server both added",
+            "sample 1.0.0: approval for MCP server unchanged added",
+            "sample 1.0.0: approval for MCP server added added",
+        ]
+    );
+    check("missing-ref").assert().code(1).stderr(
+        contains("error:")
+            .and(contains("cause:"))
+            .and(contains("help:")),
+    );
+    put(
+        &root,
+        ".claude-plugin/plugin.json",
+        r#"{"name":"sample","version":"0.1.0"}"#,
+    );
+    put(
+        &root,
+        "ks.toml",
+        "[package]\nname = 'BAD NAME'\nversion = '0.1.0'\n",
+    );
+    check("HEAD").assert().code(1).stderr(contains("BAD NAME"));
+    put(
+        &root,
+        "ks.toml",
+        "[package]\nname = 'sample'\nversion = '0.1.0'\n",
+    );
+    ks(&root, &["check", "--against", "HEAD"])
+        .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+        .assert()
+        .success()
+        .stderr(contains("Checked 1 plugin"));
+}
+
+#[test]
 fn differentiates_an_empty_folder_from_a_skill_missing_its_manifest() {
     let dir = tempdir().unwrap();
     ks(dir.path(), &["check", "--json"])
@@ -239,7 +467,7 @@ fn compares_declared_powers_with_detected_hooks_and_servers() {
     put(
         &root,
         "hooks/hooks.json",
-        r#"{"hooks":{"SessionStart":[]}}"#,
+        r#"{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"echo sample"}]}]}}"#,
     );
     put(
         &root,
@@ -249,22 +477,48 @@ fn compares_declared_powers_with_detected_hooks_and_servers() {
     let output = ks(&root, &["check", "--json"])
         .assert()
         .success()
-        .stderr(contains("Powers for hook `SessionStart` are undeclared"))
-        .stderr(contains("add `[hooks.SessionStart]`"));
+        .stderr(contains("hooks/hooks.json:session_start:0:0"));
     assert_eq!(document(&output)["warnings"].as_array().unwrap().len(), 2);
 
     put(
         &root,
         "ks.toml",
-        "[package]\nname = 'sample'\nversion = '0.1.0'\n[hooks.SessionStart]\n[mcp.sample]\n[hooks.Other]\n[mcp.missing]\n",
+        "[package]\nname = 'sample'\nversion = '0.1.0'\n[hooks.\"hooks/hooks.json:session_start:0:0\"]\n[mcp.sample]\n[hooks.Other]\n[mcp.missing]\n",
     );
     let output = ks(&root, &["check", "--json"])
         .assert()
         .code(1)
         .stderr(contains("[hooks.Other]"))
-        .stderr(contains("[mcp.missing]"));
+        .stderr(contains("[mcp.missing]"))
+        .stderr(contains(
+            "real hook IDs: `hooks/hooks.json:session_start:0:0`",
+        ))
+        .stderr(contains("real MCP server IDs: `sample`"));
     assert_eq!(document(&output)["problems"].as_array().unwrap().len(), 2);
     assert_eq!(document(&output)["warnings"], json!([]));
+    put(
+        &root,
+        "ks.toml",
+        "[package]\nname = 'sample'\nversion = '0.1.0'\n[hooks.\"hooks/hooks.json:session_start:0:0\"]\n[mcp.sample]\n",
+    );
+    ks(&root, &["check", "--quiet"])
+        .assert()
+        .success()
+        .stderr("");
+}
+
+#[test]
+fn check_reports_a_missing_referenced_hook_loader() {
+    let (_dir, root) = scaffold("--plugin");
+    put(
+        &root,
+        ".claude-plugin/plugin.json",
+        r#"{"name":"sample","version":"0.1.0","hooks":"./extra.json"}"#,
+    );
+    ks(&root, &["check", "--quiet"])
+        .assert()
+        .code(1)
+        .stderr(contains("extra.json").and(contains("hooks file is missing")));
 }
 
 #[test]

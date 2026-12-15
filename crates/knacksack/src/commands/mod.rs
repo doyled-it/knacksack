@@ -82,7 +82,9 @@ pub(crate) fn dispatch(command: Command, globals: &Globals) -> ExitCode {
             };
             return new::run(globals, kind, name.as_deref(), standalone);
         }
-        Command::Check { remote } => return check::run(globals, remote),
+        Command::Check { remote, against } => {
+            return check::run(globals, remote, against.as_deref());
+        }
         Command::Version {
             change,
             plugin,

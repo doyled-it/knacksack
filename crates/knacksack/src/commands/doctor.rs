@@ -334,7 +334,15 @@ fn repair(
         }
     }
     let errors = match result {
-        Ok(report) => report.blocked.into_iter().chain(report.failed).collect(),
+        Ok(report) => {
+            let blocked = report.blocked.map(|mut error| {
+                error
+                    .causes
+                    .extend(report.needed.iter().map(|part| part.description()));
+                error
+            });
+            blocked.into_iter().chain(report.failed).collect()
+        }
         Err(error) => vec![error],
     };
     errors

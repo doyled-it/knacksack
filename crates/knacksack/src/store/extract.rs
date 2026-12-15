@@ -90,6 +90,11 @@ impl Store {
     /// On Windows the store records which package files were executable when
     /// first published, since the filesystem cannot report executable bits.
     pub fn verify(&self, expected: &Checksum) -> Result<(), StoreError> {
+        self.verified_entries(expected).map(|_| ())
+    }
+
+    /// Read a verified snapshot of the cached tree, including its recorded executable bits.
+    pub(crate) fn verified_entries(&self, expected: &Checksum) -> Result<Vec<Entry>, StoreError> {
         let tree = self.tree_path(expected);
         let error = |cause| {
             StoreError::new(
@@ -117,7 +122,7 @@ impl Store {
         if &actual != expected {
             return Err(error(format!("expected {expected}, found {actual}")));
         }
-        Ok(())
+        Ok(entries)
     }
 
     fn lock_store(&self) -> Result<File, StoreError> {

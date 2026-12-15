@@ -503,10 +503,43 @@ esac
         fs::remove_file(&approvals).unwrap();
         command(root)
             .args(["doctor", "--fix", "--offline"])
+            .env("COLUMNS", "100")
             .write_stdin("yes\n")
             .assert()
             .code(1)
+            .stderr(contains("the lock approves this"))
             .stderr(contains("ks sync --trust"));
+        assert!(!approvals.exists() && !generated.exists());
+        assert!(!state::marketplace_dir(&state, Agent::Claude, &scope, 2).exists());
+
+        use knacksack::{
+            checksum::{Checksum, entries_from_dir},
+            executable::{EntryFiles, executable_parts},
+            lock::Lock,
+        };
+        let lock_path = root.join("ks.lock");
+        let mut lock = Lock::parse(&fs::read_to_string(&lock_path).unwrap()).unwrap();
+        let package = &mut lock.packages[0];
+        let entries = entries_from_dir(&root.join("plugin")).unwrap();
+        let selected = executable_parts(&entries, &EntryFiles::new(&entries)).unwrap();
+        assert_eq!(package.approvals.len(), 1);
+        assert_eq!(
+            package.approvals[0].digest,
+            Checksum::from_digest(selected.parts[0].digest)
+        );
+        package.approvals[0].digest = package.checksum.clone();
+        let stale = lock.write().unwrap();
+        fs::write(&lock_path, &stale).unwrap();
+        command(root)
+            .args(["doctor", "--fix", "--offline"])
+            .env("COLUMNS", "100")
+            .write_stdin("yes\n")
+            .assert()
+            .code(1)
+            .stderr(contains("MCP server: fixture runs `fixture-server`"))
+            .stderr(contains("approved under an older digest format"))
+            .stderr(contains("ks sync --trust"));
+        assert_eq!(fs::read_to_string(&lock_path).unwrap(), stale);
         assert!(!approvals.exists() && !generated.exists());
         assert!(!state::marketplace_dir(&state, Agent::Claude, &scope, 2).exists());
     }
