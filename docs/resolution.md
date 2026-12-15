@@ -107,10 +107,6 @@ When the fetched checksum changes, `ks lock --locked` exits 4 and
 names and sources when the previous locked body is available. The first lock
 for a marketplace reports the URL, checksum, and plugin count.
 
-Applications embedding the library can prime the cache for an offline locked
-read with `https_marketplace::prime_cache`. The bytes must match the checksum
-in an existing lock record.
-
 Windows cannot observe the executable bit on files in a path package. A path
 package with executable files has a different checksum on Windows than on
 macOS or Linux. If the lock was made on macOS or Linux for such a package,
