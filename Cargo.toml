@@ -18,6 +18,7 @@ rsa = { version = "0.9", default-features = false, features = ["sha2", "std"] }
 anstream = "1"
 anstyle = "1"
 clap = { version = "4", features = ["derive", "wrap_help"] }
+jsonc-parser = { version = "0.34", features = ["cst"] }
 knacksack-index = { version = "0.1.0", path = "crates/knacksack-index" }
 pubgrub = "0.3"
 semver = { version = "1", features = ["serde"] }

@@ -188,7 +188,9 @@ pub struct CommandSpec {
     pub cwd: Option<PathBuf>,
     /// Maximum time for the direct child to finish.
     pub timeout: Duration,
-    /// Bytes delivered to stdin, followed by EOF. None connects stdin to null.
+    /// Bytes delivered to stdin. With `stop_when`, keep the pipe open until
+    /// the child exits or is stopped. Otherwise follow the bytes with EOF.
+    /// None connects stdin to null.
     pub stdin: Option<Vec<u8>>,
     /// The complete environment passed to the child, with no inherited values.
     pub env: Vec<(String, String)>,
@@ -409,6 +411,7 @@ fn capture(
         if exited.is_none() {
             if let Some(status) = child.try_wait()? {
                 exited = Some((status, Instant::now()));
+                streams.close_input();
             } else if start.elapsed() >= spec.timeout {
                 return Err(RunError::TimedOut {
                     secs: spec
@@ -418,7 +421,7 @@ fn capture(
                 });
             }
         }
-        streams.feed_input()?;
+        streams.feed_input(spec.stop_when.is_some())?;
         let stdout_read = read_stream(&mut streams.stdout, &mut stdout)?;
         let stderr_read = read_stream(&mut streams.stderr, &mut stderr)?;
         if stdout_read == StreamRead::Chunk
@@ -529,30 +532,37 @@ mod platform {
             })
         }
 
-        pub(super) fn feed_input(&mut self) -> io::Result<()> {
+        pub(super) fn feed_input(&mut self, keep_open: bool) -> io::Result<()> {
             if let Some((writer, remaining)) = &mut self.stdin {
-                match writer.write(remaining) {
-                    Ok(count) => *remaining = &remaining[count..],
-                    Err(error)
-                        if matches!(
-                            error.kind(),
-                            io::ErrorKind::BrokenPipe | io::ErrorKind::ConnectionReset
-                        ) =>
-                    {
-                        *remaining = &[]
+                if !remaining.is_empty() {
+                    match writer.write(remaining) {
+                        Ok(count) => *remaining = &remaining[count..],
+                        Err(error)
+                            if matches!(
+                                error.kind(),
+                                io::ErrorKind::BrokenPipe | io::ErrorKind::ConnectionReset
+                            ) =>
+                        {
+                            self.stdin = None;
+                            return Ok(());
+                        }
+                        Err(error)
+                            if matches!(
+                                error.kind(),
+                                io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
+                            ) => {}
+                        Err(error) => return Err(error),
                     }
-                    Err(error)
-                        if matches!(
-                            error.kind(),
-                            io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
-                        ) => {}
-                    Err(error) => return Err(error),
                 }
-                if remaining.is_empty() {
-                    self.stdin = None;
+                if remaining.is_empty() && !keep_open {
+                    self.close_input();
                 }
             }
             Ok(())
+        }
+
+        pub(super) fn close_input(&mut self) {
+            self.stdin = None;
         }
     }
 
@@ -568,7 +578,7 @@ mod platform {
 #[cfg(windows)]
 mod platform {
     use std::fs::{self, File};
-    use std::marker::PhantomData;
+    use std::io::{PipeWriter, Write};
     use std::sync::atomic::{AtomicU64, Ordering};
 
     use super::*;
@@ -577,7 +587,9 @@ mod platform {
         pub(super) stdout: File,
         pub(super) stderr: File,
         _scratch: Scratch,
-        _spec: PhantomData<&'a CommandSpec>,
+        stdin: Option<(PipeWriter, &'a [u8])>,
+        writer: Option<thread::JoinHandle<io::Result<()>>>,
+        close_input: Option<std::sync::mpsc::Sender<()>>,
     }
 
     impl<'a> Streams<'a> {
@@ -597,23 +609,65 @@ mod platform {
             };
             let stdout = redirect("stdout", true)?;
             let stderr = redirect("stderr", false)?;
-            if let Some(bytes) = &spec.stdin {
+            let stdin = if let Some(bytes) = &spec.stdin
+                && spec.stop_when.is_some()
+            {
+                let (reader, writer) = io::pipe()?;
+                command.stdin(reader);
+                Some((writer, bytes.as_slice()))
+            } else if let Some(bytes) = &spec.stdin {
                 let path = scratch.0.join("stdin");
                 fs::write(&path, bytes)?;
                 command.stdin(File::open(path)?);
+                None
             } else {
                 command.stdin(Stdio::null());
-            }
+                None
+            };
             Ok(Self {
                 stdout,
                 stderr,
                 _scratch: scratch,
-                _spec: PhantomData,
+                stdin,
+                writer: None,
+                close_input: None,
             })
         }
 
-        pub(super) fn feed_input(&mut self) -> io::Result<()> {
+        pub(super) fn feed_input(&mut self, _keep_open: bool) -> io::Result<()> {
+            if let Some((mut writer, bytes)) = self.stdin.take() {
+                let bytes = bytes.to_vec();
+                let (close_input, closed) = std::sync::mpsc::channel();
+                self.close_input = Some(close_input);
+                self.writer =
+                    Some(
+                        thread::Builder::new().spawn(move || match writer.write_all(&bytes) {
+                            Ok(()) => {
+                                let _ = closed.recv();
+                                Ok(())
+                            }
+                            Err(error) if error.kind() == io::ErrorKind::BrokenPipe => Ok(()),
+                            Err(error) => Err(error),
+                        })?,
+                    );
+            }
+            if self
+                .writer
+                .as_ref()
+                .is_some_and(thread::JoinHandle::is_finished)
+            {
+                self.writer
+                    .take()
+                    .expect("finished writer exists")
+                    .join()
+                    .map_err(|_| io::Error::other("agent stdin writer panicked"))??;
+            }
             Ok(())
+        }
+
+        pub(super) fn close_input(&mut self) {
+            self.stdin = None;
+            self.close_input = None;
         }
     }
 

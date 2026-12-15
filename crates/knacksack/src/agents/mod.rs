@@ -4,6 +4,7 @@
 //! `Adapter` trait is implemented per agent. The shared pieces live here.
 
 pub mod build;
+pub mod claude;
 pub mod env;
 pub mod local_trust;
 pub mod marker;
@@ -190,11 +191,11 @@ impl Detection {
             token.trim_end_matches('.').parse::<Version>().ok()
         });
         let tested = match agent {
-            Agent::Claude => Version::new(2, 1, 345),
-            Agent::Codex => Version::new(0, 170, 0),
+            Agent::Claude => &[Version::new(2, 1, 345), Version::new(2, 1, 347)][..],
+            Agent::Codex => &[Version::new(0, 170, 0)][..],
         };
         let support = match &version {
-            Some(version) if *version == tested => VersionSupport::Tested,
+            Some(version) if tested.contains(version) => VersionSupport::Tested,
             Some(_) => VersionSupport::Untested,
             None => VersionSupport::Unknown,
         };
@@ -238,11 +239,31 @@ pub struct DesiredPackage {
     pub kind: PackageKind,
     /// Expected components of the generated plugin after exclusions.
     pub parts: Parts,
-    /// Whether the core verified the required executable approvals.
-    pub approved: bool,
+    /// Lock approvals whose executable and powers digests the core verified
+    /// against this exact package source and store tree.
+    pub approvals: Vec<Approval>,
 }
 
 impl DesiredPackage {
+    /// Whether every executable part has an unambiguous verified lock approval.
+    pub fn approved(&self) -> bool {
+        self.executable_parts()
+            .all(|part| self.approval_for(part).is_some())
+    }
+
+    fn executable_parts(&self) -> impl Iterator<Item = &PartId> {
+        self.parts.hooks.iter().chain(&self.parts.mcp)
+    }
+
+    fn approval_for(&self, part: &PartId) -> Option<&Approval> {
+        let mut matches = self
+            .approvals
+            .iter()
+            .filter(|approval| approval.kind == part.kind && approval.id == part.id);
+        let approval = matches.next()?;
+        matches.all(|other| other == approval).then_some(approval)
+    }
+
     /// Confirm that the generated parts are the same set the core prepared.
     pub fn check_built_parts(&self, parts: &Parts) -> Result<(), AdapterError> {
         if &self.parts != parts {
@@ -289,10 +310,34 @@ impl Desired {
     /// Recheck all executable approvals before applying any changes.
     pub fn check_approvals(&self) -> Result<(), AdapterError> {
         for package in &self.packages {
-            if !package.approved {
+            if !package.approved() {
                 return Err(AdapterError::Unapproved {
                     package: package.name.clone(),
                 });
+            }
+        }
+        Ok(())
+    }
+
+    /// Refuse installation until all verified approvals are confirmed locally.
+    pub fn check_local_approvals(&self, state_dir: &Path) -> Result<(), AdapterError> {
+        self.check_approvals()?;
+        if self
+            .packages
+            .iter()
+            .any(|package| package.executable_parts().next().is_some())
+        {
+            let trust = local_trust::LocalTrust::open(state_dir)?;
+            for package in &self.packages {
+                for part in package.executable_parts() {
+                    let approval =
+                        package
+                            .approval_for(part)
+                            .ok_or_else(|| AdapterError::Unapproved {
+                                package: package.name.clone(),
+                            })?;
+                    trust.require_confirmation(&package.name, &package.source, approval)?;
+                }
             }
         }
         Ok(())
@@ -349,6 +394,8 @@ pub enum Step {
         /// Generation to delete.
         generation: u64,
     },
+    /// Delete all generated marketplace directories for the scope.
+    RemoveAllMarketplaceDirs,
     /// Remove a plugin installed through the agent.
     RemoveNative {
         /// Plugin to remove, identified by its `<plugin>@<marketplace>` key.
@@ -384,6 +431,7 @@ impl Step {
             Self::RemoveMarketplaceDir { generation } => {
                 format!("Remove marketplace generation {generation}")
             }
+            Self::RemoveAllMarketplaceDirs => "Remove all marketplace generations".into(),
             Self::RemoveNative { native } => format!("Remove native plugin {}", native.key),
         }
     }
@@ -420,6 +468,15 @@ pub enum AdapterWarning {
     },
     /// Existing agent sessions may need to restart.
     NeedsRestart,
+    /// The previous hook or MCP configuration may still run during the first restart.
+    NeedsRestartAfterExecutableChange,
+    /// A user-selected enablement value was preserved.
+    PluginEnablementChanged {
+        /// Settings containing the override.
+        file: PathBuf,
+        /// Plugin with a user-selected value.
+        plugin: String,
+    },
 }
 
 impl AdapterWarning {
@@ -443,6 +500,15 @@ impl AdapterWarning {
                     .help("open the project in the agent to review its trust prompt")
             }
             Self::NeedsRestart => Diagnostic::warning("restart the agent to load the changes"),
+            Self::NeedsRestartAfterExecutableChange => {
+                Diagnostic::warning("restart the agent to load the changes")
+                    .cause("the previous version of a hook or MCP server may run once more")
+                    .help("two restarts may be needed to load the new version")
+            }
+            Self::PluginEnablementChanged { file, plugin } => Diagnostic::warning(format!(
+                "preserving user-selected plugin enablement for {plugin:?}"
+            ))
+            .cause(file.display().to_string()),
         }
     }
 }
@@ -457,7 +523,8 @@ pub struct Plan {
 }
 
 impl Plan {
-    /// Whether the plan has no operations to apply.
+    /// Whether the plan describes no changes against the marker. Check
+    /// `Adapter::current` before skipping apply because drift repair can still be needed.
     pub fn is_empty(&self) -> bool {
         self.steps.is_empty()
     }
@@ -544,12 +611,31 @@ pub enum AdapterError {
         /// Package lacking approval.
         package: String,
     },
+    /// A verified lock approval still requires confirmation on this machine.
+    LocalApprovalRequired {
+        /// Package containing the executable component.
+        package: String,
+        /// Lock identity for the component that needs confirmation.
+        part: PartId,
+    },
     /// An agent entry has no matching ownership record.
     Foreign {
         /// File containing the entry.
         file: PathBuf,
         /// Key the adapter refused to change.
         entry: String,
+    },
+    /// The marker owns the entry, but its value changed outside the adapter.
+    OwnedValueChanged {
+        /// File containing the entry.
+        file: PathBuf,
+        /// Key the adapter refused to edit.
+        entry: String,
+    },
+    /// The settings file is a symbolic link.
+    SettingsSymlink {
+        /// Link the adapter refused to edit.
+        file: PathBuf,
     },
     /// A file could not be read in its expected format.
     Unparsable {
@@ -597,11 +683,25 @@ impl fmt::Display for AdapterError {
     fn fmt(&self, output: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Unapproved { package } => write!(output, "package {package:?} needs approval"),
+            Self::LocalApprovalRequired { package, part } => write!(
+                output,
+                "package {package:?} needs local confirmation for {} {:?}",
+                part.kind.as_str(),
+                part.id
+            ),
             Self::Foreign { file, entry } => write!(
                 output,
                 "entry {entry:?} in {} is not owned by knacksack",
                 file.display()
             ),
+            Self::OwnedValueChanged { file, entry } => write!(
+                output,
+                "owned entry {entry:?} in {} has a different value",
+                file.display()
+            ),
+            Self::SettingsSymlink { file } => {
+                write!(output, "{} is a symbolic link", file.display())
+            }
             Self::Unparsable { file, message } => {
                 write!(output, "cannot parse {}: {message}", file.display())
             }
@@ -623,10 +723,35 @@ impl From<AdapterError> for Diagnostic {
                 format!("{package:?} declares executable parts without verified approval"),
                 "review the declared powers and run ks sync --trust to approve them".into(),
             ),
+            AdapterError::LocalApprovalRequired { package, part } => (
+                "package needs local confirmation",
+                format!(
+                    "{package:?} declares {} {:?} without confirmation on this machine",
+                    part.kind.as_str(),
+                    part.id
+                ),
+                "run ks sync --trust interactively to review and confirm the approval".into(),
+            ),
             AdapterError::Foreign { file, entry } => (
                 "agent settings contain a conflicting entry",
                 format!("{entry:?} in {} is not owned by knacksack", file.display()),
                 "review the entry and remove or rename it before retrying".into(),
+            ),
+            AdapterError::OwnedValueChanged { file, entry } => (
+                "agent settings contain a changed owned entry",
+                format!(
+                    "knacksack recorded {entry:?} in {} as owned, and its value changed",
+                    file.display()
+                ),
+                "restore the recorded value or remove the entry, then run ks sync".into(),
+            ),
+            AdapterError::SettingsSymlink { file } => (
+                "cannot update a symbolic link to agent settings",
+                file.display().to_string(),
+                format!(
+                    "replace the symbolic link at {} with a regular settings file, then run ks sync",
+                    file.display()
+                ),
             ),
             AdapterError::Unparsable { file, message } => {
                 let help = if message.contains("run ks self update") {
@@ -723,7 +848,9 @@ pub trait Adapter {
     /// Compare the supplied scope, desired packages, marker and detection.
     ///
     /// Planning reads only these inputs. It performs no filesystem I/O and
-    /// launches no processes. Version warnings come from `detection`.
+    /// launches no processes. The steps describe changes against the marker.
+    /// Call `current` before skipping apply because drift repair is outside the plan.
+    /// Version warnings come from `detection`.
     fn plan(
         &self,
         scope: &ScopeId,
@@ -735,7 +862,7 @@ pub trait Adapter {
     /// Execute a plan and report package outcomes.
     ///
     /// Preflight reads the marker, agent settings, and inputs for this scope.
-    /// Check every approval before writing anything. Refuse foreign settings
+    /// Run `Desired::check_local_approvals` before writing anything. Refuse foreign settings
     /// entries with `AdapterError::Foreign` and report an untrusted project in
     /// `Applied::warnings`. Check the parts in each staged plugin against its
     /// desired parts and return `AdapterError::Conflict` before publishing a
@@ -837,6 +964,12 @@ mod tests {
                 Agent::Claude,
                 "Claude Code v2.1.345 (build)",
                 Some("2.1.345"),
+                VersionSupport::Tested,
+            ),
+            (
+                Agent::Claude,
+                "2.1.347 (Claude Code)",
+                Some("2.1.347"),
                 VersionSupport::Tested,
             ),
             (
@@ -1008,11 +1141,20 @@ mod contract_tests {
     #[test]
     fn apply_validation_refuses_unapproved_packages_and_changed_parts() {
         let mut package = marker::tests::package("demo");
-        package.approved = false;
+        let part = PartId {
+            kind: crate::lock::ApprovalKind::Hook,
+            id: "hooks/hooks.json:session_start:0:0".into(),
+        };
+        package.parts.hooks.push(part.clone());
         assert!(
             matches!(Desired::new(vec![package.clone()]).unwrap().check_approvals(), Err(AdapterError::Unapproved { package }) if package == "demo")
         );
-        package.approved = true;
+        package.approvals.push(Approval {
+            kind: part.kind,
+            id: part.id,
+            digest: package.checksum.clone(),
+            powers: package.checksum.clone(),
+        });
         assert!(
             Desired::new(vec![package.clone()])
                 .unwrap()
@@ -1028,5 +1170,61 @@ mod contract_tests {
             package.check_built_parts(&parts),
             Err(AdapterError::Conflict { .. })
         ));
+    }
+
+    #[test]
+    fn verified_approvals_match_every_executable_part_and_require_local_confirmation() {
+        use crate::lock::ApprovalKind;
+        let scratch = tempfile::tempdir().unwrap();
+        let mut package = marker::tests::package("demo");
+        let part = PartId {
+            kind: ApprovalKind::Mcp,
+            id: "sample-server".into(),
+        };
+        package.parts.mcp.push(part.clone());
+        let approval = Approval {
+            kind: part.kind,
+            id: part.id.clone(),
+            digest: package.checksum.clone(),
+            powers: package.checksum.clone(),
+        };
+        for approvals in [
+            vec![],
+            vec![Approval {
+                kind: ApprovalKind::Hook,
+                ..approval.clone()
+            }],
+            vec![Approval {
+                id: "different-server".into(),
+                ..approval.clone()
+            }],
+            vec![
+                approval.clone(),
+                Approval {
+                    powers: format!("sha256:{}", "2".repeat(64)).parse().unwrap(),
+                    ..approval.clone()
+                },
+            ],
+        ] {
+            package.approvals = approvals;
+            assert!(!package.approved());
+            assert!(matches!(
+                Desired::new(vec![package.clone()])
+                    .unwrap()
+                    .check_local_approvals(scratch.path()),
+                Err(AdapterError::Unapproved { .. })
+            ));
+        }
+        package.approvals = vec![approval.clone()];
+        assert!(package.approved());
+        let desired = Desired::new(vec![package.clone()]).unwrap();
+        let error = desired.check_local_approvals(scratch.path()).unwrap_err();
+        assert!(matches!(error, AdapterError::LocalApprovalRequired { .. }));
+        assert!(Diagnostic::from(error).help[0].contains("ks sync --trust"));
+        local_trust::LocalTrust::open(scratch.path())
+            .unwrap()
+            .record(&package.name, &package.source, &approval)
+            .unwrap();
+        assert!(desired.check_local_approvals(scratch.path()).is_ok());
     }
 }

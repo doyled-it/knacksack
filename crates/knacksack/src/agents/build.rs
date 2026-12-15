@@ -698,7 +698,7 @@ impl TreePaths {
     }
 }
 
-fn exclusions<'a>(root: &'a Path, without: &[String]) -> Result<View<'a>, BuildError> {
+pub(super) fn exclusions<'a>(root: &'a Path, without: &[String]) -> Result<View<'a>, BuildError> {
     let mut view = View::new(root);
     for name in without.iter().collect::<BTreeSet<_>>() {
         exclude(&mut view, name)?;
@@ -812,10 +812,15 @@ fn exclude_mcp(view: &mut View<'_>, server: &str) -> Result<bool, BuildError> {
     Ok(matched)
 }
 
-fn write_json(path: &Path, json: &impl serde::Serialize) -> Result<(), BuildError> {
+pub(super) fn json_bytes(path: &Path, json: &impl serde::Serialize) -> Result<Vec<u8>, BuildError> {
     let mut bytes = serde_json::to_vec_pretty(json)
         .map_err(|error| BuildError::invalid(path, error.to_string()))?;
     bytes.push(b'\n');
+    Ok(bytes)
+}
+
+fn write_json(path: &Path, json: &impl serde::Serialize) -> Result<(), BuildError> {
+    let bytes = json_bytes(path, json)?;
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|error| BuildError::io(parent, error))?;
     }

@@ -12,7 +12,7 @@ use sha2::{Digest, Sha256};
 use crate::{lock::Approval, source::SourceId};
 
 use super::{
-    AdapterError,
+    AdapterError, PartId,
     marker::{hash_field, timestamp},
     state::{ScopeLock, write_json},
 };
@@ -64,6 +64,25 @@ impl LocalTrust {
             .approvals
             .iter()
             .all(|record| record.key != key)
+    }
+
+    /// Enforce local confirmation for one already verified lock approval.
+    pub fn require_confirmation(
+        &self,
+        package: &str,
+        source: &SourceId,
+        approval: &Approval,
+    ) -> Result<(), AdapterError> {
+        if self.local_approval_required(package, source, approval) {
+            return Err(AdapterError::LocalApprovalRequired {
+                package: package.into(),
+                part: PartId {
+                    kind: approval.kind,
+                    id: approval.id.clone(),
+                },
+            });
+        }
+        Ok(())
     }
 
     /// Persist a local confirmation after the caller has obtained it.
