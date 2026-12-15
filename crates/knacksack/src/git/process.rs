@@ -201,9 +201,14 @@ impl Git {
             false,
             4096,
         ).map_err(|error| {
+            let cause = match &error {
+                GitError::CommandFailed { stderr, .. } => stderr.lines().next()
+                    .map_or_else(|| error.to_string(), |line| crate::output::sanitize::text(line).into_owned()),
+                _ => error.to_string(),
+            };
             Diagnostic::new("cannot resolve Git ref", ExitCode::Failure)
-                .cause(error.to_string())
-                .help("run `git log --oneline` and pass an existing commit or branch to `ks check --against`")
+                .cause(cause)
+                .help("pass an existing commit, branch, or tag to `ks check --against`. Create a commit first if the repository is empty")
         })?;
         let commit = std::str::from_utf8(&commit)
             .map_err(|_| GitError::InvalidOutput("expected a Git commit ID"))?
@@ -316,6 +321,7 @@ impl Git {
                 command.current_dir(cwd).env("GIT_CEILING_DIRECTORIES", cwd);
             }
             Location::Worktree(cwd) => {
+                // Git 2.44 and newer honor this variable. Older versions ignore it.
                 command.current_dir(cwd).env("GIT_NO_LAZY_FETCH", "1");
             }
         }

@@ -84,8 +84,12 @@ fn confirm_from(
 
 fn read_skips(input: &mut impl BufRead, output: &mut impl Write, skippable: &[PartKey]) -> Answer {
     let limit = 64.max(skippable.len() * (skippable.len().to_string().len() + 1) + 1);
-    for _ in 0..3 {
-        if write!(output, "\nSkip which? (numbers, for example 1,3) ")
+    if writeln!(output, "\nSkipping removes a part for every agent.").is_err() {
+        return Answer::Declined;
+    }
+    for attempt in 0..3 {
+        let separator = if attempt == 0 { "" } else { "\n" };
+        if write!(output, "{separator}Skip which? (numbers, for example 1,3) ")
             .and_then(|()| output.flush())
             .is_err()
         {
@@ -320,7 +324,7 @@ mod prompt_tests {
         );
         let output = String::from_utf8(out).unwrap();
         assert!(output.ends_with(
-            "Install these? [y/N/s] \nSkip which? (numbers, for example 1,3) \nSkip which? (numbers, for example 1,3) "
+            "Install these? [y/N/s] \nSkipping removes a part for every agent.\nSkip which? (numbers, for example 1,3) \nSkip which? (numbers, for example 1,3) "
         ));
         assert_eq!(output.matches("1. hook: session_start").count(), 1);
         let attempt = |raw: &[u8], options: &[PartKey]| {

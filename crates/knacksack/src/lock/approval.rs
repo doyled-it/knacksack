@@ -25,7 +25,7 @@ pub struct Approval {
 impl Approval {
     pub(crate) fn hook_event(&self) -> Option<&str> {
         (self.kind == ApprovalKind::Hook)
-            .then(|| self.id.rsplit(':').nth(2))
+            .then(|| hook_event(&self.id))
             .flatten()
     }
 
@@ -60,6 +60,10 @@ impl Approval {
             powers,
         )
     }
+}
+
+pub(crate) fn hook_event(id: &str) -> Option<&str> {
+    id.rsplit(':').nth(2)
 }
 
 /// Read the powers declarations from the same tree listing as the executable parts.

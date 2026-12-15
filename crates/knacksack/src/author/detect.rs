@@ -34,6 +34,15 @@ pub fn detect(root: &Path) -> io::Result<Kind> {
 }
 
 pub(super) fn detect_kind(root: &Path, marketplace: bool) -> io::Result<Kind> {
+    find_kind(root, marketplace)?.ok_or_else(|| {
+        invalid(
+            root,
+            "nothing to check; expected a marketplace, plugin, or SKILL.md",
+        )
+    })
+}
+
+pub(super) fn find_kind(root: &Path, marketplace: bool) -> io::Result<Option<Kind>> {
     let claude_plugin = if marketplace {
         root.join(claude::PLUGIN_FILE).exists()
     } else {
@@ -52,13 +61,10 @@ pub(super) fn detect_kind(root: &Path, marketplace: bool) -> io::Result<Kind> {
             root,
             "both marketplace and plugin markers are present",
         )),
-        (true, false) => Ok(Kind::Marketplace),
-        (false, true) => Ok(Kind::Plugin),
-        (false, false) if root.join("SKILL.md").is_file() => Ok(Kind::Skill),
-        _ => Err(invalid(
-            root,
-            "nothing to check; expected a marketplace, plugin, or SKILL.md",
-        )),
+        (true, false) => Ok(Some(Kind::Marketplace)),
+        (false, true) => Ok(Some(Kind::Plugin)),
+        (false, false) if root.join("SKILL.md").is_file() => Ok(Some(Kind::Skill)),
+        (false, false) => Ok(None),
     }
 }
 

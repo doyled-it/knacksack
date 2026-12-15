@@ -6,8 +6,8 @@ mod write;
 
 pub use knacksack_index::ApprovalKind;
 
-pub(crate) use approval::approval_manifest;
 pub use approval::{AddedApproval, Approval, approvals_added, powers_digest};
+pub(crate) use approval::{approval_manifest, hook_event};
 pub use read::LockError;
 
 use std::collections::BTreeMap;

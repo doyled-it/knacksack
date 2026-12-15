@@ -1038,6 +1038,15 @@ fn add_prompts_once_and_publishes_selected_exclusions_before_applying() {
             self.1.clone()
         }
     }
+    struct Retry(Cell<usize>);
+    impl Prompter for Retry {
+        fn confirm(&self, parts: &[Needed], skippable: &[PartKey]) -> Answer {
+            self.0.set(self.0.get() + 1);
+            assert!(matches!(parts, [part] if part.key().selector == "mcp:kept"));
+            assert!(matches!(skippable, [part] if part.selector == "mcp:kept"));
+            Answer::Accepted
+        }
+    }
 
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path();
@@ -1050,7 +1059,7 @@ fn add_prompts_once_and_publishes_selected_exclusions_before_applying() {
     .unwrap();
     fs::write(
         scope.join("plugin/.mcp.json"),
-        br#"{"kept":{"command":"echo fixture"}}"#,
+        br#"{"kept":{"command":"echo fixture"},"last":{},"first":{}}"#,
     )
     .unwrap();
     let runner = Arc::new(FakeRunner::with_handler(|spec| {
@@ -1079,7 +1088,9 @@ fn add_prompts_once_and_publishes_selected_exclusions_before_applying() {
     );
     let text = "# preserve this comment\r\n[dependencies]\r\n";
     let old_lock = Lock::new(Vec::new()).write().unwrap();
-    fs::write(&session.paths.manifest, text).unwrap();
+    let initial =
+        format!("{text}demo = {{ path = 'plugin', without = ['mcp:last', 'mcp:first'] }}\r\n");
+    fs::write(&session.paths.manifest, &initial).unwrap();
     fs::write(&session.paths.lock, &old_lock).unwrap();
     let before = crate::checksum::entries_from_dir(&scope).unwrap();
     let fetch = FetchOptions::default();
@@ -1105,7 +1116,15 @@ fn add_prompts_once_and_publishes_selected_exclusions_before_applying() {
                 trust,
                 ..Default::default()
             },
-            || Ok((text.into(), Some(old_lock.clone()))),
+            || {
+                let manifest = fs::read_to_string(&session.paths.manifest).unwrap();
+                let lock = if session.paths.lock.is_dir() {
+                    old_lock.clone()
+                } else {
+                    fs::read_to_string(&session.paths.lock).unwrap()
+                };
+                Ok((manifest, Some(lock)))
+            },
             |manifest, cache, old| {
                 catalog_for(
                     manifest,
@@ -1144,7 +1163,7 @@ fn add_prompts_once_and_publishes_selected_exclusions_before_applying() {
     fs::remove_dir(&session.paths.lock).unwrap();
     fs::write(&session.paths.lock, &old_lock).unwrap();
 
-    let select = skip();
+    let select = Retry(Cell::new(0));
     let report = run(&select, false).unwrap();
     assert!(report.blocked.is_none() && report.failed.is_empty());
     assert_eq!(select.0.get(), 1);
@@ -1156,16 +1175,47 @@ fn add_prompts_once_and_publishes_selected_exclusions_before_applying() {
     assert!(!partial.replace("\r\n", "").contains(['\r', '\n']));
     let lock = Lock::parse(&fs::read_to_string(&session.paths.lock).unwrap()).unwrap();
     let package = &lock.packages[0];
-    assert_eq!(package.without, ["hook:session_start"]);
+    assert_eq!(
+        package.without,
+        ["hook:session_start", "mcp:first", "mcp:last"]
+    );
+    let manifest::Dependency::Table(spec) =
+        &manifest::parse(&partial).unwrap().dependencies["demo"]
+    else {
+        panic!("expected a dependency table");
+    };
+    assert_eq!(spec.without, package.without);
+    assert_eq!(report.lock.packages[0].without, package.without);
     assert!(matches!(package.approvals.as_slice(), [approval] if approval.id == "kept"));
     let installed = ClaudeAdapter.owned(&env, &session.scope).unwrap().unwrap();
     assert_eq!(installed.packages[0].without, package.without);
 
+    fs::remove_file(session.stamp_path()).unwrap();
+    let locked = engine
+        .sync(
+            &Request {
+                locked: true,
+                ..Default::default()
+            },
+            || {
+                Ok((
+                    fs::read_to_string(&session.paths.manifest).unwrap(),
+                    Some(fs::read_to_string(&session.paths.lock).unwrap()),
+                ))
+            },
+            |_, _, _| panic!("a stable skip should not need resolution"),
+        )
+        .unwrap();
+    assert!(locked.blocked.is_none() && locked.lock == lock);
+
+    fs::write(&session.paths.manifest, &initial).unwrap();
+    fs::write(&session.paths.lock, &old_lock).unwrap();
+    fs::remove_file(session.stamp_path()).unwrap();
     let unattended = skip();
     let report = run(&unattended, true).unwrap();
     assert!(report.blocked.is_none() && report.failed.is_empty());
     assert_eq!(unattended.0.get(), 0);
-    assert!(report.lock.packages[0].without.is_empty());
+    assert_eq!(report.lock.packages[0].without, ["mcp:first", "mcp:last"]);
     assert_eq!(report.lock.packages[0].approvals.len(), 2);
 }
 

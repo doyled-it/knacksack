@@ -12,11 +12,11 @@ use serde::{Deserialize, Serialize};
 use crate::{
     ExitCode,
     agents::{
-        Adapter, AdapterError, Agent, AgentEnv, ApprovedTrust, Desired, ScopeId, build,
-        codex::supports_hook_command, local_trust::LocalTrust, state::atomic_write,
+        Adapter, AdapterError, Agent, AgentEnv, ApprovedTrust, Desired, DesiredPackage, ScopeId,
+        build, codex::supports_hook_command, local_trust::LocalTrust, state::atomic_write,
     },
     checksum::Checksum,
-    lock::{Approval, ApprovalKind, Lock},
+    lock::{Approval, ApprovalKind, Lock, hook_event},
     output::{
         diagnostic::Diagnostic,
         powers::{POWERS_CHANGED, write_review},
@@ -131,6 +131,14 @@ pub struct Needed {
     approval: Approval,
     #[serde(skip)]
     grant: Option<GrantEvidence>,
+    #[serde(skip)]
+    skip_scope: SkipScope,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+struct SkipScope {
+    hooks: usize,
+    already_approved: usize,
 }
 
 impl Needed {
@@ -186,6 +194,7 @@ impl Needed {
                 powers: digest,
             },
             grant: None,
+            skip_scope: SkipScope::default(),
         }
     }
     #[cfg(test)]
@@ -360,18 +369,37 @@ pub(crate) fn write_prompt_lines(
                 .copied()
                 .filter(|part| part.key() == *key)
                 .collect();
-            if let [part] = members.as_slice() {
+            let scope = members[0].skip_scope;
+            if let [part] = members.as_slice()
+                && scope.hooks <= members.len()
+            {
                 let number = format!("{}. ", index + 1);
                 write_part(out, theme, part, verbose, "  ", &number)?;
             } else {
                 let event =
                     review_field(key.selector.strip_prefix("hook:").unwrap_or(&key.selector));
-                writeln!(
-                    out,
-                    "  {}. hook: {event} ({} hooks)",
-                    index + 1,
-                    members.len()
-                )?;
+                if scope.hooks > members.len() {
+                    writeln!(out, "  {}. hook: {event} (every {event} hook)", index + 1)?;
+                    if scope.already_approved > 0 {
+                        let noun = if scope.already_approved == 1 {
+                            "hook"
+                        } else {
+                            "hooks"
+                        };
+                        writeln!(
+                            out,
+                            "    also removes {} {noun} you already approved",
+                            scope.already_approved
+                        )?;
+                    }
+                } else {
+                    writeln!(
+                        out,
+                        "  {}. hook: {event} ({} hooks)",
+                        index + 1,
+                        members.len()
+                    )?;
+                }
                 for part in members {
                     write_part(out, theme, part, verbose, "    ", "")?;
                 }
@@ -551,6 +579,7 @@ pub(super) fn prepare(
                     powers: declaration.map_or_else(PowerTable::default, |powers| powers.table()),
                     approval: approval.clone(),
                     grant,
+                    skip_scope: SkipScope::default(),
                 };
                 if let Some(previous) = needed.iter_mut().find(|previous| {
                     previous.package == entry.package && previous.approval == entry.approval
@@ -567,6 +596,52 @@ pub(super) fn prepare(
         }
     }
     Ok(())
+}
+
+/// Describe the full set of hooks a selector would exclude across agents.
+pub(super) fn describe_skip_scope(
+    needed: &mut [Needed],
+    skippable: &[PartKey],
+    packages: &[DesiredPackage],
+    lock: &Lock,
+) {
+    for key in skippable {
+        let Some(event) = key.selector.strip_prefix("hook:") else {
+            continue;
+        };
+        let package = packages
+            .iter()
+            .find(|package| package.name == key.package)
+            .expect("the reviewed package was prepared");
+        let locked = lock
+            .packages
+            .iter()
+            .find(|package| package.name == key.package)
+            .expect("the reviewed package is in the lock");
+        let mut scope = SkipScope::default();
+        for part in &package.parts.hooks {
+            if hook_event(&part.id) != Some(event) {
+                continue;
+            }
+            scope.hooks += 1;
+            let shown = needed.iter().any(|review| {
+                review.package == key.package
+                    && review.part_kind == ApprovalKind::Hook
+                    && review.id == part.id
+            });
+            if !shown
+                && locked
+                    .approvals
+                    .iter()
+                    .any(|approval| approval.kind == ApprovalKind::Hook && approval.id == part.id)
+            {
+                scope.already_approved += 1;
+            }
+        }
+        for part in needed.iter_mut().filter(|part| part.key() == *key) {
+            part.skip_scope = scope;
+        }
+    }
 }
 
 /// Tell each part that asks again what the previous lock said about it.
@@ -640,6 +715,8 @@ pub(super) fn apply_skips(
                 spec.without.push(selector);
             }
         }
+        package.without.sort_unstable();
+        spec.without.sort_unstable();
         document.add_dependency(&name, &spec)?;
     }
     Ok(document.to_string())
@@ -912,6 +989,66 @@ mod tests {
     use super::*;
 
     const HOOK: &str = "hooks/hooks.json:session_start:0:0";
+
+    #[test]
+    fn prompt_names_every_hook_in_the_event_when_one_was_already_approved() {
+        use crate::{
+            agents::{PackageKind, PartId, Parts},
+            lock::LockedPackage,
+            source::SourceId,
+        };
+
+        let mut needed = [hook(Case::New)];
+        let part = &needed[0];
+        let source = SourceId::path("hooky").unwrap();
+        let checksum = part.approval.digest.clone();
+        let mut approved = part.approval.clone();
+        approved.id = "other.json:session_start:0:0".into();
+        let package = DesiredPackage {
+            name: part.package.clone(),
+            version: None,
+            source: source.clone(),
+            checksum: checksum.clone(),
+            tree: PathBuf::new(),
+            without: vec![],
+            kind: PackageKind::Plugin,
+            parts: Parts {
+                hooks: [&part.id, &approved.id]
+                    .map(|id| PartId {
+                        kind: ApprovalKind::Hook,
+                        id: id.clone(),
+                    })
+                    .into(),
+                ..Default::default()
+            },
+            approvals: vec![],
+        };
+        let keys = [part.key()];
+        let lock = Lock::new(vec![LockedPackage {
+            name: part.package.clone(),
+            source,
+            checksum,
+            version: None,
+            via: None,
+            commit: None,
+            dependencies: vec![],
+            without: vec![],
+            agents: vec![],
+            approvals: vec![approved],
+            agent_trust: Default::default(),
+        }]);
+        describe_skip_scope(&mut needed, &keys, &[package], &lock);
+        let mut text = Vec::new();
+        write_prompt_lines(&mut text, &Theme::plain(80), &needed, &keys, false).unwrap();
+        let output = String::from_utf8(text).unwrap();
+        assert_eq!(
+            output.lines().skip(1).take(2).collect::<Vec<_>>(),
+            [
+                "  1. hook: session_start (every session_start hook)",
+                "    also removes 1 hook you already approved",
+            ]
+        );
+    }
 
     fn hook(case: Case) -> Needed {
         Needed::fixture(

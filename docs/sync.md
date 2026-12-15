@@ -211,8 +211,8 @@ attempts. A valid list accepts the remaining parts in the same review.
 
 Only direct dependencies in the root `ks.toml` can be skipped at the prompt.
 To exclude part of a transitive dependency, add it directly with
-`ks add <pkg> --without <entry>`. Use `hook:session_start` for every hook of the
-`session_start` event, `hooks` for all hooks, or `mcp:<name>` for one server.
+`ks add <pkg> --without <entry>`. A skipped hook is excluded for Claude Code
+and Codex alike, even if you already approved it for one agent.
 Sync records skips as `without` entries in the manifest, writes the lock, then
 applies the installation. Declining leaves the manifest, lock, approval records,
 and agent settings unchanged.
@@ -230,6 +230,7 @@ includes `approved` and these fields.
 | `history.changed.powers_changed` | Boolean that reports a change to declared powers, including alongside an executable change. |
 
 Use `ks sync --trust` to accept all listed parts in an unattended run.
+`--trust` never skips parts.
 With `--locked`, the prompt offers acceptance or decline, and sync exits 4
 if it would add a lock approval. Use
 `ks sync --locked --trust` when the lock already approves the parts and
@@ -252,6 +253,19 @@ confirmation. A revoked hook without an unfinished grant stays untrusted.
 Once sync records that revocation, later no-op runs leave the hook alone.
 
 See the [lock format](lock.md) and [dependency resolution](resolution.md).
+
+### Exclusion selectors
+
+Use these entries in a dependency's `without` list or with `ks add --without`.
+
+| Selector | Removes |
+| --- | --- |
+| `hooks` | All hooks |
+| `hook:<event>` | Every hook of the snake_case event for every agent, for example `hook:session_start` |
+| `mcp:<name>` | One MCP server |
+| `skills/<name>` | One skill |
+| `commands` | All commands supplied by the plugin |
+| `agents` | All agent definitions supplied by the plugin |
 
 ## Warnings after a change
 

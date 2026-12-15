@@ -609,8 +609,20 @@ fn validate_dependency(table: &str, name: &str, spec: &DependencySpec, error: &m
     validate_agents(table, &spec.agents, error);
     for entry in &spec.without {
         if !valid_without(entry) {
-            error.push(table, "invalid `without` entry", format!("`{entry}` is not a valid selector"),
-                "use `hooks`, `agents`, `commands`, `skills/<name>`, `mcp:<name>`, or `hook:<event>`");
+            let help = entry
+                .strip_prefix("hook:")
+                .map(crate::executable::snake_case)
+                .filter(|event| valid_without(&format!("hook:{event}")))
+                .map_or_else(
+                    || "use `hooks`, `agents`, `commands`, `skills/<name>`, `mcp:<name>`, or `hook:<event>`".to_owned(),
+                    |event| format!("write `hook:{event}` with the event in snake_case"),
+                );
+            error.push(
+                table,
+                "invalid `without` entry",
+                format!("`{entry}` is not a valid selector"),
+                help,
+            );
         }
     }
 }
@@ -639,17 +651,21 @@ fn validate_agents(table: &str, agents: &[Agent], error: &mut ManifestError) {
 }
 
 pub(crate) fn valid_without(entry: &str) -> bool {
+    let valid_name = |name: &str| {
+        !name.is_empty()
+            && !matches!(name, "." | "..")
+            && !name
+                .chars()
+                .any(|c| c.is_whitespace() || c.is_control() || matches!(c, '/' | '\\' | ':'))
+    };
     matches!(entry, "hooks" | "agents" | "commands")
-        || ["skills/", "mcp:", "hooks:", "hook:"]
+        || entry
+            .strip_prefix("hook:")
+            .is_some_and(|event| valid_name(event) && event == crate::executable::snake_case(event))
+        || ["skills/", "mcp:"]
             .into_iter()
             .filter_map(|prefix| entry.strip_prefix(prefix))
-            .any(|name| {
-                !name.is_empty()
-                    && !matches!(name, "." | "..")
-                    && !name.chars().any(|c| {
-                        c.is_whitespace() || c.is_control() || matches!(c, '/' | '\\' | ':')
-                    })
-            })
+            .any(valid_name)
 }
 
 fn validate_powers(table: &str, powers: &Powers, error: &mut ManifestError) {

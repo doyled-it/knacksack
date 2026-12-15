@@ -148,13 +148,14 @@ fn validates_sources_pins_subdir_and_git_version() {
 
 #[test]
 fn validates_without_selectors() {
-    parse("[dependencies]\nx = { without = ['hooks', 'agents', 'commands', 'skills/tool', 'mcp:server', 'hooks:pre-task'] }\n").unwrap();
+    parse("[dependencies]\nx = { without = ['hooks', 'agents', 'commands', 'skills/tool', 'mcp:server', 'hook:pre_task'] }\n").unwrap();
     for invalid in [
         "skill/tool",
         "skills/",
         "skills/a/b",
         "mcp:",
         "hooks: ",
+        "hooks:session_start",
         "mcp:a:b",
         "",
     ] {
@@ -164,6 +165,15 @@ fn validates_without_selectors() {
         .unwrap_err();
         assert_eq!(error.problems[0].headline, "invalid `without` entry");
     }
+}
+
+#[test]
+fn hook_exclusions_suggest_the_snake_case_event() {
+    let error = parse("[dependencies]\nx = { without = ['hook:SessionStart'] }\n").unwrap_err();
+    assert_eq!(
+        error.problems[0].help,
+        "write `hook:session_start` with the event in snake_case"
+    );
 }
 
 #[test]

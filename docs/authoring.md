@@ -131,7 +131,10 @@ changes so the cache picks up the new files. In the local fixture,
 Run `ks check` from the root of the skill, plugin, or marketplace. It checks
 `ks.toml`, skill frontmatter, plugin metadata, and whether each declared
 hook or MCP powers table has a corresponding component. Declare powers in
-`[hooks.<event>]` and `[mcp.<server>]`. Undeclared powers trigger a warning.
+`[hooks."<file>:<event>:<group>:<hook>"]` and `[mcp.<server>]`. Use the hook
+ID reported by `ks info -v` or the MCP server name. A powers table whose ID
+matches no executable part causes `ks check` to fail. Undeclared powers
+trigger a warning.
 
 The registry shows each declared power to people in plain words before install, so
 entries are short and plain: at most 32 entries per list, 128 bytes per entry and 4096
@@ -181,12 +184,15 @@ in CI, run `ks marketplace build --check` to compare without writing.
 For dependencies with `without` entries, `ks check` inspects local path packages
 and package trees already in the cache for the working lock. It warns when a
 selector matches no part or a remaining skill, command, or agent file refers to
-an excluded part.
+an excluded part. See the [exclusion selectors](sync.md#exclusion-selectors).
 
 Run `ks check --against HEAD~1` from the folder containing `ks.lock` to review
-trust changes. It prints one warning per added or changed approval, with the
-package version, part, and digests. If the Git ref has no lock, every approval in
-the working lock is new. An unchanged set of approvals produces no warnings.
+trust changes. It runs the usual checks and compares the working lock with the
+lock at the Git ref. Use a branch, tag, commit ID, or relative ref. This also
+works in a project without authoring files. It prints one warning per added
+or changed approval, with the package version, part, and digests. If the Git
+ref has no lock, every approval in the working lock is new. An unchanged set
+of approvals produces no approval warnings. An unresolved ref is an error.
 
 `ks check` exits 1 for errors and 0 when there are only warnings.
 `ks check --json` writes one document to stdout with `problems` and

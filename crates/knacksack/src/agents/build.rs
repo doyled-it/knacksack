@@ -753,6 +753,15 @@ pub(crate) fn inspect_exclusions<'a>(
 fn exclude(view: &mut View<'_>, name: &str) -> Result<bool, BuildError> {
     let matched = if name == "hooks" {
         exclude_hooks(view)?
+    } else if matches!(name, "commands" | "agents") {
+        if view.component_names(name, false)?.is_empty() {
+            false
+        } else {
+            let path = view
+                .loader_path(name)?
+                .expect("the component directory exists");
+            view.removed.insert(path.into())
+        }
     } else if let Some(event) = name.strip_prefix("hook:") {
         view.exclude_hook_event(event)?
     } else if let Some(server) = name

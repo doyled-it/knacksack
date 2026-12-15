@@ -106,14 +106,49 @@ fn warns_about_dead_exclusions_and_references_in_remaining_files() {
 }
 
 #[test]
+fn checks_command_paths_without_warning_about_the_word_commands() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    put(
+        root,
+        "ks.toml",
+        "[dependencies]\ndemo = { path = 'demo', without = ['commands'] }\n",
+    );
+    put(root, "demo/commands/sample.md", "sample");
+    let skill = "---\nname: example\ndescription: Example\n---\n";
+    put(
+        root,
+        "demo/skills/example/SKILL.md",
+        &format!("{skill}Use commands with care.\n"),
+    );
+    let output = ks(root, &["check", "--json"]).assert().success().stderr("");
+    assert_eq!(document(&output)["warnings"], json!([]));
+    put(
+        root,
+        "demo/skills/example/SKILL.md",
+        &format!("{skill}Read `./commands/sample.md`.\n"),
+    );
+    let output = ks(root, &["check", "--json"]).assert().success();
+    let warnings = document(&output)["warnings"].as_array().unwrap().clone();
+    assert_eq!(warnings.len(), 1);
+    assert_eq!(
+        warnings[0]["headline"],
+        "`demo/skills/example/SKILL.md` in `demo` refers to excluded part `commands`"
+    );
+}
+
+#[test]
 fn compares_approval_changes_at_a_git_ref() {
     use std::process::Command as Git;
 
-    let (_dir, root) = scaffold("--plugin");
+    let dir = tempdir().unwrap();
+    let root = dir.path().join("subproject");
+    fs::create_dir(&root).unwrap();
+    put(&root, "ks.toml", "[dependencies]\n");
     let git = |args: &[&str]| {
         let mut git = Git::new("git");
         git.env_clear()
-            .current_dir(&root)
+            .current_dir(dir.path())
             .env("HOME", &root)
             .env("PATH", std::env::var_os("PATH").unwrap_or_default())
             .env("GIT_CONFIG_NOSYSTEM", "1")
@@ -137,6 +172,7 @@ fn compares_approval_changes_at_a_git_ref() {
             "{args:?}: {}",
             String::from_utf8_lossy(&result.stderr)
         );
+        String::from_utf8(result.stdout).unwrap().trim().to_owned()
     };
     let package = |digest: char, extra: bool| {
         let hex = |c: char| format!("sha256:{}", c.to_string().repeat(64));
@@ -163,32 +199,91 @@ powers = "{}"
         )
     };
     git(&["init", "-q"]);
-    git(&["commit", "--allow-empty", "-qm", "no lock"]);
-    put(&root, "ks.lock", &package('a', false));
-    git(&["add", "ks.lock"]);
-    git(&["commit", "-qm", "prior approvals"]);
-    put(&root, "ks.lock", &package('d', true));
-    git(&["add", "ks.lock"]);
-    git(&["commit", "-qm", "updated approvals"]);
     let check = |reference| {
         let mut cmd = ks(&root, &["check", "--against", reference, "--quiet"]);
         cmd.env("PATH", std::env::var_os("PATH").unwrap_or_default());
         cmd
     };
-    let output = check("HEAD~1").assert().success();
-    let stderr = String::from_utf8_lossy(&output.get_output().stderr);
-    assert_eq!(stderr.matches("warning:").count(), 2);
-    assert!(stderr.contains("MCP server: added") && stderr.contains("MCP server: changed"));
+    check("HEAD").assert().code(1).stderr(
+        contains("cannot resolve Git ref")
+            .and(contains("fatal: Needed a single revision"))
+            .and(contains("git log --oneline").not()),
+    );
+    ks(&root, &["check", "--against=-n", "--quiet"])
+        .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+        .assert()
+        .code(1)
+        .stderr(contains("cannot resolve Git ref"));
+    assert!(!root.join("ks.lock").exists());
+    git(&["commit", "--allow-empty", "-qm", "no lock"]);
+    put(&root, "ks.lock", &package('a', false));
+    git(&["add", "subproject/ks.lock"]);
+    git(&["commit", "-qm", "prior approvals"]);
+    git(&["tag", "prior"]);
+    let prior = git(&["rev-parse", "HEAD"]);
+    put(&root, "ks.lock", &package('d', true));
+    git(&["add", "subproject/ks.lock"]);
+    git(&["commit", "-qm", "updated approvals"]);
+    let expected = |action, id, digest: char| {
+        format!(
+            "sample 1.0.0 {action} approval for MCP server: {id} (executable digest sha256:{}, declaration digest sha256:{})",
+            digest.to_string().repeat(64),
+            "e".repeat(64)
+        )
+    };
+    let warnings = |reference| {
+        let output = check(reference).arg("--json").assert().success();
+        document(&output)["warnings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|warning| warning["headline"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>()
+    };
+    for reference in ["HEAD~1", "prior", &prior] {
+        assert_eq!(
+            warnings(reference),
+            [
+                expected("changed", "changed", 'd'),
+                expected("added", "added", 'b'),
+            ]
+        );
+    }
     check("HEAD").assert().success().stdout("").stderr("");
-    let output = check("HEAD~2").assert().success();
-    let stderr = String::from_utf8_lossy(&output.get_output().stderr);
-    assert_eq!(stderr.matches("warning:").count(), 3);
-    assert!(stderr.contains("sample 1.0.0 added approval"));
+    assert_eq!(
+        warnings("HEAD~2"),
+        [
+            expected("added", "changed", 'd'),
+            expected("added", "unchanged", 'a'),
+            expected("added", "added", 'b'),
+        ]
+    );
     check("missing-ref").assert().code(1).stderr(
         contains("error:")
             .and(contains("cause:"))
             .and(contains("help:")),
     );
+    put(
+        &root,
+        ".claude-plugin/plugin.json",
+        r#"{"name":"sample","version":"0.1.0"}"#,
+    );
+    put(
+        &root,
+        "ks.toml",
+        "[package]\nname = 'BAD NAME'\nversion = '0.1.0'\n",
+    );
+    check("HEAD").assert().code(1).stderr(contains("BAD NAME"));
+    put(
+        &root,
+        "ks.toml",
+        "[package]\nname = 'sample'\nversion = '0.1.0'\n",
+    );
+    ks(&root, &["check", "--against", "HEAD"])
+        .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+        .assert()
+        .success()
+        .stderr(contains("Checked 1 plugin"));
 }
 
 #[test]
@@ -358,7 +453,7 @@ fn compares_declared_powers_with_detected_hooks_and_servers() {
     put(
         &root,
         "hooks/hooks.json",
-        r#"{"hooks":{"SessionStart":[]}}"#,
+        r#"{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"echo sample"}]}]}}"#,
     );
     put(
         &root,
@@ -368,22 +463,48 @@ fn compares_declared_powers_with_detected_hooks_and_servers() {
     let output = ks(&root, &["check", "--json"])
         .assert()
         .success()
-        .stderr(contains("Powers for hook `SessionStart` are undeclared"))
-        .stderr(contains("add `[hooks.SessionStart]`"));
+        .stderr(contains("hooks/hooks.json:session_start:0:0"));
     assert_eq!(document(&output)["warnings"].as_array().unwrap().len(), 2);
 
     put(
         &root,
         "ks.toml",
-        "[package]\nname = 'sample'\nversion = '0.1.0'\n[hooks.SessionStart]\n[mcp.sample]\n[hooks.Other]\n[mcp.missing]\n",
+        "[package]\nname = 'sample'\nversion = '0.1.0'\n[hooks.\"hooks/hooks.json:session_start:0:0\"]\n[mcp.sample]\n[hooks.Other]\n[mcp.missing]\n",
     );
     let output = ks(&root, &["check", "--json"])
         .assert()
         .code(1)
         .stderr(contains("[hooks.Other]"))
-        .stderr(contains("[mcp.missing]"));
+        .stderr(contains("[mcp.missing]"))
+        .stderr(contains(
+            "real hook IDs: `hooks/hooks.json:session_start:0:0`",
+        ))
+        .stderr(contains("real MCP server IDs: `sample`"));
     assert_eq!(document(&output)["problems"].as_array().unwrap().len(), 2);
     assert_eq!(document(&output)["warnings"], json!([]));
+    put(
+        &root,
+        "ks.toml",
+        "[package]\nname = 'sample'\nversion = '0.1.0'\n[hooks.\"hooks/hooks.json:session_start:0:0\"]\n[mcp.sample]\n",
+    );
+    ks(&root, &["check", "--quiet"])
+        .assert()
+        .success()
+        .stderr("");
+}
+
+#[test]
+fn check_reports_a_missing_referenced_hook_loader() {
+    let (_dir, root) = scaffold("--plugin");
+    put(
+        &root,
+        ".claude-plugin/plugin.json",
+        r#"{"name":"sample","version":"0.1.0","hooks":"./extra.json"}"#,
+    );
+    ks(&root, &["check", "--quiet"])
+        .assert()
+        .code(1)
+        .stderr(contains("extra.json").and(contains("hooks file is missing")));
 }
 
 #[test]

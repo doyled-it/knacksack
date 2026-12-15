@@ -621,6 +621,12 @@ impl Engine<'_> {
                         .collect::<BTreeSet<_>>()
                         .into_iter()
                         .collect();
+                    trust::describe_skip_scope(
+                        &mut report.needed,
+                        &skippable,
+                        &prepared,
+                        &report.lock,
+                    );
                     let answer = request.prompter.map_or(Answer::Unavailable, |prompter| {
                         prompter.confirm(&report.needed, &skippable)
                     });

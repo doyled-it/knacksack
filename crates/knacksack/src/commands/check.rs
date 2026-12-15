@@ -30,14 +30,20 @@ pub(super) fn run(globals: &Globals, remote: bool, against: Option<&str>) -> Exi
             Diagnostic::new("cannot open the current directory", ExitCode::Failure)
                 .cause(err.to_string())
         })
-        .and_then(|root| {
-            if let Some(git_ref) = against {
-                check_lock(&root, git_ref, globals.verbose > 0, &mut findings)?;
-                if !remote {
-                    return Ok(None);
+        .map(|root| {
+            let kind = match check::inspect(&root, remote, against.is_some(), &mut findings) {
+                Ok(kind) => kind,
+                Err(error) => {
+                    findings.problem(error);
+                    None
                 }
+            };
+            if let Some(git_ref) = against
+                && let Err(error) = check_lock(&root, git_ref, globals.verbose > 0, &mut findings)
+            {
+                findings.problem(error);
             }
-            check::inspect(&root, remote, &mut findings)
+            kind
         });
     let kind = match result {
         Ok(kind) => kind,
@@ -64,10 +70,12 @@ pub(super) fn run(globals: &Globals, remote: bool, against: Option<&str>) -> Exi
         let _ = writeln!(io::stdout().lock(), "{document}");
     } else if !globals.quiet
         && findings.problems.is_empty()
-        && let Some(kind) = kind
+        && let Some(label) = kind
+            .map(|kind| kind.as_str())
+            .or(against.map(|_| "project"))
     {
         let mut status = Status::new("Checked")
-            .count(1, kind.as_str())
+            .count(1, label)
             .elapsed(start.elapsed());
         let count = |n, noun| {
             if n == 1 {
