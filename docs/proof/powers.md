@@ -64,7 +64,7 @@ hooky 1.0.0, for Claude Code:
     does not say what it may do: assume it can read and write anything and reach any server
 Enter s to skip selected hooks or MCP servers.
 Install these? [y/N/s] y
-Installed 1 package in 4.99s
+Installed 1 package in 8.06s
 warning: restart Claude Code to load the changes
 note: created <scratch>/work/project/ks.toml
 note: hooky's hook: session_start (hooks/hooks.json) is new
@@ -92,7 +92,7 @@ $ ks update
 hooky 1.0.0 -> 1.0.1
 hooky's hook: session_start (hooks/hooks.json) is unchanged since 1.0.0
 hooky's MCP server: demo-mcp is unchanged since 1.0.0
-Updated 1 package in 8.41s
+Updated 1 package in 8.54s
 warning: restart Claude Code to load the changes
   cause: the previous version of a hook or MCP server may run once more
   help: two restarts may be needed to load the new version
@@ -120,21 +120,21 @@ The hook and the MCP server both need approval because a script belongs to the s
 HOME=<scratch>
 $ ks update (terminal, answer: y)
 hooky 1.0.1 -> 1.0.2
-hooky's hook: session_start (hooks/hooks.json) (the code it runs changed since you approved 1.0.1)
-hooky's MCP server: demo-mcp (the code it runs changed since you approved 1.0.1)
+hooky's hook: session_start (hooks/hooks.json) (code shipped with this package changed since you approved 1.0.1)
+hooky's MCP server: demo-mcp (code shipped with this package changed since you approved 1.0.1)
 hooky 1.0.2, for Claude Code:
   1. hook: session_start (hooks/hooks.json) runs `"${PLUGIN_ROOT}/bin/demo-hook.sh"`
-    the code it runs changed since you approved 1.0.1
+    code shipped with this package changed since you approved 1.0.1
     reads nothing, writes nothing, connects to `example.test`, reads no environment variables, starts only `git`
     declares (set by the publisher, not enforced):
       connects to `example.test`
       runs `git`
   2. MCP server: demo-mcp runs `python3 ${CLAUDE_PLUGIN_ROOT}/bin/mcp-server.py`
-    the code it runs changed since you approved 1.0.1
+    code shipped with this package changed since you approved 1.0.1
     does not say what it may do: assume it can read and write anything and reach any server
 Enter s to skip selected hooks or MCP servers.
 Install these? [y/N/s] y
-Updated 1 package in 2.42s
+Updated 1 package in 5.05s
 warning: restart Claude Code to load the changes
   cause: the previous version of a hook or MCP server may run once more
   help: two restarts may be needed to load the new version
@@ -161,7 +161,7 @@ hooky 1.0.3, for Claude Code:
       runs `git`
 Enter s to skip selected hooks or MCP servers.
 Install these? [y/N/s] y
-Updated 1 package in 5.42s
+Updated 1 package in 5.80s
 warning: restart Claude Code to load the changes
   cause: the previous version of a hook or MCP server may run once more
   help: two restarts may be needed to load the new version
@@ -188,7 +188,7 @@ hooky 1.0.4, for Claude Code:
       runs `git`
 Enter s to skip selected hooks or MCP servers.
 Install these? [y/N/s] y
-Updated 1 package in 3.95s
+Updated 1 package in 4.90s
 warning: restart Claude Code to load the changes
   cause: the previous version of a hook or MCP server may run once more
   help: two restarts may be needed to load the new version
@@ -217,7 +217,7 @@ Install these? [y/N/s] s
 
 Skipping removes a part for every agent.
 Skip which? (numbers, for example 1,3) 1
-Installed 1 package in 7.58s
+Installed 1 package in 7.01s
 warning: restart Claude Code to load the changes
 warning: restart Codex to load the changes
 warning: Codex does not start MCP servers from project plugins
@@ -229,7 +229,7 @@ note: hooky's MCP server: demo-mcp is new
 [exit 0]
 [real-home audit: agent config identical]
 [dependencies]
-hooky = { git = "https://example.test/hooky.git", version = "^1.0.4" , without = ["hook:session_start"] }
+hooky = { git = "https://example.test/hooky.git", version = "^1.0.4", without = ["hook:session_start"] }
 [[package.approval]]
 kind = "mcp"
 id = "demo-mcp"
@@ -247,8 +247,8 @@ HOME=<scratch>
 ```text
 HOME=<scratch>
 $ ks check --against HEAD~1
-warning: hooky 1.0.4 changed approval for hook: session_start (hooks/hooks.json) (executable digest sha256:87a38ecfaef95257dd8aaeaaededc7818faa2754218a05969d5963924c12a364, declaration digest sha256:21aabb8132c707acdd1a09eea01c9bc80c2d3d0433611f8f2daab2a8c71a7ab6)
-Checked 1 project in 418ms
+warning: hooky 1.0.4 changed approval for hook: session_start (hooks/hooks.json) (its declared powers changed)
+Checked 1 project in 539ms
   1 warning
 [exit 0]
 [real-home audit: agent config identical]
@@ -275,14 +275,14 @@ $ cargo test --locked -p registry-service --lib verify::tests::rejects_powers_ta
 running 1 test
 test verify::tests::rejects_powers_tables_for_unknown_executables ... ok
 
-test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 109 filtered out; finished in 0.02s
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 109 filtered out; finished in 0.01s
 
 $ cargo test --locked -p registry-service --lib verify::tests::a_declared_hook_does_not_hide_an_undeclared_inline_hook_or_server -- --exact --nocapture
 
 running 1 test
 test verify::tests::a_declared_hook_does_not_hide_an_undeclared_inline_hook_or_server ... ok
 
-test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 109 filtered out; finished in 0.00s
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 109 filtered out; finished in 0.01s
 
 $ cargo test --locked -p registry-service --lib verify::tests::a_changed_script_under_undeclared_hooks_is_held_like_a_declared_one -- --exact --nocapture
 
@@ -297,10 +297,14 @@ test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 109 filtered out; fi
 
 - The prompt offered `s` without saying what it did. It now says `Enter s to skip selected hooks or MCP servers.` before asking for an answer.
 
+- The lock review printed two long digests and left readers to infer what changed. It now names the kind of change. Add `-v` to see the digests.
+- After a hook script edit, the MCP server said the code it runs changed. Both parts now say code shipped with the package changed. A shared code change affects every executable part in the package.
+- Skipping a hook left a space before the new comma in the manifest. Appending the exclusion now keeps the spacing at the closing brace and places the comma next to the version.
+
 ### Not changed
 
 - Shell lines in command Markdown bodies stay under the agent's tool prompts. They do not enter the shared code digest.
 - Other agents' manifests, such as `gemini-extension.json`, are shared code inputs. A version bump in one of those files can ask again for every part.
-- `ks check --against` names parts and shows digests. The lock records digests for declarations, so this command cannot report the host or file path added to a declaration.
+- `ks check --against` reads lock files, which store the digest of each powers declaration. The warning can identify a powers change. The added host or file path is available in the update review.
 
 See the [executable-parts rule](../executable-parts.md) and the [sync reference](../sync.md).
