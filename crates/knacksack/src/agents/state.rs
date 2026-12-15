@@ -182,6 +182,16 @@ pub struct ScopeLock {
 impl ScopeLock {
     /// Create the scope directory as needed and wait up to the given duration for its lock.
     pub fn acquire(scope_dir: &Path, timeout: Duration) -> Result<Self, AdapterError> {
+        Self::wait(scope_dir, timeout)?.ok_or_else(|| AdapterError::Conflict {
+            message: format!(
+                "timed out waiting for {}",
+                scope_dir.join("scope.lock").display()
+            ),
+        })
+    }
+
+    /// Return an empty result if the scope lock stays busy through the deadline.
+    pub(crate) fn wait(scope_dir: &Path, timeout: Duration) -> Result<Option<Self>, AdapterError> {
         fs::create_dir_all(scope_dir).map_err(|error| AdapterError::io(scope_dir, error))?;
         let path = scope_dir.join("scope.lock");
         let file = OpenOptions::new()
@@ -194,15 +204,13 @@ impl ScopeLock {
         let start = Instant::now();
         loop {
             match file.try_lock() {
-                Ok(()) => return Ok(Self { file }),
+                Ok(()) => return Ok(Some(Self { file })),
                 Err(TryLockError::WouldBlock) => (),
                 Err(TryLockError::Error(error)) => return Err(AdapterError::io(&path, error)),
             }
             let remaining = timeout.saturating_sub(start.elapsed());
             if remaining.is_zero() {
-                return Err(AdapterError::Conflict {
-                    message: format!("timed out waiting for {}", path.display()),
-                });
+                return Ok(None);
             }
             thread::sleep(remaining.min(Duration::from_millis(10)));
         }

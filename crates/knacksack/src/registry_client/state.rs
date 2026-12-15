@@ -126,6 +126,24 @@ impl LockedState {
     }
 }
 
+/// Seed scratch state from the live, atomically published state file without taking its lock.
+pub(super) fn copy_for_preview(live: &Path, scratch: &Path) -> io::Result<()> {
+    match check_private_dir(live) {
+        Ok(()) => (),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error),
+    }
+    let source = live.join("state.json");
+    require_regular_or_missing(&source)?;
+    let bytes = match fs::read(&source) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error),
+    };
+    create_private_dir(scratch)?;
+    write_atomic(&scratch.join("state.json"), &bytes)
+}
+
 fn serialize_timestamp<S: Serializer>(
     timestamp: &Option<Timestamp>,
     serializer: S,
@@ -156,6 +174,10 @@ pub(super) fn create_private_dir(directory: &Path) -> io::Result<()> {
         builder.mode(0o700);
     }
     builder.create(directory)?;
+    check_private_dir(directory)
+}
+
+fn check_private_dir(directory: &Path) -> io::Result<()> {
     let metadata = fs::symlink_metadata(directory)?;
     if !metadata.is_dir() {
         return Err(io::Error::new(
@@ -198,6 +220,32 @@ pub(super) fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_scratch_copy_reads_registry_floors_without_locking_or_changing_live_state() {
+        let temp = tempfile::tempdir().unwrap();
+        let live = temp.path().join("live");
+        let scratch = temp.path().join("scratch");
+        copy_for_preview(&live, &scratch).unwrap();
+        assert!(!live.exists());
+        assert!(!scratch.exists());
+        create_private_dir(&live).unwrap();
+        let original = State {
+            keys_serial: Some(7),
+            meta_serial: Some(12),
+            ..State::default()
+        };
+        let bytes = serde_json::to_vec(&original).unwrap();
+        fs::write(live.join("state.json"), &bytes).unwrap();
+        copy_for_preview(&live, &scratch).unwrap();
+        let mut preview = LockedState::open(&scratch, Instant::now()).unwrap();
+        assert_eq!(preview.state.keys_serial, Some(7));
+        assert_eq!(preview.state.meta_serial, Some(12));
+        preview.state.meta_serial = Some(13);
+        preview.save().unwrap();
+        assert_eq!(fs::read(live.join("state.json")).unwrap(), bytes);
+        assert!(!live.join(".state.lock").exists());
+    }
 
     #[test]
     fn a_missing_state_folder_is_reported_as_the_knacksack_state_folder() {

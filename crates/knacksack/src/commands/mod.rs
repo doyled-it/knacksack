@@ -9,28 +9,57 @@ use crate::cli::{CacheCommand, Command, MarketplaceCommand, SelfCommand};
 use crate::output::{diagnostic::Diagnostic, json::error_document, status::Status, theme::Theme};
 use crate::{ExitCode, Globals};
 
+mod add;
 mod check;
+mod list;
 mod lock;
 mod marketplace;
 mod new;
+mod outdated;
 mod registry_read;
 mod registry_write;
 pub(crate) mod release;
+mod remove;
+mod scope;
 mod self_update;
+mod sync;
+mod tree;
+mod update;
 mod version;
+mod why;
 
 pub(crate) fn dispatch(command: Command, globals: &Globals) -> ExitCode {
     let path = match command {
         Command::Init => "init",
-        Command::Add { .. } => "add",
-        Command::Remove { .. } => "remove",
-        Command::Sync => "sync",
-        Command::Lock => return lock::run(globals),
-        Command::Update { .. } => "update",
-        Command::Outdated => "outdated",
-        Command::Tree => "tree",
-        Command::Why { .. } => "why",
-        Command::List => "list",
+        Command::Add(args) => return add::run(globals, args),
+        Command::Remove {
+            pkg,
+            agent,
+            trust,
+            skip_registry_check,
+        } => return remove::run(globals, &pkg, &agent, trust, skip_registry_check),
+        Command::Sync {
+            agent,
+            dry_run,
+            trust,
+            skip_registry_check,
+        } => return sync::run(globals, &agent, dry_run, trust, skip_registry_check),
+        Command::Lock {
+            skip_registry_check,
+        } => return lock::run(globals, skip_registry_check),
+        Command::Update {
+            pkg,
+            dry_run,
+            trust,
+            agent,
+            skip_registry_check,
+        } => {
+            return update::run(globals, pkg, &agent, dry_run, trust, skip_registry_check);
+        }
+        Command::Outdated => return outdated::run(globals),
+        Command::Tree => return tree::run(globals),
+        Command::Why { pkg } => return why::run(globals, &pkg),
+        Command::List => return list::run(globals),
         Command::Search { query } => return registry_read::run_search(globals, &query),
         Command::Info { pkg } => return registry_read::run_info(globals, &pkg),
         Command::Doctor => "doctor",

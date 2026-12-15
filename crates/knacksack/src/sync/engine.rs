@@ -1,0 +1,1096 @@
+//! Coordinate scope inputs, locked trees, and agent adapters.
+
+use std::{cell::RefCell, collections::BTreeSet, fs, path::Path};
+
+use crate::{
+    ExitCode,
+    agents::{
+        Adapter, AdapterError, AdapterWarning, Agent, AgentEnv, Current, Desired, Detection, Owned,
+        PackageOutcome, ScopeId, Step,
+        state::{atomic_write, owner_path},
+    },
+    fetch::{FetchOptions, fetch_all},
+    lock::{Lock, LockedPackage},
+    manifest::{self, Manifest},
+    output::diagnostic::Diagnostic,
+    resolve::{
+        composite::CompositeCatalog,
+        lockgen::{self, LockError, LockInput, LockOptions, Mode},
+        recheck::{Phase, Recheck, Target, merge_warnings},
+        warning_diagnostic,
+    },
+    store::Store,
+};
+
+use super::{
+    desired, diff,
+    edit::{self, Operation},
+    notices,
+    session::{Session, Stamp},
+    transport,
+    trust::{self, Answer, Case, Evidence, Needed, Prompter},
+};
+
+/// Observer for a prospective update diff.
+pub type DiffObserver<'a> = &'a dyn Fn(&[String]);
+
+/// Inputs selected by the caller.
+#[derive(Default)]
+pub struct Request<'a> {
+    /// Restrict this run to the named agents.
+    pub agents: &'a [Agent],
+    /// Dependency operation to prepare under the command lock.
+    pub operation: Operation<'a>,
+    /// Optionally render the prospective update diff before asking for trust.
+    pub on_diff: Option<DiffObserver<'a>>,
+    /// Optional install-time validation shared with the resolver.
+    pub recheck: Option<&'a dyn Recheck>,
+    /// Preview the plan without changing scope files or agent state.
+    pub dry_run: bool,
+    /// Accept all required executable parts without a terminal prompt.
+    pub trust: bool,
+    /// Confirmation interface for interactive runs.
+    pub prompter: Option<&'a dyn Prompter>,
+    /// Refuse changes to the lock.
+    pub locked: bool,
+    /// Include the solver derivation in diagnostics.
+    pub verbose: bool,
+}
+
+/// The result of planning or syncing a single agent.
+pub struct AgentResult {
+    /// Adapter identity.
+    pub agent: Agent,
+    /// Planned steps in execution order.
+    pub steps: Vec<String>,
+    /// Per-package outcomes.
+    pub outcomes: Vec<PackageOutcome>,
+}
+
+/// Result of a scope sync. Individual agent failures leave the other results available.
+pub struct Report {
+    /// The resolved packages.
+    pub lock: Lock,
+    /// Agent results in adapter order.
+    pub agents: Vec<AgentResult>,
+    /// All selected agent installations were current on the stamped fast path.
+    pub audited: bool,
+    /// This invocation committed at least one Codex hook grant.
+    pub hook_trust_updated: bool,
+    /// Diagnostics for individual failed operations.
+    pub failed: Vec<Diagnostic>,
+    /// Deduplicated warnings from resolution and the adapters.
+    pub warnings: Vec<Diagnostic>,
+    /// Informational notices.
+    pub notes: Vec<String>,
+    /// Agents absent on the slow path, for display when status output is enabled.
+    pub absent_agents: Vec<&'static str>,
+    /// Executable parts that require confirmation on this invocation.
+    pub needed: Vec<Needed>,
+    /// A trust decision preventing all installation changes.
+    pub blocked: Option<Diagnostic>,
+    /// Prospective update changes in display order.
+    pub diff: Vec<String>,
+    /// Number of package entries changed by an update.
+    pub updated: usize,
+    /// New or changed packages counted from ownership markers.
+    pub installed: BTreeSet<String>,
+    /// Removed packages counted from ownership markers.
+    pub removed: usize,
+}
+
+/// Inject the adapter and network-facing dependencies so the fast path can be tested in isolation.
+pub struct Engine<'a> {
+    /// Selected session.
+    pub session: &'a Session,
+    /// Agent directories and process runner.
+    pub env: &'a AgentEnv,
+    /// Available adapters in apply order.
+    pub adapters: &'a [&'a dyn Adapter],
+    /// Directory holding the normal cache and store.
+    pub cache_dir: &'a Path,
+    /// Explicit stamp location.
+    pub stamp: &'a Path,
+    /// Git and store fetch settings.
+    pub fetch: &'a FetchOptions,
+}
+
+impl Engine<'_> {
+    /// Audit current installations or resolve and reconcile the selected scope.
+    pub fn sync(
+        &self,
+        request: &Request<'_>,
+        load: impl FnOnce() -> Result<(String, Option<String>), Diagnostic>,
+        make_catalog: impl FnOnce(&Manifest, &Path, Option<&Lock>) -> CompositeCatalog,
+    ) -> Result<Report, Diagnostic> {
+        let guard = if request.dry_run {
+            Ok(None)
+        } else {
+            self.session.acquire().map(Some)
+        };
+        let guard = if matches!(request.operation, Operation::Sync) {
+            guard
+        } else {
+            Ok(guard?)
+        };
+        let (original_manifest, lock_bytes) = load()?;
+        let existing = lock_bytes.as_deref().map(Lock::parse).transpose()?;
+        let is_remove = matches!(request.operation, Operation::Remove(_));
+        let is_update = matches!(request.operation, Operation::Update(_));
+        let recheck = request.recheck.unwrap_or(&());
+        if is_update && existing.is_none() {
+            return Err(
+                Diagnostic::new("no ks.lock found", ExitCode::Failure).help("run `ks lock` first")
+            );
+        }
+        let mut edit = match &request.operation {
+            Operation::Add(add) => Some(edit::add(
+                &original_manifest,
+                add,
+                self.session.manifest_dir(),
+            )?),
+            Operation::Remove(names) => Some(edit::remove(
+                &original_manifest,
+                names,
+                existing.as_ref().ok_or_else(no_lock)?,
+            )?),
+            _ => None,
+        };
+        let mut manifest_bytes = edit
+            .as_ref()
+            .map(|edit| edit.document.to_string())
+            .unwrap_or_else(|| original_manifest.clone());
+        let mut edited = manifest_bytes != original_manifest;
+        let manifest = manifest::parse(&manifest_bytes)?;
+        let (agents, absent) = self.select(request.agents)?;
+        let store = Store::open(self.cache_dir)?;
+        let stamped_kinds =
+            existing
+                .as_ref()
+                .zip(lock_bytes.as_deref())
+                .and_then(|(lock, bytes)| {
+                    Stamp::matching(self.stamp, self.session, &manifest_bytes, bytes, lock)
+                });
+        if !request.dry_run
+            && !edited
+            && matches!(request.operation, Operation::Sync)
+            && let (Some(lock), Some(kinds)) = (&existing, &stamped_kinds)
+        {
+            let packages = desired::prepare(lock, &store, desired::Mode::Light(&kinds.kinds))
+                .map_err(adapter_error)?;
+            let mut current = true;
+            for adapter in &agents {
+                let mut desired =
+                    desired::for_agent(lock, &packages, adapter.agent()).map_err(adapter_error)?;
+                if adapter.agent() == Agent::Codex {
+                    desired
+                        .packages
+                        .retain(|package| !kinds.codex_skipped.contains(&package.name));
+                }
+                current &= adapter
+                    .current(self.env, &self.session.scope, &desired)
+                    .is_ok_and(|value| value == Current::Yes);
+            }
+            if current
+                && !(agents.iter().any(|adapter| adapter.agent() == Agent::Codex)
+                    && self.session.grant_evidence_path().exists())
+            {
+                let mut report = Report::new(lock.clone(), Vec::new());
+                report.audited = true;
+                return Ok(report);
+            }
+        }
+
+        // A pure audit can succeed with read-only state. All other paths
+        // retain the command guard before fetching or changing the scope.
+        let _guard = guard?;
+        let mut notes = edit
+            .as_mut()
+            .map_or_else(Vec::new, |edit| std::mem::take(&mut edit.notes));
+        let mut marketplace_diff = Vec::new();
+        let scratch = if request.dry_run {
+            Some(
+                tempfile::TempDir::with_prefix("ks-sync-")
+                    .map_err(|error| adapter_error(AdapterError::io(self.cache_dir, error)))?,
+            )
+        } else {
+            None
+        };
+        let cache = scratch.as_ref().map_or(self.cache_dir, |dir| dir.path());
+        let work_store = Store::open(cache)?;
+        let mut factory = Some(make_catalog);
+        let mut catalog = None;
+        let mut warnings = Vec::new();
+        if request.dry_run && is_update {
+            for url in manifest.marketplaces.values().filter_map(|location| {
+                if let manifest::MarketplaceLocation::Url(url) = location {
+                    Some(url)
+                } else {
+                    None
+                }
+            }) {
+                let url = crate::https_marketplace::MarketplaceUrl::parse(url)?;
+                crate::https_marketplace::seed_preview_cache(self.cache_dir, cache, &url)?;
+            }
+        }
+        let pruned = if is_remove {
+            let prior = existing.as_ref().expect("remove checked the existing lock");
+            let pruned = lockgen::prune(&manifest, prior);
+            if request.locked && prior.would_change(&pruned) {
+                return Err(stale_lock(&self.session.scope));
+            }
+            Some(pruned)
+        } else {
+            None
+        };
+        let base = pruned.as_ref().or(existing.as_ref());
+        let valid = !is_update
+            && (stamped_kinds.is_some()
+                || (manifest.marketplaces.is_empty()
+                    && base.is_some_and(|lock| {
+                        lock.marketplaces.is_empty()
+                            && lockgen::lock_satisfies(&manifest, lock)
+                            && lockgen::paths_match(lock, self.session.manifest_dir())
+                                .unwrap_or(false)
+                    })));
+        let installed = self.current_registry_packages(existing.as_ref(), &agents);
+        let resolution_check = ResolutionCheck {
+            inner: recheck,
+            installed,
+            checked: RefCell::new(BTreeSet::new()),
+        };
+        let lock = if valid {
+            base.cloned().expect("valid existing lock")
+        } else {
+            if request.locked && existing.is_none() {
+                return Err(stale_lock(&self.session.scope));
+            }
+            let created = factory.take().expect("catalog factory")(&manifest, cache, base);
+            let mode = match &request.operation {
+                Operation::Update(upgrade) => Mode::Upgrade(upgrade.clone()),
+                _ if request.locked => Mode::CheckLocked,
+                _ => Mode::PreferLocked,
+            };
+            let result = lockgen::resolve_and_lock_with(
+                &LockInput {
+                    manifest: &manifest,
+                    manifest_dir: self.session.manifest_dir(),
+                    existing: base,
+                    mode,
+                },
+                &created,
+                cache,
+                &work_store,
+                self.fetch,
+                &LockOptions {
+                    refresh_marketplaces: is_update,
+                    replace_locked_malware: is_update,
+                    marketplace_add_help: matches!(request.operation, Operation::Add(_)),
+                    recheck: &resolution_check,
+                },
+            )
+            .map_err(|error| resolution_error(error, request.verbose, &self.session.scope))?;
+            if request.locked && !result.unchanged {
+                return Err(stale_lock(&self.session.scope));
+            }
+            if is_update {
+                marketplace_diff.extend(
+                    result
+                        .marketplace_changes
+                        .iter()
+                        .flat_map(|change| change.lines()),
+                );
+            }
+            catalog = Some(created);
+            warnings.extend(result.warnings.iter().map(warning_diagnostic));
+            merge_warnings(&mut warnings, result.recheck_warnings);
+            notes.extend(
+                result
+                    .notes
+                    .into_iter()
+                    .filter(|note| !marketplace_diff.contains(note)),
+            );
+            result.lock
+        };
+
+        let mut changed = existing
+            .as_ref()
+            .is_none_or(|prior| prior.would_change(&lock));
+        if let Operation::Remove(names) = &request.operation {
+            for name in *names {
+                if lock.packages.iter().any(|package| package.name == *name) {
+                    let parents = edit::requirers(&lock, name);
+                    notes.push(format!(
+                        "{name} stays installed because it is required by {}",
+                        parents.join(", ")
+                    ));
+                }
+            }
+        }
+
+        if let Operation::Add(add) = &request.operation {
+            let doc = &mut edit.as_mut().expect("prepared add edit").document;
+            edit::finish_add(doc, add.specs, &lock)?;
+            manifest_bytes = doc.to_string();
+            edited = manifest_bytes != original_manifest;
+            if !self.session.paths.manifest.exists() {
+                notes.push(format!("created {}", self.session.paths.manifest.display()));
+            }
+        }
+
+        let missing: Vec<_> = lock
+            .packages
+            .iter()
+            .filter(|p| !store.contains(&p.checksum) && !work_store.contains(&p.checksum))
+            .collect();
+        let has_marketplace = missing.iter().any(|p| {
+            matches!(manifest.dependencies.get(&p.name), Some(manifest::Dependency::Table(spec)) if spec.marketplace.is_some())
+        });
+        let missing_checks: Vec<_> = missing
+            .iter()
+            .filter(|package| {
+                let target = Target::from(**package);
+                !resolution_check.installed.iter().any(|installed| {
+                    same_tree(installed, &target)
+                        && installed.agents == package.agents
+                        && installed.without == package.without
+                })
+            })
+            .map(|package| Target::from(*package))
+            .collect();
+        if !missing_checks.is_empty() {
+            merge_warnings(
+                &mut warnings,
+                recheck.check(Phase::LockedFetch, &missing_checks)?,
+            );
+        }
+        let fetch_result = {
+            if catalog.is_none() && has_marketplace {
+                catalog = Some(factory.take().expect("catalog factory")(
+                    &manifest,
+                    cache,
+                    existing.as_ref(),
+                ));
+            }
+            self.materialise(&missing, &manifest, catalog.as_ref(), cache, &work_store)
+        };
+        if let Err(error) = fetch_result {
+            if is_remove && !request.dry_run {
+                self.write_scope(&manifest_bytes, edited, &lock, changed)?;
+                return Err(error
+                    .cause("the removal was saved, but the missing trees may need network access")
+                    .help(retry(&self.session.scope)));
+            }
+            return Err(error);
+        }
+
+        let mut materialising: BTreeSet<String> = missing_checks
+            .into_iter()
+            .map(|target| target.name)
+            .collect();
+        let mut checked = resolution_check.checked.into_inner();
+        checked.extend(materialising.iter().cloned());
+        for package in &lock.packages {
+            if existing.as_ref().is_none_or(|prior| {
+                !prior
+                    .packages
+                    .iter()
+                    .any(|before| same_tree(before, &Target::from(package)))
+            }) {
+                materialising.insert(package.name.clone());
+            }
+        }
+
+        let mode = desired::Mode::Preview;
+        let prepared = lock
+            .packages
+            .iter()
+            .map(|package| {
+                let input_store = if request.dry_run && !store.contains(&package.checksum) {
+                    &work_store
+                } else {
+                    &store
+                };
+                desired::package(package, input_store, &mode)
+            })
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(adapter_error)?;
+        let mut report = Report::new(lock, notes);
+        report.absent_agents = absent;
+        report.warnings = warnings;
+        let mut planned = Vec::new();
+        let mut trees_to_verify = BTreeSet::new();
+        let mut local = crate::agents::local_trust::LocalTrust::open(&self.env.state_dir)
+            .map_err(adapter_error)?;
+        let mut evidence =
+            Evidence::read(&self.session.grant_evidence_path(), &self.session.scope)?;
+        let codex_skipped: Vec<_> = prepared
+            .iter()
+            .filter(|p| crate::agents::codex::has_multiple_hook_files(&p.parts))
+            .map(|p| p.name.clone())
+            .collect();
+        for adapter in agents {
+            let agent = adapter.agent();
+            let mut wanted =
+                desired::for_agent(&report.lock, &prepared, agent).map_err(adapter_error)?;
+            let owned = match adapter.owned(self.env, &self.session.scope) {
+                Ok(owned) => owned,
+                Err(error) => {
+                    report.failed.push(adapter_error(error));
+                    continue;
+                }
+            };
+            let selection_required = request.agents.contains(&agent);
+            let has_executable = self.env.has_executable(agent.as_str());
+            let cleanup_without_cli = !has_executable
+                && owned.as_ref().is_some_and(|owner| {
+                    wanted.packages.is_empty()
+                        || owner
+                            .packages
+                            .iter()
+                            .chain(owner.failures.iter().map(|f| &f.package))
+                            .any(|package| !wanted.packages.iter().any(|w| w.name == package.name))
+                });
+            let detection = if cleanup_without_cli || (is_update && request.dry_run) {
+                Detection::unavailable(agent)
+            } else {
+                match adapter.detect(self.env) {
+                    Ok(detection) => detection,
+                    Err(error) => {
+                        if selection_required {
+                            report.failed.push(adapter_error(error));
+                        } else {
+                            report
+                                .notes
+                                .push(format!("skipping {}: {error}", agent.as_str()));
+                        }
+                        continue;
+                    }
+                }
+            };
+            if agent == Agent::Codex {
+                wanted.packages.retain(|package| {
+                    if !codex_skipped.contains(&package.name) {
+                        return true;
+                    }
+                    add_warning(
+                        &mut report,
+                        Diagnostic::warning(format!(
+                            "Codex skipped {:?} because its hooks use multiple files",
+                            package.name
+                        ))
+                        .help("move the hooks to one file and run `ks lock`"),
+                    );
+                    false
+                });
+            }
+            match adapter.plan(&self.session.scope, &wanted, &owned, &detection) {
+                Ok(plan) => {
+                    let repairing = plan.is_empty()
+                        && !request.dry_run
+                        && adapter
+                            .current(self.env, &self.session.scope, &wanted)
+                            .is_ok_and(|value| value != Current::Yes);
+                    if repairing || !plan.is_empty() {
+                        // Building a generation can reuse trees of packages that
+                        // do not need another registry check.
+                        trees_to_verify.extend(
+                            wanted
+                                .packages
+                                .iter()
+                                .map(|package| package.checksum.clone()),
+                        );
+                    }
+                    for package in &wanted.packages {
+                        let key = self
+                            .session
+                            .scope
+                            .plugin_key(&package.name)
+                            .map_err(adapter_error)?;
+                        if repairing
+                            || !owned_matches(&owned, report.lock.packages.iter().find(|locked| locked.name == package.name).expect("desired package came from lock"))
+                            || plan.steps.iter().any(|step| matches!(step,
+                                Step::InstallPlugin { plugin } | Step::EnablePlugin { plugin } if plugin == &key))
+                        {
+                            materialising.insert(package.name.clone());
+                        }
+                    }
+                    trust::prepare(
+                        &self.session.scope,
+                        &mut wanted,
+                        agent,
+                        &report.lock,
+                        &local,
+                        &evidence,
+                        &mut report.needed,
+                    )?;
+                    planned.push((adapter, wanted, owned, plan));
+                }
+                Err(error) => report.failed.push(adapter_error(error)),
+            }
+        }
+
+        let targets: Vec<_> = report
+            .lock
+            .packages
+            .iter()
+            .filter(|package| materialising.contains(&package.name))
+            .map(Target::from)
+            .collect();
+        let unchecked: Vec<_> = targets
+            .iter()
+            .filter(|target| !checked.contains(&target.name))
+            .cloned()
+            .collect();
+        if !unchecked.is_empty() && request.recheck.is_some() {
+            merge_warnings(
+                &mut report.warnings,
+                recheck.check(Phase::LockedFetch, &unchecked)?,
+            );
+        }
+        trees_to_verify.extend(targets.iter().filter_map(|target| target.checksum.clone()));
+        for checksum in trees_to_verify {
+            let tree_store = if store.contains(&checksum) {
+                &store
+            } else {
+                &work_store
+            };
+            tree_store.verify(&checksum)?;
+        }
+
+        let new_approvals = report.needed.iter().any(|part| part.case == Case::New);
+        let empty_lock = Lock::new(Vec::new());
+        let previous = existing.as_ref().unwrap_or(&empty_lock);
+        trust::describe_history(&mut report.needed, previous, &report.lock);
+        let mut prospective = report.lock.clone();
+        trust::add_lock_approvals(&mut prospective, &report.needed);
+        if is_update {
+            report.diff = diff::packages(previous, &prospective);
+            report.updated = report.diff.len();
+            report.diff.extend(marketplace_diff);
+            report
+                .diff
+                .extend(diff::approvals(previous, &prospective, request.verbose));
+            if report.diff.is_empty() {
+                report.diff.push("No package changes".into());
+            }
+            if let Some(observe) = request.on_diff {
+                observe(&report.diff);
+            }
+        }
+        if !report.needed.is_empty() {
+            if request.locked && new_approvals {
+                report.blocked = Some(
+                    stale_lock(&self.session.scope)
+                        .cause("the installation needs new lock approvals"),
+                );
+                return Ok(report);
+            }
+            if !request.dry_run && !request.trust {
+                let answer = request.prompter.map_or(Answer::Unavailable, |prompter| {
+                    prompter.confirm(&report.needed)
+                });
+                if !matches!(answer, Answer::Accepted) {
+                    report.blocked = Some(trust::blocked(
+                        answer,
+                        &request
+                            .operation
+                            .invocation(self.session.scope.root().is_none()),
+                        &report.needed,
+                    ));
+                    return Ok(report);
+                }
+            }
+        }
+        if !is_update {
+            report
+                .notes
+                .extend(diff::approvals(previous, &prospective, request.verbose));
+        }
+        report.lock = prospective;
+        changed |= new_approvals;
+        let bytes = if request.dry_run {
+            lock_bytes
+        } else {
+            merge_warnings(
+                &mut report.warnings,
+                recheck.check(Phase::BeforeApply, &targets)?,
+            );
+            self.write_scope(&manifest_bytes, edited, &report.lock, changed)?
+                .or(lock_bytes)
+        };
+        if !request.dry_run {
+            evidence
+                .prune(&self.session.scope, &report.lock)
+                .map_err(adapter_error)?;
+            for (adapter, _, owned, _) in &planned {
+                if adapter.hook_trust().is_some()
+                    && let Some(owner) = owned
+                {
+                    evidence.clear_committed(owner).map_err(adapter_error)?;
+                }
+            }
+            trust::record_local(&mut local, &report.lock, &report.needed).map_err(adapter_error)?;
+            evidence.accept(&report.needed).map_err(adapter_error)?;
+        }
+        for (adapter, wanted, owned, plan) in planned {
+            for warning in &plan.warnings {
+                add_warning(&mut report, warning.diagnostic());
+            }
+            let mut result = AgentResult {
+                agent: adapter.agent(),
+                steps: plan.steps.iter().map(|step| step.describe()).collect(),
+                outcomes: Vec::new(),
+            };
+            if !request.dry_run {
+                wanted
+                    .check_local_approvals(&self.env.state_dir)
+                    .map_err(adapter_error)?;
+                if let Some(changed) =
+                    self.apply(adapter, &wanted, owned, &plan, &mut result, &mut report)
+                {
+                    let granted = match evidence.grant(
+                        adapter,
+                        self.env,
+                        &self.session.scope,
+                        &wanted,
+                        &mut local,
+                        &mut report,
+                    ) {
+                        Ok(granted) => granted,
+                        Err(error) => {
+                            report.failed.push(adapter_error(error));
+                            false
+                        }
+                    };
+                    report.hook_trust_updated |= granted;
+                    if changed || granted {
+                        self.verify(adapter, &mut report);
+                    }
+                }
+            }
+            report.agents.push(result);
+        }
+        if report.failed.is_empty()
+            && !request.dry_run
+            && let Some(bytes) = bytes
+        {
+            Stamp::new(
+                &self.session.scope,
+                &manifest_bytes,
+                &bytes,
+                &report.lock,
+                desired::kinds(&prepared),
+            )
+            .with_codex_skips(codex_skipped)
+            .write(self.stamp)
+            .map_err(adapter_error)?;
+        }
+        Ok(report)
+    }
+
+    fn current_registry_packages(
+        &self,
+        lock: Option<&Lock>,
+        agents: &[&dyn Adapter],
+    ) -> Vec<LockedPackage> {
+        let Some(lock) = lock else {
+            return Vec::new();
+        };
+        if !lock.packages.iter().any(|package| {
+            package
+                .via
+                .as_deref()
+                .is_some_and(|via| via.starts_with("registry:"))
+        }) {
+            return Vec::new();
+        }
+        let installed: Vec<_> = agents
+            .iter()
+            .map(|adapter| {
+                (
+                    adapter.agent(),
+                    adapter.owned(self.env, &self.session.scope).ok().flatten(),
+                )
+            })
+            .collect();
+        lock.packages
+            .iter()
+            .filter(|package| {
+                if !package
+                    .via
+                    .as_deref()
+                    .is_some_and(|via| via.starts_with("registry:"))
+                {
+                    return false;
+                }
+                let mut targets = installed
+                    .iter()
+                    .filter(|(agent, _)| {
+                        package.agents.is_empty() || package.agents.contains(agent)
+                    })
+                    .peekable();
+                targets.peek().is_some() && targets.all(|(_, owner)| owned_matches(owner, package))
+            })
+            .cloned()
+            .collect()
+    }
+
+    fn write_scope(
+        &self,
+        manifest: &str,
+        edited: bool,
+        lock: &Lock,
+        changed: bool,
+    ) -> Result<Option<String>, Diagnostic> {
+        let lock_bytes = changed.then(|| lock.write()).transpose()?;
+        if edited {
+            fs::create_dir_all(self.session.manifest_dir()).map_err(|error| {
+                adapter_error(AdapterError::io(self.session.manifest_dir(), error))
+            })?;
+            atomic_write(&self.session.paths.manifest, manifest.as_bytes()).map_err(|error| {
+                adapter_error(AdapterError::io(&self.session.paths.manifest, error))
+            })?;
+        }
+        if let Some(bytes) = &lock_bytes {
+            atomic_write(&self.session.paths.lock, bytes.as_bytes()).map_err(|error| {
+                adapter_error(AdapterError::io(&self.session.paths.lock, error))
+            })?;
+        }
+        Ok(lock_bytes)
+    }
+
+    fn select(
+        &self,
+        requested: &[Agent],
+    ) -> Result<(Vec<&dyn Adapter>, Vec<&'static str>), Diagnostic> {
+        let mut selected = Vec::new();
+        let mut absent = Vec::new();
+        for adapter in self.adapters {
+            let agent = adapter.agent();
+            if !requested.is_empty() && !requested.contains(&agent) {
+                continue;
+            }
+            if present(self.env, &self.session.scope, agent) {
+                selected.push(*adapter);
+            } else if requested.contains(&agent) {
+                return Err(Diagnostic::new(
+                    format!("{} was not found", agent.as_str()),
+                    ExitCode::Failure,
+                )
+                .help(format!(
+                    "install {}, then run `ks sync --agent {}`",
+                    agent.as_str(),
+                    agent.as_str()
+                )));
+            } else {
+                absent.push(agent.as_str());
+            }
+        }
+        Ok((selected, absent))
+    }
+
+    fn materialise(
+        &self,
+        missing: &[&LockedPackage],
+        manifest: &Manifest,
+        catalog: Option<&CompositeCatalog>,
+        cache: &Path,
+        store: &Store,
+    ) -> Result<(), Diagnostic> {
+        let mut packages = Vec::new();
+        let mut requests = Vec::new();
+        let mut failures = Vec::new();
+        for package in missing {
+            let result = if package.source.as_str().starts_with("path+") {
+                lockgen::store_path_package(package, self.session.manifest_dir(), store)
+                    .map_err(|error| error.diagnostic(false))
+            } else {
+                transport::request(package, manifest, catalog.map(|catalog| &catalog.git)).map(
+                    |request| {
+                        requests.push(request);
+                        packages.push(package);
+                    },
+                )
+            };
+            if let Err(error) = result {
+                failures.push((package.name.as_str(), error));
+            }
+        }
+        for (package, result) in
+            packages
+                .into_iter()
+                .zip(fetch_all(store, cache, requests, self.fetch, &|_| {}))
+        {
+            if let Err(error) = result {
+                failures.push((
+                    &package.name,
+                    transport::fetch_diagnostic(package, manifest, error),
+                ));
+            }
+        }
+        if failures.is_empty() {
+            return Ok(());
+        }
+        failures.sort_by_key(|(name, _)| *name);
+        let mut diagnostic = Diagnostic::new("could not fetch locked packages", ExitCode::Failure);
+        for (name, error) in failures {
+            let detail = std::iter::once(error.headline)
+                .chain(error.causes)
+                .collect::<Vec<_>>()
+                .join(". ");
+            diagnostic.causes.push(format!("{name}: {detail}"));
+            for help in error.help {
+                if !diagnostic.help.contains(&help) {
+                    diagnostic.help.push(help);
+                }
+            }
+        }
+        Err(diagnostic)
+    }
+
+    fn apply(
+        &self,
+        adapter: &dyn Adapter,
+        desired: &Desired,
+        owned: Owned,
+        plan: &crate::agents::Plan,
+        result: &mut AgentResult,
+        report: &mut Report,
+    ) -> Option<bool> {
+        let scope = &self.session.scope;
+        let apply = || -> Result<_, AdapterError> {
+            if plan.is_empty() && adapter.current(self.env, scope, desired)? == Current::Yes {
+                return Ok(None);
+            }
+            let applied = adapter.apply(self.env, scope, desired, plan)?;
+            let after = adapter.owned(self.env, scope)?;
+            Ok(Some((applied, after)))
+        };
+        let (applied, after) = match apply() {
+            Ok(Some(result)) => result,
+            Ok(None) => return Some(false),
+            Err(error) => {
+                report.failed.push(adapter_error(error));
+                return None;
+            }
+        };
+        let before = owned
+            .as_ref()
+            .map_or(&[][..], |owner| owner.packages.as_slice());
+        let packages = after
+            .as_ref()
+            .map_or(&[][..], |owner| owner.packages.as_slice());
+        let changed_here: BTreeSet<String> = packages
+            .iter()
+            .filter(|p| {
+                !before
+                    .iter()
+                    .any(|old| old.name == p.name && old.fingerprint == p.fingerprint)
+            })
+            .map(|p| p.name.clone())
+            .collect();
+        report.installed.extend(changed_here.iter().cloned());
+        report.removed += before
+            .iter()
+            .filter(|p| !packages.iter().any(|next| next.name == p.name))
+            .count();
+        let mut restart = applied.needs_restart;
+        for warning in applied.warnings {
+            if matches!(
+                warning,
+                AdapterWarning::NeedsRestart | AdapterWarning::NeedsRestartAfterExecutableChange
+            ) {
+                restart = true;
+            } else {
+                add_warning(report, warning.diagnostic());
+            }
+        }
+        if restart {
+            add_warning(
+                report,
+                notices::restart(
+                    adapter.agent(),
+                    notices::executable_replaced(before, packages),
+                ),
+            );
+        }
+        for warning in notices::codex_project_mcp(
+            adapter.agent(),
+            scope.root().is_some(),
+            desired,
+            &changed_here,
+            &report.lock,
+        ) {
+            add_warning(report, warning);
+        }
+        for outcome in &applied.outcomes {
+            if let Err(reason) = &outcome.result {
+                report.failed.push(
+                    Diagnostic::new(
+                        format!(
+                            "{} could not sync {:?}",
+                            adapter.agent().as_str(),
+                            outcome.package
+                        ),
+                        ExitCode::Failure,
+                    )
+                    .cause(reason)
+                    .help(retry(scope)),
+                );
+            }
+        }
+        result.outcomes = applied.outcomes;
+        Some(owned != after || applied.needs_restart)
+    }
+
+    fn verify(&self, adapter: &dyn Adapter, report: &mut Report) {
+        let scope = &self.session.scope;
+        let verified = adapter
+            .owned(self.env, scope)
+            .and_then(|owned| adapter.verify(self.env, scope, &owned));
+        match verified {
+            Ok(verification) => {
+                for finding in verification.findings {
+                    add_warning(
+                        report,
+                        Diagnostic::warning(format!(
+                            "{} does not match what ks installed",
+                            adapter.agent().display_name()
+                        ))
+                        .cause(finding),
+                    );
+                }
+            }
+            Err(error) => add_warning(
+                report,
+                Diagnostic::warning(format!("cannot check {}", adapter.agent().display_name()))
+                    .cause(error.to_string()),
+            ),
+        }
+    }
+}
+
+impl Report {
+    fn new(lock: Lock, notes: Vec<String>) -> Self {
+        Self {
+            lock,
+            agents: Vec::new(),
+            audited: false,
+            hook_trust_updated: false,
+            failed: Vec::new(),
+            warnings: Vec::new(),
+            notes,
+            absent_agents: Vec::new(),
+            needed: Vec::new(),
+            blocked: None,
+            diff: Vec::new(),
+            updated: 0,
+            installed: BTreeSet::new(),
+            removed: 0,
+        }
+    }
+}
+
+/// Probe filesystem presence without running an agent.
+pub fn present(env: &AgentEnv, scope: &ScopeId, agent: Agent) -> bool {
+    let config = match agent {
+        Agent::Claude => env.claude_dir(),
+        Agent::Codex => env.codex_dir(),
+    };
+    env.has_executable(agent.as_str())
+        || config.is_dir()
+        || fs::symlink_metadata(owner_path(&env.state_dir, agent, scope)).is_ok()
+}
+
+struct ResolutionCheck<'a> {
+    inner: &'a dyn Recheck,
+    installed: Vec<LockedPackage>,
+    checked: RefCell<BTreeSet<String>>,
+}
+
+impl Recheck for ResolutionCheck<'_> {
+    fn check(&self, phase: Phase, targets: &[Target]) -> Result<Vec<Diagnostic>, Diagnostic> {
+        let needed: Vec<_> = targets
+            .iter()
+            .filter(|target| {
+                !self
+                    .installed
+                    .iter()
+                    .any(|package| same_tree(package, target))
+            })
+            .cloned()
+            .collect();
+        self.checked
+            .borrow_mut()
+            .extend(needed.iter().map(|target| target.name.clone()));
+        self.inner.check(phase, &needed)
+    }
+}
+
+fn same_tree(package: &LockedPackage, target: &Target) -> bool {
+    package.name == target.name
+        && package.source == target.source
+        && package.version == target.version
+        && package.commit == target.commit
+        && Some(&package.checksum) == target.checksum.as_ref()
+        && package.via == target.via
+}
+
+fn owned_matches(owned: &Owned, package: &LockedPackage) -> bool {
+    owned.as_ref().is_some_and(|owner| {
+        owner.pending.is_none()
+            && owner.ks_version == env!("CARGO_PKG_VERSION")
+            && owner.generator_version == crate::agents::marker::GENERATOR_VERSION
+            && !owner
+                .failures
+                .iter()
+                .any(|failure| failure.package.name == package.name)
+            && owner.packages.iter().any(|installed| {
+                installed.name == package.name
+                    && installed.version == package.version
+                    && installed.source == package.source
+                    && installed.store_checksum == package.checksum
+                    && installed.without == package.without
+            })
+    })
+}
+
+fn add_warning(report: &mut Report, warning: Diagnostic) {
+    if !report.warnings.contains(&warning) {
+        report.warnings.push(warning);
+    }
+}
+
+fn adapter_error(error: AdapterError) -> Diagnostic {
+    error.into()
+}
+
+fn no_lock() -> Diagnostic {
+    Diagnostic::new("no ks.lock found", ExitCode::Failure).help("run `ks lock`")
+}
+
+fn resolution_error(error: LockError, verbose: bool, scope: &ScopeId) -> Diagnostic {
+    match error {
+        LockError::MarketplaceDrift(changes) => {
+            let mut error = stale_lock(scope);
+            error
+                .causes
+                .extend(changes.iter().flat_map(|change| change.lines()).take(5));
+            error
+        }
+        error => error.diagnostic(verbose),
+    }
+}
+
+fn stale_lock(scope: &ScopeId) -> Diagnostic {
+    Diagnostic::new("ks.lock is out of date", ExitCode::LockedWouldChange).help(retry(scope))
+}
+
+fn retry(scope: &ScopeId) -> &'static str {
+    if scope.root().is_none() {
+        "run `ks sync -g`"
+    } else {
+        "run `ks sync`"
+    }
+}

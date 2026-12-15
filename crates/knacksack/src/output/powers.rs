@@ -79,6 +79,23 @@ fn broad(entry: &str, is_path: bool, is_net: bool) -> bool {
     false
 }
 
+fn heading(empty: bool) -> String {
+    if empty {
+        format!("declares no powers ({DECLARED_NOTE})")
+    } else {
+        format!("declares ({DECLARED_NOTE}):")
+    }
+}
+
+/// The table as plain lines without colour: the heading, then one indented line per power.
+/// The install prompt uses this so it says what `ks info` says.
+pub fn plain_lines(table: &PowerTable) -> Vec<String> {
+    let lines = power_lines(table);
+    let mut out = vec![heading(lines.is_empty())];
+    out.extend(lines.iter().map(|line| format!("  {}", line.plain())));
+    out
+}
+
 /// Write the table under an executable line, each line indented by `indent`.
 pub fn write_powers(
     out: &mut impl Write,
@@ -87,10 +104,7 @@ pub fn write_powers(
     table: &PowerTable,
 ) -> io::Result<()> {
     let lines = power_lines(table);
-    if lines.is_empty() {
-        return writeln!(out, "{indent}declares no powers ({DECLARED_NOTE})");
-    }
-    writeln!(out, "{indent}declares ({DECLARED_NOTE}):")?;
+    writeln!(out, "{indent}{}", heading(lines.is_empty()))?;
     for line in lines {
         let broad = if line.broad {
             format!(" {}", theme.paint(Theme::warning(), "(broad)"))
@@ -125,6 +139,23 @@ mod tests {
             &owned(env),
             &owned(exec),
         )
+    }
+
+    #[test]
+    fn plain_lines_match_the_info_wording_without_colour() {
+        assert_eq!(
+            plain_lines(&table(&[], &[], &[], &[], &[])),
+            ["declares no powers (set by the publisher, not enforced)"]
+        );
+        assert_eq!(
+            plain_lines(&table(&["~"], &[], &["example.test:443"], &[], &["git"])),
+            [
+                "declares (set by the publisher, not enforced):",
+                "  reads `~` (broad)",
+                "  connects to `example.test:443`",
+                "  runs `git`",
+            ]
+        );
     }
 
     fn rendered(theme: &Theme, table: &PowerTable) -> String {

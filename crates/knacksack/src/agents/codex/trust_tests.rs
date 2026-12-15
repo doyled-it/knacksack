@@ -4,8 +4,8 @@ use serde_json::json;
 
 use crate::{
     agents::{
-        Adapter, AdapterError, Agent, AgentEnv, ApprovedTrust, Desired, Detection, HookTrust,
-        ScopeId,
+        Adapter, AdapterError, Agent, AgentEnv, ApprovedTrust, Current, Desired, Detection,
+        HookTrust, ScopeId,
         env::{FakeRunner, RealRunner},
         local_trust::LocalTrust,
         parts,
@@ -622,6 +622,275 @@ impl TrustCase {
 }
 
 #[test]
+fn sync_resumes_failed_and_interrupted_grants_without_retrusting_a_revocation() {
+    use crate::{
+        agents::{
+            Agent,
+            env::{CommandOutput, RunError},
+            marker::Pending,
+            state::owner_path,
+        },
+        fetch::FetchOptions,
+        lock::{Lock, LockedPackage},
+        scope::ScopePaths,
+        sync::{
+            engine::{Engine, Request},
+            session::Session,
+            trust::{Answer, Case, Needed, Prompter},
+        },
+    };
+    use std::{cell::Cell, collections::BTreeMap};
+
+    struct CountPrompt(Cell<usize>);
+    impl Prompter for CountPrompt {
+        fn confirm(&self, needed: &[Needed]) -> Answer {
+            assert_eq!(needed.len(), 1);
+            assert!(needed[0].description().contains(Case::Codex.description()));
+            self.0.set(self.0.get() + 1);
+            Answer::Accepted
+        }
+    }
+    struct Decline;
+    impl Prompter for Decline {
+        fn confirm(&self, _: &[Needed]) -> Answer {
+            Answer::Declined
+        }
+    }
+    let case = TrustCase::new("true", false);
+    let session = Session::new(
+        ScopePaths {
+            manifest: case.env.home.join("ks.toml"),
+            lock: case.env.home.join("ks.lock"),
+        },
+        case.scope.clone(),
+        &case.env.state_dir,
+    );
+    let lock = Lock::new(vec![LockedPackage {
+        name: case.package.name.clone(),
+        source: case.package.source.clone(),
+        version: case.package.version.clone(),
+        via: None,
+        commit: None,
+        checksum: case.package.checksum.clone(),
+        dependencies: Vec::new(),
+        without: Vec::new(),
+        agents: vec![Agent::Codex],
+        approvals: case.package.approvals.clone(),
+        agent_trust: BTreeMap::new(),
+    }])
+    .write()
+    .unwrap();
+    let prompt = CountPrompt(Cell::new(0));
+    let cache = case.env.home.join("cache");
+    let engine = Engine {
+        session: &session,
+        env: &case.env,
+        adapters: &[&CodexAdapter],
+        cache_dir: &cache,
+        stamp: &session.stamp_path(),
+        fetch: &FetchOptions::default(),
+    };
+    let excluded = Cell::new(false);
+    let run_with = |dry_run, prompter: &dyn Prompter| {
+        engine
+            .sync(
+                &Request {
+                    locked: true,
+                    dry_run,
+                    prompter: Some(prompter),
+                    ..Request::default()
+                },
+                || {
+                    if excluded.get() {
+                        let mut lock = Lock::parse(&lock).unwrap();
+                        lock.packages[0].without.push("hooks".into());
+                        return Ok(("[dependencies]\ndemo={path='demo',agents=['codex'],without=['hooks']}\n".into(), Some(lock.write().unwrap())));
+                    }
+                    Ok((
+                        "[dependencies]\ndemo={path='demo',agents=['codex']}\n".into(),
+                        Some(lock.clone()),
+                    ))
+                },
+                |_, _, _| panic!("this matching lock needs no catalog"),
+            )
+            .unwrap()
+    };
+    let run = || run_with(false, &prompt);
+    let queue_cli = || {
+        case.runner.push(
+            "codex",
+            &["--version"],
+            Ok(CommandOutput {
+                status: 0,
+                stdout: "0.170.0".into(),
+                stderr: String::new(),
+            }),
+        );
+        case.runner.push(
+            "codex",
+            &["plugin", "list", "--json"],
+            Err(RunError::Io("fixture omits verification".into())),
+        );
+    };
+    let pending = session
+        .stamp_path()
+        .with_file_name("pending-hook-grants.json");
+    queue_cli();
+    assert_eq!(run_with(true, &Decline).needed.len(), 1);
+    assert!(!pending.exists());
+    queue_cli();
+    assert!(run_with(false, &Decline).blocked.is_some());
+    assert!(!pending.exists());
+
+    queue_cli();
+    case.queue(case.hook.clone());
+    let mut invalid = case.hook.clone();
+    invalid["currentHash"] = "invalid".into();
+    case.queue(invalid);
+    let failed = run();
+    assert!(!failed.audited);
+    assert!(!failed.failed.is_empty());
+    assert_eq!(prompt.0.get(), 1);
+    let mut light_package = case.package.clone();
+    light_package.parts = Default::default();
+    light_package.approvals.clear();
+    let light = Desired::new(vec![light_package]).unwrap();
+    assert_ne!(
+        CodexAdapter
+            .current(&case.env, &case.scope, &light)
+            .unwrap(),
+        Current::Yes
+    );
+    let evidence = fs::read(&pending).unwrap();
+
+    queue_cli();
+    for _ in 0..3 {
+        case.queue(case.hook.clone());
+    }
+    let retried = run();
+    assert!(!retried.audited);
+    assert!(retried.hook_trust_updated);
+    assert!(retried.failed.is_empty(), "{:?}", retried.failed);
+    assert_eq!(prompt.0.get(), 1);
+    let marker = owner_path(&case.env.state_dir, Agent::Codex, &case.scope);
+    let mut owner = CodexAdapter.owned(&case.env, &case.scope).unwrap().unwrap();
+    assert_eq!(owner.trusted.len(), 1);
+    let calls = case.runner.calls().len();
+    assert!(run().audited);
+    assert_eq!(case.runner.calls().len(), calls);
+
+    // Simulate a crash after the settings write, before committing the trust marker.
+    owner.pending = Some(Pending {
+        claude_settings: Vec::new(),
+        generation: owner.generation,
+        external: owner.external.clone(),
+    });
+    owner
+        .external
+        .retain(|entry| entry.path.first().is_none_or(|key| key != "hooks"));
+    owner.trusted.clear();
+    owner.write(&marker).unwrap();
+    fs::write(&pending, &evidence).unwrap();
+    queue_cli();
+    for _ in 0..3 {
+        case.queue(case.hook.clone());
+    }
+    let recovered = run();
+    assert!(recovered.failed.is_empty(), "{:?}", recovered.failed);
+    assert_eq!(prompt.0.get(), 1);
+    assert_eq!(
+        fs::read_to_string(&case.config)
+            .unwrap()
+            .matches("trusted_content_hash")
+            .count(),
+        1
+    );
+    assert!(!pending.exists());
+
+    // The user can finish trusting the hook in Codex rather than letting sync grant it.
+    let managed = CodexAdapter.owned(&case.env, &case.scope).unwrap().unwrap();
+    let mut unmanaged = managed.clone();
+    unmanaged.trusted.clear();
+    unmanaged
+        .external
+        .retain(|entry| entry.path.first().is_none_or(|key| key != "hooks"));
+    unmanaged.write(&marker).unwrap();
+    fs::write(&pending, &evidence).unwrap();
+    queue_cli();
+    let mut trusted = case.hook.clone();
+    trusted["trustStatus"] = "trusted".into();
+    case.queue(trusted);
+    let manual = run();
+    assert!(!manual.hook_trust_updated);
+    assert!(manual.failed.is_empty(), "{:?}", manual.failed);
+    assert!(!pending.exists());
+    let calls = case.runner.calls().len();
+    assert!(run().audited);
+    assert_eq!(case.runner.calls().len(), calls);
+    managed.write(&marker).unwrap();
+
+    fs::remove_file(session.stamp_path()).unwrap();
+    queue_cli();
+    let original_settings = fs::read(&case.config).unwrap();
+    let mut modified = case.hook.clone();
+    modified["trustStatus"] = "modified".into();
+    case.queue(modified);
+    let refused = run();
+    assert!(!refused.hook_trust_updated);
+    assert_eq!(fs::read(&case.config).unwrap(), original_settings);
+    assert!(
+        refused
+            .warnings
+            .iter()
+            .any(|warning| warning.headline.contains("no pending approval"))
+    );
+
+    let mut config: toml_edit::DocumentMut =
+        fs::read_to_string(&case.config).unwrap().parse().unwrap();
+    config.remove("hooks");
+    fs::write(&case.config, config.to_string()).unwrap();
+    // A crash after the marker commit could leave an evidence file behind.
+    fs::write(&pending, &evidence).unwrap();
+    queue_cli();
+    case.queue(case.hook.clone());
+    let refused = run();
+    assert!(!refused.audited);
+    assert!(refused.failed.is_empty(), "{:?}", refused.failed);
+    assert_eq!(prompt.0.get(), 1);
+    assert!(!pending.exists());
+    assert!(
+        !fs::read_to_string(&case.config)
+            .unwrap()
+            .contains("trusted_content_hash")
+    );
+    assert!(
+        refused
+            .warnings
+            .iter()
+            .any(|warning| warning.headline.contains("no pending approval"))
+    );
+    let calls = case.runner.calls().len();
+    assert!(run().audited);
+    assert_eq!(case.runner.calls().len(), calls);
+
+    // A later exclusion invalidates old evidence even when the source checksum is unchanged.
+    fs::write(&pending, &evidence).unwrap();
+    excluded.set(true);
+    queue_cli();
+    let excluded_hook = run();
+    assert!(
+        excluded_hook.failed.is_empty(),
+        "{:?}",
+        excluded_hook.failed
+    );
+    assert!(!pending.exists());
+    assert!(excluded_hook.needed.is_empty());
+    let calls = case.runner.calls().len();
+    assert!(run().audited);
+    assert_eq!(case.runner.calls().len(), calls);
+}
+
+#[test]
 fn trust_can_be_granted_to_a_healthy_package_and_uninstalled_after_partial_failure() {
     let case = TrustCase::new("true", true);
     case.grant();
@@ -940,4 +1209,61 @@ fn verify_reports_unexpandable_hook_and_help_after_noop_sync() {
             .any(|finding| finding.contains("help:") && finding.contains("${PLUGIN_ROOT}")),
         "{findings:?}"
     );
+}
+
+#[test]
+fn verify_does_not_expect_a_project_plugin_to_start_an_mcp_server() {
+    use crate::agents::{PackageKind, PartId, Parts, marker::OwnedPackage};
+    use crate::lock::ApprovalKind;
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path().canonicalize().unwrap();
+    let project = home.join("project");
+    fs::create_dir(&project).unwrap();
+    let requests = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let seen = Arc::clone(&requests);
+    let runner = Arc::new(FakeRunner::with_handler(move |spec| {
+        let input = String::from_utf8(spec.stdin.clone().unwrap()).unwrap();
+        let request: serde_json::Value =
+            serde_json::from_str(input.lines().nth(2).unwrap()).unwrap();
+        seen.lock()
+            .unwrap()
+            .push(request["method"].as_str().unwrap().to_owned());
+        Ok(crate::agents::env::CommandOutput {
+            status: -1,
+            stdout: format!("{}\n", json!({"id":2,"result":{"data":[]}})),
+            stderr: String::new(),
+        })
+    }));
+    let env = AgentEnv::new(home.clone(), home.join("state"), runner);
+    let expected = Parts {
+        mcp: vec![PartId {
+            kind: ApprovalKind::Mcp,
+            id: "demo-mcp".into(),
+        }],
+        ..Parts::default()
+    };
+    let mut desired = package(&home, "demo");
+    desired.kind = PackageKind::Plugin;
+    desired.parts = expected.clone();
+    let check = |scope: &ScopeId| {
+        let owned = OwnedPackage::from_desired(scope, &desired, "0.1.0").unwrap();
+        let mut findings = Vec::new();
+        super::verify_components(
+            &env,
+            scope,
+            &owned,
+            &expected,
+            &Default::default(),
+            &mut None,
+            &mut findings,
+        )
+        .unwrap();
+        findings
+    };
+    assert!(check(&ScopeId::project(&project).unwrap()).is_empty());
+    assert!(requests.lock().unwrap().is_empty());
+    let global = check(&ScopeId::global());
+    assert_eq!(global.len(), 1, "{global:?}");
+    assert!(global[0].contains("demo-mcp"));
+    assert_eq!(*requests.lock().unwrap(), ["mcpServerStatus/list"]);
 }

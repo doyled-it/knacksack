@@ -66,6 +66,11 @@ pub struct ManifestDoc {
 }
 
 impl ManifestDoc {
+    /// Whether the file explicitly declares a project dependencies table.
+    pub fn has_dependencies_table(&self) -> bool {
+        self.document.as_table().contains_key("dependencies")
+    }
+
     /// Read TOML for editing. Use [`super::parse`] to check the manifest schema.
     pub fn parse(text: &str) -> Result<Self, EditError> {
         let bom = text.starts_with('\u{feff}');

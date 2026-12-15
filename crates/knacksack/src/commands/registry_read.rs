@@ -323,21 +323,7 @@ impl PackageView {
 /// `<hooks file>:<event>:<group>:<hook>` and an MCP ID is the server name. An ID that
 /// does not fit falls back to the raw text.
 fn executable_line(kind: ApprovalKind, id: &str) -> String {
-    match kind {
-        ApprovalKind::Mcp => format!("MCP server: {id}"),
-        ApprovalKind::Hook => {
-            let parsed = id
-                .rsplitn(3, ':')
-                .nth(2)
-                .and_then(|rest| rest.rsplit_once(':'));
-            match parsed {
-                Some((file, event)) if !file.is_empty() && !event.is_empty() => {
-                    format!("hook: {event} ({file})")
-                }
-                _ => format!("hook: {id}"),
-            }
-        }
-    }
+    crate::output::sync::executable_label(kind, id)
 }
 
 fn yank_name(kind: YankKind) -> &'static str {

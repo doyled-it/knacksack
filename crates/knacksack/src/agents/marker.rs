@@ -21,7 +21,7 @@ const MAX_MARKER_BYTES: u64 = 4 * 1024 * 1024;
 pub(super) const KS_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// Revision of the generated marketplace layout.
-pub const GENERATOR_VERSION: u32 = 1;
+pub const GENERATOR_VERSION: u32 = 2;
 
 /// Marker view used by an adapter. An absent marker means no recorded ownership.
 pub type Owned = Option<Owner>;
@@ -89,6 +89,12 @@ pub struct Owner {
     pub external: Vec<ExternalEntry>,
     /// Agent-side trust written for owned plugins.
     pub trusted: Vec<TrustedRecord>,
+    /// Previously managed hook trust the user removed for these exact contents.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub revoked: Vec<TrustedRecord>,
+    /// Hooks trusted directly in Codex that knacksack leaves under user control.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub user_trusted: Vec<TrustedRecord>,
     /// File metadata captured after apply.
     pub last_files: Vec<FileStamp>,
 }
@@ -137,6 +143,9 @@ pub struct OwnedPackage {
     /// The package contains a hook or MCP server.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub has_executable_parts: bool,
+    /// Command hooks that Codex can grant for this generation.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub codex_hook_ids: Vec<String>,
     /// Agent-specific plugin key.
     pub plugin_key: String,
     /// Components excluded from the generated tree.
@@ -248,6 +257,8 @@ impl Owner {
             failures: Vec::new(),
             external: Vec::new(),
             trusted: Vec::new(),
+            revoked: Vec::new(),
+            user_trusted: Vec::new(),
             last_files: Vec::new(),
         }
     }
@@ -441,6 +452,7 @@ impl OwnedPackage {
             store_checksum: package.checksum.clone(),
             generated_checksum: None,
             has_executable_parts: !package.parts.hooks.is_empty() || !package.parts.mcp.is_empty(),
+            codex_hook_ids: Vec::new(),
             plugin_key: scope.plugin_key(&package.name)?,
             without,
             fingerprint: package_fingerprint(package, ks_version),

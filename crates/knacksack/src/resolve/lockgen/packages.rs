@@ -28,7 +28,8 @@ use crate::{
     store::{Limits, NamePolicy, Store, policy::check_entries},
 };
 
-pub(super) fn paths_match(existing: &Lock, manifest_dir: &Path) -> Result<bool, LockError> {
+/// Check the recorded checksums of all local path packages.
+pub fn paths_match(existing: &Lock, manifest_dir: &Path) -> Result<bool, LockError> {
     for pkg in &existing.packages {
         if let Some(relative) = path_source(&pkg.source)
             && pkg.checksum != path_checksum(manifest_dir, relative, &pkg.name)?
@@ -39,6 +40,24 @@ pub(super) fn paths_match(existing: &Lock, manifest_dir: &Path) -> Result<bool, 
     Ok(true)
 }
 
+/// Snapshot a path package using the same exclusions and limits as lock generation.
+pub(crate) fn store_path_package(
+    package: &LockedPackage,
+    manifest_dir: &Path,
+    store: &Store,
+) -> Result<(), LockError> {
+    let relative = path_source(&package.source).expect("path package");
+    let directory = package_directory(manifest_dir, relative)
+        .map_err(|message| LockError::Root(path_package_diagnostic(relative, &message)))?;
+    let limits = Limits::default();
+    let entries = path_entries(&directory, limits)
+        .map_err(|diagnostic| path_policy_error(&package.name, diagnostic))?;
+    store
+        .add_tree(&entries, &package.checksum, NamePolicy::Host, limits)
+        .map_err(|error| path_policy_error(&package.name, error.into()))?;
+    Ok(())
+}
+
 pub(super) fn build(
     solution: &Solution,
     input: &LockInput<'_>,
@@ -46,7 +65,8 @@ pub(super) fn build(
     cache_dir: &Path,
     store: &Store,
     fetch: &FetchOptions,
-) -> Result<Lock, LockError> {
+    recheck: &dyn crate::resolve::recheck::Recheck,
+) -> Result<(Lock, Vec<Diagnostic>), LockError> {
     let names = lock_names(solution)?;
     let previous = |source| {
         existing
@@ -77,6 +97,36 @@ pub(super) fn build(
         }
     }
 
+    let targets: Vec<_> = git_packages
+        .iter()
+        .zip(&requests)
+        .map(|((chosen, via), request)| crate::resolve::recheck::Target {
+            name: request.name.clone(),
+            source: chosen.source.id.clone(),
+            via: via.clone(),
+            version: match &chosen.candidate.v {
+                V::Tagged(version) => Some(version.clone()),
+                V::Fixed(_) => None,
+            },
+            commit: Some(chosen.candidate.commit.as_str().to_owned()),
+            checksum: request.expected.clone(),
+        })
+        .collect();
+    let recheck_warnings = recheck
+        .check(crate::resolve::recheck::Phase::ResolvedFetch, &targets)
+        .map_err(LockError::Root)?;
+    for ((_, via), request) in git_packages.iter().zip(&requests) {
+        if via
+            .as_deref()
+            .is_some_and(|via| via.starts_with("registry:"))
+            && let Some(checksum) = &request.expected
+            && store.contains(checksum)
+        {
+            store
+                .verify(checksum)
+                .map_err(|error| named_fetch_error(&request.name, error.into()))?;
+        }
+    }
     let results = fetch_all(store, cache_dir, requests.clone(), fetch, &|_| {});
     for ((chosen, via), (request, result)) in git_packages
         .into_iter()
@@ -168,7 +218,7 @@ pub(super) fn build(
             .expect("package is reachable from a root");
     }
     locked.sort_unstable_by(|a, b| a.source.cmp(&b.source));
-    Ok(Lock::new(locked))
+    Ok((Lock::new(locked), recheck_warnings))
 }
 
 pub(super) fn lock_names(solution: &Solution) -> Result<BTreeMap<&SourceId, &str>, LockError> {

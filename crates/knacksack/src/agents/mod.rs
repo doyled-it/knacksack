@@ -183,6 +183,11 @@ pub struct Detection {
 }
 
 impl Detection {
+    /// Describe the adapter when its CLI is unavailable for version detection.
+    pub fn unavailable(agent: Agent) -> Self {
+        Self::classify(agent, "")
+    }
+
     /// Interpret version output and compare it to the exact version used in the proof.
     pub fn classify(agent: Agent, raw: impl Into<String>) -> Self {
         let raw_version = raw.into();
@@ -214,9 +219,11 @@ impl Detection {
 
     /// Report versions outside the adapter's proof coverage.
     pub fn version_warning(&self, agent: Agent) -> Option<AdapterWarning> {
-        (self.support != VersionSupport::Tested).then(|| AdapterWarning::UntestedAgentVersion {
-            agent,
-            version: self.raw_version.clone(),
+        (self.support != VersionSupport::Tested && !self.raw_version.is_empty()).then(|| {
+            AdapterWarning::UntestedAgentVersion {
+                agent,
+                version: self.raw_version.clone(),
+            }
         })
     }
 }
@@ -749,7 +756,7 @@ pub enum AdapterError {
 }
 
 impl AdapterError {
-    fn io(path: &Path, error: impl fmt::Display) -> Self {
+    pub(crate) fn io(path: &Path, error: impl fmt::Display) -> Self {
         Self::Io {
             path: path.to_owned(),
             message: error.to_string(),
@@ -1016,11 +1023,29 @@ pub trait Adapter {
 /// Codex hooks need both local confirmations. [LocalTrust::record](local_trust::LocalTrust::record)
 /// is checked by [Desired::check_local_approvals]. The Codex-specific
 /// [LocalTrust::confirm_hook](local_trust::LocalTrust::confirm_hook) binds the
-/// store checksum and is checked by [HookTrust::grant]. The sync command (#15)
-/// should call both after one user prompt when possible.
+/// store checksum and is checked by [HookTrust::grant]. Sync records both
+/// confirmations from the same acceptance.
 pub trait HookTrust {
     /// Identify owned hooks that the agent still refuses to run.
     fn pending(&self, env: &AgentEnv, scope: &ScopeId) -> Result<Vec<TrustItem>, AdapterError>;
+
+    /// Observe pending hooks and hooks that Codex already trusts.
+    fn observe(&self, env: &AgentEnv, scope: &ScopeId) -> Result<HookObservations, AdapterError> {
+        Ok(HookObservations {
+            pending: self.pending(env, scope)?,
+            trusted: Vec::new(),
+        })
+    }
+
+    /// Remember trust managed by the user without adopting any settings keys.
+    fn remember_user_trust(
+        &self,
+        _env: &AgentEnv,
+        _scope: &ScopeId,
+        _trusted: &[marker::TrustedRecord],
+    ) -> Result<(), AdapterError> {
+        Ok(())
+    }
 
     /// Write agent-side trust after checking the caller's verified approvals.
     fn grant(
@@ -1029,6 +1054,15 @@ pub trait HookTrust {
         scope: &ScopeId,
         items: &[ApprovedTrust],
     ) -> Result<(), AdapterError>;
+}
+
+/// Trust states reported for the scope's installed hooks.
+#[derive(Default)]
+pub struct HookObservations {
+    /// Hooks still awaiting agent-side trust.
+    pub pending: Vec<TrustItem>,
+    /// Hooks already trusted by the agent.
+    pub trusted: Vec<marker::TrustedRecord>,
 }
 
 #[cfg(test)]

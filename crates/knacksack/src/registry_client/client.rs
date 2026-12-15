@@ -25,8 +25,8 @@ use crate::{
 use super::{
     GetRequest, RegistryConfig, Response, Transport, UreqTransport,
     state::{
-        IdentityPin, LockedState, cache_folder, create_private_dir, state_folder, state_root,
-        write_atomic,
+        IdentityPin, LockedState, cache_folder, copy_for_preview, create_private_dir, state_folder,
+        state_root, write_atomic,
     },
     verify,
 };
@@ -117,21 +117,35 @@ pub struct RegistryClient<T: Transport> {
     cache_directory: PathBuf,
     clock: Box<dyn Fn() -> Result<Timestamp, ClientError>>,
     verified: RefCell<Option<Verified>>,
+    read_timeout: Duration,
 }
 
 impl RegistryClient<UreqTransport> {
     pub fn from_process() -> Result<Self, Diagnostic> {
+        Self::from_process_with_scratch(None)
+    }
+
+    /// Preserve configured trust while isolating all writes for a preview.
+    pub(crate) fn from_process_with_scratch(scratch: Option<&Path>) -> Result<Self, Diagnostic> {
         let config = RegistryConfig::load(&ScopeEnv::from_process()).map_err(Diagnostic::from)?;
         config.require_configured()?;
         let transport = UreqTransport::new(config.url())
             .map_err(|error| ClientError::invalid(error.to_string()))?;
         // Serial floors and identity pins live in the state folder, which a cache
         // clean never removes. Only transfer hints live in the cache folder.
-        let state = state_folder(config.url(), &state_root(&StateEnv::from_process())?);
-        let cache = cache_folder(
-            config.url(),
-            &cache_dir(&StoreEnv::from_process()).map_err(Diagnostic::from)?,
-        );
+        let live_state = state_folder(config.url(), &state_root(&StateEnv::from_process())?);
+        let (state, cache) = if let Some(scratch) = scratch {
+            let state = state_folder(config.url(), &scratch.join("state"));
+            copy_for_preview(&live_state, &state).map_err(|error| {
+                ClientError::invalid(format!(
+                    "could not copy registry state for the dry run: {error}"
+                ))
+            })?;
+            (state, cache_folder(config.url(), &scratch.join("cache")))
+        } else {
+            let root = cache_dir(&StoreEnv::from_process()).map_err(Diagnostic::from)?;
+            (live_state, cache_folder(config.url(), &root))
+        };
         Ok(Self::with_clock(
             config, transport, state, cache, system_now,
         ))
@@ -163,7 +177,14 @@ impl<T: Transport> RegistryClient<T> {
             cache_directory,
             clock: Box::new(clock),
             verified: RefCell::new(None),
+            read_timeout: REQUEST_TIMEOUT,
         }
+    }
+
+    /// Bound each read, including conditional requests, for installation checks.
+    pub(crate) fn with_install_timeout(mut self) -> Self {
+        self.read_timeout = Duration::from_secs(10);
+        self
     }
 
     pub(super) fn config(&self) -> &RegistryConfig {
@@ -367,7 +388,8 @@ impl<T: Transport> RegistryClient<T> {
             .join(format!("http-{:x}", Sha256::digest(path)));
         let cached = read_cached(&cache, limit);
         let url = format!("{}/{path}", self.config.url());
-        let mut req = GetRequest::new(&url, limit, Instant::now() + REQUEST_TIMEOUT);
+        let mut req = GetRequest::new(&url, limit, Instant::now() + self.read_timeout);
+        req.timeout = req.timeout.min(self.read_timeout);
         req.if_none_match = cached.as_ref().map(|(etag, _)| etag.as_str());
         let first = self.get(req, path)?;
         match first {
@@ -387,7 +409,8 @@ impl<T: Transport> RegistryClient<T> {
                 Err(error) => return Err(error),
             },
         }
-        let unconditional = GetRequest::new(&url, limit, Instant::now() + REQUEST_TIMEOUT);
+        let mut unconditional = GetRequest::new(&url, limit, Instant::now() + self.read_timeout);
+        unconditional.timeout = unconditional.timeout.min(self.read_timeout);
         match self.get(unconditional, path)? {
             Response::Body { bytes, etag, .. } => {
                 let value = verify(&bytes)?;
@@ -402,13 +425,20 @@ impl<T: Transport> RegistryClient<T> {
 
     fn get(&self, req: GetRequest<'_>, path: &str) -> Result<Response, ClientError> {
         if Instant::now() >= req.deadline {
-            return Err(ClientError::invalid("the registry client timed out"));
+            return Err(ClientError::Unreachable(
+                "the registry client timed out".into(),
+            ));
         }
         let limit = req.max_bytes;
         let response = self.transport.get(req).map_err(|error| {
             ClientError::Unreachable(format!("could not fetch registry file {path}: {error}"))
         })?;
         if let Response::Body { status, bytes, .. } = &response {
+            if matches!(*status, 408 | 429) || (500..600).contains(status) {
+                return Err(ClientError::Unreachable(format!(
+                    "registry file {path} returned HTTP {status}"
+                )));
+            }
             if *status != 200 {
                 return Err(ClientError::invalid(format!(
                     "registry file {path} returned HTTP {status}"
@@ -425,6 +455,15 @@ impl<T: Transport> RegistryClient<T> {
 }
 
 impl<T: Transport> RegistryProvider for RegistryClient<T> {
+    fn refresh(&self) -> Result<(), RegistryProviderError> {
+        RegistryClient::refresh(self)
+            .map(|_| ())
+            .map_err(|error| match error {
+                ClientError::Unreachable(message) => RegistryProviderError::Unreachable(message),
+                error => RegistryProviderError::Unavailable(error.to_string()),
+            })
+    }
+
     fn package(&self, key: &PackageKey) -> Result<Option<PackageFile>, RegistryProviderError> {
         self.package_file(key).map_err(|error| match error {
             ClientError::Unconfigured(_) => RegistryProviderError::NoRegistry(key.clone()),
