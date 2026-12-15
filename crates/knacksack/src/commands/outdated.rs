@@ -32,26 +32,63 @@ struct Row<'a> {
     error: Option<String>,
 }
 
-impl Row<'_> {
-    fn line(&self) -> String {
-        let name = sanitize::entry(self.name);
-        let current = sanitize::text(&self.current);
-        if let Some(error) = &self.error {
-            return format!("{name}  {current}  unreachable: {}", sanitize::text(error));
-        }
-        if !self.held_by.is_empty() {
-            return format!("{name}  {current}  held by {}", self.held_by.join(", "));
-        }
-        let current = self.newer_commit.as_ref().map_or_else(
-            || current.into_owned(),
-            |commit| format!("{} -> {commit}", sanitize::text(&self.current)),
-        );
-        format!(
-            "{name}  {current}  {}  {}",
-            self.compatible.as_deref().unwrap_or("-"),
-            self.latest.as_deref().unwrap_or("-"),
-        )
-    }
+fn table(rows: &[Row<'_>], verbose: bool) -> Vec<String> {
+    use unicode_width::UnicodeWidthStr;
+
+    let heading = ["Package", "Current", "Compatible", "Latest", ""].map(str::to_owned);
+    let cells = std::iter::once(heading)
+        .chain(rows.iter().map(|row| {
+            let note = if let Some(error) = &row.error {
+                let error = if verbose {
+                    error
+                } else {
+                    error
+                        .split(['\r', '\n'])
+                        .next()
+                        .unwrap_or(error)
+                        .split("; ")
+                        .next()
+                        .unwrap_or(error)
+                };
+                format!("unreachable: {}", sanitize::text(error))
+            } else if row.held_by.is_empty() {
+                String::new()
+            } else {
+                format!("held by {}", row.held_by.join(", "))
+            };
+            let current = sanitize::text(&row.current);
+            let current = match &row.newer_commit {
+                Some(commit) => format!("{current} -> {commit}"),
+                None => current.into_owned(),
+            };
+            [
+                sanitize::entry(row.name),
+                current,
+                row.compatible.clone().unwrap_or_else(|| "-".into()),
+                row.latest.clone().unwrap_or_else(|| "-".into()),
+                note,
+            ]
+        }))
+        .collect::<Vec<_>>();
+    let widths: [usize; 4] = std::array::from_fn(|index| {
+        cells
+            .iter()
+            .map(|row| row[index].width())
+            .max()
+            .unwrap_or(0)
+    });
+    cells
+        .into_iter()
+        .map(|row| {
+            let mut line = String::new();
+            for (cell, width) in row[..4].iter().zip(widths) {
+                line.push_str(cell);
+                line.push_str(&" ".repeat(width - cell.width() + 2));
+            }
+            line.push_str(&row[4]);
+            line.trim_end().to_owned()
+        })
+        .collect()
 }
 
 pub(super) fn run(globals: &Globals) -> ExitCode {
@@ -106,10 +143,7 @@ pub(super) fn run(globals: &Globals) -> ExitCode {
             if rows.is_empty() {
                 sync::lines(["No packages"]);
             } else {
-                sync::lines(
-                    std::iter::once("Package  Current  Compatible  Latest".to_owned())
-                        .chain(rows.iter().map(Row::line)),
-                );
+                sync::lines(table(&rows, globals.verbose > 0));
             }
         }
         Ok(json!({
@@ -173,4 +207,37 @@ fn inspect(
             .map(|tip| diff::short_commit(tip.as_str()));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lines_align_columns_and_keep_extra_error_detail_for_verbose_output() {
+        let row = |name, current: &str, error| Row {
+            name,
+            current: current.into(),
+            compatible: Some("1.1.0".into()),
+            latest: Some("2.0.0".into()),
+            newer_commit: None,
+            held_by: Vec::new(),
+            error,
+        };
+        let rows = [
+            row("a", "1.0.0", None),
+            row("long-name", "v123.0.0", None),
+            row(
+                "broken",
+                "1.0.0",
+                Some("cannot read repository; fatal: extra details".into()),
+            ),
+        ];
+        let lines = table(&rows, false);
+        for column in ["1.1.0", "2.0.0"] {
+            assert_eq!(lines[1].find(column), lines[2].find(column));
+        }
+        assert!(!lines[3].contains("extra details"));
+        assert!(table(&rows, true)[3].contains("extra details"));
+    }
 }
