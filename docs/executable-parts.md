@@ -2,8 +2,10 @@
 
 # Executable parts
 
-The executable selection rule is **provisional**. Issue #17 owns the final
-rule, which may change before 0.1.0.
+Before it installs a package, `ks` decides which of its files count as programs and asks you about them. This page is that rule. Read it to learn what triggers the [confirmation prompt](manage-packages.md#confirm-hooks-and-mcp-servers).
+
+The executable selection rule is **provisional**. The final rule will be set
+before the first release and may differ from what is written here.
 
 The input to `select_executable_paths` is a package tree listing of
 package-relative UTF-8 paths and entry kinds. Kind `f` means regular file,

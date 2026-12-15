@@ -1,0 +1,663 @@
+#!/usr/bin/env python3
+"""Build and check the knacksack documentation site.
+
+Usage:
+    python3 -I scripts/docs_site.py build     stage the pages, run mdBook, check the result
+    python3 -I scripts/docs_site.py stage     stage the pages and check the sources only
+    python3 -I scripts/docs_site.py check     check an existing build
+
+The check also loads every page in a headless Chrome or Chromium at phone and tablet
+width and fails when a table or the page scrolls sideways. Set CHROME to a browser
+binary to choose one. Set DOCS_REQUIRE_BROWSER=1 (CI does) to fail when none is found;
+otherwise the browser step is skipped with a note.
+
+Only the Python standard library is used. The site is built with a pinned mdBook
+that is downloaded and checksum-verified on first use (or taken from PATH when
+its version matches). Nothing here touches the ks binary or Cargo.lock.
+"""
+
+import hashlib
+import html
+import html.parser
+import http.server
+import io
+import json
+import os
+import platform
+import re
+import shutil
+import subprocess
+import sys
+import tarfile
+import tempfile
+import threading
+import urllib.request
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parent.parent
+DOCS = REPO / "docs"
+SITE = REPO / "site"
+TARGET = REPO / "target"
+STAGE = TARGET / "docs-stage"
+BUILD = TARGET / "docs-site"
+TOOLS = TARGET / "docs-tools"
+
+DOMAIN = "knacksack.doyled-it.com"
+GITHUB_OWNER = "doyled-it"
+
+MDBOOK_VERSION = "0.5.4"
+MDBOOK_SHA256 = {
+    "aarch64-apple-darwin": "03e8a6d8b13a2971e0b3280affd03b388373c1485e26f73407c3a76b0b1838df",
+    "x86_64-unknown-linux-gnu": "3f28de05dafca9d0f2eab99c662116b0e37b89b1d96a08f8f430b9eeae958cd7",
+}
+
+DIATAXIS_TYPES = ("tutorial", "how-to", "reference", "explanation", "landing")
+
+# Colour pairs (foreground token, background token, minimum ratio) checked in every theme.
+CONTRAST_PAIRS = [
+    ("--fg", "--bg", 4.5),
+    ("--fg-muted", "--bg", 4.5),
+    ("--links", "--bg", 4.5),
+    ("--sidebar-fg", "--sidebar-bg", 4.5),
+    ("--sidebar-active", "--sidebar-bg", 4.5),
+    ("--inline-code-color", "--code-bg", 4.5),
+    ("--code-fg", "--code-bg", 4.5),
+    ("--code-comment", "--code-bg", 4.5),
+    ("--code-keyword", "--code-bg", 4.5),
+    ("--code-string", "--code-bg", 4.5),
+    ("--code-number", "--code-bg", 4.5),
+    ("--blockquote-warning-color", "--quote-bg", 4.5),
+    ("--blockquote-caution-color", "--quote-bg", 4.5),
+    ("--blockquote-note-color", "--quote-bg", 4.5),
+    ("--blockquote-tip-color", "--quote-bg", 4.5),
+    ("--blockquote-important-color", "--quote-bg", 4.5),
+    ("--sidebar-non-existant", "--sidebar-bg", 4.5),
+    ("--fg", "--table-header-bg", 4.5),
+    ("--fg", "--table-alternate-bg", 4.5),
+    ("--links", "--table-alternate-bg", 4.5),
+    ("--fg-muted", "--table-alternate-bg", 4.5),
+    ("--focus", "--bg", 3.0),
+    ("--border", "--bg", 3.0),
+]
+THEMES = ["light", "coal"]
+
+
+class DocsError(Exception):
+    """A problem that stops the build."""
+
+
+# ---------------------------------------------------------------- layout
+
+LAYOUT_WIDTHS = (390, 820)
+NOT_BOOK_PAGES = {"print.html", "toc.html", "404.html"}
+BROWSER_NAMES = ("google-chrome", "google-chrome-stable", "chromium", "chromium-browser", "chrome")
+MAC_CHROME = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+
+LAYOUT_HARNESS = """<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>layout</title></head><body><script>
+const widths = %(widths)s, pages = %(pages)s, out = [];
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+async function run() {
+  for (const w of widths) {
+    for (const page of pages) {
+      const f = document.createElement('iframe');
+      f.style.cssText = 'position:fixed;left:0;top:0;border:0;visibility:hidden;height:800px;width:' + w + 'px';
+      f.src = '/' + page;
+      document.body.appendChild(f);
+      await new Promise((r) => { f.onload = r; });
+      await sleep(300);
+      const d = f.contentDocument;
+      d.querySelectorAll('#main .table-wrapper').forEach((el, i) => {
+        if (el.scrollWidth > el.clientWidth + 1) out.push({w, page, what: 'table ' + (i + 1), scroll: el.scrollWidth, client: el.clientWidth});
+      });
+      const root = d.documentElement;
+      if (root.scrollWidth > root.clientWidth + 1) out.push({w, page, what: 'page', scroll: root.scrollWidth, client: root.clientWidth});
+      f.remove();
+    }
+  }
+}
+run().then(() => {
+  const pre = document.createElement('pre');
+  pre.id = 'result';
+  pre.textContent = JSON.stringify(out);
+  document.body.appendChild(pre);
+});
+</script></body></html>
+"""
+
+
+def find_browser(env=None):
+    """A Chrome or Chromium binary: $CHROME, then the usual names, then the macOS app."""
+    env = os.environ if env is None else env
+    chosen = env.get("CHROME")
+    if chosen:
+        return chosen if shutil.which(chosen) or Path(chosen).is_file() else None
+    for name in BROWSER_NAMES:
+        found = shutil.which(name)
+        if found:
+            return found
+    return MAC_CHROME if Path(MAC_CHROME).is_file() else None
+
+
+def css_table_problems(css):
+    """Static guard for the table rules, for runs where no browser is available."""
+    problems = []
+    rule = re.search(r"\.content table code\s*\{([^}]*)\}", css)
+    if not rule:
+        return ["knack.css: no rule for `.content table code`, so inline code in table cells cannot wrap"]
+    body = rule.group(1)
+    if not re.search(r"white-space:\s*normal", body):
+        problems.append("knack.css: `.content table code` must set `white-space: normal`")
+    if not re.search(r"overflow-wrap:\s*(anywhere|break-word)", body):
+        problems.append("knack.css: `.content table code` must set `overflow-wrap: break-word` or `anywhere`")
+    phone = re.search(r"@media \(max-width: 600px\)\s*\{(.*)", css, re.S)
+    if not phone or not re.search(r"\.content tr\s*,?[^{]*\{[^}]*", phone.group(1)) or "display: block" not in phone.group(1):
+        problems.append("knack.css: the phone rules must stack table rows with `display: block`")
+    return problems
+
+
+def _run_browser(browser, url, profile):
+    command = [
+        browser,
+        "--headless=new",
+        "--disable-gpu",
+        "--no-sandbox",
+        "--no-first-run",
+        f"--user-data-dir={profile}",
+        "--virtual-time-budget=120000",
+        "--dump-dom",
+        url,
+    ]
+    result = subprocess.run(command, capture_output=True, text=True, timeout=240, check=False)
+    # Chrome can crash while shutting down after it has printed the page (seen on macOS),
+    # so a missing result, not the exit status, is the failure.
+    if not result.stdout.strip():
+        raise DocsError(f"the browser printed nothing (exit {result.returncode}): {result.stderr.strip()[:300]}")
+    return result.stdout
+
+
+def layout_problems(build_dir, browser, widths=LAYOUT_WIDTHS, run_browser=_run_browser):
+    """Load every page at each width in a headless browser and report sideways scrolling."""
+    pages = sorted(p.name for p in Path(build_dir).glob("*.html") if p.name not in NOT_BOOK_PAGES)
+    harness = (LAYOUT_HARNESS % {"widths": json.dumps(list(widths)), "pages": json.dumps(pages)}).encode()
+
+    class Handler(http.server.SimpleHTTPRequestHandler):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, directory=str(build_dir), **kwargs)
+
+        def do_GET(self):
+            if self.path == "/__layout.html":
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Content-Length", str(len(harness)))
+                self.end_headers()
+                self.wfile.write(harness)
+            else:
+                super().do_GET()
+
+        def log_message(self, *args):
+            pass
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        with tempfile.TemporaryDirectory() as profile:
+            dom = run_browser(browser, f"http://127.0.0.1:{server.server_address[1]}/__layout.html", profile)
+    finally:
+        server.shutdown()
+        server.server_close()
+    match = re.search(r'<pre id="result">(.*?)</pre>', dom, re.S)
+    if not match:
+        raise DocsError("the browser layout check produced no result")
+    found = json.loads(html.unescape(match.group(1)))
+    return [
+        f"{item['page']} at {item['w']}px: {item['what']} scrolls sideways "
+        f"({item['scroll']}px of content in {item['client']}px)"
+        for item in found
+    ]
+
+
+# ---------------------------------------------------------------- staging
+
+
+def summary_pages(text):
+    """Local page paths linked from SUMMARY.md, in order, without fragments."""
+    pages = []
+    for match in re.finditer(r"\[[^\]]*\]\(([^)\s]+)\)", text):
+        target = match.group(1)
+        if re.match(r"^[a-z][a-z0-9+.-]*:", target, re.I) or target.startswith("#"):
+            continue
+        pages.append(target.split("#", 1)[0])
+    return pages
+
+
+def stage(docs, site, out):
+    """Copy SUMMARY.md and exactly the pages it lists into `out`."""
+    docs, site, out = Path(docs), Path(site), Path(out)
+    summary = site / "SUMMARY.md"
+    if not summary.is_file():
+        raise DocsError(f"{summary} does not exist")
+    pages = summary_pages(summary.read_text(encoding="utf-8"))
+    docs_root = docs.resolve()
+    for page in pages:
+        parts = Path(page).parts
+        if Path(page).is_absolute() or ".." in parts:
+            raise DocsError(f"{page}: SUMMARY.md pages must be relative paths inside docs/ without '..'")
+        source = (docs / page).resolve()
+        if docs_root not in source.parents:
+            raise DocsError(f"{page} is outside the docs folder")
+        if not source.is_file():
+            raise DocsError(f"SUMMARY.md lists {page}, which does not exist in docs/")
+    if out.exists():
+        shutil.rmtree(out)
+    out.mkdir(parents=True)
+    out_root = out.resolve()
+    shutil.copyfile(summary, out / "SUMMARY.md")
+    for page in pages:
+        destination = (out / page).resolve()
+        if out_root not in destination.parents:
+            raise DocsError(f"{page} would be written outside the stage folder")
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(docs / page, destination)
+    return pages
+
+
+_FENCE = re.compile(r"^\s*(```|~~~)")
+_LINK = re.compile(r"(?<!!)\[[^\]]*\]\((<[^>]+>|[^)\s]+)(?:\s+\"[^\"]*\")?\)")
+_REF_DEF = re.compile(r"^\s{0,3}\[[^\]]+\]:\s*(<[^>]+>|\S+)")
+_INLINE_CODE = re.compile(r"`[^`]*`")
+_MARKER = re.compile(r"<!--\s*diataxis:\s*([a-z-]+)\s*-->")
+_EMOJI = re.compile(
+    "[\U0001F000-\U0001FAFF\U00002600-\U000027BF\U00002B00-\U00002BFF\U0001F1E6-\U0001F1FF\U0000FE0F]"
+)
+
+
+def _non_code_lines(text):
+    in_fence = False
+    for number, line in enumerate(text.splitlines(), 1):
+        if _FENCE.match(line):
+            in_fence = not in_fence
+            continue
+        yield number, line, in_fence
+
+
+def source_problems(stage_dir, docs_dir):
+    """Problems in the staged markdown: links, markers, banned characters."""
+    stage_dir, docs_dir = Path(stage_dir), Path(docs_dir)
+    problems = []
+    for path in sorted(stage_dir.rglob("*.md")):
+        rel = path.relative_to(stage_dir).as_posix()
+        text = path.read_text(encoding="utf-8")
+        if rel != "SUMMARY.md":
+            marker = _MARKER.search(text)
+            if not marker or marker.group(1) not in DIATAXIS_TYPES:
+                problems.append(f"{rel}: needs a '<!-- diataxis: <type> -->' marker ({', '.join(DIATAXIS_TYPES)})")
+        for number, line, in_fence in _non_code_lines(text):
+            if "—" in line:
+                problems.append(f"{rel}:{number}: em dash")
+            if _EMOJI.search(line):
+                problems.append(f"{rel}:{number}: emoji")
+            if in_fence or rel == "SUMMARY.md":
+                continue
+            plain = _INLINE_CODE.sub("", line)
+            targets = [m.group(1) for m in _LINK.finditer(plain)]
+            definition = _REF_DEF.match(plain)
+            if definition:
+                targets.append(definition.group(1))
+            for target in targets:
+                target = target.strip("<>")
+                if re.match(r"^[a-z][a-z0-9+.-]*:", target, re.I) or target.startswith("#"):
+                    continue
+                file_part = target.split("#", 1)[0]
+                if not file_part:
+                    continue
+                resolved = (path.parent / file_part).resolve()
+                staged = resolved.is_file() and stage_dir.resolve() in resolved.parents
+                if staged:
+                    continue
+                in_docs = (docs_dir / resolved.relative_to(stage_dir.resolve())).is_file() if stage_dir.resolve() in resolved.parents else False
+                if in_docs:
+                    problems.append(f"{rel}:{number}: link to {file_part}, which is not on the site (list it in site/SUMMARY.md or link its GitHub URL)")
+                else:
+                    problems.append(f"{rel}:{number}: link to {file_part}, which does not exist")
+    return problems
+
+
+# ---------------------------------------------------------------- HTML checks
+
+
+class _Page(html.parser.HTMLParser):
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.lang = None
+        self.title = None
+        self._in_title = False
+        self.headings = []  # (level, in_main)
+        self.ids = set()
+        self.links = []
+        self.assets = []
+        self.images_without_alt = 0
+        self.has_skip_link = False
+        self._main_depth = 0
+        self._stack = []
+
+    def handle_starttag(self, tag, attrs):
+        a = dict(attrs)
+        if "id" in a:
+            self.ids.add(a["id"])
+        if tag == "html":
+            self.lang = a.get("lang")
+        elif tag == "title":
+            self._in_title = True
+            self.title = ""
+        elif tag == "main":
+            self._main_depth += 1
+        elif tag == "img":
+            if a.get("alt") is None:
+                self.images_without_alt += 1
+            if a.get("src"):
+                self.assets.append(a["src"])
+        elif tag == "script" and a.get("src"):
+            self.assets.append(a["src"])
+        elif tag == "link" and a.get("href"):
+            self.assets.append(a["href"])
+        elif re.fullmatch(r"h[1-6]", tag):
+            self.headings.append((int(tag[1]), self._main_depth > 0))
+        elif tag == "a":
+            href = a.get("href")
+            if href is not None:
+                self.links.append(href)
+                cls = a.get("class") or ""
+                if "skip-link" in cls and href.startswith("#"):
+                    self.has_skip_link = True
+
+    def handle_endtag(self, tag):
+        if tag == "title":
+            self._in_title = False
+        elif tag == "main" and self._main_depth:
+            self._main_depth -= 1
+
+    def handle_data(self, data):
+        if self._in_title and self.title is not None:
+            self.title += data
+
+
+def html_problems(build_dir, domain):
+    """Structural accessibility and link problems in a built site."""
+    build_dir = Path(build_dir)
+    problems = []
+    cname = build_dir / "CNAME"
+    if not cname.is_file() or cname.read_text(encoding="utf-8").strip() != domain:
+        problems.append(f"CNAME: the built site must contain a CNAME file with {domain}")
+    pages = {}
+    for path in sorted(build_dir.rglob("*.html")):
+        parser = _Page()
+        parser.feed(path.read_text(encoding="utf-8"))
+        pages[path.relative_to(build_dir).as_posix()] = parser
+    for rel, page in pages.items():
+        if rel == "toc.html":
+            continue
+        if not page.lang:
+            problems.append(f"{rel}: <html> has no lang attribute")
+        if not (page.title or "").strip():
+            problems.append(f"{rel}: no <title>")
+        if page.images_without_alt:
+            problems.append(f"{rel}: {page.images_without_alt} image(s) without alt text")
+        if not page.has_skip_link:
+            problems.append(f"{rel}: no skip link")
+        main_h1 = [h for h in page.headings if h[0] == 1 and h[1]]
+        if len(main_h1) != 1:
+            problems.append(f"{rel}: expected one h1 in <main>, found {len(main_h1)}")
+        previous = 0
+        for level, in_main in page.headings:
+            if not in_main:
+                continue
+            if previous and level > previous + 1:
+                problems.append(f"{rel}: heading level jumps from h{previous} to h{level}")
+            previous = level
+        for asset in page.assets:
+            if re.match(r"^[a-z][a-z0-9+.-]*:", asset, re.I) or asset.startswith(("//", "data:", "#")):
+                continue
+            if asset.startswith("/"):
+                if rel != "404.html":
+                    problems.append(f"{rel}: asset {asset} is not relative")
+                continue
+            target = (build_dir / rel).parent / asset.split("#", 1)[0].split("?", 1)[0]
+            if not target.is_file():
+                problems.append(f"{rel}: asset {asset} points at a missing file")
+        for href in page.links:
+            if "target/" in href:
+                problems.append(f"{rel}: link {href} points into the build folder")
+            if re.match(r"^[a-z][a-z0-9+.-]*:", href, re.I) or href.startswith("//"):
+                continue
+            if href.startswith("/"):
+                problems.append(f"{rel}: link {href} is not relative")
+                continue
+            file_part, _, fragment = href.partition("#")
+            file_part = file_part.split("?", 1)[0]
+            if not file_part:
+                target_rel = rel
+            else:
+                target = (build_dir / rel).parent / file_part
+                try:
+                    target_rel = target.resolve().relative_to(build_dir.resolve()).as_posix()
+                except ValueError:
+                    problems.append(f"{rel}: link {href} leaves the site")
+                    continue
+                if target.is_dir():
+                    target_rel = (Path(target_rel) / "index.html").as_posix()
+                if not (build_dir / target_rel).is_file():
+                    problems.append(f"{rel}: link {href} points at a missing file")
+                    continue
+            if fragment and target_rel in pages and fragment not in pages[target_rel].ids:
+                problems.append(f"{rel}: link {href} points at a missing anchor #{fragment}")
+    return problems
+
+
+# ---------------------------------------------------------------- contrast
+
+
+def _hex_to_rgb(value):
+    value = value.strip().lstrip("#")
+    if len(value) == 3:
+        value = "".join(c * 2 for c in value)
+    if not re.fullmatch(r"[0-9a-fA-F]{6}", value):
+        raise ValueError(f"not a hex colour: {value}")
+    return tuple(int(value[i : i + 2], 16) for i in (0, 2, 4))
+
+
+def _luminance(rgb):
+    def channel(c):
+        c /= 255
+        return c / 12.92 if c <= 0.03928 else ((c + 0.055) / 1.055) ** 2.4
+
+    r, g, b = (channel(c) for c in rgb)
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b
+
+
+def contrast_ratio(foreground, background):
+    a = _luminance(_hex_to_rgb(foreground))
+    b = _luminance(_hex_to_rgb(background))
+    high, low = max(a, b), min(a, b)
+    return (high + 0.05) / (low + 0.05)
+
+
+def _theme_tokens(css, theme):
+    tokens = {}
+    for block in re.finditer(r"([^{}]+)\{([^{}]*)\}", css):
+        selectors = [s.strip() for s in block.group(1).split(",")]
+        if f".{theme}" not in selectors:
+            continue
+        for name, value in re.findall(r"(--[a-z0-9-]+)\s*:\s*([^;]+);", block.group(2)):
+            tokens[name] = value.strip()
+    return tokens
+
+
+def _resolve(tokens, name, seen=()):
+    value = tokens.get(name)
+    if value is None:
+        return None
+    ref = re.fullmatch(r"var\((--[a-z0-9-]+)\)", value)
+    if ref:
+        if ref.group(1) in seen:
+            return None
+        return _resolve(tokens, ref.group(1), seen + (name,))
+    return value
+
+
+def contrast_problems(css, pairs=CONTRAST_PAIRS, themes=THEMES):
+    problems = []
+    for theme in themes:
+        tokens = _theme_tokens(css, theme)
+        for fg, bg, minimum in pairs:
+            fg_value, bg_value = _resolve(tokens, fg), _resolve(tokens, bg)
+            if fg_value is None or bg_value is None:
+                missing = fg if fg_value is None else bg
+                problems.append(f".{theme}: token {missing} is not defined (needed for {fg} on {bg})")
+                continue
+            try:
+                ratio = contrast_ratio(fg_value, bg_value)
+            except ValueError as error:
+                problems.append(f".{theme}: {fg} on {bg}: {error}")
+                continue
+            if ratio < minimum:
+                problems.append(f".{theme}: {fg} on {bg} is {ratio:.2f}:1, below {minimum}:1")
+    return problems
+
+
+def dns_record(domain, owner):
+    return f"{domain}. CNAME {owner}.github.io."
+
+
+# ---------------------------------------------------------------- mdBook
+
+
+def _platform():
+    system, machine = platform.system(), platform.machine().lower()
+    if system == "Darwin" and machine in ("arm64", "aarch64"):
+        return "aarch64-apple-darwin"
+    if system == "Linux" and machine in ("x86_64", "amd64"):
+        return "x86_64-unknown-linux-gnu"
+    return None
+
+
+def _mdbook_version(binary):
+    try:
+        out = subprocess.run([str(binary), "--version"], capture_output=True, text=True, timeout=20).stdout
+    except (OSError, subprocess.SubprocessError):
+        return None
+    match = re.search(r"mdbook v?(\d+\.\d+\.\d+)", out)
+    return match.group(1) if match else None
+
+
+def ensure_mdbook():
+    found = shutil.which("mdbook")
+    if found and _mdbook_version(found) == MDBOOK_VERSION:
+        return Path(found)
+    binary = TOOLS / f"mdbook-{MDBOOK_VERSION}" / "mdbook"
+    if binary.is_file() and _mdbook_version(binary) == MDBOOK_VERSION:
+        return binary
+    triple = _platform()
+    if triple is None or triple not in MDBOOK_SHA256:
+        raise DocsError(
+            f"no pinned mdBook download for this machine; install mdbook {MDBOOK_VERSION} and put it on PATH"
+        )
+    url = f"https://github.com/rust-lang/mdBook/releases/download/v{MDBOOK_VERSION}/mdbook-v{MDBOOK_VERSION}-{triple}.tar.gz"
+    print(f"downloading mdbook {MDBOOK_VERSION} ({triple})", file=sys.stderr)
+    with urllib.request.urlopen(url, timeout=120) as response:  # noqa: S310 (fixed https URL)
+        data = response.read()
+    digest = hashlib.sha256(data).hexdigest()
+    if digest != MDBOOK_SHA256[triple]:
+        raise DocsError(f"mdbook download checksum mismatch: got {digest}")
+    binary.parent.mkdir(parents=True, exist_ok=True)
+    with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as archive:
+        try:
+            extracted = archive.extractfile(archive.getmember("mdbook"))
+        except KeyError:
+            extracted = None
+        if extracted is None:
+            raise DocsError("the mdbook archive has no mdbook binary")
+        binary.write_bytes(extracted.read())
+    binary.chmod(0o755)
+    return binary
+
+
+# ---------------------------------------------------------------- commands
+
+
+def _report(title, problems):
+    if problems:
+        print(f"{title}: {len(problems)} problem(s)", file=sys.stderr)
+        for problem in problems:
+            print(f"  {problem}", file=sys.stderr)
+        return False
+    print(f"{title}: ok")
+    return True
+
+
+def cmd_stage():
+    pages = stage(DOCS, SITE, STAGE)
+    print(f"staged {len(pages)} pages into {STAGE}")
+    return _report("sources", source_problems(STAGE, DOCS))
+
+
+def _check_layout():
+    browser = find_browser()
+    if browser:
+        return _report("layout", layout_problems(BUILD, browser))
+    if os.environ.get("DOCS_REQUIRE_BROWSER"):
+        print("layout: no Chrome or Chromium found (set CHROME)", file=sys.stderr)
+        return False
+    print("layout: skipped, no Chrome or Chromium found (set CHROME, or DOCS_REQUIRE_BROWSER=1 to require one)")
+    return True
+
+
+def cmd_check():
+    ok = True
+    css_files = sorted((SITE / "theme" / "css").glob("variables.css"))
+    css = "\n".join(p.read_text(encoding="utf-8") for p in css_files)
+    ok &= _report("contrast", contrast_problems(css))
+    knack = SITE / "theme" / "knack.css"
+    ok &= _report("table css", css_table_problems(knack.read_text(encoding="utf-8")))
+    if BUILD.is_dir():
+        ok &= _report("html", html_problems(BUILD, DOMAIN))
+        ok &= _check_layout()
+    else:
+        print(f"no build at {BUILD}; run build first", file=sys.stderr)
+        ok = False
+    return ok
+
+
+def clean_environment(env):
+    """The environment for mdBook: no MDBOOK_* variable may override book.toml."""
+    return {k: v for k, v in env.items() if not k.upper().startswith("MDBOOK_")}
+
+
+def cmd_build():
+    if not cmd_stage():
+        return False
+    mdbook = ensure_mdbook()
+    if BUILD.exists():
+        shutil.rmtree(BUILD)
+    env = clean_environment(os.environ)
+    result = subprocess.run([str(mdbook), "build", str(SITE)], env=env)
+    if result.returncode != 0:
+        return False
+    return cmd_check()
+
+
+def main(argv):
+    commands = {"build": cmd_build, "stage": cmd_stage, "check": cmd_check}
+    if len(argv) != 2 or argv[1] not in commands:
+        print(__doc__, file=sys.stderr)
+        return 2
+    try:
+        return 0 if commands[argv[1]]() else 1
+    except DocsError as error:
+        print(f"error: {error}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))
