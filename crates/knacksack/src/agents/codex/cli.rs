@@ -1,5 +1,3 @@
-use std::path::PathBuf;
-
 use serde::Deserialize;
 
 use crate::agents::{
@@ -55,20 +53,8 @@ pub(super) struct Plugin {
     pub(super) marketplace_name: String,
     pub(super) enabled: bool,
     pub(super) version: Option<String>,
-    pub(super) source: Option<PluginSource>,
-    pub(super) marketplace_source: Option<MarketplaceSource>,
-}
-
-#[derive(Deserialize)]
-pub(super) struct PluginSource {
-    pub(super) path: Option<PathBuf>,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(super) struct MarketplaceSource {
-    pub(super) source_type: String,
-    pub(super) source: String,
+    // Native metadata is advisory. Managed installs can be verified without it.
+    pub(super) marketplace_source: Option<serde_json::Value>,
 }
 
 pub(super) fn list(env: &AgentEnv) -> Result<Vec<Plugin>, AdapterError> {

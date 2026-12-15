@@ -587,10 +587,20 @@ pub struct Verification {
 impl Verification {
     /// Build the human-readable findings from the typed issues.
     pub fn from_issues(issues: Vec<VerifyIssue>) -> Self {
-        Self {
-            findings: issues.iter().map(|issue| issue.detail.clone()).collect(),
-            issues,
+        let mut findings = Vec::new();
+        for issue in &issues {
+            // Command warnings carry their help in one issue. The sync output
+            // still renders each legacy finding separately.
+            if issue.kind == VerifyKind::Other
+                && let Some((headline, help)) = issue.detail.split_once("\nhelp: ")
+            {
+                findings.push(headline.to_owned());
+                findings.extend(help.split("\nhelp: ").map(|line| format!("help: {line}")));
+            } else {
+                findings.push(issue.detail.clone());
+            }
         }
+        Self { findings, issues }
     }
 }
 

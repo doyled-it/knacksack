@@ -605,21 +605,27 @@ fn build_failures_never_remove_uninstalled_plugins_or_report_success() {
 }
 
 #[test]
-fn native_removal_cannot_hide_a_same_named_desired_failure() {
-    let (_temp, env, runner, _) = fixture();
+fn records_a_failed_managed_install_in_the_marker() {
+    let (_temp, env, _, _) = fixture();
     let scope = ScopeId::global();
     let desired = Desired::new(vec![package(&env.home, "unavailable")]).unwrap();
+    let plan = plan(&env, &scope, &desired);
+    let applied = CodexAdapter.apply(&env, &scope, &desired, &plan).unwrap();
+    assert_eq!(applied.outcomes.len(), 1);
+    assert!(applied.outcomes[0].result.is_err());
+    let owner = CodexAdapter.owned(&env, &scope).unwrap().unwrap();
+    assert!(owner.packages.is_empty());
+    assert_eq!(owner.failures[0].package.name, "unavailable");
+}
+
+#[test]
+fn native_git_source_is_canonical_and_the_install_directory_is_unreported() {
+    let (_temp, env, runner, _) = fixture();
     let inventory = CommandOutput {
         stdout: r#"{"installed":[{"pluginId":"unavailable@native","name":"unavailable","marketplaceName":"native","enabled":true,"version":"1.0.0","source":{"source":"local","path":"/cache/plugin"},"marketplaceSource":{"sourceType":"git","source":"git@github.com:owner/native.git"}}]}"#.into(),
         ..success()
     };
-    for _ in 0..2 {
-        runner.push(
-            "codex",
-            &["plugin", "list", "--json"],
-            Ok(inventory.clone()),
-        );
-    }
+    runner.push("codex", &["plugin", "list", "--json"], Ok(inventory));
     let native = CodexAdapter.list_native(&env).unwrap().plugins.remove(0);
     assert_eq!(native.scope, crate::agents::NativeScope::User);
     assert_eq!(
@@ -630,18 +636,123 @@ fn native_removal_cannot_hide_a_same_named_desired_failure() {
             subdir: None,
         }
     );
-    CodexAdapter.remove_native(&env, &native).unwrap();
-    let plan = plan(&env, &scope, &desired);
-    let applied = CodexAdapter.apply(&env, &scope, &desired, &plan).unwrap();
-    assert!(
-        applied
-            .outcomes
-            .iter()
-            .any(|outcome| outcome.result.is_err())
+    assert_eq!(native.install_path, None);
+}
+
+#[test]
+fn malformed_codex_source_metadata_keeps_inventory_usable() {
+    use crate::agents::NativeSource;
+    let (_temp, env, runner, _) = fixture();
+    for marketplace_source in [
+        serde_json::json!({"sourceType":"git","source":null}),
+        serde_json::json!({"sourceType":"git","source":{"url":"https://example.org/repo"}}),
+        serde_json::json!({"sourceType":false,"source":"https://example.org/repo"}),
+    ] {
+        runner.push(
+            "codex",
+            &["plugin", "list", "--json"],
+            Ok(CommandOutput {
+                stdout: serde_json::json!({"installed":[{
+                    "pluginId":"sample@native","name":"sample","marketplaceName":"native",
+                    "enabled":true,"marketplaceSource":marketplace_source
+                }]})
+                .to_string(),
+                ..success()
+            }),
+        );
+        let listing = CodexAdapter.list_native(&env).unwrap();
+        assert_eq!(listing.plugins.len(), 1);
+        assert!(matches!(
+            CodexAdapter
+                .native_source(&env, &listing.plugins[0])
+                .unwrap(),
+            NativeSource::Unknown { .. }
+        ));
+    }
+}
+
+#[test]
+fn codex_native_sources_include_local_marketplaces_and_hide_git_credentials() {
+    use crate::agents::NativeSource;
+    use serde_json::json;
+    let (_temp, env, runner, _) = fixture();
+    runner.push("codex", &["plugin", "list", "--json"], Ok(CommandOutput {
+        stdout: json!({"installed":[
+            {"pluginId":"sample@builtin","name":"sample","marketplaceName":"builtin","enabled":true,
+             "marketplaceSource":{"sourceType":"local","source":"/market"}},
+            {"pluginId":"sample@private","name":"sample","marketplaceName":"private","enabled":true,
+             "marketplaceSource":{"sourceType":"git","source":"https://user:secret@example.org/repo"}}
+        ]}).to_string(),
+        ..success()
+    }));
+    let native = CodexAdapter.list_native(&env).unwrap();
+    assert_eq!(native.plugins.len(), 2);
+    assert_eq!(
+        CodexAdapter
+            .native_source(&env, &native.plugins[0])
+            .unwrap(),
+        NativeSource::Local {
+            path: "/market".into()
+        }
     );
-    let owner = CodexAdapter.owned(&env, &scope).unwrap().unwrap();
-    assert!(owner.packages.is_empty());
-    assert_eq!(owner.failures[0].package.name, "unavailable");
+    assert_eq!(
+        CodexAdapter
+            .native_source(&env, &native.plugins[1])
+            .unwrap(),
+        NativeSource::Unknown {
+            why: "the marketplace address contains credentials".into()
+        }
+    );
+}
+
+#[test]
+fn inspection_warns_only_for_an_untrusted_project_with_owned_packages() {
+    let (_temp, env, runner, _) = fixture();
+    let project = env.home.join("project");
+    fs::create_dir(&project).unwrap();
+    let project = ScopeId::project(&project).unwrap();
+    let global = ScopeId::global();
+    let desired = Desired::new(vec![package(&env.home, "sample")]).unwrap();
+    let marker = crate::agents::state::owner_path(&env.state_dir, Agent::Codex, &project);
+    fs::create_dir_all(marker.parent().unwrap()).unwrap();
+    let empty = super::super::marker::Owner::new(Agent::Codex, &project);
+    empty.write(&marker).unwrap();
+    assert!(
+        CodexAdapter
+            .inspect(&env, &project)
+            .unwrap()
+            .warnings
+            .is_empty()
+    );
+    for scope in [&global, &project] {
+        CodexAdapter
+            .apply(&env, scope, &desired, &plan(&env, scope, &desired))
+            .unwrap();
+    }
+    let before = runner.calls().len();
+    assert!(
+        CodexAdapter
+            .inspect(&env, &global)
+            .unwrap()
+            .warnings
+            .is_empty()
+    );
+    let user = env.codex_dir().join("config.toml");
+    let mut config = fs::read_to_string(&user)
+        .unwrap()
+        .parse::<toml_edit::DocumentMut>()
+        .unwrap();
+    config["projects"][project.root().unwrap().to_str().unwrap()]["trust_level"] =
+        toml_edit::value("trusted");
+    fs::write(&user, config.to_string()).unwrap();
+    assert!(
+        CodexAdapter
+            .inspect(&env, &project)
+            .unwrap()
+            .warnings
+            .is_empty()
+    );
+    assert_eq!(runner.calls().len(), before);
 }
 
 #[test]

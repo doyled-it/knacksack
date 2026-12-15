@@ -327,10 +327,12 @@ impl Adapter for CodexAdapter {
                     Ok(mut expected) => {
                         for warning in trust::command_warnings(&built, &package.name)? {
                             let diagnostic = warning.diagnostic();
-                            report(VerifyKind::Other, diagnostic.headline);
+                            let mut detail = diagnostic.headline;
                             for help in diagnostic.help {
-                                report(VerifyKind::Other, format!("help: {help}"));
+                                detail.push_str("\nhelp: ");
+                                detail.push_str(&help);
                             }
+                            report(VerifyKind::Other, detail);
                         }
 
                         if !expected.mcp.is_empty()
@@ -462,11 +464,7 @@ impl Adapter for CodexAdapter {
         native.plugins = cli::list(env)
             .map_err(super::native::redact_command_error)?
             .into_iter()
-            .filter(|row| {
-                row.marketplace_name != "builtin"
-                    && !managed.contains(&row.plugin_id)
-                    && seen.insert(row.plugin_id.clone())
-            })
+            .filter(|row| !managed.contains(&row.plugin_id) && seen.insert(row.plugin_id.clone()))
             .map(|row| NativePlugin {
                 key: row.plugin_id,
                 name: row.name,
@@ -475,16 +473,22 @@ impl Adapter for CodexAdapter {
                 project: None,
                 version: row.version,
                 enabled: row.enabled,
-                install_path: row.source.and_then(|source| source.path),
+                install_path: None,
                 read_from_folder: None,
                 commit: None,
                 subdir: None,
                 marketplace_source: row.marketplace_source.map(|source| {
-                    match source.source_type.to_ascii_lowercase().as_str() {
-                        "git" => NativeSource::git(&source.source, None, None),
-                        "local" => NativeSource::Local {
-                            path: source.source.into(),
-                        },
+                    let kind = source["sourceType"].as_str();
+                    let address = source["source"].as_str().filter(|value| !value.is_empty());
+                    match (kind, address) {
+                        (Some(kind), Some(address)) if kind.eq_ignore_ascii_case("git") => {
+                            NativeSource::git(address, None, None)
+                        }
+                        (Some(kind), Some(address)) if kind.eq_ignore_ascii_case("local") => {
+                            NativeSource::Local {
+                                path: address.into(),
+                            }
+                        }
                         _ => NativeSource::unknown("the marketplace has an unsupported source"),
                     }
                 }),

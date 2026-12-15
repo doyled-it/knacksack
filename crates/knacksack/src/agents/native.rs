@@ -1,17 +1,15 @@
-use std::path::PathBuf;
-
-use serde::Deserialize;
+use std::path::{Path, PathBuf};
 
 use crate::{git::FetchUrl, https_marketplace::MarketplaceUrl, source::SourceId};
 
-use super::{AdapterError, Agent, Diagnostic};
+use super::{AdapterError, Agent, Diagnostic, ScopeId};
 
 /// Native installs and warnings that leave the inventory usable.
 #[derive(Debug, Default)]
 pub struct Native {
     /// Installs keyed by plugin key, scope and project.
     pub plugins: Vec<NativePlugin>,
-    /// Ownership marker read failures for the caller to render.
+    /// Inventory and ownership marker warnings for the caller to render.
     pub warnings: Vec<Diagnostic>,
 }
 
@@ -22,17 +20,17 @@ impl Native {
                 "could not read a {} ownership marker",
                 agent.display_name()
             ))
-            .cause(error.to_string())
-            .help("run `ks doctor -v` to inspect agent state"),
+            .cause(error.to_string()),
         );
     }
 
     pub(super) fn require(&self, plugin: &NativePlugin) -> Result<(), AdapterError> {
         if !plugin.key.starts_with('-')
-            && self
-                .plugins
-                .iter()
-                .any(|row| row.identity() == plugin.identity())
+            && self.plugins.iter().any(|row| {
+                row.key == plugin.key
+                    && row.scope == plugin.scope
+                    && same_project(row.project.as_deref(), plugin.project.as_deref())
+            })
         {
             Ok(())
         } else {
@@ -57,8 +55,7 @@ pub(super) fn redact_command_error(error: AdapterError) -> AdapterError {
 }
 
 /// The agent setting to which a native installation belongs.
-#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, Ord, PartialEq, PartialOrd)]
-#[serde(rename_all = "lowercase")]
+#[derive(Clone, Copy, Debug, Default, Eq, Ord, PartialEq, PartialOrd)]
 pub enum NativeScope {
     /// User-wide installation.
     #[default]
@@ -97,9 +94,9 @@ pub struct NativePlugin {
     pub version: Option<String>,
     /// Whether the agent reports this install enabled.
     pub enabled: bool,
-    /// Agent-managed installed directory.
+    /// Agent-managed installed directory, when the inventory reports it.
     pub install_path: Option<PathBuf>,
-    /// Source directory reported by the agent, when distinct from the install path.
+    /// Claude Code's `readFromFolder` source directory for adopt's local-edit check.
     pub read_from_folder: Option<PathBuf>,
     /// Installed Git commit when the agent records it.
     pub commit: Option<String>,
@@ -109,10 +106,18 @@ pub struct NativePlugin {
     pub marketplace_source: Option<NativeSource>,
 }
 
-impl NativePlugin {
-    pub(super) fn identity(&self) -> (&str, NativeScope, Option<&std::path::Path>) {
-        (&self.key, self.scope, self.project.as_deref())
+pub(super) fn canonical_project(path: &Path) -> PathBuf {
+    if path.is_absolute()
+        && let Ok(scope) = ScopeId::project(path)
+        && let Some(root) = scope.root()
+    {
+        return root.to_owned();
     }
+    path.to_owned()
+}
+
+pub(super) fn same_project(left: Option<&Path>, right: Option<&Path>) -> bool {
+    left == right || left.map(canonical_project) == right.map(canonical_project)
 }
 
 /// Marketplace location associated with a native installation.

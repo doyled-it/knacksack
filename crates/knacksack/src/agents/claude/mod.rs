@@ -22,6 +22,7 @@ use super::{
     PackageOutcome, Plan, ScopeId, Step, Verification, VerifyIssue, VerifyKind,
     env::CommandOutput,
     marker::{ExternalEntry, ExternalKind, FileStamp, Owner, Pending},
+    native::{canonical_project, same_project},
     state::{self, ScopeLock},
 };
 
@@ -292,7 +293,7 @@ impl Adapter for ClaudeAdapter {
             .root()
             .filter(|root| root.is_dir())
             .or_else(|| env.home.is_dir().then_some(env.home.as_path()));
-        match inventory(env, cwd) {
+        match inventory::<InventoryPlugin>(env, cwd) {
             Ok(plugins) => {
                 for package in owned.iter().flat_map(|owner| &owner.packages) {
                     if plugins
@@ -371,35 +372,59 @@ impl Adapter for ClaudeAdapter {
             }
         }
         let mut found = BTreeSet::new();
+        let mut unknown_scopes = BTreeSet::new();
         let recorded = installed_plugins(env);
-        for plugin in inventory(env, None).map_err(super::native::redact_command_error)? {
-            let Some((name, marketplace)) = plugin.id.split_once('@') else {
+        for plugin in inventory::<NativeInventoryPlugin>(env, None)
+            .map_err(super::native::redact_command_error)?
+        {
+            let InventoryPlugin { id, enabled } = plugin.inventory;
+            let Some((name, marketplace)) = id.split_once('@') else {
+                continue;
+            };
+            let Some(scope) = native_scope(plugin.scope.as_deref()) else {
+                if let Some(raw) = plugin.scope
+                    && unknown_scopes.insert(raw.clone())
+                {
+                    native
+                        .warnings
+                        .push(crate::output::diagnostic::Diagnostic::warning(format!(
+                            "skipping Claude Code native plugins with unrecognized scope {raw:?}"
+                        )));
+                }
                 continue;
             };
             let project = plugin
                 .project_path
-                .filter(|_| plugin.scope != NativeScope::User)
-                .map(project_path);
+                .as_deref()
+                .filter(|_| scope != NativeScope::User)
+                .map(canonical_project);
             if marketplace == "builtin"
                 || name.is_empty()
                 || marketplace.is_empty()
-                || managed.contains(&plugin.id)
-                || !found.insert((plugin.id.clone(), plugin.scope, project.clone()))
+                || managed.contains(&id)
+                || !found.insert((id.clone(), scope, project.clone()))
             {
                 continue;
             }
-            let record = recorded.get(&plugin.id).and_then(|rows| {
-                rows.iter()
-                    .find(|row| row.scope == plugin.scope && row.project_path == project)
+            let record = recorded.get(&id).and_then(|rows| {
+                rows.iter().find(|row| {
+                    native_scope(row.scope.as_deref()) == Some(scope)
+                        && same_project(
+                            row.project_path
+                                .as_deref()
+                                .filter(|_| scope != NativeScope::User),
+                            project.as_deref(),
+                        )
+                })
             });
             native.plugins.push(NativePlugin {
                 name: name.into(),
                 marketplace: marketplace.into(),
-                key: plugin.id,
-                scope: plugin.scope,
+                key: id,
+                scope,
                 project,
                 version: plugin.version,
-                enabled: plugin.enabled,
+                enabled,
                 install_path: plugin.install_path,
                 read_from_folder: plugin.read_from_folder,
                 commit: record.and_then(|row| row.git_commit_sha.clone()),
@@ -428,12 +453,13 @@ impl Adapter for ClaudeAdapter {
 
     fn remove_native(&self, env: &AgentEnv, plugin: &NativePlugin) -> Result<(), AdapterError> {
         let cwd = match plugin.scope {
-            NativeScope::User => env.home.is_dir().then_some(env.home.as_path()),
+            NativeScope::User => env.home.is_dir().then(|| env.home.clone()),
             NativeScope::Project | NativeScope::Local => Some(
                 plugin
                     .project
                     .as_deref()
                     .filter(|root| root.is_absolute() && root.is_dir())
+                    .map(canonical_project)
                     .ok_or_else(|| AdapterError::Conflict {
                         message: format!("the project for {} is missing", plugin.key),
                     })?,
@@ -452,7 +478,7 @@ impl Adapter for ClaudeAdapter {
                 "--keep-data",
                 "--json",
             ],
-            cwd,
+            cwd.as_deref(),
             LIST_TIMEOUT,
         )
         .map_err(super::native::redact_command_error)?;
@@ -615,12 +641,17 @@ fn read_stamp(path: &Path) -> Result<FileStamp, AdapterError> {
 }
 
 #[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
 struct InventoryPlugin {
     id: String,
     enabled: bool,
-    #[serde(default)]
-    scope: NativeScope,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct NativeInventoryPlugin {
+    #[serde(flatten)]
+    inventory: InventoryPlugin,
+    scope: Option<String>,
     project_path: Option<PathBuf>,
     version: Option<String>,
     install_path: Option<PathBuf>,
@@ -630,8 +661,7 @@ struct InventoryPlugin {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct InstalledPlugin {
-    #[serde(default)]
-    scope: NativeScope,
+    scope: Option<String>,
     project_path: Option<PathBuf>,
     git_commit_sha: Option<String>,
     entry_declarations: Option<EntryDeclarations>,
@@ -643,14 +673,12 @@ struct EntryDeclarations {
     relative_source: Option<String>,
 }
 
-fn project_path(path: PathBuf) -> PathBuf {
-    if path.is_absolute() {
-        ScopeId::project(&path)
-            .ok()
-            .and_then(|scope| scope.root().map(Path::to_owned))
-            .unwrap_or(path)
-    } else {
-        path
+fn native_scope(scope: Option<&str>) -> Option<NativeScope> {
+    match scope {
+        Some("user") | None => Some(NativeScope::User),
+        Some("project") => Some(NativeScope::Project),
+        Some("local") => Some(NativeScope::Local),
+        Some(_) => None,
     }
 }
 
@@ -660,19 +688,12 @@ fn installed_plugins(env: &AgentEnv) -> BTreeMap<String, Vec<InstalledPlugin>> {
         plugins: BTreeMap<String, Vec<InstalledPlugin>>,
     }
     let path = env.claude_dir().join("plugins/installed_plugins.json");
-    let Some(Installed { mut plugins }) = fs::read(&path)
+    let Some(Installed { plugins }) = fs::read(&path)
         .ok()
         .and_then(|data| serde_json::from_slice(&data).ok())
     else {
         return BTreeMap::new();
     };
-    for row in plugins.values_mut().flatten() {
-        row.project_path = row
-            .project_path
-            .take()
-            .filter(|_| row.scope != NativeScope::User)
-            .map(project_path);
-    }
     plugins
 }
 
@@ -721,7 +742,10 @@ fn native_marketplaces(env: &AgentEnv) -> Result<Vec<NativeMarketplace>, Adapter
     })
 }
 
-fn inventory(env: &AgentEnv, cwd: Option<&Path>) -> Result<Vec<InventoryPlugin>, AdapterError> {
+fn inventory<T: serde::de::DeserializeOwned>(
+    env: &AgentEnv,
+    cwd: Option<&Path>,
+) -> Result<Vec<T>, AdapterError> {
     let output = run(env, LIST_ARGS, cwd, LIST_TIMEOUT)?;
     serde_json::from_str(&output.stdout).map_err(|error| AdapterError::Command {
         command: command(LIST_ARGS),

@@ -325,6 +325,220 @@ fn native_listing_keeps_going_after_an_unreadable_marker() {
     let native = ClaudeAdapter.list_native(&f.env).unwrap();
     assert_eq!(native.plugins[0].key, "proofkit@ks-proof");
     assert_eq!(native.warnings.len(), 1);
+    assert!(native.warnings[0].help.is_empty());
+    assert!(native.warnings[0].causes[0].contains("owner.json"));
+}
+
+#[test]
+fn an_unknown_scope_does_not_hide_supported_inventory_rows() {
+    let f = Fixture::new();
+    let scope = ScopeId::global();
+    f.sync(&scope, &f.desired("1.0.0")).unwrap();
+    let owner = ClaudeAdapter.owned(&f.env, &scope).unwrap();
+    let list = r#"[
+        {"id":"policy@native","scope":"managed","enabled":true},
+        {"id":"demo@ks-global","scope":"user","enabled":false},
+        {"id":"sample@native","scope":"user","enabled":true}
+    ]"#;
+    for _ in 0..2 {
+        f.runner.push(
+            "claude",
+            LIST_ARGS,
+            Ok(CommandOutput {
+                status: 0,
+                stdout: list.into(),
+                stderr: String::new(),
+            }),
+        );
+    }
+    let verified = ClaudeAdapter.verify(&f.env, &scope, &owner).unwrap();
+    assert_eq!(verified.issues.len(), 1);
+    assert_eq!(verified.issues[0].kind, VerifyKind::Disabled);
+    let native = ClaudeAdapter.list_native(&f.env).unwrap();
+    assert_eq!(native.plugins.len(), 1);
+    assert_eq!(native.plugins[0].key, "sample@native");
+    assert!(native.warnings[0].headline.contains("managed"));
+}
+
+#[cfg(unix)]
+#[test]
+fn local_native_removal_matches_canonical_projects_and_holds_the_settings_lock() {
+    let f = Fixture::new();
+    let scope = f.scope();
+    let project = scope.root().unwrap();
+    let alias = f.scratch.path().join("alias");
+    std::os::unix::fs::symlink(project, &alias).unwrap();
+    let plugin = "demo@native";
+    let list = serde_json::json!([{
+        "id": plugin, "version": "1.0.0", "scope": "local", "enabled": true,
+        "projectPath": project, "installPath": "/cache/local", "readFromFolder": "/market/plugins/demo"
+    }]).to_string();
+    let installed = f.env.claude_dir().join("plugins/installed_plugins.json");
+    fs::create_dir_all(installed.parent().unwrap()).unwrap();
+    fs::write(&installed, serde_json::json!({"version":2,"plugins":{(plugin):[
+        {"scope":"managed"},
+        {"scope":"local","projectPath":alias,"gitCommitSha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}
+    ]}}).to_string()).unwrap();
+    f.runner.push(
+        "claude",
+        LIST_ARGS,
+        Ok(CommandOutput {
+            status: 0,
+            stdout: list.clone(),
+            stderr: String::new(),
+        }),
+    );
+    let mut row = ClaudeAdapter.list_native(&f.env).unwrap().plugins.remove(0);
+    assert_eq!(row.scope, NativeScope::Local);
+    assert_eq!(row.project.as_deref(), Some(project));
+    assert!(row.enabled);
+    assert_eq!(
+        row.commit.as_deref(),
+        Some("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+    );
+    assert_eq!(row.read_from_folder, Some("/market/plugins/demo".into()));
+    row.project = Some(alias);
+
+    let lock = f.env.state_dir.join("agents/claude/.settings-lock");
+    let canonical_root = project.to_owned();
+    let runner = Arc::new(FakeRunner::with_handler(move |spec| {
+        assert!(ScopeLock::wait(&lock, Duration::ZERO).unwrap().is_none());
+        let stdout = if spec.args == LIST_ARGS {
+            list.clone()
+        } else {
+            assert_eq!(
+                spec.args,
+                [
+                    "plugin",
+                    "uninstall",
+                    plugin,
+                    "--scope",
+                    "local",
+                    "--keep-data",
+                    "--json"
+                ]
+            );
+            assert_eq!(spec.cwd.as_deref(), Some(canonical_root.as_path()));
+            r#"{"command":"uninstall","outcome":"ok","plugin":"demo@native","scope":"local","keptData":true}"#.into()
+        };
+        Ok(CommandOutput {
+            status: 0,
+            stdout,
+            stderr: String::new(),
+        })
+    }));
+    let env = AgentEnv::new(f.env.home.clone(), f.env.state_dir.clone(), runner.clone());
+    ClaudeAdapter.remove_native(&env, &row).unwrap();
+    assert_eq!(runner.calls().len(), 2);
+}
+
+#[test]
+fn user_native_removal_runs_from_home_and_keeps_the_marketplace() {
+    let f = Fixture::new();
+    for _ in 0..2 {
+        f.runner.push(
+            "claude",
+            LIST_ARGS,
+            Ok(CommandOutput {
+                status: 0,
+                stdout: NATIVE_LIST.into(),
+                stderr: String::new(),
+            }),
+        );
+    }
+    let row = ClaudeAdapter.list_native(&f.env).unwrap().plugins.remove(0);
+    let uninstall = [
+        "plugin",
+        "uninstall",
+        "proofkit@ks-proof",
+        "--scope",
+        "user",
+        "--keep-data",
+        "--json",
+    ];
+    f.runner.push(
+        "claude",
+        &uninstall,
+        Ok(CommandOutput {
+            status: 0,
+            stdout: r#"{"command":"uninstall","outcome":"ok","scope":"user","keptData":true}"#
+                .into(),
+            stderr: String::new(),
+        }),
+    );
+    ClaudeAdapter.remove_native(&f.env, &row).unwrap();
+    let calls = f.runner.calls();
+    assert_eq!(calls.len(), 3);
+    assert_eq!(calls[2].args, uninstall);
+    assert_eq!(calls[2].cwd.as_deref(), Some(f.env.home.as_path()));
+    assert!(!calls.iter().any(|call| call.args.starts_with(&[
+        "plugin".into(),
+        "marketplace".into(),
+        "remove".into()
+    ])));
+}
+
+#[test]
+fn resolves_claude_marketplace_sources_without_exposing_credentials() {
+    use crate::agents::NativeSource;
+    use serde_json::json;
+    let f = Fixture::new();
+    let push = |args: &[&str], stdout: String| {
+        f.runner.push(
+            "claude",
+            args,
+            Ok(CommandOutput {
+                status: 0,
+                stdout,
+                stderr: String::new(),
+            }),
+        );
+    };
+    push(LIST_ARGS, NATIVE_LIST.into());
+    let row = ClaudeAdapter.list_native(&f.env).unwrap().plugins.remove(0);
+    let credentials = NativeSource::Unknown {
+        why: "the marketplace address contains credentials".into(),
+    };
+    for (list, expected) in [
+        (
+            json!([{"name":"ks-proof","source":"git","url":"https://user:secret@example.org/repo"}]),
+            credentials.clone(),
+        ),
+        (
+            json!([{"name":"ks-proof","source":"git","url":"https://example.org/repo?token=secret"}]),
+            credentials,
+        ),
+        (
+            json!([{"name":"ks-proof","source":"url","url":"HTTPS://example.org:443/marketplace.json"}]),
+            NativeSource::Https {
+                url: "https://example.org/marketplace.json".into(),
+            },
+        ),
+        (
+            json!([{"name":"ks-proof","source":"directory","path":"/market"}]),
+            NativeSource::Local {
+                path: "/market".into(),
+            },
+        ),
+        (
+            json!([{"name":"ks-proof","source":"file","path":"/market.json"}]),
+            NativeSource::Local {
+                path: "/market.json".into(),
+            },
+        ),
+        (
+            json!([]),
+            NativeSource::Unknown {
+                why: "the marketplace is no longer registered".into(),
+            },
+        ),
+    ] {
+        push(
+            &["plugin", "marketplace", "list", "--json"],
+            list.to_string(),
+        );
+        assert_eq!(ClaudeAdapter.native_source(&f.env, &row).unwrap(), expected);
+    }
 }
 
 #[test]
