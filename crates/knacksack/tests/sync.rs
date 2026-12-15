@@ -5,6 +5,8 @@ use predicates::str::contains;
 use std::{fs, path::Path};
 
 fn command(root: &Path) -> assert_cmd::Command {
+    // Windows derives the temporary folder from the profile folder when TEMP is unset.
+    fs::create_dir_all(root.join("home")).unwrap();
     let mut cmd = cargo_bin_cmd!("ks");
     cmd.env_clear()
         .current_dir(root)
@@ -1265,7 +1267,12 @@ fn review_lock_waits_for_scope_and_releases_the_command_lock() {
         .assert()
         .code(1)
         .stderr(contains("another ks command is using this scope"))
-        .stderr(contains(root.to_string_lossy().as_ref()));
+        .stderr(predicates::function::function(|text: &str| {
+            // Windows spells the same folder with a verbatim prefix and another drive case.
+            let root = root.to_string_lossy();
+            let root = root.trim_start_matches(r"\\?\").to_lowercase();
+            text.to_lowercase().contains(&root)
+        }));
     assert!(!root.join("ks.lock").exists());
     drop(held);
     command(&root).arg("lock").assert().success();
