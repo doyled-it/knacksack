@@ -5,7 +5,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use knacksack_index::checksum::{Entry, entries_from_dir};
-use knacksack_index::executable::{EntryFiles, ExecutableParts, executable_parts};
+use knacksack_index::executable::{EntryFiles, ExecutableParts, executable_parts, is_inert_update};
 use semver::Version;
 
 struct Sample {
@@ -57,6 +57,35 @@ fn digests(sample: &Sample) -> Vec<(&str, &str, [u8; 32])> {
     parts
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Category {
+    Nothing,
+    Inert,
+    Code,
+}
+
+impl Category {
+    const ALL: [Self; 3] = [Self::Nothing, Self::Inert, Self::Code];
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Nothing => "nothing",
+            Self::Inert => "version or inert only",
+            Self::Code => "code",
+        }
+    }
+}
+
+fn classify(before: &[Entry], after: &[Entry]) -> Category {
+    if before == after {
+        Category::Nothing
+    } else if is_inert_update(before, after).unwrap_or(false) {
+        Category::Inert
+    } else {
+        Category::Code
+    }
+}
+
 #[derive(Default)]
 struct Count {
     updates: usize,
@@ -69,14 +98,10 @@ fn executable_parts_survey() {
     let root = PathBuf::from(
         std::env::var_os("KS_SURVEY_DIR").expect("set KS_SURVEY_DIR to <name>/<version> trees"),
     );
-    let labels = [
-        "nothing",
-        "only markdown, version or other inert files",
-        "script or other executable input",
-    ];
     let mut counts: [Count; 3] = std::array::from_fn(|_| Count::default());
     let mut failures = 0;
     for package in directories(&root).expect("read survey root") {
+        let mut package_failures = 0;
         let mut versions = directories(&package).expect("read package versions");
         versions.sort_by(|a, b| version(a).cmp(&version(b)));
         let mut previous = None;
@@ -84,7 +109,7 @@ fn executable_parts_survey() {
             let current = match sample(path) {
                 Ok(sample) => sample,
                 Err(error) => {
-                    failures += 1;
+                    package_failures += 1;
                     println!("{}: {error}", path.display());
                     previous = None;
                     continue;
@@ -92,41 +117,74 @@ fn executable_parts_survey() {
             };
             if let Some((old_path, old)) = &previous {
                 let old: &Sample = old;
-                let old_digests = digests(old);
-                let new_digests = digests(&current);
-                let parts_changed = old_digests != new_digests;
-                let asks = new_digests
-                    .iter()
-                    .any(|part| old_digests.binary_search(part).is_err());
-                let category = if old.entries == current.entries {
-                    0
-                } else if parts_changed
-                    || old.executable.code_digest != current.executable.code_digest
-                {
-                    2
-                } else {
-                    1
-                };
-                counts[category].updates += 1;
-                counts[category].asks += usize::from(asks);
+                let asks = digests(old) != digests(&current);
+                let category = classify(&old.entries, &current.entries);
+                counts[category as usize].updates += 1;
+                counts[category as usize].asks += usize::from(asks);
                 let old_path: &PathBuf = old_path;
                 println!(
                     "{} to {}: {} (ask: {asks})",
                     old_path.display(),
                     path.display(),
-                    labels[category]
+                    category.label()
                 );
             }
             previous = Some((path.clone(), current));
         }
+        failures += package_failures;
+        println!(
+            "{}: {package_failures} parse failures",
+            package.file_name().unwrap().to_string_lossy()
+        );
     }
-    for (label, count) in labels.into_iter().zip(counts) {
+    for (category, count) in Category::ALL.into_iter().zip(counts) {
+        let label = category.label();
         if count.updates == 0 {
-            println!("{label}: no updates");
+            println!("{label}: 0/0 ask (no updates)");
         } else {
             let rate = 100.0 * count.asks as f64 / count.updates as f64;
             println!("{label}: {}/{} ask ({rate:.1}%)", count.asks, count.updates);
         }
     }
     println!("Parse failures: {failures}");
+}
+
+#[test]
+fn classifies_tree_changes_independently_of_approval_digests() {
+    use knacksack_index::checksum::EntryKind;
+    let file = |path: &str, text: &str| Entry {
+        path: path.into(),
+        kind: EntryKind::File,
+        bytes: text.as_bytes().into(),
+    };
+    let before = [file(
+        ".claude-plugin/plugin.json",
+        r#"{"version":"1","hooks":{}}"#,
+    )];
+    assert_eq!(classify(&before, &before), Category::Nothing);
+    let mut after = vec![
+        file(
+            ".claude-plugin/plugin.json",
+            r#"{"version":"2","dependencies":["tool"],"hooks":{}}"#,
+        ),
+        file("README.md", "body"),
+        file("LICENSE-MIT", "license"),
+    ];
+    assert_eq!(classify(&before, &after), Category::Inert);
+    after[2] = file("requirements.txt", "example==1");
+    assert_eq!(classify(&before, &after), Category::Code);
+
+    after = before.to_vec();
+    after[0] = file(
+        ".claude-plugin/plugin.json",
+        r#"{"version":"1","hooks":{"Stop":[]}}"#,
+    );
+    assert_eq!(classify(&before, &after), Category::Code);
+
+    let mut link = file("read", "README.md");
+    link.kind = EntryKind::Symlink;
+    let mut target = file("README.md", "before");
+    let before = [link.clone(), target.clone()];
+    target.bytes = b"after".to_vec();
+    assert_eq!(classify(&before, &[link, target]), Category::Code);
 }

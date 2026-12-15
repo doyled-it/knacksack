@@ -8,6 +8,7 @@ use std::str::FromStr;
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use unicode_normalization::UnicodeNormalization;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum EntryKind {
@@ -194,6 +195,18 @@ pub(crate) fn checksum_bytes<'a>(
         }
     }
     Ok(hasher.finalize().into())
+}
+
+/// Fold path spelling for package name collisions and portable symlink lookup.
+#[doc(hidden)]
+pub fn fold_package_path(path: &str) -> String {
+    path.nfc()
+        .collect::<String>()
+        .to_lowercase()
+        .chars()
+        .map(|ch| if ch == 'ς' { 'σ' } else { ch })
+        .nfc()
+        .collect()
 }
 
 fn validate_path(path: &str) -> Result<(), ChecksumError> {

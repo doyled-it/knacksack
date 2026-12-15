@@ -590,7 +590,6 @@ dependencies = [
  "terminal_size",
  "toml",
  "toml_edit",
- "unicode-normalization",
  "unicode-width",
  "ureq",
  "zip",
@@ -604,6 +603,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "unicode-normalization",
 ]
 
 [[package]]

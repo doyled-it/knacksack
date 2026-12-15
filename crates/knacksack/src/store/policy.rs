@@ -4,8 +4,6 @@ mod symlink;
 
 use std::collections::HashMap;
 
-use unicode_normalization::UnicodeNormalization;
-
 use crate::checksum::{ChecksumError, Entry, EntryKind};
 
 use super::StoreError;
@@ -70,12 +68,7 @@ pub fn check_entries(
             return Err(invalid_path(path, "duplicate path"));
         }
         for prefix in prefixes(path).chain(std::iter::once(path)) {
-            let lowercase = prefix.nfc().collect::<String>().to_lowercase();
-            let key = lowercase
-                .chars()
-                .map(|ch| if ch == 'ς' { 'σ' } else { ch })
-                .nfc()
-                .collect::<String>();
+            let key = knacksack_index::checksum::fold_package_path(prefix);
             match folded.entry(key) {
                 std::collections::hash_map::Entry::Occupied(occupied) => {
                     let original = *occupied.get();

@@ -311,7 +311,7 @@ impl View<'_> {
                 format!("JSON file exceeds the {MAX_JSON_BYTES} byte limit"),
             ));
         }
-        match executable::read_json_strict(&bytes).map_err(|error| PartsError::new(&path, error))? {
+        match executable::read_loader_json(&bytes).map_err(|error| PartsError::new(&path, error))? {
             Value::Object(object) => Ok(Some(object)),
             _ => Err(PartsError::new(path, "expected a JSON object")),
         }

@@ -728,7 +728,7 @@ impl<'a> GitProject<'a> {
     }
 
     fn commit(&self, repo: &Path, text: &str, tag: Option<&str>) -> String {
-        fs::write(repo.join("data.txt"), text).unwrap();
+        fs::write(repo.join("data.md"), text).unwrap();
         self.git(repo, &["add", "."]);
         self.git(repo, &["commit", "-m", text]);
         if let Some(tag) = tag {

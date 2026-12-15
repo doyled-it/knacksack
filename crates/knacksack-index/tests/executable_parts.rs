@@ -168,7 +168,7 @@ fn executable_loaders_use_tree_spelling_and_reject_collisions() {
 }
 
 #[test]
-fn executable_invalid_json_and_duplicate_parts_are_rejected() {
+fn executable_strict_json_rejects_invalid_numbers_and_duplicate_keys() {
     for invalid in [
         br#"{"k":{"x":1,"x":2}}"#.as_slice(),
         b"1.0",
@@ -180,11 +180,6 @@ fn executable_invalid_json_and_duplicate_parts_are_rejected() {
         assert!(read_json_strict(invalid).is_err(), "{invalid:?}");
     }
     assert!(read_json_strict(b"\xef\xbb\xbf{\"x\":-9223372036854775808}").is_ok());
-    let entries = [
-        file(".mcp.json", r#"{"one":{}}"#),
-        file(".codex-mcp.json", r#"{"one":{}}"#),
-    ];
-    assert!(executable_parts(&entries, &EntryFiles::new(&entries)).is_err());
 }
 
 #[test]
@@ -307,5 +302,52 @@ fn executable_parts_match_public_vectors() {
         }
         previous.insert(vector.name, entries);
     }
-    assert_eq!(previous.len(), 18);
+    assert_eq!(previous.len(), 45);
+}
+
+#[test]
+fn executable_followup_inert_paths_and_link_targets() {
+    let before = sample().to_vec();
+    for path in [
+        "README.sh",
+        "readme.py",
+        "NOTICE.js",
+        "requirements.txt",
+        "vendor/ks.toml",
+    ] {
+        let mut after = before.clone();
+        after.push(file(path, "code"));
+        assert_eq!(changed(&before, &after).len(), 4, "{path}");
+    }
+    for path in ["LICENSE-MIT", "docs/LICENSE.txt", "README.md", "ks.toml"] {
+        let mut after = before.clone();
+        after.push(file(path, "inert"));
+        assert!(changed(&before, &after).is_empty(), "{path}");
+    }
+
+    let mut before = before;
+    for (path, target) in [("bin/run", "../docs"), ("bin/help", "../notes.txt")] {
+        let mut link = file(path, target);
+        link.kind = EntryKind::Symlink;
+        before.push(link);
+    }
+    before.extend([file("docs/README.md", "read"), file("notes.txt", "read")]);
+    for index in (before.len() - 2)..before.len() {
+        let mut after = before.clone();
+        after[index].bytes.push(b'!');
+        assert_eq!(changed(&before, &after).len(), 4);
+    }
+}
+
+#[test]
+fn executable_followup_dual_mcp_definitions_are_one_part() {
+    let mut before = sample().to_vec();
+    before.push(file(".codex-mcp.json", r#"{"one":{"command":"codex"}}"#));
+    for index in [1, before.len() - 1] {
+        let mut after = before.clone();
+        let text = std::str::from_utf8(&after[index].bytes).unwrap();
+        let old = if index == 1 { "mcp\"" } else { "codex\"" };
+        after[index].bytes = text.replace(old, "changed\"").into_bytes();
+        assert_eq!(changed(&before, &after), ["one"]);
+    }
 }

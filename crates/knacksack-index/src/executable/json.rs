@@ -13,6 +13,14 @@ pub fn read_json_strict(bytes: &[u8]) -> Result<Value, ExecutableError> {
         .map_err(|error| ExecutableError::Json(error.to_string()))
 }
 
+/// Parse a loader and defer integer validation to fields used in a digest.
+pub fn read_loader_json(bytes: &[u8]) -> Result<Value, ExecutableError> {
+    let bytes = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes);
+    serde_json::from_slice::<Strict>(bytes)
+        .map(|value| value.0)
+        .map_err(|error| ExecutableError::Json(error.to_string()))
+}
+
 /// Encode a JSON value with UTF-8 byte-ordered keys and minimal escapes.
 pub fn canonical_json(value: &Value) -> Result<Vec<u8>, ExecutableError> {
     let mut output = Vec::new();

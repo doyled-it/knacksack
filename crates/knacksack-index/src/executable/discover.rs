@@ -100,7 +100,7 @@ pub fn hook_events(
 ) -> Result<Vec<HookDefinition>, ExecutableError> {
     let mut result = Vec::new();
     let mut events: Vec<_> = events.iter().collect();
-    events.sort_by_cached_key(|(event, _)| snake_case(event));
+    events.sort_by_cached_key(|(event, _)| (snake_case(event), event.as_str()));
     for (event, groups) in events {
         if event.is_empty() || event.contains(':') {
             return Err(ExecutableError::loader(

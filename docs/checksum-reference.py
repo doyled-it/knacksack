@@ -4,6 +4,8 @@ import hashlib
 import json
 import re
 import sys
+import unicodedata
+from collections import deque
 from pathlib import Path
 
 TAGS = {"tree": b"knacksack-tree-v1\0", "exec": b"knacksack-exec-v2\0"}
@@ -88,12 +90,12 @@ MANIFEST_INERT = {
     "skills",
     "commands",
     "agents",
+    "dependencies",
     "hooks",
     "mcpServers",
 }
 MCP_FILES = (".mcp.json", ".codex-mcp.json")
 TEXT_AND_IMAGES = {
-    "txt",
     "rst",
     "adoc",
     "png",
@@ -107,7 +109,7 @@ TEXT_AND_IMAGES = {
 }
 ASCII_LOWER = str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz")
 INERT_PREFIXES = ("license", "copying", "notice", "authors", "changelog", "readme")
-INERT_NAMES = {"ks.toml", ".gitignore", ".gitattributes", ".editorconfig"}
+INERT_NAMES = {".gitignore", ".gitattributes", ".editorconfig"}
 MARKETPLACES = {".claude-plugin/marketplace.json", ".agents/plugins/marketplace.json"}
 
 
@@ -130,25 +132,17 @@ def strict_json(raw):
             result[key] = value
         return result
 
-    def integer(text):
-        value = int(text)
-        if text == "-0" or not -(2**63) <= value < 2**63:
-            raise ValueError("expected a signed 64-bit JSON integer")
-        return value
-
     def reject(text):
-        raise ValueError(f"expected a signed 64-bit JSON integer, got {text!r}")
+        raise ValueError(f"invalid JSON number {text!r}")
 
     value = json.loads(
         raw.decode("utf-8-sig"),
         object_pairs_hook=unique,
-        parse_int=integer,
-        parse_float=reject,
+        parse_int=lambda text: -0.0 if text == "-0" else int(text),
         parse_constant=reject,
     )
-    canonical_json(
-        value
-    )  # Validate that decoded strings contain no unpaired surrogates.
+    # Reject unpaired surrogates even where the field is inert.
+    json.dumps(value, ensure_ascii=False, allow_nan=False).encode("utf-8")
     return value
 
 
@@ -172,17 +166,107 @@ def canonical_json(value):
                 + ",".join(quoted(key) + ":" + encode(item[key]) for key in fields)
                 + "}"
             )
-        if isinstance(item, list):
+        if isinstance(item, (tuple, list)):
             return "[" + ",".join(map(encode, item)) + "]"
         if isinstance(item, str):
             return quoted(item)
+        if (
+            isinstance(item, float)
+            or type(item) is int
+            and not -(2**63) <= item < 2**63
+        ):
+            raise ValueError("expected a signed 64-bit JSON integer")
         return json.dumps(item, allow_nan=False)
 
     return encode(value).encode("utf-8")
 
 
-def shared_entry(entry, loaded):
-    if entry["kind"] != "f":
+def folded_path(path):
+    normalized = unicodedata.normalize("NFC", path).lower().replace("ς", "σ")
+    return unicodedata.normalize("NFC", normalized)
+
+
+def linked_paths(entries):
+    tree = {folded_path(entry["path"]): entry for entry in entries}
+    directories = {""}
+    for path in tree:
+        while "/" in path:
+            path = path.rsplit("/", 1)[0]
+            directories.add(path)
+
+    def target_parts(link):
+        target = entry_bytes(link).decode("utf-8")
+        if (
+            not target
+            or target.startswith("/")
+            or re.search(r"^[A-Za-z]:|[\\\x00]", target)
+        ):
+            raise ValueError("unresolved symlink")
+        return target.split("/")
+
+    def resolve(link):
+        current = folded_path(link["path"]).rpartition("/")[0]
+        pending = deque(target_parts(link))
+        remaining_links = 39
+        while pending:
+            if current in tree:
+                return None
+            segment = pending.popleft()
+            if segment in ("", "."):
+                continue
+            if segment == "..":
+                if not current:
+                    return None
+                current = current.rpartition("/")[0]
+                continue
+            current = "/".join(filter(None, (current, folded_path(segment))))
+            entry = tree.get(current)
+            if entry is None:
+                if current not in directories:
+                    return None
+            elif entry["kind"] == "l":
+                if not remaining_links:
+                    return None
+                remaining_links -= 1
+                pending.extendleft(reversed(target_parts(entry)))
+                current = current.rpartition("/")[0]
+        return current
+
+    targets = set()
+    for entry in entries:
+        if entry["kind"] == "l":
+            try:
+                target = resolve(entry)
+            except ValueError:
+                continue
+            if target is not None:
+                targets.add(target)
+    return {
+        entry["path"]
+        for path, entry in tree.items()
+        if path in targets or any(target in targets for target in parent_paths(path))
+    }
+
+
+def parent_paths(path):
+    while path:
+        path = path.rpartition("/")[0]
+        yield path
+
+
+def document_basename(name):
+    stem, dot, extension = name.rpartition(".")
+    if not dot or extension not in {"md", "mdx", "txt", "rst", "adoc"}:
+        stem = name
+    return any(
+        stem.startswith(prefix)
+        and re.fullmatch(r"(?:[-_][a-z0-9_-]*)?", stem[len(prefix) :])
+        for prefix in INERT_PREFIXES
+    )
+
+
+def shared_entry(entry, loaded, linked):
+    if entry["kind"] != "f" or entry["path"] in linked:
         return entry
     actual = entry["path"]
     if actual in loaded:
@@ -191,32 +275,25 @@ def shared_entry(entry, loaded):
     name = path.rsplit("/", 1)[-1]
     suffix = name.rpartition(".")[2] if "." in name else ""
     if suffix in {"md", "mdx"}:
-        raw = entry_bytes(entry)
-        if raw.startswith(b"\xef\xbb\xbf"):
-            raw = raw[3:]
+        raw = entry_bytes(entry).removeprefix(b"\xef\xbb\xbf")
         opening, sep, rest = raw.partition(b"\n")
-        if not sep or opening.removesuffix(b"\r") != b"---":
+        if not sep or opening.rstrip(b" \t\r\n\x0c") != b"---":
             return None
         offset = 0
-        has_hooks = False
         for line in rest.split(b"\n"):
-            text = line.removesuffix(b"\r")
-            if text == b"---":
-                if has_hooks:
-                    return {
-                        "path": actual,
-                        "kind": "f",
-                        "bytes_hex": rest[:offset].hex(),
-                    }
+            if line.strip(b" \t\r\n\x0c") == b"---":
+                block = rest[:offset]
+                if b"hooks" in block.lower():
+                    return {"path": actual, "kind": "f", "bytes_hex": block.hex()}
                 return None
-            has_hooks |= text.startswith(b"hooks:")
             offset += len(line) + 1
         return None
     if (
         suffix in TEXT_AND_IMAGES
         or name in INERT_NAMES
         or path in MARKETPLACES
-        or name.startswith(INERT_PREFIXES)
+        or path == "ks.toml"
+        or document_basename(name)
     ):
         return None
     return entry
@@ -280,12 +357,12 @@ def executable_parts(entries):
 
     def add(kind, part_id, path, definition):
         key = (kind, part_id)
-        if key in definitions:
-            raise ValueError(f"duplicate {kind} ID {part_id!r}")
-        definitions[key] = (path, definition)
+        definitions.setdefault(key, []).append((path, definition))
 
     def add_hooks(path, events):
-        for event, groups in object_field(events).items():
+        events = object_field(events)
+        for event in sorted(events, key=lambda key: (hook_event_id(key), key)):
+            groups = events[event]
             if not event or ":" in event or not isinstance(groups, list):
                 raise ValueError(f"invalid hook event {event!r}")
             for group_index, group in enumerate(groups):
@@ -337,7 +414,10 @@ def executable_parts(entries):
                 path, layout.get(field, layout if field == "mcpServers" else None)
             )
 
-    shared = [found for entry in entries if (found := shared_entry(entry, loaded))]
+    linked = linked_paths(entries)
+    shared = [
+        found for entry in entries if (found := shared_entry(entry, loaded, linked))
+    ]
     code = checksum("exec", shared)
     tail = b"".join(
         framed(path.encode("utf-8")) + framed(canonical_json(remainders[path]))
@@ -345,7 +425,33 @@ def executable_parts(entries):
         if remainders[path]
     ) + framed(bytes.fromhex(code.removeprefix("sha256:")))
     parts = {}
-    for (kind, part_id), (path, definition) in definitions.items():
+    for (kind, part_id), candidates in definitions.items():
+        candidates.sort(key=lambda pair: pair[0])
+        path = candidates[0][0]
+        if kind == "hook" and len(candidates) > 1:
+
+            def handler(part):
+                hook = part[1]["hook"]
+                command, handler_type = hook.get("command"), hook.get("type")
+                return (
+                    command if isinstance(command, str) else "",
+                    handler_type if isinstance(handler_type, str) else None,
+                )
+
+            if any(
+                handler(candidate) != handler(candidates[0])
+                for candidate in candidates[1:]
+            ):
+                raise ValueError(f"duplicate hook ID {part_id!r}")
+        unique = []
+        for candidate in candidates:
+            # Comparing canonical bytes preserves the distinction between bools and integers.
+            encoded = canonical_json(candidate)
+            if not unique or encoded != unique[-1][1]:
+                unique.append((candidate, encoded))
+        definition = (
+            unique[0][0][1] if len(unique) == 1 else [pair for pair, _ in unique]
+        )
         digest = hashlib.sha256(b"knacksack-part-v1\0")
         for field in (
             kind.encode("utf-8"),

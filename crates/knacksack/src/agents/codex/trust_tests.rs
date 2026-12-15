@@ -911,7 +911,7 @@ fn changed_content_revokes_trust_and_refuses_grant_without_fresh_confirmation() 
     let mut case = TrustCase::new("true", false);
     case.grant();
     let stale = case.approved(true);
-    fs::write(case.package.tree.join("extra.txt"), "changed").unwrap();
+    fs::write(case.package.tree.join("extra.md"), "changed").unwrap();
     case.package.checksum =
         checksum(Domain::Tree, &entries_from_dir(&case.package.tree).unwrap()).unwrap();
     case.apply(vec![case.package.clone()]);
