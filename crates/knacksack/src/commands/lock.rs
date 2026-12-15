@@ -46,16 +46,30 @@ impl From<Diagnostic> for ResolveError {
 
 pub(super) fn run(globals: &Globals) -> ExitCode {
     let start = Instant::now();
-    let resolved = scope_paths(globals)
-        .map_err(ResolveError::Input)
-        .and_then(|paths| {
-            resolve_in_scope(
-                globals,
-                paths,
-                &StoreEnv::from_process(),
-                Box::<ProcessRegistry>::default(),
-            )
-        });
+    let paths = match scope_paths(globals) {
+        Ok(paths) => paths,
+        Err(error) => return report(globals, error),
+    };
+    let session = (|| {
+        let id = super::scope::scope_id(globals, &paths)?;
+        let state =
+            crate::agents::state::state_dir(&crate::agents::state::StateEnv::from_process())?;
+        Ok::<_, Diagnostic>(crate::sync::session::Session::new(paths, id, &state))
+    })();
+    let session = match session {
+        Ok(session) => session,
+        Err(error) => return report(globals, error),
+    };
+    let _command_lock = match session.acquire() {
+        Ok(lock) => lock,
+        Err(error) => return report(globals, error),
+    };
+    let resolved = resolve_in_scope(
+        globals,
+        session.paths.clone(),
+        &StoreEnv::from_process(),
+        Box::<ProcessRegistry>::default(),
+    );
     finish(globals, start, resolved)
 }
 
