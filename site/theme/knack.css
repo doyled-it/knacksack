@@ -169,8 +169,18 @@ th {
     text-align: start;
 }
 
+/* Code in a cell wraps at its spaces, so a long command no longer widens the table.
+   break-word splits a single token only when it cannot fit; "anywhere" would let the
+   table shrink a short name such as "version" to a few letters. The last (prose) column
+   keeps a readable minimum width. */
 .content table code {
-    white-space: nowrap;
+    white-space: normal;
+    overflow-wrap: break-word;
+}
+
+td:last-child,
+th:last-child {
+    min-width: 20ch;
 }
 
 /* Muted text for secondary lines. */
@@ -191,6 +201,53 @@ blockquote {
 }
 
 @media (max-width: 600px) {
+    /* A phone has no room for columns. Each row becomes one block: the first cell is the
+       term, the others follow on their own lines, labelled with their column heading when
+       the table has more than two columns. The script in index.hbs restores the table
+       roles that display:block removes. */
+    .content table,
+    .content thead,
+    .content tbody,
+    .content tr,
+    .content td {
+        display: block;
+    }
+
+    .content thead {
+        position: absolute;
+        width: 1px;
+        height: 1px;
+        overflow: hidden;
+        clip-path: inset(50%);
+        white-space: nowrap;
+    }
+
+    .content tr {
+        border: 1px solid var(--table-border-color);
+        margin-block-end: 0.8rem;
+    }
+
+    .content td {
+        border: 0;
+        min-width: 0;
+        padding: 0.3rem 0.9rem;
+    }
+
+    .content table code {
+        overflow-wrap: anywhere;
+    }
+
+    .content td:first-child {
+        background: var(--table-header-bg);
+        padding-block: 0.5rem;
+    }
+
+    .content table.stack-labels td:not(:first-child)::before {
+        color: var(--fg-muted);
+        content: attr(data-label) ": ";
+        font-weight: 600;
+    }
+
     body {
         font-size: 1.6rem;
     }

@@ -4,13 +4,30 @@
 
 ## Folders
 
-| Folder | Holds | Default | Override |
-| --- | --- | --- | --- |
-| Config | The global `ks.toml` and `ks.lock`, and `registry.toml` | `~/.config/knacksack` on macOS and Linux, `%APPDATA%\knacksack` on Windows | `KNACKSACK_CONFIG_DIR` |
-| Cache | Downloaded package trees and repositories. Safe to delete. | `~/.cache/knacksack` on Linux, `~/Library/Caches/knacksack` on macOS, `%LOCALAPPDATA%\knacksack\cache` on Windows | `KNACKSACK_CACHE_DIR` |
-| State | The marketplaces `ks` generates for your agents, ownership markers and command locks. Do not delete it: Claude Code loads plugins from it. | `~/.local/share/knacksack` on Linux, `~/Library/Application Support/knacksack` on macOS, `%LOCALAPPDATA%\knacksack\data` on Windows | `KNACKSACK_STATE_DIR` |
+`ks` uses three folders. Each default can be replaced with an environment variable, whose value must be an absolute path.
 
-An override must be an absolute path.
+### Config
+
+Holds the global `ks.toml` and `ks.lock`, and `registry.toml`. Override with `KNACKSACK_CONFIG_DIR`.
+
+- macOS and Linux: `~/.config/knacksack`
+- Windows: `%APPDATA%\knacksack`
+
+### Cache
+
+Holds downloaded package trees and repositories. It is safe to delete. Override with `KNACKSACK_CACHE_DIR`.
+
+- Linux: `~/.cache/knacksack`
+- macOS: `~/Library/Caches/knacksack`
+- Windows: `%LOCALAPPDATA%\knacksack\cache`
+
+### State
+
+Holds the marketplaces `ks` generates for your agents, ownership markers and command locks. Do not delete it: Claude Code loads plugins from it. Override with `KNACKSACK_STATE_DIR`.
+
+- Linux: `~/.local/share/knacksack`
+- macOS: `~/Library/Application Support/knacksack`
+- Windows: `%LOCALAPPDATA%\knacksack\data`
 
 ## Variables
 

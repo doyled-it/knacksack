@@ -8,14 +8,85 @@ If you installed plugins with `claude plugin install` or `codex plugin add`, you
 
 ## Equivalent commands
 
-| You ran | Run this instead | Notes |
-| --- | --- | --- |
-| `claude plugin install <plugin>@<marketplace>` | `ks add <plugin> --marketplace <marketplace>` | Declare the marketplace in `[marketplaces]` in `ks.toml` first, unless it is the built-in `claude-plugins-official`. |
-| `codex plugin add <plugin>@<marketplace>` | `ks add <plugin>` | Pass a source (`--git`, `--marketplace`, `--registry` or `--path`) when the name is ambiguous. |
-| `claude plugin marketplace add <source>`, `codex plugin marketplace add <source>` | Add an entry to `[marketplaces]` in `ks.toml` | A string is a Git repository. A table with `url` is an HTTPS marketplace manifest. See [ks.toml](manifest.md#marketplaces). |
-| `claude plugin update <plugin>` | `ks update <plugin>` | `ks outdated` shows what is available first. |
-| `claude plugin uninstall <plugin>`, `codex plugin remove <plugin>@<marketplace>` | `ks remove <plugin>` | Removes only what `ks` installed. |
-| `claude plugin list`, `codex plugin list` | `ks list` | `ks list` shows packages in the lock and their status in each agent. It does not show plugins you installed another way. |
+Each entry shows what you ran and what to run with `ks`.
+
+### Install a plugin
+
+You ran, in Claude Code or Codex:
+
+```sh
+claude plugin install <plugin>@<marketplace>
+codex plugin add <plugin>@<marketplace>
+```
+
+Run this instead:
+
+```sh
+ks add <plugin> --marketplace <marketplace>
+```
+
+Declare the marketplace in `[marketplaces]` in `ks.toml` first, unless it is the built-in `claude-plugins-official`. When the name is ambiguous, pass a source instead: `--git`, `--registry` or `--path`.
+
+### Add a marketplace
+
+You ran:
+
+```sh
+claude plugin marketplace add <source>
+codex plugin marketplace add <source>
+```
+
+Add an entry to `[marketplaces]` in `ks.toml`. A string is a Git repository. A table with `url` is an HTTPS marketplace manifest. See [ks.toml](manifest.md#marketplaces).
+
+### Update a plugin
+
+You ran:
+
+```sh
+claude plugin update <plugin>
+```
+
+Run this instead:
+
+```sh
+ks update <plugin>
+```
+
+`ks outdated` shows what is available first.
+
+### Uninstall a plugin
+
+You ran:
+
+```sh
+claude plugin uninstall <plugin>
+codex plugin remove <plugin>@<marketplace>
+```
+
+Run this instead:
+
+```sh
+ks remove <plugin>
+```
+
+This removes only what `ks` installed.
+
+### See what is installed
+
+You ran:
+
+```sh
+claude plugin list
+codex plugin list
+```
+
+Run this instead:
+
+```sh
+ks list
+```
+
+`ks list` shows the packages in the lock and their status in each agent. It does not show plugins you installed another way.
 
 `ks add` installs for every agent that is present. Use `--agent claude` or `--agent codex` to install for one.
 

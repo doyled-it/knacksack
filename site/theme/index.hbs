@@ -375,6 +375,21 @@
                     }
                 });
             }
+            // On phones the CSS turns each table row into a block. That drops the table
+            // semantics in some browsers, so state them again and label each cell.
+            document.querySelectorAll('#main table').forEach(function (table) {
+                var heads = Array.prototype.map.call(table.querySelectorAll('thead th'), function (th) { return th.textContent.trim(); });
+                table.setAttribute('role', 'table');
+                if (heads.length > 2) { table.classList.add('stack-labels'); }
+                table.querySelectorAll('thead, tbody').forEach(function (el) { el.setAttribute('role', 'rowgroup'); });
+                table.querySelectorAll('tr').forEach(function (el) { el.setAttribute('role', 'row'); });
+                table.querySelectorAll('th').forEach(function (el) { el.setAttribute('role', 'columnheader'); });
+                table.querySelectorAll('td').forEach(function (el) {
+                    el.setAttribute('role', 'cell');
+                    var col = Array.prototype.indexOf.call(el.parentNode.children, el);
+                    if (heads[col]) { el.setAttribute('data-label', heads[col]); }
+                });
+            });
             window.addEventListener('load', reachable);
             if (window.ResizeObserver) {
                 new ResizeObserver(reachable).observe(document.getElementById('main'));

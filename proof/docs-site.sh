@@ -136,13 +136,30 @@ done
 endblock
 
 heading "5. Build and checks"
-para "The unit tests of the build script, then the build. The build stages only the pages listed in \`site/SUMMARY.md\`, checks the staged sources (links, the Diataxis marker, em dashes, emoji), runs the pinned mdBook, then checks the HTML and the colour pairs."
+para "The unit tests of the build script, then the build. The build stages only the pages listed in \`site/SUMMARY.md\`, checks the staged sources (links, the Diataxis marker, em dashes, emoji), runs the pinned mdBook, then checks the HTML, the colour pairs and the table CSS. Last, if Chrome or Chromium is found, it loads every page at 390 and 820 px and fails when a table or the page scrolls sideways (CI requires a browser)."
 block
 cd "$REPO" || exit 1
 echo '$ python3 -I -m unittest discover -s scripts -p test_docs_site.py'
 python3 -I -m unittest discover -s scripts -p test_docs_site.py 2>&1 | tail -4
 echo '$ python3 -I scripts/docs_site.py build'
 python3 -I scripts/docs_site.py build 2>&1 | grep -v "^downloading"
+echo "--- the layout check against a copy of the site where code in tables cannot wrap"
+NOWRAP="$SCRATCH/nowrap-site"
+rm -rf "$NOWRAP"
+cp -R target/docs-site "$NOWRAP"
+for css in "$NOWRAP"/theme/knack-*.css; do
+  printf '\n.content table code{white-space:nowrap !important;overflow-wrap:normal !important}\n' >> "$css"
+done
+python3 -I - "$NOWRAP" <<'PY'
+import sys
+sys.path.insert(0, "scripts")
+import docs_site
+
+problems = docs_site.layout_problems(sys.argv[1], docs_site.find_browser())
+print(f"layout: {len(problems)} problem(s)")
+for line in problems[:4]:
+    print("  " + line)
+PY
 echo "--- CNAME in the built site"
 cat target/docs-site/CNAME
 echo "--- built pages"

@@ -39,6 +39,9 @@ jobs:
       - name: Test the build script
         run: python3 -I -m unittest discover -s scripts -p 'test_docs_site.py'
       - name: Build and check the site
+        # The check loads every page in the runner's Chrome at phone and tablet width.
+        env:
+          DOCS_REQUIRE_BROWSER: '1'
         run: python3 -I scripts/docs_site.py build
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

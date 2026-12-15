@@ -6,14 +6,22 @@ Usage:
     python3 -I scripts/docs_site.py stage     stage the pages and check the sources only
     python3 -I scripts/docs_site.py check     check an existing build
 
+The check also loads every page in a headless Chrome or Chromium at phone and tablet
+width and fails when a table or the page scrolls sideways. Set CHROME to a browser
+binary to choose one. Set DOCS_REQUIRE_BROWSER=1 (CI does) to fail when none is found;
+otherwise the browser step is skipped with a note.
+
 Only the Python standard library is used. The site is built with a pinned mdBook
 that is downloaded and checksum-verified on first use (or taken from PATH when
 its version matches). Nothing here touches the ks binary or Cargo.lock.
 """
 
 import hashlib
+import html
 import html.parser
+import http.server
 import io
+import json
 import os
 import platform
 import re
@@ -21,6 +29,8 @@ import shutil
 import subprocess
 import sys
 import tarfile
+import tempfile
+import threading
 import urllib.request
 from pathlib import Path
 
@@ -62,6 +72,10 @@ CONTRAST_PAIRS = [
     ("--blockquote-tip-color", "--quote-bg", 4.5),
     ("--blockquote-important-color", "--quote-bg", 4.5),
     ("--sidebar-non-existant", "--sidebar-bg", 4.5),
+    ("--fg", "--table-header-bg", 4.5),
+    ("--fg", "--table-alternate-bg", 4.5),
+    ("--links", "--table-alternate-bg", 4.5),
+    ("--fg-muted", "--table-alternate-bg", 4.5),
     ("--focus", "--bg", 3.0),
     ("--border", "--bg", 3.0),
 ]
@@ -70,6 +84,138 @@ THEMES = ["light", "coal"]
 
 class DocsError(Exception):
     """A problem that stops the build."""
+
+
+# ---------------------------------------------------------------- layout
+
+LAYOUT_WIDTHS = (390, 820)
+NOT_BOOK_PAGES = {"print.html", "toc.html", "404.html"}
+BROWSER_NAMES = ("google-chrome", "google-chrome-stable", "chromium", "chromium-browser", "chrome")
+MAC_CHROME = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+
+LAYOUT_HARNESS = """<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>layout</title></head><body><script>
+const widths = %(widths)s, pages = %(pages)s, out = [];
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+async function run() {
+  for (const w of widths) {
+    for (const page of pages) {
+      const f = document.createElement('iframe');
+      f.style.cssText = 'position:fixed;left:0;top:0;border:0;visibility:hidden;height:800px;width:' + w + 'px';
+      f.src = '/' + page;
+      document.body.appendChild(f);
+      await new Promise((r) => { f.onload = r; });
+      await sleep(300);
+      const d = f.contentDocument;
+      d.querySelectorAll('#main .table-wrapper').forEach((el, i) => {
+        if (el.scrollWidth > el.clientWidth + 1) out.push({w, page, what: 'table ' + (i + 1), scroll: el.scrollWidth, client: el.clientWidth});
+      });
+      const root = d.documentElement;
+      if (root.scrollWidth > root.clientWidth + 1) out.push({w, page, what: 'page', scroll: root.scrollWidth, client: root.clientWidth});
+      f.remove();
+    }
+  }
+}
+run().then(() => {
+  const pre = document.createElement('pre');
+  pre.id = 'result';
+  pre.textContent = JSON.stringify(out);
+  document.body.appendChild(pre);
+});
+</script></body></html>
+"""
+
+
+def find_browser(env=None):
+    """A Chrome or Chromium binary: $CHROME, then the usual names, then the macOS app."""
+    env = os.environ if env is None else env
+    chosen = env.get("CHROME")
+    if chosen:
+        return chosen if shutil.which(chosen) or Path(chosen).is_file() else None
+    for name in BROWSER_NAMES:
+        found = shutil.which(name)
+        if found:
+            return found
+    return MAC_CHROME if Path(MAC_CHROME).is_file() else None
+
+
+def css_table_problems(css):
+    """Static guard for the table rules, for runs where no browser is available."""
+    problems = []
+    rule = re.search(r"\.content table code\s*\{([^}]*)\}", css)
+    if not rule:
+        return ["knack.css: no rule for `.content table code`, so inline code in table cells cannot wrap"]
+    body = rule.group(1)
+    if not re.search(r"white-space:\s*normal", body):
+        problems.append("knack.css: `.content table code` must set `white-space: normal`")
+    if not re.search(r"overflow-wrap:\s*(anywhere|break-word)", body):
+        problems.append("knack.css: `.content table code` must set `overflow-wrap: break-word` or `anywhere`")
+    phone = re.search(r"@media \(max-width: 600px\)\s*\{(.*)", css, re.S)
+    if not phone or not re.search(r"\.content tr\s*,?[^{]*\{[^}]*", phone.group(1)) or "display: block" not in phone.group(1):
+        problems.append("knack.css: the phone rules must stack table rows with `display: block`")
+    return problems
+
+
+def _run_browser(browser, url, profile):
+    command = [
+        browser,
+        "--headless=new",
+        "--disable-gpu",
+        "--no-sandbox",
+        "--no-first-run",
+        f"--user-data-dir={profile}",
+        "--virtual-time-budget=120000",
+        "--dump-dom",
+        url,
+    ]
+    result = subprocess.run(command, capture_output=True, text=True, timeout=240, check=False)
+    # Chrome can crash while shutting down after it has printed the page (seen on macOS),
+    # so a missing result, not the exit status, is the failure.
+    if not result.stdout.strip():
+        raise DocsError(f"the browser printed nothing (exit {result.returncode}): {result.stderr.strip()[:300]}")
+    return result.stdout
+
+
+def layout_problems(build_dir, browser, widths=LAYOUT_WIDTHS, run_browser=_run_browser):
+    """Load every page at each width in a headless browser and report sideways scrolling."""
+    pages = sorted(p.name for p in Path(build_dir).glob("*.html") if p.name not in NOT_BOOK_PAGES)
+    harness = (LAYOUT_HARNESS % {"widths": json.dumps(list(widths)), "pages": json.dumps(pages)}).encode()
+
+    class Handler(http.server.SimpleHTTPRequestHandler):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, directory=str(build_dir), **kwargs)
+
+        def do_GET(self):
+            if self.path == "/__layout.html":
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Content-Length", str(len(harness)))
+                self.end_headers()
+                self.wfile.write(harness)
+            else:
+                super().do_GET()
+
+        def log_message(self, *args):
+            pass
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        with tempfile.TemporaryDirectory() as profile:
+            dom = run_browser(browser, f"http://127.0.0.1:{server.server_address[1]}/__layout.html", profile)
+    finally:
+        server.shutdown()
+        server.server_close()
+    match = re.search(r'<pre id="result">(.*?)</pre>', dom, re.S)
+    if not match:
+        raise DocsError("the browser layout check produced no result")
+    found = json.loads(html.unescape(match.group(1)))
+    return [
+        f"{item['page']} at {item['w']}px: {item['what']} scrolls sideways "
+        f"({item['scroll']}px of content in {item['client']}px)"
+        for item in found
+    ]
 
 
 # ---------------------------------------------------------------- staging
@@ -456,13 +602,27 @@ def cmd_stage():
     return _report("sources", source_problems(STAGE, DOCS))
 
 
+def _check_layout():
+    browser = find_browser()
+    if browser:
+        return _report("layout", layout_problems(BUILD, browser))
+    if os.environ.get("DOCS_REQUIRE_BROWSER"):
+        print("layout: no Chrome or Chromium found (set CHROME)", file=sys.stderr)
+        return False
+    print("layout: skipped, no Chrome or Chromium found (set CHROME, or DOCS_REQUIRE_BROWSER=1 to require one)")
+    return True
+
+
 def cmd_check():
     ok = True
     css_files = sorted((SITE / "theme" / "css").glob("variables.css"))
     css = "\n".join(p.read_text(encoding="utf-8") for p in css_files)
     ok &= _report("contrast", contrast_problems(css))
+    knack = SITE / "theme" / "knack.css"
+    ok &= _report("table css", css_table_problems(knack.read_text(encoding="utf-8")))
     if BUILD.is_dir():
         ok &= _report("html", html_problems(BUILD, DOMAIN))
+        ok &= _check_layout()
     else:
         print(f"no build at {BUILD}; run build first", file=sys.stderr)
         ok = False

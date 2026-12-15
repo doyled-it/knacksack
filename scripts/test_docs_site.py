@@ -291,6 +291,91 @@ class MdbookDownloadTests(unittest.TestCase):
         self.assertEqual(env, {"PATH": "/bin"})
 
 
+GOOD_TABLE_CSS = """
+.content table code { white-space: normal; overflow-wrap: break-word; }
+@media (max-width: 600px) {
+    .content table, .content tr, .content td { display: block; }
+}
+"""
+
+
+class TableCssTests(unittest.TestCase):
+    def test_the_shipped_stylesheet_passes(self):
+        css = (docs_site.SITE / "theme" / "knack.css").read_text(encoding="utf-8")
+        self.assertEqual(docs_site.css_table_problems(css), [])
+
+    def test_wrapping_code_and_stacked_rows_pass(self):
+        self.assertEqual(docs_site.css_table_problems(GOOD_TABLE_CSS), [])
+
+    def test_code_that_cannot_wrap_is_reported(self):
+        css = GOOD_TABLE_CSS.replace("white-space: normal", "white-space: nowrap")
+        self.assertIn("white-space: normal", "\n".join(docs_site.css_table_problems(css)))
+
+    def test_a_missing_rule_is_reported(self):
+        self.assertIn("cannot wrap", "\n".join(docs_site.css_table_problems("body { color: red; }")))
+
+    def test_missing_phone_stacking_is_reported(self):
+        css = ".content table code { white-space: normal; overflow-wrap: anywhere; }"
+        self.assertIn("stack table rows", "\n".join(docs_site.css_table_problems(css)))
+
+
+class LayoutCheckTests(unittest.TestCase):
+    def build(self, tmp):
+        for name in ("index.html", "wide.html", "print.html", "404.html"):
+            (Path(tmp) / name).write_text("<html></html>", encoding="utf-8")
+
+    def dom(self, items):
+        import html
+        import json
+
+        return f'<html><body><pre id="result">{html.escape(json.dumps(items))}</pre></body></html>'
+
+    def test_sideways_scrolling_is_reported_with_page_width_and_sizes(self):
+        seen = {}
+
+        def browser(binary, url, profile):
+            seen["url"] = url
+            return self.dom([{"w": 390, "page": "wide.html", "what": "table 2", "scroll": 610, "client": 350}])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            self.build(tmp)
+            problems = docs_site.layout_problems(tmp, "chrome", run_browser=browser)
+        self.assertEqual(problems, ["wide.html at 390px: table 2 scrolls sideways (610px of content in 350px)"])
+        self.assertTrue(seen["url"].endswith("/__layout.html"))
+
+    def test_a_clean_run_has_no_problems(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self.build(tmp)
+            problems = docs_site.layout_problems(tmp, "chrome", run_browser=lambda *a: self.dom([]))
+        self.assertEqual(problems, [])
+
+    def test_the_harness_lists_book_pages_and_both_widths_but_not_print_or_404(self):
+        captured = {}
+
+        def browser(binary, url, profile):
+            import urllib.request
+
+            captured["harness"] = urllib.request.urlopen(url).read().decode()
+            return self.dom([])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            self.build(tmp)
+            docs_site.layout_problems(tmp, "chrome", run_browser=browser)
+        harness = captured["harness"]
+        self.assertIn('["index.html", "wide.html"]', harness)
+        self.assertIn("[390, 820]", harness)
+
+    def test_a_browser_that_prints_no_result_is_an_error(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self.build(tmp)
+            with self.assertRaises(docs_site.DocsError):
+                docs_site.layout_problems(tmp, "chrome", run_browser=lambda *a: "<html></html>")
+
+    def test_browser_is_taken_from_the_chrome_variable(self):
+        self.assertEqual(docs_site.find_browser({"CHROME": sys.executable}), sys.executable)
+        self.assertIsNone(docs_site.find_browser({"CHROME": "/no/such/browser"}))
+
+
 class DnsTests(unittest.TestCase):
     def test_dns_record_text_names_the_cname_target(self):
         text = docs_site.dns_record("knacksack.doyled-it.com", "doyled-it")
