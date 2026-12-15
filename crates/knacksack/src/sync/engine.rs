@@ -641,14 +641,15 @@ impl Engine<'_> {
                 }
                 if let Some(accepted) = &accepted {
                     // Trimming hooks can make a plugin eligible for another adapter.
-                    // Every newly eligible executable still needs the same approval.
-                    if report
+                    if let Some((part, agent)) = report
                         .needed
                         .iter()
-                        .any(|part| !accepted.iter().any(|reviewed| part.same_approval(reviewed)))
+                        .find_map(|part| part.unreviewed_agent(accepted).map(|agent| (part, agent)))
                     {
                         return Err(Diagnostic::new("the exclusions exposed an executable part that was not reviewed", ExitCode::Failure)
-                            .help("edit `without` in ks.toml and rerun the command to review the remaining parts"));
+                            .cause(format!("an executable part in {:?} was not reviewed for {agent}", part.package))
+                            .help("edit `without` in ks.toml and rerun the command to review the remaining parts")
+                            .help("the skip changed which agents the package installs for. Run the command again to review those agents"));
                     }
                 } else if !request.dry_run && !request.trust {
                     let direct = manifest::parse(&manifest_bytes)?;

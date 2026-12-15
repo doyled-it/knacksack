@@ -1412,6 +1412,16 @@ fn add_prompts_once_and_publishes_selected_exclusions_before_applying() {
     assert_eq!(unattended.0.get(), 0);
     assert_eq!(report.lock.packages[0].without, ["mcp:first", "mcp:last"]);
     assert_eq!(report.lock.packages[0].approvals.len(), 2);
+
+    fs::write(&session.paths.manifest, &initial).unwrap();
+    fs::write(&session.paths.lock, &old_lock).unwrap();
+    fs::remove_file(session.stamp_path()).unwrap();
+    let select = skip();
+    let report = run(&select, false).unwrap();
+    assert!(report.blocked.is_none() && report.failed.is_empty());
+    assert_eq!(select.0.get(), 1);
+    assert_eq!(report.lock.packages[0].without, package.without);
+    assert_eq!(report.lock.packages[0].approvals, package.approvals);
 }
 
 #[test]

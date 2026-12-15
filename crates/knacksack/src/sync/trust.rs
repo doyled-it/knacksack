@@ -144,8 +144,18 @@ struct SkipScope {
 }
 
 impl Needed {
-    pub(super) fn same_approval(&self, other: &Self) -> bool {
-        self.package == other.package && self.approval == other.approval
+    pub(super) fn unreviewed_agent(&self, reviewed: &[Self]) -> Option<&'static str> {
+        self.agents
+            .iter()
+            .copied()
+            .find(|agent| {
+                !reviewed.iter().any(|part| {
+                    part.package == self.package
+                        && part.approval == self.approval
+                        && part.agents.contains(agent)
+                })
+            })
+            .map(agent_label)
     }
 
     pub(crate) fn key(&self) -> PartKey {
@@ -297,13 +307,7 @@ fn write_header<'a>(
     part: &Needed,
     agents: impl Iterator<Item = &'a str>,
 ) -> io::Result<()> {
-    let names: BTreeSet<_> = agents
-        .map(|name| match name {
-            "claude" => "Claude Code",
-            "codex" => "Codex",
-            other => other,
-        })
-        .collect();
+    let names: BTreeSet<_> = agents.map(agent_label).collect();
     let version = part
         .version
         .as_deref()
@@ -314,6 +318,14 @@ fn write_header<'a>(
         review_field(&part.package),
         names.into_iter().collect::<Vec<_>>().join(" and ")
     )
+}
+
+fn agent_label(name: &str) -> &str {
+    match name {
+        "claude" => Agent::Claude.display_name(),
+        "codex" => Agent::Codex.display_name(),
+        other => other,
+    }
 }
 
 fn write_part(
