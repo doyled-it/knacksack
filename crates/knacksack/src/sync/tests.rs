@@ -801,6 +801,11 @@ fn existing_claude_approval_does_not_confirm_codex_or_a_changed_store_tree() {
     );
     let (want, first_codex) = check(Agent::Codex, &original, &local, &evidence);
     assert_eq!(first_codex[0].case, Case::Codex);
+    assert!(
+        first_codex[0]
+            .description()
+            .contains("this hook has not been confirmed for Codex on this machine")
+    );
     evidence.accept(&first_codex).unwrap();
     let approved = ApprovedTrust::new(
         &scope,
@@ -835,4 +840,9 @@ fn existing_claude_approval_does_not_confirm_codex_or_a_changed_store_tree() {
     assert!(!path.exists());
     let (_, needed) = check(Agent::Codex, &changed, &local, &evidence);
     assert_eq!(needed[0].case, Case::Codex);
+    assert!(
+        needed[0]
+            .description()
+            .contains("content changed since you confirmed it")
+    );
 }

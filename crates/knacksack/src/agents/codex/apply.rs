@@ -305,12 +305,23 @@ pub(super) fn apply(
         }
     }
     let mut kept_keys = retained_trust(&owner, &packages);
+    let previous_keys = kept_keys.clone();
     // An absent trust setting is a revocation. Stop tracking the missing keys.
     kept_keys.retain(|key| {
         owner.external.iter().filter(|entry| matches!(entry.path.as_slice(),
             [hooks, state, entry_key, _] if hooks == "hooks" && state == "state" && entry_key == key))
             .filter(|entry| user.matches(entry)).count() == 2
     });
+    let mut revoked = owner.revoked.clone();
+    for record in &owner.trusted {
+        let mut revoked_record = record.clone();
+        revoked_record
+            .keys
+            .retain(|key| previous_keys.contains(key) && !kept_keys.contains(key));
+        if !revoked_record.keys.is_empty() {
+            revoked.push(revoked_record);
+        }
+    }
     external.extend(ownership.iter().filter(|entry| matches!(entry.path.as_slice(),
         [hooks, _, key, _] if hooks == "hooks" && kept_keys.contains(key) && owner.external.contains(entry))).cloned());
     let mut recovery = ownership.clone();
@@ -569,10 +580,32 @@ pub(super) fn apply(
                 .any(|failure| failure.package.fingerprint == package.fingerprint)
         })
         .collect();
+    next.revoked = retain_hook_records(revoked, &next.packages);
+    next.user_trusted = retain_hook_records(owner.user_trusted, &next.packages);
     next.failures = failures;
     next.write(&marker)?;
     collect_generations(&state, owner.generation, generation, false)?;
     Ok(applied)
+}
+
+fn retain_hook_records(
+    mut records: Vec<crate::agents::marker::TrustedRecord>,
+    packages: &[OwnedPackage],
+) -> Vec<crate::agents::marker::TrustedRecord> {
+    records.retain_mut(|record| {
+        let Some(package) = packages.iter().find(|package| {
+            package.plugin_key == record.plugin_key
+                && package.store_checksum == record.store_checksum
+        }) else {
+            return false;
+        };
+        record.keys.retain(|key| {
+            key.strip_prefix(&format!("{}:", package.plugin_key))
+                .is_some_and(|id| package.codex_hook_ids.iter().any(|known| known == id))
+        });
+        !record.keys.is_empty()
+    });
+    records
 }
 
 fn stage(

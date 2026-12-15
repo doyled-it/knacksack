@@ -650,6 +650,12 @@ fn sync_resumes_failed_and_interrupted_grants_without_retrusting_a_revocation() 
             Answer::Accepted
         }
     }
+    struct Decline;
+    impl Prompter for Decline {
+        fn confirm(&self, _: &[Needed]) -> Answer {
+            Answer::Declined
+        }
+    }
     let case = TrustCase::new("true", false);
     let session = Session::new(
         ScopePaths {
@@ -684,15 +690,22 @@ fn sync_resumes_failed_and_interrupted_grants_without_retrusting_a_revocation() 
         stamp: &session.stamp_path(),
         fetch: &FetchOptions::default(),
     };
-    let run = || {
+    let excluded = Cell::new(false);
+    let run_with = |dry_run, prompter: &dyn Prompter| {
         engine
             .sync(
                 &Request {
                     locked: true,
-                    prompter: Some(&prompt),
+                    dry_run,
+                    prompter: Some(prompter),
                     ..Request::default()
                 },
                 || {
+                    if excluded.get() {
+                        let mut lock = Lock::parse(&lock).unwrap();
+                        lock.packages[0].without.push("hooks".into());
+                        return Ok(("[dependencies]\ndemo={path='demo',agents=['codex'],without=['hooks']}\n".into(), Some(lock.write().unwrap())));
+                    }
                     Ok((
                         "[dependencies]\ndemo={path='demo',agents=['codex']}\n".into(),
                         Some(lock.clone()),
@@ -702,6 +715,7 @@ fn sync_resumes_failed_and_interrupted_grants_without_retrusting_a_revocation() 
             )
             .unwrap()
     };
+    let run = || run_with(false, &prompt);
     let queue_cli = || {
         case.runner.push(
             "codex",
@@ -718,6 +732,16 @@ fn sync_resumes_failed_and_interrupted_grants_without_retrusting_a_revocation() 
             Err(RunError::Io("fixture omits verification".into())),
         );
     };
+    let pending = session
+        .stamp_path()
+        .with_file_name("pending-hook-grants.json");
+    queue_cli();
+    assert_eq!(run_with(true, &Decline).needed.len(), 1);
+    assert!(!pending.exists());
+    queue_cli();
+    assert!(run_with(false, &Decline).blocked.is_some());
+    assert!(!pending.exists());
+
     queue_cli();
     case.queue(case.hook.clone());
     let mut invalid = case.hook.clone();
@@ -737,9 +761,6 @@ fn sync_resumes_failed_and_interrupted_grants_without_retrusting_a_revocation() 
             .unwrap(),
         Current::Yes
     );
-    let pending = session
-        .stamp_path()
-        .with_file_name("pending-hook-grants.json");
     let evidence = fs::read(&pending).unwrap();
 
     queue_cli();
@@ -786,6 +807,28 @@ fn sync_resumes_failed_and_interrupted_grants_without_retrusting_a_revocation() 
     );
     assert!(!pending.exists());
 
+    // The user can finish trusting the hook in Codex rather than letting sync grant it.
+    let managed = CodexAdapter.owned(&case.env, &case.scope).unwrap().unwrap();
+    let mut unmanaged = managed.clone();
+    unmanaged.trusted.clear();
+    unmanaged
+        .external
+        .retain(|entry| entry.path.first().is_none_or(|key| key != "hooks"));
+    unmanaged.write(&marker).unwrap();
+    fs::write(&pending, &evidence).unwrap();
+    queue_cli();
+    let mut trusted = case.hook.clone();
+    trusted["trustStatus"] = "trusted".into();
+    case.queue(trusted);
+    let manual = run();
+    assert!(!manual.hook_trust_updated);
+    assert!(manual.failed.is_empty(), "{:?}", manual.failed);
+    assert!(!pending.exists());
+    let calls = case.runner.calls().len();
+    assert!(run().audited);
+    assert_eq!(case.runner.calls().len(), calls);
+    managed.write(&marker).unwrap();
+
     fs::remove_file(session.stamp_path()).unwrap();
     queue_cli();
     let original_settings = fs::read(&case.config).unwrap();
@@ -826,6 +869,25 @@ fn sync_resumes_failed_and_interrupted_grants_without_retrusting_a_revocation() 
             .iter()
             .any(|warning| warning.headline.contains("no pending approval"))
     );
+    let calls = case.runner.calls().len();
+    assert!(run().audited);
+    assert_eq!(case.runner.calls().len(), calls);
+
+    // A later exclusion invalidates old evidence even when the source checksum is unchanged.
+    fs::write(&pending, &evidence).unwrap();
+    excluded.set(true);
+    queue_cli();
+    let excluded_hook = run();
+    assert!(
+        excluded_hook.failed.is_empty(),
+        "{:?}",
+        excluded_hook.failed
+    );
+    assert!(!pending.exists());
+    assert!(excluded_hook.needed.is_empty());
+    let calls = case.runner.calls().len();
+    assert!(run().audited);
+    assert_eq!(case.runner.calls().len(), calls);
 }
 
 #[test]

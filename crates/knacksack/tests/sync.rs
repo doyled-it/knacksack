@@ -162,17 +162,17 @@ fn executable_package_requires_approval_and_trust_records_it_in_locked_order() {
     fs::create_dir_all(root.join("plugin/hooks")).unwrap();
     fs::write(
         root.join("plugin/hooks/hooks.json"),
-        br#"{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"echo fixture"}]}]}}"#,
+        br#"{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"echo fixture"},{"type":"prompt","prompt":"fixture"}]}]}}"#,
     )
     .unwrap();
     fs::write(
         root.join("plugin/.mcp.json"),
-        br#"{"servers":{"command":"fixture-server"}}"#,
+        br#"{"servers":{"command":"fixture-server","args":["-y","two words"],"env":{"TOKEN":"never-print-this-secret"}}}"#,
     )
     .unwrap();
     fs::write(
         root.join("ks.toml"),
-        "[dependencies]\ndemo={path='plugin',agents=['claude']}\n",
+        "[dependencies]\ndemo={path='plugin'}\n",
     )
     .unwrap();
     command(root).arg("lock").assert().success();
@@ -181,16 +181,32 @@ fn executable_package_requires_approval_and_trust_records_it_in_locked_order() {
         .args(["sync", "--dry-run", "--agent", "claude"])
         .assert()
         .success()
-        .stdout(contains("echo fixture").and(contains("fixture-server")));
+        .stdout(
+            contains("echo fixture")
+                .and(contains("fixture-server -y \"two words\""))
+                .and(contains("env keys: TOKEN"))
+                .and(contains("hook type not a command: prompt"))
+                .and(contains("never-print-this-secret").not()),
+        );
     assert_eq!(fs::read(root.join("ks.lock")).unwrap(), before);
     assert!(!root.join("state/trust").exists());
+    let preview = command(root)
+        .args(["sync", "--dry-run", "--json"])
+        .assert()
+        .success();
+    let json: serde_json::Value = serde_json::from_slice(&preview.get_output().stdout).unwrap();
+    assert_eq!(json["needed"].as_array().unwrap().len(), 3);
+    assert_eq!(
+        json["needed"][0]["agents"],
+        serde_json::json!(["claude", "codex"])
+    );
     let result = command(root)
         .args(["sync", "--agent", "claude", "--json"])
         .assert()
         .code(1)
         .stderr(contains("or pass `--trust`"));
     let output: serde_json::Value = serde_json::from_slice(&result.get_output().stdout).unwrap();
-    assert_eq!(output["needed"].as_array().unwrap().len(), 2);
+    assert_eq!(output["needed"].as_array().unwrap().len(), 3);
     assert_eq!(output["needed"][0]["case"], "new");
     assert_eq!(fs::read(root.join("ks.lock")).unwrap(), before);
     assert!(!root.join("state/trust/local-approvals.json").exists());
@@ -207,12 +223,84 @@ fn executable_package_requires_approval_and_trust_records_it_in_locked_order() {
     assert!(root.join("state/trust/local-approvals.json").is_file());
     let lock =
         knacksack::lock::Lock::parse(&fs::read_to_string(root.join("ks.lock")).unwrap()).unwrap();
-    assert_eq!(lock.packages[0].approvals.len(), 2);
+    assert_eq!(lock.packages[0].approvals.len(), 3);
     let calls = fs::read(root.join("home/calls")).unwrap();
     command(root)
         .args(["sync", "--locked", "--agent", "claude"])
         .assert()
         .success();
+    assert_eq!(fs::read(root.join("home/calls")).unwrap(), calls);
+}
+
+#[cfg(unix)]
+#[test]
+fn noninteractive_trust_grants_a_codex_hook_through_the_cli() {
+    use std::os::unix::fs::PermissionsExt;
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    scripted_agents(&root);
+    fs::create_dir_all(root.join("config/plugin/hooks")).unwrap();
+    fs::write(
+        root.join("config/ks.toml"),
+        "[dependencies]\ndemo={path='plugin',agents=['codex']}\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("config/plugin/hooks/hooks.json"),
+        br#"{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"echo fixture"}]}]}}"#,
+    )
+    .unwrap();
+    let script = r#"#!/bin/sh
+set -eu
+printf '%s\n' "$*" >> "$HOME/calls"
+config="$HOME/.codex/config.toml"
+cache="$HOME/.codex/plugins/cache/ks-global/demo/1.0.0"
+case "$*" in
+  --version) printf 'codex-cli 0.170.0\n' ;;
+  "plugin marketplace add "*)
+    printf '%s\n' "$4" > "$HOME/market"
+    printf '\n[marketplaces.ks-global]\nsource = "%s"\nsource_type = "local"\n' "$4" >> "$config"
+    ;;
+  "plugin add demo@ks-global --json")
+    IFS= read -r market < "$HOME/market"
+    /bin/mkdir -p "$cache"
+    /bin/cp -R "$market/plugins/demo/." "$cache/"
+    printf '\n[plugins."demo@ks-global"]\nenabled = true\n' >> "$config"
+    ;;
+  "plugin list --json")
+    printf '{"installed":[{"pluginId":"demo@ks-global","name":"demo","marketplaceName":"ks-global","enabled":true}]}\n'
+    ;;
+  "app-server --stdio")
+    IFS= read -r init
+    IFS= read -r initialized
+    IFS= read -r request
+    status=untrusted
+    if /usr/bin/grep -q trusted_content_hash "$config"; then status=trusted; fi
+    printf '{"id":2,"result":{"data":[{"hooks":[{"key":"demo@ks-global:hooks/hooks.json:session_start:0:0","pluginId":"demo@ks-global","source":"plugin","sourcePath":"%s/hooks/hooks.json","handlerType":"command","command":"echo fixture","trustStatus":"%s","currentHash":"sha256:%064d/sha256:%064d"}]}]}}\n' "$cache" "$status" 1 2
+    ;;
+  *) exit 2 ;;
+esac
+"#;
+    let codex = root.join("bin/codex");
+    fs::write(&codex, script).unwrap();
+    fs::set_permissions(&codex, fs::Permissions::from_mode(0o755)).unwrap();
+    command(&root)
+        .args(["sync", "-g", "--trust"])
+        .assert()
+        .success();
+    let config = fs::read_to_string(root.join("home/.codex/config.toml")).unwrap();
+    assert_eq!(config.matches("trusted_content_hash").count(), 1);
+    assert!(
+        !root
+            .join("state/commands/global/pending-hook-grants.json")
+            .exists()
+    );
+    let calls = fs::read(root.join("home/calls")).unwrap();
+    command(&root)
+        .args(["sync", "-g"])
+        .assert()
+        .success()
+        .stderr(contains("Audited 1 package"));
     assert_eq!(fs::read(root.join("home/calls")).unwrap(), calls);
 }
 
@@ -270,8 +358,13 @@ fn real_adapters_use_fake_clis_on_install_and_stay_offline_after_cache_clean() {
         .args(["sync", "--agent", "claude", "--dry-run"])
         .assert()
         .success()
-        .stdout(contains("claude (project)"))
-        .stderr(contains("approvals were not checked"));
+        .stdout(contains("claude (project)"));
+    let preview = command(root)
+        .args(["sync", "--agent", "claude", "--dry-run", "--json"])
+        .assert()
+        .success();
+    let json: serde_json::Value = serde_json::from_slice(&preview.get_output().stdout).unwrap();
+    assert_eq!(json["needed"], serde_json::json!([]));
     assert!(!root.join("ks.lock").exists());
     assert!(!root.join("state").exists());
     assert!(!root.join("cache").exists());

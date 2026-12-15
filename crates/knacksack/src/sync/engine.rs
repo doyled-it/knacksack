@@ -158,9 +158,6 @@ impl Engine<'_> {
         }
 
         let mut notes = Vec::new();
-        if request.dry_run {
-            notes.push("approvals were not checked in this dry run".into());
-        }
         let scratch = if request.dry_run {
             Some(
                 tempfile::TempDir::with_prefix("ks-sync-")
@@ -252,8 +249,8 @@ impl Engine<'_> {
         let mut planned = Vec::new();
         let mut local = crate::agents::local_trust::LocalTrust::open(&self.env.state_dir)
             .map_err(adapter_error)?;
-        let mut evidence = Evidence::read(&self.session.grant_evidence_path(), &self.session.scope)
-            .map_err(adapter_error)?;
+        let mut evidence =
+            Evidence::read(&self.session.grant_evidence_path(), &self.session.scope)?;
         let codex_skipped: Vec<_> = prepared
             .iter()
             .filter(|p| crate::agents::codex::has_multiple_hook_files(&p.parts))

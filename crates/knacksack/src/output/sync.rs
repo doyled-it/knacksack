@@ -1,6 +1,6 @@
 //! Shared rendering for sync and offline package queries.
 
-use std::io::{self, IsTerminal, Write};
+use std::io::{self, BufRead, IsTerminal, Read, Write};
 
 use anstream::AutoStream;
 use serde_json::{Map, Value, json};
@@ -29,32 +29,46 @@ impl Prompter for TerminalPrompter<'_> {
         if self.globals.json || !io::stdin().is_terminal() || !io::stderr().is_terminal() {
             return Answer::Unavailable;
         }
-        let mut stderr = io::stderr().lock();
-        for (index, part) in needed.iter().enumerate() {
-            if writeln!(
-                stderr,
-                "{}. {}",
-                index + 1,
-                sanitize::text(&part.description())
-            )
-            .is_err()
-            {
-                return Answer::Declined;
-            }
-        }
-        if write!(stderr, "Install these? [y/N] ")
-            .and_then(|()| stderr.flush())
-            .is_err()
-        {
+        confirm_from(&mut io::stdin().lock(), &mut io::stderr().lock(), needed)
+    }
+}
+
+fn confirm_from(input: &mut impl BufRead, output: &mut impl Write, needed: &[Needed]) -> Answer {
+    for (index, part) in needed.iter().enumerate() {
+        if writeln!(output, "{}. {}", index + 1, part.description()).is_err() {
             return Answer::Declined;
         }
-        let mut answer = String::new();
-        if io::stdin().read_line(&mut answer).is_ok() && answer.trim() == "y" {
-            Answer::Accepted
-        } else {
-            Answer::Declined
-        }
     }
+    if write!(output, "Install these? [y/N] ")
+        .and_then(|()| output.flush())
+        .is_err()
+    {
+        return Answer::Declined;
+    }
+    let mut answer = String::new();
+    let limit = 64;
+    if input
+        .take(limit + 1)
+        .read_line(&mut answer)
+        .is_ok_and(|size| size <= limit as usize)
+        && answer.trim() == "y"
+    {
+        Answer::Accepted
+    } else {
+        Answer::Declined
+    }
+}
+
+pub(crate) fn review_field(raw: &str) -> String {
+    let clean = sanitize::entry(raw);
+    let Some((end, _)) = clean.char_indices().nth(256) else {
+        return clean;
+    };
+    format!(
+        "{} ({} more characters)",
+        &clean[..end],
+        clean[end..].chars().count()
+    )
 }
 
 /// Render a success document for a data command.
@@ -123,4 +137,32 @@ pub fn packages(lock: &Lock) -> Vec<Value> {
     let mut packages: Vec<_> = lock.packages.iter().collect();
     packages.sort_by_key(|package| (&package.name, &package.source));
     packages.into_iter().map(package).collect()
+}
+
+#[cfg(test)]
+mod prompt_tests {
+    use super::*;
+
+    #[test]
+    fn prompt_accepts_only_a_bounded_yes_from_its_reader() {
+        for (raw, accepted) in [("y\n", true), ("N\n", false), ("\n", false), ("", false)] {
+            let mut out = Vec::new();
+            let answer = confirm_from(&mut raw.as_bytes(), &mut out, &[]);
+            assert_eq!(matches!(answer, Answer::Accepted), accepted);
+            assert_eq!(out, b"Install these? [y/N] ");
+        }
+        let long = format!("{}y\n", " ".repeat(1_000_000));
+        assert!(matches!(
+            confirm_from(&mut long.as_bytes(), &mut Vec::new(), &[]),
+            Answer::Declined
+        ));
+    }
+
+    #[test]
+    fn review_fields_strip_invisible_separators_and_bound_large_commands() {
+        assert_eq!(review_field("raw\u{a0}name\u{2800}"), "rawname");
+        let display = review_field(&"x".repeat(1_000_000));
+        assert!(display.ends_with("(999744 more characters)"));
+        assert!(display.len() < 300);
+    }
 }

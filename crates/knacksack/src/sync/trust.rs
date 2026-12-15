@@ -11,11 +11,11 @@ use crate::{
     ExitCode,
     agents::{
         Adapter, AdapterError, Agent, AgentEnv, ApprovedTrust, Desired, ScopeId, build,
-        codex::has_unverified_expansion, local_trust::LocalTrust, state::atomic_write,
+        codex::supports_hook_command, local_trust::LocalTrust, state::atomic_write,
     },
     checksum::Checksum,
-    lock::{Approval, ApprovalKind, Lock},
-    output::diagnostic::Diagnostic,
+    lock::{Approval, Lock},
+    output::{diagnostic::Diagnostic, sync::review_field},
 };
 
 use super::{desired, engine::Report};
@@ -38,7 +38,7 @@ impl Case {
         match self {
             Self::New => "new",
             Self::Local => "the lock approves this; confirm it on this machine",
-            Self::Codex => "content changed since you confirmed it",
+            Self::Codex => "this hook has not been confirmed for Codex on this machine",
         }
     }
 }
@@ -48,13 +48,14 @@ impl Case {
 pub struct Needed {
     pub(crate) package: String,
     version: Option<String>,
-    agent: &'static str,
+    agents: Vec<&'static str>,
     kind: &'static str,
     id: String,
     event: Option<String>,
     command: String,
     powers_declared: bool,
     pub(crate) case: Case,
+    earlier_checksum_confirmed: bool,
     #[serde(skip)]
     approval: Approval,
     #[serde(skip)]
@@ -64,11 +65,11 @@ pub struct Needed {
 impl Needed {
     /// Render one prompt line with the exact command or URL.
     pub fn description(&self) -> String {
-        let version = self.version.as_deref().unwrap_or("untagged");
+        let version = review_field(self.version.as_deref().unwrap_or("untagged"));
         let event = self
             .event
             .as_ref()
-            .map_or_else(String::new, |event| format!(" ({event})"));
+            .map_or_else(String::new, |event| format!(" ({})", review_field(event)));
         let powers = if self.powers_declared {
             "powers declared"
         } else {
@@ -76,14 +77,18 @@ impl Needed {
         };
         format!(
             "{} {} [{}] {} {}{}: {} ({}, {})",
-            self.package,
+            review_field(&self.package),
             version,
-            self.agent,
+            self.agents.join(", "),
             self.kind,
-            self.id,
+            review_field(&self.id),
             event,
-            self.command,
-            self.case.description(),
+            review_field(&self.command),
+            if self.earlier_checksum_confirmed {
+                "content changed since you confirmed it"
+            } else {
+                self.case.description()
+            },
             powers,
         )
     }
@@ -140,10 +145,7 @@ pub(super) fn prepare(
             let command = source.map_or("command or URL not declared", |source| {
                 source.command.as_str()
             });
-            let grant = if agent == Agent::Codex
-                && approval.kind == ApprovalKind::Hook
-                && !has_unverified_expansion(command)
-            {
+            let grant = if agent == Agent::Codex && source.is_some_and(supports_hook_command) {
                 Some(GrantEvidence {
                     scope: scope.key().into(),
                     plugin: scope.plugin_key(&package.name)?,
@@ -172,19 +174,43 @@ pub(super) fn prepare(
                 None
             };
             if let Some(case) = case {
-                needed.push(Needed {
+                let earlier_checksum_confirmed = case == Case::Codex
+                    && local.confirmed_earlier_hook(
+                        &package.name,
+                        &package.source,
+                        &approval,
+                        &package.checksum,
+                    );
+                let command = match source.and_then(|source| source.handler.as_deref()) {
+                    Some(handler) if handler != "command" => {
+                        format!("hook type not a command: {handler}")
+                    }
+                    _ => command.into(),
+                };
+                let entry = Needed {
                     package: package.name.clone(),
                     version: package.version.as_ref().map(ToString::to_string),
-                    agent: agent.as_str(),
+                    agents: vec![agent.as_str()],
                     kind: approval.kind.as_str(),
                     id: approval.id.clone(),
                     event: source.and_then(|source| source.event.clone()),
-                    command: command.into(),
+                    command,
                     powers_declared,
                     case,
+                    earlier_checksum_confirmed,
                     approval: approval.clone(),
                     grant,
-                });
+                };
+                if let Some(previous) = needed.iter_mut().find(|previous| {
+                    previous.package == entry.package && previous.approval == entry.approval
+                }) {
+                    previous.agents.extend(entry.agents);
+                    if entry.grant.is_some() {
+                        previous.grant = entry.grant;
+                    }
+                } else {
+                    needed.push(entry);
+                }
             }
             package.approvals.push(approval);
         }
@@ -236,19 +262,24 @@ struct GrantEvidence {
 pub(super) struct Evidence {
     path: PathBuf,
     entries: Vec<GrantEvidence>,
+    foreign: bool,
 }
 
 impl Evidence {
-    pub(super) fn read(path: &Path, scope: &ScopeId) -> Result<Self, AdapterError> {
+    pub(super) fn read(path: &Path, scope: &ScopeId) -> Result<Self, Diagnostic> {
         let entries: Vec<GrantEvidence> = match fs::read(path) {
-            Ok(bytes) => {
-                serde_json::from_slice(&bytes).map_err(|error| AdapterError::io(path, error))?
-            }
+            Ok(bytes) => serde_json::from_slice(&bytes).map_err(|error| {
+                Diagnostic::new("cannot read pending Codex grants", ExitCode::Failure)
+                    .cause(error.to_string())
+                    .help(format!("delete `{}`", path.display()))
+            })?,
             Err(error) if error.kind() == io::ErrorKind::NotFound => Vec::new(),
-            Err(error) => return Err(AdapterError::io(path, error)),
+            Err(error) => return Err(AdapterError::io(path, error).into()),
         };
+        let foreign = entries.iter().any(|entry| entry.scope != scope.key());
         Ok(Self {
             path: path.into(),
+            foreign,
             entries: entries
                 .into_iter()
                 .filter(|entry| entry.scope == scope.key())
@@ -275,11 +306,15 @@ impl Evidence {
         let count = self.entries.len();
         self.entries.retain(|entry| {
             let key = format!("{}:{}", entry.plugin, entry.hook);
-            !owner.trusted.iter().any(|record| {
-                record.plugin_key == entry.plugin
-                    && record.store_checksum == entry.checksum
-                    && record.keys.contains(&key)
-            })
+            !owner
+                .trusted
+                .iter()
+                .chain(&owner.user_trusted)
+                .any(|record| {
+                    record.plugin_key == entry.plugin
+                        && record.store_checksum == entry.checksum
+                        && record.keys.contains(&key)
+                })
         });
         if self.entries.len() != count {
             self.write()?;
@@ -297,7 +332,8 @@ impl Evidence {
                         .is_ok_and(|plugin| plugin == entry.plugin)
             })
         });
-        if self.entries.len() != count {
+        if self.entries.len() != count || self.foreign {
+            self.foreign = false;
             self.write()?;
         }
         Ok(())
@@ -328,6 +364,26 @@ impl Evidence {
         let Some(hooks) = adapter.hook_trust() else {
             return Ok(false);
         };
+        let count = self.entries.len();
+        let owned = adapter.owned(env, scope)?;
+        self.entries.retain(|entry| {
+            wanted.packages.iter().any(|package| {
+                package.checksum == entry.checksum
+                    && scope
+                        .plugin_key(&package.name)
+                        .is_ok_and(|key| key == entry.plugin)
+                    && package.parts.hooks.iter().any(|hook| hook.id == entry.hook)
+            }) && owned.as_ref().is_none_or(|owner| {
+                owner
+                    .packages
+                    .iter()
+                    .find(|p| p.plugin_key == entry.plugin && p.store_checksum == entry.checksum)
+                    .is_none_or(|package| package.codex_hook_ids.contains(&entry.hook))
+            })
+        });
+        if self.entries.len() != count {
+            self.write()?;
+        }
         if !wanted
             .packages
             .iter()
@@ -335,11 +391,31 @@ impl Evidence {
         {
             return Ok(false);
         }
-        if let Some(owner) = adapter.owned(env, scope)? {
+        if let Some(owner) = &owned {
+            self.clear_committed(owner)?;
+        }
+        let observed = hooks.observe(env, scope)?;
+        let user_trusted: Vec<_> = observed
+            .trusted
+            .into_iter()
+            .filter(|record| {
+                self.entries.iter().any(|entry| {
+                    record.plugin_key == entry.plugin
+                        && record.store_checksum == entry.checksum
+                        && record
+                            .keys
+                            .contains(&format!("{}:{}", entry.plugin, entry.hook))
+                })
+            })
+            .collect();
+        hooks.remember_user_trust(env, scope, &user_trusted)?;
+        if !user_trusted.is_empty()
+            && let Some(owner) = adapter.owned(env, scope)?
+        {
             self.clear_committed(&owner)?;
         }
         let mut changed = false;
-        for item in hooks.pending(env, scope)? {
+        for item in observed.pending {
             let entry = GrantEvidence {
                 scope: scope.key().into(),
                 plugin: item.plugin_key.clone(),
@@ -393,5 +469,39 @@ pub(super) fn blocked(case: Answer) -> Diagnostic {
                 .help("run `ks sync` in a terminal, or pass `--trust`")
         }
         Answer::Accepted => unreachable!("accepted prompts do not block"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_copied_grant_file_never_authorizes_the_same_package_in_another_project() {
+        let dir = tempfile::tempdir().unwrap();
+        let first = ScopeId::project(dir.path()).unwrap();
+        let project = dir.path().join("second");
+        fs::create_dir(&project).unwrap();
+        let second = ScopeId::project(&project).unwrap();
+        let path = project.join("pending-hook-grants.json");
+        let entry = GrantEvidence {
+            scope: first.key().into(),
+            plugin: first.plugin_key("demo").unwrap(),
+            hook: "hooks/hooks.json:session_start:0:0".into(),
+            checksum: format!("sha256:{}", "1".repeat(64)).parse().unwrap(),
+        };
+        fs::write(
+            &path,
+            serde_json::to_vec(std::slice::from_ref(&entry)).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(Evidence::read(&path, &first).unwrap().entries, [entry]);
+        let mut evidence = Evidence::read(&path, &second).unwrap();
+        assert!(evidence.entries.is_empty());
+        evidence.prune(&second, &Lock::new(Vec::new())).unwrap();
+        assert!(!path.exists());
+        fs::write(&path, "{").unwrap();
+        let error = Evidence::read(&path, &second).err().unwrap();
+        assert_eq!(error.help, [format!("delete `{}`", path.display())]);
     }
 }

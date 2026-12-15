@@ -41,7 +41,15 @@ pub(crate) fn has_multiple_hook_files(parts: &super::Parts) -> bool {
     })
 }
 
-pub(crate) use trust::has_unverified_expansion;
+pub(crate) fn supports_hook_command(source: &super::parts::ExecutableCommand) -> bool {
+    source.part.kind == knacksack_index::ApprovalKind::Hook
+        && source
+            .handler
+            .as_deref()
+            .is_none_or(|handler| handler == "command")
+        && !source.command.is_empty()
+        && !trust::has_unverified_expansion(&source.command)
+}
 
 impl CodexAdapter {
     fn installation_current(
@@ -103,11 +111,16 @@ impl Adapter for CodexAdapter {
         if owner.packages.iter().any(|package| {
             package.codex_hook_ids.iter().any(|id| {
                 let key = format!("{}:{id}", package.plugin_key);
-                !owner.trusted.iter().any(|record| {
-                    record.plugin_key == package.plugin_key
-                        && record.store_checksum == package.store_checksum
-                        && record.keys.contains(&key)
-                })
+                !owner
+                    .trusted
+                    .iter()
+                    .chain(&owner.revoked)
+                    .chain(&owner.user_trusted)
+                    .any(|record| {
+                        record.plugin_key == package.plugin_key
+                            && record.store_checksum == package.store_checksum
+                            && record.keys.contains(&key)
+                    })
             })
         }) {
             return Ok(Current::No(

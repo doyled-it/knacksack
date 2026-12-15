@@ -79,6 +79,7 @@ pub fn hook_commands(dir: &Path) -> Result<Vec<(PartId, String)>, PartsError> {
 pub(crate) struct ExecutableCommand {
     pub(crate) part: PartId,
     pub(crate) event: Option<String>,
+    pub(crate) handler: Option<String>,
     pub(crate) command: String,
 }
 
@@ -130,6 +131,7 @@ impl<'a> View<'a> {
                 .map(|(part, descriptions)| ExecutableCommand {
                     part,
                     event: None,
+                    handler: None,
                     command: descriptions.into_iter().collect::<Vec<_>>().join(" / "),
                 }),
         );
@@ -165,6 +167,7 @@ impl<'a> View<'a> {
 }
 
 type HookKey = (String, String, usize, usize);
+type HookSource = (String, String, Option<String>);
 
 fn collect_hooks(
     view: &View<'_>,
@@ -211,12 +214,13 @@ fn collect_hooks(
     Ok(result
         .into_iter()
         .map(
-            |((file, event, group, hook), (original_event, command))| ExecutableCommand {
+            |((file, event, group, hook), (original_event, command, handler))| ExecutableCommand {
                 part: PartId {
                     kind: ApprovalKind::Hook,
                     id: format!("{file}:{event}:{group}:{hook}"),
                 },
                 event: Some(original_event),
+                handler,
                 command,
             },
         )
@@ -227,7 +231,7 @@ fn add_hooks(
     dir: &Path,
     file: &str,
     events: &JsonObject,
-    result: &mut BTreeMap<HookKey, (String, String)>,
+    result: &mut BTreeMap<HookKey, HookSource>,
 ) -> Result<(), PartsError> {
     let disk = dir.join(file);
     for (event, groups) in events {
@@ -261,8 +265,9 @@ fn add_hooks(
                     .get("command")
                     .and_then(Value::as_str)
                     .unwrap_or_default();
-                if let Some((_, previous)) = result.get(&key) {
-                    if previous == command {
+                let handler = hook.get("type").and_then(Value::as_str).map(str::to_owned);
+                if let Some((_, previous, old_handler)) = result.get(&key) {
+                    if previous == command && old_handler == &handler {
                         continue;
                     }
                     return Err(PartsError::new(
@@ -272,7 +277,7 @@ fn add_hooks(
                         ),
                     ));
                 }
-                result.insert(key, (original_event.clone(), command.to_owned()));
+                result.insert(key, (original_event.clone(), command.to_owned(), handler));
             }
         }
     }
@@ -356,18 +361,43 @@ fn add_mcp(
                 ),
             ));
         }
-        let display = server
+        let mut display = server
             .get("command")
             .and_then(Value::as_str)
             .or_else(|| server.get("url").and_then(Value::as_str))
-            .unwrap_or("command or URL not declared");
+            .unwrap_or("command or URL not declared")
+            .to_owned();
+        if let Some(args) = server.get("args").and_then(Value::as_array) {
+            for arg in args.iter().filter_map(Value::as_str) {
+                display.push(' ');
+                if arg.is_empty() || arg.chars().any(char::is_whitespace) {
+                    display.push_str(&serde_json::to_string(arg).expect("argument serializes"));
+                } else {
+                    display.push_str(arg);
+                }
+            }
+        }
+        if let Some(env) = server
+            .get("env")
+            .and_then(Value::as_object)
+            .filter(|env| !env.is_empty())
+        {
+            display.push_str(" (env keys: ");
+            display.push_str(
+                &env.keys()
+                    .map(String::as_str)
+                    .collect::<Vec<_>>()
+                    .join(", "),
+            );
+            display.push(')');
+        }
         result
             .entry(PartId {
                 kind: ApprovalKind::Mcp,
                 id: name.clone(),
             })
             .or_default()
-            .insert(display.into());
+            .insert(display);
     }
     Ok(())
 }

@@ -89,6 +89,12 @@ pub struct Owner {
     pub external: Vec<ExternalEntry>,
     /// Agent-side trust written for owned plugins.
     pub trusted: Vec<TrustedRecord>,
+    /// Previously managed hook trust the user removed for these exact contents.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub revoked: Vec<TrustedRecord>,
+    /// Hooks trusted directly in Codex that knacksack leaves under user control.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub user_trusted: Vec<TrustedRecord>,
     /// File metadata captured after apply.
     pub last_files: Vec<FileStamp>,
 }
@@ -251,6 +257,8 @@ impl Owner {
             failures: Vec::new(),
             external: Vec::new(),
             trusted: Vec::new(),
+            revoked: Vec::new(),
+            user_trusted: Vec::new(),
             last_files: Vec::new(),
         }
     }

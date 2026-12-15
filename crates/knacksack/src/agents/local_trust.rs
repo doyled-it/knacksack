@@ -39,6 +39,15 @@ struct Record {
     package: String,
     source: String,
     confirmed_secs: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    hook: Option<HookHistory>,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct HookHistory {
+    id: String,
+    checksum: Checksum,
 }
 
 impl LocalTrust {
@@ -127,11 +136,33 @@ impl LocalTrust {
                 &approved.approval,
                 &approved.item.store_checksum,
             ),
+            Some(HookHistory {
+                id: approved.approval.id.clone(),
+                checksum: approved.item.store_checksum.clone(),
+            }),
         )?;
         approved
             .freshly_confirmed
             .replace(Some(self.directory.clone()));
         Ok(())
+    }
+
+    /// Distinguish a first Codex confirmation from a change to previously accepted contents.
+    pub(crate) fn confirmed_earlier_hook(
+        &self,
+        package: &str,
+        source: &SourceId,
+        approval: &Approval,
+        checksum: &Checksum,
+    ) -> bool {
+        self.records.approvals.iter().any(|record| {
+            record.package == package
+                && record.source == source.as_str()
+                && record
+                    .hook
+                    .as_ref()
+                    .is_some_and(|hook| hook.id == approval.id && &hook.checksum != checksum)
+        })
     }
 
     /// Check whether this exact hook and store checksum have been confirmed locally.
@@ -178,7 +209,12 @@ impl LocalTrust {
         source: &SourceId,
         approval: &Approval,
     ) -> Result<(), AdapterError> {
-        self.record_key(package, source, approval_key(package, source, approval))
+        self.record_key(
+            package,
+            source,
+            approval_key(package, source, approval),
+            None,
+        )
     }
 
     fn record_key(
@@ -186,6 +222,7 @@ impl LocalTrust {
         package: &str,
         source: &SourceId,
         key: String,
+        hook: Option<HookHistory>,
     ) -> Result<(), AdapterError> {
         if !knacksack_index::names::validate_package_name(package) {
             return Err(AdapterError::Conflict {
@@ -195,16 +232,31 @@ impl LocalTrust {
         let _lock = ScopeLock::acquire(&self.directory, Duration::from_secs(30))?;
         let path = self.directory.join(FILE_NAME);
         let mut records = read_records(&path)?;
-        if records.approvals.iter().all(|record| record.key != key) {
+        let changed = if let Some(record) = records
+            .approvals
+            .iter_mut()
+            .find(|record| record.key == key)
+        {
+            if record.hook.is_none() && hook.is_some() {
+                record.hook = hook;
+                true
+            } else {
+                false
+            }
+        } else {
             records.approvals.push(Record {
                 key,
                 package: package.into(),
                 source: source.to_string(),
                 confirmed_secs: timestamp(SystemTime::now()),
+                hook,
             });
             records
                 .approvals
                 .sort_by(|left, right| left.key.cmp(&right.key));
+            true
+        };
+        if changed {
             write_json(&path, &records)?;
         }
         self.records = records;
