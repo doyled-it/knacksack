@@ -241,6 +241,17 @@ impl Adapter for CodexAdapter {
                     .join(&package.name);
                 match super::parts::parse(&built) {
                     Ok(mut expected) => {
+                        for warning in trust::command_warnings(&built, &package.name)? {
+                            let diagnostic = warning.diagnostic();
+                            findings.push(diagnostic.headline);
+                            findings.extend(
+                                diagnostic
+                                    .help
+                                    .into_iter()
+                                    .map(|help| format!("help: {help}")),
+                            );
+                        }
+
                         if !expected.mcp.is_empty()
                             && let Err(error) = trust::verify_mcp_cache(
                                 env,

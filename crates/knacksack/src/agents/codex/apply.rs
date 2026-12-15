@@ -88,7 +88,7 @@ pub(super) fn drift(
     }
     let user = Settings::read(settings::user_path(env))?;
     let project = settings::project_path(scope)
-        .map(Settings::read)
+        .map(Settings::read_project)
         .transpose()?;
     for entry in &owner.external {
         if !user.matches(entry) && !project.as_ref().is_some_and(|doc| doc.matches(entry)) {
@@ -142,7 +142,10 @@ pub(super) fn apply(
     let user_file = settings::user_path(env);
     let project_file = settings::project_path(scope);
     let user = Settings::read(user_file.clone())?;
-    let project = project_file.clone().map(Settings::read).transpose()?;
+    let project = project_file
+        .clone()
+        .map(Settings::read_project)
+        .transpose()?;
     let mut applied = Applied {
         warnings: plan.warnings.clone(),
         ..Applied::default()
@@ -464,7 +467,7 @@ pub(super) fn apply(
         }
         record(&mut applied, &package.name, result);
     }
-    if let Some(mut project) = project_file.map(Settings::read).transpose()? {
+    if let Some(mut project) = project_file.map(Settings::read_project).transpose()? {
         for key in &keys {
             project.check_table(&["plugins", key], &ownership)?;
         }
@@ -510,7 +513,7 @@ pub(super) fn apply(
 
     let user = Settings::read(user_file)?;
     let project = settings::project_path(scope)
-        .map(Settings::read)
+        .map(Settings::read_project)
         .transpose()?;
     if let Some(entry) = external.iter().find(|entry| {
         !user.matches(entry) && !project.as_ref().is_some_and(|doc| doc.matches(entry))

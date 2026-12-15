@@ -691,6 +691,8 @@ pub enum AdapterError {
         path: PathBuf,
         /// Whether the path should be a directory.
         directory: bool,
+        /// Whether these settings belong to a project.
+        project: bool,
     },
     /// A filesystem operation failed.
     Io {
@@ -790,10 +792,19 @@ impl From<AdapterError> for Diagnostic {
                 message,
                 format!("run {command} to diagnose the failure"),
             ),
-            AdapterError::InvalidSettingsPath { path, directory } => (
+            AdapterError::InvalidSettingsPath {
+                path,
+                directory,
+                project,
+            } => (
                 "agent settings path is linked or has the wrong file type",
                 path.display().to_string(),
-                if directory {
+                if directory && project {
+                    format!(
+                        "replace {} with a real directory containing the project settings",
+                        path.display()
+                    )
+                } else if directory {
                     format!(
                         "replace {} with a real directory, or set CODEX_HOME to the actual directory",
                         path.display()

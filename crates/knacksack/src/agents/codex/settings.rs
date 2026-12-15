@@ -39,6 +39,14 @@ pub(super) struct Settings {
 
 impl Settings {
     pub(super) fn read(file: PathBuf) -> Result<Self, AdapterError> {
+        Self::read_for_scope(file, false)
+    }
+
+    pub(super) fn read_project(file: PathBuf) -> Result<Self, AdapterError> {
+        Self::read_for_scope(file, true)
+    }
+
+    fn read_for_scope(file: PathBuf, project: bool) -> Result<Self, AdapterError> {
         let parent = file.parent().expect("settings file has a parent");
         for (path, directory) in [(parent, true), (file.as_path(), false)] {
             match fs::symlink_metadata(path) {
@@ -50,6 +58,7 @@ impl Settings {
                     return Err(AdapterError::InvalidSettingsPath {
                         path: path.to_owned(),
                         directory,
+                        project,
                     });
                 }
                 Ok(_) => {}

@@ -801,3 +801,143 @@ fn complex_hook_expansions_are_warned_and_excluded_from_pending() {
             .any(|line| line.contains("${PLUGIN_ROOT}"))
     }));
 }
+
+#[test]
+fn approval_constructor_uses_manifest_powers_and_rejects_a_changed_store_tree() {
+    let mut case = TrustCase::new("true", false);
+    let id = case.package.parts.hooks[0].id.clone();
+    fs::write(
+        case.package.tree.join("ks.toml"),
+        format!("[hooks.\"{id}\"]\nenv = [\"TOKEN\"]\n"),
+    )
+    .unwrap();
+    let entries = entries_from_dir(&case.package.tree).unwrap();
+    case.package.checksum = checksum(Domain::Tree, &entries).unwrap();
+    case.package.approvals[0].digest =
+        knacksack_index::executable::executable_parts_digest(&entries).unwrap();
+    let item = crate::agents::TrustItem {
+        plugin_key: "demo@ks-global".into(),
+        hook: case.package.parts.hooks[0].clone(),
+        command: "true".into(),
+        store_checksum: case.package.checksum.clone(),
+        needs_reprompt: false,
+    };
+    assert!(ApprovedTrust::new(&case.scope, &case.package, item.clone()).is_err());
+    let powers = crate::manifest::Powers {
+        env: vec!["TOKEN".into()],
+        ..Default::default()
+    };
+    case.package.approvals[0].powers = powers_digest(&powers);
+    assert!(ApprovedTrust::new(&case.scope, &case.package, item.clone()).is_ok());
+    fs::write(
+        case.package.tree.join("unapproved.txt"),
+        "store content changed",
+    )
+    .unwrap();
+    assert!(ApprovedTrust::new(&case.scope, &case.package, item).is_err());
+}
+
+#[test]
+fn apply_revokes_entries_from_an_interrupted_grant() {
+    use crate::agents::env::CommandRunner;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let mut case = TrustCase::new("true", false);
+    let approve = case.approved(true);
+    let config = case.config.clone();
+    let hook = case.hook.clone();
+    let reads = AtomicUsize::new(0);
+    let runner = case.runner.clone();
+    case.env.runner = Arc::new(FakeRunner::with_handler(move |spec| {
+        if spec.args == ["app-server", "--stdio"] {
+            if reads.fetch_add(1, Ordering::SeqCst) == 1 {
+                let original = fs::read_to_string(&config).unwrap();
+                fs::write(&config, format!("# concurrent edit\n{original}")).unwrap();
+            }
+            let response = json!({"id":2,"result":{"data":[{"hooks":[hook]}]}});
+            Ok(crate::agents::env::CommandOutput {
+                status: -1,
+                stdout: format!("{response}\n"),
+                stderr: String::new(),
+            })
+        } else {
+            runner.run(spec)
+        }
+    }));
+    let error = CodexAdapter
+        .grant(&case.env, &case.scope, &[approve])
+        .unwrap_err();
+    assert!(error.to_string().contains("changed since it was read"));
+    let owned = CodexAdapter.owned(&case.env, &case.scope).unwrap().unwrap();
+    let pending = owned.pending.unwrap();
+    // Recreate the disk state when interruption happens after the replacement.
+    let mut settings = super::settings::Settings::read(case.config.clone()).unwrap();
+    for entry in pending
+        .external
+        .iter()
+        .filter(|entry| entry.path[0] == "hooks")
+    {
+        settings.set(entry).unwrap();
+    }
+    settings.write().unwrap();
+    assert!(
+        fs::read_to_string(&case.config)
+            .unwrap()
+            .contains("trusted_hash")
+    );
+    case.apply(vec![case.package.clone()]);
+    assert_eq!(
+        fs::read_to_string(&case.config).unwrap().lines().next(),
+        Some("# concurrent edit")
+    );
+    assert!(
+        !fs::read_to_string(&case.config)
+            .unwrap()
+            .contains("trusted_hash")
+    );
+    assert!(
+        CodexAdapter
+            .owned(&case.env, &case.scope)
+            .unwrap()
+            .unwrap()
+            .pending
+            .is_none()
+    );
+}
+
+#[test]
+fn verify_reports_unexpandable_hook_and_help_after_noop_sync() {
+    let case = TrustCase::new("${CLAUDE_PLUGIN_ROOT:-${PLUGIN_ROOT}}/bin/x", false);
+    case.apply(vec![case.package.clone()]);
+    case.runner.push("codex",&["plugin","list","--json"],Ok(crate::agents::env::CommandOutput {status:0,stdout:json!({"installed":[{"pluginId":"demo@ks-global","name":"demo","marketplaceName":"ks-global","enabled":true,"version":"1.0.0"}]}).to_string(),stderr:String::new()}));
+    case.queue(case.hook.clone());
+    case.runner.push(
+        "codex",
+        &["app-server", "--stdio"],
+        Ok(crate::agents::env::CommandOutput {
+            status: -1,
+            stdout: "{\"id\":2,\"result\":{\"data\":[]}}\n".into(),
+            stderr: String::new(),
+        }),
+    );
+    let findings = CodexAdapter
+        .verify(
+            &case.env,
+            &case.scope,
+            &CodexAdapter.owned(&case.env, &case.scope).unwrap(),
+        )
+        .unwrap()
+        .findings;
+    assert!(
+        findings
+            .iter()
+            .any(|finding| finding.contains("session_start")
+                && finding.contains("cannot be approved")),
+        "{findings:?}"
+    );
+    assert!(
+        findings
+            .iter()
+            .any(|finding| finding.contains("help:") && finding.contains("${PLUGIN_ROOT}")),
+        "{findings:?}"
+    );
+}

@@ -628,3 +628,27 @@ fn native_removal_cannot_hide_a_same_named_desired_failure() {
     assert!(owner.packages.is_empty());
     assert_eq!(owner.failures[0].package.name, "unavailable");
 }
+
+#[cfg(unix)]
+#[test]
+fn linked_project_directory_help_names_project_path_without_user_override() {
+    let (_temp, env, runner, _) = fixture();
+    let root = env.home.join("project");
+    fs::create_dir_all(&root).unwrap();
+    let project_codex = root.join(".codex");
+    std::os::unix::fs::symlink(env.codex_dir(), &project_codex).unwrap();
+    let scope = ScopeId::project(&root).unwrap();
+    let desired = Desired::new(vec![package(&env.home, "sample")]).unwrap();
+    let error = CodexAdapter
+        .apply(&env, &scope, &desired, &plan(&env, &scope, &desired))
+        .unwrap_err();
+    let help = crate::output::diagnostic::Diagnostic::from(error)
+        .help
+        .join(" ");
+    assert!(
+        help.contains(project_codex.to_str().unwrap()) && help.contains("real directory"),
+        "{help}"
+    );
+    assert!(!help.contains("CODEX_HOME"), "{help}");
+    assert!(runner.calls().is_empty());
+}
