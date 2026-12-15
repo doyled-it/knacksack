@@ -1,0 +1,555 @@
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs,
+    path::{Component, Path, PathBuf},
+};
+
+use crate::{
+    agents::{
+        Adapter, AdapterError, AdapterWarning, Agent, AgentEnv, ApprovedTrust, HookTrust, PartId,
+        ScopeId, TrustItem,
+        local_trust::LocalTrust,
+        marker::{OwnedPackage, Owner, Pending, TrustedRecord},
+        parts,
+        state::{self, ScopeLock},
+    },
+    checksum::{Checksum, Domain, Entry, EntryKind, checksum, entries_from_dir},
+    manifest::normalize_plugin_path,
+};
+use knacksack_index::{ApprovalKind, names::validate_package_name};
+
+use super::{
+    CodexAdapter, TIMEOUT,
+    apply::{self, path_str},
+    marketplace,
+    rpc::{self, Hook},
+    settings::{self, Settings},
+    stamps,
+};
+
+const MIGRATED_SKILLS: &str = ".codex-plugin/migrated-command-skills/";
+
+impl HookTrust for CodexAdapter {
+    fn pending(&self, env: &AgentEnv, scope: &ScopeId) -> Result<Vec<TrustItem>, AdapterError> {
+        let Some(owner) = self.owned(env, scope)? else {
+            return Ok(Vec::new());
+        };
+        if owner.packages.is_empty() {
+            return Ok(Vec::new());
+        }
+        let hooks = rpc::list(env, scope)?;
+        let mut pending = Vec::new();
+        for package in &owner.packages {
+            for hook in owned_hooks(&hooks, package) {
+                if hook.trust_status == "trusted" || hook.handler_type != "command" {
+                    continue;
+                }
+                let part = checked_id(hook, package)?;
+                let command = hook
+                    .command
+                    .clone()
+                    .ok_or_else(|| conflict("Codex did not report a hook command"))?;
+                if has_unverified_expansion(&command) {
+                    continue;
+                }
+                pending.push(TrustItem {
+                    plugin_key: package.plugin_key.clone(),
+                    hook: part,
+                    command,
+                    store_checksum: package.store_checksum.clone(),
+                    needs_reprompt: owner.trusted.iter().any(|record| {
+                        record.plugin_key == package.plugin_key
+                            && record.store_checksum != package.store_checksum
+                    }),
+                });
+            }
+        }
+        Ok(pending)
+    }
+
+    fn grant(
+        &self,
+        env: &AgentEnv,
+        scope: &ScopeId,
+        items: &[ApprovedTrust],
+    ) -> Result<(), AdapterError> {
+        if items.is_empty() {
+            return Ok(());
+        }
+        let dir = state::scope_dir(&env.state_dir, Agent::Codex, scope);
+        let _scope = ScopeLock::acquire(&dir, TIMEOUT)?;
+        let _settings = apply::lock_user_settings(env)?;
+        let marker = state::owner_path(&env.state_dir, Agent::Codex, scope);
+        let mut owner = self
+            .owned(env, scope)?
+            .ok_or_else(|| conflict("Codex ownership marker is absent"))?;
+        if owner.pending.is_some() {
+            return Err(conflict(
+                "finish the pending Codex update before granting hook trust",
+            ));
+        }
+        let root = marketplace(env, scope, owner.generation);
+        let user_file = settings::user_path(env);
+        let mut settings = Settings::read(user_file.clone())?;
+        check_marketplace(&settings, &owner, &root)?;
+        let ownership =
+            apply::owned_settings(&owner, &user_file, settings::project_path(scope).as_deref());
+        let local = LocalTrust::open(&env.state_dir)?;
+        let observed = rpc::list(env, scope)?;
+        let mut selected = BTreeMap::new();
+        let mut changes = Vec::new();
+        for approved in items {
+            let package = owner
+                .packages
+                .iter()
+                .find(|package| package.plugin_key == approved.item.plugin_key)
+                .ok_or_else(|| conflict("hook approval does not identify an owned plugin"))?;
+            if approved.item.store_checksum != package.store_checksum
+                || approved.source != package.source
+            {
+                return Err(AdapterError::Unapproved {
+                    package: package.name.clone(),
+                });
+            }
+            let reprompt = approved.item.needs_reprompt
+                || owner.trusted.iter().any(|record| {
+                    record.plugin_key == package.plugin_key
+                        && record.store_checksum != package.store_checksum
+                });
+            local.require_hook_confirmation(&package.name, approved, reprompt)?;
+            let key = format!("{}:{}", package.plugin_key, approved.item.hook.id);
+            let mut candidates = owned_hooks(&observed, package).filter(|hook| hook.key == key);
+            let hook = candidates
+                .next()
+                .ok_or_else(|| conflict("the approved hook was not reported by Codex"))?;
+            if candidates.next().is_some() || selected.insert(key.clone(), hook).is_some() {
+                return Err(conflict(
+                    "Codex hook trust request contains a duplicate identity",
+                ));
+            }
+            let built = root.join("plugins").join(&package.name);
+            validate_hook(env, &built, package, hook, &approved.item.command)?;
+            settings.check_table(&["hooks", "state", &key], &ownership)?;
+            let (hash, content) = hash_pair(&hook.current_hash)
+                .ok_or_else(|| conflict("Codex returned an invalid hook hash pair"))?;
+            changes.push(settings::entry(
+                &user_file,
+                &["hooks", "state", &key, "trusted_hash"],
+                hash,
+            ));
+            changes.push(settings::entry(
+                &user_file,
+                &["hooks", "state", &key, "trusted_content_hash"],
+                content,
+            ));
+        }
+        let latest = rpc::list(env, scope)?;
+        for (key, previous) in &selected {
+            let mut matches = latest.iter().filter(|hook| hook.key == *key);
+            if matches.next() != Some(*previous) || matches.next().is_some() {
+                return Err(conflict(
+                    "Codex hook identity or hashes changed before the trust write",
+                ));
+            }
+        }
+        let mut recovery = owner.external.clone();
+        recovery.extend(changes.iter().cloned());
+        owner.pending = Some(Pending {
+            claude_settings: Vec::new(),
+            generation: owner.generation,
+            external: recovery,
+        });
+        owner.write(&marker)?;
+
+        for approved in items {
+            approved.freshly_confirmed.take();
+        }
+        for entry in &changes {
+            settings.set(entry)?;
+        }
+        settings.write()?;
+        let readback = Settings::read(user_file)?;
+        check_marketplace(&readback, &owner, &root)?;
+        if changes.iter().any(|entry| !readback.matches(entry)) {
+            return Err(conflict(
+                "Codex settings changed after writing hook trust. Run ks sync --trust to review the missing entries.",
+            ));
+        }
+        owner.external.retain(|entry| {
+            !changes
+                .iter()
+                .any(|new| new.file == entry.file && new.path == entry.path)
+        });
+        owner.external.extend(changes);
+        for approved in items {
+            let plugin_key = &approved.item.plugin_key;
+            let key = format!("{plugin_key}:{}", approved.item.hook.id);
+            if let Some(record) = owner
+                .trusted
+                .iter_mut()
+                .find(|record| &record.plugin_key == plugin_key)
+            {
+                if record.store_checksum != approved.item.store_checksum {
+                    record.keys.clear();
+                    record.store_checksum = approved.item.store_checksum.clone();
+                }
+                if !record.keys.contains(&key) {
+                    record.keys.push(key);
+                }
+            } else {
+                owner.trusted.push(TrustedRecord {
+                    plugin_key: plugin_key.clone(),
+                    store_checksum: approved.item.store_checksum.clone(),
+                    keys: vec![key],
+                });
+            }
+        }
+        owner.pending = None;
+        owner.last_files = stamps(env, scope, owner.generation, &owner.external)?;
+        owner.write(&marker)
+    }
+}
+
+pub(super) fn owned_hooks<'a>(
+    hooks: &'a [Hook],
+    package: &'a OwnedPackage,
+) -> impl Iterator<Item = &'a Hook> {
+    hooks.iter().filter(|hook| {
+        hook.source == "plugin" && hook.plugin_id.as_deref() == Some(&package.plugin_key)
+    })
+}
+
+pub(super) fn parse_key(key: &str) -> Option<(&str, PartId)> {
+    let mut fields = key.split(':');
+    let (Some(plugin), Some(file), Some(event), Some(group), Some(index), None) = (
+        fields.next(),
+        fields.next(),
+        fields.next(),
+        fields.next(),
+        fields.next(),
+        fields.next(),
+    ) else {
+        return None;
+    };
+    let (name, market) = plugin.split_once('@')?;
+    if !validate_package_name(name)
+        || !validate_package_name(market)
+        || normalize_plugin_path(file).ok().as_deref() != Some(file)
+        || event.is_empty()
+        || !event
+            .bytes()
+            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_')
+        || !canonical_index(group)
+        || !canonical_index(index)
+    {
+        return None;
+    }
+    Some((
+        plugin,
+        PartId {
+            kind: ApprovalKind::Hook,
+            id: key.split_once(':')?.1.to_owned(),
+        },
+    ))
+}
+
+fn canonical_index(value: &str) -> bool {
+    value
+        .parse::<usize>()
+        .is_ok_and(|index| index.to_string() == value)
+}
+
+pub(super) fn checked_id(hook: &Hook, package: &OwnedPackage) -> Result<PartId, AdapterError> {
+    let (plugin, part) =
+        parse_key(&hook.key).ok_or_else(|| conflict("Codex returned an invalid hook identity"))?;
+    if plugin != package.plugin_key {
+        return Err(conflict("Codex returned a different plugin for the hook"));
+    }
+    Ok(part)
+}
+
+fn check_marketplace(settings: &Settings, owner: &Owner, root: &Path) -> Result<(), AdapterError> {
+    if settings
+        .get(&["marketplaces", &owner.marketplace, "source"])
+        .and_then(toml_edit::Item::as_str)
+        != Some(path_str(root)?)
+        || settings
+            .get(&["marketplaces", &owner.marketplace, "source_type"])
+            .and_then(toml_edit::Item::as_str)
+            != Some("local")
+    {
+        return Err(AdapterError::Foreign {
+            file: settings.file.clone(),
+            entry: format!("marketplaces.{}", owner.marketplace),
+        });
+    }
+    Ok(())
+}
+
+fn hash_pair(hash: &str) -> Option<(&str, &str)> {
+    let (first, second) = hash.split_once('/')?;
+    for hash in [first, second] {
+        let hex = hash.strip_prefix("sha256:")?;
+        if hex.len() != 64 || !hex.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+            return None;
+        }
+        hash.parse::<Checksum>().ok()?;
+    }
+    Some((first, second))
+}
+
+fn validate_hook(
+    env: &AgentEnv,
+    built: &Path,
+    package: &OwnedPackage,
+    hook: &Hook,
+    approved_command: &str,
+) -> Result<(), AdapterError> {
+    if hook.handler_type != "command" {
+        return Err(conflict(
+            "Codex returned an unsupported handler for the hook",
+        ));
+    }
+    let part = checked_id(hook, package)?;
+    let (file, _) = part
+        .id
+        .split_once(':')
+        .expect("parsed hook identity includes file");
+    let base = cache_base(env, package);
+    let relative = hook
+        .source_path
+        .strip_prefix(&base)
+        .map_err(|_| conflict("Codex hook source is outside the owned cache"))?;
+    let mut components = relative.components();
+    let Some(Component::Normal(version)) = components.next() else {
+        return Err(conflict("Codex hook source has no cache version"));
+    };
+    let cache = base.join(version);
+    if components.as_path() != Path::new(file) {
+        return Err(conflict(
+            "Codex hook source path differs from the approved hook file",
+        ));
+    }
+    check_cache(built, &cache, package)?;
+    let commands = parts::hook_commands(built).map_err(|error| AdapterError::io(built, error))?;
+    let command = commands
+        .iter()
+        .find_map(|(id, command)| (id == &part).then_some(command))
+        .ok_or_else(|| conflict("Codex hook identity is absent from the generated plugin"))?;
+    if hook.command.as_deref() != Some(&expand_command(command, &cache)?)
+        || hook.command.as_deref() != Some(approved_command)
+    {
+        return Err(conflict(
+            "Codex hook command differs from the approved command",
+        ));
+    }
+    Ok(())
+}
+
+pub(super) fn verify_mcp_cache(
+    env: &AgentEnv,
+    built: &Path,
+    package: &OwnedPackage,
+    version: Option<&str>,
+) -> Result<(), AdapterError> {
+    let mut components = Path::new(version.unwrap_or_default()).components();
+    let (Some(Component::Normal(version)), None) = (components.next(), components.next()) else {
+        return Err(conflict(
+            "Codex did not report a cache version for MCP verification",
+        ));
+    };
+    check_cache(built, &cache_base(env, package).join(version), package)
+}
+
+fn cache_base(env: &AgentEnv, package: &OwnedPackage) -> PathBuf {
+    let (_, market) = package
+        .plugin_key
+        .split_once('@')
+        .expect("validated owner plugin key");
+    env.codex_dir()
+        .join("plugins/cache")
+        .join(market)
+        .join(&package.name)
+}
+
+fn check_cache(built: &Path, cache: &Path, package: &OwnedPackage) -> Result<(), AdapterError> {
+    let expected = checked_entries(built)?;
+    let installed = checked_entries(cache)?;
+    let digest =
+        checksum(Domain::Tree, &expected).map_err(|error| AdapterError::io(built, error))?;
+    if Some(&digest) != package.generated_checksum.as_ref()
+        || !matches_cache(&expected, &installed, &command_paths(built)?)
+    {
+        return Err(conflict("Codex cache differs from the generated plugin"));
+    }
+    Ok(())
+}
+
+fn has_unverified_expansion(command: &str) -> bool {
+    command.replace("${PLUGIN_ROOT}", "").contains("${")
+}
+
+pub(super) fn command_warnings(
+    built: &Path,
+    package: &str,
+) -> Result<Vec<AdapterWarning>, AdapterError> {
+    let commands = parts::hook_commands(built).map_err(|error| AdapterError::io(built, error))?;
+    Ok(commands
+        .into_iter()
+        .filter(|(_, command)| has_unverified_expansion(command))
+        .map(|(hook, _)| AdapterWarning::HookCommandUnsupported {
+            package: package.into(),
+            hook: hook.id,
+        })
+        .collect())
+}
+
+pub(super) fn expand_command(command: &str, cache: &Path) -> Result<String, AdapterError> {
+    let expanded = command.replace("${PLUGIN_ROOT}", path_str(cache)?);
+    if expanded.contains("${") {
+        return Err(conflict(
+            "Codex hook command has an unverified variable substitution",
+        ));
+    }
+    Ok(expanded)
+}
+
+fn checked_entries(root: &Path) -> Result<Vec<Entry>, AdapterError> {
+    for dir in root.ancestors() {
+        let meta = fs::symlink_metadata(dir).map_err(|error| AdapterError::io(dir, error))?;
+        if !meta.is_dir() || parts::is_link(&meta) {
+            return Err(AdapterError::io(
+                dir,
+                "Codex hook trust requires real directories",
+            ));
+        }
+    }
+    let mut directories = vec![root.to_owned()];
+    let mut count = 0;
+    let mut size = 0u64;
+    while let Some(dir) = directories.pop() {
+        for child in fs::read_dir(&dir).map_err(|error| AdapterError::io(&dir, error))? {
+            let child = child.map_err(|error| AdapterError::io(&dir, error))?;
+            let path = child.path();
+            let meta =
+                fs::symlink_metadata(&path).map_err(|error| AdapterError::io(&path, error))?;
+            count += 1;
+            size = size.saturating_add(meta.len());
+            if count > 20_000 || size > 512 * 1024 * 1024 {
+                return Err(AdapterError::io(
+                    root,
+                    "Codex plugin exceeds the tree size limit",
+                ));
+            }
+            if parts::is_link(&meta) || child.file_name().eq_ignore_ascii_case(".git") {
+                return Err(AdapterError::io(
+                    &path,
+                    "Codex plugin contains a link or a Git entry",
+                ));
+            }
+            if meta.is_dir() {
+                directories.push(path);
+            } else if !meta.is_file() {
+                return Err(AdapterError::io(
+                    &path,
+                    "Codex plugin contains a special file",
+                ));
+            }
+        }
+    }
+    entries_from_dir(root).map_err(|error| AdapterError::io(root, error))
+}
+
+fn command_paths(built: &Path) -> Result<Vec<String>, AdapterError> {
+    let view = parts::View::new(built);
+    let manifest = view
+        .read_json(parts::MANIFESTS[1])
+        .map_err(|error| AdapterError::io(built, error))?
+        .unwrap_or_default();
+    let paths = match manifest.get("commands") {
+        None => return Ok(vec!["commands".into()]),
+        Some(serde_json::Value::String(path)) => vec![path.as_str()],
+        Some(serde_json::Value::Array(paths)) => paths
+            .iter()
+            .map(serde_json::Value::as_str)
+            .collect::<Option<Vec<_>>>()
+            .ok_or_else(|| conflict("Codex command paths must be strings"))?,
+        _ => return Err(conflict("Codex command paths have an unexpected shape")),
+    };
+    paths
+        .into_iter()
+        .map(|path| {
+            normalize_plugin_path(path)
+                .map_err(|_| conflict("Codex command path is outside the generated plugin"))
+        })
+        .collect()
+}
+
+pub(super) fn matches_cache(
+    built: &[Entry],
+    installed: &[Entry],
+    command_paths: &[String],
+) -> bool {
+    if built
+        .iter()
+        .chain(installed)
+        .any(|entry| entry.kind == EntryKind::Symlink)
+    {
+        return false;
+    }
+    let expected: BTreeMap<_, _> = built
+        .iter()
+        .map(|entry| (entry.path.as_str(), entry))
+        .collect();
+    let installed: BTreeMap<_, _> = installed
+        .iter()
+        .map(|entry| (entry.path.as_str(), entry))
+        .collect();
+    if !expected
+        .iter()
+        .all(|(path, entry)| installed.get(path) == Some(entry))
+    {
+        return false;
+    }
+    let mut migrated = BTreeMap::<String, BTreeSet<&str>>::new();
+    for entry in built {
+        for root in command_paths {
+            if let Some(relative) = entry
+                .path
+                .strip_prefix(root)
+                .and_then(|path| path.strip_prefix('/'))
+                .or_else(|| {
+                    (entry.path == *root).then(|| entry.path.rsplit('/').next().unwrap_or_default())
+                })
+                .and_then(|path| path.strip_suffix(".md"))
+            {
+                let slug = relative
+                    .split(|ch: char| !ch.is_ascii_alphanumeric())
+                    .filter(|word| !word.is_empty())
+                    .collect::<Vec<_>>()
+                    .join("-")
+                    .to_ascii_lowercase();
+                if !slug.is_empty() {
+                    migrated
+                        .entry(format!("{MIGRATED_SKILLS}source-command-{slug}/SKILL.md"))
+                        .or_default()
+                        .insert(&entry.path);
+                }
+            }
+        }
+    }
+    installed.iter().all(|(path, entry)| {
+        expected.contains_key(path)
+            || (entry.kind == EntryKind::File
+                && entry.bytes.len() <= 4_000
+                && migrated
+                    .get(*path)
+                    .is_some_and(|sources| sources.len() == 1))
+    })
+}
+
+fn conflict(message: &str) -> AdapterError {
+    AdapterError::Conflict {
+        message: message.into(),
+    }
+}

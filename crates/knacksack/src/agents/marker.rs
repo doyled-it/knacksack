@@ -82,12 +82,25 @@ pub struct Owner {
     pub pending: Option<Pending>,
     /// Packages owned by the current generation.
     pub packages: Vec<OwnedPackage>,
+    /// Failed requests and the staged inputs available for retry.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub failures: Vec<PackageFailure>,
     /// Entries written into files owned by the agent.
     pub external: Vec<ExternalEntry>,
     /// Agent-side trust written for owned plugins.
     pub trusted: Vec<TrustedRecord>,
     /// File metadata captured after apply.
     pub last_files: Vec<FileStamp>,
+}
+
+/// A failed package operation in a committed marketplace generation.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PackageFailure {
+    /// Requested inputs and the generated checksum, if staging succeeded.
+    pub package: OwnedPackage,
+    /// Failure reported by the adapter.
+    pub message: String,
 }
 
 /// Intended changes recorded before changing the agent's files.
@@ -232,6 +245,7 @@ impl Owner {
             generation: 0,
             pending: None,
             packages: Vec::new(),
+            failures: Vec::new(),
             external: Vec::new(),
             trusted: Vec::new(),
             last_files: Vec::new(),
@@ -293,6 +307,19 @@ impl Owner {
             if !names.insert(&package.name) {
                 return Err(invalid(format!(
                     "duplicate package name {:?}",
+                    package.name
+                )));
+            }
+        }
+        let mut failed = BTreeSet::new();
+        for failure in &owner.failures {
+            let package = &failure.package;
+            if !knacksack_index::names::validate_package_name(&package.name)
+                || package.plugin_key != format!("{}@{}", package.name, identity.marketplace)
+                || !failed.insert(&package.name)
+            {
+                return Err(invalid(format!(
+                    "invalid or duplicate failed package {:?}",
                     package.name
                 )));
             }

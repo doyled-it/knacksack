@@ -332,3 +332,23 @@ fn windows_child_gets_only_explicit_environment_and_input() {
     spec.stdin = Some(b"request\r\n".to_vec());
     assert_eq!(RealRunner.run(&spec).unwrap().stdout.trim(), "received");
 }
+
+#[cfg(windows)]
+#[test]
+fn windows_line_protocol_keeps_stdin_open_after_the_request() {
+    let scratch = tempfile::tempdir().unwrap();
+    let mut spec = shell(scratch.path(), "set /p first= & set /p second= & echo eof");
+    spec.stdin = Some(b"request\r\n".to_vec());
+    spec.timeout = Duration::from_secs(2);
+    spec.stop_when = Some(Arc::new(|stdout| stdout.contains("eof")));
+    assert_eq!(RealRunner.run(&spec), Err(RunError::TimedOut { secs: 2 }));
+
+    let mut spec = shell(
+        scratch.path(),
+        "set /p first= & echo reply & set /p second=",
+    );
+    spec.stdin = Some(b"request\r\n".to_vec());
+    spec.timeout = Duration::from_secs(5);
+    spec.stop_when = Some(Arc::new(|stdout| stdout.contains("reply")));
+    assert_eq!(RealRunner.run(&spec).unwrap().stdout.trim(), "reply");
+}

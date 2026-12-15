@@ -12,7 +12,7 @@ use sha2::{Digest, Sha256};
 use crate::{lock::Approval, source::SourceId};
 
 use super::{
-    AdapterError, PartId,
+    AdapterError, ApprovedTrust, PartId,
     marker::{hash_field, timestamp},
     state::{ScopeLock, write_json},
 };
@@ -85,12 +85,57 @@ impl LocalTrust {
         Ok(())
     }
 
+    /// Record a user's explicit confirmation of this exact hook and store tree.
+    pub fn confirm_hook(&mut self, approved: &ApprovedTrust) -> Result<(), AdapterError> {
+        let (package, _) = approved
+            .item
+            .plugin_key
+            .split_once('@')
+            .expect("validated plugin key");
+        self.record_key(package, &approved.source, hook_key(package, approved))?;
+        approved
+            .freshly_confirmed
+            .replace(Some(self.directory.clone()));
+        Ok(())
+    }
+
+    pub(super) fn require_hook_confirmation(
+        &self,
+        package: &str,
+        approved: &ApprovedTrust,
+        reprompt: bool,
+    ) -> Result<(), AdapterError> {
+        let key = hook_key(package, approved);
+        if (reprompt && approved.freshly_confirmed.borrow().as_deref() != Some(&self.directory))
+            || !self
+                .records
+                .approvals
+                .iter()
+                .any(|record| record.key == key)
+        {
+            return Err(AdapterError::LocalApprovalRequired {
+                package: package.into(),
+                part: approved.item.hook.clone(),
+            });
+        }
+        Ok(())
+    }
+
     /// Persist a local confirmation after the caller has obtained it.
     pub fn record(
         &mut self,
         package: &str,
         source: &SourceId,
         approval: &Approval,
+    ) -> Result<(), AdapterError> {
+        self.record_key(package, source, approval_key(package, source, approval))
+    }
+
+    fn record_key(
+        &mut self,
+        package: &str,
+        source: &SourceId,
+        key: String,
     ) -> Result<(), AdapterError> {
         if !knacksack_index::names::validate_package_name(package) {
             return Err(AdapterError::Conflict {
@@ -100,7 +145,6 @@ impl LocalTrust {
         let _lock = ScopeLock::acquire(&self.directory, Duration::from_secs(30))?;
         let path = self.directory.join(FILE_NAME);
         let mut records = read_records(&path)?;
-        let key = approval_key(package, source, approval);
         if records.approvals.iter().all(|record| record.key != key) {
             records.approvals.push(Record {
                 key,
@@ -145,6 +189,17 @@ fn read_records(path: &Path) -> Result<Records, AdapterError> {
         }
     }
     Ok(records)
+}
+
+fn hook_key(package: &str, approved: &ApprovedTrust) -> String {
+    let mut hash = Sha256::new();
+    hash.update(b"knacksack-codex-hook-confirmation-v1\0");
+    hash_field(
+        &mut hash,
+        &approval_key(package, &approved.source, &approved.approval),
+    );
+    hash_field(&mut hash, &approved.item.store_checksum.to_string());
+    format!("{:x}", hash.finalize())
 }
 
 // Use a NUL-terminated domain tag followed by length-prefixed UTF-8 strings.

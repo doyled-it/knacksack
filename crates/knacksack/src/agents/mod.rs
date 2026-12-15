@@ -5,6 +5,7 @@
 
 pub mod build;
 pub mod claude;
+pub mod codex;
 pub mod env;
 pub mod local_trust;
 pub mod marker;
@@ -454,6 +455,13 @@ pub enum AdapterWarning {
         /// Component ignored by the agent.
         part: String,
     },
+    /// A hook needs a variable substitution the adapter cannot verify.
+    HookCommandUnsupported {
+        /// Package containing the hook.
+        package: String,
+        /// Hook identity in the lock format.
+        hook: String,
+    },
     /// The detected version is outside the real-agent proof.
     UntestedAgentVersion {
         /// Agent reporting the version.
@@ -491,6 +499,9 @@ impl AdapterWarning {
                 Diagnostic::warning(format!("a component in {package:?} was ignored"))
                     .cause(format!("the agent does not support {part}"))
             }
+            Self::HookCommandUnsupported { package, hook } => {
+                Self::hook_command_diagnostic(package, hook)
+            }
             Self::UntestedAgentVersion { agent, version } => {
                 Diagnostic::warning(format!("untested {} version", agent.as_str())).cause(version)
             }
@@ -510,6 +521,12 @@ impl AdapterWarning {
             ))
             .cause(file.display().to_string()),
         }
+    }
+
+    fn hook_command_diagnostic(package: &str, hook: &str) -> Diagnostic {
+        Diagnostic::warning(format!("hook {hook:?} in {package:?} cannot be approved"))
+            .cause("the hook command contains an unverified variable substitution")
+            .help("use the direct ${PLUGIN_ROOT} form in the hook command and run ks lock")
     }
 }
 
@@ -594,13 +611,65 @@ pub struct TrustItem {
     pub needs_reprompt: bool,
 }
 
-/// An agent-side trust item paired with a verified lock approval.
-#[derive(Clone, Debug, Eq, PartialEq)]
+/// A hook whose lock approval matches its store tree and declared powers.
+#[derive(Debug)]
 pub struct ApprovedTrust {
-    /// Hook awaiting trust.
-    pub item: TrustItem,
-    /// Lock approval verified by the caller.
-    pub approval: Approval,
+    item: TrustItem,
+    approval: Approval,
+    source: SourceId,
+    freshly_confirmed: std::cell::RefCell<Option<PathBuf>>,
+}
+
+impl ApprovedTrust {
+    /// Recompute the approval digests and bind the result to the hook being reviewed.
+    pub fn new(
+        scope: &ScopeId,
+        package: &DesiredPackage,
+        item: TrustItem,
+    ) -> Result<Self, AdapterError> {
+        use crate::checksum::{Domain, EntryKind, checksum, entries_from_dir};
+        use knacksack_index::executable::executable_parts_digest;
+        let unapproved = || AdapterError::Unapproved {
+            package: package.name.clone(),
+        };
+        if item.plugin_key != scope.plugin_key(&package.name)?
+            || item.store_checksum != package.checksum
+            || !package.parts.hooks.contains(&item.hook)
+            || item.hook.kind != knacksack_index::ApprovalKind::Hook
+        {
+            return Err(unapproved());
+        }
+        let approval = package.approval_for(&item.hook).ok_or_else(unapproved)?;
+        let entries = entries_from_dir(&package.tree)
+            .map_err(|error| AdapterError::io(&package.tree, error))?;
+        if checksum(Domain::Tree, &entries).map_err(|_| unapproved())? != package.checksum
+            || executable_parts_digest(&entries).map_err(|_| unapproved())? != approval.digest
+        {
+            return Err(unapproved());
+        }
+        let powers = if let Some(entry) = entries.iter().find(|entry| entry.path == "ks.toml") {
+            if entry.kind == EntryKind::Symlink {
+                return Err(unapproved());
+            }
+            let text = std::str::from_utf8(&entry.bytes).map_err(|_| unapproved())?;
+            crate::manifest::parse(text)
+                .map_err(|_| unapproved())?
+                .hooks
+                .remove(&item.hook.id)
+                .unwrap_or_default()
+        } else {
+            crate::manifest::Powers::default()
+        };
+        if crate::lock::powers_digest(&powers) != approval.powers {
+            return Err(unapproved());
+        }
+        Ok(Self {
+            item,
+            approval: approval.clone(),
+            source: package.source.clone(),
+            freshly_confirmed: std::cell::RefCell::new(None),
+        })
+    }
 }
 
 /// Problems encountered by an adapter.
@@ -650,6 +719,15 @@ pub enum AdapterError {
         command: String,
         /// Reason for the failure.
         message: String,
+    },
+    /// An agent settings path is linked or has the wrong file type.
+    InvalidSettingsPath {
+        /// Path requiring replacement.
+        path: PathBuf,
+        /// Whether the path should be a directory.
+        directory: bool,
+        /// Whether these settings belong to a project.
+        project: bool,
     },
     /// A filesystem operation failed.
     Io {
@@ -706,6 +784,9 @@ impl fmt::Display for AdapterError {
                 write!(output, "cannot parse {}: {message}", file.display())
             }
             Self::Command { command, message } => write!(output, "{command}: {message}"),
+            Self::InvalidSettingsPath { path, .. } => {
+                write!(output, "invalid agent settings path {}", path.display())
+            }
             Self::Io { path, message } => write!(output, "{}: {message}", path.display()),
             Self::Unsupported { what } => write!(output, "unsupported agent operation: {what}"),
             Self::Conflict { message } => output.write_str(message),
@@ -769,6 +850,30 @@ impl From<AdapterError> for Diagnostic {
                 "agent command failed",
                 message,
                 format!("run {command} to diagnose the failure"),
+            ),
+            AdapterError::InvalidSettingsPath {
+                path,
+                directory,
+                project,
+            } => (
+                "agent settings path is linked or has the wrong file type",
+                path.display().to_string(),
+                if directory && project {
+                    format!(
+                        "replace {} with a real directory containing the project settings",
+                        path.display()
+                    )
+                } else if directory {
+                    format!(
+                        "replace {} with a real directory, or set CODEX_HOME to the actual directory",
+                        path.display()
+                    )
+                } else {
+                    format!(
+                        "replace {} with a regular file containing your settings",
+                        path.display()
+                    )
+                },
             ),
             AdapterError::Io { path, message } => {
                 let help = if message.contains("KNACKSACK_STATE_DIR") {
@@ -907,6 +1012,12 @@ pub trait Adapter {
 }
 
 /// Optional interface for agents that gate hooks on their own trust records.
+///
+/// Codex hooks need both local confirmations. [LocalTrust::record](local_trust::LocalTrust::record)
+/// is checked by [Desired::check_local_approvals]. The Codex-specific
+/// [LocalTrust::confirm_hook](local_trust::LocalTrust::confirm_hook) binds the
+/// store checksum and is checked by [HookTrust::grant]. The sync command (#15)
+/// should call both after one user prompt when possible.
 pub trait HookTrust {
     /// Identify owned hooks that the agent still refuses to run.
     fn pending(&self, env: &AgentEnv, scope: &ScopeId) -> Result<Vec<TrustItem>, AdapterError>;
