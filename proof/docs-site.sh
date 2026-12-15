@@ -153,7 +153,7 @@ cp docs/commands.md "$SCRATCH/commands.md.bak"
 trap 'cp "$SCRATCH/commands.md.bak" "$REPO/docs/commands.md"' EXIT INT TERM HUP
 sed 's/^| `--without <part>`/| `--withouX <part>`/' "$SCRATCH/commands.md.bak" > docs/commands.md
 echo '--- after renaming one flag in docs/commands.md'
-cargo test -q --locked -p knacksack --test docs_commands 2>&1 | grep -m2 "does not document\|panicked"
+cargo test -q --locked -p knacksack --test docs_commands 2>&1 | grep -m2 "does not document\|, which .ks\|panicked"
 sed 's/^## ks unyank/## ks unyankX/' "$SCRATCH/commands.md.bak" > docs/commands.md
 echo '--- after renaming one command heading'
 cargo test -q --locked -p knacksack --test docs_commands 2>&1 | grep -m1 "every visible command"
