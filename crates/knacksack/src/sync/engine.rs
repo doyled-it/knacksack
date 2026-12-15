@@ -7,7 +7,7 @@ use crate::{
     agents::{
         Adapter, AdapterError, AdapterWarning, Agent, AgentEnv, Current, Desired, Detection, Owned,
         PackageOutcome, ScopeId, Step,
-        state::{atomic_write, owner_path},
+        state::{ScopeLock, atomic_write, owner_path},
     },
     fetch::{FetchOptions, fetch_all},
     lock::{Lock, LockedPackage},
@@ -33,6 +33,11 @@ use super::{
 
 /// Observer for a prospective update diff.
 pub type DiffObserver<'a> = &'a dyn Fn(&[String]);
+
+#[cfg(test)]
+thread_local! {
+    pub(super) static STOP_AFTER_MANIFEST: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
 
 /// Inputs selected by the caller.
 #[derive(Default)]
@@ -137,6 +142,29 @@ impl Engine<'_> {
         } else {
             Ok(guard?)
         };
+        self.sync_inner(request, guard, &[], load, make_catalog)
+    }
+
+    /// Reconcile while the caller holds the command lock through post-apply work.
+    pub(crate) fn sync_guarded(
+        &self,
+        request: &Request<'_>,
+        guard: &ScopeLock,
+        reviewed: &[LockedPackage],
+        load: impl FnOnce() -> Result<(String, Option<String>), Diagnostic>,
+        make_catalog: impl FnOnce(&Manifest, &Path, Option<&Lock>) -> CompositeCatalog,
+    ) -> Result<Report, Diagnostic> {
+        self.sync_inner(request, Ok(Some(guard)), reviewed, load, make_catalog)
+    }
+
+    fn sync_inner(
+        &self,
+        request: &Request<'_>,
+        guard: Result<Option<impl Sized>, Diagnostic>,
+        reviewed: &[LockedPackage],
+        load: impl FnOnce() -> Result<(String, Option<String>), Diagnostic>,
+        make_catalog: impl FnOnce(&Manifest, &Path, Option<&Lock>) -> CompositeCatalog,
+    ) -> Result<Report, Diagnostic> {
         let (original_manifest, lock_bytes) = load()?;
         let existing = lock_bytes.as_deref().map(Lock::parse).transpose()?;
         let is_remove = matches!(request.operation, Operation::Remove(_));
@@ -153,6 +181,10 @@ impl Engine<'_> {
                 add,
                 self.session.manifest_dir(),
             )?),
+            Operation::AddMany(specs) => Some(edit::PreparedEdit {
+                document: edit::batch_document(&original_manifest, specs)?,
+                notes: Vec::new(),
+            }),
             Operation::Remove(names) => Some(edit::remove(
                 &original_manifest,
                 names,
@@ -397,7 +429,7 @@ impl Engine<'_> {
         };
         if let Err(error) = fetch_result {
             if is_remove && !request.dry_run {
-                self.write_scope(&manifest_bytes, edited, &lock, changed)?;
+                self.write_scope(&manifest_bytes, edited, &lock, changed, reviewed)?;
                 return Err(error
                     .cause("the removal was saved, but the missing trees may need network access")
                     .help(retry(&self.session.scope)));
@@ -658,7 +690,7 @@ impl Engine<'_> {
                 &mut report.warnings,
                 recheck.check(Phase::BeforeApply, &targets)?,
             );
-            self.write_scope(&manifest_bytes, edited, &report.lock, changed)?
+            self.write_scope(&manifest_bytes, edited, &report.lock, changed, reviewed)?
                 .or(lock_bytes)
         };
         if !request.dry_run {
@@ -787,7 +819,30 @@ impl Engine<'_> {
         edited: bool,
         lock: &Lock,
         changed: bool,
+        reviewed: &[LockedPackage],
     ) -> Result<Option<String>, Diagnostic> {
+        for reviewed in reviewed {
+            if !lock.packages.iter().any(|selected| {
+                selected.name == reviewed.name
+                    && selected.source == reviewed.source
+                    && selected.commit == reviewed.commit
+                    && selected.version == reviewed.version
+                    && selected.checksum == reviewed.checksum
+            }) {
+                return Err(Diagnostic::new(
+                    format!(
+                        "the selected installation of {} changed since the adoption preview",
+                        reviewed.name
+                    ),
+                    ExitCode::Failure,
+                )
+                .help(if self.session.scope.root().is_none() {
+                    "`ks adopt -g --dry-run`"
+                } else {
+                    "`ks adopt --dry-run`"
+                }));
+            }
+        }
         let lock_bytes = changed.then(|| lock.write()).transpose()?;
         if edited {
             fs::create_dir_all(self.session.manifest_dir()).map_err(|error| {
@@ -796,6 +851,13 @@ impl Engine<'_> {
             atomic_write(&self.session.paths.manifest, manifest.as_bytes()).map_err(|error| {
                 adapter_error(AdapterError::io(&self.session.paths.manifest, error))
             })?;
+            #[cfg(test)]
+            if STOP_AFTER_MANIFEST.replace(false) {
+                return Err(Diagnostic::new(
+                    "stopped after publishing the manifest",
+                    ExitCode::Failure,
+                ));
+            }
         }
         if let Some(bytes) = &lock_bytes {
             atomic_write(&self.session.paths.lock, bytes.as_bytes()).map_err(|error| {

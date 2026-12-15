@@ -36,7 +36,6 @@ fn top_level_help_groups_commands_and_shows_examples() {
 fn every_command_reaches_its_stub_in_both_binaries() {
     let commands: &[(&[&str], &str)] = &[
         (&["init"], "init"),
-        (&["adopt"], "adopt"),
         (&["cache", "clean"], "cache clean"),
         (&["completions", "bash"], "completions"),
     ];
@@ -49,6 +48,7 @@ fn every_command_reaches_its_stub_in_both_binaries() {
             "lock",
             "sync",
             "add",
+            "adopt",
             "remove",
             "update",
             "outdated",

@@ -24,23 +24,32 @@ impl Native {
         );
     }
 
-    pub(super) fn require(&self, plugin: &NativePlugin) -> Result<(), AdapterError> {
-        if !plugin.key.starts_with('-')
-            && self.plugins.iter().any(|row| {
-                row.key == plugin.key
-                    && row.scope == plugin.scope
-                    && same_project(row.project.as_deref(), plugin.project.as_deref())
-            })
+    pub(super) fn require(&self, plugin: &NativePlugin) -> Result<&NativePlugin, AdapterError> {
+        let matching = self.plugins.iter().find(|row| {
+            !plugin.key.starts_with('-')
+                && row.key == plugin.key
+                && row.scope == plugin.scope
+                && same_project(row.project.as_deref(), plugin.project.as_deref())
+        });
+        let row = matching.ok_or_else(|| AdapterError::Conflict {
+            message: format!(
+                "{} is no longer a native plugin in the selected scope",
+                plugin.key
+            ),
+        })?;
+        if row.name != plugin.name
+            || row.marketplace != plugin.marketplace
+            || row.version != plugin.version
+            || row.commit != plugin.commit
+            || row.subdir != plugin.subdir
+            || row.install_path != plugin.install_path
+            || row.read_from_folder != plugin.read_from_folder
         {
-            Ok(())
-        } else {
-            Err(AdapterError::Conflict {
-                message: format!(
-                    "{} is no longer a native plugin in the selected scope",
-                    plugin.key
-                ),
-            })
+            return Err(AdapterError::Conflict {
+                message: format!("the native installation changed for {}", plugin.key),
+            });
         }
+        Ok(row)
     }
 }
 
@@ -116,7 +125,7 @@ pub(super) fn canonical_project(path: &Path) -> PathBuf {
     path.to_owned()
 }
 
-pub(super) fn same_project(left: Option<&Path>, right: Option<&Path>) -> bool {
+pub(crate) fn same_project(left: Option<&Path>, right: Option<&Path>) -> bool {
     left == right || left.map(canonical_project) == right.map(canonical_project)
 }
 

@@ -8,10 +8,6 @@ These commands are in the command list and in `ks --help`, but they do nothing y
 
 Create a package manifest. Until it exists, `ks add` creates a `ks.toml` when a project has none, and `ks new` creates a manifest for a skill, plugin or marketplace you author. The format is on the [ks.toml page](manifest.md).
 
-## ks adopt
-
-Bring packages you installed with the agents' own commands under knacksack's management, without installing them again by hand. It is meant to show a dry run first, then for each package install knacksack's copy, check that the agent loads it, and only then remove the agent's own copy. Until it exists, follow the manual steps in [migrate from claude plugin and codex plugin](migrate.md).
-
 ## ks cache clean
 
 Delete cached package data. The cache folder is safe to delete by hand: knacksack fetches again when it needs a tree. Do not delete the state folder, which holds the marketplaces that Claude Code loads plugins from. The [environment page](environment.md#folders) says which is which.

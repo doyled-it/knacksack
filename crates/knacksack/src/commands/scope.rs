@@ -144,6 +144,29 @@ pub(super) fn add_paths(globals: &Globals) -> Result<ScopePaths, Diagnostic> {
     })
 }
 
+pub(super) fn adopt_paths(globals: &Globals) -> Result<ScopePaths, Diagnostic> {
+    if let Some(paths) = find_paths(globals, "adopt")? {
+        return Ok(paths);
+    }
+    let fallback = add_paths(globals)?;
+    let cwd = fallback
+        .manifest
+        .parent()
+        .expect("scope paths have a parent");
+    let home = ScopeEnv::from_process()
+        .home
+        .and_then(|path| path.canonicalize().ok());
+    let root = cwd
+        .ancestors()
+        .take_while(|path| home.as_deref() != Some(*path))
+        .find(|path| path.join(".git").exists())
+        .unwrap_or(cwd);
+    Ok(ScopePaths {
+        manifest: root.join("ks.toml"),
+        lock: root.join("ks.lock"),
+    })
+}
+
 pub(super) fn add_manifest_bytes(path: &Path) -> Result<String, Diagnostic> {
     match fs::read_to_string(path) {
         Ok(text) => Ok(text),

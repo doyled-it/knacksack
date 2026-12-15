@@ -996,3 +996,45 @@ fn validates_remote_marketplace_entries() {
         "duplicate marketplace plugin name"
     );
 }
+#[test]
+fn adds_marketplace_without_reordering_comments_or_changing_line_endings() {
+    use knacksack::manifest::{ManifestDoc, MarketplaceLocation};
+
+    let text = "# workspace\r\n[marketplaces]\r\n# existing\r\nz = 'https://example.org/z' # keep\r\n\r\n[dependencies]\r\n# dependencies";
+    let mut doc = ManifestDoc::parse(text).unwrap();
+    doc.add_marketplace(
+        "a",
+        &MarketplaceLocation::Url("https://example.org/marketplace.json".into()),
+    )
+    .unwrap();
+    let updated = doc.to_string();
+    assert_eq!(
+        updated,
+        "# workspace\r\n[marketplaces]\r\n# existing\r\nz = 'https://example.org/z' # keep\r\na = { url = \"https://example.org/marketplace.json\" }\r\n\r\n[dependencies]\r\n# dependencies"
+    );
+    doc.add_marketplace(
+        "z",
+        &MarketplaceLocation::Git("https://example.org/other".into()),
+    )
+    .unwrap();
+    assert_eq!(doc.to_string(), updated);
+}
+
+#[test]
+fn adding_a_marketplace_keeps_interleaved_dotted_entries_in_order() {
+    use knacksack::manifest::MarketplaceLocation;
+    let original = "marketplaces.z = 'https://example.org/z'\nagents = ['claude'] # keep\nmarketplaces.y = 'https://example.org/y'\n[dependencies]\n";
+    let mut doc = ManifestDoc::parse(original).unwrap();
+    doc.add_marketplace(
+        "a",
+        &MarketplaceLocation::Git("https://example.org/a".into()),
+    )
+    .unwrap();
+    assert_eq!(
+        doc.to_string(),
+        original.replace(
+            "[dependencies]",
+            "marketplaces.a = \"https://example.org/a\"\n[dependencies]"
+        ),
+    );
+}

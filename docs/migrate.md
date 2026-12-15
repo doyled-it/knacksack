@@ -2,9 +2,9 @@
 
 # Migrate from claude plugin and codex plugin
 
-If you installed plugins with `claude plugin install` or `codex plugin add`, you can manage the same plugins with `ks` and get a lock file, one command for both agents and a confirmation step for hooks and MCP servers. `ks adopt`, which will do the move for you, is not built yet (see [planned commands](planned.md)). This page shows the manual steps that work today.
+If you installed plugins with `claude plugin install` or `codex plugin add`, start with `ks adopt --dry-run` in the project. For user-scope plugins, including Codex native installs, run `ks adopt -g --dry-run`. Review the marketplace, dependency, and version shown for each plugin, then run the same command without `--dry-run` to adopt it. See [the adopt reference](doctor-adopt.md#ks-adopt) for the removal checks and reinstall journal.
 
-`ks` installs its own copy through marketplaces it generates in its state folder. It edits only the agent settings it owns, and it does not remove or change a plugin you installed with the agent's own commands. You remove the agent's copy yourself, after you have checked the `ks` copy works.
+Use the manual steps below for plugins that need a different source or that the preview reports as blocked.
 
 ## Equivalent commands
 
@@ -90,9 +90,9 @@ ks list
 
 `ks add` installs for every agent that is present. Use `--agent claude` or `--agent codex` to install for one.
 
-## Move one plugin to ks
+## Move one plugin to ks manually
 
-Before you start, find out what you have.
+Run `ks adopt --dry-run` first, or `ks adopt -g --dry-run` for a user-scope plugin. If the plugin needs manual migration, find its native key.
 
 ```sh
 claude plugin list
@@ -122,7 +122,7 @@ Then, for each plugin you want to move:
 4. Remove the agent's own copy. Until this step both copies are installed, so do it soon after you have checked the `ks` copy.
 
    ```sh
-   claude plugin uninstall example-tools
+   claude plugin uninstall example-tools --keep-data
    codex plugin remove example-tools@<marketplace>
    ```
 

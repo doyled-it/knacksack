@@ -15,6 +15,7 @@ pub mod state;
 pub mod support;
 pub mod types;
 
+pub(crate) use native::same_project;
 pub use native::{Native, NativePlugin, NativeScope, NativeSource};
 pub use types::{PackageKind, PartId, Parts};
 

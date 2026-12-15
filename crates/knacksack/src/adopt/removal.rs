@@ -1,0 +1,350 @@
+use std::{collections::BTreeSet, fs, io, path::Path, time::Duration};
+
+use serde::Serialize;
+
+use crate::{
+    agents::{
+        AdapterError, Agent, NativeScope,
+        claude::ClaudeAdapter,
+        state::{ScopeLock, atomic_write},
+    },
+    checksum::{Entry, EntryKind, entries_from_dir},
+    lock::{Lock, LockedPackage},
+    output::diagnostic::Diagnostic,
+    sync::edit::quote_argument,
+};
+
+use super::{
+    Adoption, Candidate, Package, Removed, ResultSet, Skipped, locked_package, plan::failure,
+};
+
+pub(crate) enum Confirmation<'a> {
+    SharedSettings(&'a str),
+    Modified(&'a str),
+}
+
+pub(crate) fn remove(
+    adoption: &Adoption<'_>,
+    packages: &[Package],
+    lock: &Lock,
+    project_removal: bool,
+    confirm: impl Fn(Confirmation<'_>) -> bool,
+    report: &mut ResultSet,
+) {
+    let mut changed = BTreeSet::new();
+    let mut markets = BTreeSet::new();
+    let journal = adoption.env.state_dir.join("adopt-journal.jsonl");
+    for package in packages {
+        let locked = locked_package(lock, &package.locked.name).filter(|locked| {
+            locked.source == package.locked.source && locked.checksum == package.locked.checksum
+        });
+        for row in &package.rows {
+            let key = &row.native.key;
+            let Some(locked) = locked else {
+                report.skipped.push(Skipped::candidate(
+                    row,
+                    "the resolved installation differs from the preview",
+                ));
+                continue;
+            };
+            if let Err(error) = gate(adoption, row, locked) {
+                report.skipped.push(
+                    Skipped::candidate(row, super::plan::reason(error)).help(retry(adoption)),
+                );
+                continue;
+            }
+            report.adopted.insert(locked.name.clone());
+            if row.native.scope == NativeScope::Project
+                && !project_removal
+                && !confirm(Confirmation::SharedSettings(key))
+            {
+                report.skipped.push(
+                    Skipped::candidate(row, "removing the native copy edits .claude/settings.json")
+                        .help(format!("`ks adopt --remove-project-scope {key}`")),
+                );
+                continue;
+            }
+            match edit_state(adoption, row, locked) {
+                EditState::Modified if !confirm(Confirmation::Modified(key)) => {
+                    report.skipped.push(
+                        Skipped::candidate(
+                            row,
+                            "the native copy has local edits and removal was not confirmed",
+                        )
+                        .help(retry(adoption)),
+                    );
+                    continue;
+                }
+                EditState::Unknown => report
+                    .notes
+                    .push(format!("{key}: local edits could not be checked")),
+                _ => {}
+            }
+            let adapter = adoption.adapter(row.agent);
+            if let Err(error) = append_journal(&journal, row) {
+                report.skipped.push(
+                    Skipped::candidate(row, super::plan::reason(error)).help(retry(adoption)),
+                );
+                continue;
+            }
+            let mut expected = row.native.clone();
+            expected.marketplace_source = Some(row.source.clone());
+            let result = adapter.remove_native(adoption.env, &expected);
+            if let Err(error) = result {
+                let help = if matches!(error, AdapterError::Conflict { .. }) {
+                    retry(adoption)
+                } else {
+                    removal_command(row)
+                };
+                report
+                    .skipped
+                    .push(Skipped::candidate(row, error.to_string()).help(help));
+            } else {
+                report.removed.push(Removed {
+                    agent: row.agent.as_str(),
+                    plugin: key.clone(),
+                    scope: row.native.scope.as_str().into(),
+                });
+                changed.insert(row.agent.as_str());
+                markets.insert((row.agent.as_str(), &row.native.marketplace));
+            }
+        }
+    }
+    if journal.is_file() {
+        report
+            .notes
+            .push(format!("Reinstall journal: {}", journal.display()));
+    }
+    for agent in [Agent::Claude, Agent::Codex]
+        .into_iter()
+        .filter(|agent| changed.contains(agent.as_str()))
+    {
+        match adoption.adapter(agent).list_native(adoption.env) {
+            Ok(list) if list.warnings.is_empty() => {
+                for (_, market) in markets
+                    .iter()
+                    .filter(|(target, _)| *target == agent.as_str())
+                {
+                    if !list
+                        .plugins
+                        .iter()
+                        .any(|plugin| &plugin.marketplace == *market)
+                    {
+                        report.notes.push(format!(
+                            "Unused marketplace {market}. To remove it, run `{} plugin marketplace remove {market}`.",
+                            agent.as_str()
+                        ));
+                    }
+                }
+            }
+            Ok(list) => report.warnings.extend(list.warnings),
+            Err(error) => report.warnings.push(
+                Diagnostic::warning("could not check for unused marketplaces")
+                    .cause(error.to_string()),
+            ),
+        }
+        if !report.warnings.iter().any(|warning| {
+            warning.headline == format!("restart {} to load the changes", agent.display_name())
+        }) {
+            report.notes.push(format!(
+                "Restart {} to see the change.",
+                agent.display_name()
+            ));
+        }
+    }
+}
+
+fn gate(
+    adoption: &Adoption<'_>,
+    row: &Candidate,
+    locked: &LockedPackage,
+) -> Result<(), Diagnostic> {
+    let adapter = adoption.adapter(row.agent);
+    let scope = &adoption.session.scope;
+    let owner = adapter
+        .owned(adoption.env, scope)?
+        .filter(|owner| owner.pending.is_none())
+        .ok_or_else(|| failure("the managed installation is missing or pending"))?;
+    let installed = owner
+        .packages
+        .iter()
+        .find(|package| {
+            package.name == locked.name
+                && package.source == locked.source
+                && package.store_checksum == locked.checksum
+        })
+        .ok_or_else(|| failure("the matching managed plugin was not installed"))?;
+    if row.agent == Agent::Claude {
+        ClaudeAdapter::adoption_gate(adoption.env, scope, &owner, installed)?;
+    } else {
+        let key = installed.plugin_key.clone();
+        let verification = adapter.verify(adoption.env, scope, &Some(owner))?;
+        if let Some(issue) = verification
+            .issues
+            .into_iter()
+            .find(|issue| issue.plugin.as_ref().is_none_or(|plugin| *plugin == key))
+        {
+            return Err(failure(issue.detail));
+        }
+    }
+    Ok(())
+}
+
+enum EditState {
+    Clean,
+    Modified,
+    Unknown,
+}
+
+fn edit_state(adoption: &Adoption<'_>, row: &Candidate, locked: &LockedPackage) -> EditState {
+    let native = &row.native;
+    let version = native
+        .version
+        .as_deref()
+        .and_then(|version| version.parse().ok());
+    if version.is_none() || version != locked.version {
+        return EditState::Unknown;
+    }
+    let Some(install_path) = native
+        .install_path
+        .as_deref()
+        .and_then(|path| path.canonicalize().ok())
+    else {
+        return EditState::Unknown;
+    };
+    let Some(installed) = contents(&install_path) else {
+        return EditState::Unknown;
+    };
+    let comparison = native
+        .read_from_folder
+        .as_deref()
+        .and_then(|path| comparison_contents(path, &install_path))
+        .or_else(|| {
+            (row.agent == Agent::Claude)
+                .then(|| ClaudeAdapter::native_snapshot(adoption.env, native))
+                .flatten()
+                .as_deref()
+                .and_then(|path| comparison_contents(path, &install_path))
+        })
+        .or_else(|| {
+            // A verified store tree is a snapshot of the resolved marketplace package.
+            adoption.store.verify(&locked.checksum).ok()?;
+            contents(&adoption.store.tree_path(&locked.checksum))
+        });
+    match comparison {
+        Some(comparison) if comparison == installed => EditState::Clean,
+        Some(_) => EditState::Modified,
+        None => EditState::Unknown,
+    }
+}
+
+fn contents(path: &Path) -> Option<Vec<Entry>> {
+    if !path.is_absolute() || !path.is_dir() {
+        return None;
+    }
+    let mut entries = entries_from_dir(path).ok()?;
+    for entry in &mut entries {
+        if entry.kind == EntryKind::Executable {
+            entry.kind = EntryKind::File;
+        }
+    }
+    entries.sort_unstable_by(|left, right| left.path.cmp(&right.path));
+    Some(entries)
+}
+
+fn comparison_contents(path: &Path, installed: &Path) -> Option<Vec<Entry>> {
+    let comparison = path.canonicalize().ok()?;
+    if comparison == installed {
+        return None;
+    }
+    contents(&comparison)
+}
+
+#[derive(Serialize)]
+struct Journal<'a> {
+    agent: &'static str,
+    key: &'a str,
+    scope: &'static str,
+    project: Option<&'a Path>,
+    version: Option<String>,
+    reinstall: String,
+}
+
+fn append_journal(path: &Path, row: &Candidate) -> Result<(), Diagnostic> {
+    let dir = path.parent().expect("journal has state directory");
+    let _lock = ScopeLock::acquire(&dir.join("adopt-journal-lock"), Duration::from_secs(10))?;
+    let io_error = |error: io::Error| {
+        failure("could not save the adoption journal").cause(format!("{}: {error}", path.display()))
+    };
+    let mut bytes = match fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Vec::new(),
+        Err(error) => return Err(io_error(error)),
+    };
+    if !bytes.is_empty() && !bytes.ends_with(b"\n") {
+        return Err(failure("the adoption journal has an incomplete entry"));
+    }
+    let native = &row.native;
+    let command = match row.agent {
+        Agent::Claude => format!(
+            "claude plugin install {} --scope {}",
+            native.key,
+            native.scope.as_str()
+        ),
+        Agent::Codex => format!("codex plugin add {}", native.key),
+    };
+    let project = native.project.as_deref();
+    let command = project_command(project, command);
+    serde_json::to_writer(
+        &mut bytes,
+        &Journal {
+            agent: row.agent.as_str(),
+            key: &native.key,
+            scope: native.scope.as_str(),
+            project,
+            version: native
+                .version
+                .as_deref()
+                .and_then(|version| version.parse::<semver::Version>().ok())
+                .map(|version| version.to_string()),
+            reinstall: command,
+        },
+    )
+    .map_err(|error| failure("could not encode the adoption journal").cause(error.to_string()))?;
+    bytes.push(b'\n');
+    atomic_write(path, &bytes).map_err(io_error)?;
+    Ok(())
+}
+
+fn removal_command(row: &Candidate) -> String {
+    let key = &row.native.key;
+    let command = match row.agent {
+        Agent::Claude => format!(
+            "claude plugin uninstall {key} --scope {} --keep-data",
+            row.native.scope.as_str()
+        ),
+        Agent::Codex => format!("codex plugin remove {key}"),
+    };
+    format!(
+        "`{}`",
+        project_command(row.native.project.as_deref(), command)
+    )
+}
+
+fn project_command(project: Option<&Path>, command: String) -> String {
+    project.map_or(command.clone(), |path| {
+        format!(
+            "cd {} && {command}",
+            quote_argument(&path.to_string_lossy())
+        )
+    })
+}
+
+fn retry(adoption: &Adoption<'_>) -> String {
+    if adoption.session.scope.root().is_none() {
+        "`ks adopt -g`"
+    } else {
+        "`ks adopt`"
+    }
+    .into()
+}
