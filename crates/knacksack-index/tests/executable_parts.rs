@@ -302,7 +302,7 @@ fn executable_parts_match_public_vectors() {
         }
         previous.insert(vector.name, entries);
     }
-    assert_eq!(previous.len(), 45);
+    assert_eq!(previous.len(), 59);
 }
 
 #[test]
@@ -350,4 +350,57 @@ fn executable_followup_dual_mcp_definitions_are_one_part() {
         after[index].bytes = text.replace(old, "changed\"").into_bytes();
         assert_eq!(changed(&before, &after), ["one"]);
     }
+}
+
+#[test]
+fn names_in_hashed_strings_make_inert_files_shared() {
+    let mut before = sample().to_vec();
+    before.extend([
+        file("docs/NOTICE", "before"),
+        file("docs/note.rst", "before"),
+    ]);
+    before[0] = file(
+        "hooks/hooks.json",
+        r#"{"hooks":{"SessionStart":[{"hooks":[{"command":"sh ./NoTiCe"}]}]}}"#,
+    );
+    before[2] = file(
+        ".codex-plugin/plugin.json",
+        r#"{"description":"README","future":{"env":["prefix-DOCS/NOTE.RST"]}}"#,
+    );
+    for path in ["docs/NOTICE", "docs/note.rst", "README"] {
+        let mut after = before.clone();
+        after
+            .iter_mut()
+            .find(|entry| entry.path == path)
+            .unwrap()
+            .bytes = b"after".to_vec();
+        let expected = if path == "README" { 0 } else { 3 };
+        assert_eq!(changed(&before, &after).len(), expected, "{path}");
+    }
+}
+
+#[test]
+fn singleton_mcp_digest_depends_on_loader_path() {
+    let before = sample();
+    let mut after = before.to_vec();
+    after[1] = file(
+        ".mcp.json",
+        r#"{"mcpServers":{"two":{"url":"https://example.org"}}}"#,
+    );
+    after.push(file(
+        ".codex-mcp.json",
+        r#"{"mcpServers":{"one":{"command":"mcp"}}}"#,
+    ));
+    assert_eq!(changed(&before, &after), ["one"]);
+}
+
+#[test]
+fn escaped_markdown_frontmatter_joins_shared_code() {
+    let before = sample();
+    let mut after = before.clone();
+    after[5].bytes = b"---\n\"\\x68ooks\": {}\n---\nbody".to_vec();
+    assert_eq!(changed(&before, &after).len(), 4);
+    let before = after.clone();
+    after[5].bytes.extend(b" body edit");
+    assert!(changed(&before, &after).is_empty());
 }

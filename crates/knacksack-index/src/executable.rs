@@ -10,7 +10,9 @@ use std::fmt;
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 
-use crate::checksum::{Checksum, ChecksumError, Domain, Entry, EntryKind, checksum_bytes};
+use crate::checksum::{
+    Checksum, ChecksumError, Domain, Entry, EntryKind, checksum_bytes, fold_package_path,
+};
 
 pub use discover::{
     DEFAULT_HOOKS, HookDefinition, MANIFESTS, MCP_FILES, ManifestFiles, McpDefinition,
@@ -159,7 +161,7 @@ impl<'a> LoaderView<'a> {
         let mut paths = BTreeMap::<_, Vec<_>>::new();
         for entry in entries {
             paths
-                .entry(entry.path.to_lowercase())
+                .entry(fold_package_path(&entry.path))
                 .or_default()
                 .push(entry);
         }
@@ -171,13 +173,13 @@ impl<'a> LoaderView<'a> {
     }
 
     fn load(&mut self, requested: &str, role: discover::Loader) -> discover::LoadResult {
-        let Some(entries) = self.paths.get(&requested.to_lowercase()) else {
+        let Some(entries) = self.paths.get(&fold_package_path(requested)) else {
             return Ok(None);
         };
         let [entry] = entries.as_slice() else {
             return Err(ExecutableError::loader(
                 requested,
-                "multiple loader paths differ only in case or repeat",
+                "multiple loader paths differ only by case or Unicode form, or repeat",
             ));
         };
         let path = &entry.path;
@@ -217,9 +219,9 @@ impl<'a> LoaderView<'a> {
     }
 }
 
-fn discover(
-    loaders: &mut LoaderView<'_>,
-) -> Result<(Vec<HookDefinition>, Vec<McpDefinition>), ExecutableError> {
+type Definitions = (Vec<HookDefinition>, Vec<McpDefinition>);
+
+fn discover(loaders: &mut LoaderView<'_>) -> Result<Definitions, ExecutableError> {
     let mut manifests = Vec::new();
     for manifest in MANIFESTS {
         if let Some(value) = loaders.load(manifest, discover::Loader::Manifest)? {
@@ -237,8 +239,9 @@ pub fn executable_parts(
     files: &dyn PluginFiles,
 ) -> Result<ExecutableParts, ExecutableError> {
     let mut loaders = LoaderView::new(entries, files);
-    let (hooks, mcp) = discover(&mut loaders)?;
-    let (shared, code_digest) = shared_code(entries, &loaders, false)?;
+    let definitions = discover(&mut loaders)?;
+    let (shared, code_digest) = shared_code(entries, &loaders, &definitions, false)?;
+    let (hooks, mcp) = definitions;
     let mut remainders = Vec::new();
     for (path, (_, remainder)) in loaders.loaded {
         if !remainder.is_empty() {
@@ -285,11 +288,7 @@ pub fn executable_parts(
         }
         definitions.dedup();
         let definition_path = definitions[0].0.clone();
-        let definition = if definitions.len() == 1 {
-            definitions.pop().expect("a part has a definition").1
-        } else {
-            serde_json::to_value(definitions).expect("JSON definitions serialize")
-        };
+        let definition = serde_json::to_value(definitions).expect("JSON definitions serialize");
         let mut hasher = Sha256::new_with_prefix(b"knacksack-part-v1\0");
         let definition = canonical_json(&definition)?;
         for field in [
@@ -335,8 +334,8 @@ fn hook_type(handler: &Value) -> Option<&str> {
 pub fn package_code(entries: &[Entry]) -> Result<(Vec<Entry>, Checksum), ExecutableError> {
     let files = EntryFiles::new(entries);
     let mut loaders = LoaderView::new(entries, &files);
-    let _ = discover(&mut loaders);
-    let (shared, digest) = shared_code(entries, &loaders, true)?;
+    let definitions = discover(&mut loaders).unwrap_or_default();
+    let (shared, digest) = shared_code(entries, &loaders, &definitions, true)?;
     Ok((shared, Checksum::from_digest(digest)))
 }
 
@@ -345,21 +344,21 @@ pub fn package_code(entries: &[Entry]) -> Result<(Vec<Entry>, Checksum), Executa
 pub fn package_code_digest(entries: &[Entry]) -> Result<Checksum, ExecutableError> {
     let files = EntryFiles::new(entries);
     let mut loaders = LoaderView::new(entries, &files);
-    discover(&mut loaders)?;
-    let (_, digest) = shared_code(entries, &loaders, true)?;
+    let definitions = discover(&mut loaders)?;
+    let (_, digest) = shared_code(entries, &loaders, &definitions, true)?;
     Ok(Checksum::from_digest(digest))
 }
 
 fn shared_code(
     entries: &[Entry],
     loaders: &LoaderView<'_>,
+    definitions: &Definitions,
     include_loaders: bool,
 ) -> Result<(Vec<Entry>, [u8; 32]), ExecutableError> {
-    let linked = links::linked_paths(entries);
+    let paths = SharedPaths::new(entries, loaders, definitions);
     let mut shared = Vec::new();
     for entry in entries {
-        if let Some(bytes) = shared_bytes(entry, loaders.loaded.contains_key(&entry.path), &linked)
-        {
+        if let Some(bytes) = shared_bytes(entry, loaders.loaded.contains_key(&entry.path), &paths) {
             shared.push(Entry {
                 path: entry.path.clone(),
                 kind: entry.kind,
@@ -407,10 +406,10 @@ pub fn is_inert_update(before: &[Entry], after: &[Entry]) -> Result<bool, Execut
     let after_files = EntryFiles::new(after);
     let mut before_loaders = LoaderView::new(before, &before_files);
     let mut after_loaders = LoaderView::new(after, &after_files);
-    discover(&mut before_loaders)?;
-    discover(&mut after_loaders)?;
-    let before_links = links::linked_paths(before);
-    let after_links = links::linked_paths(after);
+    let before_definitions = discover(&mut before_loaders)?;
+    let after_definitions = discover(&mut after_loaders)?;
+    let before_paths = SharedPaths::new(before, &before_loaders, &before_definitions);
+    let after_paths = SharedPaths::new(after, &after_loaders, &after_definitions);
     let paths: BTreeSet<_> = before_files
         .entries
         .keys()
@@ -431,8 +430,8 @@ pub fn is_inert_update(before: &[Entry], after: &[Entry]) -> Result<bool, Execut
                 .into_iter()
                 .flatten()
                 .all(|entry| entry.kind == EntryKind::File)
-            && !before_links.contains(path)
-            && !after_links.contains(path)
+            && !before_paths.requires_full_bytes(path)
+            && !after_paths.requires_full_bytes(path)
         {
             let old =
                 before_loader.map_or_else(JsonObject::new, |(object, _)| manifest_code(object));
@@ -445,8 +444,8 @@ pub fn is_inert_update(before: &[Entry], after: &[Entry]) -> Result<bool, Execut
         }
         if before_loader.is_some()
             || after_loader.is_some()
-            || old.is_some_and(|entry| shared_bytes(entry, false, &before_links).is_some())
-            || new.is_some_and(|entry| shared_bytes(entry, false, &after_links).is_some())
+            || old.is_some_and(|entry| shared_bytes(entry, false, &before_paths).is_some())
+            || new.is_some_and(|entry| shared_bytes(entry, false, &after_paths).is_some())
         {
             return Ok(false);
         }
@@ -454,32 +453,100 @@ pub fn is_inert_update(before: &[Entry], after: &[Entry]) -> Result<bool, Execut
     Ok(true)
 }
 
-fn shared_bytes<'a>(entry: &'a Entry, loader: bool, linked: &BTreeSet<&str>) -> Option<&'a [u8]> {
-    if entry.kind != EntryKind::File || linked.contains(entry.path.as_str()) {
-        return Some(&entry.bytes);
+struct SharedPaths<'a> {
+    linked: BTreeSet<&'a str>,
+    strings: BTreeSet<String>,
+}
+
+impl<'a> SharedPaths<'a> {
+    fn new(entries: &'a [Entry], loaders: &LoaderView<'_>, definitions: &Definitions) -> Self {
+        let (hooks, servers) = definitions;
+        let mut strings = BTreeSet::new();
+        for hook in hooks {
+            strings.insert(fold_package_path(&hook.event));
+            for value in hook.group.values().chain(hook.handler.values()) {
+                collect_strings(value, &mut strings);
+            }
+        }
+        for value in servers
+            .iter()
+            .flat_map(|server| server.server.values())
+            .chain(
+                loaders
+                    .loaded
+                    .values()
+                    .flat_map(|(_, remainder)| remainder.values()),
+            )
+        {
+            collect_strings(value, &mut strings);
+        }
+        Self {
+            linked: links::linked_paths(entries),
+            strings,
+        }
     }
-    if loader {
-        return None;
+
+    fn requires_full_bytes(&self, path: &str) -> bool {
+        if self.linked.contains(path) {
+            return true;
+        }
+        if self.strings.is_empty() {
+            return false;
+        }
+        let path = fold_package_path(path);
+        let basename = path.rsplit('/').next().expect("path has a basename");
+        self.strings
+            .iter()
+            .any(|value| value.contains(&path) || value.contains(basename))
+    }
+}
+
+fn collect_strings(value: &Value, strings: &mut BTreeSet<String>) {
+    match value {
+        Value::String(text) => {
+            strings.insert(fold_package_path(text));
+        }
+        Value::Array(items) => {
+            for item in items {
+                collect_strings(item, strings);
+            }
+        }
+        Value::Object(fields) => {
+            for item in fields.values() {
+                collect_strings(item, strings);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn shared_bytes<'a>(entry: &'a Entry, loader: bool, paths: &SharedPaths<'_>) -> Option<&'a [u8]> {
+    if entry.kind != EntryKind::File {
+        return Some(&entry.bytes);
     }
     let path = entry.path.to_ascii_lowercase();
     let basename = path.rsplit('/').next().expect("path has a basename");
     let extension = basename.rsplit_once('.').map_or("", |(_, suffix)| suffix);
-    if matches!(extension, "md" | "mdx") {
-        return markdown_hooks(&entry.bytes);
-    }
-    if matches!(
-        extension,
-        "rst" | "adoc" | "png" | "jpg" | "jpeg" | "gif" | "svg" | "webp" | "ico" | "pdf"
-    ) || matches!(basename, ".gitignore" | ".gitattributes" | ".editorconfig")
+    let markdown = matches!(extension, "md" | "mdx");
+    let inert_candidate = loader
+        || markdown
+        || matches!(
+            extension,
+            "rst" | "adoc" | "png" | "jpg" | "jpeg" | "gif" | "svg" | "webp" | "ico" | "pdf"
+        )
+        || matches!(basename, ".gitignore" | ".gitattributes" | ".editorconfig")
         || matches!(
             path.as_str(),
             "ks.toml" | ".claude-plugin/marketplace.json" | ".agents/plugins/marketplace.json"
         )
-        || document_basename(basename)
-    {
-        return None;
+        || document_basename(basename);
+    if !inert_candidate || paths.requires_full_bytes(&entry.path) {
+        return Some(&entry.bytes);
     }
-    Some(&entry.bytes)
+    if markdown && !loader {
+        return markdown_hooks(&entry.bytes);
+    }
+    None
 }
 
 fn document_basename(name: &str) -> bool {
@@ -518,10 +585,11 @@ fn markdown_hooks(bytes: &[u8]) -> Option<&[u8]> {
     for line in lines {
         if line.trim_ascii() == b"---" {
             let block = &bytes[opening.len()..end];
-            return block
-                .windows(b"hooks".len())
-                .any(|word| word.eq_ignore_ascii_case(b"hooks"))
-                .then_some(block);
+            return (block.contains(&b'\\')
+                || block
+                    .windows(b"hooks".len())
+                    .any(|word| word.eq_ignore_ascii_case(b"hooks")))
+            .then_some(block);
         }
         end += line.len();
     }

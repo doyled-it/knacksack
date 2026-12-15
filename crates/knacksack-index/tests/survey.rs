@@ -188,3 +188,37 @@ fn classifies_tree_changes_independently_of_approval_digests() {
     target.bytes = b"after".to_vec();
     assert_eq!(classify(&before, &[link, target]), Category::Code);
 }
+
+#[test]
+fn classifies_named_inert_candidates_as_code() {
+    use knacksack_index::checksum::EntryKind;
+    let file = |path: &str, text: &str| Entry {
+        path: path.into(),
+        kind: EntryKind::File,
+        bytes: text.as_bytes().into(),
+    };
+    let mut before = [
+        file(
+            "hooks/hooks.json",
+            r#"{"hooks":{"Stop":[{"hooks":[{"command":"sh NOTICE"}]}]}}"#,
+        ),
+        file("docs/NOTICE", "before"),
+        file(
+            ".claude-plugin/plugin.json",
+            r#"{"description":"README.md"}"#,
+        ),
+        file("README.md", "before"),
+    ];
+    let mut after = before.clone();
+    after[1].bytes = b"after".to_vec();
+    assert_eq!(classify(&before, &after), Category::Code);
+
+    after[1] = before[1].clone();
+    after[3].bytes = b"after".to_vec();
+    assert_eq!(classify(&before, &after), Category::Inert);
+
+    let remainder = r#"{"future":{"args":["Read README.md"]}}"#;
+    before[2].bytes = remainder.into();
+    after[2] = before[2].clone();
+    assert_eq!(classify(&before, &after), Category::Code);
+}

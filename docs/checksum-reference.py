@@ -265,38 +265,56 @@ def document_basename(name):
     )
 
 
-def shared_entry(entry, loaded, linked):
+def name_strings(value):
+    if isinstance(value, str):
+        yield folded_path(value)
+    elif isinstance(value, dict):
+        for item in value.values():
+            yield from name_strings(item)
+    elif isinstance(value, list):
+        for item in value:
+            yield from name_strings(item)
+
+
+def shared_entry(entry, loaded, linked, strings):
     if entry["kind"] != "f" or entry["path"] in linked:
         return entry
     actual = entry["path"]
-    if actual in loaded:
-        return None
     path = actual.translate(ASCII_LOWER)
     name = path.rsplit("/", 1)[-1]
     suffix = name.rpartition(".")[2] if "." in name else ""
-    if suffix in {"md", "mdx"}:
-        raw = entry_bytes(entry).removeprefix(b"\xef\xbb\xbf")
-        opening, sep, rest = raw.partition(b"\n")
-        if not sep or opening.rstrip(b" \t\r\n\x0c") != b"---":
-            return None
-        offset = 0
-        for line in rest.split(b"\n"):
-            if line.strip(b" \t\r\n\x0c") == b"---":
-                block = rest[:offset]
-                if b"hooks" in block.lower():
-                    return {"path": actual, "kind": "f", "bytes_hex": block.hex()}
-                return None
-            offset += len(line) + 1
-        return None
-    if (
-        suffix in TEXT_AND_IMAGES
+    markdown = suffix in {"md", "mdx"}
+    inert_candidate = (
+        actual in loaded
+        or markdown
+        or suffix in TEXT_AND_IMAGES
         or name in INERT_NAMES
         or path in MARKETPLACES
         or path == "ks.toml"
         or document_basename(name)
-    ):
+    )
+    if not inert_candidate:
+        return entry
+    folded = folded_path(actual)
+    basename = folded.rsplit("/", 1)[-1]
+    if any(folded in text or basename in text for text in strings):
+        return entry
+    if not markdown or actual in loaded:
         return None
-    return entry
+
+    raw = entry_bytes(entry).removeprefix(b"\xef\xbb\xbf")
+    opening, sep, rest = raw.partition(b"\n")
+    if not sep or opening.rstrip(b" \t\r\n\x0c") != b"---":
+        return None
+    offset = 0
+    for line in rest.split(b"\n"):
+        if line.strip(b" \t\r\n\x0c") == b"---":
+            block = rest[:offset]
+            if b"\\" in block or b"hooks" in block.lower():
+                return {"path": actual, "kind": "f", "bytes_hex": block.hex()}
+            return None
+        offset += len(line) + 1
+    return None
 
 
 def relative_path(path):
@@ -316,20 +334,20 @@ def hook_event_id(event):
 def executable_parts(entries):
     paths = {}
     for entry in entries:
-        paths.setdefault(entry["path"].lower(), []).append(entry)
+        paths.setdefault(folded_path(entry["path"]), []).append(entry)
     loaded = {}
     remainders = {}
     definitions = {}
 
     def load(requested, role, required=False):
-        matches = paths.get(requested.lower(), [])
+        matches = paths.get(folded_path(requested), [])
         if not matches:
             if required:
                 raise ValueError(f"missing loader {requested!r}")
             return None
         if len(matches) != 1:
             raise ValueError(
-                f"multiple loader paths differ only in case or repeat: {requested}"
+                f"multiple loader paths differ only by case or Unicode form, or repeat: {requested}"
             )
         entry = matches[0]
         path = entry["path"]
@@ -414,9 +432,19 @@ def executable_parts(entries):
                 path, layout.get(field, layout if field == "mcpServers" else None)
             )
 
+    strings = {
+        text
+        for candidates in definitions.values()
+        for _, definition in candidates
+        for text in name_strings(definition)
+    }
+    for remainder in remainders.values():
+        strings.update(name_strings(remainder))
     linked = linked_paths(entries)
     shared = [
-        found for entry in entries if (found := shared_entry(entry, loaded, linked))
+        found
+        for entry in entries
+        if (found := shared_entry(entry, loaded, linked, strings))
     ]
     code = checksum("exec", shared)
     tail = b"".join(
@@ -449,9 +477,7 @@ def executable_parts(entries):
             encoded = canonical_json(candidate)
             if not unique or encoded != unique[-1][1]:
                 unique.append((candidate, encoded))
-        definition = (
-            unique[0][0][1] if len(unique) == 1 else [pair for pair, _ in unique]
-        )
+        definition = [pair for pair, _ in unique]
         digest = hashlib.sha256(b"knacksack-part-v1\0")
         for field in (
             kind.encode("utf-8"),

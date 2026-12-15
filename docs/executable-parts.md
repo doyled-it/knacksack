@@ -27,11 +27,11 @@ definition is an object with keys `event`, `group`, and `hook`. The value of
 `event` is the original event spelling. The value of `group` contains the
 group's fields except its `hooks` array. The value of `hook` is the handler
 object. An MCP server's definition is its server object. When several
-loaders define the same server name, one part covers all definitions. Its
-definition is a JSON array of `[loader path, definition]` pairs sorted by UTF-8
-loader path. Hook entries with the same ID must agree on the command and
-handler type. Their distinct definitions use the same array form. The
-reported definition path is the first loader path.
+loaders define the same server name, one part covers all definitions. Hook
+entries with the same ID must agree on the command and handler type. Every
+part hashes a JSON array of `[loader path, definition]` pairs sorted by UTF-8
+loader path, including parts with a single definition. The reported
+definition path is the first loader path.
 
 ## Shared code and extra loader fields
 
@@ -41,6 +41,10 @@ original bytes to the shared code. A relative symlink that resolves inside
 the package also includes the full contents of its target, even if the target
 would otherwise be excluded. A directory target includes every entry below it.
 Links with outside or unresolved targets contribute only their own bytes.
+A file in the table also contributes its full bytes when its relative path
+or base name appears as a case-insensitive substring of a string value in
+a part definition or a loader remainder. Inert manifest fields such as
+`description` are outside this check.
 
 | Excluded regular files | Matching |
 | --- | --- |
@@ -51,8 +55,9 @@ Links with outside or unresolved targets contribute only their own bytes.
 | `LICENSE`, `COPYING`, `NOTICE`, `AUTHORS`, `CHANGELOG`, `README` | Case-insensitive base name, with an optional suffix starting with a hyphen or underscore and containing only ASCII letters, digits, hyphens and underscores. A single `md`, `mdx`, `txt`, `rst` or `adoc` extension is allowed. |
 | `.gitignore`, `.gitattributes`, `.editorconfig` | Base name, case-insensitive |
 
-For Markdown frontmatter containing the substring `hooks` in any case,
-include the raw bytes between the opening and closing `---` lines. The
+For Markdown frontmatter containing the substring `hooks` in any case or
+a backslash, include the raw bytes between the opening and closing `---`
+lines. A file named by a part or remainder contributes its full bytes. The
 opening line may start with a UTF-8 BOM and may have trailing whitespace.
 The first later line that trims to `---` closes the block. Command Markdown body shell lines and
 frontmatter keys such as `allowed-tools` remain under the agent's tool prompts.
@@ -70,13 +75,14 @@ contribute to every part. Empty extra-field objects contribute no bytes.
 
 Hash the shared code using the [exec checksum domain](checksum.md). Start the
 part's SHA-256 stream with `knacksack-part-v1\0` including the NUL. Append
-each field with its unsigned, 64-bit big-endian byte length.
+each field with its unsigned, 64-bit big-endian byte length. The unreleased
+format keeps the `knacksack-part-v1` tag with the updated definition array.
 
 | Field | Encoding |
 | --- | --- |
 | Kind | ASCII `hook` or `mcp` |
 | Part ID | UTF-8 |
-| Definition | Canonical JSON |
+| Definition | Canonical JSON array of loader path and definition pairs |
 | Loader path and extra fields | For each nonempty object in UTF-8 loader path order, append two fields. The first is the UTF-8 path and the second is the canonical JSON object. |
 | Shared code digest | The raw 32 bytes of the exec checksum |
 
@@ -91,6 +97,10 @@ noninteger numbers.
 ## Known re-ask causes
 
 - Other agents’ manifests, such as `.cursor-plugin/plugin.json`, `gemini-extension.json` and `.hermes-plugin/plugin.yaml`, stay in the code set. A version bump in one of them alone re-asks every part of the package.
+
+## Accepted gaps
+
+- Loader and link path matching uses the store's NFC normalization and lowercase rule. Some spellings that compare equal under full Unicode case folding remain distinct.
 
 ## Test vectors
 
@@ -118,10 +128,10 @@ paths from the base. The Rust integration tests and the
     "shared": ["src/helpers.py"],
     "code": "sha256:2e06308914b93f278cf4793b43196e6dcef2fbce26bb2ba62e163bc078a567f5",
     "parts": {
-      "hook:hooks/hooks.json:session_start:0:0": {"path": "hooks/hooks.json", "digest": "sha256:089909e0ad64d0492e613398068b6ed65aef76df9c470ad16603cc0efdcb3934"},
-      "hook:hooks/hooks.json:session_start:0:1": {"path": "hooks/hooks.json", "digest": "sha256:7ac8461f2532514e1cea519a5bfe4d314f3880b0e00c3df5f052aab2e6dfbab6"},
-      "mcp:one": {"path": ".mcp.json", "digest": "sha256:7a219d74d422de2822962c56ef9188bdbbd3a29b5d6dec338c8bbb5c11ed740f"},
-      "mcp:two": {"path": ".mcp.json", "digest": "sha256:f3026236d57f36dcea4c4ad242fcd0770d27bf827e4b491060d35b58bee91020"}
+      "hook:hooks/hooks.json:session_start:0:0": {"path": "hooks/hooks.json", "digest": "sha256:db91cb30b227a9fcac76bea898100964eed95f72b7fcd0a68f8549bdfbc804a7"},
+      "hook:hooks/hooks.json:session_start:0:1": {"path": "hooks/hooks.json", "digest": "sha256:cb8f68d11ed8b535dbe54ce8263ec6b804adc6d597e7b29d36d72a221b9c9121"},
+      "mcp:one": {"path": ".mcp.json", "digest": "sha256:2134a796317c9a21ca5583a05981c1e72a14d0a828ece17c8445a2113ee6059b"},
+      "mcp:two": {"path": ".mcp.json", "digest": "sha256:17878e42ff81a0ccb4cf96494b59bd1334355516736e7bbdf66290c8e26a62c8"}
     }
   }
 }
@@ -140,10 +150,10 @@ paths from the base. The Rust integration tests and the
     "shared": ["src/helpers.py"],
     "code": "sha256:2e06308914b93f278cf4793b43196e6dcef2fbce26bb2ba62e163bc078a567f5",
     "parts": {
-      "hook:hooks/hooks.json:session_start:0:0": {"path": "hooks/hooks.json", "digest": "sha256:2255f5f398f46385418c4486d06ddb637b03106528894211f157a07242caa30f"},
-      "hook:hooks/hooks.json:session_start:0:1": {"path": "hooks/hooks.json", "digest": "sha256:7ac8461f2532514e1cea519a5bfe4d314f3880b0e00c3df5f052aab2e6dfbab6"},
-      "mcp:one": {"path": ".mcp.json", "digest": "sha256:7a219d74d422de2822962c56ef9188bdbbd3a29b5d6dec338c8bbb5c11ed740f"},
-      "mcp:two": {"path": ".mcp.json", "digest": "sha256:f3026236d57f36dcea4c4ad242fcd0770d27bf827e4b491060d35b58bee91020"}
+      "hook:hooks/hooks.json:session_start:0:0": {"path": "hooks/hooks.json", "digest": "sha256:4ac565beb460bdffe858534ebdcbb67edd4c172d24f8e67a3cc9d1783d3e7f7b"},
+      "hook:hooks/hooks.json:session_start:0:1": {"path": "hooks/hooks.json", "digest": "sha256:cb8f68d11ed8b535dbe54ce8263ec6b804adc6d597e7b29d36d72a221b9c9121"},
+      "mcp:one": {"path": ".mcp.json", "digest": "sha256:2134a796317c9a21ca5583a05981c1e72a14d0a828ece17c8445a2113ee6059b"},
+      "mcp:two": {"path": ".mcp.json", "digest": "sha256:17878e42ff81a0ccb4cf96494b59bd1334355516736e7bbdf66290c8e26a62c8"}
     }
   }
 }
@@ -162,10 +172,10 @@ paths from the base. The Rust integration tests and the
     "shared": ["src/helpers.py"],
     "code": "sha256:2e06308914b93f278cf4793b43196e6dcef2fbce26bb2ba62e163bc078a567f5",
     "parts": {
-      "hook:hooks/hooks.json:session_start:0:0": {"path": "hooks/hooks.json", "digest": "sha256:089909e0ad64d0492e613398068b6ed65aef76df9c470ad16603cc0efdcb3934"},
-      "hook:hooks/hooks.json:session_start:0:1": {"path": "hooks/hooks.json", "digest": "sha256:7ac8461f2532514e1cea519a5bfe4d314f3880b0e00c3df5f052aab2e6dfbab6"},
-      "mcp:one": {"path": ".mcp.json", "digest": "sha256:c9f65b4285dd2625e8ae489f247a85ad57f6c7f64bf1d858a4d8696887b421b2"},
-      "mcp:two": {"path": ".mcp.json", "digest": "sha256:f3026236d57f36dcea4c4ad242fcd0770d27bf827e4b491060d35b58bee91020"}
+      "hook:hooks/hooks.json:session_start:0:0": {"path": "hooks/hooks.json", "digest": "sha256:db91cb30b227a9fcac76bea898100964eed95f72b7fcd0a68f8549bdfbc804a7"},
+      "hook:hooks/hooks.json:session_start:0:1": {"path": "hooks/hooks.json", "digest": "sha256:cb8f68d11ed8b535dbe54ce8263ec6b804adc6d597e7b29d36d72a221b9c9121"},
+      "mcp:one": {"path": ".mcp.json", "digest": "sha256:d61a2051c19b9d7dbdc3c6220260a873251879b698f057d754a2f572ff0e862c"},
+      "mcp:two": {"path": ".mcp.json", "digest": "sha256:17878e42ff81a0ccb4cf96494b59bd1334355516736e7bbdf66290c8e26a62c8"}
     }
   }
 }
@@ -184,10 +194,10 @@ paths from the base. The Rust integration tests and the
     "shared": ["src/helpers.py"],
     "code": "sha256:304100a7bf7e1204dbc7fef62742fa29855fa5ec8b56b302b1485f5ad0b68301",
     "parts": {
-      "hook:hooks/hooks.json:session_start:0:0": {"path": "hooks/hooks.json", "digest": "sha256:5613361a6539fb20397266e08f21bcd7b350265b11128a4841d14ecae93c8712"},
-      "hook:hooks/hooks.json:session_start:0:1": {"path": "hooks/hooks.json", "digest": "sha256:107e0886c8097c580dbf42f1bc306f94385c7db321e29f2db1462ae77b91ae44"},
-      "mcp:one": {"path": ".mcp.json", "digest": "sha256:b1bc49462a32dee5ff8097235e2d5ef99f2ac49ef7666cf23b9ab00e892d8c8f"},
-      "mcp:two": {"path": ".mcp.json", "digest": "sha256:1fc7fe78146b9e696fcbe6a5d796ef4309ba9af96b74e37165557ffb8df77235"}
+      "hook:hooks/hooks.json:session_start:0:0": {"path": "hooks/hooks.json", "digest": "sha256:114b472ce02550d1c1d6900a0312154c3db62c97e49a8fd9d29d33d31a3a0684"},
+      "hook:hooks/hooks.json:session_start:0:1": {"path": "hooks/hooks.json", "digest": "sha256:07ae3f4daf1704108d0dc74a91f7612be90cb24e9ae4adb49aa8c01824984b3c"},
+      "mcp:one": {"path": ".mcp.json", "digest": "sha256:488de461b1c998204c76587ea0e43a3cf99cc9aee98443ef62da590ab68ce636"},
+      "mcp:two": {"path": ".mcp.json", "digest": "sha256:efd7a272aca497da50fc0d249a87f37e08833c0081fe80b1bd3f8c069ee853cb"}
     }
   }
 }
@@ -205,8 +215,8 @@ paths from the base. The Rust integration tests and the
     "shared": [],
     "code": "sha256:b18aef64fec6afd4ae19e37665b12d36f66169d813701e03bc3712cf1a4c3964",
     "parts": {
-      "hook:.codex-plugin/plugin.json:session_start:0:0": {"path": ".codex-plugin/plugin.json", "digest": "sha256:4309377343b7408db500f18f114e9ee69c9e53ed33503aa7c8366356f8e5b3d9"},
-      "mcp:inline": {"path": ".codex-plugin/plugin.json", "digest": "sha256:93d1d5790dd2fccb27529194d942cc6702942d057855eb25d10ed75c296b042a"}
+      "hook:.codex-plugin/plugin.json:session_start:0:0": {"path": ".codex-plugin/plugin.json", "digest": "sha256:26ccbe9cf2b704298acf1764fc3cad09a862923dabf16e7b2dbeaee62c0fff67"},
+      "mcp:inline": {"path": ".codex-plugin/plugin.json", "digest": "sha256:fdf1ea23cdcb3ddc8242ef38de67687143a3aa4cccee7f02e8f5b868535f951f"}
     }
   }
 }
@@ -225,10 +235,10 @@ paths from the base. The Rust integration tests and the
     "shared": ["src/helpers.py"],
     "code": "sha256:2e06308914b93f278cf4793b43196e6dcef2fbce26bb2ba62e163bc078a567f5",
     "parts": {
-      "hook:hooks/hooks.json:session_start:0:0": {"path": "hooks/hooks.json", "digest": "sha256:089909e0ad64d0492e613398068b6ed65aef76df9c470ad16603cc0efdcb3934"},
-      "hook:hooks/hooks.json:session_start:0:1": {"path": "hooks/hooks.json", "digest": "sha256:7ac8461f2532514e1cea519a5bfe4d314f3880b0e00c3df5f052aab2e6dfbab6"},
-      "mcp:one": {"path": ".mcp.json", "digest": "sha256:7a219d74d422de2822962c56ef9188bdbbd3a29b5d6dec338c8bbb5c11ed740f"},
-      "mcp:two": {"path": ".mcp.json", "digest": "sha256:f3026236d57f36dcea4c4ad242fcd0770d27bf827e4b491060d35b58bee91020"}
+      "hook:hooks/hooks.json:session_start:0:0": {"path": "hooks/hooks.json", "digest": "sha256:db91cb30b227a9fcac76bea898100964eed95f72b7fcd0a68f8549bdfbc804a7"},
+      "hook:hooks/hooks.json:session_start:0:1": {"path": "hooks/hooks.json", "digest": "sha256:cb8f68d11ed8b535dbe54ce8263ec6b804adc6d597e7b29d36d72a221b9c9121"},
+      "mcp:one": {"path": ".mcp.json", "digest": "sha256:2134a796317c9a21ca5583a05981c1e72a14d0a828ece17c8445a2113ee6059b"},
+      "mcp:two": {"path": ".mcp.json", "digest": "sha256:17878e42ff81a0ccb4cf96494b59bd1334355516736e7bbdf66290c8e26a62c8"}
     }
   }
 }
@@ -250,10 +260,10 @@ paths from the base. The Rust integration tests and the
     "shared": ["src/helpers.py"],
     "code": "sha256:2e06308914b93f278cf4793b43196e6dcef2fbce26bb2ba62e163bc078a567f5",
     "parts": {
-      "hook:hooks/hooks.json:session_start:0:0": {"path": "hooks/hooks.json", "digest": "sha256:089909e0ad64d0492e613398068b6ed65aef76df9c470ad16603cc0efdcb3934"},
-      "hook:hooks/hooks.json:session_start:0:1": {"path": "hooks/hooks.json", "digest": "sha256:7ac8461f2532514e1cea519a5bfe4d314f3880b0e00c3df5f052aab2e6dfbab6"},
-      "mcp:one": {"path": ".mcp.json", "digest": "sha256:7a219d74d422de2822962c56ef9188bdbbd3a29b5d6dec338c8bbb5c11ed740f"},
-      "mcp:two": {"path": ".mcp.json", "digest": "sha256:f3026236d57f36dcea4c4ad242fcd0770d27bf827e4b491060d35b58bee91020"}
+      "hook:hooks/hooks.json:session_start:0:0": {"path": "hooks/hooks.json", "digest": "sha256:db91cb30b227a9fcac76bea898100964eed95f72b7fcd0a68f8549bdfbc804a7"},
+      "hook:hooks/hooks.json:session_start:0:1": {"path": "hooks/hooks.json", "digest": "sha256:cb8f68d11ed8b535dbe54ce8263ec6b804adc6d597e7b29d36d72a221b9c9121"},
+      "mcp:one": {"path": ".mcp.json", "digest": "sha256:2134a796317c9a21ca5583a05981c1e72a14d0a828ece17c8445a2113ee6059b"},
+      "mcp:two": {"path": ".mcp.json", "digest": "sha256:17878e42ff81a0ccb4cf96494b59bd1334355516736e7bbdf66290c8e26a62c8"}
     }
   }
 }
@@ -272,10 +282,10 @@ paths from the base. The Rust integration tests and the
     "shared": ["skills/demo/SKILL.md", "src/helpers.py"],
     "code": "sha256:327bcfcef624d76e95010eb67bb23bf76bcd51681ac8bcfd8bbda7c953bfb9ca",
     "parts": {
-      "hook:hooks/hooks.json:session_start:0:0": {"path": "hooks/hooks.json", "digest": "sha256:7d1e3f00c7f3b7360436af072ffca14187a48de76fc31af0c2e3689fc6eb7bbd"},
-      "hook:hooks/hooks.json:session_start:0:1": {"path": "hooks/hooks.json", "digest": "sha256:b4b8a93b2eeaf2c72890bf55600b2a1809529bcd868fd13eb0e53064289f3c57"},
-      "mcp:one": {"path": ".mcp.json", "digest": "sha256:b80eddb0edd5afff1f17061ba820ce68cc0f7f7a9576e009b01ca56c85f84223"},
-      "mcp:two": {"path": ".mcp.json", "digest": "sha256:265ef8995869313172fbd9990bc0714d53c22ecd5a4f15ed1a1784e5dfc1524e"}
+      "hook:hooks/hooks.json:session_start:0:0": {"path": "hooks/hooks.json", "digest": "sha256:21f21f0b6548571fe488adb28a73af7cf4cbffb4659d8e884b088c3ad6c1d5ff"},
+      "hook:hooks/hooks.json:session_start:0:1": {"path": "hooks/hooks.json", "digest": "sha256:167cc70f2212f026e0babb028b16fee937f5ce5d75efcd2e90727a627ed77f81"},
+      "mcp:one": {"path": ".mcp.json", "digest": "sha256:3cb8e93cba675a584d5f331ae9deee825334e00012ce50cee86abce364f05cf4"},
+      "mcp:two": {"path": ".mcp.json", "digest": "sha256:a5b84beaa12255720ec29db42c46d7763eb2d0e3e091235cd260523a8cb1bc93"}
     }
   }
 }
@@ -295,10 +305,10 @@ paths from the base. The Rust integration tests and the
     "shared": ["src/helpers.py"],
     "code": "sha256:2e06308914b93f278cf4793b43196e6dcef2fbce26bb2ba62e163bc078a567f5",
     "parts": {
-      "hook:Hooks/Hooks.JSON:session_start:0:0": {"path": "Hooks/Hooks.JSON", "digest": "sha256:7c546c8d068f82ba759e0dbdf2340bcd798433e26b3f1d87d865339619dc219d"},
-      "hook:Hooks/Hooks.JSON:session_start:0:1": {"path": "Hooks/Hooks.JSON", "digest": "sha256:10e0f64b4eff8fe8e883ef616108324c1be2c5d34b522da8fa54131ea0c59f9b"},
-      "mcp:one": {"path": ".mcp.json", "digest": "sha256:7a219d74d422de2822962c56ef9188bdbbd3a29b5d6dec338c8bbb5c11ed740f"},
-      "mcp:two": {"path": ".mcp.json", "digest": "sha256:f3026236d57f36dcea4c4ad242fcd0770d27bf827e4b491060d35b58bee91020"}
+      "hook:Hooks/Hooks.JSON:session_start:0:0": {"path": "Hooks/Hooks.JSON", "digest": "sha256:917f28a23394376fab1ff113514a27ea67c532de949c35f86d18d58387adebb1"},
+      "hook:Hooks/Hooks.JSON:session_start:0:1": {"path": "Hooks/Hooks.JSON", "digest": "sha256:c950ffbb0ad3017af911b5f12bf2172b6f122dac1f80b64f2084688de06e6a99"},
+      "mcp:one": {"path": ".mcp.json", "digest": "sha256:2134a796317c9a21ca5583a05981c1e72a14d0a828ece17c8445a2113ee6059b"},
+      "mcp:two": {"path": ".mcp.json", "digest": "sha256:17878e42ff81a0ccb4cf96494b59bd1334355516736e7bbdf66290c8e26a62c8"}
     }
   }
 }
@@ -357,10 +367,10 @@ paths from the base. The Rust integration tests and the
     "shared": ["README", "icon.PNG", "src/helpers.py"],
     "code": "sha256:8d8bba83de4080906a09a3b251800612615fcc5f0fd5e827946db461f6684241",
     "parts": {
-      "hook:hooks/hooks.json:session_start:0:0": {"path": "hooks/hooks.json", "digest": "sha256:47a1b396e4bd3141d21636ea979714fb3390548e129ca479f90728a9ed3dbc77"},
-      "hook:hooks/hooks.json:session_start:0:1": {"path": "hooks/hooks.json", "digest": "sha256:34683385e58996d1374714b0283cd404430cf031eb02bf0d07293fa8a2754659"},
-      "mcp:one": {"path": ".mcp.json", "digest": "sha256:02a8c53728a2a08f5f894f5333d52651cb5b7deed8f1e5a78645bc5a2c79abd4"},
-      "mcp:two": {"path": ".mcp.json", "digest": "sha256:fc5f93e48af1d90cd6c3b86aa5371dee9a8bfce4f50469b61043fd4d96b9e828"}
+      "hook:hooks/hooks.json:session_start:0:0": {"path": "hooks/hooks.json", "digest": "sha256:c59474338ed05fb507d3eb90abcb6fce9ca68dc6271422e23770de3bd946c20f"},
+      "hook:hooks/hooks.json:session_start:0:1": {"path": "hooks/hooks.json", "digest": "sha256:7fb8eec21d68b03c23f0c9996b673b00f798e7bcd3f5d2804c1a97c4ce5ea7d9"},
+      "mcp:one": {"path": ".mcp.json", "digest": "sha256:68056c6e94e6214377e5b0d4470ab5e2e20d8ed941e8cf576177cffe7dcdadef"},
+      "mcp:two": {"path": ".mcp.json", "digest": "sha256:9459ddd087bf2ff72dc4c3e48e263ee71350274dfd7537e7b3b58d27e3906d52"}
     }
   }
 }
@@ -378,7 +388,7 @@ paths from the base. The Rust integration tests and the
     "shared": [],
     "code": "sha256:b18aef64fec6afd4ae19e37665b12d36f66169d813701e03bc3712cf1a4c3964",
     "parts": {
-      "mcp:one": {"path": ".mcp.json", "digest": "sha256:3cacfb5880574ac76456a40474799d8b8f453f2a3493fb6e0d02b21eeeab995d"}
+      "mcp:one": {"path": ".mcp.json", "digest": "sha256:980492436af3b22f984b02250d4d7f15088d291b9dbe57481fef6f4881745e5b"}
     }
   }
 }
@@ -398,8 +408,8 @@ paths from the base. The Rust integration tests and the
     "shared": [],
     "code": "sha256:b18aef64fec6afd4ae19e37665b12d36f66169d813701e03bc3712cf1a4c3964",
     "parts": {
-      "hook:config/setup.json:session_start:0:0": {"path": "config/setup.json", "digest": "sha256:f8a4dbc512b6cd0348a46380e0ff02a60dbf999c5eacb1e1b22a3dfb8ececf25"},
-      "mcp:one": {"path": ".mcp.json", "digest": "sha256:75285554577557baf947b1de230a5b0a420a9c7353d150478e6827ae93ac0f66"}
+      "hook:config/setup.json:session_start:0:0": {"path": "config/setup.json", "digest": "sha256:aa8ae74f14f3357bf61252460b326e0245251af9b2519501ed06b2abd4e14e49"},
+      "mcp:one": {"path": ".mcp.json", "digest": "sha256:538bf1570a954226ebe3737dc3960c3cf0207300d55987ed5e18ee3f82375084"}
     }
   }
 }
@@ -418,10 +428,10 @@ paths from the base. The Rust integration tests and the
     "shared": ["src/helpers.py"],
     "code": "sha256:2e06308914b93f278cf4793b43196e6dcef2fbce26bb2ba62e163bc078a567f5",
     "parts": {
-      "hook:hooks/hooks.json:session_start:0:0": {"path": "hooks/hooks.json", "digest": "sha256:089909e0ad64d0492e613398068b6ed65aef76df9c470ad16603cc0efdcb3934"},
-      "hook:hooks/hooks.json:session_start:0:1": {"path": "hooks/hooks.json", "digest": "sha256:7ac8461f2532514e1cea519a5bfe4d314f3880b0e00c3df5f052aab2e6dfbab6"},
-      "mcp:one": {"path": ".mcp.json", "digest": "sha256:7a219d74d422de2822962c56ef9188bdbbd3a29b5d6dec338c8bbb5c11ed740f"},
-      "mcp:two": {"path": ".mcp.json", "digest": "sha256:f3026236d57f36dcea4c4ad242fcd0770d27bf827e4b491060d35b58bee91020"}
+      "hook:hooks/hooks.json:session_start:0:0": {"path": "hooks/hooks.json", "digest": "sha256:db91cb30b227a9fcac76bea898100964eed95f72b7fcd0a68f8549bdfbc804a7"},
+      "hook:hooks/hooks.json:session_start:0:1": {"path": "hooks/hooks.json", "digest": "sha256:cb8f68d11ed8b535dbe54ce8263ec6b804adc6d597e7b29d36d72a221b9c9121"},
+      "mcp:one": {"path": ".mcp.json", "digest": "sha256:2134a796317c9a21ca5583a05981c1e72a14d0a828ece17c8445a2113ee6059b"},
+      "mcp:two": {"path": ".mcp.json", "digest": "sha256:17878e42ff81a0ccb4cf96494b59bd1334355516736e7bbdf66290c8e26a62c8"}
     }
   }
 }
@@ -457,10 +467,10 @@ paths from the base. The Rust integration tests and the
     "shared": ["NOTICE.js", "README.sh", "docs/readme.py", "src/helpers.py"],
     "code": "sha256:7c290c840ac025969b81db1d006b53f0a5263581ebf11f4558fb25edf7faab4a",
     "parts": {
-      "hook:hooks/hooks.json:session_start:0:0": {"path": "hooks/hooks.json", "digest": "sha256:fb96fffb7748ce7c609d8804693afbe80a120188e930eff143dec331c69cf4ff"},
-      "hook:hooks/hooks.json:session_start:0:1": {"path": "hooks/hooks.json", "digest": "sha256:f8a110b331fe7edfece303519ff05c68c80a592aabe3aafc05103f1cf9c9f1bd"},
-      "mcp:one": {"path": ".mcp.json", "digest": "sha256:b7002896b3930d86af77a16b6339a3af2db60a2890ecc229abbbc7e2d0b804e1"},
-      "mcp:two": {"path": ".mcp.json", "digest": "sha256:fb09a0e889d6659227b93f731448dcc3392e8c5c978e3781ee91a7734244301d"}
+      "hook:hooks/hooks.json:session_start:0:0": {"path": "hooks/hooks.json", "digest": "sha256:0f53d2a3532e166c3adab17bae0b6aa811e38ded6ec07c3bd8e9233d11812a63"},
+      "hook:hooks/hooks.json:session_start:0:1": {"path": "hooks/hooks.json", "digest": "sha256:4b1593415ee8c063456a5517bf0281c74e3dce0b42f584f1c7f479a56058519c"},
+      "mcp:one": {"path": ".mcp.json", "digest": "sha256:c74d55309b53246cb92c66bbe99214a3d819ef15e464434c64f303a65f9bc184"},
+      "mcp:two": {"path": ".mcp.json", "digest": "sha256:16369501f44b3a39fca2e4120d5e40926c74c29d5c5ad84d76ba65767f38aa65"}
     }
   }
 }
@@ -479,10 +489,10 @@ paths from the base. The Rust integration tests and the
     "shared": ["requirements.txt", "src/helpers.py"],
     "code": "sha256:665b5efc10fa4f9d68d400d9238bf85c2990a3c035f460795cb4f691453c000c",
     "parts": {
-      "hook:hooks/hooks.json:session_start:0:0": {"path": "hooks/hooks.json", "digest": "sha256:bdfd1886129fe59b3ef920e0fe31ae55e09b6a4e3180de619bdcc52e75589577"},
-      "hook:hooks/hooks.json:session_start:0:1": {"path": "hooks/hooks.json", "digest": "sha256:10f9578657b31d4b93866a9eeafa928b73152446201cf8ea45c22381bce71333"},
-      "mcp:one": {"path": ".mcp.json", "digest": "sha256:4aa4e841227041f6a06c9acaca9b5536be72def768653f94ed8ead3dd96d1b55"},
-      "mcp:two": {"path": ".mcp.json", "digest": "sha256:3315b6a244d99fc173f82349ec7e07fc1cee7202abbf61e8dfb202bb572af58e"}
+      "hook:hooks/hooks.json:session_start:0:0": {"path": "hooks/hooks.json", "digest": "sha256:7db91596815c4341d22cda689bdd7a083f7ef3bc7b16abc51739d068b4e45c2f"},
+      "hook:hooks/hooks.json:session_start:0:1": {"path": "hooks/hooks.json", "digest": "sha256:b2d04c5c7c706f0f5dca34293411084805680feddee720f02214286e2f99cf06"},
+      "mcp:one": {"path": ".mcp.json", "digest": "sha256:b9ba0339bddf54188fb24331660a7b1596cc6bfeed02554426a82368b8fa82ac"},
+      "mcp:two": {"path": ".mcp.json", "digest": "sha256:0ae012db83fb7181c3c6e5fa1662b08fcbaf23e93a34d0ef8a0059069046a73f"}
     }
   }
 }
@@ -501,10 +511,10 @@ paths from the base. The Rust integration tests and the
     "shared": ["requirements.txt", "src/helpers.py"],
     "code": "sha256:f27021bced195dd68d7a0b15ce063c73ddb28f5dcb1e098ca7f06ad8be6c360f",
     "parts": {
-      "hook:hooks/hooks.json:session_start:0:0": {"path": "hooks/hooks.json", "digest": "sha256:7f904fa5aa12f6dcb6c2600b1f2f2d246ff0fa6bdec10b9935c5b3d54db0c5e4"},
-      "hook:hooks/hooks.json:session_start:0:1": {"path": "hooks/hooks.json", "digest": "sha256:b25aa6465780d445df6ab80423642539d89b18f35913da659440d0332bb6f90a"},
-      "mcp:one": {"path": ".mcp.json", "digest": "sha256:a0290b4744454bb94675f868d9790c1fba3fbe88922a210ab82e6cc54b83544d"},
-      "mcp:two": {"path": ".mcp.json", "digest": "sha256:35e9e22954658f711a4a98080834d14243a5362280384f6c1a81770195b63368"}
+      "hook:hooks/hooks.json:session_start:0:0": {"path": "hooks/hooks.json", "digest": "sha256:83aacde9798c4baca66d52ab314cb8dd42844aacdde7c6903fa3860c3679022f"},
+      "hook:hooks/hooks.json:session_start:0:1": {"path": "hooks/hooks.json", "digest": "sha256:b24e334e071b4d0a44aab5054d11c40c381b4ea5d2168c1cc6e3b858a6ba82fe"},
+      "mcp:one": {"path": ".mcp.json", "digest": "sha256:6f00e78081f401b15a66bec64274b041a6b7a1ff33969dc0df63175b4ce8fcde"},
+      "mcp:two": {"path": ".mcp.json", "digest": "sha256:988d264f56676dd73d40a6320900c3add9271852432ff535d1e7381e577ee4e8"}
     }
   }
 }
@@ -524,10 +534,10 @@ paths from the base. The Rust integration tests and the
     "shared": ["bin/run", "notes.txt", "src/helpers.py"],
     "code": "sha256:c7afd10248a00ca10ed7fbb5b4ef020d652776bb93b20242b078d7aa46199690",
     "parts": {
-      "hook:hooks/hooks.json:session_start:0:0": {"path": "hooks/hooks.json", "digest": "sha256:d934bb44ffb375bceaba07f184440155dfc33002f7e11d8e92efc926b068e3e4"},
-      "hook:hooks/hooks.json:session_start:0:1": {"path": "hooks/hooks.json", "digest": "sha256:ced544d00d35e84ac635694446c9f91513b3a42e53e669f9e21ee3927cd4fa33"},
-      "mcp:one": {"path": ".mcp.json", "digest": "sha256:aabe443fa46f70776958eb7f5641efbeea7ef862e13e906a52198d392f126168"},
-      "mcp:two": {"path": ".mcp.json", "digest": "sha256:4af304c030812e7ecdb237d7b8130f277404cb5d8e9c5c3bbae338d3bdb853f9"}
+      "hook:hooks/hooks.json:session_start:0:0": {"path": "hooks/hooks.json", "digest": "sha256:c0b89ca25ab36bc8bc368dc62a681319b51d254ba645324e36df5970635b2c62"},
+      "hook:hooks/hooks.json:session_start:0:1": {"path": "hooks/hooks.json", "digest": "sha256:500bca51d72c54af39347afa7b9ec81d41e2bebff06e1e0f621a267965d711de"},
+      "mcp:one": {"path": ".mcp.json", "digest": "sha256:fc95aa16b4c0963ad02dfa0825c20ea78b908cb83ed18e48364de1e90df5b23e"},
+      "mcp:two": {"path": ".mcp.json", "digest": "sha256:0b7ee4310cd6b62dba0d9b912cb470d64b7f41aca18c93bc056c5d5483623672"}
     }
   }
 }
@@ -546,10 +556,10 @@ paths from the base. The Rust integration tests and the
     "shared": ["bin/run", "notes.txt", "src/helpers.py"],
     "code": "sha256:c41b85990d4d6691054186914e48781d011ef89140abc2367f4c718fc7292ea9",
     "parts": {
-      "hook:hooks/hooks.json:session_start:0:0": {"path": "hooks/hooks.json", "digest": "sha256:a93d598ee82d335fbe75f9051cd8ba5e7875bcda49fd469672b197925d7c6bd7"},
-      "hook:hooks/hooks.json:session_start:0:1": {"path": "hooks/hooks.json", "digest": "sha256:07a1b6fb59a2be56a4eb3e232eeab2dd52ea8c055e0a9129b41ce35f1bee0fd0"},
-      "mcp:one": {"path": ".mcp.json", "digest": "sha256:f04f04d0892be2c36d52f1204ee5d60e3ce8045558bf42c17918d466e05d49e9"},
-      "mcp:two": {"path": ".mcp.json", "digest": "sha256:ab20a533caf4c51c3112d516adedea687e72b70fcf81f9181d92dc7b63e31891"}
+      "hook:hooks/hooks.json:session_start:0:0": {"path": "hooks/hooks.json", "digest": "sha256:92ed3037c3ae5c6bd5c78f3c8dd7dd2cc2e83eaf81716843380f1f20e3cc8cfb"},
+      "hook:hooks/hooks.json:session_start:0:1": {"path": "hooks/hooks.json", "digest": "sha256:ed88ef49bc7a3af4c26c337c7b9f56265b04c85d3895a7317a36fb00a4c7f8d5"},
+      "mcp:one": {"path": ".mcp.json", "digest": "sha256:0ba6abaecc3bdcfe341645c4d11f51e8523ed9bee1e12bce59dd739a2940d120"},
+      "mcp:two": {"path": ".mcp.json", "digest": "sha256:c49712d60e4c08c92d165203b16e2e1ea079b283769bcf3406f2f12d38e8fb38"}
     }
   }
 }
@@ -571,10 +581,10 @@ paths from the base. The Rust integration tests and the
     "shared": ["alias", "bin/run", "resources/docs/README.md", "resources/docs/file.pdf", "src/helpers.py"],
     "code": "sha256:024758255e3648939c3c8adbc14042e675b6b9396202004f574f8569c4c5a336",
     "parts": {
-      "hook:hooks/hooks.json:session_start:0:0": {"path": "hooks/hooks.json", "digest": "sha256:883ea4e82d4d55507095a5b69e84d1e9edf8444db3ecafbcad84ed4ee88ca4e1"},
-      "hook:hooks/hooks.json:session_start:0:1": {"path": "hooks/hooks.json", "digest": "sha256:b6298a4067cd8b8f8ffee8699e26f62284b0e2ec0103a2554a07d2f0c15aedd9"},
-      "mcp:one": {"path": ".mcp.json", "digest": "sha256:d1802481f72fb0b8d8bf3a6f2a996ef9d156387743db6ba6fde9b9b4b591a90e"},
-      "mcp:two": {"path": ".mcp.json", "digest": "sha256:92207554b9e1f17e905e2e83660cb41261eb496cf46ffed7f5874c5f96ada96f"}
+      "hook:hooks/hooks.json:session_start:0:0": {"path": "hooks/hooks.json", "digest": "sha256:d2737dc821011c71a9e873ee2172923edecb0ddcc1f1a6b38fee32196d3c4f51"},
+      "hook:hooks/hooks.json:session_start:0:1": {"path": "hooks/hooks.json", "digest": "sha256:0b09c429be180f47acd3d0cf004f6b030e9db4ddcd995bba364526d2d71ae39b"},
+      "mcp:one": {"path": ".mcp.json", "digest": "sha256:3acbb54af950d92cb559ca410217aebbd92171e62158b7a4c562206ee2a53f49"},
+      "mcp:two": {"path": ".mcp.json", "digest": "sha256:dfb81079ed1eb6fc54e6a1943edd2a7201152e83f092f7b2a817ccad3e9b3121"}
     }
   }
 }
@@ -594,10 +604,10 @@ paths from the base. The Rust integration tests and the
     "shared": ["dangling", "outside", "src/helpers.py"],
     "code": "sha256:33c490a038a9fe319a6ac27ce3bbe08c3a858baae9794c56041f45349de8b1ce",
     "parts": {
-      "hook:hooks/hooks.json:session_start:0:0": {"path": "hooks/hooks.json", "digest": "sha256:fcdd50644732e2f93356cb8d78623b50ace20a76f1be65f8549c8cdf842bf5f8"},
-      "hook:hooks/hooks.json:session_start:0:1": {"path": "hooks/hooks.json", "digest": "sha256:9dcd12117979425cc5c7f4e4917e2c2ffb362eee44e1264c1070a293595f9166"},
-      "mcp:one": {"path": ".mcp.json", "digest": "sha256:f4be472c9a46d2c0adef514a7ce264f701d3a7d6562876175b75b209837b2899"},
-      "mcp:two": {"path": ".mcp.json", "digest": "sha256:8046834bb238d5ed5e62027b47d6c5e8f871d3dd32eed43b8b656601e0bbb246"}
+      "hook:hooks/hooks.json:session_start:0:0": {"path": "hooks/hooks.json", "digest": "sha256:dfd80988c355e000df03a16d078443ef8aa326dafa70f20fe45cf305091afe15"},
+      "hook:hooks/hooks.json:session_start:0:1": {"path": "hooks/hooks.json", "digest": "sha256:4f90595fe9dcfdac4948958f9cf341650fe63da70b7448cdeb752f392bc4c7cf"},
+      "mcp:one": {"path": ".mcp.json", "digest": "sha256:1332ce3d5b23c0b0518bdcc965869a9afbeb357011fca64c3ae7d54d68e9d5c2"},
+      "mcp:two": {"path": ".mcp.json", "digest": "sha256:36ed4469954b9c0ae0216c941afe1599e590eee4a3a4e3d52cb071a61b06e991"}
     }
   }
 }
@@ -616,10 +626,10 @@ paths from the base. The Rust integration tests and the
     "shared": ["commands/example.md", "src/helpers.py"],
     "code": "sha256:6c271df8e2f2e198583ffb6d43e5eaff8f4a13513d92a1b9540c931a3c3588aa",
     "parts": {
-      "hook:hooks/hooks.json:session_start:0:0": {"path": "hooks/hooks.json", "digest": "sha256:8ef6f028365ad7b2bbcddd4c5823ef57bce26f5f464abf4b8b5f904408120f89"},
-      "hook:hooks/hooks.json:session_start:0:1": {"path": "hooks/hooks.json", "digest": "sha256:48caf9828f6ebced0284daa44ecb90ad3933fe1aa80ee5b4759f7609aff0b894"},
-      "mcp:one": {"path": ".mcp.json", "digest": "sha256:7cf70b5e98c9bc4a71b4b0e99087cfef2d119b16bd3205e4e66fa7346059f25b"},
-      "mcp:two": {"path": ".mcp.json", "digest": "sha256:43d0e55eed6c5824b8cef25bdf9ac1411df643cffb8ee55bd6f25f2041d0d807"}
+      "hook:hooks/hooks.json:session_start:0:0": {"path": "hooks/hooks.json", "digest": "sha256:f10ef781e51e0ad40c202085cfc3119c1eb9c4d16d030ce2979351760d180b9c"},
+      "hook:hooks/hooks.json:session_start:0:1": {"path": "hooks/hooks.json", "digest": "sha256:2e2d5462ba81f65531840fa90cb3386c1720e290c610bc2d3bb91fd13a69a5a8"},
+      "mcp:one": {"path": ".mcp.json", "digest": "sha256:1b60c9060fa53d60b279146f084a9905df89bc7831cca8b651454c6bfe157d65"},
+      "mcp:two": {"path": ".mcp.json", "digest": "sha256:1749ddf5ff5752cbdf0eae8cb120b9324ad2238fc0b1b498b4eea0ca313d7e7f"}
     }
   }
 }
@@ -638,10 +648,10 @@ paths from the base. The Rust integration tests and the
     "shared": ["commands/example.md", "src/helpers.py"],
     "code": "sha256:4708507c7a106707e11eee18ae297138db0a9beffac1044931908656d6fe89a5",
     "parts": {
-      "hook:hooks/hooks.json:session_start:0:0": {"path": "hooks/hooks.json", "digest": "sha256:0e2bf7780ee8fbf767bd4cc4c9c4f34776c099be8d3ea4c201ae150759028666"},
-      "hook:hooks/hooks.json:session_start:0:1": {"path": "hooks/hooks.json", "digest": "sha256:ab3233893ce510fec39ef0ba4b66eb27c80e7f6f311aac8e60277df78b0e34dc"},
-      "mcp:one": {"path": ".mcp.json", "digest": "sha256:7c00b61624cbc6f35449c26bf940e6871999cd050d290f6ee1f91e1db9233353"},
-      "mcp:two": {"path": ".mcp.json", "digest": "sha256:241d7525a48017318063d165920b608f2517960f0e9570b1be7e88da61ec866e"}
+      "hook:hooks/hooks.json:session_start:0:0": {"path": "hooks/hooks.json", "digest": "sha256:3826f73e343ad85d07e8bf250d9c04d2d5d402eec3d5472c805a97f16e53c325"},
+      "hook:hooks/hooks.json:session_start:0:1": {"path": "hooks/hooks.json", "digest": "sha256:f668ae8619152987f4a0418638dd27178215358009ff0055039534486b3496cb"},
+      "mcp:one": {"path": ".mcp.json", "digest": "sha256:f33693626736db7915353c4dfccef565de1a7f222d0584b2b520ebe98e0c7f74"},
+      "mcp:two": {"path": ".mcp.json", "digest": "sha256:d0715c5c10c0ebd9aa750b659b43dab38f03e820ee4a340adbcde7b6611a88ac"}
     }
   }
 }
@@ -660,10 +670,10 @@ paths from the base. The Rust integration tests and the
     "shared": ["commands/example.md", "src/helpers.py"],
     "code": "sha256:95fe2f3be673237dc30c2d65e072cb785723afa8ff47e24f41a52ae2aa82b2e4",
     "parts": {
-      "hook:hooks/hooks.json:session_start:0:0": {"path": "hooks/hooks.json", "digest": "sha256:0f14624901210194eaa3b374f3b4652cafcd0c340ca519a62bbc4257b3efca56"},
-      "hook:hooks/hooks.json:session_start:0:1": {"path": "hooks/hooks.json", "digest": "sha256:438a134c0f249e39e57db113f7f11dbf648ac38ff0f879b3273b9303b07d1c54"},
-      "mcp:one": {"path": ".mcp.json", "digest": "sha256:8165bdad9e373c13bbaf675b91741d2420bb1ecbc5f03d6eae9cf6582968ab28"},
-      "mcp:two": {"path": ".mcp.json", "digest": "sha256:60035a24f1a8906731b96d12a082ab9ed70ddc38eddbeea921d24d113a6da4ea"}
+      "hook:hooks/hooks.json:session_start:0:0": {"path": "hooks/hooks.json", "digest": "sha256:3501a9b225774e759dc91338ce32fb15d91eff4c806a3974fb142010a0c24bd7"},
+      "hook:hooks/hooks.json:session_start:0:1": {"path": "hooks/hooks.json", "digest": "sha256:acef01c82174bec12c1af9ee99c3dd75bb779479a935b71ce21399671bf7d6f8"},
+      "mcp:one": {"path": ".mcp.json", "digest": "sha256:0654e960c7fdc3fe9b6a13a026cf4e26a30221342ee2399c0ce25bc3ecd86cca"},
+      "mcp:two": {"path": ".mcp.json", "digest": "sha256:622f3fdc1e202be79f0b48af9887355d96d71133acd02dc3fc09bc501b398576"}
     }
   }
 }
@@ -682,10 +692,10 @@ paths from the base. The Rust integration tests and the
     "shared": ["commands/example.mdx", "src/helpers.py"],
     "code": "sha256:aa8ac087707f05c40aebb51bff76e571331ed98941ea0fe9e72d6887495c3ce6",
     "parts": {
-      "hook:hooks/hooks.json:session_start:0:0": {"path": "hooks/hooks.json", "digest": "sha256:0e1a0921706c583b72d9f13a1291737967fbb3a06d7ff9633ca1b38f374c79a6"},
-      "hook:hooks/hooks.json:session_start:0:1": {"path": "hooks/hooks.json", "digest": "sha256:0ecce63355b624616a94a01ec862104b7de948a773a5d17010d3f346c35e59b1"},
-      "mcp:one": {"path": ".mcp.json", "digest": "sha256:c2bc8c3f95f85da4d8ce2d0e34ccce014a69dc083d6e622a4fa36c43e88eae95"},
-      "mcp:two": {"path": ".mcp.json", "digest": "sha256:b7b6a8718f852120ee63965887dd4845647ffc0626f4cda0bb361753ba2233f9"}
+      "hook:hooks/hooks.json:session_start:0:0": {"path": "hooks/hooks.json", "digest": "sha256:4d6ede6fa21b614bee29bd43b6b01f6394bde17ae9828af26fc0124361c06da5"},
+      "hook:hooks/hooks.json:session_start:0:1": {"path": "hooks/hooks.json", "digest": "sha256:393a63fe2ad73fb9a1059f2df3efab2abc8c683fafc79ad1194ce6c0572d5caa"},
+      "mcp:one": {"path": ".mcp.json", "digest": "sha256:c51cb486f6fc901b50261bcec757234d0345f27ec5c35a2bcdc92196ee08d745"},
+      "mcp:two": {"path": ".mcp.json", "digest": "sha256:d29ef1f419d98089ef4934a231ae2bbcfba80ec934b7625a5ce946f16535d363"}
     }
   }
 }
@@ -705,10 +715,10 @@ paths from the base. The Rust integration tests and the
     "shared": ["src/helpers.py", "vendor/KS.TOML"],
     "code": "sha256:9bc533b04c2c2ed47afdb017e793aea81153c5ecbfb9db5d8548c6fb27701159",
     "parts": {
-      "hook:hooks/hooks.json:session_start:0:0": {"path": "hooks/hooks.json", "digest": "sha256:9a9d0d46d5b5d46e466a2fb7b82328c6eab8f651a232acc27d8cd2f3df690285"},
-      "hook:hooks/hooks.json:session_start:0:1": {"path": "hooks/hooks.json", "digest": "sha256:35c5b9d9ab1be3e6789df5d4c5be61b874a392f5b2387767bca421c2ca949b94"},
-      "mcp:one": {"path": ".mcp.json", "digest": "sha256:a0d87718bd4a12705fefe5b43cb46baef68fb8acfe931edc6d844feef718f23d"},
-      "mcp:two": {"path": ".mcp.json", "digest": "sha256:e89e655480297e0f6c854b8c7cc9a0da94c5f996bf58118ae743f9ef1daf076c"}
+      "hook:hooks/hooks.json:session_start:0:0": {"path": "hooks/hooks.json", "digest": "sha256:1f2e0ed94bc5ba6267a75afb9ccfc39a47705d9a3ff5f92847b12941698fc839"},
+      "hook:hooks/hooks.json:session_start:0:1": {"path": "hooks/hooks.json", "digest": "sha256:5a3cddecdcfa7a3ab7b24af6b51e692a676c86268504d5f62a16a00135b5f695"},
+      "mcp:one": {"path": ".mcp.json", "digest": "sha256:47f0ae3746556c7697a6ec582a84c41421a1229fdf0a2f71917abb4f747f4a3d"},
+      "mcp:two": {"path": ".mcp.json", "digest": "sha256:7b1fa1f36b8c27dbea786cf02312fb335670187b533d62e8e3d497fa277a7226"}
     }
   }
 }
@@ -727,10 +737,10 @@ paths from the base. The Rust integration tests and the
     "shared": ["src/helpers.py"],
     "code": "sha256:2e06308914b93f278cf4793b43196e6dcef2fbce26bb2ba62e163bc078a567f5",
     "parts": {
-      "hook:hooks/hooks.json:session_start:0:0": {"path": "hooks/hooks.json", "digest": "sha256:089909e0ad64d0492e613398068b6ed65aef76df9c470ad16603cc0efdcb3934"},
-      "hook:hooks/hooks.json:session_start:0:1": {"path": "hooks/hooks.json", "digest": "sha256:7ac8461f2532514e1cea519a5bfe4d314f3880b0e00c3df5f052aab2e6dfbab6"},
-      "mcp:one": {"path": ".mcp.json", "digest": "sha256:7a219d74d422de2822962c56ef9188bdbbd3a29b5d6dec338c8bbb5c11ed740f"},
-      "mcp:two": {"path": ".mcp.json", "digest": "sha256:f3026236d57f36dcea4c4ad242fcd0770d27bf827e4b491060d35b58bee91020"}
+      "hook:hooks/hooks.json:session_start:0:0": {"path": "hooks/hooks.json", "digest": "sha256:db91cb30b227a9fcac76bea898100964eed95f72b7fcd0a68f8549bdfbc804a7"},
+      "hook:hooks/hooks.json:session_start:0:1": {"path": "hooks/hooks.json", "digest": "sha256:cb8f68d11ed8b535dbe54ce8263ec6b804adc6d597e7b29d36d72a221b9c9121"},
+      "mcp:one": {"path": ".mcp.json", "digest": "sha256:2134a796317c9a21ca5583a05981c1e72a14d0a828ece17c8445a2113ee6059b"},
+      "mcp:two": {"path": ".mcp.json", "digest": "sha256:17878e42ff81a0ccb4cf96494b59bd1334355516736e7bbdf66290c8e26a62c8"}
     }
   }
 }
@@ -749,10 +759,10 @@ paths from the base. The Rust integration tests and the
     "shared": ["src/helpers.py"],
     "code": "sha256:2e06308914b93f278cf4793b43196e6dcef2fbce26bb2ba62e163bc078a567f5",
     "parts": {
-      "hook:hooks/hooks.json:session_start:0:0": {"path": "hooks/hooks.json", "digest": "sha256:089909e0ad64d0492e613398068b6ed65aef76df9c470ad16603cc0efdcb3934"},
-      "hook:hooks/hooks.json:session_start:0:1": {"path": "hooks/hooks.json", "digest": "sha256:7ac8461f2532514e1cea519a5bfe4d314f3880b0e00c3df5f052aab2e6dfbab6"},
+      "hook:hooks/hooks.json:session_start:0:0": {"path": "hooks/hooks.json", "digest": "sha256:db91cb30b227a9fcac76bea898100964eed95f72b7fcd0a68f8549bdfbc804a7"},
+      "hook:hooks/hooks.json:session_start:0:1": {"path": "hooks/hooks.json", "digest": "sha256:cb8f68d11ed8b535dbe54ce8263ec6b804adc6d597e7b29d36d72a221b9c9121"},
       "mcp:one": {"path": ".codex-mcp.json", "digest": "sha256:04f7e665c4efa8eaca2f772bdf39bb78a538109afa3fbde813ccd3d0f8568338"},
-      "mcp:two": {"path": ".mcp.json", "digest": "sha256:f3026236d57f36dcea4c4ad242fcd0770d27bf827e4b491060d35b58bee91020"}
+      "mcp:two": {"path": ".mcp.json", "digest": "sha256:17878e42ff81a0ccb4cf96494b59bd1334355516736e7bbdf66290c8e26a62c8"}
     }
   }
 }
@@ -771,10 +781,10 @@ paths from the base. The Rust integration tests and the
     "shared": ["src/helpers.py"],
     "code": "sha256:2e06308914b93f278cf4793b43196e6dcef2fbce26bb2ba62e163bc078a567f5",
     "parts": {
-      "hook:hooks/hooks.json:session_start:0:0": {"path": "hooks/hooks.json", "digest": "sha256:089909e0ad64d0492e613398068b6ed65aef76df9c470ad16603cc0efdcb3934"},
-      "hook:hooks/hooks.json:session_start:0:1": {"path": "hooks/hooks.json", "digest": "sha256:7ac8461f2532514e1cea519a5bfe4d314f3880b0e00c3df5f052aab2e6dfbab6"},
+      "hook:hooks/hooks.json:session_start:0:0": {"path": "hooks/hooks.json", "digest": "sha256:db91cb30b227a9fcac76bea898100964eed95f72b7fcd0a68f8549bdfbc804a7"},
+      "hook:hooks/hooks.json:session_start:0:1": {"path": "hooks/hooks.json", "digest": "sha256:cb8f68d11ed8b535dbe54ce8263ec6b804adc6d597e7b29d36d72a221b9c9121"},
       "mcp:one": {"path": ".codex-mcp.json", "digest": "sha256:8c701b467eebb566c7bc43a67d82b3758f60ecfe723f8e276defa05e5f34fead"},
-      "mcp:two": {"path": ".mcp.json", "digest": "sha256:f3026236d57f36dcea4c4ad242fcd0770d27bf827e4b491060d35b58bee91020"}
+      "mcp:two": {"path": ".mcp.json", "digest": "sha256:17878e42ff81a0ccb4cf96494b59bd1334355516736e7bbdf66290c8e26a62c8"}
     }
   }
 }
@@ -793,10 +803,10 @@ paths from the base. The Rust integration tests and the
     "shared": ["src/helpers.py"],
     "code": "sha256:2e06308914b93f278cf4793b43196e6dcef2fbce26bb2ba62e163bc078a567f5",
     "parts": {
-      "hook:hooks/hooks.json:session_start:0:0": {"path": "hooks/hooks.json", "digest": "sha256:089909e0ad64d0492e613398068b6ed65aef76df9c470ad16603cc0efdcb3934"},
-      "hook:hooks/hooks.json:session_start:0:1": {"path": "hooks/hooks.json", "digest": "sha256:7ac8461f2532514e1cea519a5bfe4d314f3880b0e00c3df5f052aab2e6dfbab6"},
+      "hook:hooks/hooks.json:session_start:0:0": {"path": "hooks/hooks.json", "digest": "sha256:db91cb30b227a9fcac76bea898100964eed95f72b7fcd0a68f8549bdfbc804a7"},
+      "hook:hooks/hooks.json:session_start:0:1": {"path": "hooks/hooks.json", "digest": "sha256:cb8f68d11ed8b535dbe54ce8263ec6b804adc6d597e7b29d36d72a221b9c9121"},
       "mcp:one": {"path": ".codex-mcp.json", "digest": "sha256:63989240c7a39dbfe7841a89c0eab96c6ce713b5685a1b6b13c36b6aaf5ea91e"},
-      "mcp:two": {"path": ".mcp.json", "digest": "sha256:f3026236d57f36dcea4c4ad242fcd0770d27bf827e4b491060d35b58bee91020"}
+      "mcp:two": {"path": ".mcp.json", "digest": "sha256:17878e42ff81a0ccb4cf96494b59bd1334355516736e7bbdf66290c8e26a62c8"}
     }
   }
 }
@@ -849,10 +859,10 @@ paths from the base. The Rust integration tests and the
     "shared": ["src/helpers.py"],
     "code": "sha256:2e06308914b93f278cf4793b43196e6dcef2fbce26bb2ba62e163bc078a567f5",
     "parts": {
-      "hook:hooks/hooks.json:session_start:0:0": {"path": "hooks/hooks.json", "digest": "sha256:089909e0ad64d0492e613398068b6ed65aef76df9c470ad16603cc0efdcb3934"},
-      "hook:hooks/hooks.json:session_start:0:1": {"path": "hooks/hooks.json", "digest": "sha256:7ac8461f2532514e1cea519a5bfe4d314f3880b0e00c3df5f052aab2e6dfbab6"},
-      "mcp:one": {"path": ".mcp.json", "digest": "sha256:7a219d74d422de2822962c56ef9188bdbbd3a29b5d6dec338c8bbb5c11ed740f"},
-      "mcp:two": {"path": ".mcp.json", "digest": "sha256:f3026236d57f36dcea4c4ad242fcd0770d27bf827e4b491060d35b58bee91020"}
+      "hook:hooks/hooks.json:session_start:0:0": {"path": "hooks/hooks.json", "digest": "sha256:db91cb30b227a9fcac76bea898100964eed95f72b7fcd0a68f8549bdfbc804a7"},
+      "hook:hooks/hooks.json:session_start:0:1": {"path": "hooks/hooks.json", "digest": "sha256:cb8f68d11ed8b535dbe54ce8263ec6b804adc6d597e7b29d36d72a221b9c9121"},
+      "mcp:one": {"path": ".mcp.json", "digest": "sha256:2134a796317c9a21ca5583a05981c1e72a14d0a828ece17c8445a2113ee6059b"},
+      "mcp:two": {"path": ".mcp.json", "digest": "sha256:17878e42ff81a0ccb4cf96494b59bd1334355516736e7bbdf66290c8e26a62c8"}
     }
   }
 }
@@ -919,7 +929,7 @@ paths from the base. The Rust integration tests and the
     "shared": [],
     "code": "sha256:b18aef64fec6afd4ae19e37665b12d36f66169d813701e03bc3712cf1a4c3964",
     "parts": {
-      "hook:hooks/hooks.json:hook_start:0:0": {"path": "hooks/hooks.json", "digest": "sha256:c371392773ef3e769b79a707e0e8a06ccfe8e04389094199a4cb84610d5b949d"}
+      "hook:hooks/hooks.json:hook_start:0:0": {"path": "hooks/hooks.json", "digest": "sha256:003b647a1b9ae8d13d61f4c9c46a69fc613d7e621962b5739265c5e3c75219b7"}
     }
   }
 }
@@ -985,7 +995,7 @@ paths from the base. The Rust integration tests and the
     "shared": ["hooks/hooks.json"],
     "code": "sha256:6986bdf75e5adfb6bef2c0b0baeb43aa84e22e68ae4f4b7d3f5e3de5830efa70",
     "parts": {
-      "hook:hooks/hooks.json:hook_start:0:0": {"path": "hooks/hooks.json", "digest": "sha256:2fee2e5d439709a3a947115680e3e876fbacda98edb781f734d451817ac72e5f"}
+      "hook:hooks/hooks.json:hook_start:0:0": {"path": "hooks/hooks.json", "digest": "sha256:7f2f8994efa17839151da701b25b48e85e78621d15c01656cacd57e843aabcf1"}
     }
   }
 }
@@ -1009,5 +1019,318 @@ paths from the base. The Rust integration tests and the
     }
   ],
   "expect_error": "symlink"
+}
+```
+
+### Notice named by hook
+
+```executable-parts-vector
+{
+  "name": "notice named by hook",
+  "base": "base",
+  "entries": [
+    {"path": "hooks/hooks.json", "kind": "f", "text": "{\"hooks\":{\"SessionStart\":[{\"matcher\":\"all\",\"hooks\":[{\"command\":\"sh ./NoTiCe\"},{\"command\":\"two\"}]}]}}"},
+    {"path": "NOTICE", "kind": "f", "text": "first"}
+  ],
+  "expected": {
+    "shared": ["NOTICE", "src/helpers.py"],
+    "code": "sha256:5b6b2256e70d98132ee60751b2e39c953a3ff5fa94ea19478164576818b2beb4",
+    "parts": {
+      "hook:hooks/hooks.json:session_start:0:0": {"path": "hooks/hooks.json", "digest": "sha256:70d8787de9b26469f4c7c68195934830abfe879d5466c7cf4f5dc856de24c858"},
+      "hook:hooks/hooks.json:session_start:0:1": {"path": "hooks/hooks.json", "digest": "sha256:53a32816fc5e0246b613644a5b65e84224a13c1f0911de547ea56ee3697b51e2"},
+      "mcp:one": {"path": ".mcp.json", "digest": "sha256:67e644d99a357370edbd7a601fcd0a679f03742734749554d25c18e2ca394edb"},
+      "mcp:two": {"path": ".mcp.json", "digest": "sha256:22e741ff23d0b7081cac359a365b572a7607323d94247546ab8c1c9629e19992"}
+    }
+  }
+}
+```
+
+### Edit notice named by hook
+
+```executable-parts-vector
+{
+  "name": "edit notice named by hook",
+  "base": "notice named by hook",
+  "entries": [
+    {"path": "NOTICE", "kind": "f", "text": "second"}
+  ],
+  "expected": {
+    "shared": ["NOTICE", "src/helpers.py"],
+    "code": "sha256:6450bcefbcebf0dce3216639ac46d1c40feb1fb602002d391e39a55d369c2ca8",
+    "parts": {
+      "hook:hooks/hooks.json:session_start:0:0": {"path": "hooks/hooks.json", "digest": "sha256:ff7052c2e75afeca334746e9d21b0d89aeb645f226412b5132bad7ef8736d227"},
+      "hook:hooks/hooks.json:session_start:0:1": {"path": "hooks/hooks.json", "digest": "sha256:14fde7ab66ba0e1b2ff8e3f2fe75262eb281919226f6682056e69ec228f49b39"},
+      "mcp:one": {"path": ".mcp.json", "digest": "sha256:4158c4c6b89c7c80974dc8559a9e86d6c4c491325d5d3520f629a631473ee6b1"},
+      "mcp:two": {"path": ".mcp.json", "digest": "sha256:8746efe9f52adf42c1398a69a97eaa11e2e4ab177c5a2e9c5b19616328a780e5"}
+    }
+  }
+}
+```
+
+### Unnamed notice
+
+```executable-parts-vector
+{
+  "name": "unnamed notice",
+  "base": "base",
+  "entries": [
+    {"path": "NOTICE", "kind": "f", "text": "first"}
+  ],
+  "expected": {
+    "shared": ["src/helpers.py"],
+    "code": "sha256:2e06308914b93f278cf4793b43196e6dcef2fbce26bb2ba62e163bc078a567f5",
+    "parts": {
+      "hook:hooks/hooks.json:session_start:0:0": {"path": "hooks/hooks.json", "digest": "sha256:db91cb30b227a9fcac76bea898100964eed95f72b7fcd0a68f8549bdfbc804a7"},
+      "hook:hooks/hooks.json:session_start:0:1": {"path": "hooks/hooks.json", "digest": "sha256:cb8f68d11ed8b535dbe54ce8263ec6b804adc6d597e7b29d36d72a221b9c9121"},
+      "mcp:one": {"path": ".mcp.json", "digest": "sha256:2134a796317c9a21ca5583a05981c1e72a14d0a828ece17c8445a2113ee6059b"},
+      "mcp:two": {"path": ".mcp.json", "digest": "sha256:17878e42ff81a0ccb4cf96494b59bd1334355516736e7bbdf66290c8e26a62c8"}
+    }
+  }
+}
+```
+
+### Edit unnamed notice
+
+```executable-parts-vector
+{
+  "name": "edit unnamed notice",
+  "base": "unnamed notice",
+  "entries": [
+    {"path": "NOTICE", "kind": "f", "text": "second"}
+  ],
+  "expected": {
+    "shared": ["src/helpers.py"],
+    "code": "sha256:2e06308914b93f278cf4793b43196e6dcef2fbce26bb2ba62e163bc078a567f5",
+    "parts": {
+      "hook:hooks/hooks.json:session_start:0:0": {"path": "hooks/hooks.json", "digest": "sha256:db91cb30b227a9fcac76bea898100964eed95f72b7fcd0a68f8549bdfbc804a7"},
+      "hook:hooks/hooks.json:session_start:0:1": {"path": "hooks/hooks.json", "digest": "sha256:cb8f68d11ed8b535dbe54ce8263ec6b804adc6d597e7b29d36d72a221b9c9121"},
+      "mcp:one": {"path": ".mcp.json", "digest": "sha256:2134a796317c9a21ca5583a05981c1e72a14d0a828ece17c8445a2113ee6059b"},
+      "mcp:two": {"path": ".mcp.json", "digest": "sha256:17878e42ff81a0ccb4cf96494b59bd1334355516736e7bbdf66290c8e26a62c8"}
+    }
+  }
+}
+```
+
+### Notice in inert description
+
+```executable-parts-vector
+{
+  "name": "notice in inert description",
+  "base": "unnamed notice",
+  "entries": [
+    {"path": ".claude-plugin/plugin.json", "kind": "f", "text": "{\"name\":\"demo\",\"description\":\"Please read NOTICE\"}"}
+  ],
+  "expected": {
+    "shared": ["src/helpers.py"],
+    "code": "sha256:2e06308914b93f278cf4793b43196e6dcef2fbce26bb2ba62e163bc078a567f5",
+    "parts": {
+      "hook:hooks/hooks.json:session_start:0:0": {"path": "hooks/hooks.json", "digest": "sha256:db91cb30b227a9fcac76bea898100964eed95f72b7fcd0a68f8549bdfbc804a7"},
+      "hook:hooks/hooks.json:session_start:0:1": {"path": "hooks/hooks.json", "digest": "sha256:cb8f68d11ed8b535dbe54ce8263ec6b804adc6d597e7b29d36d72a221b9c9121"},
+      "mcp:one": {"path": ".mcp.json", "digest": "sha256:2134a796317c9a21ca5583a05981c1e72a14d0a828ece17c8445a2113ee6059b"},
+      "mcp:two": {"path": ".mcp.json", "digest": "sha256:17878e42ff81a0ccb4cf96494b59bd1334355516736e7bbdf66290c8e26a62c8"}
+    }
+  }
+}
+```
+
+### Edit notice in inert description
+
+```executable-parts-vector
+{
+  "name": "edit notice in inert description",
+  "base": "notice in inert description",
+  "entries": [
+    {"path": "NOTICE", "kind": "f", "text": "second"}
+  ],
+  "expected": {
+    "shared": ["src/helpers.py"],
+    "code": "sha256:2e06308914b93f278cf4793b43196e6dcef2fbce26bb2ba62e163bc078a567f5",
+    "parts": {
+      "hook:hooks/hooks.json:session_start:0:0": {"path": "hooks/hooks.json", "digest": "sha256:db91cb30b227a9fcac76bea898100964eed95f72b7fcd0a68f8549bdfbc804a7"},
+      "hook:hooks/hooks.json:session_start:0:1": {"path": "hooks/hooks.json", "digest": "sha256:cb8f68d11ed8b535dbe54ce8263ec6b804adc6d597e7b29d36d72a221b9c9121"},
+      "mcp:one": {"path": ".mcp.json", "digest": "sha256:2134a796317c9a21ca5583a05981c1e72a14d0a828ece17c8445a2113ee6059b"},
+      "mcp:two": {"path": ".mcp.json", "digest": "sha256:17878e42ff81a0ccb4cf96494b59bd1334355516736e7bbdf66290c8e26a62c8"}
+    }
+  }
+}
+```
+
+### Name in loader remainder
+
+```executable-parts-vector
+{
+  "name": "name in loader remainder",
+  "base": "base",
+  "entries": [
+    {"path": ".claude-plugin/plugin.json", "kind": "f", "text": "{\"extras\":{\"env\":[\"DocS/NOTE.RST\"]}}"},
+    {"path": "docs/note.rst", "kind": "f", "text": "first"}
+  ],
+  "expected": {
+    "shared": ["docs/note.rst", "src/helpers.py"],
+    "code": "sha256:18ba0edbcf96042f26fd511aadea2b898a7a8efacf55c8c0cd6b425b484b1f64",
+    "parts": {
+      "hook:hooks/hooks.json:session_start:0:0": {"path": "hooks/hooks.json", "digest": "sha256:5bce62c561b2d918d8cbfabb0124d5eefe1dc5cdd401afe92ea105c3dec3559c"},
+      "hook:hooks/hooks.json:session_start:0:1": {"path": "hooks/hooks.json", "digest": "sha256:148952e5bad5a27235980d17b5461da511e0234a36fbec0bb9f5acc9f8de8b7e"},
+      "mcp:one": {"path": ".mcp.json", "digest": "sha256:cc4153ebf51fb5ab3413403ea201b97b3bfd57ced50b133f388f13b4a37e1dc0"},
+      "mcp:two": {"path": ".mcp.json", "digest": "sha256:f2cbd99a3ebb94ae24bed07fc99df44debcadc06b3e606462e4c5d20b75f04d3"}
+    }
+  }
+}
+```
+
+### Edit file named in loader remainder
+
+```executable-parts-vector
+{
+  "name": "edit file named in loader remainder",
+  "base": "name in loader remainder",
+  "entries": [
+    {"path": "docs/note.rst", "kind": "f", "text": "second"}
+  ],
+  "expected": {
+    "shared": ["docs/note.rst", "src/helpers.py"],
+    "code": "sha256:38750ef74d82208a7a306dade670d4e5359c11066a2ac963e4fe18d782ac7679",
+    "parts": {
+      "hook:hooks/hooks.json:session_start:0:0": {"path": "hooks/hooks.json", "digest": "sha256:809bcb6e4bf930ceb7b45d4c4870f9b634675922f3164af4ae0c5b932e2ea375"},
+      "hook:hooks/hooks.json:session_start:0:1": {"path": "hooks/hooks.json", "digest": "sha256:d08090a5fcbe83e9b578523c567e833fbd3cf37940a05abd7d2a47c804a744d4"},
+      "mcp:one": {"path": ".mcp.json", "digest": "sha256:c4a3e8577a81de29c7bd27bacfe116f79de3e2495726dcbad1228faaa9c384f8"},
+      "mcp:two": {"path": ".mcp.json", "digest": "sha256:28c6d51262f884a0cdf26601a1b434c9853008e2877fa6e8d7aad5f1503b2da2"}
+    }
+  }
+}
+```
+
+### Frontmatter escaped hook key
+
+```executable-parts-vector
+{
+  "name": "frontmatter escaped hook key",
+  "base": "base",
+  "entries": [
+    {"path": "commands/example.md", "kind": "f", "text": "---\n\"\\x68ooks\": first\n---\nbody"}
+  ],
+  "expected": {
+    "shared": ["commands/example.md", "src/helpers.py"],
+    "code": "sha256:599adaf044e04929178634da73514f89044e20fa8a94b3b7a6206c734cc24b59",
+    "parts": {
+      "hook:hooks/hooks.json:session_start:0:0": {"path": "hooks/hooks.json", "digest": "sha256:897ce417a67eeb747da47034169035c0d06577de07bdd44d43491c08984e5692"},
+      "hook:hooks/hooks.json:session_start:0:1": {"path": "hooks/hooks.json", "digest": "sha256:b85f212bb51fce4b972a39d26e1de7ee727d566de57bc3a5f409a7c8bf141c0b"},
+      "mcp:one": {"path": ".mcp.json", "digest": "sha256:439a272eab4c46903f229e27cdf7159bfd67e4835dba4ac367375ccf71925537"},
+      "mcp:two": {"path": ".mcp.json", "digest": "sha256:457cbf79f87f172d3183fefad4567c7f17e11c9875053e31f26012356ce44fe0"}
+    }
+  }
+}
+```
+
+### Edit escaped frontmatter hook key
+
+```executable-parts-vector
+{
+  "name": "edit escaped frontmatter hook key",
+  "base": "frontmatter escaped hook key",
+  "entries": [
+    {"path": "commands/example.md", "kind": "f", "text": "---\n\"\\x68ooks\": second\n---\nbody"}
+  ],
+  "expected": {
+    "shared": ["commands/example.md", "src/helpers.py"],
+    "code": "sha256:7d5d4dd3e98e3bd751cff2d2638b6377e365b070eb285ba56e683bd1c6694c4b",
+    "parts": {
+      "hook:hooks/hooks.json:session_start:0:0": {"path": "hooks/hooks.json", "digest": "sha256:69dbf0a5e652c95425543d02b0524616107a3804425c0acf5e436d4658dab363"},
+      "hook:hooks/hooks.json:session_start:0:1": {"path": "hooks/hooks.json", "digest": "sha256:09121233e57ecd8abaf4b298b96153ce6837165384f4e222452b9b66e60461bc"},
+      "mcp:one": {"path": ".mcp.json", "digest": "sha256:ed756ee6e1a2624ac3a7554191f135584e04f9180e743d59904cad9c500c366e"},
+      "mcp:two": {"path": ".mcp.json", "digest": "sha256:7a710dc69041e01ee3a4f4dd3569896c2459cffbba766179a61a2a8bd67cd256"}
+    }
+  }
+}
+```
+
+### Quote a frontmatter hook key
+
+```executable-parts-vector
+{
+  "name": "quote a frontmatter hook key",
+  "base": "base",
+  "entries": [
+    {"path": "commands/example.md", "kind": "f", "text": "---\n\"hooks\": first\n---\nbody"}
+  ],
+  "expected": {
+    "shared": ["commands/example.md", "src/helpers.py"],
+    "code": "sha256:2f812cb9afd7430363c3192868854338ac605be8561d985843d3cb425d0794d2",
+    "parts": {
+      "hook:hooks/hooks.json:session_start:0:0": {"path": "hooks/hooks.json", "digest": "sha256:de64a2cd042fe1dca26dfe53561875bf0f85a3ee11f0ae5b3add9e6bc4a9d7c1"},
+      "hook:hooks/hooks.json:session_start:0:1": {"path": "hooks/hooks.json", "digest": "sha256:59a9ee7fb0a11fc1d491b542bfa5b26fdb9dbb35dba199128ce40e0c0d8ab185"},
+      "mcp:one": {"path": ".mcp.json", "digest": "sha256:6bf65cda39bb7ea83b9e1a0f817d2efb0694280261555f12ef0478f1cc92d066"},
+      "mcp:two": {"path": ".mcp.json", "digest": "sha256:02909723054fb8736332187451e23cbe931533feaf3fb6408ff3ccadb982b23e"}
+    }
+  }
+}
+```
+
+### Edit quoted frontmatter hook value
+
+```executable-parts-vector
+{
+  "name": "edit quoted frontmatter hook value",
+  "base": "quote a frontmatter hook key",
+  "entries": [
+    {"path": "commands/example.md", "kind": "f", "text": "---\n\"hooks\": second\n---\nbody"}
+  ],
+  "expected": {
+    "shared": ["commands/example.md", "src/helpers.py"],
+    "code": "sha256:47426278c5efe123c5d25898cdc32634cc3617cfb99ca07106faeb95337f8b14",
+    "parts": {
+      "hook:hooks/hooks.json:session_start:0:0": {"path": "hooks/hooks.json", "digest": "sha256:aafc9fdb9ec3a6e59a25b1c7ae220ff9fb3c47544869b0ec601e97d5cdc7da3d"},
+      "hook:hooks/hooks.json:session_start:0:1": {"path": "hooks/hooks.json", "digest": "sha256:ffef28ca99ac8f1934ea9762f7c07c2ca72c4562fb7434296e09ca1778824b40"},
+      "mcp:one": {"path": ".mcp.json", "digest": "sha256:b8529f8b21cf0da0b366daaf79ec84c5ea03bc76bbb7f027853942df0b2a4b12"},
+      "mcp:two": {"path": ".mcp.json", "digest": "sha256:eb6d9f86ed97988f7ff2db79c901108aba1bf031647b961d460198843ca6a253"}
+    }
+  }
+}
+```
+
+### Move MCP to Codex loader
+
+```executable-parts-vector
+{
+  "name": "move MCP to Codex loader",
+  "base": "base",
+  "entries": [
+    {"path": ".mcp.json", "kind": "f", "text": "{\"mcpServers\":{\"two\":{\"url\":\"https://example.org\"}}}"},
+    {"path": ".codex-mcp.json", "kind": "f", "text": "{\"mcpServers\":{\"one\":{\"command\":\"mcp\"}}}"}
+  ],
+  "expected": {
+    "shared": ["src/helpers.py"],
+    "code": "sha256:2e06308914b93f278cf4793b43196e6dcef2fbce26bb2ba62e163bc078a567f5",
+    "parts": {
+      "hook:hooks/hooks.json:session_start:0:0": {"path": "hooks/hooks.json", "digest": "sha256:db91cb30b227a9fcac76bea898100964eed95f72b7fcd0a68f8549bdfbc804a7"},
+      "hook:hooks/hooks.json:session_start:0:1": {"path": "hooks/hooks.json", "digest": "sha256:cb8f68d11ed8b535dbe54ce8263ec6b804adc6d597e7b29d36d72a221b9c9121"},
+      "mcp:two": {"path": ".mcp.json", "digest": "sha256:17878e42ff81a0ccb4cf96494b59bd1334355516736e7bbdf66290c8e26a62c8"},
+      "mcp:one": {"path": ".codex-mcp.json", "digest": "sha256:c802072ad728e6096371cde7c7f4304c5772e57d6f456390cdf2d1eca268a34c"}
+    }
+  }
+}
+```
+
+### Loader name with alternate Unicode spelling
+
+```executable-parts-vector
+{
+  "name": "loader name with alternate Unicode spelling",
+  "base": "base",
+  "entries": [
+    {"path": ".claude-plugin/plugin.json", "kind": "f", "text": "{\"hooks\":\"./cafe\\u0301.json\"}"},
+    {"path": "café.json", "kind": "f", "text": "{\"hooks\":{\"Start\":[{\"hooks\":[{}]}]}}"}
+  ],
+  "expected": {
+    "shared": ["src/helpers.py"],
+    "code": "sha256:2e06308914b93f278cf4793b43196e6dcef2fbce26bb2ba62e163bc078a567f5",
+    "parts": {
+      "hook:hooks/hooks.json:session_start:0:0": {"path": "hooks/hooks.json", "digest": "sha256:db91cb30b227a9fcac76bea898100964eed95f72b7fcd0a68f8549bdfbc804a7"},
+      "hook:hooks/hooks.json:session_start:0:1": {"path": "hooks/hooks.json", "digest": "sha256:cb8f68d11ed8b535dbe54ce8263ec6b804adc6d597e7b29d36d72a221b9c9121"},
+      "hook:café.json:start:0:0": {"path": "café.json", "digest": "sha256:60d5e1a1421125f3c37c3781d4d8dfbba99370e698a261c9dee0473cfa57d580"},
+      "mcp:one": {"path": ".mcp.json", "digest": "sha256:2134a796317c9a21ca5583a05981c1e72a14d0a828ece17c8445a2113ee6059b"},
+      "mcp:two": {"path": ".mcp.json", "digest": "sha256:17878e42ff81a0ccb4cf96494b59bd1334355516736e7bbdf66290c8e26a62c8"}
+    }
+  }
 }
 ```
