@@ -846,3 +846,120 @@ fn existing_claude_approval_does_not_confirm_codex_or_a_changed_store_tree() {
             .contains("content changed since you confirmed it")
     );
 }
+
+#[test]
+fn add_prompts_once_and_decline_preserves_the_manifest_and_lock() {
+    use super::{
+        edit::{Add, Operation},
+        trust::{Answer, Case, Needed, Prompter},
+    };
+    use crate::{
+        agents::env::CommandOutput,
+        resolve::{lockgen::catalog_for, registry::NoRegistry},
+    };
+    use std::cell::Cell;
+
+    struct Prompt(Cell<usize>, Answer);
+    impl Prompter for Prompt {
+        fn confirm(&self, parts: &[Needed]) -> Answer {
+            self.0.set(self.0.get() + 1);
+            assert!(matches!(parts, [part] if part.case == Case::New));
+            match self.1 {
+                Answer::Accepted => Answer::Accepted,
+                _ => Answer::Declined,
+            }
+        }
+    }
+
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let scope = root.join("scope");
+    fs::create_dir_all(scope.join("plugin/hooks")).unwrap();
+    fs::write(
+        scope.join("plugin/hooks/hooks.json"),
+        br#"{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"echo fixture"}]}]}}"#,
+    )
+    .unwrap();
+    let runner = Arc::new(FakeRunner::with_handler(|spec| {
+        let output = match spec.args.as_slice() {
+            [arg] if arg == "--version" => "2.1.347",
+            [plugin, list, json] if plugin == "plugin" && list == "list" && json == "--json" => {
+                "[]"
+            }
+            args => panic!("unexpected arguments {args:?}"),
+        };
+        Ok(CommandOutput {
+            status: 0,
+            stdout: output.into(),
+            stderr: String::new(),
+        })
+    }));
+    let env = AgentEnv::new(root.join("home"), root.join("state"), runner);
+    fs::create_dir_all(env.claude_dir()).unwrap();
+    let session = Session::new(
+        ScopePaths {
+            manifest: scope.join("ks.toml"),
+            lock: scope.join("ks.lock"),
+        },
+        ScopeId::project(&scope).unwrap(),
+        &env.state_dir,
+    );
+    let text = "# preserve this comment\n[dependencies]\n";
+    let old_lock = Lock::new(Vec::new()).write().unwrap();
+    fs::write(&session.paths.manifest, text).unwrap();
+    fs::write(&session.paths.lock, &old_lock).unwrap();
+    let before = crate::checksum::entries_from_dir(&scope).unwrap();
+    let fetch = FetchOptions::default();
+    let engine = Engine {
+        session: &session,
+        env: &env,
+        adapters: &[&ClaudeAdapter],
+        cache_dir: &root.join("cache"),
+        stamp: &session.stamp_path(),
+        fetch: &fetch,
+    };
+    let run = |prompt: &Prompt| {
+        engine
+            .sync(
+                &Request {
+                    operation: Operation::Add(Add {
+                        specs: &[("demo".into(), None)],
+                        overrides: &manifest::DependencySpec {
+                            path: Some("plugin".into()),
+                            ..Default::default()
+                        },
+                    }),
+                    prompter: Some(prompt),
+                    ..Default::default()
+                },
+                || Ok((text.into(), Some(old_lock.clone()))),
+                |manifest, cache, old| {
+                    catalog_for(
+                        manifest,
+                        cache,
+                        fetch.git.clone(),
+                        &scope,
+                        Box::new(NoRegistry),
+                        old,
+                    )
+                },
+            )
+            .unwrap()
+    };
+    let decline = Prompt(Cell::new(0), Answer::Declined);
+    let report = run(&decline);
+    assert!(report.blocked.is_some());
+    assert_eq!(decline.0.get(), 1);
+    assert_eq!(crate::checksum::entries_from_dir(&scope).unwrap(), before);
+    assert!(!session.stamp_path().exists());
+    let accept = Prompt(Cell::new(0), Answer::Accepted);
+    let report = run(&accept);
+    assert!(report.blocked.is_none() && report.failed.is_empty());
+    assert_eq!(accept.0.get(), 1);
+    assert!(
+        fs::read_to_string(&session.paths.manifest)
+            .unwrap()
+            .contains("demo")
+    );
+    assert_eq!(report.lock.packages[0].approvals.len(), 1);
+}

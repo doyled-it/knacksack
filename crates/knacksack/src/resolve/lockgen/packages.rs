@@ -65,6 +65,7 @@ pub(super) fn build(
     cache_dir: &Path,
     store: &Store,
     fetch: &FetchOptions,
+    recheck: &dyn crate::resolve::recheck::Recheck,
 ) -> Result<Lock, LockError> {
     let names = lock_names(solution)?;
     let previous = |source| {
@@ -96,6 +97,20 @@ pub(super) fn build(
         }
     }
 
+    let targets: Vec<_> = git_packages
+        .iter()
+        .zip(&requests)
+        .map(|((chosen, via), request)| crate::resolve::recheck::Target {
+            name: request.name.clone(),
+            source: request.identity.clone(),
+            via: via.clone(),
+            commit: Some(chosen.candidate.commit.as_str().to_owned()),
+            checksum: request.expected.clone(),
+        })
+        .collect();
+    recheck
+        .check(crate::resolve::recheck::Phase::ResolvedFetch, &targets)
+        .map_err(LockError::Root)?;
     let results = fetch_all(store, cache_dir, requests.clone(), fetch, &|_| {});
     for ((chosen, via), (request, result)) in git_packages
         .into_iter()

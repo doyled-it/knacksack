@@ -26,6 +26,14 @@ pub(super) fn read_graph(
     command: &str,
 ) -> Result<(manifest::Manifest, Lock), Diagnostic> {
     let paths = require_paths(globals, command)?;
+    read_graph_at(globals, &paths, command)
+}
+
+pub(super) fn read_graph_at(
+    globals: &Globals,
+    paths: &ScopePaths,
+    command: &str,
+) -> Result<(manifest::Manifest, Lock), Diagnostic> {
     let manifest = manifest::parse(&manifest_bytes(&paths.manifest, command)?)?;
     let lock = read_lock(&paths.lock)?.ok_or_else(|| {
         Diagnostic::new("no ks.lock found", ExitCode::Failure).help(if globals.global {
@@ -82,6 +90,60 @@ pub(super) fn find_paths(
             manifest: path,
         })),
         Err(error) => Err(error.into()),
+    }
+}
+
+pub(super) fn add_paths(globals: &Globals) -> Result<ScopePaths, Diagnostic> {
+    if globals.global {
+        return require_paths(globals, "add");
+    }
+    let cwd = env::current_dir().map_err(|error| {
+        Diagnostic::new("cannot open the current directory", ExitCode::Failure)
+            .cause(error.to_string())
+            .help("run `ks add` from the project directory")
+    })?;
+    let manifest = cwd.join("ks.toml");
+    if manifest.is_file() {
+        let text = manifest_bytes(&manifest, "add")?;
+        if manifest::parse(&text)?.package.is_some()
+            && !manifest::ManifestDoc::parse(&text)?.has_dependencies_table()
+        {
+            return Err(crate::sync::edit::package_folder());
+        }
+    }
+    let env = ScopeEnv::from_process();
+    match crate::scope::existing_add_paths(&cwd, &env) {
+        Ok(paths) => return Ok(paths),
+        Err(ScopeError::NoProject) => {}
+        Err(ScopeError::BrokenManifest { path, .. }) => {
+            return Ok(ScopePaths {
+                lock: path.with_file_name("ks.lock"),
+                manifest: path,
+            });
+        }
+        Err(error) => return Err(error.into()),
+    }
+    let normalize = |path: std::path::PathBuf| path.canonicalize().unwrap_or(path);
+    let cwd = normalize(cwd);
+    if env.home.clone().map(normalize).as_ref() == Some(&cwd)
+        || crate::scope::global_dir(&env).is_ok_and(|global| cwd.starts_with(normalize(global)))
+    {
+        return Err(
+            Diagnostic::new("cannot create a project manifest here", ExitCode::Failure)
+                .help("run ks add -g"),
+        );
+    }
+    Ok(ScopePaths {
+        manifest: cwd.join("ks.toml"),
+        lock: cwd.join("ks.lock"),
+    })
+}
+
+pub(super) fn add_manifest_bytes(path: &Path) -> Result<String, Diagnostic> {
+    match fs::read_to_string(path) {
+        Ok(text) => Ok(text),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok("[dependencies]\n".into()),
+        Err(error) => Err(read_error(path, error)),
     }
 }
 

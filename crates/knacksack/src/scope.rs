@@ -112,17 +112,26 @@ pub fn global_dir(env: &ScopeEnv) -> Result<PathBuf, ScopeError> {
 
 /// Find the nearest project at or below the first repository or home boundary.
 pub fn find_project_root(start: &Path, home: Option<&Path>) -> Result<PathBuf, ScopeError> {
+    find_project_root_with(start, home, false)
+}
+
+fn find_project_root_with(
+    start: &Path,
+    home: Option<&Path>,
+    search_without_boundary: bool,
+) -> Result<PathBuf, ScopeError> {
     let start = canonical_path(start);
     let home = home.map(canonical_path);
     let boundary = project_boundary(&start, home.as_deref(), |dir| {
         dir.join(".git").symlink_metadata().is_ok()
-    });
+    })
+    .or_else(|| (!search_without_boundary).then_some(start.as_path()));
     for dir in start.ancestors() {
         let manifest = dir.join(MANIFEST);
         if manifest.is_file() && (has_dependencies(&manifest)? || dir.join(LOCK).is_file()) {
             return Ok(dir.to_owned());
         }
-        if dir == boundary {
+        if Some(dir) == boundary {
             break;
         }
     }
@@ -133,11 +142,10 @@ fn project_boundary<'a>(
     start: &'a Path,
     home: Option<&Path>,
     mut has_git: impl FnMut(&Path) -> bool,
-) -> &'a Path {
+) -> Option<&'a Path> {
     start
         .ancestors()
         .find(|&dir| Some(dir) == home || has_git(dir))
-        .unwrap_or(start)
 }
 
 fn canonical_path(path: &Path) -> PathBuf {
@@ -189,10 +197,20 @@ pub fn paths_for(scope: Scope, cwd: &Path, env: &ScopeEnv) -> Result<ScopePaths,
         Scope::Project => find_project_root(cwd, env.home.as_deref())?,
         Scope::Global => global_dir(env)?,
     };
-    Ok(ScopePaths {
+    Ok(scope_files(&dir))
+}
+
+/// Find an existing project for add before creating a new manifest.
+pub(crate) fn existing_add_paths(cwd: &Path, env: &ScopeEnv) -> Result<ScopePaths, ScopeError> {
+    let dir = find_project_root_with(cwd, env.home.as_deref(), true)?;
+    Ok(scope_files(&dir))
+}
+
+fn scope_files(dir: &Path) -> ScopePaths {
+    ScopePaths {
         manifest: dir.join(MANIFEST),
         lock: dir.join(LOCK),
-    })
+    }
 }
 
 #[cfg(test)]
@@ -357,14 +375,17 @@ mod tests {
         let start = repo.join("nested");
         assert_eq!(
             project_boundary(&start, Some(&home), |dir| dir == repo),
-            repo
+            Some(repo.as_path())
         );
         assert_eq!(
             project_boundary(&start, Some(&home), |dir| dir == base),
-            home
+            Some(home.as_path())
         );
-        assert_eq!(project_boundary(&start, None, |dir| dir == repo), repo);
-        assert_eq!(project_boundary(&start, None, |_| false), start);
+        assert_eq!(
+            project_boundary(&start, None, |dir| dir == repo),
+            Some(repo.as_path())
+        );
+        assert_eq!(project_boundary(&start, None, |_| false), None);
     }
 
     #[test]

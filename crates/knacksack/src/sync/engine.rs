@@ -10,23 +10,28 @@ use crate::{
         state::{atomic_write, owner_path},
     },
     fetch::{FetchOptions, fetch_all},
-    lock::{Lock, LockedPackage, approvals_added},
+    lock::{Lock, LockedPackage},
     manifest::{self, Manifest},
     output::diagnostic::Diagnostic,
     resolve::{
         composite::CompositeCatalog,
-        lockgen::{self, LockError, LockInput, Mode},
+        lockgen::{self, LockError, LockInput, LockOptions, Mode},
+        recheck::{Phase, Recheck, Target},
         warning_diagnostic,
     },
     store::Store,
 };
 
 use super::{
-    desired,
+    desired, diff,
+    edit::{self, Operation},
     session::{Session, Stamp},
     transport,
     trust::{self, Answer, Case, Evidence, Needed, Prompter},
 };
+
+/// Observer for a prospective update diff.
+pub type DiffObserver<'a> = &'a dyn Fn(&[String]);
 
 /// Inputs selected by the caller.
 #[derive(Default)]
@@ -35,6 +40,12 @@ pub struct Request<'a> {
     pub agents: &'a [Agent],
     /// Replacement manifest supplied by a command that edits dependencies.
     pub manifest_edit: Option<&'a str>,
+    /// Dependency operation to prepare under the command lock.
+    pub operation: Operation<'a>,
+    /// Optionally render the prospective update diff before asking for trust.
+    pub on_diff: Option<DiffObserver<'a>>,
+    /// Optional install-time validation shared with the resolver.
+    pub recheck: Option<&'a dyn Recheck>,
     /// Preview the plan without changing scope files or agent state.
     pub dry_run: bool,
     /// Accept all required executable parts without a terminal prompt.
@@ -79,6 +90,10 @@ pub struct Report {
     pub needed: Vec<Needed>,
     /// A trust decision preventing all installation changes.
     pub blocked: Option<Diagnostic>,
+    /// Prospective update changes in display order.
+    pub diff: Vec<String>,
+    /// Number of package entries changed by an update.
+    pub updated: usize,
     /// New or changed packages counted from ownership markers.
     pub installed: BTreeSet<String>,
     /// Removed packages counted from ownership markers.
@@ -115,10 +130,32 @@ impl Engine<'_> {
             Some(self.session.acquire()?)
         };
         let (original_manifest, lock_bytes) = load()?;
-        let manifest_bytes = request.manifest_edit.unwrap_or(&original_manifest);
-        let edited = manifest_bytes != original_manifest;
-        let manifest = manifest::parse(manifest_bytes)?;
         let existing = lock_bytes.as_deref().map(Lock::parse).transpose()?;
+        let is_remove = matches!(request.operation, Operation::Remove(_));
+        let is_update = matches!(request.operation, Operation::Update(_));
+        let recheck = request.recheck.unwrap_or(&());
+        let mut edit = match &request.operation {
+            Operation::Add(add) => Some(edit::add(&original_manifest, add)?),
+            Operation::Remove(names) => Some(edit::remove(
+                &original_manifest,
+                names,
+                existing.as_ref().ok_or_else(|| {
+                    Diagnostic::new("no ks.lock found", ExitCode::Failure).help("run `ks lock`")
+                })?,
+            )?),
+            _ => None,
+        };
+        let mut manifest_bytes = edit
+            .as_ref()
+            .map(|edit| edit.document.to_string())
+            .unwrap_or_else(|| {
+                request
+                    .manifest_edit
+                    .unwrap_or(&original_manifest)
+                    .to_owned()
+            });
+        let mut edited = manifest_bytes != original_manifest;
+        let manifest = manifest::parse(&manifest_bytes)?;
         let (agents, absent) = self.select(request.agents)?;
         let store = Store::open(self.cache_dir)?;
         let stamped_kinds =
@@ -126,10 +163,11 @@ impl Engine<'_> {
                 .as_ref()
                 .zip(lock_bytes.as_deref())
                 .and_then(|(lock, bytes)| {
-                    Stamp::matching(self.stamp, self.session, manifest_bytes, bytes, lock)
+                    Stamp::matching(self.stamp, self.session, &manifest_bytes, bytes, lock)
                 });
         if !request.dry_run
             && !edited
+            && matches!(request.operation, Operation::Sync)
             && let (Some(lock), Some(kinds)) = (&existing, &stamped_kinds)
         {
             let packages = desired::prepare(lock, &store, desired::Mode::Light(&kinds.kinds))
@@ -157,7 +195,10 @@ impl Engine<'_> {
             }
         }
 
-        let mut notes = Vec::new();
+        let mut notes = edit
+            .as_mut()
+            .map_or_else(Vec::new, |edit| std::mem::take(&mut edit.notes));
+        let mut marketplace_diff = Vec::new();
         let scratch = if request.dry_run {
             Some(
                 tempfile::TempDir::with_prefix("ks-sync-")
@@ -171,14 +212,45 @@ impl Engine<'_> {
         let mut factory = Some(make_catalog);
         let mut catalog = None;
         let mut warnings = Vec::new();
-        let valid = stamped_kinds.is_some()
-            || (manifest.marketplaces.is_empty()
-                && existing.as_ref().is_some_and(|lock| {
-                    lock.marketplaces.is_empty()
-                        && lockgen::lock_satisfies(&manifest, lock)
-                        && lockgen::paths_match(lock, self.session.manifest_dir()).unwrap_or(false)
-                }));
-        let (lock, mut changed) = if valid {
+        if request.dry_run && is_update {
+            for url in manifest.marketplaces.values().filter_map(|location| {
+                if let manifest::MarketplaceLocation::Url(url) = location {
+                    Some(url)
+                } else {
+                    None
+                }
+            }) {
+                let url = crate::https_marketplace::MarketplaceUrl::parse(url)?;
+                crate::https_marketplace::seed_preview_cache(self.cache_dir, cache, &url)?;
+            }
+        }
+        let valid = !is_update
+            && (stamped_kinds.is_some()
+                || (manifest.marketplaces.is_empty()
+                    && existing.as_ref().is_some_and(|lock| {
+                        lock.marketplaces.is_empty()
+                            && lockgen::lock_satisfies(&manifest, lock)
+                            && lockgen::paths_match(lock, self.session.manifest_dir())
+                                .unwrap_or(false)
+                    })));
+        let (lock, mut changed) = if let Operation::Remove(names) = &request.operation {
+            let prior = existing.as_ref().expect("remove checked the existing lock");
+            let lock = lockgen::prune(&manifest, prior);
+            for name in *names {
+                if lock.packages.iter().any(|package| package.name == *name) {
+                    let parents = edit::requirers(&lock, name);
+                    notes.push(format!(
+                        "{name} stays installed because it is required by {}",
+                        parents.join(", ")
+                    ));
+                }
+            }
+            let changed = prior.would_change(&lock);
+            if request.locked && changed {
+                return Err(stale_lock(&self.session.scope));
+            }
+            (lock, changed)
+        } else if valid {
             (existing.clone().expect("valid existing lock"), false)
         } else {
             if request.locked && existing.is_none() {
@@ -186,31 +258,59 @@ impl Engine<'_> {
             }
             let created =
                 factory.take().expect("catalog factory")(&manifest, cache, existing.as_ref());
-            let result = lockgen::resolve_and_lock(
+            let mode = match &request.operation {
+                Operation::Update(upgrade) => Mode::Upgrade(upgrade.clone()),
+                _ if request.locked => Mode::CheckLocked,
+                _ => Mode::PreferLocked,
+            };
+            let result = lockgen::resolve_and_lock_with(
                 &LockInput {
                     manifest: &manifest,
                     manifest_dir: self.session.manifest_dir(),
                     existing: existing.as_ref(),
-                    mode: if request.locked {
-                        Mode::CheckLocked
-                    } else {
-                        Mode::PreferLocked
-                    },
+                    mode,
                 },
                 &created,
                 cache,
                 &work_store,
                 self.fetch,
+                &LockOptions {
+                    refresh_marketplaces: is_update,
+                    recheck,
+                },
             )
             .map_err(|error| resolution_error(error, request.verbose, &self.session.scope))?;
             if request.locked && !result.unchanged {
                 return Err(stale_lock(&self.session.scope));
             }
+            if is_update {
+                marketplace_diff.extend(
+                    result
+                        .marketplace_changes
+                        .iter()
+                        .flat_map(|change| change.lines()),
+                );
+            }
             catalog = Some(created);
             warnings.extend(result.warnings.iter().map(warning_diagnostic));
-            notes.extend(result.notes);
+            notes.extend(
+                result
+                    .notes
+                    .into_iter()
+                    .filter(|note| !marketplace_diff.contains(note)),
+            );
             (result.lock, !result.unchanged)
         };
+
+        if let Operation::Add(add) = &request.operation {
+            let doc = &mut edit.as_mut().expect("prepared add edit").document;
+            edit::finish_add(doc, add.specs, &lock)?;
+            manifest_bytes = doc.to_string();
+            edited = manifest_bytes != original_manifest;
+            if !self.session.paths.manifest.exists() {
+                notes.push(format!("created {}", self.session.paths.manifest.display()));
+            }
+        }
 
         let missing: Vec<_> = lock
             .packages
@@ -220,14 +320,32 @@ impl Engine<'_> {
         let has_marketplace = missing.iter().any(|p| {
             matches!(manifest.dependencies.get(&p.name), Some(manifest::Dependency::Table(spec)) if spec.marketplace.is_some())
         });
-        if catalog.is_none() && has_marketplace {
-            catalog = Some(factory.take().expect("catalog factory")(
-                &manifest,
-                cache,
-                existing.as_ref(),
-            ));
+        if !missing.is_empty() {
+            let targets = missing
+                .iter()
+                .map(|package| Target::from(*package))
+                .collect::<Vec<_>>();
+            recheck.check(Phase::LockedFetch, &targets)?;
         }
-        self.materialise(&missing, &manifest, catalog.as_ref(), cache, &work_store)?;
+        let fetch_result = {
+            if catalog.is_none() && has_marketplace {
+                catalog = Some(factory.take().expect("catalog factory")(
+                    &manifest,
+                    cache,
+                    existing.as_ref(),
+                ));
+            }
+            self.materialise(&missing, &manifest, catalog.as_ref(), cache, &work_store)
+        };
+        if let Err(error) = fetch_result {
+            if is_remove && !request.dry_run {
+                self.write_scope(&manifest_bytes, edited, &lock, changed)?;
+                return Err(error
+                    .cause("the removal was saved, but the missing trees may need network access")
+                    .help(retry(&self.session.scope)));
+            }
+            return Err(error);
+        }
 
         let mode = desired::Mode::Preview;
         let prepared = lock
@@ -278,7 +396,7 @@ impl Engine<'_> {
                             .chain(owner.failures.iter().map(|f| &f.package))
                             .any(|package| !wanted.packages.iter().any(|w| w.name == package.name))
                 });
-            let detection = if cleanup_without_cli {
+            let detection = if cleanup_without_cli || (is_update && request.dry_run) {
                 Detection::unavailable(agent)
             } else {
                 match adapter.detect(self.env) {
@@ -328,8 +446,24 @@ impl Engine<'_> {
             }
         }
 
+        let new_approvals = report.needed.iter().any(|part| part.case == Case::New);
+        let empty_lock = Lock::new(Vec::new());
+        let previous = existing.as_ref().unwrap_or(&empty_lock);
+        let mut prospective = report.lock.clone();
+        trust::add_lock_approvals(&mut prospective, &report.needed);
+        if is_update {
+            report.diff = diff::packages(previous, &prospective);
+            report.updated = report.diff.len();
+            report.diff.extend(marketplace_diff);
+            report.diff.extend(diff::approvals(previous, &prospective));
+            if report.diff.is_empty() {
+                report.diff.push("No package changes".into());
+            }
+            if let Some(observe) = request.on_diff {
+                observe(&report.diff);
+            }
+        }
         if !report.needed.is_empty() {
-            let new_approvals = report.needed.iter().any(|part| part.case == Case::New);
             if request.locked && new_approvals {
                 report.blocked = Some(
                     stale_lock(&self.session.scope)
@@ -346,38 +480,24 @@ impl Engine<'_> {
                     return Ok(report);
                 }
             }
-            trust::add_lock_approvals(&mut report.lock, &report.needed);
-            changed |= new_approvals;
         }
-        let empty_lock = Lock::new(Vec::new());
-        let previous = existing.as_ref().unwrap_or(&empty_lock);
-        for (label, entries) in [
-            ("added approval", approvals_added(previous, &report.lock)),
-            ("dropped approval", approvals_added(&report.lock, previous)),
-        ] {
-            for entry in entries {
-                report.notes.push(format!(
-                    "{label} for {} {} {}",
-                    entry.name,
-                    entry.approval.kind.as_str(),
-                    entry.approval.id
-                ));
-            }
+        if !is_update {
+            report.notes.extend(diff::approvals(previous, &prospective));
         }
-
-        if edited && !request.dry_run {
-            atomic_write(&self.session.paths.manifest, manifest_bytes.as_bytes()).map_err(
-                |error| adapter_error(AdapterError::io(&self.session.paths.manifest, error)),
-            )?;
-        }
-        let bytes = if changed && !request.dry_run {
-            let bytes = report.lock.write()?;
-            atomic_write(&self.session.paths.lock, bytes.as_bytes()).map_err(|error| {
-                adapter_error(AdapterError::io(&self.session.paths.lock, error))
-            })?;
-            Some(bytes)
-        } else {
+        report.lock = prospective;
+        changed |= new_approvals;
+        let bytes = if request.dry_run {
             lock_bytes
+        } else {
+            let targets = report
+                .lock
+                .packages
+                .iter()
+                .map(Target::from)
+                .collect::<Vec<_>>();
+            recheck.check(Phase::BeforeApply, &targets)?;
+            self.write_scope(&manifest_bytes, edited, &report.lock, changed)?
+                .or(lock_bytes)
         };
         if !request.dry_run {
             evidence
@@ -437,7 +557,7 @@ impl Engine<'_> {
         {
             Stamp::new(
                 &self.session.scope,
-                manifest_bytes,
+                &manifest_bytes,
                 &bytes,
                 &report.lock,
                 desired::kinds(&prepared),
@@ -447,6 +567,30 @@ impl Engine<'_> {
             .map_err(adapter_error)?;
         }
         Ok(report)
+    }
+
+    fn write_scope(
+        &self,
+        manifest: &str,
+        edited: bool,
+        lock: &Lock,
+        changed: bool,
+    ) -> Result<Option<String>, Diagnostic> {
+        let lock_bytes = changed.then(|| lock.write()).transpose()?;
+        if edited {
+            fs::create_dir_all(self.session.manifest_dir()).map_err(|error| {
+                adapter_error(AdapterError::io(self.session.manifest_dir(), error))
+            })?;
+            atomic_write(&self.session.paths.manifest, manifest.as_bytes()).map_err(|error| {
+                adapter_error(AdapterError::io(&self.session.paths.manifest, error))
+            })?;
+        }
+        if let Some(bytes) = &lock_bytes {
+            atomic_write(&self.session.paths.lock, bytes.as_bytes()).map_err(|error| {
+                adapter_error(AdapterError::io(&self.session.paths.lock, error))
+            })?;
+        }
+        Ok(lock_bytes)
     }
 
     fn select(
@@ -647,6 +791,8 @@ impl Report {
             absent_agents: Vec::new(),
             needed: Vec::new(),
             blocked: None,
+            diff: Vec::new(),
+            updated: 0,
             installed: BTreeSet::new(),
             removed: 0,
         }

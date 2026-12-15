@@ -1706,3 +1706,154 @@ fn explicit_branch_keeps_locked_commit_until_named_upgrade() {
         Some(current.as_str())
     );
 }
+
+#[test]
+fn add_pins_a_resolved_registry_short_name_and_checks_each_install_boundary() {
+    use crate::{
+        agents::{AgentEnv, ScopeId, env::FakeRunner},
+        resolve::recheck::{Phase, Recheck, Target},
+        scope::ScopePaths,
+        sync::{
+            edit::{Add, Operation},
+            engine::{Engine, Request},
+            session::Session,
+        },
+    };
+    use std::{cell::RefCell, sync::Arc};
+    const BUILTIN: &str = "https://github.com/anthropics/claude-plugins-official";
+    const REMOTE: &str = "https://github.com/team/repo";
+
+    #[derive(Default)]
+    struct Calls(RefCell<Vec<(Phase, Vec<Target>)>>);
+    impl Recheck for Calls {
+        fn check(&self, phase: Phase, targets: &[Target]) -> Result<(), Diagnostic> {
+            self.0.borrow_mut().push((phase, targets.to_vec()));
+            Ok(())
+        }
+    }
+
+    let repo = Fixture::new();
+    let commit = repo.commit_files(&[(
+        "plugin/ks.toml",
+        b"[package]\nname='alpha'\nversion='1.0.0'\n",
+        false,
+    )]);
+    repo.tag("v1.0.0", false);
+    repo.publish();
+    let listing = Fixture::new();
+    listing.commit_files(&[
+        (
+            ".claude-plugin/marketplace.json",
+            br#"{"name":"official","plugins":[{"name":"market-only","source":"./plugin"}]}"#,
+            false,
+        ),
+        ("plugin/SKILL.md", b"fixture", false),
+    ]);
+    listing.publish();
+    let project = Project::new(&[(REMOTE, repo.remote()), (BUILTIN, listing.remote())]);
+    let path = project.dir();
+    let state = project.temp.path().join("state");
+    let env = AgentEnv::new(
+        project.temp.path().join("home"),
+        state.clone(),
+        Arc::new(FakeRunner::with_handler(|_| panic!("no agents selected"))),
+    );
+    let session = Session::new(
+        ScopePaths {
+            manifest: path.join("ks.toml"),
+            lock: path.join("ks.lock"),
+        },
+        ScopeId::project(&path).unwrap(),
+        &state,
+    );
+    let cache = project.temp.path().join("cache");
+    let fetch = FetchOptions {
+        git: project.git.clone(),
+        ..Default::default()
+    };
+    let engine = Engine {
+        session: &session,
+        env: &env,
+        adapters: &[],
+        cache_dir: &cache,
+        stamp: &session.stamp_path(),
+        fetch: &fetch,
+    };
+    let mut file = registry_tests::fixture(false, false);
+    let release = file.versions.get_mut(&Version::new(1, 0, 0)).unwrap();
+    release.record.commit = commit.to_string();
+    release.record.checksum = tree(&repo.work().join("plugin"));
+    release.record.executables.clear();
+    let make_catalog = |manifest: &Manifest, cache: &Path, old: Option<&Lock>| {
+        catalog_for(
+            manifest,
+            cache,
+            project.git.clone(),
+            &path,
+            Box::new(ShortRegistry {
+                files: vec![file.clone()],
+                now: "2024-03-10T00:00:00Z".parse().unwrap(),
+            }),
+            old,
+        )
+    };
+    let calls = Calls::default();
+    let add = |name: &str| {
+        engine.sync(
+            &Request {
+                operation: Operation::Add(Add {
+                    specs: &[(name.to_owned(), None)],
+                    overrides: &Default::default(),
+                }),
+                recheck: Some(&calls),
+                ..Default::default()
+            },
+            || Ok(("[dependencies]\n".into(), None)),
+            make_catalog,
+        )
+    };
+    let Err(error) = add("market-only") else {
+        panic!("marketplace-only add succeeded")
+    };
+    assert!(
+        error
+            .help
+            .iter()
+            .any(|help| help == "ks add market-only --marketplace claude-plugins-official")
+    );
+    assert!(!session.paths.manifest.exists());
+    let installed = add("alpha").unwrap();
+    let text = fs::read_to_string(&session.paths.manifest).unwrap();
+    assert!(text.contains("registry = \"team/alpha\"") && text.contains("^1.0.0"));
+    let lock = fs::read_to_string(&session.paths.lock).unwrap();
+    fs::remove_dir_all(
+        project
+            .store
+            .tree_path(&installed.lock.packages[0].checksum),
+    )
+    .unwrap();
+    fs::remove_file(engine.stamp).unwrap();
+    engine
+        .sync(
+            &Request {
+                recheck: Some(&calls),
+                ..Default::default()
+            },
+            || Ok((text.clone(), Some(lock.clone()))),
+            |_, _, _| panic!("the committed lock should be used"),
+        )
+        .unwrap();
+    let calls = calls.0.borrow();
+    assert_eq!(
+        calls.iter().map(|(phase, _)| *phase).collect::<Vec<_>>(),
+        [
+            Phase::ResolvedFetch,
+            Phase::BeforeApply,
+            Phase::LockedFetch,
+            Phase::BeforeApply
+        ]
+    );
+    assert!(calls.iter().all(|(_, targets)| targets.len() == 1
+        && targets[0].name == "alpha"
+        && targets[0].via.as_deref() == Some("registry:team/alpha")));
+}

@@ -36,11 +36,6 @@ fn top_level_help_groups_commands_and_shows_examples() {
 fn every_command_reaches_its_stub_in_both_binaries() {
     let commands: &[(&[&str], &str)] = &[
         (&["init"], "init"),
-        (&["add", "example", "another"], "add"),
-        (&["remove", "example", "another"], "remove"),
-        (&["update"], "update"),
-        (&["update", "example"], "update"),
-        (&["outdated"], "outdated"),
         (&["doctor"], "doctor"),
         (&["adopt"], "adopt"),
         (&["cache", "clean"], "cache clean"),
@@ -54,6 +49,10 @@ fn every_command_reaches_its_stub_in_both_binaries() {
         .chain([
             "lock",
             "sync",
+            "add",
+            "remove",
+            "update",
+            "outdated",
             "tree",
             "why",
             "list",

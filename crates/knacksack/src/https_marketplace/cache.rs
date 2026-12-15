@@ -125,6 +125,26 @@ fn cache_error(path: &Path, error: io::Error) -> HttpsError {
     }
 }
 
+pub(super) fn seed_preview(
+    live: &Path,
+    scratch: &Path,
+    url: &MarketplaceUrl,
+) -> Result<(), HttpsError> {
+    let source = live.join("marketplaces/v1").join(url.cache_name());
+    if !source.is_dir() {
+        return Ok(());
+    }
+    let target = Entry::open(scratch, url)?;
+    for name in ["manifest.json", "meta.json", "previous-manifest.json"] {
+        if let Ok(bytes) = read_bounded(&source.join(name), MAX_BYTES) {
+            let path = target.directory.join(name);
+            write_atomic(&target.directory, &path, &bytes)
+                .map_err(|error| cache_error(&path, error))?;
+        }
+    }
+    Ok(())
+}
+
 fn read_bounded(path: &Path, limit: u64) -> io::Result<Vec<u8>> {
     if !fs::symlink_metadata(path)?.is_file() {
         return Err(io::Error::new(

@@ -76,6 +76,22 @@ impl Cli {
                 "the argument '--quiet' cannot be used with '--verbose'",
             ));
         }
+        if let Command::Add(args) = &self.command
+            && args.pkg.len() != 1
+            && (args.git.is_some()
+                || args.subdir.is_some()
+                || args.marketplace.is_some()
+                || args.registry.is_some()
+                || args.path.is_some()
+                || args.rev.is_some()
+                || args.branch.is_some()
+                || args.tag.is_some())
+        {
+            return Err(command.error(
+                ErrorKind::ArgumentConflict,
+                "source and pin options require exactly one package",
+            ));
+        }
         Ok(self)
     }
 }
@@ -118,19 +134,61 @@ fn help_section(name: &str) -> &'static str {
     }
 }
 
+#[derive(clap::Args)]
+#[command(group(ArgGroup::new("source").args(["git", "marketplace", "registry", "path"])),
+          group(ArgGroup::new("pin").args(["rev", "branch", "tag"])))]
+pub(crate) struct AddArgs {
+    /// Package names with optional semver requirements.
+    #[arg(required = true, value_name = "SPEC", value_parser = crate::sync::edit::parse_spec)]
+    pub pkg: Vec<(String, Option<semver::VersionReq>)>,
+    /// Read from this Git repository.
+    #[arg(long, value_name = "URL")]
+    pub git: Option<String>,
+    /// Read the package from this repository subdirectory.
+    #[arg(long)]
+    pub subdir: Option<String>,
+    /// Read from this declared marketplace.
+    #[arg(long)]
+    pub marketplace: Option<String>,
+    /// Read the full registry package name.
+    #[arg(long, value_name = "OWNER/NAME")]
+    pub registry: Option<String>,
+    /// Read from this local directory.
+    #[arg(long)]
+    pub path: Option<String>,
+    /// Pin this commit.
+    #[arg(long)]
+    pub rev: Option<String>,
+    /// Track this branch.
+    #[arg(long)]
+    pub branch: Option<String>,
+    /// Pin this tag.
+    #[arg(long)]
+    pub tag: Option<String>,
+    /// Exclude this package part. Repeat to exclude more parts.
+    #[arg(long, value_name = "PART")]
+    pub without: Vec<String>,
+    /// Record the agents targeted by the dependency.
+    #[arg(long, value_delimiter = ',', value_parser = parse_agent)]
+    pub agent: Vec<crate::agents::Agent>,
+    /// Confirm the listed executable parts without a prompt.
+    #[arg(long)]
+    pub trust: bool,
+}
+
 #[derive(Subcommand)]
 pub(crate) enum Command {
     /// Create a package manifest
     Init,
     /// Add a package to the manifest, then lock and sync
-    Add {
-        #[arg(required = true)]
-        pkg: Vec<String>,
-    },
+    Add(AddArgs),
     /// Remove a package from the manifest, then lock and sync
     Remove {
         #[arg(required = true)]
         pkg: Vec<String>,
+        /// Limit this run to the selected agents.
+        #[arg(long, value_delimiter = ',', value_parser = parse_agent)]
+        agent: Vec<crate::agents::Agent>,
     },
     /// Make the installed set match the lock
     Sync {
@@ -147,7 +205,18 @@ pub(crate) enum Command {
     /// Resolve dependencies and write the lockfile
     Lock,
     /// Update one package or all packages in the lockfile
-    Update { pkg: Option<String> },
+    Update {
+        pkg: Option<String>,
+        /// Show the prospective changes without applying them.
+        #[arg(long)]
+        dry_run: bool,
+        /// Confirm the listed executable parts without a prompt.
+        #[arg(long)]
+        trust: bool,
+        /// Limit this run to the selected agents.
+        #[arg(long, value_delimiter = ',', value_parser = parse_agent)]
+        agent: Vec<crate::agents::Agent>,
+    },
     /// Show packages with newer versions available
     Outdated,
     /// Show the dependency tree

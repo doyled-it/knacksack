@@ -9,34 +9,45 @@ use crate::cli::{CacheCommand, Command, MarketplaceCommand, SelfCommand};
 use crate::output::{diagnostic::Diagnostic, json::error_document, status::Status, theme::Theme};
 use crate::{ExitCode, Globals};
 
+mod add;
 mod check;
 mod list;
 mod lock;
 mod marketplace;
 mod new;
+mod outdated;
 mod registry_read;
 mod registry_write;
 pub(crate) mod release;
+mod remove;
 mod scope;
 mod self_update;
 mod sync;
 mod tree;
+mod update;
 mod version;
 mod why;
 
 pub(crate) fn dispatch(command: Command, globals: &Globals) -> ExitCode {
     let path = match command {
         Command::Init => "init",
-        Command::Add { .. } => "add",
-        Command::Remove { .. } => "remove",
+        Command::Add(args) => return add::run(globals, args),
+        Command::Remove { pkg, agent } => return remove::run(globals, &pkg, &agent),
         Command::Sync {
             agent,
             dry_run,
             trust,
         } => return sync::run(globals, &agent, dry_run, trust),
         Command::Lock => return lock::run(globals),
-        Command::Update { .. } => "update",
-        Command::Outdated => "outdated",
+        Command::Update {
+            pkg,
+            dry_run,
+            trust,
+            agent,
+        } => {
+            return update::run(globals, pkg, &agent, dry_run, trust);
+        }
+        Command::Outdated => return outdated::run(globals),
         Command::Tree => return tree::run(globals),
         Command::Why { pkg } => return why::run(globals, &pkg),
         Command::List => return list::run(globals),

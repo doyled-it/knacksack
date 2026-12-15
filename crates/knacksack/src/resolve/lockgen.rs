@@ -61,6 +61,23 @@ pub struct LockInput<'a> {
     pub mode: Mode,
 }
 
+/// Extra checks and refresh policy for a command that will apply its lock.
+pub struct LockOptions<'a> {
+    /// Revalidate cached HTTPS marketplace bodies with the origin.
+    pub refresh_marketplaces: bool,
+    /// Validate the selected trees before materialising them.
+    pub recheck: &'a dyn super::recheck::Recheck,
+}
+
+impl Default for LockOptions<'_> {
+    fn default() -> Self {
+        Self {
+            refresh_marketplaces: false,
+            recheck: &(),
+        }
+    }
+}
+
 #[derive(Debug)]
 pub struct LockOutput {
     pub lock: Lock,
@@ -172,6 +189,17 @@ pub fn prune(manifest: &Manifest, lock: &Lock) -> Lock {
     result
 }
 
+/// Discover the source of one direct dependency, independently of other roots.
+pub fn inspect_root(
+    input: &LockInput<'_>,
+    catalog: &CompositeCatalog,
+    name: &str,
+    dependency: &crate::manifest::Dependency,
+) -> Result<super::model::Edge, LockError> {
+    roots::root_edge(input, catalog, name, dependency).map(|(edge, _, _)| edge)
+}
+
+/// Build a catalog with the scope's sources and locked snapshot hints.
 pub fn catalog_for(
     manifest: &Manifest,
     cache_dir: &Path,
@@ -210,6 +238,7 @@ fn marketplace_checksums(existing: Option<&Lock>) -> BTreeMap<String, String> {
 fn read_marketplaces(
     input: &LockInput<'_>,
     catalog: &GitCatalog,
+    refresh: bool,
 ) -> Result<Vec<MarketplaceRead>, LockError> {
     let urls: BTreeSet<_> = input
         .manifest
@@ -224,7 +253,7 @@ fn read_marketplaces(
     for url in urls {
         let url = MarketplaceUrl::parse(url).map_err(|error| LockError::Root(error.into()))?;
         if let Err(error) =
-            catalog.prepare_https_marketplace(&url, !matches!(input.mode, Mode::Fresh))
+            catalog.prepare_https_marketplace(&url, !matches!(input.mode, Mode::Fresh), refresh)
         {
             failure.get_or_insert(error);
         }
@@ -255,7 +284,26 @@ pub fn resolve_and_lock(
     store: &Store,
     fetch: &FetchOptions,
 ) -> Result<LockOutput, LockError> {
-    let reads = read_marketplaces(input, &catalog.git)?;
+    resolve_and_lock_with(
+        input,
+        catalog,
+        cache_dir,
+        store,
+        fetch,
+        &LockOptions::default(),
+    )
+}
+
+/// Resolve a lock with an explicit refresh and install-time recheck policy.
+pub fn resolve_and_lock_with(
+    input: &LockInput<'_>,
+    catalog: &CompositeCatalog,
+    cache_dir: &Path,
+    store: &Store,
+    fetch: &FetchOptions,
+    options: &LockOptions<'_>,
+) -> Result<LockOutput, LockError> {
+    let reads = read_marketplaces(input, &catalog.git, options.refresh_marketplaces)?;
     let records: Vec<_> = reads
         .iter()
         .map(|read| {
@@ -361,7 +409,15 @@ pub fn resolve_and_lock(
         },
     )
     .map_err(LockError::Solve)?;
-    let mut lock = packages::build(&solution, input, &existing, cache_dir, store, fetch)?;
+    let mut lock = packages::build(
+        &solution,
+        input,
+        &existing,
+        cache_dir,
+        store,
+        fetch,
+        options.recheck,
+    )?;
     lock.marketplaces = records;
     catalog
         .git

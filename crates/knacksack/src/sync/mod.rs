@@ -1,6 +1,8 @@
 //! Synchronise one scope and inspect its locked package graph.
 
 pub mod desired;
+pub(crate) mod diff;
+pub mod edit;
 pub mod engine;
 pub mod graph;
 pub mod session;
