@@ -138,7 +138,39 @@ impl From<LockError> for Diagnostic {
     }
 }
 
+pub use packages::paths_match;
+pub(crate) use packages::store_path_package;
 pub use roots::lock_satisfies;
+
+/// Retain exactly the locked packages reachable from the remaining direct dependencies.
+pub fn prune(manifest: &Manifest, lock: &Lock) -> Lock {
+    let by_identity: BTreeMap<_, _> = lock
+        .packages
+        .iter()
+        .map(|p| ((p.name.as_str(), &p.source), p))
+        .collect();
+    let mut pending: Vec<_> = lock
+        .packages
+        .iter()
+        .filter(|p| manifest.dependencies.contains_key(&p.name))
+        .collect();
+    let mut keep = BTreeSet::new();
+    while let Some(package) = pending.pop() {
+        if keep.insert((package.name.as_str(), &package.source)) {
+            pending.extend(
+                package
+                    .dependencies
+                    .iter()
+                    .filter_map(|dep| by_identity.get(&(dep.name.as_str(), &dep.source)).copied()),
+            );
+        }
+    }
+    let mut result = lock.clone();
+    result
+        .packages
+        .retain(|p| keep.contains(&(p.name.as_str(), &p.source)));
+    result
+}
 
 pub fn catalog_for(
     manifest: &Manifest,

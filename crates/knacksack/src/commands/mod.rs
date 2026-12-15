@@ -10,27 +10,32 @@ use crate::output::{diagnostic::Diagnostic, json::error_document, status::Status
 use crate::{ExitCode, Globals};
 
 mod check;
+mod list;
 mod lock;
 mod marketplace;
 mod new;
 mod registry_read;
 mod registry_write;
 pub(crate) mod release;
+mod scope;
 mod self_update;
+mod sync;
+mod tree;
 mod version;
+mod why;
 
 pub(crate) fn dispatch(command: Command, globals: &Globals) -> ExitCode {
     let path = match command {
         Command::Init => "init",
         Command::Add { .. } => "add",
         Command::Remove { .. } => "remove",
-        Command::Sync => "sync",
+        Command::Sync { agent, dry_run } => return sync::run(globals, &agent, dry_run),
         Command::Lock => return lock::run(globals),
         Command::Update { .. } => "update",
         Command::Outdated => "outdated",
-        Command::Tree => "tree",
-        Command::Why { .. } => "why",
-        Command::List => "list",
+        Command::Tree => return tree::run(globals),
+        Command::Why { pkg } => return why::run(globals, &pkg),
+        Command::List => return list::run(globals),
         Command::Search { query } => return registry_read::run_search(globals, &query),
         Command::Info { pkg } => return registry_read::run_info(globals, &pkg),
         Command::Doctor => "doctor",

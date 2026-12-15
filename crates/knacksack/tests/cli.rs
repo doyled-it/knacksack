@@ -38,13 +38,9 @@ fn every_command_reaches_its_stub_in_both_binaries() {
         (&["init"], "init"),
         (&["add", "example", "another"], "add"),
         (&["remove", "example", "another"], "remove"),
-        (&["sync"], "sync"),
         (&["update"], "update"),
         (&["update", "example"], "update"),
         (&["outdated"], "outdated"),
-        (&["tree"], "tree"),
-        (&["why", "example"], "why"),
-        (&["list"], "list"),
         (&["doctor"], "doctor"),
         (&["adopt"], "adopt"),
         (&["cache", "clean"], "cache clean"),
@@ -57,6 +53,10 @@ fn every_command_reaches_its_stub_in_both_binaries() {
         .map(|&(_, path)| path)
         .chain([
             "lock",
+            "sync",
+            "tree",
+            "why",
+            "list",
             "marketplace build",
             "new",
             "check",
@@ -182,14 +182,18 @@ fn usage_errors_keep_stdout_empty_in_json_mode() {
 #[test]
 fn global_options_work_after_subcommands() {
     for args in [
-        &["sync", "--locked", "--json", "-g"][..],
-        &["sync", "--global", "--quiet", "--color", "auto"],
-        &["cache", "clean", "-q", "--color", "never"],
+        &["cache", "clean", "-q", "--color", "never"][..],
         &["cache", "clean", "-vv", "--color", "always"],
-        &["sync", "--verbose"],
     ] {
         isolated(cargo_bin_cmd!("ks")).args(args).assert().code(3);
     }
+    let config = tempfile::tempdir().unwrap();
+    isolated(cargo_bin_cmd!("ks"))
+        .env("KNACKSACK_CONFIG_DIR", config.path())
+        .args(["list", "--global", "--json", "--color", "auto"])
+        .assert()
+        .success()
+        .stdout(contains("\"packages\":[]"));
 }
 
 #[test]

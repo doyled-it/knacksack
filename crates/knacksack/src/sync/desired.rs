@@ -1,0 +1,169 @@
+//! Build adapter inputs from the same set of locked packages in both modes.
+
+use std::path::Path;
+
+use crate::{
+    agents::{AdapterError, Agent, Desired, DesiredPackage, PackageKind, build, parts::MANIFESTS},
+    checksum::{Domain, EntryKind, checksum, entries_from_dir},
+    executable::executable_parts_digest,
+    lock::{Approval, ApprovalKind, Lock, LockedPackage, powers_digest},
+    manifest,
+    store::Store,
+};
+
+use super::session::Kinds;
+
+/// Select inputs for fingerprint comparison or for materialisation.
+pub enum Mode<'a> {
+    /// Use the layouts previously verified and recorded in the stamp.
+    Light(&'a Kinds),
+    /// Read the tree and verify approvals for surviving executable parts.
+    Full,
+}
+
+/// Whether the package targets this agent.
+pub fn targets(package: &LockedPackage, agent: Agent) -> bool {
+    package.agents.is_empty() || package.agents.contains(&agent)
+}
+
+/// Prepare the full input once per package, independent of requested targets.
+pub fn prepare(
+    lock: &Lock,
+    store: &Store,
+    mode: Mode<'_>,
+) -> Result<Vec<DesiredPackage>, AdapterError> {
+    lock.packages
+        .iter()
+        .map(|p| package(p, store, &mode))
+        .collect()
+}
+
+/// Select the requested targets from prepared packages in lock order.
+pub fn for_agent(
+    lock: &Lock,
+    prepared: &[DesiredPackage],
+    agent: Agent,
+) -> Result<Desired, AdapterError> {
+    Desired::new(
+        lock.packages
+            .iter()
+            .zip(prepared)
+            .filter(|(package, _)| targets(package, agent))
+            .map(|(_, package)| package.clone())
+            .collect(),
+    )
+}
+
+/// Record the layout of each prepared package under its source and checksum.
+pub fn kinds(prepared: &[DesiredPackage]) -> Kinds {
+    let mut result = Kinds::new();
+    for package in prepared {
+        result
+            .entry(package.source.to_string())
+            .or_default()
+            .insert(package.checksum.to_string(), package.kind);
+    }
+    result
+}
+
+/// Prepare one package in the requested mode.
+pub fn package(
+    locked: &LockedPackage,
+    store: &Store,
+    mode: &Mode<'_>,
+) -> Result<DesiredPackage, AdapterError> {
+    let tree = store.tree_path(&locked.checksum);
+    let (kind, parts, approvals) = match mode {
+        Mode::Light(kinds) => {
+            let kind = kinds
+                .get(locked.source.as_str())
+                .and_then(|entry| entry.get(&locked.checksum.to_string()))
+                .copied()
+                .ok_or_else(|| AdapterError::Conflict {
+                    message: format!("missing recorded layout for {:?}", locked.name),
+                })?;
+            (kind, Default::default(), Vec::new())
+        }
+        Mode::Full => {
+            let kind = if !MANIFESTS.iter().any(|p| tree.join(p).is_file())
+                && tree.join("SKILL.md").is_file()
+            {
+                PackageKind::BareSkill
+            } else {
+                PackageKind::Plugin
+            };
+            let parts = build::BuildSpec {
+                name: &locked.name,
+                version: locked.version.as_ref(),
+                agent: Agent::Claude,
+                kind,
+                tree: &tree,
+                without: &locked.without,
+                rewrite: &build::NoRewrite,
+                finish: &|_| Ok(()),
+            }
+            .expected_parts()
+            .map_err(|error| AdapterError::Conflict {
+                message: error.to_string(),
+            })?;
+            let approvals = verified_approvals(locked, &parts, &tree)?;
+            (kind, parts, approvals)
+        }
+    };
+    Ok(DesiredPackage {
+        name: locked.name.clone(),
+        version: locked.version.clone(),
+        source: locked.source.clone(),
+        checksum: locked.checksum.clone(),
+        tree,
+        without: locked.without.clone(),
+        kind,
+        parts,
+        approvals,
+    })
+}
+
+fn verified_approvals(
+    package: &LockedPackage,
+    parts: &crate::agents::Parts,
+    tree: &Path,
+) -> Result<Vec<Approval>, AdapterError> {
+    if (parts.hooks.is_empty() && parts.mcp.is_empty()) || package.approvals.is_empty() {
+        return Ok(Vec::new());
+    }
+    let unapproved = || AdapterError::Unapproved {
+        package: package.name.clone(),
+    };
+    let entries = entries_from_dir(tree).map_err(|error| AdapterError::io(tree, error))?;
+    if checksum(Domain::Tree, &entries).map_err(|_| unapproved())? != package.checksum {
+        return Err(unapproved());
+    }
+    let digest = executable_parts_digest(&entries).map_err(|_| unapproved())?;
+    let manifest = if let Some(entry) = entries.iter().find(|entry| entry.path == "ks.toml") {
+        if entry.kind == EntryKind::Symlink {
+            return Err(unapproved());
+        }
+        let text = std::str::from_utf8(&entry.bytes).map_err(|_| unapproved())?;
+        manifest::parse(text).map_err(|_| unapproved())?
+    } else {
+        manifest::Manifest::default()
+    };
+    let default = powers_digest(&Default::default());
+    Ok(package
+        .approvals
+        .iter()
+        .filter(|approval| {
+            let (ids, powers) = match approval.kind {
+                ApprovalKind::Hook => (&parts.hooks, &manifest.hooks),
+                ApprovalKind::Mcp => (&parts.mcp, &manifest.mcp),
+            };
+            approval.digest == digest
+                && ids.iter().any(|part| part.id == approval.id)
+                && approval.powers
+                    == powers
+                        .get(&approval.id)
+                        .map_or_else(|| default.clone(), powers_digest)
+        })
+        .cloned()
+        .collect())
+}

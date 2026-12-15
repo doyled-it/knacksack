@@ -6,7 +6,7 @@ use super::theme::Theme;
 use super::width::{wrap, wrap_width};
 use crate::ExitCode;
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Diagnostic {
     pub headline: String,
     pub causes: Vec<String>,

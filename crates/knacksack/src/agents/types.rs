@@ -31,7 +31,8 @@ pub struct Parts {
 }
 
 /// Layout of the package's store tree.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum PackageKind {
     /// A plugin directory.
     Plugin,

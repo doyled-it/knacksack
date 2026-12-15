@@ -3,7 +3,7 @@
 use std::{
     cell::OnceCell,
     collections::BTreeMap,
-    env, fs,
+    fs,
     io::{self, Write},
     path::Path,
     sync::atomic::{AtomicU64, Ordering},
@@ -26,11 +26,11 @@ use crate::{
         registry::{RegistryProvider, RegistryProviderError, ShortName},
         warning_diagnostic,
     },
-    scope::{Scope, ScopeEnv, ScopeError, ScopePaths, paths_for},
+    scope::ScopePaths,
     store::{Store, StoreEnv, cache_dir},
 };
 
-const CREATE_MANIFEST: &str = "create a ks.toml with a [dependencies] table";
+use super::scope::{manifest_bytes, read_lock, scope_paths};
 const DIFF_LIMIT: usize = 5;
 
 enum ResolveError {
@@ -148,20 +148,8 @@ fn resolve_in_scope(
     store_env: &StoreEnv,
     registry: Box<dyn RegistryProvider>,
 ) -> Result<(LockOutput, Option<Lock>, ScopePaths), ResolveError> {
-    let manifest = match fs::read_to_string(&paths.manifest) {
-        Ok(text) => manifest::parse(&text).map_err(Diagnostic::from)?,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            return Err(
-                missing_manifest(format!("no manifest at `{}`", paths.manifest.display())).into(),
-            );
-        }
-        Err(error) => return Err(read_error(&paths.manifest, error).into()),
-    };
-    let existing = match fs::read_to_string(&paths.lock) {
-        Ok(text) => Some(Lock::parse(&text).map_err(Diagnostic::from)?),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
-        Err(error) => return Err(read_error(&paths.lock, error).into()),
-    };
+    let manifest = manifest::parse(&manifest_bytes(&paths.manifest)?).map_err(Diagnostic::from)?;
+    let existing = read_lock(&paths.lock)?;
     let manifest_dir = paths.manifest.parent().expect("scope paths have a parent");
     let cache = cache_dir(store_env).map_err(Diagnostic::from)?;
     let store = Store::open(&cache).map_err(Diagnostic::from)?;
@@ -196,7 +184,7 @@ fn resolve_in_scope(
 
 // Load the registry settings only when the resolver actually needs the registry.
 #[derive(Default)]
-struct ProcessRegistry(OnceCell<Result<RegistryClient<UreqTransport>, Diagnostic>>);
+pub(super) struct ProcessRegistry(OnceCell<Result<RegistryClient<UreqTransport>, Diagnostic>>);
 
 impl ProcessRegistry {
     fn client(&self) -> Result<&RegistryClient<UreqTransport>, Diagnostic> {
@@ -231,54 +219,6 @@ impl RegistryProvider for ProcessRegistry {
             })?
             .short_name(name)
     }
-}
-
-fn scope_paths(globals: &Globals) -> Result<ScopePaths, Diagnostic> {
-    let env = ScopeEnv::from_process();
-    if globals.global {
-        return Ok(paths_for(Scope::Global, Path::new("."), &env)?);
-    }
-    let cwd = env::current_dir().map_err(|error| {
-        Diagnostic::new("cannot open the current directory", ExitCode::Failure)
-            .cause(error.to_string())
-            .help("run `ks lock` from the project directory")
-    })?;
-    match paths_for(Scope::Project, &cwd, &env) {
-        Ok(paths) => Ok(paths),
-        Err(ScopeError::NoProject) => {
-            // A malformed dependencies value can prevent discovery of this manifest.
-            let path = cwd.join("ks.toml");
-            if path.is_file() {
-                let text = fs::read_to_string(&path).map_err(|error| read_error(&path, error))?;
-                manifest::parse(&text)?;
-            }
-            Err(missing_manifest(
-                "no project manifest was found before the repository or home boundary",
-            ))
-        }
-        // Keep the nearest broken manifest so the parser can report its diagnostic.
-        Err(ScopeError::BrokenManifest { path, .. }) => Ok(ScopePaths {
-            lock: path.with_file_name("ks.lock"),
-            manifest: path,
-        }),
-        Err(error) => Err(error.into()),
-    }
-}
-
-fn missing_manifest(cause: impl Into<String>) -> Diagnostic {
-    Diagnostic::new("no ks.toml found", ExitCode::Failure)
-        .cause(cause)
-        .help(CREATE_MANIFEST)
-}
-
-fn read_error(path: &Path, error: io::Error) -> Diagnostic {
-    let name = path.file_name().expect("scope file has a name");
-    Diagnostic::new(
-        format!("cannot read {}", name.to_string_lossy()),
-        ExitCode::Failure,
-    )
-    .cause(format!("`{}`: {error}", path.display()))
-    .help("check that the file is readable")
 }
 
 fn publish(

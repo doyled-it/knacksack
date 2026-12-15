@@ -2,6 +2,15 @@ use clap::{ArgAction, ArgGroup, Parser, Subcommand, ValueEnum, builder::Styles, 
 
 use crate::output::colour::ColorChoice;
 
+fn parse_agent(name: &str) -> Result<crate::agents::Agent, &'static str> {
+    use crate::agents::Agent;
+    match name {
+        "claude" => Ok(Agent::Claude),
+        "codex" => Ok(Agent::Codex),
+        _ => Err("expected claude or codex"),
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct Globals {
     pub quiet: bool,
@@ -124,7 +133,14 @@ pub(crate) enum Command {
         pkg: Vec<String>,
     },
     /// Make the installed set match the lock
-    Sync,
+    Sync {
+        /// Limit this run to the selected agents.
+        #[arg(long, value_delimiter = ',', value_parser = parse_agent, value_name = "AGENT")]
+        agent: Vec<crate::agents::Agent>,
+        /// Show the planned steps without applying them.
+        #[arg(long)]
+        dry_run: bool,
+    },
     /// Resolve dependencies and write the lockfile
     Lock,
     /// Update one package or all packages in the lockfile

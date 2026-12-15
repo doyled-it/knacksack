@@ -111,6 +111,11 @@ impl AgentEnv {
             .unwrap_or_else(|| self.home.join(".codex"))
     }
 
+    /// Check whether the captured PATH resolves an executable without starting it.
+    pub fn has_executable(&self, program: &str) -> bool {
+        resolve_program(&self.spec(program, Vec::new())).is_ok()
+    }
+
     /// Prepare an invocation with only the captured agent environment.
     pub fn spec(&self, program: impl Into<String>, args: Vec<String>) -> CommandSpec {
         let mut env: Vec<_> = self

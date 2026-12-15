@@ -28,7 +28,8 @@ use crate::{
     store::{Limits, NamePolicy, Store, policy::check_entries},
 };
 
-pub(super) fn paths_match(existing: &Lock, manifest_dir: &Path) -> Result<bool, LockError> {
+/// Check the recorded checksums of all local path packages.
+pub fn paths_match(existing: &Lock, manifest_dir: &Path) -> Result<bool, LockError> {
     for pkg in &existing.packages {
         if let Some(relative) = path_source(&pkg.source)
             && pkg.checksum != path_checksum(manifest_dir, relative, &pkg.name)?
@@ -37,6 +38,24 @@ pub(super) fn paths_match(existing: &Lock, manifest_dir: &Path) -> Result<bool, 
         }
     }
     Ok(true)
+}
+
+/// Snapshot a path package using the same exclusions and limits as lock generation.
+pub(crate) fn store_path_package(
+    package: &LockedPackage,
+    manifest_dir: &Path,
+    store: &Store,
+) -> Result<(), LockError> {
+    let relative = path_source(&package.source).expect("path package");
+    let directory = package_directory(manifest_dir, relative)
+        .map_err(|message| LockError::Root(path_package_diagnostic(relative, &message)))?;
+    let limits = Limits::default();
+    let entries = path_entries(&directory, limits)
+        .map_err(|diagnostic| path_policy_error(&package.name, diagnostic))?;
+    store
+        .add_tree(&entries, &package.checksum, NamePolicy::Host, limits)
+        .map_err(|error| path_policy_error(&package.name, error.into()))?;
+    Ok(())
 }
 
 pub(super) fn build(

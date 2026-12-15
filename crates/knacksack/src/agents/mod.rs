@@ -749,7 +749,7 @@ pub enum AdapterError {
 }
 
 impl AdapterError {
-    fn io(path: &Path, error: impl fmt::Display) -> Self {
+    pub(crate) fn io(path: &Path, error: impl fmt::Display) -> Self {
         Self::Io {
             path: path.to_owned(),
             message: error.to_string(),

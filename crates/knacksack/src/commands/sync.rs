@@ -1,0 +1,186 @@
+//! Reconcile installed packages with the selected scope.
+
+use std::time::Instant;
+
+use serde_json::{Map, json};
+
+use crate::{
+    ExitCode, Globals,
+    agents::{Adapter, Agent, AgentEnv, claude::ClaudeAdapter, codex::CodexAdapter},
+    fetch::FetchOptions,
+    output::{self, diagnostic::Diagnostic, status::Status},
+    resolve::lockgen::catalog_for,
+    store::{StoreEnv, cache_dir},
+    sync::{
+        engine::{Engine, Request},
+        session::Session,
+    },
+};
+
+use super::{lock::ProcessRegistry, scope};
+
+pub(super) const ADAPTERS: [&dyn Adapter; 2] = [&ClaudeAdapter, &CodexAdapter];
+
+pub(super) fn run(globals: &Globals, agents: &[Agent], dry_run: bool) -> ExitCode {
+    let start = Instant::now();
+    let result = execute(globals, agents, dry_run);
+    let report = match result {
+        Ok(report) => report,
+        Err(error) => return output::sync::failure(globals, &error, Map::new()),
+    };
+    let fields = json!({
+        "packages": output::sync::packages(&report.lock),
+        "outcomes": report.agents.iter().map(|result| json!({
+            "agent": result.agent.as_str(), "steps": result.steps,
+            "packages": result.outcomes.iter().map(|outcome| json!({
+                "name": outcome.package, "status": if outcome.result.is_ok() { "ok" } else { "failed" },
+                "error": outcome.result.as_ref().err(),
+            })).collect::<Vec<_>>(),
+        })).collect::<Vec<_>>(),
+        "installed": report.installed,
+        "removed": report.removed,
+        "warnings": report.warnings.iter().map(output::sync::diagnostic).collect::<Vec<_>>(),
+        "notes": report.notes,
+    });
+    if !report.failed.is_empty() {
+        output::sync::notices(globals, &report.warnings, &report.notes);
+        let mut fields = fields.as_object().cloned().unwrap_or_default();
+        fields.insert(
+            "failed".into(),
+            json!(
+                report
+                    .failed
+                    .iter()
+                    .map(output::sync::diagnostic)
+                    .collect::<Vec<_>>()
+            ),
+        );
+        let mut error =
+            Diagnostic::new("sync could not complete", ExitCode::Failure).help(if globals.global {
+                "run `ks sync -g` to retry"
+            } else {
+                "run `ks sync` to retry"
+            });
+        for failure in &report.failed {
+            error.causes.push(failure.headline.clone());
+            error.causes.extend(failure.causes.iter().cloned());
+            for help in &failure.help {
+                if !error.help.contains(help) {
+                    error.help.push(help.clone());
+                }
+            }
+        }
+        return output::sync::failure(globals, &error, fields);
+    }
+    if dry_run {
+        output::sync::notices(globals, &report.warnings, &report.notes);
+        if !globals.json {
+            let scope = if globals.global { "global" } else { "project" };
+            let lines = report.agents.iter().flat_map(|result| {
+                std::iter::once(format!("{} ({scope})", result.agent.as_str()))
+                    .chain(result.steps.iter().map(|step| format!("  {step}")))
+            });
+            output::sync::lines(lines);
+        }
+        return output::sync::data(globals, fields);
+    }
+    let status = match (report.installed, report.removed) {
+        (0, 0) => Status::new("Audited").count(report.lock.packages.len(), "package"),
+        (0, removed) => Status::new("Removed").count(removed, "package"),
+        (installed, 0) => Status::new("Installed").count(installed, "package"),
+        (installed, removed) => {
+            Status::new("Installed").summary(format!("{installed}, removed {removed}"))
+        }
+    };
+    let result = super::success(globals, &status.elapsed(start.elapsed()), fields);
+    output::sync::notices(globals, &report.warnings, &report.notes);
+    result
+}
+
+fn execute(
+    globals: &Globals,
+    agents: &[Agent],
+    dry_run: bool,
+) -> Result<crate::sync::engine::Report, Diagnostic> {
+    let paths = scope::scope_paths(globals)?;
+    let id = scope::scope_id(globals, &paths)?;
+    let env = AgentEnv::from_process_with_real_runner()?;
+    let session = Session::new(paths, id, &env.state_dir);
+    let fetch = FetchOptions::default();
+    let cache = cache_dir(&StoreEnv::from_process())?;
+    let mut report = Engine {
+        session: &session,
+        env: &env,
+        adapters: &ADAPTERS,
+        cache_dir: &cache,
+        stamp: &session.stamp_path(),
+        fetch: &fetch,
+    }
+    .sync(
+        &Request {
+            agents,
+            manifest_edit: None,
+            dry_run,
+            locked: globals.locked,
+            verbose: globals.verbose > 0,
+        },
+        || {
+            Ok((
+                scope::manifest_bytes(&session.paths.manifest)?,
+                scope::lock_bytes(&session.paths.lock)?,
+            ))
+        },
+        |manifest, cache, existing| {
+            catalog_for(
+                manifest,
+                cache,
+                fetch.git.clone(),
+                session.manifest_dir(),
+                Box::<ProcessRegistry>::default(),
+                existing,
+            )
+        },
+    )?;
+    let other_scope = Globals {
+        global: !globals.global,
+        ..*globals
+    };
+    if let Ok(path) = scope::scope_paths(&other_scope)
+        && let Ok(Some(other)) = scope::read_lock(&path.lock)
+    {
+        let mut names: Vec<_> = report
+            .lock
+            .packages
+            .iter()
+            .filter(|package| {
+                other.packages.iter().any(|candidate| {
+                    if package.source != candidate.source {
+                        return false;
+                    }
+                    let Some(relative) = package.source.as_str().strip_prefix("path+") else {
+                        return true;
+                    };
+                    let original = session.manifest_dir().join(relative).canonicalize().ok();
+                    original.is_some()
+                        && original
+                            == path
+                                .manifest
+                                .parent()
+                                .and_then(|dir| dir.join(relative).canonicalize().ok())
+                })
+            })
+            .map(|package| package.name.as_str())
+            .collect();
+        names.sort_unstable();
+        names.dedup();
+        if !names.is_empty() {
+            report.warnings.push(
+                Diagnostic::warning(
+                    "packages are locked in both scopes and may load from two marketplaces",
+                )
+                .cause(names.join(", ")),
+            );
+        }
+    }
+    Ok(report)
+}
