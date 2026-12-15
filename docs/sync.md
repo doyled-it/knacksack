@@ -33,6 +33,9 @@ connection. Removing cached trees leaves installed plugins available and
 preserves this fast path. A changed input file, changed path package, or
 unusable stamp causes a full check.
 
+The first sync after this upgrade rebuilds Claude and Codex plugins for the
+new generator version.
+
 Regular sync holds an exclusive command lock for the selected scope. If
 another command holds that lock, sync waits up to 10 seconds.
 
@@ -57,8 +60,10 @@ would need confirmation.
 ## Hook and MCP approvals
 
 Sync asks once before installing hooks or MCP servers that need confirmation.
-The prompt shows each part's command or URL and labels it `new`,
-`the lock approves this; confirm it on this machine`, or
+The prompt shows each part's command or URL, including MCP arguments and
+environment variable names, and labels it `new`,
+`the lock approves this; confirm it on this machine`,
+`this hook has not been confirmed for Codex on this machine`, or
 `content changed since you confirmed it`. Enter `y` at
 `Install these? [y/N]` to proceed. Declining leaves the manifest, lock,
 approval records, and agent settings unchanged.
@@ -74,5 +79,6 @@ entry binds the scope, plugin, hook ID, and store checksum. A later sync
 resumes an unfinished grant for the same contents and clears the entry
 once the Codex marker records the grant. A changed checksum requires new
 confirmation. A revoked hook without an unfinished grant stays untrusted.
+Once sync records that revocation, later no-op runs leave the hook alone.
 
 See the [lock format](lock.md) and [dependency resolution](resolution.md).
