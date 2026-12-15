@@ -51,7 +51,28 @@ packages can succeed independently. After a partially failed apply, rerun
 
 A dry run may use the network. It clones into a private scratch directory
 and leaves the real package cache, manifest, lock, and agent installations
-unchanged. It takes no command lock and skips the approval check. A real
-sync can still require approval.
+unchanged. It takes no command lock and lists the executable parts that
+would need confirmation.
+
+## Hook and MCP approvals
+
+Sync asks once before installing hooks or MCP servers that need confirmation.
+The prompt shows each part's command or URL and labels it `new`,
+`the lock approves this; confirm it on this machine`, or
+`content changed since you confirmed it`. Enter `y` at
+`Install these? [y/N]` to proceed. Declining leaves the manifest, lock,
+approval records, and agent settings unchanged.
+
+Use `ks sync --trust` to accept all listed parts in an unattended run.
+With `--locked`, sync exits 4 if it would add a lock approval. Use
+`ks sync --locked --trust` when the lock already approves the parts and
+this machine still needs to confirm them.
+
+Before granting a confirmed hook in Codex, sync writes
+`pending-hook-grants.json` in the scope's command state directory. Each
+entry binds the scope, plugin, hook ID, and store checksum. A later sync
+resumes an unfinished grant for the same contents and clears the entry
+once the Codex marker records the grant. A changed checksum requires new
+confirmation. A revoked hook without an unfinished grant stays untrusted.
 
 See the [lock format](lock.md) and [dependency resolution](resolution.md).
