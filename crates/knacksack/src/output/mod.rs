@@ -1,3 +1,4 @@
+pub(crate) mod adopt;
 pub mod colour;
 pub mod diagnostic;
 pub(crate) mod doctor;

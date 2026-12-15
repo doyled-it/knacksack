@@ -492,7 +492,11 @@ impl Adapter for CodexAdapter {
                 project: None,
                 version: row.version,
                 enabled: row.enabled,
-                install_path: None,
+                install_path: row
+                    .source
+                    .as_ref()
+                    .and_then(|source| source["path"].as_str())
+                    .map(PathBuf::from),
                 read_from_folder: None,
                 commit: None,
                 subdir: None,
@@ -533,7 +537,12 @@ impl Adapter for CodexAdapter {
 
     fn remove_native(&self, env: &AgentEnv, plugin: &NativePlugin) -> Result<(), AdapterError> {
         let _settings_lock = apply::lock_user_settings(env)?;
-        self.list_native(env)?.require(plugin)?;
+        let inventory = self.list_native(env)?;
+        if inventory.require(plugin)?.marketplace_source != plugin.marketplace_source {
+            return Err(AdapterError::Conflict {
+                message: format!("the native marketplace changed for {}", plugin.key),
+            });
+        }
         cli::run(
             env,
             &cli::spec(env, ["plugin", "remove", &plugin.key, "--json"]),

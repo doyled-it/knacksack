@@ -619,7 +619,7 @@ fn records_a_failed_managed_install_in_the_marker() {
 }
 
 #[test]
-fn native_git_source_is_canonical_and_the_install_directory_is_unreported() {
+fn native_git_source_is_canonical_and_retains_the_install_directory() {
     let (_temp, env, runner, _) = fixture();
     let inventory = CommandOutput {
         stdout: r#"{"installed":[{"pluginId":"unavailable@native","name":"unavailable","marketplaceName":"native","enabled":true,"version":"1.0.0","source":{"source":"local","path":"/cache/plugin"},"marketplaceSource":{"sourceType":"git","source":"git@github.com:owner/native.git"}}]}"#.into(),
@@ -636,7 +636,10 @@ fn native_git_source_is_canonical_and_the_install_directory_is_unreported() {
             subdir: None,
         }
     );
-    assert_eq!(native.install_path, None);
+    assert_eq!(
+        native.install_path.as_deref(),
+        Some(std::path::Path::new("/cache/plugin"))
+    );
 }
 
 #[test]

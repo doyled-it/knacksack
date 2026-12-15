@@ -107,7 +107,6 @@ fn declaration_note_has_one_source() {
 fn every_command_reaches_its_stub_in_both_binaries() {
     let commands: &[(&[&str], &str)] = &[
         (&["init"], "init"),
-        (&["adopt"], "adopt"),
         (&["cache", "clean"], "cache clean"),
         (&["completions", "bash"], "completions"),
     ];
@@ -120,6 +119,7 @@ fn every_command_reaches_its_stub_in_both_binaries() {
             "lock",
             "sync",
             "add",
+            "adopt",
             "remove",
             "update",
             "outdated",

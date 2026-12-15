@@ -208,12 +208,22 @@ fn diff_line<'a>(theme: &Theme, line: &'a str) -> Cow<'a, str> {
 pub fn notices(globals: &Globals, warnings: &[Diagnostic], notes: &[String]) {
     let (theme, colour) = Theme::stderr_with_stream_colour(globals);
     let mut stderr = AutoStream::new(io::stderr().lock(), colour);
+    let _ = write_notices(&mut stderr, &theme, warnings, notes);
+}
+
+pub(super) fn write_notices(
+    out: &mut impl Write,
+    theme: &Theme,
+    warnings: &[Diagnostic],
+    notes: &[String],
+) -> io::Result<()> {
     for warning in warnings {
-        let _ = sanitize::diagnostic(warning).render(&mut stderr, &theme);
+        sanitize::diagnostic(warning).render(out, theme)?;
     }
     for note in notes {
-        let _ = writeln!(stderr, "note: {}", diff_line(&theme, note));
+        writeln!(out, "note: {}", diff_line(theme, note))?;
     }
+    Ok(())
 }
 
 /// Print an error and its optional JSON result details.

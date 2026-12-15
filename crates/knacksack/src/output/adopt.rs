@@ -1,0 +1,676 @@
+//! Render adoption previews, prompts and outcomes.
+
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    io::{self, BufRead, IsTerminal, Write},
+};
+use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
+
+use serde_json::json;
+
+use crate::{
+    ExitCode, Globals,
+    adopt::{Candidate, Confirmation, Package, Plan, ResultSet},
+    agents::{Agent, NativeSource},
+    manifest::MarketplaceLocation,
+    sync::trust::Answer,
+};
+
+use super::{diagnostic::Diagnostic, sanitize, sync, theme::Theme};
+
+pub(crate) fn preview(
+    globals: &Globals,
+    plan: &mut Plan,
+    dry_run: bool,
+    remove_project_scope: bool,
+) {
+    if (globals.json || globals.quiet) && !dry_run {
+        return;
+    }
+    let rendered = if globals.json {
+        write_preview(&mut io::stderr().lock(), plan, remove_project_scope)
+    } else {
+        write_preview(&mut io::stdout().lock(), plan, remove_project_scope)
+    };
+    if let Ok(shown) = rendered {
+        for index in shown {
+            plan.skipped[index].previewed = true;
+        }
+    }
+}
+
+fn write_preview(
+    out: &mut impl Write,
+    plan: &Plan,
+    remove_project_scope: bool,
+) -> io::Result<BTreeSet<usize>> {
+    let mut shown = BTreeSet::new();
+    let mut blocks = Vec::<PreviewGroup>::new();
+    for row in &plan.preview_rows {
+        let package = plan.packages.iter().find(|package| {
+            package
+                .rows
+                .iter()
+                .any(|candidate| candidate.agent == row.agent && candidate.native == row.native)
+        });
+        let skip = plan.skipped.iter().enumerate().find(|(_, skip)| {
+            skip.plugin == row.native.key
+                && skip
+                    .row
+                    .is_none_or(|key| key == (row.agent, row.native.scope))
+        });
+        let block = PreviewBlock {
+            key: &row.native.key,
+            scope: row.native.scope.as_str(),
+            source: source_label(row, package),
+            edit: package
+                .and_then(|package| package.edit.as_ref())
+                .map(manifest_entry),
+            version: package
+                .and_then(|package| version_change(row, package))
+                .unwrap_or_else(|| {
+                    row.native
+                        .version
+                        .as_deref()
+                        .unwrap_or("unknown")
+                        .to_owned()
+                }),
+            blocker: skip.map(|(index, skip)| {
+                if crate::adopt::marketplace_unreachable(&skip.reason) {
+                    "cannot reach the marketplace"
+                } else if skip.reason.contains(['\r', '\n']) {
+                    "cannot resolve the plugin"
+                } else {
+                    shown.insert(index);
+                    &skip.reason
+                }
+            }),
+        };
+        let index = blocks
+            .iter()
+            .position(|group| group.block == block)
+            .unwrap_or_else(|| {
+                blocks.push(PreviewGroup {
+                    block,
+                    agents: BTreeSet::new(),
+                    notes: BTreeMap::new(),
+                });
+                blocks.len() - 1
+            });
+        let PreviewGroup { agents, notes, .. } = &mut blocks[index];
+        agents.insert(row.agent.display_name());
+        if skip.is_none() {
+            if package.is_some_and(|package| package.edit.is_none()) {
+                notes
+                    .entry("already in ks.toml".into())
+                    .or_default()
+                    .insert(row.agent.display_name());
+            }
+            if row.native.scope == crate::agents::NativeScope::Project && !remove_project_scope {
+                notes
+                    .entry("removal needs confirmation for shared .claude/settings.json".into())
+                    .or_default()
+                    .insert(row.agent.display_name());
+            }
+            if package.is_some_and(|package| package.unconfirmed_tags.contains(row.agent.as_str()))
+            {
+                notes
+                    .entry("the native version tag could not be confirmed".into())
+                    .or_default()
+                    .insert(row.agent.display_name());
+            }
+            if let Some(note) = plan.preview_notes.get(&row.note_key()) {
+                notes
+                    .entry(note.clone())
+                    .or_default()
+                    .insert(row.agent.display_name());
+            }
+        }
+    }
+    for PreviewGroup {
+        block,
+        agents,
+        notes,
+    } in blocks
+    {
+        let detail = format!(
+            "   {}, {} scope, {}",
+            agent_names(&agents),
+            block.scope,
+            block.version
+        );
+        preview_line(out, "", &format!("{}{detail}", block.key))?;
+        preview_line(out, "    from    ", &block.source)?;
+        if let Some(edit) = block.edit {
+            preview_line(out, "    adds    ", &edit)?;
+        }
+        if let Some(reason) = block.blocker {
+            preview_line(out, "    note    ", &format!("not adopted: {reason}"))?;
+        }
+        for (note, noted_agents) in notes {
+            let note = if noted_agents == agents {
+                note
+            } else {
+                format!("{}: {note}", agent_names(&noted_agents))
+            };
+            preview_line(out, "    note    ", &note)?;
+        }
+        writeln!(out)?;
+    }
+    let marketplaces: BTreeMap<_, _> = plan
+        .packages
+        .iter()
+        .filter_map(|package| package.edit.as_ref())
+        .filter_map(|edit| {
+            edit.marketplace
+                .as_ref()
+                .map(|(alias, location)| (alias, location))
+        })
+        .collect();
+    if !marketplaces.is_empty() {
+        writeln!(out, "[marketplaces]")?;
+        for (alias, location) in marketplaces {
+            let alias = toml_edit::Key::new(alias);
+            let entry = match location {
+                MarketplaceLocation::Git(url) => {
+                    format!("{alias} = {}", toml_edit::Value::from(url.as_str()))
+                }
+                MarketplaceLocation::Url(url) => format!(
+                    "{alias} = {{ url = {} }}",
+                    toml_edit::Value::from(url.as_str())
+                ),
+            };
+            preview_line(out, "", &entry)?;
+        }
+        writeln!(out)?;
+    }
+    if plan
+        .preview_rows
+        .iter()
+        .any(|row| row.agent == Agent::Claude)
+    {
+        let note = "Claude Code checks settings and generated files and validates the plugin manifest. It has no loaded-plugin query.";
+        for line in super::width::wrap(note, 100, "", "  ") {
+            writeln!(out, "{line}")?;
+        }
+    }
+    Ok(shown)
+}
+
+struct PreviewGroup<'a> {
+    block: PreviewBlock<'a>,
+    agents: BTreeSet<&'static str>,
+    notes: BTreeMap<String, BTreeSet<&'static str>>,
+}
+
+#[derive(PartialEq)]
+struct PreviewBlock<'a> {
+    key: &'a str,
+    scope: &'static str,
+    source: String,
+    edit: Option<String>,
+    version: String,
+    blocker: Option<&'a str>,
+}
+
+fn agent_names(agents: &BTreeSet<&'static str>) -> String {
+    agents.iter().copied().collect::<Vec<_>>().join(" and ")
+}
+
+fn source_label(row: &Candidate, package: Option<&Package>) -> String {
+    match &row.source {
+        NativeSource::Git { url, subdir, .. } => {
+            let subdir = subdir.as_deref().or_else(|| {
+                package
+                    .filter(|package| {
+                        package.locked.source.repo().as_str().strip_prefix("git+")
+                            == Some(url.as_str())
+                    })
+                    .and_then(|package| package.locked.source.subdir())
+            });
+            subdir.map_or_else(|| url.clone(), |subdir| format!("{url} ({subdir})"))
+        }
+        NativeSource::Https { url } => url.clone(),
+        NativeSource::Local { path } => path.display().to_string(),
+        NativeSource::Unknown { .. } => "unknown".into(),
+    }
+}
+
+fn manifest_entry(edit: &crate::sync::edit::AddSpec) -> String {
+    let spec = &edit.dependency;
+    let git = spec.git.as_deref().map(crate::git::remote::retry_argument);
+    let mut fields: Vec<_> = [
+        ("marketplace", spec.marketplace.as_deref()),
+        ("git", git.as_deref()),
+        ("subdir", spec.subdir.as_deref()),
+        ("registry", spec.registry.as_deref()),
+        ("path", spec.path.as_deref()),
+    ]
+    .into_iter()
+    .filter_map(|(key, value)| {
+        value.map(|value| format!("{key} = {}", toml_edit::Value::from(value)))
+    })
+    .collect();
+    if let Some(pin) = spec
+        .rev
+        .as_ref()
+        .map(|rev| format!("rev = \"{}\"", short_commit(rev)))
+        .or_else(|| {
+            spec.version
+                .as_ref()
+                .map(|req| format!("version = \"{req}\""))
+        })
+    {
+        fields.push(pin);
+    }
+    if !spec.agents.is_empty() {
+        let agents = spec
+            .agents
+            .iter()
+            .map(|agent| format!("\"{}\"", agent.as_str()))
+            .collect::<Vec<_>>()
+            .join(", ");
+        fields.push(format!("agents = [{agents}]"));
+    }
+    format!(
+        "{} = {{ {} }}",
+        toml_edit::Key::new(&edit.name),
+        fields.join(", ")
+    )
+}
+
+fn preview_line(out: &mut impl Write, prefix: &str, text: &str) -> io::Result<()> {
+    let text = sanitize::text(text);
+    let indent = " ".repeat(prefix.len().max(4));
+    let mut prefix = prefix;
+    let mut rest = text.as_ref();
+    while rest.width() + prefix.len() > 100 {
+        let mut width = prefix.len();
+        let mut word_end = None;
+        let mut path_end = None;
+        let mut limit = 0;
+        for (index, ch) in rest.char_indices() {
+            width += ch.width().unwrap_or(0);
+            if width > 100 {
+                if ch == ' ' {
+                    word_end = Some(index);
+                }
+                break;
+            }
+            limit = index + ch.len_utf8();
+            match ch {
+                ' ' => word_end = Some(index),
+                '/' | '\\' | '@' | '-' => path_end = Some(limit),
+                _ => (),
+            }
+        }
+        let end = word_end
+            .filter(|end| *end > 0)
+            .or(path_end)
+            .unwrap_or(limit);
+        writeln!(out, "{prefix}{}", rest[..end].trim_end_matches(' '))?;
+        rest = rest[end..].trim_start_matches(' ');
+        prefix = &indent;
+    }
+    if !rest.is_empty() {
+        writeln!(out, "{prefix}{rest}")?;
+    }
+    Ok(())
+}
+
+fn short_commit(commit: &str) -> &str {
+    commit.get(..7).unwrap_or(commit)
+}
+
+fn version_change(row: &Candidate, package: &Package) -> Option<String> {
+    let from = row.native.version.as_deref().unwrap_or("unknown");
+    let to_version = package.locked.version.as_ref().map(ToString::to_string);
+    let to = to_version
+        .as_deref()
+        .or_else(|| package.locked.commit.as_deref().map(short_commit))
+        .unwrap_or("unknown");
+    if from != to {
+        return Some(format!("{from} -> {to}"));
+    }
+    if let (Some(from_commit), Some(to_commit)) = (&row.native.commit, &package.locked.commit)
+        && !from_commit.eq_ignore_ascii_case(to_commit)
+    {
+        return Some(format!(
+            "{from} {} -> {}",
+            short_commit(from_commit),
+            short_commit(to_commit)
+        ));
+    }
+    None
+}
+
+pub(crate) fn adoption_prompt(plan: &Plan) -> String {
+    let count = plan.packages.len();
+    let noun = if count == 1 { "plugin" } else { "plugins" };
+    let changes = plan.packages.iter().any(|package| {
+        package
+            .rows
+            .iter()
+            .any(|row| version_change(row, package).is_some())
+    });
+    let detail = if changes {
+        " with the version or revision changes shown above"
+    } else {
+        ""
+    };
+    format!("Adopt {count} {noun}{detail}?")
+}
+pub(crate) fn confirm(globals: &Globals, message: &str) -> Answer {
+    if globals.json || !io::stdin().is_terminal() || !io::stderr().is_terminal() {
+        return Answer::Unavailable;
+    }
+    if confirm_from(&mut io::stdin().lock(), &mut io::stderr().lock(), message) {
+        Answer::Accepted
+    } else {
+        Answer::Declined
+    }
+}
+
+fn confirm_from(input: &mut impl BufRead, output: &mut impl Write, message: &str) -> bool {
+    if write!(output, "{} [y/N] ", sanitize::text(message))
+        .and_then(|()| output.flush())
+        .is_err()
+    {
+        return false;
+    }
+    let mut answer = String::new();
+    input.read_line(&mut answer).is_ok()
+        && matches!(answer.trim().to_ascii_lowercase().as_str(), "y" | "yes")
+}
+
+pub(crate) fn confirm_removal(globals: &Globals, request: Confirmation<'_>) -> bool {
+    let message = match request {
+        Confirmation::SharedSettings(key) => format!(
+            "{key} is in the shared .claude/settings.json. Teammates will get the plugin from the committed ks.toml when they run ks sync. Remove this native copy?"
+        ),
+        Confirmation::Modified(key) => {
+            format!("The native copy of {key} has local edits. Remove it?")
+        }
+    };
+    matches!(confirm(globals, &message), Answer::Accepted)
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum Finish {
+    Completed { dry_run: bool },
+    Declined { named: bool },
+}
+
+impl Finish {
+    pub(crate) fn from_completion(completed: bool, dry_run: bool, named: bool) -> Self {
+        if completed {
+            Self::Completed { dry_run }
+        } else {
+            Self::Declined { named }
+        }
+    }
+
+    fn code(self, report: &ResultSet) -> ExitCode {
+        let problems = match self {
+            Self::Completed { .. } => report.skipped.iter().any(|skip| skip.problem),
+            Self::Declined { named } => named && report.skipped.iter().any(|skip| skip.problem),
+        };
+        if problems {
+            ExitCode::Failure
+        } else {
+            ExitCode::Success
+        }
+    }
+}
+
+pub(crate) fn finish(globals: &Globals, report: &ResultSet, outcome: Finish) -> ExitCode {
+    let (theme, colour) = Theme::stderr_with_stream_colour(globals);
+    let mut stderr = anstream::AutoStream::new(io::stderr().lock(), colour);
+    let code = write_outcome(
+        &mut stderr,
+        &theme,
+        report,
+        globals.quiet || globals.json,
+        outcome,
+    )
+    .unwrap_or_else(|_| outcome.code(report));
+    if globals.json {
+        let document = json!({
+            "status": if code == ExitCode::Failure { "problems" } else { "ok" },
+            "adopted": report.adopted,
+            "removed": report.removed,
+            "skipped": report.skipped,
+        });
+        let _ = writeln!(io::stdout().lock(), "{document}");
+    }
+    code
+}
+
+fn write_outcome(
+    out: &mut impl Write,
+    theme: &Theme,
+    report: &ResultSet,
+    quiet: bool,
+    outcome: Finish,
+) -> io::Result<ExitCode> {
+    sync::write_notices(out, theme, &report.warnings, &report.notes)?;
+    let mut by_plugin = BTreeMap::<_, (bool, BTreeSet<_>, BTreeSet<_>)>::new();
+    for skip in &report.skipped {
+        let (problem, causes, helps) = by_plugin.entry(&skip.plugin).or_default();
+        *problem |= skip.problem;
+        if !skip.previewed {
+            causes.insert(&skip.reason);
+        }
+        helps.extend(skip.help.as_ref());
+    }
+    for (plugin, (problem, causes, helps)) in by_plugin {
+        if !problem && causes.is_empty() && helps.is_empty() {
+            continue;
+        }
+        let mut error = Diagnostic::warning(plugin);
+        for cause in causes {
+            error = error.cause(cause);
+        }
+        for help in helps {
+            error = error.help(help);
+        }
+        let error = sanitize::diagnostic(&error);
+        if problem {
+            error.render(out, theme)?;
+        } else {
+            error.render_labelled(out, theme, "note")?;
+        }
+    }
+
+    if !quiet {
+        match outcome {
+            Finish::Declined { .. } => writeln!(out, "Nothing changed.")?,
+            Finish::Completed { dry_run: false } => {
+                let already_declared = report.already_declared.len();
+                let adopted = report.adopted.len() - already_declared;
+                let removed = report.removed.len();
+                let packages = if adopted == 1 { "package" } else { "packages" };
+                write!(out, "Adopted {adopted} {packages}")?;
+                if already_declared > 0 {
+                    write!(out, ", {already_declared} already in ks.toml")?;
+                }
+                writeln!(out)?;
+                writeln!(
+                    out,
+                    "Removed {removed} {}",
+                    if removed == 1 {
+                        "native copy"
+                    } else {
+                        "native copies"
+                    }
+                )?;
+            }
+            Finish::Completed { dry_run: true } => {}
+        }
+    }
+    Ok(outcome.code(report))
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::{
+        adopt::Candidate,
+        agents::{NativePlugin, NativeScope},
+    };
+
+    use super::*;
+
+    #[test]
+    fn declined_adoption_preserves_diagnostics_and_only_named_blockers_fail() {
+        use crate::adopt::Skipped;
+
+        let mut report = ResultSet {
+            warnings: vec![Diagnostic::warning("fixture warning")],
+            notes: vec!["fixture note".into()],
+            ..ResultSet::default()
+        };
+        let theme = Theme::plain(80);
+        let mut out = Vec::new();
+        let code = write_outcome(
+            &mut out,
+            &theme,
+            &report,
+            false,
+            Finish::from_completion(false, false, false),
+        )
+        .unwrap();
+        assert_eq!(code, ExitCode::Success);
+        assert_eq!(
+            out,
+            b"warning: fixture warning\nnote: fixture note\nNothing changed.\n"
+        );
+
+        out.clear();
+        let code = write_outcome(
+            &mut out,
+            &theme,
+            &report,
+            true,
+            Finish::from_completion(false, false, false),
+        )
+        .unwrap();
+        assert_eq!(code, ExitCode::Success);
+        assert_eq!(out, b"warning: fixture warning\nnote: fixture note\n");
+
+        report
+            .skipped
+            .push(Skipped::new("demo", "marketplace unavailable"));
+        out.clear();
+        let code = write_outcome(
+            &mut out,
+            &theme,
+            &report,
+            true,
+            Finish::from_completion(false, false, true),
+        )
+        .unwrap();
+        assert_eq!(code, ExitCode::Failure);
+        assert_eq!(out, b"warning: fixture warning\nnote: fixture note\nwarning: demo\n  cause: marketplace unavailable\n");
+
+        out.clear();
+        let code = write_outcome(
+            &mut out,
+            &theme,
+            &report,
+            false,
+            Finish::from_completion(false, false, false),
+        )
+        .unwrap();
+        assert_eq!(code, ExitCode::Success);
+        assert!(
+            String::from_utf8(out)
+                .unwrap()
+                .ends_with("Nothing changed.\n")
+        );
+    }
+
+    #[test]
+    fn renders_a_blocked_preview_and_the_claude_gate_limit() {
+        let plan = Plan {
+            preview_rows: vec![Candidate {
+                agent: Agent::Claude,
+                source: NativeSource::Unknown {
+                    why: "the marketplace is no longer registered".into(),
+                },
+                native: NativePlugin {
+                    key: "demo@native".into(),
+                    name: "demo".into(),
+                    marketplace: "native".into(),
+                    scope: NativeScope::Project,
+                    project: None,
+                    version: Some("1.0.0".into()),
+                    enabled: true,
+                    install_path: None,
+                    read_from_folder: None,
+                    commit: None,
+                    subdir: None,
+                    marketplace_source: None,
+                },
+            }],
+            skipped: vec![crate::adopt::Skipped::new(
+                "demo@native",
+                "the marketplace is no longer registered",
+            )],
+            ..Plan::default()
+        };
+        let mut out = Vec::new();
+        write_preview(&mut out, &plan, false).unwrap();
+        assert_eq!(
+            String::from_utf8(out).unwrap(),
+            concat!(
+                "demo@native   Claude Code, project scope, 1.0.0\n",
+                "    from    unknown\n",
+                "    note    not adopted: the marketplace is no longer registered\n",
+                "\n",
+                "Claude Code checks settings and generated files and validates the plugin manifest. It has no\n  loaded-plugin query.\n",
+            )
+        );
+    }
+
+    #[test]
+    fn confirmation_defaults_to_no() {
+        let mut out = Vec::new();
+        assert!(!confirm_from(
+            &mut b"\n".as_slice(),
+            &mut out,
+            "Adopt 3 plugins?"
+        ));
+        assert_eq!(out, b"Adopt 3 plugins? [y/N] ");
+        out.clear();
+        assert!(confirm_from(
+            &mut b"y\n".as_slice(),
+            &mut out,
+            "Adopt 3 plugins?"
+        ));
+    }
+
+    #[test]
+    fn long_preview_values_wrap_without_losing_path_components() {
+        let first = "a".repeat(56);
+        let last = "b".repeat(55);
+        let mut out = Vec::new();
+        preview_line(
+            &mut out,
+            "",
+            &format!("{first}@{last}   Claude Code, user scope, 1.0.0"),
+        )
+        .unwrap();
+        preview_line(
+            &mut out,
+            "    from    ",
+            &format!("https://example.test/{first}/{last}/marketplace.json"),
+        )
+        .unwrap();
+        assert_eq!(
+            String::from_utf8(out).unwrap(),
+            format!(
+                "{first}@\n    {last}   Claude Code, user scope, 1.0.0\n    from    https://example.test/{first}/\n            {last}/marketplace.json\n"
+            )
+        );
+    }
+}

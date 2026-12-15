@@ -176,6 +176,24 @@ ks doctor [options]
 
 See [doctor and adopt](doctor-adopt.md) for scope, repair behavior, and JSON output.
 
+## ks adopt
+
+Bring native agent plugins under knacksack management. Preview the manifest edits and any version changes with `ks adopt --dry-run`. After confirmation, adopt syncs and verifies the managed copy before attempting to remove the native copy.
+
+```sh
+ks adopt [options] [<plugin>...]
+```
+
+| Option | Effect |
+| --- | --- |
+| `--dry-run` | Preview candidates, manifest entries, and blockers. |
+| `--yes` | Confirm adoption and the displayed version changes. |
+| `--trust` | Confirm hooks and MCP servers that need approval. |
+| `--agent claude\|codex` | Select one agent. |
+| `--remove-project-scope` | Allow removal from shared Claude Code project settings. |
+
+Use `-g` for user-scope plugins, including all Codex native installs. See [doctor and adopt](doctor-adopt.md#ks-adopt) for verification, recovery, and exit codes.
+
 ## ks search
 
 Search the registry by package name.

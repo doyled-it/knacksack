@@ -13,8 +13,8 @@ use crate::{
     source::{SourceId, public_url},
 };
 
-pub(super) const BUILT_IN_NAME: &str = "claude-plugins-official";
-pub(super) const BUILT_IN_URL: &str = "https://github.com/anthropics/claude-plugins-official";
+pub(crate) const BUILT_IN_NAME: &str = "claude-plugins-official";
+pub(crate) const BUILT_IN_URL: &str = "https://github.com/anthropics/claude-plugins-official";
 
 pub trait MarketplaceDirectory {
     fn resolve(&self, key: &str, via: Option<&SourceRef>) -> Result<DirectoryHit, DirectoryError>;
