@@ -55,6 +55,7 @@ Applications
 .config/gitlab-watch
 .config/claude-handoff
 .codex/sessions
+.codex/.tmp
 .codex/logs_*
 .codex/state_*
 .codex/thread_history_*
@@ -92,11 +93,15 @@ home_guard_snapshot() {
   out=$1
   : > "$out"
   for f in .claude/settings.json .claude/settings.local.json .claude/plugins/installed_plugins.json .claude/plugins/known_marketplaces.json .codex/config.toml .codex/hooks.json .agents/plugins/marketplace.json; do
-    if [ -f "$REAL_HOME/$f" ]; then shasum -a 256 "$REAL_HOME/$f" >> "$out"; else echo "absent $f" >> "$out"; fi
+    if [ "$f" = .codex/config.toml ] && [ -f "$REAL_HOME/$f" ]; then
+      # Other live Codex sessions append a [projects."<path>"] trust table for each new
+      # worktree, so those tables are left out of the hash; every other table is hashed.
+      echo "$(awk '/^\[/ {skip = ($0 ~ /^\[projects\./)} !skip' "$REAL_HOME/$f" | shasum -a 256 | cut -d' ' -f1)  $REAL_HOME/$f (without [projects.*] tables)" >> "$out"
+    elif [ -f "$REAL_HOME/$f" ]; then shasum -a 256 "$REAL_HOME/$f" >> "$out"; else echo "absent $f" >> "$out"; fi
   done
   # Other live Claude sessions drop .in_use/<pid> markers and sync folders under
   # ~/.claude/plugins all day, so those three are left out of the count.
-  for d in .claude/plugins .codex/plugins .codex/.tmp .agents; do
+  for d in .claude/plugins .codex/plugins .agents; do
     if [ -d "$REAL_HOME/$d" ]; then
       echo "dir $d $(find "$REAL_HOME/$d" \( -name .in_use -o -name synced -o -name store \) -prune -o -print 2>/dev/null | wc -l | tr -d ' ') entries" >> "$out"
     else echo "absent $d" >> "$out"; fi
