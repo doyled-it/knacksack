@@ -200,6 +200,9 @@ one hook source under the shared manifest format. In the probe, selecting the
 inline source while leaving a default hook file present loaded only the
 selected source.
 
+If Codex reports an error while installing an upgrade, the adapter removes the
+previous install before recording the failed request.
+
 The repeat lifecycle run also passed and its real-home mtime listing had no
 hits. Verification queries skills in the target scope and requests MCP status
 by server name for owned plugins. It checks the plugin cache before requesting
@@ -231,10 +234,9 @@ The review rerun passed the scratch-home lifecycle. It hashed
 | Immediately after the scratch run | `1457cbc2474389c5c3e2926357f5fc9133303e00a60193a435ef63d67978df57` |
 | Start and end of a separate eight-second no-agent control | `3480237e48d6f39f990d423bd89ee37a959b7e5fbf631827d3dd9fc40843fa63` |
 
-The real-home file's bytes changed during the scratch-run interval and changed
-again before the subsequent control, when no further agent command was issued
-by this probe. This shows the file also changed outside the interval when the probe ran an
-agent. The hashes do not identify the writer or resolve who made the earlier
+The file's bytes changed during the scratch run and again between the scratch
+run and the later control. This probe issued no agent command between the run
+and the control. The hashes do not identify the writer or explain the earlier
 mtime change.
 
 The final build passed the lifecycle again. Its before and after hashes were

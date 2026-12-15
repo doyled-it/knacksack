@@ -951,6 +951,12 @@ pub trait Adapter {
 }
 
 /// Optional interface for agents that gate hooks on their own trust records.
+///
+/// Codex hooks need both local confirmations. [LocalTrust::record](local_trust::LocalTrust::record)
+/// is checked by [Desired::check_local_approvals]. The Codex-specific
+/// [LocalTrust::confirm_hook](local_trust::LocalTrust::confirm_hook) binds the
+/// store checksum and is checked by [HookTrust::grant]. The sync command (#15)
+/// should call both after one user prompt when possible.
 pub trait HookTrust {
     /// Identify owned hooks that the agent still refuses to run.
     fn pending(&self, env: &AgentEnv, scope: &ScopeId) -> Result<Vec<TrustItem>, AdapterError>;
