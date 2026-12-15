@@ -48,6 +48,83 @@ fn bare_skill() -> Entry {
 }
 
 #[test]
+fn interrupted_batch_publishes_only_the_manifest_and_sync_resumes_it() {
+    use super::edit::{AddSpec, Operation};
+    use crate::resolve::{lockgen::catalog_for, registry::NoRegistry};
+
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    fs::create_dir(root.join("skill")).unwrap();
+    fs::write(root.join("skill/SKILL.md"), b"Fixture").unwrap();
+    let env = AgentEnv::new(
+        root.join("home"),
+        root.join("state"),
+        Arc::new(FakeRunner::new()),
+    );
+    let session = Session::new(
+        ScopePaths {
+            manifest: root.join("ks.toml"),
+            lock: root.join("ks.lock"),
+        },
+        ScopeId::global(),
+        &env.state_dir,
+    );
+    let fetch = FetchOptions::default();
+    let engine = Engine {
+        session: &session,
+        env: &env,
+        cache_dir: &root.join("cache"),
+        stamp: &session.stamp_path(),
+        fetch: &fetch,
+        adapters: &[],
+    };
+    let make_catalog =
+        |manifest: &manifest::Manifest, cache: &std::path::Path, prior: Option<&Lock>| {
+            catalog_for(
+                manifest,
+                cache,
+                fetch.git.clone(),
+                root,
+                Box::new(NoRegistry),
+                prior,
+            )
+        };
+    super::engine::STOP_AFTER_MANIFEST.set(true);
+    let interrupted = engine.sync(
+        &Request {
+            operation: Operation::AddMany(vec![AddSpec {
+                name: "demo".into(),
+                marketplace: None,
+                dependency: manifest::DependencySpec {
+                    path: Some("skill".into()),
+                    ..Default::default()
+                },
+            }]),
+            ..Request::default()
+        },
+        || Ok(("[dependencies]\n".into(), None)),
+        make_catalog,
+    );
+    assert_eq!(
+        interrupted.err().unwrap().headline,
+        "stopped after publishing the manifest"
+    );
+    let saved = fs::read_to_string(&session.paths.manifest).unwrap();
+    assert!(saved.contains("demo"));
+    assert!(!session.paths.lock.exists());
+    let report = engine
+        .sync(
+            &Request::default(),
+            || Ok((saved.clone(), None)),
+            make_catalog,
+        )
+        .unwrap();
+    assert_eq!(report.lock.packages[0].name, "demo");
+    assert_eq!(fs::read_to_string(&session.paths.manifest).unwrap(), saved);
+    assert!(session.paths.lock.exists());
+}
+
+#[test]
 fn a_stamp_rejects_byte_edits_scope_swaps_bad_formats_and_changed_paths() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();

@@ -3,9 +3,9 @@
 use std::{borrow::Cow, fmt, ops::Range};
 
 use semver::Version;
-use toml_edit::{Array, Document, DocumentMut, InlineTable, Item, Table, TableLike, Value};
+use toml_edit::{Array, Document, DocumentMut, InlineTable, Item, Key, Table, TableLike, Value};
 
-use super::{DependencySpec, ManifestError};
+use super::{DependencySpec, ManifestError, MarketplaceLocation};
 use crate::{ExitCode, output::diagnostic::Diagnostic};
 
 #[derive(Debug)]
@@ -66,6 +66,53 @@ pub struct ManifestDoc {
 }
 
 impl ManifestDoc {
+    /// Insert a marketplace, preserving the document's existing sections and entries.
+    pub fn add_marketplace(
+        &mut self,
+        alias: &str,
+        location: &MarketplaceLocation,
+    ) -> Result<(), EditError> {
+        let mut document = self.document.clone();
+        let root = document.as_table_mut();
+        if !root.contains_key("marketplaces") {
+            root.insert("marketplaces", Item::Table(Table::new()));
+        }
+        let marketplaces = section_mut(root, "marketplaces")?;
+        if marketplaces.contains_key(alias) {
+            return Ok(());
+        }
+        let value = match location {
+            MarketplaceLocation::Git(url) => Value::from(url.as_str()),
+            MarketplaceLocation::Url(url) => {
+                let mut table = InlineTable::new();
+                table.insert("url", Value::from(url.as_str()));
+                Value::InlineTable(table)
+            }
+        };
+        let mut source = self.normalized_text().into_owned();
+        let spanned = parse_document(&source)?;
+        let current = spanned.as_table().get("marketplaces");
+        let alias_key = Key::new(alias);
+        match current.and_then(Item::as_table) {
+            Some(table) if table.is_dotted() => {
+                let mut spans = Vec::new();
+                collect_value_spans(spanned.as_table(), Some("marketplaces"), &mut spans);
+                if let Some(at) = spans.iter().map(|span| span.end).max() {
+                    insert_after_line(
+                        &mut source,
+                        at,
+                        &format!("marketplaces.{alias_key} = {value}"),
+                        self.final_newline,
+                    );
+                    return self.commit_source(source);
+                }
+            }
+            _ => {}
+        }
+        marketplaces.insert(alias, Item::Value(value));
+        self.commit_edit(document)
+    }
+
     /// Whether the file explicitly declares a project dependencies table.
     pub fn has_dependencies_table(&self) -> bool {
         self.document.as_table().contains_key("dependencies")
@@ -271,6 +318,13 @@ impl ManifestDoc {
         Ok(())
     }
 
+    fn commit_source(&mut self, source: String) -> Result<(), EditError> {
+        super::parse(&source).map_err(EditError::Toml)?;
+        self.document = parse_document(&source)?.into_mut();
+        self.normalized = Some(source);
+        Ok(())
+    }
+
     fn normalized_text(&self) -> Cow<'_, str> {
         if let Some(text) = &self.normalized {
             return Cow::Borrowed(text);
@@ -280,6 +334,18 @@ impl ManifestDoc {
             text.pop();
         }
         Cow::Owned(text)
+    }
+}
+
+fn insert_after_line(text: &mut String, offset: usize, entry: &str, final_newline: bool) {
+    if let Some(newline) = text[offset..].find('\n') {
+        text.insert_str(offset + newline + 1, &format!("{entry}\n"));
+    } else {
+        text.push('\n');
+        text.push_str(entry);
+        if final_newline {
+            text.push('\n');
+        }
     }
 }
 

@@ -179,6 +179,28 @@ pub(crate) struct AddArgs {
     pub skip_registry_check: bool,
 }
 
+#[derive(clap::Args)]
+pub(crate) struct AdoptArgs {
+    /// Show planned manifest edits and blocked plugins.
+    #[arg(long)]
+    pub dry_run: bool,
+    /// Confirm the adoption and any displayed version changes.
+    #[arg(long)]
+    pub yes: bool,
+    /// Confirm the executable parts listed by sync.
+    #[arg(long)]
+    pub trust: bool,
+    /// Consider native installs only on this agent.
+    #[arg(long, value_parser = parse_agent)]
+    pub agent: Option<crate::agents::Agent>,
+    /// Allow removal from the project's shared Claude Code settings.
+    #[arg(long)]
+    pub remove_project_scope: bool,
+    /// Native plugin names or name@marketplace keys.
+    #[arg(value_name = "PLUGIN")]
+    pub plugins: Vec<String>,
+}
+
 #[derive(Subcommand)]
 pub(crate) enum Command {
     /// Create a package manifest
@@ -261,7 +283,7 @@ pub(crate) enum Command {
         yes: bool,
     },
     /// Bring existing installations under knacksack management
-    Adopt,
+    Adopt(AdoptArgs),
     /// Scaffold a skill, plugin or marketplace
     #[command(group(ArgGroup::new("kind").required(true).args(["skill", "plugin", "marketplace"])))]
     New {

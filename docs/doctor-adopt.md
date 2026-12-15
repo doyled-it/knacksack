@@ -62,3 +62,69 @@ JSON `status` is `ok` or `problems`. Each finding has an `id`, `severity`
 (`problem`, `warning`, or `note`), `agent`, `scope`, `headline`, `causes`,
 and `fix`. `agent` and `scope` are null when the finding does not identify a
 specific agent or scope. `causes` and `fix` are arrays.
+
+## `ks adopt`
+
+```text
+ks adopt [--dry-run] [--yes] [--trust] [--agent claude|codex]
+         [--remove-project-scope] [<plugin>...]
+```
+
+Adopt selects Claude Code project and local installations in the current project.
+`-g` selects user-scope installations, including Codex. Supply a plugin name
+or `name@marketplace` to limit the selection. Built-in and managed copies are
+excluded from native inventory.
+
+| Option | Effect |
+| --- | --- |
+| `--dry-run` | Show the agent, scope, native source, manifest entry, version, and blockers. Source and tag checks can use the network. |
+| `--yes` | Confirm the listed adoptions and version changes, including without a terminal. |
+| `--trust` | Confirm hooks and MCP servers that require approval. |
+| `--agent claude\|codex` | Consider native copies on one agent. |
+| `--remove-project-scope` | Allow removal from the shared Claude Code project settings. |
+| `--json` | Emit one object with `status`, `adopted`, `removed`, and `skipped`. |
+
+Adopt declares the original Git or HTTPS marketplace in `[marketplaces]` and
+adds a dependency with the installed commit or an exact version requirement.
+It restricts a dependency to the agent on which it found the native copy. When
+both agents use the same package source and subdirectory, they share one
+dependency. Local-directory marketplaces, credentialed addresses, and
+conflicting aliases or package sources are reported as blockers. A missing
+project `ks.toml` is created when there is a dependency to add.
+Native plugins that are also dependencies of other adopted plugins become
+direct dependencies. Removing the parent with `ks remove` leaves those direct
+dependencies in place.
+
+Adopt publishes `ks.toml`, writes `ks.lock`, then syncs. It checks the managed
+copy before removing the native copy. Codex verification checks the installed
+plugin and its expected parts through the app-server. Claude Code has no
+loaded-plugin query. Its gate checks the managed settings, generated
+marketplace and plugin files, and `claude plugin validate`. If adoption was
+interrupted, rerun the command to finish installing or retry native removal.
+
+Removing a Claude Code project-scope plugin edits `.claude/settings.json`.
+Approve that removal for each plugin at the terminal or pass
+`--remove-project-scope`. Teammates get the plugin from the committed
+`ks.toml` when they run `ks sync`. Local-scope removal uses local settings.
+When matching source files are available, adopt checks for local edits and
+asks separately before removing a modified copy. It reports when the check
+could not be made.
+
+Before each removal, adopt records the reinstall command in
+`adopt-journal.jsonl` in the [state directory](environment.md#folders).
+Run that command to reinstall the native copy. Claude Code is invoked with
+`--keep-data` to preserve persistent plugin data. Codex removes the agent's
+cached copy and offers no `--keep-data` flag. Marketplace registrations stay
+in place. If a removal fails, adopt leaves both copies and prints the command
+to finish it.
+
+| Exit code | Meaning |
+| --- | --- |
+| 0 | The command succeeded, including when there was nothing to adopt. |
+| 1 | A requested plugin could not be adopted, a removal was blocked, or an operation failed. |
+| 2 | Invalid command-line usage. |
+
+JSON `status` is `ok` or `problems`. `adopted` contains package names,
+`removed` contains objects with `agent`, `plugin`, and `scope`, and
+`skipped` contains objects with `plugin` and `reason`. With `--json --dry-run`,
+the preview table goes to standard error.

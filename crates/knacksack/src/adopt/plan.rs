@@ -1,0 +1,558 @@
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::Path,
+};
+
+use semver::VersionReq;
+
+use crate::{
+    ExitCode,
+    agents::{Agent, NativeSource},
+    fetch::FetchOptions,
+    https_marketplace::MarketplaceUrl,
+    lock::{Lock, LockedPackage},
+    manifest::{self, Dependency, DependencySpec, Manifest, MarketplaceLocation},
+    names::validate_package_name,
+    output::diagnostic::Diagnostic,
+    resolve::{
+        catalog::Catalog,
+        composite::CompositeCatalog,
+        directory::{BUILT_IN_NAME, BUILT_IN_URL},
+        lockgen::{self, LockInput, Mode},
+        version::V,
+    },
+    source::SourceId,
+    sync::edit::{AddSpec, batch_document},
+};
+
+use super::{Adoption, Candidate, Package, Plan, Skipped, locked_package};
+
+pub(crate) type Preview<'a> = dyn Fn(&Manifest, &Path, Option<&Lock>) -> CompositeCatalog + 'a;
+
+pub(crate) struct Planner<'a> {
+    pub adoption: &'a Adoption<'a>,
+    pub text: &'a str,
+    pub prior: Option<&'a Lock>,
+    pub cache: &'a Path,
+    pub fetch: &'a FetchOptions,
+    pub catalog: &'a Preview<'a>,
+}
+
+struct Draft {
+    edit: AddSpec,
+    locked: LockedPackage,
+    tag_confirmed: bool,
+}
+
+impl Planner<'_> {
+    pub fn prepare(&self, output: &mut Plan) -> Result<(), Diagnostic> {
+        let manifest = manifest::parse(self.text)?;
+        let conflicts = alias_conflicts(&manifest, &output.preview_rows);
+        let mut eligible = Vec::new();
+        for row in &output.preview_rows {
+            let name = &row.native.name;
+            let alias = &row.native.marketplace;
+            let reason = if !validate_package_name(name)
+                || !validate_package_name(alias)
+                || row.native.key != format!("{name}@{alias}")
+            {
+                Some("the native plugin key is invalid")
+            } else if conflicts.contains(alias) {
+                Some("the marketplace alias points to different sources")
+            } else {
+                match &row.source {
+                    NativeSource::Local { .. } => {
+                        Some("the marketplace is a local directory or file")
+                    }
+                    NativeSource::Unknown { why } => Some(why.as_str()),
+                    _ => None,
+                }
+            };
+            if let Some(reason) = reason {
+                let mut skip = Skipped::candidate(row, reason);
+                if reason == "the marketplace is no longer registered" {
+                    skip.help = Some(format!(
+                        "`{} plugin marketplace add <marketplace-source>`",
+                        row.agent.as_str()
+                    ));
+                }
+                output.skipped.push(skip);
+            } else {
+                eligible.push(row.clone());
+            }
+        }
+
+        let mut names = BTreeMap::new();
+        let mut conflicting_names = BTreeSet::new();
+        let drafts: Vec<_> = eligible
+            .into_iter()
+            .filter_map(|row| match self.probe(&manifest, &row) {
+                Ok(draft) => {
+                    let source = draft.locked.source.clone();
+                    if names
+                        .insert(row.native.name.clone(), source.clone())
+                        .is_some_and(|prior| prior != source)
+                    {
+                        conflicting_names.insert(row.native.name.clone());
+                    }
+                    Some((row, draft))
+                }
+                Err(reason) => {
+                    output.skipped.push(Skipped::candidate(&row, reason));
+                    None
+                }
+            })
+            .collect();
+        let mut by_source = BTreeMap::<_, Vec<_>>::new();
+        for (row, draft) in drafts {
+            if conflicting_names.contains(&row.native.name) {
+                output.skipped.push(Skipped::candidate(
+                    &row,
+                    "the agents use different sources for this plugin name",
+                ));
+            } else if let Err(reason) = self.check_declared_source(
+                &manifest,
+                &row.native.name,
+                &draft.locked.source,
+                Some(&row),
+            ) {
+                output.skipped.push(Skipped::candidate(&row, reason));
+            } else {
+                by_source
+                    .entry(draft.locked.source.clone())
+                    .or_default()
+                    .push((row, draft));
+            }
+        }
+        for drafts in by_source.into_values() {
+            match self.package(&manifest, &drafts) {
+                Ok(package) => output.packages.push(package),
+                Err(reason) => output.skipped.extend(
+                    drafts
+                        .into_iter()
+                        .map(|(row, _)| Skipped::candidate(&row, &reason)),
+                ),
+            }
+        }
+        output
+            .packages
+            .sort_unstable_by(|left, right| left.locked.name.cmp(&right.locked.name));
+
+        if output.packages.iter().all(|package| package.ready) {
+            return Ok(());
+        }
+        let batch: Vec<_> = output
+            .packages
+            .iter()
+            .filter_map(|p| p.edit.clone())
+            .collect();
+        let joint = self.resolve(self.text, &batch, self.prior);
+        let joint = match joint {
+            Ok(lock) if identities_match(&lock, &output.packages) => lock,
+            _ => {
+                let mut accepted = Vec::new();
+                let mut edits = Vec::new();
+                let mut lock = self.prior.cloned().unwrap_or_else(|| Lock::new(Vec::new()));
+                for package in std::mem::take(&mut output.packages) {
+                    edits.extend(package.edit.clone());
+                    accepted.push(package);
+                    match self.resolve(self.text, &edits, self.prior) {
+                        Ok(resolved) if identities_match(&resolved, &accepted) => lock = resolved,
+                        result => {
+                            let rejected = accepted.pop().expect("just added");
+                            if rejected.edit.is_some() {
+                                edits.pop();
+                            }
+                            let reason = match result {
+                                Ok(_) => "its package source changes when combined with the other adoptions".into(),
+                                Err(error) => format!("it cannot resolve with the other adoptions: {}", reason(error)),
+                            };
+                            output.skipped.extend(
+                                rejected
+                                    .rows
+                                    .into_iter()
+                                    .map(|row| Skipped::candidate(&row, &reason)),
+                            );
+                        }
+                    }
+                }
+                output.packages = accepted;
+                lock
+            }
+        };
+        for package in &mut output.packages {
+            if let Some(resolved) = locked_package(&joint, &package.locked.name) {
+                package.locked = resolved.clone();
+            }
+        }
+        Ok(())
+    }
+
+    fn probe(&self, manifest: &Manifest, row: &Candidate) -> Result<Draft, String> {
+        let name = &row.native.name;
+        let edit = proposal(row)?;
+        let existing = match manifest.dependencies.get(name) {
+            Some(Dependency::Table(spec)) => Some(spec.as_ref()),
+            _ => None,
+        };
+        let prior = self.prior.and_then(|lock| locked_package(lock, name));
+        let prior = existing
+            .zip(prior)
+            .filter(|(spec, locked)| {
+                pin_matches(spec, locked) && self.adoption.owned_matches(row, locked)
+            })
+            .map(|(_, locked)| locked);
+
+        // When native inventory names the checkout and subdirectory, the existing
+        // declaration and marker can prove identity without consulting the remote.
+        if let (Some(spec), Some(locked)) = (existing, prior)
+            && spec.marketplace.as_deref() == Some(&row.native.marketplace)
+            && stated_source(row).is_some_and(|source| source == locked.source)
+        {
+            return Ok(Draft {
+                edit,
+                locked: locked.clone(),
+                tag_confirmed: true,
+            });
+        }
+        let input_text = batch_document("[dependencies]\n", std::slice::from_ref(&edit))
+            .map_err(reason)?
+            .to_string();
+        let input_manifest = manifest::parse(&input_text).map_err(|error| error.to_string())?;
+        let catalog = (self.catalog)(&input_manifest, self.cache, self.prior);
+        let input = self.input(&input_manifest, self.prior);
+        let edge =
+            lockgen::inspect_root(&input, &catalog, name, &input_manifest.dependencies[name])
+                .map_err(|error| reason(error.diagnostic(false)))?;
+        if stated_source(row).is_some_and(|source| source != edge.source.id) {
+            return Err("the marketplace now maps the native plugin to a different source".into());
+        }
+        let matching = prior.filter(|locked| locked.source == edge.source.id).or_else(|| {
+            self.prior.into_iter().flat_map(|lock| &lock.packages).find(|locked| {
+                locked.source == edge.source.id && self.adoption.owned_matches(row, locked)
+                    && matches!(manifest.dependencies.get(&locked.name), Some(Dependency::Table(spec))
+                        if pin_matches(spec, locked))
+            })
+        });
+        if let Some(locked) = matching {
+            return Ok(Draft {
+                edit,
+                locked: locked.clone(),
+                tag_confirmed: true,
+            });
+        }
+        if edit.dependency.rev.is_none() && edit.dependency.version.is_none() {
+            return Err("the native plugin has no usable version or commit".into());
+        }
+        let tag_confirmed = edit.dependency.version.as_ref().is_none_or(|req| {
+            catalog.git.candidates(&edge.source).is_ok_and(|candidates| {
+                candidates.tagged.iter().any(|candidate| matches!(&candidate.v, V::Tagged(version) if req.matches(version)))
+            })
+        });
+        let resolved = self.resolve_input(&input, &catalog).map_err(|error| {
+            let reason = reason(error);
+            if tag_confirmed {
+                reason
+            } else {
+                format!("the native version tag could not be confirmed: {reason}")
+            }
+        })?;
+        let locked = locked_package(&resolved, name)
+            .ok_or_else(|| "the resolver did not keep the plugin name".to_owned())?;
+        Ok(Draft {
+            edit,
+            locked: locked.clone(),
+            tag_confirmed,
+        })
+    }
+
+    fn check_declared_source(
+        &self,
+        manifest: &Manifest,
+        name: &str,
+        source: &SourceId,
+        row: Option<&Candidate>,
+    ) -> Result<(), String> {
+        let Some(dependency) = manifest.dependencies.get(name) else {
+            return Ok(());
+        };
+        if let Some(row) = row
+            && matches!(dependency, Dependency::Table(spec)
+                if spec.marketplace.as_deref() == Some(&row.native.marketplace))
+        {
+            // The alias collision check established that both declarations use
+            // the same marketplace and the probe resolved its entry for this name.
+            return Ok(());
+        }
+        let catalog = (self.catalog)(manifest, self.cache, self.prior);
+        let input = self.input(manifest, self.prior);
+        let edge = lockgen::inspect_root(&input, &catalog, name, dependency).map_err(|error| {
+            format!(
+                "cannot verify the declared dependency source: {}",
+                reason(error.diagnostic(false))
+            )
+        })?;
+        if &edge.source.id != source {
+            return Err("ks.toml already declares a different source for this plugin name".into());
+        }
+        Ok(())
+    }
+
+    fn package(
+        &self,
+        manifest: &Manifest,
+        drafts: &[(Candidate, Draft)],
+    ) -> Result<Package, String> {
+        let (first, draft) = drafts
+            .iter()
+            .find(|(row, _)| manifest.dependencies.contains_key(&row.native.name))
+            .unwrap_or(&drafts[0]);
+        let source = &draft.locked.source;
+        let managed_name = self
+            .prior
+            .into_iter()
+            .flat_map(|lock| &lock.packages)
+            .find(|locked| {
+                &locked.source == source
+                    && matches!(
+                        manifest.dependencies.get(&locked.name),
+                        Some(Dependency::Table(_))
+                    )
+            })
+            .map(|locked| locked.name.as_str());
+        let name = managed_name.unwrap_or(first.native.name.as_str());
+        if name != first.native.name {
+            self.check_declared_source(manifest, name, source, None)?;
+        }
+        let existing = manifest.dependencies.get(name);
+        let prior = self.prior.and_then(|lock| locked_package(lock, name));
+        let prior_spec = match existing {
+            Some(Dependency::Table(spec)) => Some(spec.as_ref()),
+            _ => None,
+        };
+        let mut edit = draft.edit.clone();
+        edit.name = name.into();
+        let mut locked = draft.locked.clone();
+        locked.name = name.into();
+        if let Some(spec) = prior_spec {
+            edit.dependency = spec.clone();
+        }
+        let agents = [Agent::Claude, Agent::Codex];
+        let native_targets: Vec<_> = agents
+            .into_iter()
+            .filter(|agent| drafts.iter().any(|(row, _)| row.agent == *agent))
+            .collect();
+        let declared_targets = prior_spec
+            .filter(|spec| !spec.agents.is_empty())
+            .map(|spec| spec.agents.as_slice())
+            .or(manifest.agents.as_deref())
+            .unwrap_or_default();
+        if existing.is_none()
+            || !declared_targets.is_empty()
+                && !native_targets
+                    .iter()
+                    .all(|agent| declared_targets.contains(agent))
+        {
+            let targets: Vec<_> = agents
+                .into_iter()
+                .filter(|agent| {
+                    native_targets.contains(agent)
+                        || existing.is_some() && declared_targets.contains(agent)
+                })
+                .collect();
+            edit.dependency.agents = if targets.len() == 2
+                && manifest
+                    .agents
+                    .as_ref()
+                    .is_none_or(|agents| agents.len() == 2)
+            {
+                Vec::new()
+            } else {
+                targets
+            };
+        }
+        if edit.dependency.marketplace.as_deref() != Some(&first.native.marketplace)
+            || manifest
+                .marketplaces
+                .contains_key(&first.native.marketplace)
+        {
+            edit.marketplace = None;
+        }
+        let edited = prior_spec != Some(&edit.dependency) || edit.marketplace.is_some();
+        let ready = !edited
+            && prior.is_some_and(|prior| {
+                prior.source == locked.source
+                    && pin_matches(&edit.dependency, prior)
+                    && drafts
+                        .iter()
+                        .all(|(row, _)| self.adoption.owned_matches(row, prior))
+            });
+        Ok(Package {
+            edit: edited.then_some(edit),
+            locked: if ready {
+                prior.expect("ready has existing lock").clone()
+            } else {
+                locked
+            },
+            rows: drafts.iter().map(|(row, _)| row.clone()).collect(),
+            unconfirmed_tags: drafts
+                .iter()
+                .filter(|(_, draft)| !draft.tag_confirmed)
+                .map(|(row, _)| row.agent.as_str())
+                .collect(),
+            ready,
+        })
+    }
+
+    fn input<'a>(&'a self, manifest: &'a Manifest, prior: Option<&'a Lock>) -> LockInput<'a> {
+        LockInput {
+            manifest,
+            existing: prior,
+            mode: Mode::PreferLocked,
+            manifest_dir: self.adoption.session.manifest_dir(),
+        }
+    }
+
+    fn resolve(
+        &self,
+        text: &str,
+        edits: &[AddSpec],
+        prior: Option<&Lock>,
+    ) -> Result<Lock, Diagnostic> {
+        let edited = batch_document(text, edits)?.to_string();
+        let manifest = manifest::parse(&edited)?;
+        let catalog = (self.catalog)(&manifest, self.cache, prior);
+        self.resolve_input(&self.input(&manifest, prior), &catalog)
+    }
+
+    fn resolve_input(
+        &self,
+        input: &LockInput<'_>,
+        catalog: &CompositeCatalog,
+    ) -> Result<Lock, Diagnostic> {
+        lockgen::resolve_and_lock(input, catalog, self.cache, self.adoption.store, self.fetch)
+            .map(|output| output.lock)
+            .map_err(|error| error.diagnostic(false))
+    }
+}
+
+fn proposal(row: &Candidate) -> Result<AddSpec, String> {
+    let native = &row.native;
+    let location =
+        location(&row.source).ok_or_else(|| "the marketplace is unavailable".to_owned())?;
+    let rev = native
+        .commit
+        .as_ref()
+        .filter(|commit| commit.parse::<crate::git::Commit>().is_ok())
+        .cloned();
+    let version = if rev.is_none() {
+        exact_version(native.version.as_deref())
+    } else {
+        None
+    };
+    Ok(AddSpec {
+        name: native.name.clone(),
+        marketplace: Some((native.marketplace.clone(), location)),
+        dependency: DependencySpec {
+            marketplace: Some(native.marketplace.clone()),
+            version,
+            rev,
+            agents: vec![row.agent],
+            ..DependencySpec::default()
+        },
+    })
+}
+
+fn exact_version(version: Option<&str>) -> Option<VersionReq> {
+    let version: semver::Version = version?.parse().ok()?;
+    format!("={version}").parse().ok()
+}
+
+fn stated_source(row: &Candidate) -> Option<SourceId> {
+    if let NativeSource::Git {
+        url,
+        subdir: Some(subdir),
+        ..
+    } = &row.source
+    {
+        SourceId::parse_git(url, Some(subdir)).ok()
+    } else {
+        None
+    }
+}
+
+fn pin_matches(spec: &DependencySpec, locked: &crate::lock::LockedPackage) -> bool {
+    spec.rev.as_ref().is_none_or(|rev| {
+        locked
+            .commit
+            .as_ref()
+            .is_some_and(|commit| commit.eq_ignore_ascii_case(rev))
+    }) && spec.version.as_ref().is_none_or(|req| {
+        locked
+            .version
+            .as_ref()
+            .is_some_and(|version| req.matches(version))
+    })
+}
+
+fn location(source: &NativeSource) -> Option<MarketplaceLocation> {
+    match source {
+        NativeSource::Git { url, .. } => Some(MarketplaceLocation::Git(url.clone())),
+        NativeSource::Https { url } => Some(MarketplaceLocation::Url(url.clone())),
+        _ => None,
+    }
+}
+
+fn identity(location: &MarketplaceLocation) -> Option<String> {
+    match location {
+        MarketplaceLocation::Git(url) => {
+            SourceId::parse_git(url, None).ok().map(|id| id.to_string())
+        }
+        MarketplaceLocation::Url(url) => {
+            MarketplaceUrl::parse(url).ok().map(|url| url.key().into())
+        }
+    }
+}
+
+fn alias_conflicts(manifest: &Manifest, rows: &[Candidate]) -> BTreeSet<String> {
+    let mut identities = BTreeMap::from([(
+        BUILT_IN_NAME,
+        identity(&MarketplaceLocation::Git(BUILT_IN_URL.into())),
+    )]);
+    let mut conflicts = BTreeSet::new();
+    for (alias, location) in manifest
+        .marketplaces
+        .iter()
+        .map(|(alias, location)| (alias.as_str(), location.clone()))
+        .chain(
+            rows.iter()
+                .filter_map(|row| Some((row.native.marketplace.as_str(), location(&row.source)?))),
+        )
+    {
+        let next = identity(&location);
+        if let Some(prior) = identities.insert(alias, next.clone())
+            && prior != next
+        {
+            conflicts.insert(alias.to_owned());
+        }
+    }
+    conflicts
+}
+
+fn identities_match(lock: &Lock, packages: &[Package]) -> bool {
+    packages.iter().all(|package| {
+        locked_package(lock, &package.locked.name)
+            .is_some_and(|locked| locked.source == package.locked.source)
+    })
+}
+
+pub(super) fn reason(error: Diagnostic) -> String {
+    std::iter::once(error.headline)
+        .chain(error.causes)
+        .collect::<Vec<_>>()
+        .join(": ")
+}
+
+pub(super) fn failure(message: impl Into<String>) -> Diagnostic {
+    Diagnostic::new(message, ExitCode::Failure)
+}
