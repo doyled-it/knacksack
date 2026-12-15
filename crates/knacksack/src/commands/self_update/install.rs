@@ -316,7 +316,11 @@ impl Stage {
             let result = if dest.original.is_some() {
                 rename_retrying(&dest.backup, &dest.path)
             } else {
-                fs::remove_file(&dest.path)
+                retry_transient(
+                    || fs::remove_file(&dest.path),
+                    &LOCK_RETRY_DELAYS,
+                    is_transient_lock,
+                )
             };
             if let Err(err) = result {
                 self.preserve = true;
@@ -364,11 +368,7 @@ fn retry_transient<T>(
                 let Some(delay) = delays.get(attempts - 1) else {
                     return Err(io::Error::new(
                         error.kind(),
-                        format!(
-                            "{error}; still in use after {attempts} attempts. A running copy of \
-                             ks, antivirus or a file indexer may be holding it. Wait a moment \
-                             and run `ks self update` again"
-                        ),
+                        format!("{error}; still in use or not writable after {attempts} attempts"),
                     ));
                 };
                 std::thread::sleep(*delay);
@@ -385,6 +385,12 @@ fn rename_retrying(from: &Path, to: &Path) -> io::Result<()> {
         &LOCK_RETRY_DELAYS,
         is_transient_lock,
     )
+    .map_err(|error| {
+        io::Error::new(
+            error.kind(),
+            format!("renaming {} to {}: {error}", from.display(), to.display()),
+        )
+    })
 }
 
 fn is_stale_directory(metadata: &Metadata) -> io::Result<bool> {
@@ -807,8 +813,10 @@ mod tests {
         assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
         let text = err.to_string();
         assert!(text.starts_with("in use"), "{text}");
-        assert!(text.contains("still in use after 4 attempts"), "{text}");
-        assert!(text.contains("antivirus"), "{text}");
+        assert!(
+            text.contains("still in use or not writable after 4 attempts"),
+            "{text}"
+        );
     }
 
     #[test]
@@ -835,16 +843,28 @@ mod tests {
             fs::write(&dest.staged, b"new").unwrap();
         }
         // Share mode 0 is what a scanner holds: no rename or delete while it is open.
-        let held = fs::OpenOptions::new()
-            .read(true)
-            .share_mode(0)
-            .open(install.0.join(BINARIES[0]))
-            .unwrap();
+        // Opening the fresh file can itself meet a scanner, so wait for it too.
+        let held = retry_transient(
+            || {
+                fs::OpenOptions::new()
+                    .read(true)
+                    .share_mode(0)
+                    .open(install.0.join(BINARIES[0]))
+            },
+            &LOCK_RETRY_DELAYS,
+            is_transient_lock,
+        )
+        .unwrap();
+        let started = std::time::Instant::now();
         let releaser = std::thread::spawn(move || {
             std::thread::sleep(Duration::from_millis(300));
             drop(held);
         });
         stage.swap(&mut destinations).unwrap();
+        assert!(
+            started.elapsed() >= Duration::from_millis(250),
+            "the swap finished before the file was released"
+        );
         releaser.join().unwrap();
         for name in BINARIES {
             assert_eq!(fs::read(install.0.join(name)).unwrap(), b"new");

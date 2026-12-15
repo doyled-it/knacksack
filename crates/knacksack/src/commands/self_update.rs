@@ -18,6 +18,7 @@ use release::{Release, ReleaseAsset};
 
 const CURRENT: &str = env!("CARGO_PKG_VERSION");
 const RETRY: &str = "run `ks self update` to try again";
+const SWAP_HELP: &str = "close other programs that use the installed binaries and run `ks self update` again, or install both binaries from https://github.com/doyled-it/knacksack/releases/latest";
 const MANUAL: &str =
     "install both binaries from https://github.com/doyled-it/knacksack/releases/latest";
 
@@ -181,7 +182,7 @@ fn install_latest(exe: &Path, release: &Release, latest: &Version) -> Result<(),
         .map_err(|err| failure("could not extract the knacksack binaries", err, MANUAL))?;
     stage
         .swap(&mut destinations)
-        .map_err(|err| failure("could not replace the installed binaries", err, MANUAL))
+        .map_err(|err| failure("could not replace the installed binaries", err, SWAP_HELP))
 }
 
 fn release_failure(headline: &str, cause: &(dyn Error + 'static)) -> Diagnostic {
