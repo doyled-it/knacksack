@@ -26,7 +26,7 @@ use super::{
     desired, diff,
     edit::{self, Operation},
     notices,
-    session::{Session, Stamp},
+    session::{Session, SkipReason, Stamp},
     transport,
     trust::{self, Answer, Case, Evidence, Needed, Prompter},
 };
@@ -166,30 +166,24 @@ impl Engine<'_> {
         let manifest = manifest::parse(&manifest_bytes)?;
         let (agents, absent) = self.select(request.agents)?;
         let store = Store::open(self.cache_dir)?;
-        let stamped_kinds =
-            existing
-                .as_ref()
-                .zip(lock_bytes.as_deref())
-                .and_then(|(lock, bytes)| {
-                    Stamp::matching(self.stamp, self.session, &manifest_bytes, bytes, lock)
-                });
+        let stamped = existing
+            .as_ref()
+            .zip(lock_bytes.as_deref())
+            .and_then(|(lock, bytes)| {
+                Stamp::matching(self.stamp, self.session, &original_manifest, bytes, lock)
+            });
         if !request.dry_run
             && !request.repair
             && !edited
             && matches!(request.operation, Operation::Sync)
-            && let (Some(lock), Some(kinds)) = (&existing, &stamped_kinds)
+            && let (Some(lock), Some(stamp)) = (&existing, &stamped)
         {
-            let packages = desired::prepare(lock, &store, desired::Mode::Light(&kinds.kinds))
+            let packages = desired::prepare(lock, &store, desired::Mode::Light(&stamp.kinds))
                 .map_err(adapter_error)?;
             let mut current = true;
             for adapter in &agents {
-                let mut desired =
-                    desired::for_agent(lock, &packages, adapter.agent()).map_err(adapter_error)?;
-                if adapter.agent() == Agent::Codex {
-                    desired
-                        .packages
-                        .retain(|package| !kinds.codex_skipped.contains(&package.name));
-                }
+                let desired = desired::for_agent(lock, &packages, adapter.agent(), &stamp.skipped)
+                    .map_err(adapter_error)?;
                 current &= adapter
                     .current(self.env, &self.session.scope, &desired)
                     .is_ok_and(|value| value == Current::Yes);
@@ -248,7 +242,7 @@ impl Engine<'_> {
         };
         let base = pruned.as_ref().or(existing.as_ref());
         let valid = !is_update
-            && (stamped_kinds.is_some()
+            && ((!edited && stamped.is_some())
                 || (manifest.marketplaces.is_empty()
                     && base.is_some_and(|lock| {
                         lock.marketplaces.is_empty()
@@ -256,7 +250,8 @@ impl Engine<'_> {
                             && lockgen::paths_match(lock, self.session.manifest_dir())
                                 .unwrap_or(false)
                     })));
-        let installed = self.current_registry_packages(existing.as_ref(), &agents);
+        let installed =
+            self.current_registry_packages(existing.as_ref(), &agents, stamped.as_ref());
         let resolution_check = ResolutionCheck {
             inner: recheck,
             installed,
@@ -427,15 +422,11 @@ impl Engine<'_> {
             .map_err(adapter_error)?;
         let mut evidence =
             Evidence::read(&self.session.grant_evidence_path(), &self.session.scope)?;
-        let codex_skipped: Vec<_> = prepared
-            .iter()
-            .filter(|p| crate::agents::codex::has_multiple_hook_files(&p.parts))
-            .map(|p| p.name.clone())
-            .collect();
+        let skipped = desired::skips(&report.lock, &prepared);
         for adapter in agents {
             let agent = adapter.agent();
-            let mut wanted =
-                desired::for_agent(&report.lock, &prepared, agent).map_err(adapter_error)?;
+            let mut wanted = desired::for_agent(&report.lock, &prepared, agent, &skipped)
+                .map_err(adapter_error)?;
             wanted.repair = request.repair;
             let owned = match adapter.owned(self.env, &self.session.scope) {
                 Ok(owned) => owned,
@@ -472,21 +463,21 @@ impl Engine<'_> {
                     }
                 }
             };
-            if agent == Agent::Codex {
-                wanted.packages.retain(|package| {
-                    if !codex_skipped.contains(&package.name) {
-                        return true;
+            if let Some(excluded) = skipped.get(agent.as_str()) {
+                for (name, reason) in excluded {
+                    match reason {
+                        SkipReason::HookFiles => add_warning(
+                            &mut report,
+                            Diagnostic::warning(format!(
+                                "Codex skipped {name:?} because its hooks use multiple files"
+                            ))
+                            .help("move the hooks to one file and run `ks lock`"),
+                        ),
+                        SkipReason::AgentsOnly => report.notes.push(format!(
+                            "{name} is not installed for Codex: it only has agent definitions, which Codex does not load"
+                        )),
                     }
-                    add_warning(
-                        &mut report,
-                        Diagnostic::warning(format!(
-                            "Codex skipped {:?} because its hooks use multiple files",
-                            package.name
-                        ))
-                        .help("move the hooks to one file and run `ks lock`"),
-                    );
-                    false
-                });
+                }
             }
             match adapter.plan(&self.session.scope, &wanted, &owned, &detection) {
                 Ok(plan) => {
@@ -686,7 +677,7 @@ impl Engine<'_> {
                 &report.lock,
                 desired::kinds(&prepared),
             )
-            .with_codex_skips(codex_skipped)
+            .with_skips(skipped)
             .write(self.stamp)
             .map_err(adapter_error)?;
         }
@@ -697,6 +688,7 @@ impl Engine<'_> {
         &self,
         lock: Option<&Lock>,
         agents: &[&dyn Adapter],
+        stamp: Option<&Stamp>,
     ) -> Vec<LockedPackage> {
         let Some(lock) = lock else {
             return Vec::new();
@@ -730,11 +722,13 @@ impl Engine<'_> {
                 }
                 let mut targets = installed
                     .iter()
-                    .filter(|(agent, _)| {
-                        package.agents.is_empty() || package.agents.contains(agent)
-                    })
+                    .filter(|(agent, _)| desired::targets(package, *agent))
                     .peekable();
-                targets.peek().is_some() && targets.all(|(_, owner)| owned_matches(owner, package))
+                targets.peek().is_some()
+                    && targets.all(|(agent, owner)| {
+                        stamp.is_some_and(|stamp| stamp.is_skipped(*agent, &package.name))
+                            || owned_matches(owner, package)
+                    })
             })
             .cloned()
             .collect()
@@ -1099,5 +1093,71 @@ fn retry(scope: &ScopeId) -> &'static str {
         "run `ks sync -g`"
     } else {
         "run `ks sync`"
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use super::*;
+    use crate::{
+        agents::{claude::ClaudeAdapter, codex::CodexAdapter, env::FakeRunner},
+        checksum::{Domain, checksum},
+        scope::ScopePaths,
+        source::SourceId,
+    };
+
+    #[test]
+    fn a_recorded_skip_satisfies_only_the_skipped_agent_for_registry_checks() {
+        let scratch = tempfile::tempdir().unwrap();
+        let root = scratch.path();
+        let runner = Arc::new(FakeRunner::with_handler(|_| {
+            panic!("unexpected agent process")
+        }));
+        let env = AgentEnv::new(root.join("home"), root.join("state"), runner);
+        let session = Session::new(
+            ScopePaths {
+                manifest: root.join("ks.toml"),
+                lock: root.join("ks.lock"),
+            },
+            ScopeId::global(),
+            &env.state_dir,
+        );
+        let engine = Engine {
+            session: &session,
+            env: &env,
+            adapters: &[&CodexAdapter, &ClaudeAdapter],
+            cache_dir: root,
+            stamp: &session.stamp_path(),
+            fetch: &FetchOptions::default(),
+        };
+        let package = LockedPackage {
+            name: "hooky".into(),
+            version: Some("1.0.0".parse().unwrap()),
+            source: SourceId::parse_git("https://github.com/team/hooky", None).unwrap(),
+            via: Some("registry:team/hooky".into()),
+            commit: Some("a".repeat(40)),
+            checksum: checksum(Domain::Tree, &[]).unwrap(),
+            dependencies: Vec::new(),
+            without: Vec::new(),
+            agents: vec![Agent::Claude, Agent::Codex],
+            approvals: Vec::new(),
+            agent_trust: Default::default(),
+        };
+        let lock = Lock::new(vec![package.clone()]);
+        let check = |agents: &[&dyn Adapter], stamp: Option<&Stamp>| {
+            engine.current_registry_packages(Some(&lock), agents, stamp)
+        };
+        assert!(check(&[&CodexAdapter], None).is_empty());
+        for reason in [SkipReason::HookFiles, SkipReason::AgentsOnly] {
+            let stamp = Stamp::new(&session.scope, "", "", &lock, Default::default())
+                .with_skips([("codex".into(), [("hooky".into(), reason)].into())].into());
+            assert_eq!(
+                check(&[&CodexAdapter], Some(&stamp)).as_slice(),
+                std::slice::from_ref(&package),
+            );
+            assert!(check(engine.adapters, Some(&stamp)).is_empty());
+        }
     }
 }

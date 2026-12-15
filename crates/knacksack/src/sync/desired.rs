@@ -1,9 +1,12 @@
 //! Build adapter inputs from the same set of locked packages in both modes.
 
-use std::path::Path;
+use std::{collections::BTreeMap, path::Path};
 
 use crate::{
-    agents::{AdapterError, Agent, Desired, DesiredPackage, PackageKind, build, parts::MANIFESTS},
+    agents::{
+        AdapterError, Agent, Desired, DesiredPackage, PackageKind, build,
+        codex::has_multiple_hook_files, parts::MANIFESTS, support::loadable,
+    },
     checksum::{Domain, EntryKind, checksum, entries_from_dir},
     executable::executable_parts_digest,
     lock::{Approval, Lock, LockedPackage, powers_digest},
@@ -11,7 +14,7 @@ use crate::{
     store::Store,
 };
 
-use super::session::Kinds;
+use super::session::{Kinds, SkipReason, Skips};
 
 /// Select inputs for fingerprint comparison or for materialisation.
 pub enum Mode<'a> {
@@ -40,17 +43,48 @@ pub fn prepare(
         .collect()
 }
 
-/// Select the requested targets from prepared packages in lock order.
-pub fn for_agent(
+/// Find the targeted packages Codex cannot load, using their Preview parts.
+pub(super) fn skips(lock: &Lock, preview: &[DesiredPackage]) -> Skips {
+    let agent = Agent::Codex;
+    let packages: BTreeMap<_, _> = lock
+        .packages
+        .iter()
+        .zip(preview)
+        .filter(|(locked, _)| targets(locked, agent))
+        .filter_map(|(_, package)| {
+            let reason = if has_multiple_hook_files(&package.parts) {
+                SkipReason::HookFiles
+            } else if !loadable(agent, &package.tree, &package.parts) {
+                SkipReason::AgentsOnly
+            } else {
+                return None;
+            };
+            Some((package.name.clone(), reason))
+        })
+        .collect();
+    let mut skips = Skips::new();
+    if !packages.is_empty() {
+        skips.insert(agent.as_str().into(), packages);
+    }
+    skips
+}
+
+/// Select the requested, loadable targets from prepared packages in lock order.
+pub(super) fn for_agent(
     lock: &Lock,
     prepared: &[DesiredPackage],
     agent: Agent,
+    skips: &Skips,
 ) -> Result<Desired, AdapterError> {
+    let skipped = skips.get(agent.as_str());
     Desired::new(
         lock.packages
             .iter()
             .zip(prepared)
-            .filter(|(package, _)| targets(package, agent))
+            .filter(|(package, _)| {
+                targets(package, agent)
+                    && !skipped.is_some_and(|names| names.contains_key(&package.name))
+            })
             .map(|(_, package)| package.clone())
             .collect(),
     )
@@ -172,26 +206,22 @@ pub(super) fn computed_approvals(
     } else {
         manifest::Manifest::default()
     };
-    let approvals =
-        |ids: &[crate::agents::PartId],
-         powers: &std::collections::BTreeMap<String, manifest::Powers>| {
-            ids.iter()
-                .map(|part| {
-                    let declaration = powers.get(&part.id);
-                    (
-                        Approval {
-                            kind: part.kind,
-                            id: part.id.clone(),
-                            digest: digest.clone(),
-                            powers: powers_digest(
-                                declaration.unwrap_or(&manifest::Powers::default()),
-                            ),
-                        },
-                        declaration.cloned(),
-                    )
-                })
-                .collect::<Vec<_>>()
-        };
+    let approvals = |ids: &[crate::agents::PartId], powers: &BTreeMap<String, manifest::Powers>| {
+        ids.iter()
+            .map(|part| {
+                let declaration = powers.get(&part.id);
+                (
+                    Approval {
+                        kind: part.kind,
+                        id: part.id.clone(),
+                        digest: digest.clone(),
+                        powers: powers_digest(declaration.unwrap_or(&manifest::Powers::default())),
+                    },
+                    declaration.cloned(),
+                )
+            })
+            .collect::<Vec<_>>()
+    };
     let mut result = approvals(&parts.hooks, &manifest.hooks);
     result.extend(approvals(&parts.mcp, &manifest.mcp));
     Ok(result)

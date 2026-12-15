@@ -136,7 +136,7 @@ fn light_and_full_match_ownership_and_a_cleaned_cache_stays_offline() {
     let scope = ScopeId::global();
     let full = desired::prepare(&lock, &store, desired::Mode::Full).unwrap();
     let kinds = desired::kinds(&full);
-    let full_set = desired::for_agent(&lock, &full, Agent::Claude).unwrap();
+    let full_set = desired::for_agent(&lock, &full, Agent::Claude, &Default::default()).unwrap();
     let state = root.join("state");
     let runner = Arc::new(FakeRunner::with_handler(|_| {
         panic!("fast sync started a command")
@@ -156,7 +156,7 @@ fn light_and_full_match_ownership_and_a_cleaned_cache_stays_offline() {
     let owner = ClaudeAdapter.owned(&env, &scope).unwrap().unwrap();
     fs::remove_dir_all(&cache).unwrap();
     let light = desired::prepare(&lock, &store, desired::Mode::Light(&kinds)).unwrap();
-    let light_set = desired::for_agent(&lock, &light, Agent::Claude).unwrap();
+    let light_set = desired::for_agent(&lock, &light, Agent::Claude, &Default::default()).unwrap();
     let identity = OwnerIdentity::new(Agent::Claude, &scope);
     assert_eq!(owner.is_current(&full_set, &identity), Current::Yes);
     assert_eq!(owner.is_current(&light_set, &identity), Current::Yes);
@@ -198,6 +198,87 @@ fn light_and_full_match_ownership_and_a_cleaned_cache_stays_offline() {
     assert!(report.failed.is_empty());
     assert!(runner.calls().is_empty());
     assert!(!cache.exists());
+}
+
+#[test]
+fn skipped_agent_definitions_agree_in_preview_and_light_audits() {
+    use crate::agents::marker::Owner;
+
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let mut locked = package(
+        "hooky",
+        SourceId::parse_git("https://example.org/team/hooky", None).unwrap(),
+    );
+    locked.commit = Some("a".repeat(40));
+    let entries = [Entry {
+        path: "agents/reviewer.md".into(),
+        kind: EntryKind::File,
+        bytes: b"Review changes.\n".to_vec(),
+    }];
+    locked.checksum = checksum(Domain::Tree, &entries).unwrap();
+    store
+        .add_tree(
+            &entries,
+            &locked.checksum,
+            NamePolicy::Host,
+            Limits::default(),
+        )
+        .unwrap();
+    let lock = Lock::new(vec![locked]);
+    let preview = desired::prepare(&lock, &store, desired::Mode::Preview).unwrap();
+    let kinds = desired::kinds(&preview);
+    let skips = desired::skips(&lock, &preview);
+    let scope = ScopeId::global();
+    let owner = Owner::new(Agent::Codex, &scope);
+    let identity = OwnerIdentity::new(Agent::Codex, &scope);
+    let planned = desired::for_agent(&lock, &preview, Agent::Codex, &skips).unwrap();
+    assert_eq!(owner.is_current(&planned, &identity), Current::Yes);
+    fs::remove_dir_all(&preview[0].tree).unwrap();
+    let light = desired::prepare(&lock, &store, desired::Mode::Light(&kinds)).unwrap();
+    let audited = desired::for_agent(&lock, &light, Agent::Codex, &skips).unwrap();
+    assert_eq!(owner.is_current(&audited, &identity), Current::Yes);
+
+    let root = dir.path();
+    let runner = Arc::new(FakeRunner::with_handler(|_| {
+        panic!("fast sync started a command for a skipped package")
+    }));
+    let env = AgentEnv::new(root.join("home"), root.join("state"), runner.clone());
+    fs::create_dir_all(env.codex_dir()).unwrap();
+    let session = Session::new(
+        ScopePaths {
+            manifest: root.join("ks.toml"),
+            lock: root.join("ks.lock"),
+        },
+        scope,
+        &env.state_dir,
+    );
+    let manifest = "[dependencies]\nhooky={git='https://example.org/team/hooky'}\n";
+    let bytes = lock.write().unwrap();
+    let stamp = session.stamp_path();
+    fs::create_dir_all(stamp.parent().unwrap()).unwrap();
+    Stamp::new(&session.scope, manifest, &bytes, &lock, kinds)
+        .with_skips(skips)
+        .write(&stamp)
+        .unwrap();
+    let engine = Engine {
+        session: &session,
+        env: &env,
+        adapters: &[&CodexAdapter],
+        cache_dir: root,
+        stamp: &stamp,
+        fetch: &FetchOptions::default(),
+    };
+    let report = engine
+        .sync(
+            &Request::default(),
+            || Ok((manifest.into(), Some(bytes))),
+            |_, _, _| panic!("fast sync created a catalog for a skipped package"),
+        )
+        .unwrap();
+    assert!(report.audited);
+    assert!(report.failed.is_empty());
+    assert!(runner.calls().is_empty());
 }
 
 #[test]
@@ -871,7 +952,7 @@ fn existing_claude_approval_does_not_confirm_codex_or_a_changed_store_tree() {
     let check = |agent, package: &LockedPackage, local: &LocalTrust, evidence: &Evidence| {
         let lock = Lock::new(vec![package.clone()]);
         let prepared = desired::prepare(&lock, &store, desired::Mode::Preview).unwrap();
-        let mut wanted = desired::for_agent(&lock, &prepared, agent).unwrap();
+        let mut wanted = desired::for_agent(&lock, &prepared, agent, &Default::default()).unwrap();
         let mut needed = Vec::new();
         trust::prepare(
             &scope,

@@ -112,18 +112,25 @@ installations alone. `--json` returns the same rows as structured data.
 ## No-op sync and the stamp
 
 A successful full sync stores `synced.json` under
-`<state>/commands/<scope-key>/`. The stamp records its schema version, the
-scope key, the knacksack version, SHA-256 hashes of both scope files, the local
-package directories to rehash, and each locked tree's package layout.
+`<state>/commands/<scope-key>/`. Schema 3 records the scope key, the knacksack
+version, SHA-256 hashes of both scope files, the local package directories to
+rehash, each locked tree's package layout, and the packages skipped for each
+agent.
 
 When the stamp matches and the agents' owned installations are current,
 `ks sync` reports `Audited` without starting an agent or opening a network
-connection. Removing cached trees leaves installed plugins available and
-preserves this fast path. A changed input file, changed path package, or
-unusable stamp causes a full check.
+connection. The audit uses the recorded package layouts and skips. Removing
+cached trees leaves installed plugins available and preserves this fast path.
+A changed input file, changed path package, or unusable stamp causes a full
+check. A successful full check replaces a stamp from an older schema.
 
-The first sync after this upgrade rebuilds Claude and Codex plugins for the
-new generator version.
+Codex skips plugins that contain only agent definitions and accompanying
+manifest or documentation files. It also skips plugins whose hooks use more
+than one file. A full sync reports each skip for Codex.
+Claude Code can still install the plugin, and its dependencies are eligible
+for installation as usual. The lock keeps the requested agent targets.
+`ks list` reports `skipped` for a package recorded as skipped in a valid stamp.
+Without a valid stamp, an uninstalled package appears as `missing`.
 
 Regular sync, add, remove, and update hold an exclusive command lock for
 the selected scope. Lock uses that guard when the agent state directory
@@ -226,9 +233,9 @@ Codex starts MCP servers only from plugins enabled in the user config, and a
 project install enables the plugin in the project. When a project-scope
 install or update includes an MCP server for Codex, sync warns once that
 Codex does not start MCP servers from project plugins, and names the
-`ks add -g` command that gives the server to Codex. A later command that does
-not touch the package does not repeat it. A verification finding that does
-appear reads `<agent> does not match what ks installed`.
+`ks add -g <package> --agent codex` command that gives the server to Codex.
+A later command that does not touch the package does not repeat it.
+A verification finding reads `<agent> does not match what ks installed`.
 
 `--skip-registry-check` prints one warning with the cause `not checked for
 yanks: <packages>`.

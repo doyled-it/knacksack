@@ -12,6 +12,7 @@ pub mod marker;
 mod native;
 pub mod parts;
 pub mod state;
+pub mod support;
 pub mod types;
 
 pub use native::{Native, NativePlugin, NativeScope, NativeSource};

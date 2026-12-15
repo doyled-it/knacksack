@@ -3,7 +3,7 @@
 use std::collections::BTreeSet;
 
 use crate::{
-    agents::{Agent, Desired, marker::OwnedPackage},
+    agents::{Agent, Desired, DesiredPackage, marker::OwnedPackage},
     lock::Lock,
     output::diagnostic::Diagnostic,
 };
@@ -49,9 +49,19 @@ pub(super) fn codex_project_mcp(
     if agent != Agent::Codex || !project_scope {
         return Vec::new();
     }
+    codex_project_mcp_notices(&desired.packages, installed, lock)
+}
+
+/// Describe the Codex MCP gap for selected project packages with available Preview parts.
+/// Package names without a prepared tree are ignored, including after `ks cache clean`.
+pub(crate) fn codex_project_mcp_notices(
+    prepared: &[DesiredPackage],
+    names: &BTreeSet<String>,
+    lock: &Lock,
+) -> Vec<Diagnostic> {
     let mut warnings = Vec::new();
-    for package in &desired.packages {
-        if package.parts.mcp.is_empty() || !installed.contains(&package.name) {
+    for package in prepared {
+        if package.parts.mcp.is_empty() || !names.contains(&package.name) {
             continue;
         }
         let servers: Vec<_> = package
@@ -74,15 +84,17 @@ pub(super) fn codex_project_mcp(
             {
                 let via = locked.via.as_deref().unwrap_or_default();
                 format!(
-                    "run `ks add -g {}` to use it in Codex",
+                    "run `ks add -g {} --agent codex` to use it in Codex",
                     via.strip_prefix("registry:").unwrap_or(via)
                 )
             }
             Some(locked) if locked.source.as_str().starts_with("git+") => format!(
-                "run `ks add -g {name} --git {}` to use it in Codex",
+                "run `ks add -g {name} --agent codex --git {}` to use it in Codex",
                 locked.source.as_str().trim_start_matches("git+")
             ),
-            _ => format!("run `ks add -g` with the same source as {name} to use it in Codex"),
+            _ => format!(
+                "run `ks add -g {name} --agent codex` with the same source to use it in Codex"
+            ),
         };
         warnings.push(
             Diagnostic::warning("Codex does not start MCP servers from project plugins")
@@ -100,7 +112,7 @@ pub(super) fn codex_project_mcp(
 mod tests {
     use super::*;
     use crate::{
-        agents::{DesiredPackage, PackageKind, PartId, Parts, ScopeId},
+        agents::{PackageKind, PartId, Parts, ScopeId},
         lock::{ApprovalKind, LockedPackage},
         source::SourceId,
     };
@@ -205,12 +217,14 @@ mod tests {
         );
         assert_eq!(
             warnings[0].help,
-            ["run `ks add -g hooky --git https://example.test/team/demo` to use it in Codex"]
+            [
+                "run `ks add -g hooky --agent codex --git https://example.test/team/demo` to use it in Codex"
+            ]
         );
         let registry = lock_for("hooky", Some("registry:team/hooky"));
         assert_eq!(
             codex_project_mcp(Agent::Codex, true, &wanted, &installed, &registry)[0].help,
-            ["run `ks add -g team/hooky` to use it in Codex"]
+            ["run `ks add -g team/hooky --agent codex` to use it in Codex"]
         );
         // Not for Claude, not for global scope, and not for a package this run left alone.
         assert!(codex_project_mcp(Agent::Claude, true, &wanted, &installed, &lock).is_empty());
