@@ -141,6 +141,35 @@ and leaves the real package cache, manifest, lock, and agent installations
 unchanged. It takes no command lock and lists the executable parts that
 would need confirmation.
 
+## Online registry recheck
+
+A sync that fetches or installs a registry package checks its version against
+a fresh verified registry record before fetching and again before applying
+changes. For a cached tree that needs installation, the check runs before
+the approval prompt and before apply. Requests use conditional transfers
+and a 10-second deadline per request. Packages already current on every
+targeted agent and no-op syncs make no install-time registry requests.
+
+- A plain yank emits a warning and permits installation of the locked version.
+- A malware flag blocks installation. Run `ks update <name>` when a clean,
+  compatible release is available.
+- A verified record whose source, commit, or checksum differs from the lock
+  blocks installation.
+- An unavailable registry blocks installation by default. Reconnect, or use
+  `ks sync --skip-registry-check` to install from the lock.
+
+`sync`, `add`, `remove`, `update`, and `lock` accept
+`--skip-registry-check`. This skips the install-time registry requests,
+checks tree checksums, and emits one warning listing the unchecked
+packages. Git fetches and registry lookups needed for dependency resolution
+still run. Only packages locked through the registry receive these checks.
+Entries locked through Git, a marketplace, or a transitive edge to a
+non-registry source use their recorded transport.
+
+`ks outdated` shows `yanked` or `malware` in the registry column and
+in `--json` for the locked registry version, even when it is ineligible
+as a candidate. An unreachable source is reported on its package row.
+
 ## Hook and MCP approvals
 
 Sync asks once before installing hooks or MCP servers that need confirmation.
