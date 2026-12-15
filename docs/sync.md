@@ -43,10 +43,11 @@ only in a marketplace, use `ks add <name> --marketplace <marketplace>`.
 | `--trust` | Accept the executable parts listed for confirmation. |
 
 Source and pin options require one spec. Adding an existing name updates
-its entry and preserves options you omit. With no explicit requirement,
-a tagged resolution records a caret requirement such as `^2.1.0`.
-An untagged package keeps its existing requirement or uses `*` for a
-new entry.
+its entry and preserves options you omit. For an unpinned tagged package,
+add records a caret requirement such as `^2.1.0` when the existing requirement
+is missing or `*` and you omit the requirement. Pinned Git entries keep their
+pin, and explicit requirements are preserved. A new untagged package uses `*`
+when you omit the requirement.
 
 If there is no manifest, add creates one at the selected scope and reports
 the path. A project manifest can be created in the current directory
@@ -63,8 +64,9 @@ files retain the requested dependencies. Run `ks sync` to retry.
 Pass one or more direct dependency names. Remove reports the direct
 dependencies for an unknown name and the requirers for a transitive
 name. It prunes the lock using the remaining roots. A dependency that
-another root needs stays in the lock. Removing the final dependency
-writes an empty lock and removes the scope's owned installations.
+another root needs stays in the lock. Use `--trust` to accept the listed
+executable parts for remaining packages without a prompt. Removing the
+final dependency writes an empty lock and removes the scope's owned installations.
 
 Lock pruning works offline. Applying the result may fetch uncached
 surviving packages. If those fetches fail, the pruned manifest and lock
@@ -116,9 +118,10 @@ unusable stamp causes a full check.
 The first sync after this upgrade rebuilds Claude and Codex plugins for the
 new generator version.
 
-Regular sync, add, remove, update, and lock hold an exclusive command lock
-for the selected scope. They wait up to 10 seconds for another command to
-release it.
+Regular sync, add, remove, and update hold an exclusive command lock for
+the selected scope. Lock uses that guard when the agent state directory
+is usable. The wait for another command to release the guard is up to
+10 seconds.
 
 An agent is present when its executable is on PATH, its config directory
 exists, or the selected scope has an ownership marker for it. A slow sync
