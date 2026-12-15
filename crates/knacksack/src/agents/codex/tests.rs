@@ -152,7 +152,7 @@ fn applies_golden_marketplace_and_project_settings_then_skips_a_noop() {
         applied
             .warnings
             .contains(&AdapterWarning::ProjectNotTrusted {
-                project: project.clone()
+                project: scope.root().unwrap().to_owned()
             })
     );
     assert_eq!(
@@ -354,7 +354,8 @@ fn project_refresh_disables_the_user_entry_again_after_reinstall() {
     let mut desired = Desired::new(vec![package(&env.home, "sample")]).unwrap();
     let user_file = env.codex_dir().join("config.toml");
     let mut user = toml_edit::DocumentMut::new();
-    user["projects"][project.to_str().unwrap()]["trust_level"] = toml_edit::value("trusted");
+    user["projects"][scope.root().unwrap().to_str().unwrap()]["trust_level"] =
+        toml_edit::value("trusted");
     fs::write(&user_file, user.to_string()).unwrap();
     let installed = CodexAdapter
         .apply(&env, &scope, &desired, &plan(&env, &scope, &desired))
