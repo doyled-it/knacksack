@@ -1,0 +1,29 @@
+# mdBook configuration for the knacksack docs site.
+# Build with: python3 -I scripts/docs_site.py build
+# The source folder is staged from docs/ by that script; see site/SUMMARY.md for the page list.
+
+[book]
+title = "knacksack"
+description = "Documentation for knacksack, the package manager for agent skills and plugins."
+language = "en"
+src = "../target/docs-stage"
+
+[build]
+build-dir = "../target/docs-site"
+create-missing = false
+
+[output.html]
+default-theme = "light"
+preferred-dark-theme = "coal"
+git-repository-url = "https://github.com/doyled-it/knacksack"
+additional-css = ["theme/knack.css"]
+no-section-label = true
+# GitHub Pages reads this file from the built site to serve the custom domain.
+cname = "knacksack.doyled-it.com"
+
+[output.html.search]
+enable = true
+limit-results = 20
+
+[output.html.print]
+enable = false

@@ -458,7 +458,7 @@
       "title": "Ship add, remove, sync and update",
       "detail": "add, remove, sync, lock, update, outdated, tree, why, list with --global; no-op under 100 ms against knacksack's own state",
       "epic": "agents",
-      "status": "in_progress",
+      "status": "done",
       "depends_on": [
         "claude-adapter",
         "codex-adapter"
@@ -466,39 +466,55 @@
       "gates": [
         {
           "gate": "D",
-          "passed": false
+          "passed": true,
+          "evidence": "https://github.com/doyled-it/knacksack/issues/15",
+          "approved_by": "root (provisional)",
+          "approved_on": "2026-12-14"
         },
         {
           "gate": "R",
-          "passed": false
+          "passed": true,
+          "evidence": "https://github.com/doyled-it/knacksack/pull/69"
         },
         {
           "gate": "G",
-          "passed": false
+          "passed": true,
+          "evidence": "https://github.com/doyled-it/knacksack/pull/69"
         },
         {
           "gate": "M",
-          "passed": false
+          "passed": true,
+          "evidence": "https://github.com/doyled-it/knacksack/pull/69"
         }
       ],
       "iteration": "Iteration 4",
       "estimate_days": 9,
       "ref": "doyled-it/knacksack#15",
-      "url": "https://github.com/doyled-it/knacksack/issues/15"
+      "url": "https://github.com/doyled-it/knacksack/issues/15",
+      "merge_requests": [
+        {
+          "ref": "doyled-it/knacksack#69",
+          "url": "https://github.com/doyled-it/knacksack/pull/69",
+          "state": "merged"
+        }
+      ]
     },
     {
       "id": "adopt-doctor",
       "title": "Ship adopt and doctor",
       "detail": "ks adopt (dry run, install, verify, then remove native copy) and ks doctor (agent checks, duplicates, fixes)",
       "epic": "agents",
-      "status": "to_do",
+      "status": "in_progress",
       "depends_on": [
         "sync-commands"
       ],
       "gates": [
         {
           "gate": "D",
-          "passed": false
+          "passed": true,
+          "evidence": "https://github.com/doyled-it/knacksack/issues/16",
+          "approved_by": "Michael Doyle",
+          "approved_on": "2026-12-14"
         },
         {
           "gate": "R",
@@ -523,14 +539,17 @@
       "title": "Declare powers and ask once",
       "detail": "fs, net, env, exec declarations, plain summaries, approvals keyed to a checksum in the lock, lock-diff callouts, partial installs with without",
       "epic": "trust",
-      "status": "to_do",
+      "status": "in_progress",
       "depends_on": [
         "sync-commands"
       ],
       "gates": [
         {
           "gate": "D",
-          "passed": false
+          "passed": true,
+          "evidence": "https://github.com/doyled-it/knacksack/issues/17",
+          "approved_by": "Michael Doyle",
+          "approved_on": "2026-12-14"
         },
         {
           "gate": "R",
@@ -890,7 +909,7 @@
       "title": "Publish the docs site",
       "detail": "Getting started, commands, manifest and lock reference, authoring guide, migration from the agents' own commands",
       "epic": "release",
-      "status": "to_do",
+      "status": "done",
       "depends_on": [
         "sync-commands",
         "author-kit"
@@ -898,25 +917,38 @@
       "gates": [
         {
           "gate": "D",
-          "passed": false
+          "passed": true,
+          "evidence": "https://github.com/doyled-it/knacksack/issues/25",
+          "approved_by": "Michael Doyle",
+          "approved_on": "2026-12-14"
         },
         {
           "gate": "R",
-          "passed": false
+          "passed": true,
+          "evidence": "https://github.com/doyled-it/knacksack/pull/71"
         },
         {
           "gate": "S",
-          "passed": false
+          "passed": true,
+          "evidence": "https://github.com/doyled-it/knacksack/pull/71"
         },
         {
           "gate": "M",
-          "passed": false
+          "passed": true,
+          "evidence": "https://github.com/doyled-it/knacksack/pull/71"
         }
       ],
       "iteration": "Iteration 6",
       "estimate_days": 8,
       "ref": "doyled-it/knacksack#25",
-      "url": "https://github.com/doyled-it/knacksack/issues/25"
+      "url": "https://github.com/doyled-it/knacksack/issues/25",
+      "merge_requests": [
+        {
+          "ref": "doyled-it/knacksack#71",
+          "url": "https://github.com/doyled-it/knacksack/pull/71",
+          "state": "merged"
+        }
+      ]
     },
     {
       "id": "dogfood",
@@ -1123,6 +1155,32 @@
           "text": "An independent review of PR 64 found 12 issues, fixed before merge. Root read docs/proof/registry-client.md for both PRs."
         }
       ]
+    },
+    {
+      "date": "2026-12-14",
+      "author": "root",
+      "title": "Sync commands done; doctor, powers and docs start",
+      "text": "PR 69 shipped add, remove, sync, lock, update, outdated, tree, why and list (#15). A no-op sync runs in about the time ks --version takes. Root sent the first transcript back for seven output fixes before passing G. #16 adopt-doctor, #17 powers and #25 docs-site start now, three epics in parallel.",
+      "children": [
+        {
+          "date": "2026-12-14",
+          "author": "root",
+          "title": "Codex project MCP gap",
+          "text": "Real Codex 0.170.0 does not start MCP servers from plugins enabled only in a project. ks warns once at install and suggests ks add -g; it does not enable project plugins at user level."
+        }
+      ]
+    },
+    {
+      "date": "2026-12-14",
+      "author": "root",
+      "title": "Michael approved the doctor, powers and docs designs",
+      "text": "D passed for #16 adopt-doctor, #17 powers and #25 docs-site; all three are building. Each needs R, its quality or screen gate, and M. The docs site will live at knacksack.doyled-it.com once Michael gives the go to deploy."
+    },
+    {
+      "date": "2026-12-15",
+      "author": "root",
+      "title": "Docs site built; deploy waits for Michael",
+      "text": "PR 71 added the mdBook docs site, built in CI as an artifact, with a browser check that fails on sideways scroll. Root failed the first screen gate on tables (hidden columns, clipped text on phones) and passed the fix at phone, tablet and desktop, light and dark. Publishing to knacksack.doyled-it.com waits for Michael's go; the Planned page is updated when #16 and #17 land."
     }
   ],
   "agreed_by": "Michael Doyle",

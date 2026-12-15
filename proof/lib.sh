@@ -53,6 +53,7 @@ Applications
 .m2
 .local/share/uv
 .config/gitlab-watch
+.config/claude-handoff
 .codex/sessions
 .codex/logs_*
 .codex/state_*

@@ -2,6 +2,8 @@
 
 # Registry index format
 
+A registry publishes its packages as an index of signed files. `ks search`, `ks info` and the registry checks in `ks sync` read it. No public registry is live yet. Package authors need only the [declared powers](#declared-powers) section.
+
 This page defines the public registry index, version 1. The publish service writes it and the client reads it. The index is a locator: the client verifies every record against the git commit it names, and a lock entry always wins over the index.
 
 ## Change notes
@@ -126,7 +128,7 @@ min_client=<min_client>
 snapshot_digest=<snapshot_digest>
 ```
 
-`min_client` is signed so that a mirror cannot lower it to push an old client onto a newer index. The parser rejects a `min_client` that contains a line break, because it would not fit on one signed line. The signature is Ed25519 over those bytes, made by an online signing key that `v1/keys.json` lists. The client pins root keys only; neither `meta.json` nor `keys.json` supplies a trusted root. The index format carries `signature` and the parser keeps it as text. The client enforces `min_client` and `cooling_days`, and checks the base64 form of the signature when it verifies it. Signature verification belongs to the client (issue #23), and the key holder and the rotation steps are a service decision (issue #22).
+`min_client` is signed so that a mirror cannot lower it to push an old client onto a newer index. The parser rejects a `min_client` that contains a line break, because it would not fit on one signed line. The signature is Ed25519 over those bytes, made by an online signing key that `v1/keys.json` lists. The client pins root keys only; neither `meta.json` nor `keys.json` supplies a trusted root. The index format carries `signature` and the parser keeps it as text. The client enforces `min_client` and `cooling_days`, and checks the base64 form of the signature when it verifies it. Signature verification belongs to the client, and the key holder and the rotation steps are a decision for the registry service.
 
 ## snapshot.json
 
@@ -142,7 +144,7 @@ snapshot_digest=<snapshot_digest>
 {"v":1,"serial":1,"expires_at":"2027-01-01T00:00:00Z","keys":[{"key_id":"k1","public":"<base64>","not_before":"2026-12-01T00:00:00Z","not_after":"2027-03-01T00:00:00Z"}],"signature":{"key_id":"root1","value":"<base64>"}}
 ```
 
-`keys.json` delegates signing to online keys. A root key held offline signs it. The signed message is `knacksack-keys-v1`, then `serial=<serial>`, `expires_at=<expires_at>`, and one `key=<key_id>,<public>,<not_before>,<not_after>` line per key in UTF-8 byte order of `key_id`, each line ending in a line feed. A `meta.json` signature is valid only when its `key_id` is listed, the signing time falls between `not_before` and `not_after`, and the list verifies against a pinned root key. The client keeps the highest `serial` of `keys.json` it has accepted. Revoking an online key means publishing a new `keys.json` without it. Rotating a root key needs a client release. The parser keeps `public` and `value` as text; verification belongs to the client (issue #23).
+`keys.json` delegates signing to online keys. A root key held offline signs it. The signed message is `knacksack-keys-v1`, then `serial=<serial>`, `expires_at=<expires_at>`, and one `key=<key_id>,<public>,<not_before>,<not_after>` line per key in UTF-8 byte order of `key_id`, each line ending in a line feed. A `meta.json` signature is valid only when its `key_id` is listed, the signing time falls between `not_before` and `not_after`, and the list verifies against a pinned root key. The client keeps the highest `serial` of `keys.json` it has accepted. Revoking an online key means publishing a new `keys.json` without it. Rotating a root key needs a client release. The parser keeps `public` and `value` as text; verification belongs to the client.
 
 A client stores the highest `serial` it has accepted and refuses a lower one, an expired snapshot, or a `generated_at` more than one day ahead of its own clock.
 

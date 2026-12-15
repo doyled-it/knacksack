@@ -2,6 +2,8 @@
 
 <!-- diataxis: reference -->
 
+Every package in `ks.lock` carries a checksum, a fingerprint of its files. `ks` checks it before it installs anything. This page defines the bytes that are hashed so that another tool can reproduce the checksum. You need it only to verify a package yourself or to write a reader.
+
 The registry index records this checksum for each published version. See the [registry index](registry-index.md).
 
 The Git reader uses the bytes and modes recorded in the commit. Changes in
@@ -25,7 +27,7 @@ integers and placing a shorter identical prefix first. Preserve the exact
 path bytes, including case and Unicode representation. Paths that differ
 only in case can appear in the checksum input. The format also accepts
 drive-relative paths such as `C:foo` and `C:`, and case variants of `.git`
-such as `.Git`. The store (issue #11) must reject drive-relative paths and
+such as `.Git`. The package store must reject drive-relative paths and
 case variants of `.git` before extraction.
 
 | Git mode | Kind | Kind byte | Content bytes |

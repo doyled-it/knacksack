@@ -1,0 +1,155 @@
+/* Palettes for the two themes the site offers (light and coal). Colour pairs are
+   checked by scripts/docs_site.py (python3 -I scripts/docs_site.py check). */
+
+:root {
+    --sidebar-target-width: 300px;
+    --sidebar-width: min(var(--sidebar-target-width), 80vw);
+    --sidebar-resize-indicator-width: 8px;
+    --sidebar-resize-indicator-space: 2px;
+    --page-padding: 15px;
+    --content-max-width: 750px;
+    --menu-bar-height: 50px;
+    --mono-font: "Source Code Pro", Consolas, "Ubuntu Mono", Menlo, "DejaVu Sans Mono", monospace, monospace;
+    --code-font-size: 0.875em; /* please adjust the ace font size accordingly in editor.js */
+    --searchbar-margin-block-start: 5px;
+}
+
+.light, html:not(.js) {
+    --bg: #ffffff;
+    --fg: #1b1f24;
+
+    --sidebar-bg: #f6f7f9;
+    --sidebar-fg: #1b1f24;
+    --sidebar-non-existant: #5f6875;
+    --sidebar-active: #0b4f9e;
+    --sidebar-spacer: #e3e6ea;
+
+    --scrollbar: #8F8F8F;
+
+    --icons: #4b5563;
+    --icons-hover: #1b1f24;
+
+    --links: #0b4f9e;
+
+    --inline-code-color: #8a2c0d;
+
+    --theme-popup-bg: #ffffff;
+    --theme-popup-border: #7d8794;
+    --theme-hover: #e8ebf0;
+
+    --quote-bg: #f3f4f6;
+    --quote-border: #c9cfd8;
+
+    --warning-border: #ff8e00;
+
+    --table-border-color: #c9cfd8;
+    --table-header-bg: #e8ebf0;
+    --table-alternate-bg: #f6f7f9;
+
+    --searchbar-border-color: #7d8794;
+    --searchbar-bg: #ffffff;
+    --searchbar-fg: #000;
+    --searchbar-shadow-color: #aaa;
+    --searchresults-header-fg: #4b5563;
+    --searchresults-border-color: #888;
+    --searchresults-li-bg: #e4f2fe;
+    --search-mark-bg: #ffe08a;
+
+    --color-scheme: light;
+
+    /* Same as `--icons` */
+    --copy-button-filter: invert(45.49%);
+    /* Same as `--sidebar-active` */
+    --copy-button-filter-hover: invert(14%) sepia(93%) saturate(4250%) hue-rotate(243deg) brightness(99%) contrast(130%);
+
+    --footnote-highlight: #7e7eff;
+
+    --overlay-bg: rgba(200, 200, 205, 0.4);
+
+    --blockquote-note-color: #0b4f9e;
+    --blockquote-tip-color: #1a6b2a;
+    --blockquote-important-color: #6b3fb8;
+    --blockquote-warning-color: #7a4b00;
+    --blockquote-caution-color: #a3202a;
+
+    --sidebar-header-border-color: #0b4f9e;
+    --fg-muted: #4b5563;
+    --code-bg: #f3f4f6;
+    --code-fg: #1b1f24;
+    --code-comment: #5b6472;
+    --code-keyword: #8b1a8b;
+    --code-string: #0f6b2f;
+    --code-number: #8f4500;
+    --focus: #0b4f9e;
+    --border: #7d8794;
+}
+
+.coal {
+    --bg: #14171c;
+    --fg: #e6e9ee;
+
+    --sidebar-bg: #1a1e25;
+    --sidebar-fg: #e6e9ee;
+    --sidebar-non-existant: #a9b2bf;
+    --sidebar-active: #8fc1ff;
+    --sidebar-spacer: #2a303a;
+
+    --scrollbar: var(--sidebar-fg);
+
+    --icons: #a9b2bf;
+    --icons-hover: #ffffff;
+
+    --links: #7db7ff;
+
+    --inline-code-color: #ffc89a;
+
+    --theme-popup-bg: #1a1e25;
+    --theme-popup-border: #6b7787;
+    --theme-hover: #262c35;
+
+    --quote-bg: #1f242c;
+    --quote-border: #343b46;
+
+    --warning-border: #ff8e00;
+
+    --table-border-color: #343b46;
+    --table-header-bg: #262c35;
+    --table-alternate-bg: #191d23;
+
+    --searchbar-border-color: #6b7787;
+    --searchbar-bg: #1f242c;
+    --searchbar-fg: #e6e9ee;
+    --searchbar-shadow-color: #aaa;
+    --searchresults-header-fg: #a9b2bf;
+    --searchresults-border-color: #98a3ad;
+    --searchresults-li-bg: #2b2b2f;
+    --search-mark-bg: #5c4a00;
+
+    --color-scheme: dark;
+
+    /* Same as `--icons` */
+    --copy-button-filter: invert(26%) sepia(8%) saturate(575%) hue-rotate(169deg) brightness(87%) contrast(82%);
+    /* Same as `--sidebar-active` */
+    --copy-button-filter-hover: invert(36%) sepia(70%) saturate(503%) hue-rotate(167deg) brightness(98%) contrast(89%);
+
+    --footnote-highlight: #4079ae;
+
+    --overlay-bg: rgba(33, 40, 48, 0.4);
+
+    --blockquote-note-color: #8fc1ff;
+    --blockquote-tip-color: #8fd9a0;
+    --blockquote-important-color: #c8a8ff;
+    --blockquote-warning-color: #f0c060;
+    --blockquote-caution-color: #ff9ea4;
+
+    --sidebar-header-border-color: #8fc1ff;
+    --fg-muted: #a9b2bf;
+    --code-bg: #1f242c;
+    --code-fg: #e6e9ee;
+    --code-comment: #9aa5b4;
+    --code-keyword: #e0a3ff;
+    --code-string: #8fd9a0;
+    --code-number: #ffb86b;
+    --focus: #8fc1ff;
+    --border: #6b7787;
+}
