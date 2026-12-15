@@ -23,6 +23,13 @@ pub struct Approval {
 }
 
 impl Approval {
+    pub(crate) fn excluded_by(&self, exclusion: &str) -> bool {
+        match self.kind {
+            ApprovalKind::Hook => exclusion == "hooks",
+            ApprovalKind::Mcp => exclusion.strip_prefix("mcp:") == Some(self.id.as_str()),
+        }
+    }
+
     pub(crate) fn for_part<'a>(
         part: &ExecPart,
         manifest: &'a Manifest,

@@ -229,6 +229,38 @@ esac
 
 #[cfg(unix)]
 #[test]
+fn sync_reports_a_duplicate_mcp_loader_key_with_package_diagnostic() {
+    use predicates::prelude::PredicateBooleanExt;
+
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    scripted_agents(root);
+    fs::create_dir_all(root.join(".git")).unwrap();
+    fs::create_dir_all(root.join("plugin")).unwrap();
+    fs::write(
+        root.join("ks.toml"),
+        "[dependencies]\ndemo={path='plugin'}\n",
+    )
+    .unwrap();
+    fs::write(root.join("plugin/.mcp.json"), br#"{"demo":{},"demo":{}}"#).unwrap();
+    command(root).arg("lock").assert().success();
+    let before = fs::read(root.join("ks.lock")).unwrap();
+    command(root)
+        .args(["sync", "--agent", "claude"])
+        .assert()
+        .failure()
+        .stderr(
+            contains("error: cannot read executable parts for package \"demo\"")
+                .and(contains("cause:"))
+                .and(contains(".mcp.json"))
+                .and(contains("duplicate"))
+                .and(contains("help:")),
+        );
+    assert_eq!(fs::read(root.join("ks.lock")).unwrap(), before);
+}
+
+#[cfg(unix)]
+#[test]
 fn executable_package_requires_approval_and_trust_records_it_in_locked_order() {
     use predicates::prelude::PredicateBooleanExt;
     let temp = tempfile::tempdir().unwrap();
@@ -1054,7 +1086,7 @@ fn adds_requiring_trust_preserve_existing_files_and_update_previews_show_approva
         .assert()
         .success()
         .stdout(contains(
-            "plugin's hook: session_start (hooks/hooks.json): the definition changed since you approved 1.1.0",
+            "plugin's hook: session_start (hooks/hooks.json) (the definition changed since you approved 1.1.0)",
         ))
         .stdout(contains("Hooks and MCP servers that need your confirmation"))
         .stdout(contains("plugin 1.2.0, for Claude Code:"))

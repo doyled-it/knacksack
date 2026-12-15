@@ -102,6 +102,8 @@ pub struct ExecPart {
     pub kind: PartKind,
     pub id: String,
     pub digest: [u8; 32],
+    /// Fingerprint of this definition and the loader remainders, before framing shared code.
+    pub definition_digest: [u8; 32],
     pub definition_path: String,
 }
 
@@ -314,11 +316,13 @@ pub fn executable_parts(
             frame(&mut hasher, field);
         }
         hasher.update(&remainders);
+        let definition_digest = hasher.clone().finalize().into();
         frame(&mut hasher, &code_digest);
         parts.push(ExecPart {
             kind,
             id,
             digest: hasher.finalize().into(),
+            definition_digest,
             definition_path,
         });
     }

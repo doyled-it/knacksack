@@ -339,7 +339,7 @@ fn disk_discovery_agrees_with_entry_discovery_on_part_ids() {
         ("support/hooks.json", r#"{"hooks":{"SessionStart":[{"hooks":[{"command":"test"}]}]}}"#),
         ("Hooks/Hooks.json", r#"{"hooks":{"MCPTool2Use":[{"hooks":[{"type":"prompt"},{"command":"test"}]}]}}"#),
         (".mcp.json", r#"{"remote":{"command":"serve"}}"#),
-        (".codex-mcp.json", r#"{"mcpServers":{"local":{"command":"serve"}}}"#),
+        (".codex-mcp.json", r#"{"mcpServers":{"local":{"command":"serve"},"remote":{"command":"serve-codex"}}}"#),
         ("servers.json", r#"{"named":{"command":"test"}}"#),
     ].into_iter().map(|(path, json)| {
         write(dir.path(), path, json);
@@ -347,6 +347,18 @@ fn disk_discovery_agrees_with_entry_discovery_on_part_ids() {
     }).collect();
     let disk = View::new(dir.path()).parse().unwrap();
     let listing = executable::executable_parts(&entries, &EntryFiles::new(&entries)).unwrap();
+    assert_eq!(
+        disk.mcp.iter().filter(|part| part.id == "remote").count(),
+        1
+    );
+    assert_eq!(
+        listing
+            .parts
+            .iter()
+            .filter(|part| part.kind == PartKind::Mcp && part.id == "remote")
+            .count(),
+        1
+    );
     assert_eq!(
         disk.hooks
             .into_iter()

@@ -761,7 +761,7 @@ fn path_checksums_refresh_offline_and_drop_stale_approval() {
     assert!(pkg.agent_trust.is_empty());
 }
 
-fn approval_upgrade(edit: &str, expected: &[&str]) {
+fn approval_upgrade(edit: &str, without: &[&str], expected: &[&str]) {
     use crate::executable::{EntryFiles, executable_parts};
 
     let source = "https://example.org/team/demo";
@@ -805,11 +805,21 @@ fn approval_upgrade(edit: &str, expected: &[&str]) {
         "skill" => ("skills/demo/SKILL.md", b"updated"),
         "hook" => ("hooks/hooks.json", changed_hook),
         "code" => ("helper.py", b"updated"),
+        "mcp" => (".mcp.json", br#"{"server":{"command":"changed"}}"#),
+        "powers" => (
+            "ks.toml",
+            b"[hooks.\"hooks/hooks.json:session_start:0:0\"]\nenv = ['HOME']\n",
+        ),
         _ => unreachable!(),
     };
     repo.commit_files(&[(path, bytes, false)]);
     repo.tag("v1.1.0", false);
     repo.publish();
+    let mut manifest = manifest;
+    let manifest::Dependency::Table(spec) = manifest.dependencies.get_mut("demo").unwrap() else {
+        panic!("expected dependency options");
+    };
+    spec.without = without.iter().map(|entry| (*entry).to_owned()).collect();
     let updated = project
         .run(&manifest, Some(&old), Mode::Upgrade(UpgradeSpec::All))
         .unwrap()
@@ -833,17 +843,72 @@ fn approval_upgrade(edit: &str, expected: &[&str]) {
 
 #[test]
 fn approval_carry_over_survives_a_skill_edit_and_locked_recheck() {
-    approval_upgrade("skill", &["hooks/hooks.json:session_start:0:0", "server"]);
+    approval_upgrade(
+        "skill",
+        &[],
+        &["hooks/hooks.json:session_start:0:0", "server"],
+    );
 }
 
 #[test]
 fn approval_carry_over_keeps_only_the_part_with_the_same_definition() {
-    approval_upgrade("hook", &["server"]);
+    approval_upgrade("hook", &[], &["server"]);
 }
 
 #[test]
 fn approval_carry_over_drops_every_part_when_shared_code_changes() {
-    approval_upgrade("code", &[]);
+    approval_upgrade("code", &[], &[]);
+}
+
+#[test]
+fn approval_carry_over_drops_hooks_excluded_by_without_on_a_skill_only_update() {
+    approval_upgrade("skill", &["hooks"], &["server"]);
+}
+
+#[test]
+fn approval_carry_over_drops_only_the_named_mcp_exclusion() {
+    approval_upgrade(
+        "skill",
+        &["mcp:server"],
+        &["hooks/hooks.json:session_start:0:0"],
+    );
+}
+
+#[test]
+fn approval_carry_over_drops_only_the_edited_mcp_server() {
+    approval_upgrade("mcp", &[], &["hooks/hooks.json:session_start:0:0"]);
+}
+
+#[test]
+fn approval_carry_over_drops_only_the_part_whose_powers_changed() {
+    approval_upgrade("powers", &[], &["server"]);
+}
+
+#[test]
+fn approval_carry_over_requires_the_same_source_even_for_identical_trees() {
+    use crate::executable::{EntryFiles, executable_parts};
+    let project = Project::new(&[]);
+    let file = br#"{"demo":{"command":"serve"}}"#;
+    for dir in ["original", "replacement"] {
+        let dir = project.dir().join(dir);
+        fs::create_dir(&dir).unwrap();
+        fs::write(dir.join(".mcp.json"), file).unwrap();
+    }
+    let before = manifest::parse("[dependencies]\ndemo = {path = 'original'}").unwrap();
+    let after = manifest::parse("[dependencies]\ndemo = {path = 'replacement'}").unwrap();
+    let mut old = project.run(&before, None, Mode::PreferLocked).unwrap().lock;
+    let entries = entries_from_dir(&project.dir().join("original")).unwrap();
+    let parts = executable_parts(&entries, &EntryFiles::new(&entries)).unwrap();
+    old.packages[0].approvals = vec![Approval::for_part(&parts.parts[0], &Default::default()).0];
+
+    let new = project
+        .run(&after, Some(&old), Mode::PreferLocked)
+        .unwrap()
+        .lock;
+    assert_eq!(old.packages[0].name, new.packages[0].name);
+    assert_eq!(old.packages[0].checksum, new.packages[0].checksum);
+    assert_ne!(old.packages[0].source, new.packages[0].source);
+    assert!(new.packages[0].approvals.is_empty());
 }
 
 #[test]

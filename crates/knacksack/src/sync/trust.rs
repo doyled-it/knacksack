@@ -58,6 +58,8 @@ pub enum History {
     Changed {
         approved: String,
         reason: ChangeReason,
+        /// Whether the declared powers changed, including when the content also changed.
+        powers_changed: bool,
     },
     /// The previous lock approved this exact part.
     Unchanged { approved: String },
@@ -73,19 +75,34 @@ pub enum ChangeReason {
     DefinitionChanged,
     /// The package's shared code changed.
     CodeChanged,
+    /// The definition and shared code both changed.
+    CodeAndDefinitionChanged,
+    /// The same tree was approved with a different digest format.
+    OlderDigestFormat,
     /// The publisher changed this part's declared powers.
     PowersChanged,
 }
 
 impl ChangeReason {
-    pub(super) fn description(self, approved: &str) -> String {
+    pub(super) fn description(self, approved: &str, powers_changed: bool) -> String {
         let change = match self {
             Self::Changed => "changed",
             Self::DefinitionChanged => "the definition changed",
             Self::CodeChanged => "the code it runs changed",
+            Self::CodeAndDefinitionChanged => "the code it runs and its definition changed",
+            Self::OlderDigestFormat => "approved under an older digest format",
             Self::PowersChanged => POWERS_CHANGED,
         };
-        format!("{change} since you approved {}", review_field(approved))
+        let change = if powers_changed && self != Self::PowersChanged {
+            format!("{change}, and {POWERS_CHANGED}")
+        } else {
+            change.into()
+        };
+        if self == Self::OlderDigestFormat {
+            change
+        } else {
+            format!("{change} since you approved {}", review_field(approved))
+        }
     }
 }
 
@@ -186,10 +203,15 @@ impl Needed {
             return "content changed since you confirmed it".into();
         }
         match (&self.case, &self.history) {
-            (Case::New, History::Changed { approved, reason }) => reason.description(approved),
-            (Case::New, History::Unchanged { approved }) => {
-                format!("unchanged since {}", review_field(approved))
-            }
+            (
+                Case::New,
+                History::Changed {
+                    approved,
+                    reason,
+                    powers_changed,
+                },
+            ) => reason.description(approved, *powers_changed),
+            (Case::New, History::Unchanged { .. }) => Case::Local.description().into(),
             (case, _) => case.description().into(),
         }
     }
@@ -777,11 +799,12 @@ mod tests {
     }
 
     #[test]
-    fn the_reason_says_changed_unchanged_or_new_from_the_old_lock() {
+    fn the_reason_explains_an_unchanged_approval_that_still_needs_confirmation() {
         let mut changed = hook(Case::New);
         changed.set_history(History::Changed {
             approved: "1.0.0".into(),
             reason: ChangeReason::Changed,
+            powers_changed: false,
         });
         let mut unchanged = mcp(Case::New);
         unchanged.set_history(History::Unchanged {
@@ -789,7 +812,7 @@ mod tests {
         });
         let lines = review_lines(&[changed, unchanged, hook(Case::Codex)], false);
         assert!(lines.contains(&"    changed since you approved 1.0.0".into()));
-        assert!(lines.contains(&"    unchanged since 1.0.0".into()));
+        assert!(lines.contains(&format!("    {}", Case::Local.description())));
         assert!(
             lines
                 .contains(&"    this hook has not been confirmed for Codex on this machine".into())

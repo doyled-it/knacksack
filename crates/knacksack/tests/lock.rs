@@ -183,7 +183,7 @@ fn locked_preserves_an_approval_carried_across_a_path_skill_edit() {
 }
 
 #[test]
-fn lock_reports_invalid_executable_loaders_as_package_errors() {
+fn lock_reports_invalid_loaders_when_it_rechecks_existing_approvals() {
     for (path, contents, cause) in [
         (".mcp.json", r#"{"server":{},"server":{}}"#, "duplicate"),
         (
@@ -199,6 +199,21 @@ fn lock_reports_invalid_executable_loaders_as_package_errors() {
     ] {
         let project = Project::new();
         project.write("ks.toml", LOCAL);
+        project.write(
+            "pkg/hooks/hooks.json",
+            r#"{"hooks":{"SessionStart":[{"hooks":[{"command":"setup"}]}]}}"#,
+        );
+        project.command().assert().success();
+        let mut original = Lock::parse(&project.lock_text()).unwrap();
+        let package = &mut original.packages[0];
+        package.approvals.push(knacksack::lock::Approval {
+            kind: knacksack::lock::ApprovalKind::Hook,
+            id: "hooks/hooks.json:session_start:0:0".into(),
+            digest: package.checksum.clone(),
+            powers: package.checksum.clone(),
+        });
+        let original = original.write().unwrap();
+        project.write("ks.lock", &original);
         project.write(&format!("pkg/{path}"), contents);
         project.command().assert().failure().stderr(
             contains("local")
@@ -206,8 +221,25 @@ fn lock_reports_invalid_executable_loaders_as_package_errors() {
                 .and(contains(cause))
                 .and(contains("help:")),
         );
-        assert!(!project.root.join("ks.lock").exists());
+        assert_eq!(project.lock_text(), original);
     }
+}
+
+#[test]
+fn lock_skips_approval_discovery_for_a_skill_without_existing_approvals() {
+    let project = Project::new();
+    project.write("ks.toml", LOCAL);
+    project.write("pkg/skills/demo/SKILL.md", "skill content");
+    project.write(
+        "pkg/.claude-plugin/plugin.json",
+        r#"{"name":"local","description":"one","description":"two"}"#,
+    );
+    project.command().assert().success();
+    assert!(
+        Lock::parse(&project.lock_text()).unwrap().packages[0]
+            .approvals
+            .is_empty()
+    );
 }
 
 #[test]

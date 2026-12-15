@@ -780,7 +780,7 @@ fn approval_prompt_for_a_hook_definition_edit_leaves_mcp_unchanged() {
 
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open(dir.path().join("cache")).unwrap();
-    let make = |command: &str, helper: &[u8]| {
+    let make = |command: &str, helper: &[u8], powers: &str| {
         let entries = [
             Entry {
                 path: "hooks/hooks.json".into(), kind: EntryKind::File,
@@ -791,6 +791,11 @@ fn approval_prompt_for_a_hook_definition_edit_leaves_mcp_unchanged() {
                 path: "helper.py".into(),
                 kind: EntryKind::File,
                 bytes: helper.into(),
+            },
+            Entry {
+                path: "ks.toml".into(),
+                kind: EntryKind::File,
+                bytes: powers.as_bytes().into(),
             },
         ];
         let mut package = package("demo", SourceId::path("demo").unwrap());
@@ -812,7 +817,7 @@ fn approval_prompt_for_a_hook_definition_edit_leaves_mcp_unchanged() {
                 .collect();
         package
     };
-    let original = make("original", b"original");
+    let original = make("original", b"original", "");
     let mut local = LocalTrust::open(dir.path()).unwrap();
     for approval in &original.approvals {
         local
@@ -844,19 +849,45 @@ fn approval_prompt_for_a_hook_definition_edit_leaves_mcp_unchanged() {
         trust::describe_history(&mut needed, &previous, &lock, &mut trees);
         needed
     };
-    let changed = make("changed", b"original");
+    let changed = make("changed", b"original", "");
     let needed = review(changed.clone());
     assert_eq!(needed.len(), 1);
     assert!(needed[0].description().contains("hook: session_start"));
     assert!(needed[0].description().contains("the definition changed"));
 
-    let needed = review(make("original", b"changed"));
+    let needed = review(make("original", b"changed", ""));
     assert_eq!(needed.len(), 2);
     assert!(
         needed
             .iter()
             .all(|part| part.description().contains("the code it runs changed"))
     );
+
+    let powers = "[hooks.\"hooks/hooks.json:session_start:0:0\"]\nenv = ['HOME']\n";
+    let needed = review(make("changed", b"changed", powers));
+    let hook = needed
+        .iter()
+        .find(|part| part.description().contains("hook: session_start"))
+        .unwrap();
+    assert!(
+        hook.description()
+            .contains("the code it runs and its definition changed")
+    );
+    assert!(hook.description().contains("the declared powers changed"));
+    let json = serde_json::to_value(hook).unwrap();
+    assert_eq!(
+        json["history"]["changed"]["reason"],
+        "code_and_definition_changed"
+    );
+    assert_eq!(json["history"]["changed"]["powers_changed"], true);
+
+    let needed = review(make("original", b"changed", powers));
+    let hook = needed
+        .iter()
+        .find(|part| part.description().contains("hook: session_start"))
+        .unwrap();
+    assert!(hook.description().contains("the code it runs changed"));
+    assert!(hook.description().contains("the declared powers changed"));
 
     fs::remove_dir_all(store.tree_path(&original.checksum)).unwrap();
     let needed = review(changed);

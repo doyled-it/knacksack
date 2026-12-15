@@ -90,7 +90,12 @@ pub(super) fn build(
         if let Some(path) = path_source(source) {
             let entries = read_path_entries(input.manifest_dir, path, name)?;
             let checksum = hash_path_entries(name, &entries, Limits::default())?;
-            let approvals = carry_approvals(name, &entries, existing.get(source).copied())?;
+            let approvals = carry_approvals(
+                name,
+                &entries,
+                existing.get(source).copied(),
+                without.get(source),
+            )?;
             materialized.insert(source, (None, None, checksum, approvals));
         } else {
             let (request, via) = fetch_request(chosen, name, previous(source))?;
@@ -166,7 +171,12 @@ pub(super) fn build(
         let entries = store
             .verified_entries(&fetched.checksum)
             .map_err(|error| named_fetch_error(&request.name, error.into()))?;
-        let approvals = carry_approvals(&request.name, &entries, existing.get(source).copied())?;
+        let approvals = carry_approvals(
+            &request.name,
+            &entries,
+            existing.get(source).copied(),
+            without.get(source),
+        )?;
         materialized.insert(source, (Some(commit), via, fetched.checksum, approvals));
     }
 
@@ -231,21 +241,33 @@ fn carry_approvals(
     name: &str,
     entries: &[Entry],
     old: Option<&LockedPackage>,
+    without: Option<&BTreeSet<String>>,
 ) -> Result<Vec<Approval>, LockError> {
-    let executable = executable_parts(entries, &EntryFiles::new(entries))
-        .map_err(|error| executable_error(name, error))?;
-    let Some(old) = old.filter(|old| !old.approvals.is_empty()) else {
+    let Some(old) = old else {
         return Ok(Vec::new());
     };
+    let mut eligible = old
+        .approvals
+        .iter()
+        .filter(|approval| {
+            !without
+                .into_iter()
+                .flatten()
+                .any(|exclusion| approval.excluded_by(exclusion))
+        })
+        .peekable();
+    if eligible.peek().is_none() {
+        return Ok(Vec::new());
+    }
+    let executable = executable_parts(entries, &EntryFiles::new(entries))
+        .map_err(|error| executable_error(name, error))?;
     let manifest = approval_manifest(entries).map_err(|error| executable_error(name, error))?;
     let computed: BTreeSet<_> = executable
         .parts
         .iter()
         .map(|part| Approval::for_part(part, &manifest).0)
         .collect();
-    Ok(old
-        .approvals
-        .iter()
+    Ok(eligible
         .filter(|approval| computed.contains(*approval))
         .cloned()
         .collect())

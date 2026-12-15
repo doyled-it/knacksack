@@ -62,11 +62,31 @@ pub(super) fn approvals(
     let mut lines = Vec::new();
     for package in &new.packages {
         let previous = previous_package(old, package);
-        for approval in &package.approvals {
-            let history = history(previous, package, approval, trees);
-            let state = match &history {
+        let skipped = |approval: &Approval| {
+            package
+                .without
+                .iter()
+                .any(|exclusion| approval.excluded_by(exclusion))
+        };
+        for approval in package
+            .approvals
+            .iter()
+            .filter(|approval| !skipped(approval))
+        {
+            let state = match history(previous, package, approval, trees) {
                 History::New => "is new".to_owned(),
-                History::Changed { approved, reason } => reason.description(approved),
+                History::Changed {
+                    approved,
+                    reason,
+                    powers_changed,
+                } => {
+                    let description = reason.description(&approved, powers_changed);
+                    if reason == ChangeReason::Changed && !powers_changed {
+                        description
+                    } else {
+                        format!("({description})")
+                    }
+                }
                 History::Unchanged { approved } => {
                     let tree_changed = previous.is_some_and(|old| old.checksum != package.checksum);
                     if !tree_changed {
@@ -75,17 +95,13 @@ pub(super) fn approvals(
                     format!("is unchanged since {approved}")
                 }
             };
-            let separator = match history {
-                History::Changed { reason, .. } if reason != ChangeReason::Changed => ": ",
-                _ => " ",
-            };
-            lines.push(format!(
-                "{}'s {}{separator}{state}",
-                package.name,
-                label(approval)
-            ));
+            lines.push(format!("{}'s {} {state}", package.name, label(approval)));
         }
-        for approval in previous.into_iter().flat_map(|old| &old.approvals) {
+        for approval in previous
+            .into_iter()
+            .flat_map(|old| &old.approvals)
+            .filter(|approval| !skipped(approval))
+        {
             if !package
                 .approvals
                 .iter()
@@ -116,22 +132,34 @@ pub(super) fn history(
         return History::New;
     };
     let approved = revision(previous);
-    if earlier.digest != approval.digest {
-        let before = trees.code_digest(&previous.checksum, earlier);
-        let after = trees.code_digest(&current.checksum, approval);
-        let reason = match (before, after) {
-            (Some(before), Some(after)) if before != after => ChangeReason::CodeChanged,
-            (Some(_), Some(_)) => ChangeReason::DefinitionChanged,
-            _ => ChangeReason::Changed,
-        };
-        History::Changed { approved, reason }
-    } else if earlier.powers != approval.powers {
-        History::Changed {
-            approved,
-            reason: ChangeReason::PowersChanged,
+    let powers_changed = earlier.powers != approval.powers;
+    let reason = if earlier.digest != approval.digest {
+        if previous.checksum == current.checksum {
+            ChangeReason::OlderDigestFormat
+        } else {
+            let before = trees.part_digests(&previous.checksum, earlier);
+            let after = trees.part_digests(&current.checksum, approval);
+            match (before, after) {
+                (Some(before), Some(after)) if before.code != after.code => {
+                    if before.definition != after.definition {
+                        ChangeReason::CodeAndDefinitionChanged
+                    } else {
+                        ChangeReason::CodeChanged
+                    }
+                }
+                (Some(_), Some(_)) => ChangeReason::DefinitionChanged,
+                _ => ChangeReason::Changed,
+            }
         }
+    } else if powers_changed {
+        ChangeReason::PowersChanged
     } else {
-        History::Unchanged { approved }
+        return History::Unchanged { approved };
+    };
+    History::Changed {
+        approved,
+        reason,
+        powers_changed,
     }
 }
 
@@ -156,6 +184,11 @@ struct TreeDigests {
     parts: Vec<ExecPart>,
 }
 
+struct PartDigests {
+    code: [u8; 32],
+    definition: [u8; 32],
+}
+
 impl<'a> Trees<'a> {
     pub(super) fn new(store: &'a Store, preview: &'a Store) -> Self {
         Self {
@@ -165,7 +198,7 @@ impl<'a> Trees<'a> {
         }
     }
 
-    fn code_digest(&mut self, checksum: &Checksum, approval: &Approval) -> Option<[u8; 32]> {
+    fn part_digests(&mut self, checksum: &Checksum, approval: &Approval) -> Option<PartDigests> {
         let digests = self
             .cached
             .entry(checksum.clone())
@@ -186,12 +219,15 @@ impl<'a> Trees<'a> {
         digests
             .parts
             .iter()
-            .any(|part| {
+            .find(|part| {
                 approval.kind == part.kind.into()
                     && approval.id == part.id
                     && approval.digest == Checksum::from_digest(part.digest)
             })
-            .then_some(digests.code)
+            .map(|part| PartDigests {
+                code: digests.code,
+                definition: part.definition_digest,
+            })
     }
 }
 
@@ -289,6 +325,18 @@ mod tests {
     }
 
     #[test]
+    fn skipped_hooks_make_no_diff_lines_even_if_their_approval_is_stale() {
+        let hook = approval(ApprovalKind::Hook, HOOK, "old");
+        let old = Lock::new(vec![package("demo", "1.0.0", "old", vec![hook.clone()])]);
+        for approvals in [vec![hook], Vec::new()] {
+            let mut updated = package("demo", "1.1.0", "new", approvals);
+            updated.without.push("hooks".into());
+            let new = Lock::new(vec![updated]);
+            assert!(approval_lines(&old, &new, false).is_empty());
+        }
+    }
+
+    #[test]
     fn parts_the_old_lock_lacked_are_new_and_parts_the_new_lock_drops_are_removed() {
         let old = Lock::new(vec![package(
             "hooky",
@@ -336,6 +384,26 @@ mod tests {
     }
 
     #[test]
+    fn same_tree_with_a_different_digest_reports_an_older_format() {
+        let old = Lock::new(vec![package(
+            "demo",
+            "1.0.0",
+            "same",
+            vec![approval(ApprovalKind::Mcp, "server", "old")],
+        )]);
+        let new = Lock::new(vec![package(
+            "demo",
+            "1.1.0",
+            "same",
+            vec![approval(ApprovalKind::Mcp, "server", "new")],
+        )]);
+        assert_eq!(
+            approval_lines(&old, &new, false),
+            ["demo's MCP server: server (approved under an older digest format)"]
+        );
+    }
+
+    #[test]
     fn history_tells_new_changed_and_unchanged_apart() {
         let old = Lock::new(vec![package(
             "hooky",
@@ -355,10 +423,16 @@ mod tests {
             }
         );
         assert_eq!(
-            history(Some(current), current, &hook("new"), &mut trees),
+            history(
+                Some(current),
+                &package("hooky", "1.1.0", "b", vec![]),
+                &hook("new"),
+                &mut trees
+            ),
             History::Changed {
                 approved: "1.0.0".into(),
-                reason: ChangeReason::Changed
+                reason: ChangeReason::Changed,
+                powers_changed: false,
             }
         );
         let mut more_powers = hook("old");
@@ -367,7 +441,8 @@ mod tests {
             history(Some(current), current, &more_powers, &mut trees),
             History::Changed {
                 approved: "1.0.0".into(),
-                reason: ChangeReason::PowersChanged
+                reason: ChangeReason::PowersChanged,
+                powers_changed: true,
             }
         );
         assert_eq!(
