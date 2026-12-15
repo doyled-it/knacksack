@@ -49,6 +49,8 @@ pub struct Request<'a> {
     pub dry_run: bool,
     /// Rebuild managed installs without taking the stamp fast path.
     pub repair: bool,
+    /// Refuse to fetch missing trees in repair mode.
+    pub repair_offline: bool,
     /// Accept all required executable parts without a terminal prompt.
     pub trust: bool,
     /// Confirmation interface for interactive runs.
@@ -257,7 +259,9 @@ impl Engine<'_> {
             installed,
             checked: RefCell::new(BTreeSet::new()),
         };
-        let lock = if valid {
+        let lock = if request.repair {
+            existing.clone().ok_or_else(no_lock)?
+        } else if valid {
             base.cloned().expect("valid existing lock")
         } else {
             if request.locked && existing.is_none() {
@@ -341,6 +345,25 @@ impl Engine<'_> {
             .iter()
             .filter(|p| !store.contains(&p.checksum) && !work_store.contains(&p.checksum))
             .collect();
+        if request.repair && request.repair_offline && !missing.is_empty() {
+            let global = if self.session.scope.root().is_none() {
+                " -g"
+            } else {
+                ""
+            };
+            return Err(Diagnostic::new(
+                "cannot repair offline because package trees are missing from the store",
+                ExitCode::Failure,
+            )
+            .cause(
+                missing
+                    .iter()
+                    .map(|package| package.name.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", "),
+            )
+            .help(format!("run `ks doctor{global} --fix` to allow downloads")));
+        }
         let has_marketplace = missing.iter().any(|p| {
             matches!(manifest.dependencies.get(&p.name), Some(manifest::Dependency::Table(spec)) if spec.marketplace.is_some())
         });
@@ -435,6 +458,25 @@ impl Engine<'_> {
                     continue;
                 }
             };
+            if request.repair {
+                let managed: BTreeSet<_> = owned
+                    .iter()
+                    .flat_map(|owner| &owner.packages)
+                    .map(|package| package.name.as_str())
+                    .collect();
+                let locked: BTreeSet<_> = wanted
+                    .packages
+                    .iter()
+                    .map(|package| package.name.as_str())
+                    .collect();
+                if managed.is_empty() || managed != locked {
+                    report.failed.push(Diagnostic::new(
+                        format!("cannot repair {} because its managed packages differ from the lock", agent.display_name()),
+                        ExitCode::Failure,
+                    ).help(retry(&self.session.scope)));
+                    continue;
+                }
+            }
             let selection_required = request.agents.contains(&agent);
             let has_executable = self.env.has_executable(agent.as_str());
             let cleanup_without_cli = !has_executable
@@ -480,7 +522,12 @@ impl Engine<'_> {
                 }
             }
             match adapter.plan(&self.session.scope, &wanted, &owned, &detection) {
-                Ok(plan) => {
+                Ok(mut plan) => {
+                    if request.repair {
+                        plan.warnings.retain(|warning| {
+                            !matches!(warning, AdapterWarning::UntestedAgentVersion { .. })
+                        });
+                    }
                     let repairing = plan.is_empty()
                         && !request.dry_run
                         && adapter
@@ -659,7 +706,7 @@ impl Engine<'_> {
                         }
                     };
                     report.hook_trust_updated |= granted;
-                    if changed || granted {
+                    if !request.repair && (changed || granted) {
                         self.verify(adapter, &mut report);
                     }
                 }

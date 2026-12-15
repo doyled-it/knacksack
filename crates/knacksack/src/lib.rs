@@ -45,6 +45,7 @@ pub mod registry {
         )
     }
 }
+mod doctor;
 pub mod registry_client;
 pub mod resolve;
 pub mod scope;

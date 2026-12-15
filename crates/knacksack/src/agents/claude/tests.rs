@@ -558,6 +558,7 @@ fn repair_rebuilds_a_missing_generated_plugin() {
     desired.repair = true;
     for generation in [2, 3] {
         f.sync(&scope, &desired).unwrap();
+        assert!(f.marketplace(&scope, 1).is_dir());
         assert!(
             f.marketplace(&scope, generation)
                 .join("plugins/demo")

@@ -788,6 +788,7 @@ fn repair_reinstalls_once_and_restores_the_generated_plugin() {
     for generation in [2, 3] {
         let before = runner.calls().len();
         let applied = repair(&desired);
+        assert!(super::marketplace(&env, &scope, 1).is_dir());
         assert!(applied.outcomes[0].result.is_ok());
         let calls = runner.calls();
         assert_eq!(
@@ -830,6 +831,35 @@ fn repair_reinstalls_once_and_restores_the_generated_plugin() {
                 .is_empty()
         );
     }
+}
+
+#[test]
+fn repair_preserves_owned_disabled_plugins() {
+    let (_temp, env, runner, _) = fixture();
+    let scope = ScopeId::global();
+    let mut desired = Desired::new(vec![package(&env.home, "sample")]).unwrap();
+    CodexAdapter
+        .apply(&env, &scope, &desired, &plan(&env, &scope, &desired))
+        .unwrap();
+    let file = env.codex_dir().join("config.toml");
+    let mut settings: toml_edit::DocumentMut = fs::read_to_string(&file).unwrap().parse().unwrap();
+    settings["plugins"]["sample@ks-global"]["enabled"] = toml_edit::value(false);
+    fs::write(&file, settings.to_string()).unwrap();
+    desired.repair = true;
+    let before = runner.calls().len();
+    CodexAdapter
+        .apply(&env, &scope, &desired, &plan(&env, &scope, &desired))
+        .unwrap();
+    let settings: toml_edit::DocumentMut = fs::read_to_string(file).unwrap().parse().unwrap();
+    assert_eq!(
+        settings["plugins"]["sample@ks-global"]["enabled"].as_bool(),
+        Some(false)
+    );
+    assert!(
+        !runner.calls()[before..]
+            .iter()
+            .any(|call| call.args.starts_with(&["plugin".into(), "add".into()]))
+    );
 }
 
 #[test]
