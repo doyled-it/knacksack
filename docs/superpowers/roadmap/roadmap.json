@@ -366,7 +366,7 @@
       "title": "Install into Claude Code",
       "detail": "Generated marketplace per scope, extraKnownMarketplaces and enabledPlugins, ownership markers, verification",
       "epic": "agents",
-      "status": "in_progress",
+      "status": "done",
       "depends_on": [
         "agent-proof",
         "resolver"
@@ -381,11 +381,13 @@
         },
         {
           "gate": "R",
-          "passed": false
+          "passed": true,
+          "evidence": "https://github.com/doyled-it/knacksack/pull/66"
         },
         {
           "gate": "M",
-          "passed": false
+          "passed": true,
+          "evidence": "https://github.com/doyled-it/knacksack/pull/66"
         }
       ],
       "iteration": "Iteration 3",
@@ -397,6 +399,11 @@
           "ref": "doyled-it/knacksack#60",
           "url": "https://github.com/doyled-it/knacksack/pull/60",
           "state": "merged"
+        },
+        {
+          "ref": "doyled-it/knacksack#66",
+          "url": "https://github.com/doyled-it/knacksack/pull/66",
+          "state": "merged"
         }
       ]
     },
@@ -405,7 +412,7 @@
       "title": "Install into Codex",
       "detail": "Generated marketplace per scope, Codex plugins (never loose skills), project scope per the proof",
       "epic": "agents",
-      "status": "in_progress",
+      "status": "done",
       "depends_on": [
         "agent-proof",
         "resolver"
@@ -420,11 +427,13 @@
         },
         {
           "gate": "R",
-          "passed": false
+          "passed": true,
+          "evidence": "https://github.com/doyled-it/knacksack/pull/67"
         },
         {
           "gate": "M",
-          "passed": false
+          "passed": true,
+          "evidence": "https://github.com/doyled-it/knacksack/pull/67"
         }
       ],
       "iteration": "Iteration 3",
@@ -436,6 +445,11 @@
           "ref": "doyled-it/knacksack#60",
           "url": "https://github.com/doyled-it/knacksack/pull/60",
           "state": "merged"
+        },
+        {
+          "ref": "doyled-it/knacksack#67",
+          "url": "https://github.com/doyled-it/knacksack/pull/67",
+          "state": "merged"
         }
       ]
     },
@@ -444,7 +458,7 @@
       "title": "Ship add, remove, sync and update",
       "detail": "add, remove, sync, lock, update, outdated, tree, why, list with --global; no-op under 100 ms against knacksack's own state",
       "epic": "agents",
-      "status": "to_do",
+      "status": "in_progress",
       "depends_on": [
         "claude-adapter",
         "codex-adapter"
@@ -1089,6 +1103,26 @@
       "title": "Registry client done; installers in review fixes",
       "text": "PR 61 and PR 62 finished the registry client (#23); root read the recorded output (docs/proof/registry-client.md) and ticked G after three output fixes. PR 60 merged the shared installer interface; the Claude (#13) and Codex (#14) installers are in their review-fix round. Michael decided the registry index will carry declared powers so ks info shows them before install; the registry lead is designing it. Orca restarted and cut the leads mail; root restarted both leads and now answers worker permission prompts itself.",
       "author": "root"
+    },
+    {
+      "date": "2026-12-14",
+      "author": "root",
+      "title": "Both installers done; registry shows declared powers",
+      "text": "PR 66 (Claude Code, #13) and PR 67 (Codex, #14) merged after two independent reviews each, so #15 sync-commands can start. PR 64 put each hook's and MCP server's declared powers in the registry index and ks info; PR 65 holds publishes that ship undeclared hook or MCP files. A new root coordinator took over in the knacksack repo.",
+      "children": [
+        {
+          "date": "2026-12-14",
+          "author": "root",
+          "title": "Real home check for #14",
+          "text": "Every agent run in the Codex adapter uses a cleared environment with a scratch HOME. The one observed change to the real ~/.claude.json most likely came from a live Claude Code session; not proven."
+        },
+        {
+          "date": "2026-12-14",
+          "author": "root",
+          "title": "Registry powers reviewed",
+          "text": "An independent review of PR 64 found 12 issues, fixed before merge. Root read docs/proof/registry-client.md for both PRs."
+        }
+      ]
     }
   ],
   "agreed_by": "Michael Doyle",
