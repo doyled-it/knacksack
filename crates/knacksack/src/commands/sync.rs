@@ -228,8 +228,10 @@ fn execute(
             .help("check temporary directory permissions and retry")
         })?;
     let registry = ProcessRegistry::installation(preview.as_ref().map(|dir| dir.path()));
+    let invocation = operation.invocation(globals.global);
     let recheck = RegistryCheck {
         provider: &registry,
+        command: &invocation,
         skip: skip_registry_check,
     };
     let mut report = Engine {

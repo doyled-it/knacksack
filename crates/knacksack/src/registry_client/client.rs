@@ -434,7 +434,7 @@ impl<T: Transport> RegistryClient<T> {
             ClientError::Unreachable(format!("could not fetch registry file {path}: {error}"))
         })?;
         if let Response::Body { status, bytes, .. } = &response {
-            if *status == 408 || (500..600).contains(status) {
+            if matches!(*status, 408 | 429) || (500..600).contains(status) {
                 return Err(ClientError::Unreachable(format!(
                     "registry file {path} returned HTTP {status}"
                 )));

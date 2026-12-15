@@ -60,7 +60,7 @@ impl Recheck for () {
 }
 
 use super::{
-    lockgen::{recheck_registry, registry_check_error},
+    lockgen::{recheck_registry_for, registry_check_error},
     registry::RegistryProvider,
 };
 use std::collections::BTreeSet;
@@ -73,6 +73,8 @@ pub struct RegistryCheck<'a> {
     pub provider: &'a dyn RegistryProvider,
     /// Opt out of network checks for the selected packages.
     pub skip: bool,
+    /// The command to retry if the registry is unreachable.
+    pub command: &'a str,
 }
 
 impl Recheck for RegistryCheck<'_> {
@@ -99,7 +101,9 @@ impl Recheck for RegistryCheck<'_> {
                 .collect();
             return Ok(vec![warning]);
         }
-        self.provider.refresh().map_err(registry_check_error)?;
+        self.provider
+            .refresh()
+            .map_err(|error| registry_check_error(error, self.command))?;
         let mut warnings = Vec::new();
         for target in registered {
             let checksum = target.checksum.clone().ok_or_else(|| {
@@ -109,7 +113,7 @@ impl Recheck for RegistryCheck<'_> {
                 )
                 .help("run `ks lock` to resolve the dependency again")
             })?;
-            warnings.extend(recheck_registry(
+            warnings.extend(recheck_registry_for(
                 self.provider,
                 &LockedPackage {
                     name: target.name.clone(),
@@ -124,6 +128,7 @@ impl Recheck for RegistryCheck<'_> {
                     approvals: Vec::new(),
                     agent_trust: Default::default(),
                 },
+                self.command,
             )?);
         }
         Ok(warnings)
@@ -144,6 +149,55 @@ pub(crate) fn merge_warnings(
             previous.causes.dedup();
         } else if !output.contains(&warning) {
             output.push(warning);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::resolve::registry::RegistryProviderError;
+
+    struct Offline;
+
+    impl RegistryProvider for Offline {
+        fn refresh(&self) -> Result<(), RegistryProviderError> {
+            Err(RegistryProviderError::Unreachable("fixture".into()))
+        }
+
+        fn package(
+            &self,
+            _: &crate::registry::PackageKey,
+        ) -> Result<Option<crate::registry::PackageFile>, RegistryProviderError> {
+            panic!("refresh failed")
+        }
+    }
+
+    #[test]
+    fn offline_help_names_the_invocation() {
+        let target = Target {
+            name: "alpha".into(),
+            source: "git+https://github.com/team/alpha".parse().unwrap(),
+            via: Some("registry:team/alpha".into()),
+            version: None,
+            commit: None,
+            checksum: None,
+        };
+        for command in ["ks update alpha", "ks sync", "ks remove beta"] {
+            let check = RegistryCheck {
+                provider: &Offline,
+                skip: false,
+                command,
+            };
+            let diagnostic = check
+                .check(Phase::BeforeApply, std::slice::from_ref(&target))
+                .unwrap_err();
+            assert_eq!(
+                diagnostic.help,
+                [format!(
+                    "reconnect, or run `{command} --skip-registry-check` to install from the lock without the check"
+                )]
+            );
         }
     }
 }

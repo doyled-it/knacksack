@@ -71,6 +71,11 @@ pub(super) fn run(globals: &Globals, skip_registry_check: bool) -> ExitCode {
     let registry = ProcessRegistry::installation(None);
     let recheck = RegistryCheck {
         provider: &registry,
+        command: if globals.global {
+            "ks lock -g"
+        } else {
+            "ks lock"
+        },
         skip: skip_registry_check,
     };
     let resolved = resolve_in_scope(

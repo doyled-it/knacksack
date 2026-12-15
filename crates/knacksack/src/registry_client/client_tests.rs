@@ -768,3 +768,18 @@ fn installer_refreshes_the_signed_index_conditionally_with_a_ten_second_deadline
             .is_none()
     );
 }
+
+#[test]
+fn rate_limits_are_unreachable_but_forbidden_responses_remain_invalid() {
+    let tmp = tempfile::tempdir().unwrap();
+    let memory = Memory::default();
+    let client = create(&memory, &tmp.path().join("state"), 1);
+    memory.0.borrow_mut().failure = Some(429);
+    assert!(
+        matches!(RegistryProvider::refresh(&client), Err(RegistryProviderError::Unreachable(message)) if message.contains("429"))
+    );
+    memory.0.borrow_mut().failure = Some(403);
+    assert!(
+        matches!(client.refresh(), Err(crate::registry_client::ClientError::Invalid(message)) if message.contains("403"))
+    );
+}

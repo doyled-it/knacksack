@@ -121,7 +121,7 @@ pub(super) fn add_paths(globals: &Globals) -> Result<ScopePaths, Diagnostic> {
             return Err(crate::sync::edit::package_folder());
         }
     }
-    match crate::scope::existing_add_paths(&cwd, &env) {
+    match paths_for(Scope::Project, &cwd, &env) {
         Ok(paths) => return Ok(paths),
         Err(ScopeError::NoProject) => {}
         Err(ScopeError::BrokenManifest { path, .. }) => {

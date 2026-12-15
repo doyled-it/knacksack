@@ -122,10 +122,15 @@ impl Engine<'_> {
         load: impl FnOnce() -> Result<(String, Option<String>), Diagnostic>,
         make_catalog: impl FnOnce(&Manifest, &Path, Option<&Lock>) -> CompositeCatalog,
     ) -> Result<Report, Diagnostic> {
-        let _guard = if request.dry_run {
-            None
+        let guard = if request.dry_run {
+            Ok(None)
         } else {
-            Some(self.session.acquire()?)
+            self.session.acquire().map(Some)
+        };
+        let guard = if matches!(request.operation, Operation::Sync) {
+            guard
+        } else {
+            Ok(guard?)
         };
         let (original_manifest, lock_bytes) = load()?;
         let existing = lock_bytes.as_deref().map(Lock::parse).transpose()?;
@@ -195,6 +200,9 @@ impl Engine<'_> {
             }
         }
 
+        // A pure audit can succeed with read-only state. All other paths
+        // retain the command guard before fetching or changing the scope.
+        let _guard = guard?;
         let mut notes = edit
             .as_mut()
             .map_or_else(Vec::new, |edit| std::mem::take(&mut edit.notes));
@@ -244,7 +252,7 @@ impl Engine<'_> {
                             && lockgen::paths_match(lock, self.session.manifest_dir())
                                 .unwrap_or(false)
                     })));
-        let installed = self.current_registry_packages(existing.as_ref(), &agents, &store);
+        let installed = self.current_registry_packages(existing.as_ref(), &agents);
         let resolution_check = ResolutionCheck {
             inner: recheck,
             installed,
@@ -337,12 +345,23 @@ impl Engine<'_> {
         let has_marketplace = missing.iter().any(|p| {
             matches!(manifest.dependencies.get(&p.name), Some(manifest::Dependency::Table(spec)) if spec.marketplace.is_some())
         });
-        if !missing.is_empty() {
-            let targets = missing
-                .iter()
-                .map(|package| Target::from(*package))
-                .collect::<Vec<_>>();
-            merge_warnings(&mut warnings, recheck.check(Phase::LockedFetch, &targets)?);
+        let missing_checks: Vec<_> = missing
+            .iter()
+            .filter(|package| {
+                let target = Target::from(**package);
+                !resolution_check.installed.iter().any(|installed| {
+                    same_tree(installed, &target)
+                        && installed.agents == package.agents
+                        && installed.without == package.without
+                })
+            })
+            .map(|package| Target::from(*package))
+            .collect();
+        if !missing_checks.is_empty() {
+            merge_warnings(
+                &mut warnings,
+                recheck.check(Phase::LockedFetch, &missing_checks)?,
+            );
         }
         let fetch_result = {
             if catalog.is_none() && has_marketplace {
@@ -364,8 +383,10 @@ impl Engine<'_> {
             return Err(error);
         }
 
-        let mut materialising: BTreeSet<String> =
-            missing.iter().map(|package| package.name.clone()).collect();
+        let mut materialising: BTreeSet<String> = missing_checks
+            .into_iter()
+            .map(|target| target.name)
+            .collect();
         let mut checked = resolution_check.checked.into_inner();
         checked.extend(materialising.iter().cloned());
         for package in &lock.packages {
@@ -566,7 +587,12 @@ impl Engine<'_> {
                     prompter.confirm(&report.needed)
                 });
                 if !matches!(answer, Answer::Accepted) {
-                    report.blocked = Some(trust::blocked(answer));
+                    report.blocked = Some(trust::blocked(
+                        answer,
+                        &request
+                            .operation
+                            .invocation(self.session.scope.root().is_none()),
+                    ));
                     return Ok(report);
                 }
             }
@@ -660,7 +686,6 @@ impl Engine<'_> {
         &self,
         lock: Option<&Lock>,
         agents: &[&dyn Adapter],
-        store: &Store,
     ) -> Vec<LockedPackage> {
         let Some(lock) = lock else {
             return Vec::new();
@@ -689,7 +714,6 @@ impl Engine<'_> {
                     .via
                     .as_deref()
                     .is_some_and(|via| via.starts_with("registry:"))
-                    || !store.contains(&package.checksum)
                 {
                     return false;
                 }

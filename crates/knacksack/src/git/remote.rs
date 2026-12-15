@@ -93,7 +93,8 @@ pub(super) fn ls_remote_command(url: &str, local: bool) -> String {
     format!("git ls-remote {argument}")
 }
 
-fn retry_argument(url: &str) -> String {
+/// Render a remote without credentials, query parameters or a fragment.
+pub(crate) fn retry_argument(url: &str) -> String {
     let url = url.split(['?', '#']).next().unwrap_or_default();
     if let Some((scheme, rest)) = url.split_once("://")
         && let Some((authority, path)) = rest.split_once('/')

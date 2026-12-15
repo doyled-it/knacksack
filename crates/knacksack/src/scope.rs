@@ -112,26 +112,18 @@ pub fn global_dir(env: &ScopeEnv) -> Result<PathBuf, ScopeError> {
 
 /// Find the nearest project at or below the first repository or home boundary.
 pub fn find_project_root(start: &Path, home: Option<&Path>) -> Result<PathBuf, ScopeError> {
-    find_project_root_with(start, home, false)
-}
-
-fn find_project_root_with(
-    start: &Path,
-    home: Option<&Path>,
-    search_without_boundary: bool,
-) -> Result<PathBuf, ScopeError> {
     let start = canonical_path(start);
     let home = home.map(canonical_path);
     let boundary = project_boundary(&start, home.as_deref(), |dir| {
         dir.join(".git").symlink_metadata().is_ok()
     })
-    .or_else(|| (!search_without_boundary).then_some(start.as_path()));
+    .unwrap_or(start.as_path());
     for dir in start.ancestors() {
         let manifest = dir.join(MANIFEST);
         if manifest.is_file() && (has_dependencies(&manifest)? || dir.join(LOCK).is_file()) {
             return Ok(dir.to_owned());
         }
-        if Some(dir) == boundary {
+        if dir == boundary {
             break;
         }
     }
@@ -197,12 +189,6 @@ pub fn paths_for(scope: Scope, cwd: &Path, env: &ScopeEnv) -> Result<ScopePaths,
         Scope::Project => find_project_root(cwd, env.home.as_deref())?,
         Scope::Global => global_dir(env)?,
     };
-    Ok(scope_files(&dir))
-}
-
-/// Find an existing project for add before creating a new manifest.
-pub(crate) fn existing_add_paths(cwd: &Path, env: &ScopeEnv) -> Result<ScopePaths, ScopeError> {
-    let dir = find_project_root_with(cwd, env.home.as_deref(), true)?;
     Ok(scope_files(&dir))
 }
 

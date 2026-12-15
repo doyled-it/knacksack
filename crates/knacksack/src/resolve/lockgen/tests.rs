@@ -2035,11 +2035,13 @@ fn targeted_update_recovers_from_malware_without_waiving_a_record_mismatch() {
         )
     };
     let update = |name: &str| Mode::Upgrade(UpgradeSpec::Names(vec![name.to_owned()]));
-    let resolved = resolve(file.clone(), &existing, update("alpha")).unwrap();
-    assert_eq!(
-        package(&resolved.lock, "alpha").version.as_ref(),
-        Some(&fixed)
-    );
+    for mode in [update("alpha"), Mode::Upgrade(UpgradeSpec::All)] {
+        let resolved = resolve(file.clone(), &existing, mode).unwrap();
+        assert_eq!(
+            package(&resolved.lock, "alpha").version.as_ref(),
+            Some(&fixed)
+        );
+    }
     assert!(matches!(
         resolve(file.clone(), &existing, update("other")),
         Err(LockError::Solve(SolveError::LockedMalware { .. }))

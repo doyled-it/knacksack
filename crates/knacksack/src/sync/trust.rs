@@ -460,13 +460,14 @@ impl Evidence {
     }
 }
 
-pub(super) fn blocked(case: Answer) -> Diagnostic {
+pub(super) fn blocked(case: Answer, command: &str) -> Diagnostic {
     match case {
         Answer::Declined => Diagnostic::new("installation declined", ExitCode::Failure)
             .help("leave a part out with `without = [...]` in ks.toml"),
         Answer::Unavailable => {
-            Diagnostic::new("executable parts need confirmation", ExitCode::Failure)
-                .help("run `ks sync` in a terminal, or pass `--trust`")
+            Diagnostic::new("executable parts need confirmation", ExitCode::Failure).help(format!(
+                "run `{command}` in a terminal, or run `{command} --trust`"
+            ))
         }
         Answer::Accepted => unreachable!("accepted prompts do not block"),
     }

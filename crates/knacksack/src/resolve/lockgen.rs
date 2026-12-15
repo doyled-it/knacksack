@@ -527,12 +527,20 @@ pub fn recheck_registry(
     provider: &dyn RegistryProvider,
     previous: &LockedPackage,
 ) -> Result<Vec<Diagnostic>, Diagnostic> {
+    recheck_registry_for(provider, previous, "ks sync")
+}
+
+pub(super) fn recheck_registry_for(
+    provider: &dyn RegistryProvider,
+    previous: &LockedPackage,
+    command: &str,
+) -> Result<Vec<Diagnostic>, Diagnostic> {
     let Some(key) = locked_registry_key(previous)? else {
         return Ok(Vec::new());
     };
     let file = provider
         .package(&key)
-        .map_err(registry_check_error)?
+        .map_err(|error| registry_check_error(error, command))?
         .ok_or_else(|| {
             Diagnostic::new(
                 format!("registry package {key} was not found in the verified index"),
@@ -604,14 +612,14 @@ pub(crate) fn locked_registry_key(
     Ok(None)
 }
 
-pub(super) fn registry_check_error(error: RegistryProviderError) -> Diagnostic {
+pub(super) fn registry_check_error(error: RegistryProviderError, command: &str) -> Diagnostic {
     let RegistryProviderError::Unreachable(message) = error else {
         return error.into();
     };
     Diagnostic::new("could not reach the registry", ExitCode::Failure)
         .cause("could not check the registry for yanks")
         .cause(message)
-        .help("reconnect, or run `ks sync --skip-registry-check` to install from the lock without the check")
+        .help(format!("reconnect, or run `{command} --skip-registry-check` to install from the lock without the check"))
 }
 
 fn verify_locked_record(

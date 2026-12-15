@@ -33,6 +33,88 @@ pub enum Operation<'a> {
     Update(UpgradeSpec),
 }
 
+impl Operation<'_> {
+    /// Render the command and dependency arguments for retry help.
+    pub(crate) fn invocation(&self, global: bool) -> String {
+        let mut args = match self {
+            Self::Sync => vec!["sync".to_owned()],
+            Self::Add(add) => {
+                let mut args = vec!["add".to_owned()];
+                args.extend(add.specs.iter().map(|(name, req)| match req {
+                    Some(req) => format!("{name}@{req}"),
+                    None => name.clone(),
+                }));
+                let spec = add.overrides;
+                for (flag, value) in [
+                    ("--git", &spec.git),
+                    ("--subdir", &spec.subdir),
+                    ("--marketplace", &spec.marketplace),
+                    ("--registry", &spec.registry),
+                    ("--path", &spec.path),
+                    ("--rev", &spec.rev),
+                    ("--branch", &spec.branch),
+                    ("--tag", &spec.tag),
+                ] {
+                    if let Some(value) = value {
+                        let argument = if matches!(flag, "--git" | "--marketplace") {
+                            crate::git::remote::retry_argument(value)
+                        } else {
+                            value.clone()
+                        };
+                        args.extend([flag.to_owned(), argument]);
+                    }
+                }
+                for value in &spec.without {
+                    args.extend(["--without".to_owned(), value.clone()]);
+                }
+                if !spec.agents.is_empty() {
+                    args.extend([
+                        "--agent".to_owned(),
+                        spec.agents
+                            .iter()
+                            .map(|agent| agent.as_str())
+                            .collect::<Vec<_>>()
+                            .join(","),
+                    ]);
+                }
+                args
+            }
+            Self::Remove(names) => std::iter::once("remove".to_owned())
+                .chain(names.iter().cloned())
+                .collect(),
+            Self::Update(UpgradeSpec::Names(names)) => std::iter::once("update".to_owned())
+                .chain(names.iter().cloned())
+                .collect(),
+            Self::Update(UpgradeSpec::All) => vec!["update".to_owned()],
+        };
+        if global {
+            args.push("-g".into());
+        }
+        format!(
+            "ks {}",
+            args.iter()
+                .map(|arg| quote_argument(arg))
+                .collect::<Vec<_>>()
+                .join(" ")
+        )
+    }
+}
+
+fn quote_argument(arg: &str) -> String {
+    if !arg.is_empty()
+        && arg
+            .bytes()
+            .all(|ch| ch.is_ascii_alphanumeric() || b"-_./:@,+=%^".contains(&ch))
+    {
+        return arg.to_owned();
+    }
+    if cfg!(windows) {
+        format!(r#""{}""#, arg.replace('"', r#"\""#))
+    } else {
+        format!("'{}'", arg.replace(char::from(39), "'\\''"))
+    }
+}
+
 /// Parse the name and optional semver requirement for a dependency argument.
 pub fn parse_spec(spec: &str) -> Result<(String, Option<VersionReq>), String> {
     let (name, req) = spec
@@ -108,11 +190,15 @@ pub(super) fn add(
             spec.branch.clone_from(&overrides.branch);
             spec.tag.clone_from(&overrides.tag);
         }
-        if !overrides.without.is_empty() {
-            spec.without.clone_from(&overrides.without);
+        for component in &overrides.without {
+            if !spec.without.contains(component) {
+                spec.without.push(component.clone());
+            }
         }
-        if !overrides.agents.is_empty() {
-            spec.agents.clone_from(&overrides.agents);
+        for agent in &overrides.agents {
+            if !spec.agents.contains(agent) {
+                spec.agents.push(*agent);
+            }
         }
         if req.is_some() {
             spec.version.clone_from(req);
@@ -293,5 +379,37 @@ mod tests {
                 ("foo".to_owned(), Some(req.parse().unwrap()))
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod option_tests {
+    use super::*;
+
+    #[test]
+    fn add_unions_component_and_agent_options() {
+        let specs = [("demo".into(), None)];
+        let overrides = DependencySpec {
+            without: vec!["skills/b".into(), "skills/b".into()],
+            agents: vec![manifest::Agent::Codex],
+            ..Default::default()
+        };
+        let input = "[dependencies]\ndemo={git='https://example.test/demo', without=['skills/a'], agents=['claude']}\n";
+        let edited = add(
+            input,
+            &Add {
+                specs: &specs,
+                overrides: &overrides,
+            },
+            std::path::Path::new("."),
+        )
+        .unwrap();
+        let manifest = manifest::parse(&edited.document.to_string()).unwrap();
+        let spec = spec_of(&manifest, "demo");
+        assert_eq!(spec.without, ["skills/a", "skills/b"]);
+        assert_eq!(
+            spec.agents,
+            [manifest::Agent::Claude, manifest::Agent::Codex]
+        );
     }
 }

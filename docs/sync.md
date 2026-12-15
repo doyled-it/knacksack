@@ -43,15 +43,18 @@ only in a marketplace, use `ks add <name> --marketplace <marketplace>`.
 | `--trust` | Accept the executable parts listed for confirmation. |
 
 Source and pin options require one spec. Adding an existing name updates
-its entry and preserves options you omit. For an unpinned tagged package,
+its entry and preserves options you omit. Repeated `--without` and `--agent`
+options add to the existing exclusions and agent targets. For an unpinned tagged package,
 add records a caret requirement such as `^2.1.0` when the existing requirement
 is missing or `*` and you omit the requirement. Pinned Git entries keep their
 pin, and explicit requirements are preserved. A new untagged package uses `*`
 when you omit the requirement.
 
 If there is no manifest, add creates one at the selected scope and reports
-the path. A project manifest can be created in the current directory
-except the home directory itself and locations inside the global config directory. A package folder with
+the path. Project discovery stops at the nearest Git or home boundary
+and checks only the current directory if neither boundary is present.
+A project manifest can be created in the current directory except the
+home directory itself and locations inside the global config directory. A package folder with
 `[package]` and no `[dependencies]` is an authoring folder. Run add from
 the project that uses the package.
 
@@ -121,7 +124,7 @@ new generator version.
 Regular sync, add, remove, and update hold an exclusive command lock for
 the selected scope. Lock uses that guard when the agent state directory
 is usable. The wait for another command to release the guard is up to
-10 seconds.
+10 seconds. A verified no-op sync can audit a scope with read-only state.
 
 An agent is present when its executable is on PATH, its config directory
 exists, or the selected scope has an ownership marker for it. A slow sync
@@ -130,11 +133,13 @@ agent is unavailable, the command fails.
 
 ## Fetches and apply failures
 
-Fetch failures abort sync before any manifest, lock, or installation change.
-When fetching missing trees from the lock, sync lists each failed package in
-one diagnostic. During adapter apply,
-packages can succeed independently. After a partially failed apply, rerun
-`ks sync` to reconcile the saved lock.
+A fetch failure during `sync`, `add`, `update`, or `lock` leaves the
+manifest, lock, and installations unchanged. A fetch failure for a surviving
+package in a pruned lock saves the removal and leaves installations
+unchanged. When fetching missing trees from a lock, knacksack lists the
+failed packages in one diagnostic. During adapter apply, packages can
+succeed independently. After a partially failed apply, rerun `ks sync`
+to reconcile the saved lock.
 
 A dry run may use the network. It clones into a private scratch directory
 and leaves the real package cache, manifest, lock, and agent installations
@@ -151,10 +156,11 @@ and a 10-second deadline per request. Packages already current on every
 targeted agent and no-op syncs make no install-time registry requests.
 
 - A plain yank emits a warning and permits installation of the locked version.
-- A malware flag blocks installation. Run `ks update <name>` when a clean,
-  compatible release is available.
+- A malware flag blocks installation. When a clean, compatible release is
+  available, `ks update <name>` replaces the flagged locked version.
+  `ks update` without a name considers all packages for replacement.
 - A verified record whose source, commit, or checksum differs from the lock
-  blocks installation.
+  blocks installation and update.
 - An unavailable registry blocks installation by default. Reconnect, or use
   `ks sync --skip-registry-check` to install from the lock.
 

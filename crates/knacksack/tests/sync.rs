@@ -276,9 +276,12 @@ fn executable_package_requires_approval_and_trust_records_it_in_locked_order() {
     let result = command(root)
         .args(["sync", "--agent", "claude", "--json"])
         .assert()
-        .code(1)
-        .stderr(contains("or pass `--trust`"));
+        .code(1);
     let output: serde_json::Value = serde_json::from_slice(&result.get_output().stdout).unwrap();
+    assert_eq!(
+        output["error"]["help"],
+        serde_json::json!(["run `ks sync` in a terminal, or run `ks sync --trust`"])
+    );
     assert_eq!(output["needed"].as_array().unwrap().len(), 3);
     assert_eq!(output["needed"][0]["case"], "new");
     assert_eq!(fs::read(root.join("ks.lock")).unwrap(), before);
@@ -1031,7 +1034,18 @@ fn adds_requiring_trust_preserve_existing_files_and_update_previews_show_approva
         .stdout(contains("need confirmation"));
     assert_eq!(fs::read(root.join("ks.lock")).unwrap(), lock);
     assert_eq!(fs::read(root.join("home/calls")).unwrap(), calls);
-    project.command().arg("update").assert().code(1);
+    let blocked = project
+        .command()
+        .args(["update", "plugin", "--json"])
+        .assert()
+        .code(1);
+    let output: serde_json::Value = serde_json::from_slice(&blocked.get_output().stdout).unwrap();
+    assert_eq!(
+        output["error"]["help"],
+        serde_json::json!([
+            "run `ks update plugin` in a terminal, or run `ks update plugin --trust`"
+        ])
+    );
     assert_eq!(fs::read(root.join("ks.lock")).unwrap(), lock);
     project
         .command()
@@ -1058,6 +1072,7 @@ fn adds_requiring_trust_preserve_existing_files_and_update_previews_show_approva
 fn add_uses_an_existing_ancestor_before_creating_a_manifest() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
+    fs::create_dir(root.join(".git")).unwrap();
     fs::create_dir_all(root.join("nested/child")).unwrap();
     fs::create_dir(root.join("pkg")).unwrap();
     fs::write(root.join("ks.toml"), "[dependencies]\n").unwrap();
@@ -1468,4 +1483,125 @@ fn registry_opt_out_reports_unchecked_packages_and_rejects_cached_tampering() {
         .collect::<Vec<_>>();
     assert_eq!(warnings.len(), 1);
     assert_eq!(warnings[0]["cause"], serde_json::json!(["alpha", "beta"]));
+}
+
+#[test]
+fn add_without_project_boundary_ignores_outer_manifests() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let cwd = root.join("a/b/c");
+    let original = "# outer\n[dependencies]\n";
+    fs::create_dir_all(cwd.join("skill")).unwrap();
+    fs::write(cwd.join("skill/SKILL.md"), "fixture").unwrap();
+    fs::create_dir(root.join("skill")).unwrap();
+    fs::write(root.join("skill/SKILL.md"), "outer").unwrap();
+    fs::write(root.join("ks.toml"), original).unwrap();
+    command(root)
+        .current_dir(&cwd)
+        .args(["add", "demo", "--path", "skill"])
+        .assert()
+        .success();
+    assert_eq!(fs::read_to_string(root.join("ks.toml")).unwrap(), original);
+    assert!(
+        fs::read_to_string(cwd.join("ks.toml"))
+            .unwrap()
+            .contains("demo")
+    );
+}
+
+#[test]
+fn audit_succeeds_when_the_scope_lock_cannot_be_opened() {
+    use knacksack::agents::ScopeId;
+
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    fs::write(root.join("ks.toml"), "[dependencies]\n").unwrap();
+    command(root).arg("sync").assert().success();
+    let scope = ScopeId::project(root).unwrap();
+    let guard = root
+        .join("state/commands")
+        .join(scope.key())
+        .join("scope.lock");
+    #[cfg(unix)]
+    let permissions = {
+        use std::os::unix::fs::PermissionsExt;
+        let directory = guard.parent().unwrap();
+        let saved = (
+            fs::metadata(directory).unwrap().permissions(),
+            fs::metadata(&guard).unwrap().permissions(),
+        );
+        fs::set_permissions(&guard, fs::Permissions::from_mode(0o444)).unwrap();
+        fs::set_permissions(directory, fs::Permissions::from_mode(0o555)).unwrap();
+        if fs::OpenOptions::new().write(true).open(&guard).is_ok() {
+            fs::set_permissions(directory, saved.0).unwrap();
+            fs::set_permissions(&guard, saved.1).unwrap();
+            None
+        } else {
+            Some(saved)
+        }
+    };
+    #[cfg(not(unix))]
+    let permissions: Option<(fs::Permissions, fs::Permissions)> = None;
+    if permissions.is_none() {
+        // An unopenable lock path also exercises this case as root.
+        fs::remove_file(&guard).unwrap();
+        fs::create_dir(&guard).unwrap();
+    }
+    let fast = command(root).arg("sync").assert();
+    fs::write(root.join("ks.toml"), "# changed\n[dependencies]\n").unwrap();
+    let slow = command(root).arg("sync").assert();
+    if let Some((directory, file)) = permissions {
+        fs::set_permissions(guard.parent().unwrap(), directory).unwrap();
+        fs::set_permissions(&guard, file).unwrap();
+    }
+    fast.success().stderr(contains("Audited"));
+    slow.code(1);
+}
+
+#[cfg(unix)]
+#[test]
+fn noninteractive_add_help_retains_the_invoked_source() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    scripted_agents(root);
+    fs::remove_file(root.join("bin/codex")).unwrap();
+    fs::remove_dir_all(root.join("home/.codex")).unwrap();
+    fs::create_dir_all(root.join("hooky/hooks")).unwrap();
+    fs::write(
+        root.join("hooky/hooks/hooks.json"),
+        br#"{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"echo fixture"}]}]}}"#,
+    )
+    .unwrap();
+    let result = command(root)
+        .args(["add", "hooky", "--path", "hooky", "--json"])
+        .assert()
+        .code(1);
+    let output: serde_json::Value = serde_json::from_slice(&result.get_output().stdout).unwrap();
+    assert_eq!(
+        output["error"]["help"],
+        serde_json::json!([
+            "run `ks add hooky --path hooky` in a terminal, or run `ks add hooky --path hooky --trust`"
+        ])
+    );
+}
+
+#[test]
+fn registry_opt_out_flag_is_accepted_by_every_mutating_command() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    fs::create_dir(root.join("skill")).unwrap();
+    fs::write(root.join("skill/SKILL.md"), "fixture").unwrap();
+    fs::write(root.join("ks.toml"), "[dependencies]\n").unwrap();
+    for args in [
+        &["lock"][..],
+        &["add", "demo", "--path", "skill"][..],
+        &["update", "demo"][..],
+        &["remove", "demo"][..],
+    ] {
+        command(root)
+            .args(args)
+            .arg("--skip-registry-check")
+            .assert()
+            .success();
+    }
 }
