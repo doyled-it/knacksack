@@ -94,6 +94,8 @@ pub struct ExecPart {
 pub struct ExecutableParts {
     pub parts: Vec<ExecPart>,
     pub shared: Vec<Entry>,
+    /// Original, non-symlink loader files in path order.
+    pub loaders: Vec<Entry>,
     pub code_digest: [u8; 32],
 }
 
@@ -241,6 +243,12 @@ pub fn executable_parts(
     let mut loaders = LoaderView::new(entries, files);
     let definitions = discover(&mut loaders)?;
     let (shared, code_digest) = shared_code(entries, &loaders, &definitions, false)?;
+    let mut loader_entries: Vec<_> = entries
+        .iter()
+        .filter(|entry| loaders.loaded.contains_key(&entry.path))
+        .cloned()
+        .collect();
+    loader_entries.sort_unstable_by(|a, b| a.path.cmp(&b.path));
     let (hooks, mcp) = definitions;
     let mut remainders = Vec::new();
     for (path, (_, remainder)) in loaders.loaded {
@@ -310,6 +318,7 @@ pub fn executable_parts(
     Ok(ExecutableParts {
         parts,
         shared,
+        loaders: loader_entries,
         code_digest,
     })
 }

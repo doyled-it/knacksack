@@ -500,21 +500,30 @@ fn check_executables(
     entries: &[Entry],
     manifest: &Manifest,
 ) -> Result<ExecutableChecks, ServiceError> {
-    let ExecutableParts { parts, shared, .. } = FinalSelector::select(entries, manifest)?;
-    let shared: Vec<_> = scan_files(&shared).collect();
-    let definitions: BTreeMap<_, _> = scan_files(entries).map(|file| (file.path, file)).collect();
+    let ExecutableParts {
+        parts,
+        shared,
+        loaders,
+        ..
+    } = FinalSelector::select(entries, manifest)?;
+    // A loader can also be in shared code. Scan each path once per powers table.
+    let files: Vec<_> = scan_files(&shared)
+        .chain(scan_files(&loaders))
+        .map(|file| (file.path, file))
+        .collect::<BTreeMap<_, _>>()
+        .into_values()
+        .collect();
     let empty = Powers::default();
     let mut flags = BTreeSet::new();
     if parts.is_empty() {
-        flags.extend(scan(&shared, &empty));
+        flags.extend(scan(&files, &empty));
     }
 
     let mut executables = Vec::new();
     let mut undeclared_hooks = Vec::new();
     let mut undeclared_mcp = Vec::new();
     let mut undeclared_digests = Vec::new();
-    let mut scanned_shared = BTreeSet::new();
-    let mut scanned_definitions = BTreeSet::new();
+    let mut scanned_powers = BTreeSet::new();
     for part in parts {
         check_entry_text(&part.id, "executable ID")?;
         let (kind, powers, undeclared_ids) = match part.kind {
@@ -533,13 +542,8 @@ fn check_executables(
         let scan_powers = powers.unwrap_or(&empty);
         let declared = scan_powers.table();
         let powers_digest = declared.digest();
-        // Scan shared code once per powers table and each definition file once per table.
-        if scanned_shared.insert(powers_digest.clone()) {
-            flags.extend(scan(&shared, scan_powers));
-        }
-        let definition = &definitions[part.definition_path.as_str()];
-        if scanned_definitions.insert((definition.path, powers_digest.clone())) {
-            flags.extend(scan(std::slice::from_ref(definition), scan_powers));
+        if scanned_powers.insert(powers_digest.clone()) {
+            flags.extend(scan(&files, scan_powers));
         }
 
         if powers.is_some() {

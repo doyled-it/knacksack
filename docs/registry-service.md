@@ -59,9 +59,9 @@ Reserved names such as `ks`, `knacksack` and `registry` are refused, as are name
 
 ### Static scan
 
-The static scan checks each part's shared code and definition file for network use with no `net` declared, writes outside `fs.write`, secret-looking environment reads with no `env`, programs outside `exec`, and decode-and-execute patterns. It uses empty powers for an undeclared part. A package with no parts still gets a scan of its shared code. The scan is a heuristic.
+The static scan checks shared code and every loader file once per distinct powers table. It flags network use with no `net` declared, writes outside `fs.write`, secret-looking environment reads with no `env`, programs outside `exec`, and decode-and-execute patterns. It uses empty powers when a part is undeclared or when the package has no parts. The scan is a heuristic.
 
-For every discovered part without a matching table in `ks.toml`, the service adds its ID to the corresponding flag. The two prefixes are `undeclared hooks: ` and `undeclared mcp: `. Each flag lists the IDs in sorted order, separated by commas, as in `undeclared hooks: hooks/hooks.json:session_start:0:0`. The service also records `undeclared content: sha256:<hex>` by hashing the concatenated raw 32-byte part digests in sorted order. It keeps these flags when the flag list is cut at 200. `ks info` shows the content digest with `-v`, and `--json` includes it.
+For every discovered part without a matching table in `ks.toml`, the service adds its ID to the corresponding flag. The two prefixes are `undeclared hooks: ` and `undeclared mcp: `. Each flag lists the IDs in sorted order, separated by a comma and a space (`, `). IDs may themselves contain commas. The `undeclared content: sha256:<hex>` flag detects changes even if the displayed list looks the same. The service computes it by hashing the concatenated raw 32-byte part digests in sorted order. It keeps these flags when the flag list is cut at 200. `ks info` shows the content digest with `-v`, and `--json` includes it.
 
 ### Holds
 
