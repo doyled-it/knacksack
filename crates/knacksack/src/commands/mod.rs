@@ -29,7 +29,11 @@ pub(crate) fn dispatch(command: Command, globals: &Globals) -> ExitCode {
         Command::Init => "init",
         Command::Add { .. } => "add",
         Command::Remove { .. } => "remove",
-        Command::Sync { agent, dry_run } => return sync::run(globals, &agent, dry_run),
+        Command::Sync {
+            agent,
+            dry_run,
+            trust,
+        } => return sync::run(globals, &agent, dry_run, trust),
         Command::Lock => return lock::run(globals),
         Command::Update { .. } => "update",
         Command::Outdated => "outdated",

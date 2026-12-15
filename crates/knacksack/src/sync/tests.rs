@@ -93,7 +93,9 @@ fn a_stamp_rejects_byte_edits_scope_swaps_bad_formats_and_changed_paths() {
 
     stamp.write(&path).unwrap();
     let text = fs::read_to_string(&path).unwrap();
-    fs::write(&path, text.replace("\"schema\":1", "\"schema\":999")).unwrap();
+    let mut unknown: serde_json::Value = serde_json::from_str(&text).unwrap();
+    unknown["schema"] = 999.into();
+    fs::write(&path, unknown.to_string()).unwrap();
     assert!(!matches(&bytes));
     let mut json: serde_json::Value = serde_json::from_str(&text).unwrap();
     json["ks_version"] = "0.0.0".into();
@@ -580,4 +582,257 @@ fn preview_reads_hook_parts_without_validating_lock_approvals() {
     let preview = desired::package(&package, &store, &desired::Mode::Preview).unwrap();
     assert_eq!(preview.parts.hooks.len(), 1);
     assert!(preview.approvals.is_empty());
+}
+
+#[test]
+fn committed_lock_prompts_once_before_writes_and_acceptance_preserves_lock_bytes() {
+    use super::trust::{Answer, Case, Needed, Prompter};
+    use crate::agents::env::CommandOutput;
+    use std::cell::Cell;
+
+    struct FakePrompt {
+        calls: Cell<usize>,
+        accept: bool,
+    }
+    impl Prompter for FakePrompt {
+        fn confirm(&self, needed: &[Needed]) -> Answer {
+            self.calls.set(self.calls.get() + 1);
+            assert_eq!(needed.len(), 2);
+            assert!(needed.iter().all(|part| part.case == Case::Local));
+            assert!(
+                needed
+                    .iter()
+                    .any(|part| part.description().contains("SessionStart")
+                        && part.description().contains("echo fixture"))
+            );
+            assert!(needed.iter().any(
+                |part| part.description().contains("https://example.test/mcp")
+                    && part.description().contains("powers not declared")
+            ));
+            if self.accept {
+                Answer::Accepted
+            } else {
+                Answer::Declined
+            }
+        }
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let scope_dir = root.join("scope");
+    let plugin = scope_dir.join("plugin");
+    fs::create_dir_all(plugin.join("hooks")).unwrap();
+    fs::write(
+        plugin.join("hooks/hooks.json"),
+        br#"{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"echo fixture"}]}]}}"#,
+    )
+    .unwrap();
+    fs::write(
+        plugin.join(".mcp.json"),
+        br#"{"remote":{"url":"https://example.test/mcp"}}"#,
+    )
+    .unwrap();
+    let cache = root.join("cache");
+    let store = Store::open(&cache).unwrap();
+    let entries = crate::checksum::entries_from_dir(&plugin).unwrap();
+    let mut package = package("demo", SourceId::path("plugin").unwrap());
+    package.checksum = checksum(Domain::Tree, &entries).unwrap();
+    store_path_package(&package, &scope_dir, &store).unwrap();
+    let tree = store.tree_path(&package.checksum);
+    package.approvals = desired::computed_approvals(
+        &package.name,
+        &package.checksum,
+        &crate::agents::parts::parse(&tree).unwrap(),
+        &tree,
+    )
+    .unwrap()
+    .into_iter()
+    .map(|(approval, _)| approval)
+    .collect();
+    let lock = Lock::new(vec![package]).write().unwrap();
+    let manifest = "[dependencies]\ndemo={path='plugin'}\n";
+    let runner = Arc::new(FakeRunner::with_handler(|spec| {
+        let stdout = match spec
+            .args
+            .iter()
+            .map(String::as_str)
+            .collect::<Vec<_>>()
+            .as_slice()
+        {
+            ["--version"] => "2.1.347",
+            ["plugin", "list", "--json"] => "[]",
+            args => panic!("unexpected arguments {args:?}"),
+        };
+        Ok(CommandOutput {
+            status: 0,
+            stdout: stdout.into(),
+            stderr: String::new(),
+        })
+    }));
+    let env = AgentEnv::new(root.join("home"), root.join("state"), runner.clone());
+    fs::create_dir_all(env.claude_dir()).unwrap();
+    let session = Session::new(
+        ScopePaths {
+            manifest: scope_dir.join("ks.toml"),
+            lock: scope_dir.join("ks.lock"),
+        },
+        ScopeId::project(&scope_dir).unwrap(),
+        &env.state_dir,
+    );
+    fs::write(&session.paths.manifest, manifest).unwrap();
+    fs::write(&session.paths.lock, &lock).unwrap();
+    let snapshot = || crate::checksum::entries_from_dir(&scope_dir).unwrap();
+    let before = snapshot();
+    let engine = Engine {
+        session: &session,
+        env: &env,
+        adapters: &[&ClaudeAdapter],
+        cache_dir: &cache,
+        stamp: &session.stamp_path(),
+        fetch: &FetchOptions::default(),
+    };
+    let run = |prompter: &FakePrompt, trust: bool| {
+        engine
+            .sync(
+                &Request {
+                    locked: true,
+                    trust,
+                    prompter: Some(prompter),
+                    ..Request::default()
+                },
+                || Ok((manifest.into(), Some(lock.clone()))),
+                |_, _, _| panic!("committed path lock should not require resolution"),
+            )
+            .unwrap()
+    };
+    let no = FakePrompt {
+        calls: Cell::new(0),
+        accept: false,
+    };
+    let declined = run(&no, false);
+    assert_eq!(no.calls.get(), 1);
+    assert!(declined.blocked.is_some());
+    assert_eq!(before, snapshot());
+    assert!(!env.state_dir.join("trust").exists());
+    assert!(!env.state_dir.join("agents").exists());
+    assert!(!session.stamp_path().exists());
+    let yes = FakePrompt {
+        calls: Cell::new(0),
+        accept: true,
+    };
+    let installed = run(&yes, false);
+    assert_eq!(yes.calls.get(), 1);
+    assert!(installed.blocked.is_none() && installed.failed.is_empty());
+    assert_eq!(fs::read_to_string(&session.paths.lock).unwrap(), lock);
+    assert!(env.state_dir.join("trust/local-approvals.json").exists());
+    let calls = runner.calls().len();
+    assert!(run(&yes, false).audited);
+    assert_eq!(yes.calls.get(), 1);
+    assert_eq!(runner.calls().len(), calls);
+    let trust = env.state_dir.join("trust/local-approvals.json");
+    fs::remove_file(trust).unwrap();
+    fs::remove_file(session.stamp_path()).unwrap();
+    let unattended = run(&no, true);
+    assert!(unattended.blocked.is_none() && unattended.failed.is_empty());
+    assert_eq!(no.calls.get(), 1);
+    assert_eq!(fs::read_to_string(&session.paths.lock).unwrap(), lock);
+}
+
+#[test]
+fn existing_claude_approval_does_not_confirm_codex_or_a_changed_store_tree() {
+    use super::trust::{self, Case, Evidence};
+    use crate::agents::{ApprovedTrust, TrustItem, local_trust::LocalTrust};
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let store = Store::open(root.join("cache")).unwrap();
+    let scope = ScopeId::global();
+    let mut local = LocalTrust::open(root).unwrap();
+    let hook = Entry {
+        path: "hooks/hooks.json".into(),
+        kind: EntryKind::File,
+        bytes: br#"{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"echo fixture"}]}]}}"#.to_vec(),
+    };
+    let make = |entries: &[Entry]| {
+        let mut package = package("demo", SourceId::path("demo").unwrap());
+        package.checksum = checksum(Domain::Tree, entries).unwrap();
+        let tree = store
+            .add_tree(
+                entries,
+                &package.checksum,
+                NamePolicy::Host,
+                Limits::default(),
+            )
+            .unwrap();
+        let parts = crate::agents::parts::parse(&tree).unwrap();
+        package.approvals =
+            desired::computed_approvals(&package.name, &package.checksum, &parts, &tree)
+                .unwrap()
+                .into_iter()
+                .map(|(approval, _)| approval)
+                .collect();
+        package
+    };
+    let original = make(std::slice::from_ref(&hook));
+    local
+        .record(&original.name, &original.source, &original.approvals[0])
+        .unwrap();
+    let path = root.join("pending-grants.json");
+    let mut evidence = Evidence::read(&path, &scope).unwrap();
+    let check = |agent, package: &LockedPackage, local: &LocalTrust, evidence: &Evidence| {
+        let lock = Lock::new(vec![package.clone()]);
+        let prepared = desired::prepare(&lock, &store, desired::Mode::Preview).unwrap();
+        let mut wanted = desired::for_agent(&lock, &prepared, agent).unwrap();
+        let mut needed = Vec::new();
+        trust::prepare(
+            &scope,
+            &mut wanted,
+            agent,
+            &lock,
+            local,
+            evidence,
+            &mut needed,
+        )
+        .unwrap();
+        (wanted, needed)
+    };
+    assert!(
+        check(Agent::Claude, &original, &local, &evidence)
+            .1
+            .is_empty()
+    );
+    let (want, first_codex) = check(Agent::Codex, &original, &local, &evidence);
+    assert_eq!(first_codex[0].case, Case::Codex);
+    evidence.accept(&first_codex).unwrap();
+    let approved = ApprovedTrust::new(
+        &scope,
+        &want.packages[0],
+        TrustItem {
+            plugin_key: "demo@ks-global".into(),
+            hook: want.packages[0].parts.hooks[0].clone(),
+            command: "echo fixture".into(),
+            store_checksum: original.checksum.clone(),
+            needs_reprompt: false,
+        },
+    )
+    .unwrap();
+    local.confirm_hook(&approved).unwrap();
+    assert!(
+        check(Agent::Codex, &original, &local, &evidence)
+            .1
+            .is_empty()
+    );
+    let changed = make(&[
+        hook,
+        Entry {
+            path: "README.md".into(),
+            kind: EntryKind::File,
+            bytes: b"Changed documentation".to_vec(),
+        },
+    ]);
+    assert_eq!(original.approvals, changed.approvals);
+    evidence
+        .prune(&scope, &Lock::new(vec![changed.clone()]))
+        .unwrap();
+    assert!(!path.exists());
+    let (_, needed) = check(Agent::Codex, &changed, &local, &evidence);
+    assert_eq!(needed[0].case, Case::Codex);
 }

@@ -29,6 +29,51 @@ const TIMEOUT: Duration = Duration::from_secs(30);
 #[derive(Clone, Copy, Debug, Default)]
 pub struct CodexAdapter;
 
+pub(crate) fn has_multiple_hook_files(parts: &super::Parts) -> bool {
+    let Some(first) = parts.hooks.first().and_then(|part| part.id.split_once(':')) else {
+        return false;
+    };
+    parts.hooks.iter().any(|part| {
+        !part
+            .id
+            .split_once(':')
+            .is_some_and(|(file, _)| file == first.0)
+    })
+}
+
+pub(crate) use trust::has_unverified_expansion;
+
+impl CodexAdapter {
+    fn installation_current(
+        &self,
+        env: &AgentEnv,
+        scope: &ScopeId,
+        desired: &Desired,
+        owned: &Owned,
+    ) -> Result<Current, AdapterError> {
+        let Some(owner) = owned else {
+            return Ok(if desired.packages.is_empty() {
+                Current::Yes
+            } else {
+                Current::No("ownership marker is absent".into())
+            });
+        };
+        if !owner.failures.is_empty() {
+            return Ok(Current::No("Codex package failures remain".into()));
+        }
+        let current = owner.is_current(desired, &OwnerIdentity::new(Agent::Codex, scope));
+        if current != Current::Yes {
+            return Ok(current);
+        }
+        let drift = apply::drift(env, scope, owner)?;
+        Ok(if drift.is_empty() {
+            Current::Yes
+        } else {
+            Current::No(drift.join(", "))
+        })
+    }
+}
+
 impl Adapter for CodexAdapter {
     fn agent(&self) -> Agent {
         Agent::Codex
@@ -47,26 +92,29 @@ impl Adapter for CodexAdapter {
         scope: &ScopeId,
         desired: &Desired,
     ) -> Result<Current, AdapterError> {
-        let Some(owner) = self.owned(env, scope)? else {
-            return Ok(if desired.packages.is_empty() {
-                Current::Yes
-            } else {
-                Current::No("ownership marker is absent".into())
-            });
+        let owned = self.owned(env, scope)?;
+        let installed = self.installation_current(env, scope, desired, &owned)?;
+        if installed != Current::Yes {
+            return Ok(installed);
+        }
+        let Some(owner) = owned else {
+            return Ok(Current::Yes);
         };
-        if !owner.failures.is_empty() {
-            return Ok(Current::No("Codex package failures remain".into()));
+        if owner.packages.iter().any(|package| {
+            package.codex_hook_ids.iter().any(|id| {
+                let key = format!("{}:{id}", package.plugin_key);
+                !owner.trusted.iter().any(|record| {
+                    record.plugin_key == package.plugin_key
+                        && record.store_checksum == package.store_checksum
+                        && record.keys.contains(&key)
+                })
+            })
+        }) {
+            return Ok(Current::No(
+                "Codex hook trust has not been committed".into(),
+            ));
         }
-        let current = owner.is_current(desired, &OwnerIdentity::new(Agent::Codex, scope));
-        if current != Current::Yes {
-            return Ok(current);
-        }
-        let drift = apply::drift(env, scope, &owner)?;
-        Ok(if drift.is_empty() {
-            Current::Yes
-        } else {
-            Current::No(drift.join(", "))
-        })
+        Ok(Current::Yes)
     }
 
     /// Predict installation from recorded input fingerprints. Apply checks generated

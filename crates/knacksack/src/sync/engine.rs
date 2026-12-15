@@ -10,7 +10,7 @@ use crate::{
         state::{atomic_write, owner_path},
     },
     fetch::{FetchOptions, fetch_all},
-    lock::{Lock, LockedPackage},
+    lock::{Lock, LockedPackage, approvals_added},
     manifest::{self, Manifest},
     output::diagnostic::Diagnostic,
     resolve::{
@@ -25,6 +25,7 @@ use super::{
     desired,
     session::{Session, Stamp},
     transport,
+    trust::{self, Answer, Case, Evidence, Needed, Prompter},
 };
 
 /// Inputs selected by the caller.
@@ -36,6 +37,10 @@ pub struct Request<'a> {
     pub manifest_edit: Option<&'a str>,
     /// Preview the plan without changing scope files or agent state.
     pub dry_run: bool,
+    /// Accept all required executable parts without a terminal prompt.
+    pub trust: bool,
+    /// Confirmation interface for interactive runs.
+    pub prompter: Option<&'a dyn Prompter>,
     /// Refuse changes to the lock.
     pub locked: bool,
     /// Include the solver derivation in diagnostics.
@@ -60,6 +65,8 @@ pub struct Report {
     pub agents: Vec<AgentResult>,
     /// All selected agent installations were current on the stamped fast path.
     pub audited: bool,
+    /// This invocation committed at least one Codex hook grant.
+    pub hook_trust_updated: bool,
     /// Diagnostics for individual failed operations.
     pub failed: Vec<Diagnostic>,
     /// Deduplicated warnings from resolution and the adapters.
@@ -68,6 +75,10 @@ pub struct Report {
     pub notes: Vec<String>,
     /// Agents absent on the slow path, for display when status output is enabled.
     pub absent_agents: Vec<&'static str>,
+    /// Executable parts that require confirmation on this invocation.
+    pub needed: Vec<Needed>,
+    /// A trust decision preventing all installation changes.
+    pub blocked: Option<Diagnostic>,
     /// New or changed packages counted from ownership markers.
     pub installed: BTreeSet<String>,
     /// Removed packages counted from ownership markers.
@@ -121,17 +132,25 @@ impl Engine<'_> {
             && !edited
             && let (Some(lock), Some(kinds)) = (&existing, &stamped_kinds)
         {
-            let packages = desired::prepare(lock, &store, desired::Mode::Light(kinds))
+            let packages = desired::prepare(lock, &store, desired::Mode::Light(&kinds.kinds))
                 .map_err(adapter_error)?;
             let mut current = true;
             for adapter in &agents {
-                let desired =
+                let mut desired =
                     desired::for_agent(lock, &packages, adapter.agent()).map_err(adapter_error)?;
+                if adapter.agent() == Agent::Codex {
+                    desired
+                        .packages
+                        .retain(|package| !kinds.codex_skipped.contains(&package.name));
+                }
                 current &= adapter
                     .current(self.env, &self.session.scope, &desired)
                     .is_ok_and(|value| value == Current::Yes);
             }
-            if current {
+            if current
+                && !(agents.iter().any(|adapter| adapter.agent() == Agent::Codex)
+                    && self.session.grant_evidence_path().exists())
+            {
                 let mut report = Report::new(lock.clone(), Vec::new());
                 report.audited = true;
                 return Ok(report);
@@ -162,7 +181,7 @@ impl Engine<'_> {
                         && lockgen::lock_satisfies(&manifest, lock)
                         && lockgen::paths_match(lock, self.session.manifest_dir()).unwrap_or(false)
                 }));
-        let (lock, changed) = if valid {
+        let (lock, mut changed) = if valid {
             (existing.clone().expect("valid existing lock"), false)
         } else {
             if request.locked && existing.is_none() {
@@ -213,11 +232,7 @@ impl Engine<'_> {
         }
         self.materialise(&missing, &manifest, catalog.as_ref(), cache, &work_store)?;
 
-        let mode = if request.dry_run {
-            desired::Mode::Preview
-        } else {
-            desired::Mode::Full
-        };
+        let mode = desired::Mode::Preview;
         let prepared = lock
             .packages
             .iter()
@@ -235,9 +250,18 @@ impl Engine<'_> {
         report.absent_agents = absent;
         report.warnings = warnings;
         let mut planned = Vec::new();
+        let mut local = crate::agents::local_trust::LocalTrust::open(&self.env.state_dir)
+            .map_err(adapter_error)?;
+        let mut evidence = Evidence::read(&self.session.grant_evidence_path(), &self.session.scope)
+            .map_err(adapter_error)?;
+        let codex_skipped: Vec<_> = prepared
+            .iter()
+            .filter(|p| crate::agents::codex::has_multiple_hook_files(&p.parts))
+            .map(|p| p.name.clone())
+            .collect();
         for adapter in agents {
             let agent = adapter.agent();
-            let wanted =
+            let mut wanted =
                 desired::for_agent(&report.lock, &prepared, agent).map_err(adapter_error)?;
             let owned = match adapter.owned(self.env, &self.session.scope) {
                 Ok(owned) => owned,
@@ -274,14 +298,73 @@ impl Engine<'_> {
                     }
                 }
             };
-            if !request.dry_run {
-                wanted
-                    .check_local_approvals(&self.env.state_dir)
-                    .map_err(adapter_error)?;
+            if agent == Agent::Codex {
+                wanted.packages.retain(|package| {
+                    if !codex_skipped.contains(&package.name) {
+                        return true;
+                    }
+                    add_warning(
+                        &mut report,
+                        Diagnostic::warning(format!(
+                            "Codex skipped {:?} because its hooks use multiple files",
+                            package.name
+                        ))
+                        .help("move the hooks to one file and run `ks lock`"),
+                    );
+                    false
+                });
             }
             match adapter.plan(&self.session.scope, &wanted, &owned, &detection) {
-                Ok(plan) => planned.push((adapter, wanted, owned, plan)),
+                Ok(plan) => {
+                    trust::prepare(
+                        &self.session.scope,
+                        &mut wanted,
+                        agent,
+                        &report.lock,
+                        &local,
+                        &evidence,
+                        &mut report.needed,
+                    )?;
+                    planned.push((adapter, wanted, owned, plan));
+                }
                 Err(error) => report.failed.push(adapter_error(error)),
+            }
+        }
+
+        if !report.needed.is_empty() {
+            let new_approvals = report.needed.iter().any(|part| part.case == Case::New);
+            if request.locked && new_approvals {
+                report.blocked = Some(
+                    stale_lock(&self.session.scope)
+                        .cause("the installation needs new lock approvals"),
+                );
+                return Ok(report);
+            }
+            if !request.dry_run && !request.trust {
+                let answer = request.prompter.map_or(Answer::Unavailable, |prompter| {
+                    prompter.confirm(&report.needed)
+                });
+                if !matches!(answer, Answer::Accepted) {
+                    report.blocked = Some(trust::blocked(answer));
+                    return Ok(report);
+                }
+            }
+            trust::add_lock_approvals(&mut report.lock, &report.needed);
+            changed |= new_approvals;
+        }
+        let empty_lock = Lock::new(Vec::new());
+        let previous = existing.as_ref().unwrap_or(&empty_lock);
+        for (label, entries) in [
+            ("added approval", approvals_added(previous, &report.lock)),
+            ("dropped approval", approvals_added(&report.lock, previous)),
+        ] {
+            for entry in entries {
+                report.notes.push(format!(
+                    "{label} for {} {} {}",
+                    entry.name,
+                    entry.approval.kind.as_str(),
+                    entry.approval.id
+                ));
             }
         }
 
@@ -299,6 +382,20 @@ impl Engine<'_> {
         } else {
             lock_bytes
         };
+        if !request.dry_run {
+            evidence
+                .prune(&self.session.scope, &report.lock)
+                .map_err(adapter_error)?;
+            for (adapter, _, owned, _) in &planned {
+                if adapter.hook_trust().is_some()
+                    && let Some(owner) = owned
+                {
+                    evidence.clear_committed(owner).map_err(adapter_error)?;
+                }
+            }
+            trust::record_local(&mut local, &report.lock, &report.needed).map_err(adapter_error)?;
+            evidence.accept(&report.needed).map_err(adapter_error)?;
+        }
         for (adapter, wanted, owned, plan) in planned {
             for warning in &plan.warnings {
                 add_warning(&mut report, warning.diagnostic());
@@ -309,7 +406,31 @@ impl Engine<'_> {
                 outcomes: Vec::new(),
             };
             if !request.dry_run {
-                self.apply(adapter, &wanted, owned, &plan, &mut result, &mut report);
+                wanted
+                    .check_local_approvals(&self.env.state_dir)
+                    .map_err(adapter_error)?;
+                if let Some(changed) =
+                    self.apply(adapter, &wanted, owned, &plan, &mut result, &mut report)
+                {
+                    let granted = match evidence.grant(
+                        adapter,
+                        self.env,
+                        &self.session.scope,
+                        &wanted,
+                        &mut local,
+                        &mut report,
+                    ) {
+                        Ok(granted) => granted,
+                        Err(error) => {
+                            report.failed.push(adapter_error(error));
+                            false
+                        }
+                    };
+                    report.hook_trust_updated |= granted;
+                    if changed || granted {
+                        self.verify(adapter, &mut report);
+                    }
+                }
             }
             report.agents.push(result);
         }
@@ -324,6 +445,7 @@ impl Engine<'_> {
                 &report.lock,
                 desired::kinds(&prepared),
             )
+            .with_codex_skips(codex_skipped)
             .write(self.stamp)
             .map_err(adapter_error)?;
         }
@@ -427,7 +549,7 @@ impl Engine<'_> {
         plan: &crate::agents::Plan,
         result: &mut AgentResult,
         report: &mut Report,
-    ) {
+    ) -> Option<bool> {
         let scope = &self.session.scope;
         let apply = || -> Result<_, AdapterError> {
             if plan.is_empty() && adapter.current(self.env, scope, desired)? == Current::Yes {
@@ -439,10 +561,10 @@ impl Engine<'_> {
         };
         let (applied, after) = match apply() {
             Ok(Some(result)) => result,
-            Ok(None) => return,
+            Ok(None) => return Some(false),
             Err(error) => {
                 report.failed.push(adapter_error(error));
-                return;
+                return None;
             }
         };
         let before = owned
@@ -485,26 +607,32 @@ impl Engine<'_> {
             }
         }
         result.outcomes = applied.outcomes;
-        if owned != after || applied.needs_restart {
-            match adapter.verify(self.env, scope, &after) {
-                Ok(verification) => {
-                    for finding in verification.findings {
-                        add_warning(
-                            report,
-                            Diagnostic::warning(format!(
-                                "{} verification finding",
-                                adapter.agent().as_str()
-                            ))
-                            .cause(finding),
-                        );
-                    }
+        Some(owned != after || applied.needs_restart)
+    }
+
+    fn verify(&self, adapter: &dyn Adapter, report: &mut Report) {
+        let scope = &self.session.scope;
+        let verified = adapter
+            .owned(self.env, scope)
+            .and_then(|owned| adapter.verify(self.env, scope, &owned));
+        match verified {
+            Ok(verification) => {
+                for finding in verification.findings {
+                    add_warning(
+                        report,
+                        Diagnostic::warning(format!(
+                            "{} verification finding",
+                            adapter.agent().as_str()
+                        ))
+                        .cause(finding),
+                    );
                 }
-                Err(error) => add_warning(
-                    report,
-                    Diagnostic::warning(format!("cannot verify {}", adapter.agent().as_str()))
-                        .cause(error.to_string()),
-                ),
             }
+            Err(error) => add_warning(
+                report,
+                Diagnostic::warning(format!("cannot verify {}", adapter.agent().as_str()))
+                    .cause(error.to_string()),
+            ),
         }
     }
 }
@@ -515,10 +643,13 @@ impl Report {
             lock,
             agents: Vec::new(),
             audited: false,
+            hook_trust_updated: false,
             failed: Vec::new(),
             warnings: Vec::new(),
             notes,
             absent_agents: Vec::new(),
+            needed: Vec::new(),
+            blocked: None,
             installed: BTreeSet::new(),
             removed: 0,
         }
@@ -543,16 +674,7 @@ fn add_warning(report: &mut Report, warning: Diagnostic) {
 }
 
 fn adapter_error(error: AdapterError) -> Diagnostic {
-    let approval = matches!(
-        error,
-        AdapterError::Unapproved { .. } | AdapterError::LocalApprovalRequired { .. }
-    );
-    let mut diagnostic = Diagnostic::from(error);
-    if approval {
-        // The trust slice adds the flag and replaces this mapping with its prompt.
-        diagnostic.help = vec!["run `ks sync` in a terminal, or pass `--trust`".into()];
-    }
-    diagnostic
+    error.into()
 }
 
 fn resolution_error(error: LockError, verbose: bool, scope: &ScopeId) -> Diagnostic {

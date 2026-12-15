@@ -140,6 +140,9 @@ pub(crate) enum Command {
         /// Show the planned steps without applying them.
         #[arg(long)]
         dry_run: bool,
+        /// Confirm the executable parts listed by this sync without a prompt.
+        #[arg(long)]
+        trust: bool,
     },
     /// Resolve dependencies and write the lockfile
     Lock,

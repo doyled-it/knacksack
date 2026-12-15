@@ -6,7 +6,7 @@ use crate::{
     agents::{AdapterError, Agent, Desired, DesiredPackage, PackageKind, build, parts::MANIFESTS},
     checksum::{Domain, EntryKind, checksum, entries_from_dir},
     executable::executable_parts_digest,
-    lock::{Approval, ApprovalKind, Lock, LockedPackage, powers_digest},
+    lock::{Approval, Lock, LockedPackage, powers_digest},
     manifest,
     store::Store,
 };
@@ -137,11 +137,29 @@ fn verified_approvals(
     if (parts.hooks.is_empty() && parts.mcp.is_empty()) || package.approvals.is_empty() {
         return Ok(Vec::new());
     }
+    let computed = computed_approvals(&package.name, &package.checksum, parts, tree)?;
+    Ok(package
+        .approvals
+        .iter()
+        .filter(|approval| computed.iter().any(|(candidate, _)| candidate == *approval))
+        .cloned()
+        .collect())
+}
+
+pub(super) fn computed_approvals(
+    name: &str,
+    expected: &crate::checksum::Checksum,
+    parts: &crate::agents::Parts,
+    tree: &Path,
+) -> Result<Vec<(Approval, bool)>, AdapterError> {
+    if parts.hooks.is_empty() && parts.mcp.is_empty() {
+        return Ok(Vec::new());
+    }
     let unapproved = || AdapterError::Unapproved {
-        package: package.name.clone(),
+        package: name.to_owned(),
     };
     let entries = entries_from_dir(tree).map_err(|error| AdapterError::io(tree, error))?;
-    if checksum(Domain::Tree, &entries).map_err(|_| unapproved())? != package.checksum {
+    if checksum(Domain::Tree, &entries).map_err(|_| unapproved())? != *expected {
         return Err(unapproved());
     }
     let digest = executable_parts_digest(&entries).map_err(|_| unapproved())?;
@@ -154,22 +172,27 @@ fn verified_approvals(
     } else {
         manifest::Manifest::default()
     };
-    let default = powers_digest(&Default::default());
-    Ok(package
-        .approvals
-        .iter()
-        .filter(|approval| {
-            let (ids, powers) = match approval.kind {
-                ApprovalKind::Hook => (&parts.hooks, &manifest.hooks),
-                ApprovalKind::Mcp => (&parts.mcp, &manifest.mcp),
-            };
-            approval.digest == digest
-                && ids.iter().any(|part| part.id == approval.id)
-                && approval.powers
-                    == powers
-                        .get(&approval.id)
-                        .map_or_else(|| default.clone(), powers_digest)
-        })
-        .cloned()
-        .collect())
+    let approvals =
+        |ids: &[crate::agents::PartId],
+         powers: &std::collections::BTreeMap<String, manifest::Powers>| {
+            ids.iter()
+                .map(|part| {
+                    let declaration = powers.get(&part.id);
+                    (
+                        Approval {
+                            kind: part.kind,
+                            id: part.id.clone(),
+                            digest: digest.clone(),
+                            powers: powers_digest(
+                                declaration.unwrap_or(&manifest::Powers::default()),
+                            ),
+                        },
+                        declaration.is_some(),
+                    )
+                })
+                .collect::<Vec<_>>()
+        };
+    let mut result = approvals(&parts.hooks, &manifest.hooks);
+    result.extend(approvals(&parts.mcp, &manifest.mcp));
+    Ok(result)
 }

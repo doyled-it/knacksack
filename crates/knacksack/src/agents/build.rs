@@ -339,6 +339,14 @@ pub fn parts_after_without(tree: &Path, without: &[String]) -> Result<Parts, Bui
     Ok(exclusions(tree, without)?.parse()?)
 }
 
+/// Read the commands or URLs of executable parts that survive exclusions.
+pub(crate) fn commands_after_without(
+    tree: &Path,
+    without: &[String],
+) -> Result<Vec<parts::ExecutableCommand>, BuildError> {
+    Ok(exclusions(tree, without)?.executable_commands()?)
+}
+
 impl BuildSpec<'_> {
     /// Preview parts after exclusions and wrapping, before callbacks.
     pub fn expected_parts(&self) -> Result<Parts, BuildError> {

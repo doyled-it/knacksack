@@ -120,7 +120,14 @@ pub(super) fn apply(
             _ => None,
         })
         .collect();
-    if native.is_empty() && CodexAdapter.current(env, scope, desired)? == Current::Yes {
+    if native.is_empty()
+        && CodexAdapter.installation_current(
+            env,
+            scope,
+            desired,
+            &CodexAdapter.owned(env, scope)?,
+        )? == Current::Yes
+    {
         return Ok(Applied {
             warnings: plan.warnings.clone(),
             ..Applied::default()
@@ -216,7 +223,9 @@ pub(super) fn apply(
             record(&mut applied, &plugin.name, result);
         }
     }
-    if CodexAdapter.current(env, scope, desired)? == Current::Yes {
+    if CodexAdapter.installation_current(env, scope, desired, &CodexAdapter.owned(env, scope)?)?
+        == Current::Yes
+    {
         if applied.needs_restart {
             add_restart(&mut applied);
         }
@@ -296,6 +305,12 @@ pub(super) fn apply(
         }
     }
     let mut kept_keys = retained_trust(&owner, &packages);
+    // An absent trust setting is a revocation. Stop tracking the missing keys.
+    kept_keys.retain(|key| {
+        owner.external.iter().filter(|entry| matches!(entry.path.as_slice(),
+            [hooks, state, entry_key, _] if hooks == "hooks" && state == "state" && entry_key == key))
+            .filter(|entry| user.matches(entry)).count() == 2
+    });
     external.extend(ownership.iter().filter(|entry| matches!(entry.path.as_slice(),
         [hooks, _, key, _] if hooks == "hooks" && kept_keys.contains(key) && owner.external.contains(entry))).cloned());
     let mut recovery = ownership.clone();
@@ -586,6 +601,7 @@ fn stage(
             match generated::build(package, &dest) {
                 Ok(hash) => {
                     entry.generated_checksum = Some(hash);
+                    entry.codex_hook_ids = trust::supported_hook_ids(&dest)?;
                     packages.push(entry);
                 }
                 Err(error) => {

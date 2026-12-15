@@ -21,9 +21,9 @@ use super::{lock::ProcessRegistry, scope};
 
 pub(super) const ADAPTERS: [&dyn Adapter; 2] = [&ClaudeAdapter, &CodexAdapter];
 
-pub(super) fn run(globals: &Globals, agents: &[Agent], dry_run: bool) -> ExitCode {
+pub(super) fn run(globals: &Globals, agents: &[Agent], dry_run: bool, trust: bool) -> ExitCode {
     let start = Instant::now();
-    let result = execute(globals, agents, dry_run);
+    let result = execute(globals, agents, dry_run, trust);
     let mut report = match result {
         Ok(report) => report,
         Err(error) => return output::sync::failure(globals, &error, Map::new()),
@@ -39,6 +39,16 @@ pub(super) fn run(globals: &Globals, agents: &[Agent], dry_run: bool) -> ExitCod
         }
     }
     let installed = report.installed.len();
+    if let Some(error) = &report.blocked {
+        if dry_run && !globals.json {
+            output::sync::lines(report.needed.iter().map(|part| part.description()));
+        }
+        return output::sync::failure(
+            globals,
+            error,
+            Map::from_iter([("needed".into(), json!(report.needed))]),
+        );
+    }
     let fields = json!({
         "packages": output::sync::packages(&report.lock),
         "outcomes": report.agents.iter().map(|result| json!({
@@ -52,6 +62,7 @@ pub(super) fn run(globals: &Globals, agents: &[Agent], dry_run: bool) -> ExitCod
         "removed": report.removed,
         "warnings": report.warnings.iter().map(output::sync::diagnostic).collect::<Vec<_>>(),
         "notes": report.notes,
+        "needed": report.needed,
     });
     if !report.failed.is_empty() {
         output::sync::notices(globals, &report.warnings, &report.notes);
@@ -92,11 +103,19 @@ pub(super) fn run(globals: &Globals, agents: &[Agent], dry_run: bool) -> ExitCod
                     .chain(result.steps.iter().map(|step| format!("  {step}")))
             });
             output::sync::lines(lines);
+            if !report.needed.is_empty() {
+                output::sync::lines(["Executable parts that need confirmation"]);
+                output::sync::lines(report.needed.iter().map(|part| part.description()));
+            }
         }
         return output::sync::data(globals, fields);
     }
     let status = match (installed, report.removed) {
-        (0, 0) => Status::new("Audited").count(report.lock.packages.len(), "package"),
+        (0, 0) if report.hook_trust_updated => Status::new("Updated").summary("Codex hook trust"),
+        (0, 0) if report.audited => {
+            Status::new("Audited").count(report.lock.packages.len(), "package")
+        }
+        (0, 0) => Status::new("Resolved").count(report.lock.packages.len(), "package"),
         (0, removed) => Status::new("Removed").count(removed, "package"),
         (installed, 0) => Status::new("Installed").count(installed, "package"),
         (installed, removed) => {
@@ -112,6 +131,7 @@ fn execute(
     globals: &Globals,
     agents: &[Agent],
     dry_run: bool,
+    trust: bool,
 ) -> Result<crate::sync::engine::Report, Diagnostic> {
     let paths = scope::require_paths(globals, "sync")?;
     let id = scope::scope_id(globals, &paths)?;
@@ -132,6 +152,8 @@ fn execute(
             agents,
             manifest_edit: None,
             dry_run,
+            trust,
+            prompter: Some(&output::sync::TerminalPrompter::new(globals)),
             locked: globals.locked,
             verbose: globals.verbose > 0,
         },

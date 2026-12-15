@@ -22,7 +22,7 @@ use crate::{
     scope::ScopePaths,
 };
 
-const SCHEMA: u32 = 1;
+const SCHEMA: u32 = 2;
 const KS_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// Paths and identity for one scope. Acquire the command lock before reading inputs.
@@ -67,6 +67,10 @@ impl Session {
         self.commands.join("synced.json")
     }
 
+    pub(super) fn grant_evidence_path(&self) -> PathBuf {
+        self.commands.join("pending-hook-grants.json")
+    }
+
     /// Directory relative to which path dependencies are declared.
     pub fn manifest_dir(&self) -> &Path {
         self.paths
@@ -89,7 +93,8 @@ pub struct Stamp {
     manifest_sha256: String,
     lock_sha256: String,
     path_packages: Vec<PathBuf>,
-    kinds: Kinds,
+    pub(super) kinds: Kinds,
+    pub(super) codex_skipped: Vec<String>,
 }
 
 impl Stamp {
@@ -109,6 +114,7 @@ impl Stamp {
             lock_sha256: digest(lock_bytes),
             path_packages: path_packages(lock),
             kinds,
+            codex_skipped: Vec::new(),
         }
     }
 
@@ -119,7 +125,7 @@ impl Stamp {
         manifest: &str,
         lock_bytes: &str,
         lock: &Lock,
-    ) -> Option<Kinds> {
+    ) -> Option<Self> {
         let bytes = fs::read(path).ok()?;
         let stamp: Self = serde_json::from_slice(&bytes).ok()?;
         if stamp.schema != SCHEMA
@@ -139,7 +145,12 @@ impl Stamp {
         {
             return None;
         }
-        Some(stamp.kinds)
+        Some(stamp)
+    }
+
+    pub(super) fn with_codex_skips(mut self, skipped: Vec<String>) -> Self {
+        self.codex_skipped = skipped;
+        self
     }
 
     /// Atomically replace the stamp after a successful full sync.

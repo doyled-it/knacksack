@@ -1,6 +1,6 @@
 //! Shared rendering for sync and offline package queries.
 
-use std::io::{self, Write};
+use std::io::{self, IsTerminal, Write};
 
 use anstream::AutoStream;
 use serde_json::{Map, Value, json};
@@ -9,7 +9,53 @@ use super::{diagnostic::Diagnostic, sanitize, theme::Theme};
 use crate::{
     ExitCode, Globals,
     lock::{Lock, LockedPackage},
+    sync::trust::{Answer, Needed, Prompter},
 };
+
+/// Prompt on stderr only when the input and output are terminals.
+pub struct TerminalPrompter<'a> {
+    globals: &'a Globals,
+}
+
+impl<'a> TerminalPrompter<'a> {
+    /// Bind terminal checks and output to the current command.
+    pub fn new(globals: &'a Globals) -> Self {
+        Self { globals }
+    }
+}
+
+impl Prompter for TerminalPrompter<'_> {
+    fn confirm(&self, needed: &[Needed]) -> Answer {
+        if self.globals.json || !io::stdin().is_terminal() || !io::stderr().is_terminal() {
+            return Answer::Unavailable;
+        }
+        let mut stderr = io::stderr().lock();
+        for (index, part) in needed.iter().enumerate() {
+            if writeln!(
+                stderr,
+                "{}. {}",
+                index + 1,
+                sanitize::text(&part.description())
+            )
+            .is_err()
+            {
+                return Answer::Declined;
+            }
+        }
+        if write!(stderr, "Install these? [y/N] ")
+            .and_then(|()| stderr.flush())
+            .is_err()
+        {
+            return Answer::Declined;
+        }
+        let mut answer = String::new();
+        if io::stdin().read_line(&mut answer).is_ok() && answer.trim() == "y" {
+            Answer::Accepted
+        } else {
+            Answer::Declined
+        }
+    }
+}
 
 /// Render a success document for a data command.
 pub fn data(globals: &Globals, fields: Value) -> ExitCode {

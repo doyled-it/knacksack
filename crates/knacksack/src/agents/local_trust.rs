@@ -9,7 +9,7 @@ use std::time::{Duration, SystemTime};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use crate::{lock::Approval, source::SourceId};
+use crate::{checksum::Checksum, lock::Approval, source::SourceId};
 
 use super::{
     AdapterError, ApprovedTrust, PartId,
@@ -87,16 +87,66 @@ impl LocalTrust {
 
     /// Record a user's explicit confirmation of this exact hook and store tree.
     pub fn confirm_hook(&mut self, approved: &ApprovedTrust) -> Result<(), AdapterError> {
+        self.persist_hook_confirmation(approved)
+    }
+
+    /// Resume a confirmation authorized by the scope's in-flight grant evidence.
+    pub(crate) fn resume_hook(&mut self, approved: &ApprovedTrust) -> Result<(), AdapterError> {
         let (package, _) = approved
             .item
             .plugin_key
             .split_once('@')
             .expect("validated plugin key");
-        self.record_key(package, &approved.source, hook_key(package, approved))?;
+        if self.hook_confirmation_required(
+            package,
+            &approved.source,
+            &approved.approval,
+            &approved.item.store_checksum,
+        ) {
+            self.persist_hook_confirmation(approved)?;
+        } else {
+            approved
+                .freshly_confirmed
+                .replace(Some(self.directory.clone()));
+        }
+        Ok(())
+    }
+
+    fn persist_hook_confirmation(&mut self, approved: &ApprovedTrust) -> Result<(), AdapterError> {
+        let (package, _) = approved
+            .item
+            .plugin_key
+            .split_once('@')
+            .expect("validated plugin key");
+        self.record_key(
+            package,
+            &approved.source,
+            hook_key(
+                package,
+                &approved.source,
+                &approved.approval,
+                &approved.item.store_checksum,
+            ),
+        )?;
         approved
             .freshly_confirmed
             .replace(Some(self.directory.clone()));
         Ok(())
+    }
+
+    /// Check whether this exact hook and store checksum have been confirmed locally.
+    pub fn hook_confirmation_required(
+        &self,
+        package: &str,
+        source: &SourceId,
+        approval: &Approval,
+        store_checksum: &Checksum,
+    ) -> bool {
+        let key = hook_key(package, source, approval, store_checksum);
+        self.records
+            .approvals
+            .iter()
+            .all(|record| record.key != key)
     }
 
     pub(super) fn require_hook_confirmation(
@@ -105,13 +155,13 @@ impl LocalTrust {
         approved: &ApprovedTrust,
         reprompt: bool,
     ) -> Result<(), AdapterError> {
-        let key = hook_key(package, approved);
         if (reprompt && approved.freshly_confirmed.borrow().as_deref() != Some(&self.directory))
-            || !self
-                .records
-                .approvals
-                .iter()
-                .any(|record| record.key == key)
+            || self.hook_confirmation_required(
+                package,
+                &approved.source,
+                &approved.approval,
+                &approved.item.store_checksum,
+            )
         {
             return Err(AdapterError::LocalApprovalRequired {
                 package: package.into(),
@@ -191,14 +241,16 @@ fn read_records(path: &Path) -> Result<Records, AdapterError> {
     Ok(records)
 }
 
-fn hook_key(package: &str, approved: &ApprovedTrust) -> String {
+fn hook_key(
+    package: &str,
+    source: &SourceId,
+    approval: &Approval,
+    store_checksum: &Checksum,
+) -> String {
     let mut hash = Sha256::new();
     hash.update(b"knacksack-codex-hook-confirmation-v1\0");
-    hash_field(
-        &mut hash,
-        &approval_key(package, &approved.source, &approved.approval),
-    );
-    hash_field(&mut hash, &approved.item.store_checksum.to_string());
+    hash_field(&mut hash, &approval_key(package, source, approval));
+    hash_field(&mut hash, &store_checksum.to_string());
     format!("{:x}", hash.finalize())
 }
 
@@ -227,6 +279,57 @@ mod tests {
             digest: format!("sha256:{}", "1".repeat(64)).parse().unwrap(),
             powers: format!("sha256:{}", "2".repeat(64)).parse().unwrap(),
         }
+    }
+
+    #[test]
+    fn hook_query_and_enforcement_share_the_checksum_bound_record() {
+        use crate::agents::TrustItem;
+        let dir = tempfile::tempdir().unwrap();
+        let source = SourceId::path("fixture").unwrap();
+        let approval = approval();
+        let mut local = LocalTrust::open(dir.path()).unwrap();
+        let make = |byte: &str| ApprovedTrust {
+            item: TrustItem {
+                plugin_key: "demo@ks-global".into(),
+                hook: PartId {
+                    kind: approval.kind,
+                    id: approval.id.clone(),
+                },
+                command: "true".into(),
+                store_checksum: format!("sha256:{}", byte.repeat(64)).parse().unwrap(),
+                needs_reprompt: false,
+            },
+            approval: approval.clone(),
+            source: source.clone(),
+            freshly_confirmed: Default::default(),
+        };
+        let old = make("a");
+        let changed = make("b");
+        let check = |local: &LocalTrust, item: &ApprovedTrust, required: bool| {
+            assert_eq!(
+                local.hook_confirmation_required(
+                    "demo",
+                    &source,
+                    &approval,
+                    &item.item.store_checksum
+                ),
+                required
+            );
+            assert_eq!(
+                local
+                    .require_hook_confirmation("demo", item, false)
+                    .is_err(),
+                required
+            );
+        };
+        check(&local, &old, true);
+        check(&local, &changed, true);
+        local.confirm_hook(&old).unwrap();
+        check(&local, &old, false);
+        check(&local, &changed, true);
+        local.confirm_hook(&changed).unwrap();
+        check(&local, &old, false);
+        check(&local, &changed, false);
     }
 
     #[test]

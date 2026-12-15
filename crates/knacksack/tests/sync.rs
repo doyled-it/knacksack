@@ -154,6 +154,106 @@ esac
 
 #[cfg(unix)]
 #[test]
+fn executable_package_requires_approval_and_trust_records_it_in_locked_order() {
+    use predicates::prelude::PredicateBooleanExt;
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    scripted_agents(root);
+    fs::create_dir_all(root.join("plugin/hooks")).unwrap();
+    fs::write(
+        root.join("plugin/hooks/hooks.json"),
+        br#"{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"echo fixture"}]}]}}"#,
+    )
+    .unwrap();
+    fs::write(
+        root.join("plugin/.mcp.json"),
+        br#"{"servers":{"command":"fixture-server"}}"#,
+    )
+    .unwrap();
+    fs::write(
+        root.join("ks.toml"),
+        "[dependencies]\ndemo={path='plugin',agents=['claude']}\n",
+    )
+    .unwrap();
+    command(root).arg("lock").assert().success();
+    let before = fs::read(root.join("ks.lock")).unwrap();
+    command(root)
+        .args(["sync", "--dry-run", "--agent", "claude"])
+        .assert()
+        .success()
+        .stdout(contains("echo fixture").and(contains("fixture-server")));
+    assert_eq!(fs::read(root.join("ks.lock")).unwrap(), before);
+    assert!(!root.join("state/trust").exists());
+    let result = command(root)
+        .args(["sync", "--agent", "claude", "--json"])
+        .assert()
+        .code(1)
+        .stderr(contains("or pass `--trust`"));
+    let output: serde_json::Value = serde_json::from_slice(&result.get_output().stdout).unwrap();
+    assert_eq!(output["needed"].as_array().unwrap().len(), 2);
+    assert_eq!(output["needed"][0]["case"], "new");
+    assert_eq!(fs::read(root.join("ks.lock")).unwrap(), before);
+    assert!(!root.join("state/trust/local-approvals.json").exists());
+    command(root)
+        .args(["sync", "--locked", "--agent", "claude", "--trust"])
+        .assert()
+        .code(4);
+    assert_eq!(fs::read(root.join("ks.lock")).unwrap(), before);
+    command(root)
+        .args(["sync", "--agent", "claude", "--trust"])
+        .assert()
+        .success()
+        .stderr(contains("echo fixture").not());
+    assert!(root.join("state/trust/local-approvals.json").is_file());
+    let lock =
+        knacksack::lock::Lock::parse(&fs::read_to_string(root.join("ks.lock")).unwrap()).unwrap();
+    assert_eq!(lock.packages[0].approvals.len(), 2);
+    let calls = fs::read(root.join("home/calls")).unwrap();
+    command(root)
+        .args(["sync", "--locked", "--agent", "claude"])
+        .assert()
+        .success();
+    assert_eq!(fs::read(root.join("home/calls")).unwrap(), calls);
+}
+
+#[cfg(unix)]
+#[test]
+fn codex_skips_multi_file_hooks_without_prompting() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    scripted_agents(root);
+    fs::create_dir_all(root.join("plugin/.claude-plugin")).unwrap();
+    fs::create_dir_all(root.join("plugin/hooks")).unwrap();
+    fs::write(
+        root.join("plugin/.claude-plugin/plugin.json"),
+        r#"{"name":"demo","hooks":"./other.json"}"#,
+    )
+    .unwrap();
+    let hooks =
+        br#"{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"echo fixture"}]}]}}"#;
+    fs::write(root.join("plugin/hooks/hooks.json"), hooks).unwrap();
+    fs::write(root.join("plugin/other.json"), hooks).unwrap();
+    fs::write(
+        root.join("ks.toml"),
+        "[dependencies]\ndemo={path='plugin',agents=['codex']}\n",
+    )
+    .unwrap();
+    command(root)
+        .args(["sync", "--agent", "codex"])
+        .assert()
+        .success()
+        .stderr(contains("because its hooks use multiple files"));
+    assert!(!root.join("state/trust").exists());
+    let calls = fs::read(root.join("home/calls")).unwrap();
+    command(root)
+        .args(["sync", "--agent", "codex"])
+        .assert()
+        .success();
+    assert_eq!(fs::read(root.join("home/calls")).unwrap(), calls);
+}
+
+#[cfg(unix)]
+#[test]
 fn real_adapters_use_fake_clis_on_install_and_stay_offline_after_cache_clean() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path();

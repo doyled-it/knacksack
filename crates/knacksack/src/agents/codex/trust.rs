@@ -385,8 +385,17 @@ fn check_cache(built: &Path, cache: &Path, package: &OwnedPackage) -> Result<(),
     Ok(())
 }
 
-fn has_unverified_expansion(command: &str) -> bool {
+pub(crate) fn has_unverified_expansion(command: &str) -> bool {
     command.replace("${PLUGIN_ROOT}", "").contains("${")
+}
+
+pub(super) fn supported_hook_ids(built: &Path) -> Result<Vec<String>, AdapterError> {
+    let commands = parts::hook_commands(built).map_err(|error| AdapterError::io(built, error))?;
+    Ok(commands
+        .into_iter()
+        .filter(|(_, command)| !has_unverified_expansion(command))
+        .map(|(hook, _)| hook.id)
+        .collect())
 }
 
 pub(super) fn command_warnings(
