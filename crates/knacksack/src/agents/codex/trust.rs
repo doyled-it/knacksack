@@ -155,6 +155,7 @@ impl HookTrust for CodexAdapter {
         let mut recovery = owner.external.clone();
         recovery.extend(changes.iter().cloned());
         owner.pending = Some(Pending {
+            claude_settings: Vec::new(),
             generation: owner.generation,
             external: recovery,
         });

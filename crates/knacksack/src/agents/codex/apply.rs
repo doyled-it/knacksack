@@ -314,6 +314,7 @@ pub(super) fn apply(
         }));
     }
     owner.pending = Some(Pending {
+        claude_settings: Vec::new(),
         generation,
         external: recovery,
     });
