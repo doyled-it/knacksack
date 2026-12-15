@@ -25,9 +25,7 @@ impl CommandRunner for VerifyRunner {
     fn run(&self, spec: &CommandSpec) -> Result<CommandOutput, RunError> {
         let remaining = self.deadline.saturating_duration_since(Instant::now());
         if remaining.is_zero() {
-            return Err(RunError::TimedOut {
-                secs: remaining.as_secs(),
-            });
+            return Err(RunError::Io("doctor verification budget exhausted".into()));
         }
         let mut spec = spec.clone();
         spec.timeout = spec.timeout.min(remaining);
@@ -447,7 +445,10 @@ mod tests {
             inner,
             deadline: Instant::now(),
         };
-        assert_eq!(runner.run(&spec), Err(RunError::TimedOut { secs: 0 }));
+        assert_eq!(
+            runner.run(&spec).unwrap_err().to_string(),
+            "doctor verification budget exhausted"
+        );
         let seen = seen.lock().unwrap();
         assert_eq!(seen.len(), 1);
         assert!(seen[0] <= Duration::from_secs(1));

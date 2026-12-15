@@ -32,7 +32,9 @@ Verification has a 60-second budget.
 | `--json` | Write one object with `status` and `findings` to standard output. |
 
 The registry check uses the verified registry index and has a 20-second overall
-deadline. It stops when a registry request fails and reports the reason.
+deadline. It stops on a transport failure. If a package record is missing or
+fails verification, doctor checks the remaining records and lists the packages
+it could not check.
 An absent agent is a problem when a locked package explicitly targets it.
 
 Without `--fix`, doctor leaves ks and agent state unchanged. With `--fix`, it
@@ -47,6 +49,8 @@ for the user to manage.
 Stale-project cleanup removes the project's ks-owned settings before discarding
 its ownership record. If cleanup fails, doctor keeps the record and reports the
 settings that still need review.
+If Codex is unavailable, doctor keeps its ownership record and lists the
+settings keys for manual cleanup in a note.
 
 | Exit code | Meaning |
 | --- | --- |

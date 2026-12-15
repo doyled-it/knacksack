@@ -30,6 +30,9 @@ impl StaleProject {
 
     /// Remove generated state only while the project is absent and its parent is available.
     pub(crate) fn remove(&self, env: &AgentEnv, adapter: &dyn Adapter) -> Result<(), Diagnostic> {
+        if cannot_run_cleanup(env, self.agent) {
+            return Ok(());
+        }
         let state = &env.state_dir;
         let dir = scope_dir(state, self.agent, &self.scope);
         let marker = owner_path(state, self.agent, &self.scope);
@@ -46,7 +49,7 @@ impl StaleProject {
             self.scope.clone(),
             state,
         );
-        let _command = session.acquire()?;
+        let command = session.acquire()?;
         match fs::symlink_metadata(&dir) {
             Ok(metadata) if metadata.is_dir() => (),
             Ok(_) => return Err(failure("state path is not a directory".into())),
@@ -62,28 +65,24 @@ impl StaleProject {
         {
             return Err(failure("the recorded project or its parent changed".into()));
         }
-        adapter.apply(
+        if let Err(error) = adapter.apply(
             env,
             &self.scope,
             &Desired::new(Vec::new())?,
-            &Plan {
-                stale_cleanup: true,
-                ..Plan::default()
-            },
-        ).map_err(|error| {
+            &Plan::stale_cleanup(),
+        ) {
+            if cannot_run_cleanup(env, self.agent) {
+                return Ok(());
+            }
             let mut diagnostic = Diagnostic::from(error);
-            let remaining: BTreeSet<_> = owner.external.iter()
-                .chain(owner.pending.iter().flat_map(|pending| &pending.external))
-                .filter(|entry| entry.path.len() >= 2 && entry.file.is_file())
-                .map(|entry| format!("`{}` in `{}`", entry.path.join("."), entry.file.display()))
-                .collect();
+            let remaining = settings_keys(&owner);
             if !remaining.is_empty() {
                 diagnostic.causes.extend(remaining);
                 diagnostic.help.clear();
                 diagnostic.help.push("review the recorded keys, remove any remaining owned entries by hand, then run `ks doctor --fix`".into());
             }
-            diagnostic
-        })?;
+            return Err(diagnostic);
+        }
         if !missing(&marker) {
             return Err(failure(
                 "the agent still owns settings for this project".into(),
@@ -108,10 +107,42 @@ impl StaleProject {
                 for path in [session.stamp_path(), session.grant_evidence_path()] {
                     remove_file(&path)?;
                 }
+                let lock = session.command_lock_path();
+                remove_file(&lock)?;
+                drop(command);
+                remove_empty_dir(lock.parent().expect("command lock has a parent"))?;
             }
             Ok(())
         };
         finish().map_err(|error| failure(error.to_string()))
+    }
+}
+
+fn cannot_run_cleanup(env: &AgentEnv, agent: Agent) -> bool {
+    agent == Agent::Codex && !env.has_executable(agent.as_str())
+}
+
+fn settings_keys(owner: &Owner) -> BTreeSet<String> {
+    owner
+        .external
+        .iter()
+        .chain(owner.pending.iter().flat_map(|pending| &pending.external))
+        .filter(|entry| entry.path.len() >= 2 && entry.file.is_file())
+        .map(|entry| format!("`{}` in `{}`", entry.path.join("."), entry.file.display()))
+        .collect()
+}
+
+fn remove_empty_dir(path: &Path) -> io::Result<()> {
+    match fs::remove_dir(path) {
+        Err(error)
+            if matches!(
+                error.kind(),
+                io::ErrorKind::NotFound | io::ErrorKind::DirectoryNotEmpty
+            ) =>
+        {
+            Ok(())
+        }
+        result => result,
     }
 }
 
@@ -129,6 +160,7 @@ fn missing(project: &Path) -> bool {
 pub(super) fn collect(doctor: &Doctor<'_>, result: &mut Machine) {
     for adapter in doctor.adapters {
         let agent = adapter.agent();
+        let manual_cleanup = cannot_run_cleanup(doctor.env, agent);
         let scopes = match adapter.scopes(doctor.env) {
             Ok(scopes) => scopes,
             Err(error) => {
@@ -149,6 +181,22 @@ pub(super) fn collect(doctor: &Doctor<'_>, result: &mut Machine) {
                 continue;
             };
             if !missing(project) {
+                continue;
+            }
+            if manual_cleanup {
+                let mut diagnostic = Diagnostic::warning("Codex is unavailable for stale project cleanup")
+                    .cause(format!("missing project `{}`", project.display()))
+                    .help("review the recorded keys and remove any remaining owned entries by hand, or install Codex and run `ks doctor --fix`");
+                if let Ok(Some(owner)) = adapter.owned(doctor.env, &scope) {
+                    diagnostic.causes.extend(settings_keys(&owner));
+                }
+                result.findings.push(Finding::new(
+                    "stale_project_manual",
+                    Severity::Note,
+                    Some(agent),
+                    Some(&scope),
+                    diagnostic,
+                ));
                 continue;
             }
             let path = project.display().to_string();

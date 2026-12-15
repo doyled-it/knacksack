@@ -82,6 +82,11 @@ impl Session {
         self.commands.join("pending-hook-grants.json")
     }
 
+    /// Locate the command lock for cleanup of a removed scope.
+    pub(crate) fn command_lock_path(&self) -> PathBuf {
+        self.commands.join("scope.lock")
+    }
+
     /// Directory relative to which path dependencies are declared.
     pub fn manifest_dir(&self) -> &Path {
         self.paths

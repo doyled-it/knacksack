@@ -16,6 +16,7 @@
 # Reference
 
 - [Commands](commands.md)
+- [Doctor and adopt](doctor-adopt.md)
 - [ks.toml](manifest.md)
 - [Environment variables, folders and exit codes](environment.md)
 - [Planned commands](planned.md)

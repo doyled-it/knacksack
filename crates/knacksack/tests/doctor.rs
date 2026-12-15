@@ -333,6 +333,43 @@ esac
         assert!(!settings.contains(&scope.marketplace_name()));
         assert!(settings.contains("model = 'fixture'"));
         assert!(!state::scope_dir(&root.join("state"), Agent::Codex, &scope).exists());
+        assert!(!root.join("state/commands").join(scope.key()).exists());
+    }
+
+    #[test]
+    fn missing_codex_leaves_stale_settings_and_the_marker_with_manual_help() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let (project, scope) = install_codex(root);
+        fs::rename(&project, root.join("moved")).unwrap();
+        fs::remove_file(root.join("bin/codex")).unwrap();
+        let config_path = root.join("home/.codex/config.toml");
+        let before = fs::read(&config_path).unwrap();
+        for args in [
+            &["doctor", "--json"][..],
+            &["doctor", "--fix", "--yes", "--json"][..],
+        ] {
+            let result = command(root).args(args).assert().success();
+            let json: serde_json::Value =
+                serde_json::from_slice(&result.get_output().stdout).unwrap();
+            let findings = json["findings"].as_array().unwrap();
+            assert_eq!(findings.len(), 1);
+            assert_eq!(findings[0]["severity"], "note");
+            assert!(findings[0]["causes"].to_string().contains("config.toml"));
+            assert!(
+                findings[0]["causes"]
+                    .to_string()
+                    .contains(&scope.plugin_key("demo").unwrap())
+            );
+            assert!(
+                findings[0]["causes"]
+                    .to_string()
+                    .contains(&scope.marketplace_name())
+            );
+            assert!(findings[0]["fix"].to_string().contains("by hand"));
+        }
+        assert!(state::owner_path(&root.join("state"), Agent::Codex, &scope).is_file());
+        assert_eq!(fs::read(config_path).unwrap(), before);
     }
 
     #[test]

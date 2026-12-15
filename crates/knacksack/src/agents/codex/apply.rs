@@ -139,7 +139,7 @@ pub(super) fn apply(
     desired: &Desired,
     plan: &Plan,
 ) -> Result<Applied, AdapterError> {
-    if !plan.stale_cleanup
+    if !plan.is_stale_cleanup()
         && (!desired.repair || desired.packages.is_empty())
         && CodexAdapter.installation_current(
             env,
@@ -244,7 +244,7 @@ pub(super) fn apply(
         }
     }
     if !desired.repair
-        && !plan.stale_cleanup
+        && !plan.is_stale_cleanup()
         && CodexAdapter.installation_current(
             env,
             scope,
@@ -401,7 +401,7 @@ pub(super) fn apply(
     {
         let settings = Settings::read(user_file.clone())?;
         settings.check_table(&["plugins", key], &ownership)?;
-        if plan.stale_cleanup && settings.get(&["plugins", key]).is_none() {
+        if plan.is_stale_cleanup() && settings.get(&["plugins", key]).is_none() {
             continue;
         }
         cli::run(env, &cli::spec(env, ["plugin", "remove", key, "--json"]))?;
@@ -424,7 +424,7 @@ pub(super) fn apply(
         .then(|| path_str(&selected_root))
         .transpose()?;
     if old_source != desired_source
-        || plan.stale_cleanup
+        || plan.is_stale_cleanup()
             && settings
                 .get(&["marketplaces", &owner.marketplace])
                 .is_some()
@@ -601,7 +601,7 @@ pub(super) fn apply(
         });
     }
     if packages.is_empty() && failures.is_empty() {
-        if plan.stale_cleanup
+        if plan.is_stale_cleanup()
             && let Some(entry) = ownership
                 .iter()
                 .find(|entry| user.get(&entry.path).is_some() && entry.file == user.file)

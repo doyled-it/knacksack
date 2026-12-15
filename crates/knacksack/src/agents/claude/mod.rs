@@ -63,11 +63,10 @@ impl Adapter for ClaudeAdapter {
         owned: &Owned,
         detection: &Detection,
     ) -> Result<Plan, AdapterError> {
-        let mut plan = Plan {
-            steps: Vec::new(),
-            warnings: detection.version_warning(AGENT).into_iter().collect(),
-            ..Plan::default()
-        };
+        let mut plan = Plan::new(
+            Vec::new(),
+            detection.version_warning(AGENT).into_iter().collect(),
+        );
         let identity = OwnerIdentity::new(AGENT, scope);
         if owned.as_ref().map_or(desired.packages.is_empty(), |owner| {
             !desired.repair
@@ -149,7 +148,7 @@ impl Adapter for ClaudeAdapter {
             return Ok(Applied::default());
         }
         if !desired.repair
-            && !plan.stale_cleanup
+            && !plan.is_stale_cleanup()
             && current(env, scope, desired, &owned) == Current::Yes
         {
             return Ok(Applied::default());

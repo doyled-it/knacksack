@@ -50,6 +50,8 @@ pub(crate) fn check_registry(
         )];
     }
     let mut findings = Vec::new();
+    let mut unchecked = BTreeSet::new();
+    let mut causes = BTreeSet::new();
     for package in packages {
         let status = if Instant::now() >= deadline {
             RegistryStatus::Unavailable(Cause::LookupFailed(RegistryProviderError::Unreachable(
@@ -59,14 +61,13 @@ pub(crate) fn check_registry(
             registry_status(package, |key| provider.package(key))
         };
         let update = || ks(scope, "update", &format!(" {}", package.name));
-        let (id, severity, diagnostic, stop) = match status {
+        let (id, severity, diagnostic) = match status {
             RegistryStatus::Clear => continue,
             RegistryStatus::Yanked => (
                 "yanked",
                 Severity::Warning,
                 Diagnostic::warning(format!("the locked version of {} was yanked", package.name))
                     .help(update()),
-                false,
             ),
             RegistryStatus::Malware => (
                 "malware",
@@ -80,7 +81,6 @@ pub(crate) fn check_registry(
                     update(),
                     ks(scope, "remove", &format!(" {}", package.name))
                 )),
-                false,
             ),
             RegistryStatus::Unavailable(Cause::NotConfigured) => {
                 if verbose {
@@ -94,30 +94,44 @@ pub(crate) fn check_registry(
                 }
                 break;
             }
-            RegistryStatus::Unavailable(Cause::LookupFailed(error)) => (
-                "registry_unchecked",
-                Severity::Warning,
-                Diagnostic::warning("could not check the registry for yanked versions")
-                    .cause(error.to_string())
-                    .help(ks(scope, "doctor", " -v")),
-                true,
-            ),
-            RegistryStatus::Unavailable(Cause::InvalidLocator(cause) | Cause::NotFound(cause)) => (
-                "registry_unchecked",
-                Severity::Warning,
-                Diagnostic::warning(format!(
-                    "could not verify the locked registry version of {}",
-                    package.name
-                ))
-                .cause(cause)
-                .help(update()),
-                false,
-            ),
+            RegistryStatus::Unavailable(
+                Cause::LookupFailed(RegistryProviderError::Unavailable(cause))
+                | Cause::InvalidLocator(cause)
+                | Cause::NotFound(cause),
+            ) => {
+                unchecked.insert(package.name.as_str());
+                if verbose {
+                    causes.insert(cause);
+                }
+                continue;
+            }
+            RegistryStatus::Unavailable(Cause::LookupFailed(error)) => {
+                findings.push(Finding::warning(
+                    "registry_unchecked",
+                    Some(scope),
+                    Diagnostic::warning("could not check the registry for yanked versions")
+                        .cause(error.to_string())
+                        .help(ks(scope, "doctor", " -v")),
+                ));
+                break;
+            }
         };
         findings.push(Finding::new(id, severity, None, Some(scope), diagnostic));
-        if stop {
-            break;
+    }
+    if !unchecked.is_empty() {
+        let mut diagnostic = Diagnostic::warning(format!(
+            "not checked for yanks: {}",
+            unchecked.into_iter().collect::<Vec<_>>().join(", ")
+        ));
+        diagnostic.causes.extend(causes);
+        if !verbose {
+            diagnostic.help.push(ks(scope, "doctor", " -v"));
         }
+        findings.push(Finding::warning(
+            "registry_unchecked",
+            Some(scope),
+            diagnostic,
+        ));
     }
     findings
 }
@@ -227,27 +241,39 @@ mod tests {
     }
 
     #[test]
-    fn registry_stops_at_the_first_unavailable_error() {
+    fn registry_reports_unchecked_packages_once_and_keeps_checking() {
         struct Unavailable(Cell<usize>);
         impl RegistryProvider for Unavailable {
             fn package(
                 &self,
-                _: &PackageKey,
+                key: &PackageKey,
             ) -> Result<Option<PackageFile>, RegistryProviderError> {
                 self.0.set(self.0.get() + 1);
-                Err(RegistryProviderError::Unavailable(
-                    "fixture index unavailable".into(),
-                ))
+                match key.name.as_str() {
+                    "missing" => Ok(None),
+                    "alpha" => {
+                        let (_, mut file) = package_and_record();
+                        file.versions
+                            .get_mut(&"1.0.0".parse().unwrap())
+                            .unwrap()
+                            .yank = Some(YankKind::Malware);
+                        Ok(Some(file))
+                    }
+                    _ => Err(RegistryProviderError::Unavailable(
+                        "fixture package failed verification".into(),
+                    )),
+                }
             }
         }
         let root = tempfile::tempdir().unwrap();
         let session = session(root.path());
         let (package, _) = package_and_record();
         let lock = Lock::new(
-            (0..200)
-                .map(|i| LockedPackage {
-                    name: format!("pkg-{i}"),
-                    via: Some(format!("registry:team/pkg-{i}")),
+            ["broken", "missing", "broken", "alpha"]
+                .into_iter()
+                .map(|name| LockedPackage {
+                    name: name.into(),
+                    via: Some(format!("registry:team/{name}")),
                     ..package.clone()
                 })
                 .collect(),
@@ -265,8 +291,14 @@ mod tests {
             false,
             Instant::now() + Duration::from_secs(20),
         );
-        assert_eq!(registry.0.get(), 1);
-        assert_eq!(findings.len(), 1);
+        assert_eq!(registry.0.get(), 4);
+        assert_eq!(findings.len(), 2);
+        assert_eq!(findings[0].id, "malware");
+        assert_eq!(findings[1].id, "registry_unchecked");
+        assert_eq!(
+            findings[1].headline,
+            "not checked for yanks: broken, missing"
+        );
     }
 
     #[test]
