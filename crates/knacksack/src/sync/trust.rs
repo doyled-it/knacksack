@@ -349,7 +349,7 @@ fn write_part(
         theme,
         &details,
         part.powers_declared.then_some(&part.powers),
-        true,
+        verbose,
     )
 }
 

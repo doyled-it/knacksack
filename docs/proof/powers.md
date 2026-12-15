@@ -13,7 +13,7 @@ Build with `cargo build --release --locked --bin ks`, then run `proof/powers.sh 
 HOME=<scratch>
 $ claude --version
 HOME=<scratch>
-2.1.347 (Claude Code)
+2.1.348 (Claude Code)
 [exit 0]
 [real-home audit: agent config identical]
 $ codex --version
@@ -37,10 +37,7 @@ $ ks add hooky --git https://example.test/hooky.git --agent claude (terminal, an
 hooky 1.0.0, for Claude Code:
   1. hook: session_start (hooks/hooks.json) runs `"${PLUGIN_ROOT}/bin/demo-hook.sh"`
     new
-    reads nothing, writes nothing, connects to `example.test`, reads no environment variables, starts only `git`
-    declares (set by the publisher, not enforced):
-      connects to `example.test`
-      runs `git`
+    The publisher says it only connects to `example.test` and runs `git`. Nothing enforces this yet.
   2. MCP server: demo-mcp runs `python3 ${CLAUDE_PLUGIN_ROOT}/bin/mcp-server.py`
     new
     does not say what it may do: assume it can read and write anything and reach any server
@@ -55,16 +52,15 @@ $ ks add hooky --git https://example.test/hooky.git --agent claude (terminal, an
 hooky 1.0.0, for Claude Code:
   1. hook: session_start (hooks/hooks.json) runs `"${PLUGIN_ROOT}/bin/demo-hook.sh"`
     new
-    reads nothing, writes nothing, connects to `example.test`, reads no environment variables, starts only `git`
-    declares (set by the publisher, not enforced):
-      connects to `example.test`
-      runs `git`
+    The publisher says it only connects to `example.test` and runs `git`. Nothing enforces this yet.
   2. MCP server: demo-mcp runs `python3 ${CLAUDE_PLUGIN_ROOT}/bin/mcp-server.py`
     new
     does not say what it may do: assume it can read and write anything and reach any server
 Enter s to skip selected hooks or MCP servers.
 Install these? [y/N/s] y
-Installed 1 package in 7.93s
+Installed 1 package in 2.71s
+warning: untested claude version
+  cause: 2.1.348 (Claude Code)
 warning: restart Claude Code to load the changes
 note: created <scratch>/work/project/ks.toml
 note: hooky's hook: session_start (hooks/hooks.json) is new
@@ -74,6 +70,8 @@ note: hooky's MCP server: demo-mcp is new
 ```
 
 ## 2. Skill text and version bump
+
+Nothing asks. The update prints no per-part lines and the restart warning gives no cause, because no hook or MCP server changed.
 
 ```text
 HOME=<scratch>
@@ -90,12 +88,10 @@ digest = "sha256:644bce77ae3eafecd2c44697dfc0ec9eec3e60ef829cfffc20e41fd4365cf81
 powers = "sha256:b0c30e18c88e42dd7b84acd068e03296d70f30c03764b07b6d48f959cbaa25ee"
 $ ks update
 hooky 1.0.0 -> 1.0.1
-hooky's hook: session_start (hooks/hooks.json) is unchanged since 1.0.0
-hooky's MCP server: demo-mcp is unchanged since 1.0.0
-Updated 1 package in 5.23s
+Updated 1 package in 2.47s
+warning: untested claude version
+  cause: 2.1.348 (Claude Code)
 warning: restart Claude Code to load the changes
-  cause: the previous version of a hook or MCP server may run once more
-  help: two restarts may be needed to load the new version
 [exit 0]
 [real-home audit: agent config identical]
 Approvals after the update:
@@ -125,16 +121,15 @@ hooky's MCP server: demo-mcp (code shipped with this package changed since you a
 hooky 1.0.2, for Claude Code:
   1. hook: session_start (hooks/hooks.json) runs `"${PLUGIN_ROOT}/bin/demo-hook.sh"`
     code shipped with this package changed since you approved 1.0.1
-    reads nothing, writes nothing, connects to `example.test`, reads no environment variables, starts only `git`
-    declares (set by the publisher, not enforced):
-      connects to `example.test`
-      runs `git`
+    The publisher says it only connects to `example.test` and runs `git`. Nothing enforces this yet.
   2. MCP server: demo-mcp runs `python3 ${CLAUDE_PLUGIN_ROOT}/bin/mcp-server.py`
     code shipped with this package changed since you approved 1.0.1
     does not say what it may do: assume it can read and write anything and reach any server
 Enter s to skip selected hooks or MCP servers.
 Install these? [y/N/s] y
-Updated 1 package in 2.40s
+Updated 1 package in 2.42s
+warning: untested claude version
+  cause: 2.1.348 (Claude Code)
 warning: restart Claude Code to load the changes
   cause: the previous version of a hook or MCP server may run once more
   help: two restarts may be needed to load the new version
@@ -155,13 +150,12 @@ hooky's hook: session_start (hooks/hooks.json) (the definition changed since you
 hooky 1.0.3, for Claude Code:
   1. hook: session_start (hooks/hooks.json) runs `"${PLUGIN_ROOT}/bin/demo-hook.sh" --quiet`
     the definition changed since you approved 1.0.2
-    reads nothing, writes nothing, connects to `example.test`, reads no environment variables, starts only `git`
-    declares (set by the publisher, not enforced):
-      connects to `example.test`
-      runs `git`
+    The publisher says it only connects to `example.test` and runs `git`. Nothing enforces this yet.
 Enter s to skip selected hooks or MCP servers.
 Install these? [y/N/s] y
-Updated 1 package in 6.31s
+Updated 1 package in 2.65s
+warning: untested claude version
+  cause: 2.1.348 (Claude Code)
 warning: restart Claude Code to load the changes
   cause: the previous version of a hook or MCP server may run once more
   help: two restarts may be needed to load the new version
@@ -177,21 +171,38 @@ $ ks update (terminal, answer: y)
 hooky 1.0.3 -> 1.0.4
 hooky's MCP server: demo-mcp is unchanged since 1.0.3
 hooky's hook: session_start (hooks/hooks.json) (the declared powers changed since you approved 1.0.3)
-  now also connects to `example.org`
+  the publisher now also says it connects to `example.org`
+  Nothing enforces this yet.
 hooky 1.0.4, for Claude Code:
   1. hook: session_start (hooks/hooks.json) runs `"${PLUGIN_ROOT}/bin/demo-hook.sh" --quiet`
     the declared powers changed since you approved 1.0.3
-    reads nothing, writes nothing, connects to `example.org` and `example.test`, reads no environment variables, starts only `git`
-    declares (set by the publisher, not enforced):
+    The publisher says it only connects to `example.org` and `example.test` and runs `git`. Nothing enforces this yet.
+Enter s to skip selected hooks or MCP servers.
+Install these? [y/N/s] y
+Updated 1 package in 2.09s
+warning: untested claude version
+  cause: 2.1.348 (Claude Code)
+warning: restart Claude Code to load the changes
+[exit 0]
+[real-home audit: agent config identical]
+$ ks why hooky
+hooky (direct requirement in ks.toml)
+  hook: session_start (hooks/hooks.json)
+    The publisher says it only connects to `example.org` and `example.test` and runs `git`. Nothing enforces this yet.
+  MCP server: demo-mcp
+    does not say what it may do: assume it can read and write anything and reach any server
+[exit 0]
+[real-home audit: agent config identical]
+$ ks why hooky -v
+hooky (direct requirement in ks.toml)
+  hook: session_start (hooks/hooks.json)
+    The publisher says it only connects to `example.org` and `example.test` and runs `git`. Nothing enforces this yet.
+    Declared entries:
       connects to `example.org`
       connects to `example.test`
       runs `git`
-Enter s to skip selected hooks or MCP servers.
-Install these? [y/N/s] y
-Updated 1 package in 3.74s
-warning: restart Claude Code to load the changes
-  cause: the previous version of a hook or MCP server may run once more
-  help: two restarts may be needed to load the new version
+  MCP server: demo-mcp
+    does not say what it may do: assume it can read and write anything and reach any server
 [exit 0]
 [real-home audit: agent config identical]
 ```
@@ -204,11 +215,7 @@ $ ks add hooky --git https://example.test/hooky.git (terminal, answer: s:1)
 hooky 1.0.4, for Claude Code and Codex:
   1. hook: session_start (hooks/hooks.json) runs `"${PLUGIN_ROOT}/bin/demo-hook.sh" --quiet`
     new
-    reads nothing, writes nothing, connects to `example.org` and `example.test`, reads no environment variables, starts only `git`
-    declares (set by the publisher, not enforced):
-      connects to `example.org`
-      connects to `example.test`
-      runs `git`
+    The publisher says it only connects to `example.org` and `example.test` and runs `git`. Nothing enforces this yet.
   2. MCP server: demo-mcp runs `python3 ${CLAUDE_PLUGIN_ROOT}/bin/mcp-server.py`
     new
     does not say what it may do: assume it can read and write anything and reach any server
@@ -217,13 +224,15 @@ Install these? [y/N/s] s
 
 Skipping removes a part for every agent.
 Skip which? (numbers, for example 1,3) 1
-Installed 1 package in 9.10s
+Installed 1 package in 4.31s
+warning: untested claude version
+  cause: 2.1.348 (Claude Code)
 warning: restart Claude Code to load the changes
 warning: restart Codex to load the changes
 warning: Codex does not start MCP servers from project plugins
   cause: demo-mcp from hooky will not run in Codex
-  help: run `ks add -g hooky --git https://example.test/hooky` to use it in
-        Codex
+  help: run `ks add -g hooky --agent codex --git https://example.test/hooky` to
+        use it in Codex
 note: created <scratch>/work/skip/ks.toml
 note: hooky's MCP server: demo-mcp is new
 [exit 0]
@@ -247,8 +256,8 @@ HOME=<scratch>
 ```text
 HOME=<scratch>
 $ ks check --against HEAD~1
-warning: hooky 1.0.4 changed approval for hook: session_start (hooks/hooks.json) (its declared powers changed)
-Checked 1 project in 905ms
+warning: hooky 1.0.4: approval for hook session_start (hooks/hooks.json) changed, its declared powers changed
+Checked 1 project in 400ms
   1 warning
 [exit 0]
 [real-home audit: agent config identical]
@@ -275,7 +284,7 @@ $ cargo test --locked -p registry-service --lib verify::tests::rejects_powers_ta
 running 1 test
 test verify::tests::rejects_powers_tables_for_unknown_executables ... ok
 
-test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 109 filtered out; finished in 0.11s
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 109 filtered out; finished in 0.02s
 
 $ cargo test --locked -p registry-service --lib verify::tests::a_declared_hook_does_not_hide_an_undeclared_inline_hook_or_server -- --exact --nocapture
 
@@ -301,6 +310,9 @@ test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 109 filtered out; fi
 - After a hook script edit, the MCP server said the code it runs changed. Both parts now say code shipped with the package changed. A shared code change affects every executable part in the package.
 - Skipping a hook left a space before the new comma in the manifest. Appending the exclusion now keeps the spacing at the closing brace and places the comma next to the version.
 
+- The prompt said "reads nothing, writes nothing, connects to `example.test`" as plain fact, above the declared list. A hook that reads `~/.ssh` and declares no files would have been described as reading nothing. Every statement about powers now starts with "The publisher says" and ends with "Nothing enforces this yet.", from one constant that the sandbox work will change. The summary and the duplicate list are one line now. The list of entries is under `-v`. `ks info`, `ks why` and the update preview use the same form.
+- A skills-only update printed two "is unchanged since" lines and warned that the previous hook may run once more, although no hook changed. When nothing asks, the update prints no per-part lines (`-v` shows them). The restart warning gives its cause and its two-restart help only when the definition or code of a hook or MCP server for that agent changed or the part was removed.
+- `ks check --against` printed "changed approval for hook: session_start (hooks/hooks.json) (its declared powers changed)". It now reads "hooky 1.0.4: approval for hook session_start (hooks/hooks.json) changed, its declared powers changed".
 - The first-install decline pointed to a manifest that did not exist yet. The help for `ks add` now offers `s` at the prompt or `--without <part>` on the command line.
 
 ### Not changed

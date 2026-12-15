@@ -401,11 +401,7 @@ mod prompt_tests {
                 "hooky 1.0.0, for Claude Code and Codex:\n\
              \x20 hook: session_start (hooks/hooks.json) runs `${{PLUGIN_ROOT}}/bin/demo-hook.sh`\n\
              \x20   new\n\
-             \x20   reads `./` (broad) and `~/.claude/projects`, writes nothing, reaches no servers, reads no environment variables, starts only `git`\n\
-             \x20   declares ({DECLARED_NOTE}):\n\
-             \x20     reads `./` (broad)\n\
-             \x20     reads `~/.claude/projects`\n\
-             \x20     runs `git`\n\
+             \x20   The publisher says it only reads `./` (broad) and `~/.claude/projects` and runs `git`. {DECLARED_NOTE}\n\
              \x20 MCP server: demo-mcp runs `python3 server.py`\n\
              \x20   new\n\
              \x20   does not say what it may do: assume it can read and write anything and reach any server\n\

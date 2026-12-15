@@ -63,6 +63,9 @@ pub(crate) fn approvals(
         }
     };
     let mut lines = Vec::new();
+    // Parts that keep their approval are noise unless something else asks, or with `-v`.
+    let mut unchanged = Vec::new();
+    let mut asks = false;
     let lock_only = trees.is_none();
     for package in &new.packages {
         let previous = previous_package(old, package);
@@ -86,10 +89,10 @@ pub(crate) fn approvals(
                                 earlier.powers != approval.powers,
                             ) {
                                 (true, true) => {
-                                    " (its code or definition and its declared powers changed)"
+                                    ", its code or definition and its declared powers changed"
                                 }
-                                (true, false) => " (its code or definition changed)",
-                                (false, true) => " (its declared powers changed)",
+                                (true, false) => ", its code or definition changed",
+                                (false, true) => ", its declared powers changed",
                                 (false, false) => continue,
                             };
                             ("changed", reason)
@@ -97,10 +100,10 @@ pub(crate) fn approvals(
                         None => ("added", ""),
                     };
                 let mut line = format!(
-                    "{} {} {action} approval for {}{reason}",
+                    "{} {}: approval for {} {action}{reason}",
                     package.name,
                     revision(package),
-                    label(approval),
+                    label(approval).replacen(": ", " ", 1),
                 );
                 if verbose {
                     line.push_str(&format!(
@@ -131,9 +134,11 @@ pub(crate) fn approvals(
                     if !tree_changed {
                         continue;
                     }
+                    unchanged.push(lines.len());
                     format!("is unchanged since {approved}")
                 }
             };
+            asks |= unchanged.last() != Some(&lines.len());
             lines.push(format!("{}'s {} {state}", package.name, label(approval)));
             if matches!(
                 review,
@@ -170,7 +175,15 @@ pub(crate) fn approvals(
             }
         }
     }
+    if verbose || asks {
+        return lines;
+    }
     lines
+        .into_iter()
+        .enumerate()
+        .filter(|(index, _)| !unchanged.contains(index))
+        .map(|(_, line)| line)
+        .collect()
 }
 
 /// What the previous lock says about this part.
@@ -406,6 +419,26 @@ mod tests {
     }
 
     #[test]
+    fn a_skills_only_update_prints_no_part_lines_unless_verbose() {
+        let parts = || {
+            vec![
+                approval(ApprovalKind::Hook, HOOK, "same"),
+                approval(ApprovalKind::Mcp, "demo-mcp", "same"),
+            ]
+        };
+        let old = Lock::new(vec![package("hooky", "1.0.0", "a", parts())]);
+        let new = Lock::new(vec![package("hooky", "1.0.1", "b", parts())]);
+        assert!(approval_lines(&old, &new, false).is_empty());
+        assert_eq!(
+            approval_lines(&old, &new, true),
+            [
+                "hooky's hook: hooks/hooks.json:session_start:0:0 is unchanged since 1.0.0",
+                "hooky's MCP server: demo-mcp is unchanged since 1.0.0",
+            ]
+        );
+    }
+
+    #[test]
     fn changed_powers_name_additions_removals_and_missing_history() {
         use crate::{
             checksum::{Entry, EntryKind},
@@ -457,8 +490,9 @@ mod tests {
             approvals(&old, &new, false, Some(&mut Trees::new(&store, &preview))),
             [
                 "demo's MCP server: demo (the declared powers changed since you approved 1.0.0)",
-                "  no longer writes `~/.cache/x`",
-                "  now also connects to `example.org`",
+                "  the publisher no longer says it writes `~/.cache/x`",
+                "  the publisher now also says it connects to `example.org`",
+                &format!("  {}", crate::output::powers::DECLARED_NOTE),
             ]
         );
         std::fs::remove_dir_all(store.tree_path(&old.packages[0].checksum)).unwrap();
@@ -496,7 +530,10 @@ mod tests {
         let new = Lock::new(vec![updated]);
         let warnings = approvals(&old, &new, false, None);
         assert_eq!(warnings.len(), 1);
-        assert!(warnings[0].starts_with("demo 1.1.0 added approval for hook: session_start"));
+        assert_eq!(
+            warnings[0],
+            "demo 1.1.0: approval for hook session_start (hooks/hooks.json) added"
+        );
     }
 
     #[test]

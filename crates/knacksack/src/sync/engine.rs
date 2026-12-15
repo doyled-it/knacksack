@@ -119,6 +119,14 @@ pub struct Engine<'a> {
     pub fetch: &'a FetchOptions,
 }
 
+/// What one adapter applies, and the lock the scope had before this run.
+struct ApplyInput<'a> {
+    adapter: &'a dyn Adapter,
+    desired: &'a Desired,
+    plan: &'a crate::agents::Plan,
+    previous: &'a Lock,
+}
+
 impl Engine<'_> {
     /// Audit current installations or resolve and reconcile the selected scope.
     pub fn sync(
@@ -755,9 +763,13 @@ impl Engine<'_> {
                 wanted
                     .check_local_approvals(&self.env.state_dir)
                     .map_err(adapter_error)?;
-                if let Some(changed) =
-                    self.apply(adapter, &wanted, owned, &plan, &mut result, &mut report)
-                {
+                let input = ApplyInput {
+                    adapter,
+                    desired: &wanted,
+                    plan: &plan,
+                    previous,
+                };
+                if let Some(changed) = self.apply(input, owned, &mut result, &mut report) {
                     let granted = match evidence.grant(
                         adapter,
                         self.env,
@@ -963,13 +975,17 @@ impl Engine<'_> {
 
     fn apply(
         &self,
-        adapter: &dyn Adapter,
-        desired: &Desired,
+        input: ApplyInput<'_>,
         owned: Owned,
-        plan: &crate::agents::Plan,
         result: &mut AgentResult,
         report: &mut Report,
     ) -> Option<bool> {
+        let ApplyInput {
+            adapter,
+            desired,
+            plan,
+            previous,
+        } = input;
         let scope = &self.session.scope;
         let apply = || -> Result<_, AdapterError> {
             if (!desired.repair || desired.packages.is_empty())
@@ -1026,7 +1042,7 @@ impl Engine<'_> {
                 report,
                 notices::restart(
                     adapter.agent(),
-                    notices::executable_replaced(before, packages),
+                    notices::executable_replaced(previous, &report.lock, before),
                 ),
             );
         }

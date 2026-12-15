@@ -85,8 +85,9 @@ has a verified ETag.
 
 The diff shows package versions or short commits, package additions and
 removals, marketplace changes, and approval changes. When the package tree
-changes, a part present in both locks gets one line. It can report an unchanged
-approval, a definition edit, a change to code shipped with the package, or both edits.
+changes, a part present in both locks gets one line. It can report a definition
+edit, a change to code shipped with the package, or both edits. An unchanged
+approval is listed only with `-v`, or beside a part that asks.
 The line also reports changes to declared powers. If the part digest changed
 and the earlier tree is unavailable, the line reports a change without naming
 its cause. `is new` applies to a part the old lock lacked and `is removed` to a
@@ -195,8 +196,10 @@ all rows.
 ## Hook and MCP approvals
 
 Sync asks once before installing hooks or MCP servers that need confirmation.
-The prompt groups parts by package and shows what each part runs, its declared
-powers, and why it needs confirmation. Each selectable number covers one hook
+The prompt groups parts by package and shows what each part runs, what its
+publisher says it needs, and why it needs confirmation. The statement starts with
+`The publisher says` and ends with `Nothing enforces this yet.` The entries
+themselves come with `-v`. Each selectable number covers one hook
 event or one MCP server. A part with no powers table says `does not say what it
 may do` and tells you to assume unrestricted reads, writes and network access.
 
@@ -284,8 +287,10 @@ Use these entries in a dependency's `without` list or with `ks add --without`.
 
 Sync prints one `restart <agent> to load the changes` warning for each agent
 it changed, naming Claude Code or Codex. The `previous version of a hook or
-MCP server may run once more` cause appears only when an installed package
-with hooks or MCP servers was changed or removed for that agent.
+MCP server may run once more` cause appears only when the definition or code
+of an installed hook or MCP server changed, or the part was removed, for that
+agent. The part digests in the two locks decide, so an update that changes only
+skills or text, or only a powers declaration, gives no cause.
 
 Codex starts MCP servers only from plugins enabled in the user config, and a
 project install enables the plugin in the project. When a project-scope

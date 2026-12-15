@@ -1320,13 +1320,26 @@ fn adds_requiring_trust_preserve_existing_files_and_update_previews_show_approva
         .assert()
         .success()
         .stdout(contains("plugin 1.0.0 -> 1.1.0"))
-        .stdout(contains(
-            "plugin's hook: session_start (hooks/hooks.json) is unchanged since 1.0.0",
-        ))
+        .stdout(contains("is unchanged since").not())
         .stdout(contains("Hooks and MCP servers that need your confirmation").not());
+    project
+        .command()
+        .args(["update", "--dry-run", "-v"])
+        .assert()
+        .success()
+        .stdout(contains("is unchanged since 1.0.0"));
     assert_eq!(fs::read(root.join("ks.lock")).unwrap(), lock);
     assert_eq!(fs::read(root.join("home/calls")).unwrap(), calls);
-    project.command().arg("update").assert().success();
+    // The hook did not change, so the previous version cannot run once more.
+    project
+        .command()
+        .arg("update")
+        .assert()
+        .success()
+        .stdout(contains("is unchanged since").not())
+        .stderr(contains("restart Claude Code to load the changes"))
+        .stderr(contains("may run once more").not())
+        .stderr(contains("two restarts").not());
     let lock = fs::read(root.join("ks.lock")).unwrap();
 
     fs::write(
@@ -1361,11 +1374,18 @@ fn adds_requiring_trust_preserve_existing_files_and_update_previews_show_approva
         ])
     );
     assert_eq!(fs::read(root.join("ks.lock")).unwrap(), lock);
+    // The hook definition changed, so the previous hook may run once more.
     project
         .command()
         .args(["update", "--trust"])
         .assert()
-        .success();
+        .success()
+        .stderr(contains(
+            "the previous version of a hook or MCP server may run once more",
+        ))
+        .stderr(contains(
+            "two restarts may be needed to load the new version",
+        ));
 }
 
 #[test]
@@ -2081,15 +2101,14 @@ fn why_shows_summary_and_reserves_detail_for_verbose() {
     fs::write(root.join("ks.lock"), lock.write().unwrap()).unwrap();
 
     let head = "demo (direct requirement in ks.toml)\n  MCP server: demo\n";
-    let declared = "    reads nothing, writes nothing, reaches no servers, reads no environment variables, starts only `git`\n";
-    let summary = declared.trim_end();
-    let detail = format!("    declares ({DECLARED_NOTE}):\n      runs `git`\n");
+    let declared = format!("    The publisher says it only runs `git`. {DECLARED_NOTE}\n");
+    let detail = "    Declared entries:\n      runs `git`\n";
     let undeclared = "  MCP server: other\n    does not say what it may do: assume it can read and write anything and reach any server\n";
     command(root)
         .args(["why", "demo"])
         .assert()
         .success()
-        .stdout(format!("{head}{summary} ({DECLARED_NOTE})\n{undeclared}"));
+        .stdout(format!("{head}{declared}{undeclared}"));
     command(root)
         .args(["why", "demo", "-v"])
         .assert()
@@ -2179,12 +2198,16 @@ fn why_reads_the_locked_path_package_without_a_cached_tree() {
     command(root).arg("lock").assert().success();
     command(root)
         .args(["why", "demo"])
-        .assert().success()
-        .stdout(format!(concat!(
-            "demo (direct requirement in ks.toml)\n",
-            "  MCP server: demo\n",
-            "    reads nothing, writes nothing, reaches no servers, reads no environment variables, starts only `git` ({})\n",
-        ), DECLARED_NOTE));
+        .assert()
+        .success()
+        .stdout(format!(
+            concat!(
+                "demo (direct requirement in ks.toml)\n",
+                "  MCP server: demo\n",
+                "    The publisher says it only runs `git`. {}\n",
+            ),
+            DECLARED_NOTE
+        ));
     fs::write(&manifest, "[mcp.demo]\nexec=['other']\n").unwrap();
     for remove in [false, true] {
         if remove {

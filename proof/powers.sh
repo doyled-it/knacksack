@@ -109,6 +109,9 @@ block
 ask 1 n add hooky --git "$URL" --agent claude
 seen 'answer s at the prompt to skip a part'
 seen 'does not say what it may do'
+seen 'The publisher says it only connects to `example.test` and runs `git`. Nothing enforces this yet.'
+if seen 'reads nothing'; then exit 1; fi
+if seen 'Declared entries'; then exit 1; fi
 seen 'new'
 test ! -e ks.toml && test ! -e ks.lock && test ! -d "$SCRATCH/state/agents"
 echo 'After decline: no ks.toml, ks.lock or agent state.'
@@ -116,6 +119,7 @@ ask 0 y add hooky --git "$URL" --agent claude
 endblock
 
 heading '2. Skill text and version bump'
+para 'Nothing asks. The update prints no per-part lines and the restart warning gives no cause, because no hook or MCP server changed.'
 block
 echo 'Approvals before the update:'
 approvals > "$SCRATCH/approvals.before"
@@ -123,6 +127,8 @@ cat "$SCRATCH/approvals.before"
 printf '\nThe skill now says goodbye.\n' >> "$HOOKY/skills/hooky/SKILL.md"
 release 1.0.1
 run 0 update
+if seen 'unchanged since'; then exit 1; fi
+if seen 'may run once more'; then exit 1; fi
 echo 'Approvals after the update:'
 approvals > "$SCRATCH/approvals.after"
 cat "$SCRATCH/approvals.after"
@@ -137,6 +143,7 @@ printf '\n# Edit the shared script.\n' >> "$HOOKY/bin/demo-hook.sh"
 release 1.0.2
 ask 0 y update
 test "$(grep -c '^    code shipped with this package changed' "$SCRATCH/command.out")" -eq 2
+seen 'may run once more'
 endblock
 
 heading '4. Edit the hook definition'
@@ -161,8 +168,12 @@ sed -i.bak 's/"example.test"/"example.test", "example.org"/' "$HOOKY/ks.toml"
 rm "$HOOKY/ks.toml.bak"
 release 1.0.4
 ask 0 y update
-seen 'now also connects to `example.org`'
+seen 'the publisher now also says it connects to `example.org`'
 seen 'the declared powers changed'
+run 0 why hooky
+if seen 'reads nothing'; then exit 1; fi
+run 0 why hooky -v
+seen 'Declared entries:'
 endblock
 
 heading '6. Skip the hook on a fresh install'
@@ -192,7 +203,7 @@ git add ks.toml ks.lock
 fixture_commit "$PROJECT" 'record updated hook approval'
 block
 run 0 check --against HEAD~1
-seen 'its declared powers changed'
+seen 'hooky 1.0.4: approval for hook session_start (hooks/hooks.json) changed, its declared powers changed'
 if seen 'executable digest'; then exit 1; fi
 BAD=$SCRATCH/work/bad
 mkdir -p "$BAD"
@@ -240,6 +251,9 @@ cat <<'MD'
 - After a hook script edit, the MCP server said the code it runs changed. Both parts now say code shipped with the package changed. A shared code change affects every executable part in the package.
 - Skipping a hook left a space before the new comma in the manifest. Appending the exclusion now keeps the spacing at the closing brace and places the comma next to the version.
 
+- The prompt said "reads nothing, writes nothing, connects to `example.test`" as plain fact, above the declared list. A hook that reads `~/.ssh` and declares no files would have been described as reading nothing. Every statement about powers now starts with "The publisher says" and ends with "Nothing enforces this yet.", from one constant that the sandbox work will change. The summary and the duplicate list are one line now. The list of entries is under `-v`. `ks info`, `ks why` and the update preview use the same form.
+- A skills-only update printed two "is unchanged since" lines and warned that the previous hook may run once more, although no hook changed. When nothing asks, the update prints no per-part lines (`-v` shows them). The restart warning gives its cause and its two-restart help only when the definition or code of a hook or MCP server for that agent changed or the part was removed.
+- `ks check --against` printed "changed approval for hook: session_start (hooks/hooks.json) (its declared powers changed)". It now reads "hooky 1.0.4: approval for hook session_start (hooks/hooks.json) changed, its declared powers changed".
 - The first-install decline pointed to a manifest that did not exist yet. The help for `ks add` now offers `s` at the prompt or `--without <part>` on the command line.
 
 ### Not changed

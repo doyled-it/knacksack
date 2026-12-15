@@ -241,10 +241,10 @@ powers = "{}"
             .collect::<Vec<_>>()
     };
     let expected = [
-        "sample 1.0.0 changed approval for MCP server: code (its code or definition changed)",
-        "sample 1.0.0 changed approval for MCP server: powers (its declared powers changed)",
-        "sample 1.0.0 changed approval for MCP server: both (its code or definition and its declared powers changed)",
-        "sample 1.0.0 added approval for MCP server: added",
+        "sample 1.0.0: approval for MCP server code changed, its code or definition changed",
+        "sample 1.0.0: approval for MCP server powers changed, its declared powers changed",
+        "sample 1.0.0: approval for MCP server both changed, its code or definition and its declared powers changed",
+        "sample 1.0.0: approval for MCP server added added",
     ];
     for reference in ["HEAD~1", "prior", &prior] {
         assert_eq!(warnings(reference, false), expected);
@@ -265,11 +265,11 @@ powers = "{}"
     assert_eq!(
         warnings("HEAD~2", false),
         [
-            "sample 1.0.0 added approval for MCP server: code",
-            "sample 1.0.0 added approval for MCP server: powers",
-            "sample 1.0.0 added approval for MCP server: both",
-            "sample 1.0.0 added approval for MCP server: unchanged",
-            "sample 1.0.0 added approval for MCP server: added",
+            "sample 1.0.0: approval for MCP server code added",
+            "sample 1.0.0: approval for MCP server powers added",
+            "sample 1.0.0: approval for MCP server both added",
+            "sample 1.0.0: approval for MCP server unchanged added",
+            "sample 1.0.0: approval for MCP server added added",
         ]
     );
     check("missing-ref").assert().code(1).stderr(

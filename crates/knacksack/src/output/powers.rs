@@ -1,8 +1,9 @@
 //! Declared powers in plain words.
 //!
 //! `power_lines` turns a canonical table into sentences. The renderer sanitizes
-//! each entry and wraps it in backticks. The table describes the powers the
-//! publisher declared.
+//! each entry and wraps it in backticks. The table is what the publisher says the
+//! part needs. Every sentence about it names the publisher and ends with
+//! [`DECLARED_NOTE`], because nothing enforces a declaration.
 
 use std::io::{self, Write};
 
@@ -19,9 +20,12 @@ const CONNECT: &str = "connects to";
 const ENVIRONMENT: &str = "reads environment variable";
 const RUN: &str = "runs";
 
-/// Said once above every table. #18 (sandbox) changes this wording when enforcement
-/// exists, so keep it in this one place.
-pub const DECLARED_NOTE: &str = "set by the publisher, not enforced";
+/// Said once after every statement about a declaration. #18 (sandbox) changes this
+/// wording when enforcement exists, so keep it in this one place.
+pub const DECLARED_NOTE: &str = "Nothing enforces this yet.";
+
+const UNDECLARED_STATEMENT: &str =
+    "does not say what it may do: assume it can read and write anything and reach any server";
 
 /// One declared power in words, and whether it grants broad access.
 #[derive(Debug, Eq, PartialEq)]
@@ -90,38 +94,45 @@ fn broad(entry: &str, is_path: bool, is_net: bool) -> bool {
     false
 }
 
-/// Describe the publisher's declaration in one line. An absent table calls for caution.
-pub fn summary(table: Option<&PowerTable>) -> String {
+/// What the publisher says a part needs, as one attributed sentence that ends with
+/// [`DECLARED_NOTE`]. An absent table calls for caution and names no publisher claim.
+pub fn statement(table: Option<&PowerTable>) -> String {
     let Some(table) = table else {
-        return "does not say what it may do: assume it can read and write anything and reach any server".to_owned();
+        return UNDECLARED_STATEMENT.to_owned();
     };
     let lines = power_lines(table);
-    [
-        (READ, READ, "reads nothing"),
-        (WRITE, WRITE, "writes nothing"),
-        (CONNECT, CONNECT, "reaches no servers"),
-        (
-            ENVIRONMENT,
-            "reads environment variables",
-            "reads no environment variables",
-        ),
-        (RUN, "starts only", "does not name a program it starts"),
-    ]
-    .into_iter()
-    .map(|(verb, prefix, empty)| {
-        let entries: Vec<_> = lines
-            .iter()
-            .filter(|line| line.verb == verb)
-            .map(PowerLine::display_entry)
-            .collect();
-        match entries.split_last() {
-            None => empty.to_owned(),
-            Some((last, [])) => format!("{prefix} {last}"),
-            Some((last, rest)) => format!("{prefix} {} and {last}", rest.join(", ")),
-        }
-    })
-    .collect::<Vec<_>>()
-    .join(", ")
+    let clauses: Vec<String> = [READ, WRITE, CONNECT, ENVIRONMENT, RUN]
+        .into_iter()
+        .filter_map(|verb| {
+            let entries: Vec<_> = lines
+                .iter()
+                .filter(|line| line.verb == verb)
+                .map(PowerLine::display_entry)
+                .collect();
+            let verb = match (verb, entries.len()) {
+                (ENVIRONMENT, 1) => "reads environment variable",
+                (ENVIRONMENT, _) => "reads environment variables",
+                _ => verb,
+            };
+            (!entries.is_empty()).then(|| format!("{verb} {}", join_and(&entries)))
+        })
+        .collect();
+    if clauses.is_empty() {
+        format!("The publisher says it needs no powers. {DECLARED_NOTE}")
+    } else {
+        format!(
+            "The publisher says it only {}. {DECLARED_NOTE}",
+            join_and(&clauses)
+        )
+    }
+}
+
+fn join_and(items: &[String]) -> String {
+    match items.split_last() {
+        None => String::new(),
+        Some((last, [])) => last.clone(),
+        Some((last, rest)) => format!("{} and {last}", rest.join(", ")),
+    }
 }
 
 /// Describe entries added to or removed from a verified declaration.
@@ -132,7 +143,10 @@ pub(crate) fn changes(before: Option<&PowerTable>, after: Option<&PowerTable>) -
     let old = before.map(power_lines).unwrap_or_default();
     let new = power_lines(after);
     let mut lines = Vec::new();
-    for (entries, other, prefix) in [(&old, &new, "no longer"), (&new, &old, "now also")] {
+    for (entries, other, prefix) in [
+        (&old, &new, "the publisher no longer says it"),
+        (&new, &old, "the publisher now also says it"),
+    ] {
         lines.extend(
             entries
                 .iter()
@@ -140,10 +154,14 @@ pub(crate) fn changes(before: Option<&PowerTable>, after: Option<&PowerTable>) -
                 .map(|line| format!("  {prefix} {}", line.plain())),
         );
     }
+    if !lines.is_empty() {
+        lines.push(format!("  {DECLARED_NOTE}"));
+    }
     lines
 }
 
-/// Write the summary and optionally the full declaration below it.
+/// Write the attributed statement on one line. With `detail`, list the declared entries
+/// under it. An absent declaration is drawn in the warning colour.
 pub(crate) fn write_review(
     out: &mut impl Write,
     theme: &Theme,
@@ -151,38 +169,22 @@ pub(crate) fn write_review(
     table: Option<&PowerTable>,
     detail: bool,
 ) -> io::Result<()> {
-    let summary = summary(table);
-    match table {
-        Some(table) if detail => {
-            writeln!(out, "{indent}{summary}")?;
-            write_powers(out, theme, indent, table)
-        }
-        Some(_) => writeln!(out, "{indent}{summary} ({DECLARED_NOTE})"),
-        None => writeln!(out, "{indent}{}", theme.paint(Theme::warning(), &summary)),
-    }
-}
-
-/// Write the table under an executable line, each line indented by `indent`.
-pub fn write_powers(
-    out: &mut impl Write,
-    theme: &Theme,
-    indent: &str,
-    table: &PowerTable,
-) -> io::Result<()> {
-    let lines = power_lines(table);
-    let (contents, end) = if lines.is_empty() {
-        (" an empty powers table", "")
-    } else {
-        ("", ":")
+    let text = statement(table);
+    let Some(table) = table else {
+        return writeln!(out, "{indent}{}", theme.paint(Theme::warning(), &text));
     };
-    writeln!(out, "{indent}declares{contents} ({DECLARED_NOTE}){end}")?;
-    for line in lines {
-        let broad = if line.broad {
-            format!(" {}", theme.paint(Theme::warning(), "(broad)"))
-        } else {
-            String::new()
-        };
-        writeln!(out, "{indent}  {} `{}`{broad}", line.verb, line.entry)?;
+    writeln!(out, "{indent}{text}")?;
+    let lines = power_lines(table);
+    if detail && !lines.is_empty() {
+        writeln!(out, "{indent}Declared entries:")?;
+        for line in lines {
+            let broad = if line.broad {
+                format!(" {}", theme.paint(Theme::warning(), "(broad)"))
+            } else {
+                String::new()
+            };
+            writeln!(out, "{indent}  {} `{}`{broad}", line.verb, line.entry)?;
+        }
     }
     Ok(())
 }
@@ -212,52 +214,74 @@ mod tests {
         )
     }
 
+    const UNDECLARED: &str =
+        "does not say what it may do: assume it can read and write anything and reach any server";
+
     #[test]
-    fn summary_describes_declared_and_undeclared_powers() {
+    fn a_declaration_is_attributed_to_the_publisher_and_says_nothing_enforces_it() {
         let declared = table(&["~/.claude/projects", "./"], &[], &[], &[], &["git"]);
-        let expected = "reads `./` (broad) and `~/.claude/projects`, writes nothing, reaches no servers, reads no environment variables, starts only `git`";
-        let undeclared = "does not say what it may do: assume it can read and write anything and reach any server";
-        assert_eq!(summary(Some(&declared)), expected);
-        assert_eq!(summary(None), undeclared);
-        for theme in [Theme::plain(80), Theme::coloured(80)] {
-            let render = |table| {
-                let mut out = Vec::new();
-                write_review(&mut out, &theme, "  ", table, false).unwrap();
-                String::from_utf8(out).unwrap()
-            };
-            assert_eq!(
-                render(Some(&declared)),
-                format!("  {expected} ({DECLARED_NOTE})\n")
-            );
-            let warning = if theme.colour {
-                format!("  \x1b[1m\x1b[33m{undeclared}\x1b[0m\n")
-            } else {
-                format!("  {undeclared}\n")
-            };
-            assert_eq!(render(None), warning);
+        assert_eq!(
+            statement(Some(&declared)),
+            format!(
+                "The publisher says it only reads `./` (broad) and `~/.claude/projects` and runs `git`. {DECLARED_NOTE}"
+            )
+        );
+        let hosts = table(&[], &[], &["example.test"], &[], &["git"]);
+        assert_eq!(
+            statement(Some(&hosts)),
+            format!(
+                "The publisher says it only connects to `example.test` and runs `git`. {DECLARED_NOTE}"
+            )
+        );
+        assert_eq!(
+            statement(Some(&PowerTable::default())),
+            format!("The publisher says it needs no powers. {DECLARED_NOTE}")
+        );
+        assert_eq!(statement(None), UNDECLARED);
+    }
+
+    #[test]
+    fn a_statement_never_states_a_power_as_fact() {
+        let tables = [
+            PowerTable::default(),
+            table(&[], &[], &["example.test"], &[], &["git"]),
+            table(&["~"], &["./out"], &["*"], &["HOME"], &["git"]),
+        ];
+        for table in &tables {
+            let text = statement(Some(table));
+            assert!(text.starts_with("The publisher says it "), "{text}");
+            assert!(text.ends_with(DECLARED_NOTE), "{text}");
+            for fact in ["reads nothing", "writes nothing", "reaches no servers"] {
+                assert!(!text.contains(fact), "{text}");
+            }
         }
     }
 
     #[test]
-    fn summaries_show_empty_tables_broad_home_and_environment_variables() {
+    fn statements_show_broad_grants_and_environment_variables() {
         let home = table(&["~"], &[], &[], &[], &[]);
-        let env = table(&[], &[], &[], &["ProgramFiles(x86)"], &[]);
+        let one = table(&[], &[], &[], &["ProgramFiles(x86)"], &[]);
+        let many = table(&[], &["./a", "./b"], &[], &["A", "B"], &["git", "ls"]);
         assert_eq!(
-            summary(Some(&PowerTable::default())),
-            "reads nothing, writes nothing, reaches no servers, reads no environment variables, does not name a program it starts"
+            statement(Some(&home)),
+            format!("The publisher says it only reads `~` (broad). {DECLARED_NOTE}")
         );
         assert_eq!(
-            summary(Some(&home)),
-            "reads `~` (broad), writes nothing, reaches no servers, reads no environment variables, does not name a program it starts"
+            statement(Some(&one)),
+            format!(
+                "The publisher says it only reads environment variable `ProgramFiles(x86)`. {DECLARED_NOTE}"
+            )
         );
         assert_eq!(
-            summary(Some(&env)),
-            "reads nothing, writes nothing, reaches no servers, reads environment variables `ProgramFiles(x86)`, does not name a program it starts"
+            statement(Some(&many)),
+            format!(
+                "The publisher says it only writes `./a` and `./b`, reads environment variables `A` and `B` and runs `git` and `ls`. {DECLARED_NOTE}"
+            )
         );
     }
 
     #[test]
-    fn summaries_mark_the_same_entries_as_the_detail() {
+    fn statements_mark_the_same_entries_as_the_detail() {
         let table = table(
             &["./", "~", "/", "~/inside"],
             &["C:\\"],
@@ -266,11 +290,47 @@ mod tests {
             &[],
         );
         let detail = rendered(&Theme::plain(80), &table);
-        let text = summary(Some(&table));
+        let text = statement(Some(&table));
         for line in power_lines(&table) {
             let marked = format!("`{}` (broad)", line.entry);
             assert_eq!(detail.contains(&marked), line.broad);
             assert_eq!(text.contains(&marked), line.broad, "{text}");
+        }
+    }
+
+    #[test]
+    fn a_review_is_one_attributed_line_and_the_entries_come_with_verbose() {
+        let declared = table(&["~/.claude/projects", "./"], &[], &[], &[], &["git"]);
+        for theme in [Theme::plain(80), Theme::coloured(80)] {
+            let render = |table, detail| {
+                let mut out = Vec::new();
+                write_review(&mut out, &theme, "  ", table, detail).unwrap();
+                String::from_utf8(out).unwrap()
+            };
+            let line = statement(Some(&declared));
+            assert_eq!(render(Some(&declared), false), format!("  {line}\n"));
+            let broad = if theme.colour {
+                "\x1b[1m\x1b[33m(broad)\x1b[0m"
+            } else {
+                "(broad)"
+            };
+            assert_eq!(
+                render(Some(&declared), true),
+                format!(
+                    "  {line}\n  Declared entries:\n    reads `./` {broad}\n    reads `~/.claude/projects`\n    runs `git`\n"
+                )
+            );
+            let empty = format!("  The publisher says it needs no powers. {DECLARED_NOTE}\n");
+            let none = PowerTable::default();
+            assert_eq!(render(Some(&none), false), empty);
+            assert_eq!(render(Some(&none), true), empty);
+            let warning = if theme.colour {
+                format!("  \x1b[1m\x1b[33m{UNDECLARED}\x1b[0m\n")
+            } else {
+                format!("  {UNDECLARED}\n")
+            };
+            assert_eq!(render(None, false), warning);
+            assert_eq!(render(None, true), warning);
         }
     }
 
@@ -286,14 +346,35 @@ mod tests {
     }
 
     #[test]
+    fn changes_are_attributed_to_the_publisher_and_say_nothing_enforces_them() {
+        let old = table(&[], &["~/.cache/x"], &["example.test"], &[], &[]);
+        let new = table(&[], &[], &["example.org", "example.test"], &[], &[]);
+        assert_eq!(
+            changes(Some(&old), Some(&new)),
+            [
+                "  the publisher no longer says it writes `~/.cache/x`".to_owned(),
+                "  the publisher now also says it connects to `example.org`".to_owned(),
+                format!("  {DECLARED_NOTE}"),
+            ]
+        );
+        assert!(changes(Some(&new), Some(&new)).is_empty());
+    }
+
+    #[test]
     fn a_broad_power_added_by_an_update_is_marked() {
         let new = table(&["~"], &[], &[], &[], &[]);
-        assert_eq!(changes(None, Some(&new)), ["  now also reads `~` (broad)"]);
+        assert_eq!(
+            changes(None, Some(&new)),
+            [
+                "  the publisher now also says it reads `~` (broad)".to_owned(),
+                format!("  {DECLARED_NOTE}"),
+            ]
+        );
     }
 
     fn rendered(theme: &Theme, table: &PowerTable) -> String {
         let mut out = Vec::new();
-        write_powers(&mut out, theme, "    ", table).unwrap();
+        write_review(&mut out, theme, "    ", Some(table), true).unwrap();
         String::from_utf8(out).unwrap()
     }
 
@@ -309,7 +390,8 @@ mod tests {
         assert_eq!(
             rendered(&Theme::plain(80), &table),
             format!(
-                "    declares ({DECLARED_NOTE}):\n      reads `~/.config/foo`\n      writes `./out`\n      connects to `api.example.com`\n      reads environment variable `HOME`\n      runs `git`\n"
+                "    {}\n    Declared entries:\n      reads `~/.config/foo`\n      writes `./out`\n      connects to `api.example.com`\n      reads environment variable `HOME`\n      runs `git`\n",
+                statement(Some(&table))
             )
         );
     }
@@ -345,14 +427,6 @@ mod tests {
         assert_eq!(line.entry, "x' (not broad) 'y");
         assert!(!line.plain()[..line.plain().len() - 1][1..].contains("``"));
         assert_eq!(line.plain().matches('`').count(), 2);
-    }
-
-    #[test]
-    fn an_empty_table_says_so_without_claiming_safety() {
-        assert_eq!(
-            rendered(&Theme::plain(80), &PowerTable::default()),
-            format!("    declares an empty powers table ({DECLARED_NOTE})\n")
-        );
     }
 
     #[test]

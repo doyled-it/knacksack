@@ -283,7 +283,7 @@ impl PackageView {
                 } else {
                     writeln!(out, "    {}", text(&executable_line(part.kind, &part.id)))?;
                     if newest_resolvable == Some(version) {
-                        write_review(out, theme, "      ", Some(&part.declared), true)?;
+                        write_review(out, theme, "      ", Some(&part.declared), false)?;
                     }
                 }
             }
@@ -462,19 +462,13 @@ mod tests {
         assert!(human.contains("Commit: aaaaaaa\n"));
         // The newest resolvable version (1.0.0) shows its declared powers. The yanked
         // 1.1.0 shows its executable line only.
-        let declaration = format!("declares ({DECLARED_NOTE}):");
-        assert_eq!(human.matches(&declaration).count(), 1);
-        assert!(human.contains(
-            "        reads `~/.config/team`\n        connects to `api.example.com`\n        runs `git`\n"
-        ));
-        assert!(human.contains(&format!(concat!(
-            "    hook: setup\n",
-            "      reads `~/.config/team`, writes nothing, connects to `api.example.com`, reads no environment variables, starts only `git`\n",
-            "      declares ({}):\n",
-            "        reads `~/.config/team`\n",
-            "        connects to `api.example.com`\n",
-            "        runs `git`\n",
-        ), DECLARED_NOTE)));
+        let statement = format!(
+            "The publisher says it only reads `~/.config/team`, connects to `api.example.com` and runs `git`. {DECLARED_NOTE}"
+        );
+        assert_eq!(human.matches(&statement).count(), 1);
+        assert!(human.contains(&format!("    hook: setup\n      {statement}\n")));
+        assert!(!human.contains("Declared entries:"));
+        assert!(!human.contains("reads nothing"));
         assert!(!human.contains("Owner ID") && !human.contains("sha256:"));
         let mut verbose = Vec::new();
         short[0]
@@ -484,7 +478,10 @@ mod tests {
         assert!(verbose.contains("Commit: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n"));
         assert!(verbose.contains("Owner ID: 3") && verbose.contains("Powers digest: sha256:"));
         assert!(verbose.contains("hook setup"));
-        assert_eq!(verbose.matches(&declaration).count(), 2);
+        assert_eq!(verbose.matches(&statement).count(), 2);
+        assert!(verbose.contains(
+            "      Declared entries:\n        reads `~/.config/team`\n        connects to `api.example.com`\n        runs `git`\n"
+        ));
         let json = short[0].info_json();
         assert_eq!(
             json["versions"][0]["executables"][0]["declared"]["exec"][0],
