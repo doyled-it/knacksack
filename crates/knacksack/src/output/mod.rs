@@ -1,5 +1,6 @@
 pub mod colour;
 pub mod diagnostic;
+pub(crate) mod doctor;
 pub mod json;
 pub mod powers;
 pub mod sanitize;

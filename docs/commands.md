@@ -160,6 +160,22 @@ List the locked packages and the status for each agent that is present: `install
 ks list
 ```
 
+## ks doctor
+
+Check managed installations, find duplicate or stale agent state, and check locked registry packages for yanks and malware takedowns. Doctor starts agent processes for inventory and verification.
+
+```sh
+ks doctor [options]
+```
+
+| Option | Effect |
+| --- | --- |
+| `--fix` | Repair managed installations and offer to remove state for missing projects. |
+| `--offline` | Skip registry checks and use only cached trees for repairs. |
+| `--yes` | Confirm stale project cleanup with `--fix`, including without a terminal. |
+
+See [doctor and adopt](doctor-adopt.md) for scope, repair behavior, and JSON output.
+
 ## ks search
 
 Search the registry by package name.

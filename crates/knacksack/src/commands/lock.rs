@@ -235,6 +235,7 @@ pub(super) struct ProcessRegistry {
     client: OnceCell<Result<RegistryClient<UreqTransport>, Diagnostic>>,
     scratch: Option<std::path::PathBuf>,
     install_timeout: bool,
+    read_deadline: Option<std::time::Instant>,
 }
 
 impl ProcessRegistry {
@@ -253,11 +254,20 @@ impl ProcessRegistry {
         }
     }
 
+    pub(super) fn doctor(scratch: &Path, deadline: std::time::Instant) -> Self {
+        Self {
+            read_deadline: Some(deadline),
+            ..Self::preview(scratch)
+        }
+    }
+
     fn client(&self) -> Result<&RegistryClient<UreqTransport>, Diagnostic> {
         self.client
             .get_or_init(|| {
                 RegistryClient::from_process_with_scratch(self.scratch.as_deref()).map(|client| {
-                    if self.install_timeout {
+                    if let Some(deadline) = self.read_deadline {
+                        client.with_read_deadline(deadline)
+                    } else if self.install_timeout {
                         client.with_install_timeout()
                     } else {
                         client

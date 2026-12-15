@@ -13,7 +13,7 @@ use sha2::{Digest, Sha256};
 use crate::{
     ExitCode,
     agents::{
-        AdapterError, PackageKind, ScopeId,
+        AdapterError, Agent, PackageKind, ScopeId,
         state::{self, ScopeLock},
     },
     lock::Lock,
@@ -23,7 +23,7 @@ use crate::{
 };
 
 // Earlier stamps may have verified package-wide approvals.
-const SCHEMA: u32 = 3;
+const SCHEMA: u32 = 4;
 const KS_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// Paths and identity for one scope. Acquire the command lock before reading inputs.
@@ -79,8 +79,13 @@ impl Session {
         self.commands.join("synced.json")
     }
 
-    pub(super) fn grant_evidence_path(&self) -> PathBuf {
+    pub(crate) fn grant_evidence_path(&self) -> PathBuf {
         self.commands.join("pending-hook-grants.json")
+    }
+
+    /// Locate the command lock for cleanup of a removed scope.
+    pub(crate) fn command_lock_path(&self) -> PathBuf {
+        self.commands.join("scope.lock")
     }
 
     /// Directory relative to which path dependencies are declared.
@@ -95,6 +100,19 @@ impl Session {
 /// Package layout metadata recorded after preparation of the full desired set.
 pub type Kinds = BTreeMap<String, BTreeMap<String, PackageKind>>;
 
+/// Why sync left a package out of an agent's desired set.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum SkipReason {
+    /// Codex cannot load hooks split across multiple files.
+    HookFiles,
+    /// Codex does not load agent definitions.
+    AgentsOnly,
+}
+
+/// Skip reasons keyed by agent name and then by locked package name.
+pub(crate) type Skips = BTreeMap<String, BTreeMap<String, SkipReason>>;
+
 /// Local evidence that the current manifest and lock went through a full sync.
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -106,7 +124,7 @@ pub struct Stamp {
     lock_sha256: String,
     path_packages: Vec<PathBuf>,
     pub(super) kinds: Kinds,
-    pub(super) codex_skipped: Vec<String>,
+    pub(crate) skipped: Skips,
 }
 
 impl Stamp {
@@ -126,11 +144,11 @@ impl Stamp {
             lock_sha256: digest(lock_bytes),
             path_packages: path_packages(lock),
             kinds,
-            codex_skipped: Vec::new(),
+            skipped: Skips::new(),
         }
     }
 
-    /// Return layouts only when all stamp inputs, including path package checksums, match.
+    /// Return the stamp only when all inputs, including path package checksums, match.
     pub fn matching(
         path: &Path,
         session: &Session,
@@ -160,9 +178,16 @@ impl Stamp {
         Some(stamp)
     }
 
-    pub(super) fn with_codex_skips(mut self, skipped: Vec<String>) -> Self {
-        self.codex_skipped = skipped;
+    pub(super) fn with_skips(mut self, skipped: Skips) -> Self {
+        self.skipped = skipped;
         self
+    }
+
+    /// Check whether this stamp records that an agent skipped the package.
+    pub(crate) fn is_skipped(&self, agent: Agent, name: &str) -> bool {
+        self.skipped
+            .get(agent.as_str())
+            .is_some_and(|skips| skips.contains_key(name))
     }
 
     /// Atomically replace the stamp after a successful full sync.

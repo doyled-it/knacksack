@@ -11,6 +11,7 @@ use crate::{ExitCode, Globals};
 
 mod add;
 mod check;
+mod doctor;
 mod list;
 mod lock;
 mod marketplace;
@@ -62,7 +63,7 @@ pub(crate) fn dispatch(command: Command, globals: &Globals) -> ExitCode {
         Command::List => return list::run(globals),
         Command::Search { query } => return registry_read::run_search(globals, &query),
         Command::Info { pkg } => return registry_read::run_info(globals, &pkg),
-        Command::Doctor => "doctor",
+        Command::Doctor { fix, offline, yes } => return doctor::run(globals, fix, offline, yes),
         Command::Adopt => "adopt",
         Command::New {
             skill,

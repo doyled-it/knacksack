@@ -250,8 +250,18 @@ pub(crate) enum Command {
     Search { query: String },
     /// Show verified registry package details
     Info { pkg: String },
-    /// Report duplicates, stale marketplaces and unmanaged installs
-    Doctor,
+    /// Check managed installations, native plugins and stale state
+    Doctor {
+        /// Repair managed installations and offer to remove stale project state
+        #[arg(long)]
+        fix: bool,
+        /// Skip registry checks and use cached trees for repairs
+        #[arg(long)]
+        offline: bool,
+        /// Confirm stale project state removal
+        #[arg(long, requires = "fix")]
+        yes: bool,
+    },
     /// Bring existing installations under knacksack management
     Adopt,
     /// Scaffold a skill, plugin or marketplace

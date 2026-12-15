@@ -8,6 +8,7 @@ name: Docs
       - 'site/**'
       - 'scripts/docs_site.py'
       - 'scripts/test_docs_site.py'
+      - 'wrangler.jsonc'
       - '.github/workflows/docs.yml'
   pull_request:
     paths:
@@ -15,6 +16,7 @@ name: Docs
       - 'site/**'
       - 'scripts/docs_site.py'
       - 'scripts/test_docs_site.py'
+      - 'wrangler.jsonc'
       - '.github/workflows/docs.yml'
 
 permissions:
@@ -25,8 +27,8 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 # This workflow builds and checks the documentation site and uploads it as a run
-# artifact for preview. It does not publish anything. Publishing waits for a
-# separate, reviewed change that adds a deploy job.
+# artifact for preview. It does not publish anything. The site is deployed by the
+# GitHub-connected Cloudflare Workers build (see RELEASING.md), not from here.
 jobs:
   site:
     name: docs site

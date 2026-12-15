@@ -1,0 +1,18 @@
+{
+  // Cloudflare Workers static assets for the knacksack docs site.
+  // This is an assets-only Worker: there is no script, it serves the folder that
+  // the docs build writes. Build the site first:
+  //   python3 -I scripts/docs_site.py build
+  //   Dev:    npx wrangler dev
+  //   Deploy: npx wrangler deploy   (or the GitHub-connected Workers build)
+  // The custom domain knacksack.doyled-it.com and the GitHub build connection are
+  // configured once in the Cloudflare dashboard; they are not scripted here.
+  // See "Host the docs site" in RELEASING.md.
+  "$schema": "https://raw.githubusercontent.com/cloudflare/workers-sdk/main/packages/wrangler/config-schema.json",
+  "name": "knacksack-docs",
+  "compatibility_date": "2026-12-01",
+  "assets": {
+    "directory": "./target/docs-site",
+    "not_found_handling": "404-page"
+  }
+}

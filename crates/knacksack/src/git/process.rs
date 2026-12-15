@@ -899,7 +899,8 @@ fn redact_url(url: &str) -> String {
     url.to_owned()
 }
 
-fn redact_stderr(stderr: &str) -> String {
+/// Strip credentials, queries and fragments from URLs in tool output.
+pub(crate) fn redact_stderr(stderr: &str) -> String {
     let mut redacted = String::with_capacity(stderr.len());
     let mut remaining = stderr;
     while let Some(separator) = remaining.find("://") {

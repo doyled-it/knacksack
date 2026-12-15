@@ -372,6 +372,103 @@ fn project(root: &Path, name: &str, manifest: &str, lock: Option<&str>) -> PathB
 }
 
 #[test]
+fn doctor_checks_the_signed_loopback_registry() {
+    const CHILD: &str = "KNACKSACK_TEST_DOCTOR_REGISTRY_CHILD";
+    if let Ok(expected) = env::var(CHILD) {
+        let args = ["ks", "doctor", "-g", "--json"].map(OsString::from);
+        assert_eq!((crate::run(args) as u8).to_string(), expected);
+        return;
+    }
+
+    let scratch = tempfile::tempdir().unwrap();
+    let root = scratch.path();
+    for dir in ["bin", "config", "home"] {
+        fs::create_dir(root.join(dir)).unwrap();
+    }
+    fs::write(root.join("config/ks.toml"), "[dependencies]\n").unwrap();
+    let run = |expected: &str| {
+        let mut command = Command::new(env::current_exe().unwrap());
+        command
+            .env_clear()
+            .env(CHILD, expected)
+            .env("HOME", root.join("home"))
+            .env("USERPROFILE", root.join("home"))
+            .env("PATH", root.join("bin"))
+            .env("KNACKSACK_CONFIG_DIR", root.join("config"))
+            .env("KNACKSACK_CACHE_DIR", root.join("cache"))
+            .env("KNACKSACK_STATE_DIR", root.join("state"))
+            .current_dir(root)
+            .args([
+                "--exact",
+                "registry_client::proof_tests::doctor_checks_the_signed_loopback_registry",
+                "--nocapture",
+            ]);
+        #[cfg(windows)]
+        if let Some(system_root) = env::var_os("SystemRoot") {
+            command.env("SystemRoot", system_root);
+        }
+        let output = command.output().unwrap();
+        let stdout = String::from_utf8(output.stdout).unwrap();
+        assert!(
+            output.status.success(),
+            "{stdout}\n{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        serde_json::from_str::<Value>(stdout.lines().find(|line| line.starts_with('{')).unwrap())
+            .unwrap()
+    };
+
+    let registry = root.join("config/registry.toml");
+    fs::write(&registry, "invalid registry configuration").unwrap();
+    assert_eq!(run("0"), json!({"status":"ok","findings":[]}));
+
+    let mut files = sample_registry();
+    files.insert(
+        "v1/p/team/legacy.jsonl".into(),
+        b"corrupt package response\n".to_vec(),
+    );
+    let port = serve(files, Replies::default());
+    fs::write(
+        &registry,
+        format!(
+            "url = 'http://127.0.0.1:{port}'\nroot_keys = [{{ key_id = 'root', public = '{}' }}]\n",
+            public(1)
+        ),
+    )
+    .unwrap();
+    let mut lock = String::from("version = 1\n");
+    for (name, version) in [
+        ("example", "1.1.0"),
+        ("legacy", "1.0.0"),
+        ("risky", "1.0.0"),
+    ] {
+        lock.push_str(&format!(
+            "\n[[package]]\nname = '{name}'\nversion = '{version}'\nsource = 'git+https://github.com/team/repo'\nvia = 'registry:team/{name}'\ncommit = '{COMMIT}'\nchecksum = '{ZEROS}'\n"
+        ));
+    }
+    fs::write(root.join("config/ks.lock"), lock).unwrap();
+    let result = run("1");
+    assert_eq!(result["status"], "problems");
+    let findings = result["findings"].as_array().unwrap();
+    assert!(
+        findings
+            .iter()
+            .any(|finding| finding["id"] == "yanked" && finding["severity"] == "warning")
+    );
+    assert!(
+        findings
+            .iter()
+            .any(|finding| finding["id"] == "malware" && finding["severity"] == "problem")
+    );
+    assert!(
+        findings
+            .iter()
+            .any(|finding| finding["headline"] == "not checked for yanks: legacy")
+    );
+    assert!(!root.join("state/registry").exists());
+}
+
+#[test]
 #[ignore = "prints the registry client transcript; see the module documentation"]
 fn registry_client_transcript() {
     let config = PathBuf::from(env::var("KNACKSACK_CONFIG_DIR").expect("set KNACKSACK_CONFIG_DIR"));

@@ -53,6 +53,8 @@ pub(super) struct Plugin {
     pub(super) marketplace_name: String,
     pub(super) enabled: bool,
     pub(super) version: Option<String>,
+    // Native metadata is advisory. Managed installs can be verified without it.
+    pub(super) marketplace_source: Option<serde_json::Value>,
 }
 
 pub(super) fn list(env: &AgentEnv) -> Result<Vec<Plugin>, AdapterError> {
@@ -62,6 +64,42 @@ pub(super) fn list(env: &AgentEnv) -> Result<Vec<Plugin>, AdapterError> {
     }
     let spec = spec(env, ["plugin", "list", "--json"]);
     let response: PluginList =
-        serde_json::from_str(&run(env, &spec)?.stdout).map_err(|source| error(&spec, source))?;
+        serde_json::from_str(&run(env, &spec)?.stdout).map_err(|source| {
+            error(
+                &spec,
+                format!(
+                    "invalid plugin list JSON at line {} column {}",
+                    source.line(),
+                    source.column()
+                ),
+            )
+        })?;
     Ok(response.installed)
+}
+
+pub(super) fn marketplaces(env: &AgentEnv) -> Result<Vec<String>, AdapterError> {
+    #[derive(Deserialize)]
+    struct Listing {
+        marketplaces: Vec<Marketplace>,
+    }
+    #[derive(Deserialize)]
+    struct Marketplace {
+        name: String,
+    }
+    let spec = spec(env, ["plugin", "marketplace", "list", "--json"]);
+    let listing: Listing = serde_json::from_str(&run(env, &spec)?.stdout).map_err(|source| {
+        error(
+            &spec,
+            format!(
+                "invalid marketplace list JSON at line {} column {}",
+                source.line(),
+                source.column()
+            ),
+        )
+    })?;
+    Ok(listing
+        .marketplaces
+        .into_iter()
+        .map(|market| market.name)
+        .collect())
 }

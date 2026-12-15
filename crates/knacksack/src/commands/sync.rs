@@ -248,6 +248,8 @@ fn execute(
             operation,
             on_diff: Some(&show_diff),
             dry_run,
+            repair: false,
+            repair_offline: false,
             trust,
             prompter: Some(&output::sync::TerminalPrompter::new(globals)),
             locked: globals.locked,

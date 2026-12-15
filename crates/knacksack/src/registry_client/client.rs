@@ -118,6 +118,7 @@ pub struct RegistryClient<T: Transport> {
     clock: Box<dyn Fn() -> Result<Timestamp, ClientError>>,
     verified: RefCell<Option<Verified>>,
     read_timeout: Duration,
+    read_deadline: Option<Instant>,
 }
 
 impl RegistryClient<UreqTransport> {
@@ -178,6 +179,7 @@ impl<T: Transport> RegistryClient<T> {
             clock: Box::new(clock),
             verified: RefCell::new(None),
             read_timeout: REQUEST_TIMEOUT,
+            read_deadline: None,
         }
     }
 
@@ -185,6 +187,18 @@ impl<T: Transport> RegistryClient<T> {
     pub(crate) fn with_install_timeout(mut self) -> Self {
         self.read_timeout = Duration::from_secs(10);
         self
+    }
+
+    /// Limit all reads and state-lock waits to a single deadline.
+    pub(crate) fn with_read_deadline(mut self, deadline: Instant) -> Self {
+        self.read_deadline = Some(deadline);
+        self
+    }
+
+    fn deadline(&self, timeout: Duration) -> Instant {
+        let deadline = Instant::now() + timeout;
+        self.read_deadline
+            .map_or(deadline, |overall| deadline.min(overall))
     }
 
     pub(super) fn config(&self) -> &RegistryConfig {
@@ -343,7 +357,7 @@ impl<T: Transport> RegistryClient<T> {
     }
 
     fn lock_state(&self) -> Result<LockedState, ClientError> {
-        LockedState::open(&self.state_directory, Instant::now() + LOCK_TIMEOUT).map_err(|error| {
+        LockedState::open(&self.state_directory, self.deadline(LOCK_TIMEOUT)).map_err(|error| {
             ClientError::invalid(format!(
                 "could not read registry state at {}: {error}",
                 self.state_directory.display()
@@ -388,7 +402,7 @@ impl<T: Transport> RegistryClient<T> {
             .join(format!("http-{:x}", Sha256::digest(path)));
         let cached = read_cached(&cache, limit);
         let url = format!("{}/{path}", self.config.url());
-        let mut req = GetRequest::new(&url, limit, Instant::now() + self.read_timeout);
+        let mut req = GetRequest::new(&url, limit, self.deadline(self.read_timeout));
         req.timeout = req.timeout.min(self.read_timeout);
         req.if_none_match = cached.as_ref().map(|(etag, _)| etag.as_str());
         let first = self.get(req, path)?;
@@ -409,7 +423,7 @@ impl<T: Transport> RegistryClient<T> {
                 Err(error) => return Err(error),
             },
         }
-        let mut unconditional = GetRequest::new(&url, limit, Instant::now() + self.read_timeout);
+        let mut unconditional = GetRequest::new(&url, limit, self.deadline(self.read_timeout));
         unconditional.timeout = unconditional.timeout.min(self.read_timeout);
         match self.get(unconditional, path)? {
             Response::Body { bytes, etag, .. } => {

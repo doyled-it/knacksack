@@ -83,3 +83,36 @@ GitHub, publish both crates on crates.io, and update the Homebrew tap.
 5. On a supported system, verify the published install with
    `cargo install knacksack --locked` or
    `brew install doyled-it/knacksack/knacksack`, then run `ks --version`.
+
+## Host the docs site
+
+The docs site is served by Cloudflare Workers static assets at
+`knacksack.doyled-it.com`. `wrangler.jsonc` defines an assets-only Worker named
+`knacksack-docs` that serves `target/docs-site`. GitHub Actions only builds and
+checks the site; it holds no Cloudflare token and has no deploy job.
+
+The build command, which runs on Linux x86_64 with `python3` and no Rust
+toolchain, downloads the pinned and checksum-verified mdBook and builds the site:
+
+```sh
+python3 -I scripts/docs_site.py build
+```
+
+The deploy command is `npx wrangler deploy`. The layout check needs Chrome and
+is skipped when the build image has none.
+
+One-time dashboard steps, done by the maintainer in Cloudflare:
+
+- [ ] Open Workers & Pages, choose Create application, then Import a repository,
+  and connect the GitHub repository `doyled-it/knacksack`.
+- [ ] Name the Worker `knacksack-docs`, matching `wrangler.jsonc`. Set the
+  production branch to `main`, the build command to
+  `python3 -I scripts/docs_site.py build`, and the deploy command to
+  `npx wrangler deploy`. Leave the root directory empty. Save and deploy.
+- [ ] In the Worker, open Settings, then Domains & Routes, then Add, then
+  Custom domain, and enter `knacksack.doyled-it.com`. `doyled-it.com` is already
+  on Cloudflare, so the DNS record is created there.
+
+Once connected, each merge to `main` rebuilds and redeploys the site. To check a
+build locally, run the build command, then `npx wrangler dev`, and open the
+address it prints.

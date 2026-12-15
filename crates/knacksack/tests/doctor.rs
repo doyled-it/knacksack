@@ -1,0 +1,934 @@
+use assert_cmd::cargo::cargo_bin_cmd;
+use std::{fs, path::Path};
+
+fn command(root: &Path) -> assert_cmd::Command {
+    fs::create_dir_all(root.join("home")).unwrap();
+    let mut cmd = cargo_bin_cmd!("ks");
+    cmd.env_clear()
+        .current_dir(root)
+        .env("HOME", root.join("home"))
+        .env("USERPROFILE", root.join("home"))
+        .env("KNACKSACK_CONFIG_DIR", root.join("config"))
+        .env("KNACKSACK_CACHE_DIR", root.join("cache"))
+        .env("KNACKSACK_STATE_DIR", root.join("state"))
+        .env("PATH", root.join("bin"));
+    #[cfg(windows)]
+    if let Some(system_root) = std::env::var_os("SystemRoot") {
+        cmd.env("SystemRoot", system_root);
+    }
+    cmd
+}
+
+#[test]
+fn healthy_project_prints_one_line() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("ks.toml"), "[dependencies]\n").unwrap();
+    command(dir.path())
+        .arg("doctor")
+        .assert()
+        .success()
+        .stdout("No problems found\n")
+        .stderr("");
+}
+
+#[test]
+fn healthy_doctor_json_is_one_document() {
+    let dir = tempfile::tempdir().unwrap();
+    let result = command(dir.path())
+        .args(["doctor", "--offline", "--json"])
+        .assert()
+        .success();
+    let value: serde_json::Value = serde_json::from_slice(&result.get_output().stdout).unwrap();
+    assert_eq!(value, serde_json::json!({"status":"ok","findings":[]}));
+}
+
+#[test]
+fn doctor_rejects_unknown_flags() {
+    let dir = tempfile::tempdir().unwrap();
+    command(dir.path())
+        .args(["doctor", "--unknown"])
+        .assert()
+        .code(2);
+}
+
+#[test]
+fn doctor_offline_names_registry_packages_in_cli_output() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::write(root.join("ks.toml"), "[dependencies]\n").unwrap();
+    fs::write(root.join("ks.lock"), format!(
+        "version = 1\n[[package]]\nname = 'demo'\nversion = '1.0.0'\nsource = 'git+https://github.com/team/repo'\nvia = 'registry:team/demo'\ncommit = '{}'\nchecksum = 'sha256:{}'\n",
+        "a".repeat(40), "0".repeat(64),
+    )).unwrap();
+    let result = command(root)
+        .args(["doctor", "--offline", "--json"])
+        .assert()
+        .success();
+    let json: serde_json::Value = serde_json::from_slice(&result.get_output().stdout).unwrap();
+    assert_eq!(
+        json["findings"][0]["headline"],
+        "not checked for yanks: demo"
+    );
+    assert_eq!(json["findings"][0]["severity"], "note");
+}
+
+#[cfg(unix)]
+mod unix {
+    use super::*;
+    use knacksack::agents::{Agent, ScopeId, marker::Owner, state};
+    use predicates::{prelude::PredicateBooleanExt, str::contains};
+    use std::os::unix::fs::PermissionsExt;
+
+    fn agent(root: &Path, name: &str, script: &str) {
+        fs::create_dir_all(root.join("bin")).unwrap();
+        let path = root.join("bin").join(name);
+        fs::write(&path, script).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+        fs::create_dir_all(root.join("home")).unwrap();
+        let warmed = std::process::Command::new(&path)
+            .env_clear()
+            .env("HOME", root.join("home"))
+            .env("PATH", root.join("bin"))
+            .arg("--version")
+            .output()
+            .unwrap();
+        assert!(
+            warmed.status.success(),
+            "{name} fixture did not start: {warmed:?}"
+        );
+    }
+
+    const CLAUDE: &str = r#"#!/bin/sh
+case "$*" in
+  --version) printf '2.1.347\n' ;;
+  "plugin list --json") printf '[]\n' ;;
+  "plugin marketplace list --json") printf '[]\n' ;;
+  *) exit 2 ;;
+esac
+"#;
+
+    #[test]
+    fn fake_agent_is_warmed_before_sync() {
+        let dir = tempfile::tempdir().unwrap();
+        agent(
+            dir.path(),
+            "claude",
+            &CLAUDE.replace(
+                "--version) printf",
+                "--version) printf warm > \"$HOME/warmed\"; printf",
+            ),
+        );
+        assert_eq!(
+            fs::read_to_string(dir.path().join("home/warmed")).unwrap(),
+            "warm"
+        );
+    }
+
+    #[test]
+    fn an_unused_native_marketplace_is_only_listed_with_verbose() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        fs::write(root.join("ks.toml"), "[dependencies]\n").unwrap();
+        agent(root, "claude", &CLAUDE.replace(
+            "\"plugin marketplace list --json\") printf '[]\\n' ;;",
+            "\"plugin marketplace list --json\") printf '[{\"name\":\"unused\",\"source\":\"directory\"},{\"name\":\"ks-global\",\"source\":\"directory\"}]\\n' ;;",
+        ));
+        command(root)
+            .arg("doctor")
+            .assert()
+            .success()
+            .stdout("No problems found\n")
+            .stderr("");
+        command(root)
+            .args(["doctor", "-v"])
+            .assert()
+            .success()
+            .stdout("No problems found\n")
+            .stderr(contains("plugin marketplace remove unused"));
+    }
+
+    fn install(root: &Path) -> std::path::PathBuf {
+        agent(root, "claude", CLAUDE);
+        install_claude(root, "demo = { path = 'skill', agents = ['claude'] }")
+    }
+
+    fn install_claude(root: &Path, dependency: &str) -> std::path::PathBuf {
+        fs::create_dir(root.join("skill")).unwrap();
+        fs::write(root.join("skill/SKILL.md"), "---\nname: demo\n---\n").unwrap();
+        fs::write(
+            root.join("ks.toml"),
+            format!("[dependencies]\n{dependency}\n"),
+        )
+        .unwrap();
+        command(root)
+            .arg("sync")
+            .assert()
+            .success()
+            .stderr(contains("skipping").not());
+        let scope = ScopeId::project(root).unwrap();
+        let generated = state::marketplace_dir(&root.join("state"), Agent::Claude, &scope, 1)
+            .join("plugins/demo");
+        assert!(
+            generated.is_dir(),
+            "missing generated plugin at {}",
+            generated.display()
+        );
+        generated
+    }
+
+    #[test]
+    fn implicit_missing_agent_leaves_a_healthy_project() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        agent(root, "claude", CLAUDE);
+        install_claude(root, "demo = { path = 'skill' }");
+        command(root)
+            .arg("doctor")
+            .assert()
+            .success()
+            .stdout("No problems found\n")
+            .stderr("");
+        command(root)
+            .args(["doctor", "-v"])
+            .assert()
+            .success()
+            .stdout("No problems found\n")
+            .stderr(contains("note: agents not found: codex"));
+        let file = root.join("ks.toml");
+        fs::write(
+            file,
+            "[dependencies]\ndemo = { path = 'skill', agents = ['claude', 'codex'] }\n",
+        )
+        .unwrap();
+        command(root).arg("sync").assert().success();
+        command(root)
+            .arg("doctor")
+            .assert()
+            .code(1)
+            .stderr(contains("Codex was not found"));
+    }
+
+    #[test]
+    fn untested_agent_is_a_verbose_note_and_still_healthy() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        fs::write(root.join("ks.toml"), "[dependencies]\n").unwrap();
+        agent(root, "claude", &CLAUDE.replace("2.1.347", "50.0.0"));
+        command(root)
+            .arg("doctor")
+            .assert()
+            .success()
+            .stdout("No problems found\n")
+            .stderr("");
+        command(root)
+            .args(["doctor", "-v"])
+            .assert()
+            .success()
+            .stdout("No problems found\n")
+            .stderr(contains("note: untested claude version"));
+    }
+
+    #[test]
+    fn stale_claude_cleanup_removes_only_owned_settings() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let project = root.join("project");
+        fs::create_dir_all(project.join("skill")).unwrap();
+        fs::write(project.join("skill/SKILL.md"), "---\nname: demo\n---\n").unwrap();
+        fs::write(
+            project.join("ks.toml"),
+            "[dependencies]\ndemo = { path = 'skill', agents = ['claude'] }\n",
+        )
+        .unwrap();
+        agent(root, "claude", CLAUDE);
+        command(root)
+            .current_dir(&project)
+            .arg("sync")
+            .assert()
+            .success();
+        let scope = ScopeId::project(&project).unwrap();
+        let scope_dir = state::scope_dir(&root.join("state"), Agent::Claude, &scope);
+        let settings = root.join("home/.claude/settings.json");
+        let mut json: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(&settings).unwrap()).unwrap();
+        json["unowned"] = serde_json::json!(true);
+        fs::write(&settings, json.to_string()).unwrap();
+        fs::rename(&project, root.join("moved")).unwrap();
+        command(root)
+            .args(["doctor", "--fix", "--yes"])
+            .assert()
+            .success();
+        let json: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(&settings).unwrap()).unwrap();
+        assert!(json["extraKnownMarketplaces"][scope.marketplace_name()].is_null());
+        assert_eq!(json["unowned"], true);
+        assert!(!scope_dir.exists());
+    }
+
+    const CODEX: &str = r#"#!/bin/sh
+set -eu
+config="$HOME/.codex/config.toml"
+case "$*" in
+  --version) printf 'codex-cli 0.170.0\n' ;;
+  "plugin list --json")
+    if [ -f "$HOME/key" ]; then
+      IFS= read -r key < "$HOME/key"
+      printf '{"installed":[{"pluginId":"%s","name":"demo","marketplaceName":"%s","enabled":false}]}\n' "$key" "${key#*@}"
+    else printf '{"installed":[]}\n'; fi ;;
+  "plugin marketplace list --json") printf '{"marketplaces":[]}\n' ;;
+  "app-server --stdio") printf '{"id":2,"result":{"data":[]}}\n' ;;
+  "plugin marketplace add "*)
+    key=${4%/*}
+    printf '\n[marketplaces."ks-%s"]\nsource = "%s"\nsource_type = "local"\n' "${key##*/}" "$4" >> "$config" ;;
+  "plugin add "*)
+    printf '%s\n' "$3" > "$HOME/key"
+    printf '\n[plugins."%s"]\nenabled = true\n' "$3" >> "$config" ;;
+  "plugin remove "*|"plugin marketplace remove "*)
+    case "$2" in
+      remove) section="[plugins.\"$3\"]" ;;
+      marketplace) section="[marketplaces.\"$4\"]" ;;
+    esac
+    /usr/bin/awk -v section="$section" '/^\[/ { skip = ($0 == section) } !skip { print }' "$config" > "$config.next"
+    /bin/mv "$config.next" "$config" ;;
+  *) exit 2 ;;
+esac
+"#;
+
+    fn install_codex(root: &Path) -> (std::path::PathBuf, ScopeId) {
+        let project = root.join("project");
+        fs::create_dir_all(project.join("skill")).unwrap();
+        fs::create_dir_all(root.join("home/.codex")).unwrap();
+        let config = root.join("home/.codex/config.toml");
+        if !config.exists() {
+            fs::write(config, "model = 'fixture'\n").unwrap();
+        }
+        fs::write(project.join("skill/SKILL.md"), "---\nname: demo\n---\n").unwrap();
+        fs::write(
+            project.join("ks.toml"),
+            "[dependencies]\ndemo = { path = 'skill', agents = ['codex'] }\n",
+        )
+        .unwrap();
+        agent(root, "codex", CODEX);
+        command(root)
+            .current_dir(&project)
+            .arg("sync")
+            .assert()
+            .success();
+        let scope = ScopeId::project(&project).unwrap();
+        assert!(state::owner_path(&root.join("state"), Agent::Codex, &scope).is_file());
+        (project, scope)
+    }
+
+    #[test]
+    fn stale_codex_cleanup_removes_owned_user_entries() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let (project, scope) = install_codex(root);
+        fs::rename(&project, root.join("moved")).unwrap();
+        command(root)
+            .args(["doctor", "--fix", "--yes"])
+            .assert()
+            .success();
+        let settings = fs::read_to_string(root.join("home/.codex/config.toml")).unwrap();
+        assert!(!settings.contains(&scope.marketplace_name()));
+        assert!(settings.contains("model = 'fixture'"));
+        assert!(!state::scope_dir(&root.join("state"), Agent::Codex, &scope).exists());
+        assert!(!root.join("state/commands").join(scope.key()).exists());
+    }
+
+    #[test]
+    fn missing_codex_leaves_stale_settings_and_the_marker_with_manual_help() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let (project, scope) = install_codex(root);
+        fs::rename(&project, root.join("moved")).unwrap();
+        fs::remove_file(root.join("bin/codex")).unwrap();
+        let config_path = root.join("home/.codex/config.toml");
+        let before = fs::read(&config_path).unwrap();
+        for args in [
+            &["doctor", "--json"][..],
+            &["doctor", "--fix", "--yes", "--json"][..],
+        ] {
+            let result = command(root).args(args).assert().success();
+            let json: serde_json::Value =
+                serde_json::from_slice(&result.get_output().stdout).unwrap();
+            let findings = json["findings"].as_array().unwrap();
+            assert_eq!(findings.len(), 1);
+            assert_eq!(findings[0]["severity"], "note");
+            assert!(findings[0]["causes"].to_string().contains("config.toml"));
+            assert!(
+                findings[0]["causes"]
+                    .to_string()
+                    .contains(&scope.plugin_key("demo").unwrap())
+            );
+            assert!(
+                findings[0]["causes"]
+                    .to_string()
+                    .contains(&scope.marketplace_name())
+            );
+            assert!(findings[0]["fix"].to_string().contains("by hand"));
+        }
+        assert!(state::owner_path(&root.join("state"), Agent::Codex, &scope).is_file());
+        assert_eq!(fs::read(config_path).unwrap(), before);
+    }
+
+    #[test]
+    fn failed_stale_cleanup_keeps_ownership_and_names_the_settings_keys() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let (project, scope) = install_codex(root);
+        let marker = state::owner_path(&root.join("state"), Agent::Codex, &scope);
+        fs::rename(&project, root.join("moved")).unwrap();
+        let script = CODEX.replace(
+            "  \"plugin remove \"*|\"plugin marketplace remove \"*)",
+            "  \"plugin remove \"*) printf 'fixture refused cleanup\\n' >&2; exit 2 ;;\n  \"plugin marketplace remove \"*)",
+        );
+        agent(root, "codex", &script);
+        command(root)
+            .args(["doctor", "--fix", "--yes", "--quiet"])
+            .assert()
+            .code(1)
+            .stderr(contains(".codex/config.toml"))
+            .stderr(contains(scope.plugin_key("demo").unwrap()))
+            .stderr(contains("by hand"));
+        assert!(marker.exists());
+        agent(root, "codex", CODEX);
+        command(root)
+            .args(["doctor", "--fix", "--yes"])
+            .assert()
+            .success();
+        assert!(!marker.exists());
+    }
+
+    #[test]
+    fn doctor_renders_native_inventory_warnings() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        agent(root, "claude", &CLAUDE.replace(
+            "\"plugin list --json\") printf '[]\\n' ;;",
+            "\"plugin list --json\") printf '[{\"id\":\"demo@fixture\",\"scope\":\"fixture-scope\",\"enabled\":true}]\\n' ;;",
+        ));
+        command(root)
+            .args(["doctor", "--quiet"])
+            .assert()
+            .success()
+            .stderr(contains(
+                "warning: skipping Claude Code native plugins with unrecognized scope",
+            ))
+            .stderr(contains("fixture-scope"));
+    }
+
+    #[test]
+    fn repair_that_requires_approval_leaves_the_installation_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        agent(root, "claude", CLAUDE);
+        fs::create_dir(root.join("plugin")).unwrap();
+        fs::write(
+            root.join("plugin/.mcp.json"),
+            r#"{"mcpServers":{"fixture":{"command":"fixture-server"}}}"#,
+        )
+        .unwrap();
+        fs::write(
+            root.join("ks.toml"),
+            "[dependencies]\ndemo = { path = 'plugin', agents = ['claude'] }\n",
+        )
+        .unwrap();
+        command(root)
+            .args(["sync", "--trust"])
+            .assert()
+            .success()
+            .stderr(contains("skipping").not());
+        let scope = ScopeId::project(root).unwrap();
+        let state = root.join("state");
+        let generated =
+            state::marketplace_dir(&state, Agent::Claude, &scope, 1).join("plugins/demo");
+        fs::remove_dir_all(&generated).unwrap();
+        let approvals = state.join("trust/local-approvals.json");
+        fs::remove_file(&approvals).unwrap();
+        command(root)
+            .args(["doctor", "--fix", "--offline"])
+            .env("COLUMNS", "100")
+            .write_stdin("yes\n")
+            .assert()
+            .code(1)
+            .stderr(contains("the lock approves this"))
+            .stderr(contains("ks sync --trust"));
+        assert!(!approvals.exists() && !generated.exists());
+        assert!(!state::marketplace_dir(&state, Agent::Claude, &scope, 2).exists());
+
+        use knacksack::{
+            checksum::{Checksum, entries_from_dir},
+            executable::{EntryFiles, executable_parts},
+            lock::Lock,
+        };
+        let lock_path = root.join("ks.lock");
+        let mut lock = Lock::parse(&fs::read_to_string(&lock_path).unwrap()).unwrap();
+        let package = &mut lock.packages[0];
+        let entries = entries_from_dir(&root.join("plugin")).unwrap();
+        let selected = executable_parts(&entries, &EntryFiles::new(&entries)).unwrap();
+        assert_eq!(package.approvals.len(), 1);
+        assert_eq!(
+            package.approvals[0].digest,
+            Checksum::from_digest(selected.parts[0].digest)
+        );
+        package.approvals[0].digest = package.checksum.clone();
+        let stale = lock.write().unwrap();
+        fs::write(&lock_path, &stale).unwrap();
+        command(root)
+            .args(["doctor", "--fix", "--offline"])
+            .env("COLUMNS", "100")
+            .write_stdin("yes\n")
+            .assert()
+            .code(1)
+            .stderr(contains("MCP server: fixture runs `fixture-server`"))
+            .stderr(contains("approved under an older digest format"))
+            .stderr(contains("ks sync --trust"));
+        assert_eq!(fs::read_to_string(&lock_path).unwrap(), stale);
+        assert!(!approvals.exists() && !generated.exists());
+        assert!(!state::marketplace_dir(&state, Agent::Claude, &scope, 2).exists());
+    }
+
+    #[test]
+    fn project_global_duplicate_exempts_an_explicit_codex_only_global_copy() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let global = root.join("config");
+        fs::create_dir_all(root.join("home/.codex")).unwrap();
+        fs::create_dir_all(global.join("skill")).unwrap();
+        fs::write(global.join("skill/SKILL.md"), "---\nname: demo\n---\n").unwrap();
+        fs::write(
+            global.join("ks.toml"),
+            "[dependencies]\ndemo = { path = 'skill' }\n",
+        )
+        .unwrap();
+        agent(root, "codex", CODEX);
+        command(root).args(["sync", "-g"]).assert().success();
+        let (project, _) = install_codex(root);
+        let doctor = || {
+            let result = command(root)
+                .current_dir(&project)
+                .args(["doctor", "--json"])
+                .assert()
+                .success();
+            serde_json::from_slice::<serde_json::Value>(&result.get_output().stdout).unwrap()
+        };
+        assert!(
+            doctor()["findings"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|finding| finding["id"] == "duplicate_plugin"
+                    && finding["headline"]
+                        .to_string()
+                        .contains("project and global scope"))
+        );
+        let file = global.join("ks.lock");
+        let mut lock = knacksack::lock::Lock::parse(&fs::read_to_string(&file).unwrap()).unwrap();
+        lock.packages[0].agents = vec![Agent::Codex];
+        fs::write(file, lock.write().unwrap()).unwrap();
+        assert!(
+            doctor()["findings"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|finding| finding["id"] != "duplicate_plugin")
+        );
+    }
+
+    #[test]
+    fn doctor_reports_untrusted_codex_projects_and_keeps_project_disablement_on_repair() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let (project, scope) = install_codex(root);
+        command(root)
+            .current_dir(&project)
+            .arg("doctor")
+            .assert()
+            .success()
+            .stderr(contains("Codex has yet to trust this project"))
+            .stderr(contains("trust_level = \"trusted\""));
+        let settings = project.join(".codex/config.toml");
+        let original = fs::read_to_string(&settings).unwrap();
+        fs::write(&settings, original.replace("true", "false")).unwrap();
+        let state = root.join("state");
+        fs::remove_dir_all(
+            state::marketplace_dir(&state, Agent::Codex, &scope, 1).join("plugins/demo"),
+        )
+        .unwrap();
+        command(root)
+            .current_dir(&project)
+            .args(["doctor", "--fix"])
+            .assert()
+            .success();
+        assert!(
+            fs::read_to_string(&settings)
+                .unwrap()
+                .contains("enabled = false")
+        );
+        assert!(
+            state::marketplace_dir(&state, Agent::Codex, &scope, 2)
+                .join("plugins/demo")
+                .is_dir()
+        );
+    }
+
+    #[test]
+    fn quiet_repair_suppresses_announcements_and_sync_notices() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        fs::remove_dir_all(install(root)).unwrap();
+        command(root)
+            .args(["doctor", "--fix", "--quiet"])
+            .assert()
+            .success()
+            .stderr("");
+    }
+
+    #[test]
+    fn repair_rebuilds_generated_files_and_then_has_nothing_to_fix() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let generated = install(root);
+        fs::remove_dir_all(&generated).unwrap();
+        command(root)
+            .arg("doctor")
+            .assert()
+            .code(1)
+            .stderr(contains("ks doctor --fix"));
+        command(root)
+            .args(["doctor", "--fix"])
+            .assert()
+            .success()
+            .stderr(contains("Repairing"));
+        assert!(
+            generated
+                .ancestors()
+                .nth(2)
+                .unwrap()
+                .with_file_name("marketplace-2")
+                .join("plugins/demo")
+                .is_dir()
+        );
+        command(root)
+            .args(["doctor", "--fix"])
+            .assert()
+            .success()
+            .stdout("No problems found\n")
+            .stderr("");
+    }
+
+    #[test]
+    fn offline_repair_refuses_to_fetch_a_missing_tree() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let generated = install(root);
+        fs::remove_dir_all(&generated).unwrap();
+        fs::remove_dir_all(root.join("cache/store")).unwrap();
+        command(root)
+            .args(["doctor", "--fix", "--offline"])
+            .assert()
+            .code(1)
+            .stderr(contains("cannot repair offline"));
+        assert!(!generated.exists());
+    }
+
+    #[test]
+    fn project_state_requires_a_parent_and_confirmation() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let parent = root.join("volume");
+        let project = parent.join("project");
+        fs::create_dir_all(&project).unwrap();
+        let scope = ScopeId::project(&project).unwrap();
+        let marker = state::owner_path(&root.join("state"), Agent::Claude, &scope);
+        fs::create_dir_all(marker.parent().unwrap()).unwrap();
+        Owner::new(Agent::Claude, &scope).write(&marker).unwrap();
+        let stamp = root
+            .join("state/commands")
+            .join(scope.key())
+            .join("synced.json");
+        fs::create_dir_all(stamp.parent().unwrap()).unwrap();
+        fs::write(&stamp, "fixture stamp").unwrap();
+        fs::remove_dir(&project).unwrap();
+        fs::remove_dir(&parent).unwrap();
+        command(root)
+            .args(["doctor", "--fix", "--yes"])
+            .assert()
+            .success();
+        assert!(marker.exists());
+        fs::create_dir(&parent).unwrap();
+        command(root).args(["doctor", "--fix"]).assert().success();
+        assert!(marker.exists());
+        command(root)
+            .args(["doctor", "--fix", "--yes"])
+            .assert()
+            .success()
+            .stderr(contains(project.to_str().unwrap()));
+        assert!(!marker.exists());
+        assert!(!stamp.exists());
+    }
+
+    #[test]
+    fn doctor_lists_packages_skipped_by_codex() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        agent(
+            root,
+            "codex",
+            r#"#!/bin/sh
+case "$*" in
+  --version) printf 'codex-cli 0.170.0\n' ;;
+  "plugin list --json") printf '{"installed":[]}\n' ;;
+  "plugin marketplace list --json") printf '{"marketplaces":[]}\n' ;;
+  *) exit 2 ;;
+esac
+"#,
+        );
+        fs::create_dir_all(root.join("plugin/agents")).unwrap();
+        fs::write(root.join("plugin/agents/demo.md"), "---\nname: demo\n---\n").unwrap();
+        fs::write(
+            root.join("ks.toml"),
+            "[dependencies]\ndemo = { path = 'plugin', agents = ['codex'] }\n",
+        )
+        .unwrap();
+        command(root).arg("sync").assert().success();
+        let result = command(root).args(["doctor", "--json"]).assert().success();
+        let document: serde_json::Value =
+            serde_json::from_slice(&result.get_output().stdout).unwrap();
+        assert!(
+            document["findings"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|finding| finding["id"] == "skipped"
+                    && finding["agent"] == "codex"
+                    && finding["severity"] == "note")
+        );
+    }
+
+    #[test]
+    fn invalid_claude_settings_prevent_disabled_findings() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let settings = root.join("home/.claude/settings.json");
+        fs::create_dir_all(settings.parent().unwrap()).unwrap();
+        fs::write(settings, "{").unwrap();
+        agent(root, "claude", &CLAUDE.replace("printf '[]\\n' ;;", "printf '[{\"id\":\"demo@fixture\",\"scope\":\"user\",\"enabled\":false}]\\n' ;;").replace(
+            "\"plugin marketplace list --json\") printf '[{\"id\":\"demo@fixture\",\"scope\":\"user\",\"enabled\":false}]\\n' ;;",
+            "\"plugin marketplace list --json\") printf '[]\\n' ;;"
+        ));
+        let result = command(root).args(["doctor", "--json"]).assert().code(1);
+        let document: serde_json::Value =
+            serde_json::from_slice(&result.get_output().stdout).unwrap();
+        let findings = document["findings"].as_array().unwrap();
+        assert!(
+            findings
+                .iter()
+                .any(|finding| finding["id"] == "settings_unparsable")
+        );
+        assert!(findings.iter().all(|finding| finding["id"] != "disabled"));
+    }
+
+    #[test]
+    fn native_inventory_warns_when_a_plugin_is_disabled_and_lists_unused_marketplaces() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        agent(
+            root,
+            "claude",
+            r#"#!/bin/sh
+case "$*" in
+  --version) printf '2.1.347\n' ;;
+  "plugin list --json") printf '[{"id":"demo@fixture","scope":"user","enabled":false}]\n' ;;
+  "plugin marketplace list --json") printf '[{"name":"fixture","source":"directory"},{"name":"unused","source":"directory"}]\n' ;;
+  *) exit 2 ;;
+esac
+"#,
+        );
+        let result = command(root)
+            .args(["doctor", "-v", "--json"])
+            .assert()
+            .success();
+        let document: serde_json::Value =
+            serde_json::from_slice(&result.get_output().stdout).unwrap();
+        let findings = document["findings"].as_array().unwrap();
+        assert!(
+            findings
+                .iter()
+                .any(|finding| finding["id"] == "native_plugins")
+        );
+        assert!(findings.iter().any(|finding| finding["id"] == "disabled"));
+        assert!(findings.iter().any(|finding| {
+            finding["id"] == "stale_marketplaces"
+                && finding["fix"]
+                    .to_string()
+                    .contains("claude plugin marketplace remove unused")
+        }));
+    }
+
+    #[test]
+    fn a_verify_failure_is_reported_with_its_cause() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        install(root);
+        agent(
+            root,
+            "claude",
+            &CLAUDE.replace(
+                "printf '[]\\n' ;;",
+                "printf 'fixture failure\\n' >&2; exit 1 ;;",
+            ),
+        );
+        let result = command(root).args(["doctor", "--json"]).assert().code(1);
+        let document: serde_json::Value =
+            serde_json::from_slice(&result.get_output().stdout).unwrap();
+        let findings = document["findings"].as_array().unwrap();
+        assert!(
+            findings
+                .iter()
+                .any(|finding| finding["id"] == "could_not_check"
+                    && finding["causes"].to_string().contains("fixture failure"))
+        );
+    }
+
+    #[test]
+    fn repair_keeps_a_managed_claude_plugin_disabled() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let generated = install(root);
+        let path = root.join(".claude/settings.local.json");
+        let settings = fs::read_to_string(&path)
+            .unwrap()
+            .replace(": true", ": false");
+        fs::write(&path, &settings).unwrap();
+        fs::remove_dir_all(&generated).unwrap();
+        let result = command(root)
+            .args(["doctor", "--fix", "--json"])
+            .assert()
+            .success();
+        let document: serde_json::Value =
+            serde_json::from_slice(&result.get_output().stdout).unwrap();
+        assert!(
+            document["findings"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|finding| finding["id"] == "disabled" && finding["severity"] == "warning")
+        );
+        assert_eq!(fs::read_to_string(path).unwrap(), settings);
+        assert!(
+            generated
+                .ancestors()
+                .nth(2)
+                .unwrap()
+                .with_file_name("marketplace-2")
+                .join("plugins/demo")
+                .is_dir()
+        );
+    }
+
+    #[test]
+    fn a_marketplace_address_alone_cannot_identify_the_native_plugin() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        install(root);
+        agent(
+            root,
+            "claude",
+            r#"#!/bin/sh
+case "$*" in
+  --version) printf '2.1.347\n' ;;
+  "plugin list --json") printf '[{"id":"demo@fixture","scope":"user","enabled":true}]\n' ;;
+  "plugin marketplace list --json") printf '[{"name":"fixture","source":"git","url":"https://example.org/team/other"}]\n' ;;
+  *) exit 2 ;;
+esac
+"#,
+        );
+        command(root)
+            .args(["doctor", "--quiet"])
+            .assert()
+            .success()
+            .stderr(contains("the same name is installed outside ks and in ks"))
+            .stderr(contains("ks adopt -g --dry-run"))
+            .stderr(contains("ks remove demo"));
+        let inventory = root.join("home/.claude/plugins/installed_plugins.json");
+        fs::create_dir_all(inventory.parent().unwrap()).unwrap();
+        fs::write(inventory, r#"{"version":2,"plugins":{"demo@fixture":[{"scope":"user","entryDeclarations":{"relativeSource":"./plugins/demo"}}]}}"#).unwrap();
+        command(root)
+            .args(["doctor", "--quiet"])
+            .assert()
+            .success()
+            .stderr(contains("a different plugin with the same name"))
+            .stderr(contains("help: `ks remove demo`"));
+    }
+
+    #[test]
+    fn orphaned_ks_key_reports_the_file_and_a_manual_fix() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        agent(root, "claude", CLAUDE);
+        fs::write(root.join("ks.toml"), "[dependencies]\n").unwrap();
+        fs::create_dir(root.join(".claude")).unwrap();
+        let scope = ScopeId::project(root).unwrap();
+        let name = scope.plugin_key("orphan").unwrap();
+        let path = root.join(".claude/settings.local.json");
+        fs::write(
+            &path,
+            serde_json::json!({"enabledPlugins": {(name.clone()): true}}).to_string(),
+        )
+        .unwrap();
+        command(root)
+            .args(["doctor", "--fix", "--quiet"])
+            .assert()
+            .success()
+            .stderr(contains(".claude/settings.local.json"))
+            .stderr(contains(&name))
+            .stderr(contains("remove the key by hand"));
+        assert!(fs::read_to_string(&path).unwrap().contains(&name));
+    }
+
+    #[test]
+    fn a_native_project_duplicate_is_only_reported_in_that_project() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        agent(root, "claude", CLAUDE);
+        fs::create_dir_all(root.join("config/skill")).unwrap();
+        fs::create_dir(root.join("project")).unwrap();
+        fs::write(root.join("config/skill/SKILL.md"), "---\nname: demo\n---\n").unwrap();
+        fs::write(
+            root.join("config/ks.toml"),
+            "[dependencies]\ndemo = { path = 'skill', agents = ['claude'] }\n",
+        )
+        .unwrap();
+        command(root).args(["sync", "-g"]).assert().success();
+        agent(
+            root,
+            "claude",
+            r#"#!/bin/sh
+case "$*" in
+  --version) printf '2.1.347\n' ;;
+  "plugin list --json") printf '[{"id":"demo@fixture","scope":"local","enabled":true,"projectPath":"%s/../project"}]\n' "$HOME" ;;
+  "plugin marketplace list --json") printf '[]\n' ;;
+  *) exit 2 ;;
+esac
+"#,
+        );
+        command(root)
+            .args(["doctor", "-g", "--quiet"])
+            .assert()
+            .success()
+            .stderr(
+                contains("duplicate")
+                    .not()
+                    .and(contains("demo@fixture").not()),
+            );
+        fs::write(root.join("project/ks.toml"), "[dependencies]\n").unwrap();
+        command(root)
+            .current_dir(root.join("project"))
+            .args(["doctor", "--quiet"])
+            .assert()
+            .success()
+            .stderr(contains("the same name is installed outside ks and in ks"));
+    }
+}

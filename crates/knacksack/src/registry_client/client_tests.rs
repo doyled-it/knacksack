@@ -95,6 +95,7 @@ fn sign_document(value: &mut Value, signer: SigningKey, signed: fn(&str) -> Stri
 struct Fixture {
     keys_serial: u64,
     meta_serial: u64,
+    keys_expires_at: &'static str,
     expires_at: &'static str,
     key_valid_from: &'static str,
     online_id: &'static str,
@@ -112,6 +113,7 @@ impl Default for Fixture {
         Self {
             keys_serial: 3,
             meta_serial: 5,
+            keys_expires_at: "2027-01-01T00:00:00Z",
             expires_at: "2026-12-13T12:00:00Z",
             key_valid_from: "2026-01-01T00:00:00Z",
             online_id: "online",
@@ -129,10 +131,10 @@ impl Fixture {
         let (snapshot, digest) = Snapshot::build(&self.sparse).unwrap();
         let keys = sign_document(
             &mut json!({
-                "v": 1, "serial": self.keys_serial, "expires_at": "2027-01-01T00:00:00Z",
+                "v": 1, "serial": self.keys_serial, "expires_at": self.keys_expires_at,
                 "keys": [{
                     "key_id": "online", "public": public(2),
-                    "not_before": self.key_valid_from, "not_after": "2027-01-01T00:00:00Z"
+                    "not_before": self.key_valid_from, "not_after": self.keys_expires_at
                 }],
                 "signature": {"key_id": "root", "value": ""}
             }),
@@ -718,7 +720,8 @@ pub(super) fn signed_files(sparse: Vec<(String, Vec<u8>)>) -> BTreeMap<String, V
     let memory = Memory::default();
     Fixture {
         sparse,
-        expires_at: "2030-01-01T00:00:00Z",
+        keys_expires_at: "2100-01-01T00:00:00Z",
+        expires_at: "2100-01-01T00:00:00Z",
         ..Fixture::default()
     }
     .serve(&memory);

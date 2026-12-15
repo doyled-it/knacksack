@@ -464,6 +464,27 @@ pub(super) fn sync_dir(_path: &Path) -> Result<(), AdapterError> {
     Ok(())
 }
 
+pub(super) fn disabled(
+    env: &AgentEnv,
+    scope: &ScopeId,
+    owner: &Owner,
+) -> Result<Vec<String>, AdapterError> {
+    let file = scope
+        .root()
+        .map_or_else(|| user_settings(env), project_settings);
+    let Some(snapshot) = Snapshot::read(&file)? else {
+        return Ok(Vec::new());
+    };
+    let settings: Value =
+        serde_json::from_str(&snapshot.text).map_err(|error| settings::invalid(&file, error))?;
+    Ok(owner
+        .packages
+        .iter()
+        .filter(|package| settings[PLUGINS][&package.plugin_key].as_bool() == Some(false))
+        .map(|package| package.plugin_key.clone())
+        .collect())
+}
+
 pub(super) fn orphans(
     env: &AgentEnv,
     scope: &ScopeId,

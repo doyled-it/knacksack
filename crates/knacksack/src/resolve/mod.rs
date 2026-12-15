@@ -12,6 +12,7 @@ pub mod provider;
 pub mod recheck;
 pub mod registry;
 pub mod registry_catalog;
+pub(crate) mod registry_status;
 pub mod solve;
 pub mod version;
 
