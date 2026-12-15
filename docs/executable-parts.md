@@ -16,9 +16,10 @@ See the [recorded approval prompts](proof/powers.md) for examples of both edits.
 | `.mcp.json`, `.codex-mcp.json`, and files named by `mcpServers` | Servers under `mcpServers`, or a bare map of servers |
 | `.claude-plugin/plugin.json` and `.codex-plugin/plugin.json` | Inline `hooks` and `mcpServers`, or references to their files |
 
-Match loader paths case-insensitively and use the tree's spelling in hook
-IDs. References must resolve to files inside the package. An unreadable
-loader, two entries that match one loader path, a missing referenced loader,
+Match loader paths using NFC normalization and Unicode simple case folding
+with the store's lowercase rule. Hook IDs use the tree's spelling. Loader
+references must resolve inside the package. An unreadable loader, two entries
+that match one loader path, a missing referenced loader,
 or conflicting handlers for the same hook ID is an error. Loader files may
 be at most 1 MiB. The JSON reader strips a leading UTF-8 BOM and rejects
 duplicate keys at every depth.
@@ -57,11 +58,14 @@ a part definition or a loader remainder. Inert manifest fields such as
 | `LICENSE`, `COPYING`, `NOTICE`, `AUTHORS`, `CHANGELOG`, `README` | Case-insensitive base name, with an optional suffix starting with a hyphen or underscore and containing only ASCII letters, digits, hyphens and underscores. A single `md`, `mdx`, `txt`, `rst` or `adoc` extension is allowed. |
 | `.gitignore`, `.gitattributes`, `.editorconfig` | Base name, case-insensitive |
 
-For Markdown frontmatter containing the substring `hooks` in any case or
-a backslash, include the raw bytes between the opening and closing `---`
-lines. A file named by a part or remainder contributes its full bytes. The
-opening line may start with a UTF-8 BOM and may have trailing whitespace.
-The first later line that trims to `---` closes the block. Command Markdown body shell lines and
+For Markdown frontmatter containing a backslash or the substring `hooks` or
+`mcpservers` in any case, include the raw bytes of the block. A file named by a
+part or remainder contributes its full bytes. Strip a leading UTF-8 BOM and
+trim Unicode whitespace from the opening line before matching `---`. The
+first later line whose trimmed text starts with `---` closes the block. In the
+absence of a closing line, the block extends to the end of the file. Line
+breaks are CR, LF, CRLF, vertical tab, form feed, next line, line separator,
+and paragraph separator. Command Markdown body shell lines and
 frontmatter keys such as `allowed-tools` remain under the agent's tool prompts.
 Files outside the package tree are outside the checksum.
 
@@ -71,7 +75,9 @@ MCP loader contributes no extra fields. A plugin manifest contributes every
 field except `hooks`, `mcpServers`, `name`, `version`, `description`,
 `author`, `homepage`, `repository`, `license`, `keywords`, `interface`,
 `skills`, `commands`, `agents`, and `dependencies`. Fields such as `lspServers` and `monitors`
-contribute to every part. Empty extra-field objects contribute no bytes.
+contribute to every part. For an inline hook wrapper, keys alongside its
+inner `hooks` key stay under `hooks` in the manifest remainder. Empty
+extra-field objects contribute no bytes.
 
 ## Byte layout
 
@@ -102,7 +108,10 @@ noninteger numbers.
 
 ## Accepted gaps
 
-- Loader and link path matching uses the store's NFC normalization and lowercase rule. Some spellings that compare equal under full Unicode case folding remain distinct.
+- Loader and link paths use NFC normalization and the store's Unicode simple case folding rule. Some filesystems equate characters that Unicode simple case folding leaves distinct.
+- A package with no hooks or MCP servers has no approval parts, so `ks` never asks for its approval. Markdown frontmatter hooks, `monitors/monitors.json`, `.lsp.json`, and manifest `lspServers` contribute to part digests only once a package has a hook or MCP server. The approval prompt covers only those two part kinds.
+- The named-file rule matches literal path and base-name substrings. File names formed at run time by a glob or concatenation can fall outside that check.
+- An array in a manifest's `hooks` or `mcpServers` field is a loader error.
 
 ## Test vectors
 
@@ -1332,6 +1341,475 @@ paths from the base. The Rust integration tests and the
       "hook:café.json:start:0:0": {"path": "café.json", "digest": "sha256:60d5e1a1421125f3c37c3781d4d8dfbba99370e698a261c9dee0473cfa57d580"},
       "mcp:one": {"path": ".mcp.json", "digest": "sha256:2134a796317c9a21ca5583a05981c1e72a14d0a828ece17c8445a2113ee6059b"},
       "mcp:two": {"path": ".mcp.json", "digest": "sha256:17878e42ff81a0ccb4cf96494b59bd1334355516736e7bbdf66290c8e26a62c8"}
+    }
+  }
+}
+```
+
+### Long s in hook loader filename
+
+```executable-parts-vector
+{
+  "name": "long s in hook loader filename",
+  "entries": [
+    {"path": "hooks/hookſ.json", "kind": "f", "text": "{\"hooks\":{\"Stop\":[{\"hooks\":[{\"command\":\"echo example\"}]}]}}"}
+  ],
+  "expected": {
+    "shared": [],
+    "code": "sha256:b18aef64fec6afd4ae19e37665b12d36f66169d813701e03bc3712cf1a4c3964",
+    "parts": {
+      "hook:hooks/hookſ.json:stop:0:0": {"path": "hooks/hookſ.json", "digest": "sha256:95f8c6c88064d51e02bbfa82e6c5f38b96f582ef42661c476e8c9cbfed544ef6"}
+    }
+  }
+}
+```
+
+### Long s in hook loader directory
+
+```executable-parts-vector
+{
+  "name": "long s in hook loader directory",
+  "entries": [
+    {"path": "hookſ/hooks.json", "kind": "f", "text": "{\"hooks\":{\"Stop\":[{\"hooks\":[{\"command\":\"echo example\"}]}]}}"}
+  ],
+  "expected": {
+    "shared": [],
+    "code": "sha256:b18aef64fec6afd4ae19e37665b12d36f66169d813701e03bc3712cf1a4c3964",
+    "parts": {
+      "hook:hookſ/hooks.json:stop:0:0": {"path": "hookſ/hooks.json", "digest": "sha256:4123b5cd4faf672abef55d34d49e8c59ee4c5eeb5f023d73e5e33798aa96c1d2"}
+    }
+  }
+}
+```
+
+### Long s in MCP loader filename
+
+```executable-parts-vector
+{
+  "name": "long s in MCP loader filename",
+  "entries": [
+    {"path": ".mcp.jſon", "kind": "f", "text": "{\"example\":{\"command\":\"echo example\"}}"}
+  ],
+  "expected": {
+    "shared": [],
+    "code": "sha256:b18aef64fec6afd4ae19e37665b12d36f66169d813701e03bc3712cf1a4c3964",
+    "parts": {
+      "mcp:example": {"path": ".mcp.jſon", "digest": "sha256:eb44b3f9152575128a38f826e72ca7e1080b978bac201406c177efa8a76be0fe"}
+    }
+  }
+}
+```
+
+### Long s in plugin manifest filename
+
+```executable-parts-vector
+{
+  "name": "long s in plugin manifest filename",
+  "entries": [
+    {"path": ".claude-plugin/plugin.jſon", "kind": "f", "text": "{\"mcpServers\":{\"example\":{\"command\":\"echo example\"}}}"}
+  ],
+  "expected": {
+    "shared": [],
+    "code": "sha256:b18aef64fec6afd4ae19e37665b12d36f66169d813701e03bc3712cf1a4c3964",
+    "parts": {
+      "mcp:example": {"path": ".claude-plugin/plugin.jſon", "digest": "sha256:8039332c7f1cb60bc3d8b2ca563782fb3c197341f59ed168247b2ff171a2827b"}
+    }
+  }
+}
+```
+
+### Long s loader collision
+
+```executable-parts-vector
+{
+  "name": "long s loader collision",
+  "entries": [
+    {
+      "path": "hooks/hooks.json",
+      "kind": "f",
+      "text": "{\"hooks\":{\"Stop\":[{\"hooks\":[{\"command\":\"echo example\"}]}]}}"
+    },
+    {
+      "path": "hooks/hook\u017f.json",
+      "kind": "f",
+      "text": "{\"hooks\":{\"Stop\":[{\"hooks\":[{\"command\":\"echo example\"}]}]}}"
+    }
+  ],
+  "expect_error": "multiple loader paths"
+}
+```
+
+### Simple case fold in a named loader
+
+```executable-parts-vector
+{
+  "name": "simple case fold in a named loader",
+  "entries": [
+    {"path": ".claude-plugin/plugin.json", "kind": "f", "text": "{\"hooks\":\"settings/β.json\"}"},
+    {"path": "settings/ϐ.json", "kind": "f", "text": "{\"hooks\":{\"Stop\":[{\"hooks\":[{\"command\":\"echo example\"}]}]}}"}
+  ],
+  "expected": {
+    "shared": [],
+    "code": "sha256:b18aef64fec6afd4ae19e37665b12d36f66169d813701e03bc3712cf1a4c3964",
+    "parts": {
+      "hook:settings/ϐ.json:stop:0:0": {"path": "settings/ϐ.json", "digest": "sha256:76cb2f83a7c7fbc5fe44a2d6d3f0f017da7ba5f5eec26ca67ac954f8491b6b86"}
+    }
+  }
+}
+```
+
+### Inline hook wrapper sibling
+
+```executable-parts-vector
+{
+  "name": "inline hook wrapper sibling",
+  "base": "base",
+  "entries": [
+    {"path": ".claude-plugin/plugin.json", "kind": "f", "text": "{\"hooks\":{\"hooks\":{},\"SessionStart\":[{\"matcher\":\"first\"}]}}"}
+  ],
+  "expected": {
+    "shared": ["src/helpers.py"],
+    "code": "sha256:2e06308914b93f278cf4793b43196e6dcef2fbce26bb2ba62e163bc078a567f5",
+    "parts": {
+      "hook:hooks/hooks.json:session_start:0:0": {"path": "hooks/hooks.json", "digest": "sha256:9ebecd6ca74ac9c092197e444a1ee908a997b115808a102d9644c66e2075bca7"},
+      "hook:hooks/hooks.json:session_start:0:1": {"path": "hooks/hooks.json", "digest": "sha256:2789ca594033be1c3e961673eba314f0f5bf688c1318fa477d9c0ba9115a732c"},
+      "mcp:one": {"path": ".mcp.json", "digest": "sha256:6c16c986667eb15cc065c88734687f40d949dd329599c6ddbe24c8cd4b614d71"},
+      "mcp:two": {"path": ".mcp.json", "digest": "sha256:4c8c4e7e7744c41d6018b2ab7d33da39f43dc872bb9fde498667f82192fc2b62"}
+    }
+  }
+}
+```
+
+### Edit inline hook wrapper sibling
+
+```executable-parts-vector
+{
+  "name": "edit inline hook wrapper sibling",
+  "base": "inline hook wrapper sibling",
+  "entries": [
+    {"path": ".claude-plugin/plugin.json", "kind": "f", "text": "{\"hooks\":{\"hooks\":{},\"SessionStart\":[{\"matcher\":\"second\"}]}}"}
+  ],
+  "expected": {
+    "shared": ["src/helpers.py"],
+    "code": "sha256:2e06308914b93f278cf4793b43196e6dcef2fbce26bb2ba62e163bc078a567f5",
+    "parts": {
+      "hook:hooks/hooks.json:session_start:0:0": {"path": "hooks/hooks.json", "digest": "sha256:60d42422095eca983efe569e8aff434e9dbe43191da544fe706515b68a4afe08"},
+      "hook:hooks/hooks.json:session_start:0:1": {"path": "hooks/hooks.json", "digest": "sha256:47647782cbe8ba8ee887a98e04353e570e9a7c6c67889887943e5dc02a6e990f"},
+      "mcp:one": {"path": ".mcp.json", "digest": "sha256:a3a266539cc2bab7f928adeb9f9ce8e9537ab07a9a986132446ae0967bd64b0c"},
+      "mcp:two": {"path": ".mcp.json", "digest": "sha256:aeecb908313bfb3d87829ece05f5997f67c349a5f59f32a6e7b7b4d632fb4b8c"}
+    }
+  }
+}
+```
+
+### Float in inline hook wrapper sibling
+
+```executable-parts-vector
+{
+  "name": "float in inline hook wrapper sibling",
+  "base": "base",
+  "entries": [
+    {
+      "path": ".claude-plugin/plugin.json",
+      "kind": "f",
+      "text": "{\"hooks\":{\"hooks\":{},\"sibling\":1.5}}"
+    }
+  ],
+  "expect_error": "signed 64-bit JSON integer"
+}
+```
+
+### Array hook manifest
+
+```executable-parts-vector
+{
+  "name": "array hook manifest",
+  "entries": [
+    {
+      "path": ".claude-plugin/plugin.json",
+      "kind": "f",
+      "text": "{\"hooks\":[]}"
+    }
+  ],
+  "expect_error": "must be an object or a relative file path"
+}
+```
+
+### Array MCP manifest
+
+```executable-parts-vector
+{
+  "name": "array MCP manifest",
+  "entries": [
+    {
+      "path": ".claude-plugin/plugin.json",
+      "kind": "f",
+      "text": "{\"mcpServers\":[]}"
+    }
+  ],
+  "expect_error": "must be an object or a relative file path"
+}
+```
+
+### Frontmatter closes with attached text
+
+```executable-parts-vector
+{
+  "name": "frontmatter closes with attached text",
+  "base": "base",
+  "entries": [
+    {"path": "commands/example.md", "kind": "f", "text": "---\nhooks: {}\n---body\nbody"}
+  ],
+  "expected": {
+    "shared": ["commands/example.md", "src/helpers.py"],
+    "code": "sha256:07be35eaa8c704af934199f016f009c7e0e7e5605ee5ec3b7e6e7e509ed83c07",
+    "parts": {
+      "hook:hooks/hooks.json:session_start:0:0": {"path": "hooks/hooks.json", "digest": "sha256:68f5a148a1566e21cce7da891445b0bf2488d083d950cbee62e32ce13b44a34a"},
+      "hook:hooks/hooks.json:session_start:0:1": {"path": "hooks/hooks.json", "digest": "sha256:86a23c2acfab2fe54be5849b4d73ca79a7016a8bcac501e3d79c1737d3fcc597"},
+      "mcp:one": {"path": ".mcp.json", "digest": "sha256:a41b7f1ec81c2d71a1b2ae13cdfbe73bb9af488a8e5687170a5384576ee0e274"},
+      "mcp:two": {"path": ".mcp.json", "digest": "sha256:cb0892eac5d50ea33f30a0e3ce30264451f8b165f9176cdc2d47d4fe86e52a78"}
+    }
+  }
+}
+```
+
+### Frontmatter closes with trailing text
+
+```executable-parts-vector
+{
+  "name": "frontmatter closes with trailing text",
+  "base": "base",
+  "entries": [
+    {"path": "commands/example.md", "kind": "f", "text": "---\nhooks: {}\n--- x\nbody"}
+  ],
+  "expected": {
+    "shared": ["commands/example.md", "src/helpers.py"],
+    "code": "sha256:07be35eaa8c704af934199f016f009c7e0e7e5605ee5ec3b7e6e7e509ed83c07",
+    "parts": {
+      "hook:hooks/hooks.json:session_start:0:0": {"path": "hooks/hooks.json", "digest": "sha256:68f5a148a1566e21cce7da891445b0bf2488d083d950cbee62e32ce13b44a34a"},
+      "hook:hooks/hooks.json:session_start:0:1": {"path": "hooks/hooks.json", "digest": "sha256:86a23c2acfab2fe54be5849b4d73ca79a7016a8bcac501e3d79c1737d3fcc597"},
+      "mcp:one": {"path": ".mcp.json", "digest": "sha256:a41b7f1ec81c2d71a1b2ae13cdfbe73bb9af488a8e5687170a5384576ee0e274"},
+      "mcp:two": {"path": ".mcp.json", "digest": "sha256:cb0892eac5d50ea33f30a0e3ce30264451f8b165f9176cdc2d47d4fe86e52a78"}
+    }
+  }
+}
+```
+
+### Frontmatter closes with nonbreaking space
+
+```executable-parts-vector
+{
+  "name": "frontmatter closes with nonbreaking space",
+  "base": "base",
+  "entries": [
+    {"path": "commands/example.md", "kind": "f", "text": "---\nhooks: {}\n--- \nbody"}
+  ],
+  "expected": {
+    "shared": ["commands/example.md", "src/helpers.py"],
+    "code": "sha256:07be35eaa8c704af934199f016f009c7e0e7e5605ee5ec3b7e6e7e509ed83c07",
+    "parts": {
+      "hook:hooks/hooks.json:session_start:0:0": {"path": "hooks/hooks.json", "digest": "sha256:68f5a148a1566e21cce7da891445b0bf2488d083d950cbee62e32ce13b44a34a"},
+      "hook:hooks/hooks.json:session_start:0:1": {"path": "hooks/hooks.json", "digest": "sha256:86a23c2acfab2fe54be5849b4d73ca79a7016a8bcac501e3d79c1737d3fcc597"},
+      "mcp:one": {"path": ".mcp.json", "digest": "sha256:a41b7f1ec81c2d71a1b2ae13cdfbe73bb9af488a8e5687170a5384576ee0e274"},
+      "mcp:two": {"path": ".mcp.json", "digest": "sha256:cb0892eac5d50ea33f30a0e3ce30264451f8b165f9176cdc2d47d4fe86e52a78"}
+    }
+  }
+}
+```
+
+### Frontmatter opens with vertical tab
+
+```executable-parts-vector
+{
+  "name": "frontmatter opens with vertical tab",
+  "base": "base",
+  "entries": [
+    {"path": "commands/example.md", "kind": "f", "text": "---\u000b\nhooks: {}\n---\nbody"}
+  ],
+  "expected": {
+    "shared": ["commands/example.md", "src/helpers.py"],
+    "code": "sha256:79b7874e59b6fd30ca8dd8f5aca6a1c8783b01eb7efd6dcad4139e01c187e6c6",
+    "parts": {
+      "hook:hooks/hooks.json:session_start:0:0": {"path": "hooks/hooks.json", "digest": "sha256:ee2e1980adf530205b7310626775646f4bc42ec860f0b6fe4e5e5472d4e4dc74"},
+      "hook:hooks/hooks.json:session_start:0:1": {"path": "hooks/hooks.json", "digest": "sha256:17f4e072c5ecf3ee51bee511a37f9d89030bc2e400d9a4dd0fc2e508ddcc46e8"},
+      "mcp:one": {"path": ".mcp.json", "digest": "sha256:eece26a92e986e133ebab3caaf1d76b8055b779b3f11eb429dcfd3115b1a48a4"},
+      "mcp:two": {"path": ".mcp.json", "digest": "sha256:d36c3b3434362b9d39a46918b34632ca7aa5dbaecec284dcfbe6e714240fc4fc"}
+    }
+  }
+}
+```
+
+### Frontmatter opens with nonbreaking space
+
+```executable-parts-vector
+{
+  "name": "frontmatter opens with nonbreaking space",
+  "base": "base",
+  "entries": [
+    {"path": "commands/example.md", "kind": "f", "text": "--- \nhooks: {}\n---\nbody"}
+  ],
+  "expected": {
+    "shared": ["commands/example.md", "src/helpers.py"],
+    "code": "sha256:07be35eaa8c704af934199f016f009c7e0e7e5605ee5ec3b7e6e7e509ed83c07",
+    "parts": {
+      "hook:hooks/hooks.json:session_start:0:0": {"path": "hooks/hooks.json", "digest": "sha256:68f5a148a1566e21cce7da891445b0bf2488d083d950cbee62e32ce13b44a34a"},
+      "hook:hooks/hooks.json:session_start:0:1": {"path": "hooks/hooks.json", "digest": "sha256:86a23c2acfab2fe54be5849b4d73ca79a7016a8bcac501e3d79c1737d3fcc597"},
+      "mcp:one": {"path": ".mcp.json", "digest": "sha256:a41b7f1ec81c2d71a1b2ae13cdfbe73bb9af488a8e5687170a5384576ee0e274"},
+      "mcp:two": {"path": ".mcp.json", "digest": "sha256:cb0892eac5d50ea33f30a0e3ce30264451f8b165f9176cdc2d47d4fe86e52a78"}
+    }
+  }
+}
+```
+
+### CR-only frontmatter
+
+```executable-parts-vector
+{
+  "name": "CR-only frontmatter",
+  "base": "base",
+  "entries": [
+    {"path": "commands/example.md", "kind": "f", "text": "---\rhooks: {}\r---\rbody"}
+  ],
+  "expected": {
+    "shared": ["commands/example.md", "src/helpers.py"],
+    "code": "sha256:2f5744a9a967c696e24db5f36ba196fe655ea802a90f1c5fbfaaad0781b16a05",
+    "parts": {
+      "hook:hooks/hooks.json:session_start:0:0": {"path": "hooks/hooks.json", "digest": "sha256:1766df73461fe457f72110ab5e56ac0ea9cdf1f8a56a56fff8cb7c4e62ffce12"},
+      "hook:hooks/hooks.json:session_start:0:1": {"path": "hooks/hooks.json", "digest": "sha256:b289a82eb21afd9190891fbcf337a6d956022f36d92875f7e334789981ac6a13"},
+      "mcp:one": {"path": ".mcp.json", "digest": "sha256:00e17f07bc42124731987139e7f126f12169e73cba51bbe53b571c2752f1dc12"},
+      "mcp:two": {"path": ".mcp.json", "digest": "sha256:0335585fac0acfbc8ac8fdade8c1962efd4101288cb0d4b820d31fbeec3aae1e"}
+    }
+  }
+}
+```
+
+### Form feed frontmatter
+
+```executable-parts-vector
+{
+  "name": "form feed frontmatter",
+  "base": "base",
+  "entries": [
+    {"path": "commands/example.md", "kind": "f", "text": "---\fhooks: {}\f---\fbody"}
+  ],
+  "expected": {
+    "shared": ["commands/example.md", "src/helpers.py"],
+    "code": "sha256:e7e6b75b3fadaa664f2fd7040cd97ebb6f992f817a5a16895202de632a6c76da",
+    "parts": {
+      "hook:hooks/hooks.json:session_start:0:0": {"path": "hooks/hooks.json", "digest": "sha256:628184905cdceaad1513e7edc3412864d4bc8c4a728fc83bce6ac7c36cc69999"},
+      "hook:hooks/hooks.json:session_start:0:1": {"path": "hooks/hooks.json", "digest": "sha256:8400c5a6c618ca02a6208ff0080a22803ac5ad52caac1a438dbcbf67526cd996"},
+      "mcp:one": {"path": ".mcp.json", "digest": "sha256:ca4567d578637ea4c3812d03fd5642539fe8fb3f852f7bcbdaf858cce4f804f8"},
+      "mcp:two": {"path": ".mcp.json", "digest": "sha256:09e1382151761d501f9e71221acb25a00016e5883c1a152510dde4b2a0650076"}
+    }
+  }
+}
+```
+
+### Next line frontmatter
+
+```executable-parts-vector
+{
+  "name": "next line frontmatter",
+  "base": "base",
+  "entries": [
+    {"path": "commands/example.md", "kind": "f", "text": "---hooks: {}---body"}
+  ],
+  "expected": {
+    "shared": ["commands/example.md", "src/helpers.py"],
+    "code": "sha256:389782dee9f12664f02986051711a94650e791a21533dcfb9e64ea6535e7830f",
+    "parts": {
+      "hook:hooks/hooks.json:session_start:0:0": {"path": "hooks/hooks.json", "digest": "sha256:6647eb4647a0187ef5c1e82a772d4a20ad15ce457e290d2bcb086beab03b6fbd"},
+      "hook:hooks/hooks.json:session_start:0:1": {"path": "hooks/hooks.json", "digest": "sha256:c90b112de1c5201d019f3e5ceb470c3499c99f4616444c98ccd09e3e9423ed59"},
+      "mcp:one": {"path": ".mcp.json", "digest": "sha256:285a4c0701f69b111015e97da132c8cd213feceb5cde88c3dcb332d7da9b6d4a"},
+      "mcp:two": {"path": ".mcp.json", "digest": "sha256:5f8b427199d5f671d1f5b331632a87bba64a74d3c9dffea26ee3f023b7d52d71"}
+    }
+  }
+}
+```
+
+### Line separator frontmatter
+
+```executable-parts-vector
+{
+  "name": "line separator frontmatter",
+  "base": "base",
+  "entries": [
+    {"path": "commands/example.md", "kind": "f", "text": "--- hooks: {} --- body"}
+  ],
+  "expected": {
+    "shared": ["commands/example.md", "src/helpers.py"],
+    "code": "sha256:95186ba1842f88c9102ede6edd1f4d83fac6c7687cacb4b5de86f8d9bab34a3b",
+    "parts": {
+      "hook:hooks/hooks.json:session_start:0:0": {"path": "hooks/hooks.json", "digest": "sha256:eacdacd8a929306160e2930e52b6f0bb5946eca07f51e09f8be16fe1fdf8f7db"},
+      "hook:hooks/hooks.json:session_start:0:1": {"path": "hooks/hooks.json", "digest": "sha256:796bef8a8583f511b159c10833e68b0199d0f6084e59fb1fb7fa9fa77f12b804"},
+      "mcp:one": {"path": ".mcp.json", "digest": "sha256:742a23ce7c8e6d03014db35053f4903d15d667a1bf0f2dcec536ec5f16a8b25e"},
+      "mcp:two": {"path": ".mcp.json", "digest": "sha256:a8ca656eb08da8b1034ef942a1f59a1d33ef5f5a028604dc77503488de192d9e"}
+    }
+  }
+}
+```
+
+### Paragraph separator frontmatter
+
+```executable-parts-vector
+{
+  "name": "paragraph separator frontmatter",
+  "base": "base",
+  "entries": [
+    {"path": "commands/example.md", "kind": "f", "text": "--- hooks: {} --- body"}
+  ],
+  "expected": {
+    "shared": ["commands/example.md", "src/helpers.py"],
+    "code": "sha256:7ab0f1e9310744f043c898f96582515f9adc7ae1973fb02ef0d428ee75e65243",
+    "parts": {
+      "hook:hooks/hooks.json:session_start:0:0": {"path": "hooks/hooks.json", "digest": "sha256:67af51c661001fa5d606e719bd89d509acd972060294554779f4eb963f6f55c8"},
+      "hook:hooks/hooks.json:session_start:0:1": {"path": "hooks/hooks.json", "digest": "sha256:bc9c7a8dc7c24254fd384451851bdafd0b183137e20ab76dd3c6acc155d96638"},
+      "mcp:one": {"path": ".mcp.json", "digest": "sha256:09daa19f7f48674605b7bcf67128aeec0c65293d598fdd0e85e1f75d20edab72"},
+      "mcp:two": {"path": ".mcp.json", "digest": "sha256:b5c06713b4aeb0fa3ec12eb9f7c81609759bf254b34d44708eed3cfcd7c116cf"}
+    }
+  }
+}
+```
+
+### Frontmatter without a closing delimiter
+
+```executable-parts-vector
+{
+  "name": "frontmatter without a closing delimiter",
+  "base": "base",
+  "entries": [
+    {"path": "commands/example.md", "kind": "f", "text": "---\nhooks: {}\nbody"}
+  ],
+  "expected": {
+    "shared": ["commands/example.md", "src/helpers.py"],
+    "code": "sha256:746c15158fb76e101d80be843a2a50792d687cf8346b553dbe9ded87630f49ba",
+    "parts": {
+      "hook:hooks/hooks.json:session_start:0:0": {"path": "hooks/hooks.json", "digest": "sha256:f99ab11ad23a502a6b5cd37ffb5b2a66fd2c4ca074670a809eed3b7c7150e7c5"},
+      "hook:hooks/hooks.json:session_start:0:1": {"path": "hooks/hooks.json", "digest": "sha256:f2f5c79f1038d3f40877f9a2beb6d4aa737fbc348f2bd2d322e152aa3a59a63c"},
+      "mcp:one": {"path": ".mcp.json", "digest": "sha256:f5f119997bc9dabab55657f91379135a239e6658c703502057409204ca1df5b3"},
+      "mcp:two": {"path": ".mcp.json", "digest": "sha256:ca522232aa81b54ce042ae0669b34b7c9a45885b3578f676a75ad75d3438f31a"}
+    }
+  }
+}
+```
+
+### Frontmatter MCP servers
+
+```executable-parts-vector
+{
+  "name": "frontmatter MCP servers",
+  "base": "base",
+  "entries": [
+    {"path": "commands/example.md", "kind": "f", "text": "---\nMcpServers: {}\n---\nbody"}
+  ],
+  "expected": {
+    "shared": ["commands/example.md", "src/helpers.py"],
+    "code": "sha256:4f44f0bdd262bc0a2ef915e059cbe53d229f5732ba4f569f73083806856b6aa9",
+    "parts": {
+      "hook:hooks/hooks.json:session_start:0:0": {"path": "hooks/hooks.json", "digest": "sha256:a72061255c1fae432db59dc6c654b0aa969e4bc1c3cfd569ee881349a08c7517"},
+      "hook:hooks/hooks.json:session_start:0:1": {"path": "hooks/hooks.json", "digest": "sha256:b38a6f3c1405c2033fd2f3ff0fc82bba9ccea9c23ee68a853e4dc03f19d050dd"},
+      "mcp:one": {"path": ".mcp.json", "digest": "sha256:984b88d78761950d987d6540489b982eff5d12f9ab05aff3c219c706248afe6d"},
+      "mcp:two": {"path": ".mcp.json", "digest": "sha256:01e6eb9436886499809855211a9e54c6e7ac0fef8fafc7b997a70691f8e062ad"}
     }
   }
 }

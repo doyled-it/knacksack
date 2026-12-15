@@ -181,9 +181,43 @@ def canonical_json(value):
     return encode(value).encode("utf-8")
 
 
+SIMPLE_FOLD_EXCEPTIONS = str.maketrans(
+    {
+        "µ": "μ",
+        "ſ": "s",
+        "\u0345": "ι",
+        "ς": "σ",
+        "ϐ": "β",
+        "ϑ": "θ",
+        "ϕ": "φ",
+        "ϖ": "π",
+        "ϰ": "κ",
+        "ϱ": "ρ",
+        "ϵ": "ε",
+        "ᲀ": "в",
+        "ᲁ": "д",
+        "ᲂ": "о",
+        "ᲃ": "с",
+        "ᲄ": "т",
+        "ᲅ": "т",
+        "ᲆ": "ъ",
+        "ᲇ": "ѣ",
+        "ᲈ": "ꙋ",
+        "\u1c89": "\u1c8a",
+        "ẛ": "ṡ",
+        "ι": "ι",
+        "ΐ": "ΐ",
+        "ΰ": "ΰ",
+        "ﬅ": "ﬆ",
+    }
+    | {chr(cp): chr(cp - 8) for cp in range(0x13F8, 0x13FE)}
+    | {chr(cp): chr(cp - 0x97D0) for cp in range(0xAB70, 0xABC0)}
+)
+
+
 def folded_path(path):
-    normalized = unicodedata.normalize("NFC", path).lower().replace("ς", "σ")
-    return unicodedata.normalize("NFC", normalized)
+    normalized = unicodedata.normalize("NFC", path).lower()
+    return unicodedata.normalize("NFC", normalized.translate(SIMPLE_FOLD_EXCEPTIONS))
 
 
 def linked_paths(entries):
@@ -302,19 +336,43 @@ def shared_entry(entry, loaded, linked, strings):
     if not markdown or actual in loaded:
         return None
 
-    raw = entry_bytes(entry).removeprefix(b"\xef\xbb\xbf")
-    opening, sep, rest = raw.partition(b"\n")
-    if not sep or opening.rstrip(b" \t\r\n\x0c") != b"---":
-        return None
-    offset = 0
-    for line in rest.split(b"\n"):
-        if line.strip(b" \t\r\n\x0c") == b"---":
-            block = rest[:offset]
-            if b"\\" in block or b"hooks" in block.lower():
-                return {"path": actual, "kind": "f", "bytes_hex": block.hex()}
-            return None
-        offset += len(line) + 1
+    block = markdown_frontmatter(entry_bytes(entry))
+    if block is not None and (
+        b"\\" in block or b"hooks" in block.lower() or b"mcpservers" in block.lower()
+    ):
+        return {"path": actual, "kind": "f", "bytes_hex": block.hex()}
     return None
+
+
+MARKDOWN_LINE_BREAK = re.compile(rb"\r\n|[\r\n\v\f]|\xc2\x85|\xe2\x80[\xa8\xa9]")
+UNICODE_WHITESPACE = (
+    " \t\r\n\v\f\x85\xa0\u1680\u2000\u2001\u2002\u2003\u2004\u2005"
+    "\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000"
+)
+
+
+def trimmed_line(line):
+    try:
+        return line.decode("utf-8").strip(UNICODE_WHITESPACE)
+    except UnicodeDecodeError:
+        return ""
+
+
+def markdown_frontmatter(raw):
+    raw = raw.removeprefix(b"\xef\xbb\xbf")
+    breaks = MARKDOWN_LINE_BREAK.finditer(raw)
+    opening = next(breaks, None)
+    if opening is None or trimmed_line(raw[: opening.start()]) != "---":
+        return None
+    start = opening.end()
+    line = start
+    for boundary in breaks:
+        if trimmed_line(raw[line : boundary.start()]).startswith("---"):
+            return raw[start:line]
+        line = boundary.end()
+    if trimmed_line(raw[line:]).startswith("---"):
+        return raw[start:line]
+    return raw[start:]
 
 
 def relative_path(path):
@@ -366,6 +424,12 @@ def executable_parts(entries):
             excluded = value.keys()
         for field in excluded:
             remainders[path].pop(field, None)
+        if role == "manifest":
+            wrapper = value.get("hooks")
+            if isinstance(wrapper, dict) and "hooks" in wrapper and len(wrapper) > 1:
+                remainders[path]["hooks"] = {
+                    key: item for key, item in wrapper.items() if key != "hooks"
+                }
         return path, value
 
     def object_field(value):
@@ -417,11 +481,12 @@ def executable_parts(entries):
             inline = manifest[field]
             if isinstance(inline, str):
                 requested[relative_path(inline)] = True
-            else:
-                inline = object_field(inline)
+            elif isinstance(inline, dict):
                 add_parts(
                     path, inline.get(field, inline) if field == "hooks" else inline
                 )
+            else:
+                raise TypeError(f"{field} must be an object or a relative file path")
         layouts = dict(
             found
             for path, required in requested.items()

@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 
 use knacksack_index::{
     ApprovalKind,
+    checksum::fold_package_path,
     executable::{self, ExecutableError, PluginFiles},
 };
 
@@ -331,7 +332,7 @@ impl View<'_> {
         let mut relative = PathBuf::new();
         let mut segments = requested.split('/').peekable();
         while let Some(segment) = segments.next() {
-            let folded = segment.to_lowercase();
+            let folded = fold_package_path(segment);
             let parent = self.root.join(&relative);
             let children = match fs::read_dir(&parent) {
                 Ok(children) => children,
@@ -343,7 +344,7 @@ impl View<'_> {
                 let child = child.map_err(|error| PartsError::new(&parent, error))?;
                 let name = child.file_name();
                 let Some(name) = name.to_str() else { continue };
-                if name.to_lowercase() != folded {
+                if fold_package_path(name) != folded {
                     continue;
                 }
                 let path = relative.join(name);
@@ -353,7 +354,7 @@ impl View<'_> {
                 if found.replace(path).is_some() {
                     return Err(PartsError::new(
                         self.root.join(requested),
-                        "multiple loader paths differ only in case",
+                        "multiple loader paths differ only by case or Unicode form",
                     ));
                 }
             }

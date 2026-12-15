@@ -302,7 +302,7 @@ fn executable_parts_match_public_vectors() {
         }
         previous.insert(vector.name, entries);
     }
-    assert_eq!(previous.len(), 59);
+    assert_eq!(previous.len(), 82);
 }
 
 #[test]
@@ -403,4 +403,45 @@ fn escaped_markdown_frontmatter_joins_shared_code() {
     let before = after.clone();
     after[5].bytes.extend(b" body edit");
     assert!(changed(&before, &after).is_empty());
+}
+
+#[test]
+fn inline_hook_wrapper_siblings_change_every_part_digest() {
+    let mut before = sample();
+    before[2].bytes = br#"{"hooks":{"hooks":{},"SessionStart":[{"matcher":"one"}]}}"#.to_vec();
+    let mut after = before.clone();
+    after[2].bytes = br#"{"hooks":{"hooks":{},"SessionStart":[{"matcher":"two"}]}}"#.to_vec();
+    assert_eq!(changed(&before, &after).len(), 4);
+    assert_eq!(discover(&before).code_digest, discover(&after).code_digest);
+}
+
+#[test]
+fn frontmatter_keeps_raw_bytes_with_unicode_delimiters() {
+    for separator in [
+        "\n", "\r", "\r\n", "\u{b}", "\u{c}", "\u{85}", "\u{2028}", "\u{2029}",
+    ] {
+        let body = format!("---\u{a0}{separator}McpServers: {{}}{separator}  ---body");
+        let mut entries = sample();
+        entries[5].bytes = body.into_bytes();
+        let parts = discover(&entries);
+        let frontmatter = parts
+            .shared
+            .iter()
+            .find(|entry| entry.path == entries[5].path)
+            .unwrap();
+        assert_eq!(
+            frontmatter.bytes,
+            format!("McpServers: {{}}{separator}").as_bytes()
+        );
+    }
+}
+
+#[test]
+fn package_path_fold_uses_simple_mappings() {
+    use knacksack_index::checksum::fold_package_path;
+    assert_eq!(
+        fold_package_path("ſ/ẞ/\u{345}/ς/ϐ/ϑ/ϕ/ϖ/ϰ/ϱ/ϵ/ẛ/ι/\u{1c80}/ﬅ"),
+        "s/ß/ι/σ/β/θ/φ/π/κ/ρ/ε/ṡ/ι/в/ﬆ"
+    );
+    assert_ne!(fold_package_path("straße"), fold_package_path("strasse"));
 }

@@ -378,3 +378,29 @@ fn disk_discovery_agrees_with_entry_discovery_on_part_ids() {
             .collect()
     );
 }
+
+#[test]
+fn loader_discovery_uses_the_store_case_fold_and_actual_spelling() {
+    let dir = tempdir().unwrap();
+    write(
+        dir.path(),
+        "hookſ/hookſ.json",
+        r#"{"hooks":{"Stop":[{"hooks":[{}]}]}}"#,
+    );
+    write(dir.path(), ".mcp.jſon", r#"{"sample":{}}"#);
+    write(
+        dir.path(),
+        ".claude-plugin/plugin.jſon",
+        r#"{"mcpServers":{"inline":{}}}"#,
+    );
+    let parts = parse(dir.path()).unwrap();
+    assert_eq!(parts.hooks[0].id, "hookſ/hookſ.json:stop:0:0");
+    assert_eq!(
+        parts
+            .mcp
+            .iter()
+            .map(|part| part.id.as_str())
+            .collect::<Vec<_>>(),
+        ["inline", "sample"]
+    );
+}

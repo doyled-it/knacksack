@@ -223,6 +223,14 @@ impl<'a> LoaderView<'a> {
                 {
                     remainder.remove(field);
                 }
+                if let Some(wrapper) = object.get("hooks").and_then(Value::as_object)
+                    && wrapper.contains_key("hooks")
+                    && wrapper.len() > 1
+                {
+                    let mut siblings = wrapper.clone();
+                    siblings.remove("hooks");
+                    remainder.insert("hooks".into(), Value::Object(siblings));
+                }
             }
             discover::Loader::Hooks => {
                 remainder.remove("hooks");
@@ -387,9 +395,7 @@ fn shared_code(
 }
 
 fn is_manifest(path: &str) -> bool {
-    MANIFESTS
-        .iter()
-        .any(|manifest| path.eq_ignore_ascii_case(manifest))
+    MANIFESTS.contains(&fold_package_path(path).as_str())
 }
 
 fn manifest_code(object: &JsonObject) -> JsonObject {
@@ -577,25 +583,47 @@ fn document_basename(name: &str) -> bool {
 }
 
 fn markdown_hooks(bytes: &[u8]) -> Option<&[u8]> {
-    let bytes = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes);
-    let mut lines = bytes.split_inclusive(|byte| *byte == b'\n');
-    let opening = lines.next()?;
-    if opening.trim_ascii_end() != b"---" {
+    let mut rest = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes);
+    let opening = take_markdown_line(&mut rest)?;
+    if std::str::from_utf8(opening).ok()?.trim() != "---" {
         return None;
     }
-    let mut end = opening.len();
-    for line in lines {
-        if line.trim_ascii() == b"---" {
-            let block = &bytes[opening.len()..end];
-            return (block.contains(&b'\\')
-                || block
-                    .windows(b"hooks".len())
-                    .any(|word| word.eq_ignore_ascii_case(b"hooks")))
-            .then_some(block);
+    let body = rest;
+    let block = loop {
+        let offset = body.len() - rest.len();
+        let Some(line) = take_markdown_line(&mut rest) else {
+            break body;
+        };
+        if std::str::from_utf8(line).is_ok_and(|text| text.trim().starts_with("---")) {
+            break &body[..offset];
         }
-        end += line.len();
+    };
+    let has_executable_content = block.contains(&b'\\')
+        || [b"hooks".as_slice(), b"mcpservers"].iter().any(|needle| {
+            block
+                .windows(needle.len())
+                .any(|word| word.eq_ignore_ascii_case(needle))
+        });
+    has_executable_content.then_some(block)
+}
+
+fn take_markdown_line<'a>(rest: &mut &'a [u8]) -> Option<&'a [u8]> {
+    let bytes = *rest;
+    if bytes.is_empty() {
+        return None;
     }
-    None
+    for (index, _) in bytes.iter().enumerate() {
+        let line_break = match &bytes[index..] {
+            [b'\r', b'\n', ..] | [0xc2, 0x85, ..] => 2,
+            [b'\r' | b'\n' | 0x0b | 0x0c, ..] => 1,
+            [0xe2, 0x80, 0xa8 | 0xa9, ..] => 3,
+            _ => continue,
+        };
+        *rest = &bytes[index + line_break..];
+        return Some(&bytes[..index]);
+    }
+    *rest = &[];
+    Some(bytes)
 }
 
 fn frame(output: &mut impl std::io::Write, field: &[u8]) {

@@ -204,9 +204,42 @@ pub fn fold_package_path(path: &str) -> String {
         .collect::<String>()
         .to_lowercase()
         .chars()
-        .map(|ch| if ch == 'ς' { 'σ' } else { ch })
+        .map(simple_case_fold)
         .nfc()
         .collect()
+}
+
+// Unicode CaseFolding C and S entries that differ from lowercase.
+fn simple_case_fold(ch: char) -> char {
+    match ch {
+        'µ' => 'μ',
+        'ſ' => 's',
+        '\u{345}' | 'ι' => 'ι',
+        'ς' => 'σ',
+        'ϐ' => 'β',
+        'ϑ' => 'θ',
+        'ϕ' => 'φ',
+        'ϖ' => 'π',
+        'ϰ' => 'κ',
+        'ϱ' => 'ρ',
+        'ϵ' => 'ε',
+        '\u{13f8}'..='\u{13fd}' => char::from_u32(u32::from(ch) - 8).expect("Cherokee letter"),
+        'ᲀ' => 'в',
+        'ᲁ' => 'д',
+        'ᲂ' => 'о',
+        'ᲃ' => 'с',
+        'ᲄ' | 'ᲅ' => 'т',
+        'ᲆ' => 'ъ',
+        'ᲇ' => 'ѣ',
+        'ᲈ' => 'ꙋ',
+        '\u{1c89}' => '\u{1c8a}',
+        'ẛ' => 'ṡ',
+        'ΐ' => 'ΐ',
+        'ΰ' => 'ΰ',
+        '\u{ab70}'..='\u{abbf}' => char::from_u32(u32::from(ch) - 0x97d0).expect("Cherokee letter"),
+        'ﬅ' => 'ﬆ',
+        _ => ch,
+    }
 }
 
 fn validate_path(path: &str) -> Result<(), ChecksumError> {
