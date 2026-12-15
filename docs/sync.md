@@ -122,14 +122,16 @@ When the stamp matches and the agents' owned installations are current,
 connection. The audit uses the recorded package layouts and skips. Removing
 cached trees leaves installed plugins available and preserves this fast path.
 A changed input file, changed path package, or unusable stamp causes a full
-check. A successful full check replaces a stamp from an older schema.
+check. Schema 3 rejects older stamps independently of the knacksack version.
+A successful full check replaces the old stamp.
 
 Codex skips plugins that contain only agent definitions and accompanying
 manifest or documentation files. It also skips plugins whose hooks use more
 than one file. A full sync reports each skip for Codex.
 Claude Code can still install the plugin, and its dependencies are eligible
 for installation as usual. The lock keeps the requested agent targets.
-`ks list` reports `skipped` for a package recorded as skipped in a valid stamp.
+`ks list` reports an install or failure from the ownership marker first.
+For a package absent from the marker, a valid stamp can supply `skipped`.
 Without a valid stamp, an uninstalled package appears as `missing`.
 
 Regular sync, add, remove, and update hold an exclusive command lock for

@@ -4,8 +4,11 @@ use std::{fs, path::Path};
 
 use super::{Agent, Parts};
 
-/// Return false when Codex receives only agent definitions and packaging files.
-/// Unrecognized content or a directory that cannot be read leaves the package loadable.
+/// Apply a deliberately narrow Codex skip rule for agent-only plugins.
+/// Allow the two plugin manifest directories, Codex's repo-local marketplace
+/// descriptor at `.agents/plugins/marketplace.json`, and root packaging files.
+/// Documentation prefixes are case-insensitive. Other content or any unreadable
+/// entry leaves the package loadable.
 pub fn loadable(agent: Agent, tree: &Path, parts: &Parts) -> bool {
     if agent != Agent::Codex
         || parts.agents.is_empty()
@@ -29,14 +32,19 @@ pub fn loadable(agent: Agent, tree: &Path, parts: &Parts) -> bool {
                     && only_entries(&entry.path(), |entry| {
                         entry.file_name() == "plugins"
                             && entry.file_type().is_ok_and(|kind| kind.is_dir())
+                            && only_entries(&entry.path(), |entry| {
+                                entry.file_name() == "marketplace.json"
+                                    && entry.file_type().is_ok_and(|kind| kind.is_file())
+                            })
                     })
             }
             Some(name) => {
+                let uppercase = name.to_ascii_uppercase();
                 kind.is_file()
                     && (name == "ks.toml"
                         || ["README", "LICENSE", "CHANGELOG"]
                             .iter()
-                            .any(|prefix| name.starts_with(prefix)))
+                            .any(|prefix| uppercase.starts_with(prefix)))
             }
             None => false,
         }
@@ -62,9 +70,9 @@ mod tests {
             (".claude-plugin/plugin.json", "{}"),
             (".codex-plugin/plugin.json", "{}"),
             (".agents/plugins/marketplace.json", "{}"),
-            ("README.md", ""),
-            ("LICENSE-APACHE", ""),
-            ("CHANGELOG", ""),
+            ("readme.md", ""),
+            ("License-APACHE", ""),
+            ("ChangeLog.txt", ""),
             ("ks.toml", ""),
         ] {
             let path = tree.join(file);
@@ -100,7 +108,14 @@ mod tests {
         ] {
             assert!(loadable(Agent::Codex, tree, &with_other_parts));
         }
-        for file in [".agents/extra", "bin/tool", "LICENSE-other/file"] {
+        for file in [
+            ".agents/extra",
+            ".agents/plugins/extra",
+            "bin/tool",
+            "LICENSE-other/file",
+            "monitors.json",
+            ".lsp.json",
+        ] {
             let path = tree.join(file);
             fs::create_dir_all(path.parent().unwrap()).unwrap();
             fs::write(&path, "").unwrap();

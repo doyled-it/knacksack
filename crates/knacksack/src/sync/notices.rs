@@ -53,7 +53,7 @@ pub(super) fn codex_project_mcp(
 }
 
 /// Describe the Codex MCP gap for selected project packages with available Preview parts.
-/// Package names without a prepared tree are ignored, including after `ks cache clean`.
+/// Use [`super::desired::prepare_available`] when `ks cache clean` may have removed trees.
 pub(crate) fn codex_project_mcp_notices(
     prepared: &[DesiredPackage],
     names: &BTreeSet<String>,
@@ -113,8 +113,11 @@ mod tests {
     use super::*;
     use crate::{
         agents::{PackageKind, PartId, Parts, ScopeId},
+        checksum::{Domain, Entry, EntryKind, checksum},
         lock::{ApprovalKind, LockedPackage},
         source::SourceId,
+        store::{Limits, NamePolicy, Store},
+        sync::desired as inputs,
     };
 
     fn desired(name: &str, tree: &str, executable: bool) -> DesiredPackage {
@@ -194,6 +197,62 @@ mod tests {
             approvals: Vec::new(),
             agent_trust: Default::default(),
         }])
+    }
+
+    #[test]
+    fn project_mcp_builder_only_warns_for_selected_prepared_packages() {
+        let prepared = [
+            desired("selected", "1", true),
+            desired("unselected", "2", true),
+        ];
+        let names = ["selected".into(), "absent".into()].into();
+        let lock = Lock::new(
+            ["selected", "unselected", "absent"]
+                .into_iter()
+                .flat_map(|name| lock_for(name, None).packages)
+                .collect(),
+        );
+        let warnings = codex_project_mcp_notices(&prepared, &names, &lock);
+        assert_eq!(warnings.len(), 1);
+        assert_eq!(
+            warnings[0].causes,
+            ["demo-mcp from selected will not run in Codex"]
+        );
+    }
+
+    #[test]
+    fn missing_store_trees_do_not_hide_other_project_mcp_notices() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        let packages = ["kept", "cleaned"].map(|name| {
+            let mut package = lock_for(name, None).packages.remove(0);
+            let entries = [Entry {
+                path: ".mcp.json".into(),
+                kind: EntryKind::File,
+                bytes: format!(r#"{{"mcpServers":{{"{name}-mcp":{{"command":"fixture"}}}}}}"#)
+                    .into_bytes(),
+            }];
+            package.checksum = checksum(Domain::Tree, &entries).unwrap();
+            store
+                .add_tree(
+                    &entries,
+                    &package.checksum,
+                    NamePolicy::Host,
+                    Limits::default(),
+                )
+                .unwrap();
+            package
+        });
+        std::fs::remove_dir_all(store.tree_path(&packages[1].checksum)).unwrap();
+        let lock = Lock::new(packages.into());
+        let prepared = inputs::prepare_available(&lock, &store).unwrap();
+        let names = ["kept".into(), "cleaned".into()].into();
+        let warnings = codex_project_mcp_notices(&prepared, &names, &lock);
+        assert_eq!(warnings.len(), 1);
+        assert_eq!(
+            warnings[0].causes,
+            ["kept-mcp from kept will not run in Codex"]
+        );
     }
 
     #[test]

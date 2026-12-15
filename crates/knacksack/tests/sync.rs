@@ -428,7 +428,11 @@ fn codex_skips_multi_file_hooks_without_prompting() {
 #[test]
 fn agent_definitions_install_for_claude_and_are_skipped_for_codex() {
     use knacksack::{
-        agents::{Agent, ScopeId},
+        agents::{
+            Agent, ScopeId,
+            marker::{Owner, OwnerIdentity, PackageFailure},
+            state::owner_path,
+        },
         checksum::{Domain, checksum, entries_from_dir},
         lock::{DepRef, Lock, LockedPackage},
         scope::ScopePaths,
@@ -528,6 +532,33 @@ fn agent_definitions_install_for_claude_and_are_skipped_for_codex() {
         .assert()
         .success()
         .stderr(contains("Audited 2 packages"));
+    assert_eq!(fs::read(root.join("home/calls")).unwrap(), after_refresh);
+
+    let owner_file = |agent| owner_path(&root.join("state"), agent, &session.scope);
+    let read_owner = |agent| {
+        Owner::read(
+            &owner_file(agent),
+            &OwnerIdentity::new(agent, &session.scope),
+        )
+        .unwrap()
+        .unwrap()
+    };
+    let claude = read_owner(Agent::Claude);
+    let installed = claude
+        .packages
+        .iter()
+        .find(|package| package.name == "hooky")
+        .unwrap();
+    let mut codex = read_owner(Agent::Codex);
+    codex.packages.push(installed.clone());
+    codex.write(&owner_file(Agent::Codex)).unwrap();
+    assert_eq!(list()["codex"], "installed");
+    codex.failures.push(PackageFailure {
+        package: installed.clone(),
+        message: "fixture failure".into(),
+    });
+    codex.write(&owner_file(Agent::Codex)).unwrap();
+    assert_eq!(list()["codex"], "failed");
     assert_eq!(fs::read(root.join("home/calls")).unwrap(), after_refresh);
 }
 

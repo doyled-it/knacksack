@@ -43,6 +43,26 @@ pub fn prepare(
         .collect()
 }
 
+/// Read Preview parts for cached packages. Ignore missing trees and report errors
+/// from trees that remain in the store.
+pub fn prepare_available(lock: &Lock, store: &Store) -> Result<Vec<DesiredPackage>, AdapterError> {
+    lock.packages
+        .iter()
+        .filter_map(|locked| {
+            let prepared = package(locked, store, &Mode::Preview);
+            if prepared.is_err()
+                && store
+                    .tree_path(&locked.checksum)
+                    .symlink_metadata()
+                    .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+            {
+                return None;
+            }
+            Some(prepared)
+        })
+        .collect()
+}
+
 /// Find the targeted packages Codex cannot load, using their Preview parts.
 pub(super) fn skips(lock: &Lock, preview: &[DesiredPackage]) -> Skips {
     let agent = Agent::Codex;

@@ -117,23 +117,25 @@ fn rows(globals: &Globals) -> Result<Vec<Value>, Diagnostic> {
                 };
                 let status = if !desired::targets(package, *agent) {
                     "-"
-                } else if stamp
-                    .as_ref()
-                    .is_some_and(|stamp| stamp.is_skipped(*agent, &package.name))
-                {
-                    "skipped"
                 } else if owned
                     .as_ref()
                     .is_some_and(|owner| owner.failures.iter().any(|f| matches(&f.package)))
                 {
                     "failed"
-                } else if owned.as_ref().is_some_and(|owner| {
-                    owner
-                        .packages
-                        .iter()
-                        .any(|p| matches(p) && p.store_checksum == package.checksum)
-                }) {
-                    "installed"
+                } else if let Some(installed) = owned
+                    .as_ref()
+                    .and_then(|owner| owner.packages.iter().find(|p| matches(p)))
+                {
+                    if installed.store_checksum == package.checksum {
+                        "installed"
+                    } else {
+                        "missing"
+                    }
+                } else if stamp
+                    .as_ref()
+                    .is_some_and(|stamp| stamp.is_skipped(*agent, &package.name))
+                {
+                    "skipped"
                 } else {
                     "missing"
                 };

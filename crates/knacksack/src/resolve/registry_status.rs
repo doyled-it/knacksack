@@ -81,3 +81,55 @@ fn lookup(
         })?;
     Ok(record.yank)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn classifies_locked_versions_from_the_verified_package() {
+        let key: PackageKey = "team/alpha".parse().unwrap();
+        let mut file = PackageFile::parse(
+            &key,
+            include_str!("../../tests/fixtures/registry/good.jsonl"),
+        )
+        .unwrap();
+        let version = "1.0.0".parse().unwrap();
+        let record = &file.version(&version).unwrap().record;
+        let package = LockedPackage {
+            name: "alpha".into(),
+            version: Some(version),
+            source: record.source.clone(),
+            via: Some("registry:team/alpha".into()),
+            commit: Some(record.commit.clone()),
+            checksum: record.checksum.clone(),
+            dependencies: Vec::new(),
+            without: Vec::new(),
+            agents: Vec::new(),
+            approvals: Vec::new(),
+            agent_trust: Default::default(),
+        };
+        let status = |file| {
+            registry_status(&package, |requested| {
+                assert_eq!(requested, &key);
+                Ok(Some(file))
+            })
+        };
+        assert!(matches!(status(file.clone()), RegistryStatus::Clear));
+        file.versions
+            .get_mut(package.version.as_ref().unwrap())
+            .unwrap()
+            .yank = Some(YankKind::Yank);
+        assert!(matches!(status(file.clone()), RegistryStatus::Yanked));
+        file.versions
+            .get_mut(package.version.as_ref().unwrap())
+            .unwrap()
+            .yank = Some(YankKind::Malware);
+        assert!(matches!(status(file), RegistryStatus::Malware));
+        assert!(matches!(
+            registry_status(&package, |_| Err(RegistryProviderError::Unreachable("fixture offline".into()))),
+            RegistryStatus::Unavailable(Cause::LookupFailed(RegistryProviderError::Unreachable(message)))
+                if message == "fixture offline"
+        ));
+    }
+}
