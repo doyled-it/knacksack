@@ -27,12 +27,20 @@ The `--color` flag wins over all colour variables. Then a non-empty `NO_COLOR` t
 
 ## Registry settings
 
-`ks search`, `ks info`, `ks publish`, `ks yank` and `ks unyank` talk to a registry. Its settings live in `registry.toml` in the config folder. On macOS and Linux `ks` refuses a `registry.toml` that other users can write to.
+`ks search`, `ks info`, `ks publish`, `ks yank` and `ks unyank` talk to a registry. Its settings live in `registry.toml` in the config folder. On macOS and Linux `ks` refuses a `registry.toml` that other users can write to. Unknown keys are an error, and the file may not be larger than 64 KiB.
+
+| Key | Meaning |
+| --- | --- |
+| `url` | The registry's address. |
+| `root_keys` | The root keys you trust: an array of tables, each with `key_id` and `public` (base64). Every record the client reads is verified against them. |
+| `oidc_audience` | The audience for GitHub sign-in when publishing. Defaults to `knacksack-registry`. |
+| `oauth_client_id` | The OAuth app used for device sign-in. Unset by default. |
+| `cooling_days` | How many days a new registry package must wait before a short name can select it. Defaults to 0. |
 
 | Variable | Effect |
 | --- | --- |
 | `KNACKSACK_REGISTRY_URL` | Use this registry URL instead of the one in `registry.toml`. |
-| `KNACKSACK_REGISTRY_ROOT_KEYS` | The registry's root keys, as `key_id:base64` pairs. |
+| `KNACKSACK_REGISTRY_ROOT_KEYS` | The registry's root keys, as comma-separated `key_id:base64` pairs. |
 
 Replacing the URL without also setting the root keys makes the write commands refuse to run, because the pinned keys belong to the configured registry. An overridden URL also drops the configured sign-in settings, which belong to the configured registry.
 

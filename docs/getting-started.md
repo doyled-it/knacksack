@@ -10,7 +10,7 @@ A skill folder used this way is a path package. It is the quickest source to lea
 
 ## 1. Make a project
 
-`ks` treats the nearest Git repository root as the edge of a project, so start with one.
+`ks` stops looking for a project at the nearest Git repository root (or your home folder), so give the demo its own repository.
 
 ```sh
 mkdir demo
@@ -71,7 +71,7 @@ Checked 1 skill in 1ms
 
 ## 5. Install it
 
-Back in `demo`, add the skill by its folder.
+Back in `demo`, add the skill by its folder. Run this from `demo` and not from inside `hello-skill`: `ks add` refuses to run in a package folder.
 
 ```sh
 ks add hello-skill --path hello-skill
@@ -132,7 +132,7 @@ source = "path+hello-skill"
 checksum = "sha256:cce0e5e449c8cde0e19ccf5cabb045a114b30485ddc473bd419592b29157a4ea"
 ```
 
-The checksum is a fingerprint of the skill's files, so yours will differ if your files do. If you commit `ks.toml` and `ks.lock`, a colleague can run `ks sync` and get the same installation. The [lock format](lock.md) describes each field.
+The checksum is a fingerprint of the skill's files. With the two files written exactly as above, yours matches this one; if you changed a file, it will not. If you commit `ks.toml` and `ks.lock`, a colleague can run `ks sync` and get the same installation. The [lock format](lock.md) describes each field.
 
 `ks` also told each agent about the project. In `.claude/settings.local.json`:
 

@@ -17,7 +17,8 @@
 
         <meta name="description" content="{{ description }}">
         <meta name="viewport" content="width=device-width, initial-scale=1">
-        <meta name="theme-color" content="#ffffff">
+        <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
+        <meta name="theme-color" content="#14171c" media="(prefers-color-scheme: dark)">
 
         {{#if favicon_svg}}
         <link rel="icon" href="{{ resource "favicon.svg" }}">
@@ -364,10 +365,10 @@
     
     <script>
         (function () {
+            // Scrolling code blocks and tables need a keyboard stop, or keyboard users cannot read them.
             function reachable() {
-                document.querySelectorAll('#main pre > code, #main table').forEach(function (el) {
-                    var scrolls = el.scrollWidth > el.clientWidth + 1;
-                    if (scrolls && !el.hasAttribute('tabindex')) {
+                document.querySelectorAll('#main pre > code, #main .table-wrapper').forEach(function (el) {
+                    if (el.scrollWidth > el.clientWidth + 1 && !el.hasAttribute('tabindex')) {
                         el.setAttribute('tabindex', '0');
                         el.setAttribute('role', 'region');
                         el.setAttribute('aria-label', el.tagName === 'CODE' ? 'Code, scrollable' : 'Table, scrollable');
@@ -375,7 +376,11 @@
                 });
             }
             window.addEventListener('load', reachable);
-            window.addEventListener('resize', reachable);
+            if (window.ResizeObserver) {
+                new ResizeObserver(reachable).observe(document.getElementById('main'));
+            } else {
+                window.addEventListener('resize', reachable);
+            }
         })();
     </script>
     </body>

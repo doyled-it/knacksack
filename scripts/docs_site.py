@@ -56,6 +56,12 @@ CONTRAST_PAIRS = [
     ("--code-keyword", "--code-bg", 4.5),
     ("--code-string", "--code-bg", 4.5),
     ("--code-number", "--code-bg", 4.5),
+    ("--blockquote-warning-color", "--quote-bg", 4.5),
+    ("--blockquote-caution-color", "--quote-bg", 4.5),
+    ("--blockquote-note-color", "--quote-bg", 4.5),
+    ("--blockquote-tip-color", "--quote-bg", 4.5),
+    ("--blockquote-important-color", "--quote-bg", 4.5),
+    ("--sidebar-non-existant", "--sidebar-bg", 4.5),
     ("--focus", "--bg", 3.0),
     ("--border", "--bg", 3.0),
 ]
@@ -84,9 +90,14 @@ def stage(docs, site, out):
     """Copy SUMMARY.md and exactly the pages it lists into `out`."""
     docs, site, out = Path(docs), Path(site), Path(out)
     summary = site / "SUMMARY.md"
+    if not summary.is_file():
+        raise DocsError(f"{summary} does not exist")
     pages = summary_pages(summary.read_text(encoding="utf-8"))
     docs_root = docs.resolve()
     for page in pages:
+        parts = Path(page).parts
+        if Path(page).is_absolute() or ".." in parts:
+            raise DocsError(f"{page}: SUMMARY.md pages must be relative paths inside docs/ without '..'")
         source = (docs / page).resolve()
         if docs_root not in source.parents:
             raise DocsError(f"{page} is outside the docs folder")
@@ -95,16 +106,21 @@ def stage(docs, site, out):
     if out.exists():
         shutil.rmtree(out)
     out.mkdir(parents=True)
+    out_root = out.resolve()
     shutil.copyfile(summary, out / "SUMMARY.md")
     for page in pages:
-        destination = out / page
+        destination = (out / page).resolve()
+        if out_root not in destination.parents:
+            raise DocsError(f"{page} would be written outside the stage folder")
         destination.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(docs / page, destination)
     return pages
 
 
 _FENCE = re.compile(r"^\s*(```|~~~)")
-_LINK = re.compile(r"(?<!!)\[[^\]]*\]\(([^)\s]+)(?:\s+\"[^\"]*\")?\)")
+_LINK = re.compile(r"(?<!!)\[[^\]]*\]\((<[^>]+>|[^)\s]+)(?:\s+\"[^\"]*\")?\)")
+_REF_DEF = re.compile(r"^\s{0,3}\[[^\]]+\]:\s*(<[^>]+>|\S+)")
+_INLINE_CODE = re.compile(r"`[^`]*`")
 _MARKER = re.compile(r"<!--\s*diataxis:\s*([a-z-]+)\s*-->")
 _EMOJI = re.compile(
     "[\U0001F000-\U0001FAFF\U00002600-\U000027BF\U00002B00-\U00002BFF\U0001F1E6-\U0001F1FF\U0000FE0F]"
@@ -138,8 +154,13 @@ def source_problems(stage_dir, docs_dir):
                 problems.append(f"{rel}:{number}: emoji")
             if in_fence or rel == "SUMMARY.md":
                 continue
-            for match in _LINK.finditer(line):
-                target = match.group(1)
+            plain = _INLINE_CODE.sub("", line)
+            targets = [m.group(1) for m in _LINK.finditer(plain)]
+            definition = _REF_DEF.match(plain)
+            if definition:
+                targets.append(definition.group(1))
+            for target in targets:
+                target = target.strip("<>")
                 if re.match(r"^[a-z][a-z0-9+.-]*:", target, re.I) or target.startswith("#"):
                     continue
                 file_part = target.split("#", 1)[0]
@@ -169,6 +190,7 @@ class _Page(html.parser.HTMLParser):
         self.headings = []  # (level, in_main)
         self.ids = set()
         self.links = []
+        self.assets = []
         self.images_without_alt = 0
         self.has_skip_link = False
         self._main_depth = 0
@@ -185,8 +207,15 @@ class _Page(html.parser.HTMLParser):
             self.title = ""
         elif tag == "main":
             self._main_depth += 1
-        elif tag == "img" and a.get("alt") is None:
-            self.images_without_alt += 1
+        elif tag == "img":
+            if a.get("alt") is None:
+                self.images_without_alt += 1
+            if a.get("src"):
+                self.assets.append(a["src"])
+        elif tag == "script" and a.get("src"):
+            self.assets.append(a["src"])
+        elif tag == "link" and a.get("href"):
+            self.assets.append(a["href"])
         elif re.fullmatch(r"h[1-6]", tag):
             self.headings.append((int(tag[1]), self._main_depth > 0))
         elif tag == "a":
@@ -241,6 +270,16 @@ def html_problems(build_dir, domain):
             if previous and level > previous + 1:
                 problems.append(f"{rel}: heading level jumps from h{previous} to h{level}")
             previous = level
+        for asset in page.assets:
+            if re.match(r"^[a-z][a-z0-9+.-]*:", asset, re.I) or asset.startswith(("//", "data:", "#")):
+                continue
+            if asset.startswith("/"):
+                if rel != "404.html":
+                    problems.append(f"{rel}: asset {asset} is not relative")
+                continue
+            target = (build_dir / rel).parent / asset.split("#", 1)[0].split("?", 1)[0]
+            if not target.is_file():
+                problems.append(f"{rel}: asset {asset} points at a missing file")
         for href in page.links:
             if re.match(r"^[a-z][a-z0-9+.-]*:", href, re.I) or href.startswith("//"):
                 continue
@@ -385,7 +424,10 @@ def ensure_mdbook():
         raise DocsError(f"mdbook download checksum mismatch: got {digest}")
     binary.parent.mkdir(parents=True, exist_ok=True)
     with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as archive:
-        extracted = archive.extractfile(archive.getmember("mdbook"))
+        try:
+            extracted = archive.extractfile(archive.getmember("mdbook"))
+        except KeyError:
+            extracted = None
         if extracted is None:
             raise DocsError("the mdbook archive has no mdbook binary")
         binary.write_bytes(extracted.read())
@@ -425,13 +467,18 @@ def cmd_check():
     return ok
 
 
+def clean_environment(env):
+    """The environment for mdBook: no MDBOOK_* variable may override book.toml."""
+    return {k: v for k, v in env.items() if not k.upper().startswith("MDBOOK_")}
+
+
 def cmd_build():
     if not cmd_stage():
         return False
     mdbook = ensure_mdbook()
     if BUILD.exists():
         shutil.rmtree(BUILD)
-    env = {k: v for k, v in os.environ.items() if k not in ("MDBOOK_BOOK", "MDBOOK_OUTPUT")}
+    env = clean_environment(os.environ)
     result = subprocess.run([str(mdbook), "build", str(SITE)], env=env)
     if result.returncode != 0:
         return False

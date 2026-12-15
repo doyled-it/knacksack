@@ -13,7 +13,7 @@ These options work on every command.
 | Option | Effect |
 | --- | --- |
 | `-g`, `--global` | Use the global manifest, lock and installation instead of the project's. |
-| `-q`, `--quiet` | Hide status messages. Warnings, notes and errors are still shown. |
+| `-q`, `--quiet` | Hide status messages. Warnings, notes and errors are still shown. Cannot be combined with `--verbose`. |
 | `-v`, `--verbose` | Show more detail. Repeat the flag for more. |
 | `--json` | Print one JSON document on stdout and no status lines. A failure prints `{"status":"error","error":{...}}` on stdout and the readable message on stderr. |
 | `--locked` | Fail with exit code 4 if the command would change `ks.lock`. |
@@ -21,7 +21,7 @@ These options work on every command.
 | `-h`, `--help` | Print help. |
 | `-V`, `--version` | Print the version. |
 
-A project is the folder that holds `ks.toml`. `ks` looks in the current folder and its parents, and stops at the first Git repository root or at your home folder. The global scope keeps its files in the knacksack config folder ([`KNACKSACK_CONFIG_DIR`](environment.md) overrides it).
+A project is a folder whose `ks.toml` has a `[dependencies]` table, or that has a `ks.lock` beside the manifest. `ks` looks in the current folder and its parents, and stops at the first Git repository root or at your home folder. A folder whose `ks.toml` describes a package you author (a `[package]` table and no dependencies) is not a project: `ks add` refuses to run there. The global scope keeps its files in the knacksack config folder ([`KNACKSACK_CONFIG_DIR`](environment.md) overrides it).
 
 Data goes to stdout and messages to stderr.
 
@@ -43,7 +43,7 @@ Each `<spec>` is a package name, or `name@<requirement>` with a [SemVer](https:/
 | `--registry <owner/name>` | Select an exact registry package. |
 | `--path <directory>` | Read it from a folder inside the project. The path is relative, uses `/`, and has no `..` parts. |
 | `--rev <commit>`, `--branch <branch>`, `--tag <tag>` | Pin a Git source. |
-| `--without <part>` | Leave a part of the package out. Repeat the option to leave out several. |
+| `--without <part>` | Leave a part of the package out: `hooks`, `agents`, `commands`, `skills/<name>`, `mcp:<name>` or `hooks:<name>`. Repeat the option to leave out several. |
 | `--agent <agent>[,<agent>]` | Install for these agents only: `claude`, `codex`. |
 | `--trust` | Accept the hooks and MCP servers listed for confirmation, without a prompt. |
 | `--skip-registry-check` | Skip the online registry check and print one warning naming the unchecked packages. |
@@ -195,7 +195,7 @@ ks new --marketplace <name>
 | `--skill` | Create a skill. |
 | `--plugin` | Create a plugin with a starter skill. |
 | `--marketplace` | Create a marketplace. |
-| `--standalone` | Create a separate skill package even when run inside a plugin or marketplace. |
+| `--standalone` | With `--skill`, create a separate skill package even when run inside a plugin or marketplace. |
 
 Leave the name out to scaffold in the current folder, which must be empty. The command refuses to overwrite files. See [author a skill, plugin or marketplace](authoring.md).
 
@@ -209,7 +209,7 @@ ks check [options]
 
 | Option | Effect |
 | --- | --- |
-| `--remote` | Also contact each Git repository a marketplace lists, to check that the tags it names exist. Each probe stops after 30 seconds. |
+| `--remote` | Also contact each Git repository a marketplace lists, to check that it advertises the tags it names. A pinned commit that Git does not advertise, or a tag that points at a different commit than the pin, gives a warning. Each probe stops after 30 seconds. |
 
 Errors give exit code 1. Warnings alone give exit code 0. See [author a skill, plugin or marketplace](authoring.md#check-your-work) for what is checked.
 

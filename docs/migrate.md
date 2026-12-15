@@ -11,7 +11,7 @@ If you installed plugins with `claude plugin install` or `codex plugin add`, you
 | You ran | Run this instead | Notes |
 | --- | --- | --- |
 | `claude plugin install <plugin>@<marketplace>` | `ks add <plugin> --marketplace <marketplace>` | Declare the marketplace in `[marketplaces]` in `ks.toml` first, unless it is the built-in `claude-plugins-official`. |
-| `codex plugin add <plugin>` | `ks add <plugin>` | Pass a source (`--git`, `--marketplace`, `--registry` or `--path`) when the name is ambiguous. |
+| `codex plugin add <plugin>@<marketplace>` | `ks add <plugin>` | Pass a source (`--git`, `--marketplace`, `--registry` or `--path`) when the name is ambiguous. |
 | `claude plugin marketplace add <source>`, `codex plugin marketplace add <source>` | Add an entry to `[marketplaces]` in `ks.toml` | A string is a Git repository. A table with `url` is an HTTPS marketplace manifest. See [ks.toml](manifest.md#marketplaces). |
 | `claude plugin update <plugin>` | `ks update <plugin>` | `ks outdated` shows what is available first. |
 | `claude plugin uninstall <plugin>`, `codex plugin remove <plugin>` | `ks remove <plugin>` | Removes only what `ks` installed. |
@@ -48,14 +48,14 @@ Then, for each plugin you want to move:
 
 3. Restart the agent, as the warnings `ks` printed say, and check the plugin loads.
 
-4. Remove the agent's own copy.
+4. Remove the agent's own copy. Until this step both copies are installed, so do it soon after you have checked the `ks` copy.
 
    ```sh
    claude plugin uninstall example-tools
    codex plugin remove example-tools
    ```
 
-   Use the plugin name exactly as `claude plugin list` or `codex plugin list` shows it.
+   Use the plugin name exactly as `claude plugin list` or `codex plugin list` shows it. `claude plugin uninstall` removes the user-scope install by default. If you installed the plugin for a project or locally, add `--scope project` or `--scope local`.
 
 5. Commit `ks.toml` and `ks.lock` so the rest of your team gets the same installation with `ks sync`.
 

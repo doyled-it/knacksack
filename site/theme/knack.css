@@ -102,6 +102,7 @@ pre {
 }
 
 pre {
+    margin-block: 1rem;
     border: 1px solid var(--table-border-color);
     border-radius: 6px;
     background: var(--code-bg);
@@ -114,38 +115,46 @@ pre > .hljs,
     color: var(--code-fg);
 }
 
-.hljs-comment,
-.hljs-quote {
+/* One colour for every highlighted span, then the few we colour on purpose.
+   This overrides mdBook's own highlight themes, whose colours do not all meet AA. */
+pre code.hljs span {
+    color: var(--code-fg);
+}
+
+pre code.hljs .hljs-comment,
+pre code.hljs .hljs-quote {
     color: var(--code-comment);
     font-style: italic;
 }
 
-.hljs-keyword,
-.hljs-selector-tag,
-.hljs-built_in,
-.hljs-section {
+pre code.hljs .hljs-keyword,
+pre code.hljs .hljs-selector-tag,
+pre code.hljs .hljs-built_in,
+pre code.hljs .hljs-section {
     color: var(--code-keyword);
 }
 
-.hljs-string,
-.hljs-attr,
-.hljs-title,
-.hljs-name {
+pre code.hljs .hljs-string,
+pre code.hljs .hljs-attr,
+pre code.hljs .hljs-title,
+pre code.hljs .hljs-name {
     color: var(--code-string);
 }
 
-.hljs-number,
-.hljs-literal,
-.hljs-symbol,
-.hljs-bullet {
+pre code.hljs .hljs-number,
+pre code.hljs .hljs-literal,
+pre code.hljs .hljs-symbol,
+pre code.hljs .hljs-bullet {
     color: var(--code-number);
 }
 
 /* Tables: scroll sideways on narrow screens instead of breaking the page. */
-table {
-    display: block;
+.table-wrapper {
     max-width: 100%;
     overflow-x: auto;
+}
+
+table {
     border-collapse: collapse;
 }
 

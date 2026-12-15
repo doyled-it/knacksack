@@ -42,7 +42,7 @@ These are the channels the first release will use. None of them works until that
 | crates.io | `cargo install knacksack --locked` |
 | Homebrew | `brew install doyled-it/knacksack/knacksack` |
 | Install script (macOS and Linux) | `sh install.sh`, which puts `ks` and `knacksack` in `~/.local/bin`. Set `KS_INSTALL_DIR` to choose another folder and `KS_VERSION` to choose a version. |
-| Install script (Windows) | `install.ps1`, with `KS_VERSION` to choose a version. |
+| Install script (Windows) | `install.ps1`, which puts `ks` and `knacksack` in `%LOCALAPPDATA%\knacksack\bin` and adds that folder to your user `PATH`. Set `KS_INSTALL_DIR` to choose another folder, `KS_VERSION` to choose a version, and pass `-NoModifyPath` to leave `PATH` alone. |
 
 Release archives for macOS, Linux and Windows will also be attached to each GitHub release, with a `SHA256SUMS` file.
 

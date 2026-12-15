@@ -49,10 +49,20 @@ A string is a version requirement for a name that `ks` looks up (a short name). 
 | `registry` | string | The exact registry package, as `owner/name`. Its name part must equal the dependency name. |
 | `path` | string | A folder inside the project. Relative, `/` separators, no `..` parts. |
 | `rev`, `branch`, `tag` | string | Pin a Git source to a commit, branch or tag. |
-| `without` | array of strings | Parts of the package to leave out. |
+| `without` | array of strings | Parts of the package to leave out, using the selectors listed below. |
 | `agents` | array of strings | Install for these agents only. |
 
-A source key (`git`, `marketplace`, `registry` or `path`) says where the package comes from. A bare name or a name with only `version` is a short name, resolved only in the root manifest: `ks` checks the registry, every marketplace you declare and the built-in one. The [resolution page](resolution.md) explains the order and the pins.
+A source key (`git`, `marketplace`, `registry` or `path`) says where the package comes from. `ks` rejects a table that breaks these rules:
+
+- Set only one of `git`, `marketplace` and `path`. `registry` cannot be combined with any of them.
+- Set only one of `rev`, `branch` and `tag`. A pin needs `git` or `marketplace`.
+- `subdir` needs `git`.
+- `registry` cannot be combined with `subdir` or a pin. Use `version` to choose a release.
+- A pinned Git dependency can only use `version = "*"`.
+- Each `without` entry is `hooks`, `agents`, `commands`, `skills/<name>`, `mcp:<name>` or `hooks:<name>`.
+- A dependency name follows the package name rule: 1 to 64 characters of lowercase letters, digits, `.`, `_` and `-`, starting with a letter or digit.
+
+ A bare name or a name with only `version` is a short name, resolved only in the root manifest: `ks` checks the registry, every marketplace you declare and the built-in one. The [resolution page](resolution.md) explains the order and the pins.
 
 ## [marketplaces]
 

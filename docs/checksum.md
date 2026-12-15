@@ -27,7 +27,7 @@ integers and placing a shorter identical prefix first. Preserve the exact
 path bytes, including case and Unicode representation. Paths that differ
 only in case can appear in the checksum input. The format also accepts
 drive-relative paths such as `C:foo` and `C:`, and case variants of `.git`
-such as `.Git`. The store (issue #11) must reject drive-relative paths and
+such as `.Git`. The package store must reject drive-relative paths and
 case variants of `.git` before extraction.
 
 | Git mode | Kind | Kind byte | Content bytes |

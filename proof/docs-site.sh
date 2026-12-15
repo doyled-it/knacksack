@@ -3,6 +3,9 @@
 #
 # Usage: proof/docs-site.sh [path-to-ks] | proof/sync-commands-clean.sh > docs/proof/docs-site.md
 #
+# Section 6 edits docs/commands.md in place for two deliberate breakages and restores it
+# from a copy on exit, interrupt or termination. Run it on a clean working tree.
+#
 # The tutorial runs from one `env -i HOME=<scratch>` environment, exactly as the page
 # tells a reader to, so the output on the page is the output recorded here. The real
 # home is audited after the run. The screen inspection (phone, tablet and desktop,
@@ -15,6 +18,9 @@ KS=${1:-$REPO/target/debug/ks}
 SCRATCH=$(cd "$(mktemp -d)" && pwd -P)
 export SCRATCH
 scratch_init
+for agent_cli in claude codex; do
+  command -v "$agent_cli" >/dev/null 2>&1 || { echo "$agent_cli is not installed; the tutorial needs both agents" >&2; exit 1; }
+done
 AGENT_PATH=/usr/bin:/bin:$(dirname "$(command -v claude)"):$(dirname "$(command -v codex)")
 PROJ=$SCRATCH/demo
 mkdir -p "$PROJ"
@@ -142,8 +148,8 @@ block
 echo '$ cargo test -p knacksack --test docs_commands'
 cargo test -q --locked -p knacksack --test docs_commands 2>&1 | tail -3
 cp docs/commands.md "$SCRATCH/commands.md.bak"
-trap 'cp "$SCRATCH/commands.md.bak" "$REPO/docs/commands.md"' EXIT
-sed 's/--without/--withouX/' "$SCRATCH/commands.md.bak" > docs/commands.md
+trap 'cp "$SCRATCH/commands.md.bak" "$REPO/docs/commands.md"' EXIT INT TERM HUP
+sed 's/^| `--without <part>`/| `--withouX <part>`/' "$SCRATCH/commands.md.bak" > docs/commands.md
 echo '--- after renaming one flag in docs/commands.md'
 cargo test -q --locked -p knacksack --test docs_commands 2>&1 | grep -m2 "does not mention\|panicked"
 sed 's/^## ks unyank/## ks unyankX/' "$SCRATCH/commands.md.bak" > docs/commands.md

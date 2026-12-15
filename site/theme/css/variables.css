@@ -20,7 +20,7 @@
 
     --sidebar-bg: #f6f7f9;
     --sidebar-fg: #1b1f24;
-    --sidebar-non-existant: #aaaaaa;
+    --sidebar-non-existant: #5f6875;
     --sidebar-active: #0b4f9e;
     --sidebar-spacer: #e3e6ea;
 
@@ -66,11 +66,11 @@
 
     --overlay-bg: rgba(200, 200, 205, 0.4);
 
-    --blockquote-note-color: #0969da;
-    --blockquote-tip-color: #008000;
-    --blockquote-important-color: #8250df;
-    --blockquote-warning-color: #9a6700;
-    --blockquote-caution-color: #b52731;
+    --blockquote-note-color: #0b4f9e;
+    --blockquote-tip-color: #1a6b2a;
+    --blockquote-important-color: #6b3fb8;
+    --blockquote-warning-color: #7a4b00;
+    --blockquote-caution-color: #a3202a;
 
     --sidebar-header-border-color: #0b4f9e;
     --fg-muted: #4b5563;
@@ -90,7 +90,7 @@
 
     --sidebar-bg: #1a1e25;
     --sidebar-fg: #e6e9ee;
-    --sidebar-non-existant: #505254;
+    --sidebar-non-existant: #a9b2bf;
     --sidebar-active: #8fc1ff;
     --sidebar-spacer: #2a303a;
 
@@ -136,11 +136,11 @@
 
     --overlay-bg: rgba(33, 40, 48, 0.4);
 
-    --blockquote-note-color: #4493f8;
-    --blockquote-tip-color: #08ae08;
-    --blockquote-important-color: #ab7df8;
-    --blockquote-warning-color: #d29922;
-    --blockquote-caution-color: #d91b29;
+    --blockquote-note-color: #8fc1ff;
+    --blockquote-tip-color: #8fd9a0;
+    --blockquote-important-color: #c8a8ff;
+    --blockquote-warning-color: #f0c060;
+    --blockquote-caution-color: #ff9ea4;
 
     --sidebar-header-border-color: #8fc1ff;
     --fg-muted: #a9b2bf;

@@ -2,7 +2,7 @@
 
 # Planned commands
 
-These commands are in the command list and in `ks --help`, but they do nothing yet. Each one prints `error: ks <command> is not implemented yet` and exits with code 3. This page lists what each is meant to do and what to use today. It will change as they are built.
+These commands are in the command list and in `ks --help`, but they do nothing yet. Each one prints an error that begins ``error: `ks <command>` is not implemented yet``, adds a `cause:` and a `help:` line, and exits with code 3. This page lists what each is meant to do and what to use today. It will change as they are built.
 
 ## ks init
 

@@ -29,9 +29,13 @@ const GLOBAL_FLAGS: &[&str] = &[
 
 fn docs_dir() -> Option<PathBuf> {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
-    if root.join("Cargo.toml").is_file() && root.join("docs").is_dir() {
-        Some(root.join("docs"))
+    let docs = root.join("docs");
+    if root.join("Cargo.toml").is_file() && docs.join("commands.md").is_file() {
+        Some(docs)
     } else {
+        eprintln!(
+            "docs/commands.md is not available here (a packaged crate); skipping the docs check"
+        );
         None
     }
 }
@@ -126,6 +130,16 @@ fn every_visible_command_is_documented_or_planned_and_flags_are_listed() {
 
     let documented_paths: BTreeSet<_> = documented.iter().map(|(p, _)| p.clone()).collect();
     let planned_paths: BTreeSet<_> = planned_sections.iter().map(|(p, _)| p.clone()).collect();
+    assert_eq!(
+        documented.len(),
+        documented_paths.len(),
+        "docs/commands.md has two sections for one command"
+    );
+    assert_eq!(
+        planned_sections.len(),
+        planned_paths.len(),
+        "docs/planned.md has two sections for one command"
+    );
     assert!(
         documented_paths.is_disjoint(&planned_paths),
         "a command is in both commands.md and planned.md: {:?}",
@@ -142,14 +156,32 @@ fn every_visible_command_is_documented_or_planned_and_flags_are_listed() {
     );
 
     for (path, body) in &documented {
-        for flag in long_flags(path) {
+        let flags = long_flags(path);
+        for flag in &flags {
             if GLOBAL_FLAGS.contains(&flag.as_str()) {
                 continue;
             }
+            // A documented flag starts a code span, as in "`--git <url>`".
             assert!(
-                body.contains(&flag),
-                "docs/commands.md: the section for `ks {path}` does not mention {flag}"
+                body.contains(&format!("`{flag}")),
+                "docs/commands.md: the section for `ks {path}` does not document {flag} in a code span"
             );
+        }
+        // The other direction: a flag in the first cell of a table row must exist.
+        for line in body.lines().filter(|line| line.starts_with("| `")) {
+            let first_cell = line.split('|').nth(1).unwrap_or_default();
+            for span in first_cell.split('`').skip(1).step_by(2) {
+                if let Some(flag) = span
+                    .split_whitespace()
+                    .next()
+                    .filter(|w| w.starts_with("--"))
+                {
+                    assert!(
+                        flags.contains(flag) || GLOBAL_FLAGS.contains(&flag),
+                        "docs/commands.md: the section for `ks {path}` lists {flag}, which `ks {path} --help` does not show"
+                    );
+                }
+            }
         }
     }
 
@@ -170,8 +202,10 @@ fn planned_commands_are_still_stubs() {
     let planned_sections = sections(&planned);
     assert!(!planned_sections.is_empty(), "planned.md lists no commands");
     for (path, _) in planned_sections {
+        // Run in an empty folder: the day a command is implemented it must not write here.
+        let scratch = tempfile::tempdir().expect("scratch folder");
         let mut command = cargo_bin_cmd!("ks");
-        command.env_clear();
+        command.env_clear().current_dir(scratch.path());
         #[cfg(windows)]
         if let Some(system_root) = std::env::var_os("SystemRoot") {
             command.env("SystemRoot", system_root);
