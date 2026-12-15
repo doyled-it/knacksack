@@ -213,7 +213,7 @@ fn execute(
     let cache = cache_dir(&StoreEnv::from_process())?;
     let show_diff = |lines: &[String]| {
         if !globals.json {
-            output::sync::lines(lines);
+            output::sync::diff(globals, lines);
         }
     };
     let preview = dry_run

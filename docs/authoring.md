@@ -143,9 +143,12 @@ A `net` entry has no spaces. A filesystem entry is a rooted path without `..`.
 Use `exec` to name a program. Keep command lines and arguments out of the entry.
 A bare name such as `git` has no spaces. Ordinary spaces are allowed in rooted
 paths such as `C:\Program Files\Git\bin\git.exe`. The path must begin with `/`,
-`~/`, `./`, `.\`, a drive letter followed by `:\` or `:/`, or `\\`. A path with
-spaces must omit `..` components and any space-separated word starting with
-`-`. Tabs and look-alike spaces are rejected.
+`~/`, `./`, `.\`, a drive letter followed by `:\` or `:/`, or `\\`. Use single
+spaces between words and omit leading and trailing spaces. Slashes, backslashes,
+and spaces all delimit `..` components. Avoid words starting with `-` and,
+after the first space, words that consist of `/` and one ASCII letter, such as
+`/c` or `/K`. Tabs and look-alike spaces are rejected. These checks catch
+common command lines. A string such as `/bin/sh script.sh` still passes.
 
 Both agents are targets by default. Use `agents` at the top level or in
 `[package]` to narrow the targets. Codex ignores a plugin's `agents/`

@@ -76,8 +76,8 @@ pub(super) fn approvals(
             .iter()
             .filter(|approval| !skipped(approval))
         {
-            let history = history(previous, package, approval, trees);
-            let state = match &history {
+            let review = history(previous, package, approval, trees);
+            let state = match &review {
                 History::New => "is new".to_owned(),
                 History::Changed {
                     approved,
@@ -101,7 +101,7 @@ pub(super) fn approvals(
             };
             lines.push(format!("{}'s {} {state}", package.name, label(approval)));
             if matches!(
-                history,
+                review,
                 History::Changed {
                     powers_changed: true,
                     ..

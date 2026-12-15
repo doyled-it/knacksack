@@ -1,11 +1,14 @@
 //! Shared rendering for sync and offline package queries.
 
-use std::io::{self, BufRead, IsTerminal, Read, Write};
+use std::{
+    borrow::Cow,
+    io::{self, BufRead, IsTerminal, Read, Write},
+};
 
 use anstream::AutoStream;
 use serde_json::{Map, Value, json};
 
-use super::{diagnostic::Diagnostic, sanitize, theme::Theme};
+use super::{diagnostic::Diagnostic, powers::DECLARATION_REMOVED, sanitize, theme::Theme};
 use crate::{
     ExitCode, Globals,
     lock::{ApprovalKind, Lock, LockedPackage},
@@ -129,6 +132,25 @@ pub fn lines<T: AsRef<str>>(lines: impl IntoIterator<Item = T>) {
     }
 }
 
+pub(crate) fn diff(globals: &Globals, lines: &[String]) {
+    let theme = Theme::for_stdout(globals);
+    let mut out = io::stdout().lock();
+    for line in lines {
+        let _ = writeln!(out, "{}", diff_line(&theme, line));
+    }
+}
+
+fn diff_line<'a>(theme: &Theme, line: &'a str) -> Cow<'a, str> {
+    if line.strip_prefix("  ") == Some(DECLARATION_REMOVED) {
+        Cow::Owned(format!(
+            "  {}",
+            theme.paint(Theme::warning(), DECLARATION_REMOVED)
+        ))
+    } else {
+        sanitize::text(line)
+    }
+}
+
 /// Render warnings and notes on stderr.
 pub fn notices(globals: &Globals, warnings: &[Diagnostic], notes: &[String]) {
     let (theme, colour) = Theme::stderr_with_stream_colour(globals);
@@ -137,7 +159,7 @@ pub fn notices(globals: &Globals, warnings: &[Diagnostic], notes: &[String]) {
         let _ = sanitize::diagnostic(warning).render(&mut stderr, &theme);
     }
     for note in notes {
-        let _ = writeln!(stderr, "note: {}", sanitize::text(note));
+        let _ = writeln!(stderr, "note: {}", diff_line(&theme, note));
     }
 }
 
@@ -248,7 +270,7 @@ mod prompt_tests {
             "hooky 1.0.0, for Claude Code and Codex:\n\
              \x20 hook: session_start (hooks/hooks.json) runs `${PLUGIN_ROOT}/bin/demo-hook.sh`\n\
              \x20   new\n\
-             \x20   reads `~/.claude/projects` and files in this project, writes nothing, reaches no servers, sees no secrets, starts only `git`\n\
+             \x20   reads `./` (broad) and `~/.claude/projects`, writes nothing, reaches no servers, reads no environment variables, starts only `git`\n\
              \x20   declares (set by the publisher, not enforced):\n\
              \x20     reads `./` (broad)\n\
              \x20     reads `~/.claude/projects`\n\

@@ -472,7 +472,7 @@ mod tests {
         ));
         assert!(human.contains(concat!(
             "    hook: setup\n",
-            "      reads `~/.config/team`, writes nothing, connects to `api.example.com`, sees no secrets, starts only `git`\n",
+            "      reads `~/.config/team`, writes nothing, connects to `api.example.com`, reads no environment variables, starts only `git`\n",
             "      declares (set by the publisher, not enforced):\n",
             "        reads `~/.config/team`\n",
             "        connects to `api.example.com`\n",

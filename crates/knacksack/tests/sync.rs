@@ -1826,14 +1826,17 @@ fn why_shows_summary_and_reserves_detail_for_verbose() {
     fs::write(root.join("ks.lock"), lock.write().unwrap()).unwrap();
 
     let head = "demo (direct requirement in ks.toml)\n  MCP server: demo\n";
-    let declared = "    reads nothing, writes nothing, reaches no servers, sees no secrets, starts only `git`\n";
+    let declared = "    reads nothing, writes nothing, reaches no servers, reads no environment variables, starts only `git`\n";
+    let summary = declared.trim_end();
     let detail = "    declares (set by the publisher, not enforced):\n      runs `git`\n";
     let undeclared = "  MCP server: other\n    does not say what it may do: assume it can read and write anything and reach any server\n";
     command(root)
         .args(["why", "demo"])
         .assert()
         .success()
-        .stdout(format!("{head}{declared}{undeclared}"));
+        .stdout(format!(
+            "{head}{summary} (set by the publisher, not enforced)\n{undeclared}"
+        ));
     command(root)
         .args(["why", "demo", "-v"])
         .assert()
@@ -1865,12 +1868,64 @@ fn why_reads_the_locked_path_package_without_a_cached_tree() {
         .stdout(concat!(
             "demo (direct requirement in ks.toml)\n",
             "  MCP server: demo\n",
-            "    reads nothing, writes nothing, reaches no servers, sees no secrets, starts only `git`\n",
+            "    reads nothing, writes nothing, reaches no servers, reads no environment variables, starts only `git` (set by the publisher, not enforced)\n",
         ));
     fs::write(&manifest, "[mcp.demo]\nexec=['other']\n").unwrap();
-    command(root)
-        .args(["why", "demo"])
+    for remove in [false, true] {
+        if remove {
+            fs::remove_dir_all(root.join("plugin")).unwrap();
+        }
+        command(root)
+            .args(["why", "demo", "--color", "always"])
+            .assert()
+            .success()
+            .stdout(concat!(
+                "demo (direct requirement in ks.toml)\n",
+                "  \x1b[1m\x1b[33mpowers are not available\x1b[0m\n",
+            ));
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn update_highlights_a_dropped_powers_declaration_without_claiming_reduced_access() {
+    use predicates::prelude::PredicateBooleanExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    scripted_agents(&root);
+    let project = GitProject::new(&root);
+    let plugin = project.repo("plugin");
+    fs::create_dir(plugin.join("hooks")).unwrap();
+    fs::write(
+        plugin.join("hooks/hooks.json"),
+        br#"{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"echo fixture"}]}]}}"#,
+    )
+    .unwrap();
+    let declaration = plugin.join("ks.toml");
+    fs::write(
+        &declaration,
+        "[hooks.'hooks/hooks.json:session_start:0:0']\nfs.write=['~/.cache/x']\n",
+    )
+    .unwrap();
+    project.commit(&plugin, "declared", Some("v1.0.0"));
+    project
+        .command()
+        .args([
+            "add",
+            "plugin",
+            "--git",
+            "https://example.test/team/plugin",
+            "--agent",
+            "claude",
+            "--trust",
+        ])
         .assert()
-        .success()
-        .stdout("demo (direct requirement in ks.toml)\n");
+        .success();
+    fs::remove_file(&declaration).unwrap();
+    project.commit(&plugin, "undeclared", Some("v1.1.0"));
+    project.command().args(["update", "--dry-run", "--color", "always"])
+        .assert().success()
+        .stdout(contains("  \x1b[1m\x1b[33mthe update removes the powers declaration: assume it can read and write anything and reach any server\x1b[0m"))
+        .stdout(contains("no longer writes").not());
 }

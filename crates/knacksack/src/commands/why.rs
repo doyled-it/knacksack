@@ -117,6 +117,10 @@ fn write_explanation(
             }
         }
     } else {
+        let unavailable = theme.paint(Theme::warning(), "powers are not available");
+        if package.approvals.is_empty() {
+            writeln!(out, "  {unavailable}")?;
+        }
         for approval in package
             .approvals
             .iter()
@@ -124,11 +128,7 @@ fn write_explanation(
         {
             let label = sync::executable_label(approval.kind, &approval.id);
             writeln!(out, "  {}", sanitize::entry(&label))?;
-            writeln!(
-                out,
-                "    {}",
-                theme.paint(Theme::warning(), "powers are not available")
-            )?;
+            writeln!(out, "    {unavailable}")?;
         }
     }
     Ok(())

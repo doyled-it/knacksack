@@ -13,6 +13,7 @@ use knacksack_index::powers::PowerTable;
 use super::{sanitize::entry as clean, theme::Theme};
 
 pub(crate) const POWERS_CHANGED: &str = "the declared powers changed";
+pub(super) const DECLARATION_REMOVED: &str = "the update removes the powers declaration: assume it can read and write anything and reach any server";
 
 const READ: &str = "reads";
 const WRITE: &str = "writes";
@@ -34,8 +35,12 @@ pub struct PowerLine {
 
 impl PowerLine {
     pub fn plain(&self) -> String {
+        format!("{} {}", self.verb, self.display_entry())
+    }
+
+    fn display_entry(&self) -> String {
         let broad = if self.broad { " (broad)" } else { "" };
-        format!("{} `{}`{broad}", self.verb, self.entry)
+        format!("`{}`{broad}", self.entry)
     }
 }
 
@@ -100,24 +105,17 @@ pub fn summary(table: Option<&PowerTable>) -> String {
         (
             ENVIRONMENT,
             "reads environment variables",
-            "sees no secrets",
+            "reads no environment variables",
         ),
-        (RUN, "starts only", "starts no programs"),
+        (RUN, "starts only", "does not name a program it starts"),
     ]
     .into_iter()
     .map(|(verb, prefix, empty)| {
-        let mut entries = Vec::new();
-        let mut project = false;
-        for line in lines.iter().filter(|line| line.verb == verb) {
-            if matches!(verb, READ | WRITE) && matches!(line.entry.as_str(), "." | "./" | ".\\") {
-                project = true;
-            } else {
-                entries.push(format!("`{}`", line.entry));
-            }
-        }
-        if project {
-            entries.push("files in this project".to_owned());
-        }
+        let entries: Vec<_> = lines
+            .iter()
+            .filter(|line| line.verb == verb)
+            .map(PowerLine::display_entry)
+            .collect();
         match entries.split_last() {
             None => empty.to_owned(),
             Some((last, [])) => format!("{prefix} {last}"),
@@ -130,19 +128,19 @@ pub fn summary(table: Option<&PowerTable>) -> String {
 
 /// Describe entries added to or removed from a verified declaration.
 pub(crate) fn changes(before: Option<&PowerTable>, after: Option<&PowerTable>) -> Vec<String> {
+    let Some(after) = after else {
+        return vec![format!("  {DECLARATION_REMOVED}")];
+    };
     let old = before.map(power_lines).unwrap_or_default();
-    let new = after.map(power_lines).unwrap_or_default();
+    let new = power_lines(after);
     let mut lines = Vec::new();
     for (entries, other, prefix) in [(&old, &new, "no longer"), (&new, &old, "now also")] {
         lines.extend(
             entries
                 .iter()
                 .filter(|line| !other.contains(line))
-                .map(|line| format!("  {prefix} {} `{}`", line.verb, line.entry)),
+                .map(|line| format!("  {prefix} {}", line.plain())),
         );
-    }
-    if after.is_none() {
-        lines.push("  the update removes the powers declaration".to_owned());
     }
     lines
 }
@@ -156,15 +154,14 @@ pub(crate) fn write_review(
     detail: bool,
 ) -> io::Result<()> {
     let summary = summary(table);
-    if let Some(table) = table {
-        writeln!(out, "{indent}{summary}")?;
-        if detail {
-            write_powers(out, theme, indent, table)?;
+    match table {
+        Some(table) if detail => {
+            writeln!(out, "{indent}{summary}")?;
+            write_powers(out, theme, indent, table)
         }
-    } else {
-        writeln!(out, "{indent}{}", theme.paint(Theme::warning(), &summary))?;
+        Some(_) => writeln!(out, "{indent}{summary} ({DECLARED_NOTE})"),
+        None => writeln!(out, "{indent}{}", theme.paint(Theme::warning(), &summary)),
     }
-    Ok(())
 }
 
 /// Write the table under an executable line, each line indented by `indent`.
@@ -220,7 +217,7 @@ mod tests {
     #[test]
     fn summary_describes_declared_and_undeclared_powers() {
         let declared = table(&["~/.claude/projects", "./"], &[], &[], &[], &["git"]);
-        let expected = "reads `~/.claude/projects` and files in this project, writes nothing, reaches no servers, sees no secrets, starts only `git`";
+        let expected = "reads `./` (broad) and `~/.claude/projects`, writes nothing, reaches no servers, reads no environment variables, starts only `git`";
         let undeclared = "does not say what it may do: assume it can read and write anything and reach any server";
         assert_eq!(summary(Some(&declared)), expected);
         assert_eq!(summary(None), undeclared);
@@ -230,7 +227,10 @@ mod tests {
                 write_review(&mut out, &theme, "  ", table, false).unwrap();
                 String::from_utf8(out).unwrap()
             };
-            assert_eq!(render(Some(&declared)), format!("  {expected}\n"));
+            assert_eq!(
+                render(Some(&declared)),
+                format!("  {expected} (set by the publisher, not enforced)\n")
+            );
             let warning = if theme.colour {
                 format!("  \x1b[1m\x1b[33m{undeclared}\x1b[0m\n")
             } else {
@@ -238,6 +238,59 @@ mod tests {
             };
             assert_eq!(render(None), warning);
         }
+    }
+
+    #[test]
+    fn summaries_show_empty_tables_broad_home_and_environment_variables() {
+        let home = table(&["~"], &[], &[], &[], &[]);
+        let env = table(&[], &[], &[], &["ProgramFiles(x86)"], &[]);
+        assert_eq!(
+            summary(Some(&PowerTable::default())),
+            "reads nothing, writes nothing, reaches no servers, reads no environment variables, does not name a program it starts"
+        );
+        assert_eq!(
+            summary(Some(&home)),
+            "reads `~` (broad), writes nothing, reaches no servers, reads no environment variables, does not name a program it starts"
+        );
+        assert_eq!(
+            summary(Some(&env)),
+            "reads nothing, writes nothing, reaches no servers, reads environment variables `ProgramFiles(x86)`, does not name a program it starts"
+        );
+    }
+
+    #[test]
+    fn summaries_mark_the_same_entries_as_the_detail() {
+        let table = table(
+            &["./", "~", "/", "~/inside"],
+            &["C:\\"],
+            &["*", "example.org"],
+            &[],
+            &[],
+        );
+        let detail = rendered(&Theme::plain(80), &table);
+        let text = summary(Some(&table));
+        for line in power_lines(&table) {
+            let marked = format!("`{}` (broad)", line.entry);
+            assert_eq!(detail.contains(&marked), line.broad);
+            assert_eq!(text.contains(&marked), line.broad, "{text}");
+        }
+    }
+
+    #[test]
+    fn dropped_declarations_warn_without_listing_removed_entries() {
+        let old = table(&[], &["~/.cache/x"], &[], &[], &[]);
+        assert_eq!(
+            changes(Some(&old), None),
+            [
+                "  the update removes the powers declaration: assume it can read and write anything and reach any server"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_broad_power_added_by_an_update_is_marked() {
+        let new = table(&["~"], &[], &[], &[], &[]);
+        assert_eq!(changes(None, Some(&new)), ["  now also reads `~` (broad)"]);
     }
 
     fn rendered(theme: &Theme, table: &PowerTable) -> String {

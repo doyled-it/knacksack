@@ -735,7 +735,7 @@ fn powers_entry_problem(field: &str, entry: &str) -> Option<&'static str> {
             Some("must use ordinary spaces in a rooted program path")
         }
         "exec" if entry.contains(' ') && !valid_spaced_exec_path(entry) => Some(
-            "may contain spaces only in a rooted program path without parent components or words starting with a dash",
+            "may use single spaces in a rooted program path without parent components or options like -x and /c",
         ),
         "net" if entry.contains([',', ';']) => Some("must not contain commas or semicolons"),
         "env" if !valid_env_name(entry) => Some(
@@ -761,8 +761,15 @@ fn valid_spaced_exec_path(path: &str) -> bool {
         || path.starts_with("\\\\")
         || matches!(path.as_bytes(), [drive, b':', b'/' | b'\\', ..] if drive.is_ascii_alphabetic());
     rooted
-        && !path.split(['/', '\\']).any(|component| component == "..")
-        && !path.split(' ').any(|word| word.starts_with('-'))
+        && !path
+            .split(['/', '\\', ' '])
+            .any(|component| component == "..")
+        && path.split(' ').enumerate().all(|(index, word)| {
+            !word.is_empty()
+                && !word.starts_with('-')
+                && (index == 0
+                    || !matches!(word.as_bytes(), [b'/', flag] if flag.is_ascii_alphabetic()))
+        })
 }
 
 fn valid_powers_path(path: &str) -> bool {
@@ -966,6 +973,8 @@ mod power_entry_tests {
             r".\my program.exe",
             "~/my program",
             "/bin/my program",
+            "/bin/sh script.sh",
+            "/c tool",
         ] {
             assert_eq!(powers_entry_problem("exec", entry), None, "{entry}");
         }
@@ -974,6 +983,15 @@ mod power_entry_tests {
             "/bin/sh -c x",
             "./run.sh --force",
             "../x y",
+            "/bin/x ../y",
+            "/bin/x ..",
+            "/x/.. /y",
+            "/x/.. ",
+            "/bin/git ",
+            "/bin/git  push",
+            " /bin/git",
+            r"C:\Windows\System32\cmd.exe /c calc",
+            r"C:\Windows\System32\cmd.exe /K calc",
             r"C:Program Files\git.exe",
             r"~\my program",
             r"\my program",
@@ -989,12 +1007,20 @@ mod power_entry_tests {
     fn accepted_exec_entries_with_spaces_have_the_shape_of_a_rooted_program_path() {
         let prefixes = [
             "", "/", "~/", "./", ".\\", "~\\", "\\\\", "\\", "../", "C:", "C:/", "z:\\", "0:/",
-            "é:/",
+            "é:/", " /",
         ];
         let components = ["git", "git tools", "git -tools", "..", "..notes", ".git"];
         let endings = [
             "program name",
             "program --arg",
+            "program  name",
+            "program ",
+            " program",
+            "program ../name",
+            "program ..",
+            "program/.. ",
+            "program /c calc",
+            "program /K calc",
             "tool\tname",
             "tool\u{a0}name",
         ];
@@ -1016,9 +1042,22 @@ mod power_entry_tests {
                                     if drive.is_ascii_alphabetic()),
                             "{entry}"
                         );
-                        assert!(entry.split(['/', '\\']).all(|part| part != ".."), "{entry}");
                         assert!(
-                            entry.split(' ').all(|word| !word.starts_with('-')),
+                            entry.split(['/', '\\', ' ']).all(|part| part != ".."),
+                            "{entry}"
+                        );
+                        assert!(
+                            entry
+                                .split(' ')
+                                .all(|word| !word.is_empty() && !word.starts_with('-')),
+                            "{entry}"
+                        );
+                        assert!(
+                            entry.split(' ').skip(1).all(|word| {
+                                word.strip_prefix('/').is_none_or(|suffix| {
+                                    suffix.len() != 1 || !suffix.as_bytes()[0].is_ascii_alphabetic()
+                                })
+                            }),
                             "{entry}"
                         );
                         assert!(
