@@ -25,8 +25,8 @@ use crate::{
 use super::{
     GetRequest, RegistryConfig, Response, Transport, UreqTransport,
     state::{
-        IdentityPin, LockedState, cache_folder, create_private_dir, state_folder, state_root,
-        write_atomic,
+        IdentityPin, LockedState, cache_folder, copy_for_preview, create_private_dir, state_folder,
+        state_root, write_atomic,
     },
     verify,
 };
@@ -121,17 +121,30 @@ pub struct RegistryClient<T: Transport> {
 
 impl RegistryClient<UreqTransport> {
     pub fn from_process() -> Result<Self, Diagnostic> {
+        Self::from_process_with_scratch(None)
+    }
+
+    /// Preserve configured trust while isolating all writes for a preview.
+    pub(crate) fn from_process_with_scratch(scratch: Option<&Path>) -> Result<Self, Diagnostic> {
         let config = RegistryConfig::load(&ScopeEnv::from_process()).map_err(Diagnostic::from)?;
         config.require_configured()?;
         let transport = UreqTransport::new(config.url())
             .map_err(|error| ClientError::invalid(error.to_string()))?;
         // Serial floors and identity pins live in the state folder, which a cache
         // clean never removes. Only transfer hints live in the cache folder.
-        let state = state_folder(config.url(), &state_root(&StateEnv::from_process())?);
-        let cache = cache_folder(
-            config.url(),
-            &cache_dir(&StoreEnv::from_process()).map_err(Diagnostic::from)?,
-        );
+        let live_state = state_folder(config.url(), &state_root(&StateEnv::from_process())?);
+        let (state, cache) = if let Some(scratch) = scratch {
+            let state = state_folder(config.url(), &scratch.join("state"));
+            copy_for_preview(&live_state, &state).map_err(|error| {
+                ClientError::invalid(format!(
+                    "could not copy registry state for the dry run: {error}"
+                ))
+            })?;
+            (state, cache_folder(config.url(), &scratch.join("cache")))
+        } else {
+            let root = cache_dir(&StoreEnv::from_process()).map_err(Diagnostic::from)?;
+            (live_state, cache_folder(config.url(), &root))
+        };
         Ok(Self::with_clock(
             config, transport, state, cache, system_now,
         ))
