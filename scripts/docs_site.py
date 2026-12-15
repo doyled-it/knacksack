@@ -42,9 +42,6 @@ STAGE = TARGET / "docs-stage"
 BUILD = TARGET / "docs-site"
 TOOLS = TARGET / "docs-tools"
 
-DOMAIN = "knacksack.doyled-it.com"
-GITHUB_OWNER = "doyled-it"
-
 MDBOOK_VERSION = "0.5.4"
 MDBOOK_SHA256 = {
     "aarch64-apple-darwin": "03e8a6d8b13a2971e0b3280affd03b388373c1485e26f73407c3a76b0b1838df",
@@ -383,13 +380,12 @@ class _Page(html.parser.HTMLParser):
             self.title += data
 
 
-def html_problems(build_dir, domain):
+def html_problems(build_dir):
     """Structural accessibility and link problems in a built site."""
     build_dir = Path(build_dir)
     problems = []
-    cname = build_dir / "CNAME"
-    if not cname.is_file() or cname.read_text(encoding="utf-8").strip() != domain:
-        problems.append(f"CNAME: the built site must contain a CNAME file with {domain}")
+    if (build_dir / "CNAME").exists():
+        problems.append("CNAME: the built site must not contain a CNAME file; the domain is set in Cloudflare")
     pages = {}
     for path in sorted(build_dir.rglob("*.html")):
         parser = _Page()
@@ -526,10 +522,6 @@ def contrast_problems(css, pairs=CONTRAST_PAIRS, themes=THEMES):
     return problems
 
 
-def dns_record(domain, owner):
-    return f"{domain}. CNAME {owner}.github.io."
-
-
 # ---------------------------------------------------------------- mdBook
 
 
@@ -621,7 +613,7 @@ def cmd_check():
     knack = SITE / "theme" / "knack.css"
     ok &= _report("table css", css_table_problems(knack.read_text(encoding="utf-8")))
     if BUILD.is_dir():
-        ok &= _report("html", html_problems(BUILD, DOMAIN))
+        ok &= _report("html", html_problems(BUILD))
         ok &= _check_layout()
     else:
         print(f"no build at {BUILD}; run build first", file=sys.stderr)

@@ -1,5 +1,6 @@
 # mdBook configuration for the knacksack docs site.
 # Build with: python3 -I scripts/docs_site.py build
+# The custom domain is set in the Cloudflare dashboard, so the build writes no CNAME file.
 # The source folder is staged from docs/ by that script; see site/SUMMARY.md for the page list.
 
 [book]
@@ -18,8 +19,6 @@ preferred-dark-theme = "coal"
 git-repository-url = "https://github.com/doyled-it/knacksack"
 additional-css = ["theme/knack.css"]
 no-section-label = true
-# GitHub Pages reads this file from the built site to serve the custom domain.
-cname = "knacksack.doyled-it.com"
 
 [output.html.search]
 enable = true

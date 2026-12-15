@@ -1,5 +1,6 @@
 """Tests for scripts/docs_site.py. Run: python3 -I -m unittest scripts/test_docs_site.py"""
 
+import json
 import sys
 import tempfile
 import unittest
@@ -165,7 +166,6 @@ class HtmlCheckTests(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.build = Path(self.tmp.name)
-        write(self.build, "CNAME", "knacksack.doyled-it.com\n")
 
     def page(self, name, body, title="T"):
         write(self.build, name, PAGE.format(title=title, body=body))
@@ -174,52 +174,52 @@ class HtmlCheckTests(unittest.TestCase):
         self.page("index.html", '<h1 id="home">Home</h1><h2>Part</h2><a href="a.html#x">A</a>')
         write(self.build, "i.png", "x")
         self.page("a.html", '<h1>A</h1><h2 id="x">X</h2><img src="i.png" alt="logo">')
-        self.assertEqual(docs_site.html_problems(self.build, "knacksack.doyled-it.com"), [])
+        self.assertEqual(docs_site.html_problems(self.build), [])
 
     def test_broken_internal_link_and_anchor_are_reported(self):
         self.page("index.html", '<h1>Home</h1><a href="gone.html">G</a><a href="a.html#nope">N</a>')
         self.page("a.html", "<h1>A</h1>")
-        text = "\n".join(docs_site.html_problems(self.build, "knacksack.doyled-it.com"))
+        text = "\n".join(docs_site.html_problems(self.build))
         self.assertIn("gone.html", text)
         self.assertIn("#nope", text)
 
     def test_missing_lang_title_h1_and_alt_are_reported(self):
         write(self.build, "index.html", "<html><head></head><body><main><h2>x</h2><img src='a.png'></main></body></html>")
-        text = "\n".join(docs_site.html_problems(self.build, "knacksack.doyled-it.com"))
+        text = "\n".join(docs_site.html_problems(self.build))
         for needle in ("lang", "title", "h1", "alt"):
             self.assertIn(needle, text)
 
     def test_two_h1_in_the_main_content_are_reported(self):
         self.page("index.html", "<h1>One</h1><h1>Two</h1>")
-        self.assertIn("h1", "\n".join(docs_site.html_problems(self.build, "knacksack.doyled-it.com")))
+        self.assertIn("h1", "\n".join(docs_site.html_problems(self.build)))
 
     def test_skipped_heading_level_is_reported(self):
         self.page("index.html", "<h1>One</h1><h3>Three</h3>")
-        self.assertIn("heading", "\n".join(docs_site.html_problems(self.build, "knacksack.doyled-it.com")))
+        self.assertIn("heading", "\n".join(docs_site.html_problems(self.build)))
 
     def test_missing_skip_link_is_reported(self):
         write(self.build, "index.html", '<html lang="en"><head><title>T</title></head><body><main id="main"><h1>H</h1></main></body></html>')
-        self.assertIn("skip", "\n".join(docs_site.html_problems(self.build, "knacksack.doyled-it.com")))
+        self.assertIn("skip", "\n".join(docs_site.html_problems(self.build)))
 
     def test_missing_local_assets_are_reported(self):
         write(self.build, "index.html", PAGE.format(title="T", body='<h1>H</h1><img src="gone.png" alt="x"><script src="gone.js"></script><link rel="stylesheet" href="gone.css">'))
-        text = "\n".join(docs_site.html_problems(self.build, "knacksack.doyled-it.com"))
+        text = "\n".join(docs_site.html_problems(self.build))
         for name in ("gone.png", "gone.js", "gone.css"):
             self.assertIn(name, text)
 
     def test_a_link_into_the_build_folder_is_reported(self):
         self.page("index.html", '<h1>H</h1><a href="https://github.com/x/y/edit/main/docs/../target/docs-stage/a.md">Edit</a>')
-        self.assertIn("build folder", "\n".join(docs_site.html_problems(self.build, "knacksack.doyled-it.com")))
+        self.assertIn("build folder", "\n".join(docs_site.html_problems(self.build)))
 
-    def test_cname_must_match(self):
+    def test_a_cname_file_is_reported(self):
         self.page("index.html", "<h1>H</h1>")
-        write(self.build, "CNAME", "other.example.org\n")
-        self.assertIn("CNAME", "\n".join(docs_site.html_problems(self.build, "knacksack.doyled-it.com")))
+        write(self.build, "CNAME", "knacksack.doyled-it.com\n")
+        self.assertIn("CNAME", "\n".join(docs_site.html_problems(self.build)))
 
     def test_absolute_links_to_the_site_root_are_reported(self):
         self.page("index.html", '<h1>H</h1><a href="/a.html">A</a>')
         self.page("a.html", "<h1>A</h1>")
-        self.assertIn("relative", "\n".join(docs_site.html_problems(self.build, "knacksack.doyled-it.com")))
+        self.assertIn("relative", "\n".join(docs_site.html_problems(self.build)))
 
 
 class ContrastTests(unittest.TestCase):
@@ -376,10 +376,24 @@ class LayoutCheckTests(unittest.TestCase):
         self.assertIsNone(docs_site.find_browser({"CHROME": "/no/such/browser"}))
 
 
-class DnsTests(unittest.TestCase):
-    def test_dns_record_text_names_the_cname_target(self):
-        text = docs_site.dns_record("knacksack.doyled-it.com", "doyled-it")
-        self.assertEqual(text, "knacksack.doyled-it.com. CNAME doyled-it.github.io.")
+class WorkerConfigTests(unittest.TestCase):
+    """wrangler.jsonc must serve exactly the folder the build writes."""
+
+    def config(self):
+        text = (docs_site.REPO / "wrangler.jsonc").read_text(encoding="utf-8")
+        lines = [line for line in text.splitlines() if not line.lstrip().startswith("//")]
+        return json.loads("\n".join(lines))
+
+    def test_assets_directory_is_the_build_folder(self):
+        directory = (docs_site.REPO / self.config()["assets"]["directory"]).resolve()
+        self.assertEqual(directory, docs_site.BUILD.resolve())
+
+    def test_the_worker_is_assets_only_with_the_404_page(self):
+        config = self.config()
+        self.assertEqual(config["name"], "knacksack-docs")
+        self.assertNotIn("main", config)
+        self.assertEqual(config["assets"]["not_found_handling"], "404-page")
+        self.assertRegex(config["compatibility_date"], r"^\d{4}-\d{2}-\d{2}$")
 
 
 if __name__ == "__main__":
