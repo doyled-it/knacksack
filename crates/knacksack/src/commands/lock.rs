@@ -148,7 +148,8 @@ fn resolve_in_scope(
     store_env: &StoreEnv,
     registry: Box<dyn RegistryProvider>,
 ) -> Result<(LockOutput, Option<Lock>, ScopePaths), ResolveError> {
-    let manifest = manifest::parse(&manifest_bytes(&paths.manifest)?).map_err(Diagnostic::from)?;
+    let manifest =
+        manifest::parse(&manifest_bytes(&paths.manifest, "lock")?).map_err(Diagnostic::from)?;
     let existing = read_lock(&paths.lock)?;
     let manifest_dir = paths.manifest.parent().expect("scope paths have a parent");
     let cache = cache_dir(store_env).map_err(Diagnostic::from)?;
@@ -184,12 +185,22 @@ fn resolve_in_scope(
 
 // Load the registry settings only when the resolver actually needs the registry.
 #[derive(Default)]
-pub(super) struct ProcessRegistry(OnceCell<Result<RegistryClient<UreqTransport>, Diagnostic>>);
+pub(super) struct ProcessRegistry {
+    client: OnceCell<Result<RegistryClient<UreqTransport>, Diagnostic>>,
+    scratch: Option<std::path::PathBuf>,
+}
 
 impl ProcessRegistry {
+    pub(super) fn preview(scratch: &Path) -> Self {
+        Self {
+            scratch: Some(scratch.to_owned()),
+            ..Self::default()
+        }
+    }
+
     fn client(&self) -> Result<&RegistryClient<UreqTransport>, Diagnostic> {
-        self.0
-            .get_or_init(RegistryClient::from_process)
+        self.client
+            .get_or_init(|| RegistryClient::from_process_with_scratch(self.scratch.as_deref()))
             .as_ref()
             .map_err(Clone::clone)
     }

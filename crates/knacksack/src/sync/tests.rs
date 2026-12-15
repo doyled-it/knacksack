@@ -2,10 +2,8 @@ use std::{collections::BTreeMap, fs, sync::Arc};
 
 use crate::{
     agents::{
-        Adapter, AdapterError, Agent, AgentEnv, Applied, Current, Desired, Detection, Owned,
-        OwnerIdentity, Plan, ScopeId, Verification,
-        env::FakeRunner,
-        marker::{OwnedPackage, Owner},
+        Adapter, Agent, AgentEnv, Current, Detection, OwnerIdentity, ScopeId,
+        claude::ClaudeAdapter, codex::CodexAdapter, env::FakeRunner,
     },
     checksum::{Domain, Entry, EntryKind, checksum},
     fetch::{FetchOptions, fetch_all},
@@ -78,6 +76,7 @@ fn a_stamp_rejects_byte_edits_scope_swaps_bad_formats_and_changed_paths() {
     stamp.write(&path).unwrap();
     let matches = |bytes: &str| Stamp::matching(&path, &session, manifest, bytes, &lock).is_some();
     assert!(matches(&bytes));
+    assert!(Stamp::matching(&path, &session, &format!("{manifest}\n"), &bytes, &lock).is_none());
     let edited = bytes.replacen("This file", "this file", 1);
     assert_ne!(edited, bytes);
     assert!(!matches(&edited));
@@ -96,54 +95,19 @@ fn a_stamp_rejects_byte_edits_scope_swaps_bad_formats_and_changed_paths() {
     let text = fs::read_to_string(&path).unwrap();
     fs::write(&path, text.replace("\"schema\":1", "\"schema\":999")).unwrap();
     assert!(!matches(&bytes));
+    let mut json: serde_json::Value = serde_json::from_str(&text).unwrap();
+    json["ks_version"] = "0.0.0".into();
+    fs::write(&path, json.to_string()).unwrap();
+    assert!(!matches(&bytes));
+    json["ks_version"] = env!("CARGO_PKG_VERSION").into();
+    json["kinds"] = serde_json::json!({});
+    fs::write(&path, json.to_string()).unwrap();
+    assert!(!matches(&bytes));
     fs::write(&path, "{").unwrap();
     assert!(!matches(&bytes));
     stamp.write(&path).unwrap();
     fs::write(root.join("skill/SKILL.md"), "Another skill").unwrap();
     assert!(!matches(&bytes));
-}
-
-struct Installed(Owner);
-
-impl Adapter for Installed {
-    fn agent(&self) -> Agent {
-        Agent::Claude
-    }
-
-    fn owned(&self, _: &AgentEnv, _: &ScopeId) -> Result<Owned, AdapterError> {
-        Ok(Some(self.0.clone()))
-    }
-
-    fn detect(&self, env: &AgentEnv) -> Result<Detection, AdapterError> {
-        let _ = env
-            .runner
-            .run(&env.spec("claude", vec!["--version".into()]));
-        panic!("no detection on the fast path");
-    }
-
-    fn plan(
-        &self,
-        _: &ScopeId,
-        _: &Desired,
-        _: &Owned,
-        _: &Detection,
-    ) -> Result<Plan, AdapterError> {
-        panic!("no plan on the fast path");
-    }
-
-    fn apply(
-        &self,
-        _: &AgentEnv,
-        _: &ScopeId,
-        _: &Desired,
-        _: &Plan,
-    ) -> Result<Applied, AdapterError> {
-        panic!("no apply on the fast path");
-    }
-
-    fn verify(&self, _: &AgentEnv, _: &ScopeId, _: &Owned) -> Result<Verification, AdapterError> {
-        panic!("no verification on the fast path");
-    }
 }
 
 #[test]
@@ -165,29 +129,36 @@ fn light_and_full_match_ownership_and_a_cleaned_cache_stays_offline() {
             Limits::default(),
         )
         .unwrap();
+    package.agents = vec![Agent::Claude];
     let lock = Lock::new(vec![package]);
     let scope = ScopeId::global();
     let full = desired::prepare(&lock, &store, desired::Mode::Full).unwrap();
     let kinds = desired::kinds(&full);
     let full_set = desired::for_agent(&lock, &full, Agent::Claude).unwrap();
-    let mut owner = Owner::new(Agent::Claude, &scope);
-    owner.packages.push(
-        OwnedPackage::from_desired(&scope, &full_set.packages[0], env!("CARGO_PKG_VERSION"))
-            .unwrap(),
-    );
-    fs::remove_dir_all(&cache).unwrap();
-    let light = desired::prepare(&lock, &store, desired::Mode::Light(&kinds)).unwrap();
-    let light_set = desired::for_agent(&lock, &light, Agent::Claude).unwrap();
-    let id = OwnerIdentity::new(Agent::Claude, &scope);
-    assert_eq!(owner.is_current(&full_set, &id), Current::Yes);
-    assert_eq!(owner.is_current(&light_set, &id), Current::Yes);
-
     let state = root.join("state");
     let runner = Arc::new(FakeRunner::with_handler(|_| {
         panic!("fast sync started a command")
     }));
     let env = AgentEnv::new(root.into(), state.clone(), runner.clone());
     fs::create_dir_all(env.claude_dir()).unwrap();
+    fs::create_dir_all(env.codex_dir()).unwrap();
+    let plan = ClaudeAdapter
+        .plan(
+            &scope,
+            &full_set,
+            &None,
+            &Detection::classify(Agent::Claude, "2.1.347"),
+        )
+        .unwrap();
+    ClaudeAdapter.apply(&env, &scope, &full_set, &plan).unwrap();
+    let owner = ClaudeAdapter.owned(&env, &scope).unwrap().unwrap();
+    fs::remove_dir_all(&cache).unwrap();
+    let light = desired::prepare(&lock, &store, desired::Mode::Light(&kinds)).unwrap();
+    let light_set = desired::for_agent(&lock, &light, Agent::Claude).unwrap();
+    let identity = OwnerIdentity::new(Agent::Claude, &scope);
+    assert_eq!(owner.is_current(&full_set, &identity), Current::Yes);
+    assert_eq!(owner.is_current(&light_set, &identity), Current::Yes);
+
     let session = Session::new(
         ScopePaths {
             manifest: root.join("ks.toml"),
@@ -206,7 +177,7 @@ fn light_and_full_match_ownership_and_a_cleaned_cache_stays_offline() {
     let engine = Engine {
         session: &session,
         env: &env,
-        adapters: &[&Installed(owner)],
+        adapters: &[&ClaudeAdapter, &CodexAdapter],
         cache_dir: &cache,
         stamp: &stamp,
         fetch: &FetchOptions::default(),
@@ -220,6 +191,7 @@ fn light_and_full_match_ownership_and_a_cleaned_cache_stays_offline() {
             },
         )
         .unwrap();
+    assert!(report.audited);
     assert_eq!(report.lock, lock);
     assert!(report.failed.is_empty());
     assert!(runner.calls().is_empty());
@@ -283,4 +255,329 @@ fn pruning_keeps_shared_transitive_dependencies() {
     removed.dependencies.push(dep);
     let lock = Lock::new(vec![kept.clone(), removed, shared.clone()]);
     assert_eq!(prune(&manifest, &lock).packages, [kept, shared]);
+}
+
+#[test]
+fn cyclic_tree_serializes_repeat_and_why_resolves_ambiguity_and_missing_names() {
+    use super::graph::{Graph, SelectionError};
+    let manifest = manifest::parse("[dependencies]\nroot={path='root'}").unwrap();
+    let mut root = package("root", SourceId::path("root").unwrap());
+    let mut child = package("child", SourceId::path("child").unwrap());
+    let also_child = package("child", SourceId::path("same-name").unwrap());
+    let stray = package("stray", SourceId::path("stray").unwrap());
+    root.dependencies.push(DepRef {
+        name: child.name.clone(),
+        source: child.source.clone(),
+    });
+    child.dependencies.push(DepRef {
+        name: root.name.clone(),
+        source: root.source.clone(),
+    });
+    let lock = Lock::new(vec![root, child, also_child, stray]);
+    let graph = Graph::new(&manifest, &lock);
+    let tree = serde_json::to_value(graph.tree()).unwrap();
+    assert_eq!(
+        tree[0]["children"][0]["children"][0],
+        serde_json::json!({
+            "name": "root", "source": "path+root", "version": null, "repeated": true, "children": [],
+        })
+    );
+    assert!(
+        matches!(graph.why("child"), Err(SelectionError::Ambiguous(sources)) if sources == ["path+child", "path+same-name"])
+    );
+    assert!(
+        matches!(graph.why("chil"), Err(SelectionError::Missing(names)) if names[0] == "child")
+    );
+    assert!(matches!(
+        graph.why("stray"),
+        Err(SelectionError::Unreachable("stray"))
+    ));
+    let Ok(chains) = graph.why("path+child") else {
+        panic!("expected a chain")
+    };
+    assert_eq!(
+        chains[0]
+            .iter()
+            .map(|p| p.name.as_str())
+            .collect::<Vec<_>>(),
+        ["root", "child"]
+    );
+}
+
+#[test]
+fn fetch_diagnostics_only_add_transport_help_for_implicit_git() {
+    use crate::{fetch::FetchError, git::GitError, output::diagnostic::Diagnostic};
+    let manifest = manifest::parse(
+        "[dependencies]\nssh={git='git@github.com:team/ssh'}\nmarket={marketplace='official'}",
+    )
+    .unwrap();
+    let direct = package("ssh", "git+https://github.com/team/ssh".parse().unwrap());
+    let transitive = package(
+        "transitive",
+        "git+https://github.com/team/transitive".parse().unwrap(),
+    );
+    let market = package(
+        "market",
+        "git+https://github.com/team/market".parse().unwrap(),
+    );
+    let failure = || FetchError::from(GitError::MissingGit);
+    let original = Diagnostic::from(failure());
+    assert_eq!(
+        transport::fetch_diagnostic(&direct, &manifest, failure()),
+        original
+    );
+    assert_eq!(
+        transport::fetch_diagnostic(&market, &manifest, failure()),
+        original
+    );
+    let diagnostic = transport::fetch_diagnostic(&transitive, &manifest, failure());
+    assert_eq!(diagnostic.headline, original.headline);
+    assert!(
+        diagnostic
+            .help
+            .join(" ")
+            .contains("declare `transitive` directly")
+    );
+    let mismatch = FetchError::ChecksumMismatch {
+        name: transitive.name.clone(),
+        source: transitive.source.clone(),
+        commit: Box::new("a".repeat(40).parse().unwrap()),
+        expected: transitive.checksum.clone(),
+        actual: checksum(Domain::Tree, &[bare_skill()]).unwrap(),
+    };
+    let diagnostic = transport::fetch_diagnostic(&transitive, &manifest, mismatch);
+    assert!(
+        diagnostic
+            .headline
+            .contains("checksum mismatch for transitive")
+    );
+    assert!(diagnostic.help.join(" ").contains("run `ks lock`"));
+    assert!(!diagnostic.help.join(" ").contains("declare"));
+}
+
+#[test]
+fn command_lock_names_the_contended_scope_and_is_released_after_an_error() {
+    use crate::{ExitCode, output::diagnostic::Diagnostic};
+    use std::time::Duration;
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let env = AgentEnv::new(
+        root.into(),
+        root.join("state"),
+        Arc::new(FakeRunner::with_handler(|_| {
+            panic!("command lock tests do not start an agent")
+        })),
+    );
+    for scope in [ScopeId::global(), ScopeId::project(root).unwrap()] {
+        let session = Session::new(
+            ScopePaths {
+                manifest: root.join("ks.toml"),
+                lock: root.join("ks.lock"),
+            },
+            scope,
+            &env.state_dir,
+        );
+        let lock = session.acquire().unwrap();
+        let timeout = Duration::from_millis(20);
+        let error = session.acquire_with_timeout(timeout).unwrap_err();
+        assert_eq!(error.headline, "another ks command is using this scope");
+        assert_eq!(
+            error.causes,
+            [session
+                .scope
+                .root()
+                .map_or_else(|| "global".into(), |p| p.display().to_string())]
+        );
+        assert_eq!(
+            error.help,
+            ["wait for it to finish, or run `ks sync` again"]
+        );
+        drop(lock);
+        let engine = Engine {
+            session: &session,
+            env: &env,
+            adapters: &[],
+            cache_dir: &root.join("cache"),
+            stamp: &session.stamp_path(),
+            fetch: &FetchOptions::default(),
+        };
+        let result = engine.sync(
+            &Request::default(),
+            || Err(Diagnostic::new("cannot read input", ExitCode::Failure)),
+            |_, _, _| panic!("input error should stop the run"),
+        );
+        assert!(matches!(result, Err(error) if error.headline == "cannot read input"));
+        assert!(session.acquire_with_timeout(Duration::ZERO).is_ok());
+    }
+}
+
+#[test]
+fn sync_reports_all_locked_fetch_failures_before_applying() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let state = root.join("state");
+    let runner = Arc::new(FakeRunner::with_handler(|_| {
+        panic!("fetch failures should prevent apply")
+    }));
+    let env = AgentEnv::new(root.into(), state.clone(), runner);
+    fs::create_dir_all(env.claude_dir()).unwrap();
+    let session = Session::new(
+        ScopePaths {
+            manifest: root.join("ks.toml"),
+            lock: root.join("ks.lock"),
+        },
+        ScopeId::global(),
+        &state,
+    );
+    let cache = root.join("cache");
+    let config = root.join("gitconfig");
+    fs::write(&config, "[ssh]\nvariant = simple\n[core]\nsshCommand = false\n[url \"ssh://blocked/\"]\ninsteadOf = https://\n").unwrap();
+    let mut direct = package(
+        "direct",
+        "git+https://github.com/team/direct".parse().unwrap(),
+    );
+    let mut transitive = package(
+        "transitive",
+        "git+https://github.com/team/transitive".parse().unwrap(),
+    );
+    direct.commit = Some("a".repeat(40));
+    transitive.commit = direct.commit.clone();
+    direct.dependencies.push(DepRef {
+        name: transitive.name.clone(),
+        source: transitive.source.clone(),
+    });
+    let lock = Lock::new(vec![direct, transitive]).write().unwrap();
+    fs::write(&session.paths.lock, &lock).unwrap();
+    let fetch = FetchOptions {
+        git: Git::default().with_env(GitEnv::isolated(root, config)),
+        ..FetchOptions::default()
+    };
+    let engine = Engine {
+        session: &session,
+        env: &env,
+        adapters: &[&ClaudeAdapter],
+        cache_dir: &cache,
+        stamp: &session.stamp_path(),
+        fetch: &fetch,
+    };
+    let result = engine.sync(
+        &Request::default(),
+        || {
+            Ok((
+                "[dependencies]\ndirect={git='git@github.com:team/direct'}".into(),
+                Some(lock.clone()),
+            ))
+        },
+        |_, _, _| panic!("a satisfying lock should not require resolution"),
+    );
+    let Err(error) = result else {
+        panic!("expected fetch failures")
+    };
+    assert_eq!(error.causes.len(), 2);
+    assert!(error.causes[0].starts_with("direct: "));
+    assert!(error.causes[1].starts_with("transitive: "));
+    assert!(
+        error
+            .help
+            .iter()
+            .any(|help| help.contains("declare `transitive` directly"))
+    );
+    assert!(
+        !error
+            .help
+            .iter()
+            .any(|help| help.contains("declare `direct` directly"))
+    );
+    assert_eq!(fs::read_to_string(&session.paths.lock).unwrap(), lock);
+    assert!(!session.stamp_path().exists());
+}
+
+#[test]
+fn dry_run_discards_scratch_cache_when_resolution_fails() {
+    use crate::resolve::{lockgen::catalog_for, registry::NoRegistry};
+    use std::cell::RefCell;
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let state = root.join("state");
+    let env = AgentEnv::new(
+        root.into(),
+        state.clone(),
+        Arc::new(FakeRunner::with_handler(|_| {
+            panic!("failed resolution should prevent detecting an agent")
+        })),
+    );
+    let session = Session::new(
+        ScopePaths {
+            manifest: root.join("ks.toml"),
+            lock: root.join("ks.lock"),
+        },
+        ScopeId::global(),
+        &state,
+    );
+    let cache = root.join("cache");
+    let engine = Engine {
+        session: &session,
+        env: &env,
+        adapters: &[],
+        cache_dir: &cache,
+        stamp: &session.stamp_path(),
+        fetch: &FetchOptions::default(),
+    };
+    let scratch = RefCell::new(None);
+    let result = engine.sync(
+        &Request {
+            dry_run: true,
+            ..Request::default()
+        },
+        || Ok(("[dependencies]\nmissing={path='absent'}".into(), None)),
+        |manifest, preview_cache, _| {
+            assert_ne!(preview_cache, cache);
+            fs::write(preview_cache.join("cache-probe"), "").unwrap();
+            scratch.replace(Some(preview_cache.to_owned()));
+            catalog_for(
+                manifest,
+                preview_cache,
+                Git::default(),
+                root,
+                Box::new(NoRegistry),
+                None,
+            )
+        },
+    );
+    assert!(result.is_err());
+    assert!(!scratch.into_inner().unwrap().exists());
+    assert!(!cache.exists());
+    assert!(!state.exists());
+}
+
+#[test]
+fn preview_reads_hook_parts_without_validating_lock_approvals() {
+    use crate::lock::{Approval, ApprovalKind};
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let mut package = package("hooked", SourceId::path("hooked").unwrap());
+    let hook = Entry {
+        path: "hooks/hooks.json".into(), kind: EntryKind::File,
+        bytes: br#"{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"echo fixture"}]}]}}"#.to_vec(),
+    };
+    package.checksum = checksum(Domain::Tree, std::slice::from_ref(&hook)).unwrap();
+    package.approvals.push(Approval {
+        kind: ApprovalKind::Hook,
+        id: "hooks/hooks.json:session_start:0:0".into(),
+        digest: package.checksum.clone(),
+        powers: package.checksum.clone(),
+    });
+    let tree = store
+        .add_tree(
+            &[hook],
+            &package.checksum,
+            NamePolicy::Host,
+            Limits::default(),
+        )
+        .unwrap();
+    fs::write(tree.join("changed"), "cached tree changed").unwrap();
+    assert!(desired::package(&package, &store, &desired::Mode::Full).is_err());
+    let preview = desired::package(&package, &store, &desired::Mode::Preview).unwrap();
+    assert_eq!(preview.parts.hooks.len(), 1);
+    assert!(preview.approvals.is_empty());
 }

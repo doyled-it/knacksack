@@ -10,7 +10,7 @@ or `--global` to use the global manifest, lock, and installation markers.
 | `ks sync` | Resolve the manifest when needed and reconcile the selected agents with `ks.lock`. |
 | `ks sync --locked` | Reconcile agents using the existing lock. Exit 4 if the manifest requires a new or changed lock. |
 | `ks sync --agent claude,codex` | Restrict this run to the listed agents. The lock retains each package's requested targets. |
-| `ks sync --dry-run` | Resolve in memory and show the steps grouped by agent and scope. Leave scope files and agent installations unchanged. |
+| `ks sync --dry-run` | Resolve in memory and show planned steps by agent and scope. |
 | `ks list` | Show the locked packages and each present agent's recorded status. Prints `No packages` when there is no lock. |
 | `ks tree` | Show the locked dependency tree from the manifest's direct dependencies. Repeated packages are marked `(*)`. |
 | `ks why <package>` | Show every dependency chain to a locked package. Use a full source to distinguish packages with the same name. |
@@ -33,10 +33,25 @@ connection. Removing cached trees leaves installed plugins available and
 preserves this fast path. A changed input file, changed path package, or
 unusable stamp causes a full check.
 
+Regular sync holds an exclusive command lock for the selected scope. If
+another command holds that lock, sync waits up to 10 seconds.
+
 An agent is present when its executable is on PATH, its config directory
-exists, or the selected scope has an ownership marker for it. When no
-supported agent is present, sync reports a note. If an explicitly selected
-agent is unavailable, the command fails. After a partially failed apply,
-rerun `ks sync` to reconcile the saved lock.
+exists, or the selected scope has an ownership marker for it. A slow sync
+reports absent agents unless `--quiet` is set. If an explicitly selected
+agent is unavailable, the command fails.
+
+## Fetches and apply failures
+
+Fetch failures abort sync before any manifest, lock, or installation change.
+When fetching missing trees from the lock, sync lists each failed package in
+one diagnostic. During adapter apply,
+packages can succeed independently. After a partially failed apply, rerun
+`ks sync` to reconcile the saved lock.
+
+A dry run may use the network. It clones into a private scratch directory
+and leaves the real package cache, manifest, lock, and agent installations
+unchanged. It takes no command lock and skips the approval check. A real
+sync can still require approval.
 
 See the [lock format](lock.md) and [dependency resolution](resolution.md).

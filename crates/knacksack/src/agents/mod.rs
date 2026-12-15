@@ -183,6 +183,11 @@ pub struct Detection {
 }
 
 impl Detection {
+    /// Describe the adapter when its CLI is unavailable for version detection.
+    pub fn unavailable(agent: Agent) -> Self {
+        Self::classify(agent, "")
+    }
+
     /// Interpret version output and compare it to the exact version used in the proof.
     pub fn classify(agent: Agent, raw: impl Into<String>) -> Self {
         let raw_version = raw.into();
@@ -214,9 +219,11 @@ impl Detection {
 
     /// Report versions outside the adapter's proof coverage.
     pub fn version_warning(&self, agent: Agent) -> Option<AdapterWarning> {
-        (self.support != VersionSupport::Tested).then(|| AdapterWarning::UntestedAgentVersion {
-            agent,
-            version: self.raw_version.clone(),
+        (self.support != VersionSupport::Tested && !self.raw_version.is_empty()).then(|| {
+            AdapterWarning::UntestedAgentVersion {
+                agent,
+                version: self.raw_version.clone(),
+            }
         })
     }
 }

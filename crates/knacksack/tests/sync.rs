@@ -57,6 +57,54 @@ fn sync_lock_and_offline_queries() {
         .assert()
         .success()
         .stderr(contains("Audited 1 package"));
+    let lock = fs::read(root.join("ks.lock")).unwrap();
+    fs::write(root.join("skill/SKILL.md"), "changed bytes").unwrap();
+    command(root).args(["sync", "--locked"]).assert().code(4);
+    assert_eq!(fs::read(root.join("ks.lock")).unwrap(), lock);
+}
+
+#[test]
+fn tree_and_why_describe_cycles_and_only_mark_single_node_chains_as_direct() {
+    use predicates::prelude::PredicateBooleanExt;
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::write(
+        root.join("ks.toml"),
+        "[dependencies]\ndirect={path='direct'}\n",
+    )
+    .unwrap();
+    let mut lock = "version = 1\n".to_owned();
+    for (name, deps) in [
+        ("direct", "dependencies = ['child path+child']\n"),
+        ("child", "dependencies = ['direct path+direct']\n"),
+        ("stray", ""),
+    ] {
+        lock.push_str(&format!(
+            "[[package]]\nname='{name}'\nsource='path+{name}'\nchecksum='sha256:{}'\n{deps}",
+            "a".repeat(64)
+        ));
+    }
+    fs::write(root.join("ks.lock"), lock).unwrap();
+    command(root)
+        .arg("tree")
+        .assert()
+        .success()
+        .stdout(contains("(*)"));
+    command(root)
+        .args(["why", "direct"])
+        .assert()
+        .success()
+        .stdout(contains("direct requirement in ks.toml"));
+    command(root)
+        .args(["why", "child"])
+        .assert()
+        .success()
+        .stdout(contains("direct -> child").and(contains("direct requirement").not()));
+    command(root)
+        .args(["why", "stray"])
+        .assert()
+        .code(1)
+        .stderr(contains("stray"));
 }
 
 #[cfg(unix)]
@@ -83,11 +131,13 @@ printf 'codex %s\n' "$*" >> "$HOME/calls"
 case "$*" in
   --version) printf 'codex-cli 0.170.0\n' ;;
   "plugin marketplace add "*)
+    if [ -f "$HOME/interrupt" ]; then exit 3; fi
     key=${4%/*}
     key=ks-${key##*/}
     printf '\n[marketplaces."%s"]\nsource = "%s"\nsource_type = "local"\n' "$key" "$4" >> "$HOME/.codex/config.toml"
     ;;
   "plugin add "*)
+    case "$3" in bad@*) if [ -f "$HOME/fail-bad" ]; then exit 3; fi ;; esac
     printf '\n[plugins."%s"]\nenabled = true\n' "$3" >> "$HOME/.codex/config.toml"
     ;;
   "plugin list --json") printf '{"installed":[]}\n' ;;
@@ -120,7 +170,8 @@ fn real_adapters_use_fake_clis_on_install_and_stay_offline_after_cache_clean() {
         .args(["sync", "--agent", "claude", "--dry-run"])
         .assert()
         .success()
-        .stdout(contains("claude (project)"));
+        .stdout(contains("claude (project)"))
+        .stderr(contains("approvals were not checked"));
     assert!(!root.join("ks.lock").exists());
     assert!(!root.join("state").exists());
     assert!(!root.join("cache").exists());
@@ -149,21 +200,170 @@ fn real_adapters_use_fake_clis_on_install_and_stay_offline_after_cache_clean() {
     assert!(calls.contains("claude --version"));
     assert!(calls.contains("codex plugin add demo@ks-"));
 
+    let scope = knacksack::agents::ScopeId::project(root).unwrap();
+    let marker = knacksack::agents::state::owner_path(
+        &root.join("state"),
+        knacksack::agents::Agent::Claude,
+        &scope,
+    );
+    let mut owner: knacksack::agents::marker::Owner =
+        serde_json::from_slice(&fs::read(&marker).unwrap()).unwrap();
+    owner.pending = Some(knacksack::agents::marker::Pending {
+        claude_settings: Vec::new(),
+        generation: owner.generation + 1,
+        external: owner.external.clone(),
+    });
+    owner.write(&marker).unwrap();
+    command(root).args(["sync"]).assert().success();
+    let recovered_calls = fs::read_to_string(root.join("home/calls")).unwrap();
+    assert!(
+        recovered_calls
+            .strip_prefix(&calls)
+            .unwrap()
+            .contains("claude --version")
+    );
+
     fs::remove_dir_all(root.join("cache")).unwrap();
     command(root)
         .args(["sync"])
         .assert()
         .success()
         .stderr(contains("Audited 1 package"));
-    assert_eq!(fs::read_to_string(root.join("home/calls")).unwrap(), calls);
+    assert_eq!(
+        fs::read_to_string(root.join("home/calls")).unwrap(),
+        recovered_calls
+    );
     assert!(!root.join("cache").exists());
 
     fs::remove_file(root.join("bin/claude")).unwrap();
-    fs::write(root.join("ks.toml"), "[dependencies]\n").unwrap();
+    fs::write(
+        root.join("ks.toml"),
+        "[dependencies]\nnew = { path = 'skill' }\n",
+    )
+    .unwrap();
     command(root)
         .args(["sync", "--agent", "claude"])
         .assert()
         .success()
-        .stderr(contains("Removed 1 package"));
+        .stderr(contains("Installed 1, removed 1"));
+    assert_eq!(
+        fs::read_to_string(root.join("home/calls")).unwrap(),
+        recovered_calls
+    );
+    command(root)
+        .args(["list", "--json"])
+        .assert()
+        .success()
+        .stdout(contains("\"name\":\"new\""));
+}
+
+#[cfg(unix)]
+#[test]
+fn partial_apply_failure_preserves_other_packages_and_pending_apply_retries() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    scripted_agents(root);
+    for name in ["good", "bad"] {
+        fs::create_dir(root.join(name)).unwrap();
+        fs::write(root.join(name).join("SKILL.md"), "A bare skill.\n").unwrap();
+    }
+    fs::write(
+        root.join("ks.toml"),
+        "[dependencies]\ngood = {path='good'}\nbad = {path='bad'}\n",
+    )
+    .unwrap();
+    fs::write(root.join("home/interrupt"), "").unwrap();
+    command(root)
+        .args(["sync", "--agent", "codex"])
+        .assert()
+        .code(1);
+    let scope = knacksack::agents::ScopeId::project(root).unwrap();
+    let marker = knacksack::agents::state::owner_path(
+        &root.join("state"),
+        knacksack::agents::Agent::Codex,
+        &scope,
+    );
+    let owner: serde_json::Value = serde_json::from_slice(&fs::read(&marker).unwrap()).unwrap();
+    assert!(owner["pending"].is_object());
+    fs::remove_file(root.join("home/interrupt")).unwrap();
+    fs::write(root.join("home/fail-bad"), "").unwrap();
+    command(root)
+        .args(["sync", "--agent", "codex"])
+        .assert()
+        .code(1)
+        .stderr(contains("could not sync \"bad\""));
+    let list = command(root).args(["list", "--json"]).assert().success();
+    let json: serde_json::Value = serde_json::from_slice(&list.get_output().stdout).unwrap();
+    assert_eq!(json["packages"][0]["agents"]["codex"], "failed");
+    assert_eq!(json["packages"][1]["agents"]["codex"], "installed");
+    fs::remove_file(root.join("home/fail-bad")).unwrap();
+    command(root)
+        .args(["sync", "--agent", "codex"])
+        .assert()
+        .success();
+}
+
+#[cfg(unix)]
+#[test]
+fn newly_present_agents_are_detected_and_installs_are_counted_by_package() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    fs::create_dir(root.join("skill")).unwrap();
+    fs::write(root.join("skill/SKILL.md"), "Skill.\n").unwrap();
+    fs::write(
+        root.join("ks.toml"),
+        "[dependencies]\ndemo={path='skill'}\n",
+    )
+    .unwrap();
+    command(root).args(["sync"]).assert().success();
+    scripted_agents(root);
+    command(root)
+        .args(["sync"])
+        .assert()
+        .success()
+        .stderr(contains("Installed 1 package"));
+    let calls = fs::read_to_string(root.join("home/calls")).unwrap();
+    assert!(calls.contains("claude --version"));
+    assert!(calls.contains("codex --version"));
+}
+
+#[cfg(unix)]
+#[test]
+fn absent_agent_is_reported_only_on_a_nonquiet_slow_path() {
+    use predicates::prelude::PredicateBooleanExt;
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    scripted_agents(root);
+    fs::remove_file(root.join("bin/codex")).unwrap();
+    fs::remove_dir(root.join("home/.codex")).unwrap();
+    fs::create_dir(root.join("skill")).unwrap();
+    fs::write(root.join("skill/SKILL.md"), "Skill.\n").unwrap();
+    let manifest = root.join("ks.toml");
+    let text = "[dependencies]\ndemo={path='skill'}\n";
+    fs::write(&manifest, text).unwrap();
+    command(root)
+        .arg("sync")
+        .assert()
+        .success()
+        .stderr(contains("agents not found: codex"));
+    let calls = fs::read_to_string(root.join("home/calls")).unwrap();
+    command(root)
+        .arg("sync")
+        .assert()
+        .success()
+        .stderr(contains("agents not found").not());
     assert_eq!(fs::read_to_string(root.join("home/calls")).unwrap(), calls);
+    fs::write(manifest, format!("{text}# comment\n")).unwrap();
+    command(root)
+        .args(["sync", "--quiet"])
+        .assert()
+        .success()
+        .stderr(contains("agents not found").not());
+    assert!(
+        fs::read_to_string(root.join("home/calls"))
+            .unwrap()
+            .strip_prefix(&calls)
+            .unwrap()
+            .contains("claude --version")
+    );
 }

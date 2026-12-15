@@ -30,6 +30,8 @@ pub enum SelectionError<'a> {
     Ambiguous(Vec<&'a str>),
     /// No match, with package names in order of similarity.
     Missing(Vec<&'a str>),
+    /// The package exists in the lock but has no chain from a direct dependency.
+    Unreachable(&'a str),
 }
 
 type Key<'a> = (&'a str, &'a str);
@@ -115,6 +117,9 @@ impl<'a> Graph<'a> {
         let mut path = Vec::new();
         for root in &self.roots {
             self.visit(root, key(package), &mut path, &mut chains);
+        }
+        if chains.is_empty() {
+            return Err(SelectionError::Unreachable(&package.name));
         }
         Ok(chains)
     }

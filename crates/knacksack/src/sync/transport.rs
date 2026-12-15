@@ -2,7 +2,7 @@
 
 use crate::{
     ExitCode,
-    fetch::{FetchRequest, Target},
+    fetch::{FetchError, FetchRequest, Target},
     git::FetchUrl,
     lock::LockedPackage,
     manifest::{Dependency, Manifest},
@@ -63,15 +63,30 @@ pub fn request(
     })
 }
 
-/// Give a package-specific recovery command for lock-only fetch failures.
-pub fn failure(package: &LockedPackage, cause: impl Into<String>) -> Diagnostic {
+fn failure(package: &LockedPackage, cause: impl Into<String>) -> Diagnostic {
     Diagnostic::new(
         format!("cannot materialise {:?}", package.name),
         ExitCode::Failure,
     )
     .cause(cause)
-    .help(format!(
-        "declare `{}` directly in `ks.toml` with `git = \"<url>\"`, then run `ks sync`",
-        package.name
-    ))
+    .help("review the source in `ks.toml` and run `ks lock`")
+}
+
+/// Preserve the underlying fetch diagnostic and offer a transport override for implicit Git sources.
+pub(super) fn fetch_diagnostic(
+    package: &LockedPackage,
+    manifest: &Manifest,
+    error: FetchError,
+) -> Diagnostic {
+    let implicit_git = matches!(error, FetchError::Git(_))
+        && !matches!(manifest.dependencies.get(&package.name),
+            Some(Dependency::Table(spec)) if spec.git.is_some() || spec.marketplace.is_some());
+    let mut diagnostic = Diagnostic::from(error);
+    if implicit_git {
+        diagnostic.help.push(format!(
+            "declare `{}` directly in `ks.toml` with `git = \"<url>\"`, then run `ks sync`",
+            package.name
+        ));
+    }
+    diagnostic
 }

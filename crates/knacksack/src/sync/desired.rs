@@ -15,8 +15,10 @@ use super::session::Kinds;
 
 /// Select inputs for fingerprint comparison or for materialisation.
 pub enum Mode<'a> {
-    /// Use the layouts previously verified and recorded in the stamp.
+    /// Use the layouts recorded in the stamp, with empty parts and approvals.
     Light(&'a Kinds),
+    /// Read the package layout and parts for planning without checking approvals.
+    Preview,
     /// Read the tree and verify approvals for surviving executable parts.
     Full,
 }
@@ -84,7 +86,7 @@ pub fn package(
                 })?;
             (kind, Default::default(), Vec::new())
         }
-        Mode::Full => {
+        Mode::Preview | Mode::Full => {
             let kind = if !MANIFESTS.iter().any(|p| tree.join(p).is_file())
                 && tree.join("SKILL.md").is_file()
             {
@@ -106,7 +108,11 @@ pub fn package(
             .map_err(|error| AdapterError::Conflict {
                 message: error.to_string(),
             })?;
-            let approvals = verified_approvals(locked, &parts, &tree)?;
+            let approvals = if matches!(mode, Mode::Full) {
+                verified_approvals(locked, &parts, &tree)?
+            } else {
+                Vec::new()
+            };
             (kind, parts, approvals)
         }
     };

@@ -47,10 +47,8 @@ pub(super) fn run(globals: &Globals) -> ExitCode {
 }
 
 fn rows(globals: &Globals) -> Result<Vec<Value>, Diagnostic> {
-    let paths = match scope::scope_paths(globals) {
-        Ok(paths) => paths,
-        Err(error) if error.headline == "no ks.toml found" => return Ok(Vec::new()),
-        Err(error) => return Err(error),
+    let Some(paths) = scope::find_paths(globals, "list")? else {
+        return Ok(Vec::new());
     };
     let Some(Lock { mut packages, .. }) = scope::read_lock(&paths.lock)? else {
         return Ok(Vec::new());

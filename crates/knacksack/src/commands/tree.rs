@@ -9,7 +9,7 @@ use crate::{
 };
 
 pub(super) fn run(globals: &Globals) -> ExitCode {
-    let (manifest, lock) = match super::scope::read_graph(globals) {
+    let (manifest, lock) = match super::scope::read_graph(globals, "tree") {
         Ok(input) => input,
         Err(error) => return sync::failure(globals, &error, Default::default()),
     };

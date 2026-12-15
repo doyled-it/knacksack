@@ -11,11 +11,13 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::{
+    ExitCode,
     agents::{
         AdapterError, PackageKind, ScopeId,
         state::{self, ScopeLock},
     },
     lock::Lock,
+    output::diagnostic::Diagnostic,
     resolve::lockgen::paths_match,
     scope::ScopePaths,
 };
@@ -44,8 +46,20 @@ impl Session {
     }
 
     /// Wait up to ten seconds for exclusive access to this scope.
-    pub fn acquire(&self) -> Result<ScopeLock, AdapterError> {
-        ScopeLock::acquire(&self.commands, Duration::from_secs(10))
+    pub fn acquire(&self) -> Result<ScopeLock, Diagnostic> {
+        self.acquire_with_timeout(Duration::from_secs(10))
+    }
+
+    pub(super) fn acquire_with_timeout(&self, timeout: Duration) -> Result<ScopeLock, Diagnostic> {
+        ScopeLock::wait(&self.commands, timeout)?.ok_or_else(|| {
+            Diagnostic::new("another ks command is using this scope", ExitCode::Failure)
+                .cause(
+                    self.scope
+                        .root()
+                        .map_or_else(|| "global".into(), |path| path.display().to_string()),
+                )
+                .help("wait for it to finish, or run `ks sync` again")
+        })
     }
 
     /// Locate the stamp for this session.

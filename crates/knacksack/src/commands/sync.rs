@@ -24,10 +24,21 @@ pub(super) const ADAPTERS: [&dyn Adapter; 2] = [&ClaudeAdapter, &CodexAdapter];
 pub(super) fn run(globals: &Globals, agents: &[Agent], dry_run: bool) -> ExitCode {
     let start = Instant::now();
     let result = execute(globals, agents, dry_run);
-    let report = match result {
+    let mut report = match result {
         Ok(report) => report,
         Err(error) => return output::sync::failure(globals, &error, Map::new()),
     };
+    if !globals.quiet && !report.absent_agents.is_empty() {
+        if report.absent_agents.len() == ADAPTERS.len() {
+            report.notes.push("no supported agent found".into());
+        } else {
+            report.notes.push(format!(
+                "agents not found: {}",
+                report.absent_agents.join(", ")
+            ));
+        }
+    }
+    let installed = report.installed.len();
     let fields = json!({
         "packages": output::sync::packages(&report.lock),
         "outcomes": report.agents.iter().map(|result| json!({
@@ -37,7 +48,7 @@ pub(super) fn run(globals: &Globals, agents: &[Agent], dry_run: bool) -> ExitCod
                 "error": outcome.result.as_ref().err(),
             })).collect::<Vec<_>>(),
         })).collect::<Vec<_>>(),
-        "installed": report.installed,
+        "installed": installed,
         "removed": report.removed,
         "warnings": report.warnings.iter().map(output::sync::diagnostic).collect::<Vec<_>>(),
         "notes": report.notes,
@@ -84,7 +95,7 @@ pub(super) fn run(globals: &Globals, agents: &[Agent], dry_run: bool) -> ExitCod
         }
         return output::sync::data(globals, fields);
     }
-    let status = match (report.installed, report.removed) {
+    let status = match (installed, report.removed) {
         (0, 0) => Status::new("Audited").count(report.lock.packages.len(), "package"),
         (0, removed) => Status::new("Removed").count(removed, "package"),
         (installed, 0) => Status::new("Installed").count(installed, "package"),
@@ -102,7 +113,7 @@ fn execute(
     agents: &[Agent],
     dry_run: bool,
 ) -> Result<crate::sync::engine::Report, Diagnostic> {
-    let paths = scope::scope_paths(globals)?;
+    let paths = scope::require_paths(globals, "sync")?;
     let id = scope::scope_id(globals, &paths)?;
     let env = AgentEnv::from_process_with_real_runner()?;
     let session = Session::new(paths, id, &env.state_dir);
@@ -126,7 +137,7 @@ fn execute(
         },
         || {
             Ok((
-                scope::manifest_bytes(&session.paths.manifest)?,
+                scope::manifest_bytes(&session.paths.manifest, "sync")?,
                 scope::lock_bytes(&session.paths.lock)?,
             ))
         },
@@ -136,7 +147,11 @@ fn execute(
                 cache,
                 fetch.git.clone(),
                 session.manifest_dir(),
-                Box::<ProcessRegistry>::default(),
+                Box::new(if dry_run {
+                    ProcessRegistry::preview(cache)
+                } else {
+                    ProcessRegistry::default()
+                }),
                 existing,
             )
         },
@@ -145,7 +160,8 @@ fn execute(
         global: !globals.global,
         ..*globals
     };
-    if let Ok(path) = scope::scope_paths(&other_scope)
+    if !report.audited
+        && let Ok(Some(path)) = scope::find_paths(&other_scope, "sync")
         && let Ok(Some(other)) = scope::read_lock(&path.lock)
     {
         let mut names: Vec<_> = report

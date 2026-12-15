@@ -1,6 +1,6 @@
 //! Coordinate scope inputs, locked trees, and agent adapters.
 
-use std::{fs, path::Path};
+use std::{collections::BTreeSet, fs, path::Path};
 
 use crate::{
     ExitCode,
@@ -58,14 +58,18 @@ pub struct Report {
     pub lock: Lock,
     /// Agent results in adapter order.
     pub agents: Vec<AgentResult>,
+    /// All selected agent installations were current on the stamped fast path.
+    pub audited: bool,
     /// Diagnostics for individual failed operations.
     pub failed: Vec<Diagnostic>,
     /// Deduplicated warnings from resolution and the adapters.
     pub warnings: Vec<Diagnostic>,
     /// Informational notices.
     pub notes: Vec<String>,
+    /// Agents absent on the slow path, for display when status output is enabled.
+    pub absent_agents: Vec<&'static str>,
     /// New or changed packages counted from ownership markers.
-    pub installed: usize,
+    pub installed: BTreeSet<String>,
     /// Removed packages counted from ownership markers.
     pub removed: usize,
 }
@@ -97,15 +101,14 @@ impl Engine<'_> {
         let _guard = if request.dry_run {
             None
         } else {
-            Some(self.session.acquire().map_err(adapter_error)?)
+            Some(self.session.acquire()?)
         };
         let (original_manifest, lock_bytes) = load()?;
         let manifest_bytes = request.manifest_edit.unwrap_or(&original_manifest);
         let edited = manifest_bytes != original_manifest;
         let manifest = manifest::parse(manifest_bytes)?;
         let existing = lock_bytes.as_deref().map(Lock::parse).transpose()?;
-        let mut notes = Vec::new();
-        let agents = self.select(request.agents, &mut notes)?;
+        let (agents, absent) = self.select(request.agents)?;
         let store = Store::open(self.cache_dir)?;
         let stamped_kinds =
             existing
@@ -129,13 +132,19 @@ impl Engine<'_> {
                     .is_ok_and(|value| value == Current::Yes);
             }
             if current {
-                return Ok(Report::new(lock.clone(), notes));
+                let mut report = Report::new(lock.clone(), Vec::new());
+                report.audited = true;
+                return Ok(report);
             }
         }
 
+        let mut notes = Vec::new();
+        if request.dry_run {
+            notes.push("approvals were not checked in this dry run".into());
+        }
         let scratch = if request.dry_run {
             Some(
-                tempfile::tempdir()
+                tempfile::TempDir::with_prefix("ks-sync-")
                     .map_err(|error| adapter_error(AdapterError::io(self.cache_dir, error)))?,
             )
         } else {
@@ -204,6 +213,11 @@ impl Engine<'_> {
         }
         self.materialise(&missing, &manifest, catalog.as_ref(), cache, &work_store)?;
 
+        let mode = if request.dry_run {
+            desired::Mode::Preview
+        } else {
+            desired::Mode::Full
+        };
         let prepared = lock
             .packages
             .iter()
@@ -213,11 +227,12 @@ impl Engine<'_> {
                 } else {
                     &store
                 };
-                desired::package(package, input_store, &desired::Mode::Full)
+                desired::package(package, input_store, &mode)
             })
             .collect::<Result<Vec<_>, _>>()
             .map_err(adapter_error)?;
         let mut report = Report::new(lock, notes);
+        report.absent_agents = absent;
         report.warnings = warnings;
         let mut planned = Vec::new();
         for adapter in agents {
@@ -235,26 +250,15 @@ impl Engine<'_> {
             let has_executable = self.env.has_executable(agent.as_str());
             let cleanup_without_cli = !has_executable
                 && owned.as_ref().is_some_and(|owner| {
-                    owner
-                        .packages
-                        .iter()
-                        .any(|p| !wanted.packages.iter().any(|w| w.name == p.name))
-                        && wanted.packages.iter().all(|w| {
-                            owner.packages.iter().any(|p| {
-                                p.name == w.name
-                                    && p.store_checksum == w.checksum
-                                    && p.without == w.without
-                            })
-                        })
+                    wanted.packages.is_empty()
+                        || owner
+                            .packages
+                            .iter()
+                            .chain(owner.failures.iter().map(|f| &f.package))
+                            .any(|package| !wanted.packages.iter().any(|w| w.name == package.name))
                 });
             let detection = if cleanup_without_cli {
-                Detection::classify(
-                    agent,
-                    match agent {
-                        Agent::Claude => "2.1.347",
-                        Agent::Codex => "0.170.0",
-                    },
-                )
+                Detection::unavailable(agent)
             } else {
                 match adapter.detect(self.env) {
                     Ok(detection) => detection,
@@ -329,8 +333,7 @@ impl Engine<'_> {
     fn select(
         &self,
         requested: &[Agent],
-        notes: &mut Vec<String>,
-    ) -> Result<Vec<&dyn Adapter>, Diagnostic> {
+    ) -> Result<(Vec<&dyn Adapter>, Vec<&'static str>), Diagnostic> {
         let mut selected = Vec::new();
         let mut absent = Vec::new();
         for adapter in self.adapters {
@@ -354,12 +357,7 @@ impl Engine<'_> {
                 absent.push(agent.as_str());
             }
         }
-        if selected.is_empty() {
-            notes.push("no supported agent found".into());
-        } else if !absent.is_empty() {
-            notes.push(format!("agents not found: {}", absent.join(", ")));
-        }
-        Ok(selected)
+        Ok((selected, absent))
     }
 
     fn materialise(
@@ -372,17 +370,21 @@ impl Engine<'_> {
     ) -> Result<(), Diagnostic> {
         let mut packages = Vec::new();
         let mut requests = Vec::new();
+        let mut failures = Vec::new();
         for package in missing {
-            if package.source.as_str().starts_with("path+") {
+            let result = if package.source.as_str().starts_with("path+") {
                 lockgen::store_path_package(package, self.session.manifest_dir(), store)
-                    .map_err(|error| error.diagnostic(false))?;
+                    .map_err(|error| error.diagnostic(false))
             } else {
-                requests.push(transport::request(
-                    package,
-                    manifest,
-                    catalog.map(|catalog| &catalog.git),
-                )?);
-                packages.push(package);
+                transport::request(package, manifest, catalog.map(|catalog| &catalog.git)).map(
+                    |request| {
+                        requests.push(request);
+                        packages.push(package);
+                    },
+                )
+            };
+            if let Err(error) = result {
+                failures.push((package.name.as_str(), error));
             }
         }
         for (package, result) in
@@ -390,14 +392,31 @@ impl Engine<'_> {
                 .into_iter()
                 .zip(fetch_all(store, cache, requests, self.fetch, &|_| {}))
         {
-            result.map_err(|error| {
-                let diagnostic = Diagnostic::from(error);
-                let mut failure = transport::failure(package, diagnostic.headline);
-                failure.causes.extend(diagnostic.causes);
-                failure
-            })?;
+            if let Err(error) = result {
+                failures.push((
+                    &package.name,
+                    transport::fetch_diagnostic(package, manifest, error),
+                ));
+            }
         }
-        Ok(())
+        if failures.is_empty() {
+            return Ok(());
+        }
+        failures.sort_by_key(|(name, _)| *name);
+        let mut diagnostic = Diagnostic::new("could not fetch locked packages", ExitCode::Failure);
+        for (name, error) in failures {
+            let detail = std::iter::once(error.headline)
+                .chain(error.causes)
+                .collect::<Vec<_>>()
+                .join(". ");
+            diagnostic.causes.push(format!("{name}: {detail}"));
+            for help in error.help {
+                if !diagnostic.help.contains(&help) {
+                    diagnostic.help.push(help);
+                }
+            }
+        }
+        Err(diagnostic)
     }
 
     fn apply(
@@ -432,14 +451,16 @@ impl Engine<'_> {
         let packages = after
             .as_ref()
             .map_or(&[][..], |owner| owner.packages.as_slice());
-        report.installed += packages
-            .iter()
-            .filter(|p| {
-                !before
-                    .iter()
-                    .any(|old| old.name == p.name && old.fingerprint == p.fingerprint)
-            })
-            .count();
+        report.installed.extend(
+            packages
+                .iter()
+                .filter(|p| {
+                    !before
+                        .iter()
+                        .any(|old| old.name == p.name && old.fingerprint == p.fingerprint)
+                })
+                .map(|p| p.name.clone()),
+        );
         report.removed += before
             .iter()
             .filter(|p| !packages.iter().any(|next| next.name == p.name))
@@ -493,10 +514,12 @@ impl Report {
         Self {
             lock,
             agents: Vec::new(),
+            audited: false,
             failed: Vec::new(),
             warnings: Vec::new(),
             notes,
-            installed: 0,
+            absent_agents: Vec::new(),
+            installed: BTreeSet::new(),
             removed: 0,
         }
     }
@@ -526,6 +549,7 @@ fn adapter_error(error: AdapterError) -> Diagnostic {
     );
     let mut diagnostic = Diagnostic::from(error);
     if approval {
+        // The trust slice adds the flag and replaces this mapping with its prompt.
         diagnostic.help = vec!["run `ks sync` in a terminal, or pass `--trust`".into()];
     }
     diagnostic
