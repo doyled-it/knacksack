@@ -447,7 +447,7 @@ def executable_parts(entries):
         elif role == "hooks":
             excluded = {"hooks", "modules"}
         elif role == "settings":
-            excluded = {"hooks"} | {
+            excluded = {
                 key for key in COMMAND_SETTINGS if command_setting(value.get(key))
             }
         else:
@@ -516,6 +516,14 @@ def executable_parts(entries):
             add("monitor", name, path, monitor)
 
     manifests = [found for path in MANIFESTS if (found := load(path, "manifest"))]
+    if found := load("settings.json", "settings"):
+        path, value = found
+        if "hooks" in value:
+            raise ValueError(f"{path}: hooks in plugin settings.json are not supported")
+        for key in COMMAND_SETTINGS:
+            if command_setting(value.get(key)):
+                add("setting", key, path, value[key])
+
     for field, defaults in (
         ("hooks", ("hooks/hooks.json",)),
         ("mcpServers", MCP_FILES),
@@ -528,14 +536,18 @@ def executable_parts(entries):
             if isinstance(inline, str):
                 requested[relative_path(inline)] = True
             elif isinstance(inline, dict):
-                if field == "hooks" and field in inline:
-                    if len(inline) != 1:
+                if field == "hooks":
+                    events = inline.get("hooks", inline)
+                    if "modules" in inline or isinstance(events, dict) and "modules" in events:
+                        raise ValueError(
+                            f"{path}: modules in an inline hooks object are not supported; "
+                            "list them in hooks/hooks.json"
+                        )
+                    if "hooks" in inline and len(inline) != 1:
                         raise ValueError(
                             "inline hooks wrapper may only contain `hooks`"
                         )
-                    inline = inline[field]
-                if field == "hooks":
-                    add_hooks(path, inline)
+                    add_hooks(path, events)
                 else:
                     add_servers(path, inline, "mcp")
             else:
@@ -612,14 +624,6 @@ def executable_parts(entries):
                 add_monitors(loader, wrapped(layout, "monitors"))
             else:
                 add_monitors(path, value)
-
-    if found := load("settings.json", "settings"):
-        path, value = found
-        if "hooks" in value:
-            add_hooks(path, value["hooks"])
-        for key in COMMAND_SETTINGS:
-            if command_setting(value.get(key)):
-                add("setting", key, path, value[key])
 
     strings = {
         text

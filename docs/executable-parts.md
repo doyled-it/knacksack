@@ -18,15 +18,18 @@ See the [recorded approval prompts](https://github.com/doyled-it/knacksack/blob/
 | `.mcp.json`, `.codex-mcp.json`, and files named by `mcpServers` | Servers under `mcpServers`, or a bare map of servers |
 | `.lsp.json` and files named by `lspServers` | Servers under `lspServers`, or a bare map of servers |
 | `monitors/monitors.json` and files named by `experimental.monitors` or `monitors` | A bare monitor array or an array under `monitors` |
-| `settings.json` at the plugin root | Hooks under `hooks` and command objects under `statusLine` and `subagentStatusLine` |
+| `settings.json` at the plugin root | Command objects under `statusLine` and `subagentStatusLine` |
 | `.claude-plugin/plugin.json` and `.codex-plugin/plugin.json` | Inline definitions or file references for `hooks`, `mcpServers`, `lspServers`, `experimental.monitors`, and `monitors` |
 
 Manifest `lspServers` accepts a relative path, a server map, or an array
 mixing these forms. `experimental.monitors` and the legacy `monitors` key
 accept a relative path or an inline array. A monitor needs a string `name`
 and a string `command`. A command setting needs an object with a string
-`command`. A hooks file can list only modules. Each module entry must be a
-relative path to an existing file inside the package.
+`command`. A top-level `hooks` key in plugin settings is a loader error.
+A hooks file can list only modules. Each module entry must be a relative
+path to an existing file inside the package. An inline hooks object with
+`modules` is a loader error. List modules in `hooks/hooks.json` or a
+hooks file referenced by the manifest.
 
 Match loader paths using NFC normalization and Unicode simple case folding
 with the store's lowercase rule. Hook IDs use the tree's spelling. Loader
@@ -50,7 +53,8 @@ agree. Hook entries with the same ID must agree on the command and handler type.
 part hashes a JSON array of `[loader path, definition]` pairs sorted by UTF-8
 loader path, including parts with a single definition. The reported
 definition path is the first loader path. A part's reach is the sorted set
-of its definition paths and the shared code paths.
+of its definition paths, shared code paths, and loader paths with nonempty
+remainders.
 
 ## Shared code and extra loader fields
 
@@ -88,8 +92,8 @@ Files outside the package tree are outside the checksum.
 A hook loader contributes all top-level fields except `hooks` and `modules`.
 A wrapped MCP, LSP, or monitor loader contributes the fields outside its
 `mcpServers`, `lspServers`, or `monitors` key. A bare loader contributes no
-extra fields. A settings loader keeps all fields except `hooks` and settings
-that define command parts. A plugin manifest contributes every field except
+extra fields. A settings loader keeps all fields except those that define
+command parts. A plugin manifest contributes every field except
 `hooks`, `mcpServers`, `lspServers`, `monitors`, `name`, `version`, `description`,
 `author`, `homepage`, `repository`, `license`, `keywords`, `interface`,
 `skills`, `commands`, `agents`, and `dependencies`. Within `experimental`,
@@ -2145,15 +2149,38 @@ paths from the base. The Rust integration tests and the
 {
   "name": "Command settings",
   "entries": [
-    {"path":"settings.json","kind":"f","text":"{\"statusLine\":{\"type\":\"command\",\"command\":\"status\"},\"subagentStatusLine\":{\"type\":\"command\"},\"hooks\":{\"Stop\":[{\"hooks\":[{}]}]},\"agent\":\"demo\"}"}
+    {"path":"settings.json","kind":"f","text":"{\"statusLine\":{\"type\":\"command\",\"command\":\"status\"},\"subagentStatusLine\":{\"type\":\"command\"},\"agent\":\"demo\"}"}
   ],
   "expected": {
     "shared": [],
     "code": "sha256:b18aef64fec6afd4ae19e37665b12d36f66169d813701e03bc3712cf1a4c3964",
     "parts": {
-      "hook:settings.json:stop:0:0": {"path": "settings.json", "digest": "sha256:7b407d277151c3d2e422aa493aa57c98a495054d74e01e5df2c610074bbb3cfc"},
       "setting:statusLine": {"path": "settings.json", "digest": "sha256:0e201280c6f235db3e7b335236550f71dfa995eaf97889bc12d1cc387aca9af4"}
     }
   }
+}
+```
+
+### Hooks in plugin settings
+
+```executable-parts-vector
+{
+  "name": "Hooks in plugin settings",
+  "entries": [
+    {"path":"settings.json","kind":"f","text":"{\"hooks\":{\"Stop\":[{\"hooks\":[{}]}]}}"}
+  ],
+  "expect_error": "hooks in plugin settings.json are not supported"
+}
+```
+
+### Modules in inline hooks
+
+```executable-parts-vector
+{
+  "name": "Modules in inline hooks",
+  "entries": [
+    {"path":".claude-plugin/plugin.json","kind":"f","text":"{\"hooks\":{\"modules\":[\"a.js\"]}}"}
+  ],
+  "expect_error": "modules in an inline hooks object are not supported; list them in hooks/hooks.json"
 }
 ```

@@ -302,7 +302,7 @@ fn executable_parts_match_public_vectors() {
         }
         previous.insert(vector.name, entries);
     }
-    assert_eq!(previous.len(), 100);
+    assert_eq!(previous.len(), 102);
 }
 
 #[test]

@@ -122,7 +122,19 @@ pub(super) fn hooks(
         Loader::Hooks,
         load,
         |path, object, inline| {
-            let listed_modules = object.get("modules").filter(|_| !inline);
+            let listed_modules = object.get("modules");
+            if inline
+                && (listed_modules.is_some()
+                    || object
+                        .get("hooks")
+                        .and_then(|events| events.get("modules"))
+                        .is_some())
+            {
+                return Err(ExecutableError::loader(
+                    path,
+                    "modules in an inline hooks object are not supported; list them in hooks/hooks.json",
+                ));
+            }
             if let Some(value) = listed_modules {
                 let paths = as_array(path, "modules", value)?;
                 for entry in paths {
@@ -384,14 +396,13 @@ pub(super) fn settings(
     let Some((path, value)) = load(SETTINGS_FILE, Loader::Settings)? else {
         return Ok(Vec::new());
     };
-    let mut definitions = Vec::new();
-    if let Some(hooks) = value.get("hooks") {
-        definitions.extend(
-            hook_events(&path, as_object(&path, "hooks", hooks)?)?
-                .into_iter()
-                .map(Definition::hook),
-        );
+    if value.get("hooks").is_some() {
+        return Err(ExecutableError::loader(
+            &path,
+            "hooks in plugin settings.json are not supported",
+        ));
     }
+    let mut definitions = Vec::new();
     for key in COMMAND_SETTINGS {
         if let Some(setting) = value.get(key).filter(|value| command_setting(value)) {
             definitions.push(Definition::new(

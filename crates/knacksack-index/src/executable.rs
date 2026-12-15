@@ -145,12 +145,14 @@ pub struct ExecutableParts {
     /// Original, non-symlink loader files in path order.
     pub loaders: Vec<Entry>,
     pub code_digest: [u8; 32],
+    remainder_paths: Vec<String>,
 }
 
 impl ExecutableParts {
-    /// Package-relative paths to the part's definitions and shared code.
+    /// Package-relative paths that contribute to the part's digest.
     pub fn reach(&self, part: &ExecPart) -> Vec<String> {
         let mut paths = part.definition_paths.clone();
+        paths.extend(self.remainder_paths.iter().cloned());
         paths.extend(self.shared.iter().map(|entry| entry.path.clone()));
         paths.sort_unstable();
         paths.dedup();
@@ -302,7 +304,6 @@ impl<'a> LoaderView<'a> {
                 remainder.remove("monitors");
             }
             discover::Loader::Settings => {
-                remainder.remove("hooks");
                 for key in discover::COMMAND_SETTINGS {
                     if value.get(key).is_some_and(discover::command_setting) {
                         remainder.remove(key);
@@ -372,12 +373,12 @@ fn discover(loaders: &mut LoaderView<'_>) -> Result<Vec<PartDefinitions>, Execut
             manifests.push((path, object));
         }
     }
+    let settings = discover::settings(|path, role| loaders.load(path, role))?;
     let (hooks, modules) = discover::hooks(&manifests, |path, role| loaders.load(path, role))?;
     loaders.check_modules(&modules)?;
     let mcp = discover::mcp(&manifests, |path, role| loaders.load(path, role))?;
     let lsp = discover::lsp(&manifests, |path, role| loaders.load(path, role))?;
     let monitors = discover::monitors(&manifests, |path, role| loaders.load(path, role))?;
-    let settings = discover::settings(|path, role| loaders.load(path, role))?;
     let mcp = mcp.into_iter().map(|server| Definition {
         source: PartSource::Mcp,
         id: server.id,
@@ -473,10 +474,12 @@ pub fn executable_parts(
         .collect();
     loader_entries.sort_unstable_by(|a, b| a.path.cmp(&b.path));
     let mut remainders = Vec::new();
+    let mut remainder_paths = Vec::new();
     for (path, (_, remainder)) in loaders.loaded {
         if !remainder.is_empty() {
             frame(&mut remainders, path.as_bytes());
             frame(&mut remainders, &canonical_json(&Value::Object(remainder))?);
+            remainder_paths.push(path);
         }
     }
 
@@ -520,6 +523,7 @@ pub fn executable_parts(
         shared,
         loaders: loader_entries,
         code_digest,
+        remainder_paths,
     })
 }
 
@@ -820,6 +824,51 @@ mod tests {
     }
 
     #[test]
+    fn reach_includes_loaders_with_hashed_remainders() {
+        let entries = [
+            file(".mcp.json", r#"{"mcpServers":{},"extra":true}"#),
+            file(".lsp.json", "{}"),
+            file("hooks/hooks.json", r#"{"hooks":{"Stop":[{"hooks":[{}]}]}}"#),
+        ];
+        let result = executable_parts(&entries, &EntryFiles::new(&entries)).unwrap();
+        let hook = &result.parts[0];
+        assert_eq!(result.reach(hook), [".mcp.json", "hooks/hooks.json"]);
+
+        let mut after = entries;
+        after[0] = file(".mcp.json", r#"{"mcpServers":{},"extra":false}"#);
+        let changed = executable_parts(&after, &EntryFiles::new(&after)).unwrap();
+        assert_ne!(hook.digest, changed.parts[0].digest);
+    }
+
+    #[test]
+    fn rejects_hooks_in_root_plugin_settings() {
+        for json in [
+            r#"{"hooks":{"Stop":[{"hooks":[{}]}]}}"#,
+            r#"{"hooks":null}"#,
+        ] {
+            let entries = [file("settings.json", json)];
+            let error = executable_parts(&entries, &EntryFiles::new(&entries)).unwrap_err();
+            assert!(matches!(error, ExecutableError::Loader { path, cause }
+                if path == "settings.json" && cause == "hooks in plugin settings.json are not supported"));
+        }
+    }
+
+    #[test]
+    fn rejects_modules_in_inline_hooks_with_a_file_hint() {
+        for json in [
+            r#"{"hooks":{"modules":["a.js"]}}"#,
+            r#"{"hooks":{"hooks":{"modules":["a.js"]}}}"#,
+            r#"{"hooks":{"hooks":{},"modules":["a.js"]}}"#,
+        ] {
+            let entries = [file(".claude-plugin/plugin.json", json)];
+            let error = executable_parts(&entries, &EntryFiles::new(&entries)).unwrap_err();
+            assert!(matches!(error, ExecutableError::Loader { path, cause }
+                if path == ".claude-plugin/plugin.json"
+                && cause == "modules in an inline hooks object are not supported; list them in hooks/hooks.json"));
+        }
+    }
+
+    #[test]
     fn json_parts_have_their_own_remainders_and_reach() {
         let entries = [
             file(
@@ -839,7 +888,7 @@ mod tests {
             file("src/mod.js", "export {};"),
             file(
                 "settings.json",
-                r#"{"statusLine":{"command":"show"},"subagentStatusLine":{"type":"command"},"hooks":{"Stop":[{"hooks":[{}]}]}}"#,
+                r#"{"statusLine":{"command":"show"},"subagentStatusLine":{"type":"command"}}"#,
             ),
             file("README.md", "read"),
             file("NOTICE", "read"),
@@ -857,7 +906,15 @@ mod tests {
         assert_eq!(server.definition_paths, [".lsp.json", "lsp.json"]);
         assert_eq!(
             result.reach(server),
-            [".lsp.json", "NOTICE", "README.md", "lsp.json", "src/mod.js"]
+            [
+                ".claude-plugin/plugin.json",
+                ".lsp.json",
+                "NOTICE",
+                "README.md",
+                "lsp.json",
+                "settings.json",
+                "src/mod.js"
+            ]
         );
         assert_eq!(find(PartKind::Lsp, "local").source, PartSource::Lsp);
         assert_eq!(
@@ -873,11 +930,7 @@ mod tests {
             find(PartKind::Setting, "statusLine").source,
             PartSource::Setting
         );
-        assert_eq!(
-            find(PartKind::Hook, "settings.json:stop:0:0").source,
-            PartSource::PluginHook
-        );
-        assert_eq!(result.parts.len(), 7);
+        assert_eq!(result.parts.len(), 6);
         let mut after = entries.clone();
         after[7].bytes.push(b'!');
         assert!(!is_inert_update(&entries, &after).unwrap());
