@@ -324,6 +324,11 @@ impl GitCatalog {
         })
     }
 
+    pub(super) fn marketplace_contains(&self, marketplace: &str, name: &str) -> Discovered<bool> {
+        let listing = self.marketplace(marketplace, None)?;
+        probe_plugin(&listing, name).map(|plugin| plugin.is_some())
+    }
+
     fn plugin_source(&self, listing: &Listing, plugin: &MarketplacePlugin) -> SourceRef {
         self.register_name(&plugin.source, &plugin.name);
         SourceRef {
@@ -706,15 +711,19 @@ fn plugin_sources(listing: &Marketplace) -> Vec<(String, String)> {
 }
 
 fn find_plugin<'a>(listing: &'a Listing, name: &str) -> Discovered<&'a MarketplacePlugin> {
-    let missing = || listing.error(format!("marketplace has no plugin named {name:?}"));
+    probe_plugin(listing, name)?
+        .ok_or_else(|| listing.error(format!("marketplace has no plugin named {name:?}")))
+}
+
+fn probe_plugin<'a>(listing: &'a Listing, name: &str) -> Discovered<Option<&'a MarketplacePlugin>> {
     let resolved = match listing.marketplace.renames.get(name) {
         Some(Some(renamed)) => renamed,
-        Some(None) => return Err(missing()),
+        Some(None) => return Ok(None),
         None => name,
     };
     for entry in &listing.marketplace.plugins {
         match entry {
-            PluginEntry::Supported(plugin) if plugin.name == resolved => return Ok(plugin),
+            PluginEntry::Supported(plugin) if plugin.name == resolved => return Ok(Some(plugin)),
             PluginEntry::Unsupported { name, reason, .. } if name == resolved => {
                 return Err(listing.error(diagnostic_text(reason)));
             }
@@ -735,7 +744,7 @@ fn find_plugin<'a>(listing: &'a Listing, name: &str) -> Discovered<&'a Marketpla
             resolved.escape_debug()
         )));
     }
-    Err(missing())
+    Ok(None)
 }
 
 fn https_error(url: &MarketplaceUrl, message: impl Into<String>) -> CatalogError {

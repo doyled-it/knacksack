@@ -155,21 +155,10 @@ fn registry_reports_missing_and_delisted_sources() {
     assert!(missing.to_string().contains("team/alpha"));
 
     let file = fixture(true, true);
-    for locks in [&[][..], &["9.0.0"]] {
-        let delisted = catalog(Some(file.clone()), locks)
-            .candidates(&src)
-            .unwrap_err();
-        assert!(matches!(delisted, CatalogError::Source { .. }));
-        assert!(delisted.to_string().contains("delisted"));
+    for locks in [&[][..], &["9.0.0"], &["1.0.0"]] {
+        let candidates = catalog(Some(file.clone()), locks).candidates(&src).unwrap();
+        assert_eq!(candidates.tagged.len(), 1, "{locks:?}");
     }
-    assert_eq!(
-        catalog(Some(file), &["1.0.0"])
-            .candidates(&src)
-            .unwrap()
-            .tagged
-            .len(),
-        1
-    );
 }
 
 #[test]
@@ -234,21 +223,23 @@ fn registry_git_dependencies_can_target_a_different_host() {
 }
 
 #[test]
-fn delisted_registry_package_only_offers_locked_versions() {
+fn delisted_registry_package_still_offers_its_unyanked_versions() {
     let mut file = fixture(true, false);
     let old = Version::new(1, 0, 0);
     let mut newer = file.versions[&old].clone();
     newer.yank = None;
     file.versions.insert(Version::new(2, 0, 0), newer);
-    let candidates = catalog(Some(file), &["1.0.0"])
-        .candidates(&source())
-        .unwrap();
-    assert_eq!(
-        candidates
-            .tagged
-            .into_iter()
-            .map(|candidate| candidate.v)
-            .collect::<Vec<_>>(),
-        [V::Tagged(old)]
-    );
+    for locks in [&[][..], &["1.0.0"]] {
+        let candidates = catalog(Some(file.clone()), locks)
+            .candidates(&source())
+            .unwrap();
+        assert_eq!(
+            candidates
+                .tagged
+                .into_iter()
+                .map(|candidate| candidate.v)
+                .collect::<Vec<_>>(),
+            [V::Tagged(old.clone()), V::Tagged(Version::new(2, 0, 0))]
+        );
+    }
 }

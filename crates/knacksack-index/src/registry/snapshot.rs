@@ -72,6 +72,11 @@ impl Snapshot {
         self.files.contains_key(path)
     }
 
+    /// The paths listed in this snapshot, in sorted order.
+    pub fn paths(&self) -> impl Iterator<Item = &str> {
+        self.files.keys().map(String::as_str)
+    }
+
     pub fn canonical_bytes(&self) -> Result<(String, Checksum), RegistryError> {
         let text = serde_json::to_string(self)?;
         let digest = format!("sha256:{:x}", Sha256::digest(text.as_bytes()))

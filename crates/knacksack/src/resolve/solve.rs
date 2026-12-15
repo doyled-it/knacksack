@@ -15,7 +15,7 @@ use super::{
     provider,
     version::{CommitId, Set, V},
 };
-use crate::{git::FetchUrl, manifest::Agent, source::SourceId};
+use crate::{git::FetchUrl, manifest::Agent, registry::PackageKey, source::SourceId};
 
 #[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub enum Pkg {
@@ -141,6 +141,11 @@ pub enum Warning {
         version: Option<Version>,
         locked: CommitId,
         now: CommitId,
+    },
+    /// A root registry package that its owner or an operator delisted. It still
+    /// resolves by its full name.
+    Delisted {
+        key: PackageKey,
     },
     CandidateSkipped {
         source: SourceId,

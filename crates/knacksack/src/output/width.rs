@@ -15,7 +15,8 @@ pub fn wrap_width(width: usize) -> usize {
 /// Wrap plain text by display columns before painting. Whitespace collapses to single
 /// spaces between words, and empty or whitespace-only text produces no lines.
 pub fn wrap(text: &str, width: usize, first_indent: &str, rest_indent: &str) -> Vec<String> {
-    let mut words = text.split_whitespace();
+    let words = words(text);
+    let mut words = words.iter().map(String::as_str);
     let Some(first_word) = words.next() else {
         return Vec::new();
     };
@@ -40,6 +41,38 @@ pub fn wrap(text: &str, width: usize, first_indent: &str, rest_indent: &str) -> 
 
     lines.push(line);
     lines
+}
+
+/// Split into words, keeping a backticked span (a command or a path with spaces) as one
+/// word so it can be copied from a single line. A backtick that never closes is plain text.
+fn words(text: &str) -> Vec<String> {
+    let mut words: Vec<String> = Vec::new();
+    let mut open: Option<usize> = None;
+    for word in text.split_whitespace() {
+        let ticks = word.matches('`').count() % 2 == 1;
+        match open {
+            Some(start) => {
+                let span = &mut words[start];
+                span.push(' ');
+                span.push_str(word);
+                if ticks {
+                    open = None;
+                }
+            }
+            None => {
+                if ticks {
+                    open = Some(words.len());
+                }
+                words.push(word.to_owned());
+            }
+        }
+    }
+    if let Some(start) = open {
+        // Unclosed: put the words back apart.
+        let joined = words.split_off(start).remove(0);
+        words.extend(joined.split(' ').map(str::to_owned));
+    }
+    words
 }
 
 #[cfg(test)]
@@ -114,6 +147,38 @@ mod tests {
             wrap("abcdefghijklmnopqrstuvwxyz next", 20, "> ", "  "),
             ["> abcdefghijklmnopqrstuvwxyz", "  next"]
         );
+    }
+
+    #[test]
+    fn wrap_never_splits_a_backticked_command() {
+        assert_eq!(
+            wrap(
+                "run `ks info team/example` to list its versions",
+                30,
+                "> ",
+                "  "
+            ),
+            ["> run `ks info team/example`", "  to list its versions"]
+        );
+        // A span longer than the width sits alone on its line, unbroken.
+        assert_eq!(
+            wrap(
+                "run `ks info team/example` to list its versions",
+                20,
+                "> ",
+                "  "
+            ),
+            [
+                "> run",
+                "  `ks info team/example`",
+                "  to list its",
+                "  versions"
+            ]
+        );
+        // Whitespace inside a span collapses like everywhere else.
+        assert_eq!(wrap("a `b   c` d", 40, "", ""), ["a `b c` d"]);
+        // An unclosed backtick does not glue the rest of the text together.
+        assert_eq!(wrap("a `b c d", 6, "", ""), ["a `b c", "d"]);
     }
 
     #[test]

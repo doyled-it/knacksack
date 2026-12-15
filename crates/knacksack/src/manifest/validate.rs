@@ -18,6 +18,7 @@ use crate::{
     https_marketplace::{MarketplaceUrl, UrlError},
     names::validate_package_name,
     output::diagnostic::Diagnostic,
+    registry::PackageKey,
     source::{SourceError, SourceId, normalize_subdir, valid_git_tag},
 };
 
@@ -216,7 +217,7 @@ impl Manifest {
                 );
             }
             if let Dependency::Table(spec) = dependency {
-                validate_dependency(&table, spec, &mut error);
+                validate_dependency(&table, name, spec, &mut error);
             }
         }
         for (section, powers) in [("hooks", &self.hooks), ("mcp", &self.mcp)] {
@@ -504,13 +505,18 @@ fn validate_marketplace_remote(table: &str, remote: &MarketplaceRemote, error: &
     }
 }
 
-fn validate_dependency(table: &str, spec: &DependencySpec, error: &mut ManifestError) {
-    let sources = [&spec.git, &spec.marketplace, &spec.path];
+fn validate_dependency(table: &str, name: &str, spec: &DependencySpec, error: &mut ManifestError) {
+    let sources = [&spec.git, &spec.marketplace, &spec.path, &spec.registry];
     if sources.iter().filter(|source| source.is_some()).count() > 1 {
+        let cause = if spec.registry.is_some() {
+            "`registry` cannot be combined with `git`, `marketplace`, or `path`"
+        } else {
+            "only one of `git`, `marketplace`, and `path` can be set"
+        };
         error.push(
             table,
             "conflicting dependency sources",
-            "only one of `git`, `marketplace`, and `path` can be set",
+            cause,
             "keep the source you want to use and remove the others",
         );
     }
@@ -527,7 +533,35 @@ fn validate_dependency(table: &str, spec: &DependencySpec, error: &mut ManifestE
         );
     }
     let git = spec.git.is_some();
-    if pins != 0 && !git && spec.marketplace.is_none() {
+    if let Some(registry) = &spec.registry {
+        match registry.parse::<PackageKey>() {
+            Ok(key) if key.name != name => error.push(
+                table,
+                "registry package name does not match the dependency name",
+                format!(
+                    "`{name}` must have the name `{}` to use registry package `{key}`",
+                    key.name
+                ),
+                format!("rename the dependency to `{}`", key.name),
+            ),
+            Err(reason) => error.push(
+                table,
+                "invalid registry package key",
+                reason.to_string(),
+                "set `registry` to a package in `owner/name` form",
+            ),
+            Ok(_) => {}
+        }
+        if pins != 0 || spec.subdir.is_some() {
+            error.push(
+                table,
+                "registry dependency cannot use Git options",
+                "`registry` cannot be combined with `subdir`, `rev`, `branch`, or `tag`",
+                "remove the Git options and use `version` to select a release",
+            );
+        }
+    }
+    if pins != 0 && !git && spec.marketplace.is_none() && spec.registry.is_none() {
         error.push(
             table,
             "dependency pin requires a remote source",
@@ -535,7 +569,7 @@ fn validate_dependency(table: &str, spec: &DependencySpec, error: &mut ManifestE
             "remove the pin or use a `git` or `marketplace` source",
         );
     }
-    if spec.subdir.is_some() && !git {
+    if spec.subdir.is_some() && !git && spec.registry.is_none() {
         error.push(
             table,
             "dependency subdirectory requires a git source",
@@ -619,6 +653,9 @@ fn valid_without(entry: &str) -> bool {
 }
 
 fn validate_powers(table: &str, powers: &Powers, error: &mut ManifestError) {
+    use crate::powers::{MAX_POWER_ENTRIES, MAX_POWER_ENTRY_BYTES, MAX_POWER_TABLE_BYTES};
+
+    let mut total = 0;
     for (field, entries) in [
         ("fs.read", &powers.fs.read),
         ("fs.write", &powers.fs.write),
@@ -626,7 +663,19 @@ fn validate_powers(table: &str, powers: &Powers, error: &mut ManifestError) {
         ("env", &powers.env),
         ("exec", &powers.exec),
     ] {
+        if entries.len() > MAX_POWER_ENTRIES {
+            error.push(
+                table,
+                "too many powers entries",
+                format!(
+                    "`{field}` has {} entries and the limit is {MAX_POWER_ENTRIES}",
+                    entries.len()
+                ),
+                "group the access under a shorter path or host, or remove entries",
+            );
+        }
         for (index, entry) in entries.iter().enumerate() {
+            total += entry.len();
             if entry.trim().is_empty() {
                 error.push(
                     table,
@@ -634,12 +683,68 @@ fn validate_powers(table: &str, powers: &Powers, error: &mut ManifestError) {
                     format!("entry {} in `{field}` is blank", index + 1),
                     "use a non-empty string or remove the entry",
                 );
+            } else if entry.len() > MAX_POWER_ENTRY_BYTES {
+                error.push(
+                    table,
+                    "powers entry too long",
+                    format!(
+                        "entry {} in `{field}` is {} bytes and the limit is {MAX_POWER_ENTRY_BYTES}",
+                        index + 1,
+                        entry.len()
+                    ),
+                    "use a shorter entry",
+                );
             } else if field.starts_with("fs.") && !valid_powers_path(entry) {
                 error.push(table, "invalid filesystem powers path", format!("`{entry}` in `{field}` is not a rooted path or contains a parent component"),
                     "use `~`, or start the path with `~/`, `/`, `./`, `.\\`, or a drive letter and omit `..` components");
+            } else if let Some(reason) = powers_entry_problem(field, entry) {
+                error.push(
+                    table,
+                    "invalid powers entry",
+                    format!("entry {} in `{field}` {reason}", index + 1),
+                    "use plain characters as the entry rules in docs/registry-index.md describe",
+                );
             }
         }
     }
+    if total > MAX_POWER_TABLE_BYTES {
+        error.push(
+            table,
+            "powers table too large",
+            format!("the entries add up to {total} bytes and the limit is {MAX_POWER_TABLE_BYTES}"),
+            "remove entries or group access under shorter paths or hosts",
+        );
+    }
+}
+
+/// Why an entry could mislead a reader, if it could. Entries are shown to people in
+/// plain words, so they must not hide, reorder, or pose as the sentence around them.
+fn powers_entry_problem(field: &str, entry: &str) -> Option<&'static str> {
+    if entry.chars().any(crate::text::is_unsafe_entry) {
+        return Some("contains a control, invisible, or look-alike space character");
+    }
+    if entry.contains(['`', '"', '\'']) {
+        return Some("contains a quote or backtick");
+    }
+    match field {
+        "net" if !entry.is_ascii() => {
+            Some("must be ASCII, with internationalized hosts in punycode")
+        }
+        "net" | "exec" if entry.contains(char::is_whitespace) => Some("must not contain spaces"),
+        "net" if entry.contains([',', ';']) => Some("must not contain commas or semicolons"),
+        "env" if !valid_env_name(entry) => Some(
+            "must be an environment variable name: ASCII letters, digits, and `_`, not starting with a digit",
+        ),
+        _ => None,
+    }
+}
+
+fn valid_env_name(name: &str) -> bool {
+    let mut bytes = name.bytes();
+    bytes
+        .next()
+        .is_some_and(|first| first == b'_' || first.is_ascii_alphabetic())
+        && bytes.all(|byte| byte == b'_' || byte.is_ascii_alphanumeric())
 }
 
 fn valid_powers_path(path: &str) -> bool {
@@ -741,6 +846,7 @@ pub(super) fn check_unknown_keys(document: &Table) -> Result<(), ManifestError> 
                         "git",
                         "subdir",
                         "marketplace",
+                        "registry",
                         "path",
                         "rev",
                         "branch",

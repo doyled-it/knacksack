@@ -169,14 +169,27 @@ impl Fixture {
 
     fn manifest(&self, version: &str, hook: bool) {
         let extra = if hook { "\n[hooks.run]\n" } else { "" };
+        self.package_files(version, extra, &[]);
+    }
+
+    /// Publishes a package with a hooks file and no `[hooks.*]` table.
+    fn undeclared_hooks(&self, version: &str) {
+        let hooks = r#"{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"x"}]}]}}"#;
+        self.package_files(version, "", &[("hooks/hooks.json", hooks)]);
+    }
+
+    fn package_files(&self, version: &str, extra: &str, files: &[(&str, &str)]) {
         let text = format!("[package]\nname='demo'\nversion='{version}'\n{extra}");
         let mut archive = tar::Builder::new(GzEncoder::new(Vec::new(), Compression::default()));
-        let mut header = tar::Header::new_gnu();
-        header.set_size(text.len() as u64);
-        header.set_mode(0o644);
-        archive
-            .append_data(&mut header, "root/ks.toml", text.as_bytes())
-            .unwrap();
+        let manifest = [("ks.toml", text.as_str())];
+        for (path, body) in manifest.iter().chain(files) {
+            let mut header = tar::Header::new_gnu();
+            header.set_size(body.len() as u64);
+            header.set_mode(0o644);
+            archive
+                .append_data(&mut header, format!("root/{path}"), body.as_bytes())
+                .unwrap();
+        }
         *self.github.archive.borrow_mut() = archive.into_inner().unwrap().finish().unwrap();
     }
 
@@ -376,7 +389,20 @@ fn holds_release_at_cron_time_and_operator_can_reject_a_hold() {
 
         f.manifest("1.0.1", false);
         let held = status(f.publish("v1.0.1", None).await, 202);
-        let reject = json!({"id":held["id"]});
+        assert_eq!(
+            status(
+                f.operator(
+                    "reject-hold",
+                    "unsafe-reason",
+                    json!({"id":held["id"], "reason":"unsafe\u{202e}reason"}),
+                    &[0]
+                )
+                .await,
+                422
+            )["error"]["kind"],
+            "invalid_text"
+        );
+        let reject = json!({"id":held["id"], "reason":"retired before release"});
         status(
             f.operator("reject-hold", "reject", reject.clone(), &[0])
                 .await,
@@ -389,6 +415,35 @@ fn holds_release_at_cron_time_and_operator_can_reject_a_hold() {
         f.clock.set(time.checked_add_seconds(24 * 3600).unwrap());
         assert!(f.service.release_due_holds().await.unwrap().is_empty());
         assert_eq!(f.package().await.versions.len(), 1);
+    });
+}
+
+#[test]
+fn undeclared_hook_files_are_held_and_released_like_declared_ones() {
+    block_on(async {
+        let f = Fixture::new(ServiceConfig::default()).await;
+        f.undeclared_hooks("1.0.0");
+        let held = status(f.publish("v1.0.0", None).await, 202);
+        assert!(f.service.writer().store().get(PATH).await.is_none());
+        let time: Timestamp = held["release_at"].as_str().unwrap().parse().unwrap();
+        f.clock.set(time);
+        assert!(f.service.release_due_holds().await.unwrap()[0].1.is_ok());
+        let package = f.package().await;
+        let record = &package.versions.values().next().unwrap().record;
+        assert_eq!(record.published_at, time);
+        assert!(
+            record
+                .checks
+                .flagged
+                .contains(&"undeclared hooks: hooks/hooks.json".to_owned())
+        );
+
+        // The same undeclared set on the next version publishes at once.
+        f.undeclared_hooks("1.0.1");
+        status(f.publish("v1.0.1", None).await, 201);
+        // A version that ships none of it is a change and is held.
+        f.manifest("1.0.2", false);
+        status(f.publish("v1.0.2", None).await, 202);
     });
 }
 

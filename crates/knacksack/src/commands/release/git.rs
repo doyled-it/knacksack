@@ -7,7 +7,7 @@ use crate::{output::diagnostic::Diagnostic, source::public_url};
 
 use super::failure;
 
-pub(super) struct Git<'a>(pub &'a Path);
+pub(crate) struct Git<'a>(pub &'a Path);
 
 impl Git<'_> {
     pub fn capture(&self, args: &[&str], help: &str) -> Result<String, Diagnostic> {

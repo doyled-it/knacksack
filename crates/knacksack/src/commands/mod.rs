@@ -13,7 +13,9 @@ mod check;
 mod lock;
 mod marketplace;
 mod new;
-mod release;
+mod registry_read;
+mod registry_write;
+pub(crate) mod release;
 mod self_update;
 mod version;
 
@@ -29,8 +31,8 @@ pub(crate) fn dispatch(command: Command, globals: &Globals) -> ExitCode {
         Command::Tree => "tree",
         Command::Why { .. } => "why",
         Command::List => "list",
-        Command::Search { .. } => "search",
-        Command::Info { .. } => "info",
+        Command::Search { query } => return registry_read::run_search(globals, &query),
+        Command::Info { pkg } => return registry_read::run_info(globals, &pkg),
         Command::Doctor => "doctor",
         Command::Adopt => "adopt",
         Command::New {
@@ -58,7 +60,31 @@ pub(crate) fn dispatch(command: Command, globals: &Globals) -> ExitCode {
             return version::run(globals, change, plugin.as_deref(), dry_run);
         }
         Command::Release(options) => return release::run(globals, options),
-        Command::Publish => "publish",
+        Command::Publish { tag, dry_run } => {
+            return registry_write::publish(globals, tag.as_deref(), dry_run);
+        }
+        Command::Yank {
+            pkg,
+            version,
+            reason,
+        } => {
+            return registry_write::owner_action(
+                globals,
+                &pkg,
+                &version,
+                reason.as_deref(),
+                crate::registry_client::publish::Action::Yank,
+            );
+        }
+        Command::Unyank { pkg, version } => {
+            return registry_write::owner_action(
+                globals,
+                &pkg,
+                &version,
+                None,
+                crate::registry_client::publish::Action::Unyank,
+            );
+        }
         Command::Marketplace(MarketplaceCommand::Build { check }) => {
             return marketplace::run(globals, check);
         }
@@ -105,13 +131,28 @@ fn report_with_fields(
     status: Option<&Status>,
     fields: Map<String, Value>,
 ) -> ExitCode {
+    report_diagnostics(globals, diagnostic, diagnostic, status, fields)
+}
+
+fn report_sanitized(globals: &Globals, diagnostic: &Diagnostic) -> ExitCode {
+    let human = crate::output::sanitize::diagnostic(diagnostic);
+    report_diagnostics(globals, diagnostic, &human, None, Map::new())
+}
+
+fn report_diagnostics(
+    globals: &Globals,
+    diagnostic: &Diagnostic,
+    human: &Diagnostic,
+    status: Option<&Status>,
+    fields: Map<String, Value>,
+) -> ExitCode {
     let (theme, colour) = Theme::stderr_with_stream_colour(globals);
     {
         let mut stderr = AutoStream::new(io::stderr().lock(), colour);
         if let Some(status) = status.filter(|_| !globals.quiet && !globals.json) {
             let _ = status.render(&mut stderr, &theme);
         }
-        let _ = diagnostic.render(&mut stderr, &theme);
+        let _ = human.render(&mut stderr, &theme);
     }
     if globals.json {
         let mut document = error_document(diagnostic);

@@ -183,6 +183,8 @@ pub struct DependencySpec {
     pub git: Option<String>,
     pub subdir: Option<String>,
     pub marketplace: Option<String>,
+    /// A registry package in `owner/name` form, with the same name as the dependency.
+    pub registry: Option<String>,
     pub path: Option<String>,
     pub rev: Option<String>,
     pub branch: Option<String>,
@@ -200,6 +202,19 @@ pub struct Powers {
     pub net: Vec<String>,
     pub env: Vec<String>,
     pub exec: Vec<String>,
+}
+
+impl Powers {
+    /// The canonical table the registry index records: sorted, without duplicates.
+    pub fn table(&self) -> knacksack_index::powers::PowerTable {
+        knacksack_index::powers::PowerTable::canonical(
+            &self.fs.read,
+            &self.fs.write,
+            &self.net,
+            &self.env,
+            &self.exec,
+        )
+    }
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq)]
