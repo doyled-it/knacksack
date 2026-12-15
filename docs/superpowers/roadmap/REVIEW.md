@@ -88,16 +88,17 @@ Each was made by root (or an epic lead, confirmed by root) without Michael. Newe
 - 2026-12-14: approved the #21 registry index format (U gate).
 - 2026-12-14: approved the #22 publish service design (U gate). Deploying it still waits for his go below.
 
-- 2026-12-14: passed the #25 docs site design. mdBook built in CI as an artifact only; a Formats section publishes lock.md, checksum.md, registry-index.md and executable-parts.md; the Install page describes the planned channels and says they are not live yet; the site will live at knacksack.doyled-it.com.
+- 2026-12-14: passed the #25 docs site design. mdBook built in CI as an artifact only; a Formats section publishes lock.md, checksum.md, registry-index.md and executable-parts.md; the Install page describes the planned channels and says they are not live yet; the site will live at knacksack.doyled-it.com, served by Cloudflare Workers static assets (decided 2026-12-15, PR 75).
 - 2026-12-14: passed the #17 powers design. Each hook and MCP server gets its own approval digest (its definition plus a digest of all the package's code), so updates that change only docs, skill markdown, images or the version stop asking, while any code or data change re-asks every part of that package. A powers table naming a missing hook or server rejects the publish; Windows exec entries allow spaces only in rooted paths; skipping part of a package at the prompt works for direct dependencies; `ks check --against <ref>` lists approvals a lock change adds; shell lines in command markdown and allowed-tools frontmatter are named gaps; index v1 keeps its shape with a new meaning for the executables digest.
 - 2026-12-14: passed the #16 adopt and doctor design. Doctor checks the registry for yanks by default (`--offline` skips); adopt removes a native copy after a best-effort edit check, with a reinstall journal as the safety net; removing a project-scope native plugin needs `--remove-project-scope` or a confirmation naming .claude/settings.json; three stacked PRs.
+- 2026-12-15: roadmap Version 4. ks will also ask before hooks in skill, agent and command frontmatter, LSP servers and monitors (#77, trust epic, required for v1), as extra lines in the one existing prompt. Evidence: of 47 plugin versions in the local Claude plugin cache, 3 would newly ask (all LSP-only plugins).
 
 ## Waiting for Michael's go (outward steps)
 
 - #24 distribution: everything in RELEASING.md. First create the github-release, crates-io and homebrew environments with required reviewers, then the tap repo `doyled-it/homebrew-knacksack`, the tap token and crates.io token, then the first tag. Nothing outward has been done.
 - #22 registry service: the operator checklist in docs/registry-service.md (once merged): hosting account and the $5 a month plan, the offline root key and online key custody and rotation, operator keys, the domain, an abuse contact and the takedown procedure.
 - #24 and the crate split: the first real release publishes knacksack-index before knacksack, and the crates.io token must be allowed to create that crate name.
-- #25 docs site: deploying to knacksack.doyled-it.com (a CNAME record from knacksack to doyled-it.github.io, and the Pages deploy job).
+- #25 docs site: going live on Cloudflare Workers static assets (Michael's choice, the way big-eiffel and ogham do it). One-time dashboard steps are in RELEASING.md under "Host the docs site": import the repository as a Workers build (build `python3 -I scripts/docs_site.py build`, deploy `npx wrangler deploy`, production branch main), then attach knacksack.doyled-it.com. Each merge to main redeploys after that.
 - #23: pin the real registry root keys in the client before 0.1.0 if the registry ships with it.
 
 ## Nits accepted without a fix
