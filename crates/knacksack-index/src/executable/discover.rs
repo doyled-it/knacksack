@@ -81,6 +81,12 @@ pub(super) fn hooks(
         load,
         |path, object, inline| {
             let events = match object.get("hooks") {
+                Some(_) if inline && object.len() != 1 => {
+                    return Err(ExecutableError::loader(
+                        path,
+                        "inline hooks wrapper may only contain `hooks`",
+                    ));
+                }
                 Some(value) => as_object(path, "hooks", value)?,
                 None if inline => object,
                 None => return Err(ExecutableError::loader(path, "missing hooks object")),

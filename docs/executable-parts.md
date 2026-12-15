@@ -60,9 +60,9 @@ a part definition or a loader remainder. Inert manifest fields such as
 
 For Markdown frontmatter containing a backslash or the substring `hooks` or
 `mcpservers` in any case, include the raw bytes of the block. A file named by a
-part or remainder contributes its full bytes. Strip a leading UTF-8 BOM and
-trim Unicode whitespace from the opening line before matching `---`. The
-first later line whose trimmed text starts with `---` closes the block. In the
+part or remainder contributes its full bytes. After an optional leading
+UTF-8 BOM, a first line that starts with `---` opens the block. The first
+later line whose Unicode-trimmed text starts with `---` closes the block. In the
 absence of a closing line, the block extends to the end of the file. Line
 breaks are CR, LF, CRLF, vertical tab, form feed, next line, line separator,
 and paragraph separator. Command Markdown body shell lines and
@@ -75,9 +75,9 @@ MCP loader contributes no extra fields. A plugin manifest contributes every
 field except `hooks`, `mcpServers`, `name`, `version`, `description`,
 `author`, `homepage`, `repository`, `license`, `keywords`, `interface`,
 `skills`, `commands`, `agents`, and `dependencies`. Fields such as `lspServers` and `monitors`
-contribute to every part. For an inline hook wrapper, keys alongside its
-inner `hooks` key stay under `hooks` in the manifest remainder. Empty
-extra-field objects contribute no bytes.
+contribute to every part. An inline hook wrapper may contain only its
+inner `hooks` key. A sibling key is a loader error. Empty extra-field
+objects contribute no bytes.
 
 ## Byte layout
 
@@ -1465,18 +1465,13 @@ paths from the base. The Rust integration tests and the
   "name": "inline hook wrapper sibling",
   "base": "base",
   "entries": [
-    {"path": ".claude-plugin/plugin.json", "kind": "f", "text": "{\"hooks\":{\"hooks\":{},\"SessionStart\":[{\"matcher\":\"first\"}]}}"}
-  ],
-  "expected": {
-    "shared": ["src/helpers.py"],
-    "code": "sha256:2e06308914b93f278cf4793b43196e6dcef2fbce26bb2ba62e163bc078a567f5",
-    "parts": {
-      "hook:hooks/hooks.json:session_start:0:0": {"path": "hooks/hooks.json", "digest": "sha256:9ebecd6ca74ac9c092197e444a1ee908a997b115808a102d9644c66e2075bca7"},
-      "hook:hooks/hooks.json:session_start:0:1": {"path": "hooks/hooks.json", "digest": "sha256:2789ca594033be1c3e961673eba314f0f5bf688c1318fa477d9c0ba9115a732c"},
-      "mcp:one": {"path": ".mcp.json", "digest": "sha256:6c16c986667eb15cc065c88734687f40d949dd329599c6ddbe24c8cd4b614d71"},
-      "mcp:two": {"path": ".mcp.json", "digest": "sha256:4c8c4e7e7744c41d6018b2ab7d33da39f43dc872bb9fde498667f82192fc2b62"}
+    {
+      "path": ".claude-plugin/plugin.json",
+      "kind": "f",
+      "text": "{\"hooks\":{\"hooks\":{},\"SessionStart\":[{\"matcher\":\"first\"}]}}"
     }
-  }
+  ],
+  "expect_error": "inline hooks wrapper may only contain `hooks`"
 }
 ```
 
@@ -1487,18 +1482,13 @@ paths from the base. The Rust integration tests and the
   "name": "edit inline hook wrapper sibling",
   "base": "inline hook wrapper sibling",
   "entries": [
-    {"path": ".claude-plugin/plugin.json", "kind": "f", "text": "{\"hooks\":{\"hooks\":{},\"SessionStart\":[{\"matcher\":\"second\"}]}}"}
-  ],
-  "expected": {
-    "shared": ["src/helpers.py"],
-    "code": "sha256:2e06308914b93f278cf4793b43196e6dcef2fbce26bb2ba62e163bc078a567f5",
-    "parts": {
-      "hook:hooks/hooks.json:session_start:0:0": {"path": "hooks/hooks.json", "digest": "sha256:60d42422095eca983efe569e8aff434e9dbe43191da544fe706515b68a4afe08"},
-      "hook:hooks/hooks.json:session_start:0:1": {"path": "hooks/hooks.json", "digest": "sha256:47647782cbe8ba8ee887a98e04353e570e9a7c6c67889887943e5dc02a6e990f"},
-      "mcp:one": {"path": ".mcp.json", "digest": "sha256:a3a266539cc2bab7f928adeb9f9ce8e9537ab07a9a986132446ae0967bd64b0c"},
-      "mcp:two": {"path": ".mcp.json", "digest": "sha256:aeecb908313bfb3d87829ece05f5997f67c349a5f59f32a6e7b7b4d632fb4b8c"}
+    {
+      "path": ".claude-plugin/plugin.json",
+      "kind": "f",
+      "text": "{\"hooks\":{\"hooks\":{},\"SessionStart\":[{\"matcher\":\"second\"}]}}"
     }
-  }
+  ],
+  "expect_error": "inline hooks wrapper may only contain `hooks`"
 }
 ```
 
@@ -1515,7 +1505,7 @@ paths from the base. The Rust integration tests and the
       "text": "{\"hooks\":{\"hooks\":{},\"sibling\":1.5}}"
     }
   ],
-  "expect_error": "signed 64-bit JSON integer"
+  "expect_error": "inline hooks wrapper may only contain `hooks`"
 }
 ```
 
@@ -1810,6 +1800,117 @@ paths from the base. The Rust integration tests and the
       "hook:hooks/hooks.json:session_start:0:1": {"path": "hooks/hooks.json", "digest": "sha256:b38a6f3c1405c2033fd2f3ff0fc82bba9ccea9c23ee68a853e4dc03f19d050dd"},
       "mcp:one": {"path": ".mcp.json", "digest": "sha256:984b88d78761950d987d6540489b982eff5d12f9ab05aff3c219c706248afe6d"},
       "mcp:two": {"path": ".mcp.json", "digest": "sha256:01e6eb9436886499809855211a9e54c6e7ac0fef8fafc7b997a70691f8e062ad"}
+    }
+  }
+}
+```
+
+### Frontmatter opens with trailing BOM
+
+```executable-parts-vector
+{
+  "name": "frontmatter opens with trailing BOM",
+  "base": "base",
+  "entries": [
+    {"path": "skills/a/SKILL.md", "kind": "f", "text": "---\ufeff\nhooks: x\n---\nbody"}
+  ],
+  "expected": {
+    "shared": ["skills/a/SKILL.md", "src/helpers.py"],
+    "code": "sha256:58ee30867f18dad12120e7e49060cd65b1d245adcbbc36f79a0fb8bac3b2d725",
+    "parts": {
+      "hook:hooks/hooks.json:session_start:0:0": {"path": "hooks/hooks.json", "digest": "sha256:3f84fceb22883e8bad0b127714f1c9b9ecccf453a993be1bbc03a523ed2bd62d"},
+      "hook:hooks/hooks.json:session_start:0:1": {"path": "hooks/hooks.json", "digest": "sha256:863d4b47a8de2682341d0ca645be99444904eed195ddc9061bf63cde16d4761e"},
+      "mcp:one": {"path": ".mcp.json", "digest": "sha256:ea92175e2ad16af3fe9049aff6e73bde2aa00bfd7ff5c20f5dd0ee3130ce4681"},
+      "mcp:two": {"path": ".mcp.json", "digest": "sha256:258ef9888dfde65d989560cb27ce29d16e764839c48994fce6fedc43b2ca41a7"}
+    }
+  }
+}
+```
+
+### Frontmatter opens with attached YAML label
+
+```executable-parts-vector
+{
+  "name": "frontmatter opens with attached YAML label",
+  "base": "base",
+  "entries": [
+    {"path": "skills/a/SKILL.md", "kind": "f", "text": "---yaml\nhooks: x\n---\nbody"}
+  ],
+  "expected": {
+    "shared": ["skills/a/SKILL.md", "src/helpers.py"],
+    "code": "sha256:58ee30867f18dad12120e7e49060cd65b1d245adcbbc36f79a0fb8bac3b2d725",
+    "parts": {
+      "hook:hooks/hooks.json:session_start:0:0": {"path": "hooks/hooks.json", "digest": "sha256:3f84fceb22883e8bad0b127714f1c9b9ecccf453a993be1bbc03a523ed2bd62d"},
+      "hook:hooks/hooks.json:session_start:0:1": {"path": "hooks/hooks.json", "digest": "sha256:863d4b47a8de2682341d0ca645be99444904eed195ddc9061bf63cde16d4761e"},
+      "mcp:one": {"path": ".mcp.json", "digest": "sha256:ea92175e2ad16af3fe9049aff6e73bde2aa00bfd7ff5c20f5dd0ee3130ce4681"},
+      "mcp:two": {"path": ".mcp.json", "digest": "sha256:258ef9888dfde65d989560cb27ce29d16e764839c48994fce6fedc43b2ca41a7"}
+    }
+  }
+}
+```
+
+### Frontmatter opens with spaced YAML label
+
+```executable-parts-vector
+{
+  "name": "frontmatter opens with spaced YAML label",
+  "base": "base",
+  "entries": [
+    {"path": "skills/a/SKILL.md", "kind": "f", "text": "--- yaml\nhooks: x\n---\nbody"}
+  ],
+  "expected": {
+    "shared": ["skills/a/SKILL.md", "src/helpers.py"],
+    "code": "sha256:58ee30867f18dad12120e7e49060cd65b1d245adcbbc36f79a0fb8bac3b2d725",
+    "parts": {
+      "hook:hooks/hooks.json:session_start:0:0": {"path": "hooks/hooks.json", "digest": "sha256:3f84fceb22883e8bad0b127714f1c9b9ecccf453a993be1bbc03a523ed2bd62d"},
+      "hook:hooks/hooks.json:session_start:0:1": {"path": "hooks/hooks.json", "digest": "sha256:863d4b47a8de2682341d0ca645be99444904eed195ddc9061bf63cde16d4761e"},
+      "mcp:one": {"path": ".mcp.json", "digest": "sha256:ea92175e2ad16af3fe9049aff6e73bde2aa00bfd7ff5c20f5dd0ee3130ce4681"},
+      "mcp:two": {"path": ".mcp.json", "digest": "sha256:258ef9888dfde65d989560cb27ce29d16e764839c48994fce6fedc43b2ca41a7"}
+    }
+  }
+}
+```
+
+### Frontmatter opens with four dashes
+
+```executable-parts-vector
+{
+  "name": "frontmatter opens with four dashes",
+  "base": "base",
+  "entries": [
+    {"path": "skills/a/SKILL.md", "kind": "f", "text": "----\nhooks: x\n---\nbody"}
+  ],
+  "expected": {
+    "shared": ["skills/a/SKILL.md", "src/helpers.py"],
+    "code": "sha256:58ee30867f18dad12120e7e49060cd65b1d245adcbbc36f79a0fb8bac3b2d725",
+    "parts": {
+      "hook:hooks/hooks.json:session_start:0:0": {"path": "hooks/hooks.json", "digest": "sha256:3f84fceb22883e8bad0b127714f1c9b9ecccf453a993be1bbc03a523ed2bd62d"},
+      "hook:hooks/hooks.json:session_start:0:1": {"path": "hooks/hooks.json", "digest": "sha256:863d4b47a8de2682341d0ca645be99444904eed195ddc9061bf63cde16d4761e"},
+      "mcp:one": {"path": ".mcp.json", "digest": "sha256:ea92175e2ad16af3fe9049aff6e73bde2aa00bfd7ff5c20f5dd0ee3130ce4681"},
+      "mcp:two": {"path": ".mcp.json", "digest": "sha256:258ef9888dfde65d989560cb27ce29d16e764839c48994fce6fedc43b2ca41a7"}
+    }
+  }
+}
+```
+
+### Clean inline hook wrapper
+
+```executable-parts-vector
+{
+  "name": "clean inline hook wrapper",
+  "base": "base",
+  "entries": [
+    {"path": ".claude-plugin/plugin.json", "kind": "f", "text": "{\"hooks\":{\"hooks\":{\"SessionStart\":[{\"hooks\":[{}]}]}}}"}
+  ],
+  "expected": {
+    "shared": ["src/helpers.py"],
+    "code": "sha256:2e06308914b93f278cf4793b43196e6dcef2fbce26bb2ba62e163bc078a567f5",
+    "parts": {
+      "hook:.claude-plugin/plugin.json:session_start:0:0": {"path": ".claude-plugin/plugin.json", "digest": "sha256:f57f0ff13baa11c95db7b7b6ed8cd10aebe34f83bf6b3c8aacb4f55b52f3a477"},
+      "hook:hooks/hooks.json:session_start:0:0": {"path": "hooks/hooks.json", "digest": "sha256:db91cb30b227a9fcac76bea898100964eed95f72b7fcd0a68f8549bdfbc804a7"},
+      "hook:hooks/hooks.json:session_start:0:1": {"path": "hooks/hooks.json", "digest": "sha256:cb8f68d11ed8b535dbe54ce8263ec6b804adc6d597e7b29d36d72a221b9c9121"},
+      "mcp:one": {"path": ".mcp.json", "digest": "sha256:2134a796317c9a21ca5583a05981c1e72a14d0a828ece17c8445a2113ee6059b"},
+      "mcp:two": {"path": ".mcp.json", "digest": "sha256:17878e42ff81a0ccb4cf96494b59bd1334355516736e7bbdf66290c8e26a62c8"}
     }
   }
 }

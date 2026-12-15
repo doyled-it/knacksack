@@ -341,6 +341,59 @@ mod tests {
     }
 
     #[test]
+    fn simple_case_fold_matches_the_exception_table() {
+        let mappings = [
+            ('µ', 'μ'),
+            ('ſ', 's'),
+            ('\u{345}', 'ι'),
+            ('ι', 'ι'),
+            ('ς', 'σ'),
+            ('ϐ', 'β'),
+            ('ϑ', 'θ'),
+            ('ϕ', 'φ'),
+            ('ϖ', 'π'),
+            ('ϰ', 'κ'),
+            ('ϱ', 'ρ'),
+            ('ϵ', 'ε'),
+            ('ᲀ', 'в'),
+            ('ᲁ', 'д'),
+            ('ᲂ', 'о'),
+            ('ᲃ', 'с'),
+            ('ᲄ', 'т'),
+            ('ᲅ', 'т'),
+            ('ᲆ', 'ъ'),
+            ('ᲇ', 'ѣ'),
+            ('ᲈ', 'ꙋ'),
+            ('\u{1c89}', '\u{1c8a}'),
+            ('ẛ', 'ṡ'),
+            ('ΐ', 'ΐ'),
+            ('ΰ', 'ΰ'),
+            ('ﬅ', 'ﬆ'),
+        ];
+        for (source, expected) in mappings {
+            assert_eq!(
+                simple_case_fold(source),
+                expected,
+                "U+{:04X}",
+                u32::from(source)
+            );
+        }
+        let cherokee_ranges = [
+            (0x13f8..=0x13fd, 0x13f0..=0x13f5),
+            (0xab70..=0xabbf, 0x13a0..=0x13ef),
+        ];
+        for (sources, targets) in cherokee_ranges {
+            for (source, target) in sources.zip(targets) {
+                assert_eq!(
+                    simple_case_fold(char::from_u32(source).unwrap()),
+                    char::from_u32(target).unwrap(),
+                    "U+{source:04X}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn checksum_ignores_input_order() {
         let mut entries = [
             entry("a", EntryKind::File, b"one"),

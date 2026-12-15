@@ -223,14 +223,6 @@ impl<'a> LoaderView<'a> {
                 {
                     remainder.remove(field);
                 }
-                if let Some(wrapper) = object.get("hooks").and_then(Value::as_object)
-                    && wrapper.contains_key("hooks")
-                    && wrapper.len() > 1
-                {
-                    let mut siblings = wrapper.clone();
-                    siblings.remove("hooks");
-                    remainder.insert("hooks".into(), Value::Object(siblings));
-                }
             }
             discover::Loader::Hooks => {
                 remainder.remove("hooks");
@@ -584,10 +576,10 @@ fn document_basename(name: &str) -> bool {
 
 fn markdown_hooks(bytes: &[u8]) -> Option<&[u8]> {
     let mut rest = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes);
-    let opening = take_markdown_line(&mut rest)?;
-    if std::str::from_utf8(opening).ok()?.trim() != "---" {
+    if !rest.starts_with(b"---") {
         return None;
     }
+    take_markdown_line(&mut rest)?;
     let body = rest;
     let block = loop {
         let offset = body.len() - rest.len();

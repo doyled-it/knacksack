@@ -20,6 +20,7 @@ use super::{
 use crate::ExitCode;
 use crate::checksum::{
     Checksum, ChecksumError, Domain, Entry, EntryKind, checksum, entries_from_dir,
+    fold_package_path,
 };
 use crate::output::diagnostic::Diagnostic;
 use crate::store::{Limits, NamePolicy, StoreError, policy::check_entries};
@@ -844,7 +845,7 @@ fn exclude_mcp(view: &mut View<'_>, server: &str) -> Result<bool, BuildError> {
         matched = true;
         if servers.is_empty() {
             view.removed.insert(PathBuf::from(&path));
-            deleted.insert(path.to_lowercase());
+            deleted.insert(fold_package_path(&path));
         } else {
             view.json.insert(path.into(), json);
         }
@@ -853,7 +854,8 @@ fn exclude_mcp(view: &mut View<'_>, server: &str) -> Result<bool, BuildError> {
         let disk = dir.join(path.as_str());
         match json.get_mut("mcpServers") {
             Some(Value::String(relative))
-                if deleted.contains(&parts::component_path(&disk, relative)?.to_lowercase()) =>
+                if deleted
+                    .contains(&fold_package_path(&parts::component_path(&disk, relative)?)) =>
             {
                 json.shift_remove("mcpServers");
             }

@@ -362,7 +362,7 @@ def markdown_frontmatter(raw):
     raw = raw.removeprefix(b"\xef\xbb\xbf")
     breaks = MARKDOWN_LINE_BREAK.finditer(raw)
     opening = next(breaks, None)
-    if opening is None or trimmed_line(raw[: opening.start()]) != "---":
+    if opening is None or not raw.startswith(b"---"):
         return None
     start = opening.end()
     line = start
@@ -424,12 +424,6 @@ def executable_parts(entries):
             excluded = value.keys()
         for field in excluded:
             remainders[path].pop(field, None)
-        if role == "manifest":
-            wrapper = value.get("hooks")
-            if isinstance(wrapper, dict) and "hooks" in wrapper and len(wrapper) > 1:
-                remainders[path]["hooks"] = {
-                    key: item for key, item in wrapper.items() if key != "hooks"
-                }
         return path, value
 
     def object_field(value):
@@ -482,9 +476,13 @@ def executable_parts(entries):
             if isinstance(inline, str):
                 requested[relative_path(inline)] = True
             elif isinstance(inline, dict):
-                add_parts(
-                    path, inline.get(field, inline) if field == "hooks" else inline
-                )
+                if field == "hooks" and field in inline:
+                    if len(inline) != 1:
+                        raise ValueError(
+                            "inline hooks wrapper may only contain `hooks`"
+                        )
+                    inline = inline[field]
+                add_parts(path, inline)
             else:
                 raise TypeError(f"{field} must be an object or a relative file path")
         layouts = dict(

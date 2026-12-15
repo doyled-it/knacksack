@@ -494,3 +494,32 @@ fn marketplaces_follow_the_proof_schema_with_stable_key_order() {
         assert_eq!(fs::read_to_string(path).unwrap(), actual);
     }
 }
+
+#[test]
+fn removes_filtered_mcp_loader_reference_with_a_folded_spelling() {
+    let tree = tempdir().unwrap();
+    let parent = tempdir().unwrap();
+    put(
+        tree.path(),
+        ".claude-plugin/plugin.json",
+        r#"{"name":"example","mcpServers":"./.mcp.jſon"}"#,
+    );
+    put(tree.path(), ".mcp.json", r#"{"gone":{}}"#);
+    let without = ["mcp:gone".to_owned()];
+    let dest = parent.path().join("plugin");
+    let output = build_plugin(
+        &BuildSpec {
+            without: &without,
+            ..spec(tree.path())
+        },
+        &dest,
+    )
+    .unwrap();
+
+    assert!(output.parts.mcp.is_empty());
+    assert!(!dest.join(".mcp.json").exists());
+    let manifest: Value =
+        serde_json::from_slice(&fs::read(dest.join(".claude-plugin/plugin.json")).unwrap())
+            .unwrap();
+    assert_eq!(manifest, json!({"name":"example"}));
+}

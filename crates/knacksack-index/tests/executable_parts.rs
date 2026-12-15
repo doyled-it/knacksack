@@ -302,7 +302,7 @@ fn executable_parts_match_public_vectors() {
         }
         previous.insert(vector.name, entries);
     }
-    assert_eq!(previous.len(), 82);
+    assert_eq!(previous.len(), 87);
 }
 
 #[test]
@@ -406,13 +406,27 @@ fn escaped_markdown_frontmatter_joins_shared_code() {
 }
 
 #[test]
-fn inline_hook_wrapper_siblings_change_every_part_digest() {
-    let mut before = sample();
-    before[2].bytes = br#"{"hooks":{"hooks":{},"SessionStart":[{"matcher":"one"}]}}"#.to_vec();
-    let mut after = before.clone();
-    after[2].bytes = br#"{"hooks":{"hooks":{},"SessionStart":[{"matcher":"two"}]}}"#.to_vec();
-    assert_eq!(changed(&before, &after).len(), 4);
-    assert_eq!(discover(&before).code_digest, discover(&after).code_digest);
+fn inline_hook_wrapper_rejects_sibling_keys() {
+    let entries = [file(
+        ".claude-plugin/plugin.json",
+        r#"{"hooks":{"hooks":{},"SessionStart":[{"hooks":[{"command":"echo test"}]}]}}"#,
+    )];
+    let error = executable_parts(&entries, &EntryFiles::new(&entries)).unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("inline hooks wrapper may only contain `hooks`")
+    );
+}
+
+#[test]
+fn frontmatter_opens_on_any_dashed_first_line() {
+    let before = sample();
+    for opener in ["---\u{feff}", "---yaml", "--- yaml", "----"] {
+        let mut after = before.clone();
+        after[5].bytes = format!("{opener}\nhooks: x\n---\nbody").into_bytes();
+        assert_eq!(changed(&before, &after).len(), 4, "{opener:?}");
+    }
 }
 
 #[test]
