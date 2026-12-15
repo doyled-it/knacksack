@@ -1076,6 +1076,11 @@ pub trait Adapter {
         })
     }
 
+    /// List the names of the marketplaces an agent registered.
+    fn registered_marketplaces(&self, _env: &AgentEnv) -> Result<Vec<String>, AdapterError> {
+        Ok(Vec::new())
+    }
+
     /// Resolve the marketplace source of a native install.
     fn native_source(
         &self,

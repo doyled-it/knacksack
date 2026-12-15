@@ -68,6 +68,7 @@ pub(super) fn drift(
     env: &AgentEnv,
     scope: &ScopeId,
     owner: &Owner,
+    allow_enablement_override: bool,
 ) -> Result<Vec<String>, AdapterError> {
     let mut findings = Vec::new();
     if owner.pending.is_some() {
@@ -92,7 +93,15 @@ pub(super) fn drift(
         .map(Settings::read_project)
         .transpose()?;
     for entry in &owner.external {
-        if !user.matches(entry) && !project.as_ref().is_some_and(|doc| doc.matches(entry)) {
+        let override_exists = allow_enablement_override
+            && [&user]
+                .into_iter()
+                .chain(project.as_ref())
+                .any(|doc| observed_enablement(doc, entry, owner).is_some());
+        if !override_exists
+            && !user.matches(entry)
+            && !project.as_ref().is_some_and(|doc| doc.matches(entry))
+        {
             findings.push(format!(
                 "{} in {} changed or is missing",
                 entry.path.join("."),
@@ -101,6 +110,23 @@ pub(super) fn drift(
         }
     }
     Ok(findings)
+}
+
+fn observed_enablement(doc: &Settings, entry: &ExternalEntry, owner: &Owner) -> Option<bool> {
+    let [group, key, leaf] = entry.path.as_slice() else {
+        return None;
+    };
+    if entry.file != doc.file
+        || group != "plugins"
+        || leaf != "enabled"
+        || !owner
+            .packages
+            .iter()
+            .any(|package| &package.plugin_key == key)
+    {
+        return None;
+    }
+    doc.get(&entry.path).and_then(toml_edit::Item::as_bool)
 }
 
 pub(super) fn lock_user_settings(env: &AgentEnv) -> Result<ScopeLock, AdapterError> {
@@ -160,7 +186,24 @@ pub(super) fn apply(
             project: root.to_owned(),
         });
     }
-    let ownership = owned_settings(&owner, &user_file, project_file.as_deref());
+    let mut ownership = owned_settings(&owner, &user_file, project_file.as_deref());
+    let preserved: Vec<_> = if desired.repair {
+        ownership
+            .iter()
+            .filter(|entry| owner.external.contains(entry))
+            .filter_map(|entry| {
+                let value = [&user]
+                    .into_iter()
+                    .chain(project.as_ref())
+                    .find_map(|doc| observed_enablement(doc, entry, &owner))?;
+                let keys = entry.path.iter().map(String::as_str).collect::<Vec<_>>();
+                Some(settings::entry(&entry.file, &keys, value))
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+    ownership.extend(preserved.iter().cloned());
     let mut owned_keys: BTreeSet<_> = owner
         .packages
         .iter()
@@ -211,7 +254,7 @@ pub(super) fn apply(
 
     let active = marketplace(env, scope, owner.generation);
     let reuse = reusable_layout(scope, desired, &owner)?
-        && drift(env, scope, &owner)?.is_empty()
+        && drift(env, scope, &owner, false)?.is_empty()
         && owner.failures.iter().all(|failure| {
             failure
                 .package
@@ -249,6 +292,13 @@ pub(super) fn apply(
         stage(env, scope, desired, &owner, generation, &mut applied)?
     };
     let user_enabled = project.is_none();
+    let keep_enabled = |file: &Path, key: &str, default| {
+        let path = ["plugins", key, "enabled"];
+        preserved
+            .iter()
+            .find(|entry| entry.file == file && entry.path == path)
+            .map_or(default, |entry| entry.value == "true")
+    };
     let mut external = Vec::new();
     if !packages.is_empty() {
         external.push(settings::entry(
@@ -270,13 +320,13 @@ pub(super) fn apply(
         external.push(settings::entry(
             &user_file,
             &["plugins", &package.plugin_key, "enabled"],
-            user_enabled,
+            keep_enabled(&user_file, &package.plugin_key, user_enabled),
         ));
         if let Some(project) = &project_file {
             external.push(settings::entry(
                 project,
                 &["plugins", &package.plugin_key, "enabled"],
-                true,
+                keep_enabled(project, &package.plugin_key, true),
             ));
         }
     }
@@ -416,9 +466,17 @@ pub(super) fn apply(
             .get(&["plugins", &package.plugin_key, "enabled"])
             .and_then(toml_edit::Item::as_bool)
             .is_some();
-        let add = desired.repair
-            || !installed
-            || before.is_none_or(|before| before.generated_checksum != package.generated_checksum);
+        let enable_at_user = keep_enabled(&user_file, &package.plugin_key, user_enabled);
+        let disabled = if let Some(file) = &project_file {
+            !keep_enabled(file, &package.plugin_key, true)
+        } else {
+            !enable_at_user
+        };
+        let add = !disabled
+            && (desired.repair
+                || !installed
+                || before
+                    .is_none_or(|before| before.generated_checksum != package.generated_checksum));
         let result = if add {
             cli::run(
                 env,
@@ -462,7 +520,7 @@ pub(super) fn apply(
             continue;
         }
         applied.needs_restart |= add;
-        if !user_enabled {
+        if !enable_at_user {
             let mut user = Settings::read(user_file.clone())?;
             let path = ["plugins", &package.plugin_key, "enabled"];
             if user.get(&path).is_some() {
@@ -564,7 +622,9 @@ pub(super) fn apply(
     next.user_trusted = retain_hook_records(owner.user_trusted, &next.packages);
     next.failures = failures;
     next.write(&marker)?;
-    collect_generations(&state, owner.generation, generation, false)?;
+    if !desired.repair {
+        collect_generations(&state, owner.generation, generation, false)?;
+    }
     Ok(applied)
 }
 

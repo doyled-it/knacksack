@@ -53,6 +53,15 @@ impl Diagnostic {
         } else {
             theme.paint(Theme::error_label(), "error")
         };
+        self.render_labelled(out, theme, &label)
+    }
+
+    pub(crate) fn render_labelled(
+        &self,
+        out: &mut impl Write,
+        theme: &Theme,
+        label: &str,
+    ) -> io::Result<()> {
         writeln!(out, "{label}: {}", terminal_text(&self.headline))?;
         for cause in &self.causes {
             render_entry(out, theme, "cause", Style::new(), cause)?;

@@ -89,7 +89,7 @@ impl Adapter for ClaudeAdapter {
             .collect();
         if let Some(owner) = owned
             .as_ref()
-            .filter(|owner| !requested.is_empty() && owner.generation > 1)
+            .filter(|owner| !desired.repair && !requested.is_empty() && owner.generation > 1)
         {
             plan.steps.push(Step::RemoveMarketplaceDir {
                 generation: owner.generation - 1,
@@ -201,7 +201,7 @@ impl Adapter for ClaudeAdapter {
                 .into_iter()
                 .filter(|generation| *generation != 0)
                 .any(|generation| marketplace::has_executables(&market(env, scope, generation)));
-        if !desired.packages.is_empty() {
+        if !desired.repair && !desired.packages.is_empty() {
             marketplace::prune(&dir, previous.generation, latest(Some(&previous)))?;
         }
         for package in previous.packages.iter().filter(|package| {
@@ -293,10 +293,25 @@ impl Adapter for ClaudeAdapter {
             .root()
             .filter(|root| root.is_dir())
             .or_else(|| env.home.is_dir().then_some(env.home.as_path()));
+        let disabled = owned
+            .as_ref()
+            .map(|owner| files::disabled(env, scope, owner))
+            .transpose();
+        if let Ok(Some(disabled)) = &disabled {
+            issues.extend(disabled.iter().map(|key| {
+                VerifyIssue::new(
+                    VerifyKind::Disabled,
+                    Some(key),
+                    format!("{key} is disabled in Claude Code settings"),
+                )
+            }));
+        }
         match inventory::<InventoryPlugin>(env, cwd) {
             Ok(plugins) => {
                 for package in owned.iter().flat_map(|owner| &owner.packages) {
-                    if plugins
+                    if disabled.as_ref().is_ok_and(|disabled| disabled.as_ref()
+                        .is_none_or(|disabled| !disabled.contains(&package.plugin_key)))
+                        && plugins
                         .iter()
                         .any(|plugin| plugin.id == package.plugin_key && !plugin.enabled)
                     {
@@ -434,6 +449,13 @@ impl Adapter for ClaudeAdapter {
             });
         }
         Ok(native)
+    }
+
+    fn registered_marketplaces(&self, env: &AgentEnv) -> Result<Vec<String>, AdapterError> {
+        Ok(native_marketplaces(env)?
+            .into_iter()
+            .map(|market| market.name)
+            .collect())
     }
 
     fn native_source(

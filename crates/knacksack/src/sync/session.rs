@@ -78,7 +78,7 @@ impl Session {
         self.commands.join("synced.json")
     }
 
-    pub(super) fn grant_evidence_path(&self) -> PathBuf {
+    pub(crate) fn grant_evidence_path(&self) -> PathBuf {
         self.commands.join("pending-hook-grants.json")
     }
 

@@ -22,6 +22,7 @@ const POLL: Duration = Duration::from_millis(10);
 const PIPE_GRACE: Duration = Duration::from_secs(2);
 
 /// Agent paths and process runner supplied by the caller.
+#[derive(Clone)]
 pub struct AgentEnv {
     /// Absolute home directory, or an empty path when no default needs it.
     pub home: PathBuf,
