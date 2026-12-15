@@ -466,7 +466,10 @@
       "gates": [
         {
           "gate": "D",
-          "passed": false
+          "passed": true,
+          "evidence": "https://github.com/doyled-it/knacksack/issues/15",
+          "approved_by": "root (provisional)",
+          "approved_on": "2026-12-14"
         },
         {
           "gate": "R",
