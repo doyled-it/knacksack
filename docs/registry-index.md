@@ -2,6 +2,8 @@
 
 # Registry index format
 
+A registry publishes its packages as an index of signed files. `ks search`, `ks info` and the registry checks in `ks sync` read it. No public registry is live yet. Package authors need only the [declared powers](#declared-powers) section.
+
 This page defines the public registry index, version 1. The publish service writes it and the client reads it. The index is a locator: the client verifies every record against the git commit it names, and a lock entry always wins over the index.
 
 ## Change notes

@@ -2,6 +2,8 @@
 
 <!-- diataxis: reference -->
 
+Every package in `ks.lock` carries a checksum, a fingerprint of its files. `ks` checks it before it installs anything. This page defines the bytes that are hashed so that another tool can reproduce the checksum. You need it only to verify a package yourself or to write a reader.
+
 The registry index records this checksum for each published version. See the [registry index](registry-index.md).
 
 The Git reader uses the bytes and modes recorded in the commit. Changes in

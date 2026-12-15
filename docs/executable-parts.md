@@ -2,6 +2,8 @@
 
 # Executable parts
 
+Before it installs a package, `ks` decides which of its files count as programs and asks you about them. This page is that rule. Read it to learn what triggers the [confirmation prompt](manage-packages.md#confirm-hooks-and-mcp-servers).
+
 The executable selection rule is **provisional**. Issue #17 owns the final
 rule, which may change before 0.1.0.
 

@@ -1,0 +1,66 @@
+<!-- diataxis: how-to -->
+
+# Migrate from claude plugin and codex plugin
+
+If you installed plugins with `claude plugin install` or `codex plugin add`, you can manage the same plugins with `ks` and get a lock file, one command for both agents and a confirmation step for hooks and MCP servers. `ks adopt`, which will do the move for you, is not built yet (see [planned commands](planned.md)). This page shows the manual steps that work today.
+
+`ks` installs its own copy through marketplaces it generates in its state folder. It edits only the agent settings it owns, and it does not remove or change a plugin you installed with the agent's own commands. You remove the agent's copy yourself, after you have checked the `ks` copy works.
+
+## Equivalent commands
+
+| You ran | Run this instead | Notes |
+| --- | --- | --- |
+| `claude plugin install <plugin>@<marketplace>` | `ks add <plugin> --marketplace <marketplace>` | Declare the marketplace in `[marketplaces]` in `ks.toml` first, unless it is the built-in `claude-plugins-official`. |
+| `codex plugin add <plugin>` | `ks add <plugin>` | Pass a source (`--git`, `--marketplace`, `--registry` or `--path`) when the name is ambiguous. |
+| `claude plugin marketplace add <source>`, `codex plugin marketplace add <source>` | Add an entry to `[marketplaces]` in `ks.toml` | A string is a Git repository. A table with `url` is an HTTPS marketplace manifest. See [ks.toml](manifest.md#marketplaces). |
+| `claude plugin update <plugin>` | `ks update <plugin>` | `ks outdated` shows what is available first. |
+| `claude plugin uninstall <plugin>`, `codex plugin remove <plugin>` | `ks remove <plugin>` | Removes only what `ks` installed. |
+| `claude plugin list`, `codex plugin list` | `ks list` | `ks list` shows packages in the lock and their status in each agent. It does not show plugins you installed another way. |
+
+`ks add` installs for every agent that is present. Use `--agent claude` or `--agent codex` to install for one.
+
+## Move one plugin to ks
+
+Before you start, find out what you have.
+
+```sh
+claude plugin list
+codex plugin list
+```
+
+Then, for each plugin you want to move:
+
+1. Install it with `ks`, from the same source. For a plugin from a Git repository:
+
+   ```sh
+   ks add example-tools --git https://example.org/team/tools.git --subdir plugins/example-tools
+   ```
+
+   If the plugin has hooks or MCP servers, `ks` shows them and asks once. See [confirm hooks and MCP servers](manage-packages.md#confirm-hooks-and-mcp-servers).
+
+2. Check that `ks` installed it.
+
+   ```sh
+   ks list
+   ```
+
+   The plugin should show `installed` for each agent you use.
+
+3. Restart the agent, as the warnings `ks` printed say, and check the plugin loads.
+
+4. Remove the agent's own copy.
+
+   ```sh
+   claude plugin uninstall example-tools
+   codex plugin remove example-tools
+   ```
+
+   Use the plugin name exactly as `claude plugin list` or `codex plugin list` shows it.
+
+5. Commit `ks.toml` and `ks.lock` so the rest of your team gets the same installation with `ks sync`.
+
+## Things that differ
+
+- A plugin that has hooks in two files is skipped for Codex, and `ks` says so in its message.
+- Codex does not start MCP servers from project plugins. When a project install includes one, `ks` warns once and prints the `ks add -g` command that gives the server to Codex.
+- Versions come from Git tags (`1.2.3` or `v1.2.3`, or `<name>--v1.2.3` for a plugin in a subfolder). A package without tags is `untagged` and follows a commit. See [dependency resolution](resolution.md#versions-and-pins).

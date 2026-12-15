@@ -1,0 +1,210 @@
+/* knacksack docs: layered over mdBook's own stylesheets.
+   Colours come from the tokens in css/variables.css. */
+
+html {
+    font-size: 62.5%;
+}
+
+body {
+    font-family: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+    font-size: 1.7rem;
+    line-height: 1.65;
+}
+
+:root {
+    --content-max-width: 72ch;
+}
+
+.content main {
+    overflow-wrap: break-word;
+}
+
+.content h1,
+.content h2,
+.content h3,
+.content h4 {
+    line-height: 1.25;
+    margin-block-start: 2em;
+    margin-block-end: 0.6em;
+}
+
+.content h1 {
+    font-size: 3.2rem;
+    margin-block-start: 0.5em;
+}
+
+.content h2 {
+    font-size: 2.4rem;
+    padding-block-end: 0.2em;
+    border-block-end: 1px solid var(--table-border-color);
+}
+
+.content h3 {
+    font-size: 1.9rem;
+}
+
+.content p,
+.content li {
+    max-width: 72ch;
+}
+
+.content a {
+    text-decoration: underline;
+    text-underline-offset: 0.15em;
+}
+
+.content a:hover {
+    text-decoration-thickness: 2px;
+}
+
+/* Visible keyboard focus everywhere. */
+:focus-visible {
+    outline: 3px solid var(--focus);
+    outline-offset: 2px;
+}
+
+#main:focus {
+    outline: none;
+}
+
+.skip-link {
+    position: absolute;
+    inset-inline-start: 1rem;
+    inset-block-start: -10rem;
+    z-index: 1000;
+    padding: 0.8rem 1.2rem;
+    background: var(--bg);
+    color: var(--fg);
+    border: 2px solid var(--focus);
+    border-radius: 4px;
+}
+
+.skip-link:focus {
+    inset-block-start: 1rem;
+}
+
+.menu-title {
+    font-weight: 600;
+    font-size: 1.9rem;
+}
+
+/* Code */
+code,
+pre {
+    font-size: 0.9em;
+}
+
+:not(pre) > code {
+    background: var(--code-bg);
+    color: var(--inline-code-color);
+    padding: 0.1em 0.35em;
+    border-radius: 4px;
+}
+
+pre {
+    border: 1px solid var(--table-border-color);
+    border-radius: 6px;
+    background: var(--code-bg);
+}
+
+pre > code,
+pre > .hljs,
+.hljs {
+    background: var(--code-bg);
+    color: var(--code-fg);
+}
+
+.hljs-comment,
+.hljs-quote {
+    color: var(--code-comment);
+    font-style: italic;
+}
+
+.hljs-keyword,
+.hljs-selector-tag,
+.hljs-built_in,
+.hljs-section {
+    color: var(--code-keyword);
+}
+
+.hljs-string,
+.hljs-attr,
+.hljs-title,
+.hljs-name {
+    color: var(--code-string);
+}
+
+.hljs-number,
+.hljs-literal,
+.hljs-symbol,
+.hljs-bullet {
+    color: var(--code-number);
+}
+
+/* Tables: scroll sideways on narrow screens instead of breaking the page. */
+table {
+    display: block;
+    max-width: 100%;
+    overflow-x: auto;
+    border-collapse: collapse;
+}
+
+th,
+td {
+    border: 1px solid var(--table-border-color);
+    padding: 0.6rem 1rem;
+    vertical-align: top;
+}
+
+th {
+    text-align: start;
+}
+
+.content table code {
+    white-space: nowrap;
+}
+
+/* Muted text for secondary lines. */
+.muted {
+    color: var(--fg-muted);
+}
+
+blockquote {
+    background: var(--quote-bg);
+    border-inline-start: 4px solid var(--border);
+    margin-inline: 0;
+    padding: 0.8rem 1.6rem;
+}
+
+/* Text that must not wrap mid-command stays on one line and scrolls. */
+.content pre {
+    overflow-x: auto;
+}
+
+@media (max-width: 600px) {
+    body {
+        font-size: 1.6rem;
+    }
+
+    .content h1 {
+        font-size: 2.6rem;
+    }
+
+    .content h2 {
+        font-size: 2.1rem;
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    * {
+        scroll-behavior: auto !important;
+        transition: none !important;
+        animation: none !important;
+    }
+}
+
+@media print {
+    .skip-link {
+        display: none;
+    }
+}

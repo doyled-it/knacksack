@@ -2,6 +2,8 @@
 
 # ks.lock format
 
+You never write `ks.lock`: `ks` does, and you commit it. Read this page when you review a lock in a pull request or write a tool that reads one.
+
 The `source` string, `via` locator, and `checksum` match the [registry index](registry-index.md), which fixes how a registry record maps to a lock entry.
 
 `ks.lock` records resolved packages in TOML. The generated file begins with two comment lines, a blank line, and the integer format version.

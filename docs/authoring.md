@@ -120,7 +120,7 @@ derives `.codex-mcp.json` from a plugin's `.mcp.json`, using plugin-relative
 paths in place of `${CLAUDE_PLUGIN_ROOT}/` and setting `cwd` to `.` for
 servers with a command. Use `${CLAUDE_PLUGIN_ROOT:-${PLUGIN_ROOT}}` in shared hook
 commands. The build leaves `hooks/hooks.json` alone. See the
-[compatibility proof](proof/agent-assumptions.md#4-codex-plugin-parts-partial).
+[compatibility proof](https://github.com/doyled-it/knacksack/blob/main/docs/proof/agent-assumptions.md#4-codex-plugin-parts-partial).
 
 When testing the result on Codex, refresh the installed plugin after source
 changes so the cache picks up the new files. In the local fixture,
