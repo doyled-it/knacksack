@@ -538,6 +538,11 @@
           "ref": "doyled-it/knacksack#72",
           "url": "https://github.com/doyled-it/knacksack/pull/72",
           "state": "merged"
+        },
+        {
+          "ref": "doyled-it/knacksack#76",
+          "url": "https://github.com/doyled-it/knacksack/pull/76",
+          "state": "merged"
         }
       ]
     },
@@ -546,7 +551,7 @@
       "title": "Declare powers and ask once",
       "detail": "fs, net, env, exec declarations, plain summaries, approvals keyed to a checksum in the lock, lock-diff callouts, partial installs with without",
       "epic": "trust",
-      "status": "in_progress",
+      "status": "done",
       "depends_on": [
         "sync-commands"
       ],
@@ -560,28 +565,38 @@
         },
         {
           "gate": "R",
-          "passed": false
+          "passed": true,
+          "evidence": "https://github.com/doyled-it/knacksack/pull/74"
         },
         {
           "gate": "G",
-          "passed": false
+          "passed": true,
+          "evidence": "https://github.com/doyled-it/knacksack/pull/74"
         },
         {
           "gate": "M",
-          "passed": false
+          "passed": true,
+          "evidence": "https://github.com/doyled-it/knacksack/pull/74"
         }
       ],
       "iteration": "Iteration 5",
       "estimate_days": 9,
       "ref": "doyled-it/knacksack#17",
-      "url": "https://github.com/doyled-it/knacksack/issues/17"
+      "url": "https://github.com/doyled-it/knacksack/issues/17",
+      "merge_requests": [
+        {
+          "ref": "doyled-it/knacksack#74",
+          "url": "https://github.com/doyled-it/knacksack/pull/74",
+          "state": "merged"
+        }
+      ]
     },
     {
       "id": "ask-code-parts",
       "title": "Ask before every part that runs code",
       "detail": "Treat hooks in skill, agent and command frontmatter, LSP servers (.lsp.json, lspServers) and monitors like hooks and MCP servers: list them in the one trust prompt, ks info and the lock, key approvals to their digests, and flag them when undeclared in the registry",
       "epic": "trust",
-      "status": "to_do",
+      "status": "in_progress",
       "depends_on": [
         "powers"
       ],
@@ -613,7 +628,7 @@
       "title": "Enforce powers with knacksack exec",
       "detail": "Seatbelt on macOS, bubblewrap or Landlock on Linux, host-allowlist proxy, hook and MCP command rewriting, under 50 ms per launch; Windows labelled not enforced",
       "epic": "trust",
-      "status": "to_do",
+      "status": "in_progress",
       "depends_on": [
         "agent-proof",
         "powers"
@@ -1238,6 +1253,12 @@
       "author": "root",
       "title": "Version 4: ask before every part that runs code",
       "text": "Michael added an issue to the trust epic, required for v1: ks will ask about frontmatter hooks, LSP servers and monitors in the same prompt as hooks and MCP servers. In his 47 cached plugin versions only 3 would newly ask. v1-release now waits for it."
+    },
+    {
+      "date": "2026-12-15",
+      "author": "root",
+      "title": "Powers done; asking before all code and the sandbox are in design",
+      "text": "PR 74 finished #17: each hook and MCP server has its own approval, so text-only updates stop asking, and the prompt says what the publisher claims and that nothing enforces it yet. Root held G until that wording stopped stating claims as fact. One trust lead is designing #77 and #18 together. PR 76 merged ks doctor, the second of three adopt-doctor parts."
     }
   ],
   "agreed_by": "Michael Doyle",
