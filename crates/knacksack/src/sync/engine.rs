@@ -5,8 +5,8 @@ use std::{cell::RefCell, collections::BTreeSet, fs, path::Path};
 use crate::{
     ExitCode,
     agents::{
-        Adapter, AdapterError, Agent, AgentEnv, Current, Desired, Detection, Owned, PackageOutcome,
-        ScopeId, Step,
+        Adapter, AdapterError, AdapterWarning, Agent, AgentEnv, Current, Desired, Detection, Owned,
+        PackageOutcome, ScopeId, Step,
         state::{atomic_write, owner_path},
     },
     fetch::{FetchOptions, fetch_all},
@@ -25,6 +25,7 @@ use crate::{
 use super::{
     desired, diff,
     edit::{self, Operation},
+    notices,
     session::{Session, Stamp},
     transport,
     trust::{self, Answer, Case, Evidence, Needed, Prompter},
@@ -560,13 +561,16 @@ impl Engine<'_> {
         let new_approvals = report.needed.iter().any(|part| part.case == Case::New);
         let empty_lock = Lock::new(Vec::new());
         let previous = existing.as_ref().unwrap_or(&empty_lock);
+        trust::describe_history(&mut report.needed, previous, &report.lock);
         let mut prospective = report.lock.clone();
         trust::add_lock_approvals(&mut prospective, &report.needed);
         if is_update {
             report.diff = diff::packages(previous, &prospective);
             report.updated = report.diff.len();
             report.diff.extend(marketplace_diff);
-            report.diff.extend(diff::approvals(previous, &prospective));
+            report
+                .diff
+                .extend(diff::approvals(previous, &prospective, request.verbose));
             if report.diff.is_empty() {
                 report.diff.push("No package changes".into());
             }
@@ -592,13 +596,16 @@ impl Engine<'_> {
                         &request
                             .operation
                             .invocation(self.session.scope.root().is_none()),
+                        &report.needed,
                     ));
                     return Ok(report);
                 }
             }
         }
         if !is_update {
-            report.notes.extend(diff::approvals(previous, &prospective));
+            report
+                .notes
+                .extend(diff::approvals(previous, &prospective, request.verbose));
         }
         report.lock = prospective;
         changed |= new_approvals;
@@ -874,22 +881,48 @@ impl Engine<'_> {
         let packages = after
             .as_ref()
             .map_or(&[][..], |owner| owner.packages.as_slice());
-        report.installed.extend(
-            packages
-                .iter()
-                .filter(|p| {
-                    !before
-                        .iter()
-                        .any(|old| old.name == p.name && old.fingerprint == p.fingerprint)
-                })
-                .map(|p| p.name.clone()),
-        );
+        let changed_here: BTreeSet<String> = packages
+            .iter()
+            .filter(|p| {
+                !before
+                    .iter()
+                    .any(|old| old.name == p.name && old.fingerprint == p.fingerprint)
+            })
+            .map(|p| p.name.clone())
+            .collect();
+        report.installed.extend(changed_here.iter().cloned());
         report.removed += before
             .iter()
             .filter(|p| !packages.iter().any(|next| next.name == p.name))
             .count();
+        let mut restart = applied.needs_restart;
         for warning in applied.warnings {
-            add_warning(report, warning.diagnostic());
+            if matches!(
+                warning,
+                AdapterWarning::NeedsRestart | AdapterWarning::NeedsRestartAfterExecutableChange
+            ) {
+                restart = true;
+            } else {
+                add_warning(report, warning.diagnostic());
+            }
+        }
+        if restart {
+            add_warning(
+                report,
+                notices::restart(
+                    adapter.agent(),
+                    notices::executable_replaced(before, packages),
+                ),
+            );
+        }
+        for warning in notices::codex_project_mcp(
+            adapter.agent(),
+            scope.root().is_some(),
+            desired,
+            &changed_here,
+            &report.lock,
+        ) {
+            add_warning(report, warning);
         }
         for outcome in &applied.outcomes {
             if let Err(reason) = &outcome.result {
@@ -922,8 +955,8 @@ impl Engine<'_> {
                     add_warning(
                         report,
                         Diagnostic::warning(format!(
-                            "{} verification finding",
-                            adapter.agent().as_str()
+                            "{} does not match what ks installed",
+                            adapter.agent().display_name()
                         ))
                         .cause(finding),
                     );
@@ -931,7 +964,7 @@ impl Engine<'_> {
             }
             Err(error) => add_warning(
                 report,
-                Diagnostic::warning(format!("cannot verify {}", adapter.agent().as_str()))
+                Diagnostic::warning(format!("cannot check {}", adapter.agent().display_name()))
                     .cause(error.to_string()),
             ),
         }

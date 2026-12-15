@@ -151,7 +151,7 @@ pub(super) fn computed_approvals(
     expected: &crate::checksum::Checksum,
     parts: &crate::agents::Parts,
     tree: &Path,
-) -> Result<Vec<(Approval, bool)>, AdapterError> {
+) -> Result<Vec<(Approval, Option<manifest::Powers>)>, AdapterError> {
     if parts.hooks.is_empty() && parts.mcp.is_empty() {
         return Ok(Vec::new());
     }
@@ -187,7 +187,7 @@ pub(super) fn computed_approvals(
                                 declaration.unwrap_or(&manifest::Powers::default()),
                             ),
                         },
-                        declaration.is_some(),
+                        declaration.cloned(),
                     )
                 })
                 .collect::<Vec<_>>()

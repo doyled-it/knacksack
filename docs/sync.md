@@ -84,7 +84,11 @@ each declared HTTPS marketplace with a conditional request when its cache
 has a verified ETag.
 
 The diff shows package versions or short commits, package additions and
-removals, marketplace changes, and approval changes. A changed tree
+removals, marketplace changes, and approval changes. A part present in both
+locks gets one line, such as `hooky's hook: session_start (hooks/hooks.json)
+changed since you approved 1.0.0`, or `is unchanged since 1.0.0, but still
+needs your confirmation`. `is new` is only for a part the old lock lacked and
+`is removed` only for a part a surviving package dropped. A changed tree
 requires a fresh confirmation for its hooks and MCP servers even when
 the executable digest stayed the same. Use `--trust` to accept the listed
 parts. Use `--dry-run` to show the diff and required confirmations without
@@ -174,18 +178,27 @@ non-registry source use their recorded transport.
 
 `ks outdated` shows `yanked` or `malware` in the registry column and
 in `--json` for the locked registry version, even when it is ineligible
-as a candidate. An unreachable source is reported on its package row.
+as a candidate. The column says `not configured` when no registry is set
+up and `unreachable` when the registry cannot be read. An unreachable
+source is reported on its package row. `ks list` aligns its columns across
+all rows.
 
 ## Hook and MCP approvals
 
 Sync asks once before installing hooks or MCP servers that need confirmation.
-The prompt shows each part's command or URL, including MCP arguments and
-environment variable names, and labels it `new`,
-`the lock approves this; confirm it on this machine`,
-`this hook has not been confirmed for Codex on this machine`, or
-`content changed since you confirmed it`. Enter `y` at
-`Install these? [y/N]` to proceed. Declining leaves the manifest, lock,
-approval records, and agent settings unchanged.
+The prompt has one header per package, such as `hooky 1.0.0, for Claude Code
+and Codex:`, and a short line for each part in the style of `ks info`:
+`hook: session_start (hooks/hooks.json) runs `<command>``, or
+`MCP server: demo-mcp runs `<command>``. Under each part it says why it
+asks (`new`, `changed since you approved 1.0.0`, `unchanged since 1.0.0, but
+still needs your confirmation`, `the lock approves this; confirm it on this
+machine`, `this hook has not been confirmed for Codex on this machine`, or
+`content changed since you confirmed it`) and what the publisher declared it
+may do, in the same words as `ks info`. Raw hook IDs appear only with `-v`
+and in `--json`. Enter `y` at `Install these? [y/N]` to proceed. Declining
+leaves the manifest, lock, approval records, and agent settings unchanged.
+Without a terminal the error names the parts, for example `hooky's hook and
+MCP server need confirmation on this machine`.
 
 Use `ks sync --trust` to accept all listed parts in an unattended run.
 With `--locked`, sync exits 4 if it would add a lock approval. Use
@@ -201,3 +214,21 @@ confirmation. A revoked hook without an unfinished grant stays untrusted.
 Once sync records that revocation, later no-op runs leave the hook alone.
 
 See the [lock format](lock.md) and [dependency resolution](resolution.md).
+
+## Warnings after a change
+
+Sync prints one `restart <agent> to load the changes` warning for each agent
+it changed, naming Claude Code or Codex. The `previous version of a hook or
+MCP server may run once more` cause appears only when an installed package
+with hooks or MCP servers was changed or removed for that agent.
+
+Codex starts MCP servers only from plugins enabled in the user config, and a
+project install enables the plugin in the project. When a project-scope
+install or update includes an MCP server for Codex, sync warns once that
+Codex does not start MCP servers from project plugins, and names the
+`ks add -g` command that gives the server to Codex. A later command that does
+not touch the package does not repeat it. A verification finding that does
+appear reads `<agent> does not match what ks installed`.
+
+`--skip-registry-check` prints one warning with the cause `not checked for
+yanks: <packages>`.

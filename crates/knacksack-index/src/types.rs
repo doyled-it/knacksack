@@ -14,6 +14,14 @@ impl Agent {
             Self::Codex => "codex",
         }
     }
+
+    /// The name people use for the agent.
+    pub fn display_name(self) -> &'static str {
+        match self {
+            Self::Claude => "Claude Code",
+            Self::Codex => "Codex",
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd, Deserialize)]

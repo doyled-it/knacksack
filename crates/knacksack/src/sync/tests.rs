@@ -602,13 +602,13 @@ fn committed_lock_prompts_once_before_writes_and_acceptance_preserves_lock_bytes
             assert!(
                 needed
                     .iter()
-                    .any(|part| part.description().contains("SessionStart")
+                    .any(|part| part.description().contains("session_start")
                         && part.description().contains("echo fixture"))
             );
-            assert!(needed.iter().any(
-                |part| part.description().contains("https://example.test/mcp")
-                    && part.description().contains("powers not declared")
-            ));
+            assert!(needed.iter().any(|part| {
+                part.description()
+                    .contains("connects to `https://example.test/mcp`")
+            }));
             if self.accept {
                 Answer::Accepted
             } else {

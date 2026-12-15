@@ -14,9 +14,13 @@ use crate::{
         codex::supports_hook_command, local_trust::LocalTrust, state::atomic_write,
     },
     checksum::Checksum,
-    lock::{Approval, Lock},
-    output::{diagnostic::Diagnostic, sync::review_field},
+    lock::{Approval, ApprovalKind, Lock},
+    output::{
+        diagnostic::Diagnostic,
+        sync::{executable_label, review_field},
+    },
 };
+use knacksack_index::powers::PowerTable;
 
 use super::{desired, engine::Report};
 
@@ -43,6 +47,18 @@ impl Case {
     }
 }
 
+/// What the previous lock said about a part that now needs a lock approval.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum History {
+    /// The previous lock had no approval for this part.
+    New,
+    /// The previous lock approved this part with other content or powers.
+    Changed { approved: String },
+    /// The previous lock approved this exact part, but the package changed so it asks again.
+    Unchanged { approved: String },
+}
+
 /// An executable part shown to the user before any installation.
 #[derive(Debug, Serialize)]
 pub struct Needed {
@@ -56,42 +72,199 @@ pub struct Needed {
     powers_declared: bool,
     pub(crate) case: Case,
     earlier_checksum_confirmed: bool,
+    history: History,
+    #[serde(skip)]
+    part_kind: ApprovalKind,
+    #[serde(skip)]
+    powers: PowerTable,
     #[serde(skip)]
     approval: Approval,
     #[serde(skip)]
     grant: Option<GrantEvidence>,
 }
 
+#[cfg(test)]
 impl Needed {
-    /// Render one prompt line with the exact command or URL.
-    pub fn description(&self) -> String {
-        let version = review_field(self.version.as_deref().unwrap_or("untagged"));
-        let event = self
-            .event
-            .as_ref()
-            .map_or_else(String::new, |event| format!(" ({})", review_field(event)));
-        let powers = if self.powers_declared {
-            "powers declared"
-        } else {
-            "powers not declared"
-        };
-        format!(
-            "{} {} [{}] {} {}{}: {} ({}, {})",
-            review_field(&self.package),
-            version,
-            self.agents.join(", "),
-            self.kind,
-            review_field(&self.id),
-            event,
-            review_field(&self.command),
-            if self.earlier_checksum_confirmed {
-                "content changed since you confirmed it"
-            } else {
-                self.case.description()
+    /// A part for renderer tests.
+    pub(crate) fn fixture(
+        package: &str,
+        version: Option<&str>,
+        agents: &[&'static str],
+        kind: ApprovalKind,
+        id: &str,
+        command: &str,
+        case: Case,
+    ) -> Self {
+        let digest: Checksum = format!("sha256:{}", "1".repeat(64)).parse().unwrap();
+        Self {
+            package: package.into(),
+            version: version.map(Into::into),
+            agents: agents.to_vec(),
+            kind: kind.as_str(),
+            id: id.into(),
+            event: None,
+            command: command.into(),
+            powers_declared: false,
+            case,
+            earlier_checksum_confirmed: false,
+            history: History::New,
+            part_kind: kind,
+            powers: PowerTable::default(),
+            approval: Approval {
+                kind,
+                id: id.into(),
+                digest: digest.clone(),
+                powers: digest,
             },
-            powers,
-        )
+            grant: None,
+        }
     }
+}
+
+impl Needed {
+    fn label(&self, verbose: bool) -> String {
+        if verbose {
+            match self.part_kind {
+                ApprovalKind::Hook => format!("hook: {}", review_field(&self.id)),
+                ApprovalKind::Mcp => format!("MCP server: {}", review_field(&self.id)),
+            }
+        } else {
+            review_field(&executable_label(self.part_kind, &self.id))
+        }
+    }
+
+    /// What the part does, in words: `runs `cmd``, `connects to `url``.
+    fn action(&self) -> String {
+        if let Some(handler) = self.command.strip_prefix("hook type not a command: ") {
+            return format!("is a `{}` hook that ks cannot show", review_field(handler));
+        }
+        let command = review_field(&self.command);
+        if self.command == "command or URL not declared" {
+            "does not declare its command".into()
+        } else if self.part_kind == ApprovalKind::Mcp
+            && (self.command.starts_with("https://") || self.command.starts_with("http://"))
+        {
+            format!("connects to `{command}`")
+        } else {
+            format!("runs `{command}`")
+        }
+    }
+
+    /// Why the part asks, in words.
+    fn reason(&self) -> String {
+        if self.earlier_checksum_confirmed {
+            return "content changed since you confirmed it".into();
+        }
+        match (&self.case, &self.history) {
+            (Case::New, History::Changed { approved }) => {
+                format!("changed since you approved {}", review_field(approved))
+            }
+            (Case::New, History::Unchanged { approved }) => format!(
+                "unchanged since {}, but still needs your confirmation",
+                review_field(approved)
+            ),
+            (case, _) => case.description().into(),
+        }
+    }
+
+    /// One line for the part: its name, what it does and why it asks.
+    pub fn description(&self) -> String {
+        format!("{} {}: {}", self.label(false), self.action(), self.reason())
+    }
+
+    pub(super) fn set_history(&mut self, history: History) {
+        self.history = history;
+    }
+}
+
+/// The review shown before anything is installed: one header per package, then each part
+/// on a short line, the reason it asks, and what the publisher declared it may do.
+/// Raw part ids appear only with `verbose`.
+pub fn review_lines(needed: &[Needed], verbose: bool) -> Vec<String> {
+    let mut lines = Vec::new();
+    let mut shown: Vec<(&str, &[&'static str])> = Vec::new();
+    for part in needed {
+        let header = (part.package.as_str(), part.agents.as_slice());
+        if shown.contains(&header) {
+            continue;
+        }
+        shown.push(header);
+        let names: Vec<_> = part
+            .agents
+            .iter()
+            .map(|name| match *name {
+                "claude" => "Claude Code",
+                "codex" => "Codex",
+                other => other,
+            })
+            .collect();
+        let version = part
+            .version
+            .as_deref()
+            .map_or_else(|| "(untagged)".to_owned(), review_field);
+        lines.push(format!(
+            "{} {version}, for {}:",
+            review_field(&part.package),
+            names.join(" and ")
+        ));
+        for part in needed
+            .iter()
+            .filter(|other| (other.package.as_str(), other.agents.as_slice()) == header)
+        {
+            lines.push(format!("  {} {}", part.label(verbose), part.action()));
+            lines.push(format!("    {}", part.reason()));
+            lines.extend(
+                crate::output::powers::plain_lines(&part.powers)
+                    .into_iter()
+                    .map(|line| format!("    {line}")),
+            );
+        }
+    }
+    lines
+}
+
+/// Name the parts for the error shown when no prompt can run:
+/// `hooky's hook and MCP server need confirmation on this machine`.
+fn blocked_headline(needed: &[Needed]) -> String {
+    let mut packages: Vec<&str> = Vec::new();
+    for part in needed {
+        if !packages.contains(&part.package.as_str()) {
+            packages.push(&part.package);
+        }
+    }
+    let phrases: Vec<String> = packages
+        .iter()
+        .map(|package| {
+            let count = |kind| {
+                needed
+                    .iter()
+                    .filter(|part| part.package == *package && part.part_kind == kind)
+                    .count()
+            };
+            let mut kinds = Vec::new();
+            for (kind, one, many) in [
+                (ApprovalKind::Hook, "hook", "hooks"),
+                (ApprovalKind::Mcp, "MCP server", "MCP servers"),
+            ] {
+                match count(kind) {
+                    0 => {}
+                    1 => kinds.push(one.to_owned()),
+                    more => kinds.push(format!("{more} {many}")),
+                }
+            }
+            format!("{}'s {}", review_field(package), kinds.join(" and "))
+        })
+        .collect();
+    let subject = match phrases.as_slice() {
+        [] => "hooks and MCP servers".to_owned(),
+        [only] => only.clone(),
+        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+    };
+    let plural = needed.len() > 1;
+    format!(
+        "{subject} {} confirmation on this machine",
+        if plural { "need" } else { "needs" }
+    )
 }
 
 /// The outcome of asking for one confirmation for the whole run.
@@ -130,7 +303,8 @@ pub(super) fn prepare(
             continue;
         }
         let commands = build::commands_after_without(&package.tree, &package.without)?;
-        for (approval, powers_declared) in approvals {
+        for (approval, declaration) in approvals {
+            let powers_declared = declaration.is_some();
             let present = lock.is_approved(
                 &package.name,
                 &package.source,
@@ -198,6 +372,9 @@ pub(super) fn prepare(
                     powers_declared,
                     case,
                     earlier_checksum_confirmed,
+                    history: History::New,
+                    part_kind: approval.kind,
+                    powers: declaration.map_or_else(PowerTable::default, |powers| powers.table()),
                     approval: approval.clone(),
                     grant,
                 };
@@ -216,6 +393,25 @@ pub(super) fn prepare(
         }
     }
     Ok(())
+}
+
+/// Tell each part that asks again what the previous lock said about it.
+pub(super) fn describe_history(needed: &mut [Needed], previous: &Lock, current: &Lock) {
+    for part in needed.iter_mut().filter(|part| part.case == Case::New) {
+        let Some(package) = current
+            .packages
+            .iter()
+            .find(|package| package.name == part.package)
+        else {
+            continue;
+        };
+        part.set_history(super::diff::history(
+            previous,
+            &package.name,
+            &package.source,
+            &part.approval,
+        ));
+    }
 }
 
 pub(super) fn add_lock_approvals(lock: &mut Lock, needed: &[Needed]) {
@@ -460,15 +656,13 @@ impl Evidence {
     }
 }
 
-pub(super) fn blocked(case: Answer, command: &str) -> Diagnostic {
+pub(super) fn blocked(case: Answer, command: &str, needed: &[Needed]) -> Diagnostic {
     match case {
         Answer::Declined => Diagnostic::new("installation declined", ExitCode::Failure)
             .help("leave a part out with `without = [...]` in ks.toml"),
-        Answer::Unavailable => {
-            Diagnostic::new("executable parts need confirmation", ExitCode::Failure).help(format!(
-                "run `{command}` in a terminal, or run `{command} --trust`"
-            ))
-        }
+        Answer::Unavailable => Diagnostic::new(blocked_headline(needed), ExitCode::Failure).help(
+            format!("run `{command}` in a terminal, or run `{command} --trust`"),
+        ),
         Answer::Accepted => unreachable!("accepted prompts do not block"),
     }
 }
@@ -476,6 +670,164 @@ pub(super) fn blocked(case: Answer, command: &str) -> Diagnostic {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const HOOK: &str = "hooks/hooks.json:session_start:0:0";
+
+    fn hook(case: Case) -> Needed {
+        Needed::fixture(
+            "hooky",
+            Some("1.0.0"),
+            &["claude", "codex"],
+            ApprovalKind::Hook,
+            HOOK,
+            "${PLUGIN_ROOT}/bin/demo-hook.sh",
+            case,
+        )
+    }
+
+    fn mcp(case: Case) -> Needed {
+        Needed::fixture(
+            "hooky",
+            Some("1.0.0"),
+            &["claude", "codex"],
+            ApprovalKind::Mcp,
+            "demo-mcp",
+            "python3 ${CLAUDE_PLUGIN_ROOT}/bin/mcp-server.py",
+            case,
+        )
+    }
+
+    #[test]
+    fn the_review_groups_parts_by_package_with_short_lines() {
+        assert_eq!(
+            review_lines(&[hook(Case::New), mcp(Case::New)], false),
+            [
+                "hooky 1.0.0, for Claude Code and Codex:",
+                "  hook: session_start (hooks/hooks.json) runs `${PLUGIN_ROOT}/bin/demo-hook.sh`",
+                "    new",
+                "    declares no powers (set by the publisher, not enforced)",
+                "  MCP server: demo-mcp runs `python3 ${CLAUDE_PLUGIN_ROOT}/bin/mcp-server.py`",
+                "    new",
+                "    declares no powers (set by the publisher, not enforced)",
+            ]
+        );
+    }
+
+    #[test]
+    fn raw_part_ids_appear_only_with_verbose() {
+        let lines = review_lines(&[hook(Case::New)], true);
+        assert_eq!(
+            lines[1],
+            "  hook: hooks/hooks.json:session_start:0:0 runs `${PLUGIN_ROOT}/bin/demo-hook.sh`"
+        );
+        assert!(!review_lines(&[hook(Case::New)], false)[1].contains(":0:0"));
+    }
+
+    #[test]
+    fn each_package_and_agent_set_gets_its_own_header() {
+        let mut other = mcp(Case::Local);
+        other.package = "other".into();
+        other.version = None;
+        other.agents = vec!["codex"];
+        let lines = review_lines(&[hook(Case::New), other, mcp(Case::New)], false);
+        assert_eq!(lines[0], "hooky 1.0.0, for Claude Code and Codex:");
+        assert_eq!(
+            lines
+                .iter()
+                .filter(|line| line.ends_with(':') && !line.starts_with(' '))
+                .collect::<Vec<_>>(),
+            [
+                "hooky 1.0.0, for Claude Code and Codex:",
+                "other (untagged), for Codex:"
+            ]
+        );
+        assert!(lines.contains(&"    the lock approves this; confirm it on this machine".into()));
+    }
+
+    #[test]
+    fn the_reason_says_changed_unchanged_or_new_from_the_old_lock() {
+        let mut changed = hook(Case::New);
+        changed.set_history(History::Changed {
+            approved: "1.0.0".into(),
+        });
+        let mut unchanged = mcp(Case::New);
+        unchanged.set_history(History::Unchanged {
+            approved: "1.0.0".into(),
+        });
+        let lines = review_lines(&[changed, unchanged, hook(Case::Codex)], false);
+        assert!(lines.contains(&"    changed since you approved 1.0.0".into()));
+        assert!(
+            lines.contains(&"    unchanged since 1.0.0, but still needs your confirmation".into())
+        );
+        assert!(
+            lines
+                .contains(&"    this hook has not been confirmed for Codex on this machine".into())
+        );
+    }
+
+    #[test]
+    fn a_hook_type_ks_cannot_show_and_an_http_mcp_server_read_in_words() {
+        let odd = Needed::fixture(
+            "hooky",
+            None,
+            &["codex"],
+            ApprovalKind::Hook,
+            HOOK,
+            "hook type not a command: prompt",
+            Case::New,
+        );
+        let remote = Needed::fixture(
+            "hooky",
+            None,
+            &["codex"],
+            ApprovalKind::Mcp,
+            "remote",
+            "https://example.test/mcp",
+            Case::New,
+        );
+        let lines = review_lines(&[odd, remote], false);
+        assert_eq!(
+            lines[1],
+            "  hook: session_start (hooks/hooks.json) is a `prompt` hook that ks cannot show"
+        );
+        assert_eq!(
+            lines[4],
+            "  MCP server: remote connects to `https://example.test/mcp`"
+        );
+    }
+
+    #[test]
+    fn the_unattended_error_names_the_parts_that_need_confirmation() {
+        let one = blocked(Answer::Unavailable, "ks sync", &[hook(Case::New)]);
+        assert_eq!(
+            one.headline,
+            "hooky's hook needs confirmation on this machine"
+        );
+        let two = blocked(
+            Answer::Unavailable,
+            "ks sync",
+            &[hook(Case::New), mcp(Case::New)],
+        );
+        assert_eq!(
+            two.headline,
+            "hooky's hook and MCP server need confirmation on this machine"
+        );
+        assert_eq!(
+            two.help,
+            ["run `ks sync` in a terminal, or run `ks sync --trust`"]
+        );
+        let mut other = hook(Case::New);
+        other.package = "other".into();
+        let many = blocked(
+            Answer::Unavailable,
+            "ks sync",
+            &[hook(Case::New), hook(Case::Local), other],
+        );
+        assert_eq!(
+            many.headline,
+            "hooky's 2 hooks and other's hook need confirmation on this machine"
+        );
+    }
 
     #[test]
     fn a_copied_grant_file_never_authorizes_the_same_package_in_another_project() {

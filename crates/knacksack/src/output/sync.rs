@@ -8,8 +8,8 @@ use serde_json::{Map, Value, json};
 use super::{diagnostic::Diagnostic, sanitize, theme::Theme};
 use crate::{
     ExitCode, Globals,
-    lock::{Lock, LockedPackage},
-    sync::trust::{Answer, Needed, Prompter},
+    lock::{ApprovalKind, Lock, LockedPackage},
+    sync::trust::{Answer, Needed, Prompter, review_lines},
 };
 
 /// Prompt on stderr only when the input and output are terminals.
@@ -29,13 +29,23 @@ impl Prompter for TerminalPrompter<'_> {
         if self.globals.json || !io::stdin().is_terminal() || !io::stderr().is_terminal() {
             return Answer::Unavailable;
         }
-        confirm_from(&mut io::stdin().lock(), &mut io::stderr().lock(), needed)
+        confirm_from(
+            &mut io::stdin().lock(),
+            &mut io::stderr().lock(),
+            needed,
+            self.globals.verbose > 0,
+        )
     }
 }
 
-fn confirm_from(input: &mut impl BufRead, output: &mut impl Write, needed: &[Needed]) -> Answer {
-    for (index, part) in needed.iter().enumerate() {
-        if writeln!(output, "{}. {}", index + 1, part.description()).is_err() {
+fn confirm_from(
+    input: &mut impl BufRead,
+    output: &mut impl Write,
+    needed: &[Needed],
+    verbose: bool,
+) -> Answer {
+    for line in review_lines(needed, verbose) {
+        if writeln!(output, "{line}").is_err() {
             return Answer::Declined;
         }
     }
@@ -56,6 +66,26 @@ fn confirm_from(input: &mut impl BufRead, output: &mut impl Write, needed: &[Nee
         Answer::Accepted
     } else {
         Answer::Declined
+    }
+}
+
+/// Name an executable part the way `ks info` does, without its raw id: `hook: <event>
+/// (<file>)` or `MCP server: <name>`. Anything that does not parse falls back to the id.
+pub(crate) fn executable_label(kind: ApprovalKind, id: &str) -> String {
+    match kind {
+        ApprovalKind::Mcp => format!("MCP server: {id}"),
+        ApprovalKind::Hook => {
+            let parsed = id
+                .rsplitn(3, ':')
+                .nth(2)
+                .and_then(|rest| rest.rsplit_once(':'));
+            match parsed {
+                Some((file, event)) if !file.is_empty() && !event.is_empty() => {
+                    format!("hook: {event} ({file})")
+                }
+                _ => format!("hook: {id}"),
+            }
+        }
     }
 }
 
@@ -147,15 +177,53 @@ mod prompt_tests {
     fn prompt_accepts_only_a_bounded_yes_from_its_reader() {
         for (raw, accepted) in [("y\n", true), ("N\n", false), ("\n", false), ("", false)] {
             let mut out = Vec::new();
-            let answer = confirm_from(&mut raw.as_bytes(), &mut out, &[]);
+            let answer = confirm_from(&mut raw.as_bytes(), &mut out, &[], false);
             assert_eq!(matches!(answer, Answer::Accepted), accepted);
             assert_eq!(out, b"Install these? [y/N] ");
         }
         let long = format!("{}y\n", " ".repeat(1_000_000));
         assert!(matches!(
-            confirm_from(&mut long.as_bytes(), &mut Vec::new(), &[]),
+            confirm_from(&mut long.as_bytes(), &mut Vec::new(), &[], false),
             Answer::Declined
         ));
+    }
+
+    #[test]
+    fn the_prompt_shows_the_grouped_review_then_asks_once() {
+        use crate::sync::trust::Case;
+        let parts = [
+            Needed::fixture(
+                "hooky",
+                Some("1.0.0"),
+                &["claude", "codex"],
+                ApprovalKind::Hook,
+                "hooks/hooks.json:session_start:0:0",
+                "${PLUGIN_ROOT}/bin/demo-hook.sh",
+                Case::New,
+            ),
+            Needed::fixture(
+                "hooky",
+                Some("1.0.0"),
+                &["claude", "codex"],
+                ApprovalKind::Mcp,
+                "demo-mcp",
+                "python3 server.py",
+                Case::New,
+            ),
+        ];
+        let mut out = Vec::new();
+        confirm_from(&mut "n\n".as_bytes(), &mut out, &parts, false);
+        assert_eq!(
+            String::from_utf8(out).unwrap(),
+            "hooky 1.0.0, for Claude Code and Codex:\n\
+             \x20 hook: session_start (hooks/hooks.json) runs `${PLUGIN_ROOT}/bin/demo-hook.sh`\n\
+             \x20   new\n\
+             \x20   declares no powers (set by the publisher, not enforced)\n\
+             \x20 MCP server: demo-mcp runs `python3 server.py`\n\
+             \x20   new\n\
+             \x20   declares no powers (set by the publisher, not enforced)\n\
+             Install these? [y/N] "
+        );
     }
 
     #[test]

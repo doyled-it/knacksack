@@ -19,31 +19,55 @@ pub(super) fn run(globals: &Globals) -> ExitCode {
                 if rows.is_empty() {
                     sync::lines(["No packages"]);
                 } else {
-                    sync::lines(rows.iter().map(|row| {
-                        let outcomes = row["agents"]
-                            .as_object()
-                            .into_iter()
-                            .flatten()
-                            .map(|(agent, value)| {
-                                format!("{agent}: {}", value.as_str().unwrap_or_default())
-                            })
-                            .collect::<Vec<_>>()
-                            .join("  ");
-                        format!(
-                            "{}  {}  {}{}{}",
-                            row["name"].as_str().unwrap_or_default(),
-                            row["version"].as_str().unwrap_or("untagged"),
-                            row["source"].as_str().unwrap_or_default(),
-                            if outcomes.is_empty() { "" } else { "  " },
-                            outcomes
-                        )
-                    }));
+                    sync::lines(table(&rows));
                 }
             }
             sync::data(globals, json!({"packages": rows}))
         }
         Err(error) => sync::failure(globals, &error, Map::new()),
     }
+}
+
+/// One line per package with every column padded to the widest cell, as `ks outdated` does.
+fn table(rows: &[Value]) -> Vec<String> {
+    use unicode_width::UnicodeWidthStr;
+
+    let cells: Vec<Vec<String>> =
+        rows.iter()
+            .map(|row| {
+                let mut cells = vec![
+                    crate::output::sanitize::entry(row["name"].as_str().unwrap_or_default()),
+                    row["version"].as_str().unwrap_or("untagged").to_owned(),
+                    row["source"].as_str().unwrap_or_default().to_owned(),
+                ];
+                cells.extend(row["agents"].as_object().into_iter().flatten().map(
+                    |(agent, value)| format!("{agent}: {}", value.as_str().unwrap_or_default()),
+                ));
+                cells
+            })
+            .collect();
+    let columns = cells.iter().map(Vec::len).max().unwrap_or(0);
+    let widths: Vec<usize> = (0..columns)
+        .map(|index| {
+            cells
+                .iter()
+                .filter_map(|row| row.get(index))
+                .map(|cell| cell.width())
+                .max()
+                .unwrap_or(0)
+        })
+        .collect();
+    cells
+        .iter()
+        .map(|row| {
+            let mut line = String::new();
+            for (cell, width) in row.iter().zip(&widths) {
+                line.push_str(cell);
+                line.push_str(&" ".repeat(width - cell.width() + 2));
+            }
+            line.trim_end().to_owned()
+        })
+        .collect()
 }
 
 fn rows(globals: &Globals) -> Result<Vec<Value>, Diagnostic> {
@@ -95,4 +119,43 @@ fn rows(globals: &Globals) -> Result<Vec<Value>, Diagnostic> {
             row
         })
         .collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn columns_line_up_across_rows_of_different_length() {
+        let row = |name, version, source, claude, codex| {
+            json!({
+                "name": name, "version": version, "source": source,
+                "agents": {"claude": claude, "codex": codex},
+            })
+        };
+        let rows = [
+            row(
+                "hooky",
+                json!("1.1.0"),
+                "git+https://example.test/hooky",
+                "installed",
+                "installed",
+            ),
+            row(
+                "regplain",
+                json!(null),
+                "git+https://github.com/team/regplain",
+                "missing",
+                "missing",
+            ),
+        ];
+        assert_eq!(
+            table(&rows),
+            [
+                "hooky     1.1.0     git+https://example.test/hooky        claude: installed  codex: installed",
+                "regplain  untagged  git+https://github.com/team/regplain  claude: missing    codex: missing",
+            ]
+        );
+        assert!(table(&[]).is_empty());
+    }
 }

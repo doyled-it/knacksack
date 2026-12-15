@@ -92,14 +92,8 @@ impl Recheck for RegistryCheck<'_> {
             return Ok(Vec::new());
         }
         if self.skip {
-            let mut warning = Diagnostic::warning(SKIPPED);
-            warning.causes = registered
-                .iter()
-                .map(|target| target.name.clone())
-                .collect::<BTreeSet<_>>()
-                .into_iter()
-                .collect();
-            return Ok(vec![warning]);
+            let names = registered.iter().map(|target| target.name.clone());
+            return Ok(vec![skipped(names)]);
         }
         self.provider
             .refresh()
@@ -136,6 +130,24 @@ impl Recheck for RegistryCheck<'_> {
 }
 
 /// Keep one opt-out warning across all phases and deduplicate repeated policy warnings.
+const NOT_CHECKED: &str = "not checked for yanks: ";
+
+fn skipped(names: impl IntoIterator<Item = String>) -> Diagnostic {
+    let names: BTreeSet<String> = names.into_iter().collect();
+    Diagnostic::warning(SKIPPED).cause(format!(
+        "{NOT_CHECKED}{}",
+        names.into_iter().collect::<Vec<_>>().join(", ")
+    ))
+}
+
+fn skipped_names(warning: &Diagnostic) -> impl Iterator<Item = String> + '_ {
+    warning
+        .causes
+        .iter()
+        .filter_map(|cause| cause.strip_prefix(NOT_CHECKED))
+        .flat_map(|names| names.split(", ").map(str::to_owned))
+}
+
 pub(crate) fn merge_warnings(
     output: &mut Vec<Diagnostic>,
     warnings: impl IntoIterator<Item = Diagnostic>,
@@ -144,9 +156,10 @@ pub(crate) fn merge_warnings(
         if warning.headline == SKIPPED
             && let Some(previous) = output.iter_mut().find(|old| old.headline == SKIPPED)
         {
-            previous.causes.extend(warning.causes);
-            previous.causes.sort();
-            previous.causes.dedup();
+            let names: Vec<_> = skipped_names(previous)
+                .chain(skipped_names(&warning))
+                .collect();
+            *previous = skipped(names);
         } else if !output.contains(&warning) {
             output.push(warning);
         }

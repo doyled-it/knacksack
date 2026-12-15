@@ -442,7 +442,7 @@ fn skipping_registry_checks_still_checks_cached_trees() {
         .filter(|warning| warning.headline.contains("recheck skipped"))
         .collect();
     assert_eq!(skipped.len(), 1);
-    assert_eq!(skipped[0].causes, ["beta", "gamma"]);
+    assert_eq!(skipped[0].causes, ["not checked for yanks: beta, gamma"]);
     assert_eq!(
         report.installed.iter().cloned().collect::<Vec<_>>(),
         ["beta", "gamma"]

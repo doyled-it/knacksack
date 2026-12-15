@@ -1210,3 +1210,60 @@ fn verify_reports_unexpandable_hook_and_help_after_noop_sync() {
         "{findings:?}"
     );
 }
+
+#[test]
+fn verify_does_not_expect_a_project_plugin_to_start_an_mcp_server() {
+    use crate::agents::{PackageKind, PartId, Parts, marker::OwnedPackage};
+    use crate::lock::ApprovalKind;
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path().canonicalize().unwrap();
+    let project = home.join("project");
+    fs::create_dir(&project).unwrap();
+    let requests = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let seen = Arc::clone(&requests);
+    let runner = Arc::new(FakeRunner::with_handler(move |spec| {
+        let input = String::from_utf8(spec.stdin.clone().unwrap()).unwrap();
+        let request: serde_json::Value =
+            serde_json::from_str(input.lines().nth(2).unwrap()).unwrap();
+        seen.lock()
+            .unwrap()
+            .push(request["method"].as_str().unwrap().to_owned());
+        Ok(crate::agents::env::CommandOutput {
+            status: -1,
+            stdout: format!("{}\n", json!({"id":2,"result":{"data":[]}})),
+            stderr: String::new(),
+        })
+    }));
+    let env = AgentEnv::new(home.clone(), home.join("state"), runner);
+    let expected = Parts {
+        mcp: vec![PartId {
+            kind: ApprovalKind::Mcp,
+            id: "demo-mcp".into(),
+        }],
+        ..Parts::default()
+    };
+    let mut desired = package(&home, "demo");
+    desired.kind = PackageKind::Plugin;
+    desired.parts = expected.clone();
+    let check = |scope: &ScopeId| {
+        let owned = OwnedPackage::from_desired(scope, &desired, "0.1.0").unwrap();
+        let mut findings = Vec::new();
+        super::verify_components(
+            &env,
+            scope,
+            &owned,
+            &expected,
+            &Default::default(),
+            &mut None,
+            &mut findings,
+        )
+        .unwrap();
+        findings
+    };
+    assert!(check(&ScopeId::project(&project).unwrap()).is_empty());
+    assert!(requests.lock().unwrap().is_empty());
+    let global = check(&ScopeId::global());
+    assert_eq!(global.len(), 1, "{global:?}");
+    assert!(global[0].contains("demo-mcp"));
+    assert_eq!(*requests.lock().unwrap(), ["mcpServerStatus/list"]);
+}

@@ -465,7 +465,15 @@ fn verify_components(
             }
         }
     }
-    for server in &expected.mcp {
+    // Codex starts MCP servers only from plugins enabled in the user config. A project
+    // install enables the plugin in the project, so a missing server there is expected
+    // and the install warned about it already.
+    let expected_mcp = if scope.root().is_some() {
+        &[][..]
+    } else {
+        expected.mcp.as_slice()
+    };
+    for server in expected_mcp {
         let servers = rpc::mcp(env, scope, &server.id)?;
         match servers.iter().find(|row| {
             row.plugin_id.as_deref() == Some(&package.plugin_key) && row.name == server.id

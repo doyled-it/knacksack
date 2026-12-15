@@ -260,7 +260,7 @@ fn executable_package_requires_approval_and_trust_records_it_in_locked_order() {
             contains("echo fixture")
                 .and(contains("fixture-server -y \"two words\""))
                 .and(contains("env keys: TOKEN"))
-                .and(contains("hook type not a command: prompt"))
+                .and(contains("is a `prompt` hook that ks cannot show"))
                 .and(contains("never-print-this-secret").not()),
         );
     assert_eq!(fs::read(root.join("ks.lock")).unwrap(), before);
@@ -1010,6 +1010,7 @@ fn adds_requiring_trust_preserve_existing_files_and_update_previews_show_approva
         .args(add)
         .assert()
         .code(1)
+        .stderr(contains("plugin's hook needs confirmation on this machine"))
         .stderr(contains("--trust"));
     assert_eq!(fs::read(root.join("ks.toml")).unwrap(), manifest);
     assert_eq!(fs::read(root.join("ks.lock")).unwrap(), lock);
@@ -1019,7 +1020,9 @@ fn adds_requiring_trust_preserve_existing_files_and_update_previews_show_approva
         .arg("--trust")
         .assert()
         .success()
-        .stderr(contains("added approval"));
+        .stderr(contains(
+            "plugin's hook: session_start (hooks/hooks.json) is new",
+        ));
     let lock = fs::read(root.join("ks.lock")).unwrap();
 
     project.commit(&plugin, "second", Some("v1.1.0"));
@@ -1031,9 +1034,10 @@ fn adds_requiring_trust_preserve_existing_files_and_update_previews_show_approva
         .success()
         .stdout(contains("plugin 1.0.0 -> 1.1.0"))
         .stdout(contains(
-            "executable parts unchanged since the last approval",
+            "plugin's hook: session_start (hooks/hooks.json) is unchanged since 1.0.0, but still needs your confirmation",
         ))
-        .stdout(contains("need confirmation"));
+        .stdout(contains("Hooks and MCP servers that need your confirmation"))
+        .stdout(contains("plugin 1.1.0, for Claude Code:"));
     assert_eq!(fs::read(root.join("ks.lock")).unwrap(), lock);
     assert_eq!(fs::read(root.join("home/calls")).unwrap(), calls);
     let blocked = project
@@ -1066,8 +1070,11 @@ fn adds_requiring_trust_preserve_existing_files_and_update_previews_show_approva
         .args(["update", "--dry-run"])
         .assert()
         .success()
-        .stdout(contains("added approval"))
-        .stdout(contains("dropped approval"));
+        .stdout(contains(
+            "plugin's hook: session_start (hooks/hooks.json) changed since you approved 1.1.0",
+        ))
+        .stdout(contains("added approval").not())
+        .stdout(contains("dropped approval").not());
 }
 
 #[test]
@@ -1489,7 +1496,10 @@ fn registry_opt_out_reports_unchecked_packages_and_rejects_cached_tampering() {
         .filter(|warning| warning["headline"] == "registry recheck skipped")
         .collect::<Vec<_>>();
     assert_eq!(warnings.len(), 1);
-    assert_eq!(warnings[0]["cause"], serde_json::json!(["alpha", "beta"]));
+    assert_eq!(
+        warnings[0]["cause"],
+        serde_json::json!(["not checked for yanks: alpha, beta"])
+    );
 }
 
 #[test]
@@ -1611,4 +1621,127 @@ fn registry_opt_out_flag_is_accepted_by_every_mutating_command() {
             .assert()
             .success();
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn restart_and_codex_mcp_warnings_are_per_agent_and_only_when_they_apply() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    scripted_agents(root);
+    fs::create_dir_all(root.join("plugin/hooks")).unwrap();
+    let hook = |command: &str| {
+        format!(
+            r#"{{"hooks":{{"SessionStart":[{{"hooks":[{{"type":"command","command":"{command}"}}]}}]}}}}"#
+        )
+    };
+    fs::write(root.join("plugin/hooks/hooks.json"), hook("echo one")).unwrap();
+    fs::write(
+        root.join("plugin/.mcp.json"),
+        br#"{"mcpServers":{"demo-mcp":{"command":"fixture-server"}}}"#,
+    )
+    .unwrap();
+    fs::create_dir_all(root.join("skill")).unwrap();
+    fs::write(root.join("skill/SKILL.md"), "A skill\n").unwrap();
+    fs::write(
+        root.join("ks.toml"),
+        "[dependencies]\ndemo = { path = 'plugin' }\n",
+    )
+    .unwrap();
+    let warnings = |args: &[&str]| -> Vec<serde_json::Value> {
+        // The scripted Codex cannot answer `app-server`, so a run may end in a failure after
+        // the warnings are decided; only the warnings matter here.
+        let output = command(root).args(args).arg("--json").output().unwrap();
+        let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        json["warnings"].as_array().unwrap().clone()
+    };
+    let headlines = |warnings: &[serde_json::Value]| -> Vec<String> {
+        warnings
+            .iter()
+            .map(|warning| warning["headline"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    let once_more = "the previous version of a hook or MCP server may run once more";
+
+    let first = warnings(&["sync", "--trust"]);
+    let first_names = headlines(&first);
+    for expected in [
+        "restart Claude Code to load the changes",
+        "restart Codex to load the changes",
+        "Codex does not start MCP servers from project plugins",
+    ] {
+        assert_eq!(
+            first_names.iter().filter(|name| *name == expected).count(),
+            1,
+            "{expected}: {first_names:?}"
+        );
+    }
+    assert!(
+        !first_names
+            .iter()
+            .any(|name| name == "restart the agent to load the changes")
+    );
+    // A first install has no earlier hook that could run once more.
+    assert!(
+        !first
+            .iter()
+            .any(|warning| warning["cause"] == serde_json::json!([once_more]))
+    );
+    let codex = first
+        .iter()
+        .find(|warning| {
+            warning["headline"] == "Codex does not start MCP servers from project plugins"
+        })
+        .unwrap();
+    assert_eq!(
+        codex["cause"],
+        serde_json::json!(["demo-mcp from demo will not run in Codex"])
+    );
+
+    // A skill-only add leaves the hook package alone: restarts, but no executable cause and
+    // no repeat of the Codex MCP warning.
+    let skill = warnings(&["add", "skill", "--path", "skill"]);
+    let skill_names = headlines(&skill);
+    assert_eq!(
+        skill_names
+            .iter()
+            .filter(|name| *name == "restart Claude Code to load the changes")
+            .count(),
+        1,
+        "{skill:?}"
+    );
+
+    assert!(
+        !skill
+            .iter()
+            .any(|warning| warning["cause"] == serde_json::json!([once_more]))
+    );
+    assert!(
+        !skill_names
+            .iter()
+            .any(|name| name.starts_with("Codex does not start"))
+    );
+
+    // Removing it does the same.
+    let removed = warnings(&["remove", "skill"]);
+    assert!(
+        !removed
+            .iter()
+            .any(|warning| warning["cause"] == serde_json::json!([once_more]))
+    );
+    assert!(
+        !headlines(&removed)
+            .iter()
+            .any(|name| name.starts_with("Codex does not start"))
+    );
+
+    // Changing the hook replaces an installed one: the cause appears (the scripted Codex
+    // cannot finish a run, so Claude is the agent checked here).
+    fs::write(root.join("plugin/hooks/hooks.json"), hook("echo two")).unwrap();
+    let changed = warnings(&["sync", "--trust"]);
+    let claude = changed
+        .iter()
+        .find(|warning| warning["headline"] == "restart Claude Code to load the changes")
+        .unwrap_or_else(|| panic!("{changed:?}"));
+    assert_eq!(claude["cause"], serde_json::json!([once_more]));
 }
