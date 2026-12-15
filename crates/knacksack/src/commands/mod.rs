@@ -32,20 +32,29 @@ pub(crate) fn dispatch(command: Command, globals: &Globals) -> ExitCode {
     let path = match command {
         Command::Init => "init",
         Command::Add(args) => return add::run(globals, args),
-        Command::Remove { pkg, agent, trust } => return remove::run(globals, &pkg, &agent, trust),
+        Command::Remove {
+            pkg,
+            agent,
+            trust,
+            skip_registry_check,
+        } => return remove::run(globals, &pkg, &agent, trust, skip_registry_check),
         Command::Sync {
             agent,
             dry_run,
             trust,
-        } => return sync::run(globals, &agent, dry_run, trust),
-        Command::Lock => return lock::run(globals),
+            skip_registry_check,
+        } => return sync::run(globals, &agent, dry_run, trust, skip_registry_check),
+        Command::Lock {
+            skip_registry_check,
+        } => return lock::run(globals, skip_registry_check),
         Command::Update {
             pkg,
             dry_run,
             trust,
             agent,
+            skip_registry_check,
         } => {
-            return update::run(globals, pkg, &agent, dry_run, trust);
+            return update::run(globals, pkg, &agent, dry_run, trust, skip_registry_check);
         }
         Command::Outdated => return outdated::run(globals),
         Command::Tree => return tree::run(globals),

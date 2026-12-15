@@ -1875,3 +1875,388 @@ fn add_pins_a_resolved_registry_short_name_and_checks_each_install_boundary() {
         && targets[0].name == "alpha"
         && targets[0].via.as_deref() == Some("registry:team/alpha")));
 }
+
+#[test]
+fn registry_recheck_distinguishes_plain_yank_malware_disagreement_and_offline() {
+    use crate::resolve::registry::RegistryProviderError;
+    struct Offline;
+    impl RegistryProvider for Offline {
+        fn package(&self, _: &PackageKey) -> Result<Option<PackageFile>, RegistryProviderError> {
+            Err(RegistryProviderError::Unreachable(
+                "fixture connection refused".into(),
+            ))
+        }
+    }
+    let file = registry_tests::fixture(true, false);
+    let locked = |version: &str| {
+        let version = version.parse::<Version>().unwrap();
+        let record = &file.version(&version).unwrap().record;
+        let mut package = package_fixture(&file, &version);
+        package.commit = Some(record.commit.clone());
+        package
+    };
+    let malware = locked("1.1.0");
+    let provider = registry_tests::FixtureProvider(Some(file.clone()));
+    let error = recheck_registry(&provider, &malware).unwrap_err();
+    assert!(
+        error
+            .help
+            .iter()
+            .any(|line| line == "run `ks update alpha` once the owner publishes a clean version")
+    );
+
+    let mut normal = locked("1.0.0");
+    let mut yanked = file.clone();
+    yanked
+        .versions
+        .get_mut(&Version::new(1, 0, 0))
+        .unwrap()
+        .yank = Some(crate::registry::YankKind::Yank);
+    let warnings =
+        recheck_registry(&registry_tests::FixtureProvider(Some(yanked)), &normal).unwrap();
+    assert!(
+        warnings
+            .iter()
+            .any(|warning| warning.headline.contains("yanked"))
+    );
+    assert!(
+        warnings
+            .iter()
+            .any(|warning| warning.headline.contains("delisted"))
+    );
+    normal.commit = Some("f".repeat(40));
+    assert!(
+        recheck_registry(&provider, &normal)
+            .unwrap_err()
+            .causes
+            .iter()
+            .any(|cause| cause.contains("commit"))
+    );
+    let failure = recheck_registry(&Offline, &normal).unwrap_err();
+    assert!(
+        failure
+            .causes
+            .iter()
+            .any(|line| line == "could not check the registry for yanks")
+    );
+    assert!(
+        failure
+            .help
+            .iter()
+            .any(|line| line.contains("ks sync --skip-registry-check"))
+    );
+}
+
+fn package_fixture(file: &PackageFile, version: &Version) -> LockedPackage {
+    let record = &file.version(version).unwrap().record;
+    LockedPackage {
+        name: file.key.name.clone(),
+        source: record.source.clone(),
+        version: Some(version.clone()),
+        via: Some(format!("registry:{}", file.key)),
+        commit: Some(record.commit.clone()),
+        checksum: record.checksum.clone(),
+        dependencies: Vec::new(),
+        without: Vec::new(),
+        agents: Vec::new(),
+        approvals: Vec::new(),
+        agent_trust: Default::default(),
+    }
+}
+
+#[test]
+fn targeted_update_recovers_from_malware_without_waiving_a_record_mismatch() {
+    let fixture = Fixture::new();
+    let commit = fixture.commit_files(&[
+        (
+            "plugin/ks.toml",
+            b"[package]\nname = 'alpha'\nversion = '1.2.0'\n",
+            false,
+        ),
+        ("plugin/data", b"clean replacement", false),
+    ]);
+    fixture.tag("v1.2.0", false);
+    fixture.publish();
+    let project = Project::new(&[("https://github.com/team/repo", fixture.remote())]);
+    let mut file = registry_tests::fixture(false, false);
+    let flagged = Version::new(1, 1, 0);
+    let fixed = Version::new(1, 2, 0);
+    let mut release = file.version(&flagged).unwrap().clone();
+    release.record.version = fixed.clone();
+    release.record.tag = "v1.2.0".into();
+    release.record.commit = commit.to_string();
+    release.record.checksum = tree(&fixture.work().join("plugin"));
+    release.record.executables.clear();
+    release.yank = None;
+    release.yank_reason = None;
+    file.versions.insert(fixed.clone(), release);
+    let other_dir = project.dir().join("other");
+    fs::create_dir(&other_dir).unwrap();
+    fs::write(other_dir.join("SKILL.md"), "other").unwrap();
+    let mut other = package_fixture(&file, &flagged);
+    other.name = "other".into();
+    other.source = SourceId::path("other").unwrap();
+    other.via = None;
+    other.version = None;
+    other.commit = None;
+    other.checksum = tree(&other_dir);
+    let existing = Lock::new(vec![package_fixture(&file, &flagged), other]);
+    let manifest = manifest::parse("[dependencies]\nalpha = { registry = 'team/alpha', version = '^1.1' }\nother = { path = 'other' }").unwrap();
+    let resolve = |file: PackageFile, lock, mode| {
+        let dir = project.dir();
+        let cache = project.temp.path().join("cache");
+        let existing = Some(lock);
+        let catalog = catalog_for(
+            &manifest,
+            &cache,
+            project.git.clone(),
+            &dir,
+            Box::new(registry_tests::FixtureProvider(Some(file))),
+            existing,
+        );
+        resolve_and_lock_with(
+            &LockInput {
+                manifest: &manifest,
+                manifest_dir: &dir,
+                existing,
+                mode,
+            },
+            &catalog,
+            &cache,
+            &project.store,
+            &FetchOptions {
+                git: project.git.clone(),
+                ..FetchOptions::default()
+            },
+            &LockOptions {
+                replace_locked_malware: true,
+                ..LockOptions::default()
+            },
+        )
+    };
+    let update = |name: &str| Mode::Upgrade(UpgradeSpec::Names(vec![name.to_owned()]));
+    let resolved = resolve(file.clone(), &existing, update("alpha")).unwrap();
+    assert_eq!(
+        package(&resolved.lock, "alpha").version.as_ref(),
+        Some(&fixed)
+    );
+    assert!(matches!(
+        resolve(file.clone(), &existing, update("other")),
+        Err(LockError::Solve(SolveError::LockedMalware { .. }))
+    ));
+    let mut mismatch = existing.clone();
+    mismatch
+        .packages
+        .iter_mut()
+        .find(|pkg| pkg.name == "alpha")
+        .unwrap()
+        .commit = Some("f".repeat(40));
+    assert!(matches!(
+        resolve(file.clone(), &mismatch, update("alpha")),
+        Err(LockError::Mismatch(_))
+    ));
+    file.versions.remove(&fixed);
+    let failure = resolve(file, &existing, update("alpha"))
+        .unwrap_err()
+        .diagnostic(false);
+    assert!(failure.headline.contains("clean compatible version"));
+    assert!(
+        failure
+            .causes
+            .iter()
+            .any(|cause| cause.contains("alpha 1.1.0"))
+    );
+}
+
+#[test]
+fn add_and_update_recheck_the_resolved_and_missing_trees_before_publication() {
+    use crate::{
+        agents::{AgentEnv, ScopeId, env::FakeRunner},
+        resolve::recheck::{Phase, Recheck, Target},
+        scope::ScopePaths,
+        sync::{
+            edit::{Add, Operation},
+            engine::{Engine, Request},
+            session::Session,
+        },
+    };
+    use std::{cell::RefCell, sync::Arc};
+    struct Record {
+        calls: RefCell<Vec<(Phase, Vec<Target>)>>,
+        reject: bool,
+    }
+    impl Recheck for Record {
+        fn check(&self, phase: Phase, targets: &[Target]) -> Result<Vec<Diagnostic>, Diagnostic> {
+            self.calls.borrow_mut().push((phase, targets.to_owned()));
+            if self.reject && phase == Phase::BeforeApply {
+                return Err(Diagnostic::new(
+                    "registry package alpha is flagged as malware",
+                    ExitCode::Failure,
+                ));
+            }
+            Ok(Vec::new())
+        }
+    }
+    let git = Fixture::new();
+    let mut provider = registry_tests::fixture(false, false);
+    let mut release = provider.version(&Version::new(1, 0, 0)).unwrap().clone();
+    for (version, blob) in [("1.0.0", "first"), ("1.2.0", "second")] {
+        let manifest = format!("[package]\nname='alpha'\nversion='{version}'\n");
+        let commit = git.commit_files(&[
+            ("plugin/ks.toml", manifest.as_bytes(), false),
+            ("plugin/data", blob.as_bytes(), false),
+        ]);
+        git.tag(&format!("v{version}"), false);
+        release.record.version = version.parse().unwrap();
+        release.record.tag = format!("v{version}");
+        release.record.commit = commit.to_string();
+        release.record.checksum = tree(&git.work().join("plugin"));
+        release.record.executables.clear();
+        provider
+            .versions
+            .insert(release.record.version.clone(), release.clone());
+    }
+    git.publish();
+    let project = Project::new(&[("https://github.com/team/repo", git.remote())]);
+    let root = project.dir();
+    fs::create_dir(root.join("local")).unwrap();
+    fs::write(root.join("local/SKILL.md"), "first").unwrap();
+    let state = project.temp.path().join("state");
+    let env = AgentEnv::new(
+        project.temp.path().join("home"),
+        state.clone(),
+        Arc::new(FakeRunner::with_handler(|_| panic!("no agents selected"))),
+    );
+    let session = Session::new(
+        ScopePaths {
+            manifest: root.join("ks.toml"),
+            lock: root.join("ks.lock"),
+        },
+        ScopeId::project(&root).unwrap(),
+        &state,
+    );
+    let fetch = FetchOptions {
+        git: project.git.clone(),
+        ..Default::default()
+    };
+    let cache = project.temp.path().join("cache");
+    let engine = Engine {
+        session: &session,
+        env: &env,
+        adapters: &[],
+        cache_dir: &cache,
+        stamp: &session.stamp_path(),
+        fetch: &fetch,
+    };
+    fs::write(
+        &session.paths.manifest,
+        "[dependencies]\nlocal = { path = 'local' }\n",
+    )
+    .unwrap();
+    let run = |operation, check: &Record, dry_run, mut file: PackageFile| {
+        if matches!(operation, Operation::Add(_)) {
+            file.versions.remove(&Version::new(1, 2, 0));
+        }
+        engine.sync(
+            &Request {
+                operation,
+                dry_run,
+                recheck: Some(check),
+                ..Default::default()
+            },
+            || {
+                Ok((
+                    fs::read_to_string(&session.paths.manifest).unwrap(),
+                    fs::read_to_string(&session.paths.lock).ok(),
+                ))
+            },
+            |manifest, cache, lock| {
+                catalog_for(
+                    manifest,
+                    cache,
+                    project.git.clone(),
+                    &root,
+                    Box::new(registry_tests::FixtureProvider(Some(file))),
+                    lock,
+                )
+            },
+        )
+    };
+    let assert_phases = |check: &Record, version: &str| {
+        let calls = check.calls.borrow();
+        let [resolved, fetched, applying] = calls.as_slice() else {
+            panic!("unexpected recheck phases: {calls:?}");
+        };
+        assert_eq!(
+            [resolved.0, fetched.0, applying.0],
+            [Phase::ResolvedFetch, Phase::LockedFetch, Phase::BeforeApply]
+        );
+        assert_eq!(resolved.1.len(), 1);
+        assert_eq!(resolved.1[0].via.as_deref(), Some("registry:team/alpha"));
+        assert_eq!(resolved.1[0].version, Some(version.parse().unwrap()));
+        assert_eq!(
+            fetched
+                .1
+                .iter()
+                .map(|t| t.name.as_str())
+                .collect::<Vec<_>>(),
+            ["local"]
+        );
+        assert_eq!(
+            applying
+                .1
+                .iter()
+                .map(|t| t.name.as_str())
+                .collect::<BTreeSet<_>>(),
+            ["alpha", "local"].into_iter().collect()
+        );
+    };
+    let specs = [("alpha".into(), None)];
+    let source = manifest::DependencySpec {
+        registry: Some("team/alpha".into()),
+        ..Default::default()
+    };
+    let add = || {
+        Operation::Add(Add {
+            specs: &specs,
+            overrides: &source,
+        })
+    };
+    let check = |reject| Record {
+        calls: RefCell::new(Vec::new()),
+        reject,
+    };
+    let blocked = check(true);
+    assert!(
+        matches!(run(add(), &blocked, false, provider.clone()), Err(error) if error.headline.contains("malware"))
+    );
+    assert_phases(&blocked, "1.0.0");
+    assert!(!session.paths.lock.exists());
+    assert!(
+        !fs::read_to_string(&session.paths.manifest)
+            .unwrap()
+            .contains("alpha")
+    );
+
+    run(add(), &check(false), false, provider.clone()).unwrap();
+    let old_lock = fs::read(&session.paths.lock).unwrap();
+    let manifest = fs::read(&session.paths.manifest).unwrap();
+    fs::write(root.join("local/SKILL.md"), "second").unwrap();
+    let update = || Operation::Update(UpgradeSpec::All);
+    let preview = check(true);
+    run(update(), &preview, true, provider.clone()).unwrap();
+    assert!(
+        !preview
+            .calls
+            .borrow()
+            .iter()
+            .any(|(phase, _)| *phase == Phase::BeforeApply)
+    );
+    let blocked = check(true);
+    assert!(
+        matches!(run(update(), &blocked, false, provider), Err(error) if error.headline.contains("malware"))
+    );
+    assert_phases(&blocked, "1.2.0");
+    assert_eq!(fs::read(&session.paths.manifest).unwrap(), manifest);
+    assert_eq!(fs::read(&session.paths.lock).unwrap(), old_lock);
+}

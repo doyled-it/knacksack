@@ -117,6 +117,7 @@ pub struct RegistryClient<T: Transport> {
     cache_directory: PathBuf,
     clock: Box<dyn Fn() -> Result<Timestamp, ClientError>>,
     verified: RefCell<Option<Verified>>,
+    read_timeout: Duration,
 }
 
 impl RegistryClient<UreqTransport> {
@@ -176,7 +177,14 @@ impl<T: Transport> RegistryClient<T> {
             cache_directory,
             clock: Box::new(clock),
             verified: RefCell::new(None),
+            read_timeout: REQUEST_TIMEOUT,
         }
+    }
+
+    /// Bound each read, including conditional requests, for installation checks.
+    pub(crate) fn with_install_timeout(mut self) -> Self {
+        self.read_timeout = Duration::from_secs(10);
+        self
     }
 
     pub(super) fn config(&self) -> &RegistryConfig {
@@ -380,7 +388,8 @@ impl<T: Transport> RegistryClient<T> {
             .join(format!("http-{:x}", Sha256::digest(path)));
         let cached = read_cached(&cache, limit);
         let url = format!("{}/{path}", self.config.url());
-        let mut req = GetRequest::new(&url, limit, Instant::now() + REQUEST_TIMEOUT);
+        let mut req = GetRequest::new(&url, limit, Instant::now() + self.read_timeout);
+        req.timeout = req.timeout.min(self.read_timeout);
         req.if_none_match = cached.as_ref().map(|(etag, _)| etag.as_str());
         let first = self.get(req, path)?;
         match first {
@@ -400,7 +409,8 @@ impl<T: Transport> RegistryClient<T> {
                 Err(error) => return Err(error),
             },
         }
-        let unconditional = GetRequest::new(&url, limit, Instant::now() + REQUEST_TIMEOUT);
+        let mut unconditional = GetRequest::new(&url, limit, Instant::now() + self.read_timeout);
+        unconditional.timeout = unconditional.timeout.min(self.read_timeout);
         match self.get(unconditional, path)? {
             Response::Body { bytes, etag, .. } => {
                 let value = verify(&bytes)?;
@@ -415,13 +425,20 @@ impl<T: Transport> RegistryClient<T> {
 
     fn get(&self, req: GetRequest<'_>, path: &str) -> Result<Response, ClientError> {
         if Instant::now() >= req.deadline {
-            return Err(ClientError::invalid("the registry client timed out"));
+            return Err(ClientError::Unreachable(
+                "the registry client timed out".into(),
+            ));
         }
         let limit = req.max_bytes;
         let response = self.transport.get(req).map_err(|error| {
             ClientError::Unreachable(format!("could not fetch registry file {path}: {error}"))
         })?;
         if let Response::Body { status, bytes, .. } = &response {
+            if *status == 408 || (500..600).contains(status) {
+                return Err(ClientError::Unreachable(format!(
+                    "registry file {path} returned HTTP {status}"
+                )));
+            }
             if *status != 200 {
                 return Err(ClientError::invalid(format!(
                     "registry file {path} returned HTTP {status}"
@@ -438,6 +455,15 @@ impl<T: Transport> RegistryClient<T> {
 }
 
 impl<T: Transport> RegistryProvider for RegistryClient<T> {
+    fn refresh(&self) -> Result<(), RegistryProviderError> {
+        RegistryClient::refresh(self)
+            .map(|_| ())
+            .map_err(|error| match error {
+                ClientError::Unreachable(message) => RegistryProviderError::Unreachable(message),
+                error => RegistryProviderError::Unavailable(error.to_string()),
+            })
+    }
+
     fn package(&self, key: &PackageKey) -> Result<Option<PackageFile>, RegistryProviderError> {
         self.package_file(key).map_err(|error| match error {
             ClientError::Unconfigured(_) => RegistryProviderError::NoRegistry(key.clone()),

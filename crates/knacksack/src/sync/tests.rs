@@ -1004,3 +1004,324 @@ fn prune_keeps_the_shared_diamond_and_reachable_cycles_only() {
         ["left", "right", "shared"].into_iter().collect()
     );
 }
+
+#[test]
+fn registry_policy_controls_install_and_the_opt_out_still_checks_cached_checksums() {
+    use crate::{
+        ExitCode,
+        agents::{AdapterError, Applied, Desired, Owned, Plan, Verification, env::CommandOutput},
+        registry::{PackageFile, PackageKey, YankKind},
+        resolve::{
+            recheck::RegistryCheck,
+            registry::{RegistryProvider, RegistryProviderError},
+        },
+    };
+    use std::cell::Cell;
+
+    struct Registry {
+        file: PackageFile,
+        calls: Cell<usize>,
+        offline: bool,
+        malware_at: usize,
+    }
+    impl RegistryProvider for Registry {
+        fn refresh(&self) -> Result<(), RegistryProviderError> {
+            self.calls.set(self.calls.get() + 1);
+            if self.offline {
+                return Err(RegistryProviderError::Unreachable(
+                    "connection refused".into(),
+                ));
+            }
+            Ok(())
+        }
+        fn package(&self, key: &PackageKey) -> Result<Option<PackageFile>, RegistryProviderError> {
+            assert_eq!(key, &self.file.key);
+            let mut file = self.file.clone();
+            if self.calls.get() >= self.malware_at {
+                file.versions
+                    .get_mut(&"1.0.0".parse().unwrap())
+                    .unwrap()
+                    .yank = Some(YankKind::Malware);
+            }
+            Ok(Some(file))
+        }
+    }
+
+    struct NoNetwork;
+    impl RegistryProvider for NoNetwork {
+        fn refresh(&self) -> Result<(), RegistryProviderError> {
+            panic!("unexpected registry refresh")
+        }
+        fn package(&self, _: &PackageKey) -> Result<Option<PackageFile>, RegistryProviderError> {
+            panic!("unexpected registry package read")
+        }
+    }
+
+    struct CurrentCodex(Owned);
+    impl Adapter for CurrentCodex {
+        fn agent(&self) -> Agent {
+            Agent::Codex
+        }
+        fn detect(&self, _: &AgentEnv) -> Result<Detection, AdapterError> {
+            Ok(Detection::unavailable(Agent::Codex))
+        }
+        fn owned(&self, _: &AgentEnv, _: &ScopeId) -> Result<Owned, AdapterError> {
+            Ok(self.0.clone())
+        }
+        fn current(&self, _: &AgentEnv, _: &ScopeId, _: &Desired) -> Result<Current, AdapterError> {
+            Ok(Current::Yes)
+        }
+        fn plan(
+            &self,
+            _: &ScopeId,
+            _: &Desired,
+            _: &Owned,
+            _: &Detection,
+        ) -> Result<Plan, AdapterError> {
+            Ok(Plan::default())
+        }
+        fn apply(
+            &self,
+            _: &AgentEnv,
+            _: &ScopeId,
+            _: &Desired,
+            _: &Plan,
+        ) -> Result<Applied, AdapterError> {
+            panic!("current agent must not apply")
+        }
+        fn verify(
+            &self,
+            _: &AgentEnv,
+            _: &ScopeId,
+            _: &Owned,
+        ) -> Result<Verification, AdapterError> {
+            panic!("current agent must not verify")
+        }
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let cache = root.join("cache");
+    let store = Store::open(&cache).unwrap();
+    let entry = bare_skill();
+    let tree = checksum(Domain::Tree, std::slice::from_ref(&entry)).unwrap();
+    store
+        .add_tree(&[entry], &tree, NamePolicy::Host, Limits::default())
+        .unwrap();
+    let key = "team/alpha".parse().unwrap();
+    let mut file = PackageFile::parse(
+        &key,
+        include_str!("../../tests/fixtures/registry/good.jsonl"),
+    )
+    .unwrap();
+    let version = "1.0.0".parse().unwrap();
+    let release = file.versions.get_mut(&version).unwrap();
+    release.record.checksum = tree.clone();
+    release.yank = Some(YankKind::Yank);
+    let mut alpha = package("alpha", release.record.source.clone());
+    alpha.version = Some(version.clone());
+    alpha.via = Some(format!("registry:{key}"));
+    alpha.commit = Some(release.record.commit.clone());
+    alpha.checksum = tree.clone();
+    let lock = Lock::new(vec![alpha.clone()]);
+
+    let runner = Arc::new(FakeRunner::with_handler(|spec| {
+        let stdout = match spec
+            .args
+            .iter()
+            .map(String::as_str)
+            .collect::<Vec<_>>()
+            .as_slice()
+        {
+            ["--version"] => "2.1.347",
+            ["plugin", "list", "--json"] => "[]",
+            args => panic!("unexpected arguments {args:?}"),
+        };
+        Ok(CommandOutput {
+            status: 0,
+            stdout: stdout.into(),
+            stderr: String::new(),
+        })
+    }));
+    let env = AgentEnv::new(root.join("home"), root.join("state"), runner);
+    fs::create_dir_all(env.claude_dir()).unwrap();
+    let session = Session::new(
+        ScopePaths {
+            manifest: root.join("ks.toml"),
+            lock: root.join("ks.lock"),
+        },
+        ScopeId::global(),
+        &env.state_dir,
+    );
+    let manifest = "[dependencies]\nalpha = { registry = 'team/alpha' }\n";
+    let bytes = lock.write().unwrap();
+    fs::write(&session.paths.manifest, manifest).unwrap();
+    fs::write(&session.paths.lock, &bytes).unwrap();
+
+    let fetch = FetchOptions::default();
+    let stamp = session.stamp_path();
+    let engine = Engine {
+        session: &session,
+        env: &env,
+        adapters: &[&ClaudeAdapter],
+        cache_dir: &cache,
+        stamp: &stamp,
+        fetch: &fetch,
+    };
+    let run = |engine: &Engine<'_>,
+               registry: &dyn RegistryProvider,
+               skip,
+               lock: &str,
+               text: &str,
+               add| {
+        let recheck = RegistryCheck {
+            provider: registry,
+            skip,
+        };
+        let specs = [("alpha".to_owned(), None)];
+        let overrides = manifest::DependencySpec::default();
+        let operation = if add {
+            super::edit::Operation::Add(super::edit::Add {
+                specs: &specs,
+                overrides: &overrides,
+            })
+        } else {
+            super::edit::Operation::Sync
+        };
+        engine.sync(
+            &Request {
+                recheck: Some(&recheck),
+                operation,
+                ..Request::default()
+            },
+            || Ok((text.to_owned(), Some(lock.to_owned()))),
+            |_, _, _| panic!("the existing lock satisfies the manifest"),
+        )
+    };
+    for (offline, malware_at, expected) in [
+        (true, usize::MAX, "could not check the registry for yanks"),
+        (false, 1, "malware"),
+        (false, 2, "malware"),
+    ] {
+        let registry = Registry {
+            file: file.clone(),
+            calls: Cell::new(0),
+            offline,
+            malware_at,
+        };
+        let Err(error) = run(&engine, &registry, false, &bytes, manifest, !offline) else {
+            panic!("expected failed recheck");
+        };
+        assert_eq!(error.code, ExitCode::Failure);
+        assert!(format!("{} {:?}", error.headline, error.causes).contains(expected));
+        assert_eq!(
+            fs::read_to_string(&session.paths.manifest).unwrap(),
+            manifest
+        );
+        assert_eq!(fs::read_to_string(&session.paths.lock).unwrap(), bytes);
+        assert!(!stamp.exists());
+        assert!(ClaudeAdapter.owned(&env, &session.scope).unwrap().is_none());
+    }
+
+    let provider = Registry {
+        file: file.clone(),
+        calls: Cell::new(0),
+        offline: false,
+        malware_at: usize::MAX,
+    };
+    let report = run(&engine, &provider, false, &bytes, manifest, false).unwrap();
+    assert!(report.installed.contains("alpha"));
+    assert_eq!(
+        report
+            .warnings
+            .iter()
+            .filter(|warning| warning.headline.contains("is yanked"))
+            .count(),
+        1
+    );
+    assert_eq!(provider.calls.get(), 2);
+    let codex = CurrentCodex(ClaudeAdapter.owned(&env, &session.scope).unwrap());
+    fs::create_dir_all(env.codex_dir()).unwrap();
+    let both_adapters: [&dyn Adapter; 2] = [&ClaudeAdapter, &codex];
+    let two = Engine {
+        adapters: &both_adapters,
+        ..engine
+    };
+    assert!(
+        run(&two, &NoNetwork, false, &bytes, manifest, false)
+            .unwrap()
+            .audited
+    );
+    fs::remove_file(&stamp).unwrap();
+    assert!(
+        !run(&two, &NoNetwork, false, &bytes, manifest, false)
+            .unwrap()
+            .audited
+    );
+
+    let added_skill = Entry {
+        bytes: b"another skill".to_vec(),
+        ..bare_skill()
+    };
+    let added_checksum = checksum(Domain::Tree, std::slice::from_ref(&added_skill)).unwrap();
+    store
+        .add_tree(
+            &[added_skill],
+            &added_checksum,
+            NamePolicy::Host,
+            Limits::default(),
+        )
+        .unwrap();
+    let mut beta = alpha.clone();
+    beta.checksum = added_checksum;
+    beta.name = "beta".into();
+    beta.source = "git+https://github.com/team/beta".parse().unwrap();
+    beta.via = Some("registry:team/beta".into());
+    let mut gamma = beta.clone();
+    gamma.name = "gamma".into();
+    gamma.source = "git+https://github.com/team/gamma".parse().unwrap();
+    gamma.via = Some("registry:team/gamma".into());
+    let expanded = Lock::new(vec![alpha, beta, gamma]).write().unwrap();
+    let expanded_manifest = format!(
+        "{manifest}beta = {{ registry = 'team/beta' }}\ngamma = {{ registry = 'team/gamma' }}\n"
+    );
+    fs::write(&session.paths.manifest, &expanded_manifest).unwrap();
+    fs::write(&session.paths.lock, &expanded).unwrap();
+    // Rebuilding the marketplace also reads the current package from cache.
+    fs::write(store.tree_path(&tree).join("SKILL.md"), "tampered").unwrap();
+    let Err(error) = run(
+        &engine,
+        &NoNetwork,
+        true,
+        &expanded,
+        &expanded_manifest,
+        false,
+    ) else {
+        panic!("expected a checksum failure");
+    };
+    assert!(
+        error.headline.contains("store") || error.headline.contains("checksum"),
+        "{error:?}"
+    );
+    fs::write(store.tree_path(&tree).join("SKILL.md"), bare_skill().bytes).unwrap();
+    let report = run(
+        &engine,
+        &NoNetwork,
+        true,
+        &expanded,
+        &expanded_manifest,
+        false,
+    )
+    .unwrap();
+    let skipped: Vec<_> = report
+        .warnings
+        .iter()
+        .filter(|warning| warning.headline.contains("recheck skipped"))
+        .collect();
+    assert_eq!(skipped.len(), 1);
+    assert_eq!(skipped[0].causes, ["beta", "gamma"]);
+    assert_eq!(
+        report.installed.iter().cloned().collect::<Vec<_>>(),
+        ["beta", "gamma"]
+    );
+}

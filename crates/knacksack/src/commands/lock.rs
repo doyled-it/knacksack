@@ -25,7 +25,7 @@ use crate::{
         lockgen::{
             LockError, LockInput, LockOptions, LockOutput, Mode, catalog_for, resolve_and_lock_with,
         },
-        recheck::{Phase, Recheck, Target},
+        recheck::{Phase, Recheck, RegistryCheck, Target, merge_warnings},
         registry::{RegistryProvider, RegistryProviderError, ShortName},
         warning_diagnostic,
     },
@@ -47,7 +47,7 @@ impl From<Diagnostic> for ResolveError {
     }
 }
 
-pub(super) fn run(globals: &Globals) -> ExitCode {
+pub(super) fn run(globals: &Globals, skip_registry_check: bool) -> ExitCode {
     let start = Instant::now();
     let paths = match scope_paths(globals) {
         Ok(paths) => paths,
@@ -68,12 +68,17 @@ pub(super) fn run(globals: &Globals) -> ExitCode {
             }
             Err(_) => None,
         };
+    let registry = ProcessRegistry::installation(None);
+    let recheck = RegistryCheck {
+        provider: &registry,
+        skip: skip_registry_check,
+    };
     let resolved = resolve_in_scope(
         globals,
         paths,
         &StoreEnv::from_process(),
         Box::<ProcessRegistry>::default(),
-        &(),
+        &recheck,
     );
     finish(globals, start, resolved)
 }
@@ -211,9 +216,10 @@ fn resolve_in_scope(
             .iter()
             .map(Target::from)
             .collect::<Vec<_>>();
-        output
-            .recheck_warnings
-            .extend(recheck.check(Phase::BeforeApply, &targets)?);
+        merge_warnings(
+            &mut output.recheck_warnings,
+            recheck.check(Phase::BeforeApply, &targets)?,
+        );
     }
     Ok((output, existing, paths))
 }
@@ -223,6 +229,7 @@ fn resolve_in_scope(
 pub(super) struct ProcessRegistry {
     client: OnceCell<Result<RegistryClient<UreqTransport>, Diagnostic>>,
     scratch: Option<std::path::PathBuf>,
+    install_timeout: bool,
 }
 
 impl ProcessRegistry {
@@ -233,15 +240,38 @@ impl ProcessRegistry {
         }
     }
 
+    pub(super) fn installation(scratch: Option<&Path>) -> Self {
+        Self {
+            scratch: scratch.map(Path::to_owned),
+            install_timeout: true,
+            ..Self::default()
+        }
+    }
+
     fn client(&self) -> Result<&RegistryClient<UreqTransport>, Diagnostic> {
         self.client
-            .get_or_init(|| RegistryClient::from_process_with_scratch(self.scratch.as_deref()))
+            .get_or_init(|| {
+                RegistryClient::from_process_with_scratch(self.scratch.as_deref()).map(|client| {
+                    if self.install_timeout {
+                        client.with_install_timeout()
+                    } else {
+                        client
+                    }
+                })
+            })
             .as_ref()
             .map_err(Clone::clone)
     }
 }
 
 impl RegistryProvider for ProcessRegistry {
+    fn refresh(&self) -> Result<(), RegistryProviderError> {
+        RegistryProvider::refresh(
+            self.client()
+                .map_err(RegistryProviderError::Configuration)?,
+        )
+    }
+
     fn package(&self, key: &PackageKey) -> Result<Option<PackageFile>, RegistryProviderError> {
         self.client()
             .map_err(|diagnostic| {
@@ -408,12 +438,9 @@ fn render_notices(globals: &Globals, output: &LockOutput) -> Vec<Value> {
     let (theme, colour) = Theme::stderr_with_stream_colour(globals);
     let mut stderr = AutoStream::new(io::stderr().lock(), colour);
     let mut warnings = Vec::new();
-    for diagnostic in output
-        .warnings
-        .iter()
-        .map(warning_diagnostic)
-        .chain(output.recheck_warnings.iter().cloned())
-    {
+    let mut diagnostics = output.warnings.iter().map(warning_diagnostic).collect();
+    merge_warnings(&mut diagnostics, output.recheck_warnings.iter().cloned());
+    for diagnostic in diagnostics {
         let _ = diagnostic.render(&mut stderr, &theme);
         if globals.json {
             warnings.push(json!({
@@ -451,6 +478,32 @@ fn report(globals: &Globals, mut diagnostic: Diagnostic) -> ExitCode {
 mod tests {
     use super::*;
     use crate::resolve::lockgen::ShortNameResolution;
+
+    #[test]
+    fn lock_reports_a_delisting_once_when_resolution_and_recheck_report_it() {
+        let warning = crate::resolve::solve::Warning::Delisted {
+            key: "team/alpha".parse().unwrap(),
+        };
+        let output = LockOutput {
+            lock: Lock::new(Vec::new()),
+            warnings: vec![warning.clone()],
+            recheck_warnings: vec![warning_diagnostic(&warning)],
+            notes: Vec::new(),
+            short_names: Vec::new(),
+            marketplaces: Vec::new(),
+            marketplace_changes: Vec::new(),
+            unchanged: false,
+        };
+        let globals = Globals {
+            quiet: true,
+            verbose: 0,
+            json: true,
+            locked: false,
+            global: false,
+            color: crate::output::colour::ColorChoice::Never,
+        };
+        assert_eq!(render_notices(&globals, &output).len(), 1);
+    }
 
     #[test]
     fn lock_rechecks_before_publish_and_reports_warnings() {

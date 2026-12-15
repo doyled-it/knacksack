@@ -1401,3 +1401,71 @@ fn review_add_fetch_failure_preserves_old_files() {
     assert_eq!(fs::read(root.join("ks.toml")).unwrap(), manifest);
     assert_eq!(fs::read(root.join("ks.lock")).unwrap(), lock);
 }
+
+#[cfg(unix)]
+#[test]
+fn registry_opt_out_reports_unchecked_packages_and_rejects_cached_tampering() {
+    use knacksack::{
+        checksum::{Domain, Entry, EntryKind, checksum},
+        lock::{Lock, LockedPackage},
+        store::{Limits, NamePolicy, Store},
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let store = Store::open(root.join("cache")).unwrap();
+    let skill = Entry {
+        path: "SKILL.md".into(),
+        kind: EntryKind::File,
+        bytes: b"fixture\n".to_vec(),
+    };
+    let digest = checksum(Domain::Tree, std::slice::from_ref(&skill)).unwrap();
+    store
+        .add_tree(&[skill], &digest, NamePolicy::Host, Limits::default())
+        .unwrap();
+    let packages = ["alpha", "beta"]
+        .into_iter()
+        .map(|name| LockedPackage {
+            name: name.into(),
+            version: Some("1.0.0".parse().unwrap()),
+            source: format!("git+https://github.com/team/{name}")
+                .parse()
+                .unwrap(),
+            via: Some(format!("registry:team/{name}")),
+            commit: Some("a".repeat(40)),
+            checksum: digest.clone(),
+            dependencies: vec![],
+            without: vec![],
+            agents: vec![],
+            approvals: vec![],
+            agent_trust: Default::default(),
+        })
+        .collect();
+    let lock = Lock::new(packages).write().unwrap();
+    let manifest = "[dependencies]\nalpha={registry='team/alpha'}\nbeta={registry='team/beta'}\n";
+    fs::write(root.join("ks.toml"), manifest).unwrap();
+    fs::write(root.join("ks.lock"), &lock).unwrap();
+
+    scripted_agents(root);
+    fs::remove_file(root.join("bin/codex")).unwrap();
+    fs::remove_dir_all(root.join("home/.codex")).unwrap();
+    fs::write(store.tree_path(&digest).join("SKILL.md"), "tampered").unwrap();
+    command(root)
+        .args(["sync", "--skip-registry-check"])
+        .assert()
+        .code(1);
+    assert_eq!(fs::read_to_string(root.join("ks.lock")).unwrap(), lock);
+    fs::write(store.tree_path(&digest).join("SKILL.md"), "fixture\n").unwrap();
+    let result = command(root)
+        .args(["sync", "--skip-registry-check", "--json"])
+        .assert()
+        .success();
+    let output: serde_json::Value = serde_json::from_slice(&result.get_output().stdout).unwrap();
+    let warnings = output["warnings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|warning| warning["headline"] == "registry recheck skipped")
+        .collect::<Vec<_>>();
+    assert_eq!(warnings.len(), 1);
+    assert_eq!(warnings[0]["cause"], serde_json::json!(["alpha", "beta"]));
+}

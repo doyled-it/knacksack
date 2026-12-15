@@ -58,3 +58,92 @@ impl Recheck for () {
         Ok(Vec::new())
     }
 }
+
+use super::{
+    lockgen::{recheck_registry, registry_check_error},
+    registry::RegistryProvider,
+};
+use std::collections::BTreeSet;
+
+const SKIPPED: &str = "registry recheck skipped";
+
+/// Check each registry-backed candidate against a fresh verified snapshot.
+pub struct RegistryCheck<'a> {
+    /// The verified registry client for the current command.
+    pub provider: &'a dyn RegistryProvider,
+    /// Opt out of network checks for the selected packages.
+    pub skip: bool,
+}
+
+impl Recheck for RegistryCheck<'_> {
+    fn check(&self, _: Phase, targets: &[Target]) -> Result<Vec<Diagnostic>, Diagnostic> {
+        let registered: Vec<_> = targets
+            .iter()
+            .filter(|target| {
+                target
+                    .via
+                    .as_deref()
+                    .is_some_and(|via| via.starts_with("registry:"))
+            })
+            .collect();
+        if registered.is_empty() {
+            return Ok(Vec::new());
+        }
+        if self.skip {
+            let mut warning = Diagnostic::warning(SKIPPED);
+            warning.causes = registered
+                .iter()
+                .map(|target| target.name.clone())
+                .collect::<BTreeSet<_>>()
+                .into_iter()
+                .collect();
+            return Ok(vec![warning]);
+        }
+        self.provider.refresh().map_err(registry_check_error)?;
+        let mut warnings = Vec::new();
+        for target in registered {
+            let checksum = target.checksum.clone().ok_or_else(|| {
+                Diagnostic::new(
+                    format!("registry package `{}` has no tree checksum", target.name),
+                    crate::ExitCode::Failure,
+                )
+                .help("run `ks lock` to resolve the dependency again")
+            })?;
+            warnings.extend(recheck_registry(
+                self.provider,
+                &LockedPackage {
+                    name: target.name.clone(),
+                    source: target.source.clone(),
+                    via: target.via.clone(),
+                    version: target.version.clone(),
+                    commit: target.commit.clone(),
+                    checksum,
+                    dependencies: Vec::new(),
+                    without: Vec::new(),
+                    agents: Vec::new(),
+                    approvals: Vec::new(),
+                    agent_trust: Default::default(),
+                },
+            )?);
+        }
+        Ok(warnings)
+    }
+}
+
+/// Keep one opt-out warning across all phases and deduplicate repeated policy warnings.
+pub(crate) fn merge_warnings(
+    output: &mut Vec<Diagnostic>,
+    warnings: impl IntoIterator<Item = Diagnostic>,
+) {
+    for warning in warnings {
+        if warning.headline == SKIPPED
+            && let Some(previous) = output.iter_mut().find(|old| old.headline == SKIPPED)
+        {
+            previous.causes.extend(warning.causes);
+            previous.causes.sort();
+            previous.causes.dedup();
+        } else if !output.contains(&warning) {
+            output.push(warning);
+        }
+    }
+}

@@ -17,10 +17,11 @@ use super::{
     explain::{explain, explain_with},
     git_catalog::{GitCatalog, MarketplaceChange, MarketplaceRead},
     path_catalog::PathCatalog,
-    registry::RegistryProvider,
+    registry::{RegistryProvider, RegistryProviderError},
     registry_catalog::RegistryCatalog,
     solve::{Locked, LockedChoice, Problem, SolveError, Upgrade, Warning, solve},
     version::CommitId,
+    warning_diagnostic,
 };
 use crate::{
     ExitCode,
@@ -30,7 +31,10 @@ use crate::{
     lock::{Lock, LockedMarketplace, LockedPackage},
     manifest::{Manifest, MarketplaceLocation},
     output::diagnostic::Diagnostic,
-    registry::{Disagreement, PackageKey, Timestamp, compare_with_lock, malware_blocks_locked},
+    registry::{
+        Disagreement, PackageFile, PackageKey, Timestamp, YankKind, compare_with_lock,
+        malware_blocks_locked,
+    },
     store::Store,
 };
 
@@ -67,6 +71,8 @@ pub struct LockOptions<'a> {
     pub refresh_marketplaces: bool,
     /// Suggest the explicit marketplace add command for an unqualified name.
     pub marketplace_add_help: bool,
+    /// Allow an update command to replace a verified malware-flagged version.
+    pub replace_locked_malware: bool,
     /// Validate the selected trees before materialising them.
     pub recheck: &'a dyn super::recheck::Recheck,
 }
@@ -76,6 +82,7 @@ impl Default for LockOptions<'_> {
         Self {
             refresh_marketplaces: false,
             marketplace_add_help: false,
+            replace_locked_malware: false,
             recheck: &(),
         }
     }
@@ -361,7 +368,7 @@ pub fn resolve_and_lock_with(
         .flat_map(|lock| &lock.packages)
         .map(|pkg| (&pkg.source, pkg))
         .collect();
-    let locked = if matches!(input.mode, Mode::Fresh) {
+    let mut locked = if matches!(input.mode, Mode::Fresh) {
         Locked::default()
     } else {
         Locked(
@@ -389,13 +396,31 @@ pub fn resolve_and_lock_with(
         short_names,
         mut delisted,
     } = roots::root_edges(input, catalog, options.marketplace_add_help)?;
+    let mut flagged = Vec::new();
     if !matches!(input.mode, Mode::Fresh) {
         for edge in &roots {
             if let Some(key) = &edge.source.registry
                 && let Some(previous) = existing.get(&edge.source.id)
                 && roots::registry_key(previous).as_ref() == Some(key)
             {
-                delisted.extend(verify_locked_registry(catalog, key, previous)?);
+                let file = roots::registry_package(catalog, key)?;
+                let upgrading =
+                    options.replace_locked_malware && upgrade.includes(&previous.source);
+                verify_locked_record(&file, previous, upgrading)?;
+                if upgrading
+                    && previous
+                        .version
+                        .as_ref()
+                        .is_some_and(|v| malware_blocks_locked(&file, v))
+                {
+                    // The resolver still sees the verified malware record, but
+                    // the flagged version can no longer satisfy the upgrade.
+                    locked.0.remove(&previous.source);
+                    flagged.push(previous);
+                }
+                if file.is_delisted() {
+                    delisted.push(file.key);
+                }
             }
         }
     }
@@ -414,7 +439,27 @@ pub fn resolve_and_lock_with(
             upgrade,
         },
     )
-    .map_err(LockError::Solve)?;
+    .map_err(|error| {
+        if matches!(error, SolveError::NoSolution(_)) && !flagged.is_empty() {
+            let mut diagnostic = Diagnostic::new(
+                "could not select a clean compatible version",
+                ExitCode::Failure,
+            )
+            .help("remove the dependency, or pin another source");
+            for package in flagged {
+                let version = package
+                    .version
+                    .as_ref()
+                    .expect("flagged package has a version");
+                diagnostic
+                    .causes
+                    .push(format!("{} {version} is flagged as malware", package.name));
+            }
+            LockError::Root(diagnostic)
+        } else {
+            LockError::Solve(error)
+        }
+    })?;
     let (mut lock, recheck_warnings) = packages::build(
         &solution,
         input,
@@ -477,15 +522,106 @@ pub fn resolve_and_lock_with(
     })
 }
 
-fn verify_locked_registry(
-    catalog: &CompositeCatalog,
-    key: &PackageKey,
+/// Check a locked registry entry against a freshly verified package record.
+pub fn recheck_registry(
+    provider: &dyn RegistryProvider,
     previous: &LockedPackage,
-) -> Result<Option<PackageKey>, LockError> {
-    let file = roots::registry_package(catalog, key)?;
+) -> Result<Vec<Diagnostic>, Diagnostic> {
+    let Some(key) = locked_registry_key(previous)? else {
+        return Ok(Vec::new());
+    };
+    let file = provider
+        .package(&key)
+        .map_err(registry_check_error)?
+        .ok_or_else(|| {
+            Diagnostic::new(
+                format!("registry package {key} was not found in the verified index"),
+                ExitCode::Failure,
+            )
+            .help(format!(
+                "run `ks update {}` or pin another source",
+                previous.name
+            ))
+        })?;
+    verify_locked_record(&file, previous, false).map_err(|error| {
+        if matches!(error, LockError::Solve(SolveError::LockedMalware { .. })) {
+            Diagnostic::new(
+                format!(
+                    "locked version {} of {} is flagged as malware",
+                    previous.version.as_ref().expect("malware has a version"),
+                    previous.name
+                ),
+                ExitCode::Failure,
+            )
+            .cause("the registry yanked this version as malware")
+            .help(format!(
+                "run `ks update {}` once the owner publishes a clean version",
+                previous.name
+            ))
+        } else {
+            let mut error = error.diagnostic(false);
+            error.help.push(format!(
+                "review the source of `{}` in ks.toml and run `ks lock`",
+                previous.name
+            ));
+            error
+        }
+    })?;
+    let version = previous.version.as_ref().expect("the version was checked");
+    let mut warnings = Vec::new();
+    if file
+        .version(version)
+        .is_some_and(|record| record.yank == Some(YankKind::Yank))
+    {
+        warnings.push(Diagnostic::warning(format!(
+            "locked version {version} of {} is yanked",
+            previous.name
+        )));
+    }
+    if file.is_delisted() {
+        warnings.push(warning_diagnostic(&Warning::Delisted { key }));
+    }
+    Ok(warnings)
+}
+
+/// Return the verified form of a registry locator, if the lock uses one.
+pub(crate) fn locked_registry_key(
+    package: &LockedPackage,
+) -> Result<Option<PackageKey>, Diagnostic> {
+    if package
+        .via
+        .as_deref()
+        .is_some_and(|via| via.starts_with("registry:"))
+    {
+        return roots::registry_key(package).map(Some).ok_or_else(|| {
+            Diagnostic::new(
+                format!("invalid registry locator for `{}`", package.name),
+                ExitCode::Failure,
+            )
+            .help("review the dependency source in ks.toml and run `ks lock`")
+        });
+    }
+    Ok(None)
+}
+
+pub(super) fn registry_check_error(error: RegistryProviderError) -> Diagnostic {
+    let RegistryProviderError::Unreachable(message) = error else {
+        return error.into();
+    };
+    Diagnostic::new("could not reach the registry", ExitCode::Failure)
+        .cause("could not check the registry for yanks")
+        .cause(message)
+        .help("reconnect, or run `ks sync --skip-registry-check` to install from the lock without the check")
+}
+
+fn verify_locked_record(
+    file: &PackageFile,
+    previous: &LockedPackage,
+    upgrading: bool,
+) -> Result<(), LockError> {
     let diagnostic = || {
         Diagnostic::new(
-            format!("registry package {key} does not match the lock"),
+            format!("registry package {} does not match the lock", file.key),
             ExitCode::Failure,
         )
     };
@@ -497,7 +633,7 @@ fn verify_locked_registry(
             "the registry record for locked version {version} is missing"
         )))
     })?;
-    if malware_blocks_locked(&file, version) {
+    if !upgrading && malware_blocks_locked(file, version) {
         return Err(LockError::Solve(SolveError::LockedMalware {
             source: previous.source.clone(),
             version: version.clone(),
@@ -505,7 +641,7 @@ fn verify_locked_registry(
     }
     let disagreements = compare_with_lock(&record.record, previous);
     if disagreements.is_empty() {
-        return Ok(file.is_delisted().then(|| file.key.clone()));
+        return Ok(());
     }
     let fields = disagreements
         .iter()

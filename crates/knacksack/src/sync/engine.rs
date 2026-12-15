@@ -1,12 +1,12 @@
 //! Coordinate scope inputs, locked trees, and agent adapters.
 
-use std::{collections::BTreeSet, fs, path::Path};
+use std::{cell::RefCell, collections::BTreeSet, fs, path::Path};
 
 use crate::{
     ExitCode,
     agents::{
         Adapter, AdapterError, Agent, AgentEnv, Current, Desired, Detection, Owned, PackageOutcome,
-        ScopeId,
+        ScopeId, Step,
         state::{atomic_write, owner_path},
     },
     fetch::{FetchOptions, fetch_all},
@@ -16,7 +16,7 @@ use crate::{
     resolve::{
         composite::CompositeCatalog,
         lockgen::{self, LockError, LockInput, LockOptions, Mode},
-        recheck::{Phase, Recheck, Target},
+        recheck::{Phase, Recheck, Target, merge_warnings},
         warning_diagnostic,
     },
     store::Store,
@@ -244,6 +244,12 @@ impl Engine<'_> {
                             && lockgen::paths_match(lock, self.session.manifest_dir())
                                 .unwrap_or(false)
                     })));
+        let installed = self.current_registry_packages(existing.as_ref(), &agents, &store);
+        let resolution_check = ResolutionCheck {
+            inner: recheck,
+            installed,
+            checked: RefCell::new(BTreeSet::new()),
+        };
         let lock = if valid {
             base.cloned().expect("valid existing lock")
         } else {
@@ -269,8 +275,9 @@ impl Engine<'_> {
                 self.fetch,
                 &LockOptions {
                     refresh_marketplaces: is_update,
+                    replace_locked_malware: is_update,
                     marketplace_add_help: matches!(request.operation, Operation::Add(_)),
-                    recheck,
+                    recheck: &resolution_check,
                 },
             )
             .map_err(|error| resolution_error(error, request.verbose, &self.session.scope))?;
@@ -287,7 +294,7 @@ impl Engine<'_> {
             }
             catalog = Some(created);
             warnings.extend(result.warnings.iter().map(warning_diagnostic));
-            warnings.extend(result.recheck_warnings);
+            merge_warnings(&mut warnings, result.recheck_warnings);
             notes.extend(
                 result
                     .notes
@@ -335,7 +342,7 @@ impl Engine<'_> {
                 .iter()
                 .map(|package| Target::from(*package))
                 .collect::<Vec<_>>();
-            warnings.extend(recheck.check(Phase::LockedFetch, &targets)?);
+            merge_warnings(&mut warnings, recheck.check(Phase::LockedFetch, &targets)?);
         }
         let fetch_result = {
             if catalog.is_none() && has_marketplace {
@@ -357,6 +364,21 @@ impl Engine<'_> {
             return Err(error);
         }
 
+        let mut materialising: BTreeSet<String> =
+            missing.iter().map(|package| package.name.clone()).collect();
+        let mut checked = resolution_check.checked.into_inner();
+        checked.extend(materialising.iter().cloned());
+        for package in &lock.packages {
+            if existing.as_ref().is_none_or(|prior| {
+                !prior
+                    .packages
+                    .iter()
+                    .any(|before| same_tree(before, &Target::from(package)))
+            }) {
+                materialising.insert(package.name.clone());
+            }
+        }
+
         let mode = desired::Mode::Preview;
         let prepared = lock
             .packages
@@ -375,6 +397,7 @@ impl Engine<'_> {
         report.absent_agents = absent;
         report.warnings = warnings;
         let mut planned = Vec::new();
+        let mut trees_to_verify = BTreeSet::new();
         let mut local = crate::agents::local_trust::LocalTrust::open(&self.env.state_dir)
             .map_err(adapter_error)?;
         let mut evidence =
@@ -441,6 +464,35 @@ impl Engine<'_> {
             }
             match adapter.plan(&self.session.scope, &wanted, &owned, &detection) {
                 Ok(plan) => {
+                    let repairing = plan.is_empty()
+                        && !request.dry_run
+                        && adapter
+                            .current(self.env, &self.session.scope, &wanted)
+                            .is_ok_and(|value| value != Current::Yes);
+                    if repairing || !plan.is_empty() {
+                        // Building a generation can reuse trees of packages that
+                        // do not need another registry check.
+                        trees_to_verify.extend(
+                            wanted
+                                .packages
+                                .iter()
+                                .map(|package| package.checksum.clone()),
+                        );
+                    }
+                    for package in &wanted.packages {
+                        let key = self
+                            .session
+                            .scope
+                            .plugin_key(&package.name)
+                            .map_err(adapter_error)?;
+                        if repairing
+                            || !owned_matches(&owned, report.lock.packages.iter().find(|locked| locked.name == package.name).expect("desired package came from lock"))
+                            || plan.steps.iter().any(|step| matches!(step,
+                                Step::InstallPlugin { plugin } | Step::EnablePlugin { plugin } if plugin == &key))
+                        {
+                            materialising.insert(package.name.clone());
+                        }
+                    }
                     trust::prepare(
                         &self.session.scope,
                         &mut wanted,
@@ -454,6 +506,34 @@ impl Engine<'_> {
                 }
                 Err(error) => report.failed.push(adapter_error(error)),
             }
+        }
+
+        let targets: Vec<_> = report
+            .lock
+            .packages
+            .iter()
+            .filter(|package| materialising.contains(&package.name))
+            .map(Target::from)
+            .collect();
+        let unchecked: Vec<_> = targets
+            .iter()
+            .filter(|target| !checked.contains(&target.name))
+            .cloned()
+            .collect();
+        if !unchecked.is_empty() && request.recheck.is_some() {
+            merge_warnings(
+                &mut report.warnings,
+                recheck.check(Phase::LockedFetch, &unchecked)?,
+            );
+        }
+        trees_to_verify.extend(targets.iter().filter_map(|target| target.checksum.clone()));
+        for checksum in trees_to_verify {
+            let tree_store = if store.contains(&checksum) {
+                &store
+            } else {
+                &work_store
+            };
+            tree_store.verify(&checksum)?;
         }
 
         let new_approvals = report.needed.iter().any(|part| part.case == Case::New);
@@ -499,15 +579,10 @@ impl Engine<'_> {
         let bytes = if request.dry_run {
             lock_bytes
         } else {
-            let targets = report
-                .lock
-                .packages
-                .iter()
-                .map(Target::from)
-                .collect::<Vec<_>>();
-            for warning in recheck.check(Phase::BeforeApply, &targets)? {
-                add_warning(&mut report, warning);
-            }
+            merge_warnings(
+                &mut report.warnings,
+                recheck.check(Phase::BeforeApply, &targets)?,
+            );
             self.write_scope(&manifest_bytes, edited, &report.lock, changed)?
                 .or(lock_bytes)
         };
@@ -579,6 +654,55 @@ impl Engine<'_> {
             .map_err(adapter_error)?;
         }
         Ok(report)
+    }
+
+    fn current_registry_packages(
+        &self,
+        lock: Option<&Lock>,
+        agents: &[&dyn Adapter],
+        store: &Store,
+    ) -> Vec<LockedPackage> {
+        let Some(lock) = lock else {
+            return Vec::new();
+        };
+        if !lock.packages.iter().any(|package| {
+            package
+                .via
+                .as_deref()
+                .is_some_and(|via| via.starts_with("registry:"))
+        }) {
+            return Vec::new();
+        }
+        let installed: Vec<_> = agents
+            .iter()
+            .map(|adapter| {
+                (
+                    adapter.agent(),
+                    adapter.owned(self.env, &self.session.scope).ok().flatten(),
+                )
+            })
+            .collect();
+        lock.packages
+            .iter()
+            .filter(|package| {
+                if !package
+                    .via
+                    .as_deref()
+                    .is_some_and(|via| via.starts_with("registry:"))
+                    || !store.contains(&package.checksum)
+                {
+                    return false;
+                }
+                let mut targets = installed
+                    .iter()
+                    .filter(|(agent, _)| {
+                        package.agents.is_empty() || package.agents.contains(agent)
+                    })
+                    .peekable();
+                targets.peek().is_some() && targets.all(|(_, owner)| owned_matches(owner, package))
+            })
+            .cloned()
+            .collect()
     }
 
     fn write_scope(
@@ -820,6 +944,59 @@ pub fn present(env: &AgentEnv, scope: &ScopeId, agent: Agent) -> bool {
     env.has_executable(agent.as_str())
         || config.is_dir()
         || fs::symlink_metadata(owner_path(&env.state_dir, agent, scope)).is_ok()
+}
+
+struct ResolutionCheck<'a> {
+    inner: &'a dyn Recheck,
+    installed: Vec<LockedPackage>,
+    checked: RefCell<BTreeSet<String>>,
+}
+
+impl Recheck for ResolutionCheck<'_> {
+    fn check(&self, phase: Phase, targets: &[Target]) -> Result<Vec<Diagnostic>, Diagnostic> {
+        let needed: Vec<_> = targets
+            .iter()
+            .filter(|target| {
+                !self
+                    .installed
+                    .iter()
+                    .any(|package| same_tree(package, target))
+            })
+            .cloned()
+            .collect();
+        self.checked
+            .borrow_mut()
+            .extend(needed.iter().map(|target| target.name.clone()));
+        self.inner.check(phase, &needed)
+    }
+}
+
+fn same_tree(package: &LockedPackage, target: &Target) -> bool {
+    package.name == target.name
+        && package.source == target.source
+        && package.version == target.version
+        && package.commit == target.commit
+        && Some(&package.checksum) == target.checksum.as_ref()
+        && package.via == target.via
+}
+
+fn owned_matches(owned: &Owned, package: &LockedPackage) -> bool {
+    owned.as_ref().is_some_and(|owner| {
+        owner.pending.is_none()
+            && owner.ks_version == env!("CARGO_PKG_VERSION")
+            && owner.generator_version == crate::agents::marker::GENERATOR_VERSION
+            && !owner
+                .failures
+                .iter()
+                .any(|failure| failure.package.name == package.name)
+            && owner.packages.iter().any(|installed| {
+                installed.name == package.name
+                    && installed.version == package.version
+                    && installed.source == package.source
+                    && installed.store_checksum == package.checksum
+                    && installed.without == package.without
+            })
+    })
 }
 
 fn add_warning(report: &mut Report, warning: Diagnostic) {

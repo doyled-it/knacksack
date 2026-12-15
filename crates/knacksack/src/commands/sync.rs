@@ -9,7 +9,7 @@ use crate::{
     agents::{Adapter, Agent, AgentEnv, claude::ClaudeAdapter, codex::CodexAdapter},
     fetch::FetchOptions,
     output::{self, diagnostic::Diagnostic, status::Status},
-    resolve::lockgen::catalog_for,
+    resolve::{lockgen::catalog_for, recheck::RegistryCheck},
     store::{StoreEnv, cache_dir},
     sync::{
         edit::Operation,
@@ -22,8 +22,22 @@ use super::{lock::ProcessRegistry, scope};
 
 pub(super) const ADAPTERS: [&dyn Adapter; 2] = [&ClaudeAdapter, &CodexAdapter];
 
-pub(super) fn run(globals: &Globals, agents: &[Agent], dry_run: bool, trust: bool) -> ExitCode {
-    run_operation(globals, "sync", Operation::Sync, agents, dry_run, trust)
+pub(super) fn run(
+    globals: &Globals,
+    agents: &[Agent],
+    dry_run: bool,
+    trust: bool,
+    skip_registry_check: bool,
+) -> ExitCode {
+    run_operation(
+        globals,
+        "sync",
+        Operation::Sync,
+        agents,
+        dry_run,
+        trust,
+        skip_registry_check,
+    )
 }
 
 pub(super) fn run_operation(
@@ -33,6 +47,7 @@ pub(super) fn run_operation(
     agents: &[Agent],
     dry_run: bool,
     trust: bool,
+    skip_registry_check: bool,
 ) -> ExitCode {
     let start = Instant::now();
     let removed_roots = match &operation {
@@ -42,7 +57,15 @@ pub(super) fn run_operation(
             .len(),
         _ => 0,
     };
-    let result = execute(globals, command, operation, agents, dry_run, trust);
+    let result = execute(
+        globals,
+        command,
+        operation,
+        agents,
+        dry_run,
+        trust,
+        skip_registry_check,
+    );
     let mut report = match result {
         Ok(report) => report,
         Err(error) => return output::sync::failure(globals, &error, Map::new()),
@@ -175,6 +198,7 @@ fn execute(
     agents: &[Agent],
     dry_run: bool,
     trust: bool,
+    skip_registry_check: bool,
 ) -> Result<crate::sync::engine::Report, Diagnostic> {
     let adding = matches!(operation, Operation::Add(_));
     let paths = if adding {
@@ -191,6 +215,22 @@ fn execute(
         if !globals.json {
             output::sync::lines(lines);
         }
+    };
+    let preview = dry_run
+        .then(tempfile::tempdir)
+        .transpose()
+        .map_err(|error| {
+            Diagnostic::new(
+                "cannot create a registry preview directory",
+                ExitCode::Failure,
+            )
+            .cause(error.to_string())
+            .help("check temporary directory permissions and retry")
+        })?;
+    let registry = ProcessRegistry::installation(preview.as_ref().map(|dir| dir.path()));
+    let recheck = RegistryCheck {
+        provider: &registry,
+        skip: skip_registry_check,
     };
     let mut report = Engine {
         session: &session,
@@ -210,7 +250,7 @@ fn execute(
             prompter: Some(&output::sync::TerminalPrompter::new(globals)),
             locked: globals.locked,
             verbose: globals.verbose > 0,
-            ..Request::default()
+            recheck: Some(&recheck),
         },
         || {
             Ok((

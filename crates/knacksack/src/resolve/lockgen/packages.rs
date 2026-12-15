@@ -102,7 +102,7 @@ pub(super) fn build(
         .zip(&requests)
         .map(|((chosen, via), request)| crate::resolve::recheck::Target {
             name: request.name.clone(),
-            source: request.identity.clone(),
+            source: chosen.source.id.clone(),
             via: via.clone(),
             version: match &chosen.candidate.v {
                 V::Tagged(version) => Some(version.clone()),
@@ -115,6 +115,18 @@ pub(super) fn build(
     let recheck_warnings = recheck
         .check(crate::resolve::recheck::Phase::ResolvedFetch, &targets)
         .map_err(LockError::Root)?;
+    for ((_, via), request) in git_packages.iter().zip(&requests) {
+        if via
+            .as_deref()
+            .is_some_and(|via| via.starts_with("registry:"))
+            && let Some(checksum) = &request.expected
+            && store.contains(checksum)
+        {
+            store
+                .verify(checksum)
+                .map_err(|error| named_fetch_error(&request.name, error.into()))?;
+        }
+    }
     let results = fetch_all(store, cache_dir, requests.clone(), fetch, &|_| {});
     for ((chosen, via), (request, result)) in git_packages
         .into_iter()

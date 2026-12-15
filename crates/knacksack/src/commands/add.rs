@@ -31,5 +31,6 @@ pub(super) fn run(globals: &Globals, args: AddArgs) -> ExitCode {
         &[],
         false,
         args.trust,
+        args.skip_registry_check,
     )
 }

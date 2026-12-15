@@ -10,6 +10,7 @@ pub(super) fn run(
     agents: &[Agent],
     dry_run: bool,
     trust: bool,
+    skip_registry_check: bool,
 ) -> ExitCode {
     let upgrade = name.map_or(UpgradeSpec::All, |name| UpgradeSpec::Names(vec![name]));
     super::sync::run_operation(
@@ -19,5 +20,6 @@ pub(super) fn run(
         agents,
         dry_run,
         trust,
+        skip_registry_check,
     )
 }

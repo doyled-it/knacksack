@@ -30,7 +30,8 @@ impl RegistryCatalog {
         Self { provider, locked }
     }
 
-    pub(super) fn package(
+    /// Read a verified package record without applying candidate filters.
+    pub(crate) fn package(
         &self,
         key: &PackageKey,
     ) -> Result<Option<PackageFile>, RegistryProviderError> {

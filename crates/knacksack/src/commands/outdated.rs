@@ -8,10 +8,11 @@ use crate::{
     fetch::FetchOptions,
     lock::LockedPackage,
     output::{sanitize, sync},
+    registry::YankKind,
     resolve::{
         catalog::Catalog,
         composite::CompositeCatalog,
-        lockgen::{LockInput, Mode, catalog_for, inspect_root},
+        lockgen::{LockInput, Mode, catalog_for, inspect_root, locked_registry_key},
         model::{Edge, Origin, Pin},
         version::V,
     },
@@ -28,6 +29,7 @@ struct Row<'a> {
     compatible: Option<String>,
     latest: Option<String>,
     newer_commit: Option<String>,
+    registry_status: Option<&'static str>,
     held_by: Vec<&'a str>,
     error: Option<String>,
 }
@@ -35,7 +37,7 @@ struct Row<'a> {
 fn table(rows: &[Row<'_>], verbose: bool) -> Vec<String> {
     use unicode_width::UnicodeWidthStr;
 
-    let heading = ["Package", "Current", "Compatible", "Latest", ""].map(str::to_owned);
+    let heading = ["Package", "Current", "Compatible", "Latest", "Registry", ""].map(str::to_owned);
     let cells = std::iter::once(heading)
         .chain(rows.iter().map(|row| {
             let note = if let Some(error) = &row.error {
@@ -66,11 +68,12 @@ fn table(rows: &[Row<'_>], verbose: bool) -> Vec<String> {
                 current,
                 row.compatible.clone().unwrap_or_else(|| "-".into()),
                 row.latest.clone().unwrap_or_else(|| "-".into()),
+                row.registry_status.unwrap_or("-").into(),
                 note,
             ]
         }))
         .collect::<Vec<_>>();
-    let widths: [usize; 4] = std::array::from_fn(|index| {
+    let widths: [usize; 5] = std::array::from_fn(|index| {
         cells
             .iter()
             .map(|row| row[index].width())
@@ -81,11 +84,11 @@ fn table(rows: &[Row<'_>], verbose: bool) -> Vec<String> {
         .into_iter()
         .map(|row| {
             let mut line = String::new();
-            for (cell, width) in row[..4].iter().zip(widths) {
+            for (cell, width) in row[..5].iter().zip(widths) {
                 line.push_str(cell);
                 line.push_str(&" ".repeat(width - cell.width() + 2));
             }
-            line.push_str(&row[4]);
+            line.push_str(&row[5]);
             line.trim_end().to_owned()
         })
         .collect()
@@ -119,10 +122,19 @@ pub(super) fn run(globals: &Globals) -> ExitCode {
                 compatible: None,
                 latest: None,
                 newer_commit: None,
+                registry_status: None,
                 held_by: Vec::new(),
                 error: None,
             };
-            if let Some(dependency) = manifest.dependencies.get(&package.name) {
+            match registry_status(package, |key| catalog.registry.package(key)) {
+                Ok(status) => row.registry_status = status,
+                Err(error) => row.error = Some(error),
+            }
+            if !manifest.dependencies.contains_key(&package.name) {
+                row.held_by = edit::requirers(&lock, &package.name);
+            } else if row.error.is_none()
+                && let Some(dependency) = manifest.dependencies.get(&package.name)
+            {
                 let result = inspect_root(&input, &catalog, &package.name, dependency)
                     .map_err(|error| {
                         let diagnostic = error.diagnostic(globals.verbose > 0);
@@ -133,8 +145,6 @@ pub(super) fn run(globals: &Globals) -> ExitCode {
                     })
                     .and_then(|edge| inspect(&catalog, package, &edge, &mut row));
                 row.error = result.err();
-            } else {
-                row.held_by = edit::requirers(&lock, &package.name);
             }
             rows.push(row);
         }
@@ -154,6 +164,33 @@ pub(super) fn run(globals: &Globals) -> ExitCode {
         Ok(document) => sync::data(globals, document),
         Err(error) => sync::failure(globals, &error, Map::new()),
     }
+}
+
+fn registry_status(
+    package: &LockedPackage,
+    get: impl FnOnce(
+        &crate::registry::PackageKey,
+    ) -> Result<
+        Option<crate::registry::PackageFile>,
+        crate::resolve::registry::RegistryProviderError,
+    >,
+) -> Result<Option<&'static str>, String> {
+    let Some(key) = locked_registry_key(package).map_err(|error| error.headline)? else {
+        return Ok(None);
+    };
+    let file = get(&key)
+        .map_err(|error| error.to_string())?
+        .ok_or_else(|| format!("registry package {key} is absent from the verified index"))?;
+    let record = package
+        .version
+        .as_ref()
+        .and_then(|version| file.version(version))
+        .ok_or_else(|| format!("locked version of {key} is absent from the verified record"))?;
+    Ok(match record.yank {
+        Some(YankKind::Yank) => Some("yanked"),
+        Some(YankKind::Malware) => Some("malware"),
+        None => None,
+    })
 }
 
 fn inspect(
@@ -221,6 +258,7 @@ mod tests {
             compatible: Some("1.1.0".into()),
             latest: Some("2.0.0".into()),
             newer_commit: None,
+            registry_status: None,
             held_by: Vec::new(),
             error,
         };
@@ -239,5 +277,51 @@ mod tests {
         }
         assert!(!lines[3].contains("extra details"));
         assert!(table(&rows, true)[3].contains("extra details"));
+    }
+}
+
+#[cfg(test)]
+mod registry_tests {
+    use super::*;
+    use crate::registry::{PackageFile, PackageKey};
+    use knacksack_index::registry::YankKind;
+
+    #[test]
+    fn locked_flags_come_from_the_registry_entry_only() {
+        let key: PackageKey = "team/alpha".parse().unwrap();
+        let mut file = PackageFile::parse(
+            &key,
+            include_str!("../../tests/fixtures/registry/good.jsonl"),
+        )
+        .unwrap();
+        let version: semver::Version = "1.1.0".parse().unwrap();
+        let record = &file.version(&version).unwrap().record;
+        let mut package = LockedPackage {
+            name: key.name.clone(),
+            source: record.source.clone(),
+            via: Some(format!("registry:{key}")),
+            version: Some(version.clone()),
+            commit: Some(record.commit.clone()),
+            checksum: record.checksum.clone(),
+            dependencies: vec![],
+            without: vec![],
+            agents: vec![],
+            approvals: vec![],
+            agent_trust: Default::default(),
+        };
+        assert_eq!(
+            registry_status(&package, |_| Ok(Some(file.clone()))).unwrap(),
+            Some("malware")
+        );
+        file.versions.get_mut(&version).unwrap().yank = Some(YankKind::Yank);
+        assert_eq!(
+            registry_status(&package, |_| Ok(Some(file))).unwrap(),
+            Some("yanked")
+        );
+        package.via = None;
+        assert_eq!(
+            registry_status(&package, |_| panic!("Git package contacted registry")).unwrap(),
+            None
+        );
     }
 }

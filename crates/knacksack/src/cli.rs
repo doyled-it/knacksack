@@ -174,6 +174,9 @@ pub(crate) struct AddArgs {
     /// Confirm the listed executable parts without a prompt.
     #[arg(long)]
     pub trust: bool,
+    /// Skip the online registry safety check for locked packages.
+    #[arg(long)]
+    pub skip_registry_check: bool,
 }
 
 #[derive(Subcommand)]
@@ -192,6 +195,9 @@ pub(crate) enum Command {
         /// Confirm the listed executable parts without a prompt.
         #[arg(long)]
         trust: bool,
+        /// Skip the online registry safety check for locked packages.
+        #[arg(long)]
+        skip_registry_check: bool,
     },
     /// Make the installed set match the lock
     Sync {
@@ -204,9 +210,16 @@ pub(crate) enum Command {
         /// Confirm the executable parts listed by this sync without a prompt.
         #[arg(long)]
         trust: bool,
+        /// Skip the online registry safety check for locked packages.
+        #[arg(long)]
+        skip_registry_check: bool,
     },
     /// Resolve dependencies and write the lockfile
-    Lock,
+    Lock {
+        /// Skip the online registry safety check for locked packages.
+        #[arg(long)]
+        skip_registry_check: bool,
+    },
     /// Update one package or all packages in the lockfile
     Update {
         pkg: Option<String>,
@@ -216,6 +229,9 @@ pub(crate) enum Command {
         /// Confirm the listed executable parts without a prompt.
         #[arg(long)]
         trust: bool,
+        /// Skip the online registry safety check for locked packages.
+        #[arg(long)]
+        skip_registry_check: bool,
         /// Limit this run to the selected agents.
         #[arg(long, value_delimiter = ',', value_parser = parse_agent)]
         agent: Vec<crate::agents::Agent>,
