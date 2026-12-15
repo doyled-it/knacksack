@@ -13,7 +13,7 @@ codex: codex-cli 0.170.0
 git: git version 2.54.0 (Apple Git-157)
 mdBook: 0.5.4 (pinned in scripts/docs_site.py, checksum verified on download)
 python: Python 3.15.2
-commit covered: 5fe0f90 (the docs and site sources in this transcript are those of the commit before the one that adds this file)
+commit covered: 56807a4 (the docs and site sources in this transcript are those of the commit before the one that adds this file)
 scratch HOME: <scratch>
 ```
 
@@ -29,10 +29,10 @@ Created skill `hello-skill` in 2 files
   next: cd hello-skill and run ks check
 [exit 0]
 $ ks check
-Checked 1 skill in 2ms
+Checked 1 skill in 1ms
 [exit 0]
 $ ks add hello-skill --path hello-skill
-Installed 1 package in 4.32s
+Installed 1 package in 1.06s
 warning: restart Claude Code to load the changes
 warning: the agent has yet to trust this project
   cause: ~/demo
@@ -60,16 +60,16 @@ name = "hello-skill"
 source = "path+hello-skill"
 checksum = "sha256:cce0e5e449c8cde0e19ccf5cabb045a114b30485ddc473bd419592b29157a4ea"
 --- .claude/settings.local.json
-{"enabledPlugins": {"hello-skill@ks-p-de296b53": true}}
+{"enabledPlugins": {"hello-skill@ks-p-443b98e2": true}}
 
 --- .codex/config.toml
-[plugins."hello-skill@ks-p-de296b53"]
+[plugins."hello-skill@ks-p-443b98e2"]
 enabled = true
 $ ks sync
-Audited 1 package in 12ms
+Audited 1 package in 2ms
 [exit 0]
 $ ks remove hello-skill
-Removed 1 dependency in 3.68s
+Removed 1 dependency in 798ms
 warning: restart Claude Code to load the changes
 warning: restart Codex to load the changes
 [exit 0]
@@ -133,12 +133,12 @@ Pass either `PLUGIN@MARKETPLACE` or pass `PLUGIN` with `--marketplace MARKETPLAC
 
 ## 5. Build and checks
 
-The unit tests of the build script, then the build. The build stages only the pages listed in `site/SUMMARY.md`, checks the staged sources (links, the Diataxis marker, em dashes, emoji), runs the pinned mdBook, then checks the HTML and the colour pairs.
+The unit tests of the build script, then the build. The build stages only the pages listed in `site/SUMMARY.md`, checks the staged sources (links, the Diataxis marker, em dashes, emoji), runs the pinned mdBook, then checks the HTML, the colour pairs and the table CSS. Last, if Chrome or Chromium is found, it loads every page at 390 and 820 px and fails when a table or the page scrolls sideways (CI requires a browser).
 
 ```text
 $ python3 -I -m unittest discover -s scripts -p test_docs_site.py
 ----------------------------------------------------------------------
-Ran 38 tests in 0.615s
+Ran 48 tests in 2.540s
 
 OK
 $ python3 -I scripts/docs_site.py build
@@ -148,7 +148,13 @@ $ python3 -I scripts/docs_site.py build
 staged 16 pages into <repo>/target/docs-stage
 sources: ok
 contrast: ok
+table css: ok
 html: ok
+layout: ok
+--- the layout check against a copy of the site where code in tables cannot wrap
+layout: 2 problem(s)
+  install.html at 390px: table 1 scrolls sideways (382px of content in 350px)
+  lock.html at 390px: table 1 scrolls sideways (425px of content in 350px)
 --- CNAME in the built site
 knacksack.doyled-it.com
 --- built pages
@@ -162,10 +168,10 @@ knacksack.doyled-it.com
 ```text
 $ cargo test -p knacksack --test docs_commands
 ..
-test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.52s
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.25s
 
 --- after renaming one flag in docs/commands.md
-thread 'every_visible_command_is_documented_or_planned_and_flags_are_listed' (73249684) panicked at crates/knacksack/tests/docs_commands.rs:186:21:
+thread 'every_visible_command_is_documented_or_planned_and_flags_are_listed' (74095529) panicked at crates/knacksack/tests/docs_commands.rs:186:21:
 docs/commands.md: the section for `ks add` lists --withouX, which `ks add --help` does not show
 --- after renaming one command heading
 assertion `left == right` failed: every visible command needs a `## ks <path>` section in docs/commands.md or docs/planned.md
@@ -189,10 +195,19 @@ actions/deploy-pages, in a reviewed change of its own.
 
 ## Screen inspection (author's pass, before gate S)
 
-Pages were opened from the built site at 390 px (phone), 820 px (tablet) and 1280 px (desktop), in light and in dark through `prefers-color-scheme`, in Chromium. At 390 px every page was measured for horizontal page overflow: none had any. Screenshots are kept outside the repository. The accessibility checks that run in CI are structural (`lang`, `title`, one `h1` in `main`, heading order, image alt text, skip link, internal links and anchors, local assets) plus the contrast ratio of every colour pair the theme uses, in both themes. Gate S adds the reader's own inspection and a browser accessibility audit on top of these.
+Pages were opened from the built site at 390 px (phone), 820 px (tablet) and 1440 px (desktop), in light and in dark through `prefers-color-scheme`, in Chromium. Screenshots are kept outside the repository. The text column is 771 px wide at both 820 and 1440 px, so a table has the same room on a tablet and on a desktop. The accessibility checks that run in CI are structural (`lang`, `title`, one `h1` in `main`, heading order, image alt text, skip link, internal links and anchors, local assets) plus the contrast ratio of every colour pair the theme uses, in both themes. Gate S adds the reader's own inspection and a browser accessibility audit on top of these.
+
+Tables, page by page, as they look now:
+
+- Phone (390 px): every row of every table is a block. The first cell sits on a shaded line as the term, and the description is under it. Tables with three or more columns label each following cell with its column heading ("Type: string", "Meaning: ..."). Nothing is cut off, nothing scrolls sideways, and the page itself does not either. Measured with no sideways scroll on all 15 pages at 360, 390, 820 and 1440 px. Viewed on `manifest` (both its two-column and its three-column tables) and `commands` (light and dark).
+- Tablet (820 px) and desktop (1440 px): all tables fit the 771 px column. The first column keeps short names on one line (`version`, `--trust`) and the prose column wraps. A long command in a cell wraps at its spaces. `environment` has no table for the folders any more, and `migrate` has no table: both are one entry per heading. Viewed at 820 px on `registry-index` (the 12-row field table), `commands` (the `ks add` options) and `environment`. At 1440 px the pages were measured, not photographed.
+- Still imperfect: in the `ks add` options table at tablet width, `--rev <commit>`, `--branch <branch>` and `--tag <tag>` share one cell and wrap after the `--` of `--branch` and `--tag`, which CSS cannot prevent. The meaning is clear.
 
 ## What read badly, and what changed
 
+- Fixed after the first gate S look: code in table cells could not wrap, so wide tables hid their last columns. On `migrate` the table was 1165 px wide in a 771 px column at tablet and desktop: the Notes column was off screen, the "Run this instead" column was cut in the middle of a command, and the rows were tall because the hidden text wrapped in its own column. Nothing told the reader there was more. Code in cells now wraps at its spaces, the prose column has a minimum width, and `migrate` is one entry per task (what you ran, what to run, the note). The folders table on `environment`, which fit but broke paths in the middle, is one entry per folder.
+- Fixed after the same look: on a phone the first, code, column of a two-column table took most of the width and squeezed the prose column to about 100 px, clipped at the right edge. Rows now stack on a phone. A first attempt that only let the code wrap broke short names such as `version` into pieces, which is why the stacking and the `break-word` rule exist.
+- Fixed: nothing stopped this from coming back. The build now loads every page in headless Chrome at 390 and 820 px and fails when a table or the page scrolls sideways (section 5 shows it failing against a copy where code cannot wrap). A static check on the stylesheet runs where there is no browser.
 - Fixed: mdBook's default template gave every page two `h1` headings (the title bar and the page) and no skip link. The title bar is now a plain element, and a skip link leads to `main`.
 - Fixed: five built-in themes, of which Coal, Navy and Ayu fell below 4.5:1 for link text and some code colours. The site now offers Light and Coal (and Auto, which follows the system), with palettes whose pairs are checked by `scripts/docs_site.py`. The check also covers the blockquote alert colours and the dimmed sidebar entries, which the first version missed.
 - Fixed: code blocks wider than a phone were cut off with no scrollbar, and could not be reached with the keyboard, because the scrolling element was the inner `code` element. Code blocks and tables that scroll now get a keyboard stop and a label. The table keeps its own semantics: the focus stop is on the wrapper mdBook puts around it.
