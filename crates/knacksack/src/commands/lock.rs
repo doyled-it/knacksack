@@ -22,7 +22,10 @@ use crate::{
     registry::{PackageFile, PackageKey},
     registry_client::{RegistryClient, UreqTransport},
     resolve::{
-        lockgen::{LockError, LockInput, LockOutput, Mode, catalog_for, resolve_and_lock},
+        lockgen::{
+            LockError, LockInput, LockOptions, LockOutput, Mode, catalog_for, resolve_and_lock_with,
+        },
+        recheck::{Phase, Recheck, Target},
         registry::{RegistryProvider, RegistryProviderError, ShortName},
         warning_diagnostic,
     },
@@ -50,25 +53,27 @@ pub(super) fn run(globals: &Globals) -> ExitCode {
         Ok(paths) => paths,
         Err(error) => return report(globals, error),
     };
-    let session = (|| {
-        let id = super::scope::scope_id(globals, &paths)?;
-        let state =
-            crate::agents::state::state_dir(&crate::agents::state::StateEnv::from_process())?;
-        Ok::<_, Diagnostic>(crate::sync::session::Session::new(paths, id, &state))
-    })();
-    let session = match session {
-        Ok(session) => session,
-        Err(error) => return report(globals, error),
-    };
-    let _command_lock = match session.acquire() {
-        Ok(lock) => lock,
-        Err(error) => return report(globals, error),
-    };
+    let _command_lock =
+        match crate::agents::state::state_dir(&crate::agents::state::StateEnv::from_process()) {
+            Ok(state) => {
+                let id = match super::scope::scope_id(globals, &paths) {
+                    Ok(id) => id,
+                    Err(error) => return report(globals, error),
+                };
+                let session = crate::sync::session::Session::new(paths.clone(), id, &state);
+                match session.acquire_for_lock() {
+                    Ok(lock) => lock,
+                    Err(error) => return report(globals, error),
+                }
+            }
+            Err(_) => None,
+        };
     let resolved = resolve_in_scope(
         globals,
-        session.paths.clone(),
+        paths,
         &StoreEnv::from_process(),
         Box::<ProcessRegistry>::default(),
+        &(),
     );
     finish(globals, start, resolved)
 }
@@ -161,6 +166,7 @@ fn resolve_in_scope(
     paths: ScopePaths,
     store_env: &StoreEnv,
     registry: Box<dyn RegistryProvider>,
+    recheck: &dyn Recheck,
 ) -> Result<(LockOutput, Option<Lock>, ScopePaths), ResolveError> {
     let manifest =
         manifest::parse(&manifest_bytes(&paths.manifest, "lock")?).map_err(Diagnostic::from)?;
@@ -177,7 +183,7 @@ fn resolve_in_scope(
         registry,
         existing.as_ref(),
     );
-    let output = resolve_and_lock(
+    let mut output = resolve_and_lock_with(
         &LockInput {
             manifest: &manifest,
             manifest_dir,
@@ -192,8 +198,23 @@ fn resolve_in_scope(
         &cache,
         &store,
         &fetch,
+        &LockOptions {
+            recheck,
+            ..Default::default()
+        },
     )
     .map_err(ResolveError::Resolution)?;
+    if !globals.locked && !output.unchanged {
+        let targets = output
+            .lock
+            .packages
+            .iter()
+            .map(Target::from)
+            .collect::<Vec<_>>();
+        output
+            .recheck_warnings
+            .extend(recheck.check(Phase::BeforeApply, &targets)?);
+    }
     Ok((output, existing, paths))
 }
 
@@ -387,8 +408,12 @@ fn render_notices(globals: &Globals, output: &LockOutput) -> Vec<Value> {
     let (theme, colour) = Theme::stderr_with_stream_colour(globals);
     let mut stderr = AutoStream::new(io::stderr().lock(), colour);
     let mut warnings = Vec::new();
-    for warning in &output.warnings {
-        let diagnostic = warning_diagnostic(warning);
+    for diagnostic in output
+        .warnings
+        .iter()
+        .map(warning_diagnostic)
+        .chain(output.recheck_warnings.iter().cloned())
+    {
         let _ = diagnostic.render(&mut stderr, &theme);
         if globals.json {
             warnings.push(json!({
@@ -428,11 +453,89 @@ mod tests {
     use crate::resolve::lockgen::ShortNameResolution;
 
     #[test]
+    fn lock_rechecks_before_publish_and_reports_warnings() {
+        use std::cell::RefCell;
+        struct Check(RefCell<Vec<Phase>>, bool);
+        impl Recheck for Check {
+            fn check(
+                &self,
+                phase: Phase,
+                targets: &[Target],
+            ) -> Result<Vec<Diagnostic>, Diagnostic> {
+                self.0.borrow_mut().push(phase);
+                if phase == Phase::BeforeApply {
+                    assert_eq!(targets[0].name, "demo");
+                    if self.1 {
+                        return Err(Diagnostic::new(
+                            "fixture blocks lock publication",
+                            ExitCode::Failure,
+                        ));
+                    }
+                }
+                Ok(vec![Diagnostic::warning(format!("fixture at {phase:?}"))])
+            }
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        fs::create_dir(root.join("pkg")).unwrap();
+        fs::write(root.join("pkg/SKILL.md"), "fixture").unwrap();
+        let paths = ScopePaths {
+            manifest: root.join("ks.toml"),
+            lock: root.join("ks.lock"),
+        };
+        fs::write(&paths.manifest, "[dependencies]\ndemo = { path = 'pkg' }").unwrap();
+        let globals = Globals {
+            quiet: true,
+            verbose: 0,
+            json: true,
+            locked: false,
+            global: false,
+            color: crate::output::colour::ColorChoice::Never,
+        };
+        let store = StoreEnv {
+            knacksack_cache_dir: Some(root.join("cache")),
+            ..Default::default()
+        };
+        let resolve = |check: &Check| {
+            resolve_in_scope(
+                &globals,
+                paths.clone(),
+                &store,
+                Box::new(crate::resolve::registry::NoRegistry),
+                check,
+            )
+        };
+        let blocked = Check(RefCell::new(Vec::new()), true);
+        assert!(
+            matches!(resolve(&blocked), Err(ResolveError::Input(error)) if error.headline == "fixture blocks lock publication")
+        );
+        assert!(!paths.lock.exists());
+        let accepted = Check(RefCell::new(Vec::new()), false);
+        let Ok((output, prior, paths)) = resolve(&accepted) else {
+            panic!("expected a checked lock");
+        };
+        assert_eq!(
+            *accepted.0.borrow(),
+            [Phase::ResolvedFetch, Phase::BeforeApply]
+        );
+        let json = success_fields(&output, render_notices(&globals, &output));
+        assert!(
+            json["warnings"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|warning| warning["headline"] == "fixture at BeforeApply")
+        );
+        publish(&globals, &output, prior.as_ref(), &paths.lock).unwrap();
+    }
+
+    #[test]
     fn json_includes_the_short_name_choice_when_resolution_made_one() {
         let fields = success_fields(
             &LockOutput {
                 lock: Lock::new(Vec::new()),
                 warnings: Vec::new(),
+                recheck_warnings: Vec::new(),
                 notes: Vec::new(),
                 short_names: vec![ShortNameResolution {
                     name: "alpha".into(),
@@ -516,6 +619,7 @@ mod tests {
                 ..StoreEnv::default()
             },
             provider,
+            &(),
         );
         let Err(ResolveError::Resolution(error)) = resolved else {
             panic!("malware yank must block the locked package");

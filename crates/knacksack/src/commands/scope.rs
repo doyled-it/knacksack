@@ -102,6 +102,16 @@ pub(super) fn add_paths(globals: &Globals) -> Result<ScopePaths, Diagnostic> {
             .cause(error.to_string())
             .help("run `ks add` from the project directory")
     })?;
+    let env = ScopeEnv::from_process();
+    let normalize = |path: std::path::PathBuf| path.canonicalize().unwrap_or(path);
+    let cwd = normalize(cwd);
+    if crate::scope::global_dir(&env).is_ok_and(|global| cwd.starts_with(normalize(global))) {
+        return Err(Diagnostic::new(
+            "cannot add to the global scope without `-g`",
+            ExitCode::Failure,
+        )
+        .help("run ks add -g"));
+    }
     let manifest = cwd.join("ks.toml");
     if manifest.is_file() {
         let text = manifest_bytes(&manifest, "add")?;
@@ -111,7 +121,6 @@ pub(super) fn add_paths(globals: &Globals) -> Result<ScopePaths, Diagnostic> {
             return Err(crate::sync::edit::package_folder());
         }
     }
-    let env = ScopeEnv::from_process();
     match crate::scope::existing_add_paths(&cwd, &env) {
         Ok(paths) => return Ok(paths),
         Err(ScopeError::NoProject) => {}
@@ -123,11 +132,7 @@ pub(super) fn add_paths(globals: &Globals) -> Result<ScopePaths, Diagnostic> {
         }
         Err(error) => return Err(error.into()),
     }
-    let normalize = |path: std::path::PathBuf| path.canonicalize().unwrap_or(path);
-    let cwd = normalize(cwd);
-    if env.home.clone().map(normalize).as_ref() == Some(&cwd)
-        || crate::scope::global_dir(&env).is_ok_and(|global| cwd.starts_with(normalize(global)))
-    {
+    if env.home.map(normalize).as_ref() == Some(&cwd) {
         return Err(
             Diagnostic::new("cannot create a project manifest here", ExitCode::Failure)
                 .help("run ks add -g"),

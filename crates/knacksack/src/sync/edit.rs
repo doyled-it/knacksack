@@ -65,7 +65,11 @@ pub(super) struct PreparedEdit {
     pub(super) notes: Vec<String>,
 }
 
-pub(super) fn add(text: &str, add: &Add<'_>) -> Result<PreparedEdit, Diagnostic> {
+pub(super) fn add(
+    text: &str,
+    add: &Add<'_>,
+    manifest_dir: &std::path::Path,
+) -> Result<PreparedEdit, Diagnostic> {
     let manifest = manifest::parse(text)?;
     let mut document = ManifestDoc::parse(text)?;
     if manifest.package.is_some() && !document.has_dependencies_table() {
@@ -116,9 +120,53 @@ pub(super) fn add(text: &str, add: &Add<'_>) -> Result<PreparedEdit, Diagnostic>
         if manifest.dependencies.contains_key(name) {
             notes.push(format!("updated dependency {name:?}"));
         }
-        document.add_dependency(name, &spec)?;
+        document
+            .add_dependency(name, &spec)
+            .map_err(|error| invalid_add(name, &spec, error))?;
+        if let Some(path) = &overrides.path {
+            crate::resolve::path_catalog::package_directory(manifest_dir, path)
+                .map_err(|error| invalid_add(name, &spec, error))?;
+        }
     }
     Ok(PreparedEdit { document, notes })
+}
+
+fn invalid_add(name: &str, spec: &DependencySpec, error: impl std::fmt::Display) -> Diagnostic {
+    let mut options = Vec::new();
+    for (flag, value) in [
+        ("--git", &spec.git),
+        ("--subdir", &spec.subdir),
+        ("--marketplace", &spec.marketplace),
+        ("--registry", &spec.registry),
+        ("--path", &spec.path),
+        ("--rev", &spec.rev),
+        ("--tag", &spec.tag),
+        ("--branch", &spec.branch),
+    ] {
+        if value.is_some() {
+            options.push(flag);
+        }
+    }
+    if !spec.without.is_empty() {
+        options.push("--without");
+    }
+    if !spec.agents.is_empty() {
+        options.push("--agent");
+    }
+    let flags = if options.is_empty() {
+        String::new()
+    } else {
+        format!(" ({})", options.join(", "))
+    };
+    Diagnostic::new(
+        format!("invalid arguments for `ks add {name}`{flags}"),
+        ExitCode::Failure,
+    )
+    .cause(spec.path.as_ref().map_or_else(
+        || error.to_string(),
+        |path| format!("--path {path:?}: {error}"),
+    ))
+    .help("correct the dependency arguments and run `ks add` again")
 }
 
 pub(super) fn finish_add(
@@ -143,6 +191,13 @@ pub(super) fn finish_add(
             spec.registry = Some(registry.to_owned());
         }
         if req.is_none()
+            && spec
+                .version
+                .as_ref()
+                .is_none_or(|req| req == &VersionReq::STAR)
+            && spec.rev.is_none()
+            && spec.tag.is_none()
+            && spec.branch.is_none()
             && let Some(version) = &package.version
         {
             spec.version = Some(
@@ -152,7 +207,8 @@ pub(super) fn finish_add(
             );
         }
         if spec != spec_of(&manifest, name) {
-            doc.add_dependency(name, &spec)?;
+            doc.add_dependency(name, &spec)
+                .map_err(|error| invalid_add(name, &spec, error))?;
         }
     }
     Ok(())
@@ -220,4 +276,22 @@ pub fn package_folder() -> Diagnostic {
         ExitCode::Failure,
     )
     .help("run ks add in the project that uses this package")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_spec;
+
+    #[test]
+    fn parses_only_names_and_semver_requirements() {
+        for value in ["foo@", "@foo", "foo@latest", "foo@@1", "a/b@1"] {
+            assert!(parse_spec(value).is_err(), "{value}");
+        }
+        for (value, req) in [("foo@>=1, <2", ">=1, <2"), ("foo@=1.0.0", "=1.0.0")] {
+            assert_eq!(
+                parse_spec(value).unwrap(),
+                ("foo".to_owned(), Some(req.parse().unwrap()))
+            );
+        }
+    }
 }

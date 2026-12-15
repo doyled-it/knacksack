@@ -66,7 +66,7 @@ pub(super) fn build(
     store: &Store,
     fetch: &FetchOptions,
     recheck: &dyn crate::resolve::recheck::Recheck,
-) -> Result<Lock, LockError> {
+) -> Result<(Lock, Vec<Diagnostic>), LockError> {
     let names = lock_names(solution)?;
     let previous = |source| {
         existing
@@ -104,11 +104,15 @@ pub(super) fn build(
             name: request.name.clone(),
             source: request.identity.clone(),
             via: via.clone(),
+            version: match &chosen.candidate.v {
+                V::Tagged(version) => Some(version.clone()),
+                V::Fixed(_) => None,
+            },
             commit: Some(chosen.candidate.commit.as_str().to_owned()),
             checksum: request.expected.clone(),
         })
         .collect();
-    recheck
+    let recheck_warnings = recheck
         .check(crate::resolve::recheck::Phase::ResolvedFetch, &targets)
         .map_err(LockError::Root)?;
     let results = fetch_all(store, cache_dir, requests.clone(), fetch, &|_| {});
@@ -202,7 +206,7 @@ pub(super) fn build(
             .expect("package is reachable from a root");
     }
     locked.sort_unstable_by(|a, b| a.source.cmp(&b.source));
-    Ok(Lock::new(locked))
+    Ok((Lock::new(locked), recheck_warnings))
 }
 
 pub(super) fn lock_names(solution: &Solution) -> Result<BTreeMap<&SourceId, &str>, LockError> {

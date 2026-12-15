@@ -38,8 +38,6 @@ pub type DiffObserver<'a> = &'a dyn Fn(&[String]);
 pub struct Request<'a> {
     /// Restrict this run to the named agents.
     pub agents: &'a [Agent],
-    /// Replacement manifest supplied by a command that edits dependencies.
-    pub manifest_edit: Option<&'a str>,
     /// Dependency operation to prepare under the command lock.
     pub operation: Operation<'a>,
     /// Optionally render the prospective update diff before asking for trust.
@@ -134,26 +132,28 @@ impl Engine<'_> {
         let is_remove = matches!(request.operation, Operation::Remove(_));
         let is_update = matches!(request.operation, Operation::Update(_));
         let recheck = request.recheck.unwrap_or(&());
+        if is_update && existing.is_none() {
+            return Err(
+                Diagnostic::new("no ks.lock found", ExitCode::Failure).help("run `ks lock` first")
+            );
+        }
         let mut edit = match &request.operation {
-            Operation::Add(add) => Some(edit::add(&original_manifest, add)?),
+            Operation::Add(add) => Some(edit::add(
+                &original_manifest,
+                add,
+                self.session.manifest_dir(),
+            )?),
             Operation::Remove(names) => Some(edit::remove(
                 &original_manifest,
                 names,
-                existing.as_ref().ok_or_else(|| {
-                    Diagnostic::new("no ks.lock found", ExitCode::Failure).help("run `ks lock`")
-                })?,
+                existing.as_ref().ok_or_else(no_lock)?,
             )?),
             _ => None,
         };
         let mut manifest_bytes = edit
             .as_ref()
             .map(|edit| edit.document.to_string())
-            .unwrap_or_else(|| {
-                request
-                    .manifest_edit
-                    .unwrap_or(&original_manifest)
-                    .to_owned()
-            });
+            .unwrap_or_else(|| original_manifest.clone());
         let mut edited = manifest_bytes != original_manifest;
         let manifest = manifest::parse(&manifest_bytes)?;
         let (agents, absent) = self.select(request.agents)?;
@@ -224,40 +224,33 @@ impl Engine<'_> {
                 crate::https_marketplace::seed_preview_cache(self.cache_dir, cache, &url)?;
             }
         }
+        let pruned = if is_remove {
+            let prior = existing.as_ref().expect("remove checked the existing lock");
+            let pruned = lockgen::prune(&manifest, prior);
+            if request.locked && prior.would_change(&pruned) {
+                return Err(stale_lock(&self.session.scope));
+            }
+            Some(pruned)
+        } else {
+            None
+        };
+        let base = pruned.as_ref().or(existing.as_ref());
         let valid = !is_update
             && (stamped_kinds.is_some()
                 || (manifest.marketplaces.is_empty()
-                    && existing.as_ref().is_some_and(|lock| {
+                    && base.is_some_and(|lock| {
                         lock.marketplaces.is_empty()
                             && lockgen::lock_satisfies(&manifest, lock)
                             && lockgen::paths_match(lock, self.session.manifest_dir())
                                 .unwrap_or(false)
                     })));
-        let (lock, mut changed) = if let Operation::Remove(names) = &request.operation {
-            let prior = existing.as_ref().expect("remove checked the existing lock");
-            let lock = lockgen::prune(&manifest, prior);
-            for name in *names {
-                if lock.packages.iter().any(|package| package.name == *name) {
-                    let parents = edit::requirers(&lock, name);
-                    notes.push(format!(
-                        "{name} stays installed because it is required by {}",
-                        parents.join(", ")
-                    ));
-                }
-            }
-            let changed = prior.would_change(&lock);
-            if request.locked && changed {
-                return Err(stale_lock(&self.session.scope));
-            }
-            (lock, changed)
-        } else if valid {
-            (existing.clone().expect("valid existing lock"), false)
+        let lock = if valid {
+            base.cloned().expect("valid existing lock")
         } else {
             if request.locked && existing.is_none() {
                 return Err(stale_lock(&self.session.scope));
             }
-            let created =
-                factory.take().expect("catalog factory")(&manifest, cache, existing.as_ref());
+            let created = factory.take().expect("catalog factory")(&manifest, cache, base);
             let mode = match &request.operation {
                 Operation::Update(upgrade) => Mode::Upgrade(upgrade.clone()),
                 _ if request.locked => Mode::CheckLocked,
@@ -267,7 +260,7 @@ impl Engine<'_> {
                 &LockInput {
                     manifest: &manifest,
                     manifest_dir: self.session.manifest_dir(),
-                    existing: existing.as_ref(),
+                    existing: base,
                     mode,
                 },
                 &created,
@@ -276,6 +269,7 @@ impl Engine<'_> {
                 self.fetch,
                 &LockOptions {
                     refresh_marketplaces: is_update,
+                    marketplace_add_help: matches!(request.operation, Operation::Add(_)),
                     recheck,
                 },
             )
@@ -293,14 +287,30 @@ impl Engine<'_> {
             }
             catalog = Some(created);
             warnings.extend(result.warnings.iter().map(warning_diagnostic));
+            warnings.extend(result.recheck_warnings);
             notes.extend(
                 result
                     .notes
                     .into_iter()
                     .filter(|note| !marketplace_diff.contains(note)),
             );
-            (result.lock, !result.unchanged)
+            result.lock
         };
+
+        let mut changed = existing
+            .as_ref()
+            .is_none_or(|prior| prior.would_change(&lock));
+        if let Operation::Remove(names) = &request.operation {
+            for name in *names {
+                if lock.packages.iter().any(|package| package.name == *name) {
+                    let parents = edit::requirers(&lock, name);
+                    notes.push(format!(
+                        "{name} stays installed because it is required by {}",
+                        parents.join(", ")
+                    ));
+                }
+            }
+        }
 
         if let Operation::Add(add) = &request.operation {
             let doc = &mut edit.as_mut().expect("prepared add edit").document;
@@ -325,7 +335,7 @@ impl Engine<'_> {
                 .iter()
                 .map(|package| Target::from(*package))
                 .collect::<Vec<_>>();
-            recheck.check(Phase::LockedFetch, &targets)?;
+            warnings.extend(recheck.check(Phase::LockedFetch, &targets)?);
         }
         let fetch_result = {
             if catalog.is_none() && has_marketplace {
@@ -495,7 +505,9 @@ impl Engine<'_> {
                 .iter()
                 .map(Target::from)
                 .collect::<Vec<_>>();
-            recheck.check(Phase::BeforeApply, &targets)?;
+            for warning in recheck.check(Phase::BeforeApply, &targets)? {
+                add_warning(&mut report, warning);
+            }
             self.write_scope(&manifest_bytes, edited, &report.lock, changed)?
                 .or(lock_bytes)
         };
@@ -818,6 +830,10 @@ fn add_warning(report: &mut Report, warning: Diagnostic) {
 
 fn adapter_error(error: AdapterError) -> Diagnostic {
     error.into()
+}
+
+fn no_lock() -> Diagnostic {
+    Diagnostic::new("no ks.lock found", ExitCode::Failure).help("run `ks lock`")
 }
 
 fn resolution_error(error: LockError, verbose: bool, scope: &ScopeId) -> Diagnostic {

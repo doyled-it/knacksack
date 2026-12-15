@@ -963,3 +963,44 @@ fn add_prompts_once_and_decline_preserves_the_manifest_and_lock() {
     );
     assert_eq!(report.lock.packages[0].approvals.len(), 1);
 }
+
+#[test]
+fn prune_keeps_the_shared_diamond_and_reachable_cycles_only() {
+    let named = |name: &str, children: &[&str]| {
+        let mut entry = package(name, SourceId::path(name).unwrap());
+        entry.dependencies = children
+            .iter()
+            .map(|child| DepRef {
+                name: (*child).to_owned(),
+                source: SourceId::path(child).unwrap(),
+            })
+            .collect();
+        entry
+    };
+    let lock = Lock::new(vec![
+        named("root", &["left", "right"]),
+        named("left", &["shared"]),
+        named("right", &["shared"]),
+        named("shared", &["left"]),
+        named("orphan-a", &["orphan-b"]),
+        named("orphan-b", &["orphan-a"]),
+    ]);
+    let manifest = manifest::parse("[dependencies]\nroot = { path = 'root' }").unwrap();
+    let kept = prune(&manifest, &lock);
+    assert_eq!(
+        kept.packages
+            .iter()
+            .map(|entry| entry.name.as_str())
+            .collect::<std::collections::BTreeSet<_>>(),
+        ["root", "left", "right", "shared"].into_iter().collect()
+    );
+    let manifest = manifest::parse("[dependencies]\nright = { path = 'right' }").unwrap();
+    let kept = prune(&manifest, &lock);
+    assert_eq!(
+        kept.packages
+            .iter()
+            .map(|entry| entry.name.as_str())
+            .collect::<std::collections::BTreeSet<_>>(),
+        ["left", "right", "shared"].into_iter().collect()
+    );
+}

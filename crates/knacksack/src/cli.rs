@@ -189,6 +189,9 @@ pub(crate) enum Command {
         /// Limit this run to the selected agents.
         #[arg(long, value_delimiter = ',', value_parser = parse_agent)]
         agent: Vec<crate::agents::Agent>,
+        /// Confirm the listed executable parts without a prompt.
+        #[arg(long)]
+        trust: bool,
     },
     /// Make the installed set match the lock
     Sync {

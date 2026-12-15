@@ -807,6 +807,11 @@ fn git_add_merges_flags_and_named_update_and_outdated_use_local_refs() {
         .stdout(contains(r#""latest":"3.0.0""#))
         .stdout(contains(format!(r#""newer_commit":"{}""#, &next[..7])))
         .stdout(contains(format!(r#""newer_commit":"{}""#, &late_tip[..7])));
+    let snapshot = || {
+        ["state", "cache"]
+            .map(|dir| knacksack::checksum::entries_from_dir(&root.join(dir)).unwrap())
+    };
+    let before_preview = snapshot();
     project
         .command()
         .args(["update", "foo", "--dry-run"])
@@ -814,6 +819,7 @@ fn git_add_merges_flags_and_named_update_and_outdated_use_local_refs() {
         .success()
         .stdout(contains("foo 2.0.0 -> 2.1.0"));
     assert_eq!(fs::read(root.join("ks.lock")).unwrap(), old_lock);
+    assert_eq!(snapshot(), before_preview);
     project
         .command()
         .args(["update", "foo"])
@@ -1067,4 +1073,331 @@ fn add_uses_an_existing_ancestor_before_creating_a_manifest() {
             .contains("demo")
     );
     assert!(!root.join("nested/child/ks.toml").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn review_add_keeps_git_pins_and_the_existing_requirement() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let project = GitProject::new(&root);
+    let repo = project.repo("foo");
+    let rev = project.commit(&repo, "first", Some("v1.0.0"));
+    let url = "https://example.test/team/foo";
+    for (flag, pin) in [
+        ("--tag", "v1.0.0"),
+        ("--rev", rev.as_str()),
+        ("--branch", "main"),
+    ] {
+        project
+            .command()
+            .args(["add", "foo", "--git", url, flag, pin])
+            .assert()
+            .success();
+        project.command().args(["add", "foo"]).assert().success();
+        let text = fs::read_to_string(root.join("ks.toml")).unwrap();
+        assert!(text.contains(pin) && !text.contains("^1.0.0"), "{text}");
+    }
+    fs::write(
+        root.join("ks.toml"),
+        format!("[dependencies]\nfoo = {{ git = '{url}', version = '~1.0' }}\n"),
+    )
+    .unwrap();
+    project.command().args(["add", "foo"]).assert().success();
+    assert!(
+        fs::read_to_string(root.join("ks.toml"))
+            .unwrap()
+            .contains("~1.0")
+    );
+}
+
+#[test]
+fn review_add_diagnoses_the_arguments_when_the_manifest_is_untouched() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let manifest = b"# original\n[dependencies]\n";
+    fs::write(root.join("ks.toml"), manifest).unwrap();
+    command(root)
+        .args([
+            "add",
+            "foo@^1",
+            "--git",
+            "https://example.test/team/foo",
+            "--tag",
+            "v1.0.0",
+        ])
+        .assert()
+        .code(1)
+        .stderr(contains("invalid arguments"))
+        .stderr(contains("--tag"));
+    command(root)
+        .args(["add", "foo", "--path", "missing"])
+        .assert()
+        .code(1)
+        .stderr(contains("invalid arguments"))
+        .stderr(contains("missing"));
+    assert_eq!(fs::read(root.join("ks.toml")).unwrap(), manifest);
+    assert!(!root.join("ks.lock").exists());
+}
+
+#[test]
+fn review_remove_re_resolves_hand_edited_dependencies_before_stamping() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    for name in ["a", "b", "c"] {
+        fs::create_dir(root.join(name)).unwrap();
+        fs::write(root.join(name).join("SKILL.md"), name).unwrap();
+    }
+    let text = "[dependencies]\na = { path = 'a' }\nb = { path = 'b' }\n";
+    fs::write(root.join("ks.toml"), text).unwrap();
+    command(root).arg("sync").assert().success();
+    fs::write(
+        root.join("ks.toml"),
+        format!("{text}c = {{ path = 'c' }}\n"),
+    )
+    .unwrap();
+    command(root).args(["remove", "b"]).assert().success();
+    let lock =
+        knacksack::lock::Lock::parse(&fs::read_to_string(root.join("ks.lock")).unwrap()).unwrap();
+    assert_eq!(
+        lock.packages
+            .iter()
+            .map(|pkg| pkg.name.as_str())
+            .collect::<Vec<_>>(),
+        ["a", "c"]
+    );
+    command(root)
+        .arg("sync")
+        .assert()
+        .success()
+        .stderr(contains("Audited 2 packages"));
+}
+
+#[cfg(unix)]
+#[test]
+fn review_remove_trust_accepts_remaining_hook_packages() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    scripted_agents(root);
+    fs::create_dir_all(root.join("keep/hooks")).unwrap();
+    fs::write(
+        root.join("keep/hooks/hooks.json"),
+        br#"{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"echo fixture"}]}]}}"#,
+    )
+    .unwrap();
+    fs::create_dir(root.join("gone")).unwrap();
+    fs::write(root.join("gone/SKILL.md"), "fixture").unwrap();
+    fs::write(
+        root.join("ks.toml"),
+        "[dependencies]\nkeep = { path = 'keep', agents = ['claude'] }\ngone = { path = 'gone' }\n",
+    )
+    .unwrap();
+    command(root).arg("lock").assert().success();
+    command(root)
+        .args(["remove", "gone"])
+        .assert()
+        .code(1)
+        .stderr(contains("--trust"));
+    command(root)
+        .args(["remove", "gone", "--trust"])
+        .assert()
+        .success();
+    assert!(
+        !fs::read_to_string(root.join("ks.toml"))
+            .unwrap()
+            .contains("gone")
+    );
+}
+
+#[test]
+fn review_lock_without_agent_state_and_with_an_unusable_state_folder() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::write(root.join("ks.toml"), "[dependencies]\n").unwrap();
+    command(root)
+        .env_remove("HOME")
+        .env_remove("USERPROFILE")
+        .env_remove("KNACKSACK_STATE_DIR")
+        .arg("lock")
+        .assert()
+        .success()
+        .stderr(contains("Locked 0 packages"));
+    fs::write(root.join("blocked"), "a regular file").unwrap();
+    command(root)
+        .env("KNACKSACK_STATE_DIR", root.join("blocked"))
+        .arg("lock")
+        .assert()
+        .success();
+    command(root)
+        .env("KNACKSACK_STATE_DIR", root.join("blocked"))
+        .arg("sync")
+        .assert()
+        .code(1);
+}
+
+#[test]
+fn review_lock_waits_for_scope_and_releases_the_command_lock() {
+    use knacksack::agents::{ScopeId, state::ScopeLock};
+    use std::time::Duration;
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    fs::write(root.join("ks.toml"), "[dependencies]\n").unwrap();
+    let scope = ScopeId::project(&root).unwrap();
+    let lock_dir = root.join("state/commands").join(scope.key());
+    let held = ScopeLock::acquire(&lock_dir, Duration::ZERO).unwrap();
+    command(&root)
+        .arg("lock")
+        .assert()
+        .code(1)
+        .stderr(contains("another ks command is using this scope"))
+        .stderr(contains(root.to_string_lossy().as_ref()));
+    assert!(!root.join("ks.lock").exists());
+    drop(held);
+    command(&root).arg("lock").assert().success();
+    assert!(ScopeLock::acquire(&lock_dir, Duration::ZERO).is_ok());
+    fs::write(
+        root.join("ks.toml"),
+        "[dependencies]\nbad = { path = 'missing' }\n",
+    )
+    .unwrap();
+    command(&root).arg("lock").assert().code(1);
+    assert!(ScopeLock::acquire(&lock_dir, Duration::ZERO).is_ok());
+}
+
+#[test]
+fn review_add_refuses_global_config_even_when_it_has_a_manifest() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let config = root.join("config");
+    fs::create_dir_all(config.join("pkg")).unwrap();
+    fs::create_dir(config.join("nested")).unwrap();
+    fs::write(config.join("pkg/SKILL.md"), "fixture").unwrap();
+    fs::write(config.join("ks.toml"), "[dependencies]\n").unwrap();
+    for cwd in [&config, &config.join("nested")] {
+        command(root)
+            .current_dir(cwd)
+            .args(["add", "foo", "--path", "pkg"])
+            .assert()
+            .code(1)
+            .stderr(contains("run ks add -g"));
+    }
+    assert!(!config.join("ks.lock").exists());
+}
+
+#[test]
+fn review_add_and_update_status_describe_the_actual_changes() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::create_dir(root.join("pkg")).unwrap();
+    fs::write(root.join("pkg/SKILL.md"), "fixture").unwrap();
+    fs::write(root.join("ks.toml"), "[dependencies]\n").unwrap();
+    command(root)
+        .arg("update")
+        .assert()
+        .code(1)
+        .stderr(contains("run `ks lock`"));
+    assert!(!root.join("ks.lock").exists());
+    command(root)
+        .args(["add", "foo", "--path", "pkg"])
+        .assert()
+        .success()
+        .stderr(contains("Locked 1 package"));
+    command(root)
+        .arg("update")
+        .assert()
+        .success()
+        .stderr(contains("Up to date"));
+}
+
+#[test]
+fn review_add_preserves_crlf_comments() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::create_dir(root.join("pkg")).unwrap();
+    fs::write(root.join("pkg/SKILL.md"), "fixture").unwrap();
+    fs::write(
+        root.join("ks.toml"),
+        "# keep heading\r\n[dependencies] # keep section\r\n",
+    )
+    .unwrap();
+    command(root)
+        .args(["add", "foo", "--path", "pkg"])
+        .assert()
+        .success();
+    let text = fs::read_to_string(root.join("ks.toml")).unwrap();
+    assert!(text.starts_with("# keep heading\r\n[dependencies] # keep section\r\n"));
+    assert!(!text.replace("\r\n", "").contains('\n'));
+}
+
+#[test]
+fn review_remove_unknown_name_lists_direct_dependencies() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::create_dir(root.join("pkg")).unwrap();
+    fs::write(root.join("pkg/SKILL.md"), "fixture").unwrap();
+    fs::write(
+        root.join("ks.toml"),
+        "[dependencies]\nfoo = { path = 'pkg' }",
+    )
+    .unwrap();
+    command(root).arg("lock").assert().success();
+    command(root)
+        .args(["remove", "unknown"])
+        .assert()
+        .code(1)
+        .stderr(contains("direct dependencies: foo"));
+}
+
+#[cfg(unix)]
+#[test]
+fn review_add_apply_failure_saves_intent() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    scripted_agents(&root);
+    fs::write(root.join("home/fail-bad"), "fixture").unwrap();
+    fs::create_dir(root.join("bad")).unwrap();
+    fs::write(root.join("bad/SKILL.md"), "fixture").unwrap();
+    command(&root)
+        .args(["add", "bad", "--path", "bad", "--agent", "codex"])
+        .assert()
+        .code(1)
+        .stderr(contains("run `ks sync`"));
+    assert!(
+        fs::read_to_string(root.join("ks.toml"))
+            .unwrap()
+            .contains("bad")
+    );
+    assert!(
+        fs::read_to_string(root.join("ks.lock"))
+            .unwrap()
+            .contains("bad")
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn review_add_fetch_failure_preserves_old_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let project = GitProject::new(&root);
+    let foo = project.repo("foo");
+    project.commit(&foo, "one", Some("v1.0.0"));
+    fs::write(
+        root.join("ks.toml"),
+        "[dependencies]\nfoo = { git = 'https://example.test/team/foo' }\n",
+    )
+    .unwrap();
+    project.command().arg("lock").assert().success();
+    let manifest = fs::read(root.join("ks.toml")).unwrap();
+    let lock = fs::read(root.join("ks.lock")).unwrap();
+    fs::remove_dir_all(root.join("cache")).unwrap();
+    fs::rename(foo, root.join("home/unavailable")).unwrap();
+    project
+        .command()
+        .args(["add", "foo"])
+        .assert()
+        .code(1)
+        .stderr(contains("could not fetch locked packages"));
+    assert_eq!(fs::read(root.join("ks.toml")).unwrap(), manifest);
+    assert_eq!(fs::read(root.join("ks.lock")).unwrap(), lock);
 }

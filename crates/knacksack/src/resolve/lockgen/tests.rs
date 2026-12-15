@@ -1726,9 +1726,9 @@ fn add_pins_a_resolved_registry_short_name_and_checks_each_install_boundary() {
     #[derive(Default)]
     struct Calls(RefCell<Vec<(Phase, Vec<Target>)>>);
     impl Recheck for Calls {
-        fn check(&self, phase: Phase, targets: &[Target]) -> Result<(), Diagnostic> {
+        fn check(&self, phase: Phase, targets: &[Target]) -> Result<Vec<Diagnostic>, Diagnostic> {
             self.0.borrow_mut().push((phase, targets.to_vec()));
-            Ok(())
+            Ok(Vec::new())
         }
     }
 
@@ -1797,6 +1797,21 @@ fn add_pins_a_resolved_registry_short_name_and_checks_each_install_boundary() {
             old,
         )
     };
+    let lock_manifest = manifest::parse("[dependencies]\nmarket-only = \"*\"").unwrap();
+    let lock_error = project
+        .resolve(
+            &lock_manifest,
+            None,
+            Mode::PreferLocked,
+            Box::new(ShortRegistry {
+                files: vec![],
+                now: "2024-03-10T00:00:00Z".parse().unwrap(),
+            }),
+            1,
+        )
+        .unwrap_err()
+        .diagnostic(false);
+    assert!(!lock_error.help.iter().any(|help| help.contains("ks add")));
     let calls = Calls::default();
     let add = |name: &str| {
         engine.sync(
@@ -1844,6 +1859,9 @@ fn add_pins_a_resolved_registry_short_name_and_checks_each_install_boundary() {
         )
         .unwrap();
     let calls = calls.0.borrow();
+    assert!(calls.iter().all(|(_, targets)| {
+        targets.first().and_then(|target| target.version.as_ref()) == Some(&Version::new(1, 0, 0))
+    }));
     assert_eq!(
         calls.iter().map(|(phase, _)| *phase).collect::<Vec<_>>(),
         [

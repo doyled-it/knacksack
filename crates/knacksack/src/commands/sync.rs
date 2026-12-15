@@ -71,22 +71,7 @@ pub(super) fn run_operation(
             ]),
         );
     }
-    let fields = json!({
-        "packages": output::sync::packages(&report.lock),
-        "outcomes": report.agents.iter().map(|result| json!({
-            "agent": result.agent.as_str(), "steps": result.steps,
-            "packages": result.outcomes.iter().map(|outcome| json!({
-                "name": outcome.package, "status": if outcome.result.is_ok() { "ok" } else { "failed" },
-                "error": outcome.result.as_ref().err(),
-            })).collect::<Vec<_>>(),
-        })).collect::<Vec<_>>(),
-        "installed": installed,
-        "removed": report.removed,
-        "warnings": report.warnings.iter().map(output::sync::diagnostic).collect::<Vec<_>>(),
-        "notes": report.notes,
-        "needed": report.needed,
-        "diff": report.diff,
-    });
+    let fields = report_fields(&report);
     if !report.failed.is_empty() {
         output::sync::notices(globals, &report.warnings, &report.notes);
         let mut fields = fields.as_object().cloned().unwrap_or_default();
@@ -136,8 +121,17 @@ pub(super) fn run_operation(
         return output::sync::data(globals, fields);
     }
     let status = match (installed, report.removed) {
+        _ if command == "update"
+            && report.updated == 0
+            && report.diff == ["No package changes"] =>
+        {
+            Status::new("Up to date")
+        }
         _ if command == "update" => Status::new("Updated").count(report.updated, "package"),
         _ if command == "remove" => Status::new("Removed").count(removed_roots, "dependency"),
+        (0, _) if command == "add" && report.absent_agents.len() == ADAPTERS.len() => {
+            Status::new("Locked").count(report.lock.packages.len(), "package")
+        }
         _ if command == "add" => Status::new("Installed").count(installed, "package"),
         (0, 0) if report.hook_trust_updated => Status::new("Updated").summary("Codex hook trust"),
         (0, 0) if report.audited => {
@@ -153,6 +147,25 @@ pub(super) fn run_operation(
     let result = super::success(globals, &status.elapsed(start.elapsed()), fields);
     output::sync::notices(globals, &report.warnings, &report.notes);
     result
+}
+
+fn report_fields(report: &crate::sync::engine::Report) -> serde_json::Value {
+    json!({
+        "packages": output::sync::packages(&report.lock),
+        "outcomes": report.agents.iter().map(|result| json!({
+            "agent": result.agent.as_str(), "steps": result.steps,
+            "packages": result.outcomes.iter().map(|outcome| json!({
+                "name": outcome.package, "status": if outcome.result.is_ok() { "ok" } else { "failed" },
+                "error": outcome.result.as_ref().err(),
+            })).collect::<Vec<_>>(),
+        })).collect::<Vec<_>>(),
+        "installed": report.installed.len(),
+        "removed": report.removed,
+        "warnings": report.warnings.iter().map(output::sync::diagnostic).collect::<Vec<_>>(),
+        "notes": report.notes,
+        "needed": report.needed,
+        "diff": report.diff,
+    })
 }
 
 fn execute(
@@ -267,4 +280,325 @@ fn execute(
         }
     }
     Ok(report)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{cell::RefCell, fs, sync::Arc};
+
+    use crate::{
+        agents::{ScopeId, env::FakeRunner},
+        lock::Lock,
+        manifest::DependencySpec,
+        resolve::{
+            recheck::{Phase, Recheck, Target},
+            registry::NoRegistry,
+        },
+        scope::ScopePaths,
+        sync::edit::Add,
+    };
+
+    #[test]
+    fn pre_apply_recheck_can_block_writes_and_surface_warnings_in_json() {
+        #[derive(Default)]
+        struct Check {
+            phases: RefCell<Vec<Phase>>,
+            deny: bool,
+        }
+        impl Recheck for Check {
+            fn check(
+                &self,
+                phase: Phase,
+                targets: &[Target],
+            ) -> Result<Vec<Diagnostic>, Diagnostic> {
+                self.phases.borrow_mut().push(phase);
+                if phase == Phase::BeforeApply {
+                    assert_eq!(targets[0].name, "demo");
+                    if self.deny {
+                        return Err(Diagnostic::new("blocked by fixture", ExitCode::Failure));
+                    }
+                }
+                Ok(vec![Diagnostic::warning(format!(
+                    "review check at {phase:?}"
+                ))])
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        fs::create_dir(root.join("pkg")).unwrap();
+        fs::write(root.join("pkg/SKILL.md"), "fixture").unwrap();
+        let env = AgentEnv::new(
+            root.join("home"),
+            root.join("state"),
+            Arc::new(FakeRunner::with_handler(|_| panic!("no agents selected"))),
+        );
+        let session = Session::new(
+            ScopePaths {
+                manifest: root.join("ks.toml"),
+                lock: root.join("ks.lock"),
+            },
+            ScopeId::project(root).unwrap(),
+            &env.state_dir,
+        );
+        let original = "# original\n[dependencies]\n";
+        let old_lock = Lock::new(vec![]).write().unwrap();
+        fs::write(&session.paths.manifest, original).unwrap();
+        fs::write(&session.paths.lock, &old_lock).unwrap();
+        let fetch = FetchOptions::default();
+        let engine = Engine {
+            session: &session,
+            env: &env,
+            adapters: &[],
+            cache_dir: &root.join("cache"),
+            stamp: &session.stamp_path(),
+            fetch: &fetch,
+        };
+        let run = |check: &Check, dry_run| {
+            engine.sync(
+                &Request {
+                    operation: Operation::Add(Add {
+                        specs: &[("demo".into(), None)],
+                        overrides: &DependencySpec {
+                            path: Some("pkg".into()),
+                            ..Default::default()
+                        },
+                    }),
+                    dry_run,
+                    recheck: Some(check),
+                    ..Default::default()
+                },
+                || Ok((original.into(), Some(old_lock.clone()))),
+                |manifest, cache, old| {
+                    catalog_for(
+                        manifest,
+                        cache,
+                        fetch.git.clone(),
+                        root,
+                        Box::new(NoRegistry),
+                        old,
+                    )
+                },
+            )
+        };
+        let blocked = Check {
+            deny: true,
+            ..Default::default()
+        };
+        assert!(
+            matches!(run(&blocked, false), Err(error) if error.headline == "blocked by fixture")
+        );
+        assert_eq!(
+            fs::read_to_string(&session.paths.manifest).unwrap(),
+            original
+        );
+        assert_eq!(fs::read_to_string(&session.paths.lock).unwrap(), old_lock);
+        assert!(!session.stamp_path().exists());
+
+        let preview = Check {
+            deny: true,
+            ..Default::default()
+        };
+        assert!(run(&preview, true).is_ok());
+        assert!(!preview.phases.borrow().contains(&Phase::BeforeApply));
+        assert_eq!(
+            fs::read_to_string(&session.paths.manifest).unwrap(),
+            original
+        );
+        assert_eq!(fs::read_to_string(&session.paths.lock).unwrap(), old_lock);
+
+        let report = run(&Check::default(), false).unwrap();
+        assert!(
+            report
+                .warnings
+                .iter()
+                .any(|warning| warning.headline == "review check at BeforeApply")
+        );
+        let fields = report_fields(&report);
+        assert!(
+            fields["warnings"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|warning| warning["headline"] == "review check at BeforeApply")
+        );
+    }
+}
+
+#[cfg(test)]
+mod marketplaces {
+    use super::*;
+    use crate::{
+        agents::{ScopeId, env::FakeRunner},
+        git::Git,
+        https_marketplace::{HttpsError, MarketplaceUrl, Reader, Response, Transport},
+        lock::Lock,
+        manifest::Manifest,
+        resolve::{
+            composite::CompositeCatalog,
+            directory::StaticDirectory,
+            git_catalog::GitCatalog,
+            lockgen::{LockInput, Mode, UpgradeSpec, resolve_and_lock},
+            path_catalog::PathCatalog,
+            registry::NoRegistry,
+            registry_catalog::RegistryCatalog,
+        },
+        scope::ScopePaths,
+        store::Store,
+    };
+    use std::{
+        cell::RefCell,
+        collections::{BTreeMap, VecDeque},
+        fs,
+        rc::Rc,
+        sync::Arc,
+    };
+
+    #[derive(Clone, Default)]
+    struct Http(Rc<HttpState>);
+    #[derive(Default)]
+    struct HttpState {
+        calls: RefCell<Vec<Option<String>>>,
+        responses: RefCell<VecDeque<Response>>,
+    }
+
+    impl Transport for Http {
+        fn get(&self, _: &MarketplaceUrl, etag: Option<&str>) -> Result<Response, HttpsError> {
+            self.0.calls.borrow_mut().push(etag.map(str::to_owned));
+            Ok(self
+                .0
+                .responses
+                .borrow_mut()
+                .pop_front()
+                .expect("unexpected HTTP request"))
+        }
+    }
+
+    #[test]
+    fn update_revalidates_marketplace_etags_and_reports_only_actual_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let cache = root.join("cache");
+        let http = Http::default();
+        http.0.responses.borrow_mut().extend([
+            Response::Body { bytes: br#"{"name":"tools","plugins":[]}"#.to_vec(), etag: Some("\"v1\"".into()) },
+            Response::NotModified,
+            Response::Body {
+                bytes: br#"{"name":"tools","plugins":[{"name":"demo","source":{"source":"url","url":"https://example.test/team/demo"}}]}"#.to_vec(),
+                etag: Some("\"v2\"".into()),
+            },
+        ]);
+        let make_catalog = |manifest: &Manifest, cache: &std::path::Path, lock: Option<&Lock>| {
+            let checksums: BTreeMap<_, _> = lock
+                .into_iter()
+                .flat_map(|lock| &lock.marketplaces)
+                .map(|market| (market.url.clone(), market.checksum.to_string()))
+                .collect();
+            CompositeCatalog {
+                git: GitCatalog::new(
+                    cache.to_owned(),
+                    Git::default(),
+                    Box::new(StaticDirectory::from(&manifest.marketplaces)),
+                    Box::new(Reader::new(cache.to_owned(), http.clone())),
+                )
+                .with_marketplace_checksums(checksums),
+                registry: RegistryCatalog::new(Box::new(NoRegistry), BTreeMap::new()),
+                path: PathCatalog::new(root.to_owned()),
+            }
+        };
+        let text =
+            "[marketplaces]\nweb = { url = 'https://example.test/market.json' }\n[dependencies]\n";
+        let manifest = crate::manifest::parse(text).unwrap();
+        let fetch = FetchOptions::default();
+        let store = Store::open(&cache).unwrap();
+        let lock = |existing| {
+            resolve_and_lock(
+                &LockInput {
+                    manifest: &manifest,
+                    manifest_dir: root,
+                    existing,
+                    mode: Mode::PreferLocked,
+                },
+                &make_catalog(&manifest, &cache, existing),
+                &cache,
+                &store,
+                &fetch,
+            )
+            .unwrap()
+        };
+        let initial = lock(None).lock;
+        assert!(lock(Some(&initial)).unchanged);
+        assert_eq!(*http.0.calls.borrow(), [None]);
+
+        let env = AgentEnv::new(
+            root.join("home"),
+            root.join("state"),
+            Arc::new(FakeRunner::with_handler(|_| panic!("no agents selected"))),
+        );
+        let session = Session::new(
+            ScopePaths {
+                manifest: root.join("ks.toml"),
+                lock: root.join("ks.lock"),
+            },
+            ScopeId::project(root).unwrap(),
+            &env.state_dir,
+        );
+        fs::write(&session.paths.manifest, text).unwrap();
+        let original = initial.write().unwrap();
+        fs::write(&session.paths.lock, &original).unwrap();
+        let engine = Engine {
+            session: &session,
+            env: &env,
+            adapters: &[],
+            cache_dir: &cache,
+            stamp: &session.stamp_path(),
+            fetch: &fetch,
+        };
+        let shown = RefCell::new(Vec::new());
+        let observe = |lines: &[String]| {
+            shown.replace(lines.to_vec());
+        };
+        let run = |operation| {
+            engine
+                .sync(
+                    &Request {
+                        operation,
+                        on_diff: Some(&observe),
+                        ..Default::default()
+                    },
+                    || {
+                        Ok((
+                            text.to_owned(),
+                            Some(fs::read_to_string(&session.paths.lock).unwrap()),
+                        ))
+                    },
+                    make_catalog,
+                )
+                .unwrap()
+        };
+        run(Operation::Sync);
+        assert_eq!(*http.0.calls.borrow(), [None]);
+        let verified = run(Operation::Update(UpgradeSpec::All));
+        assert_eq!(verified.lock.marketplaces, initial.marketplaces);
+        assert_eq!(fs::read_to_string(&session.paths.lock).unwrap(), original);
+        assert_eq!(*http.0.calls.borrow(), [None, Some("\"v1\"".into())]);
+
+        let changed = run(Operation::Update(UpgradeSpec::All));
+        assert_ne!(changed.lock.marketplaces, initial.marketplaces);
+        assert_eq!(
+            fs::read_to_string(&session.paths.lock).unwrap(),
+            changed.lock.write().unwrap()
+        );
+        assert!(
+            shown
+                .borrow()
+                .iter()
+                .any(|line| line.contains("added marketplace plugin \"demo\""))
+        );
+        assert_eq!(
+            *http.0.calls.borrow(),
+            [None, Some("\"v1\"".into()), Some("\"v1\"".into())]
+        );
+    }
 }

@@ -51,15 +51,26 @@ impl Session {
     }
 
     pub(super) fn acquire_with_timeout(&self, timeout: Duration) -> Result<ScopeLock, Diagnostic> {
-        ScopeLock::wait(&self.commands, timeout)?.ok_or_else(|| {
-            Diagnostic::new("another ks command is using this scope", ExitCode::Failure)
-                .cause(
-                    self.scope
-                        .root()
-                        .map_or_else(|| "global".into(), |path| path.display().to_string()),
-                )
-                .help("wait for it to finish, or run `ks sync` again")
-        })
+        ScopeLock::wait(&self.commands, timeout)?.ok_or_else(|| self.busy())
+    }
+
+    /// Acquire the lock when agent state is usable. A held lock still blocks resolution.
+    pub(crate) fn acquire_for_lock(&self) -> Result<Option<ScopeLock>, Diagnostic> {
+        match ScopeLock::wait(&self.commands, Duration::from_secs(10)) {
+            Ok(Some(lock)) => Ok(Some(lock)),
+            Ok(None) => Err(self.busy()),
+            Err(_) => Ok(None),
+        }
+    }
+
+    fn busy(&self) -> Diagnostic {
+        Diagnostic::new("another ks command is using this scope", ExitCode::Failure)
+            .cause(
+                self.scope
+                    .root()
+                    .map_or_else(|| "global".into(), |path| path.display().to_string()),
+            )
+            .help("wait for it to finish, or run `ks sync` again")
     }
 
     /// Locate the stamp for this session.

@@ -32,7 +32,7 @@ pub(crate) fn dispatch(command: Command, globals: &Globals) -> ExitCode {
     let path = match command {
         Command::Init => "init",
         Command::Add(args) => return add::run(globals, args),
-        Command::Remove { pkg, agent } => return remove::run(globals, &pkg, &agent),
+        Command::Remove { pkg, agent, trust } => return remove::run(globals, &pkg, &agent, trust),
         Command::Sync {
             agent,
             dry_run,

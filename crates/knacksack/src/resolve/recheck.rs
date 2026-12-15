@@ -1,5 +1,7 @@
 //! Install-time recheck boundary shared by resolution and scope sync.
 
+use semver::Version;
+
 use crate::{
     checksum::Checksum, lock::LockedPackage, output::diagnostic::Diagnostic, source::SourceId,
 };
@@ -24,6 +26,8 @@ pub struct Target {
     pub source: SourceId,
     /// Registry locator, when the package came from the registry.
     pub via: Option<String>,
+    /// Selected semantic version, when available.
+    pub version: Option<Version>,
     /// Selected commit, when applicable.
     pub commit: Option<String>,
     /// Expected tree checksum, when known.
@@ -36,6 +40,7 @@ impl From<&LockedPackage> for Target {
             name: package.name.clone(),
             source: package.source.clone(),
             via: package.via.clone(),
+            version: package.version.clone(),
             commit: package.commit.clone(),
             checksum: Some(package.checksum.clone()),
         }
@@ -44,12 +49,12 @@ impl From<&LockedPackage> for Target {
 
 /// Validate selected packages before fetching or applying them.
 pub trait Recheck {
-    /// Check the package set at the given boundary.
-    fn check(&self, phase: Phase, targets: &[Target]) -> Result<(), Diagnostic>;
+    /// Check the package set and return warnings for the command to render.
+    fn check(&self, phase: Phase, targets: &[Target]) -> Result<Vec<Diagnostic>, Diagnostic>;
 }
 
 impl Recheck for () {
-    fn check(&self, _: Phase, _: &[Target]) -> Result<(), Diagnostic> {
-        Ok(())
+    fn check(&self, _: Phase, _: &[Target]) -> Result<Vec<Diagnostic>, Diagnostic> {
+        Ok(Vec::new())
     }
 }

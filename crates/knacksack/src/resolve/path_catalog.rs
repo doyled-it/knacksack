@@ -72,7 +72,8 @@ impl PathCatalog {
     }
 }
 
-pub(super) fn package_directory(base: &Path, relative: &str) -> Result<PathBuf, String> {
+/// Locate a local package without allowing it to escape the manifest directory.
+pub(crate) fn package_directory(base: &Path, relative: &str) -> Result<PathBuf, String> {
     let base = base
         .canonicalize()
         .map_err(|error| format!("cannot open the manifest directory: {error}"))?;

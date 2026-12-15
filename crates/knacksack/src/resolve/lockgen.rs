@@ -65,6 +65,8 @@ pub struct LockInput<'a> {
 pub struct LockOptions<'a> {
     /// Revalidate cached HTTPS marketplace bodies with the origin.
     pub refresh_marketplaces: bool,
+    /// Suggest the explicit marketplace add command for an unqualified name.
+    pub marketplace_add_help: bool,
     /// Validate the selected trees before materialising them.
     pub recheck: &'a dyn super::recheck::Recheck,
 }
@@ -73,6 +75,7 @@ impl Default for LockOptions<'_> {
     fn default() -> Self {
         Self {
             refresh_marketplaces: false,
+            marketplace_add_help: false,
             recheck: &(),
         }
     }
@@ -82,6 +85,8 @@ impl Default for LockOptions<'_> {
 pub struct LockOutput {
     pub lock: Lock,
     pub warnings: Vec<Warning>,
+    /// Warnings reported while checking selected trees.
+    pub recheck_warnings: Vec<Diagnostic>,
     pub notes: Vec<String>,
     pub short_names: Vec<ShortNameResolution>,
     pub marketplaces: Vec<MarketplaceRead>,
@@ -196,7 +201,7 @@ pub fn inspect_root(
     name: &str,
     dependency: &crate::manifest::Dependency,
 ) -> Result<super::model::Edge, LockError> {
-    roots::root_edge(input, catalog, name, dependency).map(|(edge, _, _)| edge)
+    roots::root_edge(input, catalog, name, dependency, false).map(|(edge, _, _)| edge)
 }
 
 /// Build a catalog with the scope's sources and locked snapshot hints.
@@ -341,6 +346,7 @@ pub fn resolve_and_lock_with(
             unchanged: true,
             lock: existing.clone(),
             warnings: Vec::new(),
+            recheck_warnings: Vec::new(),
             notes: Vec::new(),
             short_names: Vec::new(),
             marketplaces: Vec::new(),
@@ -382,7 +388,7 @@ pub fn resolve_and_lock_with(
         edges: roots,
         short_names,
         mut delisted,
-    } = roots::root_edges(input, catalog)?;
+    } = roots::root_edges(input, catalog, options.marketplace_add_help)?;
     if !matches!(input.mode, Mode::Fresh) {
         for edge in &roots {
             if let Some(key) = &edge.source.registry
@@ -409,7 +415,7 @@ pub fn resolve_and_lock_with(
         },
     )
     .map_err(LockError::Solve)?;
-    let mut lock = packages::build(
+    let (mut lock, recheck_warnings) = packages::build(
         &solution,
         input,
         &existing,
@@ -462,6 +468,7 @@ pub fn resolve_and_lock_with(
             warnings.extend(delisted.into_iter().map(|key| Warning::Delisted { key }));
             warnings
         },
+        recheck_warnings,
         notes,
         short_names,
         marketplace_changes,

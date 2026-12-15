@@ -2,13 +2,13 @@
 
 use crate::{ExitCode, Globals, agents::Agent, sync::edit::Operation};
 
-pub(super) fn run(globals: &Globals, names: &[String], agents: &[Agent]) -> ExitCode {
+pub(super) fn run(globals: &Globals, names: &[String], agents: &[Agent], trust: bool) -> ExitCode {
     super::sync::run_operation(
         globals,
         "remove",
         Operation::Remove(names),
         agents,
         false,
-        false,
+        trust,
     )
 }
