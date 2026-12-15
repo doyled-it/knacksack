@@ -266,7 +266,9 @@ Use these entries in a dependency's `without` list or with `ks add --without`.
 | `hook:<event>` | Every hook of the snake_case event for every agent, for example `hook:session_start` |
 | `mcp:<name>` | One MCP server |
 | `skills/<name>` | One skill |
+| `commands/<name>` | One command |
 | `commands` | All commands supplied by the plugin |
+| `agents/<name>` | One agent definition |
 | `agents` | All agent definitions supplied by the plugin |
 
 ## Warnings after a change

@@ -7,7 +7,7 @@ This page defines the public registry index, version 1. The publish service writ
 ## Change notes
 
 - Each entry of `executables` now carries `declared`, the declared powers of the hook or server as a canonical table that must hash to `powers`. This changes version 1 before any release, so `v`, the path and `min_client` stay as they are and no index with the old shape was ever published. A client that reads the new field needs no migration path.
-- The documentation for `executables[].digest` in unreleased v1 now specifies the digest of the individual hook or MCP server. The index byte layout is unchanged.
+- `executables[].digest` now holds the per-part digest of one hook or MCP server. It previously meant the package-wide executable digest. No index with that earlier meaning was published. The change keeps the index byte layout, `v`, and `min_client`.
 
 The index holds metadata only. Package files stay in the author's repository.
 

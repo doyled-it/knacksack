@@ -107,6 +107,7 @@ heading '1. Decline and accept the first install'
 para 'These update scenarios target Claude Code. Codex also tracks trust for the whole installed plugin, so its own confirmation can change on a skills-only update.'
 block
 ask 1 n add hooky --git "$URL" --agent claude
+seen 'answer s at the prompt to skip a part'
 seen 'does not say what it may do'
 seen 'new'
 test ! -e ks.toml && test ! -e ks.lock && test ! -d "$SCRATCH/state/agents"
@@ -238,6 +239,8 @@ cat <<'MD'
 - The lock review printed two long digests and left readers to infer what changed. It now names the kind of change. Add `-v` to see the digests.
 - After a hook script edit, the MCP server said the code it runs changed. Both parts now say code shipped with the package changed. A shared code change affects every executable part in the package.
 - Skipping a hook left a space before the new comma in the manifest. Appending the exclusion now keeps the spacing at the closing brace and places the comma next to the version.
+
+- The first-install decline pointed to a manifest that did not exist yet. The help for `ks add` now offers `s` at the prompt or `--without <part>` on the command line.
 
 ### Not changed
 

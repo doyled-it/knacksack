@@ -47,7 +47,7 @@ hooky 1.0.0, for Claude Code:
 Enter s to skip selected hooks or MCP servers.
 Install these? [y/N/s] n
 error: installation declined
-  help: leave a part out with `without = [...]` in ks.toml
+  help: answer s at the prompt to skip a part, or pass `--without <part>`
 [exit 1]
 [real-home audit: agent config identical]
 After decline: no ks.toml, ks.lock or agent state.
@@ -64,7 +64,7 @@ hooky 1.0.0, for Claude Code:
     does not say what it may do: assume it can read and write anything and reach any server
 Enter s to skip selected hooks or MCP servers.
 Install these? [y/N/s] y
-Installed 1 package in 8.06s
+Installed 1 package in 7.93s
 warning: restart Claude Code to load the changes
 note: created <scratch>/work/project/ks.toml
 note: hooky's hook: session_start (hooks/hooks.json) is new
@@ -92,7 +92,7 @@ $ ks update
 hooky 1.0.0 -> 1.0.1
 hooky's hook: session_start (hooks/hooks.json) is unchanged since 1.0.0
 hooky's MCP server: demo-mcp is unchanged since 1.0.0
-Updated 1 package in 8.54s
+Updated 1 package in 5.23s
 warning: restart Claude Code to load the changes
   cause: the previous version of a hook or MCP server may run once more
   help: two restarts may be needed to load the new version
@@ -134,7 +134,7 @@ hooky 1.0.2, for Claude Code:
     does not say what it may do: assume it can read and write anything and reach any server
 Enter s to skip selected hooks or MCP servers.
 Install these? [y/N/s] y
-Updated 1 package in 5.05s
+Updated 1 package in 2.40s
 warning: restart Claude Code to load the changes
   cause: the previous version of a hook or MCP server may run once more
   help: two restarts may be needed to load the new version
@@ -161,7 +161,7 @@ hooky 1.0.3, for Claude Code:
       runs `git`
 Enter s to skip selected hooks or MCP servers.
 Install these? [y/N/s] y
-Updated 1 package in 5.80s
+Updated 1 package in 6.31s
 warning: restart Claude Code to load the changes
   cause: the previous version of a hook or MCP server may run once more
   help: two restarts may be needed to load the new version
@@ -188,7 +188,7 @@ hooky 1.0.4, for Claude Code:
       runs `git`
 Enter s to skip selected hooks or MCP servers.
 Install these? [y/N/s] y
-Updated 1 package in 4.90s
+Updated 1 package in 3.74s
 warning: restart Claude Code to load the changes
   cause: the previous version of a hook or MCP server may run once more
   help: two restarts may be needed to load the new version
@@ -217,7 +217,7 @@ Install these? [y/N/s] s
 
 Skipping removes a part for every agent.
 Skip which? (numbers, for example 1,3) 1
-Installed 1 package in 7.01s
+Installed 1 package in 9.10s
 warning: restart Claude Code to load the changes
 warning: restart Codex to load the changes
 warning: Codex does not start MCP servers from project plugins
@@ -248,7 +248,7 @@ HOME=<scratch>
 HOME=<scratch>
 $ ks check --against HEAD~1
 warning: hooky 1.0.4 changed approval for hook: session_start (hooks/hooks.json) (its declared powers changed)
-Checked 1 project in 539ms
+Checked 1 project in 905ms
   1 warning
 [exit 0]
 [real-home audit: agent config identical]
@@ -275,14 +275,14 @@ $ cargo test --locked -p registry-service --lib verify::tests::rejects_powers_ta
 running 1 test
 test verify::tests::rejects_powers_tables_for_unknown_executables ... ok
 
-test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 109 filtered out; finished in 0.01s
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 109 filtered out; finished in 0.11s
 
 $ cargo test --locked -p registry-service --lib verify::tests::a_declared_hook_does_not_hide_an_undeclared_inline_hook_or_server -- --exact --nocapture
 
 running 1 test
 test verify::tests::a_declared_hook_does_not_hide_an_undeclared_inline_hook_or_server ... ok
 
-test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 109 filtered out; finished in 0.01s
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 109 filtered out; finished in 0.00s
 
 $ cargo test --locked -p registry-service --lib verify::tests::a_changed_script_under_undeclared_hooks_is_held_like_a_declared_one -- --exact --nocapture
 
@@ -300,6 +300,8 @@ test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 109 filtered out; fi
 - The lock review printed two long digests and left readers to infer what changed. It now names the kind of change. Add `-v` to see the digests.
 - After a hook script edit, the MCP server said the code it runs changed. Both parts now say code shipped with the package changed. A shared code change affects every executable part in the package.
 - Skipping a hook left a space before the new comma in the manifest. Appending the exclusion now keeps the spacing at the closing brace and places the comma next to the version.
+
+- The first-install decline pointed to a manifest that did not exist yet. The help for `ks add` now offers `s` at the prompt or `--without <part>` on the command line.
 
 ### Not changed
 
