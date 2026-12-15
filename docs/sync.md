@@ -7,6 +7,10 @@ or `--global` to use the global manifest, lock, and installation markers.
 
 | Command | Result |
 | --- | --- |
+| `ks add <spec>...` | Add or edit direct dependencies and install the result. |
+| `ks remove <package>...` | Remove direct dependencies and uninstall packages that no remaining root needs. |
+| `ks update [<package>]` | Refresh eligible versions, show the lock diff, and reconcile the agents. |
+| `ks outdated` | Check online for compatible and latest versions of direct dependencies. |
 | `ks sync` | Resolve the manifest when needed and reconcile the selected agents with `ks.lock`. |
 | `ks sync --locked` | Reconcile agents using the existing lock. Exit 4 if the manifest requires a new or changed lock. |
 | `ks sync --agent claude,codex` | Restrict this run to the listed agents. The lock retains each package's requested targets. |
@@ -19,6 +23,82 @@ or `--global` to use the global manifest, lock, and installation markers.
 `list`, agent status is `installed`, `missing`, `failed`, or `-` for a
 package that does not target the agent. Status comes from the ownership marker.
 Use `--json` on any command for a single structured result on stdout.
+
+## Add
+
+Each spec is a package name or `name@<semver requirement>`. A bare name
+looks up the registry and records the selected `owner/name` in `ks.toml`.
+Pass an explicit source if the name is ambiguous. To add a package listed
+only in a marketplace, use `ks add <name> --marketplace <marketplace>`.
+
+| Option | Effect |
+| --- | --- |
+| `--git <url>`, `--subdir <directory>` | Read from a Git repository, optionally from a subdirectory. |
+| `--marketplace <marketplace>` | Read from the named marketplace. |
+| `--registry <owner/name>` | Select an exact registry package. |
+| `--path <directory>` | Read from a directory relative to the manifest. |
+| `--rev <commit>`, `--branch <branch>`, `--tag <tag>` | Select a Git commit, branch, or tag. |
+| `--without <part>` | Exclude a part. Repeat to exclude several parts. |
+| `--agent <agent>[,<agent>]` | Record the dependency's agent targets. |
+| `--trust` | Accept the executable parts listed for confirmation. |
+
+Source and pin options require one spec. Adding an existing name updates
+its entry and preserves options you omit. With no explicit requirement,
+a tagged resolution records a caret requirement such as `^2.1.0`.
+An untagged package keeps its existing requirement or uses `*` for a
+new entry.
+
+If there is no manifest, add creates one at the selected scope and reports
+the path. A project manifest can be created in the current directory
+except the home directory itself and locations inside the global config directory. A package folder with
+`[package]` and no `[dependencies]` is an authoring folder. Run add from
+the project that uses the package.
+
+Add resolves and confirms changes before saving. It writes `ks.toml`,
+then `ks.lock`, then reconciles the agents. If agent apply fails, both
+files retain the requested dependencies. Run `ks sync` to retry.
+
+## Remove
+
+Pass one or more direct dependency names. Remove reports the direct
+dependencies for an unknown name and the requirers for a transitive
+name. It prunes the lock using the remaining roots. A dependency that
+another root needs stays in the lock. Removing the final dependency
+writes an empty lock and removes the scope's owned installations.
+
+Lock pruning works offline. Applying the result may fetch uncached
+surviving packages. If those fetches fail, the pruned manifest and lock
+are saved and remove exits 1. Once the sources are reachable, run
+`ks sync` to finish reconciliation.
+
+## Update
+
+With no package name, update refreshes all eligible versions. A package
+name limits the version upgrade to that package. Update also revalidates
+each declared HTTPS marketplace with a conditional request when its cache
+has a verified ETag.
+
+The diff shows package versions or short commits, package additions and
+removals, marketplace changes, and approval changes. A changed tree
+requires a fresh confirmation for its hooks and MCP servers even when
+the executable digest stayed the same. Use `--trust` to accept the listed
+parts. Use `--dry-run` to show the diff and required confirmations without
+writing files or running agents. Resolution and fetch failures leave the
+existing lock in place.
+
+On remove, update, and sync, `--agent` restricts the current run.
+
+## Outdated
+
+Outdated checks direct dependency sources online. The result shows the
+locked version, the newest version compatible with the manifest requirement,
+and the latest available version. For untagged Git packages it shows the
+short locked commit and the current tip when the tracked ref changed.
+Transitive packages show `held by <parent>`.
+
+An unreachable source is reported on its package row. Other packages are
+still checked and the command exits 0. Outdated leaves the lock and agent
+installations alone. `--json` returns the same rows as structured data.
 
 ## No-op sync and the stamp
 
@@ -36,8 +116,9 @@ unusable stamp causes a full check.
 The first sync after this upgrade rebuilds Claude and Codex plugins for the
 new generator version.
 
-Regular sync holds an exclusive command lock for the selected scope. If
-another command holds that lock, sync waits up to 10 seconds.
+Regular sync, add, remove, update, and lock hold an exclusive command lock
+for the selected scope. They wait up to 10 seconds for another command to
+release it.
 
 An agent is present when its executable is on PATH, its config directory
 exists, or the selected scope has an ownership marker for it. A slow sync
