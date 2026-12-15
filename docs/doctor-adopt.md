@@ -112,6 +112,10 @@ A plugin excluded by a rule has a `not adopted` note with the reason. The
 summary counts new dependencies and plugins already in `ks.toml` separately
 from removed native copies.
 
+Adopt requires approval for every hook or MCP server in its trust prompt.
+Declining leaves the native copy and the project files intact. Per-part
+skipping is unavailable during adoption because it changes the managed copy.
+
 Adopt publishes `ks.toml`, writes `ks.lock`, then syncs. It checks the managed
 copy before removing the native copy. Codex verification checks the installed
 plugin and its expected parts through the app-server. Claude Code has no

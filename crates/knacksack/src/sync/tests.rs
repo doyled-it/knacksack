@@ -1503,6 +1503,159 @@ fn add_prompts_once_and_publishes_selected_exclusions_before_applying() {
 }
 
 #[test]
+fn adoption_batch_decline_preserves_scope_and_trust() {
+    check_dependency_edit_trust(super::trust::Answer::Declined);
+}
+
+#[test]
+fn adoption_batch_refuses_skipping_a_hook_or_mcp() {
+    use super::trust::{Answer, PartKey};
+
+    for selector in ["hook:session_start", "mcp:fixture"] {
+        check_dependency_edit_trust(Answer::Skip(vec![PartKey {
+            package: "demo".into(),
+            selector: selector.into(),
+        }]));
+    }
+}
+
+fn check_dependency_edit_trust(answer: super::trust::Answer) {
+    use super::{
+        edit::{AddSpec, Operation},
+        trust::{Answer, Needed, PartKey, Prompter},
+    };
+    use crate::{
+        agents::{env::CommandOutput, marker::Owner, state::owner_path},
+        resolve::{lockgen::catalog_for, registry::NoRegistry},
+    };
+
+    struct Prompt(Answer, std::cell::Cell<usize>);
+
+    impl Prompter for Prompt {
+        fn confirm(&self, parts: &[Needed], skippable: &[PartKey]) -> Answer {
+            self.1.set(self.1.get() + 1);
+            assert_eq!(
+                parts
+                    .iter()
+                    .map(|part| part.key().selector)
+                    .collect::<std::collections::BTreeSet<_>>(),
+                ["hook:session_start".to_owned(), "mcp:fixture".to_owned()].into(),
+            );
+            assert!(
+                skippable.is_empty(),
+                "adoption offered exclusions: {skippable:?}"
+            );
+            self.0.clone()
+        }
+    }
+
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let scope = root.join("project");
+    fs::create_dir_all(scope.join("plugin/hooks")).unwrap();
+    fs::write(
+        scope.join("plugin/hooks/hooks.json"),
+        br#"{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"echo fixture"}]}]}}"#,
+    )
+    .unwrap();
+    fs::write(
+        scope.join("plugin/.mcp.json"),
+        br#"{"mcpServers":{"fixture":{"command":"echo","args":["mcp"]}}}"#,
+    )
+    .unwrap();
+    let runner = Arc::new(FakeRunner::with_handler(|spec| {
+        assert_eq!(spec.args, ["--version"]);
+        Ok(CommandOutput {
+            status: 0,
+            stdout: "2.1.347".into(),
+            stderr: String::new(),
+        })
+    }));
+    let env = AgentEnv::new(root.join("home"), root.join("state"), runner.clone());
+    fs::create_dir_all(env.claude_dir()).unwrap();
+    let session = Session::new(
+        ScopePaths {
+            manifest: scope.join("ks.toml"),
+            lock: scope.join("ks.lock"),
+        },
+        ScopeId::project(&scope).unwrap(),
+        &env.state_dir,
+    );
+    let text = "# keep this comment\n[dependencies]\n";
+    let lock = Lock::new(Vec::new());
+    let bytes = lock.write().unwrap();
+    fs::write(&session.paths.manifest, text).unwrap();
+    fs::write(&session.paths.lock, &bytes).unwrap();
+    let stamp = session.stamp_path();
+    fs::create_dir_all(stamp.parent().unwrap()).unwrap();
+    Stamp::new(&session.scope, text, &bytes, &lock, BTreeMap::new())
+        .write(&stamp)
+        .unwrap();
+    let marker = owner_path(&env.state_dir, Agent::Claude, &session.scope);
+    fs::create_dir_all(marker.parent().unwrap()).unwrap();
+    Owner::new(Agent::Claude, &session.scope)
+        .write(&marker)
+        .unwrap();
+    let approvals = env.state_dir.join("trust/local-approvals.json");
+    fs::create_dir_all(approvals.parent().unwrap()).unwrap();
+    fs::write(&approvals, b"{ \"approvals\": [] }\n").unwrap();
+    let tracked = [
+        &session.paths.manifest,
+        &session.paths.lock,
+        &stamp,
+        &approvals,
+        &marker,
+    ];
+    let before = tracked.map(|path| fs::read(path).unwrap());
+
+    let prompt = Prompt(answer, std::cell::Cell::new(0));
+    let fetch = FetchOptions::default();
+    let report = Engine {
+        session: &session,
+        env: &env,
+        adapters: &[&ClaudeAdapter],
+        cache_dir: &root.join("cache"),
+        stamp: &stamp,
+        fetch: &fetch,
+    }
+    .sync(
+        &Request {
+            operation: Operation::AddMany(vec![AddSpec {
+                name: "demo".into(),
+                marketplace: None,
+                dependency: manifest::DependencySpec {
+                    path: Some("plugin".into()),
+                    ..Default::default()
+                },
+            }]),
+            prompter: Some(&prompt),
+            ..Default::default()
+        },
+        || Ok((text.into(), Some(bytes))),
+        |manifest, cache, old| {
+            catalog_for(
+                manifest,
+                cache,
+                fetch.git.clone(),
+                &scope,
+                Box::new(NoRegistry),
+                old,
+            )
+        },
+    )
+    .unwrap();
+
+    let error = report.blocked.unwrap();
+    assert_eq!(
+        error.headline,
+        "adoption requires approval for all executable parts"
+    );
+    assert_eq!(prompt.1.get(), 1);
+    assert_eq!(tracked.map(|path| fs::read(path).unwrap()), before);
+    assert_eq!(runner.calls().len(), 1);
+}
+
+#[test]
 fn a_transitive_part_cannot_be_skipped_at_the_prompt() {
     use super::trust::{Answer, Needed, PartKey, Prompter};
     use crate::resolve::{lockgen::catalog_for, registry::NoRegistry};

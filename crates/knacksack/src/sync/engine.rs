@@ -689,17 +689,21 @@ impl Engine<'_> {
                     }
                 } else if !request.dry_run && !request.trust {
                     let direct = manifest::parse(&manifest_bytes)?;
-                    let skippable: Vec<_> = report
-                        .needed
-                        .iter()
-                        .filter(|part| {
-                            !request.locked && direct.dependencies.contains_key(&part.package)
-                        })
-                        .map(Needed::key)
-                        .filter(|key| manifest::valid_without(&key.selector))
-                        .collect::<BTreeSet<_>>()
-                        .into_iter()
-                        .collect();
+                    let adopting =
+                        !reviewed.is_empty() || matches!(request.operation, Operation::AddMany(_));
+                    let skippable: Vec<_> = if adopting || request.locked {
+                        Vec::new()
+                    } else {
+                        report
+                            .needed
+                            .iter()
+                            .filter(|part| direct.dependencies.contains_key(&part.package))
+                            .map(Needed::key)
+                            .filter(|key| manifest::valid_without(&key.selector))
+                            .collect::<BTreeSet<_>>()
+                            .into_iter()
+                            .collect()
+                    };
                     trust::describe_skip_scope(
                         &mut report.needed,
                         &skippable,
@@ -711,6 +715,24 @@ impl Engine<'_> {
                     });
                     match answer {
                         Answer::Accepted => {}
+                        Answer::Declined | Answer::Skip(_) if adopting => {
+                            let scope = if self.session.scope.root().is_none() {
+                                " -g"
+                            } else {
+                                ""
+                            };
+                            report.blocked = Some(
+                                Diagnostic::new(
+                                    "adoption requires approval for all executable parts",
+                                    ExitCode::Failure,
+                                )
+                                .cause("adoption keeps the native plugin's hooks and MCP servers")
+                                .help(format!(
+                                    "run `ks adopt{scope}` to review the parts or `ks adopt{scope} --trust` to approve them"
+                                )),
+                            );
+                            return Ok(report);
+                        }
                         Answer::Skip(keys)
                             if !keys.is_empty()
                                 && keys.iter().all(|key| skippable.contains(key)) =>
