@@ -38,6 +38,7 @@ pub(crate) fn remove(
 ) {
     let mut markets = BTreeMap::<_, BTreeSet<_>>::new();
     let journal = adoption.env.state_dir.join("adopt-journal.jsonl");
+    let mut journal_written = false;
     for package in packages {
         let locked = locked_package(lock, &package.locked.name).filter(|locked| {
             locked.source == package.locked.source && locked.checksum == package.locked.checksum
@@ -65,6 +66,9 @@ pub(crate) fn remove(
                 continue;
             }
             report.adopted.insert(locked.name.clone());
+            if package.already_declared {
+                report.already_declared.insert(locked.name.clone());
+            }
             if row.native.scope == NativeScope::Project
                 && !project_removal
                 && !confirm(Confirmation::SharedSettings(key))
@@ -91,7 +95,7 @@ pub(crate) fn remove(
                     );
                     continue;
                 }
-                EditState::Unknown(reason) => report.notes.push(edit_notice(row, reason)),
+                EditState::Unknown(reason) => report.notes.push(row.note(&edit_notice(reason))),
                 _ => {}
             }
             let adapter = adoption.adapter(row.agent);
@@ -101,6 +105,7 @@ pub(crate) fn remove(
                 );
                 continue;
             }
+            journal_written = true;
             let mut expected = row.native.clone();
             expected.marketplace_source = Some(row.source.clone());
             let result = adapter.remove_native(adoption.env, &expected);
@@ -140,7 +145,7 @@ pub(crate) fn remove(
             }
         }
     }
-    if journal.is_file() {
+    if journal_written {
         report
             .notes
             .push(format!("Reinstall journal: {}", journal.display()));
@@ -245,31 +250,30 @@ enum EditState {
     Unknown(&'static str),
 }
 
-pub(super) fn preview_edits(adoption: &Adoption<'_>, packages: &[Package]) -> Vec<String> {
+pub(super) fn preview_edits(
+    adoption: &Adoption<'_>,
+    packages: &[Package],
+) -> BTreeMap<(&'static str, String, NativeScope), String> {
     packages
         .iter()
         .flat_map(|package| {
-            package
-                .rows
-                .iter()
-                .filter_map(|row| match edit_state(adoption, row, &package.locked) {
-                    EditState::Unknown(reason) => Some(edit_notice(row, reason)),
-                    EditState::Modified => Some(format!(
-                        "{} ({}): local edits require separate removal confirmation.",
-                        row.native.key,
-                        row.agent.as_str()
-                    )),
-                    EditState::Clean => None,
-                })
+            package.rows.iter().filter_map(|row| {
+                let note = match edit_state(adoption, row, &package.locked) {
+                    EditState::Unknown(reason) => edit_notice(reason),
+                    EditState::Modified => {
+                        "local edits require separate removal confirmation.".into()
+                    }
+                    EditState::Clean => return None,
+                };
+                Some((row.note_key(), note))
+            })
         })
         .collect()
 }
 
-fn edit_notice(row: &Candidate, reason: &str) -> String {
+fn edit_notice(reason: &str) -> String {
     format!(
-        "{} ({}): local edits could not be checked because {reason}. The journal cannot restore edits to the native cache.",
-        row.native.key,
-        row.agent.as_str()
+        "local edits could not be checked because {reason}. The journal cannot restore edits to the native cache."
     )
 }
 

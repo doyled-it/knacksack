@@ -157,7 +157,7 @@ fn check(
         && let Some(session) = &session
         && !scoped.repair.is_empty()
     {
-        if !globals.quiet {
+        if !globals.quiet && !globals.json {
             render::repair(&format!(
                 "Repairing managed installations in {}",
                 session.scope.root().map_or_else(
@@ -301,13 +301,40 @@ fn repair(
             )
         },
     );
-    let errors = match result {
-        Ok(report) => {
-            if !globals.json && !globals.quiet {
-                notices(globals, &report.warnings, &[]);
-            }
-            report.blocked.into_iter().chain(report.failed).collect()
+    if !globals.json && !globals.quiet {
+        if let Ok(report) = &result {
+            notices(globals, &report.warnings, &[]);
         }
+        for agent in agents {
+            let count = result.as_ref().map_or(0, |report| {
+                report
+                    .agents
+                    .iter()
+                    .filter(|entry| entry.agent == *agent)
+                    .flat_map(|entry| &entry.outcomes)
+                    .filter(|outcome| {
+                        outcome.result.is_ok()
+                            && report
+                                .lock
+                                .packages
+                                .iter()
+                                .any(|locked| locked.name == outcome.package)
+                    })
+                    .count()
+            });
+            let noun = if count == 1 {
+                "installation"
+            } else {
+                "installations"
+            };
+            render::repair(&format!(
+                "Repaired {count} managed {noun} for {}",
+                agent.display_name()
+            ));
+        }
+    }
+    let errors = match result {
+        Ok(report) => report.blocked.into_iter().chain(report.failed).collect(),
         Err(error) => vec![error],
     };
     errors

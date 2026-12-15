@@ -411,6 +411,7 @@ impl Planner<'_> {
                         .all(|(row, _)| self.adoption.owned_matches(row, prior))
             });
         Ok(Package {
+            already_declared: existing.is_some(),
             edit: edited.then_some(edit),
             locked: if ready {
                 prior.expect("ready has existing lock").clone()

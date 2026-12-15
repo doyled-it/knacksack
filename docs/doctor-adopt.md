@@ -40,9 +40,12 @@ it could not check.
 An absent agent is a problem when a locked package explicitly targets it.
 
 Without `--fix`, doctor leaves ks and agent state unchanged. With `--fix`, it
-prints each action before it runs unless `--quiet` is set. Doctor checks managed
-installations again after repair. Repair uses cached trees and can fetch
-missing trees when online.
+prints each action before it runs unless `--quiet` is set. After a managed
+repair, it reports the number of installations repaired for each agent and
+checks again for remaining problems. Doctor names a missing generated plugin
+folder by plugin and shows other missing generated files relative to the state
+directory. Use `-v` to see the underlying filesystem error. Repair uses cached
+trees and can fetch missing trees when online.
 If repair requires trust approval, doctor gives the sync command that can ask
 for it. Doctor preserves user enablement choices and previous marketplace
 generations during repair. It leaves native installations and unowned settings
@@ -79,7 +82,7 @@ excluded from native inventory.
 
 | Option | Effect |
 | --- | --- |
-| `--dry-run` | Show the agent, scope, native source, manifest entry, version, and blockers. Source and tag checks can use the network. |
+| `--dry-run` | Show one block per plugin with its key, agents, scope, version, native source, proposed dependency, and any notes. Source and tag checks can use the network. |
 | `--yes` | Confirm the listed adoptions and version changes, including without a terminal. |
 | `--trust` | Confirm hooks and MCP servers that require approval. |
 | `--agent claude\|codex` | Consider native copies on one agent. |
@@ -100,6 +103,11 @@ adopt keeps its version range and agent targets.
 Native plugins that are also dependencies of other adopted plugins become
 direct dependencies. Removing the parent with `ks remove` leaves those direct
 dependencies in place.
+
+The preview lists proposed `[marketplaces]` entries after the plugin blocks.
+A plugin excluded by a rule has a `not adopted` note with the reason. The
+summary counts new dependencies and plugins already in `ks.toml` separately
+from removed native copies.
 
 Adopt publishes `ks.toml`, writes `ks.lock`, then syncs. It checks the managed
 copy before removing the native copy. Codex verification checks the installed
@@ -124,7 +132,8 @@ edits made to the native cached files.
 
 Before each removal, adopt records the reinstall command in
 `adopt-journal.jsonl` in the [state directory](environment.md#folders).
-Run that command to reinstall the native copy. Claude Code is invoked with
+Adopt prints the journal path when it adds a record. Run the recorded command
+to reinstall the native copy. Claude Code is invoked with
 `--keep-data` to preserve persistent plugin data. Codex removes the agent's
 cached copy and offers no `--keep-data` flag. Marketplace registrations stay
 in place. If a removal fails, adopt leaves both copies, records
@@ -140,5 +149,5 @@ in place. If a removal fails, adopt leaves both copies, records
 JSON `status` is `ok` or `problems`. `adopted` contains package names,
 `removed` contains objects with `agent`, `plugin`, and `scope`, and
 `skipped` contains objects with `plugin` and `reason`. With `--json --dry-run`,
-the preview table goes to standard error. A command error such as a refused
+the preview goes to standard error. A command error such as a refused
 lockfile change uses `{"status":"error","error":{...}}`.

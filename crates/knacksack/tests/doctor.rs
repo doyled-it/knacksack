@@ -622,7 +622,9 @@ esac
             .args(["doctor", "--fix"])
             .assert()
             .success()
-            .stderr(contains("Repairing"));
+            .stderr(contains(
+                "Repaired 1 managed installation for Claude Code\n",
+            ));
         assert!(
             generated
                 .ancestors()
@@ -638,6 +640,55 @@ esac
             .success()
             .stdout("No problems found\n")
             .stderr("");
+    }
+
+    #[test]
+    fn doctor_reports_a_missing_generated_plugin_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        fs::remove_dir_all(install(root)).unwrap();
+        command(root)
+            .arg("doctor")
+            .assert()
+            .code(1)
+            .stderr(contains(
+                "  cause: the generated plugin folder for demo is missing\n",
+            ))
+            .stderr(contains("No such file or directory").not())
+            .stderr(contains("ks doctor --fix"));
+        command(root)
+            .args(["doctor", "-v"])
+            .assert()
+            .code(1)
+            .stderr(contains("No such file or directory (os error 2)"));
+    }
+
+    #[test]
+    fn doctor_reports_a_missing_generated_file_relative_to_state() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let generated = install(root);
+        let manifest = generated
+            .parent()
+            .unwrap()
+            .parent()
+            .unwrap()
+            .join(".claude-plugin/marketplace.json");
+        fs::remove_file(&manifest).unwrap();
+        let relative = manifest.strip_prefix(root.join("state")).unwrap();
+        let result = command(root).arg("doctor").assert().code(1);
+        let output = String::from_utf8_lossy(&result.get_output().stderr);
+        assert!(
+            output.contains("  cause: a generated file is missing:\n"),
+            "{output}"
+        );
+        assert!(
+            output
+                .lines()
+                .any(|line| line.trim() == relative.to_string_lossy()),
+            "{output}"
+        );
+        assert!(!output.contains("No such file or directory"), "{output}");
     }
 
     #[test]

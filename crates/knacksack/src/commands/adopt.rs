@@ -182,9 +182,12 @@ fn execute(
         |request| render::confirm_removal(globals, request),
         report,
     );
-    report
-        .notes
-        .retain(|note| !plan.preview_notes.contains(note));
+    for row in plan.packages.iter().flat_map(|package| &package.rows) {
+        if let Some(note) = plan.preview_notes.get(&row.note_key()) {
+            let shown = row.note(note);
+            report.notes.retain(|note| *note != shown);
+        }
+    }
     Ok(true)
 }
 

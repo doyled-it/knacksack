@@ -1,5 +1,7 @@
 use std::{
     collections::BTreeSet,
+    io::ErrorKind,
+    path::Path,
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -9,6 +11,7 @@ use crate::{
         Adapter, AdapterWarning, Agent, AgentEnv, Owned, ScopeId, VerifyIssue, VerifyKind,
         env::{CommandOutput, CommandRunner, CommandSpec, RunError},
         marker::OwnedPackage,
+        state,
     },
     output::diagnostic::Diagnostic,
     sync::{desired, notices::codex_project_mcp_notices, session::SkipReason},
@@ -102,7 +105,18 @@ pub(super) fn agent(
                         "{} managed files or settings have changed",
                         agent.display_name()
                     ));
-                    diagnostic.causes.clone_from(&inspected_drift);
+                    diagnostic.causes = inspected_drift
+                        .iter()
+                        .map(|cause| {
+                            if !verbose
+                                && let Some(detail) =
+                                    missing_generated(env, scope, agent, &owned, cause)
+                            {
+                                return detail;
+                            }
+                            cause.clone()
+                        })
+                        .collect();
                     diagnostic.help.push(if can_repair {
                         ks(scope, "doctor", " --fix")
                     } else {
@@ -205,6 +219,44 @@ pub(super) fn agent(
         }
         result.findings.push(finding);
     }
+}
+
+// Match the adapter's path to the marker before describing a missing generated entry.
+fn missing_generated(
+    env: &AgentEnv,
+    scope: &ScopeId,
+    agent: Agent,
+    owned: &Owned,
+    cause: &str,
+) -> Option<String> {
+    let owner = owned.as_ref()?;
+    let generated = state::marketplace_dir(&env.state_dir, agent, scope, owner.generation);
+    let is_missing = |path: &Path| {
+        cause
+            .strip_prefix(path.to_string_lossy().as_ref())
+            .is_some_and(|tail| tail.starts_with([':', ' ']))
+            && path
+                .symlink_metadata()
+                .is_err_and(|error| error.kind() == ErrorKind::NotFound)
+    };
+    for package in &owner.packages {
+        if is_missing(&generated.join("plugins").join(&package.name)) {
+            return Some(format!(
+                "the generated plugin folder for {} is missing",
+                package.name
+            ));
+        }
+    }
+    for stamp in &owner.last_files {
+        if stamp.path.starts_with(&generated) && is_missing(&stamp.path) {
+            let relative = stamp.path.strip_prefix(&env.state_dir).ok()?;
+            return Some(format!(
+                "a generated file is missing: {}",
+                relative.display()
+            ));
+        }
+    }
+    None
 }
 
 fn repairable(selected: &Selected<'_>, owned: &Owned) -> bool {

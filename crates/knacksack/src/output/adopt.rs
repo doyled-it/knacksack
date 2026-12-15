@@ -33,11 +33,7 @@ fn write_preview(out: &mut impl Write, plan: &Plan, remove_project_scope: bool) 
     if plan.preview_rows.is_empty() {
         return Ok(());
     }
-    writeln!(
-        out,
-        "Plugin | Agents | Scope | Native source | ks.toml | Version | Note"
-    )?;
-    let mut rows: Vec<([String; 7], BTreeSet<&str>)> = Vec::new();
+    let mut blocks = Vec::<PreviewGroup>::new();
     for row in &plan.preview_rows {
         let package = plan.packages.iter().find(|package| {
             package
@@ -45,115 +41,108 @@ fn write_preview(out: &mut impl Write, plan: &Plan, remove_project_scope: bool) 
                 .iter()
                 .any(|candidate| candidate.agent == row.agent && candidate.native == row.native)
         });
-        let source = match &row.source {
-            NativeSource::Git { url, .. } | NativeSource::Https { url } => url.as_str().into(),
-            NativeSource::Local { path } => path.display().to_string(),
-            NativeSource::Unknown { .. } => "unknown".into(),
+        let skip = plan.skipped.iter().find(|skip| {
+            skip.plugin == row.native.key
+                && skip
+                    .row
+                    .is_none_or(|key| key == (row.agent, row.native.scope))
+        });
+        let block = PreviewBlock {
+            key: &row.native.key,
+            scope: row.native.scope.as_str(),
+            source: source_label(row, package),
+            edit: package
+                .and_then(|package| package.edit.as_ref())
+                .map(manifest_entry),
+            version: package
+                .and_then(|package| version_change(row, package))
+                .unwrap_or_else(|| {
+                    row.native
+                        .version
+                        .as_deref()
+                        .unwrap_or("unknown")
+                        .to_owned()
+                }),
+            blocker: skip.map(|skip| {
+                if crate::adopt::marketplace_unreachable(&skip.reason) {
+                    "cannot reach the marketplace"
+                } else if skip.reason.contains(['\r', '\n']) {
+                    "cannot resolve the plugin"
+                } else {
+                    &skip.reason
+                }
+            }),
         };
-        let manifest = package.map_or_else(
-            || "-".into(),
-            |package| {
-                package.edit.as_ref().map_or_else(
-                    || "-".into(),
-                    |edit| {
-                        let spec = &edit.dependency;
-                        let git = spec.git.as_deref().map(crate::git::remote::retry_argument);
-                        let mut fields: Vec<_> = [
-                            ("marketplace", spec.marketplace.as_deref()),
-                            ("git", git.as_deref()),
-                            ("subdir", spec.subdir.as_deref()),
-                            ("registry", spec.registry.as_deref()),
-                            ("path", spec.path.as_deref()),
-                        ]
-                        .into_iter()
-                        .filter_map(|(key, value)| {
-                            value.map(|value| format!("{key} = {}", toml_edit::Value::from(value)))
-                        })
-                        .collect();
-                        if let Some(pin) = spec
-                            .rev
-                            .as_ref()
-                            .map(|rev| format!("rev = \"{}\"", short_commit(rev)))
-                            .or_else(|| {
-                                spec.version
-                                    .as_ref()
-                                    .map(|req| format!("version = \"{req}\""))
-                            })
-                        {
-                            fields.push(pin);
-                        }
-                        if !spec.agents.is_empty() {
-                            let agents = spec
-                                .agents
-                                .iter()
-                                .map(|agent| format!("\"{}\"", agent.as_str()))
-                                .collect::<Vec<_>>()
-                                .join(", ");
-                            fields.push(format!("agents = [{agents}]"));
-                        }
-                        format!(
-                            "{} = {{ {} }}",
-                            toml_edit::Key::new(&edit.name),
-                            fields.join(", ")
-                        )
-                    },
-                )
-            },
-        );
-        let version = package
-            .and_then(|package| version_change(row, package))
-            .unwrap_or_else(|| {
-                row.native
-                    .version
-                    .as_deref()
-                    .unwrap_or("unknown")
-                    .to_owned()
-            });
-        let note =
-            if row.native.scope == crate::agents::NativeScope::Project && !remove_project_scope {
-                "confirm shared settings"
-            } else if package.is_some_and(|package| package.edit.is_none()) {
-                "already declared"
-            } else {
-                "-"
-            };
-        let blocker = plan
-            .skipped
+        let index = blocks
             .iter()
-            .find(|skip| {
-                skip.plugin == row.native.key
-                    && skip
-                        .row
-                        .is_none_or(|key| key == (row.agent, row.native.scope))
-            })
-            .map_or_else(
-                || note.into(),
-                |skip| format!("not adopted: {}", blocker_label(&skip.reason)),
-            );
-        let fields = [
-            row.native.key.clone(),
-            String::new(),
-            row.native.scope.as_str().into(),
-            source,
-            manifest,
-            version,
-            blocker,
-        ];
-        if let Some((_, agents)) = rows.iter_mut().find(|(existing, _)| *existing == fields) {
-            agents.insert(row.agent.as_str());
-        } else {
-            rows.push((fields, BTreeSet::from([row.agent.as_str()])));
+            .position(|group| group.block == block)
+            .unwrap_or_else(|| {
+                blocks.push(PreviewGroup {
+                    block,
+                    agents: BTreeSet::new(),
+                    notes: BTreeMap::new(),
+                });
+                blocks.len() - 1
+            });
+        let PreviewGroup { agents, notes, .. } = &mut blocks[index];
+        agents.insert(row.agent.display_name());
+        if skip.is_none() {
+            if package.is_some_and(|package| package.edit.is_none()) {
+                notes
+                    .entry("already in ks.toml".into())
+                    .or_default()
+                    .insert(row.agent.display_name());
+            }
+            if row.native.scope == crate::agents::NativeScope::Project && !remove_project_scope {
+                notes
+                    .entry("removal needs confirmation for shared .claude/settings.json".into())
+                    .or_default()
+                    .insert(row.agent.display_name());
+            }
+            if package.is_some_and(|package| package.unconfirmed_tags.contains(row.agent.as_str()))
+            {
+                notes
+                    .entry("the native version tag could not be confirmed".into())
+                    .or_default()
+                    .insert(row.agent.display_name());
+            }
+            if let Some(note) = plan.preview_notes.get(&row.note_key()) {
+                notes
+                    .entry(note.clone())
+                    .or_default()
+                    .insert(row.agent.display_name());
+            }
         }
     }
-    for (mut fields, agents) in rows {
-        fields[1] = agents.into_iter().collect::<Vec<_>>().join(", ");
-        if fields[3].width() > 24
-            && let Some((_, address)) = fields[3].split_once("://")
-        {
-            fields[3] = address.to_owned();
+    for PreviewGroup {
+        block,
+        agents,
+        notes,
+    } in blocks
+    {
+        let detail = format!(
+            "   {}, {} scope, {}",
+            agent_names(&agents),
+            block.scope,
+            block.version
+        );
+        preview_line(out, "", &format!("{}{detail}", block.key))?;
+        preview_line(out, "    from    ", &block.source)?;
+        if let Some(edit) = block.edit {
+            preview_line(out, "    adds    ", &edit)?;
         }
-        let cells = fields.map(|value| sanitize::text(&value).replace('|', "/"));
-        writeln!(out, "{}", compact_row(cells))?;
+        if let Some(reason) = block.blocker {
+            preview_line(out, "    note    ", &format!("not adopted: {reason}"))?;
+        }
+        for (note, noted_agents) in notes {
+            let note = if noted_agents == agents {
+                note
+            } else {
+                format!("{}: {note}", agent_names(&noted_agents))
+            };
+            preview_line(out, "    note    ", &note)?;
+        }
+        writeln!(out)?;
     }
     let marketplaces: BTreeMap<_, _> = plan
         .packages
@@ -178,112 +167,142 @@ fn write_preview(out: &mut impl Write, plan: &Plan, remove_project_scope: bool) 
                     toml_edit::Value::from(url.as_str())
                 ),
             };
-            writeln!(out, "{}", sanitize::text(&entry))?;
+            preview_line(out, "", &entry)?;
         }
-    }
-    let mut notes: BTreeSet<_> = plan.preview_notes.iter().cloned().collect();
-    for package in &plan.packages {
-        for agent in &package.unconfirmed_tags {
-            notes.insert(format!(
-                "{} ({agent}): the native version tag could not be confirmed.",
-                package.locked.name
-            ));
-        }
+        writeln!(out)?;
     }
     if plan
         .preview_rows
         .iter()
         .any(|row| row.agent == Agent::Claude)
     {
-        notes.insert("Claude Code checks settings and generated files and validates the plugin manifest. It has no loaded-plugin query.".into());
-    }
-    for note in notes {
-        for line in super::width::wrap(&sanitize::text(&note), 100, "", "  ") {
+        let note = "Claude Code checks settings and generated files and validates the plugin manifest. It has no loaded-plugin query.";
+        for line in super::width::wrap(note, 100, "", "  ") {
             writeln!(out, "{line}")?;
         }
     }
     Ok(())
 }
 
-fn compact_row(mut cells: [String; 7]) -> String {
-    let manifest_width = cells[4].width();
-    let minimum_manifest = manifest_width.min(26);
-    let mut width = cells.iter().map(|cell| cell.width()).sum::<usize>() - manifest_width
-        + minimum_manifest
-        + 18;
-    for (index, minimum) in [(3, 10), (0, 13), (6, 16), (5, 16)] {
-        if width <= 100 {
-            break;
-        }
-        let original = cells[index].width();
-        let target = original.saturating_sub(width - 100).max(minimum);
-        if target < original {
-            cells[index] = clip_cell(&cells[index], target);
-            width -= original - cells[index].width();
-        }
-    }
-    let cap = (100 + minimum_manifest).saturating_sub(width).max(1);
-    let mut wrapped = Vec::new();
-    let mut line = String::new();
-    for clause in cells[4].split_inclusive(", ") {
-        if !line.is_empty() && line.width() + 1 + clause.trim().width() > cap {
-            wrapped.push(std::mem::take(&mut line));
-        }
-        if !line.is_empty() {
-            line.push(' ');
-        }
-        line.push_str(clause.trim());
-        if line.width() > cap {
-            let mut pieces = super::width::wrap(&line, cap, "", "");
-            line = pieces.pop().unwrap_or_default();
-            wrapped.extend(pieces);
-        }
-    }
-    wrapped.push(line);
-    for part in &mut wrapped {
-        if part.width() > cap {
-            *part = clip_cell(part, cap);
-        }
-    }
-    cells[4].clone_from(&wrapped[0]);
-    let indent = cells[..4]
-        .iter()
-        .map(|cell| cell.width() + 3)
-        .sum::<usize>();
-    let mut out = cells.join(" | ");
-    for part in &wrapped[1..] {
-        out.push_str(&format!("\n{}{}", " ".repeat(indent), part));
-    }
-    out
+struct PreviewGroup<'a> {
+    block: PreviewBlock<'a>,
+    agents: BTreeSet<&'static str>,
+    notes: BTreeMap<String, BTreeSet<&'static str>>,
 }
 
-fn clip_cell(value: &str, limit: usize) -> String {
-    let mut length = 0;
-    let mut clipped: String = value
-        .chars()
-        .take_while(|ch| {
-            length += ch.width().unwrap_or(0);
-            length <= limit.saturating_sub(3)
+#[derive(PartialEq)]
+struct PreviewBlock<'a> {
+    key: &'a str,
+    scope: &'static str,
+    source: String,
+    edit: Option<String>,
+    version: String,
+    blocker: Option<&'a str>,
+}
+
+fn agent_names(agents: &BTreeSet<&'static str>) -> String {
+    agents.iter().copied().collect::<Vec<_>>().join(" and ")
+}
+
+fn source_label(row: &Candidate, package: Option<&Package>) -> String {
+    match &row.source {
+        NativeSource::Git { url, subdir, .. } => {
+            let subdir = subdir.as_deref().or_else(|| {
+                package
+                    .filter(|package| {
+                        package.locked.source.repo().as_str().strip_prefix("git+")
+                            == Some(url.as_str())
+                    })
+                    .and_then(|package| package.locked.source.subdir())
+            });
+            subdir.map_or_else(|| url.clone(), |subdir| format!("{url} ({subdir})"))
+        }
+        NativeSource::Https { url } => url.clone(),
+        NativeSource::Local { path } => path.display().to_string(),
+        NativeSource::Unknown { .. } => "unknown".into(),
+    }
+}
+
+fn manifest_entry(edit: &crate::sync::edit::AddSpec) -> String {
+    let spec = &edit.dependency;
+    let git = spec.git.as_deref().map(crate::git::remote::retry_argument);
+    let mut fields: Vec<_> = [
+        ("marketplace", spec.marketplace.as_deref()),
+        ("git", git.as_deref()),
+        ("subdir", spec.subdir.as_deref()),
+        ("registry", spec.registry.as_deref()),
+        ("path", spec.path.as_deref()),
+    ]
+    .into_iter()
+    .filter_map(|(key, value)| {
+        value.map(|value| format!("{key} = {}", toml_edit::Value::from(value)))
+    })
+    .collect();
+    if let Some(pin) = spec
+        .rev
+        .as_ref()
+        .map(|rev| format!("rev = \"{}\"", short_commit(rev)))
+        .or_else(|| {
+            spec.version
+                .as_ref()
+                .map(|req| format!("version = \"{req}\""))
         })
-        .collect();
-    clipped.push_str(&"..."[..limit.min(3)]);
-    clipped
+    {
+        fields.push(pin);
+    }
+    if !spec.agents.is_empty() {
+        let agents = spec
+            .agents
+            .iter()
+            .map(|agent| format!("\"{}\"", agent.as_str()))
+            .collect::<Vec<_>>()
+            .join(", ");
+        fields.push(format!("agents = [{agents}]"));
+    }
+    format!(
+        "{} = {{ {} }}",
+        toml_edit::Key::new(&edit.name),
+        fields.join(", ")
+    )
 }
 
-fn blocker_label(reason: &str) -> &'static str {
-    if reason.contains("credentials") {
-        "credentials"
-    } else if reason.contains("alias") {
-        "alias conflict"
-    } else if reason.contains("no longer registered") {
-        "unregistered"
-    } else if reason.contains("local directory") {
-        "local source"
-    } else if crate::adopt::marketplace_unreachable(reason) {
-        "unreachable source"
-    } else {
-        "cannot resolve"
+fn preview_line(out: &mut impl Write, prefix: &str, text: &str) -> io::Result<()> {
+    let text = sanitize::text(text);
+    let indent = " ".repeat(prefix.len().max(4));
+    let mut prefix = prefix;
+    let mut rest = text.as_ref();
+    while rest.width() + prefix.len() > 100 {
+        let mut width = prefix.len();
+        let mut word_end = None;
+        let mut path_end = None;
+        let mut limit = 0;
+        for (index, ch) in rest.char_indices() {
+            width += ch.width().unwrap_or(0);
+            if width > 100 {
+                if ch == ' ' {
+                    word_end = Some(index);
+                }
+                break;
+            }
+            limit = index + ch.len_utf8();
+            match ch {
+                ' ' => word_end = Some(index),
+                '/' | '\\' | '@' | '-' => path_end = Some(limit),
+                _ => (),
+            }
+        }
+        let end = word_end
+            .filter(|end| *end > 0)
+            .or(path_end)
+            .unwrap_or(limit);
+        writeln!(out, "{prefix}{}", rest[..end].trim_end_matches(' '))?;
+        rest = rest[end..].trim_start_matches(' ');
+        prefix = &indent;
     }
+    if !rest.is_empty() {
+        writeln!(out, "{prefix}{rest}")?;
+    }
+    Ok(())
 }
 
 fn short_commit(commit: &str) -> &str {
@@ -449,13 +468,15 @@ fn write_outcome(
         match outcome {
             Finish::Declined { .. } => writeln!(out, "Nothing changed.")?,
             Finish::Completed { dry_run: false } => {
-                let adopted = report.adopted.len();
+                let already_declared = report.already_declared.len();
+                let adopted = report.adopted.len() - already_declared;
                 let removed = report.removed.len();
-                writeln!(
-                    out,
-                    "Adopted {adopted} {}",
-                    if adopted == 1 { "package" } else { "packages" }
-                )?;
+                let packages = if adopted == 1 { "package" } else { "packages" };
+                write!(out, "Adopted {adopted} {packages}")?;
+                if already_declared > 0 {
+                    write!(out, ", {already_declared} already in ks.toml")?;
+                }
+                writeln!(out)?;
                 writeln!(
                     out,
                     "Removed {removed} {}",
@@ -584,8 +605,10 @@ mod tests {
         assert_eq!(
             String::from_utf8(out).unwrap(),
             concat!(
-                "Plugin | Agents | Scope | Native source | ks.toml | Version | Note\n",
-                "demo@native | claude | project | unknown | - | 1.0.0 | not adopted: unregistered\n",
+                "demo@native   Claude Code, project scope, 1.0.0\n",
+                "    from    unknown\n",
+                "    note    not adopted: the marketplace is no longer registered\n",
+                "\n",
                 "Claude Code checks settings and generated files and validates the plugin manifest. It has no\n  loaded-plugin query.\n",
             )
         );
@@ -609,17 +632,27 @@ mod tests {
     }
 
     #[test]
-    fn long_package_and_marketplace_names_keep_table_lines_within_100_columns() {
-        let name = "a".repeat(60);
-        let row = compact_row([
-            format!("{name}@{name}"),
-            "claude, codex".into(),
-            "project".into(),
-            format!("https://example.test/{name}"),
-            format!("{name} = {{ marketplace = \"{name}\", rev = \"1234567\" }}"),
-            "1.4.0 1234567 -> 7654321".into(),
-            "confirm shared settings".into(),
-        ]);
-        assert!(row.lines().all(|line| line.width() <= 100), "{row}");
+    fn long_preview_values_wrap_without_losing_path_components() {
+        let first = "a".repeat(56);
+        let last = "b".repeat(55);
+        let mut out = Vec::new();
+        preview_line(
+            &mut out,
+            "",
+            &format!("{first}@{last}   Claude Code, user scope, 1.0.0"),
+        )
+        .unwrap();
+        preview_line(
+            &mut out,
+            "    from    ",
+            &format!("https://example.test/{first}/{last}/marketplace.json"),
+        )
+        .unwrap();
+        assert_eq!(
+            String::from_utf8(out).unwrap(),
+            format!(
+                "{first}@\n    {last}   Claude Code, user scope, 1.0.0\n    from    https://example.test/{first}/\n            {last}/marketplace.json\n"
+            )
+        );
     }
 }

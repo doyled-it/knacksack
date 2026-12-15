@@ -3,7 +3,7 @@
 mod plan;
 mod removal;
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::Serialize;
 
@@ -25,7 +25,22 @@ pub(crate) struct Candidate {
     pub source: NativeSource,
 }
 
+impl Candidate {
+    pub fn note_key(&self) -> (&'static str, String, NativeScope) {
+        (
+            self.agent.as_str(),
+            self.native.key.clone(),
+            self.native.scope,
+        )
+    }
+
+    pub fn note(&self, detail: &str) -> String {
+        format!("{} ({}): {detail}", self.native.key, self.agent.as_str())
+    }
+}
+
 pub(crate) struct Package {
+    pub already_declared: bool,
     pub edit: Option<AddSpec>,
     pub locked: LockedPackage,
     pub rows: Vec<Candidate>,
@@ -40,7 +55,7 @@ pub(crate) struct Plan {
     pub warnings: Vec<Diagnostic>,
     pub notes: Vec<String>,
     pub preview_rows: Vec<Candidate>,
-    pub preview_notes: Vec<String>,
+    pub preview_notes: BTreeMap<(&'static str, String, NativeScope), String>,
     pub implicit_selection: bool,
 }
 
@@ -83,6 +98,7 @@ impl Skipped {
 #[derive(Default)]
 pub(crate) struct ResultSet {
     pub adopted: BTreeSet<String>,
+    pub already_declared: BTreeSet<String>,
     pub removed: Vec<Removed>,
     pub skipped: Vec<Skipped>,
     pub notes: Vec<String>,

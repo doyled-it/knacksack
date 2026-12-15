@@ -49,7 +49,7 @@ fn explicitly_requested_missing_plugin_is_reported() {
 #[cfg(unix)]
 mod unix {
     use super::*;
-    use predicates::str::contains;
+    use predicates::{prelude::PredicateBooleanExt, str::contains};
     use std::{os::unix::fs::PermissionsExt, process::Command};
 
     fn fixture(root: &Path) -> String {
@@ -177,7 +177,12 @@ esac
             .assert()
             .success()
             .stdout(contains("1.0.0 -> 1.4.0"))
-            .stdout(contains("Version | Note"))
+            .stdout(contains(
+                "demo@native   Claude Code, local scope, 1.0.0 -> 1.4.0\n",
+            ))
+            .stdout(contains(
+                "    from    https://example.test/team/market (demo)\n",
+            ))
             .stdout(contains("demo = {"))
             .stdout(contains(format!("rev = \"{}\"", &commit[..7])))
             .stdout(contains("native = \"https://example.test/team/market\""));
@@ -209,7 +214,11 @@ esac
         assert!(!root.join("home/removed").exists());
         assert!(!root.join("state/adopt-journal.jsonl").exists());
         claude(&root, &commit, true, "1.4.0");
-        command(&root).args(["adopt", "--yes"]).assert().success();
+        let result = command(&root).args(["adopt", "--yes"]).assert().success();
+        assert!(
+            String::from_utf8_lossy(&result.get_output().stderr)
+                .ends_with("Adopted 0 packages, 1 already in ks.toml\nRemoved 1 native copy\n")
+        );
         assert_eq!(fs::read(root.join("ks.lock")).unwrap(), lock);
         assert!(root.join("home/removed").exists());
     }
@@ -262,12 +271,17 @@ esac
         let settings = root.join(".claude/settings.json");
         fs::create_dir_all(settings.parent().unwrap()).unwrap();
         fs::write(&settings, r#"{"enabledPlugins":{"demo@native":true}}"#).unwrap();
+        fs::create_dir_all(root.join("state")).unwrap();
+        let journal = root.join("state/adopt-journal.jsonl");
+        fs::write(&journal, "{}\n").unwrap();
         command(&root)
             .args(["adopt", "--yes"])
             .assert()
             .success()
             .stderr(contains("demo@native remains installed"))
-            .stderr(contains("ks adopt --remove-project-scope demo@native"));
+            .stderr(contains("ks adopt --remove-project-scope demo@native"))
+            .stderr(contains("Reinstall journal:").not());
+        assert_eq!(fs::read_to_string(journal).unwrap(), "{}\n");
         assert!(!root.join("home/removed").exists());
         assert!(
             fs::read_to_string(&settings)
@@ -355,7 +369,9 @@ esac
             .args(["adopt", "--dry-run"])
             .assert()
             .code(1)
-            .stdout(contains("alias conflict"))
+            .stdout(contains(
+                "not adopted: the marketplace alias points to different sources",
+            ))
             .stderr(contains("alias points to different sources"));
         assert!(!root.join("ks.lock").exists());
     }
@@ -737,7 +753,7 @@ esac
             .assert()
             .success();
         let text = String::from_utf8_lossy(&output.get_output().stdout);
-        assert!(text.contains("claude, codex"), "{text}");
+        assert!(text.contains("Claude Code and Codex"), "{text}");
         assert!(text.contains("local edits could not be checked"), "{text}");
         assert!(
             text.lines().all(|line| line.chars().count() <= 100),
@@ -773,7 +789,7 @@ esac
             1,
             "{out}"
         );
-        assert!(out.contains("claude, codex"));
+        assert!(out.contains("Claude Code and Codex"));
         assert_eq!(
             err.matches("the marketplace address contains credentials")
                 .count(),
@@ -802,7 +818,9 @@ esac
             .args(["adopt", "--dry-run"])
             .assert()
             .success()
-            .stdout(contains("not adopted: local source"))
+            .stdout(contains(
+                "not adopted: the marketplace is a local directory or file",
+            ))
             .stderr(contains("note: demo@native"))
             .stderr(contains("the marketplace is a local directory or file"));
         command(&root)
@@ -928,7 +946,9 @@ esac
             .args(["adopt", "--dry-run"])
             .assert()
             .code(1)
-            .stdout(contains("alias conflict"));
+            .stdout(contains(
+                "not adopted: the marketplace alias points to different sources",
+            ));
         let builtin = "https://github.com/anthropics/claude-plugins-official";
         fs::write(
             &agent,
