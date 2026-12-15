@@ -30,7 +30,6 @@ ed25519-dalek.workspace = true
 serde_json.workspace = true
 tempfile.workspace = true
 terminal_size.workspace = true
-unicode-normalization.workspace = true
 unicode-width.workspace = true
 ureq.workspace = true
 

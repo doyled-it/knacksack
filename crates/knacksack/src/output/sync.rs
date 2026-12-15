@@ -1,15 +1,18 @@
 //! Shared rendering for sync and offline package queries.
 
-use std::io::{self, BufRead, IsTerminal, Read, Write};
+use std::{
+    borrow::Cow,
+    io::{self, BufRead, IsTerminal, Read, Write},
+};
 
 use anstream::AutoStream;
 use serde_json::{Map, Value, json};
 
-use super::{diagnostic::Diagnostic, sanitize, theme::Theme};
+use super::{diagnostic::Diagnostic, powers::DECLARATION_REMOVED, sanitize, theme::Theme};
 use crate::{
     ExitCode, Globals,
     lock::{ApprovalKind, Lock, LockedPackage},
-    sync::trust::{Answer, Needed, Prompter, review_lines},
+    sync::trust::{Answer, Needed, PartKey, Prompter, write_prompt_lines, write_review_lines},
 };
 
 /// Prompt on stderr only when the input and output are terminals.
@@ -25,14 +28,17 @@ impl<'a> TerminalPrompter<'a> {
 }
 
 impl Prompter for TerminalPrompter<'_> {
-    fn confirm(&self, needed: &[Needed]) -> Answer {
+    fn confirm(&self, needed: &[Needed], skippable: &[PartKey]) -> Answer {
         if self.globals.json || !io::stdin().is_terminal() || !io::stderr().is_terminal() {
             return Answer::Unavailable;
         }
+        let (theme, colour) = Theme::stderr_with_stream_colour(self.globals);
         confirm_from(
             &mut io::stdin().lock(),
-            &mut io::stderr().lock(),
+            &mut AutoStream::new(io::stderr().lock(), colour),
+            &theme,
             needed,
+            skippable,
             self.globals.verbose > 0,
         )
     }
@@ -41,15 +47,20 @@ impl Prompter for TerminalPrompter<'_> {
 fn confirm_from(
     input: &mut impl BufRead,
     output: &mut impl Write,
+    theme: &Theme,
     needed: &[Needed],
+    skippable: &[PartKey],
     verbose: bool,
 ) -> Answer {
-    for line in review_lines(needed, verbose) {
-        if writeln!(output, "{line}").is_err() {
-            return Answer::Declined;
-        }
+    if write_prompt_lines(output, theme, needed, skippable, verbose).is_err() {
+        return Answer::Declined;
     }
-    if write!(output, "Install these? [y/N] ")
+    let question = if skippable.is_empty() {
+        "Install these? [y/N] "
+    } else {
+        "Enter s to skip selected hooks or MCP servers.\nInstall these? [y/N/s] "
+    };
+    if write!(output, "{question}")
         .and_then(|()| output.flush())
         .is_err()
     {
@@ -57,16 +68,72 @@ fn confirm_from(
     }
     let mut answer = String::new();
     let limit = 64;
-    if input
+    if !input
         .take(limit + 1)
         .read_line(&mut answer)
         .is_ok_and(|size| size <= limit as usize)
-        && answer.trim() == "y"
     {
-        Answer::Accepted
-    } else {
-        Answer::Declined
+        return Answer::Declined;
     }
+    match answer.trim() {
+        "y" => Answer::Accepted,
+        "s" if !skippable.is_empty() => read_skips(input, output, skippable),
+        _ => Answer::Declined,
+    }
+}
+
+fn read_skips(input: &mut impl BufRead, output: &mut impl Write, skippable: &[PartKey]) -> Answer {
+    let limit = 64.max(skippable.len() * (skippable.len().to_string().len() + 1) + 1);
+    if writeln!(output, "\nSkipping removes a part for every agent.").is_err() {
+        return Answer::Declined;
+    }
+    for attempt in 0..3 {
+        let separator = if attempt == 0 { "" } else { "\n" };
+        if write!(output, "{separator}Skip which? (numbers, for example 1,3) ")
+            .and_then(|()| output.flush())
+            .is_err()
+        {
+            break;
+        }
+        let mut line = Vec::new();
+        match input.take((limit + 1) as u64).read_until(b'\n', &mut line) {
+            Ok(0) | Err(_) => break,
+            Ok(size) if size > limit => {
+                if !line.ends_with(b"\n") && input.skip_until(b'\n').is_err() {
+                    break;
+                }
+                continue;
+            }
+            Ok(_) => {}
+        }
+        if let Ok(text) = std::str::from_utf8(&line)
+            && let Some(choices) = text
+                .trim()
+                .split(',')
+                .map(|entry| {
+                    let entry = entry.trim();
+                    if !entry.bytes().all(|byte| byte.is_ascii_digit()) {
+                        return None;
+                    }
+                    let index = entry.parse::<usize>().ok()?.checked_sub(1)?;
+                    skippable.get(index).cloned()
+                })
+                .collect::<Option<std::collections::BTreeSet<_>>>()
+        {
+            return Answer::Skip(choices.into_iter().collect());
+        }
+    }
+    Answer::Declined
+}
+
+pub(crate) fn review(globals: &Globals, needed: &[Needed]) {
+    let theme = Theme::for_stdout(globals);
+    let _ = write_review_lines(
+        &mut io::stdout().lock(),
+        &theme,
+        needed,
+        globals.verbose > 0,
+    );
 }
 
 /// Name an executable part the way `ks info` does, without its raw id: `hook: <event>
@@ -118,6 +185,25 @@ pub fn lines<T: AsRef<str>>(lines: impl IntoIterator<Item = T>) {
     }
 }
 
+pub(crate) fn diff(globals: &Globals, lines: &[String]) {
+    let theme = Theme::for_stdout(globals);
+    let mut out = io::stdout().lock();
+    for line in lines {
+        let _ = writeln!(out, "{}", diff_line(&theme, line));
+    }
+}
+
+fn diff_line<'a>(theme: &Theme, line: &'a str) -> Cow<'a, str> {
+    if line.strip_prefix("  ") == Some(DECLARATION_REMOVED) {
+        Cow::Owned(format!(
+            "  {}",
+            theme.paint(Theme::warning(), DECLARATION_REMOVED)
+        ))
+    } else {
+        sanitize::text(line)
+    }
+}
+
 /// Render warnings and notes on stderr.
 pub fn notices(globals: &Globals, warnings: &[Diagnostic], notes: &[String]) {
     let (theme, colour) = Theme::stderr_with_stream_colour(globals);
@@ -126,7 +212,7 @@ pub fn notices(globals: &Globals, warnings: &[Diagnostic], notes: &[String]) {
         let _ = sanitize::diagnostic(warning).render(&mut stderr, &theme);
     }
     for note in notes {
-        let _ = writeln!(stderr, "note: {}", sanitize::text(note));
+        let _ = writeln!(stderr, "note: {}", diff_line(&theme, note));
     }
 }
 
@@ -172,20 +258,102 @@ pub fn packages(lock: &Lock) -> Vec<Value> {
 #[cfg(test)]
 mod prompt_tests {
     use super::*;
+    use crate::output::powers::DECLARED_NOTE;
 
     #[test]
     fn prompt_accepts_only_a_bounded_yes_from_its_reader() {
         for (raw, accepted) in [("y\n", true), ("N\n", false), ("\n", false), ("", false)] {
             let mut out = Vec::new();
-            let answer = confirm_from(&mut raw.as_bytes(), &mut out, &[], false);
+            let answer = confirm_from(
+                &mut raw.as_bytes(),
+                &mut out,
+                &Theme::plain(80),
+                &[],
+                &[],
+                false,
+            );
             assert_eq!(matches!(answer, Answer::Accepted), accepted);
             assert_eq!(out, b"Install these? [y/N] ");
         }
         let long = format!("{}y\n", " ".repeat(1_000_000));
         assert!(matches!(
-            confirm_from(&mut long.as_bytes(), &mut Vec::new(), &[], false),
+            confirm_from(
+                &mut long.as_bytes(),
+                &mut Vec::new(),
+                &Theme::plain(80),
+                &[],
+                &[],
+                false
+            ),
             Answer::Declined
         ));
+    }
+
+    #[test]
+    fn prompt_skips_numbered_groups_and_retries_invalid_numbers() {
+        use crate::sync::trust::Case;
+        let needed = [
+            (ApprovalKind::Hook, "hooks/hooks.json:session_start:0:0"),
+            (ApprovalKind::Hook, "extra.json:session_start:0:0"),
+            (ApprovalKind::Mcp, "keep"),
+            (ApprovalKind::Mcp, "omit"),
+        ]
+        .map(|(kind, id)| {
+            Needed::fixture(
+                "demo",
+                None,
+                &["claude"],
+                kind,
+                id,
+                "echo fixture",
+                Case::New,
+            )
+        });
+        let mut out = Vec::new();
+        let options = [needed[0].key(), needed[2].key(), needed[3].key()];
+        let answer = confirm_from(
+            &mut b"s\n4\n1,3\n".as_slice(),
+            &mut out,
+            &Theme::plain(80),
+            &needed,
+            &options,
+            false,
+        );
+        assert_eq!(
+            answer,
+            Answer::Skip(vec![options[0].clone(), options[2].clone()])
+        );
+        let output = String::from_utf8(out).unwrap();
+        assert!(output.ends_with(
+            "Enter s to skip selected hooks or MCP servers.\nInstall these? [y/N/s] \nSkipping removes a part for every agent.\nSkip which? (numbers, for example 1,3) \nSkip which? (numbers, for example 1,3) "
+        ));
+        assert_eq!(output.matches("1. hook: session_start").count(), 1);
+        let attempt = |raw: &[u8], options: &[PartKey]| {
+            let mut output = Vec::new();
+            let answer = confirm_from(
+                &mut &raw[..],
+                &mut output,
+                &Theme::plain(80),
+                &needed,
+                options,
+                false,
+            );
+            (answer, String::from_utf8(output).unwrap())
+        };
+        assert_eq!(attempt(b"y\n", &options).0, Answer::Accepted);
+        assert_eq!(attempt(b"N\n", &options).0, Answer::Declined);
+        let (answer, output) = attempt(b"s\n0\n1,\nwrong\n1\n", &options);
+        assert_eq!(answer, Answer::Declined);
+        assert_eq!(
+            output
+                .matches("Skip which? (numbers, for example 1,3)")
+                .count(),
+            3
+        );
+        let (answer, output) = attempt(b"s\n1\n", &[]);
+        assert_eq!(answer, Answer::Declined);
+        assert!(output.ends_with("Install these? [y/N] "));
+        assert!(!output.contains("Skip which?"));
     }
 
     #[test]
@@ -200,7 +368,14 @@ mod prompt_tests {
                 "hooks/hooks.json:session_start:0:0",
                 "${PLUGIN_ROOT}/bin/demo-hook.sh",
                 Case::New,
-            ),
+            )
+            .with_powers(knacksack_index::powers::PowerTable::canonical(
+                &["~/.claude/projects".into(), "./".into()],
+                &[],
+                &[],
+                &[],
+                &["git".into()],
+            )),
             Needed::fixture(
                 "hooky",
                 Some("1.0.0"),
@@ -212,17 +387,26 @@ mod prompt_tests {
             ),
         ];
         let mut out = Vec::new();
-        confirm_from(&mut "n\n".as_bytes(), &mut out, &parts, false);
+        confirm_from(
+            &mut "n\n".as_bytes(),
+            &mut out,
+            &Theme::plain(80),
+            &parts,
+            &[],
+            false,
+        );
         assert_eq!(
             String::from_utf8(out).unwrap(),
-            "hooky 1.0.0, for Claude Code and Codex:\n\
-             \x20 hook: session_start (hooks/hooks.json) runs `${PLUGIN_ROOT}/bin/demo-hook.sh`\n\
+            format!(
+                "hooky 1.0.0, for Claude Code and Codex:\n\
+             \x20 hook: session_start (hooks/hooks.json) runs `${{PLUGIN_ROOT}}/bin/demo-hook.sh`\n\
              \x20   new\n\
-             \x20   declares no powers (set by the publisher, not enforced)\n\
+             \x20   The publisher says it only reads `./` (broad) and `~/.claude/projects` and runs `git`. {DECLARED_NOTE}\n\
              \x20 MCP server: demo-mcp runs `python3 server.py`\n\
              \x20   new\n\
-             \x20   declares no powers (set by the publisher, not enforced)\n\
+             \x20   does not say what it may do: assume it can read and write anything and reach any server\n\
              Install these? [y/N] "
+            )
         );
     }
 

@@ -4,8 +4,6 @@ mod symlink;
 
 use std::collections::HashMap;
 
-use unicode_normalization::UnicodeNormalization;
-
 use crate::checksum::{ChecksumError, Entry, EntryKind};
 
 use super::StoreError;
@@ -17,8 +15,7 @@ pub(super) use symlink::check_disk_symlinks;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum NamePolicy {
     /// Apply Windows filename rules only on Windows.
-    /// On every platform, collision checks normalize to NFC, lowercase using
-    /// Unicode rules, map final sigma to small sigma, and normalize to NFC again.
+    /// On every platform, collision checks use the package path case fold.
     Host,
     /// Apply Windows filename rules on every platform.
     Strict,
@@ -70,12 +67,7 @@ pub fn check_entries(
             return Err(invalid_path(path, "duplicate path"));
         }
         for prefix in prefixes(path).chain(std::iter::once(path)) {
-            let lowercase = prefix.nfc().collect::<String>().to_lowercase();
-            let key = lowercase
-                .chars()
-                .map(|ch| if ch == 'ς' { 'σ' } else { ch })
-                .nfc()
-                .collect::<String>();
+            let key = knacksack_index::checksum::fold_package_path(prefix);
             match folded.entry(key) {
                 std::collections::hash_map::Entry::Occupied(occupied) => {
                     let original = *occupied.get();
@@ -262,5 +254,25 @@ fn windows_rule(segment: &str) -> Option<&'static str> {
         Some("Windows short name for '.git'")
     } else {
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn refuses_loader_paths_that_collide_under_simple_case_folding() {
+        let entries = ["hooks/hooks.json", "hooks/hookſ.json"].map(|path| Entry {
+            path: path.into(),
+            kind: EntryKind::File,
+            bytes: b"{}".to_vec(),
+        });
+        let error = check_entries(&entries, NamePolicy::Host, Limits::default()).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("collide by case or Unicode form")
+        );
     }
 }

@@ -9,9 +9,8 @@ The registry index records this checksum for each published version. See the [re
 The Git reader uses the bytes and modes recorded in the commit. Changes in
 the working tree and checkout line-ending conversions have no effect on
 checksums from the Git reader. Directories, including empty directories,
-produce no entries. The exec domain uses the same framing for the entries
-selected for executable approval. The selection rules are separate from this
-format.
+produce no entries. The exec domain uses the same framing for the shared
+code used in [executable part digests](executable-parts.md).
 
 ## Entries and path validity
 
@@ -51,8 +50,9 @@ commit checksums on every platform.
 ## Byte layout
 
 Start the SHA-256 stream with the ASCII domain tag, including its final NUL.
-Use `knacksack-tree-v1\0` for the tree domain or `knacksack-exec-v1\0` for the exec
-domain. For each sorted entry, append the following fields in order.
+Use `knacksack-tree-v1\0` for the tree domain or `knacksack-exec-v2\0` for the exec
+domain. The exec v1 tag is retired. For each sorted entry, append the
+following fields in order.
 
 | Field | Encoding |
 | --- | --- |
@@ -177,7 +177,7 @@ vectors.
 {
   "name": "V6",
   "domain": "exec",
-  "checksum": "sha256:3e105f86a46f54157838a76a78233af7642dcc269b41813ed1ce732283e633d9",
+  "checksum": "sha256:5b1e2c35010ce5eb09e0f50da03a1e9288f1d389d97d82276373766ef82f275f",
   "entries": [
     {
       "path": "bin/run",
@@ -355,7 +355,7 @@ function checksum(domain: "tree" | "exec", entries: Entry[]): string {
     .sort((a, b) => Buffer.compare(a.path, b.path));
 
   const hash = createHash("sha256");
-  hash.update(utf8.encode(`knacksack-${domain}-v1\0`));
+  hash.update(utf8.encode(domain === "tree" ? "knacksack-tree-v1\0" : "knacksack-exec-v2\0"));
   const length = Buffer.alloc(8);
   for (const { kind, path, bytes } of sorted) {
     hash.update(utf8.encode(kind));

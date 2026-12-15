@@ -43,7 +43,7 @@ Each `<spec>` is a package name, or `name@<requirement>` with a [SemVer](https:/
 | `--registry <owner/name>` | Select an exact registry package. |
 | `--path <directory>` | Read it from a folder inside the project. The path is relative, uses `/`, and has no `..` parts. |
 | `--rev <commit>`, `--branch <branch>`, `--tag <tag>` | Pin a Git source. |
-| `--without <part>` | Leave a part of the package out: `hooks`, `agents`, `commands`, `skills/<name>`, `mcp:<name>` or `hooks:<name>`. Repeat the option to leave out several. |
+| `--without <part>` | Leave a part of the package out: `hooks`, `agents`, `commands`, `skills/<name>`, `mcp:<name>` or `hook:<event>`. Write the event in snake_case, for example `hook:session_start`: it removes every hook for that event, for every agent. Repeat the option to leave out several. |
 | `--agent <agent>[,<agent>]` | Install for these agents only: `claude`, `codex`. |
 | `--trust` | Accept the hooks and MCP servers listed for confirmation, without a prompt. |
 | `--skip-registry-check` | Skip the online registry check and print one warning naming the unchecked packages. |
@@ -226,6 +226,7 @@ ks check [options]
 | Option | Effect |
 | --- | --- |
 | `--remote` | Also contact each Git repository a marketplace lists, to check that it advertises the tags it names. A pinned commit that Git does not advertise, or a tag that points at a different commit than the pin, gives a warning. Each probe stops after 30 seconds. |
+| `--against <ref>` | Also compare `ks.lock` with the one at a Git ref, and warn once for each hook or MCP server approval that was added or changed. Run it from the folder that holds `ks.lock`. It names the parts and says whether their code or definition, their declared powers, or both changed, and never prints the powers themselves. Use it on a pull request to see what trust the change adds. |
 
 Errors give exit code 1. Warnings alone give exit code 0. See [author a skill, plugin or marketplace](authoring.md#check-your-work) for what is checked.
 

@@ -1,9 +1,7 @@
 //! Resolve a manifest and materialize a canonical lock.
 //!
-//! Trust data carries over only for the same source and tree checksum. This is
-//! stricter than the resolver design's R4 rule, which compares executable and
-//! powers digests. Any tree change drops approvals so installers can request
-//! them again.
+//! Approvals carry over for the same source while the part and powers digests
+//! match. Per-agent trust data also requires the same tree checksum.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -168,7 +166,7 @@ impl From<LockError> for Diagnostic {
 }
 
 pub use packages::paths_match;
-pub(crate) use packages::store_path_package;
+pub(crate) use packages::{store_path_package, verified_path_entries};
 pub use roots::lock_satisfies;
 
 /// Retain exactly the locked packages reachable from the remaining direct dependencies.

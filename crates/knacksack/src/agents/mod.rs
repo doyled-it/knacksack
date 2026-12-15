@@ -737,8 +737,9 @@ impl ApprovedTrust {
         package: &DesiredPackage,
         item: TrustItem,
     ) -> Result<Self, AdapterError> {
-        use crate::checksum::{Domain, EntryKind, checksum, entries_from_dir};
-        use knacksack_index::executable::executable_parts_digest;
+        use crate::checksum::{Domain, checksum, entries_from_dir};
+        use crate::executable::{EntryFiles, PartKind, executable_parts};
+        use crate::lock::approval_manifest;
         let unapproved = || AdapterError::Unapproved {
             package: package.name.clone(),
         };
@@ -752,25 +753,19 @@ impl ApprovedTrust {
         let approval = package.approval_for(&item.hook).ok_or_else(unapproved)?;
         let entries = entries_from_dir(&package.tree)
             .map_err(|error| AdapterError::io(&package.tree, error))?;
-        if checksum(Domain::Tree, &entries).map_err(|_| unapproved())? != package.checksum
-            || executable_parts_digest(&entries).map_err(|_| unapproved())? != approval.digest
-        {
+        if checksum(Domain::Tree, &entries).map_err(|_| unapproved())? != package.checksum {
             return Err(unapproved());
         }
-        let powers = if let Some(entry) = entries.iter().find(|entry| entry.path == "ks.toml") {
-            if entry.kind == EntryKind::Symlink {
-                return Err(unapproved());
-            }
-            let text = std::str::from_utf8(&entry.bytes).map_err(|_| unapproved())?;
-            crate::manifest::parse(text)
-                .map_err(|_| unapproved())?
-                .hooks
-                .remove(&item.hook.id)
-                .unwrap_or_default()
-        } else {
-            crate::manifest::Powers::default()
-        };
-        if crate::lock::powers_digest(&powers) != approval.powers {
+        let executable = executable_parts(&entries, &EntryFiles::new(&entries))
+            .map_err(|error| AdapterError::invalid_package(&package.name, error))?;
+        let part = executable
+            .parts
+            .iter()
+            .find(|part| part.kind == PartKind::Hook && part.id == item.hook.id)
+            .ok_or_else(unapproved)?;
+        let manifest = approval_manifest(&entries)
+            .map_err(|error| AdapterError::invalid_package(&package.name, error))?;
+        if Approval::for_part(part, &manifest).0 != *approval {
             return Err(unapproved());
         }
         Ok(Self {
@@ -789,6 +784,13 @@ pub enum AdapterError {
     Unapproved {
         /// Package lacking approval.
         package: String,
+    },
+    /// The package has invalid executable loaders or powers declarations.
+    InvalidPackage {
+        /// Package containing the invalid component.
+        package: String,
+        /// Reason the component could not be read.
+        cause: String,
     },
     /// A verified lock approval still requires confirmation on this machine.
     LocalApprovalRequired {
@@ -859,6 +861,13 @@ pub enum AdapterError {
 }
 
 impl AdapterError {
+    pub(crate) fn invalid_package(package: &str, error: impl fmt::Display) -> Self {
+        Self::InvalidPackage {
+            package: package.to_owned(),
+            cause: error.to_string(),
+        }
+    }
+
     pub(crate) fn io(path: &Path, error: impl fmt::Display) -> Self {
         Self::Io {
             path: path.to_owned(),
@@ -871,6 +880,12 @@ impl fmt::Display for AdapterError {
     fn fmt(&self, output: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Unapproved { package } => write!(output, "package {package:?} needs approval"),
+            Self::InvalidPackage { package, cause } => {
+                write!(
+                    output,
+                    "cannot read executable parts for package {package:?}: {cause}"
+                )
+            }
             Self::LocalApprovalRequired { package, part } => write!(
                 output,
                 "package {package:?} needs local confirmation for {} {:?}",
@@ -914,6 +929,15 @@ impl From<AdapterError> for Diagnostic {
                 format!("{package:?} declares executable parts without verified approval"),
                 "review the declared powers and run ks sync --trust to approve them".into(),
             ),
+            AdapterError::InvalidPackage { package, cause } => {
+                return Self::new(
+                    format!("cannot read executable parts for package {package:?}"),
+                    ExitCode::Failure,
+                )
+                .cause(cause)
+                .help("fix the reported component in the package source, then run `ks lock`");
+            }
+
             AdapterError::LocalApprovalRequired { package, part } => (
                 "package needs local confirmation",
                 format!(

@@ -1,4 +1,5 @@
 use assert_cmd::cargo::cargo_bin_cmd;
+use knacksack::output::powers::DECLARED_NOTE;
 #[cfg(unix)]
 use predicates::prelude::PredicateBooleanExt;
 use predicates::str::contains;
@@ -225,6 +226,38 @@ esac
         fs::write(&path, script).unwrap();
         fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn sync_reports_a_duplicate_mcp_loader_key_with_package_diagnostic() {
+    use predicates::prelude::PredicateBooleanExt;
+
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    scripted_agents(root);
+    fs::create_dir_all(root.join(".git")).unwrap();
+    fs::create_dir_all(root.join("plugin")).unwrap();
+    fs::write(
+        root.join("ks.toml"),
+        "[dependencies]\ndemo={path='plugin'}\n",
+    )
+    .unwrap();
+    fs::write(root.join("plugin/.mcp.json"), br#"{"demo":{},"demo":{}}"#).unwrap();
+    command(root).arg("lock").assert().success();
+    let before = fs::read(root.join("ks.lock")).unwrap();
+    command(root)
+        .args(["sync", "--agent", "claude"])
+        .assert()
+        .failure()
+        .stderr(
+            contains("error: cannot read executable parts for package \"demo\"")
+                .and(contains("cause:"))
+                .and(contains(".mcp.json"))
+                .and(contains("duplicate"))
+                .and(contains("help:")),
+        );
+    assert_eq!(fs::read(root.join("ks.lock")).unwrap(), before);
 }
 
 #[cfg(unix)]
@@ -982,7 +1015,7 @@ impl<'a> GitProject<'a> {
     }
 
     fn commit(&self, repo: &Path, text: &str, tag: Option<&str>) -> String {
-        fs::write(repo.join("data.txt"), text).unwrap();
+        fs::write(repo.join("data.md"), text).unwrap();
         self.git(repo, &["add", "."]);
         self.git(repo, &["commit", "-m", text]);
         if let Some(tag) = tag {
@@ -1287,31 +1320,27 @@ fn adds_requiring_trust_preserve_existing_files_and_update_previews_show_approva
         .assert()
         .success()
         .stdout(contains("plugin 1.0.0 -> 1.1.0"))
-        .stdout(contains(
-            "plugin's hook: session_start (hooks/hooks.json) is unchanged since 1.0.0, but still needs your confirmation",
-        ))
-        .stdout(contains("Hooks and MCP servers that need your confirmation"))
-        .stdout(contains("plugin 1.1.0, for Claude Code:"));
-    assert_eq!(fs::read(root.join("ks.lock")).unwrap(), lock);
-    assert_eq!(fs::read(root.join("home/calls")).unwrap(), calls);
-    let blocked = project
-        .command()
-        .args(["update", "plugin", "--json"])
-        .assert()
-        .code(1);
-    let output: serde_json::Value = serde_json::from_slice(&blocked.get_output().stdout).unwrap();
-    assert_eq!(
-        output["error"]["help"],
-        serde_json::json!([
-            "run `ks update plugin` in a terminal, or run `ks update plugin --trust`"
-        ])
-    );
-    assert_eq!(fs::read(root.join("ks.lock")).unwrap(), lock);
+        .stdout(contains("is unchanged since").not())
+        .stdout(contains("Hooks and MCP servers that need your confirmation").not());
     project
         .command()
-        .args(["update", "--trust"])
+        .args(["update", "--dry-run", "-v"])
         .assert()
-        .success();
+        .success()
+        .stdout(contains("is unchanged since 1.0.0"));
+    assert_eq!(fs::read(root.join("ks.lock")).unwrap(), lock);
+    assert_eq!(fs::read(root.join("home/calls")).unwrap(), calls);
+    // The hook did not change, so the previous version cannot run once more.
+    project
+        .command()
+        .arg("update")
+        .assert()
+        .success()
+        .stdout(contains("is unchanged since").not())
+        .stderr(contains("restart Claude Code to load the changes"))
+        .stderr(contains("may run once more").not())
+        .stderr(contains("two restarts").not());
+    let lock = fs::read(root.join("ks.lock")).unwrap();
 
     fs::write(
         &hook,
@@ -1325,10 +1354,38 @@ fn adds_requiring_trust_preserve_existing_files_and_update_previews_show_approva
         .assert()
         .success()
         .stdout(contains(
-            "plugin's hook: session_start (hooks/hooks.json) changed since you approved 1.1.0",
+            "plugin's hook: session_start (hooks/hooks.json) (the definition changed since you approved 1.1.0)",
         ))
+        .stdout(contains("Hooks and MCP servers that need your confirmation"))
+        .stdout(contains("plugin 1.2.0, for Claude Code:"))
         .stdout(contains("added approval").not())
         .stdout(contains("dropped approval").not());
+
+    let blocked = project
+        .command()
+        .args(["update", "plugin", "--json"])
+        .assert()
+        .code(1);
+    let output: serde_json::Value = serde_json::from_slice(&blocked.get_output().stdout).unwrap();
+    assert_eq!(
+        output["error"]["help"],
+        serde_json::json!([
+            "run `ks update plugin` in a terminal, or run `ks update plugin --trust`"
+        ])
+    );
+    assert_eq!(fs::read(root.join("ks.lock")).unwrap(), lock);
+    // The hook definition changed, so the previous hook may run once more.
+    project
+        .command()
+        .args(["update", "--trust"])
+        .assert()
+        .success()
+        .stderr(contains(
+            "the previous version of a hook or MCP server may run once more",
+        ))
+        .stderr(contains(
+            "two restarts may be needed to load the new version",
+        ));
 }
 
 #[test]
@@ -1998,4 +2055,215 @@ fn restart_and_codex_mcp_warnings_are_per_agent_and_only_when_they_apply() {
         .find(|warning| warning["headline"] == "restart Claude Code to load the changes")
         .unwrap_or_else(|| panic!("{changed:?}"));
     assert_eq!(claude["cause"], serde_json::json!([once_more]));
+}
+
+#[test]
+fn why_shows_summary_and_reserves_detail_for_verbose() {
+    use knacksack::{
+        checksum::{Domain, Entry, EntryKind, checksum},
+        lock::{Lock, LockedPackage},
+        store::{Limits, NamePolicy, Store},
+    };
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let entries = [
+        Entry {
+            path: ".mcp.json".into(),
+            kind: EntryKind::File,
+            bytes: br#"{"demo":{"command":"git"},"other":{"command":"git"}}"#.to_vec(),
+        },
+        Entry {
+            path: "ks.toml".into(),
+            kind: EntryKind::File,
+            bytes: b"[mcp.demo]\nexec=['git']\n".to_vec(),
+        },
+    ];
+    let checksum = checksum(Domain::Tree, &entries).unwrap();
+    Store::open(root.join("cache"))
+        .unwrap()
+        .add_tree(&entries, &checksum, NamePolicy::Host, Limits::default())
+        .unwrap();
+    let lock = Lock::new(vec![LockedPackage {
+        name: "demo".into(),
+        version: None,
+        source: "path+demo".parse().unwrap(),
+        via: None,
+        commit: None,
+        checksum,
+        dependencies: vec![],
+        without: vec![],
+        agents: vec![],
+        approvals: vec![],
+        agent_trust: Default::default(),
+    }]);
+    fs::write(root.join("ks.toml"), "[dependencies]\ndemo={path='demo'}\n").unwrap();
+    fs::write(root.join("ks.lock"), lock.write().unwrap()).unwrap();
+
+    let head = "demo (direct requirement in ks.toml)\n  MCP server: demo\n";
+    let declared = format!("    The publisher says it only runs `git`. {DECLARED_NOTE}\n");
+    let detail = "    Declared entries:\n      runs `git`\n";
+    let undeclared = "  MCP server: other\n    does not say what it may do: assume it can read and write anything and reach any server\n";
+    command(root)
+        .args(["why", "demo"])
+        .assert()
+        .success()
+        .stdout(format!("{head}{declared}{undeclared}"));
+    command(root)
+        .args(["why", "demo", "-v"])
+        .assert()
+        .success()
+        .stdout(format!("{head}{declared}{detail}{undeclared}"));
+}
+
+#[test]
+fn why_warns_when_an_edited_skill_no_longer_matches_the_lock() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let skill = root.join("skill");
+    fs::create_dir(&skill).unwrap();
+    let skill_file = skill.join("SKILL.md");
+    fs::write(&skill_file, "---\nname: demo\n---\nOriginal.\n").unwrap();
+    fs::write(
+        root.join("ks.toml"),
+        "[dependencies]\ndemo = { path = 'skill' }\n",
+    )
+    .unwrap();
+    command(root).arg("lock").assert().success();
+    command(root)
+        .args(["why", "demo"])
+        .assert()
+        .success()
+        .stdout("demo (direct requirement in ks.toml)\n");
+    fs::write(&skill_file, "---\nname: demo\n---\nEdited.\n").unwrap();
+    command(root)
+        .args(["why", "demo", "--color", "always"])
+        .assert()
+        .success()
+        .stdout(concat!(
+            "demo (direct requirement in ks.toml)\n",
+            "  \x1b[1m\x1b[33mcould not read this package to list its hooks and MCP servers\x1b[0m\n",
+        ));
+}
+
+#[cfg(unix)]
+#[test]
+fn why_warns_when_the_git_package_cache_has_been_cleaned() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let project = GitProject::new(&root);
+    let repo = project.repo("demo");
+    fs::write(repo.join("SKILL.md"), "---\nname: demo\n---\nOriginal.\n").unwrap();
+    project.commit(&repo, "skill only", Some("v1.0.0"));
+    fs::write(
+        root.join("ks.toml"),
+        "[dependencies]\ndemo = { git = 'https://example.test/team/demo' }\n",
+    )
+    .unwrap();
+    project.command().arg("lock").assert().success();
+    command(&root)
+        .args(["why", "demo"])
+        .assert()
+        .success()
+        .stdout("demo (direct requirement in ks.toml)\n");
+    // The cache clean subcommand is still a stub.
+    fs::remove_dir_all(root.join("cache")).unwrap();
+    command(&root)
+        .args(["why", "demo", "--color", "never"])
+        .assert()
+        .success()
+        .stdout(concat!(
+            "demo (direct requirement in ks.toml)\n",
+            "  could not read this package to list its hooks and MCP servers\n",
+        ));
+}
+
+#[test]
+fn why_reads_the_locked_path_package_without_a_cached_tree() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::create_dir(root.join("plugin")).unwrap();
+    fs::write(
+        root.join("plugin/.mcp.json"),
+        br#"{"demo":{"command":"git"}}"#,
+    )
+    .unwrap();
+    let manifest = root.join("plugin/ks.toml");
+    fs::write(&manifest, "[mcp.demo]\nexec=['git']\n").unwrap();
+    fs::write(
+        root.join("ks.toml"),
+        "[dependencies]\ndemo={path='plugin'}\n",
+    )
+    .unwrap();
+    command(root).arg("lock").assert().success();
+    command(root)
+        .args(["why", "demo"])
+        .assert()
+        .success()
+        .stdout(format!(
+            concat!(
+                "demo (direct requirement in ks.toml)\n",
+                "  MCP server: demo\n",
+                "    The publisher says it only runs `git`. {}\n",
+            ),
+            DECLARED_NOTE
+        ));
+    fs::write(&manifest, "[mcp.demo]\nexec=['other']\n").unwrap();
+    for remove in [false, true] {
+        if remove {
+            fs::remove_dir_all(root.join("plugin")).unwrap();
+        }
+        command(root)
+            .args(["why", "demo", "--color", "always"])
+            .assert()
+            .success()
+            .stdout(concat!(
+                "demo (direct requirement in ks.toml)\n",
+                "  \x1b[1m\x1b[33mcould not read this package to list its hooks and MCP servers\x1b[0m\n",
+            ));
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn update_highlights_a_dropped_powers_declaration_without_claiming_reduced_access() {
+    use predicates::prelude::PredicateBooleanExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    scripted_agents(&root);
+    let project = GitProject::new(&root);
+    let plugin = project.repo("plugin");
+    fs::create_dir(plugin.join("hooks")).unwrap();
+    fs::write(
+        plugin.join("hooks/hooks.json"),
+        br#"{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"echo fixture"}]}]}}"#,
+    )
+    .unwrap();
+    let declaration = plugin.join("ks.toml");
+    fs::write(
+        &declaration,
+        "[hooks.'hooks/hooks.json:session_start:0:0']\nfs.write=['~/.cache/x']\n",
+    )
+    .unwrap();
+    project.commit(&plugin, "declared", Some("v1.0.0"));
+    project
+        .command()
+        .args([
+            "add",
+            "plugin",
+            "--git",
+            "https://example.test/team/plugin",
+            "--agent",
+            "claude",
+            "--trust",
+        ])
+        .assert()
+        .success();
+    fs::remove_file(&declaration).unwrap();
+    project.commit(&plugin, "undeclared", Some("v1.1.0"));
+    project.command().args(["update", "--dry-run", "--color", "always"])
+        .assert().success()
+        .stdout(contains("  \x1b[1m\x1b[33mthe update removes the powers declaration: assume it can read and write anything and reach any server\x1b[0m"))
+        .stdout(contains("no longer writes").not());
 }

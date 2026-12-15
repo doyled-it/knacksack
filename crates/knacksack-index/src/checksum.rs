@@ -8,6 +8,7 @@ use std::str::FromStr;
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use unicode_normalization::UnicodeNormalization;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum EntryKind {
@@ -43,7 +44,7 @@ impl Domain {
     fn tag(self) -> &'static [u8] {
         match self {
             Self::Tree => b"knacksack-tree-v1\0",
-            Self::Exec => b"knacksack-exec-v1\0",
+            Self::Exec => b"knacksack-exec-v2\0",
         }
     }
 }
@@ -52,6 +53,15 @@ impl Domain {
 #[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
 #[serde(try_from = "String")]
 pub struct Checksum(String);
+
+impl Checksum {
+    pub fn from_digest(digest: [u8; 32]) -> Self {
+        Self(format!(
+            "sha256:{:x}",
+            sha2::digest::Output::<Sha256>::from(digest)
+        ))
+    }
+}
 
 impl fmt::Display for Checksum {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -145,13 +155,13 @@ impl std::error::Error for ChecksumError {}
 
 /// Hash the framed entries in lexicographic UTF-8 path order.
 pub fn checksum(domain: Domain, entries: &[Entry]) -> Result<Checksum, ChecksumError> {
-    checksum_entries(domain, entries)
+    checksum_bytes(domain, entries).map(Checksum::from_digest)
 }
 
-pub(crate) fn checksum_entries<'a>(
+pub(crate) fn checksum_bytes<'a>(
     domain: Domain,
     entries: impl IntoIterator<Item = &'a Entry>,
-) -> Result<Checksum, ChecksumError> {
+) -> Result<[u8; 32], ChecksumError> {
     let mut sorted: Vec<_> = entries.into_iter().collect();
     sorted.sort_unstable_by_key(|entry| entry.path.as_bytes());
 
@@ -184,7 +194,52 @@ pub(crate) fn checksum_entries<'a>(
             hasher.update(field);
         }
     }
-    Ok(Checksum(format!("sha256:{:x}", hasher.finalize())))
+    Ok(hasher.finalize().into())
+}
+
+/// Fold path spelling for package name collisions and portable symlink lookup.
+#[doc(hidden)]
+pub fn fold_package_path(path: &str) -> String {
+    path.nfc()
+        .collect::<String>()
+        .to_lowercase()
+        .chars()
+        .map(simple_case_fold)
+        .nfc()
+        .collect()
+}
+
+// Unicode CaseFolding C and S entries that differ from lowercase.
+fn simple_case_fold(ch: char) -> char {
+    match ch {
+        'µ' => 'μ',
+        'ſ' => 's',
+        '\u{345}' | 'ι' => 'ι',
+        'ς' => 'σ',
+        'ϐ' => 'β',
+        'ϑ' => 'θ',
+        'ϕ' => 'φ',
+        'ϖ' => 'π',
+        'ϰ' => 'κ',
+        'ϱ' => 'ρ',
+        'ϵ' => 'ε',
+        '\u{13f8}'..='\u{13fd}' => char::from_u32(u32::from(ch) - 8).expect("Cherokee letter"),
+        'ᲀ' => 'в',
+        'ᲁ' => 'д',
+        'ᲂ' => 'о',
+        'ᲃ' => 'с',
+        'ᲄ' | 'ᲅ' => 'т',
+        'ᲆ' => 'ъ',
+        'ᲇ' => 'ѣ',
+        'ᲈ' => 'ꙋ',
+        '\u{1c89}' => '\u{1c8a}',
+        'ẛ' => 'ṡ',
+        'ΐ' => 'ΐ',
+        'ΰ' => 'ΰ',
+        '\u{ab70}'..='\u{abbf}' => char::from_u32(u32::from(ch) - 0x97d0).expect("Cherokee letter"),
+        'ﬅ' => 'ﬆ',
+        _ => ch,
+    }
 }
 
 fn validate_path(path: &str) -> Result<(), ChecksumError> {
@@ -282,6 +337,59 @@ mod tests {
             path: path.into(),
             kind,
             bytes: bytes.into(),
+        }
+    }
+
+    #[test]
+    fn simple_case_fold_matches_the_exception_table() {
+        let mappings = [
+            ('µ', 'μ'),
+            ('ſ', 's'),
+            ('\u{345}', 'ι'),
+            ('ι', 'ι'),
+            ('ς', 'σ'),
+            ('ϐ', 'β'),
+            ('ϑ', 'θ'),
+            ('ϕ', 'φ'),
+            ('ϖ', 'π'),
+            ('ϰ', 'κ'),
+            ('ϱ', 'ρ'),
+            ('ϵ', 'ε'),
+            ('ᲀ', 'в'),
+            ('ᲁ', 'д'),
+            ('ᲂ', 'о'),
+            ('ᲃ', 'с'),
+            ('ᲄ', 'т'),
+            ('ᲅ', 'т'),
+            ('ᲆ', 'ъ'),
+            ('ᲇ', 'ѣ'),
+            ('ᲈ', 'ꙋ'),
+            ('\u{1c89}', '\u{1c8a}'),
+            ('ẛ', 'ṡ'),
+            ('ΐ', 'ΐ'),
+            ('ΰ', 'ΰ'),
+            ('ﬅ', 'ﬆ'),
+        ];
+        for (source, expected) in mappings {
+            assert_eq!(
+                simple_case_fold(source),
+                expected,
+                "U+{:04X}",
+                u32::from(source)
+            );
+        }
+        let cherokee_ranges = [
+            (0x13f8..=0x13fd, 0x13f0..=0x13f5),
+            (0xab70..=0xabbf, 0x13a0..=0x13ef),
+        ];
+        for (sources, targets) in cherokee_ranges {
+            for (source, target) in sources.zip(targets) {
+                assert_eq!(
+                    simple_case_fold(char::from_u32(source).unwrap()),
+                    char::from_u32(target).unwrap(),
+                    "U+{source:04X}"
+                );
+            }
         }
     }
 

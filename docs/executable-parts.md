@@ -1,130 +1,1919 @@
+# Executable part digests
+
 <!-- diataxis: reference -->
 
-# Executable parts
+Knacksack hashes each hook and MCP server using its own definition, extra
+loader fields, and the package's shared code. A hook definition edit affects
+that hook. A shared code edit affects every part in the package.
 
 Before it installs a package, `ks` decides which of its files count as programs and asks you about them. This page is that rule. Read it to learn what triggers the [confirmation prompt](manage-packages.md#confirm-hooks-and-mcp-servers).
 
-The executable selection rule is **provisional**. The final rule will be set
-before the first release and may differ from what is written here.
+See the [recorded approval prompts](https://github.com/doyled-it/knacksack/blob/main/docs/proof/powers.md) for examples of both edits.
 
-The input to `select_executable_paths` is a package tree listing of
-package-relative UTF-8 paths and entry kinds. Kind `f` means regular file,
-`x` means executable file, and `l` means symlink. The rule selects every
-entry of kind `x` and every entry whose path starts with `hooks/`, `bin/`,
-`scripts/`, or `mcp/`. The match is a literal, case-sensitive prefix on
-the raw path string, including the slash. Regular files named `hooks`,
-`./hooks/x`, or `/hooks/x` fall outside the rule. The function returns the
-selected paths sorted by lexicographic UTF-8 byte order without validating them.
+## Loaders and part IDs
 
-The `executable_parts_digest` function computes the [exec-domain checksum](checksum.md)
-over the selected entries, including their kinds and content bytes. An empty
-selection uses the exec checksum of an empty list. Every hook and MCP server
-in the package shares this digest under the provisional rule.
+| Loader | Parts it defines |
+| --- | --- |
+| `hooks/hooks.json` and files named by `hooks` | Groups under the `hooks` key |
+| `.mcp.json`, `.codex-mcp.json`, and files named by `mcpServers` | Servers under `mcpServers`, or a bare map of servers |
+| `.claude-plugin/plugin.json` and `.codex-plugin/plugin.json` | Inline `hooks` and `mcpServers`, or references to their files |
 
-The digest function returns an error if a selected path is empty or absolute,
-contains a backslash or NUL byte, or has an empty segment or a segment named
-`.`, `..`, or `.git`. It also rejects duplicate selected paths and a selected
-path that is a directory prefix of another selected path.
+Match loader paths using NFC normalization and Unicode simple case folding
+with the store's lowercase rule. Hook IDs use the tree's spelling. Loader
+references must resolve inside the package. An unreadable loader, two entries
+that match one loader path, a missing referenced loader,
+or conflicting handlers for the same hook ID is an error. Loader files may
+be at most 1 MiB. The JSON reader strips a leading UTF-8 BOM and rejects
+duplicate keys at every depth.
+
+Hook IDs use `<file>:<event in snake_case>:<group index>:<hook index>`. Both
+indices start at zero. An MCP server's ID is its server name. A hook's
+definition is an object with keys `event`, `group`, and `hook`. The value of
+`event` is the original event spelling. The value of `group` contains the
+group's fields except its `hooks` array. The value of `hook` is the handler
+object. An MCP server's definition is its server object. When several
+loaders define the same server name, one part covers all definitions. Hook
+entries with the same ID must agree on the command and handler type. Every
+part hashes a JSON array of `[loader path, definition]` pairs sorted by UTF-8
+loader path, including parts with a single definition. The reported
+definition path is the first loader path.
+
+## Shared code and extra loader fields
+
+Shared code includes every entry except the regular files in this table.
+Executable-bit files and symlinks always contribute their entry kind and
+original bytes to the shared code. A relative symlink that resolves inside
+the package also includes the full contents of its target, even if the target
+would otherwise be excluded. A directory target includes every entry below it.
+Links with outside or unresolved targets contribute only their own bytes.
+A file in the table also contributes its full bytes when its relative path
+or base name appears as a case-insensitive substring of a string value in
+a part definition or a loader remainder. Inert manifest fields such as
+`description` are outside this check.
+
+| Excluded regular files | Matching |
+| --- | --- |
+| `ks.toml` | Package root, case-insensitive. Declared powers have their own digest. |
+| Loaders | The paths that discovery reads. Extra fields are included separately. |
+| `.claude-plugin/marketplace.json`, `.agents/plugins/marketplace.json` | Package-relative path, case-insensitive |
+| `md mdx rst adoc png jpg jpeg gif svg webp ico pdf` | Extension, case-insensitive |
+| `LICENSE`, `COPYING`, `NOTICE`, `AUTHORS`, `CHANGELOG`, `README` | Case-insensitive base name, with an optional suffix starting with a hyphen or underscore and containing only ASCII letters, digits, hyphens and underscores. A single `md`, `mdx`, `txt`, `rst` or `adoc` extension is allowed. |
+| `.gitignore`, `.gitattributes`, `.editorconfig` | Base name, case-insensitive |
+
+For Markdown frontmatter containing a backslash or the substring `hooks` or
+`mcpservers` in any case, include the raw bytes of the block. A file named by a
+part or remainder contributes its full bytes. After an optional leading
+UTF-8 BOM, a first line that starts with `---` opens the block. The first
+later line whose Unicode-trimmed text starts with `---` closes the block. In the
+absence of a closing line, the block extends to the end of the file. Line
+breaks are CR, LF, CRLF, vertical tab, form feed, next line, line separator,
+and paragraph separator. Command Markdown body shell lines and
+frontmatter keys such as `allowed-tools` remain under the agent's tool prompts.
+Files outside the package tree are outside the checksum.
+
+A hook loader contributes all top-level fields except `hooks`. A wrapped
+MCP loader contributes all top-level fields except `mcpServers`, and a bare
+MCP loader contributes no extra fields. A plugin manifest contributes every
+field except `hooks`, `mcpServers`, `name`, `version`, `description`,
+`author`, `homepage`, `repository`, `license`, `keywords`, `interface`,
+`skills`, `commands`, `agents`, and `dependencies`. Fields such as `lspServers` and `monitors`
+contribute to every part. An inline hook wrapper may contain only its
+inner `hooks` key. A sibling key is a loader error. Empty extra-field
+objects contribute no bytes.
+
+## Byte layout
+
+Hash the shared code using the [exec checksum domain](checksum.md). Start the
+part's SHA-256 stream with `knacksack-part-v1\0` including the NUL. Append
+each field with its unsigned, 64-bit big-endian byte length. The unreleased
+format keeps the `knacksack-part-v1` tag with the updated definition array.
+
+| Field | Encoding |
+| --- | --- |
+| Kind | ASCII `hook` or `mcp` |
+| Part ID | UTF-8 |
+| Definition | Canonical JSON array of loader path and definition pairs |
+| Loader path and extra fields | For each nonempty object in UTF-8 loader path order, append two fields. The first is the UTF-8 path and the second is the canonical JSON object. |
+| Shared code digest | The raw 32 bytes of the exec checksum |
+
+Canonical JSON sorts object keys by UTF-8 bytes, preserves array order, and
+writes no whitespace between tokens. It encodes quotes and backslashes as
+`\"` and `\\`, and characters U+0000 through U+001F as lowercase
+`\u00xx` escapes. Other characters use their UTF-8 bytes. Numbers use decimal
+signed 64-bit integers. Decimals, exponent notation, and `-0` are errors
+in part definitions and loader remainders. Inert manifest fields can contain
+noninteger numbers.
+
+## Known re-ask causes
+
+- Other agents' manifests, such as `.cursor-plugin/plugin.json`, `gemini-extension.json` and `.hermes-plugin/plugin.yaml`, stay in the code set. A version bump in one of them alone re-asks every part of the package.
+
+## Accepted gaps
+
+- Loader and link paths use NFC normalization and the store's Unicode simple case folding rule. Some filesystems equate characters that Unicode simple case folding leaves distinct.
+- A package with no hooks or MCP servers has no approval parts, so `ks` never asks for its approval. Markdown frontmatter hooks, `monitors/monitors.json`, `.lsp.json`, and manifest `lspServers` contribute to part digests only once a package has a hook or MCP server. The approval prompt covers only those two part kinds.
+- The named-file rule matches literal path and base-name substrings. File names formed at run time by a glob or concatenation can fall outside that check.
+- An array in a manifest's `hooks` or `mcpServers` field is a loader error.
 
 ## Test vectors
 
-Each block gives the input entries, the expected sorted paths, and the expected
-digest. The `bytes_hex` field encodes the content bytes in hexadecimal.
-P3 uses a synthetic listing with both `hooks` and `hooks/run.sh` to test the
-slash boundary. P5 distinguishes UTF-8 byte order from UTF-16 code unit order
-with U+FF5E and U+10000.
+Each vector gives its input entries and expected code and part digests or
+an expected error. A vector with a `base` starts with that earlier vector's
+entries. Its own entries replace paths of the same name, and `remove` drops
+paths from the base. The Rust integration tests and the
+[Python reference](https://github.com/doyled-it/knacksack/blob/main/docs/checksum-reference.py) both check these vectors.
 
-### P1
+### Base
 
 ```executable-parts-vector
 {
-  "name": "P1",
-  "entries": [],
-  "selected": [],
-  "checksum": "sha256:14e8b708631b1ea4b7ceb82b341b276a17a5adbec60f9c266c2989809b777ec1"
+  "name": "base",
+  "entries": [
+    {"path": "hooks/hooks.json", "kind": "f", "text": "{\"hooks\":{\"SessionStart\":[{\"matcher\":\"all\",\"hooks\":[{\"command\":\"one\"},{\"command\":\"two\"}]}]}}"},
+    {"path": ".mcp.json", "kind": "f", "text": "{\"mcpServers\":{\"one\":{\"command\":\"mcp\"},\"two\":{\"url\":\"https://example.org\"}}}"},
+    {"path": ".claude-plugin/plugin.json", "kind": "f", "text": "{\"name\":\"demo\",\"version\":\"1\",\"description\":\"Sample\"}"},
+    {"path": "skills/demo/SKILL.md", "kind": "f", "text": "---\nname: demo\n---\nbody\n"},
+    {"path": "src/helpers.py", "kind": "f", "text": "return 1\n"},
+    {"path": "README", "kind": "f", "text": "hello\n"},
+    {"path": "icon.PNG", "kind": "f", "text": "image"}
+  ],
+  "expected": {
+    "shared": ["src/helpers.py"],
+    "code": "sha256:2e06308914b93f278cf4793b43196e6dcef2fbce26bb2ba62e163bc078a567f5",
+    "parts": {
+      "hook:hooks/hooks.json:session_start:0:0": {"path": "hooks/hooks.json", "digest": "sha256:db91cb30b227a9fcac76bea898100964eed95f72b7fcd0a68f8549bdfbc804a7"},
+      "hook:hooks/hooks.json:session_start:0:1": {"path": "hooks/hooks.json", "digest": "sha256:cb8f68d11ed8b535dbe54ce8263ec6b804adc6d597e7b29d36d72a221b9c9121"},
+      "mcp:one": {"path": ".mcp.json", "digest": "sha256:2134a796317c9a21ca5583a05981c1e72a14d0a828ece17c8445a2113ee6059b"},
+      "mcp:two": {"path": ".mcp.json", "digest": "sha256:17878e42ff81a0ccb4cf96494b59bd1334355516736e7bbdf66290c8e26a62c8"}
+    }
+  }
 }
 ```
 
-### P2
+### Hook-only edit
 
 ```executable-parts-vector
 {
-  "name": "P2",
+  "name": "hook-only edit",
+  "base": "base",
   "entries": [
-    {"path": "SKILL.md", "kind": "f", "bytes_hex": "736b696c6c0a"}
+    {"path": "hooks/hooks.json", "kind": "f", "text": "{\"hooks\":{\"SessionStart\":[{\"matcher\":\"all\",\"hooks\":[{\"command\":\"changed\"},{\"command\":\"two\"}]}]}}"}
   ],
-  "selected": [],
-  "checksum": "sha256:14e8b708631b1ea4b7ceb82b341b276a17a5adbec60f9c266c2989809b777ec1"
+  "expected": {
+    "shared": ["src/helpers.py"],
+    "code": "sha256:2e06308914b93f278cf4793b43196e6dcef2fbce26bb2ba62e163bc078a567f5",
+    "parts": {
+      "hook:hooks/hooks.json:session_start:0:0": {"path": "hooks/hooks.json", "digest": "sha256:4ac565beb460bdffe858534ebdcbb67edd4c172d24f8e67a3cc9d1783d3e7f7b"},
+      "hook:hooks/hooks.json:session_start:0:1": {"path": "hooks/hooks.json", "digest": "sha256:cb8f68d11ed8b535dbe54ce8263ec6b804adc6d597e7b29d36d72a221b9c9121"},
+      "mcp:one": {"path": ".mcp.json", "digest": "sha256:2134a796317c9a21ca5583a05981c1e72a14d0a828ece17c8445a2113ee6059b"},
+      "mcp:two": {"path": ".mcp.json", "digest": "sha256:17878e42ff81a0ccb4cf96494b59bd1334355516736e7bbdf66290c8e26a62c8"}
+    }
+  }
 }
 ```
 
-### P3
+### MCP-only edit
 
 ```executable-parts-vector
 {
-  "name": "P3",
+  "name": "MCP-only edit",
+  "base": "base",
   "entries": [
-    {"path": "hooks/run.sh", "kind": "f", "bytes_hex": "6563686f0a"},
-    {"path": "bin/run", "kind": "f", "bytes_hex": "72756e"},
-    {"path": "scripts/run.py", "kind": "f", "bytes_hex": "7072696e742831290a"},
-    {"path": "mcp/server", "kind": "f", "bytes_hex": "736572766572"},
-    {"path": "run", "kind": "x", "bytes_hex": "23212f62696e2f73680a"},
-    {"path": "bin/link", "kind": "l", "bytes_hex": "72756e"},
-    {"path": "docs/README.md", "kind": "f", "bytes_hex": "446f6373"},
-    {"path": "hooks", "kind": "f", "bytes_hex": ""},
-    {"path": "Hooks/x", "kind": "f", "bytes_hex": ""}
+    {"path": ".mcp.json", "kind": "f", "text": "{\"mcpServers\":{\"one\":{\"command\":\"updated\"},\"two\":{\"url\":\"https://example.org\"}}}"}
   ],
-  "selected": ["bin/link", "bin/run", "hooks/run.sh", "mcp/server", "run", "scripts/run.py"],
-  "checksum": "sha256:515039430f31725c44816868c34e20e81e5e81ed596ae94300f6124c08d79a1f"
+  "expected": {
+    "shared": ["src/helpers.py"],
+    "code": "sha256:2e06308914b93f278cf4793b43196e6dcef2fbce26bb2ba62e163bc078a567f5",
+    "parts": {
+      "hook:hooks/hooks.json:session_start:0:0": {"path": "hooks/hooks.json", "digest": "sha256:db91cb30b227a9fcac76bea898100964eed95f72b7fcd0a68f8549bdfbc804a7"},
+      "hook:hooks/hooks.json:session_start:0:1": {"path": "hooks/hooks.json", "digest": "sha256:cb8f68d11ed8b535dbe54ce8263ec6b804adc6d597e7b29d36d72a221b9c9121"},
+      "mcp:one": {"path": ".mcp.json", "digest": "sha256:d61a2051c19b9d7dbdc3c6220260a873251879b698f057d754a2f572ff0e862c"},
+      "mcp:two": {"path": ".mcp.json", "digest": "sha256:17878e42ff81a0ccb4cf96494b59bd1334355516736e7bbdf66290c8e26a62c8"}
+    }
+  }
 }
 ```
 
-### P4
+### Shared helper edit
 
 ```executable-parts-vector
 {
-  "name": "P4",
+  "name": "shared helper edit",
+  "base": "base",
   "entries": [
-    {"path": "scripts/lib/util.py", "kind": "f", "bytes_hex": "706173730a"}
+    {"path": "src/helpers.py", "kind": "f", "text": "return 2\n"}
   ],
-  "selected": ["scripts/lib/util.py"],
-  "checksum": "sha256:48676e4eb941bfeed148edd092328589787849aed1b3c4ecaca9b683077236f4"
+  "expected": {
+    "shared": ["src/helpers.py"],
+    "code": "sha256:304100a7bf7e1204dbc7fef62742fa29855fa5ec8b56b302b1485f5ad0b68301",
+    "parts": {
+      "hook:hooks/hooks.json:session_start:0:0": {"path": "hooks/hooks.json", "digest": "sha256:114b472ce02550d1c1d6900a0312154c3db62c97e49a8fd9d29d33d31a3a0684"},
+      "hook:hooks/hooks.json:session_start:0:1": {"path": "hooks/hooks.json", "digest": "sha256:07ae3f4daf1704108d0dc74a91f7612be90cb24e9ae4adb49aa8c01824984b3c"},
+      "mcp:one": {"path": ".mcp.json", "digest": "sha256:488de461b1c998204c76587ea0e43a3cf99cc9aee98443ef62da590ab68ce636"},
+      "mcp:two": {"path": ".mcp.json", "digest": "sha256:efd7a272aca497da50fc0d249a87f37e08833c0081fe80b1bd3f8c069ee853cb"}
+    }
+  }
 }
 ```
 
-### P5
+### Inline plugin parts
 
 ```executable-parts-vector
 {
-  "name": "P5",
+  "name": "inline plugin parts",
   "entries": [
-    {"path": "hooks/\ud800\udc00", "kind": "f", "bytes_hex": "01"},
-    {"path": "hooks/\uff5e", "kind": "f", "bytes_hex": "02"}
+    {"path": ".codex-plugin/plugin.json", "kind": "f", "text": "{\"hooks\":{\"SessionStart\":[{\"hooks\":[{}]}]},\"mcpServers\":{\"inline\":{}}}"}
   ],
-  "selected": ["hooks/\uff5e", "hooks/\ud800\udc00"],
-  "checksum": "sha256:eb9b7e3ffdacf374ad3e3fca26d2bed8a1c80d17030ecf2245c706cf6476f97d"
+  "expected": {
+    "shared": [],
+    "code": "sha256:b18aef64fec6afd4ae19e37665b12d36f66169d813701e03bc3712cf1a4c3964",
+    "parts": {
+      "hook:.codex-plugin/plugin.json:session_start:0:0": {"path": ".codex-plugin/plugin.json", "digest": "sha256:26ccbe9cf2b704298acf1764fc3cad09a862923dabf16e7b2dbeaee62c0fff67"},
+      "mcp:inline": {"path": ".codex-plugin/plugin.json", "digest": "sha256:fdf1ea23cdcb3ddc8242ef38de67687143a3aa4cccee7f02e8f5b868535f951f"}
+    }
+  }
 }
 ```
 
-### P6
+### Bare MCP loader
 
 ```executable-parts-vector
 {
-  "name": "P6",
+  "name": "bare MCP loader",
+  "base": "base",
   "entries": [
-    {"path": "binx/a", "kind": "f", "bytes_hex": ""},
-    {"path": "scripts-old/a", "kind": "f", "bytes_hex": ""},
-    {"path": "mcpx", "kind": "f", "bytes_hex": ""},
-    {"path": "docs/hooks/run", "kind": "f", "bytes_hex": ""},
-    {"path": "x/bin/run", "kind": "f", "bytes_hex": ""},
-    {"path": "link", "kind": "l", "bytes_hex": "62696e2f72756e"},
-    {"path": "run", "kind": "x", "bytes_hex": "72756e0a"},
-    {"path": "hooks/run", "kind": "f", "bytes_hex": "686f6f6b0a"},
-    {"path": "bin/run", "kind": "f", "bytes_hex": "62696e0a"},
-    {"path": "scripts/run", "kind": "f", "bytes_hex": "7363726970740a"},
-    {"path": "mcp/run", "kind": "f", "bytes_hex": "6d63700a"}
+    {"path": ".mcp.json", "kind": "f", "text": "{\"one\":{\"command\":\"mcp\"},\"two\":{\"url\":\"https://example.org\"}}"}
   ],
-  "selected": ["bin/run", "hooks/run", "mcp/run", "run", "scripts/run"],
-  "checksum": "sha256:c3dffc27ef07c5ee3bfaa6ea360c3a8e9953198cbd730ef2faf910f6c731afea"
+  "expected": {
+    "shared": ["src/helpers.py"],
+    "code": "sha256:2e06308914b93f278cf4793b43196e6dcef2fbce26bb2ba62e163bc078a567f5",
+    "parts": {
+      "hook:hooks/hooks.json:session_start:0:0": {"path": "hooks/hooks.json", "digest": "sha256:db91cb30b227a9fcac76bea898100964eed95f72b7fcd0a68f8549bdfbc804a7"},
+      "hook:hooks/hooks.json:session_start:0:1": {"path": "hooks/hooks.json", "digest": "sha256:cb8f68d11ed8b535dbe54ce8263ec6b804adc6d597e7b29d36d72a221b9c9121"},
+      "mcp:one": {"path": ".mcp.json", "digest": "sha256:2134a796317c9a21ca5583a05981c1e72a14d0a828ece17c8445a2113ee6059b"},
+      "mcp:two": {"path": ".mcp.json", "digest": "sha256:17878e42ff81a0ccb4cf96494b59bd1334355516736e7bbdf66290c8e26a62c8"}
+    }
+  }
+}
+```
+
+### Version and documentation edits
+
+```executable-parts-vector
+{
+  "name": "version and documentation edits",
+  "base": "base",
+  "entries": [
+    {"path": ".claude-plugin/plugin.json", "kind": "f", "text": "{\"name\":\"demo\",\"version\":\"2\",\"description\":\"Revised\"}"},
+    {"path": "skills/demo/SKILL.md", "kind": "f", "text": "---\nname: demo\n---\nnew body\n"},
+    {"path": "README", "kind": "f", "text": "new words\n"},
+    {"path": "icon.PNG", "kind": "f", "text": "new image"}
+  ],
+  "expected": {
+    "shared": ["src/helpers.py"],
+    "code": "sha256:2e06308914b93f278cf4793b43196e6dcef2fbce26bb2ba62e163bc078a567f5",
+    "parts": {
+      "hook:hooks/hooks.json:session_start:0:0": {"path": "hooks/hooks.json", "digest": "sha256:db91cb30b227a9fcac76bea898100964eed95f72b7fcd0a68f8549bdfbc804a7"},
+      "hook:hooks/hooks.json:session_start:0:1": {"path": "hooks/hooks.json", "digest": "sha256:cb8f68d11ed8b535dbe54ce8263ec6b804adc6d597e7b29d36d72a221b9c9121"},
+      "mcp:one": {"path": ".mcp.json", "digest": "sha256:2134a796317c9a21ca5583a05981c1e72a14d0a828ece17c8445a2113ee6059b"},
+      "mcp:two": {"path": ".mcp.json", "digest": "sha256:17878e42ff81a0ccb4cf96494b59bd1334355516736e7bbdf66290c8e26a62c8"}
+    }
+  }
+}
+```
+
+### Markdown frontmatter hook
+
+```executable-parts-vector
+{
+  "name": "Markdown frontmatter hook",
+  "base": "base",
+  "entries": [
+    {"path": "skills/demo/SKILL.md", "kind": "f", "text": "---\nname: demo\nhooks: {}\n---\nbody\n"}
+  ],
+  "expected": {
+    "shared": ["skills/demo/SKILL.md", "src/helpers.py"],
+    "code": "sha256:327bcfcef624d76e95010eb67bb23bf76bcd51681ac8bcfd8bbda7c953bfb9ca",
+    "parts": {
+      "hook:hooks/hooks.json:session_start:0:0": {"path": "hooks/hooks.json", "digest": "sha256:21f21f0b6548571fe488adb28a73af7cf4cbffb4659d8e884b088c3ad6c1d5ff"},
+      "hook:hooks/hooks.json:session_start:0:1": {"path": "hooks/hooks.json", "digest": "sha256:167cc70f2212f026e0babb028b16fee937f5ce5d75efcd2e90727a627ed77f81"},
+      "mcp:one": {"path": ".mcp.json", "digest": "sha256:3cb8e93cba675a584d5f331ae9deee825334e00012ce50cee86abce364f05cf4"},
+      "mcp:two": {"path": ".mcp.json", "digest": "sha256:a5b84beaa12255720ec29db42c46d7763eb2d0e3e091235cd260523a8cb1bc93"}
+    }
+  }
+}
+```
+
+### Case-variant loader
+
+```executable-parts-vector
+{
+  "name": "case-variant loader",
+  "base": "base",
+  "remove": ["hooks/hooks.json"],
+  "entries": [
+    {"path": "Hooks/Hooks.JSON", "kind": "f", "text": "{\"hooks\":{\"SessionStart\":[{\"matcher\":\"all\",\"hooks\":[{\"command\":\"one\"},{\"command\":\"two\"}]}]}}"}
+  ],
+  "expected": {
+    "shared": ["src/helpers.py"],
+    "code": "sha256:2e06308914b93f278cf4793b43196e6dcef2fbce26bb2ba62e163bc078a567f5",
+    "parts": {
+      "hook:Hooks/Hooks.JSON:session_start:0:0": {"path": "Hooks/Hooks.JSON", "digest": "sha256:917f28a23394376fab1ff113514a27ea67c532de949c35f86d18d58387adebb1"},
+      "hook:Hooks/Hooks.JSON:session_start:0:1": {"path": "Hooks/Hooks.JSON", "digest": "sha256:c950ffbb0ad3017af911b5f12bf2172b6f122dac1f80b64f2084688de06e6a99"},
+      "mcp:one": {"path": ".mcp.json", "digest": "sha256:2134a796317c9a21ca5583a05981c1e72a14d0a828ece17c8445a2113ee6059b"},
+      "mcp:two": {"path": ".mcp.json", "digest": "sha256:17878e42ff81a0ccb4cf96494b59bd1334355516736e7bbdf66290c8e26a62c8"}
+    }
+  }
+}
+```
+
+### Loader collision
+
+```executable-parts-vector
+{
+  "name": "loader collision",
+  "base": "base",
+  "entries": [
+    {"path": "Hooks/Hooks.JSON", "kind": "f", "text": "{\"hooks\":{\"SessionStart\":[{\"matcher\":\"all\",\"hooks\":[{\"command\":\"one\"},{\"command\":\"two\"}]}]}}"}
+  ],
+  "expect_error": "multiple loader paths"
+}
+```
+
+### Duplicate JSON key
+
+```executable-parts-vector
+{
+  "name": "duplicate JSON key",
+  "base": "base",
+  "entries": [
+    {"path": ".mcp.json", "kind": "f", "text": "{\"one\":{\"command\":\"a\",\"command\":\"b\"}}"}
+  ],
+  "expect_error": "duplicate JSON key"
+}
+```
+
+### Float
+
+```executable-parts-vector
+{
+  "name": "float",
+  "base": "base",
+  "entries": [
+    {"path": ".mcp.json", "kind": "f", "text": "{\"one\":{\"value\":1.5}}"}
+  ],
+  "expect_error": "signed 64-bit JSON integer"
+}
+```
+
+### Symlink and executable
+
+```executable-parts-vector
+{
+  "name": "symlink and executable",
+  "base": "base",
+  "entries": [
+    {"path": "README", "kind": "l", "text": "src/helpers.py"},
+    {"path": "icon.PNG", "kind": "x", "text": "run"}
+  ],
+  "expected": {
+    "shared": ["README", "icon.PNG", "src/helpers.py"],
+    "code": "sha256:8d8bba83de4080906a09a3b251800612615fcc5f0fd5e827946db461f6684241",
+    "parts": {
+      "hook:hooks/hooks.json:session_start:0:0": {"path": "hooks/hooks.json", "digest": "sha256:c59474338ed05fb507d3eb90abcb6fce9ca68dc6271422e23770de3bd946c20f"},
+      "hook:hooks/hooks.json:session_start:0:1": {"path": "hooks/hooks.json", "digest": "sha256:7fb8eec21d68b03c23f0c9996b673b00f798e7bcd3f5d2804c1a97c4ce5ea7d9"},
+      "mcp:one": {"path": ".mcp.json", "digest": "sha256:68056c6e94e6214377e5b0d4470ab5e2e20d8ed941e8cf576177cffe7dcdadef"},
+      "mcp:two": {"path": ".mcp.json", "digest": "sha256:9459ddd087bf2ff72dc4c3e48e263ee71350274dfd7537e7b3b58d27e3906d52"}
+    }
+  }
+}
+```
+
+### UTF-8 order
+
+```executable-parts-vector
+{
+  "name": "UTF-8 order",
+  "entries": [
+    {"path": ".mcp.json", "kind": "f", "text": "{\"one\":{\"𐀀\":\"\\n\\t\",\"～\":\"\\u0000\",\"z\":-42}}"}
+  ],
+  "expected": {
+    "shared": [],
+    "code": "sha256:b18aef64fec6afd4ae19e37665b12d36f66169d813701e03bc3712cf1a4c3964",
+    "parts": {
+      "mcp:one": {"path": ".mcp.json", "digest": "sha256:980492436af3b22f984b02250d4d7f15088d291b9dbe57481fef6f4881745e5b"}
+    }
+  }
+}
+```
+
+### Manifest and loader remainders
+
+```executable-parts-vector
+{
+  "name": "manifest and loader remainders",
+  "entries": [
+    {"path": ".claude-plugin/plugin.json", "kind": "f", "text": "{\"name\":\"demo\",\"hooks\":\"./config/setup.json\",\"lspServers\":{\"ls\":{}}}"},
+    {"path": "config/setup.json", "kind": "f", "text": "{\"hooks\":{\"SessionStart\":[{\"hooks\":[{}]}]},\"extra\":true}"},
+    {"path": ".mcp.json", "kind": "f", "text": "{\"mcpServers\":{\"one\":{}},\"other\":[3,2,1]}"}
+  ],
+  "expected": {
+    "shared": [],
+    "code": "sha256:b18aef64fec6afd4ae19e37665b12d36f66169d813701e03bc3712cf1a4c3964",
+    "parts": {
+      "hook:config/setup.json:session_start:0:0": {"path": "config/setup.json", "digest": "sha256:aa8ae74f14f3357bf61252460b326e0245251af9b2519501ed06b2abd4e14e49"},
+      "mcp:one": {"path": ".mcp.json", "digest": "sha256:538bf1570a954226ebe3737dc3960c3cf0207300d55987ed5e18ee3f82375084"}
+    }
+  }
+}
+```
+
+### BOM
+
+```executable-parts-vector
+{
+  "name": "BOM",
+  "base": "base",
+  "entries": [
+    {"path": ".mcp.json", "kind": "f", "text": "\ufeff{\"mcpServers\":{\"one\":{\"command\":\"mcp\"},\"two\":{\"url\":\"https://example.org\"}}}"}
+  ],
+  "expected": {
+    "shared": ["src/helpers.py"],
+    "code": "sha256:2e06308914b93f278cf4793b43196e6dcef2fbce26bb2ba62e163bc078a567f5",
+    "parts": {
+      "hook:hooks/hooks.json:session_start:0:0": {"path": "hooks/hooks.json", "digest": "sha256:db91cb30b227a9fcac76bea898100964eed95f72b7fcd0a68f8549bdfbc804a7"},
+      "hook:hooks/hooks.json:session_start:0:1": {"path": "hooks/hooks.json", "digest": "sha256:cb8f68d11ed8b535dbe54ce8263ec6b804adc6d597e7b29d36d72a221b9c9121"},
+      "mcp:one": {"path": ".mcp.json", "digest": "sha256:2134a796317c9a21ca5583a05981c1e72a14d0a828ece17c8445a2113ee6059b"},
+      "mcp:two": {"path": ".mcp.json", "digest": "sha256:17878e42ff81a0ccb4cf96494b59bd1334355516736e7bbdf66290c8e26a62c8"}
+    }
+  }
+}
+```
+
+### Missing loader
+
+```executable-parts-vector
+{
+  "name": "missing loader",
+  "entries": [
+    {"path": ".claude-plugin/plugin.json", "kind": "f", "text": "{\"hooks\":\"config/missing.json\"}"}
+  ],
+  "expect_error": "missing"
+}
+```
+
+### Notice names and code extensions
+
+```executable-parts-vector
+{
+  "name": "notice names and code extensions",
+  "base": "base",
+  "entries": [
+    {"path": "README.sh", "kind": "f", "text": "run"},
+    {"path": "docs/readme.py", "kind": "f", "text": "run"},
+    {"path": "NOTICE.js", "kind": "f", "text": "run"},
+    {"path": "LICENSE-MIT", "kind": "f", "text": "license"},
+    {"path": "docs/LICENSE.txt", "kind": "f", "text": "license"},
+    {"path": "docs/README.md", "kind": "f", "text": "read"}
+  ],
+  "expected": {
+    "shared": ["NOTICE.js", "README.sh", "docs/readme.py", "src/helpers.py"],
+    "code": "sha256:7c290c840ac025969b81db1d006b53f0a5263581ebf11f4558fb25edf7faab4a",
+    "parts": {
+      "hook:hooks/hooks.json:session_start:0:0": {"path": "hooks/hooks.json", "digest": "sha256:0f53d2a3532e166c3adab17bae0b6aa811e38ded6ec07c3bd8e9233d11812a63"},
+      "hook:hooks/hooks.json:session_start:0:1": {"path": "hooks/hooks.json", "digest": "sha256:4b1593415ee8c063456a5517bf0281c74e3dce0b42f584f1c7f479a56058519c"},
+      "mcp:one": {"path": ".mcp.json", "digest": "sha256:c74d55309b53246cb92c66bbe99214a3d819ef15e464434c64f303a65f9bc184"},
+      "mcp:two": {"path": ".mcp.json", "digest": "sha256:16369501f44b3a39fca2e4120d5e40926c74c29d5c5ad84d76ba65767f38aa65"}
+    }
+  }
+}
+```
+
+### Requirements file
+
+```executable-parts-vector
+{
+  "name": "requirements file",
+  "base": "base",
+  "entries": [
+    {"path": "requirements.txt", "kind": "f", "text": "example==1"}
+  ],
+  "expected": {
+    "shared": ["requirements.txt", "src/helpers.py"],
+    "code": "sha256:665b5efc10fa4f9d68d400d9238bf85c2990a3c035f460795cb4f691453c000c",
+    "parts": {
+      "hook:hooks/hooks.json:session_start:0:0": {"path": "hooks/hooks.json", "digest": "sha256:7db91596815c4341d22cda689bdd7a083f7ef3bc7b16abc51739d068b4e45c2f"},
+      "hook:hooks/hooks.json:session_start:0:1": {"path": "hooks/hooks.json", "digest": "sha256:b2d04c5c7c706f0f5dca34293411084805680feddee720f02214286e2f99cf06"},
+      "mcp:one": {"path": ".mcp.json", "digest": "sha256:b9ba0339bddf54188fb24331660a7b1596cc6bfeed02554426a82368b8fa82ac"},
+      "mcp:two": {"path": ".mcp.json", "digest": "sha256:0ae012db83fb7181c3c6e5fa1662b08fcbaf23e93a34d0ef8a0059069046a73f"}
+    }
+  }
+}
+```
+
+### Requirements file edit
+
+```executable-parts-vector
+{
+  "name": "requirements file edit",
+  "base": "requirements file",
+  "entries": [
+    {"path": "requirements.txt", "kind": "f", "text": "example==2"}
+  ],
+  "expected": {
+    "shared": ["requirements.txt", "src/helpers.py"],
+    "code": "sha256:f27021bced195dd68d7a0b15ce063c73ddb28f5dcb1e098ca7f06ad8be6c360f",
+    "parts": {
+      "hook:hooks/hooks.json:session_start:0:0": {"path": "hooks/hooks.json", "digest": "sha256:83aacde9798c4baca66d52ab314cb8dd42844aacdde7c6903fa3860c3679022f"},
+      "hook:hooks/hooks.json:session_start:0:1": {"path": "hooks/hooks.json", "digest": "sha256:b24e334e071b4d0a44aab5054d11c40c381b4ea5d2168c1cc6e3b858a6ba82fe"},
+      "mcp:one": {"path": ".mcp.json", "digest": "sha256:6f00e78081f401b15a66bec64274b041a6b7a1ff33969dc0df63175b4ce8fcde"},
+      "mcp:two": {"path": ".mcp.json", "digest": "sha256:988d264f56676dd73d40a6320900c3add9271852432ff535d1e7381e577ee4e8"}
+    }
+  }
+}
+```
+
+### Symlink to notes
+
+```executable-parts-vector
+{
+  "name": "symlink to notes",
+  "base": "base",
+  "entries": [
+    {"path": "bin/run", "kind": "l", "text": "../notes.txt"},
+    {"path": "notes.txt", "kind": "f", "text": "first"}
+  ],
+  "expected": {
+    "shared": ["bin/run", "notes.txt", "src/helpers.py"],
+    "code": "sha256:c7afd10248a00ca10ed7fbb5b4ef020d652776bb93b20242b078d7aa46199690",
+    "parts": {
+      "hook:hooks/hooks.json:session_start:0:0": {"path": "hooks/hooks.json", "digest": "sha256:c0b89ca25ab36bc8bc368dc62a681319b51d254ba645324e36df5970635b2c62"},
+      "hook:hooks/hooks.json:session_start:0:1": {"path": "hooks/hooks.json", "digest": "sha256:500bca51d72c54af39347afa7b9ec81d41e2bebff06e1e0f621a267965d711de"},
+      "mcp:one": {"path": ".mcp.json", "digest": "sha256:fc95aa16b4c0963ad02dfa0825c20ea78b908cb83ed18e48364de1e90df5b23e"},
+      "mcp:two": {"path": ".mcp.json", "digest": "sha256:0b7ee4310cd6b62dba0d9b912cb470d64b7f41aca18c93bc056c5d5483623672"}
+    }
+  }
+}
+```
+
+### Symlink target edit
+
+```executable-parts-vector
+{
+  "name": "symlink target edit",
+  "base": "symlink to notes",
+  "entries": [
+    {"path": "notes.txt", "kind": "f", "text": "second"}
+  ],
+  "expected": {
+    "shared": ["bin/run", "notes.txt", "src/helpers.py"],
+    "code": "sha256:c41b85990d4d6691054186914e48781d011ef89140abc2367f4c718fc7292ea9",
+    "parts": {
+      "hook:hooks/hooks.json:session_start:0:0": {"path": "hooks/hooks.json", "digest": "sha256:92ed3037c3ae5c6bd5c78f3c8dd7dd2cc2e83eaf81716843380f1f20e3cc8cfb"},
+      "hook:hooks/hooks.json:session_start:0:1": {"path": "hooks/hooks.json", "digest": "sha256:ed88ef49bc7a3af4c26c337c7b9f56265b04c85d3895a7317a36fb00a4c7f8d5"},
+      "mcp:one": {"path": ".mcp.json", "digest": "sha256:0ba6abaecc3bdcfe341645c4d11f51e8523ed9bee1e12bce59dd739a2940d120"},
+      "mcp:two": {"path": ".mcp.json", "digest": "sha256:c49712d60e4c08c92d165203b16e2e1ea079b283769bcf3406f2f12d38e8fb38"}
+    }
+  }
+}
+```
+
+### Symlink to inert files via a directory
+
+```executable-parts-vector
+{
+  "name": "symlink to inert files via a directory",
+  "base": "base",
+  "entries": [
+    {"path": "bin/run", "kind": "l", "text": "../alias/docs"},
+    {"path": "alias", "kind": "l", "text": "resources"},
+    {"path": "resources/docs/README.md", "kind": "f", "text": "# Help\n"},
+    {"path": "resources/docs/file.pdf", "kind": "f", "text": "data"}
+  ],
+  "expected": {
+    "shared": ["alias", "bin/run", "resources/docs/README.md", "resources/docs/file.pdf", "src/helpers.py"],
+    "code": "sha256:024758255e3648939c3c8adbc14042e675b6b9396202004f574f8569c4c5a336",
+    "parts": {
+      "hook:hooks/hooks.json:session_start:0:0": {"path": "hooks/hooks.json", "digest": "sha256:d2737dc821011c71a9e873ee2172923edecb0ddcc1f1a6b38fee32196d3c4f51"},
+      "hook:hooks/hooks.json:session_start:0:1": {"path": "hooks/hooks.json", "digest": "sha256:0b09c429be180f47acd3d0cf004f6b030e9db4ddcd995bba364526d2d71ae39b"},
+      "mcp:one": {"path": ".mcp.json", "digest": "sha256:3acbb54af950d92cb559ca410217aebbd92171e62158b7a4c562206ee2a53f49"},
+      "mcp:two": {"path": ".mcp.json", "digest": "sha256:dfb81079ed1eb6fc54e6a1943edd2a7201152e83f092f7b2a817ccad3e9b3121"}
+    }
+  }
+}
+```
+
+### Outside and dangling symlinks
+
+```executable-parts-vector
+{
+  "name": "outside and dangling symlinks",
+  "base": "base",
+  "entries": [
+    {"path": "outside", "kind": "l", "text": "../README"},
+    {"path": "dangling", "kind": "l", "text": "missing/../README"}
+  ],
+  "expected": {
+    "shared": ["dangling", "outside", "src/helpers.py"],
+    "code": "sha256:33c490a038a9fe319a6ac27ce3bbe08c3a858baae9794c56041f45349de8b1ce",
+    "parts": {
+      "hook:hooks/hooks.json:session_start:0:0": {"path": "hooks/hooks.json", "digest": "sha256:dfd80988c355e000df03a16d078443ef8aa326dafa70f20fe45cf305091afe15"},
+      "hook:hooks/hooks.json:session_start:0:1": {"path": "hooks/hooks.json", "digest": "sha256:4f90595fe9dcfdac4948958f9cf341650fe63da70b7448cdeb752f392bc4c7cf"},
+      "mcp:one": {"path": ".mcp.json", "digest": "sha256:1332ce3d5b23c0b0518bdcc965869a9afbeb357011fca64c3ae7d54d68e9d5c2"},
+      "mcp:two": {"path": ".mcp.json", "digest": "sha256:36ed4469954b9c0ae0216c941afe1599e590eee4a3a4e3d52cb071a61b06e991"}
+    }
+  }
+}
+```
+
+### Quoted frontmatter hooks
+
+```executable-parts-vector
+{
+  "name": "quoted frontmatter hooks",
+  "base": "base",
+  "entries": [
+    {"path": "commands/example.md", "kind": "f", "text": "---\n\"hooks\": {}\n---\nbody"}
+  ],
+  "expected": {
+    "shared": ["commands/example.md", "src/helpers.py"],
+    "code": "sha256:6c271df8e2f2e198583ffb6d43e5eaff8f4a13513d92a1b9540c931a3c3588aa",
+    "parts": {
+      "hook:hooks/hooks.json:session_start:0:0": {"path": "hooks/hooks.json", "digest": "sha256:f10ef781e51e0ad40c202085cfc3119c1eb9c4d16d030ce2979351760d180b9c"},
+      "hook:hooks/hooks.json:session_start:0:1": {"path": "hooks/hooks.json", "digest": "sha256:2e2d5462ba81f65531840fa90cb3386c1720e290c610bc2d3bb91fd13a69a5a8"},
+      "mcp:one": {"path": ".mcp.json", "digest": "sha256:1b60c9060fa53d60b279146f084a9905df89bc7831cca8b651454c6bfe157d65"},
+      "mcp:two": {"path": ".mcp.json", "digest": "sha256:1749ddf5ff5752cbdf0eae8cb120b9324ad2238fc0b1b498b4eea0ca313d7e7f"}
+    }
+  }
+}
+```
+
+### Frontmatter hooks with spaces
+
+```executable-parts-vector
+{
+  "name": "frontmatter hooks with spaces",
+  "base": "base",
+  "entries": [
+    {"path": "commands/example.md", "kind": "f", "text": "---\nhooks : {}\n---\nbody"}
+  ],
+  "expected": {
+    "shared": ["commands/example.md", "src/helpers.py"],
+    "code": "sha256:4708507c7a106707e11eee18ae297138db0a9beffac1044931908656d6fe89a5",
+    "parts": {
+      "hook:hooks/hooks.json:session_start:0:0": {"path": "hooks/hooks.json", "digest": "sha256:3826f73e343ad85d07e8bf250d9c04d2d5d402eec3d5472c805a97f16e53c325"},
+      "hook:hooks/hooks.json:session_start:0:1": {"path": "hooks/hooks.json", "digest": "sha256:f668ae8619152987f4a0418638dd27178215358009ff0055039534486b3496cb"},
+      "mcp:one": {"path": ".mcp.json", "digest": "sha256:f33693626736db7915353c4dfccef565de1a7f222d0584b2b520ebe98e0c7f74"},
+      "mcp:two": {"path": ".mcp.json", "digest": "sha256:d0715c5c10c0ebd9aa750b659b43dab38f03e820ee4a340adbcde7b6611a88ac"}
+    }
+  }
+}
+```
+
+### Indented frontmatter hooks
+
+```executable-parts-vector
+{
+  "name": "indented frontmatter hooks",
+  "base": "base",
+  "entries": [
+    {"path": "commands/example.md", "kind": "f", "text": "---\nconfig:\n  HOOKS: {}\n---\nbody"}
+  ],
+  "expected": {
+    "shared": ["commands/example.md", "src/helpers.py"],
+    "code": "sha256:95fe2f3be673237dc30c2d65e072cb785723afa8ff47e24f41a52ae2aa82b2e4",
+    "parts": {
+      "hook:hooks/hooks.json:session_start:0:0": {"path": "hooks/hooks.json", "digest": "sha256:3501a9b225774e759dc91338ce32fb15d91eff4c806a3974fb142010a0c24bd7"},
+      "hook:hooks/hooks.json:session_start:0:1": {"path": "hooks/hooks.json", "digest": "sha256:acef01c82174bec12c1af9ee99c3dd75bb779479a935b71ce21399671bf7d6f8"},
+      "mcp:one": {"path": ".mcp.json", "digest": "sha256:0654e960c7fdc3fe9b6a13a026cf4e26a30221342ee2399c0ce25bc3ecd86cca"},
+      "mcp:two": {"path": ".mcp.json", "digest": "sha256:622f3fdc1e202be79f0b48af9887355d96d71133acd02dc3fc09bc501b398576"}
+    }
+  }
+}
+```
+
+### BOM and CRLF frontmatter hooks
+
+```executable-parts-vector
+{
+  "name": "BOM and CRLF frontmatter hooks",
+  "base": "base",
+  "entries": [
+    {"path": "commands/example.mdx", "kind": "f", "text": "\ufeff--- \t\r\nHooks: {}\r\n  --- \t\r\nbody"}
+  ],
+  "expected": {
+    "shared": ["commands/example.mdx", "src/helpers.py"],
+    "code": "sha256:aa8ac087707f05c40aebb51bff76e571331ed98941ea0fe9e72d6887495c3ce6",
+    "parts": {
+      "hook:hooks/hooks.json:session_start:0:0": {"path": "hooks/hooks.json", "digest": "sha256:4d6ede6fa21b614bee29bd43b6b01f6394bde17ae9828af26fc0124361c06da5"},
+      "hook:hooks/hooks.json:session_start:0:1": {"path": "hooks/hooks.json", "digest": "sha256:393a63fe2ad73fb9a1059f2df3efab2abc8c683fafc79ad1194ce6c0572d5caa"},
+      "mcp:one": {"path": ".mcp.json", "digest": "sha256:c51cb486f6fc901b50261bcec757234d0345f27ec5c35a2bcdc92196ee08d745"},
+      "mcp:two": {"path": ".mcp.json", "digest": "sha256:d29ef1f419d98089ef4934a231ae2bbcfba80ec934b7625a5ce946f16535d363"}
+    }
+  }
+}
+```
+
+### Nested dependency manifest
+
+```executable-parts-vector
+{
+  "name": "nested dependency manifest",
+  "base": "base",
+  "entries": [
+    {"path": "ks.toml", "kind": "f", "text": "root"},
+    {"path": "vendor/KS.TOML", "kind": "f", "text": "nested"}
+  ],
+  "expected": {
+    "shared": ["src/helpers.py", "vendor/KS.TOML"],
+    "code": "sha256:9bc533b04c2c2ed47afdb017e793aea81153c5ecbfb9db5d8548c6fb27701159",
+    "parts": {
+      "hook:hooks/hooks.json:session_start:0:0": {"path": "hooks/hooks.json", "digest": "sha256:1f2e0ed94bc5ba6267a75afb9ccfc39a47705d9a3ff5f92847b12941698fc839"},
+      "hook:hooks/hooks.json:session_start:0:1": {"path": "hooks/hooks.json", "digest": "sha256:5a3cddecdcfa7a3ab7b24af6b51e692a676c86268504d5f62a16a00135b5f695"},
+      "mcp:one": {"path": ".mcp.json", "digest": "sha256:47f0ae3746556c7697a6ec582a84c41421a1229fdf0a2f71917abb4f747f4a3d"},
+      "mcp:two": {"path": ".mcp.json", "digest": "sha256:7b1fa1f36b8c27dbea786cf02312fb335670187b533d62e8e3d497fa277a7226"}
+    }
+  }
+}
+```
+
+### Plugin version and dependencies
+
+```executable-parts-vector
+{
+  "name": "plugin version and dependencies",
+  "base": "base",
+  "entries": [
+    {"path": ".claude-plugin/plugin.json", "kind": "f", "text": "{\"name\":\"demo\",\"version\":\"2\",\"description\":\"Sample\",\"dependencies\":[\"example\"]}"}
+  ],
+  "expected": {
+    "shared": ["src/helpers.py"],
+    "code": "sha256:2e06308914b93f278cf4793b43196e6dcef2fbce26bb2ba62e163bc078a567f5",
+    "parts": {
+      "hook:hooks/hooks.json:session_start:0:0": {"path": "hooks/hooks.json", "digest": "sha256:db91cb30b227a9fcac76bea898100964eed95f72b7fcd0a68f8549bdfbc804a7"},
+      "hook:hooks/hooks.json:session_start:0:1": {"path": "hooks/hooks.json", "digest": "sha256:cb8f68d11ed8b535dbe54ce8263ec6b804adc6d597e7b29d36d72a221b9c9121"},
+      "mcp:one": {"path": ".mcp.json", "digest": "sha256:2134a796317c9a21ca5583a05981c1e72a14d0a828ece17c8445a2113ee6059b"},
+      "mcp:two": {"path": ".mcp.json", "digest": "sha256:17878e42ff81a0ccb4cf96494b59bd1334355516736e7bbdf66290c8e26a62c8"}
+    }
+  }
+}
+```
+
+### Dual MCP definitions
+
+```executable-parts-vector
+{
+  "name": "dual MCP definitions",
+  "base": "base",
+  "entries": [
+    {"path": ".codex-mcp.json", "kind": "f", "text": "{\"one\":{\"command\":\"codex\"}}"}
+  ],
+  "expected": {
+    "shared": ["src/helpers.py"],
+    "code": "sha256:2e06308914b93f278cf4793b43196e6dcef2fbce26bb2ba62e163bc078a567f5",
+    "parts": {
+      "hook:hooks/hooks.json:session_start:0:0": {"path": "hooks/hooks.json", "digest": "sha256:db91cb30b227a9fcac76bea898100964eed95f72b7fcd0a68f8549bdfbc804a7"},
+      "hook:hooks/hooks.json:session_start:0:1": {"path": "hooks/hooks.json", "digest": "sha256:cb8f68d11ed8b535dbe54ce8263ec6b804adc6d597e7b29d36d72a221b9c9121"},
+      "mcp:one": {"path": ".codex-mcp.json", "digest": "sha256:04f7e665c4efa8eaca2f772bdf39bb78a538109afa3fbde813ccd3d0f8568338"},
+      "mcp:two": {"path": ".mcp.json", "digest": "sha256:17878e42ff81a0ccb4cf96494b59bd1334355516736e7bbdf66290c8e26a62c8"}
+    }
+  }
+}
+```
+
+### Dual MCP Claude definition edit
+
+```executable-parts-vector
+{
+  "name": "dual MCP Claude definition edit",
+  "base": "dual MCP definitions",
+  "entries": [
+    {"path": ".mcp.json", "kind": "f", "text": "{\"one\":{\"command\":\"edited\"},\"two\":{\"url\":\"https://example.org\"}}"}
+  ],
+  "expected": {
+    "shared": ["src/helpers.py"],
+    "code": "sha256:2e06308914b93f278cf4793b43196e6dcef2fbce26bb2ba62e163bc078a567f5",
+    "parts": {
+      "hook:hooks/hooks.json:session_start:0:0": {"path": "hooks/hooks.json", "digest": "sha256:db91cb30b227a9fcac76bea898100964eed95f72b7fcd0a68f8549bdfbc804a7"},
+      "hook:hooks/hooks.json:session_start:0:1": {"path": "hooks/hooks.json", "digest": "sha256:cb8f68d11ed8b535dbe54ce8263ec6b804adc6d597e7b29d36d72a221b9c9121"},
+      "mcp:one": {"path": ".codex-mcp.json", "digest": "sha256:8c701b467eebb566c7bc43a67d82b3758f60ecfe723f8e276defa05e5f34fead"},
+      "mcp:two": {"path": ".mcp.json", "digest": "sha256:17878e42ff81a0ccb4cf96494b59bd1334355516736e7bbdf66290c8e26a62c8"}
+    }
+  }
+}
+```
+
+### Dual MCP Codex definition edit
+
+```executable-parts-vector
+{
+  "name": "dual MCP Codex definition edit",
+  "base": "dual MCP definitions",
+  "entries": [
+    {"path": ".codex-mcp.json", "kind": "f", "text": "{\"one\":{\"command\":\"edited\"}}"}
+  ],
+  "expected": {
+    "shared": ["src/helpers.py"],
+    "code": "sha256:2e06308914b93f278cf4793b43196e6dcef2fbce26bb2ba62e163bc078a567f5",
+    "parts": {
+      "hook:hooks/hooks.json:session_start:0:0": {"path": "hooks/hooks.json", "digest": "sha256:db91cb30b227a9fcac76bea898100964eed95f72b7fcd0a68f8549bdfbc804a7"},
+      "hook:hooks/hooks.json:session_start:0:1": {"path": "hooks/hooks.json", "digest": "sha256:cb8f68d11ed8b535dbe54ce8263ec6b804adc6d597e7b29d36d72a221b9c9121"},
+      "mcp:one": {"path": ".codex-mcp.json", "digest": "sha256:63989240c7a39dbfe7841a89c0eab96c6ce713b5685a1b6b13c36b6aaf5ea91e"},
+      "mcp:two": {"path": ".mcp.json", "digest": "sha256:17878e42ff81a0ccb4cf96494b59bd1334355516736e7bbdf66290c8e26a62c8"}
+    }
+  }
+}
+```
+
+### Duplicate hook ID with identical handlers
+
+```executable-parts-vector
+{
+  "name": "duplicate hook ID with identical handlers",
+  "entries": [
+    {"path": "hooks/hooks.json", "kind": "f", "text": "{\"hooks\":{\"HookStart\":[{\"hooks\":[{\"command\":\"one\"}]}],\"hook_start\":[{\"hooks\":[{\"command\":\"one\"}]}]}}"}
+  ],
+  "expected": {
+    "shared": [],
+    "code": "sha256:b18aef64fec6afd4ae19e37665b12d36f66169d813701e03bc3712cf1a4c3964",
+    "parts": {
+      "hook:hooks/hooks.json:hook_start:0:0": {"path": "hooks/hooks.json", "digest": "sha256:ad77da4c20e1ab4bd9a76e7059348d44cabe1f52c63e732e22e5aab54ac7b157"}
+    }
+  }
+}
+```
+
+### Conflicting duplicate hook ID
+
+```executable-parts-vector
+{
+  "name": "conflicting duplicate hook ID",
+  "entries": [
+    {
+      "path": "hooks/hooks.json",
+      "kind": "f",
+      "text": "{\"hooks\":{\"HookStart\":[{\"hooks\":[{\"command\":\"one\"}]}],\"hook_start\":[{\"hooks\":[{\"command\":\"two\"}]}]}}"
+    }
+  ],
+  "expect_error": "duplicate hook ID"
+}
+```
+
+### Inert floats and exponents
+
+```executable-parts-vector
+{
+  "name": "inert floats and exponents",
+  "base": "base",
+  "entries": [
+    {"path": ".claude-plugin/plugin.json", "kind": "f", "text": "{\"name\":\"demo\",\"interface\":{\"x\":1.5},\"description\":1e2}"}
+  ],
+  "expected": {
+    "shared": ["src/helpers.py"],
+    "code": "sha256:2e06308914b93f278cf4793b43196e6dcef2fbce26bb2ba62e163bc078a567f5",
+    "parts": {
+      "hook:hooks/hooks.json:session_start:0:0": {"path": "hooks/hooks.json", "digest": "sha256:db91cb30b227a9fcac76bea898100964eed95f72b7fcd0a68f8549bdfbc804a7"},
+      "hook:hooks/hooks.json:session_start:0:1": {"path": "hooks/hooks.json", "digest": "sha256:cb8f68d11ed8b535dbe54ce8263ec6b804adc6d597e7b29d36d72a221b9c9121"},
+      "mcp:one": {"path": ".mcp.json", "digest": "sha256:2134a796317c9a21ca5583a05981c1e72a14d0a828ece17c8445a2113ee6059b"},
+      "mcp:two": {"path": ".mcp.json", "digest": "sha256:17878e42ff81a0ccb4cf96494b59bd1334355516736e7bbdf66290c8e26a62c8"}
+    }
+  }
+}
+```
+
+### Inert fields with duplicate keys
+
+```executable-parts-vector
+{
+  "name": "inert fields with duplicate keys",
+  "base": "base",
+  "entries": [
+    {
+      "path": ".claude-plugin/plugin.json",
+      "kind": "f",
+      "text": "{\"interface\":{\"x\":1.5,\"x\":2}}"
+    }
+  ],
+  "expect_error": "duplicate JSON key"
+}
+```
+
+### Float in hook handler
+
+```executable-parts-vector
+{
+  "name": "float in hook handler",
+  "entries": [
+    {
+      "path": "hooks/hooks.json",
+      "kind": "f",
+      "text": "{\"hooks\":{\"HOOKStart\":[{\"hooks\":[{\"x\":1.5}]}]}}"
+    }
+  ],
+  "expect_error": "signed 64-bit JSON integer"
+}
+```
+
+### Float in loader remainder
+
+```executable-parts-vector
+{
+  "name": "float in loader remainder",
+  "entries": [
+    {
+      "path": "hooks/hooks.json",
+      "kind": "f",
+      "text": "{\"hooks\":{},\"x\":1.5}"
+    }
+  ],
+  "expect_error": "signed 64-bit JSON integer"
+}
+```
+
+### Acronym and maximum signed integer
+
+```executable-parts-vector
+{
+  "name": "acronym and maximum signed integer",
+  "entries": [
+    {"path": "hooks/hooks.json", "kind": "f", "text": "{\"hooks\":{\"HOOKStart\":[{\"hooks\":[{\"x\":9223372036854775807,\"y\":-9223372036854775808}]}]}}"}
+  ],
+  "expected": {
+    "shared": [],
+    "code": "sha256:b18aef64fec6afd4ae19e37665b12d36f66169d813701e03bc3712cf1a4c3964",
+    "parts": {
+      "hook:hooks/hooks.json:hook_start:0:0": {"path": "hooks/hooks.json", "digest": "sha256:003b647a1b9ae8d13d61f4c9c46a69fc613d7e621962b5739265c5e3c75219b7"}
+    }
+  }
+}
+```
+
+### Integer beyond maximum
+
+```executable-parts-vector
+{
+  "name": "integer beyond maximum",
+  "entries": [
+    {
+      "path": "hooks/hooks.json",
+      "kind": "f",
+      "text": "{\"hooks\":{\"HOOKStart\":[{\"hooks\":[{\"x\":9223372036854775808}]}]}}"
+    }
+  ],
+  "expect_error": "signed 64-bit JSON integer"
+}
+```
+
+### Negative zero in hook handler
+
+```executable-parts-vector
+{
+  "name": "negative zero in hook handler",
+  "entries": [
+    {
+      "path": "hooks/hooks.json",
+      "kind": "f",
+      "text": "{\"hooks\":{\"HOOKStart\":[{\"hooks\":[{\"x\":-0}]}]}}"
+    }
+  ],
+  "expect_error": "signed 64-bit JSON integer"
+}
+```
+
+### Exponent in hook handler
+
+```executable-parts-vector
+{
+  "name": "exponent in hook handler",
+  "entries": [
+    {
+      "path": "hooks/hooks.json",
+      "kind": "f",
+      "text": "{\"hooks\":{\"HOOKStart\":[{\"hooks\":[{\"x\":1e0}]}]}}"
+    }
+  ],
+  "expect_error": "signed 64-bit JSON integer"
+}
+```
+
+### Executable hook loader
+
+```executable-parts-vector
+{
+  "name": "executable hook loader",
+  "entries": [
+    {"path": "hooks/hooks.json", "kind": "x", "text": "{\"hooks\":{\"HOOKStart\":[{\"hooks\":[{}]}]}}"}
+  ],
+  "expected": {
+    "shared": ["hooks/hooks.json"],
+    "code": "sha256:6986bdf75e5adfb6bef2c0b0baeb43aa84e22e68ae4f4b7d3f5e3de5830efa70",
+    "parts": {
+      "hook:hooks/hooks.json:hook_start:0:0": {"path": "hooks/hooks.json", "digest": "sha256:7f2f8994efa17839151da701b25b48e85e78621d15c01656cacd57e843aabcf1"}
+    }
+  }
+}
+```
+
+### Symlink hook loader
+
+```executable-parts-vector
+{
+  "name": "symlink hook loader",
+  "entries": [
+    {
+      "path": "hooks/hooks.json",
+      "kind": "l",
+      "text": "../other.json"
+    },
+    {
+      "path": "other.json",
+      "kind": "f",
+      "text": "{\"hooks\":{\"HOOKStart\":[{\"hooks\":[{}]}]}}"
+    }
+  ],
+  "expect_error": "symlink"
+}
+```
+
+### Notice named by hook
+
+```executable-parts-vector
+{
+  "name": "notice named by hook",
+  "base": "base",
+  "entries": [
+    {"path": "hooks/hooks.json", "kind": "f", "text": "{\"hooks\":{\"SessionStart\":[{\"matcher\":\"all\",\"hooks\":[{\"command\":\"sh ./NoTiCe\"},{\"command\":\"two\"}]}]}}"},
+    {"path": "NOTICE", "kind": "f", "text": "first"}
+  ],
+  "expected": {
+    "shared": ["NOTICE", "src/helpers.py"],
+    "code": "sha256:5b6b2256e70d98132ee60751b2e39c953a3ff5fa94ea19478164576818b2beb4",
+    "parts": {
+      "hook:hooks/hooks.json:session_start:0:0": {"path": "hooks/hooks.json", "digest": "sha256:70d8787de9b26469f4c7c68195934830abfe879d5466c7cf4f5dc856de24c858"},
+      "hook:hooks/hooks.json:session_start:0:1": {"path": "hooks/hooks.json", "digest": "sha256:53a32816fc5e0246b613644a5b65e84224a13c1f0911de547ea56ee3697b51e2"},
+      "mcp:one": {"path": ".mcp.json", "digest": "sha256:67e644d99a357370edbd7a601fcd0a679f03742734749554d25c18e2ca394edb"},
+      "mcp:two": {"path": ".mcp.json", "digest": "sha256:22e741ff23d0b7081cac359a365b572a7607323d94247546ab8c1c9629e19992"}
+    }
+  }
+}
+```
+
+### Edit notice named by hook
+
+```executable-parts-vector
+{
+  "name": "edit notice named by hook",
+  "base": "notice named by hook",
+  "entries": [
+    {"path": "NOTICE", "kind": "f", "text": "second"}
+  ],
+  "expected": {
+    "shared": ["NOTICE", "src/helpers.py"],
+    "code": "sha256:6450bcefbcebf0dce3216639ac46d1c40feb1fb602002d391e39a55d369c2ca8",
+    "parts": {
+      "hook:hooks/hooks.json:session_start:0:0": {"path": "hooks/hooks.json", "digest": "sha256:ff7052c2e75afeca334746e9d21b0d89aeb645f226412b5132bad7ef8736d227"},
+      "hook:hooks/hooks.json:session_start:0:1": {"path": "hooks/hooks.json", "digest": "sha256:14fde7ab66ba0e1b2ff8e3f2fe75262eb281919226f6682056e69ec228f49b39"},
+      "mcp:one": {"path": ".mcp.json", "digest": "sha256:4158c4c6b89c7c80974dc8559a9e86d6c4c491325d5d3520f629a631473ee6b1"},
+      "mcp:two": {"path": ".mcp.json", "digest": "sha256:8746efe9f52adf42c1398a69a97eaa11e2e4ab177c5a2e9c5b19616328a780e5"}
+    }
+  }
+}
+```
+
+### Unnamed notice
+
+```executable-parts-vector
+{
+  "name": "unnamed notice",
+  "base": "base",
+  "entries": [
+    {"path": "NOTICE", "kind": "f", "text": "first"}
+  ],
+  "expected": {
+    "shared": ["src/helpers.py"],
+    "code": "sha256:2e06308914b93f278cf4793b43196e6dcef2fbce26bb2ba62e163bc078a567f5",
+    "parts": {
+      "hook:hooks/hooks.json:session_start:0:0": {"path": "hooks/hooks.json", "digest": "sha256:db91cb30b227a9fcac76bea898100964eed95f72b7fcd0a68f8549bdfbc804a7"},
+      "hook:hooks/hooks.json:session_start:0:1": {"path": "hooks/hooks.json", "digest": "sha256:cb8f68d11ed8b535dbe54ce8263ec6b804adc6d597e7b29d36d72a221b9c9121"},
+      "mcp:one": {"path": ".mcp.json", "digest": "sha256:2134a796317c9a21ca5583a05981c1e72a14d0a828ece17c8445a2113ee6059b"},
+      "mcp:two": {"path": ".mcp.json", "digest": "sha256:17878e42ff81a0ccb4cf96494b59bd1334355516736e7bbdf66290c8e26a62c8"}
+    }
+  }
+}
+```
+
+### Edit unnamed notice
+
+```executable-parts-vector
+{
+  "name": "edit unnamed notice",
+  "base": "unnamed notice",
+  "entries": [
+    {"path": "NOTICE", "kind": "f", "text": "second"}
+  ],
+  "expected": {
+    "shared": ["src/helpers.py"],
+    "code": "sha256:2e06308914b93f278cf4793b43196e6dcef2fbce26bb2ba62e163bc078a567f5",
+    "parts": {
+      "hook:hooks/hooks.json:session_start:0:0": {"path": "hooks/hooks.json", "digest": "sha256:db91cb30b227a9fcac76bea898100964eed95f72b7fcd0a68f8549bdfbc804a7"},
+      "hook:hooks/hooks.json:session_start:0:1": {"path": "hooks/hooks.json", "digest": "sha256:cb8f68d11ed8b535dbe54ce8263ec6b804adc6d597e7b29d36d72a221b9c9121"},
+      "mcp:one": {"path": ".mcp.json", "digest": "sha256:2134a796317c9a21ca5583a05981c1e72a14d0a828ece17c8445a2113ee6059b"},
+      "mcp:two": {"path": ".mcp.json", "digest": "sha256:17878e42ff81a0ccb4cf96494b59bd1334355516736e7bbdf66290c8e26a62c8"}
+    }
+  }
+}
+```
+
+### Notice in inert description
+
+```executable-parts-vector
+{
+  "name": "notice in inert description",
+  "base": "unnamed notice",
+  "entries": [
+    {"path": ".claude-plugin/plugin.json", "kind": "f", "text": "{\"name\":\"demo\",\"description\":\"Please read NOTICE\"}"}
+  ],
+  "expected": {
+    "shared": ["src/helpers.py"],
+    "code": "sha256:2e06308914b93f278cf4793b43196e6dcef2fbce26bb2ba62e163bc078a567f5",
+    "parts": {
+      "hook:hooks/hooks.json:session_start:0:0": {"path": "hooks/hooks.json", "digest": "sha256:db91cb30b227a9fcac76bea898100964eed95f72b7fcd0a68f8549bdfbc804a7"},
+      "hook:hooks/hooks.json:session_start:0:1": {"path": "hooks/hooks.json", "digest": "sha256:cb8f68d11ed8b535dbe54ce8263ec6b804adc6d597e7b29d36d72a221b9c9121"},
+      "mcp:one": {"path": ".mcp.json", "digest": "sha256:2134a796317c9a21ca5583a05981c1e72a14d0a828ece17c8445a2113ee6059b"},
+      "mcp:two": {"path": ".mcp.json", "digest": "sha256:17878e42ff81a0ccb4cf96494b59bd1334355516736e7bbdf66290c8e26a62c8"}
+    }
+  }
+}
+```
+
+### Edit notice in inert description
+
+```executable-parts-vector
+{
+  "name": "edit notice in inert description",
+  "base": "notice in inert description",
+  "entries": [
+    {"path": "NOTICE", "kind": "f", "text": "second"}
+  ],
+  "expected": {
+    "shared": ["src/helpers.py"],
+    "code": "sha256:2e06308914b93f278cf4793b43196e6dcef2fbce26bb2ba62e163bc078a567f5",
+    "parts": {
+      "hook:hooks/hooks.json:session_start:0:0": {"path": "hooks/hooks.json", "digest": "sha256:db91cb30b227a9fcac76bea898100964eed95f72b7fcd0a68f8549bdfbc804a7"},
+      "hook:hooks/hooks.json:session_start:0:1": {"path": "hooks/hooks.json", "digest": "sha256:cb8f68d11ed8b535dbe54ce8263ec6b804adc6d597e7b29d36d72a221b9c9121"},
+      "mcp:one": {"path": ".mcp.json", "digest": "sha256:2134a796317c9a21ca5583a05981c1e72a14d0a828ece17c8445a2113ee6059b"},
+      "mcp:two": {"path": ".mcp.json", "digest": "sha256:17878e42ff81a0ccb4cf96494b59bd1334355516736e7bbdf66290c8e26a62c8"}
+    }
+  }
+}
+```
+
+### Name in loader remainder
+
+```executable-parts-vector
+{
+  "name": "name in loader remainder",
+  "base": "base",
+  "entries": [
+    {"path": ".claude-plugin/plugin.json", "kind": "f", "text": "{\"extras\":{\"env\":[\"DocS/NOTE.RST\"]}}"},
+    {"path": "docs/note.rst", "kind": "f", "text": "first"}
+  ],
+  "expected": {
+    "shared": ["docs/note.rst", "src/helpers.py"],
+    "code": "sha256:18ba0edbcf96042f26fd511aadea2b898a7a8efacf55c8c0cd6b425b484b1f64",
+    "parts": {
+      "hook:hooks/hooks.json:session_start:0:0": {"path": "hooks/hooks.json", "digest": "sha256:5bce62c561b2d918d8cbfabb0124d5eefe1dc5cdd401afe92ea105c3dec3559c"},
+      "hook:hooks/hooks.json:session_start:0:1": {"path": "hooks/hooks.json", "digest": "sha256:148952e5bad5a27235980d17b5461da511e0234a36fbec0bb9f5acc9f8de8b7e"},
+      "mcp:one": {"path": ".mcp.json", "digest": "sha256:cc4153ebf51fb5ab3413403ea201b97b3bfd57ced50b133f388f13b4a37e1dc0"},
+      "mcp:two": {"path": ".mcp.json", "digest": "sha256:f2cbd99a3ebb94ae24bed07fc99df44debcadc06b3e606462e4c5d20b75f04d3"}
+    }
+  }
+}
+```
+
+### Edit file named in loader remainder
+
+```executable-parts-vector
+{
+  "name": "edit file named in loader remainder",
+  "base": "name in loader remainder",
+  "entries": [
+    {"path": "docs/note.rst", "kind": "f", "text": "second"}
+  ],
+  "expected": {
+    "shared": ["docs/note.rst", "src/helpers.py"],
+    "code": "sha256:38750ef74d82208a7a306dade670d4e5359c11066a2ac963e4fe18d782ac7679",
+    "parts": {
+      "hook:hooks/hooks.json:session_start:0:0": {"path": "hooks/hooks.json", "digest": "sha256:809bcb6e4bf930ceb7b45d4c4870f9b634675922f3164af4ae0c5b932e2ea375"},
+      "hook:hooks/hooks.json:session_start:0:1": {"path": "hooks/hooks.json", "digest": "sha256:d08090a5fcbe83e9b578523c567e833fbd3cf37940a05abd7d2a47c804a744d4"},
+      "mcp:one": {"path": ".mcp.json", "digest": "sha256:c4a3e8577a81de29c7bd27bacfe116f79de3e2495726dcbad1228faaa9c384f8"},
+      "mcp:two": {"path": ".mcp.json", "digest": "sha256:28c6d51262f884a0cdf26601a1b434c9853008e2877fa6e8d7aad5f1503b2da2"}
+    }
+  }
+}
+```
+
+### Frontmatter escaped hook key
+
+```executable-parts-vector
+{
+  "name": "frontmatter escaped hook key",
+  "base": "base",
+  "entries": [
+    {"path": "commands/example.md", "kind": "f", "text": "---\n\"\\x68ooks\": first\n---\nbody"}
+  ],
+  "expected": {
+    "shared": ["commands/example.md", "src/helpers.py"],
+    "code": "sha256:599adaf044e04929178634da73514f89044e20fa8a94b3b7a6206c734cc24b59",
+    "parts": {
+      "hook:hooks/hooks.json:session_start:0:0": {"path": "hooks/hooks.json", "digest": "sha256:897ce417a67eeb747da47034169035c0d06577de07bdd44d43491c08984e5692"},
+      "hook:hooks/hooks.json:session_start:0:1": {"path": "hooks/hooks.json", "digest": "sha256:b85f212bb51fce4b972a39d26e1de7ee727d566de57bc3a5f409a7c8bf141c0b"},
+      "mcp:one": {"path": ".mcp.json", "digest": "sha256:439a272eab4c46903f229e27cdf7159bfd67e4835dba4ac367375ccf71925537"},
+      "mcp:two": {"path": ".mcp.json", "digest": "sha256:457cbf79f87f172d3183fefad4567c7f17e11c9875053e31f26012356ce44fe0"}
+    }
+  }
+}
+```
+
+### Edit escaped frontmatter hook key
+
+```executable-parts-vector
+{
+  "name": "edit escaped frontmatter hook key",
+  "base": "frontmatter escaped hook key",
+  "entries": [
+    {"path": "commands/example.md", "kind": "f", "text": "---\n\"\\x68ooks\": second\n---\nbody"}
+  ],
+  "expected": {
+    "shared": ["commands/example.md", "src/helpers.py"],
+    "code": "sha256:7d5d4dd3e98e3bd751cff2d2638b6377e365b070eb285ba56e683bd1c6694c4b",
+    "parts": {
+      "hook:hooks/hooks.json:session_start:0:0": {"path": "hooks/hooks.json", "digest": "sha256:69dbf0a5e652c95425543d02b0524616107a3804425c0acf5e436d4658dab363"},
+      "hook:hooks/hooks.json:session_start:0:1": {"path": "hooks/hooks.json", "digest": "sha256:09121233e57ecd8abaf4b298b96153ce6837165384f4e222452b9b66e60461bc"},
+      "mcp:one": {"path": ".mcp.json", "digest": "sha256:ed756ee6e1a2624ac3a7554191f135584e04f9180e743d59904cad9c500c366e"},
+      "mcp:two": {"path": ".mcp.json", "digest": "sha256:7a710dc69041e01ee3a4f4dd3569896c2459cffbba766179a61a2a8bd67cd256"}
+    }
+  }
+}
+```
+
+### Quote a frontmatter hook key
+
+```executable-parts-vector
+{
+  "name": "quote a frontmatter hook key",
+  "base": "base",
+  "entries": [
+    {"path": "commands/example.md", "kind": "f", "text": "---\n\"hooks\": first\n---\nbody"}
+  ],
+  "expected": {
+    "shared": ["commands/example.md", "src/helpers.py"],
+    "code": "sha256:2f812cb9afd7430363c3192868854338ac605be8561d985843d3cb425d0794d2",
+    "parts": {
+      "hook:hooks/hooks.json:session_start:0:0": {"path": "hooks/hooks.json", "digest": "sha256:de64a2cd042fe1dca26dfe53561875bf0f85a3ee11f0ae5b3add9e6bc4a9d7c1"},
+      "hook:hooks/hooks.json:session_start:0:1": {"path": "hooks/hooks.json", "digest": "sha256:59a9ee7fb0a11fc1d491b542bfa5b26fdb9dbb35dba199128ce40e0c0d8ab185"},
+      "mcp:one": {"path": ".mcp.json", "digest": "sha256:6bf65cda39bb7ea83b9e1a0f817d2efb0694280261555f12ef0478f1cc92d066"},
+      "mcp:two": {"path": ".mcp.json", "digest": "sha256:02909723054fb8736332187451e23cbe931533feaf3fb6408ff3ccadb982b23e"}
+    }
+  }
+}
+```
+
+### Edit quoted frontmatter hook value
+
+```executable-parts-vector
+{
+  "name": "edit quoted frontmatter hook value",
+  "base": "quote a frontmatter hook key",
+  "entries": [
+    {"path": "commands/example.md", "kind": "f", "text": "---\n\"hooks\": second\n---\nbody"}
+  ],
+  "expected": {
+    "shared": ["commands/example.md", "src/helpers.py"],
+    "code": "sha256:47426278c5efe123c5d25898cdc32634cc3617cfb99ca07106faeb95337f8b14",
+    "parts": {
+      "hook:hooks/hooks.json:session_start:0:0": {"path": "hooks/hooks.json", "digest": "sha256:aafc9fdb9ec3a6e59a25b1c7ae220ff9fb3c47544869b0ec601e97d5cdc7da3d"},
+      "hook:hooks/hooks.json:session_start:0:1": {"path": "hooks/hooks.json", "digest": "sha256:ffef28ca99ac8f1934ea9762f7c07c2ca72c4562fb7434296e09ca1778824b40"},
+      "mcp:one": {"path": ".mcp.json", "digest": "sha256:b8529f8b21cf0da0b366daaf79ec84c5ea03bc76bbb7f027853942df0b2a4b12"},
+      "mcp:two": {"path": ".mcp.json", "digest": "sha256:eb6d9f86ed97988f7ff2db79c901108aba1bf031647b961d460198843ca6a253"}
+    }
+  }
+}
+```
+
+### Move MCP to Codex loader
+
+```executable-parts-vector
+{
+  "name": "move MCP to Codex loader",
+  "base": "base",
+  "entries": [
+    {"path": ".mcp.json", "kind": "f", "text": "{\"mcpServers\":{\"two\":{\"url\":\"https://example.org\"}}}"},
+    {"path": ".codex-mcp.json", "kind": "f", "text": "{\"mcpServers\":{\"one\":{\"command\":\"mcp\"}}}"}
+  ],
+  "expected": {
+    "shared": ["src/helpers.py"],
+    "code": "sha256:2e06308914b93f278cf4793b43196e6dcef2fbce26bb2ba62e163bc078a567f5",
+    "parts": {
+      "hook:hooks/hooks.json:session_start:0:0": {"path": "hooks/hooks.json", "digest": "sha256:db91cb30b227a9fcac76bea898100964eed95f72b7fcd0a68f8549bdfbc804a7"},
+      "hook:hooks/hooks.json:session_start:0:1": {"path": "hooks/hooks.json", "digest": "sha256:cb8f68d11ed8b535dbe54ce8263ec6b804adc6d597e7b29d36d72a221b9c9121"},
+      "mcp:two": {"path": ".mcp.json", "digest": "sha256:17878e42ff81a0ccb4cf96494b59bd1334355516736e7bbdf66290c8e26a62c8"},
+      "mcp:one": {"path": ".codex-mcp.json", "digest": "sha256:c802072ad728e6096371cde7c7f4304c5772e57d6f456390cdf2d1eca268a34c"}
+    }
+  }
+}
+```
+
+### Loader name with alternate Unicode spelling
+
+```executable-parts-vector
+{
+  "name": "loader name with alternate Unicode spelling",
+  "base": "base",
+  "entries": [
+    {"path": ".claude-plugin/plugin.json", "kind": "f", "text": "{\"hooks\":\"./cafe\\u0301.json\"}"},
+    {"path": "café.json", "kind": "f", "text": "{\"hooks\":{\"Start\":[{\"hooks\":[{}]}]}}"}
+  ],
+  "expected": {
+    "shared": ["src/helpers.py"],
+    "code": "sha256:2e06308914b93f278cf4793b43196e6dcef2fbce26bb2ba62e163bc078a567f5",
+    "parts": {
+      "hook:hooks/hooks.json:session_start:0:0": {"path": "hooks/hooks.json", "digest": "sha256:db91cb30b227a9fcac76bea898100964eed95f72b7fcd0a68f8549bdfbc804a7"},
+      "hook:hooks/hooks.json:session_start:0:1": {"path": "hooks/hooks.json", "digest": "sha256:cb8f68d11ed8b535dbe54ce8263ec6b804adc6d597e7b29d36d72a221b9c9121"},
+      "hook:café.json:start:0:0": {"path": "café.json", "digest": "sha256:60d5e1a1421125f3c37c3781d4d8dfbba99370e698a261c9dee0473cfa57d580"},
+      "mcp:one": {"path": ".mcp.json", "digest": "sha256:2134a796317c9a21ca5583a05981c1e72a14d0a828ece17c8445a2113ee6059b"},
+      "mcp:two": {"path": ".mcp.json", "digest": "sha256:17878e42ff81a0ccb4cf96494b59bd1334355516736e7bbdf66290c8e26a62c8"}
+    }
+  }
+}
+```
+
+### Long s in hook loader filename
+
+```executable-parts-vector
+{
+  "name": "long s in hook loader filename",
+  "entries": [
+    {"path": "hooks/hookſ.json", "kind": "f", "text": "{\"hooks\":{\"Stop\":[{\"hooks\":[{\"command\":\"echo example\"}]}]}}"}
+  ],
+  "expected": {
+    "shared": [],
+    "code": "sha256:b18aef64fec6afd4ae19e37665b12d36f66169d813701e03bc3712cf1a4c3964",
+    "parts": {
+      "hook:hooks/hookſ.json:stop:0:0": {"path": "hooks/hookſ.json", "digest": "sha256:95f8c6c88064d51e02bbfa82e6c5f38b96f582ef42661c476e8c9cbfed544ef6"}
+    }
+  }
+}
+```
+
+### Long s in hook loader directory
+
+```executable-parts-vector
+{
+  "name": "long s in hook loader directory",
+  "entries": [
+    {"path": "hookſ/hooks.json", "kind": "f", "text": "{\"hooks\":{\"Stop\":[{\"hooks\":[{\"command\":\"echo example\"}]}]}}"}
+  ],
+  "expected": {
+    "shared": [],
+    "code": "sha256:b18aef64fec6afd4ae19e37665b12d36f66169d813701e03bc3712cf1a4c3964",
+    "parts": {
+      "hook:hookſ/hooks.json:stop:0:0": {"path": "hookſ/hooks.json", "digest": "sha256:4123b5cd4faf672abef55d34d49e8c59ee4c5eeb5f023d73e5e33798aa96c1d2"}
+    }
+  }
+}
+```
+
+### Long s in MCP loader filename
+
+```executable-parts-vector
+{
+  "name": "long s in MCP loader filename",
+  "entries": [
+    {"path": ".mcp.jſon", "kind": "f", "text": "{\"example\":{\"command\":\"echo example\"}}"}
+  ],
+  "expected": {
+    "shared": [],
+    "code": "sha256:b18aef64fec6afd4ae19e37665b12d36f66169d813701e03bc3712cf1a4c3964",
+    "parts": {
+      "mcp:example": {"path": ".mcp.jſon", "digest": "sha256:eb44b3f9152575128a38f826e72ca7e1080b978bac201406c177efa8a76be0fe"}
+    }
+  }
+}
+```
+
+### Long s in plugin manifest filename
+
+```executable-parts-vector
+{
+  "name": "long s in plugin manifest filename",
+  "entries": [
+    {"path": ".claude-plugin/plugin.jſon", "kind": "f", "text": "{\"mcpServers\":{\"example\":{\"command\":\"echo example\"}}}"}
+  ],
+  "expected": {
+    "shared": [],
+    "code": "sha256:b18aef64fec6afd4ae19e37665b12d36f66169d813701e03bc3712cf1a4c3964",
+    "parts": {
+      "mcp:example": {"path": ".claude-plugin/plugin.jſon", "digest": "sha256:8039332c7f1cb60bc3d8b2ca563782fb3c197341f59ed168247b2ff171a2827b"}
+    }
+  }
+}
+```
+
+### Long s loader collision
+
+```executable-parts-vector
+{
+  "name": "long s loader collision",
+  "entries": [
+    {
+      "path": "hooks/hooks.json",
+      "kind": "f",
+      "text": "{\"hooks\":{\"Stop\":[{\"hooks\":[{\"command\":\"echo example\"}]}]}}"
+    },
+    {
+      "path": "hooks/hook\u017f.json",
+      "kind": "f",
+      "text": "{\"hooks\":{\"Stop\":[{\"hooks\":[{\"command\":\"echo example\"}]}]}}"
+    }
+  ],
+  "expect_error": "multiple loader paths"
+}
+```
+
+### Simple case fold in a named loader
+
+```executable-parts-vector
+{
+  "name": "simple case fold in a named loader",
+  "entries": [
+    {"path": ".claude-plugin/plugin.json", "kind": "f", "text": "{\"hooks\":\"settings/β.json\"}"},
+    {"path": "settings/ϐ.json", "kind": "f", "text": "{\"hooks\":{\"Stop\":[{\"hooks\":[{\"command\":\"echo example\"}]}]}}"}
+  ],
+  "expected": {
+    "shared": [],
+    "code": "sha256:b18aef64fec6afd4ae19e37665b12d36f66169d813701e03bc3712cf1a4c3964",
+    "parts": {
+      "hook:settings/ϐ.json:stop:0:0": {"path": "settings/ϐ.json", "digest": "sha256:76cb2f83a7c7fbc5fe44a2d6d3f0f017da7ba5f5eec26ca67ac954f8491b6b86"}
+    }
+  }
+}
+```
+
+### Inline hook wrapper sibling
+
+```executable-parts-vector
+{
+  "name": "inline hook wrapper sibling",
+  "base": "base",
+  "entries": [
+    {
+      "path": ".claude-plugin/plugin.json",
+      "kind": "f",
+      "text": "{\"hooks\":{\"hooks\":{},\"SessionStart\":[{\"matcher\":\"first\"}]}}"
+    }
+  ],
+  "expect_error": "inline hooks wrapper may only contain `hooks`"
+}
+```
+
+### Edit inline hook wrapper sibling
+
+```executable-parts-vector
+{
+  "name": "edit inline hook wrapper sibling",
+  "base": "inline hook wrapper sibling",
+  "entries": [
+    {
+      "path": ".claude-plugin/plugin.json",
+      "kind": "f",
+      "text": "{\"hooks\":{\"hooks\":{},\"SessionStart\":[{\"matcher\":\"second\"}]}}"
+    }
+  ],
+  "expect_error": "inline hooks wrapper may only contain `hooks`"
+}
+```
+
+### Float in inline hook wrapper sibling
+
+```executable-parts-vector
+{
+  "name": "float in inline hook wrapper sibling",
+  "base": "base",
+  "entries": [
+    {
+      "path": ".claude-plugin/plugin.json",
+      "kind": "f",
+      "text": "{\"hooks\":{\"hooks\":{},\"sibling\":1.5}}"
+    }
+  ],
+  "expect_error": "inline hooks wrapper may only contain `hooks`"
+}
+```
+
+### Array hook manifest
+
+```executable-parts-vector
+{
+  "name": "array hook manifest",
+  "entries": [
+    {
+      "path": ".claude-plugin/plugin.json",
+      "kind": "f",
+      "text": "{\"hooks\":[]}"
+    }
+  ],
+  "expect_error": "must be an object or a relative file path"
+}
+```
+
+### Array MCP manifest
+
+```executable-parts-vector
+{
+  "name": "array MCP manifest",
+  "entries": [
+    {
+      "path": ".claude-plugin/plugin.json",
+      "kind": "f",
+      "text": "{\"mcpServers\":[]}"
+    }
+  ],
+  "expect_error": "must be an object or a relative file path"
+}
+```
+
+### Frontmatter closes with attached text
+
+```executable-parts-vector
+{
+  "name": "frontmatter closes with attached text",
+  "base": "base",
+  "entries": [
+    {"path": "commands/example.md", "kind": "f", "text": "---\nhooks: {}\n---body\nbody"}
+  ],
+  "expected": {
+    "shared": ["commands/example.md", "src/helpers.py"],
+    "code": "sha256:07be35eaa8c704af934199f016f009c7e0e7e5605ee5ec3b7e6e7e509ed83c07",
+    "parts": {
+      "hook:hooks/hooks.json:session_start:0:0": {"path": "hooks/hooks.json", "digest": "sha256:68f5a148a1566e21cce7da891445b0bf2488d083d950cbee62e32ce13b44a34a"},
+      "hook:hooks/hooks.json:session_start:0:1": {"path": "hooks/hooks.json", "digest": "sha256:86a23c2acfab2fe54be5849b4d73ca79a7016a8bcac501e3d79c1737d3fcc597"},
+      "mcp:one": {"path": ".mcp.json", "digest": "sha256:a41b7f1ec81c2d71a1b2ae13cdfbe73bb9af488a8e5687170a5384576ee0e274"},
+      "mcp:two": {"path": ".mcp.json", "digest": "sha256:cb0892eac5d50ea33f30a0e3ce30264451f8b165f9176cdc2d47d4fe86e52a78"}
+    }
+  }
+}
+```
+
+### Frontmatter closes with trailing text
+
+```executable-parts-vector
+{
+  "name": "frontmatter closes with trailing text",
+  "base": "base",
+  "entries": [
+    {"path": "commands/example.md", "kind": "f", "text": "---\nhooks: {}\n--- x\nbody"}
+  ],
+  "expected": {
+    "shared": ["commands/example.md", "src/helpers.py"],
+    "code": "sha256:07be35eaa8c704af934199f016f009c7e0e7e5605ee5ec3b7e6e7e509ed83c07",
+    "parts": {
+      "hook:hooks/hooks.json:session_start:0:0": {"path": "hooks/hooks.json", "digest": "sha256:68f5a148a1566e21cce7da891445b0bf2488d083d950cbee62e32ce13b44a34a"},
+      "hook:hooks/hooks.json:session_start:0:1": {"path": "hooks/hooks.json", "digest": "sha256:86a23c2acfab2fe54be5849b4d73ca79a7016a8bcac501e3d79c1737d3fcc597"},
+      "mcp:one": {"path": ".mcp.json", "digest": "sha256:a41b7f1ec81c2d71a1b2ae13cdfbe73bb9af488a8e5687170a5384576ee0e274"},
+      "mcp:two": {"path": ".mcp.json", "digest": "sha256:cb0892eac5d50ea33f30a0e3ce30264451f8b165f9176cdc2d47d4fe86e52a78"}
+    }
+  }
+}
+```
+
+### Frontmatter closes with nonbreaking space
+
+```executable-parts-vector
+{
+  "name": "frontmatter closes with nonbreaking space",
+  "base": "base",
+  "entries": [
+    {"path": "commands/example.md", "kind": "f", "text": "---\nhooks: {}\n--- \nbody"}
+  ],
+  "expected": {
+    "shared": ["commands/example.md", "src/helpers.py"],
+    "code": "sha256:07be35eaa8c704af934199f016f009c7e0e7e5605ee5ec3b7e6e7e509ed83c07",
+    "parts": {
+      "hook:hooks/hooks.json:session_start:0:0": {"path": "hooks/hooks.json", "digest": "sha256:68f5a148a1566e21cce7da891445b0bf2488d083d950cbee62e32ce13b44a34a"},
+      "hook:hooks/hooks.json:session_start:0:1": {"path": "hooks/hooks.json", "digest": "sha256:86a23c2acfab2fe54be5849b4d73ca79a7016a8bcac501e3d79c1737d3fcc597"},
+      "mcp:one": {"path": ".mcp.json", "digest": "sha256:a41b7f1ec81c2d71a1b2ae13cdfbe73bb9af488a8e5687170a5384576ee0e274"},
+      "mcp:two": {"path": ".mcp.json", "digest": "sha256:cb0892eac5d50ea33f30a0e3ce30264451f8b165f9176cdc2d47d4fe86e52a78"}
+    }
+  }
+}
+```
+
+### Frontmatter opens with vertical tab
+
+```executable-parts-vector
+{
+  "name": "frontmatter opens with vertical tab",
+  "base": "base",
+  "entries": [
+    {"path": "commands/example.md", "kind": "f", "text": "---\u000b\nhooks: {}\n---\nbody"}
+  ],
+  "expected": {
+    "shared": ["commands/example.md", "src/helpers.py"],
+    "code": "sha256:79b7874e59b6fd30ca8dd8f5aca6a1c8783b01eb7efd6dcad4139e01c187e6c6",
+    "parts": {
+      "hook:hooks/hooks.json:session_start:0:0": {"path": "hooks/hooks.json", "digest": "sha256:ee2e1980adf530205b7310626775646f4bc42ec860f0b6fe4e5e5472d4e4dc74"},
+      "hook:hooks/hooks.json:session_start:0:1": {"path": "hooks/hooks.json", "digest": "sha256:17f4e072c5ecf3ee51bee511a37f9d89030bc2e400d9a4dd0fc2e508ddcc46e8"},
+      "mcp:one": {"path": ".mcp.json", "digest": "sha256:eece26a92e986e133ebab3caaf1d76b8055b779b3f11eb429dcfd3115b1a48a4"},
+      "mcp:two": {"path": ".mcp.json", "digest": "sha256:d36c3b3434362b9d39a46918b34632ca7aa5dbaecec284dcfbe6e714240fc4fc"}
+    }
+  }
+}
+```
+
+### Frontmatter opens with nonbreaking space
+
+```executable-parts-vector
+{
+  "name": "frontmatter opens with nonbreaking space",
+  "base": "base",
+  "entries": [
+    {"path": "commands/example.md", "kind": "f", "text": "--- \nhooks: {}\n---\nbody"}
+  ],
+  "expected": {
+    "shared": ["commands/example.md", "src/helpers.py"],
+    "code": "sha256:07be35eaa8c704af934199f016f009c7e0e7e5605ee5ec3b7e6e7e509ed83c07",
+    "parts": {
+      "hook:hooks/hooks.json:session_start:0:0": {"path": "hooks/hooks.json", "digest": "sha256:68f5a148a1566e21cce7da891445b0bf2488d083d950cbee62e32ce13b44a34a"},
+      "hook:hooks/hooks.json:session_start:0:1": {"path": "hooks/hooks.json", "digest": "sha256:86a23c2acfab2fe54be5849b4d73ca79a7016a8bcac501e3d79c1737d3fcc597"},
+      "mcp:one": {"path": ".mcp.json", "digest": "sha256:a41b7f1ec81c2d71a1b2ae13cdfbe73bb9af488a8e5687170a5384576ee0e274"},
+      "mcp:two": {"path": ".mcp.json", "digest": "sha256:cb0892eac5d50ea33f30a0e3ce30264451f8b165f9176cdc2d47d4fe86e52a78"}
+    }
+  }
+}
+```
+
+### CR-only frontmatter
+
+```executable-parts-vector
+{
+  "name": "CR-only frontmatter",
+  "base": "base",
+  "entries": [
+    {"path": "commands/example.md", "kind": "f", "text": "---\rhooks: {}\r---\rbody"}
+  ],
+  "expected": {
+    "shared": ["commands/example.md", "src/helpers.py"],
+    "code": "sha256:2f5744a9a967c696e24db5f36ba196fe655ea802a90f1c5fbfaaad0781b16a05",
+    "parts": {
+      "hook:hooks/hooks.json:session_start:0:0": {"path": "hooks/hooks.json", "digest": "sha256:1766df73461fe457f72110ab5e56ac0ea9cdf1f8a56a56fff8cb7c4e62ffce12"},
+      "hook:hooks/hooks.json:session_start:0:1": {"path": "hooks/hooks.json", "digest": "sha256:b289a82eb21afd9190891fbcf337a6d956022f36d92875f7e334789981ac6a13"},
+      "mcp:one": {"path": ".mcp.json", "digest": "sha256:00e17f07bc42124731987139e7f126f12169e73cba51bbe53b571c2752f1dc12"},
+      "mcp:two": {"path": ".mcp.json", "digest": "sha256:0335585fac0acfbc8ac8fdade8c1962efd4101288cb0d4b820d31fbeec3aae1e"}
+    }
+  }
+}
+```
+
+### Form feed frontmatter
+
+```executable-parts-vector
+{
+  "name": "form feed frontmatter",
+  "base": "base",
+  "entries": [
+    {"path": "commands/example.md", "kind": "f", "text": "---\fhooks: {}\f---\fbody"}
+  ],
+  "expected": {
+    "shared": ["commands/example.md", "src/helpers.py"],
+    "code": "sha256:e7e6b75b3fadaa664f2fd7040cd97ebb6f992f817a5a16895202de632a6c76da",
+    "parts": {
+      "hook:hooks/hooks.json:session_start:0:0": {"path": "hooks/hooks.json", "digest": "sha256:628184905cdceaad1513e7edc3412864d4bc8c4a728fc83bce6ac7c36cc69999"},
+      "hook:hooks/hooks.json:session_start:0:1": {"path": "hooks/hooks.json", "digest": "sha256:8400c5a6c618ca02a6208ff0080a22803ac5ad52caac1a438dbcbf67526cd996"},
+      "mcp:one": {"path": ".mcp.json", "digest": "sha256:ca4567d578637ea4c3812d03fd5642539fe8fb3f852f7bcbdaf858cce4f804f8"},
+      "mcp:two": {"path": ".mcp.json", "digest": "sha256:09e1382151761d501f9e71221acb25a00016e5883c1a152510dde4b2a0650076"}
+    }
+  }
+}
+```
+
+### Next line frontmatter
+
+```executable-parts-vector
+{
+  "name": "next line frontmatter",
+  "base": "base",
+  "entries": [
+    {"path": "commands/example.md", "kind": "f", "text": "---hooks: {}---body"}
+  ],
+  "expected": {
+    "shared": ["commands/example.md", "src/helpers.py"],
+    "code": "sha256:389782dee9f12664f02986051711a94650e791a21533dcfb9e64ea6535e7830f",
+    "parts": {
+      "hook:hooks/hooks.json:session_start:0:0": {"path": "hooks/hooks.json", "digest": "sha256:6647eb4647a0187ef5c1e82a772d4a20ad15ce457e290d2bcb086beab03b6fbd"},
+      "hook:hooks/hooks.json:session_start:0:1": {"path": "hooks/hooks.json", "digest": "sha256:c90b112de1c5201d019f3e5ceb470c3499c99f4616444c98ccd09e3e9423ed59"},
+      "mcp:one": {"path": ".mcp.json", "digest": "sha256:285a4c0701f69b111015e97da132c8cd213feceb5cde88c3dcb332d7da9b6d4a"},
+      "mcp:two": {"path": ".mcp.json", "digest": "sha256:5f8b427199d5f671d1f5b331632a87bba64a74d3c9dffea26ee3f023b7d52d71"}
+    }
+  }
+}
+```
+
+### Line separator frontmatter
+
+```executable-parts-vector
+{
+  "name": "line separator frontmatter",
+  "base": "base",
+  "entries": [
+    {"path": "commands/example.md", "kind": "f", "text": "--- hooks: {} --- body"}
+  ],
+  "expected": {
+    "shared": ["commands/example.md", "src/helpers.py"],
+    "code": "sha256:95186ba1842f88c9102ede6edd1f4d83fac6c7687cacb4b5de86f8d9bab34a3b",
+    "parts": {
+      "hook:hooks/hooks.json:session_start:0:0": {"path": "hooks/hooks.json", "digest": "sha256:eacdacd8a929306160e2930e52b6f0bb5946eca07f51e09f8be16fe1fdf8f7db"},
+      "hook:hooks/hooks.json:session_start:0:1": {"path": "hooks/hooks.json", "digest": "sha256:796bef8a8583f511b159c10833e68b0199d0f6084e59fb1fb7fa9fa77f12b804"},
+      "mcp:one": {"path": ".mcp.json", "digest": "sha256:742a23ce7c8e6d03014db35053f4903d15d667a1bf0f2dcec536ec5f16a8b25e"},
+      "mcp:two": {"path": ".mcp.json", "digest": "sha256:a8ca656eb08da8b1034ef942a1f59a1d33ef5f5a028604dc77503488de192d9e"}
+    }
+  }
+}
+```
+
+### Paragraph separator frontmatter
+
+```executable-parts-vector
+{
+  "name": "paragraph separator frontmatter",
+  "base": "base",
+  "entries": [
+    {"path": "commands/example.md", "kind": "f", "text": "--- hooks: {} --- body"}
+  ],
+  "expected": {
+    "shared": ["commands/example.md", "src/helpers.py"],
+    "code": "sha256:7ab0f1e9310744f043c898f96582515f9adc7ae1973fb02ef0d428ee75e65243",
+    "parts": {
+      "hook:hooks/hooks.json:session_start:0:0": {"path": "hooks/hooks.json", "digest": "sha256:67af51c661001fa5d606e719bd89d509acd972060294554779f4eb963f6f55c8"},
+      "hook:hooks/hooks.json:session_start:0:1": {"path": "hooks/hooks.json", "digest": "sha256:bc9c7a8dc7c24254fd384451851bdafd0b183137e20ab76dd3c6acc155d96638"},
+      "mcp:one": {"path": ".mcp.json", "digest": "sha256:09daa19f7f48674605b7bcf67128aeec0c65293d598fdd0e85e1f75d20edab72"},
+      "mcp:two": {"path": ".mcp.json", "digest": "sha256:b5c06713b4aeb0fa3ec12eb9f7c81609759bf254b34d44708eed3cfcd7c116cf"}
+    }
+  }
+}
+```
+
+### Frontmatter without a closing delimiter
+
+```executable-parts-vector
+{
+  "name": "frontmatter without a closing delimiter",
+  "base": "base",
+  "entries": [
+    {"path": "commands/example.md", "kind": "f", "text": "---\nhooks: {}\nbody"}
+  ],
+  "expected": {
+    "shared": ["commands/example.md", "src/helpers.py"],
+    "code": "sha256:746c15158fb76e101d80be843a2a50792d687cf8346b553dbe9ded87630f49ba",
+    "parts": {
+      "hook:hooks/hooks.json:session_start:0:0": {"path": "hooks/hooks.json", "digest": "sha256:f99ab11ad23a502a6b5cd37ffb5b2a66fd2c4ca074670a809eed3b7c7150e7c5"},
+      "hook:hooks/hooks.json:session_start:0:1": {"path": "hooks/hooks.json", "digest": "sha256:f2f5c79f1038d3f40877f9a2beb6d4aa737fbc348f2bd2d322e152aa3a59a63c"},
+      "mcp:one": {"path": ".mcp.json", "digest": "sha256:f5f119997bc9dabab55657f91379135a239e6658c703502057409204ca1df5b3"},
+      "mcp:two": {"path": ".mcp.json", "digest": "sha256:ca522232aa81b54ce042ae0669b34b7c9a45885b3578f676a75ad75d3438f31a"}
+    }
+  }
+}
+```
+
+### Frontmatter MCP servers
+
+```executable-parts-vector
+{
+  "name": "frontmatter MCP servers",
+  "base": "base",
+  "entries": [
+    {"path": "commands/example.md", "kind": "f", "text": "---\nMcpServers: {}\n---\nbody"}
+  ],
+  "expected": {
+    "shared": ["commands/example.md", "src/helpers.py"],
+    "code": "sha256:4f44f0bdd262bc0a2ef915e059cbe53d229f5732ba4f569f73083806856b6aa9",
+    "parts": {
+      "hook:hooks/hooks.json:session_start:0:0": {"path": "hooks/hooks.json", "digest": "sha256:a72061255c1fae432db59dc6c654b0aa969e4bc1c3cfd569ee881349a08c7517"},
+      "hook:hooks/hooks.json:session_start:0:1": {"path": "hooks/hooks.json", "digest": "sha256:b38a6f3c1405c2033fd2f3ff0fc82bba9ccea9c23ee68a853e4dc03f19d050dd"},
+      "mcp:one": {"path": ".mcp.json", "digest": "sha256:984b88d78761950d987d6540489b982eff5d12f9ab05aff3c219c706248afe6d"},
+      "mcp:two": {"path": ".mcp.json", "digest": "sha256:01e6eb9436886499809855211a9e54c6e7ac0fef8fafc7b997a70691f8e062ad"}
+    }
+  }
+}
+```
+
+### Frontmatter opens with trailing BOM
+
+```executable-parts-vector
+{
+  "name": "frontmatter opens with trailing BOM",
+  "base": "base",
+  "entries": [
+    {"path": "skills/a/SKILL.md", "kind": "f", "text": "---\ufeff\nhooks: x\n---\nbody"}
+  ],
+  "expected": {
+    "shared": ["skills/a/SKILL.md", "src/helpers.py"],
+    "code": "sha256:58ee30867f18dad12120e7e49060cd65b1d245adcbbc36f79a0fb8bac3b2d725",
+    "parts": {
+      "hook:hooks/hooks.json:session_start:0:0": {"path": "hooks/hooks.json", "digest": "sha256:3f84fceb22883e8bad0b127714f1c9b9ecccf453a993be1bbc03a523ed2bd62d"},
+      "hook:hooks/hooks.json:session_start:0:1": {"path": "hooks/hooks.json", "digest": "sha256:863d4b47a8de2682341d0ca645be99444904eed195ddc9061bf63cde16d4761e"},
+      "mcp:one": {"path": ".mcp.json", "digest": "sha256:ea92175e2ad16af3fe9049aff6e73bde2aa00bfd7ff5c20f5dd0ee3130ce4681"},
+      "mcp:two": {"path": ".mcp.json", "digest": "sha256:258ef9888dfde65d989560cb27ce29d16e764839c48994fce6fedc43b2ca41a7"}
+    }
+  }
+}
+```
+
+### Frontmatter opens with attached YAML label
+
+```executable-parts-vector
+{
+  "name": "frontmatter opens with attached YAML label",
+  "base": "base",
+  "entries": [
+    {"path": "skills/a/SKILL.md", "kind": "f", "text": "---yaml\nhooks: x\n---\nbody"}
+  ],
+  "expected": {
+    "shared": ["skills/a/SKILL.md", "src/helpers.py"],
+    "code": "sha256:58ee30867f18dad12120e7e49060cd65b1d245adcbbc36f79a0fb8bac3b2d725",
+    "parts": {
+      "hook:hooks/hooks.json:session_start:0:0": {"path": "hooks/hooks.json", "digest": "sha256:3f84fceb22883e8bad0b127714f1c9b9ecccf453a993be1bbc03a523ed2bd62d"},
+      "hook:hooks/hooks.json:session_start:0:1": {"path": "hooks/hooks.json", "digest": "sha256:863d4b47a8de2682341d0ca645be99444904eed195ddc9061bf63cde16d4761e"},
+      "mcp:one": {"path": ".mcp.json", "digest": "sha256:ea92175e2ad16af3fe9049aff6e73bde2aa00bfd7ff5c20f5dd0ee3130ce4681"},
+      "mcp:two": {"path": ".mcp.json", "digest": "sha256:258ef9888dfde65d989560cb27ce29d16e764839c48994fce6fedc43b2ca41a7"}
+    }
+  }
+}
+```
+
+### Frontmatter opens with spaced YAML label
+
+```executable-parts-vector
+{
+  "name": "frontmatter opens with spaced YAML label",
+  "base": "base",
+  "entries": [
+    {"path": "skills/a/SKILL.md", "kind": "f", "text": "--- yaml\nhooks: x\n---\nbody"}
+  ],
+  "expected": {
+    "shared": ["skills/a/SKILL.md", "src/helpers.py"],
+    "code": "sha256:58ee30867f18dad12120e7e49060cd65b1d245adcbbc36f79a0fb8bac3b2d725",
+    "parts": {
+      "hook:hooks/hooks.json:session_start:0:0": {"path": "hooks/hooks.json", "digest": "sha256:3f84fceb22883e8bad0b127714f1c9b9ecccf453a993be1bbc03a523ed2bd62d"},
+      "hook:hooks/hooks.json:session_start:0:1": {"path": "hooks/hooks.json", "digest": "sha256:863d4b47a8de2682341d0ca645be99444904eed195ddc9061bf63cde16d4761e"},
+      "mcp:one": {"path": ".mcp.json", "digest": "sha256:ea92175e2ad16af3fe9049aff6e73bde2aa00bfd7ff5c20f5dd0ee3130ce4681"},
+      "mcp:two": {"path": ".mcp.json", "digest": "sha256:258ef9888dfde65d989560cb27ce29d16e764839c48994fce6fedc43b2ca41a7"}
+    }
+  }
+}
+```
+
+### Frontmatter opens with four dashes
+
+```executable-parts-vector
+{
+  "name": "frontmatter opens with four dashes",
+  "base": "base",
+  "entries": [
+    {"path": "skills/a/SKILL.md", "kind": "f", "text": "----\nhooks: x\n---\nbody"}
+  ],
+  "expected": {
+    "shared": ["skills/a/SKILL.md", "src/helpers.py"],
+    "code": "sha256:58ee30867f18dad12120e7e49060cd65b1d245adcbbc36f79a0fb8bac3b2d725",
+    "parts": {
+      "hook:hooks/hooks.json:session_start:0:0": {"path": "hooks/hooks.json", "digest": "sha256:3f84fceb22883e8bad0b127714f1c9b9ecccf453a993be1bbc03a523ed2bd62d"},
+      "hook:hooks/hooks.json:session_start:0:1": {"path": "hooks/hooks.json", "digest": "sha256:863d4b47a8de2682341d0ca645be99444904eed195ddc9061bf63cde16d4761e"},
+      "mcp:one": {"path": ".mcp.json", "digest": "sha256:ea92175e2ad16af3fe9049aff6e73bde2aa00bfd7ff5c20f5dd0ee3130ce4681"},
+      "mcp:two": {"path": ".mcp.json", "digest": "sha256:258ef9888dfde65d989560cb27ce29d16e764839c48994fce6fedc43b2ca41a7"}
+    }
+  }
+}
+```
+
+### Clean inline hook wrapper
+
+```executable-parts-vector
+{
+  "name": "clean inline hook wrapper",
+  "base": "base",
+  "entries": [
+    {"path": ".claude-plugin/plugin.json", "kind": "f", "text": "{\"hooks\":{\"hooks\":{\"SessionStart\":[{\"hooks\":[{}]}]}}}"}
+  ],
+  "expected": {
+    "shared": ["src/helpers.py"],
+    "code": "sha256:2e06308914b93f278cf4793b43196e6dcef2fbce26bb2ba62e163bc078a567f5",
+    "parts": {
+      "hook:.claude-plugin/plugin.json:session_start:0:0": {"path": ".claude-plugin/plugin.json", "digest": "sha256:f57f0ff13baa11c95db7b7b6ed8cd10aebe34f83bf6b3c8aacb4f55b52f3a477"},
+      "hook:hooks/hooks.json:session_start:0:0": {"path": "hooks/hooks.json", "digest": "sha256:db91cb30b227a9fcac76bea898100964eed95f72b7fcd0a68f8549bdfbc804a7"},
+      "hook:hooks/hooks.json:session_start:0:1": {"path": "hooks/hooks.json", "digest": "sha256:cb8f68d11ed8b535dbe54ce8263ec6b804adc6d597e7b29d36d72a221b9c9121"},
+      "mcp:one": {"path": ".mcp.json", "digest": "sha256:2134a796317c9a21ca5583a05981c1e72a14d0a828ece17c8445a2113ee6059b"},
+      "mcp:two": {"path": ".mcp.json", "digest": "sha256:17878e42ff81a0ccb4cf96494b59bd1334355516736e7bbdf66290c8e26a62c8"}
+    }
+  }
 }
 ```

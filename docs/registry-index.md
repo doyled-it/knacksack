@@ -9,6 +9,7 @@ This page defines the public registry index, version 1. The publish service writ
 ## Change notes
 
 - Each entry of `executables` now carries `declared`, the declared powers of the hook or server as a canonical table that must hash to `powers`. This changes version 1 before any release, so `v`, the path and `min_client` stay as they are and no index with the old shape was ever published. A client that reads the new field needs no migration path.
+- `executables[].digest` now holds the per-part digest of one hook or MCP server. It previously meant the package-wide executable digest. No index with that earlier meaning was published. The change keeps the index byte layout, `v`, and `min_client`.
 
 The index holds metadata only. Package files stay in the author's repository.
 
@@ -67,7 +68,7 @@ A `transfer` line replaces the recorded `owner_id` or `repo_id`, and it is the o
 | `tag` | String | The git tag that named the version. |
 | `checksum` | String | Tree checksum of the package folder at `commit`, `sha256:` and 64 lowercase hex digits. See [checksum](checksum.md). |
 | `dependencies` | Array | Declared dependencies, each `{name, req, source}`. `source` is a canonical `git+` source (a `path+` source is invalid) and is required, so a record never causes a short-name lookup. |
-| `executables` | Array | One `{kind, id, digest, powers, declared}` per hook or MCP server. `kind`, `id`, `digest` and `powers` have the shape of a lock approval. `kind` is `hook` or `mcp`. `declared` is described in [declared powers](#declared-powers). |
+| `executables` | Array | One `{kind, id, digest, powers, declared}` per hook or MCP server with declared powers. `kind`, `id`, `digest` and `powers` have the shape of a lock approval. `kind` is `hook` or `mcp`. `digest` is the [per-part digest](executable-parts.md). `declared` is described in [declared powers](#declared-powers). |
 | `agents` | Array | Supported agents, `claude` and `codex`. |
 | `description` | String | Optional one-line description. |
 | `checks` | Object | Static check results: `manifest_valid` (boolean) and `flagged` (array of strings, empty when nothing was flagged). |
@@ -79,7 +80,7 @@ A `transfer` line replaces the recorded `owner_id` or `repo_id`, and it is the o
 `declared` is required. It has exactly the keys `fs` (an object with `read` and `write`), `net`, `env` and `exec`, and every list is present, even when empty. A missing or extra key makes the file invalid. It holds the powers the package's `ks.toml` declares for this hook or server:
 
 ```json
-{"fs":{"read":["~/.config/foo"],"write":[]},"net":["api.example.com"],"env":[],"exec":["git"]}
+{"fs":{"read":["~/.config/foo"],"write":[]},"net":["api.example.org"],"env":[],"exec":["git"]}
 ```
 
 - Each list is strictly ascending by UTF-8 bytes, so it has no duplicates. The manifest may declare entries in any order, with duplicates. The service writes the sorted, distinct set, which is the set the powers digest already hashes. Compare bytes, not UTF-16 code units: `"\uff5e"` sorts before `"\ud800\udc00"` (U+10000) because its UTF-8 bytes begin with `ef` and the others with `f0`.
@@ -87,7 +88,7 @@ A `transfer` line replaces the recorded `owner_id` or `repo_id`, and it is the o
 - The `powers` digest must equal the [powers digest](lock.md#approval-entries) of this table. A line where it does not is invalid, and so is the whole file, like any other invalid line. The service refuses a publish before it would write such a line.
 - An entry is not empty. The parser checks shape, order, the caps and the digest, and nothing about the characters in an entry, because a stricter parser would invalidate lines that were valid when published if the unsafe-character list grows. The service writes only entries that passed the manifest rules below, and clients remove unsafe characters, and replace backticks, when they show an entry.
 
-Manifest entries follow these rules, in `ks.toml` validation and again in the service: no blank entry; no control, bidirectional, zero-width, joiner, variation selector, filler, tag or non-ASCII space character (`knacksack_index::text::is_unsafe_entry`, the same list the service applies to hook and server IDs; descriptions and other prose use the narrower `is_unsafe`); no quote or backtick; `env` entries are environment variable names (ASCII letters, digits and `_`, not starting with a digit); `net` entries are ASCII without spaces, commas or semicolons; `exec` entries have no spaces; `fs` entries are rooted paths without `..` components.
+Manifest entries follow these rules, in `ks.toml` validation and again in the service: no blank entry; no control, bidirectional, zero-width, joiner, variation selector, filler, tag or non-ASCII space character (`knacksack_index::text::is_unsafe_entry`, the same list the service applies to hook and server IDs; descriptions and other prose use the narrower `is_unsafe`); no quote or backtick; `net` entries are ASCII without spaces, commas or semicolons; `fs` entries are rooted paths without `..` components. See the [authoring guide](authoring.md#check-your-work) for the `env` and `exec` entry rules.
 
 The table is the publisher's declaration. Nothing in the index enforces it, and the client checks it against the real manifest only when it writes a lock: it recomputes the digest from the fetched `ks.toml` and requires it to equal `powers`.
 
@@ -169,7 +170,7 @@ The client checks a record before it writes anything to the lock. Any mismatch s
 1. Fetch `source` and read `commit`. The commit must exist.
 2. Compute the tree checksum of the package folder at that commit and require it to equal `checksum`.
 3. Read `ks.toml` at that commit and require `[package].name` to equal the registry `name`.
-4. The set of hooks and servers in the package must equal the set in `executables`: an extra or a missing one is a mismatch. For each entry of `executables`, compute the executable digest of the matching hook or server files and require it to equal `digest`. The `powers` digest must equal the digest of the declared powers in the manifest.
+4. The set of hook and server IDs with powers tables in the package must match `executables` by kind and ID. For each entry, compute the [per-part digest](executable-parts.md) of the matching hook or server and require it to equal `digest`. The `powers` digest must equal the digest of the matching powers table in the manifest.
 5. Require `source` to name the same GitHub owner as the registry `owner`.
 
 Agreement with an existing lock entry is a separate check. The lock's `source`, `commit` and `checksum` must equal the record's. A difference is reported and the lock is not changed. A locked package whose version carries a `malware` yank fails `--locked` installs, and a changed `owner_id` is reported.

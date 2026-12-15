@@ -1,6 +1,7 @@
 use std::{
-    env,
+    env, fs,
     io::{self, Write},
+    path::Path,
     time::Instant,
 };
 
@@ -10,15 +11,18 @@ use serde_json::{Value, json};
 use crate::{
     ExitCode, Globals,
     author::check::{self, Finding, Findings},
+    git::Git,
+    lock::Lock,
     output::{
         diagnostic::Diagnostic,
         json::{diagnostic_fields, error_document, success_document},
         status::Status,
         theme::Theme,
     },
+    sync::diff,
 };
 
-pub(super) fn run(globals: &Globals, remote: bool) -> ExitCode {
+pub(super) fn run(globals: &Globals, remote: bool, against: Option<&str>) -> ExitCode {
     let start = Instant::now();
     let mut findings = Findings::default();
     let result = env::current_dir()
@@ -26,9 +30,23 @@ pub(super) fn run(globals: &Globals, remote: bool) -> ExitCode {
             Diagnostic::new("cannot open the current directory", ExitCode::Failure)
                 .cause(err.to_string())
         })
-        .and_then(|root| check::inspect(&root, remote, &mut findings));
+        .map(|root| {
+            let kind = match check::inspect(&root, remote, against.is_some(), &mut findings) {
+                Ok(kind) => kind,
+                Err(error) => {
+                    findings.problem(error);
+                    None
+                }
+            };
+            if let Some(git_ref) = against
+                && let Err(error) = check_lock(&root, git_ref, globals.verbose > 0, &mut findings)
+            {
+                findings.problem(error);
+            }
+            kind
+        });
     let kind = match result {
-        Ok(kind) => Some(kind),
+        Ok(kind) => kind,
         Err(error) => {
             findings.problem(error);
             None
@@ -52,10 +70,12 @@ pub(super) fn run(globals: &Globals, remote: bool) -> ExitCode {
         let _ = writeln!(io::stdout().lock(), "{document}");
     } else if !globals.quiet
         && findings.problems.is_empty()
-        && let Some(kind) = kind
+        && let Some(label) = kind
+            .map(|kind| kind.as_str())
+            .or(against.map(|_| "project"))
     {
         let mut status = Status::new("Checked")
-            .count(1, kind.as_str())
+            .count(1, label)
             .elapsed(start.elapsed());
         let count = |n, noun| {
             if n == 1 {
@@ -86,6 +106,35 @@ pub(super) fn run(globals: &Globals, remote: bool) -> ExitCode {
     } else {
         ExitCode::Failure
     }
+}
+
+fn check_lock(
+    root: &Path,
+    git_ref: &str,
+    verbose: bool,
+    findings: &mut Findings,
+) -> Result<(), Diagnostic> {
+    let previous = Git::default().worktree_file_at_ref(root, git_ref, "ks.lock")?;
+    let before = if let Some(bytes) = previous {
+        let text = std::str::from_utf8(&bytes).map_err(|error| {
+            Diagnostic::new("cannot read ks.lock at the Git ref", ExitCode::Failure)
+                .cause(error.to_string())
+                .help("pass a ref containing a UTF-8 ks.lock")
+        })?;
+        Lock::parse(text)?
+    } else {
+        Lock::new(Vec::new())
+    };
+    let current = fs::read_to_string(root.join("ks.lock")).map_err(|error| {
+        Diagnostic::new("cannot read the working ks.lock", ExitCode::Failure)
+            .cause(error.to_string())
+            .help("run `ks lock` from this directory")
+    })?;
+    let current = Lock::parse(&current)?;
+    for line in diff::approvals(&before, &current, verbose, None) {
+        findings.warning(Diagnostic::warning(crate::output::sanitize::text(&line)));
+    }
+    Ok(())
 }
 
 fn finding_fields(finding: &Finding) -> Value {

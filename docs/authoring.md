@@ -131,13 +131,28 @@ changes so the cache picks up the new files. In the local fixture,
 Run `ks check` from the root of the skill, plugin, or marketplace. It checks
 `ks.toml`, skill frontmatter, plugin metadata, and whether each declared
 hook or MCP powers table has a corresponding component. Declare powers in
-`[hooks.<event>]` and `[mcp.<server>]`. Undeclared powers trigger a warning.
+`[hooks."<file>:<event>:<group>:<hook>"]` and `[mcp.<server>]`. Use the hook
+ID reported by `ks info -v` or the MCP server name. A powers table whose ID
+matches no executable part causes `ks check` to fail. Undeclared powers
+trigger a warning. The registry also rejects unmatched tables with
+`unknown_executable`.
 
 The registry shows each declared power to people in plain words before install, so
 entries are short and plain: at most 32 entries per list, 128 bytes per entry and 4096
 bytes per table. An entry has no quotes, backticks, control or invisible characters.
-`env` entries are variable names, and `net` and `exec` entries have no spaces. A
-filesystem entry is a rooted path without `..`.
+An `env` entry starts with an ASCII letter or underscore. The rest may contain
+ASCII letters, digits, underscores, and parentheses, as in `ProgramFiles(x86)`.
+A `net` entry has no spaces. A filesystem entry is a rooted path without `..`.
+
+Use `exec` to name a program. Keep command lines and arguments out of the entry.
+A bare name such as `git` has no spaces. Ordinary spaces are allowed in rooted
+paths such as `C:\Program Files\Git\bin\git.exe`. The path must begin with `/`,
+`~/`, `./`, `.\`, a drive letter followed by `:\` or `:/`, or `\\`. Use single
+spaces between words and omit leading and trailing spaces. Slashes, backslashes,
+and spaces all delimit `..` components. Avoid words starting with `-` and,
+after the first space, words that consist of `/` and one ASCII letter, such as
+`/c` or `/K`. Tabs and look-alike spaces are rejected. These checks catch
+common command lines. A string such as `/bin/sh script.sh` still passes.
 
 Both agents are targets by default. Use `agents` at the top level or in
 `[package]` to narrow the targets. Codex ignores a plugin's `agents/`
@@ -166,6 +181,22 @@ command.
 
 Run `ks marketplace build` to refresh stale files. For a build-only check
 in CI, run `ks marketplace build --check` to compare without writing.
+
+For dependencies with `without` entries, `ks check` inspects local path packages
+and package trees already in the cache for the working lock. It warns when a
+selector matches no part or a remaining skill, command, or agent file refers to
+an excluded part. See the [exclusion selectors](https://github.com/doyled-it/knacksack/blob/main/docs/sync.md#exclusion-selectors).
+
+Run `ks check --against HEAD~1` from the folder containing `ks.lock` to review
+trust changes. It runs the usual checks and compares the working lock with the
+lock at the Git ref. Use a branch, tag, commit ID, or relative ref. This also
+works in a project without authoring files. It prints one warning per added
+or changed approval, such as `hooky 1.0.4: approval for hook session_start
+(hooks/hooks.json) changed, its declared powers changed`. Changes are
+reported as code or definition changes, declared powers changes, or both. Use
+`-v` to see the digests. If the Git ref has no lock, every approval in the
+working lock is new. An unchanged set of approvals produces no approval
+warnings. An unresolved ref is an error.
 
 `ks check` exits 1 for errors and 0 when there are only warnings.
 `ks check --json` writes one document to stdout with `problems` and

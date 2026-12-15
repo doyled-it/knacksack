@@ -306,7 +306,13 @@ fn repair(
             if !globals.json && !globals.quiet {
                 notices(globals, &report.warnings, &[]);
             }
-            report.blocked.into_iter().chain(report.failed).collect()
+            let blocked = report.blocked.map(|mut error| {
+                error
+                    .causes
+                    .extend(report.needed.iter().map(|part| part.description()));
+                error
+            });
+            blocked.into_iter().chain(report.failed).collect()
         }
         Err(error) => vec![error],
     };
