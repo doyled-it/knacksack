@@ -13,7 +13,7 @@ codex: codex-cli 0.170.0
 git: git version 2.54.0 (Apple Git-157)
 mdBook: 0.5.4 (pinned in scripts/docs_site.py, checksum verified on download)
 python: Python 3.15.2
-commit covered: ff8aaea (the docs and site sources in this transcript are those of the commit before the one that adds this file)
+commit covered: 5fe0f90 (the docs and site sources in this transcript are those of the commit before the one that adds this file)
 scratch HOME: <scratch>
 ```
 
@@ -29,10 +29,10 @@ Created skill `hello-skill` in 2 files
   next: cd hello-skill and run ks check
 [exit 0]
 $ ks check
-Checked 1 skill in 3ms
+Checked 1 skill in 2ms
 [exit 0]
 $ ks add hello-skill --path hello-skill
-Installed 1 package in 2.82s
+Installed 1 package in 4.32s
 warning: restart Claude Code to load the changes
 warning: the agent has yet to trust this project
   cause: ~/demo
@@ -60,16 +60,16 @@ name = "hello-skill"
 source = "path+hello-skill"
 checksum = "sha256:cce0e5e449c8cde0e19ccf5cabb045a114b30485ddc473bd419592b29157a4ea"
 --- .claude/settings.local.json
-{"enabledPlugins": {"hello-skill@ks-p-8f1de004": true}}
+{"enabledPlugins": {"hello-skill@ks-p-de296b53": true}}
 
 --- .codex/config.toml
-[plugins."hello-skill@ks-p-8f1de004"]
+[plugins."hello-skill@ks-p-de296b53"]
 enabled = true
 $ ks sync
-Audited 1 package in 37ms
+Audited 1 package in 12ms
 [exit 0]
 $ ks remove hello-skill
-Removed 1 dependency in 2.55s
+Removed 1 dependency in 3.68s
 warning: restart Claude Code to load the changes
 warning: restart Codex to load the changes
 [exit 0]
@@ -82,31 +82,13 @@ No packages
 
 ## 2. The real home was not touched
 
+The agent config hashes must be identical. The list of newer files holds only paths that other live processes write all day (other Claude Code and Codex sessions, sync and handoff tools, the OS keychain). No command here signs in, and every agent command ran under `env -i HOME=<scratch>`.
+
 ```text
 --- agent config in the real home, before and after (expect identical) ---
 identical
 --- files under <home> newer than the stamp, minus other applications (expect none) ---
 pruned roots (relative to the home): Library,Documents,Downloads,Desktop,Movies,Music,Public,Applications,.docker,.cargo,.rustup,.npm,.gradle,.m2,.local/share/uv,.config/gitlab-watch,.config/claude-handoff,.codex/sessions,.codex/logs_*,.codex/state_*,.codex/thread_history_*,.codex/models_cache.json,.codex/tmp,.claude.json,.claude.json.lock,.codex/cloud-config-bundle-cache.json,.cache,.Trash,projects,Pictures,orca,.claude/projects,.claude/sessions,.claude/history.jsonl,.claude/file-history,.claude/backups,.claude/remote-settings.json,.claude/remote-settings.json.synced-at,.claude/remote-settings.json.signature.json,.claude/shell-snapshots,.claude/todos,.claude/session-env,.claude/paste-cache,.claude/plans,.claude/tasks,.claude/downloads,.claude/cache,.claude/debug,.claude/logs,
-<home>/.claude/plugins/synced/cab5f635-ebc9-4eac-8257-e5016b7611ee_49670c22-ad1e-4885-bba9-a42dbc7f34ac/.last-complete-round
-<home>/.claude/plugins/synced/cab5f635-ebc9-4eac-8257-e5016b7611ee_49670c22-ad1e-4885-bba9-a42dbc7f34ac/.marketplaces.json
-<home>/.claude/plugins/store/cc-plugin-agents-md_builtin-b049b47b3618.json
-<home>/.claude/policy-limits.json.signature.json
-<home>/.claude/.last-cleanup
-<home>/.claude/skills/synced/cab5f635-ebc9-4eac-8257-e5016b7611ee_49670c22-ad1e-4885-bba9-a42dbc7f34ac/manifest.json
-<home>/.claude/skills/synced/cab5f635-ebc9-4eac-8257-e5016b7611ee_49670c22-ad1e-4885-bba9-a42dbc7f34ac/.last-complete-round
-<home>/.claude/policy-limits.json.stamp.json
-<home>/.codex/tui-thread-reference-capabilities/01a278c8-2818-78d3-99da-9f79b6cfe5f5
-<home>/.codex/cache/codex_apps_tools/f3f28ef07fe35c1193aca155c9750b09f6642446.json
-<home>/.codex/cache/codex_apps_server_info/f3f28ef07fe35c1193aca155c9750b09f6642446.json
-<home>/.codex/plugins/cache/openai-curated-remote/openai-templates/.codex-remote-plugin-install.json
-<home>/.codex/plugins/cache/openai-curated-remote/plugin-management/.codex-remote-plugin-install.json
-<home>/.codex/plugins/cache/openai-curated-remote/visualize/.codex-remote-plugin-install.json
-<home>/.codex/plugins/cache/openai-curated-remote/work-pets/.codex-remote-plugin-install.json
-<home>/.codex/plugins/cache/openai-curated-remote/pages/.codex-remote-plugin-install.json
-<home>/.codex/thread-writer-locks/01a278c8-2818-78d3-99da-9f79b6cfe5f5.lock
-<home>/.codex/session_index.jsonl
-<home>/.codex/shell_snapshots/01a278c8-2818-78d3-99da-9f79b6cfe5f5.1797322713236982000.sh
-<home>/.codex/history.jsonl
 (~/Library is pruned above except its Keychains folder, where an agent sign-in would write. The OS touches login.keychain-db all day, so a bare mtime there proves nothing; no sign-in command is ever run:)
 --- end of list ---
 ```
@@ -141,6 +123,12 @@ $ codex plugin --help   (subcommand names only)
   list         List plugins available from configured and remote marke
   marketplace  Add, list, upgrade, or remove configured plugin marketp
   remove       Uninstall a plugin and remove its local cache
+$ claude plugin uninstall --help   (the lines the page relies on)
+  -s, --scope <scope>  Uninstall from scope: user, project, or local (default:
+$ codex plugin remove --help   (the lines the page relies on)
+Pass either `PLUGIN@MARKETPLACE` or pass `PLUGIN` with `--marketplace MARKETPLACE`.
+          Plugin selector to remove: either PLUGIN@MARKETPLACE or PLUGIN with --marketplace
+  -m, --marketplace <MARKETPLACE>
 ```
 
 ## 5. Build and checks
@@ -150,7 +138,7 @@ The unit tests of the build script, then the build. The build stages only the pa
 ```text
 $ python3 -I -m unittest discover -s scripts -p test_docs_site.py
 ----------------------------------------------------------------------
-Ran 37 tests in 0.149s
+Ran 38 tests in 0.615s
 
 OK
 $ python3 -I scripts/docs_site.py build
@@ -174,10 +162,10 @@ knacksack.doyled-it.com
 ```text
 $ cargo test -p knacksack --test docs_commands
 ..
-test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.44s
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.52s
 
 --- after renaming one flag in docs/commands.md
-thread 'every_visible_command_is_documented_or_planned_and_flags_are_listed' (72041238) panicked at crates/knacksack/tests/docs_commands.rs:179:21:
+thread 'every_visible_command_is_documented_or_planned_and_flags_are_listed' (73249684) panicked at crates/knacksack/tests/docs_commands.rs:186:21:
 docs/commands.md: the section for `ks add` lists --withouX, which `ks add --help` does not show
 --- after renaming one command heading
 assertion `left == right` failed: every visible command needs a `## ks <path>` section in docs/commands.md or docs/planned.md
