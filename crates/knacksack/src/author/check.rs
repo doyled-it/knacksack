@@ -13,7 +13,9 @@ use crate::{
     ExitCode,
     agents::build::inspect_exclusions,
     checksum::entries_from_dir,
-    executable::{EntryFiles, ExecutableError, MANIFESTS, PartKind, executable_parts},
+    executable::{
+        EntryFiles, ExecutableError, ExecutableParts, MANIFESTS, approval_parts, executable_parts,
+    },
     lock::Lock,
     manifest::{
         self, Agent, Dependency, Manifest, Marketplace, MarketplacePlugin, MarketplaceRemote,
@@ -390,34 +392,42 @@ fn check_executable_powers(
             return;
         }
     };
-    for (kind, section, declarations) in [
-        (PartKind::Hook, "hooks", &manifest.hooks),
-        (PartKind::Mcp, "mcp", &manifest.mcp),
-    ] {
-        let mut detected: Vec<_> = selection
-            .parts
-            .iter()
-            .filter(|part| part.kind == kind)
-            .map(|part| part.id.as_str())
-            .collect();
-        detected.sort_unstable();
-        check_powers(section, &manifest_path, declarations, &detected, findings);
+    for (kind, section, declarations) in manifest.powers_tables() {
+        check_powers(
+            kind,
+            section,
+            &manifest_path,
+            declarations,
+            &selection,
+            findings,
+        );
     }
 }
 
 fn check_powers(
+    kind: crate::lock::ApprovalKind,
     section: &str,
     manifest_path: &str,
     declarations: &BTreeMap<String, Powers>,
-    detected: &[&str],
+    selection: &ExecutableParts,
     findings: &mut Findings,
 ) {
-    let component = if section == "hooks" {
-        "hook"
-    } else {
-        "MCP server"
+    use crate::lock::ApprovalKind;
+    let component = match kind {
+        ApprovalKind::Hook => "hook",
+        ApprovalKind::Mcp => "MCP server",
+        ApprovalKind::Lsp => "language server",
+        ApprovalKind::Monitor => "monitor",
+        ApprovalKind::Module => "module",
+        ApprovalKind::Setting => "status line",
     };
-    for &name in detected {
+    let matches_kind = |part: &crate::executable::ExecPart| ApprovalKind::from(part.kind) == kind;
+    let mut detected: Vec<_> = approval_parts(selection)
+        .filter(|part| matches_kind(part))
+        .map(|part| part.id.as_str())
+        .collect();
+    detected.sort_unstable();
+    for &name in &detected {
         if !declarations.contains_key(name) {
             let table = toml_edit::Key::new(name);
             findings.warning(
@@ -438,12 +448,22 @@ fn check_powers(
                     .collect::<Vec<_>>()
                     .join(", ")
             };
+            let mut diagnostic = problem(format!(
+                "powers table `[{section}.{table}]` in `{manifest_path}` has no matching {component}"
+            ));
+            if selection
+                .parts
+                .iter()
+                .any(|part| matches_kind(part) && part.id == *name)
+            {
+                diagnostic = diagnostic.cause("no supported agent runs this part");
+            }
             findings.problem(
-                problem(format!(
-                    "powers table `[{section}.{table}]` in `{manifest_path}` has no matching {component}"
-                ))
-                .cause(format!("real {component} IDs: {real}"))
-                .help(format!("remove the table or correct the component name in `{manifest_path}`")),
+                diagnostic
+                    .cause(format!("real {component} IDs: {real}"))
+                    .help(format!(
+                        "remove the table or correct the component name in `{manifest_path}`"
+                    )),
             );
         }
     }

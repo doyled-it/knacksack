@@ -6,13 +6,14 @@ use crate::{
     ExitCode, Globals,
     lock::ApprovalKind,
     output::{diagnostic::Diagnostic, powers::write_review, sanitize::text, theme::Theme},
-    registry::{PackageFile, PackageKey, UNDECLARED_CONTENT_FLAG, YankKind, cooling_elapsed},
+    registry::{
+        PackageFile, PackageKey, UNDECLARED_CONTENT_FLAG, YankKind, cooling_elapsed,
+        is_undeclared_executable_flag, undeclared_flag,
+    },
     registry_client::{RegistryClient, Transport},
 };
 
 const SEARCH_LIMIT: usize = 20;
-const UNDECLARED_HOOKS: &str = "undeclared hooks: ";
-const UNDECLARED_MCP: &str = "undeclared mcp: ";
 
 pub(super) fn run_search(globals: &Globals, query: &str) -> ExitCode {
     let result = RegistryClient::from_process().and_then(|client| search(&client, query));
@@ -174,12 +175,11 @@ impl PackageView {
         Ok(())
     }
 
-    /// Whether any version a resolution could pick has hooks or MCP servers.
-    fn executable_markers(&self) -> [(bool, &'static str); 2] {
-        // A package whose hook or server files have no declared table has no
-        // executable record, so the service's flag stands in for it.
-        let has = |kind: ApprovalKind, flag: &str| {
-            self.file.resolvable_versions().any(|(_, state)| {
+    /// Whether any resolvable version contains a declared or undeclared part of each kind.
+    fn executable_markers(&self) -> [(bool, &'static str); ApprovalKind::ALL.len()] {
+        ApprovalKind::ALL.map(|kind| {
+            let flag = undeclared_flag(kind);
+            let present = self.file.resolvable_versions().any(|(_, state)| {
                 state
                     .record
                     .executables
@@ -191,12 +191,9 @@ impl PackageView {
                         .flagged
                         .iter()
                         .any(|text| text.starts_with(flag))
-            })
-        };
-        [
-            (has(ApprovalKind::Hook, UNDECLARED_HOOKS), "hook"),
-            (has(ApprovalKind::Mcp, UNDECLARED_MCP), "mcp"),
-        ]
+            });
+            (present, kind.as_str())
+        })
     }
 
     fn write_search(&self, out: &mut impl Write) -> io::Result<()> {
@@ -220,16 +217,19 @@ impl PackageView {
 
     fn search_json(&self) -> Value {
         let latest = self.file.resolvable_versions().next_back();
-        json!({
+        let mut row = json!({
             "package": self.file.key.to_string(),
             "version": latest.map(|(version, _)| version),
             "description": latest.and_then(|(_, state)| state.record.description.as_deref()),
             "in_cooling": self.cooling,
             "delisted": self.file.delisted,
             "malware": self.malware,
-            "hooks": self.executable_markers()[0].0,
-            "mcp": self.executable_markers()[1].0,
-        })
+        });
+        for (present, label) in self.executable_markers() {
+            let key = if label == "hook" { "hooks" } else { label };
+            row[key] = json!(present);
+        }
+        row
     }
 
     /// Plain summary by default; `verbose` adds the full commit, numeric IDs, raw
@@ -293,7 +293,7 @@ impl PackageView {
                     continue;
                 }
                 writeln!(out, "    Flag: {}", text(flag))?;
-                if flag.starts_with(UNDECLARED_HOOKS) || flag.starts_with(UNDECLARED_MCP) {
+                if is_undeclared_executable_flag(flag) {
                     write_review(out, theme, "      ", None, false)?;
                 }
             }
@@ -355,6 +355,18 @@ mod tests {
             "MCP server: files"
         );
         assert_eq!(executable_line(ApprovalKind::Hook, "setup"), "hook: setup");
+        for (kind, id, expected) in [
+            (ApprovalKind::Lsp, "pyright", "language server: pyright"),
+            (ApprovalKind::Monitor, "watch", "monitor: watch"),
+            (ApprovalKind::Module, "code/mod.js", "module: code/mod.js"),
+            (
+                ApprovalKind::Setting,
+                "statusLine",
+                "status line: statusLine",
+            ),
+        ] {
+            assert_eq!(executable_line(kind, id), expected);
+        }
     }
 
     #[test]
@@ -370,6 +382,32 @@ mod tests {
         // The fixture's own hook still shows, and the flag adds the server marker.
         assert_eq!(found[0].executable_markers()[1], (true, "mcp"));
         assert_eq!(found[0].search_json()["mcp"], true);
+    }
+
+    #[test]
+    fn search_marks_new_executable_kinds_from_records_and_flags() {
+        let temp = tempfile::tempdir().unwrap();
+        let original = include_str!("../../tests/fixtures/registry/good.jsonl")
+            .replace(r#""kind":"hook","id":"setup""#, r#""kind":"lsp","id":"pyright""#)
+            .replace(
+                r#""flagged":[]"#,
+                r#""flagged":["undeclared monitors: watch","undeclared modules: code/mod.js","undeclared settings: statusLine"]"#,
+            );
+        let client = signed_client(
+            &temp.path().join("state"),
+            vec![("v1/p/team/alpha.jsonl".into(), original.into_bytes())],
+        );
+        let found = info(&client, "team/alpha").unwrap();
+        let mut search = Vec::new();
+        found[0].write_search(&mut search).unwrap();
+        assert!(
+            String::from_utf8(search)
+                .unwrap()
+                .contains("[lsp] [monitor] [module] [setting]")
+        );
+        for key in ["lsp", "monitor", "module", "setting"] {
+            assert_eq!(found[0].search_json()[key], true);
+        }
     }
 
     #[test]

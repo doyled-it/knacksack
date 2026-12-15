@@ -11,7 +11,7 @@ use super::{LockError, LockInput, Mode};
 use crate::{
     ExitCode,
     checksum::{Checksum, Domain, Entry, EntryKind, checksum},
-    executable::{EntryFiles, executable_parts},
+    executable::{EntryFiles, approval_parts, executable_parts},
     fetch::{FetchError, FetchOptions, FetchRequest, Target, fetch_all},
     git::{CacheRepo, Commit, FetchUrl, read_entries},
     lock::{Approval, ApprovalKind, DepRef, Lock, LockedPackage, approval_manifest},
@@ -262,9 +262,7 @@ fn carry_approvals(
     let executable = executable_parts(entries, &EntryFiles::new(entries))
         .map_err(|error| executable_error(name, error))?;
     let manifest = approval_manifest(entries).map_err(|error| executable_error(name, error))?;
-    let computed: BTreeSet<_> = executable
-        .parts
-        .iter()
+    let computed: BTreeSet<_> = approval_parts(&executable)
         .map(|part| Approval::for_part(part, &manifest).0)
         .collect();
     Ok(eligible
@@ -469,25 +467,29 @@ fn verify_registry_tree(
     })?;
     let executable = executable_parts(&entries, &EntryFiles::new(&entries))
         .map_err(|error| executable_error(&request.name, error))?;
-    let executables: Vec<_> = executable
-        .parts
-        .iter()
+    let executables: Vec<_> = approval_parts(&executable)
         .filter_map(|part| {
             let (approval, declared) = Approval::for_part(part, &manifest);
             declared.map(|_| (approval.kind, approval.id, approval.digest, approval.powers))
         })
         .collect();
-    for (kind, declarations) in [
-        (ApprovalKind::Hook, &manifest.hooks),
-        (ApprovalKind::Mcp, &manifest.mcp),
-    ] {
+    for (kind, _, declarations) in manifest.powers_tables() {
         if let Some(id) = declarations.keys().find(|id| {
             !executables
                 .iter()
                 .any(|(actual_kind, actual_id, _, _)| kind == *actual_kind && *id == actual_id)
         }) {
+            let reason = if executable
+                .parts
+                .iter()
+                .any(|part| ApprovalKind::from(part.kind) == kind && part.id == *id)
+            {
+                "no supported agent runs this part"
+            } else {
+                "no such part was found"
+            };
             return Err(manifest_error(&format!(
-                "ks.toml declares {} {id:?} but no such part was found",
+                "ks.toml declares {} {id:?} but {reason}",
                 kind.as_str()
             )));
         }

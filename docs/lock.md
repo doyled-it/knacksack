@@ -59,14 +59,14 @@ individual Git sources and tree checksums.
 
 ## Approval entries
 
-A package can contain `[[package.approval]]` entries after its fields. An approval identifies a hook or MCP server by kind, ID, part digest, and powers digest. For a given package, a change to any of these four fields is a new approval.
+A package can contain `[[package.approval]]` entries after its fields. An approval identifies an executable part by kind, ID, part digest, and powers digest. For a given package, a change to any of these four fields is a new approval. Only parts that at least one supported agent runs can have an approval.
 
 | Field | Type | Meaning |
 | --- | --- | --- |
-| `kind` | String | `hook` or `mcp`. |
-| `id` | String | Nonempty ID of the hook or MCP server. |
+| `kind` | String | `hook`, `mcp`, `lsp`, `monitor`, `module` or `setting`. |
+| `id` | String | Nonempty hook ID, server name, monitor name, normalized module path or settings key. |
 | `digest` | String | SHA-256 [digest of this part](executable-parts.md), including its definition, extra loader fields, and the package's shared code. |
-| `powers` | String | Digest of the hook or server's declared powers. |
+| `powers` | String | Digest of the part's declared powers. |
 
 Approval lookup requires the package name, source, kind, ID, and both digests
 to match. The writer sorts approval entries by `(kind, id)` and writes their fields

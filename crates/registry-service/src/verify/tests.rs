@@ -1277,6 +1277,78 @@ fn moving_an_undeclared_mcp_server_changes_its_content_digest_and_holds() {
     );
 }
 
+#[test]
+fn new_executable_kinds_produce_records_flags_and_holds() {
+    let files = [
+        (".lsp.json", r#"{"pyright":{"command":"pyright"}}"#),
+        ("hooks/hooks.json", r#"{"modules":["./code/mod.js"]}"#),
+        ("code/mod.js", "export {};"),
+        (
+            "monitors/monitors.json",
+            r#"[{"name":"watch","command":"watch"}]"#,
+        ),
+        ("settings.json", r#"{"statusLine":{"command":"status"}}"#),
+    ];
+    let manifest =
+        format!("{PACKAGE}\n[lsp.pyright]\nexec = ['pyright']\n[module.'code/mod.js']\n");
+    let gh = with_files(&manifest, &files);
+    let result = verify(&gh, None).unwrap();
+    assert!(result.hold);
+    let records = &result.record.executables;
+    assert_eq!(records.len(), 2);
+    assert_eq!(
+        (records[0].kind, records[0].id.as_str()),
+        (ApprovalKind::Lsp, "pyright")
+    );
+    assert_eq!(records[0].declared.exec, ["pyright"]);
+    assert_eq!(
+        (records[1].kind, records[1].id.as_str()),
+        (ApprovalKind::Module, "code/mod.js")
+    );
+    assert!(result.flags.contains(&"undeclared monitors: watch".into()));
+    assert!(
+        result
+            .flags
+            .contains(&"undeclared settings: statusLine".into())
+    );
+    let prior_content = content_flag(&result.flags);
+
+    let history = history_from(&gh);
+    assert!(!verify(&gh, Some(&history)).unwrap().hold);
+    let mut changed_files = files;
+    changed_files[4].1 = r#"{"statusLine":{"command":"new-status"}}"#;
+    let changed = verify(&with_files(&manifest, &changed_files), Some(&history)).unwrap();
+    assert!(changed.hold);
+    assert_ne!(content_flag(&changed.flags), prior_content);
+
+    let undeclared = verify(&with_files(PACKAGE, &files), None).unwrap();
+    assert!(undeclared.hold);
+    assert!(undeclared.flags.contains(&"undeclared lsp: pyright".into()));
+    assert!(
+        undeclared
+            .flags
+            .contains(&"undeclared modules: code/mod.js".into())
+    );
+}
+
+#[test]
+fn powers_cannot_be_declared_for_a_part_ignored_by_all_agents() {
+    let entries = [Entry {
+        path: "hooks/hooks.json".into(),
+        kind: EntryKind::File,
+        bytes: HOOKS_JSON.as_bytes().into(),
+    }];
+    let mut selection = executable_parts(&entries, &EntryFiles::new(&entries)).unwrap();
+    // Frontmatter discovery comes from the Markdown loader. Set only the
+    // origin here to exercise what the service does with that discovery.
+    selection.parts[0].source = knacksack_index::executable::PartSource::AgentFrontmatterHook;
+    assert_eq!(approval_parts(&selection).count(), 0);
+    let manifest = manifest::parse(&format!("{PACKAGE}{HOOK}")).unwrap();
+    let error = check_executable_declarations(&selection, &manifest).unwrap_err();
+    assert_eq!(error.kind, "unknown_executable");
+    assert!(error.message.contains("No supported agent runs this part"));
+}
+
 fn content_flag(flags: &[String]) -> &str {
     flags
         .iter()

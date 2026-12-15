@@ -1,6 +1,6 @@
 //! Which agents can run each kind of plugin component.
 
-use super::PartKind;
+use super::{ExecPart, ExecutableParts, PartKind};
 use crate::Agent;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -53,4 +53,9 @@ pub fn runs_on_any(source: PartSource) -> bool {
     [Agent::Claude, Agent::Codex]
         .into_iter()
         .any(|agent| runs(agent, source) == Runs::Yes)
+}
+
+/// Parts that can receive an approval or a registry record.
+pub fn approval_parts(parts: &ExecutableParts) -> impl Iterator<Item = &ExecPart> {
+    parts.parts.iter().filter(|part| runs_on_any(part.source))
 }

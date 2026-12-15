@@ -266,6 +266,32 @@ fn lock_round_trip_preserves_canonical_bytes_and_agent_strings() {
 }
 
 #[test]
+fn lock_round_trips_all_approval_kinds() {
+    let mut lock = Lock::parse(GOLDEN).unwrap();
+    let package = &mut lock.packages[0];
+    for (kind, id) in [
+        (ApprovalKind::Lsp, "pyright"),
+        (ApprovalKind::Monitor, "watch"),
+        (ApprovalKind::Module, "code/mod.js"),
+        (ApprovalKind::Setting, "statusLine"),
+    ] {
+        let mut approval = package.approvals[0].clone();
+        approval.kind = kind;
+        approval.id = id.into();
+        assert!(approval.excluded_by(&format!("{}:{id}", kind.as_str())));
+        package.approvals.push(approval);
+    }
+    package.approvals.sort();
+    let expected = package.approvals.clone();
+    assert_eq!(expected.len(), 6);
+    package.approvals.reverse();
+    let bytes = lock.to_string();
+    let parsed = Lock::parse(&bytes).unwrap();
+    assert_eq!(parsed.packages[0].approvals, expected);
+    assert_eq!(parsed.to_string(), bytes);
+}
+
+#[test]
 fn lock_accepts_shuffled_packages_and_writes_them_in_order() {
     let (header, records) = GOLDEN.split_once("[[package]]").unwrap();
     let (alpha, beta) = records.split_once("\n\n[[package]]").unwrap();

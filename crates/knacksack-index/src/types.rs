@@ -36,6 +36,15 @@ pub enum ApprovalKind {
 }
 
 impl ApprovalKind {
+    pub const ALL: [Self; 6] = [
+        Self::Hook,
+        Self::Mcp,
+        Self::Lsp,
+        Self::Monitor,
+        Self::Module,
+        Self::Setting,
+    ];
+
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Hook => "hook",

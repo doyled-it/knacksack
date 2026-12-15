@@ -46,14 +46,7 @@ impl Approval {
         manifest: &'a Manifest,
     ) -> (Self, Option<&'a Powers>) {
         let kind = ApprovalKind::from(part.kind);
-        let powers = match kind {
-            ApprovalKind::Hook => manifest.hooks.get(&part.id),
-            ApprovalKind::Mcp => manifest.mcp.get(&part.id),
-            ApprovalKind::Lsp
-            | ApprovalKind::Monitor
-            | ApprovalKind::Module
-            | ApprovalKind::Setting => None,
-        };
+        let powers = manifest.powers_table(kind).get(&part.id);
         (
             Self {
                 kind,

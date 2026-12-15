@@ -522,6 +522,27 @@ fn check_reports_a_missing_referenced_hook_loader() {
 }
 
 #[test]
+fn check_reports_undeclared_and_unknown_new_executable_powers() {
+    let (_dir, root) = scaffold("--plugin");
+    put(&root, ".lsp.json", r#"{"sample":{"command":"sample"}}"#);
+    ks(&root, &["check", "--quiet"])
+        .assert()
+        .success()
+        .stderr(contains(
+            "Powers for language server `sample` are undeclared",
+        ));
+    put(
+        &root,
+        "ks.toml",
+        "[package]\nname = 'sample'\nversion = '0.1.0'\n[lsp.sample]\n[module.'code/missing.js']\n",
+    );
+    ks(&root, &["check", "--quiet"])
+        .assert()
+        .code(1)
+        .stderr(contains("has no matching module"));
+}
+
+#[test]
 fn missing_and_duplicate_marketplace_plugins_have_only_their_own_help() {
     let (_dir, root) = scaffold("--marketplace");
     let base = "[marketplace]\nname = 'sample'\nowner = 'Example'\n[[marketplace.plugin]]\npath = 'plugins/tools'\n";

@@ -2,7 +2,7 @@
 
 use std::{collections::BTreeMap, fmt};
 
-use knacksack_index::Agent;
+use knacksack_index::{Agent, ApprovalKind};
 use semver::{Version, VersionReq};
 use serde::{Deserialize, Deserializer, de};
 
@@ -22,6 +22,42 @@ pub struct Manifest {
     pub hooks: BTreeMap<String, Powers>,
     #[serde(default)]
     pub mcp: BTreeMap<String, Powers>,
+    #[serde(default)]
+    pub lsp: BTreeMap<String, Powers>,
+    #[serde(default)]
+    pub monitor: BTreeMap<String, Powers>,
+    #[serde(default)]
+    pub module: BTreeMap<String, Powers>,
+    #[serde(default)]
+    pub setting: BTreeMap<String, Powers>,
+}
+
+impl Manifest {
+    pub(super) fn powers_section(kind: ApprovalKind) -> &'static str {
+        match kind {
+            ApprovalKind::Hook => "hooks",
+            kind => kind.as_str(),
+        }
+    }
+
+    pub fn powers_table(&self, kind: ApprovalKind) -> &BTreeMap<String, Powers> {
+        match kind {
+            ApprovalKind::Hook => &self.hooks,
+            ApprovalKind::Mcp => &self.mcp,
+            ApprovalKind::Lsp => &self.lsp,
+            ApprovalKind::Monitor => &self.monitor,
+            ApprovalKind::Module => &self.module,
+            ApprovalKind::Setting => &self.setting,
+        }
+    }
+
+    pub(crate) fn powers_tables(
+        &self,
+    ) -> impl Iterator<Item = (ApprovalKind, &'static str, &BTreeMap<String, Powers>)> {
+        ApprovalKind::ALL
+            .into_iter()
+            .map(|kind| (kind, Self::powers_section(kind), self.powers_table(kind)))
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]

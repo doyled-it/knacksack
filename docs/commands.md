@@ -184,7 +184,7 @@ Search the registry by package name.
 ks search <query>
 ```
 
-The search reads the signed registry snapshot and fetches at most 20 matching package files. A `[hook]` or `[mcp]` mark in the result means the registry flagged hooks or MCP servers the package did not declare. The command needs a configured registry (see [the environment page](environment.md#registry-settings)). Without one it exits 1 with `no registry is configured`.
+The search reads the signed registry snapshot and fetches at most 20 matching package files. The result marks executable parts with `[hook]`, `[mcp]`, `[lsp]`, `[monitor]`, `[module]` or `[setting]` when a resolvable version has a declared record or an undeclared flag for that kind. The command needs a configured registry (see [the environment page](environment.md#registry-settings)). Without one it exits 1 with `no registry is configured`.
 
 ## ks info
 
@@ -194,7 +194,7 @@ Show verified details for a registry package.
 ks info <package>
 ```
 
-Give a short name or the full `owner/name`. The output shows the commit as seven characters and describes each hook or MCP server in plain words, with the powers its publisher declared. `-v` and `--json` add the full commit, numeric IDs, raw executable IDs and digests. It needs a configured registry, like `ks search`.
+Give a short name or the full `owner/name`. The output shows the commit as seven characters and describes registered executable parts in plain words, with the powers their publisher declared. Labels include `language server`, `monitor`, `module` and `status line` alongside `hook` and `MCP server`. `-v` and `--json` add the full commit, numeric IDs, raw executable IDs and digests. It needs a configured registry, like `ks search`.
 
 ## ks new
 
@@ -217,7 +217,7 @@ Leave the name out to scaffold in the current folder, which must be empty. The c
 
 ## ks check
 
-Validate the skill, plugin or marketplace in the current folder.
+Validate the skill, plugin or marketplace in the current folder. The check warns about executable parts with undeclared powers and fails on powers tables that name missing or ignored parts.
 
 ```sh
 ks check [options]
@@ -226,7 +226,7 @@ ks check [options]
 | Option | Effect |
 | --- | --- |
 | `--remote` | Also contact each Git repository a marketplace lists, to check that it advertises the tags it names. A pinned commit that Git does not advertise, or a tag that points at a different commit than the pin, gives a warning. Each probe stops after 30 seconds. |
-| `--against <ref>` | Also compare `ks.lock` with the one at a Git ref, and warn once for each hook or MCP server approval that was added or changed. Run it from the folder that holds `ks.lock`. It names the parts and says whether their code or definition, their declared powers, or both changed, and never prints the powers themselves. Use it on a pull request to see what trust the change adds. |
+| `--against <ref>` | Also compare `ks.lock` with the one at a Git ref and warn once for each executable approval that was added or changed. Run it from the folder that holds `ks.lock`. It names the parts and says whether their code or definition, their declared powers, or both changed. Use it on a pull request to see what trust the change adds. |
 
 Errors give exit code 1. Warnings alone give exit code 0. See [author a skill, plugin or marketplace](authoring.md#check-your-work) for what is checked.
 

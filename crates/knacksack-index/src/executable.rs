@@ -13,7 +13,7 @@ use sha2::{Digest, Sha256};
 
 use crate::checksum::{ChecksumError, Domain, Entry, EntryKind, checksum_bytes, fold_package_path};
 
-pub use applicability::{PartSource, Runs, runs, runs_on_any};
+pub use applicability::{PartSource, Runs, approval_parts, runs, runs_on_any};
 use discover::Definition;
 pub use discover::{
     DEFAULT_HOOKS, HookDefinition, MANIFESTS, MCP_FILES, ManifestFiles, McpDefinition,
