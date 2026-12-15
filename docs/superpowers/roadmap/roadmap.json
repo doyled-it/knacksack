@@ -1066,7 +1066,10 @@
       "gates": [
         {
           "gate": "D",
-          "passed": false
+          "passed": true,
+          "evidence": "https://github.com/doyled-it/knacksack/issues/82",
+          "approved_by": "Michael Doyle",
+          "approved_on": "2026-12-15"
         },
         {
           "gate": "R",

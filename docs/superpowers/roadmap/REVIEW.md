@@ -100,6 +100,7 @@ Each was made by root (or an epic lead, confirmed by root) without Michael. Newe
 - 2026-12-15: roadmap Version 5. ks reads the code behind every part that runs on its own and says what it found and what it could not follow, whether or not the author declared powers (new issue, required for v1). Today 0 of 47 cached plugin versions declare powers, and the approved design had only a registry-side scan.
 - 2026-12-15: #18 sandbox. An undeclared part runs unlimited by default, and the prompt offers to limit it to what ks found. Linux ships a partial sandbox with its gaps named. Also agreed: 50 ms per launch, a part that cannot be sandboxed does not run, undeclared environment variables are hidden from declared parts, started programs inherit the sandbox without a list of allowed programs, and macOS uses Apple's deprecated sandbox call.
 - 2026-12-15: roadmap Version 6. Build `ks init`, `ks cache clean` and `ks completions` before 0.1.0 (new issue "Finish the small commands"), instead of hiding them or shipping them as stubs.
+- 2026-12-15: passed the #82 design. `ks init` never overwrites and refuses inside an existing project; `ks cache clean` deletes only what ks made in the cache, without asking first, and has `--dry-run`; `ks completions` covers bash, zsh, fish, PowerShell and elvish for both binaries.
 
 ## Waiting for Michael's go (outward steps)
 
