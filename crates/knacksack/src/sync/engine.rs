@@ -561,16 +561,20 @@ impl Engine<'_> {
         let new_approvals = report.needed.iter().any(|part| part.case == Case::New);
         let empty_lock = Lock::new(Vec::new());
         let previous = existing.as_ref().unwrap_or(&empty_lock);
-        trust::describe_history(&mut report.needed, previous, &report.lock);
+        let mut trees = diff::Trees::new(&store, &work_store);
+        trust::describe_history(&mut report.needed, previous, &report.lock, &mut trees);
         let mut prospective = report.lock.clone();
         trust::add_lock_approvals(&mut prospective, &report.needed);
         if is_update {
             report.diff = diff::packages(previous, &prospective);
             report.updated = report.diff.len();
             report.diff.extend(marketplace_diff);
-            report
-                .diff
-                .extend(diff::approvals(previous, &prospective, request.verbose));
+            report.diff.extend(diff::approvals(
+                previous,
+                &prospective,
+                request.verbose,
+                &mut trees,
+            ));
             if report.diff.is_empty() {
                 report.diff.push("No package changes".into());
             }
@@ -603,9 +607,12 @@ impl Engine<'_> {
             }
         }
         if !is_update {
-            report
-                .notes
-                .extend(diff::approvals(previous, &prospective, request.verbose));
+            report.notes.extend(diff::approvals(
+                previous,
+                &prospective,
+                request.verbose,
+                &mut trees,
+            ));
         }
         report.lock = prospective;
         changed |= new_approvals;

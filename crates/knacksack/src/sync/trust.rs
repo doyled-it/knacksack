@@ -17,12 +17,13 @@ use crate::{
     lock::{Approval, ApprovalKind, Lock},
     output::{
         diagnostic::Diagnostic,
+        powers::POWERS_CHANGED,
         sync::{executable_label, review_field},
     },
 };
 use knacksack_index::powers::PowerTable;
 
-use super::{desired, engine::Report};
+use super::{desired, diff, engine::Report};
 
 /// The reason an executable part needs confirmation.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
@@ -54,9 +55,38 @@ pub enum History {
     /// The previous lock had no approval for this part.
     New,
     /// The previous lock approved this part with other content or powers.
-    Changed { approved: String },
-    /// The previous lock approved this exact part, but the package changed so it asks again.
+    Changed {
+        approved: String,
+        reason: ChangeReason,
+    },
+    /// The previous lock approved this exact part.
     Unchanged { approved: String },
+}
+
+/// The difference between a part and its earlier approval.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ChangeReason {
+    /// The earlier part digest cannot be verified from the available trees.
+    Changed,
+    /// The part or its extra loader fields changed.
+    DefinitionChanged,
+    /// The package's shared code changed.
+    CodeChanged,
+    /// The publisher changed this part's declared powers.
+    PowersChanged,
+}
+
+impl ChangeReason {
+    pub(super) fn description(self, approved: &str) -> String {
+        let change = match self {
+            Self::Changed => "changed",
+            Self::DefinitionChanged => "the definition changed",
+            Self::CodeChanged => "the code it runs changed",
+            Self::PowersChanged => POWERS_CHANGED,
+        };
+        format!("{change} since you approved {}", review_field(approved))
+    }
 }
 
 /// An executable part shown to the user before any installation.
@@ -156,13 +186,10 @@ impl Needed {
             return "content changed since you confirmed it".into();
         }
         match (&self.case, &self.history) {
-            (Case::New, History::Changed { approved }) => {
-                format!("changed since you approved {}", review_field(approved))
+            (Case::New, History::Changed { approved, reason }) => reason.description(approved),
+            (Case::New, History::Unchanged { approved }) => {
+                format!("unchanged since {}", review_field(approved))
             }
-            (Case::New, History::Unchanged { approved }) => format!(
-                "unchanged since {}, but still needs your confirmation",
-                review_field(approved)
-            ),
             (case, _) => case.description().into(),
         }
     }
@@ -396,7 +423,12 @@ pub(super) fn prepare(
 }
 
 /// Tell each part that asks again what the previous lock said about it.
-pub(super) fn describe_history(needed: &mut [Needed], previous: &Lock, current: &Lock) {
+pub(super) fn describe_history(
+    needed: &mut [Needed],
+    previous: &Lock,
+    current: &Lock,
+    trees: &mut diff::Trees<'_>,
+) {
     for part in needed.iter_mut().filter(|part| part.case == Case::New) {
         let Some(package) = current
             .packages
@@ -405,11 +437,11 @@ pub(super) fn describe_history(needed: &mut [Needed], previous: &Lock, current: 
         else {
             continue;
         };
-        part.set_history(super::diff::history(
-            previous,
-            &package.name,
-            &package.source,
+        part.set_history(diff::history(
+            diff::previous_package(previous, package),
+            package,
             &part.approval,
+            trees,
         ));
     }
 }
@@ -749,6 +781,7 @@ mod tests {
         let mut changed = hook(Case::New);
         changed.set_history(History::Changed {
             approved: "1.0.0".into(),
+            reason: ChangeReason::Changed,
         });
         let mut unchanged = mcp(Case::New);
         unchanged.set_history(History::Unchanged {
@@ -756,9 +789,7 @@ mod tests {
         });
         let lines = review_lines(&[changed, unchanged, hook(Case::Codex)], false);
         assert!(lines.contains(&"    changed since you approved 1.0.0".into()));
-        assert!(
-            lines.contains(&"    unchanged since 1.0.0, but still needs your confirmation".into())
-        );
+        assert!(lines.contains(&"    unchanged since 1.0.0".into()));
         assert!(
             lines
                 .contains(&"    this hook has not been confirmed for Codex on this machine".into())

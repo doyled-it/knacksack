@@ -6,6 +6,7 @@ mod write;
 
 pub use knacksack_index::ApprovalKind;
 
+pub(crate) use approval::approval_manifest;
 pub use approval::{AddedApproval, Approval, approvals_added, powers_digest};
 pub use read::LockError;
 

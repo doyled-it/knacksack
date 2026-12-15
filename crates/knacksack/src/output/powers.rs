@@ -12,6 +12,8 @@ use knacksack_index::powers::PowerTable;
 
 use super::{sanitize::entry as clean, theme::Theme};
 
+pub(crate) const POWERS_CHANGED: &str = "the declared powers changed";
+
 /// Said once above every table. #18 (sandbox) changes this wording when enforcement
 /// exists, so keep it in this one place.
 pub const DECLARED_NOTE: &str = "set by the publisher, not enforced";

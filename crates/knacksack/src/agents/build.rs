@@ -756,9 +756,12 @@ fn exclude(view: &mut View<'_>, name: &str) -> Result<(), BuildError> {
 }
 
 fn exclude_hooks(view: &mut View<'_>) -> Result<bool, BuildError> {
-    let hooks = Path::new("hooks");
-    let mut matched = view.metadata(hooks)?.is_some_and(|meta| meta.is_dir())
-        && view.removed.insert(hooks.to_owned());
+    let mut matched = false;
+    if let Some(hooks) = view.loader_path("hooks")? {
+        let hooks = PathBuf::from(hooks);
+        matched =
+            view.metadata(&hooks)?.is_some_and(|meta| meta.is_dir()) && view.removed.insert(hooks);
+    }
     for (manifest, mut json) in view.manifests()? {
         if json.shift_remove("hooks").is_some() {
             view.json.insert(manifest.into(), json);
@@ -777,9 +780,13 @@ fn exclude_mcp(view: &mut View<'_>, server: &str) -> Result<bool, BuildError> {
             paths.insert(parts::component_path(&dir.join(path), relative)?);
         }
     }
+    let paths = paths
+        .into_iter()
+        .map(|path| view.loader_path(&path))
+        .collect::<Result<BTreeSet<_>, _>>()?;
     let mut deleted = BTreeSet::new();
     let mut matched = false;
-    for path in paths {
+    for path in paths.into_iter().flatten() {
         let Some(mut json) = view.read_json(&path)? else {
             continue;
         };
@@ -796,16 +803,16 @@ fn exclude_mcp(view: &mut View<'_>, server: &str) -> Result<bool, BuildError> {
         matched = true;
         if servers.is_empty() {
             view.removed.insert(PathBuf::from(&path));
-            deleted.insert(path);
+            deleted.insert(path.to_lowercase());
         } else {
             view.json.insert(path.into(), json);
         }
     }
     for (path, json) in &mut manifests {
-        let disk = dir.join(*path);
+        let disk = dir.join(path.as_str());
         match json.get_mut("mcpServers") {
             Some(Value::String(relative))
-                if deleted.contains(&parts::component_path(&disk, relative)?) =>
+                if deleted.contains(&parts::component_path(&disk, relative)?.to_lowercase()) =>
             {
                 json.shift_remove("mcpServers");
             }
@@ -815,7 +822,8 @@ fn exclude_mcp(view: &mut View<'_>, server: &str) -> Result<bool, BuildError> {
             }
             _ => continue,
         }
-        view.json.insert((*path).into(), std::mem::take(json));
+        view.json
+            .insert(PathBuf::from(path.as_str()), std::mem::take(json));
     }
     Ok(matched)
 }

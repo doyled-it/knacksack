@@ -94,6 +94,10 @@ fn a_stamp_rejects_byte_edits_scope_swaps_bad_formats_and_changed_paths() {
     stamp.write(&path).unwrap();
     let text = fs::read_to_string(&path).unwrap();
     let mut unknown: serde_json::Value = serde_json::from_str(&text).unwrap();
+    unknown["schema"] = 2.into();
+    fs::write(&path, serde_json::to_vec(&unknown).unwrap()).unwrap();
+    assert!(!matches(&bytes));
+
     unknown["schema"] = 999.into();
     fs::write(&path, unknown.to_string()).unwrap();
     assert!(!matches(&bytes));
@@ -586,6 +590,15 @@ fn preview_reads_hook_parts_without_validating_lock_approvals() {
 
 #[test]
 fn committed_lock_prompts_once_before_writes_and_acceptance_preserves_lock_bytes() {
+    committed_lock_prompts_once(false);
+}
+
+#[test]
+fn committed_old_format_approval_asks_once_and_rewrites_the_digest() {
+    committed_lock_prompts_once(true);
+}
+
+fn committed_lock_prompts_once(old_format: bool) {
     use super::trust::{Answer, Case, Needed, Prompter};
     use crate::agents::env::CommandOutput;
     use std::cell::Cell;
@@ -593,12 +606,18 @@ fn committed_lock_prompts_once_before_writes_and_acceptance_preserves_lock_bytes
     struct FakePrompt {
         calls: Cell<usize>,
         accept: bool,
+        old_format: bool,
     }
     impl Prompter for FakePrompt {
         fn confirm(&self, needed: &[Needed]) -> Answer {
             self.calls.set(self.calls.get() + 1);
             assert_eq!(needed.len(), 2);
-            assert!(needed.iter().all(|part| part.case == Case::Local));
+            assert!(needed.iter().all(|part| part.case
+                == if self.old_format {
+                    Case::New
+                } else {
+                    Case::Local
+                }));
             assert!(
                 needed
                     .iter()
@@ -623,7 +642,7 @@ fn committed_lock_prompts_once_before_writes_and_acceptance_preserves_lock_bytes
     fs::create_dir_all(plugin.join("hooks")).unwrap();
     fs::write(
         plugin.join("hooks/hooks.json"),
-        br#"{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"echo fixture"}]}]}}"#,
+        br#"{"hooks":{"SessionStart":[{"hooks":[{"command":"echo fixture","type":"command"}]}]}}"#,
     )
     .unwrap();
     fs::write(
@@ -648,6 +667,12 @@ fn committed_lock_prompts_once_before_writes_and_acceptance_preserves_lock_bytes
     .into_iter()
     .map(|(approval, _)| approval)
     .collect();
+    if old_format {
+        let digest = checksum(Domain::Exec, &entries).unwrap();
+        for approval in &mut package.approvals {
+            approval.digest = digest.clone();
+        }
+    }
     let lock = Lock::new(vec![package]).write().unwrap();
     let manifest = "[dependencies]\ndemo={path='plugin'}\n";
     let runner = Arc::new(FakeRunner::with_handler(|spec| {
@@ -694,12 +719,17 @@ fn committed_lock_prompts_once_before_writes_and_acceptance_preserves_lock_bytes
         engine
             .sync(
                 &Request {
-                    locked: true,
+                    locked: !old_format,
                     trust,
                     prompter: Some(prompter),
                     ..Request::default()
                 },
-                || Ok((manifest.into(), Some(lock.clone()))),
+                || {
+                    Ok((
+                        manifest.into(),
+                        Some(fs::read_to_string(&session.paths.lock).unwrap()),
+                    ))
+                },
                 |_, _, _| panic!("committed path lock should not require resolution"),
             )
             .unwrap()
@@ -707,6 +737,7 @@ fn committed_lock_prompts_once_before_writes_and_acceptance_preserves_lock_bytes
     let no = FakePrompt {
         calls: Cell::new(0),
         accept: false,
+        old_format,
     };
     let declined = run(&no, false);
     assert_eq!(no.calls.get(), 1);
@@ -718,16 +749,21 @@ fn committed_lock_prompts_once_before_writes_and_acceptance_preserves_lock_bytes
     let yes = FakePrompt {
         calls: Cell::new(0),
         accept: true,
+        old_format,
     };
     let installed = run(&yes, false);
     assert_eq!(yes.calls.get(), 1);
     assert!(installed.blocked.is_none() && installed.failed.is_empty());
-    assert_eq!(fs::read_to_string(&session.paths.lock).unwrap(), lock);
+    let installed_lock = fs::read_to_string(&session.paths.lock).unwrap();
+    assert_eq!(installed_lock == lock, !old_format);
     assert!(env.state_dir.join("trust/local-approvals.json").exists());
     let calls = runner.calls().len();
     assert!(run(&yes, false).audited);
     assert_eq!(yes.calls.get(), 1);
     assert_eq!(runner.calls().len(), calls);
+    if old_format {
+        return;
+    }
     let trust = env.state_dir.join("trust/local-approvals.json");
     fs::remove_file(trust).unwrap();
     fs::remove_file(session.stamp_path()).unwrap();
@@ -735,6 +771,102 @@ fn committed_lock_prompts_once_before_writes_and_acceptance_preserves_lock_bytes
     assert!(unattended.blocked.is_none() && unattended.failed.is_empty());
     assert_eq!(no.calls.get(), 1);
     assert_eq!(fs::read_to_string(&session.paths.lock).unwrap(), lock);
+}
+
+#[test]
+fn approval_prompt_for_a_hook_definition_edit_leaves_mcp_unchanged() {
+    use super::trust::{self, Evidence};
+    use crate::agents::local_trust::LocalTrust;
+
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path().join("cache")).unwrap();
+    let make = |command: &str, helper: &[u8]| {
+        let entries = [
+            Entry {
+                path: "hooks/hooks.json".into(), kind: EntryKind::File,
+                bytes: serde_json::to_vec(&serde_json::json!({"hooks":{"SessionStart":[{"hooks":[{"command": command}]}]}})).unwrap(),
+            },
+            Entry { path: ".mcp.json".into(), kind: EntryKind::File, bytes: br#"{"server":{"command":"serve"}}"#.to_vec() },
+            Entry {
+                path: "helper.py".into(),
+                kind: EntryKind::File,
+                bytes: helper.into(),
+            },
+        ];
+        let mut package = package("demo", SourceId::path("demo").unwrap());
+        package.checksum = checksum(Domain::Tree, &entries).unwrap();
+        let tree = store
+            .add_tree(
+                &entries,
+                &package.checksum,
+                NamePolicy::Host,
+                Limits::default(),
+            )
+            .unwrap();
+        let parts = crate::agents::parts::parse(&tree).unwrap();
+        package.approvals =
+            desired::computed_approvals(&package.name, &package.checksum, &parts, &tree)
+                .unwrap()
+                .into_iter()
+                .map(|(approval, _)| approval)
+                .collect();
+        package
+    };
+    let original = make("original", b"original");
+    let mut local = LocalTrust::open(dir.path()).unwrap();
+    for approval in &original.approvals {
+        local
+            .record(&original.name, &original.source, approval)
+            .unwrap();
+    }
+    let previous = Lock::new(vec![original.clone()]);
+    let review = |mut changed: LockedPackage| {
+        changed
+            .approvals
+            .retain(|candidate| original.approvals.contains(candidate));
+        let lock = Lock::new(vec![changed]);
+        let prepared = desired::prepare(&lock, &store, desired::Mode::Preview).unwrap();
+        let mut wanted = desired::for_agent(&lock, &prepared, Agent::Claude).unwrap();
+        let scope = ScopeId::global();
+        let evidence = Evidence::read(&dir.path().join("pending"), &scope).unwrap();
+        let mut needed = Vec::new();
+        trust::prepare(
+            &scope,
+            &mut wanted,
+            Agent::Claude,
+            &lock,
+            &local,
+            &evidence,
+            &mut needed,
+        )
+        .unwrap();
+        let mut trees = super::diff::Trees::new(&store, &store);
+        trust::describe_history(&mut needed, &previous, &lock, &mut trees);
+        needed
+    };
+    let changed = make("changed", b"original");
+    let needed = review(changed.clone());
+    assert_eq!(needed.len(), 1);
+    assert!(needed[0].description().contains("hook: session_start"));
+    assert!(needed[0].description().contains("the definition changed"));
+
+    let needed = review(make("original", b"changed"));
+    assert_eq!(needed.len(), 2);
+    assert!(
+        needed
+            .iter()
+            .all(|part| part.description().contains("the code it runs changed"))
+    );
+
+    fs::remove_dir_all(store.tree_path(&original.checksum)).unwrap();
+    let needed = review(changed);
+    assert_eq!(needed.len(), 1);
+    assert!(
+        needed[0]
+            .description()
+            .contains("changed since you approved")
+    );
+    assert!(!needed[0].description().contains("the definition changed"));
 }
 
 #[test]

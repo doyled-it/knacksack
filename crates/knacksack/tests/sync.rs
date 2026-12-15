@@ -1034,12 +1034,33 @@ fn adds_requiring_trust_preserve_existing_files_and_update_previews_show_approva
         .success()
         .stdout(contains("plugin 1.0.0 -> 1.1.0"))
         .stdout(contains(
-            "plugin's hook: session_start (hooks/hooks.json) is unchanged since 1.0.0, but still needs your confirmation",
+            "plugin's hook: session_start (hooks/hooks.json) is unchanged since 1.0.0",
         ))
-        .stdout(contains("Hooks and MCP servers that need your confirmation"))
-        .stdout(contains("plugin 1.1.0, for Claude Code:"));
+        .stdout(contains("Hooks and MCP servers that need your confirmation").not());
     assert_eq!(fs::read(root.join("ks.lock")).unwrap(), lock);
     assert_eq!(fs::read(root.join("home/calls")).unwrap(), calls);
+    project.command().arg("update").assert().success();
+    let lock = fs::read(root.join("ks.lock")).unwrap();
+
+    fs::write(
+        &hook,
+        br#"{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"echo changed"}]}]}}"#,
+    )
+    .unwrap();
+    project.commit(&plugin, "third", Some("v1.2.0"));
+    project
+        .command()
+        .args(["update", "--dry-run"])
+        .assert()
+        .success()
+        .stdout(contains(
+            "plugin's hook: session_start (hooks/hooks.json): the definition changed since you approved 1.1.0",
+        ))
+        .stdout(contains("Hooks and MCP servers that need your confirmation"))
+        .stdout(contains("plugin 1.2.0, for Claude Code:"))
+        .stdout(contains("added approval").not())
+        .stdout(contains("dropped approval").not());
+
     let blocked = project
         .command()
         .args(["update", "plugin", "--json"])
@@ -1058,23 +1079,6 @@ fn adds_requiring_trust_preserve_existing_files_and_update_previews_show_approva
         .args(["update", "--trust"])
         .assert()
         .success();
-
-    fs::write(
-        &hook,
-        br#"{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"echo changed"}]}]}}"#,
-    )
-    .unwrap();
-    project.commit(&plugin, "third", Some("v1.2.0"));
-    project
-        .command()
-        .args(["update", "--dry-run"])
-        .assert()
-        .success()
-        .stdout(contains(
-            "plugin's hook: session_start (hooks/hooks.json) changed since you approved 1.1.0",
-        ))
-        .stdout(contains("added approval").not())
-        .stdout(contains("dropped approval").not());
 }
 
 #[test]

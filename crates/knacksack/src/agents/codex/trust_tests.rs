@@ -1,5 +1,6 @@
 use std::{fs, path::Path, sync::Arc};
 
+use crate::agents::parts::hook_digest;
 use serde_json::json;
 
 use crate::{
@@ -199,10 +200,7 @@ fn a_second_hook_hash_different_from_the_first_leaves_config_unwritten() {
     let approval = Approval {
         kind: package.parts.hooks[0].kind,
         id: id.into(),
-        digest: knacksack_index::executable::package_code_digest(
-            &entries_from_dir(&package.tree).unwrap(),
-        )
-        .unwrap(),
+        digest: hook_digest(&entries_from_dir(&package.tree).unwrap()),
         powers: powers_digest(&Default::default()),
     };
     LocalTrust::open(&env.state_dir)
@@ -266,10 +264,7 @@ fn codex_scratch_home_install_grant_refresh_and_uninstall() {
     let approval = Approval {
         kind: hook.parts.hooks[0].kind,
         id: hook.parts.hooks[0].id.clone(),
-        digest: knacksack_index::executable::package_code_digest(
-            &entries_from_dir(&hook.tree).unwrap(),
-        )
-        .unwrap(),
+        digest: hook_digest(&entries_from_dir(&hook.tree).unwrap()),
         powers: powers_digest(&Default::default()),
     };
     hook.approvals = vec![approval.clone()];
@@ -416,7 +411,7 @@ fn approval_constructor_checks_lock_digests_and_store_checksum() {
     let approval = Approval {
         kind: part.kind,
         id: part.id.clone(),
-        digest: knacksack_index::executable::package_code_digest(&entries).unwrap(),
+        digest: hook_digest(&entries),
         powers: powers_digest(&Default::default()),
     };
     let item = crate::agents::TrustItem {
@@ -493,7 +488,7 @@ impl TrustCase {
         let approval = Approval {
             kind: id.kind,
             id: id.id.clone(),
-            digest: knacksack_index::executable::package_code_digest(&entries).unwrap(),
+            digest: hook_digest(&entries),
             powers: powers_digest(&Default::default()),
         };
         LocalTrust::open(&env.state_dir)
@@ -1082,8 +1077,7 @@ fn approval_constructor_uses_manifest_powers_and_rejects_a_changed_store_tree() 
     .unwrap();
     let entries = entries_from_dir(&case.package.tree).unwrap();
     case.package.checksum = checksum(Domain::Tree, &entries).unwrap();
-    case.package.approvals[0].digest =
-        knacksack_index::executable::package_code_digest(&entries).unwrap();
+    case.package.approvals[0].digest = hook_digest(&entries);
     let item = crate::agents::TrustItem {
         plugin_key: "demo@ks-global".into(),
         hook: case.package.parts.hooks[0].clone(),

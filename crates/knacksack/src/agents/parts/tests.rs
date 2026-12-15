@@ -326,3 +326,43 @@ fn executable_loader_results_agree_between_disk_and_entries() {
         }
     }
 }
+
+#[test]
+fn disk_discovery_agrees_with_entry_discovery_on_part_ids() {
+    use crate::checksum::{Entry, EntryKind};
+    use executable::{EntryFiles, PartKind};
+
+    let dir = tempdir().unwrap();
+    let entries: Vec<_> = [
+        (".claude-plugin/plugin.json", r#"{"hooks":"./support/Hooks.json","mcpServers":{"remote":{"url":"https://example.org"}}}"#),
+        (".codex-plugin/plugin.json", r#"{"hooks":{"PreToolUse":[{"hooks":[{"command":"test"}]}]},"mcpServers":"servers.json"}"#),
+        ("support/hooks.json", r#"{"hooks":{"SessionStart":[{"hooks":[{"command":"test"}]}]}}"#),
+        ("Hooks/Hooks.json", r#"{"hooks":{"MCPTool2Use":[{"hooks":[{"type":"prompt"},{"command":"test"}]}]}}"#),
+        (".mcp.json", r#"{"remote":{"command":"serve"}}"#),
+        (".codex-mcp.json", r#"{"mcpServers":{"local":{"command":"serve"}}}"#),
+        ("servers.json", r#"{"named":{"command":"test"}}"#),
+    ].into_iter().map(|(path, json)| {
+        write(dir.path(), path, json);
+        Entry { path: path.into(), kind: EntryKind::File, bytes: json.as_bytes().to_vec() }
+    }).collect();
+    let disk = View::new(dir.path()).parse().unwrap();
+    let listing = executable::executable_parts(&entries, &EntryFiles::new(&entries)).unwrap();
+    assert_eq!(
+        disk.hooks
+            .into_iter()
+            .chain(disk.mcp)
+            .map(|part| (part.kind.as_str(), part.id))
+            .collect::<BTreeSet<_>>(),
+        listing
+            .parts
+            .into_iter()
+            .map(|part| {
+                let kind = match part.kind {
+                    PartKind::Hook => "hook",
+                    PartKind::Mcp => "mcp",
+                };
+                (kind, part.id)
+            })
+            .collect()
+    );
+}

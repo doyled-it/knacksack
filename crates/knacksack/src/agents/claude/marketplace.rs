@@ -10,7 +10,7 @@ use crate::agents::{
     state,
 };
 use crate::checksum::{Checksum, Domain, Entry, EntryKind, checksum, entries_from_dir};
-use knacksack_index::executable::package_code_digest;
+use crate::executable::{EntryFiles, executable_parts};
 
 use super::files;
 
@@ -72,8 +72,8 @@ impl Stage {
                     let has_executable_parts =
                         !package.parts.hooks.is_empty() || !package.parts.mcp.is_empty();
                     if has_executable_parts {
-                        let digest = package_code_digest(&entries)
-                            .map_err(|error| AdapterError::io(&package.tree, error))?;
+                        let executable = executable_parts(&entries, &EntryFiles::new(&entries))
+                            .map_err(|error| AdapterError::invalid_package(&package.name, error))?;
                         if package.approvals.iter().any(|approval| {
                             package
                                 .parts
@@ -81,7 +81,11 @@ impl Stage {
                                 .iter()
                                 .chain(&package.parts.mcp)
                                 .any(|part| part.kind == approval.kind && part.id == approval.id)
-                                && approval.digest != digest
+                                && !executable.parts.iter().any(|part| {
+                                    approval.kind == part.kind.into()
+                                        && approval.id == part.id
+                                        && approval.digest == Checksum::from_digest(part.digest)
+                                })
                         }) {
                             return Err(AdapterError::Conflict {
                                 message: format!(

@@ -144,6 +144,73 @@ fn leaves_an_unchanged_lock_on_disk() {
 }
 
 #[test]
+fn locked_preserves_an_approval_carried_across_a_path_skill_edit() {
+    use knacksack::{
+        checksum::Checksum,
+        executable::{EntryFiles, executable_parts},
+        lock::{Approval, ApprovalKind, powers_digest},
+    };
+
+    let project = Project::new();
+    project.write("ks.toml", LOCAL);
+    project.write(
+        "pkg/hooks/hooks.json",
+        r#"{"hooks":{"SessionStart":[{"hooks":[{"command":"setup"}]}]}}"#,
+    );
+    project.write("pkg/skills/demo/SKILL.md", "original");
+    project.command().assert().success();
+    let mut lock = Lock::parse(&project.lock_text()).unwrap();
+    let entries = entries_from_dir(&project.root.join("pkg")).unwrap();
+    let parts = executable_parts(&entries, &EntryFiles::new(&entries)).unwrap();
+    let part = &parts.parts[0];
+    let approval = Approval {
+        kind: ApprovalKind::Hook,
+        id: part.id.clone(),
+        digest: Checksum::from_digest(part.digest),
+        powers: powers_digest(&Default::default()),
+    };
+    lock.packages[0].approvals.push(approval.clone());
+    project.write("ks.lock", &lock.write().unwrap());
+
+    project.write("pkg/skills/demo/SKILL.md", "edited");
+    project.command().assert().success();
+    let carried = project.lock_text();
+    let refreshed = Lock::parse(&carried).unwrap();
+    assert_ne!(lock.packages[0].checksum, refreshed.packages[0].checksum);
+    assert_eq!(refreshed.packages[0].approvals, [approval]);
+    project.command().arg("--locked").assert().success();
+    assert_eq!(project.lock_text(), carried);
+}
+
+#[test]
+fn lock_reports_invalid_executable_loaders_as_package_errors() {
+    for (path, contents, cause) in [
+        (".mcp.json", r#"{"server":{},"server":{}}"#, "duplicate"),
+        (
+            ".mcp.json",
+            r#"{"server":{"value":1.5}}"#,
+            "signed 64-bit JSON integer",
+        ),
+        (
+            ".claude-plugin/plugin.json",
+            r#"{"name":"local","hooks":"missing.json"}"#,
+            "missing.json",
+        ),
+    ] {
+        let project = Project::new();
+        project.write("ks.toml", LOCAL);
+        project.write(&format!("pkg/{path}"), contents);
+        project.command().assert().failure().stderr(
+            contains("local")
+                .and(contains("cause:"))
+                .and(contains(cause))
+                .and(contains("help:")),
+        );
+        assert!(!project.root.join("ks.lock").exists());
+    }
+}
+
+#[test]
 fn locked_refuses_a_changed_checksum_and_a_regular_run_refreshes_it() {
     let project = Project::new();
     project.write("ks.toml", LOCAL);
