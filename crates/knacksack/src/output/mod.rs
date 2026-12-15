@@ -4,5 +4,6 @@ pub mod json;
 pub mod powers;
 pub mod sanitize;
 pub mod status;
+pub mod sync;
 pub mod theme;
 pub mod width;

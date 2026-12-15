@@ -6,8 +6,8 @@ use std::{
 
 use crate::{
     agents::{
-        Adapter, AdapterError, AdapterWarning, Agent, AgentEnv, ApprovedTrust, HookTrust, PartId,
-        ScopeId, TrustItem,
+        Adapter, AdapterError, AdapterWarning, Agent, AgentEnv, ApprovedTrust, HookObservations,
+        HookTrust, PartId, ScopeId, TrustItem,
         local_trust::LocalTrust,
         marker::{OwnedPackage, Owner, Pending, TrustedRecord},
         parts,
@@ -31,20 +31,32 @@ const MIGRATED_SKILLS: &str = ".codex-plugin/migrated-command-skills/";
 
 impl HookTrust for CodexAdapter {
     fn pending(&self, env: &AgentEnv, scope: &ScopeId) -> Result<Vec<TrustItem>, AdapterError> {
+        Ok(self.observe(env, scope)?.pending)
+    }
+
+    fn observe(&self, env: &AgentEnv, scope: &ScopeId) -> Result<HookObservations, AdapterError> {
         let Some(owner) = self.owned(env, scope)? else {
-            return Ok(Vec::new());
+            return Ok(HookObservations::default());
         };
         if owner.packages.is_empty() {
-            return Ok(Vec::new());
+            return Ok(HookObservations::default());
         }
         let hooks = rpc::list(env, scope)?;
-        let mut pending = Vec::new();
+        let mut result = HookObservations::default();
         for package in &owner.packages {
             for hook in owned_hooks(&hooks, package) {
-                if hook.trust_status == "trusted" || hook.handler_type != "command" {
+                if hook.handler_type != "command" {
                     continue;
                 }
                 let part = checked_id(hook, package)?;
+                if hook.trust_status == "trusted" {
+                    result.trusted.push(TrustedRecord {
+                        plugin_key: package.plugin_key.clone(),
+                        store_checksum: package.store_checksum.clone(),
+                        keys: vec![hook.key.clone()],
+                    });
+                    continue;
+                }
                 let command = hook
                     .command
                     .clone()
@@ -52,7 +64,7 @@ impl HookTrust for CodexAdapter {
                 if has_unverified_expansion(&command) {
                     continue;
                 }
-                pending.push(TrustItem {
+                result.pending.push(TrustItem {
                     plugin_key: package.plugin_key.clone(),
                     hook: part,
                     command,
@@ -64,7 +76,45 @@ impl HookTrust for CodexAdapter {
                 });
             }
         }
-        Ok(pending)
+        Ok(result)
+    }
+
+    fn remember_user_trust(
+        &self,
+        env: &AgentEnv,
+        scope: &ScopeId,
+        trusted: &[TrustedRecord],
+    ) -> Result<(), AdapterError> {
+        if trusted.is_empty() {
+            return Ok(());
+        }
+        let _scope = ScopeLock::acquire(
+            &state::scope_dir(&env.state_dir, Agent::Codex, scope),
+            TIMEOUT,
+        )?;
+        let Some(mut owner) = self.owned(env, scope)? else {
+            return Ok(());
+        };
+        let count = owner.user_trusted.len();
+        for record in trusted {
+            let current = owner.packages.iter().any(|package| {
+                package.plugin_key == record.plugin_key
+                    && package.store_checksum == record.store_checksum
+                    && record.keys.iter().all(|key| {
+                        key.strip_prefix(&format!("{}:", record.plugin_key))
+                            .is_some_and(|id| {
+                                package.codex_hook_ids.iter().any(|known| known == id)
+                            })
+                    })
+            });
+            if current && !owner.user_trusted.contains(record) {
+                owner.user_trusted.push(record.clone());
+            }
+        }
+        if owner.user_trusted.len() != count {
+            owner.write(&state::owner_path(&env.state_dir, Agent::Codex, scope))?;
+        }
+        Ok(())
     }
 
     fn grant(
@@ -184,6 +234,16 @@ impl HookTrust for CodexAdapter {
         for approved in items {
             let plugin_key = &approved.item.plugin_key;
             let key = format!("{plugin_key}:{}", approved.item.hook.id);
+            for records in [&mut owner.revoked, &mut owner.user_trusted] {
+                records.retain_mut(|record| {
+                    if &record.plugin_key == plugin_key
+                        && record.store_checksum == approved.item.store_checksum
+                    {
+                        record.keys.retain(|saved| saved != &key);
+                    }
+                    !record.keys.is_empty()
+                });
+            }
             if let Some(record) = owner
                 .trusted
                 .iter_mut()
@@ -385,8 +445,19 @@ fn check_cache(built: &Path, cache: &Path, package: &OwnedPackage) -> Result<(),
     Ok(())
 }
 
-fn has_unverified_expansion(command: &str) -> bool {
+pub(crate) fn has_unverified_expansion(command: &str) -> bool {
     command.replace("${PLUGIN_ROOT}", "").contains("${")
+}
+
+pub(super) fn supported_hook_ids(built: &Path) -> Result<Vec<String>, AdapterError> {
+    let commands = parts::View::new(built)
+        .executable_commands()
+        .map_err(|error| AdapterError::io(built, error))?;
+    Ok(commands
+        .into_iter()
+        .filter(super::supports_hook_command)
+        .map(|source| source.part.id)
+        .collect())
 }
 
 pub(super) fn command_warnings(

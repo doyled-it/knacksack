@@ -3,7 +3,7 @@
 use std::{
     cell::OnceCell,
     collections::BTreeMap,
-    env, fs,
+    fs,
     io::{self, Write},
     path::Path,
     sync::atomic::{AtomicU64, Ordering},
@@ -22,15 +22,18 @@ use crate::{
     registry::{PackageFile, PackageKey},
     registry_client::{RegistryClient, UreqTransport},
     resolve::{
-        lockgen::{LockError, LockInput, LockOutput, Mode, catalog_for, resolve_and_lock},
+        lockgen::{
+            LockError, LockInput, LockOptions, LockOutput, Mode, catalog_for, resolve_and_lock_with,
+        },
+        recheck::{Phase, Recheck, RegistryCheck, Target, merge_warnings},
         registry::{RegistryProvider, RegistryProviderError, ShortName},
         warning_diagnostic,
     },
-    scope::{Scope, ScopeEnv, ScopeError, ScopePaths, paths_for},
+    scope::ScopePaths,
     store::{Store, StoreEnv, cache_dir},
 };
 
-const CREATE_MANIFEST: &str = "create a ks.toml with a [dependencies] table";
+use super::scope::{manifest_bytes, read_lock, scope_paths};
 const DIFF_LIMIT: usize = 5;
 
 enum ResolveError {
@@ -44,18 +47,44 @@ impl From<Diagnostic> for ResolveError {
     }
 }
 
-pub(super) fn run(globals: &Globals) -> ExitCode {
+pub(super) fn run(globals: &Globals, skip_registry_check: bool) -> ExitCode {
     let start = Instant::now();
-    let resolved = scope_paths(globals)
-        .map_err(ResolveError::Input)
-        .and_then(|paths| {
-            resolve_in_scope(
-                globals,
-                paths,
-                &StoreEnv::from_process(),
-                Box::<ProcessRegistry>::default(),
-            )
-        });
+    let paths = match scope_paths(globals) {
+        Ok(paths) => paths,
+        Err(error) => return report(globals, error),
+    };
+    let _command_lock =
+        match crate::agents::state::state_dir(&crate::agents::state::StateEnv::from_process()) {
+            Ok(state) => {
+                let id = match super::scope::scope_id(globals, &paths) {
+                    Ok(id) => id,
+                    Err(error) => return report(globals, error),
+                };
+                let session = crate::sync::session::Session::new(paths.clone(), id, &state);
+                match session.acquire_for_lock() {
+                    Ok(lock) => lock,
+                    Err(error) => return report(globals, error),
+                }
+            }
+            Err(_) => None,
+        };
+    let registry = ProcessRegistry::installation(None);
+    let recheck = RegistryCheck {
+        provider: &registry,
+        command: if globals.global {
+            "ks lock -g"
+        } else {
+            "ks lock"
+        },
+        skip: skip_registry_check,
+    };
+    let resolved = resolve_in_scope(
+        globals,
+        paths,
+        &StoreEnv::from_process(),
+        Box::<ProcessRegistry>::default(),
+        &recheck,
+    );
     finish(globals, start, resolved)
 }
 
@@ -147,21 +176,11 @@ fn resolve_in_scope(
     paths: ScopePaths,
     store_env: &StoreEnv,
     registry: Box<dyn RegistryProvider>,
+    recheck: &dyn Recheck,
 ) -> Result<(LockOutput, Option<Lock>, ScopePaths), ResolveError> {
-    let manifest = match fs::read_to_string(&paths.manifest) {
-        Ok(text) => manifest::parse(&text).map_err(Diagnostic::from)?,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            return Err(
-                missing_manifest(format!("no manifest at `{}`", paths.manifest.display())).into(),
-            );
-        }
-        Err(error) => return Err(read_error(&paths.manifest, error).into()),
-    };
-    let existing = match fs::read_to_string(&paths.lock) {
-        Ok(text) => Some(Lock::parse(&text).map_err(Diagnostic::from)?),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
-        Err(error) => return Err(read_error(&paths.lock, error).into()),
-    };
+    let manifest =
+        manifest::parse(&manifest_bytes(&paths.manifest, "lock")?).map_err(Diagnostic::from)?;
+    let existing = read_lock(&paths.lock)?;
     let manifest_dir = paths.manifest.parent().expect("scope paths have a parent");
     let cache = cache_dir(store_env).map_err(Diagnostic::from)?;
     let store = Store::open(&cache).map_err(Diagnostic::from)?;
@@ -174,7 +193,7 @@ fn resolve_in_scope(
         registry,
         existing.as_ref(),
     );
-    let output = resolve_and_lock(
+    let mut output = resolve_and_lock_with(
         &LockInput {
             manifest: &manifest,
             manifest_dir,
@@ -189,25 +208,75 @@ fn resolve_in_scope(
         &cache,
         &store,
         &fetch,
+        &LockOptions {
+            recheck,
+            ..Default::default()
+        },
     )
     .map_err(ResolveError::Resolution)?;
+    if !globals.locked && !output.unchanged {
+        let targets = output
+            .lock
+            .packages
+            .iter()
+            .map(Target::from)
+            .collect::<Vec<_>>();
+        merge_warnings(
+            &mut output.recheck_warnings,
+            recheck.check(Phase::BeforeApply, &targets)?,
+        );
+    }
     Ok((output, existing, paths))
 }
 
 // Load the registry settings only when the resolver actually needs the registry.
 #[derive(Default)]
-struct ProcessRegistry(OnceCell<Result<RegistryClient<UreqTransport>, Diagnostic>>);
+pub(super) struct ProcessRegistry {
+    client: OnceCell<Result<RegistryClient<UreqTransport>, Diagnostic>>,
+    scratch: Option<std::path::PathBuf>,
+    install_timeout: bool,
+}
 
 impl ProcessRegistry {
+    pub(super) fn preview(scratch: &Path) -> Self {
+        Self {
+            scratch: Some(scratch.to_owned()),
+            ..Self::default()
+        }
+    }
+
+    pub(super) fn installation(scratch: Option<&Path>) -> Self {
+        Self {
+            scratch: scratch.map(Path::to_owned),
+            install_timeout: true,
+            ..Self::default()
+        }
+    }
+
     fn client(&self) -> Result<&RegistryClient<UreqTransport>, Diagnostic> {
-        self.0
-            .get_or_init(RegistryClient::from_process)
+        self.client
+            .get_or_init(|| {
+                RegistryClient::from_process_with_scratch(self.scratch.as_deref()).map(|client| {
+                    if self.install_timeout {
+                        client.with_install_timeout()
+                    } else {
+                        client
+                    }
+                })
+            })
             .as_ref()
             .map_err(Clone::clone)
     }
 }
 
 impl RegistryProvider for ProcessRegistry {
+    fn refresh(&self) -> Result<(), RegistryProviderError> {
+        RegistryProvider::refresh(
+            self.client()
+                .map_err(RegistryProviderError::Configuration)?,
+        )
+    }
+
     fn package(&self, key: &PackageKey) -> Result<Option<PackageFile>, RegistryProviderError> {
         self.client()
             .map_err(|diagnostic| {
@@ -231,54 +300,6 @@ impl RegistryProvider for ProcessRegistry {
             })?
             .short_name(name)
     }
-}
-
-fn scope_paths(globals: &Globals) -> Result<ScopePaths, Diagnostic> {
-    let env = ScopeEnv::from_process();
-    if globals.global {
-        return Ok(paths_for(Scope::Global, Path::new("."), &env)?);
-    }
-    let cwd = env::current_dir().map_err(|error| {
-        Diagnostic::new("cannot open the current directory", ExitCode::Failure)
-            .cause(error.to_string())
-            .help("run `ks lock` from the project directory")
-    })?;
-    match paths_for(Scope::Project, &cwd, &env) {
-        Ok(paths) => Ok(paths),
-        Err(ScopeError::NoProject) => {
-            // A malformed dependencies value can prevent discovery of this manifest.
-            let path = cwd.join("ks.toml");
-            if path.is_file() {
-                let text = fs::read_to_string(&path).map_err(|error| read_error(&path, error))?;
-                manifest::parse(&text)?;
-            }
-            Err(missing_manifest(
-                "no project manifest was found before the repository or home boundary",
-            ))
-        }
-        // Keep the nearest broken manifest so the parser can report its diagnostic.
-        Err(ScopeError::BrokenManifest { path, .. }) => Ok(ScopePaths {
-            lock: path.with_file_name("ks.lock"),
-            manifest: path,
-        }),
-        Err(error) => Err(error.into()),
-    }
-}
-
-fn missing_manifest(cause: impl Into<String>) -> Diagnostic {
-    Diagnostic::new("no ks.toml found", ExitCode::Failure)
-        .cause(cause)
-        .help(CREATE_MANIFEST)
-}
-
-fn read_error(path: &Path, error: io::Error) -> Diagnostic {
-    let name = path.file_name().expect("scope file has a name");
-    Diagnostic::new(
-        format!("cannot read {}", name.to_string_lossy()),
-        ExitCode::Failure,
-    )
-    .cause(format!("`{}`: {error}", path.display()))
-    .help("check that the file is readable")
 }
 
 fn publish(
@@ -422,8 +443,9 @@ fn render_notices(globals: &Globals, output: &LockOutput) -> Vec<Value> {
     let (theme, colour) = Theme::stderr_with_stream_colour(globals);
     let mut stderr = AutoStream::new(io::stderr().lock(), colour);
     let mut warnings = Vec::new();
-    for warning in &output.warnings {
-        let diagnostic = warning_diagnostic(warning);
+    let mut diagnostics = output.warnings.iter().map(warning_diagnostic).collect();
+    merge_warnings(&mut diagnostics, output.recheck_warnings.iter().cloned());
+    for diagnostic in diagnostics {
         let _ = diagnostic.render(&mut stderr, &theme);
         if globals.json {
             warnings.push(json!({
@@ -463,11 +485,115 @@ mod tests {
     use crate::resolve::lockgen::ShortNameResolution;
 
     #[test]
+    fn lock_reports_a_delisting_once_when_resolution_and_recheck_report_it() {
+        let warning = crate::resolve::solve::Warning::Delisted {
+            key: "team/alpha".parse().unwrap(),
+        };
+        let output = LockOutput {
+            lock: Lock::new(Vec::new()),
+            warnings: vec![warning.clone()],
+            recheck_warnings: vec![warning_diagnostic(&warning)],
+            notes: Vec::new(),
+            short_names: Vec::new(),
+            marketplaces: Vec::new(),
+            marketplace_changes: Vec::new(),
+            unchanged: false,
+        };
+        let globals = Globals {
+            quiet: true,
+            verbose: 0,
+            json: true,
+            locked: false,
+            global: false,
+            color: crate::output::colour::ColorChoice::Never,
+        };
+        assert_eq!(render_notices(&globals, &output).len(), 1);
+    }
+
+    #[test]
+    fn lock_rechecks_before_publish_and_reports_warnings() {
+        use std::cell::RefCell;
+        struct Check(RefCell<Vec<Phase>>, bool);
+        impl Recheck for Check {
+            fn check(
+                &self,
+                phase: Phase,
+                targets: &[Target],
+            ) -> Result<Vec<Diagnostic>, Diagnostic> {
+                self.0.borrow_mut().push(phase);
+                if phase == Phase::BeforeApply {
+                    assert_eq!(targets[0].name, "demo");
+                    if self.1 {
+                        return Err(Diagnostic::new(
+                            "fixture blocks lock publication",
+                            ExitCode::Failure,
+                        ));
+                    }
+                }
+                Ok(vec![Diagnostic::warning(format!("fixture at {phase:?}"))])
+            }
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        fs::create_dir(root.join("pkg")).unwrap();
+        fs::write(root.join("pkg/SKILL.md"), "fixture").unwrap();
+        let paths = ScopePaths {
+            manifest: root.join("ks.toml"),
+            lock: root.join("ks.lock"),
+        };
+        fs::write(&paths.manifest, "[dependencies]\ndemo = { path = 'pkg' }").unwrap();
+        let globals = Globals {
+            quiet: true,
+            verbose: 0,
+            json: true,
+            locked: false,
+            global: false,
+            color: crate::output::colour::ColorChoice::Never,
+        };
+        let store = StoreEnv {
+            knacksack_cache_dir: Some(root.join("cache")),
+            ..Default::default()
+        };
+        let resolve = |check: &Check| {
+            resolve_in_scope(
+                &globals,
+                paths.clone(),
+                &store,
+                Box::new(crate::resolve::registry::NoRegistry),
+                check,
+            )
+        };
+        let blocked = Check(RefCell::new(Vec::new()), true);
+        assert!(
+            matches!(resolve(&blocked), Err(ResolveError::Input(error)) if error.headline == "fixture blocks lock publication")
+        );
+        assert!(!paths.lock.exists());
+        let accepted = Check(RefCell::new(Vec::new()), false);
+        let Ok((output, prior, paths)) = resolve(&accepted) else {
+            panic!("expected a checked lock");
+        };
+        assert_eq!(
+            *accepted.0.borrow(),
+            [Phase::ResolvedFetch, Phase::BeforeApply]
+        );
+        let json = success_fields(&output, render_notices(&globals, &output));
+        assert!(
+            json["warnings"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|warning| warning["headline"] == "fixture at BeforeApply")
+        );
+        publish(&globals, &output, prior.as_ref(), &paths.lock).unwrap();
+    }
+
+    #[test]
     fn json_includes_the_short_name_choice_when_resolution_made_one() {
         let fields = success_fields(
             &LockOutput {
                 lock: Lock::new(Vec::new()),
                 warnings: Vec::new(),
+                recheck_warnings: Vec::new(),
                 notes: Vec::new(),
                 short_names: vec![ShortNameResolution {
                     name: "alpha".into(),
@@ -551,6 +677,7 @@ mod tests {
                 ..StoreEnv::default()
             },
             provider,
+            &(),
         );
         let Err(ResolveError::Resolution(error)) = resolved else {
             panic!("malware yank must block the locked package");

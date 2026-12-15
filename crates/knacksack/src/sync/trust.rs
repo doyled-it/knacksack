@@ -1,0 +1,860 @@
+//! Review executable parts and resume explicitly accepted Codex grants.
+
+use std::{
+    fs, io,
+    path::{Path, PathBuf},
+};
+
+use serde::{Deserialize, Serialize};
+
+use crate::{
+    ExitCode,
+    agents::{
+        Adapter, AdapterError, Agent, AgentEnv, ApprovedTrust, Desired, ScopeId, build,
+        codex::supports_hook_command, local_trust::LocalTrust, state::atomic_write,
+    },
+    checksum::Checksum,
+    lock::{Approval, ApprovalKind, Lock},
+    output::{
+        diagnostic::Diagnostic,
+        sync::{executable_label, review_field},
+    },
+};
+use knacksack_index::powers::PowerTable;
+
+use super::{desired, engine::Report};
+
+/// The reason an executable part needs confirmation.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Case {
+    /// A matching lock approval is absent.
+    New,
+    /// This machine has yet to confirm the lock approval.
+    Local,
+    /// The exact Codex hook and store checksum need confirmation.
+    Codex,
+}
+
+impl Case {
+    /// Wording shown in an installation prompt.
+    pub fn description(self) -> &'static str {
+        match self {
+            Self::New => "new",
+            Self::Local => "the lock approves this; confirm it on this machine",
+            Self::Codex => "this hook has not been confirmed for Codex on this machine",
+        }
+    }
+}
+
+/// What the previous lock said about a part that now needs a lock approval.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum History {
+    /// The previous lock had no approval for this part.
+    New,
+    /// The previous lock approved this part with other content or powers.
+    Changed { approved: String },
+    /// The previous lock approved this exact part, but the package changed so it asks again.
+    Unchanged { approved: String },
+}
+
+/// An executable part shown to the user before any installation.
+#[derive(Debug, Serialize)]
+pub struct Needed {
+    pub(crate) package: String,
+    version: Option<String>,
+    agents: Vec<&'static str>,
+    kind: &'static str,
+    id: String,
+    event: Option<String>,
+    command: String,
+    powers_declared: bool,
+    pub(crate) case: Case,
+    earlier_checksum_confirmed: bool,
+    history: History,
+    #[serde(skip)]
+    part_kind: ApprovalKind,
+    #[serde(skip)]
+    powers: PowerTable,
+    #[serde(skip)]
+    approval: Approval,
+    #[serde(skip)]
+    grant: Option<GrantEvidence>,
+}
+
+#[cfg(test)]
+impl Needed {
+    /// A part for renderer tests.
+    pub(crate) fn fixture(
+        package: &str,
+        version: Option<&str>,
+        agents: &[&'static str],
+        kind: ApprovalKind,
+        id: &str,
+        command: &str,
+        case: Case,
+    ) -> Self {
+        let digest: Checksum = format!("sha256:{}", "1".repeat(64)).parse().unwrap();
+        Self {
+            package: package.into(),
+            version: version.map(Into::into),
+            agents: agents.to_vec(),
+            kind: kind.as_str(),
+            id: id.into(),
+            event: None,
+            command: command.into(),
+            powers_declared: false,
+            case,
+            earlier_checksum_confirmed: false,
+            history: History::New,
+            part_kind: kind,
+            powers: PowerTable::default(),
+            approval: Approval {
+                kind,
+                id: id.into(),
+                digest: digest.clone(),
+                powers: digest,
+            },
+            grant: None,
+        }
+    }
+}
+
+impl Needed {
+    fn label(&self, verbose: bool) -> String {
+        if verbose {
+            match self.part_kind {
+                ApprovalKind::Hook => format!("hook: {}", review_field(&self.id)),
+                ApprovalKind::Mcp => format!("MCP server: {}", review_field(&self.id)),
+            }
+        } else {
+            review_field(&executable_label(self.part_kind, &self.id))
+        }
+    }
+
+    /// What the part does, in words: `runs `cmd``, `connects to `url``.
+    fn action(&self) -> String {
+        if let Some(handler) = self.command.strip_prefix("hook type not a command: ") {
+            return format!("is a `{}` hook that ks cannot show", review_field(handler));
+        }
+        let command = review_field(&self.command);
+        if self.command == "command or URL not declared" {
+            "does not declare its command".into()
+        } else if self.part_kind == ApprovalKind::Mcp
+            && (self.command.starts_with("https://") || self.command.starts_with("http://"))
+        {
+            format!("connects to `{command}`")
+        } else {
+            format!("runs `{command}`")
+        }
+    }
+
+    /// Why the part asks, in words.
+    fn reason(&self) -> String {
+        if self.earlier_checksum_confirmed {
+            return "content changed since you confirmed it".into();
+        }
+        match (&self.case, &self.history) {
+            (Case::New, History::Changed { approved }) => {
+                format!("changed since you approved {}", review_field(approved))
+            }
+            (Case::New, History::Unchanged { approved }) => format!(
+                "unchanged since {}, but still needs your confirmation",
+                review_field(approved)
+            ),
+            (case, _) => case.description().into(),
+        }
+    }
+
+    /// One line for the part: its name, what it does and why it asks.
+    pub fn description(&self) -> String {
+        format!("{} {}: {}", self.label(false), self.action(), self.reason())
+    }
+
+    pub(super) fn set_history(&mut self, history: History) {
+        self.history = history;
+    }
+}
+
+/// The review shown before anything is installed: one header per package, then each part
+/// on a short line, the reason it asks, and what the publisher declared it may do.
+/// Raw part ids appear only with `verbose`.
+pub fn review_lines(needed: &[Needed], verbose: bool) -> Vec<String> {
+    let mut lines = Vec::new();
+    let mut shown: Vec<(&str, &[&'static str])> = Vec::new();
+    for part in needed {
+        let header = (part.package.as_str(), part.agents.as_slice());
+        if shown.contains(&header) {
+            continue;
+        }
+        shown.push(header);
+        let names: Vec<_> = part
+            .agents
+            .iter()
+            .map(|name| match *name {
+                "claude" => "Claude Code",
+                "codex" => "Codex",
+                other => other,
+            })
+            .collect();
+        let version = part
+            .version
+            .as_deref()
+            .map_or_else(|| "(untagged)".to_owned(), review_field);
+        lines.push(format!(
+            "{} {version}, for {}:",
+            review_field(&part.package),
+            names.join(" and ")
+        ));
+        for part in needed
+            .iter()
+            .filter(|other| (other.package.as_str(), other.agents.as_slice()) == header)
+        {
+            lines.push(format!("  {} {}", part.label(verbose), part.action()));
+            lines.push(format!("    {}", part.reason()));
+            lines.extend(
+                crate::output::powers::plain_lines(&part.powers)
+                    .into_iter()
+                    .map(|line| format!("    {line}")),
+            );
+        }
+    }
+    lines
+}
+
+/// Name the parts for the error shown when no prompt can run:
+/// `hooky's hook and MCP server need confirmation on this machine`.
+fn blocked_headline(needed: &[Needed]) -> String {
+    let mut packages: Vec<&str> = Vec::new();
+    for part in needed {
+        if !packages.contains(&part.package.as_str()) {
+            packages.push(&part.package);
+        }
+    }
+    let phrases: Vec<String> = packages
+        .iter()
+        .map(|package| {
+            let count = |kind| {
+                needed
+                    .iter()
+                    .filter(|part| part.package == *package && part.part_kind == kind)
+                    .count()
+            };
+            let mut kinds = Vec::new();
+            for (kind, one, many) in [
+                (ApprovalKind::Hook, "hook", "hooks"),
+                (ApprovalKind::Mcp, "MCP server", "MCP servers"),
+            ] {
+                match count(kind) {
+                    0 => {}
+                    1 => kinds.push(one.to_owned()),
+                    more => kinds.push(format!("{more} {many}")),
+                }
+            }
+            format!("{}'s {}", review_field(package), kinds.join(" and "))
+        })
+        .collect();
+    let subject = match phrases.as_slice() {
+        [] => "hooks and MCP servers".to_owned(),
+        [only] => only.clone(),
+        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+    };
+    let plural = needed.len() > 1;
+    format!(
+        "{subject} {} confirmation on this machine",
+        if plural { "need" } else { "needs" }
+    )
+}
+
+/// The outcome of asking for one confirmation for the whole run.
+pub enum Answer {
+    /// The user accepted the listed parts.
+    Accepted,
+    /// The user declined or closed the prompt.
+    Declined,
+    /// This invocation cannot display a prompt.
+    Unavailable,
+}
+
+/// A terminal or test implementation of the single confirmation.
+pub trait Prompter {
+    /// Ask once for the given executable parts.
+    fn confirm(&self, needed: &[Needed]) -> Answer;
+}
+
+pub(super) fn prepare(
+    scope: &ScopeId,
+    wanted: &mut Desired,
+    agent: Agent,
+    lock: &Lock,
+    local: &LocalTrust,
+    evidence: &Evidence,
+    needed: &mut Vec<Needed>,
+) -> Result<(), Diagnostic> {
+    for package in &mut wanted.packages {
+        let approvals = desired::computed_approvals(
+            &package.name,
+            &package.checksum,
+            &package.parts,
+            &package.tree,
+        )?;
+        if approvals.is_empty() {
+            continue;
+        }
+        let commands = build::commands_after_without(&package.tree, &package.without)?;
+        for (approval, declaration) in approvals {
+            let powers_declared = declaration.is_some();
+            let present = lock.is_approved(
+                &package.name,
+                &package.source,
+                approval.kind,
+                &approval.id,
+                &approval.digest,
+                &approval.powers,
+            );
+            let source = commands.iter().find(|command| {
+                command.part.kind == approval.kind && command.part.id == approval.id
+            });
+            let command = source.map_or("command or URL not declared", |source| {
+                source.command.as_str()
+            });
+            let grant = if agent == Agent::Codex && source.is_some_and(supports_hook_command) {
+                Some(GrantEvidence {
+                    scope: scope.key().into(),
+                    plugin: scope.plugin_key(&package.name)?,
+                    hook: approval.id.clone(),
+                    checksum: package.checksum.clone(),
+                })
+            } else {
+                None
+            };
+            let case = if !present {
+                Some(Case::New)
+            } else if local.local_approval_required(&package.name, &package.source, &approval) {
+                Some(Case::Local)
+            } else if grant
+                .as_ref()
+                .is_some_and(|grant| !evidence.entries.contains(grant))
+                && local.hook_confirmation_required(
+                    &package.name,
+                    &package.source,
+                    &approval,
+                    &package.checksum,
+                )
+            {
+                Some(Case::Codex)
+            } else {
+                None
+            };
+            if let Some(case) = case {
+                let earlier_checksum_confirmed = case == Case::Codex
+                    && local.confirmed_earlier_hook(
+                        &package.name,
+                        &package.source,
+                        &approval,
+                        &package.checksum,
+                    );
+                let command = match source.and_then(|source| source.handler.as_deref()) {
+                    Some(handler) if handler != "command" => {
+                        format!("hook type not a command: {handler}")
+                    }
+                    _ => command.into(),
+                };
+                let entry = Needed {
+                    package: package.name.clone(),
+                    version: package.version.as_ref().map(ToString::to_string),
+                    agents: vec![agent.as_str()],
+                    kind: approval.kind.as_str(),
+                    id: approval.id.clone(),
+                    event: source.and_then(|source| source.event.clone()),
+                    command,
+                    powers_declared,
+                    case,
+                    earlier_checksum_confirmed,
+                    history: History::New,
+                    part_kind: approval.kind,
+                    powers: declaration.map_or_else(PowerTable::default, |powers| powers.table()),
+                    approval: approval.clone(),
+                    grant,
+                };
+                if let Some(previous) = needed.iter_mut().find(|previous| {
+                    previous.package == entry.package && previous.approval == entry.approval
+                }) {
+                    previous.agents.extend(entry.agents);
+                    if entry.grant.is_some() {
+                        previous.grant = entry.grant;
+                    }
+                } else {
+                    needed.push(entry);
+                }
+            }
+            package.approvals.push(approval);
+        }
+    }
+    Ok(())
+}
+
+/// Tell each part that asks again what the previous lock said about it.
+pub(super) fn describe_history(needed: &mut [Needed], previous: &Lock, current: &Lock) {
+    for part in needed.iter_mut().filter(|part| part.case == Case::New) {
+        let Some(package) = current
+            .packages
+            .iter()
+            .find(|package| package.name == part.package)
+        else {
+            continue;
+        };
+        part.set_history(super::diff::history(
+            previous,
+            &package.name,
+            &package.source,
+            &part.approval,
+        ));
+    }
+}
+
+pub(super) fn add_lock_approvals(lock: &mut Lock, needed: &[Needed]) {
+    for part in needed.iter().filter(|part| part.case == Case::New) {
+        if let Some(package) = lock
+            .packages
+            .iter_mut()
+            .find(|package| package.name == part.package)
+        {
+            package.approvals.retain(|approval| {
+                approval.kind != part.approval.kind || approval.id != part.approval.id
+            });
+            package.approvals.push(part.approval.clone());
+        }
+    }
+}
+
+pub(super) fn record_local(
+    local: &mut LocalTrust,
+    lock: &Lock,
+    needed: &[Needed],
+) -> Result<(), AdapterError> {
+    for part in needed {
+        let package = lock
+            .packages
+            .iter()
+            .find(|package| package.name == part.package)
+            .expect("needed package is locked");
+        local.record(&package.name, &package.source, &part.approval)?;
+    }
+    Ok(())
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+struct GrantEvidence {
+    scope: String,
+    plugin: String,
+    hook: String,
+    checksum: Checksum,
+}
+
+/// Scope-local evidence of exact grants accepted but not yet committed by Codex.
+pub(super) struct Evidence {
+    path: PathBuf,
+    entries: Vec<GrantEvidence>,
+    foreign: bool,
+}
+
+impl Evidence {
+    pub(super) fn read(path: &Path, scope: &ScopeId) -> Result<Self, Diagnostic> {
+        let entries: Vec<GrantEvidence> = match fs::read(path) {
+            Ok(bytes) => serde_json::from_slice(&bytes).map_err(|error| {
+                Diagnostic::new("cannot read pending Codex grants", ExitCode::Failure)
+                    .cause(error.to_string())
+                    .help(format!("delete `{}`", path.display()))
+            })?,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Vec::new(),
+            Err(error) => return Err(AdapterError::io(path, error).into()),
+        };
+        let foreign = entries.iter().any(|entry| entry.scope != scope.key());
+        Ok(Self {
+            path: path.into(),
+            foreign,
+            entries: entries
+                .into_iter()
+                .filter(|entry| entry.scope == scope.key())
+                .collect(),
+        })
+    }
+
+    fn write(&self) -> Result<(), AdapterError> {
+        if self.entries.is_empty() {
+            return match fs::remove_file(&self.path) {
+                Ok(()) => Ok(()),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+                Err(error) => Err(AdapterError::io(&self.path, error)),
+            };
+        }
+        let bytes = serde_json::to_vec(&self.entries).expect("grant evidence serializes");
+        atomic_write(&self.path, &bytes).map_err(|error| AdapterError::io(&self.path, error))
+    }
+
+    pub(super) fn clear_committed(
+        &mut self,
+        owner: &crate::agents::marker::Owner,
+    ) -> Result<(), AdapterError> {
+        let count = self.entries.len();
+        self.entries.retain(|entry| {
+            let key = format!("{}:{}", entry.plugin, entry.hook);
+            !owner
+                .trusted
+                .iter()
+                .chain(&owner.user_trusted)
+                .any(|record| {
+                    record.plugin_key == entry.plugin
+                        && record.store_checksum == entry.checksum
+                        && record.keys.contains(&key)
+                })
+        });
+        if self.entries.len() != count {
+            self.write()?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn prune(&mut self, scope: &ScopeId, lock: &Lock) -> Result<(), AdapterError> {
+        let count = self.entries.len();
+        self.entries.retain(|entry| {
+            lock.packages.iter().any(|package| {
+                package.checksum == entry.checksum
+                    && scope
+                        .plugin_key(&package.name)
+                        .is_ok_and(|plugin| plugin == entry.plugin)
+            })
+        });
+        if self.entries.len() != count || self.foreign {
+            self.foreign = false;
+            self.write()?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn accept(&mut self, needed: &[Needed]) -> Result<(), AdapterError> {
+        let count = self.entries.len();
+        for entry in needed.iter().filter_map(|part| part.grant.as_ref()) {
+            if !self.entries.contains(entry) {
+                self.entries.push(entry.clone());
+            }
+        }
+        if self.entries.len() != count {
+            self.write()?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn grant(
+        &mut self,
+        adapter: &dyn Adapter,
+        env: &AgentEnv,
+        scope: &ScopeId,
+        wanted: &Desired,
+        local: &mut LocalTrust,
+        report: &mut Report,
+    ) -> Result<bool, AdapterError> {
+        let Some(hooks) = adapter.hook_trust() else {
+            return Ok(false);
+        };
+        let count = self.entries.len();
+        let owned = adapter.owned(env, scope)?;
+        self.entries.retain(|entry| {
+            wanted.packages.iter().any(|package| {
+                package.checksum == entry.checksum
+                    && scope
+                        .plugin_key(&package.name)
+                        .is_ok_and(|key| key == entry.plugin)
+                    && package.parts.hooks.iter().any(|hook| hook.id == entry.hook)
+            }) && owned.as_ref().is_none_or(|owner| {
+                owner
+                    .packages
+                    .iter()
+                    .find(|p| p.plugin_key == entry.plugin && p.store_checksum == entry.checksum)
+                    .is_none_or(|package| package.codex_hook_ids.contains(&entry.hook))
+            })
+        });
+        if self.entries.len() != count {
+            self.write()?;
+        }
+        if !wanted
+            .packages
+            .iter()
+            .any(|package| !package.parts.hooks.is_empty())
+        {
+            return Ok(false);
+        }
+        if let Some(owner) = &owned {
+            self.clear_committed(owner)?;
+        }
+        let observed = hooks.observe(env, scope)?;
+        let user_trusted: Vec<_> = observed
+            .trusted
+            .into_iter()
+            .filter(|record| {
+                self.entries.iter().any(|entry| {
+                    record.plugin_key == entry.plugin
+                        && record.store_checksum == entry.checksum
+                        && record
+                            .keys
+                            .contains(&format!("{}:{}", entry.plugin, entry.hook))
+                })
+            })
+            .collect();
+        hooks.remember_user_trust(env, scope, &user_trusted)?;
+        if !user_trusted.is_empty()
+            && let Some(owner) = adapter.owned(env, scope)?
+        {
+            self.clear_committed(&owner)?;
+        }
+        let mut changed = false;
+        for item in observed.pending {
+            let entry = GrantEvidence {
+                scope: scope.key().into(),
+                plugin: item.plugin_key.clone(),
+                hook: item.hook.id.clone(),
+                checksum: item.store_checksum.clone(),
+            };
+            let package = wanted.packages.iter().find(|package| {
+                package.checksum == entry.checksum
+                    && scope
+                        .plugin_key(&package.name)
+                        .is_ok_and(|key| key == entry.plugin)
+            });
+            if let Some(package) = package
+                && self.entries.contains(&entry)
+            {
+                let approved = ApprovedTrust::new(scope, package, item)?;
+                if report
+                    .needed
+                    .iter()
+                    .any(|part| part.grant.as_ref() == Some(&entry))
+                {
+                    local.confirm_hook(&approved)?;
+                } else {
+                    local.resume_hook(&approved)?;
+                }
+                hooks.grant(env, scope, &[approved])?;
+                self.entries.retain(|saved| saved != &entry);
+                self.write()?;
+                changed = true;
+            } else {
+                let warning = Diagnostic::warning(format!(
+                    "Codex hook {:?} has no pending approval",
+                    item.hook.id
+                ))
+                .cause(item.plugin_key);
+                if !report.warnings.contains(&warning) {
+                    report.warnings.push(warning);
+                }
+            }
+        }
+        Ok(changed)
+    }
+}
+
+pub(super) fn blocked(case: Answer, command: &str, needed: &[Needed]) -> Diagnostic {
+    match case {
+        Answer::Declined => Diagnostic::new("installation declined", ExitCode::Failure)
+            .help("leave a part out with `without = [...]` in ks.toml"),
+        Answer::Unavailable => Diagnostic::new(blocked_headline(needed), ExitCode::Failure).help(
+            format!("run `{command}` in a terminal, or run `{command} --trust`"),
+        ),
+        Answer::Accepted => unreachable!("accepted prompts do not block"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const HOOK: &str = "hooks/hooks.json:session_start:0:0";
+
+    fn hook(case: Case) -> Needed {
+        Needed::fixture(
+            "hooky",
+            Some("1.0.0"),
+            &["claude", "codex"],
+            ApprovalKind::Hook,
+            HOOK,
+            "${PLUGIN_ROOT}/bin/demo-hook.sh",
+            case,
+        )
+    }
+
+    fn mcp(case: Case) -> Needed {
+        Needed::fixture(
+            "hooky",
+            Some("1.0.0"),
+            &["claude", "codex"],
+            ApprovalKind::Mcp,
+            "demo-mcp",
+            "python3 ${CLAUDE_PLUGIN_ROOT}/bin/mcp-server.py",
+            case,
+        )
+    }
+
+    #[test]
+    fn the_review_groups_parts_by_package_with_short_lines() {
+        assert_eq!(
+            review_lines(&[hook(Case::New), mcp(Case::New)], false),
+            [
+                "hooky 1.0.0, for Claude Code and Codex:",
+                "  hook: session_start (hooks/hooks.json) runs `${PLUGIN_ROOT}/bin/demo-hook.sh`",
+                "    new",
+                "    declares no powers (set by the publisher, not enforced)",
+                "  MCP server: demo-mcp runs `python3 ${CLAUDE_PLUGIN_ROOT}/bin/mcp-server.py`",
+                "    new",
+                "    declares no powers (set by the publisher, not enforced)",
+            ]
+        );
+    }
+
+    #[test]
+    fn raw_part_ids_appear_only_with_verbose() {
+        let lines = review_lines(&[hook(Case::New)], true);
+        assert_eq!(
+            lines[1],
+            "  hook: hooks/hooks.json:session_start:0:0 runs `${PLUGIN_ROOT}/bin/demo-hook.sh`"
+        );
+        assert!(!review_lines(&[hook(Case::New)], false)[1].contains(":0:0"));
+    }
+
+    #[test]
+    fn each_package_and_agent_set_gets_its_own_header() {
+        let mut other = mcp(Case::Local);
+        other.package = "other".into();
+        other.version = None;
+        other.agents = vec!["codex"];
+        let lines = review_lines(&[hook(Case::New), other, mcp(Case::New)], false);
+        assert_eq!(lines[0], "hooky 1.0.0, for Claude Code and Codex:");
+        assert_eq!(
+            lines
+                .iter()
+                .filter(|line| line.ends_with(':') && !line.starts_with(' '))
+                .collect::<Vec<_>>(),
+            [
+                "hooky 1.0.0, for Claude Code and Codex:",
+                "other (untagged), for Codex:"
+            ]
+        );
+        assert!(lines.contains(&"    the lock approves this; confirm it on this machine".into()));
+    }
+
+    #[test]
+    fn the_reason_says_changed_unchanged_or_new_from_the_old_lock() {
+        let mut changed = hook(Case::New);
+        changed.set_history(History::Changed {
+            approved: "1.0.0".into(),
+        });
+        let mut unchanged = mcp(Case::New);
+        unchanged.set_history(History::Unchanged {
+            approved: "1.0.0".into(),
+        });
+        let lines = review_lines(&[changed, unchanged, hook(Case::Codex)], false);
+        assert!(lines.contains(&"    changed since you approved 1.0.0".into()));
+        assert!(
+            lines.contains(&"    unchanged since 1.0.0, but still needs your confirmation".into())
+        );
+        assert!(
+            lines
+                .contains(&"    this hook has not been confirmed for Codex on this machine".into())
+        );
+    }
+
+    #[test]
+    fn a_hook_type_ks_cannot_show_and_an_http_mcp_server_read_in_words() {
+        let odd = Needed::fixture(
+            "hooky",
+            None,
+            &["codex"],
+            ApprovalKind::Hook,
+            HOOK,
+            "hook type not a command: prompt",
+            Case::New,
+        );
+        let remote = Needed::fixture(
+            "hooky",
+            None,
+            &["codex"],
+            ApprovalKind::Mcp,
+            "remote",
+            "https://example.test/mcp",
+            Case::New,
+        );
+        let lines = review_lines(&[odd, remote], false);
+        assert_eq!(
+            lines[1],
+            "  hook: session_start (hooks/hooks.json) is a `prompt` hook that ks cannot show"
+        );
+        assert_eq!(
+            lines[4],
+            "  MCP server: remote connects to `https://example.test/mcp`"
+        );
+    }
+
+    #[test]
+    fn the_unattended_error_names_the_parts_that_need_confirmation() {
+        let one = blocked(Answer::Unavailable, "ks sync", &[hook(Case::New)]);
+        assert_eq!(
+            one.headline,
+            "hooky's hook needs confirmation on this machine"
+        );
+        let two = blocked(
+            Answer::Unavailable,
+            "ks sync",
+            &[hook(Case::New), mcp(Case::New)],
+        );
+        assert_eq!(
+            two.headline,
+            "hooky's hook and MCP server need confirmation on this machine"
+        );
+        assert_eq!(
+            two.help,
+            ["run `ks sync` in a terminal, or run `ks sync --trust`"]
+        );
+        let mut other = hook(Case::New);
+        other.package = "other".into();
+        let many = blocked(
+            Answer::Unavailable,
+            "ks sync",
+            &[hook(Case::New), hook(Case::Local), other],
+        );
+        assert_eq!(
+            many.headline,
+            "hooky's 2 hooks and other's hook need confirmation on this machine"
+        );
+    }
+
+    #[test]
+    fn a_copied_grant_file_never_authorizes_the_same_package_in_another_project() {
+        let dir = tempfile::tempdir().unwrap();
+        let first = ScopeId::project(dir.path()).unwrap();
+        let project = dir.path().join("second");
+        fs::create_dir(&project).unwrap();
+        let second = ScopeId::project(&project).unwrap();
+        let path = project.join("pending-hook-grants.json");
+        let entry = GrantEvidence {
+            scope: first.key().into(),
+            plugin: first.plugin_key("demo").unwrap(),
+            hook: "hooks/hooks.json:session_start:0:0".into(),
+            checksum: format!("sha256:{}", "1".repeat(64)).parse().unwrap(),
+        };
+        fs::write(
+            &path,
+            serde_json::to_vec(std::slice::from_ref(&entry)).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(Evidence::read(&path, &first).unwrap().entries, [entry]);
+        let mut evidence = Evidence::read(&path, &second).unwrap();
+        assert!(evidence.entries.is_empty());
+        evidence.prune(&second, &Lock::new(Vec::new())).unwrap();
+        assert!(!path.exists());
+        fs::write(&path, "{").unwrap();
+        let error = Evidence::read(&path, &second).err().unwrap();
+        assert_eq!(error.help, [format!("delete `{}`", path.display())]);
+    }
+}

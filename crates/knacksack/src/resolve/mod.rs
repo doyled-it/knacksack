@@ -9,6 +9,7 @@ pub mod lockgen;
 pub mod model;
 pub mod path_catalog;
 pub mod provider;
+pub mod recheck;
 pub mod registry;
 pub mod registry_catalog;
 pub mod solve;

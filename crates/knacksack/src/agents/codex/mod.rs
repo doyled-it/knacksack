@@ -29,6 +29,59 @@ const TIMEOUT: Duration = Duration::from_secs(30);
 #[derive(Clone, Copy, Debug, Default)]
 pub struct CodexAdapter;
 
+pub(crate) fn has_multiple_hook_files(parts: &super::Parts) -> bool {
+    let Some(first) = parts.hooks.first().and_then(|part| part.id.split_once(':')) else {
+        return false;
+    };
+    parts.hooks.iter().any(|part| {
+        !part
+            .id
+            .split_once(':')
+            .is_some_and(|(file, _)| file == first.0)
+    })
+}
+
+pub(crate) fn supports_hook_command(source: &super::parts::ExecutableCommand) -> bool {
+    source.part.kind == knacksack_index::ApprovalKind::Hook
+        && source
+            .handler
+            .as_deref()
+            .is_none_or(|handler| handler == "command")
+        && !source.command.is_empty()
+        && !trust::has_unverified_expansion(&source.command)
+}
+
+impl CodexAdapter {
+    fn installation_current(
+        &self,
+        env: &AgentEnv,
+        scope: &ScopeId,
+        desired: &Desired,
+        owned: &Owned,
+    ) -> Result<Current, AdapterError> {
+        let Some(owner) = owned else {
+            return Ok(if desired.packages.is_empty() {
+                Current::Yes
+            } else {
+                Current::No("ownership marker is absent".into())
+            });
+        };
+        if !owner.failures.is_empty() {
+            return Ok(Current::No("Codex package failures remain".into()));
+        }
+        let current = owner.is_current(desired, &OwnerIdentity::new(Agent::Codex, scope));
+        if current != Current::Yes {
+            return Ok(current);
+        }
+        let drift = apply::drift(env, scope, owner)?;
+        Ok(if drift.is_empty() {
+            Current::Yes
+        } else {
+            Current::No(drift.join(", "))
+        })
+    }
+}
+
 impl Adapter for CodexAdapter {
     fn agent(&self) -> Agent {
         Agent::Codex
@@ -47,26 +100,34 @@ impl Adapter for CodexAdapter {
         scope: &ScopeId,
         desired: &Desired,
     ) -> Result<Current, AdapterError> {
-        let Some(owner) = self.owned(env, scope)? else {
-            return Ok(if desired.packages.is_empty() {
-                Current::Yes
-            } else {
-                Current::No("ownership marker is absent".into())
-            });
+        let owned = self.owned(env, scope)?;
+        let installed = self.installation_current(env, scope, desired, &owned)?;
+        if installed != Current::Yes {
+            return Ok(installed);
+        }
+        let Some(owner) = owned else {
+            return Ok(Current::Yes);
         };
-        if !owner.failures.is_empty() {
-            return Ok(Current::No("Codex package failures remain".into()));
+        if owner.packages.iter().any(|package| {
+            package.codex_hook_ids.iter().any(|id| {
+                let key = format!("{}:{id}", package.plugin_key);
+                !owner
+                    .trusted
+                    .iter()
+                    .chain(&owner.revoked)
+                    .chain(&owner.user_trusted)
+                    .any(|record| {
+                        record.plugin_key == package.plugin_key
+                            && record.store_checksum == package.store_checksum
+                            && record.keys.contains(&key)
+                    })
+            })
+        }) {
+            return Ok(Current::No(
+                "Codex hook trust has not been committed".into(),
+            ));
         }
-        let current = owner.is_current(desired, &OwnerIdentity::new(Agent::Codex, scope));
-        if current != Current::Yes {
-            return Ok(current);
-        }
-        let drift = apply::drift(env, scope, &owner)?;
-        Ok(if drift.is_empty() {
-            Current::Yes
-        } else {
-            Current::No(drift.join(", "))
-        })
+        Ok(Current::Yes)
     }
 
     /// Predict installation from recorded input fingerprints. Apply checks generated
@@ -404,7 +465,15 @@ fn verify_components(
             }
         }
     }
-    for server in &expected.mcp {
+    // Codex starts MCP servers only from plugins enabled in the user config. A project
+    // install enables the plugin in the project, so a missing server there is expected
+    // and the install warned about it already.
+    let expected_mcp = if scope.root().is_some() {
+        &[][..]
+    } else {
+        expected.mcp.as_slice()
+    };
+    for server in expected_mcp {
         let servers = rpc::mcp(env, scope, &server.id)?;
         match servers.iter().find(|row| {
             row.plugin_id.as_deref() == Some(&package.plugin_key) && row.name == server.id

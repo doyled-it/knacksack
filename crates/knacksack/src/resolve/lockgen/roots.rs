@@ -42,6 +42,7 @@ pub(super) struct RootEdges {
 pub(super) fn root_edges(
     input: &LockInput<'_>,
     catalog: &CompositeCatalog,
+    marketplace_add_help: bool,
 ) -> Result<RootEdges, LockError> {
     let mut short_names = Vec::new();
     let mut delisted = Vec::new();
@@ -50,40 +51,11 @@ pub(super) fn root_edges(
         .dependencies
         .iter()
         .map(|(name, dependency)| {
-            let (req, spec) = dependency_parts(dependency);
-            let (source, marketplace_pin) = if let Some(spec) = spec
-                && let Some(marketplace) = &spec.marketplace
-            {
-                let edge = catalog
-                    .git
-                    .edge_for_marketplace(marketplace, name, req.clone(), None)
-                    .map_err(|error| {
-                        problem(name, "could not resolve its marketplace source", error)
-                    })?;
-                (edge.source, edge.pin)
-            } else {
-                let existing = input
-                    .existing
-                    .filter(|_| !matches!(input.mode, Mode::Fresh));
-                let (source, resolution, gone) =
-                    direct_source(name, spec, existing, input.manifest, catalog)?;
-                short_names.extend(resolution);
-                delisted.extend(gone);
-                (source, None)
-            };
-            let pin = match spec {
-                Some(spec) => explicit_pin(name, spec)?.or(marketplace_pin),
-                None => marketplace_pin,
-            };
-            catalog.git.register_name(&source.id, name);
-            Ok(Edge {
-                name: name.clone(),
-                req: req.clone(),
-                source,
-                pin,
-                without: spec.map_or_else(Vec::new, |spec| spec.without.clone()),
-                agents: root_agents(spec, input.manifest).to_vec(),
-            })
+            let (edge, resolution, gone) =
+                root_edge(input, catalog, name, dependency, marketplace_add_help)?;
+            short_names.extend(resolution);
+            delisted.extend(gone);
+            Ok(edge)
         })
         .collect::<Result<_, LockError>>()?;
     Ok(RootEdges {
@@ -93,12 +65,62 @@ pub(super) fn root_edges(
     })
 }
 
+pub(super) fn root_edge(
+    input: &LockInput<'_>,
+    catalog: &CompositeCatalog,
+    name: &str,
+    dependency: &Dependency,
+    marketplace_add_help: bool,
+) -> Result<(Edge, Option<ShortNameResolution>, Option<PackageKey>), LockError> {
+    let (req, spec) = dependency_parts(dependency);
+    let (source, marketplace_pin, resolution, gone) = if let Some(marketplace) =
+        spec.and_then(|spec| spec.marketplace.as_deref())
+    {
+        let edge = catalog
+            .git
+            .edge_for_marketplace(marketplace, name, req.clone(), None)
+            .map_err(|error| problem(name, "could not resolve its marketplace source", error))?;
+        (edge.source, edge.pin, None, None)
+    } else {
+        let existing = input
+            .existing
+            .filter(|_| !matches!(input.mode, Mode::Fresh));
+        let (source, resolution, gone) = direct_source(
+            name,
+            spec,
+            existing,
+            input.manifest,
+            catalog,
+            marketplace_add_help,
+        )?;
+        (source, None, resolution, gone)
+    };
+    let pin = match spec {
+        Some(spec) => explicit_pin(name, spec)?.or(marketplace_pin),
+        None => marketplace_pin,
+    };
+    catalog.git.register_name(&source.id, name);
+    Ok((
+        Edge {
+            name: name.to_owned(),
+            req: req.clone(),
+            source,
+            pin,
+            without: spec.map_or_else(Vec::new, |spec| spec.without.clone()),
+            agents: root_agents(spec, input.manifest).to_vec(),
+        },
+        resolution,
+        gone,
+    ))
+}
+
 fn direct_source(
     name: &str,
     spec: Option<&DependencySpec>,
     existing: Option<&Lock>,
     manifest: &Manifest,
     catalog: &CompositeCatalog,
+    marketplace_add_help: bool,
 ) -> Result<(SourceRef, Option<ShortNameResolution>, Option<PackageKey>), LockError> {
     let requested = spec.and_then(|spec| spec.registry.as_deref());
     let (id, fetch, registry) = if let Some(spec) = spec
@@ -131,7 +153,7 @@ fn direct_source(
         let delisted = file.is_delisted().then(|| file.key.clone());
         return registry_source(file).map(|source| (source, None, delisted));
     } else {
-        let (file, resolution) = short_source(name, manifest, catalog)?;
+        let (file, resolution) = short_source(name, manifest, catalog, marketplace_add_help)?;
         return registry_source(file).map(|source| (source, Some(resolution), None));
     };
     Ok((
@@ -183,6 +205,7 @@ fn short_source(
     name: &str,
     manifest: &Manifest,
     catalog: &CompositeCatalog,
+    marketplace_add_help: bool,
 ) -> Result<(PackageFile, ShortNameResolution), LockError> {
     let policy = catalog
         .registry
@@ -255,6 +278,11 @@ fn short_source(
         ));
     }
     let Some(file) = files.pop() else {
+        if marketplace_add_help {
+            for label in &marketplace_hits {
+                diagnostic = diagnostic.help(format!("ks add {name} --marketplace {label}"));
+            }
+        }
         return Err(LockError::Root(
             diagnostic.cause("no registry candidate matched"),
         ));

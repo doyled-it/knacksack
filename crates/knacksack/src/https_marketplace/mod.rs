@@ -40,11 +40,24 @@ pub struct Reader<T: Transport> {
 
 pub trait HttpsMarketplaceReader {
     fn read(&self, url: &MarketplaceUrl, expected: Option<&str>) -> Result<Fetched, HttpsError>;
+
+    /// Revalidate a cached body during an explicit update.
+    fn refresh(
+        &self,
+        url: &MarketplaceUrl,
+        _expected: Option<&str>,
+    ) -> Result<Fetched, HttpsError> {
+        self.read(url, None)
+    }
 }
 
 impl<T: Transport> HttpsMarketplaceReader for Reader<T> {
     fn read(&self, url: &MarketplaceUrl, expected: Option<&str>) -> Result<Fetched, HttpsError> {
         Self::read(self, url, expected)
+    }
+
+    fn refresh(&self, url: &MarketplaceUrl, expected: Option<&str>) -> Result<Fetched, HttpsError> {
+        self.read_with_policy(url, expected, true)
     }
 }
 
@@ -96,6 +109,15 @@ pub(crate) fn cache_changed_body(
     Entry::open(root, url)?.write(&body.fetched.bytes, &body.fetched.sha256, body.etag)
 }
 
+/// Seed a preview with bounded cache files. The reader verifies their contents on use.
+pub(crate) fn seed_preview_cache(
+    live: &Path,
+    scratch: &Path,
+    url: &MarketplaceUrl,
+) -> Result<(), HttpsError> {
+    cache::seed_preview(live, scratch, url)
+}
+
 impl<T: Transport> Reader<T> {
     pub fn new(cache_root: PathBuf, transport: T) -> Self {
         Self {
@@ -109,18 +131,26 @@ impl<T: Transport> Reader<T> {
         url: &MarketplaceUrl,
         expected: Option<&str>,
     ) -> Result<Fetched, HttpsError> {
+        self.read_with_policy(url, expected, false)
+    }
+
+    fn read_with_policy(
+        &self,
+        url: &MarketplaceUrl,
+        expected: Option<&str>,
+        refresh: bool,
+    ) -> Result<Fetched, HttpsError> {
         let entry = Entry::open(&self.cache_root, url)?;
         let cached = match entry.read() {
-            Some(cached) if Some(cached.sha256()) == expected => {
+            Some(cached) if !refresh && Some(cached.sha256()) == expected => {
                 return Ok(cached.into_fetched(Origin::Cache));
             }
             cached => cached,
         };
 
-        let conditional = match (expected, &cached) {
-            (None, Some(cached)) => cached.etag(),
-            _ => None,
-        };
+        let conditional = (refresh || expected.is_none())
+            .then(|| cached.as_ref().and_then(|cached| cached.etag()))
+            .flatten();
         let get = |etag| {
             self.transport
                 .get(url, etag)
@@ -137,7 +167,15 @@ impl<T: Transport> Reader<T> {
                 && before.sha256() == after.sha256()
                 && before.etag() == after.etag()
             {
-                return Ok(after.into_fetched(Origin::Cache));
+                let etag = after.etag().map(str::to_owned);
+                return compare_expected(
+                    url,
+                    &entry,
+                    expected,
+                    after.into_fetched(Origin::Cache),
+                    None,
+                    etag,
+                );
             }
             response = get(None)?;
         }
@@ -158,23 +196,38 @@ impl<T: Transport> Reader<T> {
             bytes,
             origin: Origin::Network,
         };
-        if let Some(expected) = expected
-            && expected != fetched.sha256
-        {
-            return Err(HttpsError::Changed {
-                url: url.key().to_owned(),
-                expected: expected.to_owned(),
-                actual: fetched.sha256.clone(),
-                body: Box::new(ChangedBody {
-                    fetched,
-                    previous: entry.previous(expected),
-                    etag,
-                }),
-            });
-        }
+        let previous = cached
+            .filter(|cached| Some(cached.sha256()) == expected)
+            .map(|cached| cached.into_fetched(Origin::Cache).bytes);
+        let fetched = compare_expected(url, &entry, expected, fetched, previous, etag.clone())?;
         entry.write(&fetched.bytes, &fetched.sha256, etag)?;
         Ok(fetched)
     }
+}
+
+fn compare_expected(
+    url: &MarketplaceUrl,
+    entry: &Entry<'_>,
+    expected: Option<&str>,
+    fetched: Fetched,
+    previous: Option<Vec<u8>>,
+    etag: Option<String>,
+) -> Result<Fetched, HttpsError> {
+    if let Some(expected) = expected
+        && expected != fetched.sha256
+    {
+        return Err(HttpsError::Changed {
+            url: url.key().to_owned(),
+            expected: expected.to_owned(),
+            actual: fetched.sha256.clone(),
+            body: Box::new(ChangedBody {
+                fetched,
+                previous: previous.or_else(|| entry.previous(expected)),
+                etag,
+            }),
+        });
+    }
+    Ok(fetched)
 }
 
 #[derive(Debug)]

@@ -69,12 +69,7 @@ fn finish(context: FinishCtx<'_>) -> Result<(), BuildError> {
         .and_then(|part| part.id.split_once(':'))
         .map(|(path, _)| path);
     if let Some(path) = hook_source {
-        if context.parts.hooks.iter().any(|part| {
-            !part
-                .id
-                .split_once(':')
-                .is_some_and(|(file, _)| file == path)
-        }) {
+        if super::has_multiple_hook_files(context.parts) {
             return Err(invalid("Codex skipped the whole plugin because it has hooks in multiple files. Move the hooks to one file and run ks lock.".into()));
         }
         if path == MANIFESTS[0] {

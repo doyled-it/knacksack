@@ -758,3 +758,29 @@ fn source_restriction_checks_the_real_fetch_transport() {
         assert!(reason.help[0].contains("ask the marketplace owner"));
     }
 }
+
+#[test]
+fn refresh_revalidates_a_matching_lock_and_keeps_the_previous_body_for_the_diff() {
+    let (root, url, reader) = fixture();
+    let before = br#"{"name":"tools","plugins":[]}"#;
+    let after = br#"{"name":"tools","plugins":[{"name":"demo","source":"./demo"}]}"#;
+    reader.transport.then(body(before, Some("\"v1\"")));
+    let initial = reader.read(&url, None).unwrap();
+
+    reader.transport.then(Response::NotModified);
+    let refreshed = reader.refresh(&url, Some(&initial.sha256)).unwrap();
+    assert_eq!(refreshed.origin, Origin::Cache);
+    assert_eq!(refreshed.sha256, initial.sha256);
+
+    reader.transport.then(body(after, Some("\"v2\"")));
+    let Err(HttpsError::Changed { body, .. }) = reader.refresh(&url, Some(&initial.sha256)) else {
+        panic!("refresh must report lock drift");
+    };
+    assert_eq!(body.previous.as_deref(), Some(before.as_slice()));
+    assert_eq!(body.fetched.bytes, after);
+    assert_eq!(fs::read(manifest(root.path(), &url)).unwrap(), before);
+    assert_eq!(
+        *reader.transport.calls.borrow(),
+        [None, Some("\"v1\"".into()), Some("\"v1\"".into())]
+    );
+}

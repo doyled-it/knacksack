@@ -408,7 +408,7 @@ impl GitCatalog {
         // fetch URL, and later lookups never change the transport carried by edges.
         match hit.kind {
             HitKind::Git { identity, fetch } => self.git_marketplace(identity, fetch),
-            HitKind::Https { url } => self.https_marketplace(&url, true),
+            HitKind::Https { url } => self.https_marketplace(&url, true, false),
         }
     }
 
@@ -437,8 +437,10 @@ impl GitCatalog {
         &self,
         url: &MarketplaceUrl,
         prefer_locked: bool,
+        refresh: bool,
     ) -> Discovered<()> {
-        self.https_marketplace(url, prefer_locked).map(|_| ())
+        self.https_marketplace(url, prefer_locked, refresh)
+            .map(|_| ())
     }
 
     pub(super) fn locked_https_plugin(
@@ -449,7 +451,7 @@ impl GitCatalog {
         let HitKind::Https { url } = self.directory.resolve(key, None).ok()?.kind else {
             return None;
         };
-        let listing = self.https_marketplace(&url, true).ok()?;
+        let listing = self.https_marketplace(&url, true, false).ok()?;
         let plugin = find_plugin(&listing, name).ok()?;
         let rev = match &plugin.pin {
             MarketplacePin::Rev(rev) => Some(rev.clone()),
@@ -462,6 +464,7 @@ impl GitCatalog {
         &self,
         url: &MarketplaceUrl,
         prefer_locked: bool,
+        refresh: bool,
     ) -> Discovered<Arc<Listing>> {
         self.https_marketplaces
             .get_or_init(url.key().to_owned(), || {
@@ -469,19 +472,23 @@ impl GitCatalog {
                     .marketplace_checksums
                     .get(url.key())
                     .filter(|_| prefer_locked);
-                let (fetched, changed) =
-                    match self.https_reader.read(url, expected.map(String::as_str)) {
-                        Ok(fetched) => (fetched, None),
-                        Err(HttpsError::Changed { expected, body, .. }) => {
-                            let ChangedBody {
-                                fetched,
-                                previous,
-                                etag,
-                            } = *body;
-                            (fetched, Some((expected, previous, etag)))
-                        }
-                        Err(error) => return Err(https_error(url, diagnostic_text(&error.into()))),
-                    };
+                let response = if refresh {
+                    self.https_reader.refresh(url, expected.map(String::as_str))
+                } else {
+                    self.https_reader.read(url, expected.map(String::as_str))
+                };
+                let (fetched, changed) = match response {
+                    Ok(fetched) => (fetched, None),
+                    Err(HttpsError::Changed { expected, body, .. }) => {
+                        let ChangedBody {
+                            fetched,
+                            previous,
+                            etag,
+                        } = *body;
+                        (fetched, Some((expected, previous, etag)))
+                    }
+                    Err(error) => return Err(https_error(url, diagnostic_text(&error.into()))),
+                };
                 let source = MarketplaceSource::Url { key: url.key() };
                 let parsed = Marketplace::parse_bytes(&fetched.bytes, source);
                 let checksum = fetched.sha256.clone();
@@ -548,17 +555,7 @@ impl Catalog for GitCatalog {
         });
         let tagged = self.tagged_candidates(src, &tags, package_name.as_deref());
         let default = if tagged.is_empty() {
-            let commit = if src.via_marketplace.as_deref() == Some(identity.as_str()) {
-                let listing = self.marketplace(identity.as_str(), Some(src))?;
-                match &listing.kind {
-                    ListingKind::Git { commit, .. } => commit.clone(),
-                    ListingKind::Https { .. } => {
-                        unreachable!("a Git identity selects a Git marketplace")
-                    }
-                }
-            } else {
-                CommitId::from(&self.head(&identity, fetch, RefSpec::DefaultBranch)?)
-            };
+            let commit = self.default_head(src)?;
             Some(Candidate {
                 v: V::Fixed(commit.clone()),
                 commit,
@@ -610,6 +607,20 @@ impl Catalog for GitCatalog {
 }
 
 impl GitCatalog {
+    /// Resolve the default branch independently of whether the repository has tags.
+    pub(crate) fn default_head(&self, src: &SourceRef) -> Discovered<CommitId> {
+        let identity = src.id.repo();
+        if src.via_marketplace.as_deref() == Some(identity.as_str()) {
+            let listing = self.marketplace(identity.as_str(), Some(src))?;
+            let ListingKind::Git { commit, .. } = &listing.kind else {
+                unreachable!("a Git identity selects a Git marketplace");
+            };
+            return Ok(commit.clone());
+        }
+        self.head(&identity, git_transport(src)?, RefSpec::DefaultBranch)
+            .map(|commit| CommitId::from(&commit))
+    }
+
     fn tagged_candidates(
         &self,
         src: &SourceRef,

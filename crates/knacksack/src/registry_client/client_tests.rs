@@ -35,6 +35,7 @@ struct Server {
     calls: Vec<(String, Option<String>)>,
     deadlines: Vec<Instant>,
     conditional: bool,
+    failure: Option<u16>,
 }
 
 #[derive(Clone, Default)]
@@ -53,6 +54,13 @@ impl Transport for Memory {
             .calls
             .push((path.into(), req.if_none_match.map(str::to_owned)));
         server.deadlines.push(req.deadline);
+        if let Some(status) = server.failure {
+            return Ok(Response::Body {
+                status,
+                bytes: Vec::new(),
+                etag: None,
+            });
+        }
         if server.conditional && req.if_none_match == Some(ETAG) {
             return Ok(Response::NotModified);
         }
@@ -715,4 +723,63 @@ pub(super) fn signed_files(sparse: Vec<(String, Vec<u8>)>) -> BTreeMap<String, V
     }
     .serve(&memory);
     memory.0.borrow().files.clone()
+}
+
+#[test]
+fn installer_refreshes_the_signed_index_conditionally_with_a_ten_second_deadline() {
+    let temp = tempfile::tempdir().unwrap();
+    let memory = Memory::default();
+    Fixture::default().serve(&memory);
+    let client = create(&memory, &temp.path().join("state"), 1).with_install_timeout();
+    let start = Instant::now();
+    RegistryProvider::refresh(&client).unwrap();
+    RegistryProvider::package(&client, &key()).unwrap().unwrap();
+    memory.0.borrow_mut().conditional = true;
+    let second = Instant::now();
+    RegistryProvider::refresh(&client).unwrap();
+    RegistryProvider::package(&client, &key()).unwrap().unwrap();
+    let server = memory.0.borrow();
+    assert_eq!(server.calls.len(), 8);
+    assert!(
+        server.calls[4..]
+            .iter()
+            .all(|(_, tag)| tag.as_deref() == Some(ETAG))
+    );
+    assert!(
+        server.deadlines[..4]
+            .iter()
+            .all(|deadline| *deadline <= start + Duration::from_secs(11))
+    );
+    assert!(
+        server.deadlines[4..]
+            .iter()
+            .all(|deadline| *deadline <= second + Duration::from_secs(11))
+    );
+    drop(server);
+
+    memory.0.borrow_mut().failure = Some(503);
+    assert!(
+        matches!(RegistryProvider::refresh(&client), Err(RegistryProviderError::Unreachable(message)) if message.contains("503"))
+    );
+    memory.0.borrow_mut().failure = None;
+    assert!(
+        RegistryProvider::package(&client, &"team/missing".parse().unwrap())
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[test]
+fn rate_limits_are_unreachable_but_forbidden_responses_remain_invalid() {
+    let tmp = tempfile::tempdir().unwrap();
+    let memory = Memory::default();
+    let client = create(&memory, &tmp.path().join("state"), 1);
+    memory.0.borrow_mut().failure = Some(429);
+    assert!(
+        matches!(RegistryProvider::refresh(&client), Err(RegistryProviderError::Unreachable(message)) if message.contains("429"))
+    );
+    memory.0.borrow_mut().failure = Some(403);
+    assert!(
+        matches!(client.refresh(), Err(crate::registry_client::ClientError::Invalid(message)) if message.contains("403"))
+    );
 }

@@ -1,0 +1,234 @@
+<!-- diataxis: reference -->
+
+# Sync commands
+
+These commands use the project containing the current directory. Pass `-g`
+or `--global` to use the global manifest, lock, and installation markers.
+
+| Command | Result |
+| --- | --- |
+| `ks add <spec>...` | Add or edit direct dependencies and install the result. |
+| `ks remove <package>...` | Remove direct dependencies and uninstall packages that no remaining root needs. |
+| `ks update [<package>]` | Refresh eligible versions, show the lock diff, and reconcile the agents. |
+| `ks outdated` | Check online for compatible and latest versions of direct dependencies. |
+| `ks sync` | Resolve the manifest when needed and reconcile the selected agents with `ks.lock`. |
+| `ks sync --locked` | Reconcile agents using the existing lock. Exit 4 if the manifest requires a new or changed lock. |
+| `ks sync --agent claude,codex` | Restrict this run to the listed agents. The lock retains each package's requested targets. |
+| `ks sync --dry-run` | Resolve in memory and show planned steps by agent and scope. |
+| `ks list` | Show the locked packages and each present agent's recorded status. Prints `No packages` when there is no lock. |
+| `ks tree` | Show the locked dependency tree from the manifest's direct dependencies. Repeated packages are marked `(*)`. |
+| `ks why <package>` | Show every dependency chain to a locked package. Use a full source to distinguish packages with the same name. |
+
+`list`, `tree`, and `why` work offline and start no agent process. In
+`list`, agent status is `installed`, `missing`, `failed`, or `-` for a
+package that does not target the agent. Status comes from the ownership marker.
+Use `--json` on any command for a single structured result on stdout.
+
+## Add
+
+Each spec is a package name or `name@<semver requirement>`. A bare name
+looks up the registry and records the selected `owner/name` in `ks.toml`.
+Pass an explicit source if the name is ambiguous. To add a package listed
+only in a marketplace, use `ks add <name> --marketplace <marketplace>`.
+
+| Option | Effect |
+| --- | --- |
+| `--git <url>`, `--subdir <directory>` | Read from a Git repository, optionally from a subdirectory. |
+| `--marketplace <marketplace>` | Read from the named marketplace. |
+| `--registry <owner/name>` | Select an exact registry package. |
+| `--path <directory>` | Read from a directory relative to the manifest. |
+| `--rev <commit>`, `--branch <branch>`, `--tag <tag>` | Select a Git commit, branch, or tag. |
+| `--without <part>` | Exclude a part. Repeat to exclude several parts. |
+| `--agent <agent>[,<agent>]` | Record the dependency's agent targets. |
+| `--trust` | Accept the executable parts listed for confirmation. |
+
+Source and pin options require one spec. Adding an existing name updates
+its entry and preserves options you omit. Repeated `--without` and `--agent`
+options add to the existing exclusions and agent targets. For an unpinned tagged package,
+add records a caret requirement such as `^2.1.0` when the existing requirement
+is missing or `*` and you omit the requirement. Pinned Git entries keep their
+pin, and explicit requirements are preserved. A new untagged package uses `*`
+when you omit the requirement.
+
+If there is no manifest, add creates one at the selected scope and reports
+the path. Project discovery stops at the nearest Git or home boundary
+and checks only the current directory if neither boundary is present.
+A project manifest can be created in the current directory except the
+home directory itself and locations inside the global config directory. A package folder with
+`[package]` and no `[dependencies]` is an authoring folder. Run add from
+the project that uses the package.
+
+Add resolves and confirms changes before saving. It writes `ks.toml`,
+then `ks.lock`, then reconciles the agents. If agent apply fails, both
+files retain the requested dependencies. Run `ks sync` to retry.
+
+## Remove
+
+Pass one or more direct dependency names. Remove reports the direct
+dependencies for an unknown name and the requirers for a transitive
+name. It prunes the lock using the remaining roots. A dependency that
+another root needs stays in the lock. Use `--trust` to accept the listed
+executable parts for remaining packages without a prompt. Removing the
+final dependency writes an empty lock and removes the scope's owned installations.
+
+Lock pruning works offline. Applying the result may fetch uncached
+surviving packages. If those fetches fail, the pruned manifest and lock
+are saved and remove exits 1. Once the sources are reachable, run
+`ks sync` to finish reconciliation.
+
+## Update
+
+With no package name, update refreshes all eligible versions. A package
+name limits the version upgrade to that package. Update also revalidates
+each declared HTTPS marketplace with a conditional request when its cache
+has a verified ETag.
+
+The diff shows package versions or short commits, package additions and
+removals, marketplace changes, and approval changes. A part present in both
+locks gets one line, such as `hooky's hook: session_start (hooks/hooks.json)
+changed since you approved 1.0.0`, or `is unchanged since 1.0.0, but still
+needs your confirmation`. `is new` is only for a part the old lock lacked and
+`is removed` only for a part a surviving package dropped. A changed tree
+requires a fresh confirmation for its hooks and MCP servers even when
+the executable digest stayed the same. Use `--trust` to accept the listed
+parts. Use `--dry-run` to show the diff and required confirmations without
+writing files or running agents. Resolution and fetch failures leave the
+existing lock in place.
+
+On remove, update, and sync, `--agent` restricts the current run.
+
+## Outdated
+
+Outdated checks direct dependency sources online. The result shows the
+locked version, the newest version compatible with the manifest requirement,
+and the latest available version. For untagged Git packages it shows the
+short locked commit and the current tip when the tracked ref changed.
+Transitive packages show `held by <parent>`.
+
+An unreachable source is reported on its package row. Other packages are
+still checked and the command exits 0. Outdated leaves the lock and agent
+installations alone. `--json` returns the same rows as structured data.
+
+## No-op sync and the stamp
+
+A successful full sync stores `synced.json` under
+`<state>/commands/<scope-key>/`. The stamp records its schema version, the
+scope key, the knacksack version, SHA-256 hashes of both scope files, the local
+package directories to rehash, and each locked tree's package layout.
+
+When the stamp matches and the agents' owned installations are current,
+`ks sync` reports `Audited` without starting an agent or opening a network
+connection. Removing cached trees leaves installed plugins available and
+preserves this fast path. A changed input file, changed path package, or
+unusable stamp causes a full check.
+
+The first sync after this upgrade rebuilds Claude and Codex plugins for the
+new generator version.
+
+Regular sync, add, remove, and update hold an exclusive command lock for
+the selected scope. Lock uses that guard when the agent state directory
+is usable. The wait for another command to release the guard is up to
+10 seconds. A verified no-op sync can audit a scope with read-only state.
+
+An agent is present when its executable is on PATH, its config directory
+exists, or the selected scope has an ownership marker for it. A slow sync
+reports absent agents unless `--quiet` is set. If an explicitly selected
+agent is unavailable, the command fails.
+
+## Fetches and apply failures
+
+A fetch failure during `sync`, `add`, `update`, or `lock` leaves the
+manifest, lock, and installations unchanged. A fetch failure for a surviving
+package in a pruned lock saves the removal and leaves installations
+unchanged. When fetching missing trees from a lock, knacksack lists the
+failed packages in one diagnostic. During adapter apply, packages can
+succeed independently. After a partially failed apply, rerun `ks sync`
+to reconcile the saved lock.
+
+A dry run may use the network. It clones into a private scratch directory
+and leaves the real package cache, manifest, lock, and agent installations
+unchanged. It takes no command lock and lists the executable parts that
+would need confirmation.
+
+## Online registry recheck
+
+A sync that fetches or installs a registry package checks its version against
+a fresh verified registry record before fetching and again before applying
+changes. For a cached tree that needs installation, the check runs before
+the approval prompt and before apply. Requests use conditional transfers
+and a 10-second deadline per request. Packages already current on every
+targeted agent and no-op syncs make no install-time registry requests.
+
+- A plain yank emits a warning and permits installation of the locked version.
+- A malware flag blocks installation. When a clean, compatible release is
+  available, `ks update <name>` replaces the flagged locked version.
+  `ks update` without a name considers all packages for replacement.
+- A verified record whose source, commit, or checksum differs from the lock
+  blocks installation and update.
+- An unavailable registry blocks installation by default. Reconnect, or use
+  `ks sync --skip-registry-check` to install from the lock.
+
+`sync`, `add`, `remove`, `update`, and `lock` accept
+`--skip-registry-check`. This skips the install-time registry requests,
+checks tree checksums, and emits one warning listing the unchecked
+packages. Git fetches and registry lookups needed for dependency resolution
+still run. Only packages locked through the registry receive these checks.
+Entries locked through Git, a marketplace, or a transitive edge to a
+non-registry source use their recorded transport.
+
+`ks outdated` shows `yanked` or `malware` in the registry column and
+in `--json` for the locked registry version, even when it is ineligible
+as a candidate. The column says `not configured` when no registry is set
+up and `unreachable` when the registry cannot be read. An unreachable
+source is reported on its package row. `ks list` aligns its columns across
+all rows.
+
+## Hook and MCP approvals
+
+Sync asks once before installing hooks or MCP servers that need confirmation.
+The prompt has one header per package, such as `hooky 1.0.0, for Claude Code
+and Codex:`, and a short line for each part in the style of `ks info`:
+`hook: session_start (hooks/hooks.json) runs `<command>``, or
+`MCP server: demo-mcp runs `<command>``. Under each part it says why it
+asks (`new`, `changed since you approved 1.0.0`, `unchanged since 1.0.0, but
+still needs your confirmation`, `the lock approves this; confirm it on this
+machine`, `this hook has not been confirmed for Codex on this machine`, or
+`content changed since you confirmed it`) and what the publisher declared it
+may do, in the same words as `ks info`. Raw hook IDs appear only with `-v`
+and in `--json`. Enter `y` at `Install these? [y/N]` to proceed. Declining
+leaves the manifest, lock, approval records, and agent settings unchanged.
+Without a terminal the error names the parts, for example `hooky's hook and
+MCP server need confirmation on this machine`.
+
+Use `ks sync --trust` to accept all listed parts in an unattended run.
+With `--locked`, sync exits 4 if it would add a lock approval. Use
+`ks sync --locked --trust` when the lock already approves the parts and
+this machine still needs to confirm them.
+
+Before granting a confirmed hook in Codex, sync writes
+`pending-hook-grants.json` in the scope's command state directory. Each
+entry binds the scope, plugin, hook ID, and store checksum. A later sync
+resumes an unfinished grant for the same contents and clears the entry
+once the Codex marker records the grant. A changed checksum requires new
+confirmation. A revoked hook without an unfinished grant stays untrusted.
+Once sync records that revocation, later no-op runs leave the hook alone.
+
+See the [lock format](lock.md) and [dependency resolution](resolution.md).
+
+## Warnings after a change
+
+Sync prints one `restart <agent> to load the changes` warning for each agent
+it changed, naming Claude Code or Codex. The `previous version of a hook or
+MCP server may run once more` cause appears only when an installed package
+with hooks or MCP servers was changed or removed for that agent.
+
+Codex starts MCP servers only from plugins enabled in the user config, and a
+project install enables the plugin in the project. When a project-scope
+install or update includes an MCP server for Codex, sync warns once that
+Codex does not start MCP servers from project plugins, and names the
+`ks add -g` command that gives the server to Codex. A later command that does
+not touch the package does not repeat it. A verification finding that does
+appear reads `<agent> does not match what ks installed`.
+
+`--skip-registry-check` prints one warning with the cause `not checked for
+yanks: <packages>`.

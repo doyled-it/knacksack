@@ -17,10 +17,11 @@ use super::{
     explain::{explain, explain_with},
     git_catalog::{GitCatalog, MarketplaceChange, MarketplaceRead},
     path_catalog::PathCatalog,
-    registry::RegistryProvider,
+    registry::{RegistryProvider, RegistryProviderError},
     registry_catalog::RegistryCatalog,
     solve::{Locked, LockedChoice, Problem, SolveError, Upgrade, Warning, solve},
     version::CommitId,
+    warning_diagnostic,
 };
 use crate::{
     ExitCode,
@@ -30,7 +31,10 @@ use crate::{
     lock::{Lock, LockedMarketplace, LockedPackage},
     manifest::{Manifest, MarketplaceLocation},
     output::diagnostic::Diagnostic,
-    registry::{Disagreement, PackageKey, Timestamp, compare_with_lock, malware_blocks_locked},
+    registry::{
+        Disagreement, PackageFile, PackageKey, Timestamp, YankKind, compare_with_lock,
+        malware_blocks_locked,
+    },
     store::Store,
 };
 
@@ -61,10 +65,35 @@ pub struct LockInput<'a> {
     pub mode: Mode,
 }
 
+/// Extra checks and refresh policy for a command that will apply its lock.
+pub struct LockOptions<'a> {
+    /// Revalidate cached HTTPS marketplace bodies with the origin.
+    pub refresh_marketplaces: bool,
+    /// Suggest the explicit marketplace add command for an unqualified name.
+    pub marketplace_add_help: bool,
+    /// Allow an update command to replace a verified malware-flagged version.
+    pub replace_locked_malware: bool,
+    /// Validate the selected trees before materialising them.
+    pub recheck: &'a dyn super::recheck::Recheck,
+}
+
+impl Default for LockOptions<'_> {
+    fn default() -> Self {
+        Self {
+            refresh_marketplaces: false,
+            marketplace_add_help: false,
+            replace_locked_malware: false,
+            recheck: &(),
+        }
+    }
+}
+
 #[derive(Debug)]
 pub struct LockOutput {
     pub lock: Lock,
     pub warnings: Vec<Warning>,
+    /// Warnings reported while checking selected trees.
+    pub recheck_warnings: Vec<Diagnostic>,
     pub notes: Vec<String>,
     pub short_names: Vec<ShortNameResolution>,
     pub marketplaces: Vec<MarketplaceRead>,
@@ -138,8 +167,51 @@ impl From<LockError> for Diagnostic {
     }
 }
 
+pub use packages::paths_match;
+pub(crate) use packages::store_path_package;
 pub use roots::lock_satisfies;
 
+/// Retain exactly the locked packages reachable from the remaining direct dependencies.
+pub fn prune(manifest: &Manifest, lock: &Lock) -> Lock {
+    let by_identity: BTreeMap<_, _> = lock
+        .packages
+        .iter()
+        .map(|p| ((p.name.as_str(), &p.source), p))
+        .collect();
+    let mut pending: Vec<_> = lock
+        .packages
+        .iter()
+        .filter(|p| manifest.dependencies.contains_key(&p.name))
+        .collect();
+    let mut keep = BTreeSet::new();
+    while let Some(package) = pending.pop() {
+        if keep.insert((package.name.as_str(), &package.source)) {
+            pending.extend(
+                package
+                    .dependencies
+                    .iter()
+                    .filter_map(|dep| by_identity.get(&(dep.name.as_str(), &dep.source)).copied()),
+            );
+        }
+    }
+    let mut result = lock.clone();
+    result
+        .packages
+        .retain(|p| keep.contains(&(p.name.as_str(), &p.source)));
+    result
+}
+
+/// Discover the source of one direct dependency, independently of other roots.
+pub fn inspect_root(
+    input: &LockInput<'_>,
+    catalog: &CompositeCatalog,
+    name: &str,
+    dependency: &crate::manifest::Dependency,
+) -> Result<super::model::Edge, LockError> {
+    roots::root_edge(input, catalog, name, dependency, false).map(|(edge, _, _)| edge)
+}
+
+/// Build a catalog with the scope's sources and locked snapshot hints.
 pub fn catalog_for(
     manifest: &Manifest,
     cache_dir: &Path,
@@ -178,6 +250,7 @@ fn marketplace_checksums(existing: Option<&Lock>) -> BTreeMap<String, String> {
 fn read_marketplaces(
     input: &LockInput<'_>,
     catalog: &GitCatalog,
+    refresh: bool,
 ) -> Result<Vec<MarketplaceRead>, LockError> {
     let urls: BTreeSet<_> = input
         .manifest
@@ -192,7 +265,7 @@ fn read_marketplaces(
     for url in urls {
         let url = MarketplaceUrl::parse(url).map_err(|error| LockError::Root(error.into()))?;
         if let Err(error) =
-            catalog.prepare_https_marketplace(&url, !matches!(input.mode, Mode::Fresh))
+            catalog.prepare_https_marketplace(&url, !matches!(input.mode, Mode::Fresh), refresh)
         {
             failure.get_or_insert(error);
         }
@@ -223,7 +296,26 @@ pub fn resolve_and_lock(
     store: &Store,
     fetch: &FetchOptions,
 ) -> Result<LockOutput, LockError> {
-    let reads = read_marketplaces(input, &catalog.git)?;
+    resolve_and_lock_with(
+        input,
+        catalog,
+        cache_dir,
+        store,
+        fetch,
+        &LockOptions::default(),
+    )
+}
+
+/// Resolve a lock with an explicit refresh and install-time recheck policy.
+pub fn resolve_and_lock_with(
+    input: &LockInput<'_>,
+    catalog: &CompositeCatalog,
+    cache_dir: &Path,
+    store: &Store,
+    fetch: &FetchOptions,
+    options: &LockOptions<'_>,
+) -> Result<LockOutput, LockError> {
+    let reads = read_marketplaces(input, &catalog.git, options.refresh_marketplaces)?;
     let records: Vec<_> = reads
         .iter()
         .map(|read| {
@@ -261,6 +353,7 @@ pub fn resolve_and_lock(
             unchanged: true,
             lock: existing.clone(),
             warnings: Vec::new(),
+            recheck_warnings: Vec::new(),
             notes: Vec::new(),
             short_names: Vec::new(),
             marketplaces: Vec::new(),
@@ -275,7 +368,7 @@ pub fn resolve_and_lock(
         .flat_map(|lock| &lock.packages)
         .map(|pkg| (&pkg.source, pkg))
         .collect();
-    let locked = if matches!(input.mode, Mode::Fresh) {
+    let mut locked = if matches!(input.mode, Mode::Fresh) {
         Locked::default()
     } else {
         Locked(
@@ -302,14 +395,32 @@ pub fn resolve_and_lock(
         edges: roots,
         short_names,
         mut delisted,
-    } = roots::root_edges(input, catalog)?;
+    } = roots::root_edges(input, catalog, options.marketplace_add_help)?;
+    let mut flagged = Vec::new();
     if !matches!(input.mode, Mode::Fresh) {
         for edge in &roots {
             if let Some(key) = &edge.source.registry
                 && let Some(previous) = existing.get(&edge.source.id)
                 && roots::registry_key(previous).as_ref() == Some(key)
             {
-                delisted.extend(verify_locked_registry(catalog, key, previous)?);
+                let file = roots::registry_package(catalog, key)?;
+                let upgrading =
+                    options.replace_locked_malware && upgrade.includes(&previous.source);
+                verify_locked_record(&file, previous, upgrading)?;
+                if upgrading
+                    && previous
+                        .version
+                        .as_ref()
+                        .is_some_and(|v| malware_blocks_locked(&file, v))
+                {
+                    // The resolver still sees the verified malware record, but
+                    // the flagged version can no longer satisfy the upgrade.
+                    locked.0.remove(&previous.source);
+                    flagged.push(previous);
+                }
+                if file.is_delisted() {
+                    delisted.push(file.key);
+                }
             }
         }
     }
@@ -328,8 +439,36 @@ pub fn resolve_and_lock(
             upgrade,
         },
     )
-    .map_err(LockError::Solve)?;
-    let mut lock = packages::build(&solution, input, &existing, cache_dir, store, fetch)?;
+    .map_err(|error| {
+        if matches!(error, SolveError::NoSolution(_)) && !flagged.is_empty() {
+            let mut diagnostic = Diagnostic::new(
+                "could not select a clean compatible version",
+                ExitCode::Failure,
+            )
+            .help("remove the dependency, or pin another source");
+            for package in flagged {
+                let version = package
+                    .version
+                    .as_ref()
+                    .expect("flagged package has a version");
+                diagnostic
+                    .causes
+                    .push(format!("{} {version} is flagged as malware", package.name));
+            }
+            LockError::Root(diagnostic)
+        } else {
+            LockError::Solve(error)
+        }
+    })?;
+    let (mut lock, recheck_warnings) = packages::build(
+        &solution,
+        input,
+        &existing,
+        cache_dir,
+        store,
+        fetch,
+        options.recheck,
+    )?;
     lock.marketplaces = records;
     catalog
         .git
@@ -374,6 +513,7 @@ pub fn resolve_and_lock(
             warnings.extend(delisted.into_iter().map(|key| Warning::Delisted { key }));
             warnings
         },
+        recheck_warnings,
         notes,
         short_names,
         marketplace_changes,
@@ -382,15 +522,114 @@ pub fn resolve_and_lock(
     })
 }
 
-fn verify_locked_registry(
-    catalog: &CompositeCatalog,
-    key: &PackageKey,
+/// Check a locked registry entry against a freshly verified package record.
+pub fn recheck_registry(
+    provider: &dyn RegistryProvider,
     previous: &LockedPackage,
-) -> Result<Option<PackageKey>, LockError> {
-    let file = roots::registry_package(catalog, key)?;
+) -> Result<Vec<Diagnostic>, Diagnostic> {
+    recheck_registry_for(provider, previous, "ks sync")
+}
+
+pub(super) fn recheck_registry_for(
+    provider: &dyn RegistryProvider,
+    previous: &LockedPackage,
+    command: &str,
+) -> Result<Vec<Diagnostic>, Diagnostic> {
+    let Some(key) = locked_registry_key(previous)? else {
+        return Ok(Vec::new());
+    };
+    let file = provider
+        .package(&key)
+        .map_err(|error| registry_check_error(error, command))?
+        .ok_or_else(|| {
+            Diagnostic::new(
+                format!("registry package {key} was not found in the verified index"),
+                ExitCode::Failure,
+            )
+            .help(format!(
+                "run `ks update {}` or pin another source",
+                previous.name
+            ))
+        })?;
+    verify_locked_record(&file, previous, false).map_err(|error| {
+        if matches!(error, LockError::Solve(SolveError::LockedMalware { .. })) {
+            Diagnostic::new(
+                format!(
+                    "locked version {} of {} is flagged as malware",
+                    previous.version.as_ref().expect("malware has a version"),
+                    previous.name
+                ),
+                ExitCode::Failure,
+            )
+            .cause("the registry yanked this version as malware")
+            .help(format!(
+                "run `ks update {}` once the owner publishes a clean version",
+                previous.name
+            ))
+        } else {
+            let mut error = error.diagnostic(false);
+            error.help.push(format!(
+                "review the source of `{}` in ks.toml and run `ks lock`",
+                previous.name
+            ));
+            error
+        }
+    })?;
+    let version = previous.version.as_ref().expect("the version was checked");
+    let mut warnings = Vec::new();
+    if file
+        .version(version)
+        .is_some_and(|record| record.yank == Some(YankKind::Yank))
+    {
+        warnings.push(Diagnostic::warning(format!(
+            "locked version {version} of {} is yanked",
+            previous.name
+        )));
+    }
+    if file.is_delisted() {
+        warnings.push(warning_diagnostic(&Warning::Delisted { key }));
+    }
+    Ok(warnings)
+}
+
+/// Return the verified form of a registry locator, if the lock uses one.
+pub(crate) fn locked_registry_key(
+    package: &LockedPackage,
+) -> Result<Option<PackageKey>, Diagnostic> {
+    if package
+        .via
+        .as_deref()
+        .is_some_and(|via| via.starts_with("registry:"))
+    {
+        return roots::registry_key(package).map(Some).ok_or_else(|| {
+            Diagnostic::new(
+                format!("invalid registry locator for `{}`", package.name),
+                ExitCode::Failure,
+            )
+            .help("review the dependency source in ks.toml and run `ks lock`")
+        });
+    }
+    Ok(None)
+}
+
+pub(super) fn registry_check_error(error: RegistryProviderError, command: &str) -> Diagnostic {
+    let RegistryProviderError::Unreachable(message) = error else {
+        return error.into();
+    };
+    Diagnostic::new("could not reach the registry", ExitCode::Failure)
+        .cause("could not check the registry for yanks")
+        .cause(message)
+        .help(format!("reconnect, or run `{command} --skip-registry-check` to install from the lock without the check"))
+}
+
+fn verify_locked_record(
+    file: &PackageFile,
+    previous: &LockedPackage,
+    upgrading: bool,
+) -> Result<(), LockError> {
     let diagnostic = || {
         Diagnostic::new(
-            format!("registry package {key} does not match the lock"),
+            format!("registry package {} does not match the lock", file.key),
             ExitCode::Failure,
         )
     };
@@ -402,7 +641,7 @@ fn verify_locked_registry(
             "the registry record for locked version {version} is missing"
         )))
     })?;
-    if malware_blocks_locked(&file, version) {
+    if !upgrading && malware_blocks_locked(file, version) {
         return Err(LockError::Solve(SolveError::LockedMalware {
             source: previous.source.clone(),
             version: version.clone(),
@@ -410,7 +649,7 @@ fn verify_locked_registry(
     }
     let disagreements = compare_with_lock(&record.record, previous);
     if disagreements.is_empty() {
-        return Ok(file.is_delisted().then(|| file.key.clone()));
+        return Ok(());
     }
     let fields = disagreements
         .iter()

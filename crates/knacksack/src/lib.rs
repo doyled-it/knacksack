@@ -49,6 +49,7 @@ pub mod registry_client;
 pub mod resolve;
 pub mod scope;
 pub mod store;
+pub mod sync;
 
 /// List the visible leaf commands as space-separated paths.
 pub fn command_paths() -> Vec<String> {

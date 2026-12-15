@@ -69,7 +69,18 @@ pub fn parse(dir: &Path) -> Result<Parts, PartsError> {
 /// Read hook IDs and command text in the same order as the parts list.
 pub fn hook_commands(dir: &Path) -> Result<Vec<(PartId, String)>, PartsError> {
     let view = View::new(dir);
-    collect_hooks(&view, &view.manifests()?)
+    Ok(collect_hooks(&view, &view.manifests()?)?
+        .into_iter()
+        .map(|hook| (hook.part, hook.command))
+        .collect())
+}
+
+/// Source spelling of an executable part shown for review.
+pub(crate) struct ExecutableCommand {
+    pub(crate) part: PartId,
+    pub(crate) event: Option<String>,
+    pub(crate) handler: Option<String>,
+    pub(crate) command: String,
 }
 
 /// JSON object as read from a component file.
@@ -105,10 +116,26 @@ impl<'a> View<'a> {
             agents: self.component_names("agents", false)?,
             hooks: collect_hooks(self, &manifests)?
                 .into_iter()
-                .map(|(id, _)| id)
+                .map(|hook| hook.part)
                 .collect(),
-            mcp: collect_mcp(self, &manifests)?,
+            mcp: collect_mcp(self, &manifests)?.into_keys().collect(),
         })
+    }
+
+    pub(super) fn executable_commands(&self) -> Result<Vec<ExecutableCommand>, PartsError> {
+        let manifests = self.manifests()?;
+        let mut commands = collect_hooks(self, &manifests)?;
+        commands.extend(
+            collect_mcp(self, &manifests)?
+                .into_iter()
+                .map(|(part, descriptions)| ExecutableCommand {
+                    part,
+                    event: None,
+                    handler: None,
+                    command: descriptions.into_iter().collect::<Vec<_>>().join(" / "),
+                }),
+        );
+        Ok(commands)
     }
 
     /// Read manifests that are visible in the view.
@@ -140,11 +167,12 @@ impl<'a> View<'a> {
 }
 
 type HookKey = (String, String, usize, usize);
+type HookSource = (String, String, Option<String>);
 
 fn collect_hooks(
     view: &View<'_>,
     manifests: &Manifests,
-) -> Result<Vec<(PartId, String)>, PartsError> {
+) -> Result<Vec<ExecutableCommand>, PartsError> {
     let dir = view.root;
     let mut result = BTreeMap::new();
     let mut files = BTreeMap::from([(DEFAULT_HOOKS.to_owned(), false)]);
@@ -185,15 +213,17 @@ fn collect_hooks(
     }
     Ok(result
         .into_iter()
-        .map(|((file, event, group, hook), command)| {
-            (
-                PartId {
+        .map(
+            |((file, event, group, hook), (original_event, command, handler))| ExecutableCommand {
+                part: PartId {
                     kind: ApprovalKind::Hook,
                     id: format!("{file}:{event}:{group}:{hook}"),
                 },
+                event: Some(original_event),
+                handler,
                 command,
-            )
-        })
+            },
+        )
         .collect())
 }
 
@@ -201,7 +231,7 @@ fn add_hooks(
     dir: &Path,
     file: &str,
     events: &JsonObject,
-    result: &mut BTreeMap<HookKey, String>,
+    result: &mut BTreeMap<HookKey, HookSource>,
 ) -> Result<(), PartsError> {
     let disk = dir.join(file);
     for (event, groups) in events {
@@ -211,6 +241,7 @@ fn add_hooks(
                 format!("invalid hook event name {event:?}"),
             ));
         }
+        let original_event = event;
         let event = snake_case(event);
         let groups = groups.as_array().ok_or_else(|| {
             PartsError::new(
@@ -234,8 +265,9 @@ fn add_hooks(
                     .get("command")
                     .and_then(Value::as_str)
                     .unwrap_or_default();
-                if let Some(previous) = result.get(&key) {
-                    if previous == command {
+                let handler = hook.get("type").and_then(Value::as_str).map(str::to_owned);
+                if let Some((_, previous, old_handler)) = result.get(&key) {
+                    if previous == command && old_handler == &handler {
                         continue;
                     }
                     return Err(PartsError::new(
@@ -245,7 +277,7 @@ fn add_hooks(
                         ),
                     ));
                 }
-                result.insert(key, command.to_owned());
+                result.insert(key, (original_event.clone(), command.to_owned(), handler));
             }
         }
     }
@@ -273,10 +305,13 @@ fn snake_case(event: &str) -> String {
     result
 }
 
-fn collect_mcp(view: &View<'_>, manifests: &Manifests) -> Result<Vec<PartId>, PartsError> {
+fn collect_mcp(
+    view: &View<'_>,
+    manifests: &Manifests,
+) -> Result<BTreeMap<PartId, BTreeSet<String>>, PartsError> {
     let dir = view.root;
     let mut files = BTreeMap::from(MCP_FILES.map(|path| (path.to_owned(), false)));
-    let mut result = BTreeSet::new();
+    let mut result = BTreeMap::new();
     for (path, manifest) in manifests {
         let disk = dir.join(path);
         match manifest.get("mcpServers") {
@@ -309,15 +344,15 @@ fn collect_mcp(view: &View<'_>, manifests: &Manifests) -> Result<Vec<PartId>, Pa
             None => (),
         }
     }
-    Ok(result.into_iter().collect())
+    Ok(result)
 }
 
 fn add_mcp(
     path: &Path,
     servers: &JsonObject,
-    result: &mut BTreeSet<PartId>,
+    result: &mut BTreeMap<PartId, BTreeSet<String>>,
 ) -> Result<(), PartsError> {
-    for name in servers.keys() {
+    for (name, server) in servers {
         if !valid_server_name(name) {
             return Err(PartsError::new(
                 path,
@@ -326,10 +361,43 @@ fn add_mcp(
                 ),
             ));
         }
-        result.insert(PartId {
-            kind: ApprovalKind::Mcp,
-            id: name.clone(),
-        });
+        let mut display = server
+            .get("command")
+            .and_then(Value::as_str)
+            .or_else(|| server.get("url").and_then(Value::as_str))
+            .unwrap_or("command or URL not declared")
+            .to_owned();
+        if let Some(args) = server.get("args").and_then(Value::as_array) {
+            for arg in args.iter().filter_map(Value::as_str) {
+                display.push(' ');
+                if arg.is_empty() || arg.chars().any(char::is_whitespace) {
+                    display.push_str(&serde_json::to_string(arg).expect("argument serializes"));
+                } else {
+                    display.push_str(arg);
+                }
+            }
+        }
+        if let Some(env) = server
+            .get("env")
+            .and_then(Value::as_object)
+            .filter(|env| !env.is_empty())
+        {
+            display.push_str(" (env keys: ");
+            display.push_str(
+                &env.keys()
+                    .map(String::as_str)
+                    .collect::<Vec<_>>()
+                    .join(", "),
+            );
+            display.push(')');
+        }
+        result
+            .entry(PartId {
+                kind: ApprovalKind::Mcp,
+                id: name.clone(),
+            })
+            .or_default()
+            .insert(display);
     }
     Ok(())
 }

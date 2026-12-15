@@ -10,6 +10,11 @@ use crate::{
 
 /// Supplies records that have already passed registry verification.
 pub trait RegistryProvider {
+    /// Select a fresh verified snapshot for subsequent package reads.
+    fn refresh(&self) -> Result<(), RegistryProviderError> {
+        Ok(())
+    }
+
     fn package(&self, key: &PackageKey) -> Result<Option<PackageFile>, RegistryProviderError>;
 
     /// Return the verified short-name candidates and cooling policy, if supported.

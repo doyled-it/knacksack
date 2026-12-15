@@ -1,0 +1,161 @@
+//! List packages and recorded install status for each present agent.
+
+use serde_json::{Map, Value, json};
+
+use crate::{
+    ExitCode, Globals,
+    agents::AgentEnv,
+    lock::Lock,
+    output::{diagnostic::Diagnostic, sync},
+    sync::{desired, engine},
+};
+
+use super::{scope, sync::ADAPTERS};
+
+pub(super) fn run(globals: &Globals) -> ExitCode {
+    match rows(globals) {
+        Ok(rows) => {
+            if !globals.json {
+                if rows.is_empty() {
+                    sync::lines(["No packages"]);
+                } else {
+                    sync::lines(table(&rows));
+                }
+            }
+            sync::data(globals, json!({"packages": rows}))
+        }
+        Err(error) => sync::failure(globals, &error, Map::new()),
+    }
+}
+
+/// One line per package with every column padded to the widest cell, as `ks outdated` does.
+fn table(rows: &[Value]) -> Vec<String> {
+    use unicode_width::UnicodeWidthStr;
+
+    let cells: Vec<Vec<String>> =
+        rows.iter()
+            .map(|row| {
+                let mut cells = vec![
+                    crate::output::sanitize::entry(row["name"].as_str().unwrap_or_default()),
+                    row["version"].as_str().unwrap_or("untagged").to_owned(),
+                    row["source"].as_str().unwrap_or_default().to_owned(),
+                ];
+                cells.extend(row["agents"].as_object().into_iter().flatten().map(
+                    |(agent, value)| format!("{agent}: {}", value.as_str().unwrap_or_default()),
+                ));
+                cells
+            })
+            .collect();
+    let columns = cells.iter().map(Vec::len).max().unwrap_or(0);
+    let widths: Vec<usize> = (0..columns)
+        .map(|index| {
+            cells
+                .iter()
+                .filter_map(|row| row.get(index))
+                .map(|cell| cell.width())
+                .max()
+                .unwrap_or(0)
+        })
+        .collect();
+    cells
+        .iter()
+        .map(|row| {
+            let mut line = String::new();
+            for (cell, width) in row.iter().zip(&widths) {
+                line.push_str(cell);
+                line.push_str(&" ".repeat(width - cell.width() + 2));
+            }
+            line.trim_end().to_owned()
+        })
+        .collect()
+}
+
+fn rows(globals: &Globals) -> Result<Vec<Value>, Diagnostic> {
+    let Some(paths) = scope::find_paths(globals, "list")? else {
+        return Ok(Vec::new());
+    };
+    let Some(Lock { mut packages, .. }) = scope::read_lock(&paths.lock)? else {
+        return Ok(Vec::new());
+    };
+    let scope = scope::scope_id(globals, &paths)?;
+    let env = AgentEnv::from_process_with_real_runner()?;
+    let mut agents = Vec::new();
+    for adapter in ADAPTERS {
+        let agent = adapter.agent();
+        if engine::present(&env, &scope, agent) {
+            agents.push((agent, adapter.owned(&env, &scope)?));
+        }
+    }
+    packages.sort_by(|a, b| (&a.name, &a.source).cmp(&(&b.name, &b.source)));
+    Ok(packages
+        .iter()
+        .map(|package| {
+            let mut row = sync::package(package);
+            let mut outcomes = Map::new();
+            for (agent, owned) in &agents {
+                let matches = |p: &crate::agents::marker::OwnedPackage| {
+                    p.name == package.name && p.source == package.source
+                };
+                let status = if !desired::targets(package, *agent) {
+                    "-"
+                } else if owned
+                    .as_ref()
+                    .is_some_and(|owner| owner.failures.iter().any(|f| matches(&f.package)))
+                {
+                    "failed"
+                } else if owned.as_ref().is_some_and(|owner| {
+                    owner
+                        .packages
+                        .iter()
+                        .any(|p| matches(p) && p.store_checksum == package.checksum)
+                }) {
+                    "installed"
+                } else {
+                    "missing"
+                };
+                outcomes.insert(agent.as_str().into(), json!(status));
+            }
+            row["agents"] = Value::Object(outcomes);
+            row
+        })
+        .collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn columns_line_up_across_rows_of_different_length() {
+        let row = |name, version, source, claude, codex| {
+            json!({
+                "name": name, "version": version, "source": source,
+                "agents": {"claude": claude, "codex": codex},
+            })
+        };
+        let rows = [
+            row(
+                "hooky",
+                json!("1.1.0"),
+                "git+https://example.test/hooky",
+                "installed",
+                "installed",
+            ),
+            row(
+                "regplain",
+                json!(null),
+                "git+https://github.com/team/regplain",
+                "missing",
+                "missing",
+            ),
+        ];
+        assert_eq!(
+            table(&rows),
+            [
+                "hooky     1.1.0     git+https://example.test/hooky        claude: installed  codex: installed",
+                "regplain  untagged  git+https://github.com/team/regplain  claude: missing    codex: missing",
+            ]
+        );
+        assert!(table(&[]).is_empty());
+    }
+}
