@@ -11,7 +11,7 @@ use super::{LockError, LockInput, Mode};
 use crate::{
     ExitCode,
     checksum::{Checksum, Domain, Entry, EntryKind, checksum},
-    executable::executable_parts_digest,
+    executable::package_code_digest,
     fetch::{FetchError, FetchOptions, FetchRequest, Target, fetch_all},
     git::{CacheRepo, Commit, FetchUrl, read_entries},
     lock::{ApprovalKind, DepRef, Lock, LockedPackage, powers_digest},
@@ -410,7 +410,7 @@ fn verify_registry_tree(
         LockError::Mismatch(diagnostic)
     })?;
     let digest =
-        executable_parts_digest(&entries).map_err(|error| manifest_error(&error.to_string()))?;
+        package_code_digest(&entries).map_err(|error| manifest_error(&error.to_string()))?;
     let executables = manifest
         .hooks
         .iter()

@@ -1,76 +1,311 @@
-use std::{fs, path::Path};
-
-use knacksack_index::{
-    checksum::{Checksum, Entry, EntryKind},
-    executable::{executable_parts_digest, select_executable_paths},
+use knacksack_index::checksum::{Entry, EntryKind};
+use knacksack_index::executable::{
+    EntryFiles, ExecutableParts, canonical_json, executable_parts, read_json_strict,
 };
-use serde::Deserialize;
 
-#[derive(Deserialize)]
-struct Vector {
-    name: String,
-    entries: Vec<VectorEntry>,
-    selected: Vec<String>,
-    checksum: Checksum,
+fn file(path: &str, bytes: &str) -> Entry {
+    Entry {
+        path: path.into(),
+        kind: EntryKind::File,
+        bytes: bytes.as_bytes().into(),
+    }
 }
 
-#[derive(Deserialize)]
-struct VectorEntry {
-    path: String,
-    kind: String,
-    bytes_hex: String,
+fn sample() -> [Entry; 8] {
+    [
+        file(
+            "hooks/hooks.json",
+            r#"{"hooks":{"SessionStart":[{"matcher":"all","hooks":[{"command":"one"},{"command":"two"}]}]}}"#,
+        ),
+        file(
+            ".mcp.json",
+            r#"{"mcpServers":{"one":{"command":"mcp"},"two":{"url":"https://example.org"}}}"#,
+        ),
+        file(
+            ".codex-plugin/plugin.json",
+            r#"{"name":"sample","version":"1","description":"Sample"}"#,
+        ),
+        file("helpers/data", "shared"),
+        file("README", "read"),
+        file("skills/demo/SKILL.md", "---\nname: demo\n---\noriginal"),
+        file("icon.PNG", "icon"),
+        file("dependencies.lock", "lock"),
+    ]
 }
 
-impl From<VectorEntry> for Entry {
-    fn from(entry: VectorEntry) -> Self {
-        let kind = match entry.kind.as_str() {
-            "f" => EntryKind::File,
-            "x" => EntryKind::Executable,
-            "l" => EntryKind::Symlink,
-            other => panic!("unknown kind {other}"),
-        };
-        assert_eq!(entry.bytes_hex.len() % 2, 0);
-        let bytes = (0..entry.bytes_hex.len())
-            .step_by(2)
-            .map(|i| u8::from_str_radix(&entry.bytes_hex[i..i + 2], 16).unwrap())
-            .collect();
-        Entry {
-            path: entry.path,
-            kind,
-            bytes,
-        }
+fn discover(entries: &[Entry]) -> ExecutableParts {
+    executable_parts(entries, &EntryFiles::new(entries)).unwrap()
+}
+
+fn changed(before: &[Entry], after: &[Entry]) -> Vec<String> {
+    let before = discover(before);
+    let after = discover(after);
+    assert_eq!(before.parts.len(), after.parts.len());
+    before
+        .parts
+        .into_iter()
+        .zip(after.parts)
+        .filter_map(|(old, new)| {
+            assert_eq!(old.id, new.id);
+            (old.digest != new.digest).then_some(old.id)
+        })
+        .collect()
+}
+
+#[test]
+fn executable_hook_edit_is_local() {
+    let before = sample();
+    let mut after = before.clone();
+    after[0] = file(
+        "hooks/hooks.json",
+        r#"{"hooks":{"SessionStart":[{"matcher":"all","hooks":[{"command":"changed"},{"command":"two"}]}]}}"#,
+    );
+    assert_eq!(
+        changed(&before, &after),
+        ["hooks/hooks.json:session_start:0:0"]
+    );
+}
+
+#[test]
+fn executable_mcp_edit_is_local() {
+    let before = sample();
+    let mut after = before.clone();
+    after[1] = file(
+        ".mcp.json",
+        r#"{"mcpServers":{"one":{"command":"changed"},"two":{"url":"https://example.org"}}}"#,
+    );
+    assert_eq!(changed(&before, &after), ["one"]);
+}
+
+#[test]
+fn executable_shared_edit_changes_every_part() {
+    let before = sample();
+    for index in [3, 7] {
+        let mut after = before.clone();
+        after[index].bytes.push(b'!');
+        assert_eq!(changed(&before, &after).len(), 4);
     }
 }
 
 #[test]
-fn matches_public_executable_parts_vectors() {
-    let doc = fs::read_to_string(
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/executable-parts.md"),
-    )
-    .unwrap();
-    let mut names = Vec::new();
+fn executable_inline_manifest_parts_are_discovered() {
+    let parts = discover(&[file(
+        ".claude-plugin/plugin.json",
+        r#"{"hooks":{"HOOKStart":[{"hooks":[{}]}]},"mcpServers":{"one":{}}}"#,
+    )]);
+    assert_eq!(
+        parts
+            .parts
+            .iter()
+            .map(|part| (
+                part.kind.as_str(),
+                part.id.as_str(),
+                part.definition_path.as_str()
+            ))
+            .collect::<Vec<_>>(),
+        [
+            (
+                "hook",
+                ".claude-plugin/plugin.json:hook_start:0:0",
+                ".claude-plugin/plugin.json"
+            ),
+            ("mcp", "one", ".claude-plugin/plugin.json")
+        ]
+    );
+}
+
+#[test]
+fn executable_mcp_bare_and_wrapped_forms_agree() {
+    let before = sample();
+    let mut after = before.clone();
+    after[1] = file(
+        ".mcp.json",
+        r#"{"one":{"command":"mcp"},"two":{"url":"https://example.org"}}"#,
+    );
+    assert!(changed(&before, &after).is_empty());
+}
+
+#[test]
+fn executable_inert_edits_leave_digests_alone() {
+    let before = sample();
+    let mut after = before.clone();
+    after[2] = file(
+        ".codex-plugin/plugin.json",
+        r#"{"name":"sample","version":"2","description":"Changed"}"#,
+    );
+    for entry in &mut after[4..7] {
+        entry.bytes.push(b'!');
+    }
+    assert!(changed(&before, &after).is_empty());
+    assert_eq!(discover(&before).code_digest, discover(&after).code_digest);
+}
+
+#[test]
+fn executable_markdown_hooks_cover_frontmatter_only() {
+    let before = sample();
+    let mut after = before.clone();
+    after[5] = file(
+        "skills/demo/SKILL.md",
+        "---\nname: demo\nhooks: {}\n---\noriginal",
+    );
+    assert_eq!(changed(&before, &after).len(), 4);
+    let before = after.clone();
+    after[5].bytes.push(b'!');
+    assert!(changed(&before, &after).is_empty());
+}
+
+#[test]
+fn executable_loaders_use_tree_spelling_and_reject_collisions() {
+    let mut entries = sample().to_vec();
+    entries[0].path = "Hooks/Hooks.JSON".into();
+    assert_eq!(
+        discover(&entries).parts[0].id,
+        "Hooks/Hooks.JSON:session_start:0:0"
+    );
+    let original = sample();
+    entries.push(original[0].clone());
+    assert!(executable_parts(&entries, &EntryFiles::new(&entries)).is_err());
+}
+
+#[test]
+fn executable_invalid_json_and_duplicate_parts_are_rejected() {
+    for invalid in [
+        br#"{"k":{"x":1,"x":2}}"#.as_slice(),
+        b"1.0",
+        b"1e0",
+        b"-0",
+        b"9223372036854775808",
+        b"-9223372036854775809",
+    ] {
+        assert!(read_json_strict(invalid).is_err(), "{invalid:?}");
+    }
+    assert!(read_json_strict(b"\xef\xbb\xbf{\"x\":-9223372036854775808}").is_ok());
+    let entries = [
+        file(".mcp.json", r#"{"one":{}}"#),
+        file(".codex-mcp.json", r#"{"one":{}}"#),
+    ];
+    assert!(executable_parts(&entries, &EntryFiles::new(&entries)).is_err());
+}
+
+#[test]
+fn executable_symlinks_and_executable_files_always_count() {
+    let before = sample();
+    let mut after = before.clone();
+    after[4].kind = EntryKind::Symlink;
+    after[6].kind = EntryKind::Executable;
+    assert_eq!(changed(&before, &after).len(), 4);
+    let shared = discover(&after).shared;
+    assert!(shared.contains(&after[4]));
+    assert!(shared.contains(&after[6]));
+}
+
+#[test]
+fn executable_canonical_json_uses_utf8_order_and_minimal_escapes() {
+    let value = read_json_strict(r#"{"𐀀":"\n\t","～":"\"\\","z":-42}"#.as_bytes()).unwrap();
+    assert_eq!(
+        canonical_json(&value).unwrap(),
+        r#"{"z":-42,"～":"\"\\","𐀀":"\u000a\u0009"}"#.as_bytes()
+    );
+}
+
+#[test]
+fn executable_unknown_manifest_fields_are_shared_remainders() {
+    let before = sample();
+    let mut after = before.clone();
+    after[2] = file(
+        ".codex-plugin/plugin.json",
+        r#"{"name":"sample","version":"1","lspServers":{"one":{}}}"#,
+    );
+    assert_eq!(changed(&before, &after).len(), 4);
+    assert_eq!(discover(&before).code_digest, discover(&after).code_digest);
+}
+
+#[derive(serde::Deserialize)]
+struct Vector {
+    name: String,
+    base: Option<String>,
+    #[serde(default)]
+    remove: Vec<String>,
+    entries: Vec<VectorEntry>,
+    expected: Option<VectorDigests>,
+    expect_error: Option<String>,
+}
+
+#[derive(serde::Deserialize)]
+struct VectorEntry {
+    path: String,
+    kind: String,
+    text: String,
+}
+
+#[derive(Debug, PartialEq, serde::Deserialize)]
+struct VectorDigests {
+    shared: Vec<String>,
+    code: String,
+    parts: std::collections::BTreeMap<String, VectorPart>,
+}
+
+#[derive(Debug, PartialEq, serde::Deserialize)]
+struct VectorPart {
+    path: String,
+    digest: String,
+}
+
+#[test]
+fn executable_parts_match_public_vectors() {
+    use knacksack_index::checksum::Checksum;
+    use std::collections::BTreeMap;
+
+    let doc = include_str!("../../../docs/executable-parts.md");
+    let mut previous = BTreeMap::<String, BTreeMap<String, Entry>>::new();
     for block in doc.split("```executable-parts-vector").skip(1) {
         let (json, _) = block
             .split_once("```")
-            .expect("unclosed executable parts vector");
+            .expect("unclosed executable-parts vector");
         let vector: Vector = serde_json::from_str(json).unwrap();
-        let entries: Vec<Entry> = vector.entries.into_iter().map(Entry::from).collect();
-        let listing = entries
-            .iter()
-            .map(|entry| (entry.path.as_str(), entry.kind));
-        assert_eq!(
-            select_executable_paths(listing),
-            vector.selected,
-            "{} selected paths",
-            vector.name
-        );
-        assert_eq!(
-            executable_parts_digest(&entries).expect(&vector.name),
-            vector.checksum,
-            "{} checksum",
-            vector.name
-        );
-        names.push(vector.name);
+        let mut entries = vector
+            .base
+            .map_or_else(BTreeMap::new, |base| previous[&base].clone());
+        for path in vector.remove {
+            entries.remove(&path);
+        }
+        for entry in vector.entries {
+            let mut input = file(&entry.path, &entry.text);
+            input.kind = match entry.kind.as_str() {
+                "f" => EntryKind::File,
+                "x" => EntryKind::Executable,
+                "l" => EntryKind::Symlink,
+                kind => panic!("unknown entry kind {kind}"),
+            };
+            entries.insert(entry.path, input);
+        }
+        let input: Vec<_> = entries.values().cloned().collect();
+        let result = executable_parts(&input, &EntryFiles::new(&input));
+        if let Some(expected) = vector.expect_error {
+            let error = result.expect_err(&vector.name).to_string();
+            assert!(error.contains(&expected), "{}: {error}", vector.name);
+        } else {
+            let actual = result.unwrap_or_else(|error| panic!("{}: {error}", vector.name));
+            let digests = VectorDigests {
+                shared: actual.shared.into_iter().map(|entry| entry.path).collect(),
+                code: Checksum::from_digest(actual.code_digest).to_string(),
+                parts: actual
+                    .parts
+                    .into_iter()
+                    .map(|part| {
+                        (
+                            format!("{}:{}", part.kind.as_str(), part.id),
+                            VectorPart {
+                                path: part.definition_path,
+                                digest: Checksum::from_digest(part.digest).to_string(),
+                            },
+                        )
+                    })
+                    .collect(),
+            };
+            assert_eq!(digests, vector.expected.unwrap(), "{}", vector.name);
+        }
+        previous.insert(vector.name, entries);
     }
-    assert_eq!(names, ["P1", "P2", "P3", "P4", "P5", "P6"]);
+    assert_eq!(previous.len(), 18);
 }

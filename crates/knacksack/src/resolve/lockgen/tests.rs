@@ -1107,7 +1107,7 @@ fn verified_registry_tree_must_match_each_executable_and_powers_declaration() {
         .record;
     record.checksum = tree(&repo.work().join("plugin"));
     record.commit = commit.to_string();
-    let actual = crate::executable::executable_parts_digest(
+    let actual = crate::executable::package_code_digest(
         &entries_from_dir(&repo.work().join("plugin")).unwrap(),
     )
     .unwrap();

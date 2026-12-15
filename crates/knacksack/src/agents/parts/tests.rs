@@ -282,3 +282,47 @@ fn refuses_empty_and_colon_delimited_event_names() {
         assert!(parse(root).unwrap_err().to_string().contains("event"));
     }
 }
+
+#[test]
+fn executable_loader_results_agree_between_disk_and_entries() {
+    use knacksack_index::checksum::entries_from_dir;
+    use knacksack_index::executable::{EntryFiles, executable_parts};
+
+    for loader in [
+        r#"{"mcpServers":{"one":{}}}"#,
+        r#"{"one":{}}"#,
+        "\u{feff}{\"one\":{}}",
+        r#"{"one":{"command":"a","command":"b"}}"#,
+        r#"{"one":{"value":1.5}}"#,
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        write(dir.path(), ".mcp.json", loader);
+        write(
+            dir.path(),
+            "Hooks/Hooks.JSON",
+            r#"{"hooks":{"SessionStart":[{"hooks":[{}]}]}}"#,
+        );
+        write(
+            dir.path(),
+            ".claude-plugin/plugin.json",
+            r#"{"mcpServers":{"inline":{}}}"#,
+        );
+        let entries = entries_from_dir(dir.path()).unwrap();
+        let from_disk = executable_parts(&entries, &View::new(dir.path()));
+        let from_entries = executable_parts(&entries, &EntryFiles::new(&entries));
+        match (from_disk, from_entries) {
+            (Ok(disk), Ok(listing)) => {
+                let ids = |parts: executable::ExecutableParts| {
+                    parts
+                        .parts
+                        .into_iter()
+                        .map(|part| (part.id, part.digest))
+                        .collect::<Vec<_>>()
+                };
+                assert_eq!(ids(disk), ids(listing));
+            }
+            (Err(disk), Err(listing)) => assert_eq!(disk.to_string(), listing.to_string()),
+            other => panic!("loader readers disagree on {loader:?}: {other:?}"),
+        }
+    }
+}

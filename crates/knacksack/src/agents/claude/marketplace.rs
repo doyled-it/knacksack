@@ -10,7 +10,7 @@ use crate::agents::{
     state,
 };
 use crate::checksum::{Checksum, Domain, Entry, EntryKind, checksum, entries_from_dir};
-use knacksack_index::executable::executable_parts_digest;
+use knacksack_index::executable::package_code_digest;
 
 use super::files;
 
@@ -72,7 +72,7 @@ impl Stage {
                     let has_executable_parts =
                         !package.parts.hooks.is_empty() || !package.parts.mcp.is_empty();
                     if has_executable_parts {
-                        let digest = executable_parts_digest(&entries)
+                        let digest = package_code_digest(&entries)
                             .map_err(|error| AdapterError::io(&package.tree, error))?;
                         if package.approvals.iter().any(|approval| {
                             package

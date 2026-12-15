@@ -5,7 +5,7 @@ use std::path::Path;
 use crate::{
     agents::{AdapterError, Agent, Desired, DesiredPackage, PackageKind, build, parts::MANIFESTS},
     checksum::{Domain, EntryKind, checksum, entries_from_dir},
-    executable::executable_parts_digest,
+    executable::package_code_digest,
     lock::{Approval, Lock, LockedPackage, powers_digest},
     manifest,
     store::Store,
@@ -162,7 +162,7 @@ pub(super) fn computed_approvals(
     if checksum(Domain::Tree, &entries).map_err(|_| unapproved())? != *expected {
         return Err(unapproved());
     }
-    let digest = executable_parts_digest(&entries).map_err(|_| unapproved())?;
+    let digest = package_code_digest(&entries).map_err(|_| unapproved())?;
     let manifest = if let Some(entry) = entries.iter().find(|entry| entry.path == "ks.toml") {
         if entry.kind == EntryKind::Symlink {
             return Err(unapproved());

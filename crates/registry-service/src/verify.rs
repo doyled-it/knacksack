@@ -7,7 +7,7 @@ use knacksack::{
 use knacksack_index::{
     ApprovalKind,
     checksum::{Domain, Entry, EntryKind, checksum},
-    executable::{executable_parts_digest, is_executable_part},
+    executable::package_code,
     registry::{
         DependencyRecord, ExecutableRecord, MAX_PACKAGE_LINE_BYTES, PackageFile, PackageKey,
         PublishChecks, PublishRecord, Publisher, Timestamp, UNDECLARED_CONTENT_FLAG,
@@ -74,16 +74,14 @@ pub struct ExecPart {
     pub entries: Vec<Entry>,
 }
 
-/// Uses the shared PROVISIONAL executable selection rule from issue #17.
+/// Uses shared code while the publish policy still selects parts from declared tables.
 pub struct ProvisionalSelector;
 
 impl ExecSelector for ProvisionalSelector {
     fn select(&self, entries: &[Entry], manifest: &Manifest) -> Vec<ExecPart> {
-        let selected: Vec<_> = entries
-            .iter()
-            .filter(|entry| is_executable_part(&entry.path, entry.kind))
-            .cloned()
-            .collect();
+        let Ok((selected, _)) = package_code(entries) else {
+            return Vec::new();
+        };
         declared_parts(manifest)
             .map(|(kind, id, _)| ExecPart {
                 kind,
@@ -658,8 +656,8 @@ fn undeclared_flags(entries: &[Entry], manifest: &Manifest) -> Vec<String> {
     }
     if !flags.is_empty() {
         // Declared hooks are held on this same digest, so the scripts they run count.
-        let parts =
-            executable_parts_digest(entries).map_or_else(|e| e.to_string(), |d| d.to_string());
+        let parts = package_code(entries)
+            .map_or_else(|error| error.to_string(), |(_, digest)| digest.to_string());
         content.update(parts.as_bytes());
         flags.push(format!(
             "{UNDECLARED_CONTENT_FLAG}sha256:{:x}",
@@ -686,18 +684,14 @@ fn check_provisional(
     entries: &[Entry],
     manifest: &Manifest,
 ) -> Result<ExecutableChecks, ServiceError> {
-    let files = scan_files(
-        entries
-            .iter()
-            .filter(|entry| is_executable_part(&entry.path, entry.kind)),
-    );
+    let (shared, digest) =
+        package_code(entries).map_err(|error| invalid("invalid_executable", error.to_string()))?;
+    let files = scan_files(&shared);
     if manifest.hooks.is_empty() && manifest.mcp.is_empty() {
         let mut flags = scan(&files, &Powers::default());
         flags.sort_unstable();
         return Ok((Vec::new(), flags));
     }
-    let digest = executable_parts_digest(entries)
-        .map_err(|error| invalid("invalid_executable", error.to_string()))?;
     let mut scanned = BTreeSet::new();
     let mut flags = BTreeSet::new();
     let executables = declared_parts(manifest)
@@ -758,9 +752,11 @@ fn check_executables(
     if !powers_by_part.is_empty() {
         return Err(invalid_selection());
     }
-    let unscanned = entries.iter().filter(|entry| {
-        is_executable_part(&entry.path, entry.kind) && !scanned_paths.contains(&entry.path)
-    });
+    let (shared, _) =
+        package_code(entries).map_err(|error| invalid("invalid_executable", error.to_string()))?;
+    let unscanned = shared
+        .iter()
+        .filter(|entry| !scanned_paths.contains(&entry.path));
     flags.extend(scan(&scan_files(unscanned), &Powers::default()));
     executables.sort_unstable_by(|a, b| (a.kind, &a.id).cmp(&(b.kind, &b.id)));
     Ok((executables, flags.into_iter().collect()))

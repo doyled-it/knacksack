@@ -485,7 +485,7 @@ impl Fixture {
         let approval = Approval {
             kind: parts.hooks[0].kind,
             id: parts.hooks[0].id.clone(),
-            digest: knacksack_index::executable::executable_parts_digest(&entries).unwrap(),
+            digest: knacksack_index::executable::package_code_digest(&entries).unwrap(),
             powers: checksum.clone(),
         };
         Desired::new(vec![DesiredPackage {
@@ -982,7 +982,7 @@ fn approved_hooks_survive_excluding_a_skill_with_an_executable() {
     let entries = entries_from_dir(&package.tree).unwrap();
     package.checksum = checksum(Domain::Tree, &entries).unwrap();
     package.approvals[0].digest =
-        knacksack_index::executable::executable_parts_digest(&entries).unwrap();
+        knacksack_index::executable::package_code_digest(&entries).unwrap();
     package.without = vec!["skills/extra".into()];
     desired.packages.extend(f.desired("1.0.0").packages);
     let desired = Desired::new(desired.packages).unwrap();

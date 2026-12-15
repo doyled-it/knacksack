@@ -43,7 +43,7 @@ impl Domain {
     fn tag(self) -> &'static [u8] {
         match self {
             Self::Tree => b"knacksack-tree-v1\0",
-            Self::Exec => b"knacksack-exec-v1\0",
+            Self::Exec => b"knacksack-exec-v2\0",
         }
     }
 }
@@ -52,6 +52,15 @@ impl Domain {
 #[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
 #[serde(try_from = "String")]
 pub struct Checksum(String);
+
+impl Checksum {
+    pub fn from_digest(digest: [u8; 32]) -> Self {
+        Self(format!(
+            "sha256:{:x}",
+            sha2::digest::Output::<Sha256>::from(digest)
+        ))
+    }
+}
 
 impl fmt::Display for Checksum {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -145,13 +154,13 @@ impl std::error::Error for ChecksumError {}
 
 /// Hash the framed entries in lexicographic UTF-8 path order.
 pub fn checksum(domain: Domain, entries: &[Entry]) -> Result<Checksum, ChecksumError> {
-    checksum_entries(domain, entries)
+    checksum_bytes(domain, entries).map(Checksum::from_digest)
 }
 
-pub(crate) fn checksum_entries<'a>(
+pub(crate) fn checksum_bytes<'a>(
     domain: Domain,
     entries: impl IntoIterator<Item = &'a Entry>,
-) -> Result<Checksum, ChecksumError> {
+) -> Result<[u8; 32], ChecksumError> {
     let mut sorted: Vec<_> = entries.into_iter().collect();
     sorted.sort_unstable_by_key(|entry| entry.path.as_bytes());
 
@@ -184,7 +193,7 @@ pub(crate) fn checksum_entries<'a>(
             hasher.update(field);
         }
     }
-    Ok(Checksum(format!("sha256:{:x}", hasher.finalize())))
+    Ok(hasher.finalize().into())
 }
 
 fn validate_path(path: &str) -> Result<(), ChecksumError> {

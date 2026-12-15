@@ -6,21 +6,21 @@ use std::fs::{self, File, Metadata};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 
-use knacksack_index::ApprovalKind;
-use serde_json::{Map, Value};
+use knacksack_index::{
+    ApprovalKind,
+    executable::{self, ExecutableError, PluginFiles},
+};
+
+pub use executable::{DEFAULT_HOOKS, MANIFESTS, MCP_FILES};
+pub(super) use executable::{JsonObject, valid_server_name};
+use serde_json::Value;
 
 use super::types::{PartId, Parts};
 use crate::ExitCode;
 use crate::manifest::normalize_plugin_path;
 use crate::output::diagnostic::Diagnostic;
 
-const MAX_JSON_BYTES: u64 = 1024 * 1024;
-/// Manifest paths, ordered Claude Code then Codex.
-pub const MANIFESTS: [&str; 2] = [".claude-plugin/plugin.json", ".codex-plugin/plugin.json"];
-/// Default MCP configuration paths.
-pub const MCP_FILES: [&str; 2] = [".mcp.json", ".codex-mcp.json"];
-pub const DEFAULT_HOOKS: &str = "hooks/hooks.json";
-
+const MAX_JSON_BYTES: u64 = executable::MAX_LOADER_BYTES as u64;
 /// A component that could not be read or validated.
 #[derive(Debug)]
 pub struct PartsError {
@@ -83,8 +83,6 @@ pub(crate) struct ExecutableCommand {
     pub(crate) command: String,
 }
 
-/// JSON object as read from a component file.
-pub(super) type JsonObject = Map<String, Value>;
 type Manifests = Vec<(&'static str, JsonObject)>;
 
 /// A plugin tree with staged file removals and JSON edits applied in memory.
@@ -166,248 +164,122 @@ impl<'a> View<'a> {
     }
 }
 
-type HookKey = (String, String, usize, usize);
-type HookSource = (String, String, Option<String>);
+impl PluginFiles for View<'_> {
+    fn json(&self, path: &str) -> Result<Option<JsonObject>, String> {
+        self.read_json(path).map_err(|error| error.cause)
+    }
+}
 
 fn collect_hooks(
     view: &View<'_>,
     manifests: &Manifests,
 ) -> Result<Vec<ExecutableCommand>, PartsError> {
-    let dir = view.root;
-    let mut result = BTreeMap::new();
-    let mut files = BTreeMap::from([(DEFAULT_HOOKS.to_owned(), false)]);
-    for (path, manifest) in manifests {
-        match manifest.get("hooks") {
-            None => (),
-            Some(Value::String(relative)) => {
-                files.insert(component_path(&dir.join(path), relative)?, true);
+    let manifests = manifests
+        .iter()
+        .map(|(path, json)| (path.to_string(), json.clone()))
+        .collect();
+    let definitions = executable::collect_hooks(view, &manifests)
+        .map_err(|error| discovery_error(view.root, error))?;
+    let mut commands: Vec<ExecutableCommand> = Vec::new();
+    let mut ids = BTreeMap::new();
+    for hook in definitions {
+        let command = hook
+            .handler
+            .get("command")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned();
+        let handler = hook
+            .handler
+            .get("type")
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        if let Some(&index) = ids.get(&hook.id) {
+            let previous: &ExecutableCommand = &commands[index];
+            if previous.command == command && previous.handler == handler {
+                continue;
             }
-            Some(Value::Object(inline)) => {
-                let events = match inline.get("hooks") {
-                    Some(value) => object(&dir.join(path), "hooks.hooks", value)?,
-                    None => inline,
-                };
-                add_hooks(dir, path, events, &mut result)?;
-            }
-            Some(_) => {
-                return Err(PartsError::new(
-                    dir.join(path),
-                    "hooks must be an object or a relative file path",
-                ));
-            }
-        }
-    }
-    for (file, required) in files {
-        let disk = dir.join(&file);
-        if let Some(json) = view.read_json(&file)? {
-            let events = json
-                .get("hooks")
-                .ok_or_else(|| PartsError::new(&disk, "missing hooks object"))?;
-            add_hooks(dir, &file, object(&disk, "hooks", events)?, &mut result)?;
-        } else if required {
             return Err(PartsError::new(
-                disk,
-                "the manifest's hooks file is missing",
+                view.root.join(hook.path),
+                format!("conflicting commands for hook ID {}", hook.id),
             ));
         }
-    }
-    Ok(result
-        .into_iter()
-        .map(
-            |((file, event, group, hook), (original_event, command, handler))| ExecutableCommand {
-                part: PartId {
-                    kind: ApprovalKind::Hook,
-                    id: format!("{file}:{event}:{group}:{hook}"),
-                },
-                event: Some(original_event),
-                handler,
-                command,
+        ids.insert(hook.id.clone(), commands.len());
+        commands.push(ExecutableCommand {
+            part: PartId {
+                kind: ApprovalKind::Hook,
+                id: hook.id,
             },
-        )
-        .collect())
-}
-
-fn add_hooks(
-    dir: &Path,
-    file: &str,
-    events: &JsonObject,
-    result: &mut BTreeMap<HookKey, HookSource>,
-) -> Result<(), PartsError> {
-    let disk = dir.join(file);
-    for (event, groups) in events {
-        if event.is_empty() || event.contains(':') {
-            return Err(PartsError::new(
-                &disk,
-                format!("invalid hook event name {event:?}"),
-            ));
-        }
-        let original_event = event;
-        let event = snake_case(event);
-        let groups = groups.as_array().ok_or_else(|| {
-            PartsError::new(
-                &disk,
-                format!("{event} must contain an array of hook groups"),
-            )
-        })?;
-        for (group_index, group) in groups.iter().enumerate() {
-            let hooks = group
-                .get("hooks")
-                .and_then(Value::as_array)
-                .ok_or_else(|| {
-                    PartsError::new(
-                        &disk,
-                        format!("{event} group {group_index} must contain a hooks array"),
-                    )
-                })?;
-            for (hook_index, hook) in hooks.iter().enumerate() {
-                let key = (file.to_owned(), event.clone(), group_index, hook_index);
-                let command = hook
-                    .get("command")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default();
-                let handler = hook.get("type").and_then(Value::as_str).map(str::to_owned);
-                if let Some((_, previous, old_handler)) = result.get(&key) {
-                    if previous == command && old_handler == &handler {
-                        continue;
-                    }
-                    return Err(PartsError::new(
-                        &disk,
-                        format!(
-                            "conflicting commands for hook ID {file}:{event}:{group_index}:{hook_index}"
-                        ),
-                    ));
-                }
-                result.insert(key, (original_event.clone(), command.to_owned(), handler));
-            }
-        }
+            event: Some(hook.event),
+            handler,
+            command,
+        });
     }
-    Ok(())
-}
-
-fn snake_case(event: &str) -> String {
-    let mut result = String::new();
-    let mut previous = None;
-    let mut chars = event.chars().peekable();
-    while let Some(current) = chars.next() {
-        if current.is_ascii_uppercase()
-            && previous.is_some_and(|ch: char| {
-                ch.is_ascii_lowercase()
-                    || ch.is_ascii_digit()
-                    || (ch.is_ascii_uppercase()
-                        && chars.peek().is_some_and(char::is_ascii_lowercase))
-            })
-        {
-            result.push('_');
-        }
-        result.push(current.to_ascii_lowercase());
-        previous = Some(current);
-    }
-    result
+    Ok(commands)
 }
 
 fn collect_mcp(
     view: &View<'_>,
     manifests: &Manifests,
 ) -> Result<BTreeMap<PartId, BTreeSet<String>>, PartsError> {
-    let dir = view.root;
-    let mut files = BTreeMap::from(MCP_FILES.map(|path| (path.to_owned(), false)));
-    let mut result = BTreeMap::new();
-    for (path, manifest) in manifests {
-        let disk = dir.join(path);
-        match manifest.get("mcpServers") {
-            None => (),
-            Some(Value::String(relative)) => {
-                files.insert(component_path(&disk, relative)?, true);
-            }
-            Some(Value::Object(servers)) => add_mcp(&disk, servers, &mut result)?,
-            Some(_) => {
-                return Err(PartsError::new(
-                    disk,
-                    "mcpServers must be an object or a relative file path",
-                ));
-            }
-        }
-    }
-    for (file, required) in files {
-        let disk = dir.join(&file);
-        match view.read_json(&file)? {
-            Some(json) => {
-                let servers = match json.get("mcpServers") {
-                    Some(wrapped) => object(&disk, "mcpServers", wrapped)?,
-                    None => &json,
-                };
-                add_mcp(&disk, servers, &mut result)?;
-            }
-            None if required => {
-                return Err(PartsError::new(disk, "the manifest's MCP file is missing"));
-            }
-            None => (),
-        }
-    }
-    Ok(result)
-}
-
-fn add_mcp(
-    path: &Path,
-    servers: &JsonObject,
-    result: &mut BTreeMap<PartId, BTreeSet<String>>,
-) -> Result<(), PartsError> {
-    for (name, server) in servers {
-        if !valid_server_name(name) {
-            return Err(PartsError::new(
-                path,
-                format!(
-                    "invalid MCP server name {name:?}; expected 1 to 128 ASCII letters, digits, dots, underscores or hyphens"
-                ),
-            ));
-        }
-        let mut display = server
-            .get("command")
-            .and_then(Value::as_str)
-            .or_else(|| server.get("url").and_then(Value::as_str))
-            .unwrap_or("command or URL not declared")
-            .to_owned();
-        if let Some(args) = server.get("args").and_then(Value::as_array) {
-            for arg in args.iter().filter_map(Value::as_str) {
-                display.push(' ');
-                if arg.is_empty() || arg.chars().any(char::is_whitespace) {
-                    display.push_str(&serde_json::to_string(arg).expect("argument serializes"));
-                } else {
-                    display.push_str(arg);
-                }
-            }
-        }
-        if let Some(env) = server
-            .get("env")
-            .and_then(Value::as_object)
-            .filter(|env| !env.is_empty())
-        {
-            display.push_str(" (env keys: ");
-            display.push_str(
-                &env.keys()
-                    .map(String::as_str)
-                    .collect::<Vec<_>>()
-                    .join(", "),
-            );
-            display.push(')');
-        }
-        result
+    let manifests = manifests
+        .iter()
+        .map(|(path, json)| (path.to_string(), json.clone()))
+        .collect();
+    let definitions = executable::collect_mcp(view, &manifests)
+        .map_err(|error| discovery_error(view.root, error))?;
+    let mut descriptions = BTreeMap::<_, BTreeSet<_>>::new();
+    for server in definitions {
+        descriptions
             .entry(PartId {
                 kind: ApprovalKind::Mcp,
-                id: name.clone(),
+                id: server.id,
             })
             .or_default()
-            .insert(display);
+            .insert(mcp_description(&server.server));
     }
-    Ok(())
+    Ok(descriptions)
 }
 
-/// Check the shared MCP identifier syntax.
-pub(super) fn valid_server_name(name: &str) -> bool {
-    (1..=128).contains(&name.len())
-        && name
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || b"._-".contains(&byte))
+fn discovery_error(root: &Path, error: ExecutableError) -> PartsError {
+    match error {
+        ExecutableError::Loader { path, cause } => PartsError::new(root.join(path), cause),
+        error => PartsError::new(root, error),
+    }
+}
+
+fn mcp_description(server: &JsonObject) -> String {
+    let mut display = server
+        .get("command")
+        .and_then(Value::as_str)
+        .or_else(|| server.get("url").and_then(Value::as_str))
+        .unwrap_or("command or URL not declared")
+        .to_owned();
+    if let Some(args) = server.get("args").and_then(Value::as_array) {
+        for arg in args.iter().filter_map(Value::as_str) {
+            display.push(' ');
+            if arg.is_empty() || arg.chars().any(char::is_whitespace) {
+                display.push_str(&serde_json::to_string(arg).expect("argument serializes"));
+            } else {
+                display.push_str(arg);
+            }
+        }
+    }
+    if let Some(env) = server
+        .get("env")
+        .and_then(Value::as_object)
+        .filter(|env| !env.is_empty())
+    {
+        display.push_str(" (env keys: ");
+        display.push_str(
+            &env.keys()
+                .map(String::as_str)
+                .collect::<Vec<_>>()
+                .join(", "),
+        );
+        display.push(')');
+    }
+    display
 }
 
 /// Validate and normalize a manifest-relative component path.
@@ -439,10 +311,10 @@ impl View<'_> {
                 format!("JSON file exceeds the {MAX_JSON_BYTES} byte limit"),
             ));
         }
-        let bytes = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes);
-        serde_json::from_slice(bytes)
-            .map(Some)
-            .map_err(|error| PartsError::new(path, error))
+        match executable::read_json_strict(&bytes).map_err(|error| PartsError::new(&path, error))? {
+            Value::Object(object) => Ok(Some(object)),
+            _ => Err(PartsError::new(path, "expected a JSON object")),
+        }
     }
 
     /// Enumerate visible components in a conventional directory.
@@ -484,12 +356,6 @@ impl View<'_> {
         }
         Ok(names.into_iter().collect())
     }
-}
-
-fn object<'a>(path: &Path, field: &str, value: &'a Value) -> Result<&'a JsonObject, PartsError> {
-    value
-        .as_object()
-        .ok_or_else(|| PartsError::new(path, format!("{field} must be a JSON object")))
 }
 
 fn component_metadata(dir: &Path, relative: &Path) -> Result<Option<Metadata>, PartsError> {

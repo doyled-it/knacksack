@@ -635,7 +635,7 @@ impl ApprovedTrust {
         item: TrustItem,
     ) -> Result<Self, AdapterError> {
         use crate::checksum::{Domain, EntryKind, checksum, entries_from_dir};
-        use knacksack_index::executable::executable_parts_digest;
+        use knacksack_index::executable::package_code_digest;
         let unapproved = || AdapterError::Unapproved {
             package: package.name.clone(),
         };
@@ -650,7 +650,7 @@ impl ApprovedTrust {
         let entries = entries_from_dir(&package.tree)
             .map_err(|error| AdapterError::io(&package.tree, error))?;
         if checksum(Domain::Tree, &entries).map_err(|_| unapproved())? != package.checksum
-            || executable_parts_digest(&entries).map_err(|_| unapproved())? != approval.digest
+            || package_code_digest(&entries).map_err(|_| unapproved())? != approval.digest
         {
             return Err(unapproved());
         }
