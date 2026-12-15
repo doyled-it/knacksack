@@ -1,7 +1,7 @@
 #!/bin/sh
 # Gate S transcript for #25 (the docs site): everything except the screen inspection.
 #
-# Usage: proof/docs-site.sh [path-to-ks] | proof/sync-commands-clean.sh > docs/proof/docs-site.md
+# Usage: proof/docs-site.sh [path-to-ks] | CLEAN_REPO=$PWD proof/sync-commands-clean.sh > docs/proof/docs-site.md
 #
 # Section 6 edits docs/commands.md in place for two deliberate breakages and restores it
 # from a copy on exit, interrupt or termination. Run it on a clean working tree.
@@ -15,6 +15,8 @@ PROOF_DIR=$(cd "$(dirname "$0")" && pwd)
 REPO=$(cd "$PROOF_DIR/.." && pwd)
 . "$PROOF_DIR/lib.sh"
 KS=${1:-$REPO/target/debug/ks}
+case "$KS" in /*) ;; *) KS=$(cd "$(dirname "$KS")" && pwd)/$(basename "$KS") ;; esac
+[ -x "$KS" ] || { echo "$KS is not an executable" >&2; exit 1; }
 SCRATCH=$(cd "$(mktemp -d)" && pwd -P)
 export SCRATCH
 scratch_init
@@ -112,7 +114,7 @@ heading "3. Install from source"
 para "The install page tells a reader to run \`cargo install --path crates/knacksack --locked\`. Recorded with a scratch install root:"
 block
 printf '$ cargo install --path crates/knacksack --locked --root <scratch>/cargo-root   (last lines)\n'
-( cd "$REPO" && cargo install --path crates/knacksack --locked --root "$SCRATCH/cargo-root" --target-dir "$SCRATCH/cargo-target" 2>&1 | tail -3 ) | sed "s#$SCRATCH#<scratch>#g"
+( cd "$REPO" && cargo install --path crates/knacksack --locked --root "$SCRATCH/cargo-root" --target-dir "$REPO/target/docs-install" 2>&1 | tail -3 ) | sed "s#$SCRATCH#<scratch>#g"
 ls "$SCRATCH/cargo-root/bin"
 "$SCRATCH/cargo-root/bin/ks" --version
 endblock
