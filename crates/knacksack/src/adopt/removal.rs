@@ -1,4 +1,9 @@
-use std::{collections::BTreeSet, fs, io, path::Path, time::Duration};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs, io,
+    path::Path,
+    time::Duration,
+};
 
 use serde::Serialize;
 
@@ -31,8 +36,7 @@ pub(crate) fn remove(
     confirm: impl Fn(Confirmation<'_>) -> bool,
     report: &mut ResultSet,
 ) {
-    let mut changed = BTreeSet::new();
-    let mut markets = BTreeSet::new();
+    let mut markets = BTreeMap::<_, BTreeSet<_>>::new();
     let journal = adoption.env.state_dir.join("adopt-journal.jsonl");
     for package in packages {
         let locked = locked_package(lock, &package.locked.name).filter(|locked| {
@@ -129,8 +133,10 @@ pub(crate) fn remove(
                     plugin: key.clone(),
                     scope: row.native.scope.as_str().into(),
                 });
-                changed.insert(row.agent.as_str());
-                markets.insert(&row.native.marketplace);
+                markets
+                    .entry(row.agent.as_str())
+                    .or_default()
+                    .insert(row.native.marketplace.as_str());
             }
         }
     }
@@ -142,7 +148,7 @@ pub(crate) fn remove(
     unused_marketplaces(adoption, &markets, report);
     for agent in [Agent::Claude, Agent::Codex]
         .into_iter()
-        .filter(|agent| changed.contains(agent.as_str()))
+        .filter(|agent| markets.contains_key(agent.as_str()))
     {
         if !report.warnings.iter().any(|warning| {
             warning.headline == format!("restart {} to load the changes", agent.display_name())
@@ -157,27 +163,24 @@ pub(crate) fn remove(
 
 fn unused_marketplaces(
     adoption: &Adoption<'_>,
-    markets: &BTreeSet<&String>,
+    markets_by_agent: &BTreeMap<&str, BTreeSet<&str>>,
     report: &mut ResultSet,
 ) {
-    if markets.is_empty() {
-        return;
-    }
-    for adapter in adoption
-        .adapters
-        .iter()
-        .filter(|adapter| adoption.env.has_executable(adapter.agent().as_str()))
-    {
+    for adapter in adoption.adapters {
         let agent = adapter.agent();
+        let Some(markets) = markets_by_agent.get(agent.as_str()) else {
+            continue;
+        };
         let registered = adapter.registered_marketplaces(adoption.env);
         let check = registered.and_then(|registered| {
-            let relevant: Vec<_> = markets.iter().copied().filter(|name| registered.contains(name)).collect();
+            let registered = registered.iter().map(String::as_str).collect();
+            let relevant: Vec<_> = markets.intersection(&registered).copied().collect();
             if relevant.is_empty() {
                 return Ok(());
             }
             let inventory = adapter.list_native(adoption.env)?;
             if inventory.warnings.is_empty() {
-                for name in relevant.into_iter().filter(|name| !inventory.plugins.iter().any(|plugin| &plugin.marketplace == *name)) {
+                for name in relevant.into_iter().filter(|name| !inventory.plugins.iter().any(|plugin| plugin.marketplace == *name)) {
                     report.notes.push(format!(
                         "Unused marketplace {name} in {}. To remove it, run `{} plugin marketplace remove {name}`.",
                         agent.display_name(), agent.as_str()

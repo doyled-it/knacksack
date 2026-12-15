@@ -24,8 +24,15 @@ pub(super) fn run(globals: &Globals, options: &AdoptArgs) -> ExitCode {
     let mut report = ResultSet::default();
     match execute(globals, options, &mut report) {
         Err(error) => super::report_sanitized(globals, &error),
-        Ok(false) => render::unchanged(),
-        Ok(true) => render::finish(globals, &report, options.dry_run),
+        Ok(completed) => render::finish(
+            globals,
+            &report,
+            render::Finish::from_completion(
+                completed,
+                options.dry_run,
+                !options.plugins.is_empty(),
+            ),
+        ),
     }
 }
 

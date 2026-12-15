@@ -583,7 +583,7 @@ pub(super) fn failure(message: impl Into<String>) -> Diagnostic {
 }
 
 #[cfg(test)]
-mod review_tests {
+mod shorthand_tests {
     use super::*;
     use crate::{
         agents::{AgentEnv, NativePlugin, NativeScope, ScopeId, env::FakeRunner},

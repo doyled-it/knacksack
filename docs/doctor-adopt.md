@@ -132,8 +132,8 @@ in place. If a removal fails, adopt leaves both copies, records
 
 | Exit code | Meaning |
 | --- | --- |
-| 0 | Adoption succeeded, there was nothing to adopt, you declined adoption or shared-settings removal, or an unnamed local-directory or credentialed marketplace plugin was skipped. |
-| 1 | A plugin failed resolution or verification, an explicitly named plugin was skipped, a removal failed or was blocked, or the command failed. Without a terminal, adoption requires `--yes`. |
+| 0 | Adoption succeeded, there was nothing to adopt, you declined adoption with no named plugin blocked, you deferred shared-settings removal, or an unnamed local-directory or credentialed marketplace plugin was skipped. |
+| 1 | A named plugin was blocked or a removal or verification failed. Unregistered marketplaces, alias conflicts, unreachable sources, and resolution failures count even for unnamed plugins. Without a terminal, adoption requires `--yes`. |
 | 2 | Invalid command-line usage. |
 | 4 | `--locked` prevented a change to the lockfile. |
 

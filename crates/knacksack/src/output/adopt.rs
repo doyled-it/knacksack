@@ -363,16 +363,65 @@ pub(crate) fn confirm_removal(globals: &Globals, request: Confirmation<'_>) -> b
     matches!(confirm(globals, &message), Answer::Accepted)
 }
 
-pub(crate) fn unchanged() -> ExitCode {
-    let _ = writeln!(io::stderr().lock(), "Nothing changed.");
-    ExitCode::Success
+#[derive(Clone, Copy)]
+pub(crate) enum Finish {
+    Completed { dry_run: bool },
+    Declined { named: bool },
 }
 
-pub(crate) fn finish(globals: &Globals, report: &ResultSet, dry_run: bool) -> ExitCode {
-    let problems = report.skipped.iter().any(|skip| skip.problem);
-    sync::notices(globals, &report.warnings, &report.notes);
+impl Finish {
+    pub(crate) fn from_completion(completed: bool, dry_run: bool, named: bool) -> Self {
+        if completed {
+            Self::Completed { dry_run }
+        } else {
+            Self::Declined { named }
+        }
+    }
+
+    fn code(self, report: &ResultSet) -> ExitCode {
+        let problems = match self {
+            Self::Completed { .. } => report.skipped.iter().any(|skip| skip.problem),
+            Self::Declined { named } => named && report.skipped.iter().any(|skip| skip.problem),
+        };
+        if problems {
+            ExitCode::Failure
+        } else {
+            ExitCode::Success
+        }
+    }
+}
+
+pub(crate) fn finish(globals: &Globals, report: &ResultSet, outcome: Finish) -> ExitCode {
     let (theme, colour) = Theme::stderr_with_stream_colour(globals);
     let mut stderr = anstream::AutoStream::new(io::stderr().lock(), colour);
+    let code = write_outcome(
+        &mut stderr,
+        &theme,
+        report,
+        globals.quiet || globals.json,
+        outcome,
+    )
+    .unwrap_or_else(|_| outcome.code(report));
+    if globals.json {
+        let document = json!({
+            "status": if code == ExitCode::Failure { "problems" } else { "ok" },
+            "adopted": report.adopted,
+            "removed": report.removed,
+            "skipped": report.skipped,
+        });
+        let _ = writeln!(io::stdout().lock(), "{document}");
+    }
+    code
+}
+
+fn write_outcome(
+    out: &mut impl Write,
+    theme: &Theme,
+    report: &ResultSet,
+    quiet: bool,
+    outcome: Finish,
+) -> io::Result<ExitCode> {
+    sync::write_notices(out, theme, &report.warnings, &report.notes)?;
     let mut by_plugin = BTreeMap::<_, (bool, BTreeSet<_>, BTreeSet<_>)>::new();
     for skip in &report.skipped {
         let (problem, causes, helps) = by_plugin.entry(&skip.plugin).or_default();
@@ -390,42 +439,37 @@ pub(crate) fn finish(globals: &Globals, report: &ResultSet, dry_run: bool) -> Ex
         }
         let error = sanitize::diagnostic(&error);
         if problem {
-            let _ = error.render(&mut stderr, &theme);
+            error.render(out, theme)?;
         } else {
-            let _ = error.render_labelled(&mut stderr, &theme, "note");
+            error.render_labelled(out, theme, "note")?;
         }
     }
-    if globals.json {
-        let document = json!({
-            "status": if problems { "problems" } else { "ok" },
-            "adopted": report.adopted,
-            "removed": report.removed,
-            "skipped": report.skipped,
-        });
-        let _ = writeln!(io::stdout().lock(), "{document}");
-    } else if !globals.quiet && !dry_run {
-        let adopted = report.adopted.len();
-        let removed = report.removed.len();
-        let _ = writeln!(
-            stderr,
-            "Adopted {adopted} {}",
-            if adopted == 1 { "package" } else { "packages" }
-        );
-        let _ = writeln!(
-            stderr,
-            "Removed {removed} {}",
-            if removed == 1 {
-                "native copy"
-            } else {
-                "native copies"
+
+    if !quiet {
+        match outcome {
+            Finish::Declined { .. } => writeln!(out, "Nothing changed.")?,
+            Finish::Completed { dry_run: false } => {
+                let adopted = report.adopted.len();
+                let removed = report.removed.len();
+                writeln!(
+                    out,
+                    "Adopted {adopted} {}",
+                    if adopted == 1 { "package" } else { "packages" }
+                )?;
+                writeln!(
+                    out,
+                    "Removed {removed} {}",
+                    if removed == 1 {
+                        "native copy"
+                    } else {
+                        "native copies"
+                    }
+                )?;
             }
-        );
+            Finish::Completed { dry_run: true } => {}
+        }
     }
-    if problems {
-        ExitCode::Failure
-    } else {
-        ExitCode::Success
-    }
+    Ok(outcome.code(report))
 }
 
 #[cfg(test)]
@@ -436,6 +480,75 @@ mod tests {
     };
 
     use super::*;
+
+    #[test]
+    fn declined_adoption_preserves_diagnostics_and_only_named_blockers_fail() {
+        use crate::adopt::Skipped;
+
+        let mut report = ResultSet {
+            warnings: vec![Diagnostic::warning("fixture warning")],
+            notes: vec!["fixture note".into()],
+            ..ResultSet::default()
+        };
+        let theme = Theme::plain(80);
+        let mut out = Vec::new();
+        let code = write_outcome(
+            &mut out,
+            &theme,
+            &report,
+            false,
+            Finish::from_completion(false, false, false),
+        )
+        .unwrap();
+        assert_eq!(code, ExitCode::Success);
+        assert_eq!(
+            out,
+            b"warning: fixture warning\nnote: fixture note\nNothing changed.\n"
+        );
+
+        out.clear();
+        let code = write_outcome(
+            &mut out,
+            &theme,
+            &report,
+            true,
+            Finish::from_completion(false, false, false),
+        )
+        .unwrap();
+        assert_eq!(code, ExitCode::Success);
+        assert_eq!(out, b"warning: fixture warning\nnote: fixture note\n");
+
+        report
+            .skipped
+            .push(Skipped::new("demo", "marketplace unavailable"));
+        out.clear();
+        let code = write_outcome(
+            &mut out,
+            &theme,
+            &report,
+            true,
+            Finish::from_completion(false, false, true),
+        )
+        .unwrap();
+        assert_eq!(code, ExitCode::Failure);
+        assert_eq!(out, b"warning: fixture warning\nnote: fixture note\nwarning: demo\n  cause: marketplace unavailable\n");
+
+        out.clear();
+        let code = write_outcome(
+            &mut out,
+            &theme,
+            &report,
+            false,
+            Finish::from_completion(false, false, false),
+        )
+        .unwrap();
+        assert_eq!(code, ExitCode::Success);
+        assert!(
+            String::from_utf8(out)
+                .unwrap()
+                .ends_with("Nothing changed.\n")
+        );
+    }
 
     #[test]
     fn renders_a_blocked_preview_and_the_claude_gate_limit() {

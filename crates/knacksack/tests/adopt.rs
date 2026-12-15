@@ -612,6 +612,26 @@ esac
     }
 
     #[test]
+    fn unused_marketplace_notice_only_checks_the_agent_that_removed_a_copy() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let commit = fixture(&root);
+        claude_with(&root, &commit, true, "1.4.0", "user", None);
+        codex(&root, "https://example.test/team/market");
+        fs::write(root.join("home/codex-removed"), "absent").unwrap();
+        let report = command(&root)
+            .args(["adopt", "-g", "--yes", "--agent", "claude"])
+            .assert()
+            .success();
+        let notes = String::from_utf8_lossy(&report.get_output().stderr);
+        assert!(notes.contains("claude plugin marketplace remove native"));
+        assert!(
+            !notes.contains("codex plugin marketplace remove native"),
+            "{notes}"
+        );
+    }
+
+    #[test]
     fn live_adoption_without_confirmation_has_a_command_error() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().canonicalize().unwrap();
