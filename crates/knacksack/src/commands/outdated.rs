@@ -8,12 +8,12 @@ use crate::{
     fetch::FetchOptions,
     lock::LockedPackage,
     output::{sanitize, sync},
-    registry::YankKind,
     resolve::{
         catalog::Catalog,
         composite::CompositeCatalog,
-        lockgen::{LockInput, Mode, catalog_for, inspect_root, locked_registry_key},
+        lockgen::{LockInput, Mode, catalog_for, inspect_root},
         model::{Edge, Origin, Pin},
+        registry_status::{self as shared_registry_status, Cause, RegistryStatus},
         version::V,
     },
     store::{StoreEnv, cache_dir},
@@ -196,44 +196,18 @@ fn registry_status(
         crate::resolve::registry::RegistryProviderError,
     >,
 ) -> Result<Option<&'static str>, RegistryProblem> {
-    use crate::resolve::registry::RegistryProviderError as Failure;
-    let problem = |column, detail: String| RegistryProblem { column, detail };
-    let Some(key) =
-        locked_registry_key(package).map_err(|error| problem("unavailable", error.headline))?
-    else {
-        return Ok(None);
+    let (column, detail) = match shared_registry_status::registry_status(package, get) {
+        RegistryStatus::Yanked => return Ok(Some("yanked")),
+        RegistryStatus::Malware => return Ok(Some("malware")),
+        RegistryStatus::Clear => return Ok(None),
+        RegistryStatus::Unavailable(Cause::InvalidLocator(detail)) => ("unavailable", detail),
+        RegistryStatus::Unavailable(Cause::NotConfigured) => ("not configured", String::new()),
+        RegistryStatus::Unavailable(Cause::LookupFailed(error)) => {
+            ("unreachable", error.to_string())
+        }
+        RegistryStatus::Unavailable(Cause::NotFound(detail)) => ("not found", detail),
     };
-    let file = get(&key)
-        .map_err(|error| match error {
-            Failure::NoRegistry(_) => problem("not configured", String::new()),
-            Failure::Configuration(diagnostic)
-                if diagnostic.headline == "no registry is configured" =>
-            {
-                problem("not configured", String::new())
-            }
-            other => problem("unreachable", other.to_string()),
-        })?
-        .ok_or_else(|| {
-            problem(
-                "not found",
-                format!("registry package {key} is absent from the verified index"),
-            )
-        })?;
-    let record = package
-        .version
-        .as_ref()
-        .and_then(|version| file.version(version))
-        .ok_or_else(|| {
-            problem(
-                "not found",
-                format!("locked version of {key} is absent from the verified record"),
-            )
-        })?;
-    Ok(match record.yank {
-        Some(YankKind::Yank) => Some("yanked"),
-        Some(YankKind::Malware) => Some("malware"),
-        None => None,
-    })
+    Err(RegistryProblem { column, detail })
 }
 
 fn inspect(

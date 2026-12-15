@@ -1,5 +1,7 @@
 //! List packages and recorded install status for each present agent.
 
+use std::fs;
+
 use serde_json::{Map, Value, json};
 
 use crate::{
@@ -7,7 +9,10 @@ use crate::{
     agents::AgentEnv,
     lock::Lock,
     output::{diagnostic::Diagnostic, sync},
-    sync::{desired, engine},
+    sync::{
+        desired, engine,
+        session::{Session, Stamp},
+    },
 };
 
 use super::{scope, sync::ADAPTERS};
@@ -74,18 +79,32 @@ fn rows(globals: &Globals) -> Result<Vec<Value>, Diagnostic> {
     let Some(paths) = scope::find_paths(globals, "list")? else {
         return Ok(Vec::new());
     };
-    let Some(Lock { mut packages, .. }) = scope::read_lock(&paths.lock)? else {
+    let Some(lock_bytes) = scope::lock_bytes(&paths.lock)? else {
         return Ok(Vec::new());
     };
+    let lock = Lock::parse(&lock_bytes)?;
     let scope = scope::scope_id(globals, &paths)?;
     let env = AgentEnv::from_process_with_real_runner()?;
+    let session = Session::new(paths, scope, &env.state_dir);
+    let stamp = fs::read_to_string(&session.paths.manifest)
+        .ok()
+        .and_then(|manifest| {
+            Stamp::matching(
+                &session.stamp_path(),
+                &session,
+                &manifest,
+                &lock_bytes,
+                &lock,
+            )
+        });
     let mut agents = Vec::new();
     for adapter in ADAPTERS {
         let agent = adapter.agent();
-        if engine::present(&env, &scope, agent) {
-            agents.push((agent, adapter.owned(&env, &scope)?));
+        if engine::present(&env, &session.scope, agent) {
+            agents.push((agent, adapter.owned(&env, &session.scope)?));
         }
     }
+    let mut packages = lock.packages;
     packages.sort_by(|a, b| (&a.name, &a.source).cmp(&(&b.name, &b.source)));
     Ok(packages
         .iter()
@@ -103,13 +122,20 @@ fn rows(globals: &Globals) -> Result<Vec<Value>, Diagnostic> {
                     .is_some_and(|owner| owner.failures.iter().any(|f| matches(&f.package)))
                 {
                     "failed"
-                } else if owned.as_ref().is_some_and(|owner| {
-                    owner
-                        .packages
-                        .iter()
-                        .any(|p| matches(p) && p.store_checksum == package.checksum)
-                }) {
-                    "installed"
+                } else if let Some(installed) = owned
+                    .as_ref()
+                    .and_then(|owner| owner.packages.iter().find(|p| matches(p)))
+                {
+                    if installed.store_checksum == package.checksum {
+                        "installed"
+                    } else {
+                        "missing"
+                    }
+                } else if stamp
+                    .as_ref()
+                    .is_some_and(|stamp| stamp.is_skipped(*agent, &package.name))
+                {
+                    "skipped"
                 } else {
                     "missing"
                 };

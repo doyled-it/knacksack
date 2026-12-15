@@ -416,6 +416,201 @@ fn codex_skips_multi_file_hooks_without_prompting() {
         .assert()
         .success();
     assert_eq!(fs::read(root.join("home/calls")).unwrap(), calls);
+    command(root)
+        .args(["list", "--json"])
+        .assert()
+        .success()
+        .stdout(contains(r#""codex":"skipped""#));
+    assert_eq!(fs::read(root.join("home/calls")).unwrap(), calls);
+}
+
+#[cfg(unix)]
+#[test]
+fn agent_definitions_install_for_claude_and_are_skipped_for_codex() {
+    use knacksack::{
+        agents::{
+            Agent, ScopeId,
+            marker::{Owner, OwnerIdentity, PackageFailure},
+            state::owner_path,
+        },
+        checksum::{Domain, checksum, entries_from_dir},
+        lock::{DepRef, Lock, LockedPackage},
+        scope::ScopePaths,
+        source::SourceId,
+        sync::session::Session,
+    };
+
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    scripted_agents(root);
+    fs::create_dir_all(root.join("plugin/agents")).unwrap();
+    fs::write(
+        root.join("plugin/agents/reviewer.md"),
+        "---\nname: reviewer\ndescription: Review changes\n---\nReview changes.\n",
+    )
+    .unwrap();
+    fs::create_dir(root.join("child")).unwrap();
+    fs::write(root.join("child/SKILL.md"), "Fixture skill.\n").unwrap();
+    let paths = ScopePaths {
+        manifest: root.join("ks.toml"),
+        lock: root.join("ks.lock"),
+    };
+    fs::write(
+        &paths.manifest,
+        "[dependencies]\nhooky={path='plugin',agents=['claude','codex']}\n",
+    )
+    .unwrap();
+    let locked = |name: &str, path: &str, dependencies| LockedPackage {
+        name: name.into(),
+        version: None,
+        source: SourceId::path(path).unwrap(),
+        via: None,
+        commit: None,
+        checksum: checksum(Domain::Tree, &entries_from_dir(&root.join(path)).unwrap()).unwrap(),
+        dependencies,
+        without: Vec::new(),
+        agents: vec![Agent::Claude, Agent::Codex],
+        approvals: Vec::new(),
+        agent_trust: Default::default(),
+    };
+    let child = locked("helper", "child", Vec::new());
+    let hooky = locked(
+        "hooky",
+        "plugin",
+        vec![DepRef {
+            name: child.name.clone(),
+            source: child.source.clone(),
+        }],
+    );
+    let lock = Lock::new(vec![child, hooky]).write().unwrap();
+    fs::write(&paths.lock, &lock).unwrap();
+    let session = Session::new(paths, ScopeId::project(root).unwrap(), &root.join("state"));
+    let sync = || {
+        let output = command(root).args(["sync", "--json"]).assert().success();
+        serde_json::from_slice::<serde_json::Value>(&output.get_output().stdout).unwrap()
+    };
+    let list = || {
+        let output = command(root).args(["list", "--json"]).assert().success();
+        let json =
+            serde_json::from_slice::<serde_json::Value>(&output.get_output().stdout).unwrap();
+        assert_eq!(json["packages"][0]["name"], "helper");
+        assert_eq!(
+            json["packages"][0]["agents"],
+            serde_json::json!({"claude": "installed", "codex": "installed"})
+        );
+        assert_eq!(json["packages"][1]["name"], "hooky");
+        json["packages"][1]["agents"].clone()
+    };
+
+    let first = sync();
+    assert_eq!(
+        first["notes"],
+        serde_json::json!([
+            "hooky is not installed for Codex: it only has agent definitions, which Codex does not load"
+        ])
+    );
+    assert_eq!(
+        list(),
+        serde_json::json!({"claude": "installed", "codex": "skipped"})
+    );
+    assert_eq!(fs::read_to_string(&session.paths.lock).unwrap(), lock);
+    let stamp = session.stamp_path();
+    let mut old: serde_json::Value = serde_json::from_slice(&fs::read(&stamp).unwrap()).unwrap();
+    old["schema"] = 2.into();
+    old.as_object_mut().unwrap().remove("skipped");
+    old["codex_skipped"] = serde_json::json!([]);
+    fs::write(&stamp, old.to_string()).unwrap();
+    assert_eq!(list()["codex"], "missing");
+
+    let calls = fs::read(root.join("home/calls")).unwrap();
+    sync();
+    let after_refresh = fs::read(root.join("home/calls")).unwrap();
+    assert_ne!(after_refresh, calls);
+    assert_eq!(list()["codex"], "skipped");
+    command(root)
+        .args(["sync"])
+        .assert()
+        .success()
+        .stderr(contains("Audited 2 packages"));
+    assert_eq!(fs::read(root.join("home/calls")).unwrap(), after_refresh);
+
+    let owner_file = |agent| owner_path(&root.join("state"), agent, &session.scope);
+    let read_owner = |agent| {
+        Owner::read(
+            &owner_file(agent),
+            &OwnerIdentity::new(agent, &session.scope),
+        )
+        .unwrap()
+        .unwrap()
+    };
+    let claude = read_owner(Agent::Claude);
+    let installed = claude
+        .packages
+        .iter()
+        .find(|package| package.name == "hooky")
+        .unwrap();
+    let mut codex = read_owner(Agent::Codex);
+    codex.packages.push(installed.clone());
+    codex.write(&owner_file(Agent::Codex)).unwrap();
+    assert_eq!(list()["codex"], "installed");
+    codex.failures.push(PackageFailure {
+        package: installed.clone(),
+        message: "fixture failure".into(),
+    });
+    codex.write(&owner_file(Agent::Codex)).unwrap();
+    assert_eq!(list()["codex"], "failed");
+    assert_eq!(fs::read(root.join("home/calls")).unwrap(), after_refresh);
+}
+
+#[cfg(unix)]
+#[test]
+fn codex_installs_plugins_with_lsp_monitors_or_bin_and_no_parsed_parts() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    scripted_agents(root);
+    for (file, contents) in [
+        (
+            "lsp/.codex-plugin/plugin.json",
+            r#"{"name":"lsp","lspServers":{"demo":{"command":"fixture-server"}}}"#,
+        ),
+        (
+            "monitors/.codex-plugin/plugin.json",
+            r#"{"name":"monitors","monitors":"./monitors.json"}"#,
+        ),
+        ("monitors/monitors.json", "{}"),
+        ("bin-only/bin/tool", "fixture"),
+    ] {
+        let path = root.join(file);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, contents).unwrap();
+    }
+    fs::write(
+        root.join("ks.toml"),
+        "[dependencies]\nlsp={path='lsp'}\nmonitors={path='monitors'}\nbin-only={path='bin-only'}\n",
+    )
+    .unwrap();
+    command(root)
+        .args(["sync", "--agent", "codex"])
+        .assert()
+        .success();
+    let output = command(root).args(["list", "--json"]).assert().success();
+    let list: serde_json::Value = serde_json::from_slice(&output.get_output().stdout).unwrap();
+    assert_eq!(
+        list["packages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| (
+                row["name"].as_str().unwrap(),
+                row["agents"]["codex"].as_str().unwrap()
+            ))
+            .collect::<Vec<_>>(),
+        [
+            ("bin-only", "installed"),
+            ("lsp", "installed"),
+            ("monitors", "installed"),
+        ]
+    );
 }
 
 #[cfg(unix)]

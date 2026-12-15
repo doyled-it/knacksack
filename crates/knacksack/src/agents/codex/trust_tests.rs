@@ -1188,14 +1188,29 @@ fn verify_reports_unexpandable_hook_and_help_after_noop_sync() {
             stderr: String::new(),
         }),
     );
-    let findings = CodexAdapter
+    let verification = CodexAdapter
         .verify(
             &case.env,
             &case.scope,
             &CodexAdapter.owned(&case.env, &case.scope).unwrap(),
         )
-        .unwrap()
-        .findings;
+        .unwrap();
+    let findings = verification.findings;
+    let combined: Vec<_> = verification
+        .issues
+        .iter()
+        .filter(|issue| {
+            issue.detail.contains("cannot be approved") || issue.detail.contains("help:")
+        })
+        .collect();
+    assert_eq!(combined.len(), 1);
+    let detail = &combined[0].detail;
+    let (headline, help) = detail.split_once('\n').unwrap();
+    assert!(findings.windows(2).any(|lines| lines == [headline, help]));
+    assert_eq!(
+        help,
+        "help: use the direct ${PLUGIN_ROOT} form in the hook command and run ks lock"
+    );
     assert!(
         findings
             .iter()
@@ -1264,6 +1279,7 @@ fn verify_does_not_expect_a_project_plugin_to_start_an_mcp_server() {
     assert!(requests.lock().unwrap().is_empty());
     let global = check(&ScopeId::global());
     assert_eq!(global.len(), 1, "{global:?}");
-    assert!(global[0].contains("demo-mcp"));
+    assert_eq!(global[0].kind, super::VerifyKind::PartMissing);
+    assert!(global[0].detail.contains("demo-mcp"));
     assert_eq!(*requests.lock().unwrap(), ["mcpServerStatus/list"]);
 }
