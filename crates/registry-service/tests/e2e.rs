@@ -126,6 +126,8 @@ struct Fixture {
     operators: [Ed25519Signer; 2],
 }
 
+const STOP_HOOK: &str = r#"{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"x"}]}]}}"#;
+
 impl Fixture {
     async fn new(mut cfg: ServiceConfig) -> Self {
         let clock = TestClock::default();
@@ -168,14 +170,20 @@ impl Fixture {
     }
 
     fn manifest(&self, version: &str, hook: bool) {
-        let extra = if hook { "\n[hooks.run]\n" } else { "" };
-        self.package_files(version, extra, &[]);
+        if hook {
+            self.package_files(
+                version,
+                "\n[hooks.\"hooks/hooks.json:stop:0:0\"]\n",
+                &[("hooks/hooks.json", STOP_HOOK)],
+            );
+        } else {
+            self.package_files(version, "", &[]);
+        }
     }
 
     /// Publishes a package with a hooks file and no `[hooks.*]` table.
     fn undeclared_hooks(&self, version: &str) {
-        let hooks = r#"{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"x"}]}]}}"#;
-        self.package_files(version, "", &[("hooks/hooks.json", hooks)]);
+        self.package_files(version, "", &[("hooks/hooks.json", STOP_HOOK)]);
     }
 
     fn package_files(&self, version: &str, extra: &str, files: &[(&str, &str)]) {
@@ -435,7 +443,7 @@ fn undeclared_hook_files_are_held_and_released_like_declared_ones() {
             record
                 .checks
                 .flagged
-                .contains(&"undeclared hooks: hooks/hooks.json".to_owned())
+                .contains(&"undeclared hooks: hooks/hooks.json:stop:0:0".to_owned())
         );
 
         // The same undeclared set on the next version publishes at once.

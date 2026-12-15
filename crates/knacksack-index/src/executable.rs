@@ -325,20 +325,6 @@ fn hook_type(handler: &Value) -> Option<&str> {
     handler.get("type").and_then(Value::as_str)
 }
 
-/// Temporary package-wide input for the provisional registry policy.
-///
-/// Include canonical loader definitions so package-wide comparisons still detect edits.
-/// Registry validation switches to executable_parts when records start to carry
-/// individual part digests.
-#[doc(hidden)]
-pub fn package_code(entries: &[Entry]) -> Result<(Vec<Entry>, Checksum), ExecutableError> {
-    let files = EntryFiles::new(entries);
-    let mut loaders = LoaderView::new(entries, &files);
-    let definitions = discover(&mut loaders).unwrap_or_default();
-    let (shared, digest) = shared_code(entries, &loaders, &definitions, true)?;
-    Ok((shared, Checksum::from_digest(digest)))
-}
-
 /// Temporary digest for client callers that still compare one digest per package.
 #[doc(hidden)]
 pub fn package_code_digest(entries: &[Entry]) -> Result<Checksum, ExecutableError> {

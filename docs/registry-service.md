@@ -49,9 +49,9 @@ All of these must pass. Nothing is written otherwise.
 4. The package folder's tree checksum, computed with the same code as the client, is the recorded `checksum`.
 5. `ks.toml` is valid, `[package].name` equals the registry name, and `[package].version` equals the tag after removing `v`, or the `<name>-v` or `<name>--v` prefix. The version has no build metadata and is not already published.
 6. Every dependency has a canonical `git+` source.
-7. The executable parts and the declared powers produce the `executables` list.
+7. The service discovers hooks and MCP servers using the [executable-parts rule](executable-parts.md). Each part with a matching powers table produces an `executables` entry. An invalid loader or definition returns `422` with `invalid_executable`. A powers table whose hook or server ID does not match a discovered part returns `422` with `unknown_executable`.
 8. A first publish passes the name rules and comes from an account at least `min_account_age_days` old (14 by default).
-9. The static scan runs and its flags go to `checks.flagged`. A flag never rejects a publish; the undeclared hook and MCP flags can hold it (see Holds).
+9. The static scan runs and its flags go to `checks.flagged`. The undeclared hook and MCP flags can hold a publish (see Holds).
 
 ### Name rules
 
@@ -59,11 +59,15 @@ Reserved names such as `ks`, `knacksack` and `registry` are refused, as are name
 
 ### Static scan
 
-The scan reads scripts that hooks and servers can run and flags network use with no `net` declared, writes outside `fs.write`, secret-looking environment reads with no `env`, programs outside `exec`, and decode-and-execute patterns. It also flags hook and MCP files that agents load (`hooks/hooks.json`, `.mcp.json`, `.codex-mcp.json`, and `hooks` or `mcpServers` in a plugin manifest) when `ks.toml` declares no `[hooks.*]` or `[mcp.*]` table of that kind, naming the files, for example `undeclared hooks: hooks/hooks.json`. A file counts only when the installer would load a hook or server from it (a BOM is allowed, an empty `{}` is not), and the file names come from the installer. The check is per kind and not per hook, because the provisional selector keys on table names; the executable-parts issue (#17) owns the finer match. These flags are kept when the flag list is cut at 200. It is a heuristic and a second net. The declared and enforced powers, applied by the sandbox on the user's machine, are the control.
+The static scan checks each part's shared code and definition file for network use with no `net` declared, writes outside `fs.write`, secret-looking environment reads with no `env`, programs outside `exec`, and decode-and-execute patterns. It uses empty powers for an undeclared part. A package with no parts still gets a scan of its shared code. The scan is a heuristic.
+
+For every discovered part without a matching table in `ks.toml`, the service adds its ID to the corresponding flag. The two prefixes are `undeclared hooks: ` and `undeclared mcp: `. Each flag lists the IDs in sorted order, separated by commas, as in `undeclared hooks: hooks/hooks.json:session_start:0:0`. The service also records `undeclared content: sha256:<hex>` by hashing the concatenated raw 32-byte part digests in sorted order. It keeps these flags when the flag list is cut at 200. `ks info` shows the content digest with `-v`, and `--json` includes it.
 
 ### Holds
 
-A first publish that carries hooks or servers, and any version whose executables differ from those of the latest non-yanked version by publish time, is held for `hold_hours` (24 by default) before the service appends it. Hook and MCP files that `ks.toml` declares no table for are held the same way: a first publish that gets an `undeclared hooks` or `undeclared mcp` flag, and any version whose set of those flags differs from the latest non-yanked version's, so leaving the table out does not skip the hold. The service also records an `undeclared content: sha256:<hex>` flag (`ks info` shows it only with `-v`, and `--json` keeps it). It is a digest of the part of each such file that loads hooks or servers (a plugin manifest's version number is not part of it), of any file a plugin manifest names for them (matched without regard to case, because an installer can resolve the name that way), and of the executable parts under the provisional selection rule (`hooks/`, `bin/`, `scripts/`, `mcp/` and executable files), which is what a declared hook is held on. A version that keeps a file name and changes what it loads or runs is a difference too. The comparison reads the flags recorded on the previous version, so a version published before these flags existed, or before the content flag, differs once and is held once. A declared table is held on the executable parts only, so a package that declares one and loads its hooks from a plugin manifest or `.mcp.json` is not held when those change; the executable-parts issue (#17) owns that gap. A version that drops all its undeclared files is also a difference and is held. The response is `202` with the release time. An operator can reject a hold. When the time passes, a scheduled call to `release_due_holds` re-checks the identity, the workflow pin and the default branch, and appends the line, setting `published_at` at that moment. A hold that still fails after `hold_max_age_days` (7 by default) is dropped with the reason recorded.
+The service holds a first publish with any hook or MCP server for `hold_hours` (24 by default). It also holds a version when the set of declared `(kind, id, digest, powers)` records or the set of undeclared flags differs from the latest non-yanked version by publish time. Changing a definition changes its part digest even when its ID stays the same. A shared code change affects every part digest. A version-only change in a plugin manifest leaves the part digests intact.
+
+The response is `202` with the release time. An operator can reject a hold. When the time passes, a scheduled call to `release_due_holds` re-checks the identity, the workflow pin and the default branch, and appends the line, setting `published_at` at that moment. A hold that still fails after `hold_max_age_days` (7 by default) is dropped with the reason recorded.
 
 ## What the service writes
 
@@ -84,7 +88,7 @@ Operator requests are signed. The message is `knacksack-operator-v1`, the `deplo
 | Field | Default | Meaning |
 | --- | --- | --- |
 | `oidc_audience` | `knacksack-registry` | Required `aud` of OIDC tokens. |
-| `hold_hours` | 24 | Hold for first publishes with executables or undeclared hook and MCP files, and for changes to either. |
+| `hold_hours` | 24 | Hold for first publishes with hooks or MCP servers and for changes to declared records or undeclared flags. |
 | `min_account_age_days` | 14 | Minimum age of the owner account for a first publish. |
 | `publishes_per_owner_per_day` | 20 | Daily publish limit for an owner. |
 | `publishes_per_new_owner_per_day` | 5 | Daily limit for an owner with no package and no hold. |
@@ -124,13 +128,12 @@ These steps need a person with accounts and authority. None is done in this repo
 - [ ] Choose the domain, create the DNS records and the TLS certificate, and decide the index base URL the client pins.
 - [ ] Publish an abuse contact and a security contact, and decide the response times.
 - [ ] Mirror each signed `meta.json` somewhere outside the hosting account, so a compromised account cannot rewrite history unnoticed.
-- [ ] Review the provisional rule that selects executable parts, and agree it with the sandbox and client work.
+- [ ] Verify that the sandbox and client use the shared executable-parts rule.
 - [ ] Review the hold period, the account age, the daily limits and the name policy before launch.
 - [ ] Schedule the daily `resign` and the hourly `release_due_holds`, and set an alert for a frozen writer and for a `meta.json` close to expiry.
 - [ ] Write the incident plan for a leaked online key: revoke it in `keys.json`, re-sign the index and tell clients.
 
 ## Open items
 
-- Executable selection is provisional. The rule is `knacksack_index::executable`, with vectors in [executable-parts.md](executable-parts.md). The sandbox and the client must call the same function. The powers work (issue #17) owns the final rule.
 - The platform adapter and the deployment configuration are not written.
 - The service needs one writer for each store.
