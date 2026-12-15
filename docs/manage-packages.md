@@ -26,20 +26,26 @@ Success looks like `Installed 1 package in 2.4s`, followed by one warning for ea
 
 ## Confirm hooks and MCP servers
 
-Hooks and MCP servers run programs on your machine, so `ks` asks before it installs them. The first time a machine would install a package's hooks or MCP servers it asks once, even when the lock already holds an approval. The prompt shows one header per package, one line per part, why it asks, and what the publisher declared the part may do:
+Hooks and MCP servers run programs on your machine, so `ks` asks before it installs them. The first time a machine would install a package's hooks or MCP servers it asks once, even when the lock already holds an approval. The prompt numbers each part and shows why it asks, a summary of what the publisher says the part may do, and the declaration itself:
 
 ```text
 hooky 1.0.0, for Claude Code and Codex:
-  hook: session_start (hooks/hooks.json) runs `"${PLUGIN_ROOT}/bin/demo-hook.sh"`
+  1. hook: session_start (hooks/hooks.json) runs `"${PLUGIN_ROOT}/bin/demo-hook.sh"`
     new
-    declares no powers (set by the publisher, not enforced)
-  MCP server: demo-mcp runs `python3 ${CLAUDE_PLUGIN_ROOT}/bin/mcp-server.py`
+    reads nothing, writes nothing, connects to `example.org`, reads no environment variables, starts only `git`
+    declares (set by the publisher, not enforced):
+      connects to `example.org`
+      runs `git`
+  2. MCP server: demo-mcp runs `python3 ${CLAUDE_PLUGIN_ROOT}/bin/mcp-server.py`
     new
-    declares no powers (set by the publisher, not enforced)
-Install these? [y/N]
+    does not say what it may do: assume it can read and write anything and reach any server
+Enter s to skip selected hooks or MCP servers.
+Install these? [y/N/s]
 ```
 
-Answer `y` to install. Any other answer changes nothing: the manifest, lock, approvals and agent settings stay as they were, and the command exits 1.
+Answer `y` to install. Answer `s` to skip some parts: `ks` asks which numbers to leave out and installs the rest without a second prompt. A skip removes the part for every agent, and for a hook it removes every hook for that event. `ks` records it as a `without` entry on the dependency in `ks.toml`, so it holds on later updates. You can skip parts only of packages you added yourself; a package that another package pulls in is all or nothing, and the error names the `ks add` command that adds it directly with `--without`. Any other answer changes nothing: the manifest, lock, approvals and agent settings stay as they were, and the command exits 1.
+
+A part whose publisher declared nothing reads as able to do anything. Treat it that way.
 
 Without a terminal the command refuses instead of asking:
 
@@ -49,9 +55,20 @@ error: hooky's hook and MCP server need confirmation on this machine
         or run `ks add hooky --git https://example.org/hooky.git --trust`
 ```
 
-Add `--trust` to accept every listed part without a prompt, for example in a script. To skip a part for good, list it under `without` in the dependency's entry in `ks.toml`.
+Add `--trust` to accept every listed part without a prompt, for example in a script. `--trust` never skips a part.
 
-A declared power is a statement from the publisher. `ks` shows it and records it, and does not enforce it. The prompt wording is still changing; see [planned commands](planned.md#powers-and-the-confirmation-prompt).
+A declared power is a statement from the publisher. `ks` shows it and records it, and does not enforce it. See [planned commands](planned.md#powers-and-the-confirmation-prompt) for the sandbox that will.
+
+### When an update asks again
+
+The lock records an approval for each hook and each MCP server. An update asks again only for the parts it affects:
+
+- A change that touches only skills, text or the version asks nothing.
+- A change to one hook's definition, for example its command, asks again for that hook only.
+- A change to a script or any other file the package ships asks again for every hook and MCP server in the package, because any of them could run it. The prompt says "code shipped with this package changed".
+- A change to the powers a part declares asks again for that part, and the update preview says what the part now also does or no longer does.
+
+[Executable part digests](executable-parts.md) lists exactly which files count.
 
 ## See what is outdated
 
@@ -79,7 +96,7 @@ ks update
 ```text
 hooky 1.0.0 -> 1.1.0
 plain 1.0.0 -> 1.1.0
-hooky's hook: session_start (hooks/hooks.json) changed since you approved 1.0.0
+hooky's hook: session_start (hooks/hooks.json) (the definition changed since you approved 1.0.0)
 ```
 
 The preview also lists the hooks and MCP servers that need a new confirmation. `ks update hooky` updates one package. After an update that changes a hook or MCP server, each agent may need two restarts, because the previous version can run once more on the first start.

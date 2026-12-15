@@ -185,7 +185,7 @@ in CI, run `ks marketplace build --check` to compare without writing.
 For dependencies with `without` entries, `ks check` inspects local path packages
 and package trees already in the cache for the working lock. It warns when a
 selector matches no part or a remaining skill, command, or agent file refers to
-an excluded part. See the [exclusion selectors](sync.md#exclusion-selectors).
+an excluded part. See the [exclusion selectors](https://github.com/doyled-it/knacksack/blob/main/docs/sync.md#exclusion-selectors).
 
 Run `ks check --against HEAD~1` from the folder containing `ks.lock` to review
 trust changes. It runs the usual checks and compares the working lock with the

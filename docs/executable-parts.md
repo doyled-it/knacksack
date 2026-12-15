@@ -8,7 +8,7 @@ that hook. A shared code edit affects every part in the package.
 
 Before it installs a package, `ks` decides which of its files count as programs and asks you about them. This page is that rule. Read it to learn what triggers the [confirmation prompt](manage-packages.md#confirm-hooks-and-mcp-servers).
 
-See the [recorded approval prompts](proof/powers.md) for examples of both edits.
+See the [recorded approval prompts](https://github.com/doyled-it/knacksack/blob/main/docs/proof/powers.md) for examples of both edits.
 
 ## Loaders and part IDs
 
@@ -121,7 +121,7 @@ Each vector gives its input entries and expected code and part digests or
 an expected error. A vector with a `base` starts with that earlier vector's
 entries. Its own entries replace paths of the same name, and `remove` drops
 paths from the base. The Rust integration tests and the
-[Python reference](checksum-reference.py) both check these vectors.
+[Python reference](https://github.com/doyled-it/knacksack/blob/main/docs/checksum-reference.py) both check these vectors.
 
 ### Base
 

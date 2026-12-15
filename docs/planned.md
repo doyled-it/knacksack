@@ -26,4 +26,4 @@ Generate shell completions for a shell you name. There is no workaround.
 
 ## Powers and the confirmation prompt
 
-The prompt that [`ks add`, `ks update` and `ks sync`](manage-packages.md#confirm-hooks-and-mcp-servers) show before installing a hook or an MCP server works today. It lists each part and the powers its publisher declared, and it says those declarations are set by the publisher and not enforced. The wording of that prompt and the power declarations in `ks.toml` may still change before the first release.
+The prompt that [`ks add`, `ks update` and `ks sync`](manage-packages.md#confirm-hooks-and-mcp-servers) show before installing a hook or an MCP server works today. It lists each part, summarises the powers its publisher declared, and says those declarations are set by the publisher and not enforced. Enforcing them with a sandbox is planned and is not available yet.

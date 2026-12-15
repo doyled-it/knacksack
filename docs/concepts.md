@@ -22,7 +22,7 @@ Because the lock holds a checksum of each package's files, `ks` can check that w
 
 ## Code that runs needs your say-so
 
-A skill is text. A hook or an MCP server is a program that an agent starts. So `ks` treats them differently: before the first install of a hook or MCP server on a machine it shows the program and what its publisher says it needs, and waits for you. The lock records what you approved. If a later version changes a hook, `ks update` asks again. The publisher's declaration of powers is information for you, and `ks` does not enforce it.
+A skill is text. A hook or an MCP server is a program that an agent starts. So `ks` treats them differently: before the first install of a hook or MCP server on a machine it shows the program and what its publisher says it needs, and waits for you. The lock records what you approved. If a later version changes a hook, or a file that a hook could run, `ks update` asks again for the parts it affects, and does not ask when only skills or text changed. The publisher's declaration of powers is information for you, and `ks` does not enforce it.
 
 ## Commands and their steps
 
