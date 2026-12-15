@@ -14,6 +14,7 @@ pub mod parts;
 pub mod state;
 pub mod support;
 pub mod types;
+pub(crate) mod version;
 
 pub(crate) use native::same_project;
 pub use native::{Native, NativePlugin, NativeScope, NativeSource};
@@ -162,15 +163,24 @@ pub struct Capabilities {
     pub hook_trust: bool,
 }
 
-/// Whether the reported version matches a version proven with this adapter.
+/// How the installed version relates to the adapter's proof versions.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum VersionSupport {
     /// Exact match to the proof version.
     Tested,
-    /// A parsed version outside the proof.
+    /// A newer stable patch on a tested major and minor version.
+    CoveredPatch,
+    /// A parsed version outside coverage.
     Untested,
     /// The output did not report a semantic version.
     Unknown,
+}
+
+impl VersionSupport {
+    /// Whether the proof covers the installed version.
+    pub fn covered(self) -> bool {
+        matches!(self, Self::Tested | Self::CoveredPatch)
+    }
 }
 
 /// The result of querying an agent's version.
@@ -192,23 +202,11 @@ impl Detection {
         Self::classify(agent, "")
     }
 
-    /// Interpret version output and compare it to the exact version used in the proof.
+    /// Interpret version output and compare it to the versions used in the proof.
     pub fn classify(agent: Agent, raw: impl Into<String>) -> Self {
         let raw_version = raw.into();
-        let version = raw_version.split_whitespace().find_map(|token| {
-            let token = token.trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != '.');
-            let token = token.strip_prefix(['v', 'V']).unwrap_or(token);
-            token.trim_end_matches('.').parse::<Version>().ok()
-        });
-        let tested = match agent {
-            Agent::Claude => &[Version::new(2, 1, 345), Version::new(2, 1, 347)][..],
-            Agent::Codex => &[Version::new(0, 170, 0)][..],
-        };
-        let support = match &version {
-            Some(version) if tested.contains(version) => VersionSupport::Tested,
-            Some(_) => VersionSupport::Untested,
-            None => VersionSupport::Unknown,
-        };
+        let version = version::parse(&raw_version);
+        let support = version::support(agent, version.as_ref());
         Self {
             version,
             raw_version,
@@ -223,7 +221,7 @@ impl Detection {
 
     /// Report versions outside the adapter's proof coverage.
     pub fn version_warning(&self, agent: Agent) -> Option<AdapterWarning> {
-        (self.support != VersionSupport::Tested && !self.raw_version.is_empty()).then(|| {
+        (!self.support.covered() && !self.raw_version.is_empty()).then(|| {
             AdapterWarning::UntestedAgentVersion {
                 agent,
                 version: self.raw_version.clone(),
@@ -513,7 +511,9 @@ impl AdapterWarning {
                 Self::hook_command_diagnostic(package, hook)
             }
             Self::UntestedAgentVersion { agent, version } => {
-                Diagnostic::warning(format!("untested {} version", agent.as_str())).cause(version)
+                Diagnostic::warning(format!("untested {} version", agent.as_str()))
+                    .cause(version)
+                    .cause(self::version::tested_cause(*agent))
             }
             Self::ProjectNotTrusted { project } => {
                 Diagnostic::warning("the agent has yet to trust this project")

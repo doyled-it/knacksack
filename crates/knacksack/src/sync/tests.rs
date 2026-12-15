@@ -274,6 +274,7 @@ fn light_and_full_match_ownership_and_a_cleaned_cache_stays_offline() {
     assert_eq!(report.lock, lock);
     assert!(report.failed.is_empty());
     assert!(runner.calls().is_empty());
+    assert!(!state.join("version-warnings").exists());
     assert!(!cache.exists());
 }
 

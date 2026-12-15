@@ -6,8 +6,8 @@ use std::{
 
 use crate::{
     agents::{
-        Adapter, Agent, AgentEnv, NativePlugin, NativeScope, NativeSource, ScopeId,
-        marker::OwnedPackage,
+        Adapter, Agent, AgentEnv, Detection, NativePlugin, NativeScope, NativeSource, ScopeId,
+        marker::OwnedPackage, version::tested_cause,
     },
     output::diagnostic::Diagnostic,
     source::SourceId,
@@ -98,28 +98,35 @@ pub(super) fn collect(
     if !env.has_executable(agent.as_str()) {
         return;
     }
-    if doctor.verbose {
-        match adapter.detect(env) {
-            Ok(detection) => {
-                if let Some(warning) = detection.version_warning(agent) {
-                    findings.push(Finding::new(
-                        "untested_agent_version",
-                        Severity::Note,
-                        Some(agent),
-                        None,
-                        warning.diagnostic(),
-                    ));
-                }
-            }
-            Err(error) => findings.push(Finding::new(
-                "agent_version_unchecked",
-                Severity::Warning,
-                Some(agent),
-                None,
-                error.into(),
-            )),
-        }
-    }
+    let detection = adapter.detect(env).unwrap_or_else(|error| {
+        findings.push(Finding::new(
+            "agent_version_unchecked",
+            Severity::Warning,
+            Some(agent),
+            None,
+            error.into(),
+        ));
+        Detection::unavailable(agent)
+    });
+    let installed = detection
+        .version
+        .map_or_else(|| "unknown".into(), |version| version.to_string());
+    let coverage = if detection.support.covered() {
+        "covered"
+    } else {
+        "not covered"
+    };
+    findings.push(Finding::new(
+        "agent_version",
+        Severity::Note,
+        Some(agent),
+        None,
+        Diagnostic::warning(format!(
+            "{} version {installed} is {coverage}",
+            agent.display_name()
+        ))
+        .cause(tested_cause(agent)),
+    ));
     let native = match adapter.list_native(env) {
         Ok(native) => native,
         Err(error) => {

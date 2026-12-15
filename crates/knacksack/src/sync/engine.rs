@@ -8,6 +8,7 @@ use crate::{
         Adapter, AdapterError, AdapterWarning, Agent, AgentEnv, Current, Desired, Detection, Owned,
         PackageOutcome, ScopeId, Step,
         state::{ScopeLock, atomic_write, owner_path},
+        version,
     },
     fetch::{FetchOptions, fetch_all},
     lock::{Lock, LockedPackage},
@@ -554,12 +555,7 @@ impl Engine<'_> {
                 }
             }
             match adapter.plan(&self.session.scope, &wanted, &owned, &detection) {
-                Ok(mut plan) => {
-                    if request.repair {
-                        plan.warnings.retain(|warning| {
-                            !matches!(warning, AdapterWarning::UntestedAgentVersion { .. })
-                        });
-                    }
+                Ok(plan) => {
                     let repairing = plan.is_empty()
                         && !request.dry_run
                         && adapter
@@ -707,9 +703,14 @@ impl Engine<'_> {
             trust::record_local(&mut local, &report.lock, &report.needed).map_err(adapter_error)?;
             evidence.accept(&report.needed).map_err(adapter_error)?;
         }
+        let mut versions = Vec::new();
         for (adapter, wanted, owned, plan) in planned {
-            for warning in &plan.warnings {
-                add_warning(&mut report, warning.diagnostic());
+            for warning in plan.warnings.iter() {
+                if matches!(warning, AdapterWarning::UntestedAgentVersion { .. }) {
+                    versions.push(warning.clone());
+                } else {
+                    add_warning(&mut report, warning.diagnostic());
+                }
             }
             let mut result = AgentResult {
                 agent: adapter.agent(),
@@ -759,6 +760,18 @@ impl Engine<'_> {
             .with_skips(skipped)
             .write(self.stamp)
             .map_err(adapter_error)?;
+        }
+        if !request.repair {
+            for warning in versions {
+                if let AdapterWarning::UntestedAgentVersion {
+                    agent,
+                    version: raw,
+                } = &warning
+                    && version::report_warning(&self.env.state_dir, *agent, raw, !request.dry_run)
+                {
+                    add_warning(&mut report, warning.diagnostic());
+                }
+            }
         }
         Ok(report)
     }

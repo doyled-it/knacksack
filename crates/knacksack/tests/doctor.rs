@@ -107,6 +107,12 @@ case "$*" in
 esac
 "#;
 
+    const CLAUDE_COVERED: &str = concat!(
+        "Machine-wide checks\n",
+        "note: Claude Code version 2.1.347 is covered\n",
+        "  cause: tested versions: 2.1.345, 2.1.347\n",
+    );
+
     #[test]
     fn fake_agent_is_warmed_before_sync() {
         let dir = tempfile::tempdir().unwrap();
@@ -138,7 +144,7 @@ esac
             .assert()
             .success()
             .stdout("No problems found\n")
-            .stderr("");
+            .stderr(CLAUDE_COVERED);
         command(root)
             .args(["doctor", "-v"])
             .assert()
@@ -192,12 +198,14 @@ esac
             .success();
         let output = String::from_utf8_lossy(&result.get_output().stderr);
         assert_eq!(
-            output.matches("untested claude version").count(),
+            output
+                .matches("Claude Code version 9.0.0 is not covered")
+                .count(),
             1,
             "{output}"
         );
         assert!(
-            output.contains("Machine-wide checks\nnote: untested claude version"),
+            output.contains("Machine-wide checks\nnote: Claude Code version 9.0.0 is not covered"),
             "{output}"
         );
     }
@@ -242,7 +250,7 @@ esac
             .assert()
             .success()
             .stdout("No problems found\n")
-            .stderr("");
+            .stderr(CLAUDE_COVERED);
         command(root)
             .args(["doctor", "-v"])
             .assert()
@@ -264,23 +272,24 @@ esac
     }
 
     #[test]
-    fn untested_agent_is_a_verbose_note_and_still_healthy() {
+    fn doctor_shows_coverage_for_both_present_agents_without_verbose() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
         fs::write(root.join("ks.toml"), "[dependencies]\n").unwrap();
-        agent(root, "claude", &CLAUDE.replace("2.1.347", "50.0.0"));
+        agent(root, "claude", &CLAUDE.replace("2.1.347", "2.1.348"));
+        agent(root, "codex", &CODEX.replace("0.170.0", "0.171.0"));
         command(root)
             .arg("doctor")
             .assert()
             .success()
             .stdout("No problems found\n")
-            .stderr("");
-        command(root)
-            .args(["doctor", "-v"])
-            .assert()
-            .success()
-            .stdout("No problems found\n")
-            .stderr(contains("note: untested claude version"));
+            .stderr(concat!(
+                "Machine-wide checks\n",
+                "note: Claude Code version 2.1.348 is covered\n",
+                "  cause: tested versions: 2.1.345, 2.1.347\n",
+                "note: Codex version 0.171.0 is not covered\n",
+                "  cause: tested versions: 0.170.0\n",
+            ));
     }
 
     #[test]
@@ -372,6 +381,96 @@ esac
         let scope = ScopeId::project(&project).unwrap();
         assert!(state::owner_path(&root.join("state"), Agent::Codex, &scope).is_file());
         (project, scope)
+    }
+
+    #[test]
+    fn sync_warns_once_per_new_version_series_and_always_for_older_versions() {
+        for (name, script, tested, patch, minor, major, old, tested_list) in [
+            (
+                "claude",
+                CLAUDE,
+                "2.1.347",
+                "2.1.348",
+                "2.2.0",
+                "3.0.0",
+                "2.1.344",
+                "2.1.345, 2.1.347",
+            ),
+            (
+                "codex", CODEX, "0.170.0", "0.170.1", "0.171.0", "1.0.0", "0.169.0", "0.170.0",
+            ),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let root = dir.path();
+            let project = if name == "claude" {
+                install(root);
+                root.to_owned()
+            } else {
+                install_codex(root).0
+            };
+            let manifest = project.join("ks.toml");
+            let text = fs::read_to_string(&manifest).unwrap();
+            let headline = format!("warning: untested {name} version");
+            let tested_cause = format!("  cause: tested versions: {tested_list}\n");
+            agent(root, name, &script.replace(tested, minor));
+            fs::write(
+                &manifest,
+                format!("{text}# Dry run must not remember this warning\n"),
+            )
+            .unwrap();
+            command(root)
+                .current_dir(&project)
+                .args(["sync", "--dry-run"])
+                .assert()
+                .success()
+                .stderr(contains(&headline));
+            assert!(!root.join("state/version-warnings").exists());
+
+            for (count, (version, warns)) in [
+                (patch, false),
+                (minor, true),
+                (minor, false),
+                (major, true),
+                (minor, false),
+                (old, true),
+                (old, true),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                agent(root, name, &script.replace(tested, version));
+                fs::write(&manifest, format!("{text}# Force a fresh sync {count}\n")).unwrap();
+                let result = command(root)
+                    .current_dir(&project)
+                    .arg("sync")
+                    .assert()
+                    .success();
+                let stderr = String::from_utf8_lossy(&result.get_output().stderr);
+                assert_eq!(
+                    stderr.matches(&headline).count(),
+                    usize::from(warns),
+                    "{name} {version}: {stderr}"
+                );
+                assert_eq!(
+                    stderr.contains(&tested_cause),
+                    warns,
+                    "{name} {version}: {stderr}"
+                );
+            }
+            let seen = root
+                .join("state/version-warnings")
+                .join(format!("{name}.json"));
+            fs::write(&seen, "{broken json").unwrap();
+            agent(root, name, &script.replace(tested, minor));
+            fs::write(&manifest, format!("{text}# unreadable warning state\n")).unwrap();
+            command(root)
+                .current_dir(&project)
+                .arg("sync")
+                .assert()
+                .success()
+                .stderr(contains(headline))
+                .stderr(contains(tested_cause));
+        }
     }
 
     #[test]
@@ -639,7 +738,7 @@ esac
             .assert()
             .success()
             .stdout("No problems found\n")
-            .stderr("");
+            .stderr(CLAUDE_COVERED);
     }
 
     #[test]

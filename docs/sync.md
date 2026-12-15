@@ -123,7 +123,18 @@ connection. The audit uses the recorded package layouts and skips. Removing
 cached trees leaves installed plugins available and preserves this fast path.
 A changed input file, changed path package, or unusable stamp causes a full
 check. Schema 3 rejects older stamps independently of the knacksack version.
-A successful full check replaces the old stamp.
+A successful full check replaces the old stamp. The audit skips agent version
+checks and reads no version warning history.
+
+A full sync checks installed agent versions. Coverage includes the exact
+versions tested by ks and newer stable patches on the same major and minor
+version. When an agent reports a new major or minor version, ks warns once for
+that agent and version series and lists the exact tested versions. The history
+lives in the [state directory](environment.md#folders) and is shared across
+scopes. An unreadable history does not suppress warnings. A version older than
+all tested versions warns on every full sync.
+Dry runs can show an unseen warning and leave the history unchanged.
+Use `ks doctor` to check the installed version and its coverage at any time.
 
 Codex skips plugins that contain only agent definitions and accompanying
 manifest or documentation files. It also skips plugins whose hooks use more

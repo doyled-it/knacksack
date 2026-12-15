@@ -21,7 +21,10 @@ each agent with ks-owned packages in the selected scope, it also runs the
 agent's verification checks. Codex verification starts its app-server to read
 skills, hooks, and MCP status. Codex does not start MCP servers from
 project-scope plugins, so project verification skips their MCP status.
-Verification has a 60-second budget.
+Verification has a 60-second budget. For each present agent, doctor reports
+the installed version, the exact tested versions, and whether the installed
+version is covered. Coverage includes newer stable patches on a tested major
+and minor version.
 
 | Option | Effect |
 | --- | --- |
@@ -30,7 +33,7 @@ Verification has a 60-second budget.
 | `--offline` | Skip the registry check and name the packages that were skipped. Repair requires all locked trees to be present in the store. |
 | `--yes` | Confirm removal of stale project state with `--fix`. Without a terminal, state removal requires this flag. |
 | `-q`, `--quiet` | Show problems and warnings in terminal output. |
-| `-v`, `--verbose` | Show details such as individual native plugins and unused marketplaces, plus untested agent versions. |
+| `-v`, `--verbose` | Show details such as individual native plugins and unused marketplaces. |
 | `--json` | Write one object with `status` and `findings` to standard output. |
 
 The registry check uses the verified registry index and has a 20-second overall
