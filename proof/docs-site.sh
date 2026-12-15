@@ -63,7 +63,7 @@ echo "scratch HOME: $SCRATCH"
 endblock
 
 heading "1. The tutorial, command for command"
-para "These are the commands of the tutorial page, in order. The page shows this output."
+para "These are the commands of the tutorial page, in order. The page shows this output. The one difference is the generated suffix after the \`@\` in the agent settings (\`ks-p-<hash>\`), which depends on the project folder."
 block
 cd "$PROJ" || exit 1
 {
@@ -153,7 +153,7 @@ cp docs/commands.md "$SCRATCH/commands.md.bak"
 trap 'cp "$SCRATCH/commands.md.bak" "$REPO/docs/commands.md"' EXIT INT TERM HUP
 sed 's/^| `--without <part>`/| `--withouX <part>`/' "$SCRATCH/commands.md.bak" > docs/commands.md
 echo '--- after renaming one flag in docs/commands.md'
-cargo test -q --locked -p knacksack --test docs_commands 2>&1 | grep -m2 "does not mention\|panicked"
+cargo test -q --locked -p knacksack --test docs_commands 2>&1 | grep -m2 "does not document\|panicked"
 sed 's/^## ks unyank/## ks unyankX/' "$SCRATCH/commands.md.bak" > docs/commands.md
 echo '--- after renaming one command heading'
 cargo test -q --locked -p knacksack --test docs_commands 2>&1 | grep -m1 "every visible command"
