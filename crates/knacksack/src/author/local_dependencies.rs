@@ -12,7 +12,7 @@ pub(crate) const HELP: &str = "use a Git source or remove the local dependency b
 
 pub(crate) fn check_publish(package: &Path) -> Result<(), Diagnostic> {
     let manifest = build::load_manifest(package, &package.join("ks.toml"))?;
-    let mut causes = manifest_causes(package, &manifest, true);
+    let mut causes = manifest_causes(package, &manifest, &BTreeMap::new(), true);
     causes.extend(generated_causes(package, &manifest, &BTreeMap::new()));
     if causes.is_empty() {
         return Ok(());
@@ -27,24 +27,15 @@ pub(crate) fn check_release(package: &Path, git_root: &Path) -> Result<(), Diagn
     let manifest = build::load_manifest(package, &package.join("ks.toml"))?;
     let package = crate::scope::canonical_path(package);
     let git_root = crate::scope::canonical_path(git_root);
-    let mut causes = manifest_causes(&package, &manifest, false);
-    for ancestor in package
-        .ancestors()
-        .skip(1)
-        .take_while(|path| path.starts_with(&git_root))
-    {
-        let path = ancestor.join("ks.toml");
-        if path.is_file() {
-            let parent = build::load_manifest(ancestor, &path)?;
-            if parent.marketplace.is_some() {
-                causes.extend(manifest_causes(ancestor, &parent, false));
-                causes.extend(generated_causes(ancestor, &parent, &BTreeMap::new()));
-                causes.extend(generated_causes(&package, &manifest, &parent.marketplaces));
-                break;
-            }
-        }
+    let mut causes = Vec::new();
+    let mut inherited = BTreeMap::new();
+    if let Some((ancestor, parent)) = parent_marketplace(&package, Some(&git_root))? {
+        causes.extend(manifest_causes(ancestor, &parent, &inherited, false));
+        causes.extend(generated_causes(ancestor, &parent, &inherited));
+        inherited = parent.marketplaces;
     }
-    causes.extend(generated_causes(&package, &manifest, &BTreeMap::new()));
+    causes.extend(manifest_causes(&package, &manifest, &inherited, false));
+    causes.extend(generated_causes(&package, &manifest, &inherited));
     if causes.is_empty() {
         return Ok(());
     }
@@ -56,7 +47,34 @@ pub(crate) fn check_release(package: &Path, git_root: &Path) -> Result<(), Diagn
     Err(diagnostic)
 }
 
-pub(crate) fn manifest_causes(root: &Path, manifest: &Manifest, registry: bool) -> Vec<String> {
+pub(super) fn parent_marketplace<'a>(
+    package: &'a Path,
+    git_root: Option<&Path>,
+) -> Result<Option<(&'a Path, Manifest)>, Diagnostic> {
+    for ancestor in package.ancestors().skip(1) {
+        if git_root.is_some_and(|root| !ancestor.starts_with(root)) {
+            break;
+        }
+        let path = ancestor.join("ks.toml");
+        if path.is_file() {
+            let parent = build::load_manifest(ancestor, &path)?;
+            if parent.marketplace.is_some() {
+                return Ok(Some((ancestor, parent)));
+            }
+        }
+        if git_root.is_none() && ancestor.join(".git").exists() {
+            break;
+        }
+    }
+    Ok(None)
+}
+
+pub(crate) fn manifest_causes(
+    root: &Path,
+    manifest: &Manifest,
+    inherited: &BTreeMap<String, MarketplaceLocation>,
+    registry: bool,
+) -> Vec<String> {
     let base = crate::scope::canonical_path(root);
     manifest
         .dependencies
@@ -66,7 +84,10 @@ pub(crate) fn manifest_causes(root: &Path, manifest: &Manifest, registry: bool) 
                 return None;
             };
             if let Some(alias) = &spec.marketplace
-                && let Some(MarketplaceLocation::Path(path)) = manifest.marketplaces.get(alias)
+                && let Some(MarketplaceLocation::Path(path)) = manifest
+                    .marketplaces
+                    .get(alias)
+                    .or_else(|| inherited.get(alias))
             {
                 return Some(format!(
                     "dependency `{name}` uses the local marketplace `{alias}` (`{}`)",

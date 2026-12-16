@@ -155,6 +155,68 @@ fn refuses_to_release_a_marketplace_that_depends_on_a_local_folder_marketplace()
 }
 
 #[test]
+fn marketplace_check_warns_about_a_folder_only_source_kind() {
+    let repo = Repo::new();
+    repo.ks(&repo.root, &["new", "--marketplace", "example-org"])
+        .assert()
+        .success();
+    let market = repo.root.join("example-org");
+    let file = market.join(".claude-plugin/marketplace.json");
+    let mut catalog: serde_json::Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    catalog["plugins"] = serde_json::json!([{
+        "name": "roadmap",
+        "source": {"source": "git", "url": "https://example.org/skills.git"}
+    }]);
+    fs::write(file, serde_json::to_vec(&catalog).unwrap()).unwrap();
+    repo.ks(&market, &["check"]).assert().stderr(contains(
+        "source kind `git`, which is rejected when published",
+    ));
+}
+
+#[test]
+fn refuses_to_release_a_plugin_using_its_parent_folder_alias() {
+    let repo = Repo::new();
+    repo.ks(&repo.root, &["new", "--marketplace", "example-org"])
+        .assert()
+        .success();
+    let market = repo.root.join("example-org");
+    repo.ks(&market, &["new", "--plugin", "roadmap"])
+        .assert()
+        .success();
+    for (path, addition) in [
+        (
+            "ks.toml",
+            "\n[marketplaces]\nwork = { path = '../other' }\n",
+        ),
+        (
+            "plugins/roadmap/ks.toml",
+            "\n[dependencies]\nhelper = { marketplace = 'work' }\n",
+        ),
+    ] {
+        let path = market.join(path);
+        let text = fs::read_to_string(&path).unwrap();
+        fs::write(path, format!("{text}{addition}")).unwrap();
+    }
+    repo.ks(&market, &["marketplace", "build"])
+        .assert()
+        .success();
+    repo.ks(&market, &["check"])
+        .assert()
+        .success()
+        .stderr(contains("uses the local marketplace"));
+    repo.ks(&market.join("plugins/roadmap"), &["check"])
+        .assert()
+        .success()
+        .stderr(contains("uses the local marketplace"));
+    repo.commit();
+    repo.ks(&market, &["release", "--plugin", "roadmap", "--no-push"])
+        .assert()
+        .code(1)
+        .stderr(contains("uses the local marketplace"));
+    assert!(repo.git(["tag"]).is_empty());
+}
+
+#[test]
 fn dry_run_prints_the_plan_and_unknown_host_needs_an_override() {
     let repo = Repo::new();
     let package = repo.skill();

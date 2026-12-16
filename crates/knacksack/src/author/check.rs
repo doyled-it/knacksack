@@ -151,7 +151,13 @@ pub(crate) fn inspect(
             .help("add ks.toml to this folder")
     })?;
     check_without(root, root, &manifest, findings);
-    warn_local_dependencies(root, &manifest, &BTreeMap::new(), findings);
+    let inherited = if kind == Kind::Marketplace || root.join(".git").exists() {
+        BTreeMap::new()
+    } else {
+        local_dependencies::parent_marketplace(root, None)?
+            .map_or_else(BTreeMap::new, |(_, parent)| parent.marketplaces)
+    };
+    warn_local_dependencies(root, &manifest, &inherited, findings);
     match kind {
         Kind::Skill => {
             let expected = root.file_name().unwrap_or_default().to_string_lossy();
@@ -176,7 +182,7 @@ fn warn_local_dependencies(
     inherited: &BTreeMap<String, MarketplaceLocation>,
     findings: &mut Findings,
 ) {
-    for cause in local_dependencies::manifest_causes(root, manifest, false)
+    for cause in local_dependencies::manifest_causes(root, manifest, inherited, false)
         .into_iter()
         .chain(local_dependencies::generated_causes(
             root, manifest, inherited,
@@ -541,6 +547,24 @@ fn check_marketplace(
     probe: bool,
     findings: &mut Findings,
 ) {
+    for file in [claude::MARKETPLACE_FILE, codex::MARKETPLACE_FILE] {
+        let Ok(Some(document)) = read_document(&root.join(file)) else {
+            continue;
+        };
+        for (name, entry) in entries_by_name(document.get("plugins")) {
+            if entry
+                .get("source")
+                .and_then(|source| source.get("source"))
+                .and_then(Value::as_str)
+                == Some("git")
+            {
+                findings.warning(Diagnostic::warning(format!(
+                    "catalog entry `{}` uses source kind `git`, which is rejected when published",
+                    sanitize::text(name)
+                )).cause(file).help("use source kind `url` for a Git repository"));
+            }
+        }
+    }
     let plan = build::prepare_marketplace(root, marketplace);
     let catalog_path = root.join(claude::MARKETPLACE_FILE);
     let catalog = plan
