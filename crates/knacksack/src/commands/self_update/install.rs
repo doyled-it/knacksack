@@ -285,11 +285,11 @@ impl Stage {
         for dest in destinations.iter() {
             #[cfg(windows)]
             if dest.original.is_some()
-                && let Err(err) = fs::rename(&dest.path, &dest.backup)
+                && let Err(err) = rename_retrying(&dest.path, &dest.backup)
             {
                 return Err(self.rollback(applied, dest, err));
             }
-            if let Err(err) = fs::rename(&dest.staged, &dest.path) {
+            if let Err(err) = rename_retrying(&dest.staged, &dest.path) {
                 #[cfg(windows)]
                 if dest.original.is_some() {
                     applied.push(dest);
@@ -314,9 +314,13 @@ impl Stage {
         let mut message = format!("{}: {error}", failed.path.display());
         for dest in applied.into_iter().rev() {
             let result = if dest.original.is_some() {
-                fs::rename(&dest.backup, &dest.path)
+                rename_retrying(&dest.backup, &dest.path)
             } else {
-                fs::remove_file(&dest.path)
+                retry_transient(
+                    || fs::remove_file(&dest.path),
+                    &LOCK_RETRY_DELAYS,
+                    is_transient_lock,
+                )
             };
             if let Err(err) = result {
                 self.preserve = true;
@@ -329,6 +333,64 @@ impl Stage {
         }
         io::Error::new(error.kind(), message)
     }
+}
+
+/// Waits between attempts to rename a binary that another program holds for a moment.
+/// On Windows an antivirus scan or a file indexer opens a freshly written executable
+/// without sharing, so a rename fails with a sharing violation until it lets go.
+const LOCK_RETRY_DELAYS: [Duration; 6] = [
+    Duration::from_millis(50),
+    Duration::from_millis(100),
+    Duration::from_millis(200),
+    Duration::from_millis(400),
+    Duration::from_millis(800),
+    Duration::from_millis(1000),
+];
+
+/// Access denied, sharing violation and lock violation.
+fn is_transient_lock_code(code: i32) -> bool {
+    matches!(code, 5 | 32 | 33)
+}
+
+fn is_transient_lock(error: &io::Error) -> bool {
+    cfg!(windows) && error.raw_os_error().is_some_and(is_transient_lock_code)
+}
+
+fn retry_transient<T>(
+    mut operation: impl FnMut() -> io::Result<T>,
+    delays: &[Duration],
+    transient: impl Fn(&io::Error) -> bool,
+) -> io::Result<T> {
+    let mut attempts = 1;
+    loop {
+        match operation() {
+            Err(error) if transient(&error) => {
+                let Some(delay) = delays.get(attempts - 1) else {
+                    return Err(io::Error::new(
+                        error.kind(),
+                        format!("{error}; still in use or not writable after {attempts} attempts"),
+                    ));
+                };
+                std::thread::sleep(*delay);
+                attempts += 1;
+            }
+            other => return other,
+        }
+    }
+}
+
+fn rename_retrying(from: &Path, to: &Path) -> io::Result<()> {
+    retry_transient(
+        || fs::rename(from, to),
+        &LOCK_RETRY_DELAYS,
+        is_transient_lock,
+    )
+    .map_err(|error| {
+        io::Error::new(
+            error.kind(),
+            format!("renaming {} to {}: {error}", from.display(), to.display()),
+        )
+    })
 }
 
 fn is_stale_directory(metadata: &Metadata) -> io::Result<bool> {
@@ -698,6 +760,115 @@ mod tests {
         );
         assert!(files.finish().is_err());
         assert_eq!(fs::read(stage.path.join(BINARIES[0])).unwrap(), b"regular");
+    }
+
+    fn busy() -> io::Error {
+        io::Error::new(io::ErrorKind::PermissionDenied, "in use")
+    }
+
+    #[test]
+    fn a_transient_failure_is_retried_until_it_clears() {
+        let mut calls = 0;
+        let result = retry_transient(
+            || {
+                calls += 1;
+                if calls < 3 { Err(busy()) } else { Ok(calls) }
+            },
+            &[Duration::ZERO; 4],
+            |_| true,
+        );
+        assert_eq!(result.unwrap(), 3);
+    }
+
+    #[test]
+    fn a_failure_that_is_not_transient_is_returned_at_once() {
+        let mut calls = 0;
+        let err = retry_transient(
+            || -> io::Result<()> {
+                calls += 1;
+                Err(io::Error::new(io::ErrorKind::NotFound, "gone"))
+            },
+            &[Duration::ZERO; 4],
+            |_| false,
+        )
+        .unwrap_err();
+        assert_eq!(calls, 1);
+        assert_eq!(err.kind(), io::ErrorKind::NotFound);
+        assert_eq!(err.to_string(), "gone");
+    }
+
+    #[test]
+    fn a_failure_that_never_clears_stops_after_the_delays_and_says_what_to_do() {
+        let mut calls = 0;
+        let err = retry_transient(
+            || -> io::Result<()> {
+                calls += 1;
+                Err(busy())
+            },
+            &[Duration::ZERO; 3],
+            |_| true,
+        )
+        .unwrap_err();
+        assert_eq!(calls, 4);
+        assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
+        let text = err.to_string();
+        assert!(text.starts_with("in use"), "{text}");
+        assert!(
+            text.contains("still in use or not writable after 4 attempts"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn only_sharing_lock_and_access_errors_count_as_a_transient_lock() {
+        for code in [5, 32, 33] {
+            assert!(is_transient_lock_code(code), "{code}");
+        }
+        for code in [2, 3, 17, 183] {
+            assert!(!is_transient_lock_code(code), "{code}");
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn swap_waits_for_a_program_that_holds_the_installed_file_for_a_moment() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let install = Scratch::new();
+        for name in BINARIES {
+            fs::write(install.0.join(name), format!("original {name}")).unwrap();
+        }
+        let mut stage = Stage::new(&install.0.join(BINARIES[0])).unwrap();
+        let mut destinations = stage.destinations().unwrap();
+        for dest in &destinations {
+            fs::write(&dest.staged, b"new").unwrap();
+        }
+        // Share mode 0 is what a scanner holds: no rename or delete while it is open.
+        // Opening the fresh file can itself meet a scanner, so wait for it too.
+        let held = retry_transient(
+            || {
+                fs::OpenOptions::new()
+                    .read(true)
+                    .share_mode(0)
+                    .open(install.0.join(BINARIES[0]))
+            },
+            &LOCK_RETRY_DELAYS,
+            is_transient_lock,
+        )
+        .unwrap();
+        let started = std::time::Instant::now();
+        let releaser = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(300));
+            drop(held);
+        });
+        stage.swap(&mut destinations).unwrap();
+        assert!(
+            started.elapsed() >= Duration::from_millis(250),
+            "the swap finished before the file was released"
+        );
+        releaser.join().unwrap();
+        for name in BINARIES {
+            assert_eq!(fs::read(install.0.join(name)).unwrap(), b"new");
+        }
     }
 
     #[test]
