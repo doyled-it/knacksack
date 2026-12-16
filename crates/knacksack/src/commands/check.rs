@@ -143,6 +143,9 @@ fn check_lock(
 
 fn finding_fields(finding: &Finding) -> Value {
     let mut fields = diagnostic_fields(&finding.diagnostic);
+    if finding.diagnostic.is_note {
+        fields["level"] = json!("note");
+    }
     if let Some(path) = &finding.plugin {
         fields["plugin"] = json!(path);
     }

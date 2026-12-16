@@ -342,28 +342,27 @@ fn check_plugin(
         .into_iter()
         .chain(manifest.agents.as_ref())
         .all(|agents| agents.contains(&Agent::Codex));
-    if codex
-        && root.join("agents").is_dir()
-        && let Ok(parts) = crate::agents::parts::parse(root)
-        && !parts.agents.is_empty()
-    {
+    if codex && root.join("agents").is_dir() {
         let cause = if root == report_root {
             "the plugin contains an agents/ directory".to_owned()
         } else {
             format!("the plugin contains a `{}/` directory", relative("agents"))
         };
-        let loadable = crate::agents::support::loadable(Agent::Codex, root, &parts);
-        let diagnostic = if loadable {
-            Diagnostic::note("agent definitions are used by Claude Code only; the plugin still installs on Codex")
-                .cause(cause)
-        } else {
-            Diagnostic::warning("agents are ignored on Codex")
-                .cause(cause)
-                .help(format!(
-                    "set agents = [\"claude\"] under [package] in {manifest_path}"
-                ))
+        use crate::agents::{parts, support::loadable};
+        let diagnostic = match parts::parse(root) {
+            Ok(parts) if parts.agents.is_empty() => {
+                Diagnostic::note("the plugin's agents/ directory has no agent definitions")
+            }
+            Ok(parts) if loadable(Agent::Codex, root, &parts) => Diagnostic::note(
+                "agent definitions are used by Claude Code only; the plugin still installs on Codex",
+            ),
+            Ok(_) => Diagnostic::warning("agents are ignored on Codex").help(format!(
+                "set agents = [\"claude\"] under [package] in {manifest_path}"
+            )),
+            Err(_) => Diagnostic::note("agents/ can only be used by Claude Code")
+                .cause("the plugin's components could not be read"),
         };
-        findings.warning(diagnostic);
+        findings.warning(diagnostic.cause(cause));
     }
 }
 
