@@ -4,7 +4,10 @@ use serde_json::{Map, Value, json};
 
 use crate::manifest::{Marketplace, Package};
 
-use super::{GeneratedFile, ListedPlugin, plugin_fields, remote_source};
+use super::{
+    GeneratedFile, ListedPlugin, catalog::merge_entries, generated::merge_fields, plugin_fields,
+    remote_source,
+};
 
 pub const PLUGIN_FILE: &str = ".claude-plugin/plugin.json";
 pub const MARKETPLACE_FILE: &str = ".claude-plugin/marketplace.json";
@@ -36,20 +39,30 @@ pub fn marketplace(
             if let Some(description) = plugin.description() {
                 entry.insert("description".into(), json!(description));
             }
-            Ok(Value::Object(entry))
+            Ok(entry)
         })
         .collect::<io::Result<Vec<_>>>()?;
-    let mut fields = Map::from_iter([
-        ("name".into(), json!(marketplace.name)),
-        ("owner".into(), json!({"name": marketplace.owner})),
-        ("plugins".into(), json!(plugins)),
-    ]);
-    if let Some(description) = &marketplace.description {
-        fields.insert("description".into(), json!(description));
-    }
-    GeneratedFile::merge(
-        root.join(MARKETPLACE_FILE),
-        &["name", "owner", "description", "plugins"],
-        fields,
-    )
+    GeneratedFile::edit(root.join(MARKETPLACE_FILE), |document| {
+        let mut owner = match document.shift_remove("owner") {
+            Some(Value::Object(owner)) => owner,
+            _ => Map::new(),
+        };
+        merge_fields(
+            &mut owner,
+            Map::from_iter([("name".into(), json!(marketplace.owner))]),
+        );
+        let mut fields = Map::from_iter([
+            ("name".into(), json!(marketplace.name)),
+            ("owner".into(), Value::Object(owner)),
+            (
+                "plugins".into(),
+                merge_entries(document.get("plugins"), plugins),
+            ),
+        ]);
+        document.shift_remove("description");
+        if let Some(description) = &marketplace.description {
+            fields.insert("description".into(), json!(description));
+        }
+        merge_fields(document, fields);
+    })
 }

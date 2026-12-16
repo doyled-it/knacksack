@@ -1,7 +1,7 @@
 use std::{fs, path::Path};
 
 use assert_cmd::{Command, cargo::cargo_bin_cmd};
-use predicates::str::contains;
+use predicates::{prelude::PredicateBooleanExt, str::contains};
 use serde_json::{Value, json};
 use tempfile::{TempDir, tempdir};
 
@@ -30,12 +30,20 @@ fn fixture() -> TempDir {
 }
 
 fn build(dir: &Path) -> Command {
+    let mut command = ks(dir);
+    command.args(["marketplace", "build"]);
+    command
+}
+
+fn ks(dir: &Path) -> Command {
     let mut command = cargo_bin_cmd!("ks");
     command
         .env_clear()
         .env("HOME", dir)
-        .current_dir(dir)
-        .args(["marketplace", "build"]);
+        .env("KNACKSACK_CONFIG_DIR", dir.join("config"))
+        .env("KNACKSACK_STATE_DIR", dir.join("state"))
+        .env("KNACKSACK_CACHE_DIR", dir.join("cache"))
+        .current_dir(dir);
     #[cfg(windows)]
     if let Some(system_root) = std::env::var_os("SystemRoot") {
         command.env("SystemRoot", system_root);
@@ -168,13 +176,206 @@ fn build_preserves_custom_key_order_and_sorts_generated_fields() {
             .collect::<Vec<_>>(),
         ["last", "first"]
     );
-    assert_eq!(catalog["owner"], json!({"name":"Example"}));
+    assert_eq!(catalog["owner"], json!({"extra":true,"name":"Example"}));
     let plugin = catalog["plugins"][0].as_object().unwrap();
     assert_eq!(
         plugin.keys().collect::<Vec<_>>(),
         ["description", "name", "source"]
     );
     build(root).arg("--check").assert().success();
+}
+
+#[test]
+fn catalogs_with_custom_entry_metadata_round_trip_without_a_diff() {
+    let dir = fixture();
+    let root = dir.path();
+    put(
+        root,
+        "ks.toml",
+        &format!(
+            "{MARKETPLACE}\n[[marketplace.plugin]]\nname = 'lint'\ngit = 'https://example.org/lint'\nunpinned = true\n"
+        ),
+    );
+    let claude = json!({
+        "description": "Local tools", "name": "tools",
+        "owner": {"url": "https://example.org", "email": "tools@example.org", "name": "Example"},
+        "plugins": [
+            {
+                "category": "Search", "author": "Example", "dependencies": ["lint"],
+                "extra": {"second": {"z": 1, "a": 2}, "first": 3},
+                "description": "Find examples", "name": "search", "source": "./plugins/search"
+            },
+            {
+                "description": "Hand-written description", "author": {"url": "https://example.org", "name": "Example"},
+                "name": "lint", "source": {"source": "url", "url": "https://example.org/lint"}
+            }
+        ]
+    });
+    let codex = json!({
+        "name": "tools",
+        "plugins": [
+            {
+                "z-custom": {"second": 2, "first": 1}, "a-custom": true, "category": "Search", "name": "search",
+                "policy": {"authentication": "ON_INSTALL", "installation": "AVAILABLE"},
+                "source": {"path": "./plugins/search", "source": "local"}
+            },
+            {
+                "category": "Productivity", "name": "lint",
+                "policy": {"authentication": "ON_INSTALL", "installation": "AVAILABLE"},
+                "source": {"source": "url", "url": "https://example.org/lint"}
+            }
+        ]
+    });
+    build(root).assert().success();
+    let catalogs =
+        [codex, claude].map(|catalog| serde_json::to_string_pretty(&catalog).unwrap() + "\n");
+    for (path, expected) in FILES.iter().zip(&catalogs) {
+        put(root, path, expected);
+    }
+    build(root).arg("--check").assert().success();
+    build(root)
+        .assert()
+        .success()
+        .stderr("Wrote 0 files, 4 unchanged\n");
+    for (path, expected) in FILES.iter().zip(catalogs) {
+        assert_eq!(fs::read_to_string(root.join(path)).unwrap(), expected);
+    }
+}
+
+#[test]
+fn catalog_entries_follow_manifest_order_and_match_by_name() {
+    let dir = fixture();
+    let root = dir.path();
+    put(
+        root,
+        "ks.toml",
+        r#"[marketplace]
+name = 'tools'
+owner = 'Example'
+[[marketplace.plugin]]
+name = 'new'
+git = 'https://example.org/new'
+unpinned = true
+[[marketplace.plugin]]
+path = 'plugins/search'
+[[marketplace.plugin]]
+name = 'kept'
+git = 'https://example.org/kept'
+unpinned = true
+"#,
+    );
+    put(
+        root,
+        "plugins/search/ks.toml",
+        &PACKAGE.replace("'search'", "'renamed'"),
+    );
+    for path in &FILES[..2] {
+        put(
+            root,
+            path,
+            "{\r\n\"plugins\": [{\"name\": \"kept\", \"extra\": \"keep\"}, {\r\n\"name\": \"search\", \"source\": \"./plugins/search\", \"extra\": \"drop\"}, {\r\n\"name\": \"removed\", \"extra\": \"drop\"}]}",
+        );
+    }
+    build(root).assert().success();
+    for path in &FILES[..2] {
+        let catalog = read(root, path);
+        let plugins = catalog["plugins"].as_array().unwrap();
+        assert_eq!(
+            plugins
+                .iter()
+                .map(|entry| entry["name"].as_str().unwrap())
+                .collect::<Vec<_>>(),
+            ["new", "renamed", "kept"]
+        );
+        assert!(plugins[0].get("extra").is_none());
+        assert!(plugins[1].get("extra").is_none());
+        assert_eq!(plugins[2]["extra"], "keep");
+        let bytes = fs::read(root.join(path)).unwrap();
+        assert!(!bytes.contains(&b'\r'));
+        assert!(bytes.ends_with(b"\n"));
+    }
+    build(root).arg("--check").assert().success();
+}
+
+#[test]
+fn drops_only_source_tied_keys_when_source_changes() {
+    let dir = fixture();
+    let root = dir.path();
+    let remote = |git: &str, subdir: &str| {
+        format!(
+            "[marketplace]\nname = 'tools'\nowner = 'Example'\n\
+             [[marketplace.plugin]]\nname = 'search'\ngit = '{git}'\nsubdir = '{subdir}'\nunpinned = true\n"
+        )
+    };
+    let a = remote("https://example.org/a", "one");
+    let b = remote("https://example.org/b", "one");
+    let c = remote("https://example.org/b", "two");
+    for (before, after, keep_pins) in [
+        (MARKETPLACE, a.as_str(), false),
+        (&a, &a, true),
+        (&a, &b, false),
+        (&b, &c, false),
+        (&c, MARKETPLACE, false),
+    ] {
+        put(root, "ks.toml", before);
+        build(root).assert().success();
+        for path in &FILES[..2] {
+            let mut catalog = read(root, path);
+            let entry = &mut catalog["plugins"][0];
+            entry["version"] = json!("1.2.3");
+            entry["sha"] = json!("0123456789abcdef0123456789abcdef01234567");
+            entry["ref"] = json!("v1.2.3");
+            entry["dependencies"] = json!(["lint"]);
+            put(root, path, &catalog.to_string());
+        }
+        put(root, "ks.toml", after);
+        build(root).assert().success();
+        for path in &FILES[..2] {
+            let catalog = read(root, path);
+            let entry = &catalog["plugins"][0];
+            for key in ["version", "sha", "ref"] {
+                assert_eq!(entry.get(key).is_some(), keep_pins, "{path} {key}");
+            }
+            assert_eq!(entry["dependencies"], json!(["lint"]));
+        }
+    }
+}
+
+#[test]
+fn check_warns_when_local_catalog_dependencies_differ() {
+    let dir = fixture();
+    let root = dir.path();
+    build(root).assert().success();
+    let warning = "catalog dependencies differ from plugin.json for `search`";
+    ks(root)
+        .arg("check")
+        .assert()
+        .success()
+        .stderr(contains(warning).not());
+    let mut catalog = read(root, FILES[1]);
+    catalog["plugins"][0]["dependencies"] = json!(["catalog-only"]);
+    put(root, FILES[1], &catalog.to_string());
+    let mut plugin = read(root, FILES[2]);
+    plugin["dependencies"] = json!(["plugin-only"]);
+    put(root, FILES[2], &plugin.to_string());
+    build(root).assert().success();
+    ks(root)
+        .arg("check")
+        .assert()
+        .success()
+        .stderr(contains(warning))
+        .stderr(contains("catalog dependencies: [\"catalog-only\"]"))
+        .stderr(contains("plugin.json dependencies: [\"plugin-only\"]"))
+        .stderr(contains("edit the entry or plugin.json so they match"));
+
+    plugin["dependencies"] = json!(["catalog-only"]);
+    put(root, FILES[2], &plugin.to_string());
+    build(root).assert().success();
+    ks(root)
+        .arg("check")
+        .assert()
+        .success()
+        .stderr(contains(warning).not());
 }
 
 #[test]

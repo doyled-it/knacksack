@@ -281,7 +281,7 @@ ks check [options]
 | `--remote` | Also contact each Git repository a marketplace lists, to check that it advertises the tags it names. A pinned commit that Git does not advertise, or a tag that points at a different commit than the pin, gives a warning. Each probe stops after 30 seconds. |
 | `--against <ref>` | Also compare `ks.lock` with the one at a Git ref, and warn once for each hook or MCP server approval that was added or changed. Run it from the folder that holds `ks.lock`. It names the parts and says whether their code or definition, their declared powers, or both changed, and never prints the powers themselves. Use it on a pull request to see what trust the change adds. |
 
-Errors give exit code 1. Warnings alone give exit code 0. See [author a skill, plugin or marketplace](authoring.md#check-your-work) for what is checked.
+Errors give exit code 1. Warnings alone give exit code 0. A marketplace check warns when a local plugin's catalog entry and `plugin.json` declare different dependencies. See [author a skill, plugin or marketplace](authoring.md#check-your-work) for what is checked.
 
 ## ks version
 
@@ -353,7 +353,7 @@ ks unyank <package> <version>
 
 ## ks marketplace build
 
-Write a marketplace's catalogs from its `ks.toml`.
+Write a marketplace's catalogs from its `ks.toml`, preserving hand-written entry fields for plugins with the same name.
 
 ```sh
 ks marketplace build [options]
