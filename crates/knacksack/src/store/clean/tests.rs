@@ -329,8 +329,13 @@ fn accepts_an_ordinary_cache_folder() {
     let (_temp, home, state, config) = layout();
     let cache = home.join(".cache/knacksack");
     let resolved = check_cache_folder(&cache, &protected(&home, &state, &config)).unwrap();
-    let expected = home.canonicalize().unwrap().join(".cache/knacksack");
-    assert_eq!(resolved, expected);
+    // Windows may report the same folder with or without the `\\?\` prefix.
+    let plain = |path: &Path| {
+        path.to_string_lossy()
+            .trim_start_matches(r"\\?\")
+            .to_owned()
+    };
+    assert_eq!(plain(&resolved), plain(&cache));
 }
 
 #[test]
