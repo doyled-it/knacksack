@@ -498,6 +498,8 @@ class FrontmatterYaml:
         if len(block) > 1024 * 1024:
             raise ValueError("frontmatter exceeds the byte limit")
         text = block.decode("utf-8")
+        if "\ufeff" in text:
+            raise ValueError("byte order mark inside frontmatter is not supported")
         if any(char in text for char in "\v\f\x85\u2028\u2029"):
             raise ValueError("ambiguous line break in frontmatter")
         document_ended = False

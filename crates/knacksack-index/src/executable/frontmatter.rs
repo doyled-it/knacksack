@@ -139,6 +139,9 @@ fn parse(bytes: &[u8]) -> Result<Value, String> {
         ));
     }
     let text = std::str::from_utf8(bytes).map_err(|error| error.to_string())?;
+    if text.contains('\u{feff}') {
+        return Err("byte order mark inside frontmatter is not supported".into());
+    }
     if text.contains(['\u{b}', '\u{c}', '\u{85}', '\u{2028}', '\u{2029}']) {
         return Err("ambiguous line break in frontmatter".into());
     }
@@ -186,7 +189,6 @@ impl Reader<'_> {
         under_hooks: bool,
     ) -> Result<Value, String> {
         match &event {
-            Event::Alias(_) => return Err(at(mark, "YAML aliases are not supported")),
             Event::Scalar(_, _, anchor, tag)
             | Event::MappingStart(anchor, tag)
             | Event::SequenceStart(anchor, tag) => {
@@ -327,6 +329,35 @@ mod tests {
             text.push_str(&format!("a{level}: &a{level} [{aliases}]\n"));
         }
         assert!(parse(text.as_bytes()).unwrap_err().contains("anchors"));
+    }
+
+    #[test]
+    fn rejects_an_alias_without_an_anchor() {
+        let error = parse(b"hooks: *x\n").unwrap_err();
+        assert!(error.starts_with("invalid frontmatter YAML:"), "{error}");
+        assert!(error.contains("unknown anchor"), "{error}");
+    }
+
+    #[test]
+    fn reads_core_schema_scalars_in_hook_definitions() {
+        let document = parse(
+            b"hooks: {Stop: [{hooks: [{async: yes, timeout: 0755, yes: first, true: second}]}]}\n",
+        )
+        .unwrap();
+        assert_eq!(
+            document["hooks"]["Stop"][0]["hooks"][0],
+            serde_json::json!({"async": "yes", "timeout": 755, "yes": "first", "true": "second"})
+        );
+    }
+
+    #[test]
+    fn documents_tab_separators_in_flow_mappings() {
+        let error = parse(b"hooks: {Stop: [{hooks: [{command:\tc}]}]}\n").unwrap_err();
+        assert!(
+            error.contains("':' must be followed by a valid YAML whitespace"),
+            "{error}"
+        );
+        assert!(parse(b"hooks: {Stop:\t[]}\n").is_ok());
     }
 
     #[test]

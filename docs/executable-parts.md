@@ -59,18 +59,54 @@ remainders.
 
 A Markdown hook uses the Markdown file path in its ID. The loader matches
 the top-level `hooks` key without regard to ASCII case and expects the same
-event map as the JSON hook loader. It classifies files under the package's
-`agents/` or `commands/` directory using the store's path matching rules.
-Other Markdown hooks are classified as skill hooks.
+event map as the JSON hook loader. The store's path matching rules classify
+files under `agents/` as agent files and files under `commands/` as commands.
+Other Markdown hooks are classified as skill hooks. A file under `agents/`
+still defines agent hooks when `plugin.json` lists the file as a command.
+Claude Code ignores hooks in plugin agents, so `ks` skips the approval prompt
+for those hooks.
 
 The loader parses a block as YAML when it contains a backslash or the
 substring `hooks` in any ASCII case. It accepts one document up to 1 MiB
 and 16 levels of nesting. Mapping keys must be scalars. YAML syntax errors,
 duplicate keys, anchors, aliases, tags, merge keys, and floats under
 `hooks` are loader errors.
-Vertical tab, form feed, next line, line separator, and paragraph separator
-are also errors in a block that triggers parsing. A manifest command's
-inline `content` is refused if its frontmatter would trigger parsing.
+Vertical tab, form feed, next line, line separator, paragraph separator,
+and a byte order mark inside the block also cause loader errors.
+A manifest command's inline `content` is refused if its frontmatter would
+trigger parsing.
+
+Invalid YAML in a block that triggers parsing rejects the whole plugin at
+lock time. For example, change `description: Use when: setting up hooks` to
+`description: "Use when: setting up hooks"`.
+
+### YAML reader behaviour
+
+`ks` follows the YAML 1.2 core schema as read by `yaml-rust2`. Scalar
+interpretation differences with Claude Code affect the digest while hook
+discovery follows the top-level `hooks` mapping.
+
+- `async: yes` keeps `yes` as a string.
+- `timeout: 0755` becomes the decimal integer `755`.
+- The keys `yes` and `true` are distinct.
+- A tab used as the only separator after a colon in a flow mapping causes
+  a loader error before a plain word such as the value in `command:<tab>c`.
+
+### Why yaml-rust2
+
+`yaml-rust2` 0.13.2 is pure Rust and licensed under MIT OR Apache-2.0. Its event
+API exposes anchors, tags, alias IDs, and source marks. Disabling its
+default features drops `encoding_rs`. Its minimum Rust version is 1.85,
+which fits the project's Rust 1.89 minimum. The lint job builds
+`knacksack-index` for `wasm32-unknown-unknown` on Rust 1.89.
+
+The four dependencies in its locked Cargo tree are `arraydeque` 0.5.1,
+`hashlink` 0.12.3, `hashbrown` 0.17.2, and `foldhash` 0.2.0.
+On 2026-12-15 the [RustSec advisory database](https://rustsec.org/packages/)
+listed no advisories for `yaml-rust2`, `hashlink`, or `arraydeque`.
+The older `yaml-rust` was ruled out because
+[RUSTSEC-2024-0320](https://rustsec.org/advisories/RUSTSEC-2024-0320.html)
+marks it unmaintained.
 
 ## Shared code and extra loader fields
 
@@ -2586,6 +2622,18 @@ paths from the base. The Rust integration tests and the
     "code": "sha256:e42c6112384dc0c0468bd69d8bd4940f1f01266b22b63e2d94f5b0349faaff12",
     "parts": {}
   }
+}
+```
+
+### Byte order mark inside the frontmatter block
+
+```executable-parts-vector
+{
+  "name": "Byte order mark inside the frontmatter block",
+  "entries": [
+    {"path": "skills/demo/SKILL.md", "kind": "f", "text": "---\n\ufeffhooks: {Stop: [{hooks: [{command: c}]}]}\n---\n"}
+  ],
+  "expect_error": "byte order mark inside frontmatter is not supported"
 }
 ```
 

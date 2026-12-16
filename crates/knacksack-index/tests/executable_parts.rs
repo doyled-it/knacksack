@@ -200,7 +200,6 @@ fn rejects_ambiguous_frontmatter_and_inline_command_hooks() {
         ),
         ("Hooks: {}\nhooks: {}", "duplicate"),
         ("hooks: &empty {}\nmetadata: *empty", "anchor"),
-        ("hooks: *empty", "unknown anchor"),
         ("hooks: !!map {}", "tag"),
         ("hooks: {}\nmetadata: {\"<<\": {}}", "merge key"),
         (
@@ -240,6 +239,42 @@ fn rejects_ambiguous_frontmatter_and_inline_command_hooks() {
         error.contains("hooks in inline command content are not supported"),
         "{error}"
     );
+}
+
+#[test]
+fn reports_the_file_for_a_bom_inside_hook_frontmatter() {
+    let path = "skills/demo/SKILL.md";
+    let entries = [file(
+        path,
+        "---\n\u{feff}hooks: {Stop: [{hooks: [{command: c}]}]}\n---\n",
+    )];
+    let error = executable_parts(&entries, &EntryFiles::new(&entries))
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains(path), "{error}");
+    assert!(
+        error.contains("byte order mark inside frontmatter is not supported"),
+        "{error}"
+    );
+}
+
+#[test]
+fn agent_path_classifies_hooks_even_when_the_manifest_lists_a_command() {
+    use knacksack_index::executable::PartSource;
+
+    let entries = [
+        file(
+            ".claude-plugin/plugin.json",
+            r#"{"commands":{"demo":{"source":"./agents/demo.md"}}}"#,
+        ),
+        file(
+            "agents/demo.md",
+            "---\nhooks: {Stop: [{hooks: [{command: c}]}]}\n---\n",
+        ),
+    ];
+    let parts = discover(&entries);
+    assert_eq!(parts.parts.len(), 1);
+    assert_eq!(parts.parts[0].source, PartSource::AgentFrontmatterHook);
 }
 
 #[test]
@@ -409,7 +444,7 @@ fn executable_parts_match_public_vectors() {
         }
         previous.insert(vector.name, entries);
     }
-    assert_eq!(previous.len(), 127);
+    assert_eq!(previous.len(), 128);
 }
 
 #[test]
