@@ -85,6 +85,7 @@ Each was made by root (or an epic lead, confirmed by root) without Michael. Newe
 - 2026-12-15, #26 (root): started as design and rehearsal only, in fresh clones and a scratch home. No push to doyled-it-skills or agentic-dev-setup before Michael approves.
 - 2026-12-16, PR 84 (root): `ks self update` on Windows retries for about 2.5 seconds when another program holds a binary. The shared test helper `exec_support` is a hidden public module of the library, accepted for now. One test run under heavy load kept a copied `ks` busy for 10 seconds, cause unknown.
 - 2026-12-16 (root): leads answer two prompts in their own workers' terminals, so work does not stop overnight: skip untrusted Codex hooks, and approve one local commit in the worker's own worktree. Everything else still goes to root.
+- 2026-12-16, #86 local folder marketplace: root approved the lead's one-page design with six additions: Windows path forms, a sync with nothing to do stays under 100 ms, one warning about Git-ignored files that get copied, the resolved folder shown in the prompt and in `ks why`, proof of switching back to the Git URL without carrying approvals, and clear errors for a missing folder.
 
 ## Decided by Michael
 
@@ -108,6 +109,7 @@ Each was made by root (or an epic lead, confirmed by root) without Michael. Newe
 - 2026-12-15: passed the #80 design with changes. Each prompt opens with "ks cannot verify this code", then says whether the code uses the network, writes files, starts programs or reads secrets, then names what ks found. Gate G needs those answers right for at least 95% of parts on a fresh sample, and a miss comes back to Michael before it ships.
 - 2026-12-16: passed the #86 design. ks accepts the Codex hook forms that real Codex runs proved and refuses the rest; adopt takes over Codex copies, works for claude-* names, writes no version pins, and shows any version change before the confirmation; slow commands show one progress line. The 17-plugin rehearsal repeats right after these fixes, without waiting for #80.
 - 2026-12-16: a marketplace in a local folder is part of 0.1.0 (in #86). Root had recommended leaving it for later.
+- 2026-12-16, #86 docs: Michael approved a new how-to guide, "Try your changes before you publish", plus the missing Git marketplace example. It ships in the same pull request as the local folder marketplace.
 
 ## Waiting for Michael's go (outward steps)
 
