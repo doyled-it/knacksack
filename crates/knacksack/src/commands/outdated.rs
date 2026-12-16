@@ -325,12 +325,14 @@ fn executable_notes(
         }
     }
     for kind in ApprovalKind::ALL {
-        if !targets(super::registry_read::record_source(kind, "")) {
-            continue;
-        }
-        let prefix = undeclared_flag(kind);
         for flag in &record.checks.flagged {
-            if flag.starts_with(prefix) {
+            let Some(ids) = flag.strip_prefix(undeclared_flag(kind)) else {
+                continue;
+            };
+            if ids
+                .split(", ")
+                .any(|id| targets(super::registry_read::record_source(kind, id)))
+            {
                 let label = super::registry_read::undeclared_flag_label(flag).unwrap_or(flag);
                 notes.push(format!(
                     "{} {version} contains {}",
@@ -499,6 +501,10 @@ mod registry_tests {
             powers: part.powers,
         });
         package.agents.push(crate::agents::Agent::Codex);
+        newer
+            .checks
+            .flagged
+            .push("undeclared hooks: skills/s1/SKILL.md:pre_tool_use:0:0".into());
         assert!(executable_notes(&package, &newer_version, &newer, false).is_empty());
     }
 

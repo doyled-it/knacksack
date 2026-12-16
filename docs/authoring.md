@@ -134,7 +134,7 @@ To declare powers, add a table keyed by the part's ID.
 
 | Part | Powers table |
 | --- | --- |
-| Hook | `[hooks."<file>:<event>:<group>:<hook>"]`. Use the hook ID reported by `ks info <package> -v` for a locked package, including the Markdown path for a frontmatter hook. |
+| Hook | `[hooks."<file>:<event>:<group>:<hook>"]`. Use the hook ID reported by `ks info --local <package> -v`, including the Markdown path for a frontmatter hook. |
 | MCP server | `[mcp.<server>]` |
 | Language server | `[lsp.<server>]` |
 | Monitor | `[monitor.<name>]` |

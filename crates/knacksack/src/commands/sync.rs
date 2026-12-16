@@ -137,7 +137,12 @@ pub(super) fn run_operation(
                 output::sync::lines(lines);
             }
             if !report.needed.is_empty() {
-                output::sync::lines(["Executable parts that need your confirmation"]);
+                let heading = if crate::sync::trust::hooks_or_mcp_only(&report.needed) {
+                    "Hooks and MCP servers that need your confirmation"
+                } else {
+                    "Parts that run code and need your confirmation"
+                };
+                output::sync::lines([heading]);
                 output::sync::review(globals, &report.needed);
             }
         }

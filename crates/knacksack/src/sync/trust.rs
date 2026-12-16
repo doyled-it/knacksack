@@ -140,12 +140,15 @@ pub struct Needed {
     grant: Option<GrantEvidence>,
     #[serde(skip)]
     skip_scope: SkipScope,
+    #[serde(skip)]
+    covered_by: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
 struct SkipScope {
     hooks: usize,
     already_approved: usize,
+    has_loose_hooks: bool,
 }
 
 impl Needed {
@@ -210,6 +213,7 @@ impl Needed {
             },
             grant: None,
             skip_scope: SkipScope::default(),
+            covered_by: None,
         }
     }
     #[cfg(test)]
@@ -359,17 +363,20 @@ fn write_part(
     } else {
         String::new()
     };
-    writeln!(
+    write!(
         out,
-        "{indent}{number}{} {}{agent}{}",
+        "{indent}{number}{} {}{agent}",
         part.label(verbose),
-        part.action(),
-        if part.cannot_skip() {
-            " (cannot be skipped on its own)"
-        } else {
-            ""
-        }
+        part.action()
     )?;
+    if part.cannot_skip() {
+        write!(out, " (cannot be skipped on its own")?;
+        if let Some(container) = part.covered_by.as_deref().and_then(container_name) {
+            write!(out, "; skipping {container} also leaves it out")?;
+        }
+        write!(out, ")")?;
+    }
+    writeln!(out)?;
     let details = format!("{indent}  ");
     writeln!(out, "{details}{}", part.reason())?;
     write_review(
@@ -379,6 +386,23 @@ fn write_part(
         part.powers_declared.then_some(&part.powers),
         verbose,
     )
+}
+
+fn container_name(selector: &str) -> Option<String> {
+    let (folder, name) = selector.split_once('/')?;
+    let kind = match folder {
+        "skills" => "skill",
+        "commands" => "command",
+        "agents" => "agent",
+        _ => return None,
+    };
+    Some(format!("{kind} {}", review_field(name)))
+}
+
+pub(crate) fn hooks_or_mcp_only(needed: &[Needed]) -> bool {
+    needed
+        .iter()
+        .all(|part| matches!(part.part_kind, ApprovalKind::Hook | ApprovalKind::Mcp))
 }
 
 pub(crate) fn write_prompt_lines(
@@ -406,21 +430,21 @@ pub(crate) fn write_prompt_lines(
             .enumerate()
             .filter(|(_, key)| key.package == *package)
         {
-            let members: Vec<_> = parts
+            let mut members: Vec<_> = parts
                 .iter()
                 .copied()
-                .filter(|part| part.key() == *key)
+                .filter(|part| {
+                    part.selector.as_ref() == Some(&key.selector)
+                        || part.covered_by.as_ref() == Some(&key.selector)
+                })
                 .collect();
-            let scope = members[0].skip_scope;
-            let container = key.selector.split_once('/').and_then(|(folder, name)| {
-                let kind = match folder {
-                    "skills" => "skill",
-                    "commands" => "command",
-                    "agents" => "agent",
-                    _ => return None,
-                };
-                Some(format!("{kind} {}", review_field(name)))
-            });
+            members.sort_by_key(|part| part.covered_by.is_some());
+            let scope = members
+                .iter()
+                .find(|part| part.selector.as_ref() == Some(&key.selector))
+                .expect("a skip option has a reviewed part")
+                .skip_scope;
+            let container = container_name(&key.selector);
             if let [part] = members.as_slice()
                 && scope.hooks <= members.len()
             {
@@ -430,12 +454,26 @@ pub(crate) fn write_prompt_lines(
                     writeln!(out, "    skipping this hook leaves out {container}")?;
                 }
             } else if let Some(container) = &container {
-                writeln!(out, "  {}. {container} ({} hooks)", index + 1, scope.hooks)?;
-                writeln!(out, "    skipping a hook here leaves out {container}")?;
+                writeln!(
+                    out,
+                    "  {}. {container} ({} hooks)",
+                    index + 1,
+                    members.len()
+                )?;
+                write!(out, "    skipping this leaves out the whole {container}")?;
+                if scope.has_loose_hooks {
+                    write!(out, ", including hooks in other files in its folder")?;
+                }
+                writeln!(out)?;
                 if scope.already_approved > 0 {
+                    let noun = if scope.already_approved == 1 {
+                        "hook"
+                    } else {
+                        "hooks"
+                    };
                     writeln!(
                         out,
-                        "    also removes {} previously approved hooks",
+                        "    also removes {} {noun} you already approved",
                         scope.already_approved
                     )?;
                 }
@@ -474,7 +512,7 @@ pub(crate) fn write_prompt_lines(
         }
         for part in parts
             .into_iter()
-            .filter(|part| !skippable.contains(&part.key()))
+            .filter(|part| part.covered_by.is_none() && !skippable.contains(&part.key()))
         {
             write_part(out, theme, part, verbose, "  ", "", agents.len())?;
         }
@@ -666,6 +704,7 @@ pub(super) fn prepare(
                     approval: approval.clone(),
                     grant,
                     skip_scope: SkipScope::default(),
+                    covered_by: None,
                 };
                 if let Some(previous) = needed.iter_mut().find(|previous| {
                     previous.package == entry.package && previous.approval == entry.approval
@@ -708,16 +747,24 @@ pub(super) fn describe_skip_scope(
             .find(|package| package.name == key.package)
             .expect("the reviewed package is in the lock");
         let mut scope = SkipScope::default();
+        let container = container_name(&key.selector).is_some();
         for part in &package.parts.hooks {
             if !part.excluded_by(&key.selector) {
                 continue;
             }
             scope.hooks += 1;
-            let shown = needed.iter().any(|review| {
+            let mut review = needed.iter_mut().find(|review| {
                 review.package == key.package
                     && review.part_kind == ApprovalKind::Hook
                     && review.id == part.id
             });
+            if container && part.selector().is_none() {
+                scope.has_loose_hooks = true;
+                if let Some(review) = &mut review {
+                    review.covered_by = Some(key.selector.clone());
+                }
+            }
+            let shown = review.is_some();
             if !shown
                 && locked
                     .approvals
@@ -1163,6 +1210,129 @@ mod tests {
                 "    also removes 1 hook you already approved",
             ]
         );
+    }
+
+    #[test]
+    fn describe_skip_scope_counts_skill_and_command_hooks() {
+        use crate::agents::{PackageKind, PartId, Parts};
+        for (source, selector, path) in [
+            (
+                PartSource::SkillFrontmatterHook,
+                "skills/demo",
+                "skills/demo/SKILL.md",
+            ),
+            (
+                PartSource::CommandFrontmatterHook,
+                "commands/demo",
+                "commands/demo.md",
+            ),
+        ] {
+            let id = |index| format!("{path}:pre_tool_use:0:{index}");
+            let mut reviewed = Needed::fixture(
+                "demo",
+                None,
+                &["claude"],
+                ApprovalKind::Hook,
+                &id(0),
+                "run",
+                Case::New,
+            );
+            reviewed.selector = Some(selector.into());
+            let mut approved = reviewed.approval.clone();
+            approved.id = id(1);
+            let mut parts = [0, 1]
+                .map(|index| PartId {
+                    kind: ApprovalKind::Hook,
+                    source,
+                    id: id(index),
+                })
+                .to_vec();
+            if source == PartSource::SkillFrontmatterHook {
+                parts.push(PartId {
+                    kind: ApprovalKind::Hook,
+                    source,
+                    id: "skills/demo/reference.md:pre_tool_use:0:0".into(),
+                });
+            }
+            let mut all_reviews = vec![reviewed];
+            if let Some(loose) = parts.get(2) {
+                let mut review = Needed::fixture(
+                    "demo",
+                    None,
+                    &["claude"],
+                    ApprovalKind::Hook,
+                    &loose.id,
+                    "run",
+                    Case::New,
+                );
+                review.selector = None;
+                all_reviews.push(review);
+            }
+            let package_source = crate::source::SourceId::path("demo").unwrap();
+            let checksum = approved.digest.clone();
+            let package = DesiredPackage {
+                name: "demo".into(),
+                version: None,
+                source: package_source.clone(),
+                checksum: checksum.clone(),
+                tree: PathBuf::new(),
+                without: vec![],
+                kind: PackageKind::Plugin,
+                parts: Parts {
+                    hooks: parts,
+                    ..Parts::default()
+                },
+                approvals: vec![],
+            };
+            let lock = Lock::new(vec![crate::lock::LockedPackage {
+                name: "demo".into(),
+                source: package_source,
+                checksum,
+                version: None,
+                via: None,
+                commit: None,
+                dependencies: vec![],
+                without: vec![],
+                agents: vec![],
+                approvals: vec![approved],
+                agent_trust: Default::default(),
+            }]);
+            let key = all_reviews[0].key();
+            describe_skip_scope(
+                &mut all_reviews,
+                std::slice::from_ref(&key),
+                &[package],
+                &lock,
+            );
+            assert_eq!(all_reviews[0].skip_scope.already_approved, 1);
+            let scope = all_reviews[0].skip_scope;
+            if source == PartSource::CommandFrontmatterHook {
+                assert_eq!(scope.hooks, 2);
+                assert!(!scope.has_loose_hooks);
+            } else {
+                assert_eq!(scope.hooks, 3);
+                assert!(scope.has_loose_hooks);
+            }
+            if let Some(loose) = all_reviews.get(1) {
+                assert!(loose.key() != key);
+                let mut rendered = Vec::new();
+                write_prompt_lines(
+                    &mut rendered,
+                    &Theme::plain(80),
+                    &all_reviews,
+                    &[key],
+                    false,
+                )
+                .unwrap();
+                let output = String::from_utf8(rendered).unwrap();
+                assert!(
+                    output
+                        .lines()
+                        .any(|line| line == "  1. skill demo (2 hooks)"),
+                    "{output}"
+                );
+            }
+        }
     }
 
     fn hook(case: Case) -> Needed {

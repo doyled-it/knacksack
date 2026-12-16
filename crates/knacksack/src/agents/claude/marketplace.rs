@@ -4,7 +4,7 @@ use std::{
 };
 
 use crate::agents::{
-    AdapterError, Agent, Desired, PackageOutcome, ScopeId,
+    AdapterError, Agent, Desired, PackageOutcome, RestartCode, ScopeId,
     build::{self, BuildError, BuildSpec, FinishCtx, MarketplaceEntry, NoRewrite},
     marker::{KS_VERSION, OwnedPackage},
     state,
@@ -385,18 +385,27 @@ pub(super) fn remove_stray_stages(parent: &Path) -> Result<(), AdapterError> {
     Ok(())
 }
 
-pub(super) fn has_executables(generation: &Path) -> bool {
-    fs::read_dir(generation.join("plugins")).is_ok_and(|mut plugins| {
-        plugins.any(|entry| {
-            let Ok(entry) = entry else { return true };
+pub(super) fn restart_code(generation: &Path) -> Option<RestartCode> {
+    fs::read_dir(generation.join("plugins"))
+        .ok()?
+        .filter_map(|entry| {
+            let Ok(entry) = entry else {
+                return Some(RestartCode::HookOrMcp);
+            };
             if !entry.file_type().is_ok_and(|kind| kind.is_dir()) {
-                return false;
+                return None;
             }
-            crate::agents::parts::parse(&entry.path()).map_or(true, |parts| {
-                parts.for_agent(Agent::Claude).next().is_some()
-            })
+            crate::agents::parts::parse(&entry.path()).map_or(
+                Some(RestartCode::HookOrMcp),
+                |parts| {
+                    parts
+                        .for_agent(Agent::Claude)
+                        .map(|part| RestartCode::for_kind(part.kind))
+                        .max()
+                },
+            )
         })
-    })
+        .max()
 }
 
 fn remove_directory(path: &Path) -> Result<(), AdapterError> {

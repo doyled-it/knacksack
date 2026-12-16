@@ -424,6 +424,34 @@ mod tests {
     const HOOK: &str = "hooks/hooks.json:session_start:0:0";
 
     #[test]
+    fn lock_diff_names_frontmatter_containers() {
+        let lock = Lock::new(vec![package(
+            "sample",
+            "1.0.0",
+            "new",
+            vec![
+                approval(
+                    ApprovalKind::Hook,
+                    "commandſ/check.md:pre_tool_use:0:0",
+                    "new",
+                ),
+                approval(
+                    ApprovalKind::Hook,
+                    "skills/check/SKILL.md:pre_tool_use:0:0",
+                    "new",
+                ),
+            ],
+        )]);
+        assert_eq!(
+            approval_lines(&Lock::new(vec![]), &lock, false),
+            [
+                "sample's hook: pre_tool_use in command check (commandſ/check.md) is new",
+                "sample's hook: pre_tool_use in skill check (skills/check/SKILL.md) is new",
+            ]
+        );
+    }
+
+    #[test]
     fn a_part_in_both_locks_prints_one_line_and_never_added_then_dropped() {
         let old = Lock::new(vec![package(
             "hooky",

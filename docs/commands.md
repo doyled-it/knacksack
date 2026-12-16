@@ -100,6 +100,12 @@ An agent counts as present when its program is on `PATH`, its config folder exis
 
 Before installing executable parts that need confirmation, `ks sync` asks once. See [add, update and remove packages](manage-packages.md#confirm-executable-parts) for what the prompt shows.
 
+With `--json`, each object in `packages` includes `approvals`, an array of
+objects with `kind`, `id`, `digest` and `powers` from the lock.
+Each entry in `needed` has a `command` for review. It contains the command
+or URL where supplied by the part, or describes what loads for a module or
+why a command cannot be shown.
+
 ## ks lock
 
 Resolve the dependencies in `ks.toml` and write `ks.lock`.
@@ -167,6 +173,9 @@ List the locked packages and the status for each agent that is present: `install
 ks list
 ```
 
+`ks list -v` adds indented part labels below each package row, including
+the raw hook IDs. If the tree is unavailable, it lists the lock approvals.
+
 ## ks doctor
 
 Check managed installations, find duplicate or stale agent state, and check locked registry packages for yanks and malware takedowns. Doctor starts agent processes for inventory and verification.
@@ -215,16 +224,45 @@ With `--json`, each result has the boolean keys `hooks`, `mcp`, `lsp`, `monitor`
 
 ## ks info
 
-Show executable parts for a locked package or verified details for a registry package.
+Show verified registry package details or read a locked package locally.
 
 ```sh
 ks info <package>
+ks info --local <package>
 ```
 
-Give a locked package name to see its parts from a verified local tree.
-A part that only one supported agent runs names that agent. An ignored hook
-reports why it needs no confirmation. Use the full `owner/name` for a registry
-lookup, or give a short name that is absent from the lock. Registry output shows the commit as seven characters and describes registered executable parts in plain words, with the powers their publisher declared. Labels include `language server`, `monitor`, `module` and `status line` alongside `hook` and `MCP server`. By default, flags for undeclared powers name the kind of part. `-v` and `--json` add the full commit, numeric IDs, raw executable IDs and digests, including the IDs in undeclared flags. Registry lookups need a configured registry, like `ks search`.
+Use a short name or the full `owner/name` for a registry lookup. Registry
+output shows the commit as seven characters and describes registered executable
+parts with the powers their publisher declared. By default, flags for
+undeclared powers name the kind of part. `-v` and `--json` add the full commit,
+numeric IDs, raw part IDs and digests, including the IDs in undeclared flags.
+Registry lookups need a configured registry, like `ks search`.
+
+| Option | Effect |
+| --- | --- |
+| `--local` | Look up the package in the current lock and read its verified tree. |
+
+With `--local`, a part that runs on one targeted agent names that agent.
+An ignored part reports why the targeted agents do not run it. If the tree
+is unavailable, the command notes that the tree is not cached and lists
+the recorded approvals.
+
+`ks info --local --json` returns `package.executables`, with these fields
+for each part.
+
+| Field | Meaning |
+| --- | --- |
+| `kind`, `id` | Part kind and raw ID. |
+| `digest` | Part digest. |
+| `powers`, `declared` | The digest of the publisher's declaration and the declaration itself. The digest is null if no targeted agent runs the part. The declaration is null when unavailable. |
+| `path` | Definition file path, or null when only the lock is available. |
+| `agents` | Names of the targeted agents that can run the part. |
+| `ignored_reason` | Reason the targeted agents do not run the part, or null. |
+
+Lock-only labels can name the definition file only when the part ID carries
+the path. For example, a language server approval records `pyright-lsp`
+without the path to its loader. This also applies to approval comparisons
+in `ks check --against` and to lock-only labels in `ks why` and `ks list`.
 
 ## ks new
 

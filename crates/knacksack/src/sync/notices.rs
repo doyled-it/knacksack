@@ -3,21 +3,21 @@
 use std::collections::BTreeSet;
 
 use crate::{
-    agents::{Agent, Desired, DesiredPackage, marker::OwnedPackage},
+    agents::{Agent, Desired, DesiredPackage, RestartCode, marker::OwnedPackage},
     lock::{Approval, Lock, LockedPackage},
     output::diagnostic::Diagnostic,
 };
 
 /// Ask for one restart of one agent. The `previous version` cause appears only when a
 /// executable part that was already installed changed or went away for this agent.
-pub(super) fn restart(agent: Agent, executable_replaced: bool) -> Diagnostic {
+pub(super) fn restart(agent: Agent, executable_replaced: Option<RestartCode>) -> Diagnostic {
     let warning = Diagnostic::warning(format!(
         "restart {} to load the changes",
         agent.display_name()
     ));
-    if executable_replaced {
+    if let Some(code) = executable_replaced {
         warning
-            .cause("the previous version of an executable part may run once more")
+            .cause(code.cause())
             .help("two restarts may be needed to load the new version")
     } else {
         warning
@@ -33,33 +33,35 @@ pub(super) fn executable_replaced(
     current: &Lock,
     before: &[OwnedPackage],
     mut runs: impl FnMut(&LockedPackage, &Approval) -> bool,
-) -> bool {
-    before
-        .iter()
-        .filter(|owned| owned.has_executable_parts)
-        .any(|owned| {
-            let Some(old) = previous
-                .packages
-                .iter()
-                .find(|package| package.name == owned.name)
-            else {
-                return false;
-            };
-            let new = current
-                .packages
-                .iter()
-                .find(|package| package.name == owned.name);
-            old.approvals.iter().any(|approval| {
-                runs(old, approval)
-                    && !new.is_some_and(|new| {
-                        new.approvals.iter().any(|kept| {
-                            kept.kind == approval.kind
-                                && kept.id == approval.id
-                                && kept.digest == approval.digest
-                        })
+) -> Option<RestartCode> {
+    let mut code = None;
+    for owned in before.iter().filter(|owned| owned.has_executable_parts) {
+        let Some(old) = previous
+            .packages
+            .iter()
+            .find(|package| package.name == owned.name)
+        else {
+            continue;
+        };
+        let new = current
+            .packages
+            .iter()
+            .find(|package| package.name == owned.name);
+        for approval in &old.approvals {
+            if runs(old, approval)
+                && !new.is_some_and(|new| {
+                    new.approvals.iter().any(|kept| {
+                        kept.kind == approval.kind
+                            && kept.id == approval.id
+                            && kept.digest == approval.digest
                     })
-            })
-        })
+                })
+            {
+                code = code.max(Some(RestartCode::for_kind(approval.kind)));
+            }
+        }
+    }
+    code
 }
 
 /// Codex starts MCP servers only from plugins enabled in the user config, and a project
@@ -186,14 +188,14 @@ mod tests {
 
     #[test]
     fn a_restart_names_the_agent_and_explains_a_replaced_executable_only_when_it_was() {
-        let plain = restart(Agent::Claude, false);
+        let plain = restart(Agent::Claude, None);
         assert_eq!(plain.headline, "restart Claude Code to load the changes");
         assert!(plain.causes.is_empty() && plain.help.is_empty());
-        let replaced = restart(Agent::Codex, true);
+        let replaced = restart(Agent::Codex, Some(RestartCode::HookOrMcp));
         assert_eq!(replaced.headline, "restart Codex to load the changes");
         assert_eq!(
             replaced.causes,
-            ["the previous version of an executable part may run once more"]
+            ["the previous version of a hook or MCP server may run once more"]
         );
         assert_eq!(
             replaced.help,
@@ -223,7 +225,7 @@ mod tests {
     fn only_a_changed_or_removed_hook_or_server_counts_as_replaced() {
         use ApprovalKind::{Hook, Mcp};
         let replaced = |old: &Lock, new: &Lock, owned: &[OwnedPackage]| {
-            executable_replaced(old, new, owned, |_, _| true)
+            executable_replaced(old, new, owned, |_, _| true).is_some()
         };
         let hooky = vec![owned("hooky", "1", true)];
         let plain = vec![owned("plain", "2", false)];

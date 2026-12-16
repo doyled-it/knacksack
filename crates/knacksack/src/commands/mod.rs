@@ -63,7 +63,7 @@ pub(crate) fn dispatch(command: Command, globals: &Globals) -> ExitCode {
         Command::Why { pkg } => return why::run(globals, &pkg),
         Command::List => return list::run(globals),
         Command::Search { query } => return registry_read::run_search(globals, &query),
-        Command::Info { pkg } => return registry_read::run_info(globals, &pkg),
+        Command::Info { pkg, local } => return registry_read::run_info(globals, &pkg, local),
         Command::Doctor { fix, offline, yes } => return doctor::run(globals, fix, offline, yes),
         Command::Adopt(args) => return adopt::run(globals, &args),
         Command::New {

@@ -457,6 +457,31 @@ impl Step {
     }
 }
 
+/// Which restart explanation applies to the replaced code.
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub enum RestartCode {
+    /// A hook or MCP server was replaced.
+    HookOrMcp,
+    /// Code from another kind of part was replaced.
+    Other,
+}
+
+impl RestartCode {
+    pub(crate) fn for_kind(kind: crate::lock::ApprovalKind) -> Self {
+        match kind {
+            crate::lock::ApprovalKind::Hook | crate::lock::ApprovalKind::Mcp => Self::HookOrMcp,
+            _ => Self::Other,
+        }
+    }
+
+    pub(crate) fn cause(self) -> &'static str {
+        match self {
+            Self::HookOrMcp => "the previous version of a hook or MCP server may run once more",
+            Self::Other => "the previous version of code this package runs may run once more",
+        }
+    }
+}
+
 /// A condition an adapter can report without failing the operation.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum AdapterWarning {
@@ -495,8 +520,8 @@ pub enum AdapterWarning {
     },
     /// Existing agent sessions may need to restart.
     NeedsRestart,
-    /// The previous hook or MCP configuration may still run during the first restart.
-    NeedsRestartAfterExecutableChange,
+    /// The previous code may still run during the first restart.
+    NeedsRestartAfterExecutableChange(RestartCode),
     /// A user-selected enablement value was preserved.
     PluginEnablementChanged {
         /// Settings containing the override.
@@ -532,9 +557,9 @@ impl AdapterWarning {
                     .help("open the project in the agent to review its trust prompt")
             }
             Self::NeedsRestart => Diagnostic::warning("restart the agent to load the changes"),
-            Self::NeedsRestartAfterExecutableChange => {
+            Self::NeedsRestartAfterExecutableChange(code) => {
                 Diagnostic::warning("restart the agent to load the changes")
-                    .cause("the previous version of an executable part may run once more")
+                    .cause(code.cause())
                     .help("two restarts may be needed to load the new version")
             }
             Self::PluginEnablementChanged { file, plugin } => Diagnostic::warning(format!(

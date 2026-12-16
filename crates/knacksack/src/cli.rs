@@ -270,8 +270,13 @@ pub(crate) enum Command {
     List,
     /// Search the registry by package name
     Search { query: String },
-    /// Show verified registry package details
-    Info { pkg: String },
+    /// Show verified package details
+    Info {
+        pkg: String,
+        /// Show a package from the current lock
+        #[arg(long)]
+        local: bool,
+    },
     /// Check managed installations, native plugins and stale state
     Doctor {
         /// Repair managed installations and offer to remove stale project state

@@ -126,7 +126,7 @@ fn write_explanation(
     } else if package.approvals.is_empty() {
         let warning = theme.paint(
             Theme::warning(),
-            "could not read this package to list its executable parts",
+            "could not read this package to list its hooks and MCP servers",
         );
         writeln!(out, "  {warning}")?;
     } else {

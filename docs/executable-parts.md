@@ -32,6 +32,9 @@ path to an existing file inside the package. An inline hooks object with
 `modules` is a loader error. List modules in `hooks/hooks.json` or a
 hooks file referenced by the manifest.
 
+The command settings `statusLine` and `subagentStatusLine` in the plugin's root
+`settings.json` have `setting` part IDs when they declare a command.
+
 Match loader paths using NFC normalization and Unicode simple case folding
 with the store's lowercase rule. Hook IDs use the tree's spelling. Loader
 references must resolve inside the package. An unreadable loader, two entries
@@ -190,9 +193,6 @@ noninteger numbers.
 - Loader and link paths use NFC normalization and the store's Unicode simple case folding rule. Some filesystems equate characters that Unicode simple case folding leaves distinct.
 - Programs under `bin/` and scripts matching `workflows/*.js` can contribute shared code. They have no dedicated part IDs.
 - Shell lines in skill and command Markdown bodies and `allowed-tools` frontmatter remain under the agent's tool permissions. They have no dedicated part IDs.
-
-The command settings `statusLine` and `subagentStatusLine` in the plugin's root
-`settings.json` have `setting` part IDs when they declare a command.
 - The named-file rule matches literal path and base-name substrings. File names formed at run time by a glob or concatenation can fall outside that check.
 - An array in a manifest's `hooks` or `mcpServers` field is a loader error.
 

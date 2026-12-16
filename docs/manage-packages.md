@@ -38,7 +38,7 @@ hooky 1.0.0, for Claude Code and Codex:
   2. MCP server: demo-mcp runs `python3 ${CLAUDE_PLUGIN_ROOT}/bin/mcp-server.py`
     new
     does not say what it may do: assume it can read and write anything and reach any server
-Enter s to skip selected parts.
+Enter s to skip selected hooks or MCP servers.
 Install these? [y/N/s]
 ```
 

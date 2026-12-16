@@ -13,7 +13,10 @@ use crate::{
     ExitCode, Globals,
     executable::PartSource,
     lock::{ApprovalKind, Lock, LockedPackage},
-    sync::trust::{Answer, Needed, PartKey, Prompter, write_prompt_lines, write_review_lines},
+    sync::trust::{
+        Answer, Needed, PartKey, Prompter, hooks_or_mcp_only, write_prompt_lines,
+        write_review_lines,
+    },
 };
 
 /// Prompt on stderr only when the input and output are terminals.
@@ -58,6 +61,8 @@ fn confirm_from(
     }
     let question = if skippable.is_empty() {
         "Install these? [y/N] "
+    } else if hooks_or_mcp_only(needed) {
+        "Enter s to skip selected hooks or MCP servers.\nInstall these? [y/N/s] "
     } else {
         "Enter s to skip selected parts.\nInstall these? [y/N/s] "
     };
@@ -191,7 +196,7 @@ fn frontmatter_container(source: PartSource, path: &str) -> Option<String> {
     match source {
         PartSource::SkillFrontmatterHook => {
             let name = root
-                .filter(|root| root.eq_ignore_ascii_case("skills"))
+                .filter(|root| knacksack_index::checksum::fold_package_path(root) == "skills")
                 .and_then(|_| path.split('/').nth(1))
                 .filter(|name| *name != filename);
             Some(name.map_or_else(
@@ -207,19 +212,16 @@ fn frontmatter_container(source: PartSource, path: &str) -> Option<String> {
 
 /// Lock records identify conventional frontmatter containers by their file path.
 fn lock_frontmatter_container(path: &str) -> Option<String> {
-    let (root, rest) = path.split_once('/')?;
-    let source = match root.to_ascii_lowercase().as_str() {
-        "skills"
-            if rest
-                .rsplit_once('/')
-                .is_some_and(|(_, name)| name.eq_ignore_ascii_case("SKILL.md")) =>
-        {
-            PartSource::SkillFrontmatterHook
-        }
-        "commands" if rest.to_ascii_lowercase().ends_with(".md") => {
+    let folded = knacksack_index::checksum::fold_package_path(path);
+    let (root, rest) = folded.split_once('/')?;
+    let source = match root {
+        "skills" if rest.ends_with("/skill.md") => PartSource::SkillFrontmatterHook,
+        "commands" if rest.ends_with(".md") || rest.ends_with(".mdx") => {
             PartSource::CommandFrontmatterHook
         }
-        "agents" if rest.to_ascii_lowercase().ends_with(".md") => PartSource::AgentFrontmatterHook,
+        "agents" if rest.ends_with(".md") || rest.ends_with(".mdx") => {
+            PartSource::AgentFrontmatterHook
+        }
         _ => return None,
     };
     frontmatter_container(source, path)
@@ -372,6 +374,18 @@ mod prompt_tests {
     }
 
     #[test]
+    fn lock_only_labels_keep_folded_command_containers_and_omit_unknown_loader_paths() {
+        assert_eq!(
+            executable_label(ApprovalKind::Hook, "commandſ/check.md:pre_tool_use:0:0"),
+            "hook: pre_tool_use in command check (commandſ/check.md)",
+        );
+        assert_eq!(
+            executable_label(ApprovalKind::Lsp, "pyright-lsp"),
+            "language server: pyright-lsp"
+        );
+    }
+
+    #[test]
     fn prompt_skips_numbered_groups_and_retries_invalid_numbers() {
         use crate::sync::trust::Case;
         let needed = [
@@ -407,7 +421,7 @@ mod prompt_tests {
         );
         let output = String::from_utf8(out).unwrap();
         assert!(output.ends_with(
-            "Enter s to skip selected parts.\nInstall these? [y/N/s] \nSkipping removes a part for every agent.\nSkip which? (numbers, for example 1,3) \nSkip which? (numbers, for example 1,3) "
+            "Enter s to skip selected hooks or MCP servers.\nInstall these? [y/N/s] \nSkipping removes a part for every agent.\nSkip which? (numbers, for example 1,3) \nSkip which? (numbers, for example 1,3) "
         ));
         assert_eq!(output.matches("1. hook: session_start").count(), 1);
         let attempt = |raw: &[u8], options: &[PartKey]| {

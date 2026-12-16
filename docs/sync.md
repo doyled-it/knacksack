@@ -238,8 +238,18 @@ attempts. A valid list accepts the remaining parts in the same review.
 Only direct dependencies in the root `ks.toml` can be skipped at the prompt.
 To exclude part of a transitive dependency, add it directly with
 `ks add <pkg> --without <entry>`. A skip applies to every agent, even if you already approved the part for one agent.
-Skipping a frontmatter hook leaves out its container. The prompt identifies a
-frontmatter hook that cannot be skipped on its own.
+Skipping a frontmatter hook leaves out its container, including hooks in other
+files in the same skill folder. These are the group and hook lines from a
+sample prompt.
+
+```text
+  1. skill s1 (3 hooks)
+    skipping this leaves out the whole skill s1, including hooks in other files in its folder
+    hook: pre_tool_use in skill s1 (skills/s1/SKILL.md) runs `first-hook`
+    hook: pre_tool_use in skill s1 (skills/s1/SKILL.md) runs `second-hook`
+    hook: pre_tool_use in skill s1 (skills/s1/reference.md) runs `reference-hook` (cannot be skipped on its own; skipping skill s1 also leaves it out)
+```
+
 Sync records skips as `without` entries in the manifest, writes the lock, then
 applies the installation. Declining leaves the manifest, lock, approval records,
 and agent settings unchanged.
@@ -309,8 +319,12 @@ a malformed hook loader stops sync even when `without` contains `hooks`.
 ## Warnings after a change
 
 Sync prints one `restart <agent> to load the changes` warning for each agent
-it changed, naming Claude Code or Codex. The `previous version of an executable part may run once more` cause appears only when the definition or code of an installed executable part changed or the part was removed for that agent. The part digests in the two locks decide, so an update that changes only
-skills or text, or only a powers declaration, gives no cause.
+it changed, naming Claude Code or Codex. When a hook or MCP server changed or
+was removed, the cause is `the previous version of a hook or MCP server may
+run once more`. When another kind of part changed or was removed, the cause
+is `the previous version of code this package runs may run once more`.
+Sync compares part digests in the two locks. Changes to skills, text or a
+publisher's declaration alone give no cause.
 
 Codex starts MCP servers only from plugins enabled in the user config, and a
 project install enables the plugin in the project. When a project-scope

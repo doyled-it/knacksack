@@ -1152,7 +1152,7 @@ impl Engine<'_> {
         for warning in applied.warnings {
             if matches!(
                 warning,
-                AdapterWarning::NeedsRestart | AdapterWarning::NeedsRestartAfterExecutableChange
+                AdapterWarning::NeedsRestart | AdapterWarning::NeedsRestartAfterExecutableChange(_)
             ) {
                 restart = true;
             } else {

@@ -333,6 +333,21 @@ powers = "{}"
         .assert()
         .success()
         .stderr(contains("Checked 1 plugin"));
+
+    let lock = package('d', 'f', true);
+    put(
+        &root,
+        "ks.lock",
+        &format!(
+            "{lock}\n[[package.approval]]\nkind = 'lsp'\nid = 'pyright-lsp'\ndigest = 'sha256:{}'\npowers = 'sha256:{}'\n",
+            "a".repeat(64),
+            "e".repeat(64)
+        ),
+    );
+    assert_eq!(
+        warnings("HEAD", false),
+        ["sample 1.0.0: approval for language server pyright-lsp added"]
+    );
 }
 
 #[test]
