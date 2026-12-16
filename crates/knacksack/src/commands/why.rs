@@ -12,7 +12,6 @@ use crate::{
     executable::{EntryFiles, executable_parts},
     lock::{Approval, LockedPackage, approval_manifest},
     output::{diagnostic::Diagnostic, powers, sanitize, sync, theme::Theme},
-    resolve::lockgen::verified_path_entries,
     store::{Store, StoreEnv, cache_dir},
     sync::graph::{Graph, SelectionError},
 };
@@ -98,10 +97,8 @@ fn write_explanation(
             .iter()
             .any(|exclusion| approval.excluded_by(exclusion))
     };
-    let verified = store
-        .and_then(|store| store.verified_entries(&package.checksum).ok())
-        .or_else(|| verified_path_entries(manifest_dir, package))
-        .and_then(|entries| {
+    let verified =
+        super::scope::verified_package_entries(store, manifest_dir, package).and_then(|entries| {
             let parts = executable_parts(&entries, &EntryFiles::new(&entries)).ok()?;
             let manifest = approval_manifest(&entries).ok()?;
             Some((parts, manifest))
@@ -116,7 +113,12 @@ fn write_explanation(
                     .any(|selector| id.excluded_by(selector))
         }) {
             let (approval, declaration) = Approval::for_part(part, &manifest);
-            let label = sync::executable_label(approval.kind, &approval.id);
+            let label = sync::part_label(
+                approval.kind,
+                &approval.id,
+                Some((part.source, &part.definition_path)),
+                verbose,
+            );
             writeln!(out, "  {}", sanitize::entry(&label))?;
             let table = declaration.map(crate::manifest::Powers::table);
             powers::write_review(out, theme, "    ", table.as_ref(), verbose)?;
@@ -124,7 +126,7 @@ fn write_explanation(
     } else if package.approvals.is_empty() {
         let warning = theme.paint(
             Theme::warning(),
-            "could not read this package to list its hooks and MCP servers",
+            "could not read this package to list its executable parts",
         );
         writeln!(out, "  {warning}")?;
     } else {
@@ -134,7 +136,7 @@ fn write_explanation(
             .iter()
             .filter(|approval| !skipped(approval))
         {
-            let label = sync::executable_label(approval.kind, &approval.id);
+            let label = sync::part_label(approval.kind, &approval.id, None, verbose);
             writeln!(out, "  {}", sanitize::entry(&label))?;
             writeln!(out, "    {unavailable}")?;
         }

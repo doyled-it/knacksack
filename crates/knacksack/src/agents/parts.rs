@@ -82,9 +82,53 @@ pub fn hook_commands(dir: &Path) -> Result<Vec<(PartId, String)>, PartsError> {
 /// Source spelling of an executable part shown for review.
 pub(crate) struct ExecutableCommand {
     pub(crate) part: PartId,
+    pub(crate) path: String,
     pub(crate) event: Option<String>,
     pub(crate) handler: Option<String>,
     pub(crate) command: String,
+}
+
+impl From<&executable::ExecPart> for ExecutableCommand {
+    fn from(part: &executable::ExecPart) -> Self {
+        let definition = &part.definitions[0].1;
+        let hook = definition
+            .get("hook")
+            .filter(|_| part.kind == PartKind::Hook);
+        let command = match part.kind {
+            PartKind::Hook => hook
+                .and_then(|hook| hook.get("command"))
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_owned(),
+            PartKind::Mcp => part
+                .definitions
+                .iter()
+                .filter_map(|(_, definition)| definition.as_object())
+                .map(mcp_description)
+                .collect::<BTreeSet<_>>()
+                .into_iter()
+                .collect::<Vec<_>>()
+                .join(" / "),
+            PartKind::Lsp | PartKind::Monitor | PartKind::Setting => definition
+                .as_object()
+                .map_or_else(String::new, mcp_description),
+            PartKind::Module => "loads code into Claude Code".to_owned(),
+        };
+        Self {
+            part: part.into(),
+            path: part.definition_path.clone(),
+            event: definition
+                .get("event")
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+                .filter(|_| part.kind == PartKind::Hook),
+            handler: hook
+                .and_then(|hook| hook.get("type"))
+                .and_then(Value::as_str)
+                .map(str::to_owned),
+            command,
+        }
+    }
 }
 
 /// A plugin tree with staged file removals and JSON edits applied in memory.
@@ -206,19 +250,7 @@ impl<'a> View<'a> {
     }
 
     pub(super) fn executable_commands(&self) -> Result<Vec<ExecutableCommand>, PartsError> {
-        let manifests = self.manifests()?;
-        let mut commands = collect_hooks(self, &manifests)?;
-        commands.extend(
-            collect_mcp(self, &manifests)?
-                .into_iter()
-                .map(|(part, descriptions)| ExecutableCommand {
-                    part,
-                    event: None,
-                    handler: None,
-                    command: descriptions.into_iter().collect::<Vec<_>>().join(" / "),
-                }),
-        );
-        Ok(commands)
+        Ok(self.executable()?.parts.iter().map(Into::into).collect())
     }
 
     /// Read manifests that are visible in the view.
@@ -300,32 +332,13 @@ fn collect_hooks(
                 source: PartSource::PluginHook,
                 id: hook.id,
             },
+            path: hook.path,
             event: Some(hook.event),
             handler,
             command,
         });
     }
     Ok(commands)
-}
-
-fn collect_mcp(
-    view: &View<'_>,
-    manifests: &ManifestFiles,
-) -> Result<BTreeMap<PartId, BTreeSet<String>>, PartsError> {
-    let definitions = executable::collect_mcp(view, manifests)
-        .map_err(|error| discovery_error(view.root, error))?;
-    let mut descriptions = BTreeMap::<_, BTreeSet<_>>::new();
-    for server in definitions {
-        descriptions
-            .entry(PartId {
-                kind: ApprovalKind::Mcp,
-                source: PartSource::Mcp,
-                id: server.id,
-            })
-            .or_default()
-            .insert(mcp_description(&server.server));
-    }
-    Ok(descriptions)
 }
 
 fn discovery_error(root: &Path, error: ExecutableError) -> PartsError {

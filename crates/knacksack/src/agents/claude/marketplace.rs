@@ -74,6 +74,8 @@ impl Stage {
                     if has_executable_parts {
                         let executable = executable_parts(&entries, &EntryFiles::new(&entries))
                             .map_err(|error| AdapterError::invalid_package(&package.name, error))?;
+                        // Expected parts already reflect the tree exclusions, including
+                        // removed Markdown containers. Use them to select lock approvals.
                         if package.approvals.iter().any(|approval| {
                             package
                                 .parts

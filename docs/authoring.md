@@ -134,7 +134,7 @@ To declare powers, add a table keyed by the part's ID.
 
 | Part | Powers table |
 | --- | --- |
-| Hook | `[hooks."<file>:<event>:<group>:<hook>"]`. Use the hook ID reported by `ks info -v`, including the Markdown path for a frontmatter hook. |
+| Hook | `[hooks."<file>:<event>:<group>:<hook>"]`. Use the hook ID reported by `ks info <package> -v` for a locked package, including the Markdown path for a frontmatter hook. |
 | MCP server | `[mcp.<server>]` |
 | Language server | `[lsp.<server>]` |
 | Monitor | `[monitor.<name>]` |
@@ -145,6 +145,8 @@ Each table accepts `fs.read`, `fs.write`, `net`, `env` and `exec` lists.
 `ks check` warns when a supported agent runs a part that has no powers table.
 A table naming a missing part or a part that all supported agents ignore fails
 the check. The registry rejects those tables with `unknown_executable`.
+Use `ks check --against <ref>` from the folder that holds `ks.lock` to report
+added and changed approvals for every executable kind.
 
 The registry shows each declared power to people in plain words before install, so
 entries are short and plain: at most 32 entries per list, 128 bytes per entry and 4096

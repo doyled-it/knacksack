@@ -292,6 +292,23 @@ fn lock_round_trips_all_approval_kinds() {
 }
 
 #[test]
+fn lock_only_loader_exclusions_leave_frontmatter_hooks_outside_the_hooks_directory_listed() {
+    let lock = Lock::parse(GOLDEN).unwrap();
+    let mut approval = lock.packages[0].approvals[0].clone();
+    approval.kind = ApprovalKind::Hook;
+    approval.id = "skills/demo/SKILL.md:pre_tool_use:0:0".into();
+    assert!(!approval.excluded_by("hooks"));
+    assert!(!approval.excluded_by("hook:pre_tool_use"));
+
+    approval.id = "hooks/reference.md:pre_tool_use:0:0".into();
+    assert!(approval.excluded_by("hooks"));
+
+    approval.id = "hooks/hooks.json:pre_tool_use:0:0".into();
+    assert!(approval.excluded_by("hooks"));
+    assert!(approval.excluded_by("hook:pre_tool_use"));
+}
+
+#[test]
 fn lock_accepts_shuffled_packages_and_writes_them_in_order() {
     let (header, records) = GOLDEN.split_once("[[package]]").unwrap();
     let (alpha, beta) = records.split_once("\n\n[[package]]").unwrap();

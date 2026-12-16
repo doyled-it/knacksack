@@ -5,10 +5,13 @@ use std::{env, fs, io, path::Path};
 use crate::{
     ExitCode, Globals,
     agents::ScopeId,
-    lock::Lock,
+    checksum::Entry,
+    lock::{Lock, LockedPackage},
     manifest,
     output::diagnostic::Diagnostic,
+    resolve::lockgen::verified_path_entries,
     scope::{Scope, ScopeEnv, ScopeError, ScopePaths, paths_for},
+    store::Store,
 };
 
 pub(super) fn scope_id(globals: &Globals, paths: &ScopePaths) -> Result<ScopeId, Diagnostic> {
@@ -223,6 +226,16 @@ pub(super) fn lock_bytes(path: &Path) -> Result<Option<String>, Diagnostic> {
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(read_error(path, error)),
     }
+}
+
+pub(super) fn verified_package_entries(
+    store: Option<&Store>,
+    manifest_dir: &Path,
+    package: &LockedPackage,
+) -> Option<Vec<Entry>> {
+    store
+        .and_then(|store| store.verified_entries(&package.checksum).ok())
+        .or_else(|| verified_path_entries(manifest_dir, package))
 }
 
 pub(super) fn read_lock(path: &Path) -> Result<Option<Lock>, Diagnostic> {

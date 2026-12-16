@@ -31,6 +31,14 @@ impl Approval {
 
     pub(crate) fn excluded_by(&self, exclusion: &str) -> bool {
         match self.kind {
+            ApprovalKind::Hook if is_markdown_hook_id(&self.id) => {
+                // Loader-event exclusions do not mask Markdown frontmatter. A whole
+                // hooks-directory exclusion still removes Markdown inside that directory.
+                exclusion == "hooks"
+                    && hook_file(&self.id).is_some_and(|path| {
+                        knacksack_index::checksum::fold_package_path(path).starts_with("hooks/")
+                    })
+            }
             ApprovalKind::Hook => {
                 exclusion == "hooks"
                     || exclusion
@@ -61,6 +69,19 @@ impl Approval {
 
 pub(crate) fn hook_event(id: &str) -> Option<&str> {
     id.rsplit(':').nth(2)
+}
+
+/// Recognize a Markdown hook when only its lock ID is available.
+pub(crate) fn is_markdown_hook_id(id: &str) -> bool {
+    hook_file(id).is_some_and(|path| {
+        path.rsplit_once('.').is_some_and(|(_, ext)| {
+            ext.eq_ignore_ascii_case("md") || ext.eq_ignore_ascii_case("mdx")
+        })
+    })
+}
+
+fn hook_file(id: &str) -> Option<&str> {
+    id.rsplitn(4, ':').nth(3)
 }
 
 /// Read the powers declarations from the same tree listing as the executable parts.

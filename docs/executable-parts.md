@@ -6,7 +6,7 @@ Knacksack hashes each executable part using its own definition, extra loader
 fields, and the package's shared code. A definition edit affects that part.
 A shared code edit affects every part in the package.
 
-Before it installs a package, `ks` decides which of its files count as programs and asks you about them. This page is that rule. Read it to learn what triggers the [confirmation prompt](manage-packages.md#confirm-hooks-and-mcp-servers).
+Before it installs a package, `ks` decides which of its files count as programs and asks you about them. This page is that rule. Read it to learn what triggers the [confirmation prompt](manage-packages.md#confirm-executable-parts).
 
 See the [recorded approval prompts](https://github.com/doyled-it/knacksack/blob/main/docs/proof/powers.md) for examples of both edits.
 
@@ -188,7 +188,11 @@ noninteger numbers.
 ## Accepted gaps
 
 - Loader and link paths use NFC normalization and the store's Unicode simple case folding rule. Some filesystems equate characters that Unicode simple case folding leaves distinct.
-- Programs under `bin/` and scripts under `workflows/` can contribute shared code. They have no dedicated part IDs.
+- Programs under `bin/` and scripts matching `workflows/*.js` can contribute shared code. They have no dedicated part IDs.
+- Shell lines in skill and command Markdown bodies and `allowed-tools` frontmatter remain under the agent's tool permissions. They have no dedicated part IDs.
+
+The command settings `statusLine` and `subagentStatusLine` in the plugin's root
+`settings.json` have `setting` part IDs when they declare a command.
 - The named-file rule matches literal path and base-name substrings. File names formed at run time by a glob or concatenation can fall outside that check.
 - An array in a manifest's `hooks` or `mcpServers` field is a loader error.
 

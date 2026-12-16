@@ -4,13 +4,16 @@ use serde_json::{Value, json};
 
 use crate::{
     ExitCode, Globals,
-    lock::ApprovalKind,
-    output::{diagnostic::Diagnostic, powers::write_review, sanitize::text, theme::Theme},
+    agents::{Agent, PartId},
+    executable::{EntryFiles, ExecPart, PartSource, Runs, executable_parts, runs, runs_on_any},
+    lock::{Approval, ApprovalKind, LockedPackage, approval_manifest},
+    output::{diagnostic::Diagnostic, powers::write_review, sanitize::text, sync, theme::Theme},
     registry::{
         PackageFile, PackageKey, UNDECLARED_CONTENT_FLAG, YankKind, cooling_elapsed,
         undeclared_flag,
     },
     registry_client::{RegistryClient, Transport},
+    store::{Store, StoreEnv, cache_dir},
 };
 
 const SEARCH_LIMIT: usize = 20;
@@ -47,6 +50,13 @@ pub(super) fn run_search(globals: &Globals, query: &str) -> ExitCode {
 }
 
 pub(super) fn run_info(globals: &Globals, name: &str) -> ExitCode {
+    if !name.contains('/') {
+        match local_info(globals, name) {
+            Ok(Some(exit)) => return exit,
+            Ok(None) => {}
+            Err(error) => return super::report_sanitized(globals, &error),
+        }
+    }
     let result = RegistryClient::from_process().and_then(|client| info(&client, name));
     let packages = match result {
         Ok(packages) => packages,
@@ -76,6 +86,132 @@ pub(super) fn run_info(globals: &Globals, name: &str) -> ExitCode {
         }
     }
     ExitCode::Success
+}
+
+fn local_info(globals: &Globals, name: &str) -> Result<Option<ExitCode>, Diagnostic> {
+    let Some(paths) = super::scope::find_paths(globals, "info")? else {
+        return Ok(None);
+    };
+    let Some(lock) = super::scope::read_lock(&paths.lock)? else {
+        return Ok(None);
+    };
+    let Some(package) = lock.packages.iter().find(|package| package.name == name) else {
+        return Ok(None);
+    };
+    let store = cache_dir(&StoreEnv::from_process())
+        .and_then(Store::open)
+        .ok();
+    let manifest_dir = paths.manifest.parent().expect("scope has a parent");
+    let Some(entries) =
+        super::scope::verified_package_entries(store.as_ref(), manifest_dir, package)
+    else {
+        return Err(
+            Diagnostic::new("cannot read the locked package tree", ExitCode::Failure)
+                .cause(package.name.clone())
+                .help("run `ks sync` to make the locked package available"),
+        );
+    };
+    let executable = executable_parts(&entries, &EntryFiles::new(&entries)).map_err(|error| {
+        Diagnostic::new("cannot read executable parts", ExitCode::Failure).cause(error.to_string())
+    })?;
+    let manifest = approval_manifest(&entries).map_err(|error| {
+        Diagnostic::new("cannot read the package manifest", ExitCode::Failure).cause(error)
+    })?;
+    let parts: Vec<_> = executable
+        .parts
+        .iter()
+        .filter(|part| {
+            let id = PartId::from(*part);
+            !package
+                .without
+                .iter()
+                .any(|selector| id.excluded_by(selector))
+        })
+        .collect();
+    if globals.json {
+        let mut result = sync::package(package);
+        result["executables"] = json!(parts.iter().map(|part| {
+            let (approval, declaration) = Approval::for_part(part, &manifest);
+            let agents = part_agents(part.source);
+            json!({
+                "kind": approval.kind.as_str(), "id": approval.id, "digest": approval.digest,
+                "powers": runs_on_any(part.source).then_some(approval.powers),
+                "declared": declaration.map(crate::manifest::Powers::table), "path": part.definition_path,
+                "agents": agents.iter().map(|agent| agent.as_str()).collect::<Vec<_>>(),
+                "ignored_reason": ignored_reason(part, &agents),
+            })
+        }).collect::<Vec<_>>());
+        return Ok(Some(sync::data(globals, json!({"package": result}))));
+    }
+    let _ = write_local_info(
+        &mut io::stdout().lock(),
+        &Theme::for_stdout(globals),
+        package,
+        &parts,
+        &manifest,
+        globals.verbose > 0,
+    );
+    Ok(Some(ExitCode::Success))
+}
+
+fn part_agents(source: PartSource) -> Vec<Agent> {
+    [Agent::Claude, Agent::Codex]
+        .into_iter()
+        .filter(|&agent| runs(agent, source) == Runs::Yes)
+        .collect()
+}
+
+fn ignored_reason(part: &ExecPart, agents: &[Agent]) -> Option<&'static str> {
+    match (agents, runs(Agent::Claude, part.source)) {
+        ([], Runs::No(reason)) => Some(reason),
+        _ => None,
+    }
+}
+
+fn write_local_info(
+    out: &mut impl Write,
+    theme: &Theme,
+    package: &LockedPackage,
+    parts: &[&ExecPart],
+    manifest: &crate::manifest::Manifest,
+    verbose: bool,
+) -> io::Result<()> {
+    writeln!(
+        out,
+        "{} {}",
+        text(&package.name),
+        crate::sync::diff::revision(package)
+    )?;
+    writeln!(out, "  Source: {}", text(package.source.as_str()))?;
+    for part in parts {
+        let (approval, declaration) = Approval::for_part(part, manifest);
+        let label = sync::part_label(
+            approval.kind,
+            &part.id,
+            Some((part.source, &part.definition_path)),
+            verbose,
+        );
+        let agents = part_agents(part.source);
+        write!(out, "  {}", text(&label))?;
+        if let Some(reason) = ignored_reason(part, &agents) {
+            writeln!(out, ": not asked about; {reason}")?;
+            continue;
+        }
+        if let [agent] = agents.as_slice() {
+            write!(out, " ({})", agent.display_name())?;
+        }
+        writeln!(out)?;
+        if verbose {
+            writeln!(
+                out,
+                "    Digest: {}\n    Powers digest: {}",
+                approval.digest, approval.powers
+            )?;
+        }
+        let table = declaration.map(crate::manifest::Powers::table);
+        write_review(out, theme, "    ", table.as_ref(), verbose)?;
+    }
+    Ok(())
 }
 
 struct Matches {
@@ -281,7 +417,12 @@ impl PackageView {
                     )?;
                     write_review(out, theme, "      ", Some(&part.declared), true)?;
                 } else {
-                    writeln!(out, "    {}", text(&executable_line(part.kind, &part.id)))?;
+                    let agents = part_agents(record_source(part.kind, &part.id));
+                    write!(out, "    {}", text(&executable_line(part.kind, &part.id)))?;
+                    if let [agent] = agents.as_slice() {
+                        write!(out, " ({})", agent.display_name())?;
+                    }
+                    writeln!(out)?;
                     if newest_resolvable == Some(version) {
                         write_review(out, theme, "      ", Some(&part.declared), false)?;
                     }
@@ -326,6 +467,28 @@ impl PackageView {
     }
 }
 
+pub(super) fn record_source(kind: ApprovalKind, id: &str) -> PartSource {
+    match kind {
+        ApprovalKind::Hook if crate::lock::is_markdown_hook_id(id) => {
+            match id
+                .split_once('/')
+                .map(|(root, _)| knacksack_index::checksum::fold_package_path(root))
+                .as_deref()
+            {
+                Some("commands") => PartSource::CommandFrontmatterHook,
+                Some("agents") => PartSource::AgentFrontmatterHook,
+                _ => PartSource::SkillFrontmatterHook,
+            }
+        }
+        ApprovalKind::Hook => PartSource::PluginHook,
+        ApprovalKind::Mcp => PartSource::Mcp,
+        ApprovalKind::Lsp => PartSource::Lsp,
+        ApprovalKind::Monitor => PartSource::Monitor,
+        ApprovalKind::Module => PartSource::Module,
+        ApprovalKind::Setting => PartSource::Setting,
+    }
+}
+
 /// Read an executable ID as a person would. A hook ID is
 /// `<hooks file>:<event>:<group>:<hook>` and an MCP ID is the server name. An ID that
 /// does not fit falls back to the raw text.
@@ -333,7 +496,7 @@ fn executable_line(kind: ApprovalKind, id: &str) -> String {
     crate::output::sync::executable_label(kind, id)
 }
 
-fn undeclared_flag_label(flag: &str) -> Option<&'static str> {
+pub(super) fn undeclared_flag_label(flag: &str) -> Option<&'static str> {
     let kind = ApprovalKind::ALL
         .into_iter()
         .find(|&kind| flag.starts_with(undeclared_flag(kind)))?;

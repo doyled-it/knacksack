@@ -137,7 +137,7 @@ pub(super) fn run_operation(
                 output::sync::lines(lines);
             }
             if !report.needed.is_empty() {
-                output::sync::lines(["Hooks and MCP servers that need your confirmation"]);
+                output::sync::lines(["Executable parts that need your confirmation"]);
                 output::sync::review(globals, &report.needed);
             }
         }

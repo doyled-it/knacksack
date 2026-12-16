@@ -45,7 +45,7 @@ Each `<spec>` is a package name, or `name@<requirement>` with a [SemVer](https:/
 | `--rev <commit>`, `--branch <branch>`, `--tag <tag>` | Pin a Git source. |
 | `--without <part>` | Leave out part of a package. Repeat the option to exclude several parts. |
 | `--agent <agent>[,<agent>]` | Install for these agents only: `claude`, `codex`. |
-| `--trust` | Accept the hooks and MCP servers listed for confirmation, without a prompt. |
+| `--trust` | Accept the executable parts listed for confirmation, without a prompt. |
 | `--skip-registry-check` | Skip the online registry check and print one warning naming the unchecked packages. |
 
 Source and pin options need exactly one spec. Adding a name that is already in the manifest updates its entry and keeps the options you leave out. Repeated `--without` and `--agent` options add to the existing lists.
@@ -72,7 +72,7 @@ ks remove <package>... [options]
 | Option | Effect |
 | --- | --- |
 | `--agent <agent>[,<agent>]` | Limit this run to these agents. |
-| `--trust` | Accept the listed hooks and MCP servers of the packages that remain, without a prompt. |
+| `--trust` | Accept the listed executable parts of the packages that remain, without a prompt. |
 | `--skip-registry-check` | Skip the online registry check. |
 
 A name that is not a direct dependency is reported together with the packages that need it. A package that another dependency still needs stays installed. Removing the last dependency writes an empty lock and removes the installations knacksack made in that scope.
@@ -91,14 +91,14 @@ ks sync [options]
 | --- | --- |
 | `--agent <agent>[,<agent>]` | Limit this run to these agents. The lock keeps each package's requested targets. |
 | `--dry-run` | Resolve in memory and show the planned steps by agent and scope. It may use the network and changes nothing. |
-| `--trust` | Accept the listed hooks and MCP servers without a prompt. |
+| `--trust` | Accept the listed executable parts without a prompt. |
 | `--skip-registry-check` | Skip the online registry check and print one warning naming the unchecked packages. |
 
 `ks sync` resolves the manifest first if the lock is missing or out of date. With `--locked` it fails with exit code 4 instead of writing the lock, so it is the command to run in CI. When nothing has changed it prints `Audited <n> packages` and neither starts an agent nor opens a network connection.
 
 An agent counts as present when its program is on `PATH`, its config folder exists, or knacksack already installed something for it in this scope. Naming an agent that is not present with `--agent` is an error.
 
-Before installing hooks or MCP servers, `ks sync` asks once. See [add, update and remove packages](manage-packages.md#confirm-hooks-and-mcp-servers) for what the prompt shows.
+Before installing executable parts that need confirmation, `ks sync` asks once. See [add, update and remove packages](manage-packages.md#confirm-executable-parts) for what the prompt shows.
 
 ## ks lock
 
@@ -125,11 +125,11 @@ ks update [<package>] [options]
 | Option | Effect |
 | --- | --- |
 | `--dry-run` | Show the changes and the confirmations they need, without writing files or starting agents. |
-| `--trust` | Accept the listed hooks and MCP servers without a prompt. |
+| `--trust` | Accept the listed executable parts without a prompt. |
 | `--agent <agent>[,<agent>]` | Limit this run to these agents. |
 | `--skip-registry-check` | Skip the online registry check. |
 
-With no name, every package that can move does. With a name, only that package's version changes. The command prints what changed: versions or short commits, packages added or removed, marketplace changes and changes to hooks or MCP servers. A hook or MCP server whose files changed needs a new confirmation even if its command did not.
+With no name, every package that can move does. With a name, only that package's version changes. The command prints what changed: versions or short commits, packages added or removed, marketplace changes and executable part changes. A part whose definition or shared code changed needs a new confirmation.
 
 If resolution or a fetch fails, the existing lock stays in place.
 
@@ -141,7 +141,7 @@ Show newer versions of your direct dependencies.
 ks outdated
 ```
 
-For each direct dependency the table shows the locked version, the newest version your requirement allows, the latest version, and the registry status. A package held back by another package shows `held by <package>`. A source that cannot be reached is reported on its row, the other rows are still checked and the command exits 0. `--json` returns the same rows. The command changes nothing.
+For each direct dependency the table shows the locked version, the newest version your requirement allows, the latest version, and the registry status. A package held back by another package shows `held by <package>`. A source that cannot be reached is reported on its row, the other rows are still checked and the command exits 0. For a newer compatible registry release, notes name added or changed executable records and flag kinds with undeclared parts. `--json` returns the rows and notes. The command changes nothing.
 
 ## ks tree
 
@@ -195,7 +195,7 @@ ks adopt [options] [<plugin>...]
 | --- | --- |
 | `--dry-run` | Preview candidates, manifest entries, and blockers. |
 | `--yes` | Confirm adoption and the displayed version changes. |
-| `--trust` | Confirm hooks and MCP servers that need approval. |
+| `--trust` | Confirm executable parts that need approval. |
 | `--agent claude\|codex` | Select one agent. |
 | `--remove-project-scope` | Allow removal from shared Claude Code project settings. |
 
@@ -215,13 +215,16 @@ With `--json`, each result has the boolean keys `hooks`, `mcp`, `lsp`, `monitor`
 
 ## ks info
 
-Show verified details for a registry package.
+Show executable parts for a locked package or verified details for a registry package.
 
 ```sh
 ks info <package>
 ```
 
-Give a short name or the full `owner/name`. The output shows the commit as seven characters and describes registered executable parts in plain words, with the powers their publisher declared. Labels include `language server`, `monitor`, `module` and `status line` alongside `hook` and `MCP server`. By default, flags for undeclared powers name the kind of part. `-v` and `--json` add the full commit, numeric IDs, raw executable IDs and digests, including the IDs in undeclared flags. It needs a configured registry, like `ks search`.
+Give a locked package name to see its parts from a verified local tree.
+A part that only one supported agent runs names that agent. An ignored hook
+reports why it needs no confirmation. Use the full `owner/name` for a registry
+lookup, or give a short name that is absent from the lock. Registry output shows the commit as seven characters and describes registered executable parts in plain words, with the powers their publisher declared. Labels include `language server`, `monitor`, `module` and `status line` alongside `hook` and `MCP server`. By default, flags for undeclared powers name the kind of part. `-v` and `--json` add the full commit, numeric IDs, raw executable IDs and digests, including the IDs in undeclared flags. Registry lookups need a configured registry, like `ks search`.
 
 ## ks new
 

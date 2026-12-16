@@ -16,11 +16,12 @@ use crate::{
         build, codex::supports_hook_command, local_trust::LocalTrust, state::atomic_write,
     },
     checksum::Checksum,
+    executable::PartSource,
     lock::{Approval, ApprovalKind, Lock},
     output::{
         diagnostic::Diagnostic,
         powers::{POWERS_CHANGED, write_review},
-        sync::{executable_label, review_field},
+        sync::{part_label, review_field},
         theme::Theme,
     },
 };
@@ -128,6 +129,8 @@ pub struct Needed {
     #[serde(skip)]
     part_kind: ApprovalKind,
     #[serde(skip)]
+    definition: Option<(PartSource, String)>,
+    #[serde(skip)]
     selector: Option<String>,
     #[serde(skip)]
     powers: PowerTable,
@@ -192,6 +195,7 @@ impl Needed {
             earlier_checksum_confirmed: false,
             history: History::New,
             part_kind: kind,
+            definition: None,
             selector: if kind == ApprovalKind::Hook {
                 crate::lock::hook_event(id).map(|event| format!("hook:{event}"))
             } else {
@@ -218,20 +222,26 @@ impl Needed {
 
 impl Needed {
     fn label(&self, verbose: bool) -> String {
-        match (verbose, self.part_kind) {
-            (true, ApprovalKind::Hook) => format!("hook: {}", review_field(&self.id)),
-            (true, ApprovalKind::Mcp) => format!("MCP server: {}", review_field(&self.id)),
-            (_, kind) => review_field(&executable_label(kind, &self.id)),
-        }
+        review_field(&part_label(
+            self.part_kind,
+            &self.id,
+            self.definition
+                .as_ref()
+                .map(|(source, path)| (*source, path.as_str())),
+            verbose,
+        ))
     }
 
-    /// What the part does, in words: `runs `cmd``, `connects to `url``.
+    /// What the part does, in words: runs a command, connects to a URL or loads code.
     fn action(&self) -> String {
+        if self.part_kind == ApprovalKind::Module {
+            return review_field(&self.command);
+        }
         if let Some(handler) = self.command.strip_prefix("hook type not a command: ") {
             return format!("is a `{}` hook that ks cannot show", review_field(handler));
         }
         let command = review_field(&self.command);
-        if self.command == "command or URL not declared" {
+        if self.command.is_empty() || self.command == "command or URL not declared" {
             "does not declare its command".into()
         } else if self.part_kind == ApprovalKind::Mcp
             && (self.command.starts_with("https://") || self.command.starts_with("http://"))
@@ -240,6 +250,10 @@ impl Needed {
         } else {
             format!("runs `{command}`")
         }
+    }
+
+    fn cannot_skip(&self) -> bool {
+        self.part_kind == ApprovalKind::Hook && self.selector.is_none()
     }
 
     /// Why the part asks, in words.
@@ -292,7 +306,7 @@ pub(crate) fn write_review_lines(
             .iter()
             .filter(|other| (other.package.as_str(), other.agents.as_slice()) == header)
         {
-            write_part(out, theme, part, verbose, "  ", "")?;
+            write_part(out, theme, part, verbose, "  ", "", 0)?;
         }
     }
     Ok(())
@@ -331,12 +345,30 @@ fn write_part(
     verbose: bool,
     indent: &str,
     number: &str,
+    header_agent_count: usize,
 ) -> io::Result<()> {
+    let agent = if part.agents.len() < header_agent_count {
+        format!(
+            " (for {})",
+            part.agents
+                .iter()
+                .map(|name| agent_label(name))
+                .collect::<Vec<_>>()
+                .join(" and ")
+        )
+    } else {
+        String::new()
+    };
     writeln!(
         out,
-        "{indent}{number}{} {}",
+        "{indent}{number}{} {}{agent}{}",
         part.label(verbose),
-        part.action()
+        part.action(),
+        if part.cannot_skip() {
+            " (cannot be skipped on its own)"
+        } else {
+            ""
+        }
     )?;
     let details = format!("{indent}  ");
     writeln!(out, "{details}{}", part.reason())?;
@@ -364,11 +396,11 @@ pub(crate) fn write_prompt_lines(
         packages.entry(&part.package).or_default().push(part);
     }
     for (package, parts) in packages {
-        write_header(
-            out,
-            parts[0],
-            parts.iter().flat_map(|part| part.agents.iter().copied()),
-        )?;
+        let agents: BTreeSet<_> = parts
+            .iter()
+            .flat_map(|part| part.agents.iter().copied())
+            .collect();
+        write_header(out, parts[0], agents.iter().copied())?;
         for (index, key) in skippable
             .iter()
             .enumerate()
@@ -380,11 +412,36 @@ pub(crate) fn write_prompt_lines(
                 .filter(|part| part.key() == *key)
                 .collect();
             let scope = members[0].skip_scope;
+            let container = key.selector.split_once('/').and_then(|(folder, name)| {
+                let kind = match folder {
+                    "skills" => "skill",
+                    "commands" => "command",
+                    "agents" => "agent",
+                    _ => return None,
+                };
+                Some(format!("{kind} {}", review_field(name)))
+            });
             if let [part] = members.as_slice()
                 && scope.hooks <= members.len()
             {
                 let number = format!("{}. ", index + 1);
-                write_part(out, theme, part, verbose, "  ", &number)?;
+                write_part(out, theme, part, verbose, "  ", &number, agents.len())?;
+                if let Some(container) = &container {
+                    writeln!(out, "    skipping this hook leaves out {container}")?;
+                }
+            } else if let Some(container) = &container {
+                writeln!(out, "  {}. {container} ({} hooks)", index + 1, scope.hooks)?;
+                writeln!(out, "    skipping a hook here leaves out {container}")?;
+                if scope.already_approved > 0 {
+                    writeln!(
+                        out,
+                        "    also removes {} previously approved hooks",
+                        scope.already_approved
+                    )?;
+                }
+                for part in members {
+                    write_part(out, theme, part, verbose, "    ", "", agents.len())?;
+                }
             } else {
                 let event =
                     review_field(key.selector.strip_prefix("hook:").unwrap_or(&key.selector));
@@ -411,7 +468,7 @@ pub(crate) fn write_prompt_lines(
                     )?;
                 }
                 for part in members {
-                    write_part(out, theme, part, verbose, "    ", "")?;
+                    write_part(out, theme, part, verbose, "    ", "", agents.len())?;
                 }
             }
         }
@@ -419,7 +476,7 @@ pub(crate) fn write_prompt_lines(
             .into_iter()
             .filter(|part| !skippable.contains(&part.key()))
         {
-            write_part(out, theme, part, verbose, "  ", "")?;
+            write_part(out, theme, part, verbose, "  ", "", agents.len())?;
         }
     }
     Ok(())
@@ -462,7 +519,7 @@ fn blocked_headline(needed: &[Needed]) -> String {
         })
         .collect();
     let subject = match phrases.as_slice() {
-        [] => "hooks and MCP servers".to_owned(),
+        [] => "executable parts".to_owned(),
         [only] => only.clone(),
         [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
     };
@@ -603,6 +660,7 @@ pub(super) fn prepare(
                     earlier_checksum_confirmed,
                     history: History::New,
                     part_kind: approval.kind,
+                    definition: source.map(|command| (part.source, command.path.clone())),
                     selector: part.selector(),
                     powers: declaration.map_or_else(PowerTable::default, |powers| powers.table()),
                     approval: approval.clone(),
@@ -634,7 +692,10 @@ pub(super) fn describe_skip_scope(
     lock: &Lock,
 ) {
     for key in skippable {
-        if !key.selector.starts_with("hook:") {
+        if !needed
+            .iter()
+            .any(|part| part.part_kind == ApprovalKind::Hook && part.key() == *key)
+        {
             continue;
         }
         let package = packages
@@ -648,7 +709,7 @@ pub(super) fn describe_skip_scope(
             .expect("the reviewed package is in the lock");
         let mut scope = SkipScope::default();
         for part in &package.parts.hooks {
-            if part.selector().as_deref() != Some(key.selector.as_str()) {
+            if !part.excluded_by(&key.selector) {
                 continue;
             }
             scope.hooks += 1;
@@ -1003,10 +1064,9 @@ pub(super) fn blocked(
     match case {
         Answer::Declined => {
             let mut diagnostic = Diagnostic::new("installation declined", ExitCode::Failure);
-            if needed
-                .iter()
-                .any(|part| direct.dependencies.contains_key(&part.package))
-            {
+            if needed.iter().any(|part| {
+                part.selector.is_some() && direct.dependencies.contains_key(&part.package)
+            }) {
                 let help = if matches!(operation, Operation::Add(_)) {
                     "answer s at the prompt to skip a part, or pass `--without <part>`"
                 } else {
@@ -1015,7 +1075,9 @@ pub(super) fn blocked(
                 diagnostic = diagnostic.help(help);
             }
             for key in needed.iter().map(Needed::key).collect::<BTreeSet<_>>() {
-                if !direct.dependencies.contains_key(&key.package) {
+                if crate::manifest::valid_without(&key.selector)
+                    && !direct.dependencies.contains_key(&key.package)
+                {
                     let scope = if global { " -g" } else { "" };
                     diagnostic = diagnostic.help(format!(
                         "run `ks add {} --without {}{scope}` to exclude this part",
@@ -1300,6 +1362,42 @@ mod tests {
             "hooky's 2 hooks and other's hook need confirmation on this machine"
         );
     }
+
+    macro_rules! blocked_kind {
+        ($test:ident, $kind:ident, $id:literal, $noun:literal) => {
+            #[test]
+            fn $test() {
+                let part = Needed::fixture(
+                    "demo",
+                    None,
+                    &["claude"],
+                    ApprovalKind::$kind,
+                    $id,
+                    "fixture",
+                    Case::New,
+                );
+                assert_eq!(
+                    blocked_headline(&[part]),
+                    concat!("demo's ", $noun, " needs confirmation on this machine"),
+                );
+            }
+        };
+    }
+
+    blocked_kind!(lsp_only_blocked_headline, Lsp, "pyright", "language server");
+    blocked_kind!(monitor_only_blocked_headline, Monitor, "watch", "monitor");
+    blocked_kind!(
+        module_only_blocked_headline,
+        Module,
+        "code/mod.js",
+        "module"
+    );
+    blocked_kind!(
+        setting_only_blocked_headline,
+        Setting,
+        "statusLine",
+        "status line"
+    );
 
     #[test]
     fn a_copied_grant_file_never_authorizes_the_same_package_in_another_project() {

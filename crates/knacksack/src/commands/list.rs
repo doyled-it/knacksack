@@ -6,9 +6,11 @@ use serde_json::{Map, Value, json};
 
 use crate::{
     ExitCode, Globals,
-    agents::AgentEnv,
+    agents::{AgentEnv, PartId},
+    executable::{EntryFiles, executable_parts, runs_on_any},
     lock::Lock,
     output::{diagnostic::Diagnostic, sync},
+    store::{Store, StoreEnv, cache_dir},
     sync::{
         desired, engine,
         session::{Session, Stamp},
@@ -24,7 +26,17 @@ pub(super) fn run(globals: &Globals) -> ExitCode {
                 if rows.is_empty() {
                     sync::lines(["No packages"]);
                 } else {
-                    sync::lines(table(&rows));
+                    let lines = table(&rows);
+                    sync::lines(lines.into_iter().zip(&rows).flat_map(|(line, row)| {
+                        std::iter::once(line).chain(
+                            row["executable_labels"]
+                                .as_array()
+                                .into_iter()
+                                .flatten()
+                                .filter_map(Value::as_str)
+                                .map(|label| format!("  {label}")),
+                        )
+                    }));
                 }
             }
             sync::data(globals, json!({"packages": rows}))
@@ -104,12 +116,59 @@ fn rows(globals: &Globals) -> Result<Vec<Value>, Diagnostic> {
             agents.push((agent, adapter.owned(&env, &session.scope)?));
         }
     }
+    let store = (globals.verbose > 0 && !globals.json)
+        .then(|| {
+            cache_dir(&StoreEnv::from_process())
+                .and_then(Store::open)
+                .ok()
+        })
+        .flatten();
     let mut packages = lock.packages;
     packages.sort_by(|a, b| (&a.name, &a.source).cmp(&(&b.name, &b.source)));
     Ok(packages
         .iter()
         .map(|package| {
             let mut row = sync::package(package);
+            if globals.verbose > 0 && !globals.json {
+                let manifest_dir = session.paths.manifest.parent().expect("scope has a parent");
+                let labels = scope::verified_package_entries(store.as_ref(), manifest_dir, package)
+                    .and_then(|entries| executable_parts(&entries, &EntryFiles::new(&entries)).ok())
+                    .map_or_else(
+                        || {
+                            package
+                                .approvals
+                                .iter()
+                                .map(|part| sync::part_label(part.kind, &part.id, None, true))
+                                .collect::<Vec<_>>()
+                        },
+                        |parts| {
+                            parts
+                                .parts
+                                .iter()
+                                .filter_map(|part| {
+                                    let id = PartId::from(part);
+                                    ((if package.agents.is_empty() {
+                                        runs_on_any(part.source)
+                                    } else {
+                                        package.agents.iter().any(|&agent| id.runs_on(agent))
+                                    }) && !package
+                                        .without
+                                        .iter()
+                                        .any(|selector| id.excluded_by(selector)))
+                                    .then(|| {
+                                        sync::part_label(
+                                            id.kind,
+                                            &id.id,
+                                            Some((part.source, &part.definition_path)),
+                                            true,
+                                        )
+                                    })
+                                })
+                                .collect()
+                        },
+                    );
+                row["executable_labels"] = json!(labels);
+            }
             let mut outcomes = Map::new();
             for (agent, owned) in &agents {
                 let matches = |p: &crate::agents::marker::OwnedPackage| {

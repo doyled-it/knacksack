@@ -104,7 +104,7 @@ Outdated checks direct dependency sources online. The result shows the
 locked version, the newest version compatible with the manifest requirement,
 and the latest available version. For untagged Git packages it shows the
 short locked commit and the current tip when the tracked ref changed.
-Transitive packages show `held by <parent>`.
+Transitive packages show `held by <parent>`. For a newer compatible registry release, notes name added or changed executable records and any kinds with undeclared parts.
 
 An unreachable source is reported on its package row. Other packages are
 still checked and the command exits 0. Outdated leaves the lock and agent
@@ -205,14 +205,15 @@ up and `unreachable` when the registry cannot be read. An unreachable
 source is reported on its package row. `ks list` aligns its columns across
 all rows.
 
-## Hook and MCP approvals
+## Executable part approvals
 
-Sync asks once before installing hooks or MCP servers that need confirmation.
-The prompt groups parts by package and shows what each part runs, what its
+Sync asks once before installing executable parts that need confirmation.
+The prompt groups parts by package and agent and shows what each part runs or loads, what its
 publisher says it needs, and why it needs confirmation. The statement starts with
 `The publisher says` and ends with `Nothing enforces this yet.` The entries
-themselves come with `-v`. Each selectable number covers one hook
-event or one MCP server. A part with no powers table says `does not say what it
+themselves come with `-v`. Each selectable number covers a loader hook event, a
+skill or command containing a frontmatter hook, or one MCP server, language
+server, monitor, module or command setting. A part with no powers table says `does not say what it
 may do` and tells you to assume unrestricted reads, writes and network access.
 
 | Situation | Example reason |
@@ -236,8 +237,9 @@ attempts. A valid list accepts the remaining parts in the same review.
 
 Only direct dependencies in the root `ks.toml` can be skipped at the prompt.
 To exclude part of a transitive dependency, add it directly with
-`ks add <pkg> --without <entry>`. A skipped hook is excluded for Claude Code
-and Codex alike, even if you already approved it for one agent.
+`ks add <pkg> --without <entry>`. A skip applies to every agent, even if you already approved the part for one agent.
+Skipping a frontmatter hook leaves out its container. The prompt identifies a
+frontmatter hook that cannot be skipped on its own.
 Sync records skips as `without` entries in the manifest, writes the lock, then
 applies the installation. Declining leaves the manifest, lock, approval records,
 and agent settings unchanged.
@@ -307,10 +309,7 @@ a malformed hook loader stops sync even when `without` contains `hooks`.
 ## Warnings after a change
 
 Sync prints one `restart <agent> to load the changes` warning for each agent
-it changed, naming Claude Code or Codex. The `previous version of a hook or
-MCP server may run once more` cause appears only when the definition or code
-of an installed hook or MCP server changed, or the part was removed, for that
-agent. The part digests in the two locks decide, so an update that changes only
+it changed, naming Claude Code or Codex. The `previous version of an executable part may run once more` cause appears only when the definition or code of an installed executable part changed or the part was removed for that agent. The part digests in the two locks decide, so an update that changes only
 skills or text, or only a powers declaration, gives no cause.
 
 Codex starts MCP servers only from plugins enabled in the user config, and a

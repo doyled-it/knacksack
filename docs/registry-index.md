@@ -76,6 +76,10 @@ A `transfer` line replaces the recorded `owner_id` or `repo_id`, and it is the o
 | `publisher` | String | How the caller proved control: `oidc` or `device`. |
 | `published_at` | Timestamp | Set by the service. |
 
+Skill and command frontmatter hooks use the Markdown file path in a `hook` ID.
+Agent frontmatter hooks ignored by all supported agents are absent from
+`executables`.
+
 #### Declared powers
 
 `declared` is required. It has exactly the keys `fs` (an object with `read` and `write`), `net`, `env` and `exec`, and every list is present, even when empty. A missing or extra key makes the file invalid. It holds the powers the package's `ks.toml` declares for the executable part.

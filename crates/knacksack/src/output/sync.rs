@@ -11,6 +11,7 @@ use serde_json::{Map, Value, json};
 use super::{diagnostic::Diagnostic, powers::DECLARATION_REMOVED, sanitize, theme::Theme};
 use crate::{
     ExitCode, Globals,
+    executable::PartSource,
     lock::{ApprovalKind, Lock, LockedPackage},
     sync::trust::{Answer, Needed, PartKey, Prompter, write_prompt_lines, write_review_lines},
 };
@@ -58,7 +59,7 @@ fn confirm_from(
     let question = if skippable.is_empty() {
         "Install these? [y/N] "
     } else {
-        "Enter s to skip selected hooks or MCP servers.\nInstall these? [y/N/s] "
+        "Enter s to skip selected parts.\nInstall these? [y/N/s] "
     };
     if write!(output, "{question}")
         .and_then(|()| output.flush())
@@ -136,27 +137,92 @@ pub(crate) fn review(globals: &Globals, needed: &[Needed]) {
     );
 }
 
-/// Name an executable part the way `ks info` does.
+/// Name a part from its lock or index record, which does not carry loader paths.
 pub(crate) fn executable_label(kind: ApprovalKind, id: &str) -> String {
-    match kind {
-        ApprovalKind::Mcp => format!("MCP server: {id}"),
-        ApprovalKind::Lsp => format!("language server: {id}"),
-        ApprovalKind::Monitor => format!("monitor: {id}"),
-        ApprovalKind::Module => format!("module: {id}"),
-        ApprovalKind::Setting => format!("status line: {id}"),
+    part_label(kind, id, None, false)
+}
+
+/// Name a part with its discovered loader when available.
+pub(crate) fn part_label(
+    kind: ApprovalKind,
+    id: &str,
+    definition: Option<(PartSource, &str)>,
+    verbose: bool,
+) -> String {
+    let (name, path) = match kind {
         ApprovalKind::Hook => {
-            let parsed = id
-                .rsplitn(3, ':')
-                .nth(2)
-                .and_then(|rest| rest.rsplit_once(':'));
-            match parsed {
-                Some((file, event)) if !file.is_empty() && !event.is_empty() => {
-                    format!("hook: {event} ({file})")
+            let label = || {
+                let (file, event) = id.rsplitn(3, ':').nth(2)?.rsplit_once(':')?;
+                if file.is_empty() || event.is_empty() {
+                    return None;
                 }
-                _ => format!("hook: {id}"),
-            }
+                let container = match definition {
+                    Some((source, _)) => frontmatter_container(source, file),
+                    None => lock_frontmatter_container(file),
+                };
+                Some(match container {
+                    Some(container) => format!("hook: {event} in {container} ({file})"),
+                    None => format!("hook: {event} ({file})"),
+                })
+            };
+            return if verbose {
+                format!("hook: {id}")
+            } else {
+                label().unwrap_or_else(|| format!("hook: {id}"))
+            };
         }
+        ApprovalKind::Mcp => ("MCP server", None),
+        ApprovalKind::Lsp => ("language server", definition),
+        ApprovalKind::Monitor => ("monitor", definition),
+        ApprovalKind::Module => ("module", None),
+        ApprovalKind::Setting => ("status line", definition),
+    };
+    match path {
+        Some((_, path)) => format!("{name}: {id} ({path})"),
+        None => format!("{name}: {id}"),
     }
+}
+
+/// The container label for a frontmatter hook, based on its package path.
+fn frontmatter_container(source: PartSource, path: &str) -> Option<String> {
+    let root = path.split_once('/').map(|(root, _)| root);
+    let (_, filename) = path.rsplit_once('/').unwrap_or(("", path));
+    let stem = filename.rsplit_once('.').map_or(filename, |(stem, _)| stem);
+    match source {
+        PartSource::SkillFrontmatterHook => {
+            let name = root
+                .filter(|root| root.eq_ignore_ascii_case("skills"))
+                .and_then(|_| path.split('/').nth(1))
+                .filter(|name| *name != filename);
+            Some(name.map_or_else(
+                || "skill frontmatter".into(),
+                |name| format!("skill {name}"),
+            ))
+        }
+        PartSource::CommandFrontmatterHook => Some(format!("command {stem}")),
+        PartSource::AgentFrontmatterHook => Some(format!("agent {stem}")),
+        _ => None,
+    }
+}
+
+/// Lock records identify conventional frontmatter containers by their file path.
+fn lock_frontmatter_container(path: &str) -> Option<String> {
+    let (root, rest) = path.split_once('/')?;
+    let source = match root.to_ascii_lowercase().as_str() {
+        "skills"
+            if rest
+                .rsplit_once('/')
+                .is_some_and(|(_, name)| name.eq_ignore_ascii_case("SKILL.md")) =>
+        {
+            PartSource::SkillFrontmatterHook
+        }
+        "commands" if rest.to_ascii_lowercase().ends_with(".md") => {
+            PartSource::CommandFrontmatterHook
+        }
+        "agents" if rest.to_ascii_lowercase().ends_with(".md") => PartSource::AgentFrontmatterHook,
+        _ => return None,
+    };
+    frontmatter_container(source, path)
 }
 
 pub(crate) fn review_field(raw: &str) -> String {
@@ -258,6 +324,9 @@ pub fn package(package: &LockedPackage) -> Value {
         "name": package.name, "version": package.version.as_ref().map(ToString::to_string),
         "source": package.source.as_str(), "commit": package.commit,
         "checksum": package.checksum.to_string(),
+        "approvals": package.approvals.iter().map(|part| json!({
+            "kind": part.kind.as_str(), "id": part.id, "digest": part.digest, "powers": part.powers,
+        })).collect::<Vec<_>>(),
     })
 }
 
@@ -338,7 +407,7 @@ mod prompt_tests {
         );
         let output = String::from_utf8(out).unwrap();
         assert!(output.ends_with(
-            "Enter s to skip selected hooks or MCP servers.\nInstall these? [y/N/s] \nSkipping removes a part for every agent.\nSkip which? (numbers, for example 1,3) \nSkip which? (numbers, for example 1,3) "
+            "Enter s to skip selected parts.\nInstall these? [y/N/s] \nSkipping removes a part for every agent.\nSkip which? (numbers, for example 1,3) \nSkip which? (numbers, for example 1,3) "
         ));
         assert_eq!(output.matches("1. hook: session_start").count(), 1);
         let attempt = |raw: &[u8], options: &[PartKey]| {

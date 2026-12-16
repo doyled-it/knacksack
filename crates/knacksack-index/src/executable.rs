@@ -137,6 +137,8 @@ pub struct ExecPart {
     pub definition_path: String,
     /// Every loader that defines the part, in path order.
     pub definition_paths: Vec<String>,
+    /// Parsed source definitions in the same order as the digest input.
+    pub definitions: Vec<(String, Value)>,
 }
 
 #[derive(Debug)]
@@ -510,7 +512,7 @@ pub fn executable_parts(
             candidates.iter().map(|(path, _)| path.clone()).collect();
         definition_paths.dedup();
         let definition_path = definition_paths[0].clone();
-        let definition = serde_json::to_value(candidates).expect("JSON definitions serialize");
+        let definition = serde_json::to_value(&candidates).expect("JSON definitions serialize");
         let mut hasher = Sha256::new_with_prefix(b"knacksack-part-v1\0");
         let definition = canonical_json(&definition)?;
         for field in [
@@ -531,6 +533,7 @@ pub fn executable_parts(
             definition_digest,
             definition_path,
             definition_paths,
+            definitions: candidates,
         });
     }
     Ok(ExecutableParts {

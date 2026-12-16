@@ -71,7 +71,7 @@ A package can contain `[[package.approval]]` entries after its fields. An approv
 Approval lookup requires the package name, source, kind, ID, and both digests
 to match. The writer sorts approval entries by `(kind, id)` and writes their fields
 in the order shown above. The reader rejects duplicate `(kind, id)` pairs within
-a package, even when their digests differ. When resolving a package from the
+a package, even when their digests differ. Frontmatter hooks use the Markdown file in their hook ID. The lock records approvals only for parts that a targeted agent runs and excludes parts left out by `without`. When resolving a package from the
 same source, the lock keeps approvals only for parts whose kind, ID, part digest,
 and powers digest all match the new tree. Existing version 1 locks remain
 readable. A recorded package-wide digest requires fresh approval the next time

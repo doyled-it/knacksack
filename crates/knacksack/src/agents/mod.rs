@@ -534,7 +534,7 @@ impl AdapterWarning {
             Self::NeedsRestart => Diagnostic::warning("restart the agent to load the changes"),
             Self::NeedsRestartAfterExecutableChange => {
                 Diagnostic::warning("restart the agent to load the changes")
-                    .cause("the previous version of a hook or MCP server may run once more")
+                    .cause("the previous version of an executable part may run once more")
                     .help("two restarts may be needed to load the new version")
             }
             Self::PluginEnablementChanged { file, plugin } => Diagnostic::warning(format!(

@@ -4,12 +4,12 @@ use std::collections::BTreeSet;
 
 use crate::{
     agents::{Agent, Desired, DesiredPackage, marker::OwnedPackage},
-    lock::{Approval, ApprovalKind, Lock, LockedPackage},
+    lock::{Approval, Lock, LockedPackage},
     output::diagnostic::Diagnostic,
 };
 
 /// Ask for one restart of one agent. The `previous version` cause appears only when a
-/// hook or MCP server that was already installed changed or went away for this agent.
+/// executable part that was already installed changed or went away for this agent.
 pub(super) fn restart(agent: Agent, executable_replaced: bool) -> Diagnostic {
     let warning = Diagnostic::warning(format!(
         "restart {} to load the changes",
@@ -17,16 +17,16 @@ pub(super) fn restart(agent: Agent, executable_replaced: bool) -> Diagnostic {
     ));
     if executable_replaced {
         warning
-            .cause("the previous version of a hook or MCP server may run once more")
+            .cause("the previous version of an executable part may run once more")
             .help("two restarts may be needed to load the new version")
     } else {
         warning
     }
 }
 
-/// Whether an installed hook or MCP server of this agent had its definition or code
+/// Whether an installed executable part of this agent had its definition or code
 /// changed, or was removed. The part digests in the two locks decide, so a skills-only
-/// update leaves the previous hook where it was. A first install has no previous version,
+/// update leaves the previous executable part where it was. A first install has no previous version,
 /// and a changed powers declaration does not replace the program.
 pub(super) fn executable_replaced(
     previous: &Lock,
@@ -50,8 +50,7 @@ pub(super) fn executable_replaced(
                 .iter()
                 .find(|package| package.name == owned.name);
             old.approvals.iter().any(|approval| {
-                matches!(approval.kind, ApprovalKind::Hook | ApprovalKind::Mcp)
-                    && runs(old, approval)
+                runs(old, approval)
                     && !new.is_some_and(|new| {
                         new.approvals.iter().any(|kept| {
                             kept.kind == approval.kind
@@ -194,7 +193,7 @@ mod tests {
         assert_eq!(replaced.headline, "restart Codex to load the changes");
         assert_eq!(
             replaced.causes,
-            ["the previous version of a hook or MCP server may run once more"]
+            ["the previous version of an executable part may run once more"]
         );
         assert_eq!(
             replaced.help,

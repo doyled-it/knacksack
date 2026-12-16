@@ -11,7 +11,7 @@ use crate::{
     executable::{EntryFiles, ExecPart, executable_parts},
     lock::{Approval, ApprovalKind, Lock, LockedPackage, approval_manifest},
     manifest::Manifest,
-    output::{powers, sync::executable_label},
+    output::{powers, sync::part_label},
     store::Store,
 };
 
@@ -52,13 +52,6 @@ pub(crate) fn approvals(
     verbose: bool,
     mut trees: Option<&mut Trees<'_>>,
 ) -> Vec<String> {
-    let label = |approval: &Approval| {
-        if verbose && approval.kind == ApprovalKind::Hook {
-            format!("hook: {}", approval.id)
-        } else {
-            executable_label(approval.kind, &approval.id)
-        }
-    };
     let mut lines = Vec::new();
     // Parts that keep their approval are noise unless something else asks, or with `-v`.
     let mut unchanged = Vec::new();
@@ -94,7 +87,7 @@ pub(crate) fn approvals(
                     "{} {}: approval for {} {action}{reason}",
                     package.name,
                     revision(package),
-                    label(approval).replacen(": ", " ", 1),
+                    part_label(approval.kind, &approval.id, None, verbose).replacen(": ", " ", 1),
                 );
                 if verbose {
                     line.push_str(&format!(
@@ -130,7 +123,8 @@ pub(crate) fn approvals(
                 }
             };
             asks |= unchanged.last() != Some(&lines.len());
-            lines.push(format!("{}'s {} {state}", package.name, label(approval)));
+            let label = trees.label(&package.checksum, approval, verbose);
+            lines.push(format!("{}'s {label} {state}", package.name));
             if matches!(
                 review,
                 History::Changed {
@@ -159,7 +153,8 @@ pub(crate) fn approvals(
                         .iter()
                         .any(|kept| kept.kind == approval.kind && kept.id == approval.id)
                 {
-                    lines.push(format!("{}'s {} is removed", package.name, label(approval)));
+                    let label = trees.label(&previous.checksum, approval, verbose);
+                    lines.push(format!("{}'s {label} is removed", package.name));
                 }
             }
         }
@@ -283,16 +278,18 @@ impl<'a> Trees<'a> {
             .as_ref()
     }
 
-    fn part_id(
-        &mut self,
-        checksum: &Checksum,
-        approval: &Approval,
-    ) -> Option<crate::agents::PartId> {
+    fn part(&mut self, checksum: &Checksum, approval: &Approval) -> Option<&ExecPart> {
         self.read(checksum)?
             .parts
             .iter()
             .find(|part| approval.kind == part.kind.into() && approval.id == part.id)
-            .map(Into::into)
+    }
+
+    fn label(&mut self, checksum: &Checksum, approval: &Approval, verbose: bool) -> String {
+        let definition = self
+            .part(checksum, approval)
+            .map(|part| (part.source, part.definition_path.as_str()));
+        part_label(approval.kind, &approval.id, definition, verbose)
     }
 
     pub(super) fn previous_part_runs(
@@ -301,19 +298,28 @@ impl<'a> Trees<'a> {
         approval: &Approval,
         agent: Agent,
     ) -> bool {
-        if let Some(part) = self.part_id(checksum, approval) {
-            return part.runs_on(agent);
+        if let Some(part) = self.part(checksum, approval) {
+            return crate::executable::runs(agent, part.source) == crate::executable::Runs::Yes;
         }
-        // Keep lock-based restart warnings for hooks and MCP when the old tree is unavailable.
+        // Installed approvals exclude parts ignored by all agents. When the tree is gone,
+        // the only ambiguity in its lock is whether a hook came from frontmatter.
         self.read(checksum).is_none()
-            && matches!(approval.kind, ApprovalKind::Hook | ApprovalKind::Mcp)
+            && (agent == Agent::Claude
+                || approval.kind == ApprovalKind::Mcp
+                || (approval.kind == ApprovalKind::Hook
+                    && !crate::lock::is_markdown_hook_id(&approval.id)))
     }
 
     fn skipped(&mut self, checksum: &Checksum, approval: &Approval, selectors: &[String]) -> bool {
         if selectors.is_empty() {
             return false;
         }
-        let identity = self.part_id(checksum, approval);
+        let identity = self
+            .part(checksum, approval)
+            .map(crate::agents::PartId::from);
+        // Valid locks only retain approvals for surviving parts, so a missing tree does
+        // not require reconstructing container exclusions. The fallback handles stale
+        // approvals left by older locks for their loader events and exact part selectors.
         selectors.iter().any(|selector| {
             identity.as_ref().map_or_else(
                 || approval.excluded_by(selector),
