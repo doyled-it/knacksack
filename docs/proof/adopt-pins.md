@@ -43,5 +43,12 @@ hook events: ['SessionStart -> success (exit 0)']
 identical
 ```
 
-The separate timestamp scan listed synchronized skill metadata and keychain
-files in the real home. It did not identify what wrote them.
+The comparison recorded SHA-256 hashes or absence for
+`.claude/settings.json`, `.claude/settings.local.json`,
+`.claude/plugins/installed_plugins.json`, `.claude/plugins/known_marketplaces.json`,
+`.codex/config.toml` with its `[projects.*]` tables excluded,
+`.codex/hooks.json`, and `.agents/plugins/marketplace.json`. It also compared
+entry counts under `.claude/plugins`, `.codex/plugins`, and `.agents`,
+with `.in_use`, `synced`, and `store` subtrees excluded. The separate
+timestamp scan listed synchronized skill metadata and keychain files without
+identifying what wrote them.
