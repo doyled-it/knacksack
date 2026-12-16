@@ -120,9 +120,10 @@ and preserves other owner keys such as `email` and `url`. In either catalog,
 the build drops entry-level `version`, `sha`, and `ref` when a plugin switches
 between local and remote sources or changes its remote repository or subdirectory.
 
-Existing keys keep their positions, including generated keys whose values
-change. The build appends new generated keys in sorted order and writes JSON
-with two-space indentation and a trailing newline. In
+In marketplace catalogs, existing keys keep their positions and new
+generated keys are appended in sorted order. In `plugin.json` files, the
+build sorts generated fields and preserves the order of hand-written fields.
+The build writes JSON with two-space indentation and a trailing newline. In
 `.agents/plugins/marketplace.json`, it writes `name`, `source`, `category`,
 and `policy`. The category comes from the matching entry in
 `.claude-plugin/marketplace.json`, then the existing entry in
