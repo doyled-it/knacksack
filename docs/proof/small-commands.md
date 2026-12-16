@@ -6,7 +6,7 @@ Recorded output of the built `ks` binary for `ks init`, `ks cache clean` and `ks
 
 ## What read badly, and what changed
 
-This is the second recording. The first one, and an independent review of the code, turned up the items below. Each fixed item was recorded again.
+This is the third recording. The first one, and an independent review of the code, turned up the items below. Each fixed item was recorded again.
 
 - Fixed: a `cause:` line named two paths in one sentence (`` `a` governs `b` ``) and wrapped over three lines. Each cause now carries one path.
 - Fixed: the state folder refusal put the reason Claude Code needs the folder in the middle of the sentence that named the path. It is now its own `cause:` line.
@@ -20,6 +20,7 @@ This is the second recording. The first one, and an independent review of the co
 - Fixed (review): a missing `publish.lock` was treated as nothing to guard. The lock file is now created and held.
 - Fixed (review): a failed removal still counted as removed. With a failure and nothing freed, the output said `Nothing to remove from the cache` before the error. A cache folder that does not exist now says so by path.
 - Fixed (review): the temporary file `ks init` linked into place had mode 0600, so the manifest was private to its owner. It now gets the mode a new file normally gets.
+- Fixed (root review): `ks init -g` on an existing global manifest told the person to run `ks add <package>` and `ks lock`, which act on a project. It now says `ks add -g <package>` and `ks lock -g`.
 - Not changed: the race above. While a clean runs, a `ks lock` that is reading a Git repository from the cache fails, and the error says `fix ks.toml at https://example.test/racea` although nothing is wrong with that file. Six rounds against a clean every 50 ms all failed. Running the same commands with the loop stopped converged at once. The cause is that `ks` holds a repository lock only while it fetches, not while it reads, so the clean cannot tell that a repository is in use. A cache-wide lock would fix it and means changes to the sync and lock code, which other work is changing. The page for the command says the failure can happen and that running the command again fixes it. The misleading error text is a separate fix in the resolver.
 - Not changed: a long path in a `cause:` line sits alone on its line, because the output rules never split a path. It reads choppy next to the short `<scratch>` paths shown here.
 - Not changed: Tab completion was driven through bash's completion function only. zsh was checked for registration of both names and for syntax, not by pressing Tab. Fish, PowerShell and Elvish are not installed on this machine, so those three scripts were generated and compared but not run in their shell.
@@ -129,7 +130,8 @@ error: ks.toml already exists
   cause: ks init never changes an existing manifest, and
          `<scratch>/config/ks.toml`
          is already there
-  help: run `ks add <package>` to add to it, or `ks lock` to lock what it lists
+  help: run `ks add -g <package>` to add to it, or `ks lock -g` to lock what it
+        lists
 [exit 1]
 [real-home audit: agent config identical]
 ```
@@ -152,7 +154,7 @@ A project that installs `hooky` (a skill, a hook and an MCP server) for Claude C
 
 ```text
 $ ks add hooky --git https://example.test/hooky.git --agent claude --trust
-Installed 1 package in 10.46s
+Installed 1 package in 3.33s
 warning: restart Claude Code to load the changes
 note: created <scratch>/work/app/ks.toml
 note: hooky's hook: session_start (hooks/hooks.json) is new
@@ -165,7 +167,7 @@ git
 store
 --- Claude Code session before the clean
 session result: terminal_reason=api_error
-plugins: [('hooky@ks-p-5cacfa48', '1.0.0')]
+plugins: [('hooky@ks-p-70c888b1', '1.0.0')]
 skills: ['hooky:hooky']
 commands: ['hooky:hooky']
 agents: []
@@ -184,7 +186,7 @@ Would free 3.8 KiB from the cache
 [real-home audit: agent config identical]
 cache folder listing unchanged by --dry-run
 $ ks cache clean -v
-Freed 3.8 KiB from the cache in 107ms
+Freed 3.8 KiB from the cache in 168ms
   removed 1 package tree and 1 repository from <scratch>/cache
 [exit 0]
 [real-home audit: agent config identical]
@@ -202,7 +204,7 @@ The installed plugin still loads in Claude Code, the hook runs, and a sync with 
 ```text
 --- Claude Code session after the clean
 session result: terminal_reason=api_error
-plugins: [('hooky@ks-p-5cacfa48', '1.0.0')]
+plugins: [('hooky@ks-p-70c888b1', '1.0.0')]
 skills: ['hooky:hooky']
 commands: ['hooky:hooky']
 agents: []
@@ -211,7 +213,7 @@ mcp tools: ['mcp__plugin_hooky_demo-mcp__ping']
 hook events: ['SessionStart -> success (exit 0)']
 [real-home audit: agent config identical]
 $ ks sync --locked
-Audited 1 package in 11ms
+Audited 1 package in 17ms
 [exit 0]
 [real-home audit: agent config identical]
 $ ks doctor
@@ -226,12 +228,12 @@ The next change fetches again. Adding `plain` needs the network (a local Git ser
 
 ```text
 $ ks add plain --git https://example.test/plain.git --agent claude
-Installed 1 package in 7.11s
+Installed 1 package in 2.14s
 warning: restart Claude Code to load the changes
 [exit 0]
 [real-home audit: agent config identical]
 $ ks sync --locked
-Audited 2 packages in 2ms
+Audited 2 packages in 1ms
 [exit 0]
 [real-home audit: agent config identical]
 ```
@@ -240,7 +242,7 @@ A wrong KNACKSACK_CACHE_DIR. First the home folder, which here holds the agent s
 
 ```text
 $ find <scratch> -maxdepth 3 | wc -l
-141
+140
 $ ks cache clean
 error: refusing to clean `<scratch>` as the cache folder
   cause: it is your home folder, which holds more than knacksack data
@@ -254,7 +256,7 @@ error: refusing to clean `<scratch>` as the cache folder
 {"status":"error","error":{"headline":"refusing to clean `<scratch>` as the cache folder","cause":["it is your home folder, which holds more than knacksack data"],"help":["set KNACKSACK_CACHE_DIR to a folder only knacksack uses, or unset it"],"code":1}}
 [exit 1]
 [real-home audit: agent config identical]
-home folder listing identical before and after (141 entries)
+home folder listing identical before and after (140 entries)
 ```
 
 The state folder itself, a folder inside it, and a symbolic link that points at it.
@@ -266,56 +268,56 @@ $ find <scratch>/state | sort   (before)
 <scratch>/state/agents/claude
 <scratch>/state/agents/claude/.settings-lock
 <scratch>/state/agents/claude/.settings-lock/scope.lock
-<scratch>/state/agents/claude/p-5cacfa48
-<scratch>/state/agents/claude/p-5cacfa48/marketplace-1
-<scratch>/state/agents/claude/p-5cacfa48/marketplace-1/.claude-plugin
-<scratch>/state/agents/claude/p-5cacfa48/marketplace-1/.claude-plugin/marketplace.json
-<scratch>/state/agents/claude/p-5cacfa48/marketplace-1/plugins
-<scratch>/state/agents/claude/p-5cacfa48/marketplace-1/plugins/hooky
-<scratch>/state/agents/claude/p-5cacfa48/marketplace-1/plugins/hooky/.claude-plugin
-<scratch>/state/agents/claude/p-5cacfa48/marketplace-1/plugins/hooky/.claude-plugin/plugin.json
-<scratch>/state/agents/claude/p-5cacfa48/marketplace-1/plugins/hooky/.codex-plugin
-<scratch>/state/agents/claude/p-5cacfa48/marketplace-1/plugins/hooky/.codex-plugin/plugin.json
-<scratch>/state/agents/claude/p-5cacfa48/marketplace-1/plugins/hooky/.mcp.json
-<scratch>/state/agents/claude/p-5cacfa48/marketplace-1/plugins/hooky/bin
-<scratch>/state/agents/claude/p-5cacfa48/marketplace-1/plugins/hooky/bin/demo-hook.sh
-<scratch>/state/agents/claude/p-5cacfa48/marketplace-1/plugins/hooky/bin/mcp-server.py
-<scratch>/state/agents/claude/p-5cacfa48/marketplace-1/plugins/hooky/hooks
-<scratch>/state/agents/claude/p-5cacfa48/marketplace-1/plugins/hooky/hooks/hooks.json
-<scratch>/state/agents/claude/p-5cacfa48/marketplace-1/plugins/hooky/skills
-<scratch>/state/agents/claude/p-5cacfa48/marketplace-1/plugins/hooky/skills/hooky
-<scratch>/state/agents/claude/p-5cacfa48/marketplace-1/plugins/hooky/skills/hooky/SKILL.md
-<scratch>/state/agents/claude/p-5cacfa48/marketplace-2
-<scratch>/state/agents/claude/p-5cacfa48/marketplace-2/.claude-plugin
-<scratch>/state/agents/claude/p-5cacfa48/marketplace-2/.claude-plugin/marketplace.json
-<scratch>/state/agents/claude/p-5cacfa48/marketplace-2/plugins
-<scratch>/state/agents/claude/p-5cacfa48/marketplace-2/plugins/hooky
-<scratch>/state/agents/claude/p-5cacfa48/marketplace-2/plugins/hooky/.claude-plugin
-<scratch>/state/agents/claude/p-5cacfa48/marketplace-2/plugins/hooky/.claude-plugin/plugin.json
-<scratch>/state/agents/claude/p-5cacfa48/marketplace-2/plugins/hooky/.codex-plugin
-<scratch>/state/agents/claude/p-5cacfa48/marketplace-2/plugins/hooky/.codex-plugin/plugin.json
-<scratch>/state/agents/claude/p-5cacfa48/marketplace-2/plugins/hooky/.mcp.json
-<scratch>/state/agents/claude/p-5cacfa48/marketplace-2/plugins/hooky/bin
-<scratch>/state/agents/claude/p-5cacfa48/marketplace-2/plugins/hooky/bin/demo-hook.sh
-<scratch>/state/agents/claude/p-5cacfa48/marketplace-2/plugins/hooky/bin/mcp-server.py
-<scratch>/state/agents/claude/p-5cacfa48/marketplace-2/plugins/hooky/hooks
-<scratch>/state/agents/claude/p-5cacfa48/marketplace-2/plugins/hooky/hooks/hooks.json
-<scratch>/state/agents/claude/p-5cacfa48/marketplace-2/plugins/hooky/skills
-<scratch>/state/agents/claude/p-5cacfa48/marketplace-2/plugins/hooky/skills/hooky
-<scratch>/state/agents/claude/p-5cacfa48/marketplace-2/plugins/hooky/skills/hooky/SKILL.md
-<scratch>/state/agents/claude/p-5cacfa48/marketplace-2/plugins/plain
-<scratch>/state/agents/claude/p-5cacfa48/marketplace-2/plugins/plain/.claude-plugin
-<scratch>/state/agents/claude/p-5cacfa48/marketplace-2/plugins/plain/.claude-plugin/plugin.json
-<scratch>/state/agents/claude/p-5cacfa48/marketplace-2/plugins/plain/ks.toml
-<scratch>/state/agents/claude/p-5cacfa48/marketplace-2/plugins/plain/skills
-<scratch>/state/agents/claude/p-5cacfa48/marketplace-2/plugins/plain/skills/plain
-<scratch>/state/agents/claude/p-5cacfa48/marketplace-2/plugins/plain/skills/plain/SKILL.md
-<scratch>/state/agents/claude/p-5cacfa48/owner.json
-<scratch>/state/agents/claude/p-5cacfa48/scope.lock
+<scratch>/state/agents/claude/p-70c888b1
+<scratch>/state/agents/claude/p-70c888b1/marketplace-1
+<scratch>/state/agents/claude/p-70c888b1/marketplace-1/.claude-plugin
+<scratch>/state/agents/claude/p-70c888b1/marketplace-1/.claude-plugin/marketplace.json
+<scratch>/state/agents/claude/p-70c888b1/marketplace-1/plugins
+<scratch>/state/agents/claude/p-70c888b1/marketplace-1/plugins/hooky
+<scratch>/state/agents/claude/p-70c888b1/marketplace-1/plugins/hooky/.claude-plugin
+<scratch>/state/agents/claude/p-70c888b1/marketplace-1/plugins/hooky/.claude-plugin/plugin.json
+<scratch>/state/agents/claude/p-70c888b1/marketplace-1/plugins/hooky/.codex-plugin
+<scratch>/state/agents/claude/p-70c888b1/marketplace-1/plugins/hooky/.codex-plugin/plugin.json
+<scratch>/state/agents/claude/p-70c888b1/marketplace-1/plugins/hooky/.mcp.json
+<scratch>/state/agents/claude/p-70c888b1/marketplace-1/plugins/hooky/bin
+<scratch>/state/agents/claude/p-70c888b1/marketplace-1/plugins/hooky/bin/demo-hook.sh
+<scratch>/state/agents/claude/p-70c888b1/marketplace-1/plugins/hooky/bin/mcp-server.py
+<scratch>/state/agents/claude/p-70c888b1/marketplace-1/plugins/hooky/hooks
+<scratch>/state/agents/claude/p-70c888b1/marketplace-1/plugins/hooky/hooks/hooks.json
+<scratch>/state/agents/claude/p-70c888b1/marketplace-1/plugins/hooky/skills
+<scratch>/state/agents/claude/p-70c888b1/marketplace-1/plugins/hooky/skills/hooky
+<scratch>/state/agents/claude/p-70c888b1/marketplace-1/plugins/hooky/skills/hooky/SKILL.md
+<scratch>/state/agents/claude/p-70c888b1/marketplace-2
+<scratch>/state/agents/claude/p-70c888b1/marketplace-2/.claude-plugin
+<scratch>/state/agents/claude/p-70c888b1/marketplace-2/.claude-plugin/marketplace.json
+<scratch>/state/agents/claude/p-70c888b1/marketplace-2/plugins
+<scratch>/state/agents/claude/p-70c888b1/marketplace-2/plugins/hooky
+<scratch>/state/agents/claude/p-70c888b1/marketplace-2/plugins/hooky/.claude-plugin
+<scratch>/state/agents/claude/p-70c888b1/marketplace-2/plugins/hooky/.claude-plugin/plugin.json
+<scratch>/state/agents/claude/p-70c888b1/marketplace-2/plugins/hooky/.codex-plugin
+<scratch>/state/agents/claude/p-70c888b1/marketplace-2/plugins/hooky/.codex-plugin/plugin.json
+<scratch>/state/agents/claude/p-70c888b1/marketplace-2/plugins/hooky/.mcp.json
+<scratch>/state/agents/claude/p-70c888b1/marketplace-2/plugins/hooky/bin
+<scratch>/state/agents/claude/p-70c888b1/marketplace-2/plugins/hooky/bin/demo-hook.sh
+<scratch>/state/agents/claude/p-70c888b1/marketplace-2/plugins/hooky/bin/mcp-server.py
+<scratch>/state/agents/claude/p-70c888b1/marketplace-2/plugins/hooky/hooks
+<scratch>/state/agents/claude/p-70c888b1/marketplace-2/plugins/hooky/hooks/hooks.json
+<scratch>/state/agents/claude/p-70c888b1/marketplace-2/plugins/hooky/skills
+<scratch>/state/agents/claude/p-70c888b1/marketplace-2/plugins/hooky/skills/hooky
+<scratch>/state/agents/claude/p-70c888b1/marketplace-2/plugins/hooky/skills/hooky/SKILL.md
+<scratch>/state/agents/claude/p-70c888b1/marketplace-2/plugins/plain
+<scratch>/state/agents/claude/p-70c888b1/marketplace-2/plugins/plain/.claude-plugin
+<scratch>/state/agents/claude/p-70c888b1/marketplace-2/plugins/plain/.claude-plugin/plugin.json
+<scratch>/state/agents/claude/p-70c888b1/marketplace-2/plugins/plain/ks.toml
+<scratch>/state/agents/claude/p-70c888b1/marketplace-2/plugins/plain/skills
+<scratch>/state/agents/claude/p-70c888b1/marketplace-2/plugins/plain/skills/plain
+<scratch>/state/agents/claude/p-70c888b1/marketplace-2/plugins/plain/skills/plain/SKILL.md
+<scratch>/state/agents/claude/p-70c888b1/owner.json
+<scratch>/state/agents/claude/p-70c888b1/scope.lock
 <scratch>/state/commands
-<scratch>/state/commands/p-5cacfa48
-<scratch>/state/commands/p-5cacfa48/scope.lock
-<scratch>/state/commands/p-5cacfa48/synced.json
+<scratch>/state/commands/p-70c888b1
+<scratch>/state/commands/p-70c888b1/scope.lock
+<scratch>/state/commands/p-70c888b1/synced.json
 <scratch>/state/trust
 <scratch>/state/trust/local-approvals.json
 <scratch>/state/trust/scope.lock
@@ -375,7 +377,7 @@ error: no version of your dependencies satisfies the requirements
   cause: `1.0.0` exists but could not be read: ks.toml: `git cat-file` failed
          (exit status: 128); fatal: not a git repository: '.'; check the Git
          executable and cache, then retry the operation
-  help: fix ks.toml at https://example.test/racea (commit d5d341e)
+  help: fix ks.toml at https://example.test/racea (commit 9db4106)
 [exit 1]
 [real-home audit: agent config identical]
 $ ks sync --agent claude
@@ -384,26 +386,26 @@ error: no version of your dependencies satisfies the requirements
   cause: `1.0.0` exists but could not be read: ks.toml: `git cat-file` failed
          (exit status: 128); fatal: not a git repository: '.'; check the Git
          executable and cache, then retry the operation
-  help: fix ks.toml at https://example.test/racea (commit d5d341e)
+  help: fix ks.toml at https://example.test/racea (commit 9db4106)
 [exit 1]
 [real-home audit: agent config identical]
 --- round 2 (clean loop running)
 $ ks lock
 error: no version of your dependencies satisfies the requirements
-  cause: your requirements need `raceb`, but no matching version could be read
-  cause: `1.0.0` exists but could not be read: ks.toml: `git ls-tree` failed
+  cause: your requirements need `racea`, but no matching version could be read
+  cause: `1.0.0` exists but could not be read: ks.toml: `git cat-file` failed
          (exit status: 128); fatal: not a git repository: '.'; check the Git
          executable and cache, then retry the operation
-  help: fix ks.toml at https://example.test/raceb (commit 3c18cf0)
+  help: fix ks.toml at https://example.test/racea (commit 9db4106)
 [exit 1]
 [real-home audit: agent config identical]
 $ ks sync --agent claude
 error: no version of your dependencies satisfies the requirements
   cause: your requirements need `racea`, but no matching version could be read
-  cause: `1.0.0` exists but could not be read: ks.toml: `git cat-file` failed
+  cause: `1.0.0` exists but could not be read: ks.toml: `git ls-tree` failed
          (exit status: 128); fatal: not a git repository: '.'; check the Git
          executable and cache, then retry the operation
-  help: fix ks.toml at https://example.test/racea (commit d5d341e)
+  help: fix ks.toml at https://example.test/racea (commit 9db4106)
 [exit 1]
 [real-home audit: agent config identical]
 --- round 3 (clean loop running)
@@ -413,26 +415,26 @@ error: no version of your dependencies satisfies the requirements
   cause: `1.0.0` exists but could not be read: ks.toml: `git cat-file` failed
          (exit status: 128); fatal: not a git repository: '.'; check the Git
          executable and cache, then retry the operation
-  help: fix ks.toml at https://example.test/racea (commit d5d341e)
+  help: fix ks.toml at https://example.test/racea (commit 9db4106)
 [exit 1]
 [real-home audit: agent config identical]
 $ ks sync --agent claude
 error: no version of your dependencies satisfies the requirements
   cause: your requirements need `racea`, but no matching version could be read
-  cause: `1.0.0` exists but could not be read: ks.toml: `git cat-file` failed
+  cause: `1.0.0` exists but could not be read: ks.toml: `git ls-tree` failed
          (exit status: 128); fatal: not a git repository: '.'; check the Git
          executable and cache, then retry the operation
-  help: fix ks.toml at https://example.test/racea (commit d5d341e)
+  help: fix ks.toml at https://example.test/racea (commit 9db4106)
 [exit 1]
 [real-home audit: agent config identical]
 --- round 4 (clean loop running)
 $ ks lock
 error: no version of your dependencies satisfies the requirements
   cause: your requirements need `racea`, but no matching version could be read
-  cause: `1.0.0` exists but could not be read: ks.toml: `git ls-tree` failed
+  cause: `1.0.0` exists but could not be read: ks.toml: `git cat-file` failed
          (exit status: 128); fatal: not a git repository: '.'; check the Git
          executable and cache, then retry the operation
-  help: fix ks.toml at https://example.test/racea (commit d5d341e)
+  help: fix ks.toml at https://example.test/racea (commit 9db4106)
 [exit 1]
 [real-home audit: agent config identical]
 $ ks sync --agent claude
@@ -441,36 +443,36 @@ error: no version of your dependencies satisfies the requirements
   cause: `1.0.0` exists but could not be read: ks.toml: `git cat-file` failed
          (exit status: 128); fatal: not a git repository: '.'; check the Git
          executable and cache, then retry the operation
-  help: fix ks.toml at https://example.test/racea (commit d5d341e)
+  help: fix ks.toml at https://example.test/racea (commit 9db4106)
 [exit 1]
 [real-home audit: agent config identical]
 --- round 5 (clean loop running)
 $ ks lock
 error: no version of your dependencies satisfies the requirements
   cause: your requirements need `racea`, but no matching version could be read
-  cause: `1.0.0` exists but could not be read: ks.toml: `git cat-file` failed
+  cause: `1.0.0` exists but could not be read: ks.toml: `git ls-tree` failed
          (exit status: 128); fatal: not a git repository: '.'; check the Git
          executable and cache, then retry the operation
-  help: fix ks.toml at https://example.test/racea (commit d5d341e)
+  help: fix ks.toml at https://example.test/racea (commit 9db4106)
 [exit 1]
 [real-home audit: agent config identical]
 $ ks sync --agent claude
 error: no version of your dependencies satisfies the requirements
   cause: your requirements need `racea`, but no matching version could be read
-  cause: `1.0.0` exists but could not be read: ks.toml: `git cat-file` failed
+  cause: `1.0.0` exists but could not be read: ks.toml: `git ls-tree` failed
          (exit status: 128); fatal: not a git repository: '.'; check the Git
          executable and cache, then retry the operation
-  help: fix ks.toml at https://example.test/racea (commit d5d341e)
+  help: fix ks.toml at https://example.test/racea (commit 9db4106)
 [exit 1]
 [real-home audit: agent config identical]
 --- round 6 (clean loop running)
 $ ks lock
 error: no version of your dependencies satisfies the requirements
   cause: your requirements need `racea`, but no matching version could be read
-  cause: `1.0.0` exists but could not be read: ks.toml: `git cat-file` failed
+  cause: `1.0.0` exists but could not be read: ks.toml: `git ls-tree` failed
          (exit status: 128); fatal: not a git repository: '.'; check the Git
          executable and cache, then retry the operation
-  help: fix ks.toml at https://example.test/racea (commit d5d341e)
+  help: fix ks.toml at https://example.test/racea (commit 9db4106)
 [exit 1]
 [real-home audit: agent config identical]
 $ ks sync --agent claude
@@ -479,27 +481,27 @@ error: no version of your dependencies satisfies the requirements
   cause: `1.0.0` exists but could not be read: ks.toml: `git cat-file` failed
          (exit status: 128); fatal: not a git repository: '.'; check the Git
          executable and cache, then retry the operation
-  help: fix ks.toml at https://example.test/racea (commit d5d341e)
+  help: fix ks.toml at https://example.test/racea (commit 9db4106)
 [exit 1]
 [real-home audit: agent config identical]
 --- clean loop stopped
-clean runs while the rounds ran: 497, exit codes:  497 exit 0;
+clean runs while the rounds ran: 675, exit codes:  675 exit 0;
 --- converge: the same commands with no clean running
 $ ks lock
-Locked 4 packages in 13.54s
+Locked 4 packages in 3.88s
 [exit 0]
 [real-home audit: agent config identical]
 $ ks sync --agent claude
-Installed 4 packages in 1.27s
+Installed 4 packages in 599ms
 warning: restart Claude Code to load the changes
 [exit 0]
 [real-home audit: agent config identical]
 $ ks lock --locked
-Resolved 4 packages in 1ms
+Resolved 4 packages in 0ms
 [exit 0]
 [real-home audit: agent config identical]
 $ ks sync --locked --agent claude
-Audited 4 packages in 3ms
+Audited 4 packages in 1ms
 [exit 0]
 [real-home audit: agent config identical]
 $ ks list

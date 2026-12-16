@@ -306,8 +306,29 @@ fn global_init_writes_the_global_manifest_with_its_own_comment() {
         .assert()
         .code(1)
         .stderr(contains("ks.toml already exists"))
-        .stderr(contains(manifest.display().to_string()));
+        .stderr(contains(manifest.display().to_string()))
+        .stderr(contains("`ks add -g <package>`"))
+        .stderr(contains("`ks lock -g`"));
     assert_eq!(fs::read_to_string(&manifest).unwrap(), text);
+}
+
+#[test]
+fn an_existing_manifest_names_the_scope_in_its_next_steps() {
+    let sandbox = sandbox();
+    fs::create_dir_all(&sandbox.config).unwrap();
+    fs::write(sandbox.config.join("ks.toml"), "[dependencies]\n").unwrap();
+    let assert = sandbox.ks(&sandbox.project).arg("-g").assert().code(1);
+    let stderr = String::from_utf8_lossy(&assert.get_output().stderr).into_owned();
+    assert!(!stderr.contains("`ks add <package>`"), "{stderr}");
+    assert!(stderr.contains("`ks lock -g`"), "{stderr}");
+    assert!(stderr.contains("`ks add -g <package>`"), "{stderr}");
+    fs::write(sandbox.project.join("ks.toml"), "[dependencies]\n").unwrap();
+    sandbox
+        .ks(&sandbox.project)
+        .assert()
+        .code(1)
+        .stderr(contains("`ks add <package>`"))
+        .stderr(contains("`ks lock`"));
 }
 
 #[test]

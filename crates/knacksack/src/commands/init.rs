@@ -57,6 +57,7 @@ struct Target {
     manifest: PathBuf,
     lock: PathBuf,
     content: &'static str,
+    global: bool,
 }
 
 fn target(globals: &Globals) -> Result<Target, Diagnostic> {
@@ -67,6 +68,7 @@ fn target(globals: &Globals) -> Result<Target, Diagnostic> {
             manifest: dir.join("ks.toml"),
             lock: dir.join("ks.lock"),
             content: GLOBAL_MANIFEST,
+            global: true,
         });
     }
     let cwd = env::current_dir().map_err(|error| {
@@ -93,10 +95,10 @@ fn target(globals: &Globals) -> Result<Target, Diagnostic> {
         Ok(found) if normalize(&found.manifest) != normalize(&manifest) => {
             return Err(inside_project(&found.manifest));
         }
-        Ok(_) => return Err(already_exists(&manifest)),
+        Ok(_) => return Err(already_exists(&manifest, false)),
         Err(ScopeError::BrokenManifest { path, .. }) => {
             if normalize(&path) == normalize(&manifest) {
-                return Err(already_exists(&manifest));
+                return Err(already_exists(&manifest, false));
             }
             return Err(inside_project(&path));
         }
@@ -107,6 +109,7 @@ fn target(globals: &Globals) -> Result<Target, Diagnostic> {
         lock: cwd.join("ks.lock"),
         manifest,
         content: PROJECT_MANIFEST,
+        global: false,
     })
 }
 
@@ -116,7 +119,7 @@ fn normalize(path: &Path) -> PathBuf {
 
 fn create(target: &Target) -> Result<(), Diagnostic> {
     if exists(&target.manifest) {
-        return Err(already_exists(&target.manifest));
+        return Err(already_exists(&target.manifest, target.global));
     }
     if exists(&target.lock) {
         return Err(
@@ -133,7 +136,7 @@ fn create(target: &Target) -> Result<(), Diagnostic> {
     match write_new(directory, &target.manifest, target.content) {
         Ok(()) => Ok(()),
         Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
-            Err(already_exists(&target.manifest))
+            Err(already_exists(&target.manifest, target.global))
         }
         Err(error) => Err(write_error(&target.manifest, &error)),
     }
@@ -179,7 +182,7 @@ fn write_new(directory: &Path, path: &Path, content: &str) -> io::Result<()> {
     }
 }
 
-fn already_exists(path: &Path) -> Diagnostic {
+fn already_exists(path: &Path, global: bool) -> Diagnostic {
     let package_only = fs::read_to_string(path).ok().is_some_and(|text| {
         manifest::parse(&text).is_ok_and(|parsed| parsed.package.is_some())
             && ManifestDoc::parse(&text).is_ok_and(|doc| !doc.has_dependencies_table())
@@ -192,7 +195,14 @@ fn already_exists(path: &Path) -> Diagnostic {
         diagnostic
             .help("this folder holds a package you author; run ks init in a project folder instead")
     } else {
-        diagnostic.help("run `ks add <package>` to add to it, or `ks lock` to lock what it lists")
+        let (add, lock) = if global {
+            ("ks add -g <package>", "ks lock -g")
+        } else {
+            ("ks add <package>", "ks lock")
+        };
+        diagnostic.help(format!(
+            "run `{add}` to add to it, or `{lock}` to lock what it lists"
+        ))
     }
 }
 
