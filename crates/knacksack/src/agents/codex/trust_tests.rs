@@ -122,15 +122,448 @@ fn cache_only_ignores_matching_regular_migrated_command_skills() {
     ));
 }
 
+const FORM_CACHE: &str = "/scratch/cache/demo/1.0.0";
+
+const HOOK_FORMS: &[(&str, &str)] = &[
+    (
+        r#""${PLUGIN_ROOT}/bin/h.sh" plugin-root-only"#,
+        r#""<cache>/bin/h.sh" plugin-root-only"#,
+    ),
+    (
+        r#""${CLAUDE_PLUGIN_ROOT}/bin/h.sh" claude-root-only"#,
+        r#""<cache>/bin/h.sh" claude-root-only"#,
+    ),
+    (
+        r#""${CLAUDE_PLUGIN_ROOT:-${PLUGIN_ROOT}}/bin/h.sh" combined"#,
+        r#""${CLAUDE_PLUGIN_ROOT:-<cache>}/bin/h.sh" combined"#,
+    ),
+    (
+        r#""${PLUGIN_ROOT:-${CLAUDE_PLUGIN_ROOT}}/bin/h.sh" combined-reversed"#,
+        r#""${PLUGIN_ROOT:-<cache>}/bin/h.sh" combined-reversed"#,
+    ),
+    (
+        r#""${PLUGIN_ROOT}/bin/h.sh" twice "${PLUGIN_ROOT}""#,
+        r#""<cache>/bin/h.sh" twice "<cache>""#,
+    ),
+    (
+        r#""${CLAUDE_PLUGIN_ROOT}/bin/h.sh" mixed "${PLUGIN_ROOT}""#,
+        r#""<cache>/bin/h.sh" mixed "<cache>""#,
+    ),
+    (
+        "'${PLUGIN_ROOT}/bin/h.sh' single-quoted",
+        "'<cache>/bin/h.sh' single-quoted",
+    ),
+    (
+        r#""${PLUGIN_ROOT}"/bin/h.sh adjacent"#,
+        r#""<cache>"/bin/h.sh adjacent"#,
+    ),
+    (
+        r#""$PLUGIN_ROOT/bin/h.sh" dollar-plugin-root"#,
+        r#""$PLUGIN_ROOT/bin/h.sh" dollar-plugin-root"#,
+    ),
+    (
+        r#""$CLAUDE_PLUGIN_ROOT/bin/h.sh" dollar-claude-root"#,
+        r#""$CLAUDE_PLUGIN_ROOT/bin/h.sh" dollar-claude-root"#,
+    ),
+];
+
 #[test]
-fn hook_commands_allow_only_the_proven_plugin_root_substitution() {
-    let root = Path::new("/scratch/cache/demo/1.0.0");
+fn proven_hook_forms_are_supported_at_stage_and_verify() {
+    for (source, reported) in HOOK_FORMS {
+        assert!(trust::hook_command_supported(source), "{source}");
+        assert_eq!(
+            trust::expand_command(source, Path::new(FORM_CACHE)).unwrap(),
+            reported.replace("<cache>", FORM_CACHE),
+            "{source}"
+        );
+    }
+}
+
+#[test]
+fn other_unbraced_names_are_left_unchanged() {
+    let command = "$HOME/x $OTHER $PLUGIN_ROOT_SUFFIX $CODEX_PLUGIN_ROOT";
+    assert!(trust::hook_command_supported(command));
     assert_eq!(
-        trust::expand_command("${PLUGIN_ROOT}/bin/run ${PLUGIN_ROOT}", root).unwrap(),
-        "/scratch/cache/demo/1.0.0/bin/run /scratch/cache/demo/1.0.0"
+        trust::expand_command(command, Path::new(FORM_CACHE)).unwrap(),
+        command
     );
-    assert!(trust::expand_command("${OTHER}/bin/run", root).is_err());
-    assert!(trust::expand_command("${CLAUDE_PLUGIN_ROOT:-${PLUGIN_ROOT}}/bin/run", root).is_err());
+}
+
+#[test]
+fn a_closing_brace_in_the_cache_path_cannot_close_a_default_early() {
+    let source = "${CLAUDE_PLUGIN_ROOT:-${PLUGIN_ROOT}}/x";
+    let cache = Path::new("/scratch/cache/demo}");
+    assert!(trust::hook_command_supported(source));
+    assert!(trust::expand_command(source, cache).is_err());
+    assert_eq!(
+        trust::expand_command("${PLUGIN_ROOT}/x", cache).unwrap(),
+        "/scratch/cache/demo}/x"
+    );
+}
+
+#[test]
+fn a_dollar_and_open_brace_in_the_cache_path_are_refused() {
+    let cache = Path::new("/scratch/cache/${unfinished");
+    assert!(trust::expand_command("${PLUGIN_ROOT}/x", cache).is_err());
+    assert!(trust::expand_command("${CLAUDE_PLUGIN_ROOT:-${PLUGIN_ROOT}}/x", cache).is_err());
+}
+
+#[test]
+fn a_root_token_in_the_cache_path_is_not_expanded_again() {
+    let cache = Path::new("/scratch/cache/${CLAUDE_PLUGIN_ROOT}");
+    assert!(trust::expand_command("${PLUGIN_ROOT}/x", cache).is_err());
+    assert!(trust::expand_command("${CLAUDE_PLUGIN_ROOT:-${PLUGIN_ROOT}}/x", cache).is_err());
+}
+
+macro_rules! refused_hook_form {
+    ($name:ident, $source:literal) => {
+        #[test]
+        fn $name() {
+            assert!(!trust::hook_command_supported($source));
+            assert!(trust::expand_command($source, Path::new(FORM_CACHE)).is_err());
+        }
+    };
+    ($name:ident, reported_cache = $reported_cache:expr) => {
+        #[test]
+        fn $name() {
+            let source = "${CLAUDE_PLUGIN_ROOT:-${PLUGIN_ROOT}}/x";
+            let case = TrustCase::new(source, false);
+            assert!(trust::hook_command_supported(source));
+            let expected = trust::expand_command(source, &case.cache).unwrap();
+            let reported_cache = ($reported_cache)(case.cache.to_str().unwrap());
+            let reported = format!("${{CLAUDE_PLUGIN_ROOT:-{reported_cache}}}/x");
+            assert_ne!(expected, reported);
+            let mut hook = case.hook.clone();
+            hook["command"] = json!(reported);
+            let verification = case.verify_with(hook);
+            assert!(
+                verification
+                    .issues
+                    .iter()
+                    .any(|issue| issue.detail.contains("command differs")),
+                "{verification:?}"
+            );
+        }
+    };
+}
+
+refused_hook_form!(refuses_plugin_data, "${CLAUDE_PLUGIN_DATA}/x");
+refused_hook_form!(
+    refuses_plugin_root_other_default,
+    "${PLUGIN_ROOT:-/other/path}/x"
+);
+refused_hook_form!(
+    refuses_claude_plugin_root_other_default,
+    "${CLAUDE_PLUGIN_ROOT:-/other/path}/x"
+);
+refused_hook_form!(
+    refuses_nested_default,
+    "${CLAUDE_PLUGIN_ROOT:-${PLUGIN_ROOT:-x}}/x"
+);
+refused_hook_form!(
+    refuses_unterminated_default,
+    "${CLAUDE_PLUGIN_ROOT:-${PLUGIN_ROOT}/x"
+);
+refused_hook_form!(refuses_home, "${HOME}/x");
+refused_hook_form!(refuses_unterminated_token, "${PLUGIN_ROOT/x");
+refused_hook_form!(refuses_plus_expansion, "${PLUGIN_ROOT:+x}");
+refused_hook_form!(refuses_assign_default, "${PLUGIN_ROOT:=x}");
+refused_hook_form!(refuses_unset_only_default, "${PLUGIN_ROOT-x}");
+refused_hook_form!(
+    refuses_root_followed_by_data,
+    "${PLUGIN_ROOT}${CLAUDE_PLUGIN_DATA}"
+);
+refused_hook_form!(
+    refuses_trailing_slash_default,
+    reported_cache = |cache: &str| format!("{cache}/")
+);
+refused_hook_form!(
+    refuses_different_case_default,
+    reported_cache = str::to_ascii_uppercase
+);
+refused_hook_form!(
+    refuses_hard_coded_cache_default,
+    "${CLAUDE_PLUGIN_ROOT:-/scratch/cache/demo/1.0.0}/x"
+);
+refused_hook_form!(
+    refuses_hard_coded_cache_default_with_extra_brace,
+    "${CLAUDE_PLUGIN_ROOT:-/scratch/cache/demo/1.0.0}}/x"
+);
+refused_hook_form!(
+    refuses_substituted_default_with_extra_brace,
+    "${CLAUDE_PLUGIN_ROOT:-${PLUGIN_ROOT}}}/x"
+);
+refused_hook_form!(refuses_empty_default, "${CLAUDE_PLUGIN_ROOT:-}");
+
+fn set_hook_forms(package: &mut crate::agents::DesiredPackage, commands: &[&str]) {
+    use crate::{
+        checksum::Checksum,
+        executable::{EntryFiles, executable_parts},
+    };
+
+    fs::create_dir_all(package.tree.join("hooks")).unwrap();
+    let hooks: Vec<_> = commands
+        .iter()
+        .map(|command| json!({"type": "command", "command": command}))
+        .collect();
+    fs::write(
+        package.tree.join("hooks/hooks.json"),
+        json!({"hooks":{"SessionStart":[{"hooks": hooks}]}}).to_string(),
+    )
+    .unwrap();
+    let entries = entries_from_dir(&package.tree).unwrap();
+    package.parts = parts::parse(&package.tree).unwrap();
+    package.checksum = checksum(Domain::Tree, &entries).unwrap();
+    package.approvals = executable_parts(&entries, &EntryFiles::new(&entries))
+        .unwrap()
+        .parts
+        .into_iter()
+        .map(|part| Approval {
+            kind: crate::lock::ApprovalKind::Hook,
+            id: part.id,
+            digest: Checksum::from_digest(part.digest),
+            powers: powers_digest(&Default::default()),
+        })
+        .collect();
+}
+
+#[test]
+fn sync_restages_the_previous_marker_and_grants_twelve_hooks_without_rewriting_lock() {
+    use crate::{
+        agents::{env::CommandOutput, state},
+        fetch::FetchOptions,
+        lock::{Lock, LockedPackage},
+        scope::ScopePaths,
+        store::{Limits, NamePolicy, Store},
+        sync::{
+            engine::{Engine, Request},
+            session::{Session, Stamp},
+        },
+    };
+
+    let (_scratch, env, runner, _) = super::tests::fixture();
+    let scope = ScopeId::global();
+    let mut package = package(&env.home, "demo");
+    fs::remove_dir_all(package.tree.join("skills")).unwrap();
+    set_hook_forms(
+        &mut package,
+        &["${CLAUDE_PLUGIN_ROOT:-${PLUGIN_ROOT}}/bin/h.sh"; 12],
+    );
+    let mut local = LocalTrust::open(&env.state_dir).unwrap();
+    for approval in &package.approvals {
+        local
+            .record(&package.name, &package.source, approval)
+            .unwrap();
+    }
+    let cache_dir = env.home.join("cache");
+    let entries = entries_from_dir(&package.tree).unwrap();
+    Store::open(&cache_dir)
+        .unwrap()
+        .add_tree(
+            &entries,
+            &package.checksum,
+            NamePolicy::Host,
+            Limits::default(),
+        )
+        .unwrap();
+    let wanted = Desired::new(vec![package.clone()]).unwrap();
+    CodexAdapter
+        .apply(
+            &env,
+            &scope,
+            &wanted,
+            &super::tests::plan(&env, &scope, &wanted),
+        )
+        .unwrap();
+    let mut marker = CodexAdapter.owned(&env, &scope).unwrap().unwrap();
+    marker.generator_version = 2;
+    marker.packages[0].codex_hook_ids.clear();
+    marker
+        .write(&state::owner_path(&env.state_dir, Agent::Codex, &scope))
+        .unwrap();
+
+    let lock = Lock::new(vec![LockedPackage {
+        name: package.name.clone(),
+        source: package.source.clone(),
+        checksum: package.checksum.clone(),
+        version: package.version.clone(),
+        via: None,
+        commit: None,
+        dependencies: Vec::new(),
+        without: Vec::new(),
+        agents: vec![Agent::Codex],
+        approvals: package.approvals.clone(),
+        agent_trust: Default::default(),
+    }]);
+    let manifest = "[dependencies]\ndemo = { path = 'demo', agents = ['codex'] }\n";
+    let lock_bytes = lock.write().unwrap();
+    let session = Session::new(
+        ScopePaths {
+            manifest: env.home.join("ks.toml"),
+            lock: env.home.join("ks.lock"),
+        },
+        scope.clone(),
+        &env.state_dir,
+    );
+    fs::write(&session.paths.manifest, manifest).unwrap();
+    fs::write(&session.paths.lock, &lock_bytes).unwrap();
+    let stamp = session.stamp_path();
+    fs::create_dir_all(stamp.parent().unwrap()).unwrap();
+    Stamp::new(
+        &scope,
+        manifest,
+        &lock_bytes,
+        &lock,
+        [(
+            package.source.to_string(),
+            [(package.checksum.to_string(), package.kind)].into(),
+        )]
+        .into(),
+    )
+    .write(&stamp)
+    .unwrap();
+    assert!(Stamp::matching(&stamp, &session, manifest, &lock_bytes, &lock).is_some());
+
+    let cache = env.codex_dir().join("plugins/cache/ks-global/demo/1.0.0");
+    super::generated::build(&package, &cache).unwrap();
+    let queue = |args: &[&str], status, stdout: String| {
+        runner.push(
+            "codex",
+            args,
+            Ok(CommandOutput {
+                status,
+                stdout,
+                stderr: String::new(),
+            }),
+        );
+    };
+    queue(&["--version"], 0, "codex-cli 0.170.0".into());
+    queue(&["plugin", "list", "--json"], 0,
+        json!({"installed":[{"pluginId":"demo@ks-global","name":"demo","marketplaceName":"ks-global","enabled":true,"version":"1.0.0"}]}).to_string());
+    let mut hooks: Vec<_> = package.parts.hooks.iter().map(|hook| json!({
+        "key": format!("demo@ks-global:{}", hook.id),
+        "pluginId": "demo@ks-global", "source": "plugin", "sourcePath": cache.join("hooks/hooks.json"),
+        "handlerType": "command", "command": format!("${{CLAUDE_PLUGIN_ROOT:-{}}}/bin/h.sh", cache.display()),
+        "trustStatus": "untrusted", "currentHash": format!("sha256:{}/sha256:{}", "1".repeat(64), "2".repeat(64)),
+    })).collect();
+    for _ in 0..=hooks.len() * 2 {
+        queue(
+            &["app-server", "--stdio"],
+            -1,
+            format!("{}\n", json!({"id":2,"result":{"data":[{"hooks":hooks}]}})),
+        );
+    }
+    for hook in &mut hooks {
+        hook["trustStatus"] = json!("trusted");
+    }
+    queue(
+        &["app-server", "--stdio"],
+        -1,
+        format!("{}\n", json!({"id":2,"result":{"data":[{"hooks":hooks}]}})),
+    );
+    let engine = Engine {
+        session: &session,
+        env: &env,
+        cache_dir: &cache_dir,
+        stamp: &stamp,
+        fetch: &FetchOptions::default(),
+        adapters: &[&CodexAdapter],
+    };
+    let sync = || {
+        engine
+            .sync(
+                &Request {
+                    trust: true,
+                    locked: true,
+                    ..Default::default()
+                },
+                || Ok((manifest.into(), Some(lock_bytes.clone()))),
+                |_, _, _| panic!("the existing lock covers this sync"),
+            )
+            .unwrap()
+    };
+    let report = sync();
+    assert!(!report.audited);
+    assert!(report.failed.is_empty(), "{:?}", report.failed);
+    assert_eq!(report.needed.len(), 12);
+    assert!(report.hook_trust_updated);
+    let owner = CodexAdapter.owned(&env, &scope).unwrap().unwrap();
+    assert_eq!(owner.packages[0].codex_hook_ids.len(), 12);
+    assert_eq!(
+        owner
+            .trusted
+            .iter()
+            .map(|record| record.keys.len())
+            .sum::<usize>(),
+        12
+    );
+    assert_eq!(fs::read_to_string(&session.paths.lock).unwrap(), lock_bytes);
+    assert!(sync().audited);
+}
+
+#[test]
+#[ignore = "requires Codex on KS_CODEX_TEST_PATH and runs it under a scratch home"]
+fn codex_scratch_home_reports_proven_hook_forms() {
+    let scratch = tempfile::tempdir().unwrap();
+    let home = scratch.path().canonicalize().unwrap();
+    println!("HOME={}", home.display());
+    let mut env = AgentEnv::new(home.clone(), home.join("state"), Arc::new(RealRunner));
+    env.codex_home = Some(home.join(".codex"));
+    env.path = Some(std::env::var_os("KS_CODEX_TEST_PATH").expect("set KS_CODEX_TEST_PATH"));
+    let forms = HOOK_FORMS
+        .iter()
+        .copied()
+        .chain([
+            (
+                r#""${CLAUDE_PLUGIN_ROOT:-/nonexistent}/bin/h.sh" other-default"#,
+                r#""${CLAUDE_PLUGIN_ROOT:-/nonexistent}/bin/h.sh" other-default"#,
+            ),
+            (
+                r#""${CLAUDE_PLUGIN_DATA}/bin/h.sh" data-var"#,
+                r#""<data>/bin/h.sh" data-var"#,
+            ),
+        ])
+        .collect::<Vec<_>>();
+    let mut package = package(&home, "forms");
+    set_hook_forms(
+        &mut package,
+        &forms.iter().map(|(source, _)| *source).collect::<Vec<_>>(),
+    );
+    let mut local = LocalTrust::open(&env.state_dir).unwrap();
+    for approval in &package.approvals {
+        local
+            .record(&package.name, &package.source, approval)
+            .unwrap();
+    }
+    let scope = ScopeId::global();
+    let detection = CodexAdapter.detect(&env).unwrap();
+    let desired = Desired::new(vec![package]).unwrap();
+    let plan = CodexAdapter
+        .plan(&scope, &desired, &None, &detection)
+        .unwrap();
+    let applied = CodexAdapter.apply(&env, &scope, &desired, &plan).unwrap();
+    assert!(
+        applied
+            .outcomes
+            .iter()
+            .all(|outcome| outcome.result.is_ok()),
+        "{applied:?}"
+    );
+    let cache = env.codex_dir().join("plugins/cache/ks-global/forms/1.0.0");
+    let data = env.codex_dir().join("plugins/data/forms-ks-global");
+    let hooks = rpc::list(&env, &scope).unwrap();
+    assert_eq!(hooks.len(), forms.len());
+    for (index, (_, command)) in forms.iter().enumerate() {
+        let key = format!("forms@ks-global:hooks/hooks.json:session_start:0:{index}");
+        let reported = hooks.iter().find(|hook| hook.key == key).unwrap();
+        assert_eq!(
+            reported.command.as_deref().unwrap(),
+            command
+                .replace("<cache>", cache.to_str().unwrap())
+                .replace("<data>", data.to_str().unwrap()),
+            "{key}"
+        );
+    }
 }
 
 #[test]
@@ -553,6 +986,40 @@ impl TrustCase {
                 stderr: String::new(),
             }),
         );
+    }
+
+    fn verify_with(&self, hook: serde_json::Value) -> crate::agents::Verification {
+        self.runner.push(
+            "codex",
+            &["plugin", "list", "--json"],
+            Ok(crate::agents::env::CommandOutput {
+                status: 0,
+                stdout: json!({"installed":[{"pluginId":"demo@ks-global","name":"demo","marketplaceName":"ks-global","enabled":true,"version":"1.0.0"}]}).to_string(),
+                stderr: String::new(),
+            }),
+        );
+        self.queue(hook);
+        self.runner.push(
+            "codex",
+            &["app-server", "--stdio"],
+            Ok(crate::agents::env::CommandOutput {
+                status: -1,
+                stdout: format!(
+                    "{}\n",
+                    json!({"id":2,"result":{"data":[{"skills":[{
+                        "pluginId":"demo@ks-global","path":self.cache.join("skills/skill/SKILL.md")
+                    }]}]}})
+                ),
+                stderr: String::new(),
+            }),
+        );
+        CodexAdapter
+            .verify(
+                &self.env,
+                &self.scope,
+                &CodexAdapter.owned(&self.env, &self.scope).unwrap(),
+            )
+            .unwrap()
     }
 
     fn approved(&self, confirm: bool) -> ApprovedTrust {
@@ -1274,7 +1741,7 @@ fn non_command_hooks_are_skipped_for_pending_and_reported_by_verify() {
 
 #[test]
 fn complex_hook_expansions_are_warned_and_excluded_from_pending() {
-    let case = TrustCase::new("${CLAUDE_PLUGIN_ROOT:-${PLUGIN_ROOT}}/bin/x", false);
+    let case = TrustCase::new("${CLAUDE_PLUGIN_DATA}/bin/x", false);
     case.queue(case.hook.clone());
     assert!(
         CodexAdapter
@@ -1396,55 +1863,27 @@ fn apply_revokes_entries_from_an_interrupted_grant() {
 }
 
 #[test]
-fn verify_reports_unexpandable_hook_and_help_after_noop_sync() {
-    let case = TrustCase::new("${CLAUDE_PLUGIN_ROOT:-${PLUGIN_ROOT}}/bin/x", false);
-    case.apply(vec![case.package.clone()]);
-    case.runner.push("codex",&["plugin","list","--json"],Ok(crate::agents::env::CommandOutput {status:0,stdout:json!({"installed":[{"pluginId":"demo@ks-global","name":"demo","marketplaceName":"ks-global","enabled":true,"version":"1.0.0"}]}).to_string(),stderr:String::new()}));
-    case.queue(case.hook.clone());
-    case.runner.push(
-        "codex",
-        &["app-server", "--stdio"],
-        Ok(crate::agents::env::CommandOutput {
-            status: -1,
-            stdout: "{\"id\":2,\"result\":{\"data\":[]}}\n".into(),
-            stderr: String::new(),
-        }),
-    );
-    let verification = CodexAdapter
-        .verify(
-            &case.env,
-            &case.scope,
-            &CodexAdapter.owned(&case.env, &case.scope).unwrap(),
-        )
-        .unwrap();
-    let findings = verification.findings;
-    let combined: Vec<_> = verification
-        .issues
-        .iter()
-        .filter(|issue| {
-            issue.detail.contains("cannot be approved") || issue.detail.contains("help:")
-        })
-        .collect();
-    assert_eq!(combined.len(), 1);
-    let detail = &combined[0].detail;
-    let (headline, help) = detail.split_once('\n').unwrap();
-    assert!(findings.windows(2).any(|lines| lines == [headline, help]));
-    assert_eq!(
-        help,
-        "help: use the direct ${PLUGIN_ROOT} form in the hook command and run ks lock"
-    );
+fn verification_treats_unsupported_hook_substitution_as_a_note() {
+    let case = TrustCase::new("${CLAUDE_PLUGIN_DATA}/bin/x", false);
+    let verification = case.verify_with(case.hook.clone());
+    assert!(verification.issues.is_empty(), "{verification:?}");
+    assert_eq!(verification.warnings.len(), 1);
+    assert_eq!(verification.warnings[0], case.warnings[0]);
+}
+
+#[test]
+fn verification_reports_a_different_command_even_when_trusted() {
+    let case = TrustCase::new("true", false);
+    let mut hook = case.hook.clone();
+    hook["command"] = json!("false");
+    hook["trustStatus"] = json!("trusted");
+    let verification = case.verify_with(hook);
     assert!(
-        findings
+        verification
+            .issues
             .iter()
-            .any(|finding| finding.contains("session_start")
-                && finding.contains("cannot be approved")),
-        "{findings:?}"
-    );
-    assert!(
-        findings
-            .iter()
-            .any(|finding| finding.contains("help:") && finding.contains("${PLUGIN_ROOT}")),
-        "{findings:?}"
+            .any(|issue| issue.detail.contains("command differs")),
+        "{verification:?}"
     );
 }
 

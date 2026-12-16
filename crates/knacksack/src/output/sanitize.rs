@@ -45,6 +45,7 @@ pub(crate) fn diagnostic(value: &Diagnostic) -> Diagnostic {
             .map(|help| text(help).into_owned())
             .collect(),
         code: value.code,
+        is_note: value.is_note,
     }
 }
 

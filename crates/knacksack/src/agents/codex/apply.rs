@@ -321,10 +321,11 @@ pub(super) fn apply(
         ));
     }
     for package in &packages {
-        applied.warnings.extend(trust::command_warnings(
-            &selected_root.join("plugins").join(&package.name),
+        let built = selected_root.join("plugins").join(&package.name);
+        applied.warnings.extend(trust::command_warning(
             &package.name,
-        )?);
+            trust::unsupported_hooks(&built)?,
+        ));
         external.push(settings::entry(
             &user_file,
             &["plugins", &package.plugin_key, "enabled"],

@@ -202,4 +202,60 @@ mod tests {
             "error: Claude Code does not match what ks installed\n  cause: the demo plugin is missing\n  help: `ks doctor --fix`\n"
         );
     }
+
+    #[test]
+    fn unsupported_hook_note_groups_ids_and_renders_help_separately() {
+        let warning = crate::agents::AdapterWarning::HookCommandUnsupported {
+            package: "demo".into(),
+            hooks: [
+                "hooks/hooks.json:session_start:0:0",
+                "hooks/hooks.json:session_start:0:1",
+            ]
+            .map(|id| (id.into(), "${CLAUDE_PLUGIN_DATA}".into()))
+            .into(),
+        };
+        let help = "use ${PLUGIN_ROOT} or ${CLAUDE_PLUGIN_ROOT} for the plugin folder in the hook command, then run ks lock";
+        let mut plain = Vec::new();
+        warning
+            .diagnostic()
+            .render(&mut plain, &Theme::plain(100))
+            .unwrap();
+        let help_lines = "  help: use ${PLUGIN_ROOT} or ${CLAUDE_PLUGIN_ROOT} for the plugin folder in the hook command, then\n        run ks lock\n";
+        assert_eq!(
+            String::from_utf8(plain).unwrap(),
+            format!(
+                "note: 2 hooks in demo cannot run on Codex (they use ${{CLAUDE_PLUGIN_DATA}}); -v lists them\n{help_lines}"
+            )
+        );
+
+        let diagnostic = warning.diagnostic_with_details(true);
+        let finding = Finding {
+            id: "hook_command_unsupported",
+            severity: Severity::Note,
+            scope: Some("global".into()),
+            agent: Some("codex"),
+            headline: diagnostic.headline,
+            causes: diagnostic.causes,
+            fix: diagnostic.help,
+        };
+        let mut verbose = Vec::new();
+        render(&mut verbose, &Theme::plain(100), &finding).unwrap();
+        assert_eq!(
+            String::from_utf8(verbose).unwrap(),
+            format!(
+                "note: 2 hooks in demo cannot run on Codex (they use ${{CLAUDE_PLUGIN_DATA}})\n  cause: hooks/hooks.json:session_start:0:0 uses `${{CLAUDE_PLUGIN_DATA}}`\n  cause: hooks/hooks.json:session_start:0:1 uses `${{CLAUDE_PLUGIN_DATA}}`\n{help_lines}"
+            )
+        );
+        let json = json_document(&[finding], &[]);
+        assert_eq!(json["status"], "ok");
+        assert_eq!(json["findings"][0]["severity"], "note");
+        assert_eq!(json["findings"][0]["fix"], json!([help]));
+        assert_eq!(
+            json["findings"][0]["causes"],
+            json!([
+                "hooks/hooks.json:session_start:0:0 uses `${CLAUDE_PLUGIN_DATA}`",
+                "hooks/hooks.json:session_start:0:1 uses `${CLAUDE_PLUGIN_DATA}`",
+            ])
+        );
+    }
 }

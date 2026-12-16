@@ -37,13 +37,14 @@ impl CommandRunner for VerifyRunner {
 }
 
 pub(super) fn agent(
-    env: &AgentEnv,
+    doctor: &Doctor<'_>,
     adapter: &dyn Adapter,
     selected: &Selected<'_>,
     budget: &mut Duration,
-    verbose: bool,
     result: &mut Scoped,
 ) {
+    let env = doctor.env;
+    let verbose = doctor.verbose;
     let scope = &selected.session.scope;
     let agent = adapter.agent();
     let present = env.has_executable(agent.as_str());
@@ -200,7 +201,18 @@ pub(super) fn agent(
         )]
     } else {
         match adapter.verify(&bounded, scope, &owned) {
-            Ok(verification) => verification.issues,
+            Ok(verification) => {
+                for warning in verification.warnings {
+                    result.findings.push(Finding::new(
+                        "hook_command_unsupported",
+                        Severity::Note,
+                        Some(agent),
+                        Some(scope),
+                        warning.diagnostic_with_details(verbose || doctor.json),
+                    ));
+                }
+                verification.issues
+            }
             Err(error) => vec![could_not_check(error)],
         }
     };

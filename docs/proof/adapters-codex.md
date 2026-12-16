@@ -169,11 +169,13 @@ regular skill files at paths derived from its command files. The
 defines the command-derived skill names and the 4,000-byte limit.
 
 For command comparison the adapter substitutes the verified cache directory
-for each literal `${PLUGIN_ROOT}` token, then compares the result byte for
-byte with the RPC command. A remaining `${...}` expression causes refusal,
-including the Claude-compatible fallback in the probe fixture. A relocatable
-Codex hook can use the direct `${PLUGIN_ROOT}` form. The ignored lifecycle
-test uses that form.
+for every literal `${PLUGIN_ROOT}` and `${CLAUDE_PLUGIN_ROOT}` token, then
+compares the result byte for byte with the RPC command. The adapter accepts
+the two root-to-root fallbacks, where the inner token resolves to the exact
+cache path. Other braced expressions cause refusal. The unbraced root names
+stay unchanged in the listing and resolve through the hook environment. See
+the [hook command forms probe](codex-hook-forms.md) for the recorded listing
+and runtime values from 0.170.0.
 
 The adapter re-reads the two agent-generated hashes immediately before
 writing trust, then re-reads the settings file to check that the keys survived
