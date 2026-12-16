@@ -95,6 +95,13 @@ fn publish_service_rejects_a_folder_marketplace_source() {
     let error = verify(&github(&manifest), None).err().unwrap();
     assert_eq!(error.kind, "invalid_manifest");
     assert!(error.to_string().contains("Git URL"), "{error}");
+    let manifest = format!(
+        "{PACKAGE}\n[marketplaces]\nwork = {{ path = '../skills' }}\n[dependencies]\nhelper = {{ marketplace = 'work' }}\n"
+    );
+    assert_eq!(
+        verify(&github(&manifest), None).err().unwrap().kind,
+        "invalid_dependency_source"
+    );
 }
 
 #[test]

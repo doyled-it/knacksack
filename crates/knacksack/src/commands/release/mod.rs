@@ -6,6 +6,7 @@ use crate::{
     ExitCode, Globals,
     author::{
         check::{self, Findings},
+        local_dependencies,
         package::{self, Selection},
     },
     cli::ReleaseOptions,
@@ -59,6 +60,7 @@ impl Plan {
             "run git add and git commit to record the package",
         )?;
         ensure_clean(&git)?;
+        local_dependencies::check_release(&selected.root, Path::new(&root))?;
         ensure_check(&selected.root)?;
         let remote = git.remote()?;
         let tracking_prefix = format!("refs/remotes/{remote}/");

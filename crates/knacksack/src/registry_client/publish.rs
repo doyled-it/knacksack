@@ -117,7 +117,7 @@ use serde_json::{Value, json};
 
 use crate::{
     ExitCode,
-    author::package,
+    author::{local_dependencies, package},
     commands::release::{git::Git, tag_name},
     git::Commit,
     output::{diagnostic::Diagnostic, sanitize::text, status::Status},
@@ -157,6 +157,7 @@ pub(crate) struct Outcome {
 
 pub(crate) fn prepare(override_tag: Option<&str>) -> Result<Value, Diagnostic> {
     let selected = package::select(None)?;
+    local_dependencies::check_publish(&selected.root)?;
     if !selected.package.version.build.is_empty() {
         return Err(failure("registry versions cannot have build metadata")
             .help("use a package version without a +build suffix"));

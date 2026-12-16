@@ -49,6 +49,14 @@ impl Repo {
                 "KNACKSACK_STATE_DIR",
                 self.scratch.path().join("state").into_os_string(),
             ),
+            (
+                "KNACKSACK_CONFIG_DIR",
+                self.scratch.path().join("config").into_os_string(),
+            ),
+            (
+                "KNACKSACK_CACHE_DIR",
+                self.scratch.path().join("cache").into_os_string(),
+            ),
             ("GIT_CONFIG_NOSYSTEM", "1".into()),
             ("GIT_AUTHOR_NAME", "Example Author".into()),
             ("GIT_AUTHOR_EMAIL", "author@example.org".into()),
@@ -116,6 +124,34 @@ impl Repo {
             .success();
         self.root.join("hello")
     }
+}
+
+#[test]
+fn refuses_to_release_a_marketplace_that_depends_on_a_local_folder_marketplace() {
+    let repo = Repo::new();
+    repo.ks(&repo.root, &["new", "--marketplace", "example-org"])
+        .assert()
+        .success();
+    let market = repo.root.join("example-org");
+    repo.ks(&market, &["new", "--plugin", "roadmap"])
+        .assert()
+        .success();
+    let path = market.join("ks.toml");
+    let text = fs::read_to_string(&path).unwrap();
+    fs::write(&path, format!("{text}\n[marketplaces]\nwork = {{ path = '../other' }}\n[dependencies]\nhelper = {{ marketplace = 'work' }}\n")).unwrap();
+    repo.ks(&market, &["marketplace", "build"])
+        .assert()
+        .success();
+    repo.ks(&market, &["check"])
+        .assert()
+        .success()
+        .stderr(contains("uses the local marketplace"));
+    repo.commit();
+    repo.ks(&market, &["release", "--plugin", "roadmap", "--no-push"])
+        .assert()
+        .code(1)
+        .stderr(contains("uses the local marketplace"));
+    assert!(repo.git(["tag"]).is_empty());
 }
 
 #[test]
