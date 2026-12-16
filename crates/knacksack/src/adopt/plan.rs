@@ -10,7 +10,7 @@ use crate::{
     agents::{Agent, NativeSource, codex::CodexAdapter},
     checksum::{Domain, checksum, entries_from_dir},
     fetch::FetchOptions,
-    git::{CacheRepo, Commit, RefSpec, read_entries},
+    git::{CacheRepo, Commit, FetchUrl, RefSpec, read_entries},
     https_marketplace::MarketplaceUrl,
     lock::{Lock, LockedPackage},
     manifest::{self, Dependency, DependencySpec, Manifest, MarketplaceLocation},
@@ -46,6 +46,7 @@ struct Draft {
     locked: LockedPackage,
     tag_confirmed: bool,
     native_match: Option<(String, crate::checksum::Checksum)>,
+    fetch: Option<FetchUrl>,
 }
 
 impl Planner<'_> {
@@ -243,6 +244,7 @@ impl Planner<'_> {
                 locked: locked.clone(),
                 tag_confirmed: true,
                 native_match: None,
+                fetch: None,
             });
         }
         let input_text = batch_document("[dependencies]\n", std::slice::from_ref(&edit))
@@ -285,6 +287,7 @@ impl Planner<'_> {
                 locked: locked.clone(),
                 tag_confirmed: true,
                 native_match,
+                fetch: edge.source.fetch,
             });
         }
         if edit.dependency.rev.is_none() && edit.dependency.version.is_none() {
@@ -310,6 +313,7 @@ impl Planner<'_> {
             locked: locked.clone(),
             tag_confirmed,
             native_match,
+            fetch: edge.source.fetch,
         })
     }
 
@@ -425,12 +429,24 @@ impl Planner<'_> {
             Some(Dependency::Table(spec)) => Some(spec.as_ref()),
             _ => None,
         };
+        let selected = if existing.is_none() {
+            self.newest_draft(drafts, draft)?
+        } else {
+            draft
+        };
         let mut edit = draft.edit.clone();
         edit.name = name.into();
-        let mut locked = draft.locked.clone();
+        let mut locked = selected.locked.clone();
         locked.name = name.into();
         if let Some(spec) = prior_spec {
             edit.dependency = spec.clone();
+        } else if existing.is_none() {
+            edit.dependency
+                .rev
+                .clone_from(&selected.edit.dependency.rev);
+            edit.dependency
+                .version
+                .clone_from(&selected.edit.dependency.version);
         }
         let agents = [Agent::Claude, Agent::Codex];
         let native_targets: Vec<_> = agents
@@ -512,6 +528,42 @@ impl Planner<'_> {
                 .collect(),
             ready,
         })
+    }
+
+    fn newest_draft<'a>(
+        &self,
+        drafts: &'a [(Candidate, Draft)],
+        first: &'a Draft,
+    ) -> Result<&'a Draft, String> {
+        let commits: BTreeSet<_> = drafts
+            .iter()
+            .filter_map(|(_, draft)| draft.locked.commit.as_deref())
+            .collect();
+        if commits.len() < 2 {
+            return Ok(first);
+        }
+        let fetch = drafts
+            .iter()
+            .find_map(|(_, draft)| draft.fetch.as_ref())
+            .ok_or("the package has no Git source")?;
+        let commits = commits
+            .into_iter()
+            .map(str::parse)
+            .collect::<Result<Vec<Commit>, _>>()
+            .map_err(|error| error.to_string())?;
+        let repo = CacheRepo::new(
+            self.cache,
+            &first.locked.source.repo(),
+            self.fetch.git.clone(),
+        );
+        let newest = repo
+            .newest_commit(fetch, &commits)
+            .map_err(|error| error.to_string())?;
+        drafts
+            .iter()
+            .map(|(_, draft)| draft)
+            .find(|draft| draft.locked.commit.as_deref() == Some(newest.as_str()))
+            .ok_or_else(|| "could not compare the native revisions".into())
     }
 
     fn input<'a>(&'a self, manifest: &'a Manifest, prior: Option<&'a Lock>) -> LockInput<'a> {
@@ -758,6 +810,7 @@ mod shorthand_tests {
             locked: lock.packages[0].clone(),
             tag_confirmed: true,
             native_match: None,
+            fetch: None,
         };
         let package = planner.package(&manifest, &[(row, draft)]).unwrap();
         assert!(package.edit.is_none(), "the shorthand must remain verbatim");

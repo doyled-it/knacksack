@@ -236,6 +236,24 @@ impl CacheRepo {
             .collect()
     }
 
+    /// Prefer a descendant. Compare committer dates when branches diverge.
+    pub(crate) fn newest_commit(
+        &self,
+        url: &FetchUrl,
+        commits: &[Commit],
+    ) -> Result<Commit, GitError> {
+        for commit in commits {
+            self.ensure_commit(url, commit)?;
+        }
+        let _lock = self.lock()?;
+        self.unshallow(url, commits)?;
+        let mut args = vec!["rev-list", "--date-order", "--max-count=1"];
+        args.extend(commits.iter().map(Commit::as_str));
+        args.push("--");
+        let output = self.git.run(&self.path, &args, false)?;
+        parse_output_oid(text(&output)?.trim())
+    }
+
     fn unshallow(&self, url: &FetchUrl, commits: &[Commit]) -> Result<(), GitError> {
         if self.path.join("shallow").is_file() {
             let refs: Vec<_> = commits

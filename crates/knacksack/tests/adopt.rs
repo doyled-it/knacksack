@@ -701,6 +701,50 @@ esac
     }
 
     #[test]
+    fn different_native_commits_choose_the_newer_commit_for_both_agents() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let old = fixture(&root);
+        let source = root.join("home/market.git/demo/.claude-plugin/plugin.json");
+        fs::write(&source, r#"{"name":"demo","version":"1.5.0"}"#).unwrap();
+        fixture_git(&root, &["commit", "-am", "Update"]);
+        fixture_git(&root, &["tag", "v1.5.0"]);
+        let tip = fixture_git(&root, &["rev-parse", "HEAD"]);
+        let cache = root.join("home/.codex/plugins/cache/native/demo/1.5.0/.claude-plugin");
+        fs::create_dir_all(&cache).unwrap();
+        fs::copy(&source, cache.join("plugin.json")).unwrap();
+        claude_with(&root, &old, true, "1.4.0", "user", None);
+        codex(&root, "https://example.test/team/market");
+        let script = root.join("bin/codex");
+        let text = fs::read_to_string(&script)
+            .unwrap()
+            .replace("1.4.0", "1.5.0");
+        knacksack::exec_support::write_executable(&script, text);
+        command(&root)
+            .args(["adopt", "-g", "--dry-run"])
+            .assert()
+            .success()
+            .stdout(contains("Claude Code, user scope, 1.4.0 -> 1.5.0"))
+            .stdout(contains("Codex, user scope, 1.5.0\n"));
+        command(&root)
+            .args(["adopt", "-g", "--yes"])
+            .assert()
+            .success();
+        assert!(root.join("home/removed").exists());
+        assert!(root.join("home/codex-removed").exists());
+        assert!(
+            fs::read_to_string(root.join("config/ks.lock"))
+                .unwrap()
+                .contains(&tip)
+        );
+        assert!(
+            !fs::read_to_string(root.join("config/ks.toml"))
+                .unwrap()
+                .contains("agents")
+        );
+    }
+
+    #[test]
     fn a_native_copy_changed_while_verifying_is_left_installed() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().canonicalize().unwrap();
