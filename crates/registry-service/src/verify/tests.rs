@@ -88,6 +88,16 @@ fn verify(gh: &FakeGitHub, existing: Option<&PackageFile>) -> Result<Verified, S
 }
 
 #[test]
+fn publish_service_rejects_a_folder_marketplace_source() {
+    let manifest = format!(
+        "{PACKAGE}\n[dependencies]\nhelper = {{ git = 'path+../skills/plugins/helper' }}\n"
+    );
+    let error = verify(&github(&manifest), None).err().unwrap();
+    assert_eq!(error.kind, "invalid_manifest");
+    assert!(error.to_string().contains("Git URL"), "{error}");
+}
+
+#[test]
 fn verifies_tree_and_executable_checksums_for_a_monorepo_tag() {
     let manifest = format!(
         "{PACKAGE}\n[dependencies]\nhelper = {{ git = 'https://github.com/Team/Helper.git', version = '^2' }}\n{HOOK}"

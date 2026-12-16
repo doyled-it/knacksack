@@ -41,6 +41,13 @@ the bytes in that directory, so its checksum can differ from the Git tree checks
 
 See the [checksum format](checksum.md) for the tree and executable checksum definitions.
 
+Folder marketplace packages also use `path+` identities. The path joins the
+folder declaration and the plugin's directory. It uses forward slashes with
+no empty or dot components. Leading `..` components are allowed for relative
+marketplace sources. An absolute source starts with `/` or an uppercase drive
+letter followed by `:/`. UNC, device and drive-relative paths are refused.
+Registry records require Git sources.
+
 ## HTTPS marketplace records
 
 Every HTTPS marketplace declared in the root manifest has a
