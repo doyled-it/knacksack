@@ -191,6 +191,7 @@ esac
             .args(["adopt", "--yes"])
             .assert()
             .success()
+            .stderr(contains("restart Claude Code to stop the removed plugins"))
             .stderr(contains("Removed 1 native copy"));
         let manifest = fs::read_to_string(root.join("ks.toml")).unwrap();
         assert!(!manifest.contains("rev ="));
@@ -539,12 +540,16 @@ esac
         command(&root)
             .args(["adopt", "--dry-run"])
             .assert()
-            .code(1)
+            .success()
             .stdout(contains(
                 "not adopted: the marketplace alias points to different sources",
             ))
-            .stderr(contains("warning: demo@native\n"))
+            .stderr("note: 1 plugin copy not adopted (reasons above)\n")
             .stderr(contains("alias points to different sources").not());
+        command(&root)
+            .args(["adopt", "--dry-run", "demo"])
+            .assert()
+            .code(1);
         assert!(!root.join("ks.lock").exists());
     }
 
@@ -575,6 +580,12 @@ esac
         );
         command(&root)
             .args(["adopt", "--dry-run"])
+            .assert()
+            .success()
+            .stderr(contains("1 plugin copy not adopted (reasons above)"))
+            .stderr(contains("claude plugin marketplace add"));
+        command(&root)
+            .args(["adopt", "demo", "--dry-run"])
             .assert()
             .code(1)
             .stderr(contains("claude plugin marketplace add"));
@@ -658,7 +669,10 @@ esac
         let output = command(&root)
             .args(["adopt", "-g", "--dry-run", "--json"])
             .assert()
-            .code(1);
+            .success()
+            .stderr(contains(
+                "note: 2 plugin copies not adopted (reasons above)",
+            ));
         let value: serde_json::Value = serde_json::from_slice(&output.get_output().stdout).unwrap();
         assert_eq!(value["skipped"].as_array().unwrap().len(), 2);
         assert!(!root.join("config/ks.toml").exists());
@@ -1054,7 +1068,7 @@ esac
             .args(["adopt", "-g", "--yes", "--trust"])
             .assert()
             .code(1)
-            .stderr(contains("cannot run on Codex"));
+            .stderr(contains("ks did not approve 1 hook in demo for Codex"));
         assert!(root.join("home/managed").exists());
         assert!(!root.join("home/codex-removed").exists());
         assert!(!root.join("state/adopt-journal.jsonl").exists());
@@ -1209,7 +1223,7 @@ esac
             .stdout(contains(
                 "not adopted: the marketplace is a local directory or file",
             ))
-            .stderr("");
+            .stderr("note: 1 plugin copy not adopted (reasons above)\n");
         command(&root)
             .args(["adopt", "--dry-run", "demo"])
             .assert()
@@ -1217,7 +1231,7 @@ esac
             .stdout(contains(
                 "not adopted: the marketplace is a local directory or file",
             ))
-            .stderr("warning: demo@native\n");
+            .stderr("note: 1 plugin copy not adopted (reasons above)\n");
         assert!(!root.join("ks.toml").exists());
     }
 
@@ -1335,7 +1349,7 @@ esac
         command(&root)
             .args(["adopt", "--dry-run"])
             .assert()
-            .code(1)
+            .success()
             .stdout(contains(
                 "not adopted: the marketplace alias points to different sources",
             ));
@@ -1392,7 +1406,7 @@ esac
         let result = command(&root)
             .args(["adopt", "--dry-run", "--json"])
             .assert()
-            .code(1);
+            .success();
         let json: serde_json::Value = serde_json::from_slice(&result.get_output().stdout).unwrap();
         assert_eq!(json["skipped"].as_array().unwrap().len(), 1, "{json}");
         assert_eq!(json["skipped"][0]["plugin"], "second@native");

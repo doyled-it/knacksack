@@ -966,7 +966,11 @@ esac
         )
         .unwrap();
         agent(&root, "codex", CODEX);
-        command(&root).args(["sync", "--trust"]).assert().success();
+        command(&root)
+            .args(["sync", "--trust"])
+            .assert()
+            .success()
+            .stderr(contains("new hook in demo").not());
 
         let result = command(&root).args(["doctor", "--json"]).assert().success();
         let document: serde_json::Value =
@@ -978,6 +982,12 @@ esac
             .find(|finding| finding["id"] == "hook_command_unsupported")
             .unwrap();
         assert_eq!(note["severity"], "note");
+        assert_eq!(
+            note["fix"],
+            serde_json::json!([
+                "use ${PLUGIN_ROOT} or ${CLAUDE_PLUGIN_ROOT} for the plugin folder in the hook command, then run ks lock"
+            ])
+        );
         assert_eq!(
             note["causes"],
             serde_json::json!([format!("{id} uses `{expression}`")])

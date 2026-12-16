@@ -85,11 +85,6 @@ impl Planner<'_> {
             };
             if let Some(reason) = reason {
                 let mut skip = Skipped::candidate(row, reason);
-                if matches!(row.source, NativeSource::Local { .. })
-                    || reason == "the marketplace address contains credentials"
-                {
-                    skip.problem = !output.implicit_selection;
-                }
                 if reason == "the marketplace is no longer registered" {
                     skip.help = Some(format!(
                         "`{} plugin marketplace add <marketplace-source>`",

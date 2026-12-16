@@ -298,11 +298,16 @@ Use these entries in a dependency's `without` list or with `ks add --without`.
 ## Warnings after a change
 
 Sync prints one `restart <agent> to load the changes` warning for each agent
-it changed, naming Claude Code or Codex. The `previous version of a hook or
+it changed, naming Claude Code or Codex. After an uninstall, it asks you to
+restart the agent to stop the removed plugins. The `previous version of a hook or
 MCP server may run once more` cause appears only when the definition or code
 of an installed hook or MCP server changed, or the part was removed, for that
 agent. The part digests in the two locks decide, so an update that changes only
 skills or text, or only a powers declaration, gives no cause.
+
+Sync reports new hooks as one count per package. Hooks that the selected
+agents cannot run are excluded from that count. Use `-v` to see individual
+hook IDs and names of agent definitions.
 
 Codex starts MCP servers only from plugins enabled in the user config, and a
 project install enables the plugin in the project. When a project-scope

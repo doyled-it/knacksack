@@ -437,6 +437,7 @@ fn codex_skips_multi_file_hooks_without_prompting() {
         .args(["sync", "--agent", "codex"])
         .assert()
         .success()
+        .stderr(contains("warning: 2 hooks in demo do not run on Codex"))
         .stderr(contains("because its hooks use multiple files"));
     assert!(!root.join("state/trust").exists());
     let calls = fs::read(root.join("home/calls")).unwrap();
@@ -534,9 +535,7 @@ fn agent_definitions_install_for_claude_and_are_skipped_for_codex() {
     let first = sync();
     assert_eq!(
         first["notes"],
-        serde_json::json!([
-            "hooky is not installed for Codex: it only has agent definitions, which Codex does not load"
-        ])
+        serde_json::json!(["1 agent definition in hooky is Claude Code only"])
     );
     assert_eq!(
         list(),
@@ -1459,9 +1458,7 @@ fn adds_requiring_trust_preserve_existing_files_and_update_previews_show_approva
         .arg("--trust")
         .assert()
         .success()
-        .stderr(contains(
-            "plugin's hook: session_start (hooks/hooks.json) is new",
-        ));
+        .stderr(contains("note: 1 new hook in plugin"));
     let lock = fs::read(root.join("ks.lock")).unwrap();
 
     project.commit(&plugin, "second", Some("v1.1.0"));
@@ -2185,8 +2182,10 @@ fn restart_and_codex_mcp_warnings_are_per_agent_and_only_when_they_apply() {
             .any(|name| name.starts_with("Codex does not start"))
     );
 
-    // Removing it does the same.
     let removed = warnings(&["remove", "skill"]);
+    assert!(
+        headlines(&removed).contains(&"restart Claude Code to stop the removed plugins".into())
+    );
     assert!(
         !removed
             .iter()
@@ -2207,6 +2206,12 @@ fn restart_and_codex_mcp_warnings_are_per_agent_and_only_when_they_apply() {
         .find(|warning| warning["headline"] == "restart Claude Code to load the changes")
         .unwrap_or_else(|| panic!("{changed:?}"));
     assert_eq!(claude["cause"], serde_json::json!([once_more]));
+    let removed = warnings(&["remove", "demo"]);
+    let claude = removed
+        .iter()
+        .find(|warning| warning["headline"] == "restart Claude Code to stop the removed plugins")
+        .unwrap_or_else(|| panic!("{removed:?}"));
+    assert_eq!(claude["cause"], serde_json::json!([]));
 }
 
 #[test]

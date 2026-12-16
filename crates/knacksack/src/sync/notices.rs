@@ -24,6 +24,29 @@ pub(super) fn restart(agent: Agent, executable_replaced: bool) -> Diagnostic {
     }
 }
 
+pub(crate) fn restart_after_removal(agent: Agent) -> Diagnostic {
+    Diagnostic::warning(format!(
+        "restart {} to stop the removed plugins",
+        agent.display_name()
+    ))
+}
+
+pub(super) fn hooks_in_multiple_files(package: &DesiredPackage, verbose: bool) -> Diagnostic {
+    let count = package.parts.hooks.len();
+    let mut warning = Diagnostic::warning(format!(
+        "{count} hooks in {} do not run on Codex",
+        package.name
+    ))
+    .cause("Codex skips the entire plugin because its hooks use multiple files")
+    .help("move the hooks to one file and run `ks lock`");
+    if verbose {
+        warning
+            .causes
+            .extend(package.parts.hooks.iter().map(|hook| hook.id.clone()));
+    }
+    warning
+}
+
 /// Whether an installed hook or MCP server of this agent had its definition or code
 /// changed, or was removed. The part digests in the two locks decide, so a skills-only
 /// update leaves the previous hook where it was. A first install has no previous version,

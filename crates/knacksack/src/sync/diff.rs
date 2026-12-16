@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use knacksack_index::powers::PowerTable;
 
-use super::trust::{ChangeReason, History};
+use super::trust::{ChangeReason, History, Needed};
 use crate::{
     checksum::Checksum,
     executable::{EntryFiles, ExecPart, executable_parts},
@@ -49,7 +49,17 @@ pub(crate) fn approvals(
     old: &Lock,
     new: &Lock,
     verbose: bool,
+    trees: Option<&mut Trees<'_>>,
+) -> Vec<String> {
+    approvals_for_agents(old, new, verbose, trees, &[])
+}
+
+pub(super) fn approvals_for_agents(
+    old: &Lock,
+    new: &Lock,
+    verbose: bool,
     mut trees: Option<&mut Trees<'_>>,
+    needed: &[Needed],
 ) -> Vec<String> {
     let label = |approval: &Approval| {
         if verbose {
@@ -68,6 +78,7 @@ pub(crate) fn approvals(
     let mut asks = false;
     let lock_only = trees.is_none();
     for package in &new.packages {
+        let mut new_hooks = Vec::new();
         let previous = previous_package(old, package);
         let skipped = |approval: &Approval| {
             package
@@ -115,6 +126,15 @@ pub(crate) fn approvals(
                 continue;
             };
             let review = history(previous, package, approval, trees);
+            if matches!(review, History::New) && approval.kind == ApprovalKind::Hook {
+                if !needed
+                    .iter()
+                    .any(|part| part.unavailable_hook(&package.name, &approval.id))
+                {
+                    new_hooks.push(&approval.id);
+                }
+                continue;
+            }
             let state = match &review {
                 History::New => "is new".to_owned(),
                 History::Changed {
@@ -158,6 +178,15 @@ pub(crate) fn approvals(
                     (None, _) => lines.push("  earlier powers are not available".to_owned()),
                     (_, None) => lines.push("  updated powers are not available".to_owned()),
                 }
+            }
+        }
+        if !new_hooks.is_empty() {
+            asks = true;
+            let count = new_hooks.len();
+            let noun = if count == 1 { "hook" } else { "hooks" };
+            lines.push(format!("{count} new {noun} in {}", package.name));
+            if verbose {
+                lines.extend(new_hooks.into_iter().map(|id| format!("  hook: {id}")));
             }
         }
         for approval in previous
@@ -572,12 +601,27 @@ mod tests {
             "hooky",
             "1.0.0",
             "a",
-            vec![approval(ApprovalKind::Hook, HOOK, "x")],
+            vec![
+                approval(ApprovalKind::Hook, HOOK, "x"),
+                approval(
+                    ApprovalKind::Hook,
+                    "hooks/hooks.json:session_start:0:1",
+                    "y",
+                ),
+            ],
         )]);
         let none = Lock::new(Vec::new());
         assert_eq!(
             approval_lines(&none, &with, false),
-            ["hooky's hook: session_start (hooks/hooks.json) is new"]
+            ["2 new hooks in hooky"]
+        );
+        assert_eq!(
+            approval_lines(&none, &with, true),
+            [
+                "2 new hooks in hooky",
+                "  hook: hooks/hooks.json:session_start:0:0",
+                "  hook: hooks/hooks.json:session_start:0:1",
+            ]
         );
         assert!(approval_lines(&with, &none, false).is_empty());
         assert!(approval_lines(&with, &with, false).is_empty());

@@ -572,17 +572,26 @@ impl Engine<'_> {
                 };
                 if let Some(excluded) = skipped.get(agent.as_str()) {
                     for (name, reason) in excluded {
+                        let package = prepared
+                            .iter()
+                            .find(|package| &package.name == name)
+                            .expect("skips come from prepared packages");
                         match reason {
                             SkipReason::HookFiles => add_warning(
                                 &mut report,
-                                Diagnostic::warning(format!(
-                                    "Codex skipped {name:?} because its hooks use multiple files"
-                                ))
-                                .help("move the hooks to one file and run `ks lock`"),
+                                notices::hooks_in_multiple_files(package, request.verbose),
                             ),
-                            SkipReason::AgentsOnly => report.notes.push(format!(
-                                "{name} is not installed for Codex: it only has agent definitions, which Codex does not load"
-                            )),
+                            SkipReason::AgentsOnly => {
+                                let note = AdapterWarning::AgentsIgnored {
+                                    package: name.clone(),
+                                    names: package.parts.agents.clone(),
+                                }
+                                .diagnostic_with_details(request.verbose);
+                                report.notes.push(note.headline);
+                                report.notes.extend(
+                                    note.causes.into_iter().map(|name| format!("  {name}")),
+                                );
+                            }
                         }
                     }
                 }
@@ -668,11 +677,12 @@ impl Engine<'_> {
                 report.diff = diff::packages(previous, &prospective);
                 report.updated = report.diff.len();
                 report.diff.extend(marketplace_diff.iter().cloned());
-                report.diff.extend(diff::approvals(
+                report.diff.extend(diff::approvals_for_agents(
                     previous,
                     &prospective,
                     request.verbose,
                     Some(&mut trees),
+                    &report.needed,
                 ));
                 if report.diff.is_empty() {
                     report.diff.push("No package changes".into());
@@ -798,11 +808,12 @@ impl Engine<'_> {
                 }
             }
             if !is_update {
-                report.notes.extend(diff::approvals(
+                report.notes.extend(diff::approvals_for_agents(
                     previous,
                     &prospective,
                     request.verbose,
                     Some(&mut trees),
+                    &report.needed,
                 ));
             }
             report.lock = prospective;
@@ -1157,10 +1168,11 @@ impl Engine<'_> {
             .map(|p| p.name.clone())
             .collect();
         report.installed.extend(changed_here.iter().cloned());
-        report.removed += before
+        let removed = before
             .iter()
             .filter(|p| !packages.iter().any(|next| next.name == p.name))
             .count();
+        report.removed += removed;
         let mut restart = applied.needs_restart;
         for warning in applied.warnings {
             if matches!(
@@ -1173,13 +1185,15 @@ impl Engine<'_> {
             }
         }
         if restart {
-            add_warning(
-                report,
+            let warning = if removed > 0 && changed_here.is_empty() {
+                notices::restart_after_removal(adapter.agent())
+            } else {
                 notices::restart(
                     adapter.agent(),
                     notices::executable_replaced(previous, &report.lock, before),
-                ),
-            );
+                )
+            };
+            add_warning(report, warning);
         }
         for warning in notices::codex_project_mcp(
             adapter.agent(),

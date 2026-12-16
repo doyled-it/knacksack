@@ -504,8 +504,19 @@ impl AdapterWarning {
     pub(crate) fn diagnostic_with_details(&self, verbose: bool) -> Diagnostic {
         match self {
             Self::AgentsIgnored { package, names } => {
-                Diagnostic::warning(format!("agent definitions in {package:?} were ignored"))
-                    .cause(names.join(", "))
+                let count = names.len();
+                let (noun, verb) = if count == 1 {
+                    ("definition", "is")
+                } else {
+                    ("definitions", "are")
+                };
+                let mut note = Diagnostic::note(format!(
+                    "{count} agent {noun} in {package} {verb} Claude Code only"
+                ));
+                if verbose {
+                    note.causes.extend(names.iter().cloned());
+                }
+                note
             }
             Self::PartIgnored { package, part } => {
                 Diagnostic::warning(format!("a component in {package:?} was ignored"))
@@ -543,22 +554,14 @@ impl AdapterWarning {
         verbose: bool,
     ) -> Diagnostic {
         let count = hooks.len();
-        let (noun, verb, hint) = if count == 1 {
-            ("hook", "it uses", "; -v lists it")
+        let (noun, pronoun, verb, hint) = if count == 1 {
+            ("hook", "it", "does", "; -v lists it")
         } else {
-            ("hooks", "they use", "; -v lists them")
-        };
-        let reason = if hooks
-            .iter()
-            .all(|(_, expression)| expression == "${CLAUDE_PLUGIN_DATA}")
-        {
-            "${CLAUDE_PLUGIN_DATA}"
-        } else {
-            "unsupported variable substitutions"
+            ("hooks", "they", "do", "; -v lists them")
         };
         let hint = if verbose { "" } else { hint };
         let mut diagnostic = Diagnostic::note(format!(
-            "{count} {noun} in {package} cannot run on Codex ({verb} {reason}){hint}"
+            "ks did not approve {count} {noun} in {package} for Codex, so {pronoun} {verb} not run{hint}"
         ))
         .help("use ${PLUGIN_ROOT} or ${CLAUDE_PLUGIN_ROOT} for the plugin folder in the hook command, then run ks lock");
         if verbose {
@@ -716,6 +719,18 @@ impl VerifyIssue {
             plugin: plugin.map(str::to_owned),
             detail,
         }
+    }
+
+    pub(crate) fn into_detail(self) -> (String, Vec<String>) {
+        if self.kind == VerifyKind::Other
+            && let Some((detail, help)) = self.detail.split_once("\nhelp: ")
+        {
+            return (
+                detail.into(),
+                help.split("\nhelp: ").map(str::to_owned).collect(),
+            );
+        }
+        (self.detail, Vec::new())
     }
 }
 
