@@ -250,7 +250,18 @@ esac
         let root = dir.path().canonicalize().unwrap();
         let commit = fixture(&root);
         claude(&root, &commit, false, "1.4.0");
-        command(&root).args(["adopt", "--yes"]).assert().code(1);
+        let script = root.join("bin/claude");
+        let invalid = fs::read_to_string(&script).unwrap().replace(
+            r#""plugin validate "*) exit 1 ;;"#,
+            r#""plugin validate "*) printf '%s\n' '{"manifest":{"errors":[{"path":"version","message":"Invalid version metadata"}]},"contents":[]}'; exit 1 ;;"#,
+        );
+        knacksack::exec_support::write_executable(&script, invalid);
+        command(&root)
+            .args(["adopt", "--yes"])
+            .assert()
+            .code(1)
+            .stderr(contains("Invalid version metadata"))
+            .stderr(contains("doctor --fix").not());
         let lock = fs::read(root.join("ks.lock")).unwrap();
         assert!(!root.join("home/removed").exists());
         assert!(!root.join("state/adopt-journal.jsonl").exists());
@@ -1076,7 +1087,7 @@ esac
         fs::write(&settings, "{}").unwrap();
         gate("Managed settings");
         fs::write(&settings, original.replace("true", "false")).unwrap();
-        gate("is disabled");
+        gate("the managed copy of demo is not enabled");
         fs::write(&settings, original).unwrap();
         let held = market.with_extension("held");
         fs::rename(&market, &held).unwrap();

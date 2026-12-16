@@ -833,6 +833,11 @@ pub enum AdapterError {
         /// Reason for the failure.
         message: String,
     },
+    /// The agent rejected a generated plugin during adoption.
+    PluginValidation {
+        /// Diagnostics from the validator.
+        message: String,
+    },
     /// An agent settings path is linked or has the wrong file type.
     InvalidSettingsPath {
         /// Path requiring replacement.
@@ -910,6 +915,9 @@ impl fmt::Display for AdapterError {
                 write!(output, "cannot parse {}: {message}", file.display())
             }
             Self::Command { command, message } => write!(output, "{command}: {message}"),
+            Self::PluginValidation { message } => {
+                write!(output, "plugin validation failed: {message}")
+            }
             Self::InvalidSettingsPath { path, .. } => {
                 write!(output, "invalid agent settings path {}", path.display())
             }
@@ -985,6 +993,11 @@ impl From<AdapterError> for Diagnostic {
                 "agent command failed",
                 message,
                 format!("run {command} to diagnose the failure"),
+            ),
+            AdapterError::PluginValidation { message } => (
+                "plugin validation failed",
+                message,
+                "review the validator diagnostics and fix the package at its source".into(),
             ),
             AdapterError::InvalidSettingsPath {
                 path,

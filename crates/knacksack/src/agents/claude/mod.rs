@@ -43,12 +43,15 @@ impl ClaudeAdapter {
         scope: &ScopeId,
         owner: &Owner,
         package: &super::marker::OwnedPackage,
-    ) -> Result<(), AdapterError> {
+    ) -> Result<Option<String>, AdapterError> {
         let market = market(env, scope, owner.generation);
         let dir = market.join("plugins").join(&package.name);
         let mut findings = file_findings(env, scope, owner);
-        if files::disabled(env, scope, owner)?.contains(&package.plugin_key) {
-            findings.push(format!("{} is disabled", package.plugin_key));
+        if files::plugin_settings(env, scope)?[&package.plugin_key].as_bool() != Some(true) {
+            findings.push(format!(
+                "the managed copy of {} is not enabled",
+                package.name
+            ));
         }
         if !market.is_dir()
             || package.generated_checksum.as_ref() != Some(&marketplace::tree_checksum(&dir)?)
@@ -66,14 +69,14 @@ impl ClaudeAdapter {
         let path = dir.to_str().ok_or_else(|| AdapterError::Conflict {
             message: "the generated plugin path is not valid UTF-8".into(),
         })?;
-        run(
+        let output = run_output(
             env,
             &["plugin", "validate", path, "--json"],
             scope.root(),
             LIST_TIMEOUT,
         )
         .map_err(super::native::redact_command_error)?;
-        Ok(())
+        validate_adoption(&package.name, &output)
     }
 
     /// Locate the registered marketplace checkout for an in-repository plugin.
@@ -852,21 +855,98 @@ fn run(
     cwd: Option<&Path>,
     timeout: Duration,
 ) -> Result<CommandOutput, AdapterError> {
+    let output = run_output(env, args, cwd, timeout)?;
+    if output.status == 0 {
+        return Ok(output);
+    }
+    let detail = output.failure_detail();
+    let mut message = format!("exited {}", output.status);
+    if !detail.is_empty() {
+        message.push_str(": ");
+        message.push_str(&detail);
+    }
+    Err(AdapterError::Command {
+        command: command(args),
+        message,
+    })
+}
+
+fn run_output(
+    env: &AgentEnv,
+    args: &[&str],
+    cwd: Option<&Path>,
+    timeout: Duration,
+) -> Result<CommandOutput, AdapterError> {
     let mut spec = env.spec("claude", args.iter().map(|arg| (*arg).into()).collect());
     spec.timeout = timeout;
     spec.cwd = cwd.map(Path::to_owned);
-    let output = env
-        .runner
+    env.runner
         .run(&spec)
         .map_err(|error| AdapterError::Command {
             command: command(args),
             message: error.to_string(),
-        })?;
-    if output.status != 0 {
-        return Err(AdapterError::Command {
-            command: command(args),
-            message: format!("exited {}: {}", output.status, output.stderr.trim()),
-        });
+        })
+}
+
+fn validate_adoption(name: &str, output: &CommandOutput) -> Result<Option<String>, AdapterError> {
+    #[derive(Deserialize)]
+    struct Validation {
+        manifest: ValidationSection,
+        contents: Vec<ValidationSection>,
     }
-    Ok(output)
+    #[derive(Deserialize)]
+    struct ValidationSection {
+        errors: Vec<ValidationError>,
+    }
+    #[derive(Deserialize)]
+    struct ValidationError {
+        path: String,
+        message: String,
+    }
+
+    if output.status == 0 {
+        return Ok(None);
+    }
+    let errors = serde_json::from_str::<Validation>(&output.stdout)
+        .ok()
+        .map(|report| {
+            std::iter::once(report.manifest)
+                .chain(report.contents)
+                .flat_map(|section| section.errors)
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    if output.status == 1
+        && let [error] = errors.as_slice()
+        && error.path == "name"
+        && error
+            .message
+            .starts_with(&format!("Plugin name {name:?} is reserved"))
+    {
+        return Ok(Some(format!(
+            "Claude Code rejects the name {name} for a plugin outside its own marketplace; ks checked the rest of the manifest and the plugin files"
+        )));
+    }
+    let detail = if errors.is_empty() {
+        let excerpt = output.stdout_excerpt();
+        if excerpt.is_empty() {
+            output.failure_detail()
+        } else {
+            excerpt
+        }
+    } else {
+        errors
+            .into_iter()
+            .map(|error| format!("{}: {}", error.path, error.message))
+            .collect::<Vec<_>>()
+            .join(". ")
+    };
+    let detail = crate::git::process::redact_stderr(&crate::output::sanitize::text(&detail));
+    Err(AdapterError::PluginValidation {
+        message: if detail.is_empty() {
+            format!("validator exited with status {}", output.status)
+        } else {
+            format!("validator exited with status {}: {detail}", output.status)
+        },
+    })
 }

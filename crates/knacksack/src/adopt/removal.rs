@@ -53,18 +53,23 @@ pub(crate) fn remove(
                 ));
                 continue;
             };
-            if let Err(error) = gate(adoption, row, locked) {
-                let global = if adoption.session.scope.root().is_none() {
-                    " -g"
-                } else {
-                    ""
-                };
-                report.skipped.push(
-                    Skipped::candidate(row, super::plan::reason(error)).help(format!(
+            match gate(adoption, row, locked) {
+                Ok(Some(note)) => report.notes.push(note),
+                Ok(None) => {}
+                Err(mut error) => {
+                    let global = if adoption.session.scope.root().is_none() {
+                        " -g"
+                    } else {
+                        ""
+                    };
+                    let help = error.help.pop().unwrap_or_else(|| format!(
                         "Verify or repair the managed copy with `ks doctor{global} --fix`, then run `ks adopt{global} {key}`."
-                    )),
-                );
-                continue;
+                    ));
+                    report
+                        .skipped
+                        .push(Skipped::candidate(row, super::plan::reason(error)).help(help));
+                    continue;
+                }
             }
             report.adopted.insert(locked.name.clone());
             if row.native.scope == NativeScope::Project
@@ -210,7 +215,7 @@ fn gate(
     adoption: &Adoption<'_>,
     row: &Candidate,
     locked: &LockedPackage,
-) -> Result<(), Diagnostic> {
+) -> Result<Option<String>, Diagnostic> {
     let adapter = adoption.adapter(row.agent);
     let scope = &adoption.session.scope;
     let owner = adapter
@@ -227,7 +232,17 @@ fn gate(
         })
         .ok_or_else(|| failure("the matching managed plugin was not installed"))?;
     if row.agent == Agent::Claude {
-        ClaudeAdapter::adoption_gate(adoption.env, scope, &owner, installed)?;
+        ClaudeAdapter::adoption_gate(adoption.env, scope, &owner, installed).map_err(|error| {
+            let validator = matches!(
+                error,
+                AdapterError::PluginValidation { .. } | AdapterError::Command { .. }
+            );
+            let mut diagnostic = Diagnostic::from(error);
+            if !validator {
+                diagnostic.help.clear();
+            }
+            diagnostic
+        })
     } else {
         let key = installed.plugin_key.clone();
         let verification = adapter.verify(adoption.env, scope, &Some(owner))?;
@@ -238,8 +253,8 @@ fn gate(
         {
             return Err(failure(issue.detail));
         }
+        Ok(None)
     }
-    Ok(())
 }
 
 enum EditState {
