@@ -1062,7 +1062,7 @@
       "title": "Finish the small commands",
       "detail": "ks init creates a ks.toml, ks cache clean deletes cached package data and never the state folder, ks completions prints shell completions for both binaries. Each moves from the planned page to the commands page",
       "epic": "release",
-      "status": "in_progress",
+      "status": "done",
       "depends_on": [
         "adopt-doctor"
       ],
@@ -1076,21 +1076,31 @@
         },
         {
           "gate": "R",
-          "passed": false
+          "passed": true,
+          "evidence": "https://github.com/doyled-it/knacksack/pull/85"
         },
         {
           "gate": "G",
-          "passed": false
+          "passed": true,
+          "evidence": "https://github.com/doyled-it/knacksack/pull/85"
         },
         {
           "gate": "M",
-          "passed": false
+          "passed": true,
+          "evidence": "https://github.com/doyled-it/knacksack/pull/85"
         }
       ],
       "iteration": "Iteration 6",
       "estimate_days": 2,
       "ref": "doyled-it/knacksack#82",
-      "url": "https://github.com/doyled-it/knacksack/issues/82"
+      "url": "https://github.com/doyled-it/knacksack/issues/82",
+      "merge_requests": [
+        {
+          "ref": "doyled-it/knacksack#85",
+          "url": "https://github.com/doyled-it/knacksack/pull/85",
+          "state": "merged"
+        }
+      ]
     },
     {
       "id": "rehearsal-fixes",
@@ -1409,6 +1419,12 @@
       "author": "root",
       "title": "The design for reading the code passed, with a stricter gate",
       "text": "A prototype was good at naming the programs a script starts (83 of 89 in a fresh sample) but found 0 of 3 hosts, and 14 of 27 programs in the code that runs by itself. Michael passed the #80 design with changes: the prompt first says whether code uses the network, writes files, starts programs or reads secrets, and those answers must be right for at least 95% of parts. If they are not, he decides before it ships. PR 84 fixed two flaky tests, one of which was a real ks self update failure on Windows."
+    },
+    {
+      "date": "2026-12-16",
+      "author": "root",
+      "title": "The small commands are done",
+      "text": "PR 85 finished #82: ks init, ks cache clean and ks completions work, so no command in the help is a stub any more. Root read the recorded run and passed G. A lock or sync that runs at the same moment as a cache clean can fail and works when run again. Its misleading error message is part of #86."
     }
   ],
   "agreed_by": "Michael Doyle",
