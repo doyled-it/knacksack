@@ -1,4 +1,6 @@
-use std::{path::Path, process::Command as Process};
+use std::path::Path;
+#[cfg(unix)]
+use std::process::Command as Process;
 
 use assert_cmd::{Command, cargo::cargo_bin_cmd};
 use predicates::str::{contains, is_empty};
@@ -100,6 +102,7 @@ fn a_missing_or_unknown_shell_is_a_usage_error() {
         ));
 }
 
+#[cfg(unix)]
 fn have(shell: &str) -> bool {
     Process::new(shell)
         .arg("--version")
@@ -107,6 +110,7 @@ fn have(shell: &str) -> bool {
         .is_ok_and(|output| output.status.success())
 }
 
+#[cfg(unix)]
 fn run_in(shell: &str, args: &[&str], home: &Path, script_text: &str) -> std::process::Output {
     let mut command = Process::new(shell);
     command
