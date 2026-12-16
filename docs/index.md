@@ -19,7 +19,7 @@ knacksack is in early development and has not had a release. The pages say where
 
 ## Reference
 
-- [Commands](commands.md), [ks.toml](manifest.md), [environment and exit codes](environment.md) and [planned commands](planned.md)
+- [Commands](commands.md), [ks.toml](manifest.md), [environment and exit codes](environment.md) and [planned work](planned.md)
 - Formats: [ks.lock](lock.md), [tree checksum](checksum.md), [executable parts](executable-parts.md) and [registry index](registry-index.md)
 
 ## Background

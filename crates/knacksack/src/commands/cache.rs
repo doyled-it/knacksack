@@ -57,9 +57,16 @@ fn clean_cache(globals: &Globals, dry_run: bool) -> Result<ExitCode, Diagnostic>
     if count > 5 {
         diagnostic = diagnostic.cause(format!("and {} more", count - 5));
     }
-    Ok(super::report_sanitized(
+    let diagnostic =
+        diagnostic.help("fix the permissions on that folder and run `ks cache clean` again");
+    let human = sanitize::diagnostic(&diagnostic);
+    // The error document carries the same figures, so a script sees the partial progress.
+    Ok(super::report_diagnostics(
         globals,
-        &diagnostic.help("fix the permissions on that folder and run `ks cache clean` again"),
+        &diagnostic,
+        &human,
+        None,
+        fields(&cache, dry_run, &report),
     ))
 }
 
@@ -92,31 +99,30 @@ fn protected_folders() -> Result<Protected, Diagnostic> {
 
 fn render(globals: &Globals, cache: &Path, dry_run: bool, elapsed: Duration, report: &CleanReport) {
     if globals.json {
-        let document = success_document(Some(Map::from_iter([
-            ("path".into(), json!(cache.to_string_lossy())),
-            ("dry_run".into(), json!(dry_run)),
-            ("freed_bytes".into(), json!(report.freed_bytes)),
-            (
-                "removed".into(),
-                json!({
-                    "trees": report.trees,
-                    "repositories": report.repositories,
-                    "marketplaces": report.marketplaces,
-                    "registries": report.registries,
-                }),
-            ),
-            ("kept_in_use".into(), json!(report.kept_in_use)),
-            ("left_unrecognised".into(), json!(report.unrecognised.len())),
-            ("skipped_links".into(), json!(report.skipped_links.len())),
-        ])));
-        let _ = writeln!(io::stdout().lock(), "{document}");
+        // A failed clean prints one error document instead (see `clean_cache`).
+        if report.failures.is_empty() {
+            let document = success_document(Some(fields(cache, dry_run, report)));
+            let _ = writeln!(io::stdout().lock(), "{document}");
+        }
         return;
     }
     let (theme, colour) = Theme::stderr_with_stream_colour(globals);
     let mut stderr = AutoStream::new(io::stderr().lock(), colour);
     if !globals.quiet {
-        let _ = status(report, cache, dry_run, elapsed, globals.verbose > 0)
+        let missing = !cache.exists();
+        let shown =
+            report.failures.is_empty() || report.removed_anything() || report.freed_bytes > 0;
+        if shown {
+            let _ = status(
+                report,
+                cache,
+                dry_run,
+                elapsed,
+                globals.verbose > 0,
+                missing,
+            )
             .render(&mut stderr, &theme);
+        }
     }
     if report.kept_in_use > 0 {
         let count = report.kept_in_use;
@@ -156,15 +162,41 @@ fn render(globals: &Globals, cache: &Path, dry_run: bool, elapsed: Duration, rep
     }
 }
 
+fn fields(cache: &Path, dry_run: bool, report: &CleanReport) -> Map<String, serde_json::Value> {
+    Map::from_iter([
+        ("path".into(), json!(cache.to_string_lossy())),
+        ("dry_run".into(), json!(dry_run)),
+        ("freed_bytes".into(), json!(report.freed_bytes)),
+        (
+            "removed".into(),
+            json!({
+                "trees": report.trees,
+                "repositories": report.repositories,
+                "marketplaces": report.marketplaces,
+                "registries": report.registries,
+            }),
+        ),
+        ("kept_in_use".into(), json!(report.kept_in_use)),
+        ("left_unrecognised".into(), json!(report.unrecognised.len())),
+        ("skipped_links".into(), json!(report.skipped_links.len())),
+    ])
+}
+
 fn status(
     report: &CleanReport,
     cache: &Path,
     dry_run: bool,
     elapsed: Duration,
     verbose: bool,
+    missing: bool,
 ) -> Status {
     if !report.removed_anything() && report.freed_bytes == 0 {
-        return Status::new("Nothing").suffix(" to remove from the cache");
+        return if missing {
+            Status::new("Nothing")
+                .suffix(format!(" to remove, `{}` does not exist", cache.display()))
+        } else {
+            Status::new("Nothing").suffix(" to remove from the cache")
+        };
     }
     let verb = if dry_run { "Would free" } else { "Freed" };
     let mut status = Status::new(verb)

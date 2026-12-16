@@ -1,7 +1,9 @@
 use std::fs::{self, File};
 use std::path::{Path, PathBuf};
 
-use super::{Protected, check_cache_folder, clean, size};
+use std::time::Duration;
+
+use super::{Protected, check_cache_folder, clean, clean_waiting, size};
 
 const TREE_A: &str = "aa11111111111111111111111111111111111111111111111111111111111111";
 const TREE_B: &str = "bb22222222222222222222222222222222222222222222222222222222222222";
@@ -358,8 +360,8 @@ fn refuses_the_state_config_and_agent_folders_and_what_holds_them() {
             error.causes
         );
     }
-    let state_cause = check_cache_folder(&state, &guard).unwrap_err().causes[0].clone();
-    assert!(state_cause.contains("Claude Code loads plugins from"));
+    let state_causes = check_cache_folder(&state, &guard).unwrap_err().causes;
+    assert!(state_causes[1].contains("Claude Code loads plugins from"));
 
     // A cache folder that holds the state folder is refused too.
     let holder = Protected {
@@ -401,4 +403,81 @@ fn a_cache_folder_that_is_a_symlink_to_a_safe_place_is_resolved() {
     std::os::unix::fs::symlink(&disk, &link).unwrap();
     let resolved = check_cache_folder(&link, &protected(&home, &state, &config)).unwrap();
     assert_eq!(resolved, disk);
+}
+
+#[test]
+fn gives_up_on_a_store_another_process_holds_instead_of_hanging() {
+    let (_temp, root) = cache();
+    let lock = File::options()
+        .read(true)
+        .write(true)
+        .open(root.join("store/v1/publish.lock"))
+        .unwrap();
+    lock.lock().unwrap();
+    let started = std::time::Instant::now();
+    let report = clean_waiting(&root, false, Duration::from_millis(100));
+    assert!(started.elapsed() < Duration::from_secs(5));
+    assert_eq!(report.kept_in_use, 1);
+    assert_eq!(report.trees, 0);
+    assert!(
+        root.join(format!("store/v1/trees/{}/{TREE_A}/SKILL.md", &TREE_A[..2]))
+            .exists()
+    );
+    // The other entries are not held, so they are still cleaned.
+    assert_eq!(report.repositories, 1);
+    drop(lock);
+    assert_eq!(clean(&root, false).trees, 2);
+}
+
+#[test]
+fn a_missing_store_lock_is_made_and_held_rather_than_skipped() {
+    let (_temp, root) = cache();
+    fs::remove_file(root.join("store/v1/publish.lock")).unwrap();
+    let report = clean(&root, false);
+    assert_eq!(report.trees, 2);
+    assert!(root.join("store/v1/publish.lock").is_file());
+}
+
+#[test]
+fn removes_the_windows_executable_record_with_its_tree_and_nothing_else() {
+    let (_temp, root) = cache();
+    write(&root.join("store/v1/exec").join(TREE_A), b"[\"bin/run\"]");
+    write(&root.join("store/v1/exec").join(TREE_B), b"[\"bin/run\"]");
+    let report = clean(&root, false);
+    assert!(report.failures.is_empty());
+    assert!(report.unrecognised.is_empty(), "{:?}", report.unrecognised);
+    assert!(!root.join("store/v1/exec").join(TREE_A).exists());
+    assert!(!root.join("store/v1/exec").join(TREE_B).exists());
+    assert_eq!(report.trees, 2);
+}
+
+#[test]
+fn leaves_the_empty_folders_a_writer_may_be_about_to_use() {
+    let (_temp, root) = cache();
+    clean(&root, false);
+    assert!(root.join("store/v1/trees").join(&TREE_A[..2]).is_dir());
+    assert!(root.join("store/v1/tmp").is_dir());
+}
+
+#[test]
+fn a_failed_removal_is_not_counted_as_removed() {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let (_temp, root) = cache();
+        let tree = root.join(format!("store/v1/trees/{}/{TREE_A}", &TREE_A[..2]));
+        write(&tree.join("sub/file"), b"x");
+        // A parent that cannot be renamed out of makes the fallback removal fail too.
+        let shard = tree.parent().unwrap().to_owned();
+        fs::set_permissions(&shard, fs::Permissions::from_mode(0o500)).unwrap();
+        let report = clean(&root, false);
+        fs::set_permissions(&shard, fs::Permissions::from_mode(0o700)).unwrap();
+        if report.failures.is_empty() {
+            return;
+        }
+        assert_eq!(
+            report.trees, 1,
+            "only the tree in the other shard was removed"
+        );
+    }
 }

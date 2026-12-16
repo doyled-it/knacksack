@@ -91,14 +91,14 @@ fn target(globals: &Globals) -> Result<Target, Diagnostic> {
     let manifest = cwd.join("ks.toml");
     match paths_for(Scope::Project, &cwd, &env) {
         Ok(found) if found.manifest != manifest => {
-            return Err(inside_project(&found.manifest, &cwd));
+            return Err(inside_project(&found.manifest));
         }
         Ok(_) => return Err(already_exists(&manifest)),
         Err(ScopeError::BrokenManifest { path, .. }) => {
             if path == manifest {
                 return Err(already_exists(&manifest));
             }
-            return Err(inside_project(&path, &cwd));
+            return Err(inside_project(&path));
         }
         Err(ScopeError::NoProject) => {}
         Err(error) => return Err(error.into()),
@@ -122,7 +122,7 @@ fn create(target: &Target) -> Result<(), Diagnostic> {
         return Err(
             Diagnostic::new("ks.lock exists without ks.toml", ExitCode::Failure)
                 .cause(format!(
-                    "`{}` is left from a manifest that is gone, and a new empty manifest would not match it",
+                    "a new empty manifest would not match `{}`, which is left from a manifest that is gone",
                     target.lock.display()
                 ))
                 .help("restore ks.toml, or delete the lock to start again"),
@@ -185,7 +185,7 @@ fn already_exists(path: &Path) -> Diagnostic {
             && ManifestDoc::parse(&text).is_ok_and(|doc| !doc.has_dependencies_table())
     });
     let diagnostic = Diagnostic::new("ks.toml already exists", ExitCode::Failure).cause(format!(
-        "`{}` is already there, and ks init never changes an existing manifest",
+        "ks init never changes an existing manifest, and `{}` is already there",
         path.display()
     ));
     if package_only {
@@ -196,12 +196,11 @@ fn already_exists(path: &Path) -> Diagnostic {
     }
 }
 
-fn inside_project(manifest: &Path, cwd: &Path) -> Diagnostic {
+fn inside_project(manifest: &Path) -> Diagnostic {
     Diagnostic::new("this folder is already inside a project", ExitCode::Failure)
         .cause(format!(
-            "`{}` governs `{}`",
-            manifest.display(),
-            cwd.display()
+            "`{}` is the manifest of the project that holds this folder",
+            manifest.display()
         ))
         .help("run `ks add <package>` to add to that project, or run `ks init` in a folder outside it")
 }
@@ -210,4 +209,59 @@ fn write_error(path: &Path, error: &io::Error) -> Diagnostic {
     Diagnostic::new("cannot create ks.toml", ExitCode::Failure)
         .cause(format!("`{}`: {error}", path.display()))
         .help("check that the folder is writable")
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+
+    use super::write_new;
+
+    fn names(dir: &std::path::Path) -> Vec<String> {
+        let mut found: Vec<_> = fs::read_dir(dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        found.sort();
+        found
+    }
+
+    #[test]
+    fn writes_the_whole_file_and_leaves_no_temporary_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("ks.toml");
+        write_new(dir.path(), &path, "[dependencies]\n").unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), "[dependencies]\n");
+        assert_eq!(names(dir.path()), ["ks.toml"]);
+    }
+
+    #[test]
+    fn the_link_step_refuses_anything_already_there_and_cleans_up() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("ks.toml");
+        fs::write(&path, "mine").unwrap();
+        let error = write_new(dir.path(), &path, "[dependencies]\n").unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::AlreadyExists);
+        assert_eq!(fs::read_to_string(&path).unwrap(), "mine");
+        assert_eq!(names(dir.path()), ["ks.toml"]);
+
+        fs::remove_file(&path).unwrap();
+        fs::create_dir(&path).unwrap();
+        let error = write_new(dir.path(), &path, "x").unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::AlreadyExists);
+        assert_eq!(names(dir.path()), ["ks.toml"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_dangling_symlink_is_refused_and_its_target_is_not_created() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("ks.toml");
+        let target = dir.path().join("target");
+        std::os::unix::fs::symlink(&target, &path).unwrap();
+        let error = write_new(dir.path(), &path, "x").unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::AlreadyExists);
+        assert!(!target.exists());
+        assert_eq!(names(dir.path()), ["ks.toml"]);
+    }
 }

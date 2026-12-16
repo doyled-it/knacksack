@@ -47,9 +47,15 @@ impl CleanReport {
 ///
 /// `cache` must already have passed [`check_cache_folder`].
 pub fn clean(cache: &Path, dry_run: bool) -> CleanReport {
+    clean_waiting(cache, dry_run, STORE_WAIT)
+}
+
+/// [`clean`] with a chosen wait for the store lock, so tests need not wait ten seconds.
+pub(crate) fn clean_waiting(cache: &Path, dry_run: bool, store_wait: Duration) -> CleanReport {
     let mut run = Run {
         cache,
         dry_run,
+        store_wait,
         report: CleanReport::default(),
     };
     let Ok(entries) = fs::read_dir(cache) else {
@@ -83,6 +89,7 @@ pub fn clean(cache: &Path, dry_run: bool) -> CleanReport {
 struct Run<'a> {
     cache: &'a Path,
     dry_run: bool,
+    store_wait: Duration,
     report: CleanReport,
 }
 
@@ -168,46 +175,59 @@ impl Run<'_> {
         let foreign = self
             .children(v1)
             .into_iter()
-            .any(|(name, _)| !matches!(name.as_str(), "trees" | "tmp" | STORE_LOCK));
+            .any(|(name, _)| !matches!(name.as_str(), "trees" | "tmp" | "exec" | STORE_LOCK));
         if foreign || !v1.is_dir() {
             self.unrecognised(v1);
             return;
         }
         let trees = v1.join("trees");
         let tmp = v1.join("tmp");
-        for path in [&trees, &tmp] {
+        let exec = v1.join("exec");
+        for path in [&trees, &tmp, &exec] {
             if fs::symlink_metadata(path).is_ok() && self.is_link(path) {
                 return;
             }
         }
-        // The sweep takes the store lock itself, so it runs before this one.
         if self.dry_run {
             // Held stages cannot be told apart without the lock; count them as removable.
             self.report.freed_bytes += size(&tmp);
-        } else {
-            let before = size(&tmp);
-            let swept = Store::open(self.cache).and_then(|store| store.sweep_stale(Duration::ZERO));
-            self.report.freed_bytes += before.saturating_sub(size(&tmp));
-            if let Err(error) = swept {
-                self.fail(&tmp, error);
+            for (shard, shard_path) in self.children(&trees) {
+                if !is_hex(&shard, 2) || self.is_link(&shard_path) || !shard_path.is_dir() {
+                    self.unrecognised(&shard_path);
+                    continue;
+                }
+                for (name, tree) in self.children(&shard_path) {
+                    if !is_hex(&name, 64) || self.is_link(&tree) || !tree.is_dir() {
+                        self.unrecognised(&tree);
+                        continue;
+                    }
+                    self.report.trees += 1;
+                    self.report.freed_bytes += size(&tree) + size(&exec.join(&name));
+                }
             }
+            return;
         }
+
+        // Every writer takes this lock before it publishes or registers a stage.
         let lock = v1.join(STORE_LOCK);
-        let _guard = if self.dry_run {
-            None
-        } else {
-            match hold(&lock, STORE_WAIT) {
-                Held::Yes(file) => file,
-                Held::Busy => {
-                    self.report.kept_in_use += 1;
-                    return;
-                }
-                Held::Error(error) => {
-                    self.fail(&lock, error);
-                    return;
-                }
+        let guard = match hold(&lock, self.store_wait, true) {
+            Held::Yes(file) => file,
+            Held::Busy => {
+                self.report.kept_in_use += 1;
+                return;
+            }
+            Held::Error(error) => {
+                self.fail(&lock, error);
+                return;
             }
         };
+        let before = size(&tmp);
+        let swept =
+            Store::open(self.cache).and_then(|store| store.sweep_stale_locked(Duration::ZERO));
+        self.report.freed_bytes += before.saturating_sub(size(&tmp));
+        if let Err(error) = swept {
+            self.fail(&tmp, error);
+        }
         let mut moved = Vec::new();
         for (shard, shard_path) in self.children(&trees) {
             if !is_hex(&shard, 2) || self.is_link(&shard_path) || !shard_path.is_dir() {
@@ -219,40 +239,34 @@ impl Run<'_> {
                     self.unrecognised(&tree);
                     continue;
                 }
-                self.report.trees += 1;
-                if self.dry_run {
-                    self.report.freed_bytes += size(&tree);
-                } else if let Some(target) = self.park(&tmp, &tree) {
-                    moved.push(target);
+                if let Ok(target) = self.park(&tmp, &tree) {
+                    self.report.trees += 1;
+                    moved.extend(target);
+                    // Windows keeps a record of executable bits beside each tree.
+                    self.remove(&exec.join(&name));
                 }
             }
-            if !self.dry_run {
-                let _ = fs::remove_dir(&shard_path);
-            }
         }
-        drop(_guard);
+        drop(guard);
         for path in moved {
             self.remove(&path);
-        }
-        if !self.dry_run {
-            let _ = fs::remove_dir(&trees);
-            let _ = fs::remove_dir(&tmp);
         }
     }
 
     /// Move a tree out of sight under the store lock, so it is never half visible.
-    fn park(&mut self, tmp: &Path, tree: &Path) -> Option<PathBuf> {
+    ///
+    /// `Ok(Some(path))` is where it went and must be removed later. `Ok(None)`
+    /// means it was removed in place, and `Err` means it could not be removed.
+    fn park(&mut self, tmp: &Path, tree: &Path) -> Result<Option<PathBuf>, ()> {
         let name = tree.file_name().expect("tree has a name").to_string_lossy();
         let target = tmp.join(format!(".clean-{}-{name}", std::process::id()));
         if fs::create_dir_all(tmp)
             .and_then(|()| fs::rename(tree, &target))
-            .is_err()
+            .is_ok()
         {
-            // Fall back to removing in place.
-            self.remove(tree);
-            return None;
+            return Ok(Some(target));
         }
-        Some(target)
+        if self.remove(tree) { Ok(None) } else { Err(()) }
     }
 
     fn git(&mut self, dir: &Path) {
@@ -310,7 +324,7 @@ impl Run<'_> {
             self.unrecognised(dir);
             return;
         }
-        let guard = match hold(&lock, Duration::ZERO) {
+        let guard = match hold(&lock, Duration::ZERO, false) {
             Held::Yes(file) => file,
             Held::Busy => {
                 self.report.kept_in_use += 1;
@@ -321,6 +335,11 @@ impl Run<'_> {
                 return;
             }
         };
+        // A link swapped in after the first check must not be entered.
+        if fs::symlink_metadata(dir).is_ok_and(|meta| meta.file_type().is_symlink()) {
+            self.is_link(dir);
+            return;
+        }
         let mut any = false;
         for (name, path) in self.children(dir) {
             if name == lock_name {
@@ -372,8 +391,16 @@ enum Held {
 }
 
 /// Take an advisory lock on an existing file, waiting at most `wait`.
-fn hold(path: &Path, wait: Duration) -> Held {
-    let file = match fs::OpenOptions::new().read(true).write(true).open(path) {
+///
+/// With `create`, a missing lock file is made, so no writer can slip in unguarded.
+fn hold(path: &Path, wait: Duration, create: bool) -> Held {
+    let file = match fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(create)
+        .truncate(false)
+        .open(path)
+    {
         Ok(file) => file,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Held::Yes(None),
         Err(error) => return Held::Error(error),
@@ -466,31 +493,33 @@ pub struct Protected {
 /// before comparison, so a symlink to the home or state folder is caught.
 pub fn check_cache_folder(cache: &Path, protected: &Protected) -> Result<PathBuf, Diagnostic> {
     let resolved = resolve(cache);
-    let refuse = |cause: String| {
-        Diagnostic::new(
+    let refuse = |causes: Vec<String>| {
+        let mut diagnostic = Diagnostic::new(
             format!(
                 "refusing to clean `{}` as the cache folder",
                 cache.display()
             ),
             ExitCode::Failure,
-        )
-        .cause(cause)
-        .help("set KNACKSACK_CACHE_DIR to a folder only knacksack uses, or unset it")
+        );
+        for cause in causes {
+            diagnostic = diagnostic.cause(cause);
+        }
+        diagnostic.help("set KNACKSACK_CACHE_DIR to a folder only knacksack uses, or unset it")
     };
     if resolved.parent().is_none() {
-        return Err(refuse("it is the root of the file system".into()));
+        return Err(refuse(vec!["it is the root of the file system".into()]));
     }
     let home = resolve(&protected.home);
     if resolved == home {
-        return Err(refuse(
+        return Err(refuse(vec![
             "it is your home folder, which holds more than knacksack data".into(),
-        ));
+        ]));
     }
     if home.starts_with(&resolved) {
-        return Err(refuse(format!(
+        return Err(refuse(vec![format!(
             "it contains your home folder `{}`",
             protected.home.display()
-        )));
+        )]));
     }
     for (label, folder) in &protected.folders {
         let folder_resolved = resolve(folder);
@@ -503,12 +532,11 @@ pub fn check_cache_folder(cache: &Path, protected: &Protected) -> Result<PathBuf
         } else {
             continue;
         };
-        let note = if label.contains("state") {
-            ", which Claude Code loads plugins from"
-        } else {
-            ""
-        };
-        return Err(refuse(format!("{why}{note}")));
+        let mut causes = vec![why];
+        if label.contains("state") {
+            causes.push("Claude Code loads plugins from the state folder".into());
+        }
+        return Err(refuse(causes));
     }
     Ok(resolved)
 }

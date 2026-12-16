@@ -181,7 +181,8 @@ fn a_missing_cache_folder_is_not_an_error() {
         .ks()
         .assert()
         .success()
-        .stderr(contains("Nothing to remove from the cache"));
+        .stderr(contains("Nothing to remove, `"))
+        .stderr(contains("does not exist"));
     assert!(!sandbox.cache.exists());
 }
 
@@ -386,4 +387,48 @@ fn a_failed_removal_is_reported_and_the_rest_is_still_removed() {
 fn global_and_locked_flags_are_accepted() {
     let sandbox = sandbox();
     sandbox.ks().args(["-g", "--locked"]).assert().success();
+}
+
+#[cfg(unix)]
+#[test]
+fn a_failed_removal_prints_one_json_document_with_the_figures() {
+    use std::os::unix::fs::PermissionsExt;
+    let sandbox = sandbox();
+    let registry = sandbox.cache.join("registry/fedcba9876543210");
+    write(&registry.join("http-0abc"), b"r");
+    let blocked = sandbox.cache.join("registry/fedcba9876543210");
+    fs::set_permissions(&blocked, fs::Permissions::from_mode(0o500)).unwrap();
+    let assert = sandbox.ks().arg("--json").assert();
+    fs::set_permissions(&blocked, fs::Permissions::from_mode(0o700)).unwrap();
+    let output = assert.get_output().clone();
+    if output.status.success() {
+        return;
+    }
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    assert_eq!(stdout.lines().count(), 1, "{stdout}");
+    let document: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(document["status"], "error");
+    assert_eq!(document["removed"]["trees"], 1);
+    assert!(document["freed_bytes"].as_u64().unwrap() > 0);
+}
+
+#[cfg(unix)]
+#[test]
+fn nothing_freed_and_a_failure_does_not_say_nothing_to_remove() {
+    use std::os::unix::fs::PermissionsExt;
+    let sandbox = sandbox();
+    fs::remove_dir_all(sandbox.cache.join("store")).unwrap();
+    fs::remove_dir_all(sandbox.cache.join("git")).unwrap();
+    let registry = sandbox.cache.join("registry/fedcba9876543210");
+    write(&registry.join("http-0abc"), b"r");
+    fs::set_permissions(&registry, fs::Permissions::from_mode(0o500)).unwrap();
+    let assert = sandbox.ks().assert();
+    fs::set_permissions(&registry, fs::Permissions::from_mode(0o700)).unwrap();
+    let output = assert.get_output().clone();
+    if output.status.success() {
+        return;
+    }
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!stderr.contains("Nothing to remove"), "{stderr}");
+    assert!(stderr.contains("error: could not remove"), "{stderr}");
 }
