@@ -7,7 +7,7 @@ use std::{
 use crate::{
     agents::{
         Adapter, Agent, AgentEnv, NativePlugin, NativeScope, NativeSource, ScopeId,
-        marker::OwnedPackage,
+        marker::OwnedPackage, version::tested_versions,
     },
     output::diagnostic::Diagnostic,
     source::SourceId,
@@ -74,6 +74,7 @@ pub(super) fn collect(
     adapter: &dyn Adapter,
     selected: Option<&Selected<'_>>,
     findings: &mut Vec<Finding>,
+    versions: &mut Vec<String>,
 ) {
     let env = doctor.env;
     let agent = adapter.agent();
@@ -98,27 +99,32 @@ pub(super) fn collect(
     if !env.has_executable(agent.as_str()) {
         return;
     }
-    if doctor.verbose {
-        match adapter.detect(env) {
-            Ok(detection) => {
-                if let Some(warning) = detection.version_warning(agent) {
-                    findings.push(Finding::new(
-                        "untested_agent_version",
-                        Severity::Note,
-                        Some(agent),
-                        None,
-                        warning.diagnostic(),
-                    ));
-                }
-            }
-            Err(error) => findings.push(Finding::new(
-                "agent_version_unchecked",
-                Severity::Warning,
-                Some(agent),
-                None,
-                error.into(),
-            )),
+    match adapter.detect(env) {
+        Ok(detection) => {
+            let raw = detection.raw_version.trim();
+            let installed = match detection.version {
+                Some(version) => version.to_string(),
+                None if raw.is_empty() => "unknown".into(),
+                None => raw.to_owned(),
+            };
+            let coverage = if detection.support.covered() {
+                ""
+            } else {
+                ", not covered"
+            };
+            versions.push(format!(
+                "{} {installed} (tested {}{coverage})",
+                agent.display_name(),
+                tested_versions(agent),
+            ));
         }
+        Err(error) => findings.push(Finding::new(
+            "agent_version_unchecked",
+            Severity::Warning,
+            Some(agent),
+            None,
+            error.into(),
+        )),
     }
     let native = match adapter.list_native(env) {
         Ok(native) => native,

@@ -5,7 +5,7 @@ use semver::VersionReq;
 use crate::{
     ExitCode,
     lock::Lock,
-    manifest::{self, Dependency, DependencySpec, Manifest, ManifestDoc},
+    manifest::{self, Dependency, DependencySpec, Manifest, ManifestDoc, MarketplaceLocation},
     names::validate_package_name,
     output::diagnostic::Diagnostic,
     resolve::lockgen::UpgradeSpec,
@@ -19,6 +19,17 @@ pub struct Add<'a> {
     pub overrides: &'a DependencySpec,
 }
 
+/// One dependency and its marketplace declaration in a batch.
+#[derive(Clone)]
+pub struct AddSpec {
+    /// Dependency name.
+    pub name: String,
+    /// Marketplace alias and definition, when a new alias must be declared.
+    pub marketplace: Option<(String, MarketplaceLocation)>,
+    /// Complete dependency declaration.
+    pub dependency: DependencySpec,
+}
+
 /// How a sync invocation chooses its prospective manifest and lock.
 #[derive(Default)]
 pub enum Operation<'a> {
@@ -27,6 +38,8 @@ pub enum Operation<'a> {
     Sync,
     /// Add or change declared dependencies.
     Add(Add<'a>),
+    /// Add a batch of native dependencies in one scope edit.
+    AddMany(Vec<AddSpec>),
     /// Drop direct dependencies and prune the existing graph.
     Remove(&'a [String]),
     /// Refresh eligible versions.
@@ -79,6 +92,7 @@ impl Operation<'_> {
                 }
                 args
             }
+            Self::AddMany(_) => vec!["adopt".to_owned()],
             Self::Remove(names) => std::iter::once("remove".to_owned())
                 .chain(names.iter().cloned())
                 .collect(),
@@ -100,7 +114,7 @@ impl Operation<'_> {
     }
 }
 
-pub(super) fn quote_argument(arg: &str) -> String {
+pub(crate) fn quote_argument(arg: &str) -> String {
     if !arg.is_empty()
         && arg
             .bytes()
@@ -145,6 +159,21 @@ pub(super) fn spec_of(manifest: &Manifest, name: &str) -> DependencySpec {
 pub(super) struct PreparedEdit {
     pub(super) document: ManifestDoc,
     pub(super) notes: Vec<String>,
+}
+
+/// Prepare the complete batch without touching the scope files.
+pub(crate) fn batch_document(text: &str, specs: &[AddSpec]) -> Result<ManifestDoc, Diagnostic> {
+    let mut document = ManifestDoc::parse(text)?;
+    if manifest::parse(text)?.package.is_some() && !document.has_dependencies_table() {
+        return Err(package_folder());
+    }
+    for spec in specs {
+        if let Some((alias, location)) = &spec.marketplace {
+            document.add_marketplace(alias, location)?;
+        }
+        document.add_dependency(&spec.name, &spec.dependency)?;
+    }
+    Ok(document)
 }
 
 pub(super) fn add(

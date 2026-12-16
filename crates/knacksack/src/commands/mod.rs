@@ -10,6 +10,7 @@ use crate::output::{diagnostic::Diagnostic, json::error_document, status::Status
 use crate::{ExitCode, Globals};
 
 mod add;
+mod adopt;
 mod check;
 mod doctor;
 mod list;
@@ -64,7 +65,7 @@ pub(crate) fn dispatch(command: Command, globals: &Globals) -> ExitCode {
         Command::Search { query } => return registry_read::run_search(globals, &query),
         Command::Info { pkg } => return registry_read::run_info(globals, &pkg),
         Command::Doctor { fix, offline, yes } => return doctor::run(globals, fix, offline, yes),
-        Command::Adopt => "adopt",
+        Command::Adopt(args) => return adopt::run(globals, &args),
         Command::New {
             skill,
             marketplace,

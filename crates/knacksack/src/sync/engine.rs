@@ -7,7 +7,8 @@ use crate::{
     agents::{
         Adapter, AdapterError, AdapterWarning, Agent, AgentEnv, Current, Desired, Detection, Owned,
         PackageOutcome, ScopeId, Step,
-        state::{atomic_write, owner_path},
+        state::{ScopeLock, atomic_write, owner_path},
+        version,
     },
     fetch::{FetchOptions, fetch_all},
     lock::{Lock, LockedPackage},
@@ -33,6 +34,11 @@ use super::{
 
 /// Observer for a prospective update diff.
 pub type DiffObserver<'a> = &'a dyn Fn(&[String]);
+
+#[cfg(test)]
+thread_local! {
+    pub(super) static STOP_AFTER_MANIFEST: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
 
 /// Inputs selected by the caller.
 #[derive(Default)]
@@ -145,6 +151,29 @@ impl Engine<'_> {
         } else {
             Ok(guard?)
         };
+        self.sync_inner(request, guard, &[], load, make_catalog)
+    }
+
+    /// Reconcile while the caller holds the command lock through post-apply work.
+    pub(crate) fn sync_guarded(
+        &self,
+        request: &Request<'_>,
+        guard: &ScopeLock,
+        reviewed: &[LockedPackage],
+        load: impl FnOnce() -> Result<(String, Option<String>), Diagnostic>,
+        make_catalog: impl FnOnce(&Manifest, &Path, Option<&Lock>) -> CompositeCatalog,
+    ) -> Result<Report, Diagnostic> {
+        self.sync_inner(request, Ok(Some(guard)), reviewed, load, make_catalog)
+    }
+
+    fn sync_inner(
+        &self,
+        request: &Request<'_>,
+        guard: Result<Option<impl Sized>, Diagnostic>,
+        reviewed: &[LockedPackage],
+        load: impl FnOnce() -> Result<(String, Option<String>), Diagnostic>,
+        make_catalog: impl FnOnce(&Manifest, &Path, Option<&Lock>) -> CompositeCatalog,
+    ) -> Result<Report, Diagnostic> {
         let (original_manifest, lock_bytes) = load()?;
         let existing = lock_bytes.as_deref().map(Lock::parse).transpose()?;
         let is_remove = matches!(request.operation, Operation::Remove(_));
@@ -161,6 +190,10 @@ impl Engine<'_> {
                 add,
                 self.session.manifest_dir(),
             )?),
+            Operation::AddMany(specs) => Some(edit::PreparedEdit {
+                document: edit::batch_document(&original_manifest, specs)?,
+                notes: Vec::new(),
+            }),
             Operation::Remove(names) => Some(edit::remove(
                 &original_manifest,
                 names,
@@ -405,7 +438,7 @@ impl Engine<'_> {
         };
         if let Err(error) = fetch_result {
             if is_remove && !request.dry_run {
-                self.write_scope(&manifest_bytes, edited, &lock, changed)?;
+                self.write_scope(&manifest_bytes, edited, &lock, changed, reviewed)?;
                 return Err(error
                     .cause("the removal was saved, but the missing trees may need network access")
                     .help(retry(&self.session.scope)));
@@ -538,12 +571,7 @@ impl Engine<'_> {
                     }
                 }
                 match adapter.plan(&self.session.scope, &wanted, &owned, &detection) {
-                    Ok(mut plan) => {
-                        if request.repair {
-                            plan.warnings.retain(|warning| {
-                                !matches!(warning, AdapterWarning::UntestedAgentVersion { .. })
-                            });
-                        }
+                    Ok(plan) => {
                         let repairing = plan.is_empty()
                             && !request.dry_run
                             && adapter
@@ -661,17 +689,21 @@ impl Engine<'_> {
                     }
                 } else if !request.dry_run && !request.trust {
                     let direct = manifest::parse(&manifest_bytes)?;
-                    let skippable: Vec<_> = report
-                        .needed
-                        .iter()
-                        .filter(|part| {
-                            !request.locked && direct.dependencies.contains_key(&part.package)
-                        })
-                        .map(Needed::key)
-                        .filter(|key| manifest::valid_without(&key.selector))
-                        .collect::<BTreeSet<_>>()
-                        .into_iter()
-                        .collect();
+                    let adopting =
+                        !reviewed.is_empty() || matches!(request.operation, Operation::AddMany(_));
+                    let skippable: Vec<_> = if adopting || request.locked {
+                        Vec::new()
+                    } else {
+                        report
+                            .needed
+                            .iter()
+                            .filter(|part| direct.dependencies.contains_key(&part.package))
+                            .map(Needed::key)
+                            .filter(|key| manifest::valid_without(&key.selector))
+                            .collect::<BTreeSet<_>>()
+                            .into_iter()
+                            .collect()
+                    };
                     trust::describe_skip_scope(
                         &mut report.needed,
                         &skippable,
@@ -683,6 +715,41 @@ impl Engine<'_> {
                     });
                     match answer {
                         Answer::Accepted => {}
+                        Answer::Declined | Answer::Skip(_) if adopting => {
+                            let scope = if self.session.scope.root().is_none() {
+                                " -g"
+                            } else {
+                                ""
+                            };
+                            let mut diagnostic = Diagnostic::new(
+                                    "adoption requires approval for all executable parts",
+                                    ExitCode::Failure,
+                                )
+                                .cause("adoption keeps the native plugin's hooks and MCP servers")
+                                .help(format!(
+                                    "run `ks adopt{scope}` to review the parts or `ks adopt{scope} --trust` to approve them"
+                                ));
+                            let mut adopted = direct.clone();
+                            adopted.dependencies.retain(|name, _| {
+                                reviewed.iter().any(|package| package.name == *name)
+                                    || matches!(&request.operation, Operation::AddMany(specs)
+                                        if specs.iter().any(|spec| spec.name == *name))
+                            });
+                            let related = lockgen::prune(&adopted, &prospective);
+                            if report.needed.iter().any(|part| {
+                                direct.dependencies.contains_key(&part.package)
+                                    && !related
+                                        .packages
+                                        .iter()
+                                        .any(|package| package.name == part.package)
+                            }) {
+                                diagnostic = diagnostic.help(format!(
+                                    "run `ks sync{scope}` first to review or skip the unrelated parts"
+                                ));
+                            }
+                            report.blocked = Some(diagnostic);
+                            return Ok(report);
+                        }
                         Answer::Skip(keys)
                             if !keys.is_empty()
                                 && keys.iter().all(|key| skippable.contains(key)) =>
@@ -733,7 +800,7 @@ impl Engine<'_> {
                 &mut report.warnings,
                 recheck.check(Phase::BeforeApply, &targets)?,
             );
-            self.write_scope(&manifest_bytes, edited, &report.lock, changed)?
+            self.write_scope(&manifest_bytes, edited, &report.lock, changed, reviewed)?
                 .or(lock_bytes)
         };
         if !request.dry_run {
@@ -750,9 +817,14 @@ impl Engine<'_> {
             trust::record_local(&mut local, &report.lock, &report.needed).map_err(adapter_error)?;
             evidence.accept(&report.needed).map_err(adapter_error)?;
         }
+        let mut versions = Vec::new();
         for (adapter, wanted, owned, plan) in planned {
-            for warning in &plan.warnings {
-                add_warning(&mut report, warning.diagnostic());
+            for warning in plan.warnings.iter() {
+                if matches!(warning, AdapterWarning::UntestedAgentVersion { .. }) {
+                    versions.push(warning.clone());
+                } else {
+                    add_warning(&mut report, warning.diagnostic());
+                }
             }
             let mut result = AgentResult {
                 agent: adapter.agent(),
@@ -806,6 +878,18 @@ impl Engine<'_> {
             .with_skips(skipped)
             .write(self.stamp)
             .map_err(adapter_error)?;
+        }
+        if !request.repair {
+            for warning in versions {
+                if let AdapterWarning::UntestedAgentVersion {
+                    agent,
+                    version: raw,
+                } = &warning
+                    && version::report_warning(&self.env.state_dir, *agent, raw, !request.dry_run)
+                {
+                    add_warning(&mut report, warning.diagnostic());
+                }
+            }
         }
         Ok(report)
     }
@@ -866,7 +950,30 @@ impl Engine<'_> {
         edited: bool,
         lock: &Lock,
         changed: bool,
+        reviewed: &[LockedPackage],
     ) -> Result<Option<String>, Diagnostic> {
+        for reviewed in reviewed {
+            if !lock.packages.iter().any(|selected| {
+                selected.name == reviewed.name
+                    && selected.source == reviewed.source
+                    && selected.commit == reviewed.commit
+                    && selected.version == reviewed.version
+                    && selected.checksum == reviewed.checksum
+            }) {
+                return Err(Diagnostic::new(
+                    format!(
+                        "the selected installation of {} changed since the adoption preview",
+                        reviewed.name
+                    ),
+                    ExitCode::Failure,
+                )
+                .help(if self.session.scope.root().is_none() {
+                    "`ks adopt -g --dry-run`"
+                } else {
+                    "`ks adopt --dry-run`"
+                }));
+            }
+        }
         let lock_bytes = changed.then(|| lock.write()).transpose()?;
         if edited {
             fs::create_dir_all(self.session.manifest_dir()).map_err(|error| {
@@ -875,6 +982,13 @@ impl Engine<'_> {
             atomic_write(&self.session.paths.manifest, manifest.as_bytes()).map_err(|error| {
                 adapter_error(AdapterError::io(&self.session.paths.manifest, error))
             })?;
+            #[cfg(test)]
+            if STOP_AFTER_MANIFEST.replace(false) {
+                return Err(Diagnostic::new(
+                    "stopped after publishing the manifest",
+                    ExitCode::Failure,
+                ));
+            }
         }
         if let Some(bytes) = &lock_bytes {
             atomic_write(&self.session.paths.lock, bytes.as_bytes()).map_err(|error| {

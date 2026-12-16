@@ -48,6 +48,83 @@ fn bare_skill() -> Entry {
 }
 
 #[test]
+fn interrupted_batch_publishes_only_the_manifest_and_sync_resumes_it() {
+    use super::edit::{AddSpec, Operation};
+    use crate::resolve::{lockgen::catalog_for, registry::NoRegistry};
+
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    fs::create_dir(root.join("skill")).unwrap();
+    fs::write(root.join("skill/SKILL.md"), b"Fixture").unwrap();
+    let env = AgentEnv::new(
+        root.join("home"),
+        root.join("state"),
+        Arc::new(FakeRunner::new()),
+    );
+    let session = Session::new(
+        ScopePaths {
+            manifest: root.join("ks.toml"),
+            lock: root.join("ks.lock"),
+        },
+        ScopeId::global(),
+        &env.state_dir,
+    );
+    let fetch = FetchOptions::default();
+    let engine = Engine {
+        session: &session,
+        env: &env,
+        cache_dir: &root.join("cache"),
+        stamp: &session.stamp_path(),
+        fetch: &fetch,
+        adapters: &[],
+    };
+    let make_catalog =
+        |manifest: &manifest::Manifest, cache: &std::path::Path, prior: Option<&Lock>| {
+            catalog_for(
+                manifest,
+                cache,
+                fetch.git.clone(),
+                root,
+                Box::new(NoRegistry),
+                prior,
+            )
+        };
+    super::engine::STOP_AFTER_MANIFEST.set(true);
+    let interrupted = engine.sync(
+        &Request {
+            operation: Operation::AddMany(vec![AddSpec {
+                name: "demo".into(),
+                marketplace: None,
+                dependency: manifest::DependencySpec {
+                    path: Some("skill".into()),
+                    ..Default::default()
+                },
+            }]),
+            ..Request::default()
+        },
+        || Ok(("[dependencies]\n".into(), None)),
+        make_catalog,
+    );
+    assert_eq!(
+        interrupted.err().unwrap().headline,
+        "stopped after publishing the manifest"
+    );
+    let saved = fs::read_to_string(&session.paths.manifest).unwrap();
+    assert!(saved.contains("demo"));
+    assert!(!session.paths.lock.exists());
+    let report = engine
+        .sync(
+            &Request::default(),
+            || Ok((saved.clone(), None)),
+            make_catalog,
+        )
+        .unwrap();
+    assert_eq!(report.lock.packages[0].name, "demo");
+    assert_eq!(fs::read_to_string(&session.paths.manifest).unwrap(), saved);
+    assert!(session.paths.lock.exists());
+}
+
+#[test]
 fn a_stamp_rejects_byte_edits_scope_swaps_bad_formats_and_changed_paths() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
@@ -190,6 +267,10 @@ fn light_and_full_match_ownership_and_a_cleaned_cache_stays_offline() {
         stamp: &stamp,
         fetch: &FetchOptions::default(),
     };
+    let history = state.join("version-warnings/claude.json");
+    fs::create_dir_all(history.parent().unwrap()).unwrap();
+    let oversized = vec![b'x'; 32 * 1024];
+    fs::write(&history, &oversized).unwrap();
     let report = engine
         .sync(
             &Request::default(),
@@ -203,6 +284,8 @@ fn light_and_full_match_ownership_and_a_cleaned_cache_stays_offline() {
     assert_eq!(report.lock, lock);
     assert!(report.failed.is_empty());
     assert!(runner.calls().is_empty());
+    assert!(report.warnings.is_empty());
+    assert_eq!(fs::read(history).unwrap(), oversized);
     assert!(!cache.exists());
 }
 
@@ -1422,6 +1505,181 @@ fn add_prompts_once_and_publishes_selected_exclusions_before_applying() {
     assert_eq!(select.0.get(), 1);
     assert_eq!(report.lock.packages[0].without, package.without);
     assert_eq!(report.lock.packages[0].approvals, package.approvals);
+}
+
+#[test]
+fn adoption_batch_decline_preserves_scope_and_trust() {
+    check_dependency_edit_trust(super::trust::Answer::Declined, false);
+}
+
+#[test]
+fn adoption_batch_refuses_skipping_a_hook_or_mcp() {
+    use super::trust::{Answer, PartKey};
+
+    for selector in ["hook:session_start", "mcp:fixture"] {
+        check_dependency_edit_trust(
+            Answer::Skip(vec![PartKey {
+                package: "demo".into(),
+                selector: selector.into(),
+            }]),
+            false,
+        );
+    }
+}
+
+#[test]
+fn adoption_decline_points_to_sync_for_an_unrelated_dependency() {
+    check_dependency_edit_trust(super::trust::Answer::Declined, true);
+}
+
+fn check_dependency_edit_trust(answer: super::trust::Answer, unrelated: bool) {
+    use super::{
+        edit::{AddSpec, Operation},
+        trust::{Answer, Needed, PartKey, Prompter},
+    };
+    use crate::{
+        agents::{env::CommandOutput, marker::Owner, state::owner_path},
+        resolve::{lockgen::catalog_for, registry::NoRegistry},
+    };
+
+    struct Prompt(Answer, std::cell::Cell<usize>);
+
+    impl Prompter for Prompt {
+        fn confirm(&self, parts: &[Needed], skippable: &[PartKey]) -> Answer {
+            self.1.set(self.1.get() + 1);
+            assert_eq!(
+                parts
+                    .iter()
+                    .map(|part| part.key().selector)
+                    .collect::<std::collections::BTreeSet<_>>(),
+                ["hook:session_start".to_owned(), "mcp:fixture".to_owned()].into(),
+            );
+            assert!(
+                skippable.is_empty(),
+                "adoption offered exclusions: {skippable:?}"
+            );
+            self.0.clone()
+        }
+    }
+
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let scope = root.join("project");
+    fs::create_dir_all(scope.join("plugin/hooks")).unwrap();
+    fs::write(
+        scope.join("plugin/hooks/hooks.json"),
+        br#"{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"echo fixture"}]}]}}"#,
+    )
+    .unwrap();
+    fs::write(
+        scope.join("plugin/.mcp.json"),
+        br#"{"mcpServers":{"fixture":{"command":"echo","args":["mcp"]}}}"#,
+    )
+    .unwrap();
+    let runner = Arc::new(FakeRunner::with_handler(|spec| {
+        assert_eq!(spec.args, ["--version"]);
+        Ok(CommandOutput {
+            status: 0,
+            stdout: "2.1.347".into(),
+            stderr: String::new(),
+        })
+    }));
+    let env = AgentEnv::new(root.join("home"), root.join("state"), runner.clone());
+    fs::create_dir_all(env.claude_dir()).unwrap();
+    let session = Session::new(
+        ScopePaths {
+            manifest: scope.join("ks.toml"),
+            lock: scope.join("ks.lock"),
+        },
+        ScopeId::project(&scope).unwrap(),
+        &env.state_dir,
+    );
+    let text = "# keep this comment\n[dependencies]\n";
+    let text = if unrelated {
+        fs::create_dir(scope.join("plain")).unwrap();
+        fs::write(scope.join("plain/SKILL.md"), "---\nname: demo\n---\n").unwrap();
+        "[dependencies]\nother = { path = 'plugin' }\n"
+    } else {
+        text
+    };
+    let lock = Lock::new(Vec::new());
+    let bytes = lock.write().unwrap();
+    fs::write(&session.paths.manifest, text).unwrap();
+    fs::write(&session.paths.lock, &bytes).unwrap();
+    let stamp = session.stamp_path();
+    fs::create_dir_all(stamp.parent().unwrap()).unwrap();
+    Stamp::new(&session.scope, text, &bytes, &lock, BTreeMap::new())
+        .write(&stamp)
+        .unwrap();
+    let marker = owner_path(&env.state_dir, Agent::Claude, &session.scope);
+    fs::create_dir_all(marker.parent().unwrap()).unwrap();
+    Owner::new(Agent::Claude, &session.scope)
+        .write(&marker)
+        .unwrap();
+    let approvals = env.state_dir.join("trust/local-approvals.json");
+    fs::create_dir_all(approvals.parent().unwrap()).unwrap();
+    fs::write(&approvals, b"{ \"approvals\": [] }\n").unwrap();
+    let tracked = [
+        &session.paths.manifest,
+        &session.paths.lock,
+        &stamp,
+        &approvals,
+        &marker,
+    ];
+    let before = tracked.map(|path| fs::read(path).unwrap());
+
+    let prompt = Prompt(answer, std::cell::Cell::new(0));
+    let fetch = FetchOptions::default();
+    let report = Engine {
+        session: &session,
+        env: &env,
+        adapters: &[&ClaudeAdapter],
+        cache_dir: &root.join("cache"),
+        stamp: &stamp,
+        fetch: &fetch,
+    }
+    .sync(
+        &Request {
+            operation: Operation::AddMany(vec![AddSpec {
+                name: "demo".into(),
+                marketplace: None,
+                dependency: manifest::DependencySpec {
+                    path: Some(if unrelated { "plain" } else { "plugin" }.into()),
+                    ..Default::default()
+                },
+            }]),
+            prompter: Some(&prompt),
+            ..Default::default()
+        },
+        || Ok((text.into(), Some(bytes))),
+        |manifest, cache, old| {
+            catalog_for(
+                manifest,
+                cache,
+                fetch.git.clone(),
+                &scope,
+                Box::new(NoRegistry),
+                old,
+            )
+        },
+    )
+    .unwrap();
+
+    let error = report.blocked.unwrap();
+    assert_eq!(
+        error.headline,
+        "adoption requires approval for all executable parts"
+    );
+    assert_eq!(
+        error
+            .help
+            .iter()
+            .any(|line| line == "run `ks sync` first to review or skip the unrelated parts"),
+        unrelated
+    );
+    assert_eq!(prompt.1.get(), 1);
+    assert_eq!(tracked.map(|path| fs::read(path).unwrap()), before);
+    assert_eq!(runner.calls().len(), 1);
 }
 
 #[test]

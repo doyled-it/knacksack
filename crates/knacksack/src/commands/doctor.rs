@@ -157,7 +157,7 @@ fn check(
         && let Some(session) = &session
         && !scoped.repair.is_empty()
     {
-        if !globals.quiet {
+        if !globals.quiet && !globals.json {
             render::repair(&format!(
                 "Repairing managed installations in {}",
                 session.scope.root().map_or_else(
@@ -301,11 +301,31 @@ fn repair(
             )
         },
     );
+    if !globals.json && !globals.quiet {
+        if let Ok(report) = &result {
+            notices(globals, &report.warnings, &[]);
+        }
+        for agent in agents {
+            let rebuilt = result.as_ref().is_ok_and(|report| {
+                report.agents.iter().any(|entry| {
+                    entry.agent == *agent
+                        && !entry.outcomes.is_empty()
+                        && entry.outcomes.iter().all(|outcome| outcome.result.is_ok())
+                })
+            });
+            let action = if rebuilt {
+                "Rebuilt"
+            } else {
+                "Could not rebuild"
+            };
+            render::repair(&format!(
+                "{action} the managed installation for {} from the lock",
+                agent.display_name()
+            ));
+        }
+    }
     let errors = match result {
         Ok(report) => {
-            if !globals.json && !globals.quiet {
-                notices(globals, &report.warnings, &[]);
-            }
             let blocked = report.blocked.map(|mut error| {
                 error
                     .causes

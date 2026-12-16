@@ -1,6 +1,6 @@
 {
   "title": "knacksack v1",
-  "version": "Version 3",
+  "version": "Version 6",
   "date": "2026-12-11",
   "agreed": true,
   "goal": "Anyone can install, update and publish agent skills and plugins for Claude Code and Codex with one fast, boring, trustworthy command, and the doyled-it skills run on it.",
@@ -504,7 +504,7 @@
       "title": "Ship adopt and doctor",
       "detail": "ks adopt (dry run, install, verify, then remove native copy) and ks doctor (agent checks, duplicates, fixes)",
       "epic": "agents",
-      "status": "in_progress",
+      "status": "done",
       "depends_on": [
         "sync-commands"
       ],
@@ -518,28 +518,48 @@
         },
         {
           "gate": "R",
-          "passed": false
+          "passed": true,
+          "evidence": "https://github.com/doyled-it/knacksack/pull/79"
         },
         {
           "gate": "G",
-          "passed": false
+          "passed": true,
+          "evidence": "https://github.com/doyled-it/knacksack/pull/79"
         },
         {
           "gate": "M",
-          "passed": false
+          "passed": true,
+          "evidence": "https://github.com/doyled-it/knacksack/pull/79"
         }
       ],
       "iteration": "Iteration 5",
       "estimate_days": 6,
       "ref": "doyled-it/knacksack#16",
-      "url": "https://github.com/doyled-it/knacksack/issues/16"
+      "url": "https://github.com/doyled-it/knacksack/issues/16",
+      "merge_requests": [
+        {
+          "ref": "doyled-it/knacksack#72",
+          "url": "https://github.com/doyled-it/knacksack/pull/72",
+          "state": "merged"
+        },
+        {
+          "ref": "doyled-it/knacksack#76",
+          "url": "https://github.com/doyled-it/knacksack/pull/76",
+          "state": "merged"
+        },
+        {
+          "ref": "doyled-it/knacksack#79",
+          "url": "https://github.com/doyled-it/knacksack/pull/79",
+          "state": "merged"
+        }
+      ]
     },
     {
       "id": "powers",
       "title": "Declare powers and ask once",
       "detail": "fs, net, env, exec declarations, plain summaries, approvals keyed to a checksum in the lock, lock-diff callouts, partial installs with without",
       "epic": "trust",
-      "status": "in_progress",
+      "status": "done",
       "depends_on": [
         "sync-commands"
       ],
@@ -550,6 +570,51 @@
           "evidence": "https://github.com/doyled-it/knacksack/issues/17",
           "approved_by": "Michael Doyle",
           "approved_on": "2026-12-14"
+        },
+        {
+          "gate": "R",
+          "passed": true,
+          "evidence": "https://github.com/doyled-it/knacksack/pull/74"
+        },
+        {
+          "gate": "G",
+          "passed": true,
+          "evidence": "https://github.com/doyled-it/knacksack/pull/74"
+        },
+        {
+          "gate": "M",
+          "passed": true,
+          "evidence": "https://github.com/doyled-it/knacksack/pull/74"
+        }
+      ],
+      "iteration": "Iteration 5",
+      "estimate_days": 9,
+      "ref": "doyled-it/knacksack#17",
+      "url": "https://github.com/doyled-it/knacksack/issues/17",
+      "merge_requests": [
+        {
+          "ref": "doyled-it/knacksack#74",
+          "url": "https://github.com/doyled-it/knacksack/pull/74",
+          "state": "merged"
+        }
+      ]
+    },
+    {
+      "id": "ask-code-parts",
+      "title": "Ask before every part that runs code",
+      "detail": "Treat hooks in skill, agent and command frontmatter, LSP servers (.lsp.json, lspServers) and monitors like hooks and MCP servers: list them in the one trust prompt, ks info and the lock, key approvals to their digests, and flag them when undeclared in the registry",
+      "epic": "trust",
+      "status": "in_progress",
+      "depends_on": [
+        "powers"
+      ],
+      "gates": [
+        {
+          "gate": "D",
+          "passed": true,
+          "evidence": "https://github.com/doyled-it/knacksack/issues/77",
+          "approved_by": "Michael Doyle",
+          "approved_on": "2026-12-15"
         },
         {
           "gate": "R",
@@ -564,10 +629,42 @@
           "passed": false
         }
       ],
-      "iteration": "Iteration 5",
-      "estimate_days": 9,
-      "ref": "doyled-it/knacksack#17",
-      "url": "https://github.com/doyled-it/knacksack/issues/17"
+      "iteration": "Iteration 6",
+      "estimate_days": 5,
+      "ref": "doyled-it/knacksack#77",
+      "url": "https://github.com/doyled-it/knacksack/issues/77"
+    },
+    {
+      "id": "read-code",
+      "title": "Read the code and say what it does",
+      "detail": "ks reads the code behind every part that runs on its own, declared or not, and says in plain words what it found (hosts, files, variables, programs) and what it could not follow, in the trust prompt, ks info and ks why; flags code that does more than it declares; never claims code is safe. ks info shows the same for scripts in skills. ks check suggests a powers table to authors. One reader shared by the client and the registry service",
+      "epic": "trust",
+      "status": "to_do",
+      "depends_on": [
+        "ask-code-parts"
+      ],
+      "gates": [
+        {
+          "gate": "D",
+          "passed": false
+        },
+        {
+          "gate": "R",
+          "passed": false
+        },
+        {
+          "gate": "G",
+          "passed": false
+        },
+        {
+          "gate": "M",
+          "passed": false
+        }
+      ],
+      "iteration": "Iteration 6",
+      "estimate_days": 8,
+      "ref": "doyled-it/knacksack#80",
+      "url": "https://github.com/doyled-it/knacksack/issues/80"
     },
     {
       "id": "sandbox-exec",
@@ -577,7 +674,9 @@
       "status": "to_do",
       "depends_on": [
         "agent-proof",
-        "powers"
+        "powers",
+        "ask-code-parts",
+        "read-code"
       ],
       "gates": [
         {
@@ -947,15 +1046,52 @@
           "ref": "doyled-it/knacksack#71",
           "url": "https://github.com/doyled-it/knacksack/pull/71",
           "state": "merged"
+        },
+        {
+          "ref": "doyled-it/knacksack#75",
+          "url": "https://github.com/doyled-it/knacksack/pull/75",
+          "state": "merged"
         }
       ]
+    },
+    {
+      "id": "small-commands",
+      "title": "Finish the small commands",
+      "detail": "ks init creates a ks.toml, ks cache clean deletes cached package data and never the state folder, ks completions prints shell completions for both binaries. Each moves from the planned page to the commands page",
+      "epic": "release",
+      "status": "in_progress",
+      "depends_on": [
+        "adopt-doctor"
+      ],
+      "gates": [
+        {
+          "gate": "D",
+          "passed": false
+        },
+        {
+          "gate": "R",
+          "passed": false
+        },
+        {
+          "gate": "G",
+          "passed": false
+        },
+        {
+          "gate": "M",
+          "passed": false
+        }
+      ],
+      "iteration": "Iteration 6",
+      "estimate_days": 2,
+      "ref": "doyled-it/knacksack#82",
+      "url": "https://github.com/doyled-it/knacksack/issues/82"
     },
     {
       "id": "dogfood",
       "title": "Move doyled-it onto knacksack",
       "detail": "doyled-it marketplace authored with ks, agentic-dev-setup calls ks; the three developers switch",
       "epic": "release",
-      "status": "to_do",
+      "status": "in_progress",
       "depends_on": [
         "adopt-doctor",
         "release-commands",
@@ -987,7 +1123,10 @@
         "dogfood",
         "sandbox-exec",
         "distribution",
-        "docs-site"
+        "docs-site",
+        "ask-code-parts",
+        "read-code",
+        "small-commands"
       ],
       "gates": [
         {
@@ -1181,6 +1320,42 @@
       "author": "root",
       "title": "Docs site built; deploy waits for Michael",
       "text": "PR 71 added the mdBook docs site, built in CI as an artifact, with a browser check that fails on sideways scroll. Root failed the first screen gate on tables (hidden columns, clipped text on phones) and passed the fix at phone, tablet and desktop, light and dark. Publishing to knacksack.doyled-it.com waits for Michael's go; the Planned page is updated when #16 and #17 land."
+    },
+    {
+      "date": "2026-12-15",
+      "author": "root",
+      "title": "Docs site ready for Cloudflare Workers; adopt-doctor part 1 merged",
+      "text": "PR 75 sets up the docs site as an assets-only Cloudflare Worker, following Michael's other repos; he connects it in the dashboard when he wants it live. PR 72 merged the first of three adopt-doctor parts (#16); the doctor and adopt parts follow, and G stays open until the transcript in the last part."
+    },
+    {
+      "date": "2026-12-15",
+      "author": "root",
+      "title": "Version 4: ask before every part that runs code",
+      "text": "Michael added an issue to the trust epic, required for v1: ks will ask about frontmatter hooks, LSP servers and monitors in the same prompt as hooks and MCP servers. In his 47 cached plugin versions only 3 would newly ask. v1-release now waits for it."
+    },
+    {
+      "date": "2026-12-15",
+      "author": "root",
+      "title": "Powers done; asking before all code and the sandbox are in design",
+      "text": "PR 74 finished #17: each hook and MCP server has its own approval, so text-only updates stop asking, and the prompt says what the publisher claims and that nothing enforces it yet. Root held G until that wording stopped stating claims as fact. One trust lead is designing #77 and #18 together. PR 76 merged ks doctor, the second of three adopt-doctor parts."
+    },
+    {
+      "date": "2026-12-15",
+      "author": "root",
+      "title": "Version 5: ks reads the code and says what it does",
+      "text": "Michael pointed out that almost no plugin declares powers (0 of 47 in his cache), so the prompt could only say \"assume it can do anything\". A new issue, required for v1, has ks read the code itself and show what it found. It comes after #77, whose design he passed, and before the sandbox (#18), which will offer to limit an undeclared part to what ks found. The rest of the #18 design is agreed; its D gate closes once that choice is written in."
+    },
+    {
+      "date": "2026-12-15",
+      "author": "root",
+      "title": "Adopt and doctor done; the move onto knacksack is being rehearsed",
+      "text": "PR 79 finished #16: ks adopt takes over plugins installed with the agents' own commands, and ks doctor finds and repairs problems. Root read the recorded run on real Claude Code and Codex and passed G. With every dependency done, #26 started as a design and a rehearsal in a scratch home. No other repo and no real setup changes until Michael approves."
+    },
+    {
+      "date": "2026-12-15",
+      "author": "root",
+      "title": "Version 6: the last three stub commands are in 0.1.0",
+      "text": "ks init, ks cache clean and ks completions were in the help but only printed \"not implemented yet\", and no issue covered them. Michael chose to build all three before 0.1.0. The release now waits for them."
     }
   ],
   "agreed_by": "Michael Doyle",

@@ -77,25 +77,11 @@ mod unix {
     use super::*;
     use knacksack::agents::{Agent, ScopeId, marker::Owner, state};
     use predicates::{prelude::PredicateBooleanExt, str::contains};
-    use std::os::unix::fs::PermissionsExt;
 
     fn agent(root: &Path, name: &str, script: &str) {
         fs::create_dir_all(root.join("bin")).unwrap();
-        let path = root.join("bin").join(name);
-        fs::write(&path, script).unwrap();
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+        knacksack::exec_support::write_executable(&root.join("bin").join(name), script);
         fs::create_dir_all(root.join("home")).unwrap();
-        let warmed = std::process::Command::new(&path)
-            .env_clear()
-            .env("HOME", root.join("home"))
-            .env("PATH", root.join("bin"))
-            .arg("--version")
-            .output()
-            .unwrap();
-        assert!(
-            warmed.status.success(),
-            "{name} fixture did not start: {warmed:?}"
-        );
     }
 
     const CLAUDE: &str = r#"#!/bin/sh
@@ -107,22 +93,10 @@ case "$*" in
 esac
 "#;
 
-    #[test]
-    fn fake_agent_is_warmed_before_sync() {
-        let dir = tempfile::tempdir().unwrap();
-        agent(
-            dir.path(),
-            "claude",
-            &CLAUDE.replace(
-                "--version) printf",
-                "--version) printf warm > \"$HOME/warmed\"; printf",
-            ),
-        );
-        assert_eq!(
-            fs::read_to_string(dir.path().join("home/warmed")).unwrap(),
-            "warm"
-        );
-    }
+    const CLAUDE_COVERED: &str = concat!(
+        "Machine-wide checks\n",
+        "note: agent versions: Claude Code 2.1.347 (tested 2.1.345, 2.1.347)\n",
+    );
 
     #[test]
     fn an_unused_native_marketplace_is_only_listed_with_verbose() {
@@ -138,13 +112,72 @@ esac
             .assert()
             .success()
             .stdout("No problems found\n")
-            .stderr("");
+            .stderr(CLAUDE_COVERED);
         command(root)
             .args(["doctor", "-v"])
             .assert()
             .success()
             .stdout("No problems found\n")
             .stderr(contains("plugin marketplace remove unused"));
+    }
+
+    #[test]
+    fn prints_scope_headings_and_lists_a_machine_finding_once_even_with_fix() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        fs::write(root.join("ks.toml"), "[dependencies]\n").unwrap();
+        let scope = ScopeId::project(root).unwrap();
+        fs::create_dir_all(root.join(".claude")).unwrap();
+        fs::write(
+            root.join(".claude/settings.local.json"),
+            serde_json::json!({
+                "enabledPlugins": { (format!("stray@{}", scope.marketplace_name())): true }
+            })
+            .to_string(),
+        )
+        .unwrap();
+        agent(root, "claude", &CLAUDE.replace(
+            r#""plugin marketplace list --json") printf '[]\n' ;;"#,
+            r#""plugin marketplace list --json") printf '%s\n' '[{"name":"unused","source":"directory"},{"name":"unused","source":"directory"}]' ;;"#,
+        ));
+        for args in [vec!["doctor", "-v"], vec!["doctor", "-v", "--fix"]] {
+            let result = command(root).args(args).assert().success();
+            let err = String::from_utf8_lossy(&result.get_output().stderr);
+            assert!(err.contains("This project\n"), "{err}");
+            assert!(err.contains("Machine-wide checks\n"), "{err}");
+            assert_eq!(
+                err.matches("plugin marketplace remove unused").count(),
+                1,
+                "{err}"
+            );
+        }
+    }
+
+    #[test]
+    fn repair_does_not_repeat_the_machine_version_note() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let generated = install(root);
+        agent(root, "claude", &CLAUDE.replace("2.1.347", "9.0.0"));
+        fs::remove_dir_all(generated).unwrap();
+        let result = command(root)
+            .args(["doctor", "--fix", "--offline", "-v"])
+            .assert()
+            .success();
+        let output = String::from_utf8_lossy(&result.get_output().stderr);
+        assert_eq!(
+            output
+                .matches("Claude Code 9.0.0 (tested 2.1.345, 2.1.347, not covered)")
+                .count(),
+            1,
+            "{output}"
+        );
+        assert!(
+            output.contains(
+                "note: agent versions: Claude Code 9.0.0 (tested 2.1.345, 2.1.347, not covered)"
+            ),
+            "{output}"
+        );
     }
 
     fn install(root: &Path) -> std::path::PathBuf {
@@ -187,7 +220,7 @@ esac
             .assert()
             .success()
             .stdout("No problems found\n")
-            .stderr("");
+            .stderr(CLAUDE_COVERED);
         command(root)
             .args(["doctor", "-v"])
             .assert()
@@ -209,23 +242,69 @@ esac
     }
 
     #[test]
-    fn untested_agent_is_a_verbose_note_and_still_healthy() {
+    fn doctor_shows_coverage_for_both_present_agents_without_verbose() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
         fs::write(root.join("ks.toml"), "[dependencies]\n").unwrap();
-        agent(root, "claude", &CLAUDE.replace("2.1.347", "50.0.0"));
+        agent(root, "claude", &CLAUDE.replace("2.1.347", "2.1.348"));
+        agent(root, "codex", CODEX);
         command(root)
             .arg("doctor")
             .assert()
             .success()
             .stdout("No problems found\n")
-            .stderr("");
+            .stderr(concat!(
+                "Machine-wide checks\n",
+                "note: agent versions: Claude Code 2.1.348 (tested 2.1.345, 2.1.347), Codex 0.170.0 (tested 0.170.0)\n",
+            ));
+        agent(root, "codex", &CODEX.replace("0.170.0", "0.171.0"));
         command(root)
-            .args(["doctor", "-v"])
+            .env("COLUMNS", "100")
+            .arg("doctor")
             .assert()
             .success()
             .stdout("No problems found\n")
-            .stderr(contains("note: untested claude version"));
+            .stderr(concat!(
+                "Machine-wide checks\n",
+                "note: agent versions: Claude Code 2.1.348 (tested 2.1.345, 2.1.347), Codex 0.171.0 (tested 0.170.0, not covered)\n",
+            ));
+    }
+
+    #[test]
+    fn doctor_reports_failed_detection_once_and_uses_trimmed_unparsed_version_text() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        fs::write(root.join("ks.toml"), "[dependencies]\n").unwrap();
+        agent(
+            root,
+            "claude",
+            &CLAUDE.replace("2.1.347", "  unreleased build  "),
+        );
+        agent(root, "codex", CODEX);
+        knacksack::exec_support::write_executable(
+            &root.join("bin/codex"),
+            CODEX.replace(r#"printf 'codex-cli 0.170.0\n'"#, "exit 2"),
+        );
+        let result = command(root).args(["doctor", "--json"]).assert().success();
+        let report: serde_json::Value =
+            serde_json::from_slice(&result.get_output().stdout).unwrap();
+        let findings = report["findings"].as_array().unwrap();
+        assert_eq!(
+            findings
+                .iter()
+                .filter(|f| f["id"] == "agent_version_unchecked")
+                .count(),
+            1
+        );
+        let note = findings
+            .iter()
+            .find(|f| f["id"] == "agent_versions")
+            .unwrap();
+        assert_eq!(
+            note["headline"],
+            "agent versions: Claude Code unreleased build (tested 2.1.345, 2.1.347, not covered)"
+        );
+        assert_eq!(note["causes"], serde_json::json!([]));
     }
 
     #[test]
@@ -317,6 +396,96 @@ esac
         let scope = ScopeId::project(&project).unwrap();
         assert!(state::owner_path(&root.join("state"), Agent::Codex, &scope).is_file());
         (project, scope)
+    }
+
+    #[test]
+    fn sync_warns_once_per_new_version_series_and_always_for_older_versions() {
+        for (name, script, tested, patch, minor, major, old, tested_list) in [
+            (
+                "claude",
+                CLAUDE,
+                "2.1.347",
+                "2.1.348",
+                "2.2.0",
+                "3.0.0",
+                "2.1.344",
+                "2.1.345, 2.1.347",
+            ),
+            (
+                "codex", CODEX, "0.170.0", "0.170.1", "0.171.0", "1.0.0", "0.169.0", "0.170.0",
+            ),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let root = dir.path();
+            let project = if name == "claude" {
+                install(root);
+                root.to_owned()
+            } else {
+                install_codex(root).0
+            };
+            let manifest = project.join("ks.toml");
+            let text = fs::read_to_string(&manifest).unwrap();
+            let headline = format!("warning: untested {name} version");
+            let tested_cause = format!("  cause: tested versions: {tested_list}\n");
+            agent(root, name, &script.replace(tested, minor));
+            fs::write(
+                &manifest,
+                format!("{text}# Dry run must not remember this warning\n"),
+            )
+            .unwrap();
+            command(root)
+                .current_dir(&project)
+                .args(["sync", "--dry-run"])
+                .assert()
+                .success()
+                .stderr(contains(&headline));
+            assert!(!root.join("state/version-warnings").exists());
+
+            for (count, (version, warns)) in [
+                (patch, false),
+                (minor, true),
+                (minor, false),
+                (major, true),
+                (minor, false),
+                (old, true),
+                (old, true),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                agent(root, name, &script.replace(tested, version));
+                fs::write(&manifest, format!("{text}# Force a fresh sync {count}\n")).unwrap();
+                let result = command(root)
+                    .current_dir(&project)
+                    .arg("sync")
+                    .assert()
+                    .success();
+                let stderr = String::from_utf8_lossy(&result.get_output().stderr);
+                assert_eq!(
+                    stderr.matches(&headline).count(),
+                    usize::from(warns),
+                    "{name} {version}: {stderr}"
+                );
+                assert_eq!(
+                    stderr.contains(&tested_cause),
+                    warns,
+                    "{name} {version}: {stderr}"
+                );
+            }
+            let seen = root
+                .join("state/version-warnings")
+                .join(format!("{name}.json"));
+            fs::write(&seen, "{broken json").unwrap();
+            agent(root, name, &script.replace(tested, minor));
+            fs::write(&manifest, format!("{text}# unreadable warning state\n")).unwrap();
+            command(root)
+                .current_dir(&project)
+                .arg("sync")
+                .assert()
+                .success()
+                .stderr(contains(headline))
+                .stderr(contains(tested_cause));
+        }
     }
 
     #[test]
@@ -589,7 +758,14 @@ esac
     fn repair_rebuilds_generated_files_and_then_has_nothing_to_fix() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
-        let generated = install(root);
+        agent(root, "claude", CLAUDE);
+        fs::create_dir(root.join("other-skill")).unwrap();
+        fs::write(root.join("other-skill/SKILL.md"), "---\nname: other\n---\n").unwrap();
+        let generated = install_claude(
+            root,
+            "demo = { path = 'skill' }\nother = { path = 'other-skill' }",
+        );
+        assert!(generated.with_file_name("other").is_dir());
         fs::remove_dir_all(&generated).unwrap();
         command(root)
             .arg("doctor")
@@ -600,7 +776,9 @@ esac
             .args(["doctor", "--fix"])
             .assert()
             .success()
-            .stderr(contains("Repairing"));
+            .stderr(contains(
+                "Rebuilt the managed installation for Claude Code from the lock\n",
+            ));
         assert!(
             generated
                 .ancestors()
@@ -615,7 +793,56 @@ esac
             .assert()
             .success()
             .stdout("No problems found\n")
-            .stderr("");
+            .stderr(CLAUDE_COVERED);
+    }
+
+    #[test]
+    fn doctor_reports_a_missing_generated_plugin_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        fs::remove_dir_all(install(root)).unwrap();
+        command(root)
+            .arg("doctor")
+            .assert()
+            .code(1)
+            .stderr(contains(
+                "  cause: the generated plugin folder for demo is missing\n",
+            ))
+            .stderr(contains("No such file or directory").not())
+            .stderr(contains("ks doctor --fix"));
+        command(root)
+            .args(["doctor", "-v"])
+            .assert()
+            .code(1)
+            .stderr(contains("No such file or directory (os error 2)"));
+    }
+
+    #[test]
+    fn doctor_reports_a_missing_generated_file_relative_to_state() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let generated = install(root);
+        let manifest = generated
+            .parent()
+            .unwrap()
+            .parent()
+            .unwrap()
+            .join(".claude-plugin/marketplace.json");
+        fs::remove_file(&manifest).unwrap();
+        let relative = manifest.strip_prefix(root.join("state")).unwrap();
+        let result = command(root).arg("doctor").assert().code(1);
+        let output = String::from_utf8_lossy(&result.get_output().stderr);
+        assert!(
+            output.contains("  cause: a generated file is missing:\n"),
+            "{output}"
+        );
+        assert!(
+            output
+                .lines()
+                .any(|line| line.trim() == relative.to_string_lossy()),
+            "{output}"
+        );
+        assert!(!output.contains("No such file or directory"), "{output}");
     }
 
     #[test]

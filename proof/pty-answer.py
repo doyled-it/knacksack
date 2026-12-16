@@ -1,24 +1,30 @@
 #!/usr/bin/env python3
-"""Run a command on a pseudo terminal and answer its install prompt.
+"""Run a command on a pseudo terminal and answer its install prompts.
 
-usage: pty-answer.py <answer or s:numbers> <command> [args...]
+usage: pty-answer.py <answer[;answer...]> <command> [args...]
 
-The command sees a terminal on stdin, stdout and stderr, so a prompt that is
-shown only to people appears. The answer is typed once the prompt text shows.
-Everything the command prints goes to stdout; the exit status is the command's.
+Each answer is `y`, `n`, or `s:numbers` (the numbers go to the "Skip which?"
+prompt that follows). The command sees a terminal on stdin, stdout and stderr,
+so a prompt that is shown only to people appears. Each [y/N] or [y/N/s] prompt
+gets the next answer once its text shows; the last answer repeats for any later
+prompt. Everything the command prints goes to stdout; the exit status is the
+command's.
 """
 import os
 import pty
+import re
 import select
 import sys
 
-answer, argv = sys.argv[1], sys.argv[2:]
-answer, _, numbers = answer.partition(":")
+answers = [item.partition(":") for item in sys.argv[1].split(";")]
+argv = sys.argv[2:]
 pid, fd = pty.fork()
 if pid == 0:
     os.execvp(argv[0], argv)
-sent = False
+answered = 0
+numbers = ""
 buffer = b""
+prompt = re.compile(rb"\[y/N(?:/s)?\]")
 while True:
     ready, _, _ = select.select([fd], [], [], 120)
     if not ready:
@@ -38,9 +44,11 @@ while True:
         os.kill(pid, 9)
         os.waitpid(pid, 0)
         sys.exit(125)
-    if not sent and (b"[y/N]" in buffer or b"[y/N/s]" in buffer):
+    while len(prompt.findall(buffer)) > answered:
+        answer, _, picked = answers[min(answered, len(answers) - 1)]
         os.write(fd, (answer + "\n").encode())
-        sent = True
+        numbers = picked
+        answered += 1
     if numbers and b"Skip which? (numbers, for example 1,3) " in buffer:
         os.write(fd, (numbers + "\n").encode())
         numbers = ""

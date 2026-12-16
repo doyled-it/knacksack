@@ -53,6 +53,7 @@ pub(super) struct Plugin {
     pub(super) marketplace_name: String,
     pub(super) enabled: bool,
     pub(super) version: Option<String>,
+    pub(super) source: Option<serde_json::Value>,
     // Native metadata is advisory. Managed installs can be verified without it.
     pub(super) marketplace_source: Option<serde_json::Value>,
 }

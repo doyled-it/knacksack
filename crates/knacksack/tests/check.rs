@@ -954,10 +954,11 @@ fn reports_an_unreachable_loopback_git_url_without_credentials() {
 
 #[cfg(unix)]
 fn fake_git(root: &Path, script: &str) -> Command {
-    use std::os::unix::fs::PermissionsExt;
-
-    put(root, "bin/git", &format!("#!/bin/sh\n{script}\n"));
-    fs::set_permissions(root.join("bin/git"), fs::Permissions::from_mode(0o755)).unwrap();
+    fs::create_dir_all(root.join("bin")).unwrap();
+    knacksack::exec_support::write_executable(
+        &root.join("bin/git"),
+        format!("#!/bin/sh\n{script}\n"),
+    );
     let mut command = ks(root, &["check", "--remote", "--json"]);
     command
         .env("PATH", root.join("bin"))
