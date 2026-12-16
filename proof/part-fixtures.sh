@@ -47,7 +47,10 @@ part_fixtures() {
   part_lsp "$PART_REPO"
   mkdir -p "$PART_REPO/hooks" "$PART_REPO/code" "$PART_REPO/monitors"
   printf 'export {};\n' > "$PART_REPO/code/mod.js"
-  printf '{"modules":["./code/mod.js"],"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"/usr/bin/true"}]}]}}\n' > "$PART_REPO/hooks/hooks.json"
+  printf '#!/bin/sh\nexit 0\n' > "$PART_REPO/code/start.sh"
+  chmod +x "$PART_REPO/code/start.sh"
+  # shellcheck disable=SC2016
+  printf '%s\n' '{"modules":["./code/mod.js"],"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"\"${PLUGIN_ROOT}/code/start.sh\""}]}]}}' > "$PART_REPO/hooks/hooks.json"
   printf '{"mcpServers":{"demo-mcp":{"command":"/usr/bin/true"}}}\n' > "$PART_REPO/.mcp.json"
   printf '[{"name":"demo-monitor","command":"/usr/bin/true","description":"Proof monitor"}]\n' > "$PART_REPO/monitors/monitors.json"
   printf '{"statusLine":{"type":"command","command":"/usr/bin/true"}}\n' > "$PART_REPO/settings.json"

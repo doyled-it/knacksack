@@ -97,7 +97,7 @@ printf '# Ask before executable parts\n\n<!-- diataxis: reference -->\n\n'
 cat <<'MD'
 Build with `cargo build --release --locked`. From the repository root, run
 `proof/ask-code-parts.sh | proof/sync-commands-clean.sh > docs/proof/ask-code-parts.md`.
-The fixtures use local Git repositories. The agent CLIs inherit a scratch
+The fixtures use local Git repositories and path packages. The agent CLIs inherit a scratch
 HOME with no credentials. The audits compare the real agent configuration
 before and after each command and across the full run.
 
@@ -278,6 +278,67 @@ for fixture in bad-lsp bad-yaml bad-settings; do
   endblock
 done
 
+heading '9. Review a hook in a bare skill support file'
+project bare-skill
+mkdir -p bare
+printf '%s\n' '---' 'name: bare' 'description: Bare skill for the proof.' '---' > bare/SKILL.md
+part_frontmatter bare/references/review.md support
+block
+ask 1 n add bare --path bare --agent claude
+prompt_count 1
+seen 'hook: pre_tool_use in skill frontmatter (references/review.md)'
+seen 'cannot be skipped on its own'
+seen '[y/N]'
+endblock
+
+heading '10. Show an HTTP header helper and hook command details'
+project command-details
+mkdir -p details/hooks
+printf '%s\n' '{"remote":{"type":"http","url":"https://example.test/mcp","headersHelper":"/usr/bin/true proof-headers"}}' > details/.mcp.json
+printf '%s\n' '{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"/usr/bin/true","args":["two words",""]},{"type":"command","command":"/usr/bin/true","shell":"bash"}]}]}}' > details/hooks/hooks.json
+block
+ask 1 n add details --path details --agent claude
+prompt_count 1
+# shellcheck disable=SC2016
+seen 'connects to `https://example.test/mcp` and runs `/usr/bin/true proof-headers` for its headers'
+# shellcheck disable=SC2016
+seen 'with arguments `["two words",""]`'
+# shellcheck disable=SC2016
+seen 'with shell `bash`'
+endblock
+
+heading '11. Explain why an installation tree cannot be read'
+project linked-skill
+mkdir -p linked/skills linked/code
+ln -s ../code linked/skills/linked
+printf '[dependencies]\nlinked = { path = "linked" }\n' > ks.toml
+block
+run 0 lock
+run 0 why linked
+seen 'cannot read loader "skills/linked"'
+seen 'cannot copy plugin symlink'
+run 0 list -v
+seen 'cannot copy plugin symlink'
+run 1 info --local linked
+seen 'cannot copy plugin symlink'
+endblock
+
+heading '12. Check executable powers for a Codex-only package'
+project codex-check
+mkdir -p checked/.codex-plugin
+cd checked
+printf '%s\n' '[package]' 'name = "checked"' 'version = "1.0.0"' 'agents = ["codex"]' > ks.toml
+printf '%s\n' '{"name":"checked","version":"1.0.0","description":"Codex check fixture"}' > .codex-plugin/plugin.json
+part_lsp "$PWD"
+printf '%s\n' '{"statusLine":{"type":"command","command":"/usr/bin/true"}}' > settings.json
+part_frontmatter skills/review-code/SKILL.md ignored
+block
+echo '$ cat ks.toml'
+record 0 cat ks.toml
+run 0 check --json
+seen '"warnings":[]'
+endblock
+
 heading 'Registry tests'
 cat <<'MD'
 
@@ -335,6 +396,27 @@ macOS. The Linux and Windows results come from CI.
 | `interactive_review_shows_monitor_module_and_setting_commands` | Exact numbered commands and skip instruction. | macOS and Linux. Uses a PTY. |
 | `accepted_review_does_not_repeat_new_part_notes` | One LSP line across the prompt and accepted install. | macOS and Linux. Uses a PTY. |
 | `executable_part_prompt_transcript` | One interactive question, with and without a skip choice. | Ignored in CI. Manual PTY test on macOS or Linux. |
+| `bare_skill_queries_follow_the_install_view` | The review, lock and queries agree on the support-file hook and omit the LSP outside the installed skill. | All six |
+| `bare_skill_hooks_agree_between_preview_and_install` | Hooks in bare-skill Markdown keep their package-relative paths through installation. | All six |
+| `review_and_queries_show_additional_command_fields` | Exact text for headers helpers, hook arguments and shell, and server and monitor arguments. | All six |
+| `queries_report_invalid_executable_loaders` | Local queries include the loader error and preserve known approvals where available. | All six |
+| `queries_report_component_symlinks` | Local queries include the rejected symlink path and cause. | macOS and Linux. Uses a Unix symlink fixture. |
+| `local_info_explains_when_no_parts_can_be_listed` | A missing or changed tree with no approvals gives a warning and a recovery command. | All six |
+| `skipping_another_part_still_reviews_frontmatter_under_an_event_exclusion` | The skip prompt retains the frontmatter hook when a loader hook of the same event is excluded. | macOS and Linux. Uses a PTY. |
+| `check_restricts_executable_powers_to_targeted_agents` in `crates/knacksack/tests/check.rs` | An authored package's agent targets control which parts need declarations. | All six |
+| `markdown_in_a_bare_skill_keeps_its_path_and_runs_as_skill_frontmatter` and `skill_folders_and_manifest_skill_directories_include_nested_markdown` in `knacksack-index` | Bare skills and configured skill folders include nested Markdown. | All six |
+| `manifest_component_root_paths_cover_the_package`, `manifest_component_kind_can_make_an_agent_hook_runnable` and `restricts_yaml_parsing_to_component_markdown` in `knacksack-index` | Only Markdown in a component is parsed, with the source kind determined by its component loader. | All six |
+| `refuses_component_symlinks_that_could_reclassify_an_agent_hook` and `null_frontmatter_hooks_are_empty` in `knacksack-index` | Rejects symlink-based component reclassification and accepts empty YAML hooks. | All six. The symlink test uses in-memory entries. |
+| `a_wrapped_mcp_loader_hashes_siblings_without_listing_them_as_servers`, `inline_server_maps_refuse_nested_wrappers`, `hook_files_refuse_flat_events_next_to_wrapped_hooks_or_modules` and `lsp_and_monitor_wrappers_reject_siblings_in_default_and_named_loaders` in `knacksack-index` | Distinguishes valid loader metadata from unsupported wrapper shapes. | All six |
+| `sync::diff::tests::diff_keeps_the_lock_approval_and_reports_a_loader_failure` | An approval diff keeps the recorded part and describes why its loader could not be read. | All six |
+| `verify::tests::publishes_a_hook_from_an_agent_file_when_loaded_as_a_command` | A command-loaded hook remains publishable when its path is under the agents directory. | All six |
+| `unix::repair_requires_local_approval_for_each_new_executable_kind` and `unix::unsupported_hook_details_in_json_and_narrow_verbose_output` in `crates/knacksack/tests/doctor.rs` | Repair requires approval and reports agent-specific hook command details. | macOS and Linux. Use shell fake agents. |
+| `unix::codex_gate_preserves_native_copy_when_a_hook_cannot_run` and `unix::executable_parts_require_separate_adoption_trust` in `crates/knacksack/tests/adopt.rs` | Adoption preserves the native copy when a hook cannot run and prompts separately for executable parts. | macOS and Linux. Use shell fake agents. |
+| `checks_module_only_hook_loaders_and_module_declarations` in `crates/knacksack/tests/check.rs` | A module-only loader can declare its powers. | All six |
+| `lock::tests::lock_and_tree_exclude_the_same_parts` | The lock matches install exclusions. | All six |
+| `generated_canonical_manifest_collides_with_long_s_manifest` in `knacksack-index` | Generated manifests reject folded path collisions. | All six |
+| `proven_hook_forms_are_supported_at_stage_and_verify` and `sync_restages_the_previous_marker_and_grants_twelve_hooks_without_rewriting_lock` in `agents::codex::trust_tests` | The adapter accepts the supported hook forms and refreshes the old marker while keeping the lock. | All six |
+| `codex_scratch_home_reports_proven_hook_forms` in `agents::codex::trust_tests` | The real CLI reports the supported hook forms. | Ignored in CI. Needs the real CLI and a scratch home. |
 
 The unqualified test names are in `crates/knacksack/tests/sync.rs`.
 
@@ -360,8 +442,31 @@ The unqualified test names are in `crates/knacksack/tests/sync.rs`.
   The concepts, migration, adoption and planned-work pages mention approvals
   for executable parts beyond loader hooks and MCP servers.
 
+### Review round
+
+- Local info used to put `(Claude Code)` beside `(.lsp.json)`.
+  Scenario 2 now reads `language server: pyright-lsp (.lsp.json), Claude Code only`.
+  The loader path stays with the part, and the agent label follows it.
+- A generic read warning left readers to guess which file failed. Scenario
+  11 now gives `cannot read loader "skills/linked": cannot copy plugin symlink`
+  under the headline in all three queries.
+- The bare skill's hook now appears under its actual support-file path.
+  The same line tells readers it cannot be skipped on its own, and the prompt
+  offers only yes or no.
+- A URL alone did not show that the MCP server also starts a header helper.
+  Scenario 10 names the helper and shows the hook arguments and shell.
+- Scenario 12 records an empty warning list for a Codex-only authoring check.
+  Its LSP, skill hook and command setting require no powers tables for Codex.
+- The mixed plugin now exercises a literal `${PLUGIN_ROOT}` command.
+  Codex reports the expanded cache path and a trusted hook, with no loader
+  warnings.
+
+The rerun surfaced no additional CLI defect.
+
 ### Not changed
 
+- The transcript keeps the short progress lines printed by the plain terminal.
+  They record the phases before the review and after acceptance.
 - The reviewed parts repeat the undeclared-powers line. Each fixture part
   has its own declaration status, and the line also appears in information
   commands where people may inspect only one part.
@@ -385,9 +490,9 @@ The approval examples above exercise `info --local`, `why`, `list -v`,
 checks the published digest vectors. The workspace command-reference test
 compares the visible commands and their long flags, including `--local`,
 with the reference page. The docs site build checks links, HTML and table
-layout.
+layout. This review round changed only proof files.
 
-The offline docs replay used scratch fixtures for the getting-started
+The earlier offline docs replay used scratch fixtures for the getting-started
 sequence and the authoring sequence through the version checks. It also ran
 the local package queries and the migration inventory commands. Registry
 commands and examples needing remote repositories use signed fixtures or
