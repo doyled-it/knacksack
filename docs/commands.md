@@ -186,6 +186,8 @@ ks search <query>
 
 The search reads the signed registry snapshot and fetches at most 20 matching package files. The result marks executable parts with `[hook]`, `[mcp]`, `[lsp]`, `[monitor]`, `[module]` or `[setting]` when a resolvable version has a declared record or an undeclared flag for that kind. The command needs a configured registry (see [the environment page](environment.md#registry-settings)). Without one it exits 1 with `no registry is configured`.
 
+With `--json`, each result has the boolean keys `hooks`, `mcp`, `lsp`, `monitor`, `module` and `setting`. Each key is true when the corresponding mark would appear in the text result.
+
 ## ks info
 
 Show verified details for a registry package.
@@ -194,7 +196,7 @@ Show verified details for a registry package.
 ks info <package>
 ```
 
-Give a short name or the full `owner/name`. The output shows the commit as seven characters and describes registered executable parts in plain words, with the powers their publisher declared. Labels include `language server`, `monitor`, `module` and `status line` alongside `hook` and `MCP server`. `-v` and `--json` add the full commit, numeric IDs, raw executable IDs and digests. It needs a configured registry, like `ks search`.
+Give a short name or the full `owner/name`. The output shows the commit as seven characters and describes registered executable parts in plain words, with the powers their publisher declared. Labels include `language server`, `monitor`, `module` and `status line` alongside `hook` and `MCP server`. By default, flags for undeclared powers name the kind of part. `-v` and `--json` add the full commit, numeric IDs, raw executable IDs and digests, including the IDs in undeclared flags. It needs a configured registry, like `ks search`.
 
 ## ks new
 

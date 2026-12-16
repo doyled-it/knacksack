@@ -8,7 +8,7 @@ use crate::{
     output::{diagnostic::Diagnostic, powers::write_review, sanitize::text, theme::Theme},
     registry::{
         PackageFile, PackageKey, UNDECLARED_CONTENT_FLAG, YankKind, cooling_elapsed,
-        is_undeclared_executable_flag, undeclared_flag,
+        undeclared_flag,
     },
     registry_client::{RegistryClient, Transport},
 };
@@ -292,8 +292,10 @@ impl PackageView {
                 if !verbose && flag.starts_with(UNDECLARED_CONTENT_FLAG) {
                     continue;
                 }
-                writeln!(out, "    Flag: {}", text(flag))?;
-                if is_undeclared_executable_flag(flag) {
+                let label = undeclared_flag_label(flag);
+                let line = if verbose { flag } else { label.unwrap_or(flag) };
+                writeln!(out, "    Flag: {}", text(line))?;
+                if label.is_some() {
                     write_review(out, theme, "      ", None, false)?;
                 }
             }
@@ -329,6 +331,20 @@ impl PackageView {
 /// does not fit falls back to the raw text.
 fn executable_line(kind: ApprovalKind, id: &str) -> String {
     crate::output::sync::executable_label(kind, id)
+}
+
+fn undeclared_flag_label(flag: &str) -> Option<&'static str> {
+    let kind = ApprovalKind::ALL
+        .into_iter()
+        .find(|&kind| flag.starts_with(undeclared_flag(kind)))?;
+    Some(match kind {
+        ApprovalKind::Hook => "undeclared hooks",
+        ApprovalKind::Mcp => "undeclared MCP servers",
+        ApprovalKind::Lsp => "undeclared language servers",
+        ApprovalKind::Monitor => "undeclared monitors",
+        ApprovalKind::Module => "undeclared modules",
+        ApprovalKind::Setting => "undeclared status lines",
+    })
 }
 
 fn yank_name(kind: YankKind) -> &'static str {
@@ -411,12 +427,22 @@ mod tests {
     }
 
     #[test]
-    fn info_hides_the_undeclared_content_digest_unless_verbose_and_json_keeps_it() {
+    fn info_hides_undeclared_ids_and_content_digest_unless_verbose_and_json_keeps_them() {
         let temp = tempfile::tempdir().unwrap();
         let digest = format!("{UNDECLARED_CONTENT_FLAG}sha256:{}", "ab".repeat(32));
+        let flags = [
+            digest.as_str(),
+            "undeclared hooks: hooks/hooks.json:pre_tool_use:0:0",
+            "undeclared mcp: files",
+            "undeclared lsp: pyright",
+            "undeclared monitors: watch",
+            "undeclared modules: code/mod.js",
+            "undeclared settings: statusLine",
+            "network: example.sh:2",
+        ];
         let original = include_str!("../../tests/fixtures/registry/good.jsonl").replacen(
             r#""flagged":[]"#,
-            &format!(r#""flagged":["{digest}","undeclared mcp: .mcp.json"]"#),
+            &format!(r#""flagged":{}"#, json!(flags)),
             1,
         );
         let sparse = vec![("v1/p/team/alpha.jsonl".into(), original.into_bytes())];
@@ -439,20 +465,28 @@ mod tests {
             .write_info(&mut out, &Theme::coloured(80), false)
             .unwrap();
         assert!(String::from_utf8(out).unwrap().contains(concat!(
-            "    Flag: undeclared mcp: .mcp.json\n",
+            "    Flag: undeclared MCP servers\n",
             "      \x1b[1m\x1b[33mdoes not say what it may do: assume it can read and write anything and reach any server\x1b[0m\n",
         )));
-        assert_eq!(flag_lines(false), ["    Flag: undeclared mcp: .mcp.json"]);
         assert_eq!(
-            flag_lines(true),
+            flag_lines(false),
             [
-                format!("    Flag: {digest}"),
-                "    Flag: undeclared mcp: .mcp.json".to_owned()
+                "    Flag: undeclared hooks",
+                "    Flag: undeclared MCP servers",
+                "    Flag: undeclared language servers",
+                "    Flag: undeclared monitors",
+                "    Flag: undeclared modules",
+                "    Flag: undeclared status lines",
+                "    Flag: network: example.sh:2",
             ]
         );
         assert_eq!(
+            flag_lines(true),
+            flags.map(|flag| format!("    Flag: {flag}"))
+        );
+        assert_eq!(
             found[0].info_json()["versions"][0]["checks"]["flagged"],
-            json!([digest, "undeclared mcp: .mcp.json"])
+            json!(flags)
         );
     }
 

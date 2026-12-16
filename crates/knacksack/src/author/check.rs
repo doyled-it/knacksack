@@ -706,3 +706,40 @@ fn git_probe_output(command: &mut Command) -> io::Result<(ExitStatus, Vec<u8>)> 
 fn problem(headline: impl Into<String>) -> Diagnostic {
     Diagnostic::new(headline, ExitCode::Failure)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        checksum::{Entry, EntryKind},
+        executable::PartSource,
+        lock::ApprovalKind,
+    };
+
+    #[test]
+    fn check_rejects_a_powers_table_for_a_part_no_supported_agent_runs() {
+        let entries = [Entry {
+            path: "hooks/hooks.json".into(),
+            kind: EntryKind::File,
+            bytes: br#"{"hooks":{"PreToolUse":[{"hooks":[{"command":"fixture"}]}]}}"#.to_vec(),
+        }];
+        let mut selection = executable_parts(&entries, &EntryFiles::new(&entries)).unwrap();
+        selection.parts[0].source = PartSource::AgentFrontmatterHook;
+        let manifest = manifest::parse("[hooks.\"hooks/hooks.json:pre_tool_use:0:0\"]").unwrap();
+        let mut findings = Findings::default();
+        check_powers(
+            ApprovalKind::Hook,
+            "hooks",
+            "ks.toml",
+            &manifest.hooks,
+            &selection,
+            &mut findings,
+        );
+        assert!(findings.warnings.is_empty());
+        assert_eq!(findings.problems.len(), 1);
+        assert_eq!(
+            findings.problems[0].diagnostic.causes,
+            ["no supported agent runs this part", "real hook IDs: none"]
+        );
+    }
+}

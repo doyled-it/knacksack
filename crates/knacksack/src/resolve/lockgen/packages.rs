@@ -11,7 +11,7 @@ use super::{LockError, LockInput, Mode};
 use crate::{
     ExitCode,
     checksum::{Checksum, Domain, Entry, EntryKind, checksum},
-    executable::{EntryFiles, approval_parts, executable_parts},
+    executable::{EntryFiles, ExecutableParts, approval_parts, executable_parts},
     fetch::{FetchError, FetchOptions, FetchRequest, Target, fetch_all},
     git::{CacheRepo, Commit, FetchUrl, read_entries},
     lock::{Approval, ApprovalKind, DepRef, Lock, LockedPackage, approval_manifest},
@@ -467,33 +467,11 @@ fn verify_registry_tree(
     })?;
     let executable = executable_parts(&entries, &EntryFiles::new(&entries))
         .map_err(|error| executable_error(&request.name, error))?;
-    let executables: Vec<_> = approval_parts(&executable)
-        .filter_map(|part| {
-            let (approval, declared) = Approval::for_part(part, &manifest);
-            declared.map(|_| (approval.kind, approval.id, approval.digest, approval.powers))
-        })
+    let executables = registry_approvals(&executable, &manifest)
+        .map_err(|reason| manifest_error(&reason))?
+        .into_iter()
+        .map(|approval| (approval.kind, approval.id, approval.digest, approval.powers))
         .collect();
-    for (kind, _, declarations) in manifest.powers_tables() {
-        if let Some(id) = declarations.keys().find(|id| {
-            !executables
-                .iter()
-                .any(|(actual_kind, actual_id, _, _)| kind == *actual_kind && *id == actual_id)
-        }) {
-            let reason = if executable
-                .parts
-                .iter()
-                .any(|part| ApprovalKind::from(part.kind) == kind && part.id == *id)
-            {
-                "no supported agent runs this part"
-            } else {
-                "no such part was found"
-            };
-            return Err(manifest_error(&format!(
-                "ks.toml declares {} {id:?} but {reason}",
-                kind.as_str()
-            )));
-        }
-    }
     let fetched = Fetched {
         commit: commit.to_string(),
         tree_checksum: actual,
@@ -510,6 +488,40 @@ fn verify_registry_tree(
             .extend(mismatches.into_iter().map(registry_mismatch_message));
         LockError::Mismatch(diagnostic)
     })
+}
+
+fn registry_approvals(
+    executable: &ExecutableParts,
+    manifest: &manifest::Manifest,
+) -> Result<Vec<Approval>, String> {
+    let approvals: Vec<_> = approval_parts(executable)
+        .filter_map(|part| {
+            let (approval, declared) = Approval::for_part(part, manifest);
+            declared.map(|_| approval)
+        })
+        .collect();
+    for (kind, _, declarations) in manifest.powers_tables() {
+        if let Some(id) = declarations.keys().find(|id| {
+            !approvals
+                .iter()
+                .any(|approval| kind == approval.kind && *id == &approval.id)
+        }) {
+            let reason = if executable
+                .parts
+                .iter()
+                .any(|part| ApprovalKind::from(part.kind) == kind && part.id == *id)
+            {
+                "no supported agent runs this part"
+            } else {
+                "no such part was found"
+            };
+            return Err(format!(
+                "ks.toml declares {} {id:?} but {reason}",
+                kind.as_str()
+            ));
+        }
+    }
+    Ok(approvals)
 }
 
 fn registry_mismatch_message(mismatch: Mismatch) -> String {
@@ -703,4 +715,32 @@ fn check_path_size(path: &str, size: u64, total: usize, limits: Limits) -> Resul
         .help("reduce the package size"));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::executable::PartSource;
+
+    #[test]
+    fn registry_verification_rejects_a_declaration_for_a_part_no_supported_agent_runs() {
+        let entries = [Entry {
+            path: "hooks/hooks.json".into(),
+            kind: EntryKind::File,
+            bytes: br#"{"hooks":{"PreToolUse":[{"hooks":[{"command":"fixture"}]}]}}"#.to_vec(),
+        }];
+        let mut selection = executable_parts(&entries, &EntryFiles::new(&entries)).unwrap();
+        selection.parts[0].source = PartSource::AgentFrontmatterHook;
+        let manifest = manifest::parse("[hooks.\"hooks/hooks.json:pre_tool_use:0:0\"]").unwrap();
+
+        assert_eq!(
+            registry_approvals(&selection, &manifest).unwrap_err(),
+            "ks.toml declares hook \"hooks/hooks.json:pre_tool_use:0:0\" but no supported agent runs this part"
+        );
+        assert!(
+            registry_approvals(&selection, &manifest::Manifest::default())
+                .unwrap()
+                .is_empty()
+        );
+    }
 }

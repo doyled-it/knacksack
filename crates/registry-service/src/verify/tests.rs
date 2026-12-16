@@ -1006,14 +1006,21 @@ fn a_changed_shared_script_changes_every_declared_part_and_holds() {
 
 #[test]
 fn rejects_powers_tables_for_unknown_executables() {
-    for table in ["[hooks.missing]", "[mcp.missing]"] {
+    for table in [
+        "[hooks.missing]",
+        "[mcp.missing]",
+        "[lsp.missing]",
+        "[monitor.missing]",
+        "[module.\"missing.js\"]",
+        "[setting.missing]",
+    ] {
         let gh = with_files(
             &format!("{PACKAGE}\n{table}\n"),
             &[("hooks/hooks.json", HOOKS_JSON), (".mcp.json", MCP_JSON)],
         );
         let error = verify(&gh, None).unwrap_err();
-        assert_eq!(error.kind, "unknown_executable");
-        assert_eq!(error.http_status(), 422);
+        assert_eq!(error.kind, "unknown_executable", "{table}");
+        assert_eq!(error.http_status(), 422, "{table}");
     }
 }
 
