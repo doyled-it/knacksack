@@ -52,11 +52,13 @@ impl Session {
     }
 
     pub(super) fn acquire_with_timeout(&self, timeout: Duration) -> Result<ScopeLock, Diagnostic> {
+        crate::progress::phase("Waiting for scope", None);
         ScopeLock::wait(&self.commands, timeout)?.ok_or_else(|| self.busy())
     }
 
     /// Acquire the lock when agent state is usable. A held lock still blocks resolution.
     pub(crate) fn acquire_for_lock(&self) -> Result<Option<ScopeLock>, Diagnostic> {
+        crate::progress::phase("Waiting for scope", None);
         match ScopeLock::wait(&self.commands, Duration::from_secs(10)) {
             Ok(Some(lock)) => Ok(Some(lock)),
             Ok(None) => Err(self.busy()),

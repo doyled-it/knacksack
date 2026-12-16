@@ -240,10 +240,7 @@ impl CacheRepo {
         subdir: Option<&str>,
     ) -> Result<Vec<Commit>, GitError> {
         let _lock = self.lock()?;
-        if self.path.join("shallow").is_file() {
-            let pin = format!("+{head}:refs/ks/{head}");
-            self.fetch(url, &["--deepen=200"], &[&pin])?;
-        }
+        self.deepen_history(url, std::slice::from_ref(head))?;
         let mut args = vec!["rev-list", "--max-count=201", head.as_str(), "--"];
         let path = subdir.map(|dir| format!(":(literal){dir}"));
         args.extend(path.as_deref());
@@ -257,31 +254,35 @@ impl CacheRepo {
     }
 
     /// Prefer a descendant. Compare committer dates when branches diverge.
+    /// The deadline covers the whole comparison, including cache lock waits.
     pub(crate) fn newest_commit(
         &self,
         url: &FetchUrl,
         commits: &[Commit],
+        deadline: Instant,
     ) -> Result<Commit, GitError> {
+        let mut repo = self.clone();
+        repo.git = repo.git.with_deadline(deadline);
         for commit in commits {
-            self.ensure_commit(url, commit)?;
+            repo.ensure_shallow_commit(url, commit)?;
         }
-        let _lock = self.lock()?;
-        self.unshallow(url, commits)?;
+        let _lock = repo.lock()?;
+        repo.deepen_history(url, commits)?;
         let mut args = vec!["rev-list", "--date-order", "--max-count=1"];
         args.extend(commits.iter().map(Commit::as_str));
         args.push("--");
-        let output = self.git.run(&self.path, &args, false)?;
+        let output = repo.git.run(&repo.path, &args, false)?;
         parse_output_oid(text(&output)?.trim())
     }
 
-    fn unshallow(&self, url: &FetchUrl, commits: &[Commit]) -> Result<(), GitError> {
+    fn deepen_history(&self, url: &FetchUrl, commits: &[Commit]) -> Result<(), GitError> {
         if self.path.join("shallow").is_file() {
             let refs: Vec<_> = commits
                 .iter()
                 .map(|commit| format!("+{commit}:refs/ks/{commit}"))
                 .collect();
             let refs: Vec<_> = refs.iter().map(String::as_str).collect();
-            self.fetch(url, &["--unshallow"], &refs)?;
+            self.fetch(url, &["--deepen=200"], &refs)?;
         }
         Ok(())
     }

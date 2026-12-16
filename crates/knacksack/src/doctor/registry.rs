@@ -52,7 +52,9 @@ pub(crate) fn check_registry(
     let mut findings = Vec::new();
     let mut unchecked = BTreeSet::new();
     let mut causes = BTreeSet::new();
+    crate::progress::phase("Checking registry records", Some(packages.len()));
     for package in packages {
+        crate::progress::step(&package.name);
         let status = if Instant::now() >= deadline {
             RegistryStatus::Unavailable(Cause::LookupFailed(RegistryProviderError::Unreachable(
                 "the 20-second registry deadline expired".into(),

@@ -32,6 +32,7 @@ impl Prompter for TerminalPrompter<'_> {
         if self.globals.json || !io::stdin().is_terminal() || !io::stderr().is_terminal() {
             return Answer::Unavailable;
         }
+        let _progress = crate::progress::pause();
         let (theme, colour) = Theme::stderr_with_stream_colour(self.globals);
         confirm_from(
             &mut io::stdin().lock(),

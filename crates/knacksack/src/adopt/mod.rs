@@ -47,6 +47,7 @@ pub(crate) struct Package {
     pub locked: LockedPackage,
     pub rows: Vec<Candidate>,
     pub unconfirmed_tags: BTreeSet<&'static str>,
+    pub comparison_timed_out: bool,
     pub ready: bool,
 }
 
@@ -141,6 +142,7 @@ impl Adoption<'_> {
     }
 
     pub fn collect(&self, names: &[String], agent: Option<Agent>) -> Plan {
+        crate::progress::phase("Finding native plugins", None);
         let root = self.session.scope.root();
         let mut plan = Plan {
             implicit_selection: names.is_empty(),

@@ -14,6 +14,7 @@ use crate::{
 };
 
 pub(super) fn run(globals: &Globals, check: bool) -> ExitCode {
+    crate::progress::phase("Reading marketplace files", None);
     let result = env::current_dir()
         .map_err(|error| {
             Diagnostic::new("cannot open the current directory", ExitCode::Failure)
@@ -49,7 +50,9 @@ fn publish(globals: &Globals, check: bool, root: &Path, files: &[GeneratedFile])
 
     let mut written = 0;
     let mut results = Vec::new();
+    crate::progress::phase("Preparing marketplace files", Some(files.len()));
     for file in files {
+        crate::progress::step("");
         let path = build::relative_path(root, file.path());
         let generation = if check {
             Ok(Generation::Unchanged)
@@ -75,6 +78,7 @@ fn publish(globals: &Globals, check: bool, root: &Path, files: &[GeneratedFile])
             results.push(json!({"path": path, "status": status}));
         }
     }
+    crate::progress::end();
     if globals.json {
         let document = success_document(Some(Map::from_iter([(
             "files".into(),

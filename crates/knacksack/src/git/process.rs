@@ -321,6 +321,7 @@ impl Git {
         read: impl FnOnce(ChildStdout) -> Result<T, GitError> + Send + 'static,
         partial: Option<T>,
     ) -> Result<T, GitError> {
+        crate::progress::git(args.first().and_then(|arg| arg.as_ref().to_str()));
         let argv = Invocation::new(args, local);
         if self.deadline_remaining() == Some(Duration::ZERO) {
             return Err(GitError::Timeout {

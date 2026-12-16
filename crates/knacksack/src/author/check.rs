@@ -509,14 +509,25 @@ fn check_marketplace(root: &Path, marketplace: &Marketplace, probe: bool, findin
             .as_ref()
             .and_then(|document| document.get("plugins")),
     );
+    if probe {
+        let remotes = marketplace
+            .plugin
+            .iter()
+            .filter(|entry| matches!(entry, MarketplacePlugin::Remote(_)))
+            .count();
+        crate::progress::phase("Probing remote plugins", Some(remotes));
+    }
     for entry in &marketplace.plugin {
         match entry {
             MarketplacePlugin::Local { .. } => findings.plugins += 1,
             MarketplacePlugin::Remote(remote) => {
                 findings.remote_plugins += 1;
                 check_remote_pins(remote, findings);
-                if probe && let Err(error) = probe_remote(root, remote, findings) {
-                    findings.problem(error);
+                if probe {
+                    crate::progress::step(&remote.name);
+                    if let Err(error) = probe_remote(root, remote, findings) {
+                        findings.problem(error);
+                    }
                 }
             }
         }
@@ -696,6 +707,7 @@ fn probe_remote(
 }
 
 fn git_probe_output(command: &mut Command) -> io::Result<(ExitStatus, Vec<u8>)> {
+    crate::progress::git(Some("ls-remote"));
     const TIMEOUT: Duration = Duration::from_secs(30);
     let timed_out = || {
         io::Error::new(
