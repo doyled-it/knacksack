@@ -28,6 +28,10 @@ use super::{
 };
 
 const MIGRATED_SKILLS: &str = ".codex-plugin/migrated-command-skills/";
+const ROOT_TOKENS: [(&str, &str); 2] = [
+    ("${PLUGIN_ROOT}", "${PLUGIN_ROOT:-"),
+    ("${CLAUDE_PLUGIN_ROOT}", "${CLAUDE_PLUGIN_ROOT:-"),
+];
 
 impl HookTrust for CodexAdapter {
     fn pending(&self, env: &AgentEnv, scope: &ScopeId) -> Result<Vec<TrustItem>, AdapterError> {
@@ -49,6 +53,9 @@ impl HookTrust for CodexAdapter {
                     continue;
                 }
                 let part = checked_id(hook, package)?;
+                if !package.codex_hook_ids.contains(&part.id) {
+                    continue;
+                }
                 if hook.trust_status == "trusted" {
                     result.trusted.push(TrustedRecord {
                         plugin_key: package.plugin_key.clone(),
@@ -61,9 +68,6 @@ impl HookTrust for CodexAdapter {
                     .command
                     .clone()
                     .ok_or_else(|| conflict("Codex did not report a hook command"))?;
-                if has_unverified_expansion(&command) {
-                    continue;
-                }
                 result.pending.push(TrustItem {
                     plugin_key: package.plugin_key.clone(),
                     hook: part,
@@ -178,7 +182,7 @@ impl HookTrust for CodexAdapter {
                 ));
             }
             let built = root.join("plugins").join(&package.name);
-            validate_hook(env, &built, package, hook, &approved.item.command)?;
+            validate_hook(env, &built, package, hook, Some(&approved.item.command))?;
             settings.check_table(&["hooks", "state", &key], &ownership)?;
             let (hash, content) = hash_pair(&hook.current_hash)
                 .ok_or_else(|| conflict("Codex returned an invalid hook hash pair"))?;
@@ -358,12 +362,12 @@ fn hash_pair(hash: &str) -> Option<(&str, &str)> {
     Some((first, second))
 }
 
-fn validate_hook(
+pub(super) fn validate_hook(
     env: &AgentEnv,
     built: &Path,
     package: &OwnedPackage,
     hook: &Hook,
-    approved_command: &str,
+    approved_command: Option<&str>,
 ) -> Result<(), AdapterError> {
     if hook.handler_type != "command" {
         return Err(conflict(
@@ -397,7 +401,7 @@ fn validate_hook(
         .find_map(|(id, command)| (id == &part).then_some(command))
         .ok_or_else(|| conflict("Codex hook identity is absent from the generated plugin"))?;
     if hook.command.as_deref() != Some(&expand_command(command, &cache)?)
-        || hook.command.as_deref() != Some(approved_command)
+        || approved_command.is_some_and(|command| hook.command.as_deref() != Some(command))
     {
         return Err(conflict(
             "Codex hook command differs from the approved command",
@@ -445,8 +449,41 @@ fn check_cache(built: &Path, cache: &Path, package: &OwnedPackage) -> Result<(),
     Ok(())
 }
 
-pub(crate) fn has_unverified_expansion(command: &str) -> bool {
-    command.replace("${PLUGIN_ROOT}", "").contains("${")
+pub(super) fn hook_command_supported(command: &str) -> bool {
+    unverified_expansion(command, None).is_none()
+}
+
+fn unverified_expansion<'a>(mut command: &'a str, cache: Option<&str>) -> Option<&'a str> {
+    while let Some(start) = command.find("${") {
+        let expression = &command[start..];
+        let rest = ROOT_TOKENS
+            .iter()
+            .enumerate()
+            .find_map(|(index, (token, default))| {
+                if cache.is_none()
+                    && let Some(rest) = expression.strip_prefix(token)
+                {
+                    return Some(rest);
+                }
+                // At staging, match the inner token itself so a literal lookalike
+                // cannot stand in for a substitution. At verification, match its exact expansion.
+                let fallback = match cache {
+                    Some(path) if path.contains('}') => return None,
+                    Some(path) => path,
+                    None => ROOT_TOKENS[1 - index].0,
+                };
+                expression
+                    .strip_prefix(default)?
+                    .strip_prefix(fallback)?
+                    .strip_prefix('}')
+                    .filter(|rest| !rest.starts_with('}'))
+            });
+        let Some(rest) = rest else {
+            return Some(expression);
+        };
+        command = rest;
+    }
+    None
 }
 
 pub(super) fn supported_hook_ids(built: &Path) -> Result<Vec<String>, AdapterError> {
@@ -460,24 +497,55 @@ pub(super) fn supported_hook_ids(built: &Path) -> Result<Vec<String>, AdapterErr
         .collect())
 }
 
-pub(super) fn command_warnings(
-    built: &Path,
-    package: &str,
-) -> Result<Vec<AdapterWarning>, AdapterError> {
+pub(super) fn unsupported_hooks(built: &Path) -> Result<Vec<(String, String)>, AdapterError> {
     let commands = parts::hook_commands(built).map_err(|error| AdapterError::io(built, error))?;
     Ok(commands
         .into_iter()
-        .filter(|(_, command)| has_unverified_expansion(command))
-        .map(|(hook, _)| AdapterWarning::HookCommandUnsupported {
-            package: package.into(),
-            hook: hook.id,
+        .filter_map(|(hook, command)| {
+            let expression = unverified_expansion(&command, None)?;
+            Some((hook.id, braced_expression(expression).to_owned()))
         })
         .collect())
 }
 
+fn braced_expression(expression: &str) -> &str {
+    let mut depth = 0;
+    for (index, byte) in expression.bytes().enumerate() {
+        match byte {
+            b'{' => depth += 1,
+            b'}' => {
+                depth -= 1;
+                if depth == 0 {
+                    let rest = expression[index + 1..].trim_start_matches('}');
+                    return &expression[..expression.len() - rest.len()];
+                }
+            }
+            _ => {}
+        }
+    }
+    expression
+}
+
+pub(super) fn command_warning(
+    package: &str,
+    hooks: Vec<(String, String)>,
+) -> Option<AdapterWarning> {
+    (!hooks.is_empty()).then(|| AdapterWarning::HookCommandUnsupported {
+        package: package.into(),
+        hooks,
+    })
+}
+
 pub(super) fn expand_command(command: &str, cache: &Path) -> Result<String, AdapterError> {
-    let expanded = command.replace("${PLUGIN_ROOT}", path_str(cache)?);
-    if expanded.contains("${") {
+    let cache = path_str(cache)?;
+    let mut expanded = command.to_owned();
+    for (token, _) in ROOT_TOKENS {
+        expanded = expanded.replace(token, cache);
+    }
+    if !hook_command_supported(command)
+        || (cache.contains("${") && expanded != command)
+        || unverified_expansion(&expanded, Some(cache)).is_some()
+    {
         return Err(conflict(
             "Codex hook command has an unverified variable substitution",
         ));

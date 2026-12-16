@@ -200,7 +200,18 @@ pub(super) fn agent(
         )]
     } else {
         match adapter.verify(&bounded, scope, &owned) {
-            Ok(verification) => verification.issues,
+            Ok(verification) => {
+                for warning in verification.warnings {
+                    result.findings.push(Finding::new(
+                        "hook_command_unsupported",
+                        Severity::Note,
+                        Some(agent),
+                        Some(scope),
+                        warning.diagnostic_with_details(verbose),
+                    ));
+                }
+                verification.issues
+            }
             Err(error) => vec![could_not_check(error)],
         }
     };

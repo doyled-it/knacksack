@@ -94,10 +94,9 @@ impl std::error::Error for StoreError {}
 impl From<StoreError> for Diagnostic {
     fn from(error: StoreError) -> Self {
         Self {
-            headline: error.headline,
             causes: error.causes,
             help: error.help,
-            code: ExitCode::Failure,
+            ..Self::new(error.headline, ExitCode::Failure)
         }
     }
 }

@@ -463,12 +463,12 @@ pub enum AdapterWarning {
         /// Component ignored by the agent.
         part: String,
     },
-    /// A hook needs a variable substitution the adapter cannot verify.
+    /// Hooks in one package need variable substitutions the adapter cannot verify.
     HookCommandUnsupported {
-        /// Package containing the hook.
+        /// Package containing the hooks.
         package: String,
-        /// Hook identity in the lock format.
-        hook: String,
+        /// Each hook's lock-format ID and its first unsupported expression.
+        hooks: Vec<(String, String)>,
     },
     /// The detected version is outside the real-agent proof.
     UntestedAgentVersion {
@@ -496,8 +496,12 @@ pub enum AdapterWarning {
 }
 
 impl AdapterWarning {
-    /// Convert the condition to a user-facing warning.
+    /// Convert the condition to a user-facing diagnostic.
     pub fn diagnostic(&self) -> Diagnostic {
+        self.diagnostic_with_details(false)
+    }
+
+    pub(crate) fn diagnostic_with_details(&self, verbose: bool) -> Diagnostic {
         match self {
             Self::AgentsIgnored { package, names } => {
                 Diagnostic::warning(format!("agent definitions in {package:?} were ignored"))
@@ -507,8 +511,8 @@ impl AdapterWarning {
                 Diagnostic::warning(format!("a component in {package:?} was ignored"))
                     .cause(format!("the agent does not support {part}"))
             }
-            Self::HookCommandUnsupported { package, hook } => {
-                Self::hook_command_diagnostic(package, hook)
+            Self::HookCommandUnsupported { package, hooks } => {
+                Self::hook_command_diagnostic(package, hooks, verbose)
             }
             Self::UntestedAgentVersion { agent, version } => {
                 Diagnostic::warning(format!("untested {} version", agent.as_str()))
@@ -533,10 +537,38 @@ impl AdapterWarning {
         }
     }
 
-    fn hook_command_diagnostic(package: &str, hook: &str) -> Diagnostic {
-        Diagnostic::warning(format!("hook {hook:?} in {package:?} cannot be approved"))
-            .cause("the hook command contains an unverified variable substitution")
-            .help("use the direct ${PLUGIN_ROOT} form in the hook command and run ks lock")
+    fn hook_command_diagnostic(
+        package: &str,
+        hooks: &[(String, String)],
+        verbose: bool,
+    ) -> Diagnostic {
+        let count = hooks.len();
+        let (noun, verb, hint) = if count == 1 {
+            ("hook", "it uses", "; -v lists it")
+        } else {
+            ("hooks", "they use", "; -v lists them")
+        };
+        let reason = if hooks
+            .iter()
+            .all(|(_, expression)| expression == "${CLAUDE_PLUGIN_DATA}")
+        {
+            "${CLAUDE_PLUGIN_DATA}"
+        } else {
+            "unsupported variable substitutions"
+        };
+        let hint = if verbose { "" } else { hint };
+        let mut diagnostic = Diagnostic::note(format!(
+            "{count} {noun} in {package} cannot run on Codex ({verb} {reason}){hint}"
+        ))
+        .help("use ${PLUGIN_ROOT} or ${CLAUDE_PLUGIN_ROOT} for the plugin folder in the hook command, then run ks lock");
+        if verbose {
+            diagnostic.causes.extend(
+                hooks
+                    .iter()
+                    .map(|(id, expression)| format!("{id} uses {expression}")),
+            );
+        }
+        diagnostic
     }
 }
 
@@ -628,25 +660,18 @@ pub struct Verification {
     pub findings: Vec<String>,
     /// Typed differences for callers that can suggest a repair.
     pub issues: Vec<VerifyIssue>,
+    /// Diagnostic notes about intentionally unsupported components.
+    pub warnings: Vec<AdapterWarning>,
 }
 
 impl Verification {
     /// Build the human-readable findings from the typed issues.
     pub fn from_issues(issues: Vec<VerifyIssue>) -> Self {
-        let mut findings = Vec::new();
-        for issue in &issues {
-            // Command warnings carry their help in one issue. The sync output
-            // still renders each legacy finding separately.
-            if issue.kind == VerifyKind::Other
-                && let Some((headline, help)) = issue.detail.split_once("\nhelp: ")
-            {
-                findings.push(headline.to_owned());
-                findings.extend(help.split("\nhelp: ").map(|line| format!("help: {line}")));
-            } else {
-                findings.push(issue.detail.clone());
-            }
+        Self {
+            findings: issues.iter().map(|issue| issue.detail.clone()).collect(),
+            issues,
+            warnings: Vec::new(),
         }
-        Self { findings, issues }
     }
 }
 

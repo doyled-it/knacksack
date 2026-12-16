@@ -49,7 +49,7 @@ pub(crate) fn supports_hook_command(source: &super::parts::ExecutableCommand) ->
             .as_deref()
             .is_none_or(|handler| handler == "command")
         && !source.command.is_empty()
-        && !trust::has_unverified_expansion(&source.command)
+        && trust::hook_command_supported(&source.command)
 }
 
 impl CodexAdapter {
@@ -265,6 +265,7 @@ impl Adapter for CodexAdapter {
             Vec::new()
         };
         let mut skills = None;
+        let mut warnings = Vec::new();
         for package in &owner.packages {
             let mut report = |kind, detail| {
                 issues.push(VerifyIssue::new(kind, Some(&package.plugin_key), detail))
@@ -315,6 +316,21 @@ impl Adapter for CodexAdapter {
                     }
                 }
             }
+            let built = marketplace(env, scope, owner.generation)
+                .join("plugins")
+                .join(&package.name);
+            let unsupported = if active {
+                match trust::unsupported_hooks(&built) {
+                    Ok(hooks) => hooks,
+                    Err(error) => {
+                        report(VerifyKind::CouldNotCheck, error.to_string());
+                        continue;
+                    }
+                }
+            } else {
+                Vec::new()
+            };
+            let ignored = |part: &super::PartId| unsupported.iter().any(|(id, _)| id == &part.id);
             let mut observed = BTreeSet::new();
             for hook in trust::owned_hooks(&hooks, package) {
                 if hook.handler_type != "command" {
@@ -330,8 +346,14 @@ impl Adapter for CodexAdapter {
                     }
                     continue;
                 }
-                observed.insert(trust::checked_id(hook, package)?);
-                if hook.trust_status != "trusted" {
+                let part = trust::checked_id(hook, package)?;
+                if ignored(&part) {
+                    continue;
+                }
+                observed.insert(part);
+                if let Err(error) = trust::validate_hook(env, &built, package, hook, None) {
+                    report(VerifyKind::Other, error.to_string());
+                } else if hook.trust_status != "trusted" {
                     report(
                         VerifyKind::HookUntrusted,
                         format!("{} is {}", hook.key, hook.trust_status),
@@ -339,21 +361,9 @@ impl Adapter for CodexAdapter {
                 }
             }
             if active {
-                let built = marketplace(env, scope, owner.generation)
-                    .join("plugins")
-                    .join(&package.name);
                 match super::parts::parse(&built) {
                     Ok(mut expected) => {
-                        for warning in trust::command_warnings(&built, &package.name)? {
-                            let diagnostic = warning.diagnostic();
-                            let mut detail = diagnostic.headline;
-                            for help in diagnostic.help {
-                                detail.push_str("\nhelp: ");
-                                detail.push_str(&help);
-                            }
-                            report(VerifyKind::Other, detail);
-                        }
-
+                        expected.hooks.retain(|part| !ignored(part));
                         if !expected.mcp.is_empty()
                             && let Err(error) = trust::verify_mcp_cache(
                                 env,
@@ -381,8 +391,11 @@ impl Adapter for CodexAdapter {
                     Err(error) => report(VerifyKind::CouldNotCheck, error.to_string()),
                 }
             }
+            warnings.extend(trust::command_warning(&package.name, unsupported));
         }
-        Ok(Verification::from_issues(issues))
+        let mut verification = Verification::from_issues(issues);
+        verification.warnings = warnings;
+        Ok(verification)
     }
 
     fn hook_trust(&self) -> Option<&dyn HookTrust> {
