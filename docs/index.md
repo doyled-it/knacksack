@@ -16,6 +16,7 @@ knacksack is in early development and has not had a release. The pages say where
 
 - [Add, update and remove packages](manage-packages.md)
 - [Author a skill, plugin or marketplace](authoring.md)
+- [Try your changes before you publish](try-local-changes.md)
 
 ## Reference
 

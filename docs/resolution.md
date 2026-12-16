@@ -31,11 +31,22 @@ have its own public HTTPS Git source.
 
 ```toml
 [marketplaces]
+example-org = "https://example.org/skills.git"
 tools = { url = "https://example.org/catalog/marketplace.json" }
 
 [dependencies]
 example = { marketplace = "tools" }
 ```
+
+A `path` table selects a [folder marketplace](manifest.md#marketplaces). The
+catalog and local plugins come from the working tree. Bare dependencies of a
+local plugin use that same catalog. Remote entries are still Git packages.
+A Git package cannot select a dependency from a folder marketplace.
+
+When the catalog or a plugin tree changes, the next lock, sync or update
+resolves it again. With `--locked`, changed content exits 4 and a missing
+marketplace folder exits 1. A relative folder path in the lock lets another
+checkout use the same arrangement of folders.
 
 A bare dependency in your root manifest is a short name. The resolver checks
 the registry, every marketplace you declare and the built-in marketplace, and

@@ -38,6 +38,13 @@ codex plugin marketplace add <source>
 
 Add an entry to `[marketplaces]` in `ks.toml`. A string is a Git repository. A table with `url` is an HTTPS marketplace manifest. See [ks.toml](manifest.md#marketplaces).
 
+```toml
+[marketplaces]
+work = "https://example.org/skills.git"
+```
+
+For a checkout on disk, see [Try your changes before you publish](try-local-changes.md).
+
 ### Update a plugin
 
 You ran:
