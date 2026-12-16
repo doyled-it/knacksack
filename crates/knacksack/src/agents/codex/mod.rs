@@ -53,6 +53,25 @@ pub(crate) fn supports_hook_command(source: &super::parts::ExecutableCommand) ->
 }
 
 impl CodexAdapter {
+    pub(crate) fn native_cache(env: &AgentEnv, plugin: &NativePlugin) -> Option<PathBuf> {
+        use crate::names::validate_package_name;
+
+        let version = plugin.version.as_deref()?;
+        if !validate_package_name(&plugin.marketplace)
+            || !validate_package_name(&plugin.name)
+            || version.contains(['/', '\\', ':'])
+            || Path::new(version).file_name() != Some(std::ffi::OsStr::new(version))
+        {
+            return None;
+        }
+        Some(
+            env.codex_dir()
+                .join("plugins/cache")
+                .join(&plugin.marketplace)
+                .join(&plugin.name)
+                .join(version),
+        )
+    }
     fn installation_current(
         &self,
         env: &AgentEnv,

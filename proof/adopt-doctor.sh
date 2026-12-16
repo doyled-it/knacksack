@@ -5,6 +5,7 @@
 #
 # Set DOCTOR_TEST_EXE to a built knacksack lib test binary to append the
 # registry section (a test harness, not the shipped binary).
+# Set ADOPT_PINS_ONLY=1 to run only the native revision and removal checks.
 #
 # Every real agent command runs under `env -i HOME=<scratch>` and the scratch HOME
 # is printed first in the environment block. The real home is audited after each
@@ -98,6 +99,56 @@ endblock() { printf '```\n'; }
 heading() { printf '\n## %s\n' "$1"; }
 para() { printf '\n%s\n' "$1"; }
 
+adopt_pins() (
+  set -e
+  make_adopt_pins_repo
+  git_rewrite
+  printf '[url "ssh://fixture-adopt-pins/adopt-pins"]\n\tinsteadOf = https://example.test/adopt-pins\n' >> "$SCRATCH/.gitconfig"
+  agent codex plugin marketplace add https://example.test/adopt-pins.git
+  agent codex plugin add untagged@adopt-pins
+  agent claude plugin marketplace add https://example.test/adopt-pins.git
+  agent claude plugin install claude-adopt-fixture@adopt-pins --scope user
+  wrapper=$SCRATCH/adopt-gate-bin
+  real_agent=$(command -v claude)
+  mkdir -p "$wrapper"
+  {
+    cat <<'SH'
+#!/bin/sh
+if [ "$1 $2 $3" = "plugin uninstall claude-adopt-fixture@adopt-pins" ]; then
+  /usr/bin/python3 -I -c '
+import json
+import os
+from pathlib import Path
+
+home = Path(os.environ["HOME"])
+settings = json.loads((home / ".claude/settings.json").read_text())
+assert settings["enabledPlugins"]["claude-adopt-fixture@ks-global"] is True
+(home / "enabled-at-removal").write_text("Managed copy enabled before removal\n")
+' || exit 1
+fi
+SH
+    printf 'exec "%s" "$@"\n' "$real_agent"
+  } > "$wrapper/claude"
+  chmod +x "$wrapper/claude"
+  AGENT_ENV="KNACKSACK_CONFIG_DIR=$SCRATCH/adopt-config KNACKSACK_STATE_DIR=$SCRATCH/adopt-state KNACKSACK_CACHE_DIR=$SCRATCH/adopt-cache NO_COLOR=1"
+  PATH="$wrapper:$PATH" agent "$KS" adopt -g --dry-run untagged claude-adopt-fixture
+  PATH="$wrapper:$PATH" agent "$KS" adopt -g --yes --trust untagged claude-adopt-fixture
+  cat "$SCRATCH/enabled-at-removal"
+  agent "$KS" lock -g --locked
+  commit=$(git -C "$SCRATCH/repo-work/adopt-pins" rev-parse HEAD)
+  grep -F "commit = \"$commit\"" "$SCRATCH/adopt-config/ks.lock"
+  test -z "$(git -C "$SCRATCH/repo-work/adopt-pins" tag)"
+  claude_probe "$SCRATCH/work" claude-adopt-fixture
+)
+
+if [ "${ADOPT_PINS_ONLY:-0}" = 1 ]; then
+  cd "$SCRATCH/work" || exit 1
+  adopt_pins
+  rc=$?
+  home_check
+  exit "$rc"
+fi
+
 echo "# Adopt and doctor transcript"
 echo
 echo "<!-- diataxis: reference -->"
@@ -106,9 +157,9 @@ echo "Recorded output of the built \`ks\` binary driving the real Claude Code an
 
 heading "Environment"
 block
-echo "ks: $("$KS" --version 2>&1 | head -1)"
-echo "claude: $(claude --version 2>&1 | head -1)"
-echo "codex: $(codex --version 2>&1 | head -1)"
+echo "ks: $(agent "$KS" --version 2>&1 | sed -n '2p')"
+echo "claude: $(agent claude --version 2>&1 | sed -n '2p')"
+echo "codex: $(agent codex --version 2>&1 | sed -n '2p')"
 echo "git: $(git --version)"
 echo "machine: $(uname -sm)"
 echo "scratch HOME: $SCRATCH"

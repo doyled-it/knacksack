@@ -1,6 +1,7 @@
 //! Inspect authoring folders and prepare generated metadata files.
 
 pub mod build;
+mod catalog;
 pub(crate) mod check;
 pub mod claude;
 pub mod codex;
@@ -70,6 +71,7 @@ fn remote_source(remote: &MarketplaceRemote) -> io::Result<Value> {
     if let Some(rev) = &remote.rev {
         source["sha"] = json!(rev);
     }
+    source.sort_all_objects();
     Ok(source)
 }
 

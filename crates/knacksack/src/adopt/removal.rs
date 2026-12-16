@@ -9,11 +9,12 @@ use serde::Serialize;
 
 use crate::{
     agents::{
-        AdapterError, AdapterWarning, Agent, NativeScope,
+        AdapterError, AdapterWarning, Agent, NativeScope, VerifyKind,
         claude::ClaudeAdapter,
+        codex::CodexAdapter,
         state::{ScopeLock, atomic_write},
     },
-    checksum::{Entry, EntryKind, entries_from_dir},
+    checksum::{Domain, Entry, EntryKind, checksum, entries_from_dir},
     lock::{Lock, LockedPackage},
     output::diagnostic::Diagnostic,
     sync::edit::quote_argument,
@@ -52,23 +53,31 @@ pub(crate) fn remove(
                 ));
                 continue;
             };
-            if let Err(error) = gate(adoption, row, locked) {
-                let global = if adoption.session.scope.root().is_none() {
-                    " -g"
-                } else {
-                    ""
-                };
-                report.skipped.push(
-                    Skipped::candidate(row, super::plan::reason(error)).help(format!(
-                        "Verify or repair the managed copy with `ks doctor{global} --fix`, then run `ks adopt{global} {key}`."
-                    )),
-                );
-                continue;
+            match gate(adoption, row, locked) {
+                Ok(Some(note)) => report.notes.push(note),
+                Ok(None) => {}
+                Err(mut error) => {
+                    let global = if adoption.session.scope.root().is_none() {
+                        " -g"
+                    } else {
+                        ""
+                    };
+                    let help = if !error.help.is_empty() {
+                        std::mem::take(&mut error.help).join(" ")
+                    } else if row.agent == Agent::Codex {
+                        "Run `codex plugin list --json` to inspect the managed copy.".into()
+                    } else {
+                        format!(
+                            "Verify or repair the managed copy with `ks doctor{global} --fix`, then run `ks adopt{global} {key}`."
+                        )
+                    };
+                    report
+                        .skipped
+                        .push(Skipped::candidate(row, super::plan::reason(error)).help(help));
+                    continue;
+                }
             }
             report.adopted.insert(locked.name.clone());
-            if package.already_declared {
-                report.already_declared.insert(locked.name.clone());
-            }
             if row.native.scope == NativeScope::Project
                 && !project_removal
                 && !confirm(Confirmation::SharedSettings(key))
@@ -212,7 +221,7 @@ fn gate(
     adoption: &Adoption<'_>,
     row: &Candidate,
     locked: &LockedPackage,
-) -> Result<(), Diagnostic> {
+) -> Result<Option<String>, Diagnostic> {
     let adapter = adoption.adapter(row.agent);
     let scope = &adoption.session.scope;
     let owner = adapter
@@ -229,7 +238,17 @@ fn gate(
         })
         .ok_or_else(|| failure("the matching managed plugin was not installed"))?;
     if row.agent == Agent::Claude {
-        ClaudeAdapter::adoption_gate(adoption.env, scope, &owner, installed)?;
+        ClaudeAdapter::adoption_gate(adoption.env, scope, &owner, installed).map_err(|error| {
+            let validator = matches!(
+                error,
+                AdapterError::PluginValidation { .. } | AdapterError::Command { .. }
+            );
+            let mut diagnostic = Diagnostic::from(error);
+            if !validator {
+                diagnostic.help.clear();
+            }
+            diagnostic
+        })
     } else {
         let key = installed.plugin_key.clone();
         let verification = adapter.verify(adoption.env, scope, &Some(owner))?;
@@ -238,6 +257,15 @@ fn gate(
             .into_iter()
             .find(|issue| issue.plugin.as_ref().is_none_or(|plugin| *plugin == key))
         {
+            if issue.kind == VerifyKind::Other
+                && let Some((detail, help)) = issue.detail.split_once("\nhelp: ")
+            {
+                let mut diagnostic = failure(detail);
+                diagnostic
+                    .help
+                    .extend(help.split("\nhelp: ").map(str::to_owned));
+                return Err(diagnostic);
+            }
             return Err(failure(issue.detail));
         }
         if let Some(warning) = verification.warnings.iter().find(|warning| {
@@ -245,8 +273,8 @@ fn gate(
         }) {
             return Err(failure(warning.diagnostic().headline));
         }
+        Ok(None)
     }
-    Ok(())
 }
 
 enum EditState {
@@ -283,6 +311,19 @@ fn edit_notice(reason: &str) -> String {
 }
 
 fn edit_state(adoption: &Adoption<'_>, row: &Candidate, locked: &LockedPackage) -> EditState {
+    if row.agent == Agent::Codex {
+        let Some((_, expected)) = &row.native_match else {
+            return EditState::Unknown("the native cache could not be matched to source files");
+        };
+        return match CodexAdapter::native_cache(adoption.env, &row.native)
+            .and_then(|path| entries_from_dir(&path).ok())
+            .and_then(|entries| checksum(Domain::Tree, &entries).ok())
+        {
+            Some(found) if &found == expected => EditState::Clean,
+            Some(_) => EditState::Modified,
+            None => EditState::Unknown("the native install folder could not be read"),
+        };
+    }
     let native = &row.native;
     let version = native
         .version

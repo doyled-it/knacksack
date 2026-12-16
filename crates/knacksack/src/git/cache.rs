@@ -189,6 +189,23 @@ impl CacheRepo {
     }
 
     pub fn ensure_commit(&self, url: &FetchUrl, commit: &Commit) -> Result<(), GitError> {
+        self.ensure_commit_with_fetch(url, commit, true)
+    }
+
+    pub(crate) fn ensure_shallow_commit(
+        &self,
+        url: &FetchUrl,
+        commit: &Commit,
+    ) -> Result<(), GitError> {
+        self.ensure_commit_with_fetch(url, commit, false)
+    }
+
+    fn ensure_commit_with_fetch(
+        &self,
+        url: &FetchUrl,
+        commit: &Commit,
+        allow_full_fetch: bool,
+    ) -> Result<(), GitError> {
         let _lock = self.lock()?;
         if !self.path.join("HEAD").is_file() {
             self.git.run(
@@ -209,13 +226,72 @@ impl CacheRepo {
         }
 
         let result = self
-            .fetch_commit(url, commit)
+            .fetch_commit(url, commit, allow_full_fetch)
             .and_then(|()| self.pin(commit, &pin));
         let cleanup = self.clear_fetch_refs();
         result.and(cleanup)
     }
 
-    fn fetch_commit(&self, url: &FetchUrl, commit: &Commit) -> Result<(), GitError> {
+    /// List at most 200 earlier revisions that changed the package tree.
+    pub(crate) fn package_history(
+        &self,
+        url: &FetchUrl,
+        head: &Commit,
+        subdir: Option<&str>,
+    ) -> Result<Vec<Commit>, GitError> {
+        let _lock = self.lock()?;
+        if self.path.join("shallow").is_file() {
+            let pin = format!("+{head}:refs/ks/{head}");
+            self.fetch(url, &["--deepen=200"], &[&pin])?;
+        }
+        let mut args = vec!["rev-list", "--max-count=201", head.as_str(), "--"];
+        let path = subdir.map(|dir| format!(":(literal){dir}"));
+        args.extend(path.as_deref());
+        let output = self.git.run(&self.path, &args, false)?;
+        text(&output)?
+            .lines()
+            .map(parse_output_oid)
+            .filter(|result| !matches!(result, Ok(commit) if commit == head))
+            .take(200)
+            .collect()
+    }
+
+    /// Prefer a descendant. Compare committer dates when branches diverge.
+    pub(crate) fn newest_commit(
+        &self,
+        url: &FetchUrl,
+        commits: &[Commit],
+    ) -> Result<Commit, GitError> {
+        for commit in commits {
+            self.ensure_commit(url, commit)?;
+        }
+        let _lock = self.lock()?;
+        self.unshallow(url, commits)?;
+        let mut args = vec!["rev-list", "--date-order", "--max-count=1"];
+        args.extend(commits.iter().map(Commit::as_str));
+        args.push("--");
+        let output = self.git.run(&self.path, &args, false)?;
+        parse_output_oid(text(&output)?.trim())
+    }
+
+    fn unshallow(&self, url: &FetchUrl, commits: &[Commit]) -> Result<(), GitError> {
+        if self.path.join("shallow").is_file() {
+            let refs: Vec<_> = commits
+                .iter()
+                .map(|commit| format!("+{commit}:refs/ks/{commit}"))
+                .collect();
+            let refs: Vec<_> = refs.iter().map(String::as_str).collect();
+            self.fetch(url, &["--unshallow"], &refs)?;
+        }
+        Ok(())
+    }
+
+    fn fetch_commit(
+        &self,
+        url: &FetchUrl,
+        commit: &Commit,
+        allow_full_fetch: bool,
+    ) -> Result<(), GitError> {
         const SHA_REF: &str = "refs/ks-fetch/0";
         const NAMED_REF: &str = "refs/ks-fetch/1";
 
@@ -245,6 +321,13 @@ impl CacheRepo {
                 Err(error @ GitError::CommandFailed { .. }) => errors.push(error),
                 Err(error) => return Err(error),
             }
+        }
+
+        if !allow_full_fetch {
+            return Err(errors
+                .into_iter()
+                .next()
+                .unwrap_or_else(|| Self::mismatch(commit, actual)));
         }
 
         // The wildcard branch destination can include names such as 0 or 1.
@@ -502,7 +585,10 @@ impl CacheRepo {
                 Err(TryLockError::WouldBlock) => {}
                 Err(TryLockError::Error(error)) => return Err(error.into()),
             }
-            let remaining = self.lock_timeout.saturating_sub(start.elapsed());
+            let remaining = self
+                .lock_timeout
+                .saturating_sub(start.elapsed())
+                .min(self.git.deadline_remaining().unwrap_or(Duration::MAX));
             if remaining.is_zero() {
                 return Err(GitError::LockTimeout { path });
             }

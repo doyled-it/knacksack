@@ -133,10 +133,10 @@ fn prepares_deterministic_catalogs_and_preserves_existing_top_level_keys() {
     assert_eq!(
         written,
         concat!(
-            "{\n  \"homepage\": \"https://example.org\",\n  \"name\": \"tools\",\n",
-            "  \"owner\": {\n    \"name\": \"Example\"\n  },\n  \"plugins\": [\n",
+            "{\n  \"homepage\": \"https://example.org\",\n  \"plugins\": [\n",
             "    {\n      \"description\": \"Find examples\",\n      \"name\": \"sample\",\n",
-            "      \"source\": \"./plugins/sample\"\n    }\n  ]\n}\n",
+            "      \"source\": \"./plugins/sample\"\n    }\n  ],\n",
+            "  \"name\": \"tools\",\n  \"owner\": {\n    \"name\": \"Example\"\n  }\n}\n",
         )
     );
     let file = claude::marketplace(root, &marketplace, &plugins).unwrap();

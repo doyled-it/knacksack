@@ -78,6 +78,7 @@ impl GitEnv {
 #[derive(Clone, Debug)]
 pub struct Git {
     timeout: Duration,
+    deadline: Option<Instant>,
     env: Option<GitEnv>,
     version: Option<Arc<Mutex<bool>>>,
     #[cfg(test)]
@@ -88,6 +89,7 @@ impl Default for Git {
     fn default() -> Self {
         Self {
             timeout: Duration::from_secs(120),
+            deadline: None,
             env: None,
             version: None,
             #[cfg(test)]
@@ -100,6 +102,19 @@ impl Git {
     pub fn with_timeout(mut self, timeout: Duration) -> Self {
         self.timeout = timeout;
         self
+    }
+
+    pub(crate) fn with_deadline(mut self, deadline: Instant) -> Self {
+        self.timeout = self
+            .timeout
+            .min(deadline.saturating_duration_since(Instant::now()));
+        self.deadline = Some(deadline);
+        self
+    }
+
+    pub(super) fn deadline_remaining(&self) -> Option<Duration> {
+        self.deadline
+            .map(|deadline| deadline.saturating_duration_since(Instant::now()))
     }
 
     pub fn with_env(mut self, env: GitEnv) -> Self {
@@ -307,6 +322,12 @@ impl Git {
         partial: Option<T>,
     ) -> Result<T, GitError> {
         let argv = Invocation::new(args, local);
+        if self.deadline_remaining() == Some(Duration::ZERO) {
+            return Err(GitError::Timeout {
+                command: argv.command,
+                duration: self.timeout,
+            });
+        }
         let mut command = system_command(self.executable());
 
         if let Some(env) = &self.env {
@@ -414,6 +435,12 @@ impl Git {
         let mut killed = None;
         let mut overflowed = None;
         loop {
+            if self.deadline_remaining() == Some(Duration::ZERO) {
+                return Err(GitError::Timeout {
+                    command: argv.command,
+                    duration: self.timeout,
+                });
+            }
             let status = child.child.try_wait()?;
             poll(&mut stdout, &pipes.stdout)?;
             poll(&mut stderr, &pipes.stderr)?;

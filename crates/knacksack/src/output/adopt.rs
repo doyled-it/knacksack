@@ -23,20 +23,40 @@ pub(crate) fn preview(
     plan: &mut Plan,
     dry_run: bool,
     remove_project_scope: bool,
-) {
-    if (globals.json || globals.quiet) && !dry_run {
-        return;
+    confirming: bool,
+) -> io::Result<()> {
+    preview_to(
+        globals,
+        plan,
+        dry_run,
+        remove_project_scope,
+        confirming,
+        io::stdout().is_terminal(),
+        (&mut io::stdout().lock(), &mut io::stderr().lock()),
+    )
+}
+
+fn preview_to(
+    globals: &Globals,
+    plan: &mut Plan,
+    dry_run: bool,
+    remove_project_scope: bool,
+    confirming: bool,
+    stdout_terminal: bool,
+    (stdout, stderr): (&mut impl Write, &mut impl Write),
+) -> io::Result<()> {
+    if (globals.json || globals.quiet) && !dry_run && !(confirming && has_changes(plan)) {
+        return Ok(());
     }
-    let rendered = if globals.json {
-        write_preview(&mut io::stderr().lock(), plan, remove_project_scope)
+    let shown = if globals.json || (confirming && (globals.quiet || !stdout_terminal)) {
+        write_preview(stderr, plan, remove_project_scope)
     } else {
-        write_preview(&mut io::stdout().lock(), plan, remove_project_scope)
-    };
-    if let Ok(shown) = rendered {
-        for index in shown {
-            plan.skipped[index].previewed = true;
-        }
+        write_preview(stdout, plan, remove_project_scope)
+    }?;
+    for index in shown {
+        plan.skipped[index].previewed = true;
     }
+    Ok(())
 }
 
 fn write_preview(
@@ -122,6 +142,16 @@ fn write_preview(
             if let Some(note) = plan.preview_notes.get(&row.note_key()) {
                 notes
                     .entry(note.clone())
+                    .or_default()
+                    .insert(row.agent.display_name());
+            }
+            if package.is_some_and(|package| {
+                package.rows.iter().any(|candidate| {
+                    candidate.history_timed_out && candidate.note_key() == row.note_key()
+                })
+            }) {
+                notes
+                    .entry("the source history check timed out".into())
                     .or_default()
                     .insert(row.agent.display_name());
             }
@@ -324,7 +354,34 @@ fn short_commit(commit: &str) -> &str {
 
 fn version_change(row: &Candidate, package: &Package) -> Option<String> {
     let from = row.native.version.as_deref().unwrap_or("unknown");
+    if row.agent == Agent::Codex {
+        let matched = package
+            .rows
+            .iter()
+            .find(|candidate| candidate.note_key() == row.note_key())
+            .and_then(|candidate| candidate.native_match.as_ref());
+        let to = package.locked.commit.as_deref()?;
+        return match matched {
+            Some((commit, _)) if commit == to => None,
+            Some((commit, _)) => Some(format!(
+                "{from} {} -> {}",
+                short_commit(commit),
+                short_commit(to)
+            )),
+            None => Some(format!("{from} -> {}", short_commit(to))),
+        };
+    }
     let to_version = package.locked.version.as_ref().map(ToString::to_string);
+    if to_version.is_none()
+        && row
+            .native
+            .commit
+            .as_deref()
+            .zip(package.locked.commit.as_deref())
+            .is_some_and(|(installed, selected)| installed.eq_ignore_ascii_case(selected))
+    {
+        return None;
+    }
     let to = to_version
         .as_deref()
         .or_else(|| package.locked.commit.as_deref().map(short_commit))
@@ -346,22 +403,36 @@ fn version_change(row: &Candidate, package: &Package) -> Option<String> {
 
 pub(crate) fn adoption_prompt(plan: &Plan) -> String {
     let count = plan.packages.len();
-    let noun = if count == 1 { "plugin" } else { "plugins" };
-    let changes = plan.packages.iter().any(|package| {
-        package
-            .rows
-            .iter()
-            .any(|row| version_change(row, package).is_some())
-    });
-    let detail = if changes {
+    let copies: usize = plan.packages.iter().map(|package| package.rows.len()).sum();
+    let noun = if count == 1 { "package" } else { "packages" };
+    let copy_noun = if copies == 1 {
+        "plugin copy"
+    } else {
+        "plugin copies"
+    };
+    let detail = if has_changes(plan) {
         " with the version or revision changes shown above"
     } else {
         ""
     };
-    format!("Adopt {count} {noun}{detail}?")
+    format!("Adopt {count} {noun} ({copies} {copy_noun}){detail}?")
 }
+
+fn has_changes(plan: &Plan) -> bool {
+    plan.packages.iter().any(|package| {
+        package
+            .rows
+            .iter()
+            .any(|row| version_change(row, package).is_some())
+    })
+}
+
+pub(crate) fn can_confirm(globals: &Globals) -> bool {
+    !globals.json && io::stdin().is_terminal() && io::stderr().is_terminal()
+}
+
 pub(crate) fn confirm(globals: &Globals, message: &str) -> Answer {
-    if globals.json || !io::stdin().is_terminal() || !io::stderr().is_terminal() {
+    if !can_confirm(globals) {
         return Answer::Unavailable;
     }
     if confirm_from(&mut io::stdin().lock(), &mut io::stderr().lock(), message) {
@@ -486,15 +557,10 @@ fn write_outcome(
         match outcome {
             Finish::Declined { .. } => writeln!(out, "Nothing changed.")?,
             Finish::Completed { dry_run: false } => {
-                let already_declared = report.already_declared.len();
-                let adopted = report.adopted.len() - already_declared;
+                let adopted = report.adopted.len();
                 let removed = report.removed.len();
                 let packages = if adopted == 1 { "package" } else { "packages" };
-                write!(out, "Adopted {adopted} {packages}")?;
-                if already_declared > 0 {
-                    write!(out, ", {already_declared} already in ks.toml")?;
-                }
-                writeln!(out)?;
+                writeln!(out, "Adopted {adopted} {packages}")?;
                 writeln!(
                     out,
                     "Removed {removed} {}",
@@ -594,6 +660,8 @@ mod tests {
         let plan = Plan {
             preview_rows: vec![Candidate {
                 agent: Agent::Claude,
+                native_match: None,
+                history_timed_out: false,
                 source: NativeSource::Unknown {
                     why: "the marketplace is no longer registered".into(),
                 },
@@ -630,6 +698,89 @@ mod tests {
                 "Claude Code checks settings and generated files and validates the plugin manifest. It has no\n  loaded-plugin query.\n",
             )
         );
+    }
+
+    #[test]
+    fn sends_changed_interactive_rows_to_stderr_and_reports_a_write_failure() {
+        let locked = crate::lock::Lock::parse(&format!(
+            "version = 1\n[[package]]\nname = 'demo'\nsource = 'git+https://example.org/team/demo'\ncommit = '{}'\nchecksum = 'sha256:{}'\n",
+            "a".repeat(40), "0".repeat(64)
+        )).unwrap().packages.remove(0);
+        let row = Candidate {
+            agent: Agent::Codex,
+            native_match: None,
+            history_timed_out: false,
+            source: NativeSource::Git {
+                url: "https://example.org/team/demo".into(),
+                ref_: None,
+                subdir: None,
+            },
+            native: NativePlugin {
+                key: "demo@native".into(),
+                name: "demo".into(),
+                marketplace: "native".into(),
+                scope: NativeScope::User,
+                project: None,
+                version: Some("1.0.0".into()),
+                enabled: true,
+                install_path: None,
+                read_from_folder: None,
+                commit: None,
+                subdir: None,
+                marketplace_source: None,
+            },
+        };
+        let mut plan = Plan {
+            packages: vec![Package {
+                already_declared: false,
+                edit: None,
+                locked,
+                rows: vec![row.clone()],
+                unconfirmed_tags: BTreeSet::new(),
+                ready: false,
+            }],
+            preview_rows: vec![row],
+            ..Plan::default()
+        };
+        for (quiet, stdout_terminal) in [(true, true), (false, false)] {
+            let globals = Globals {
+                global: true,
+                json: false,
+                quiet,
+                locked: false,
+                verbose: 0,
+                color: crate::output::colour::ColorChoice::Never,
+            };
+            let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
+            preview_to(
+                &globals,
+                &mut plan,
+                false,
+                false,
+                true,
+                stdout_terminal,
+                (&mut stdout, &mut stderr),
+            )
+            .unwrap();
+            assert!(stdout.is_empty());
+            assert!(
+                String::from_utf8(stderr)
+                    .unwrap()
+                    .contains("demo@native   Codex, user scope, 1.0.0 -> aaaaaaa")
+            );
+            let mut closed = &mut [][..];
+            let error = preview_to(
+                &globals,
+                &mut plan,
+                false,
+                false,
+                true,
+                stdout_terminal,
+                (&mut stdout, &mut closed),
+            )
+            .unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::WriteZero);
+        }
     }
 
     #[test]
