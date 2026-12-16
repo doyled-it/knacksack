@@ -185,7 +185,6 @@ fn tree_and_why_describe_cycles_and_only_mark_single_node_chains_as_direct() {
 
 #[cfg(unix)]
 fn scripted_agents(root: &Path) {
-    use std::os::unix::fs::PermissionsExt;
     fs::create_dir_all(root.join("home/.codex")).unwrap();
     fs::create_dir_all(root.join("bin")).unwrap();
     for (agent, script) in [
@@ -223,8 +222,7 @@ esac
         ),
     ] {
         let path = root.join("bin").join(agent);
-        fs::write(&path, script).unwrap();
-        fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+        knacksack::exec_support::write_executable(&path, script);
     }
 }
 
@@ -346,7 +344,6 @@ fn executable_package_requires_approval_and_trust_records_it_in_locked_order() {
 #[cfg(unix)]
 #[test]
 fn noninteractive_trust_grants_a_codex_hook_through_the_cli() {
-    use std::os::unix::fs::PermissionsExt;
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().canonicalize().unwrap();
     scripted_agents(&root);
@@ -393,8 +390,7 @@ case "$*" in
 esac
 "#;
     let codex = root.join("bin/codex");
-    fs::write(&codex, script).unwrap();
-    fs::set_permissions(&codex, fs::Permissions::from_mode(0o755)).unwrap();
+    knacksack::exec_support::write_executable(&codex, script);
     command(&root)
         .args(["sync", "-g", "--trust"])
         .assert()

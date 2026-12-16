@@ -74,11 +74,9 @@ fn missing_git_has_install_help() {
 #[cfg(unix)]
 #[test]
 fn process_rejects_excessive_version_output() {
-    use std::os::unix::fs::PermissionsExt;
     let tmp = tempfile::tempdir().unwrap();
     let shim = tmp.path().join("git");
-    std::fs::write(&shim, "#!/bin/sh\nexec head -c 4097 /dev/zero\n").unwrap();
-    std::fs::set_permissions(&shim, std::fs::Permissions::from_mode(0o700)).unwrap();
+    crate::exec_support::write_executable(&shim, "#!/bin/sh\nexec head -c 4097 /dev/zero\n");
     let git = Git::default().with_executable(shim);
     assert!(matches!(
         git.check_version(),
@@ -89,12 +87,10 @@ fn process_rejects_excessive_version_output() {
 #[cfg(unix)]
 #[test]
 fn timeout_kills_git() {
-    use std::os::unix::fs::PermissionsExt;
     use std::time::Instant;
     let tmp = tempfile::tempdir().unwrap();
     let shim = tmp.path().join("git");
-    std::fs::write(&shim, "#!/bin/sh\nexec sleep 30\n").unwrap();
-    std::fs::set_permissions(&shim, std::fs::Permissions::from_mode(0o700)).unwrap();
+    crate::exec_support::write_executable(&shim, "#!/bin/sh\nexec sleep 30\n");
     let git = Git::default()
         .with_executable(shim)
         .with_timeout(Duration::from_millis(100));
@@ -625,11 +621,8 @@ exec git "$@"
 
 #[cfg(unix)]
 fn shim(root: &std::path::Path, script: &str) -> Git {
-    use std::os::unix::fs::PermissionsExt;
-
     let exe = root.join("git-shim");
-    std::fs::write(&exe, format!("#!/bin/sh\n{script}\n")).unwrap();
-    std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o700)).unwrap();
+    crate::exec_support::write_executable(&exe, format!("#!/bin/sh\n{script}\n"));
     Git::default()
         .with_env(GitEnv::isolated(root, root.join("empty-config")))
         .with_executable(exe)
@@ -754,8 +747,6 @@ fn lingering_process_does_not_hold_stdout_until_the_command_timeout() {
 #[cfg(unix)]
 #[test]
 fn prefers_system_kill_to_a_failing_path_entry() {
-    use std::fs;
-    use std::os::unix::fs::PermissionsExt;
     use std::path::Path;
     use std::process::Command;
 
@@ -769,8 +760,7 @@ fn prefers_system_kill_to_a_failing_path_entry() {
         }
         let tmp = tempfile::tempdir().unwrap();
         let kill = tmp.path().join("kill");
-        fs::write(&kill, "#!/bin/sh\nexit 1\n").unwrap();
-        fs::set_permissions(kill, fs::Permissions::from_mode(0o700)).unwrap();
+        crate::exec_support::write_executable(&kill, "#!/bin/sh\nexit 1\n");
         let output = Command::new(std::env::current_exe().unwrap())
             .args([
                 "--exact",

@@ -391,21 +391,18 @@ fn rejects_invalid_tag_from_the_listed_package_name_before_the_remote_probe() {
 #[cfg(unix)]
 mod hosting {
     use super::*;
-    use std::os::unix::fs::PermissionsExt;
 
     fn run(repo: &Repo, root: &Path, args: &[&str], scripts: &str) -> Command {
         let bin = repo.scratch.path().join("bin");
         fs::create_dir_all(&bin).unwrap();
         for cli in ["gh", "glab"] {
             let path = bin.join(cli);
-            fs::write(
+            knacksack::exec_support::write_executable(
                 &path,
                 format!(
                     "#!/bin/sh\nprintf '%s\\n' \"${{0##*/}}\" \"$@\" >>\"$CALLS\"\n{scripts}\n"
                 ),
-            )
-            .unwrap();
-            fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
+            );
         }
         let git_path = Process::new("/usr/bin/which").arg("git").output().unwrap();
         assert!(git_path.status.success());
@@ -574,7 +571,7 @@ mod hosting {
             let git = repo.scratch.path().join("bin/git");
             let real_git = fs::canonicalize(&git).unwrap();
             fs::remove_file(&git).unwrap();
-            fs::write(
+            knacksack::exec_support::write_executable(
                 &git,
                 r#"#!/bin/sh
 case "$1" in
@@ -588,9 +585,7 @@ esac
 printf "fatal: cannot access '%s'\n" "$REMOTE_URL" >&2
 exit 1
 "#,
-            )
-            .unwrap();
-            fs::set_permissions(&git, fs::Permissions::from_mode(0o700)).unwrap();
+            );
             let output = command
                 .env("REAL_GIT", real_git)
                 .env("PHASE", phase)
