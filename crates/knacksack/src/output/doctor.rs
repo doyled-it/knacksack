@@ -243,7 +243,7 @@ mod tests {
         assert_eq!(
             String::from_utf8(verbose).unwrap(),
             format!(
-                "note: 2 hooks in demo cannot run on Codex (they use ${{CLAUDE_PLUGIN_DATA}})\n  cause: hooks/hooks.json:session_start:0:0 uses ${{CLAUDE_PLUGIN_DATA}}\n  cause: hooks/hooks.json:session_start:0:1 uses ${{CLAUDE_PLUGIN_DATA}}\n{help_lines}"
+                "note: 2 hooks in demo cannot run on Codex (they use ${{CLAUDE_PLUGIN_DATA}})\n  cause: hooks/hooks.json:session_start:0:0 uses `${{CLAUDE_PLUGIN_DATA}}`\n  cause: hooks/hooks.json:session_start:0:1 uses `${{CLAUDE_PLUGIN_DATA}}`\n{help_lines}"
             )
         );
         let json = json_document(&[finding], &[]);
@@ -253,8 +253,8 @@ mod tests {
         assert_eq!(
             json["findings"][0]["causes"],
             json!([
-                "hooks/hooks.json:session_start:0:0 uses ${CLAUDE_PLUGIN_DATA}",
-                "hooks/hooks.json:session_start:0:1 uses ${CLAUDE_PLUGIN_DATA}",
+                "hooks/hooks.json:session_start:0:0 uses `${CLAUDE_PLUGIN_DATA}`",
+                "hooks/hooks.json:session_start:0:1 uses `${CLAUDE_PLUGIN_DATA}`",
             ])
         );
     }

@@ -133,8 +133,8 @@ values from the hook environment.
 `ks` requires the reported command to match the verified expansion exactly.
 It refuses other braced expressions, including arbitrary defaults, nested
 defaults and `${CLAUDE_PLUGIN_DATA}`. The data variable points to a separate
-plugin data directory. Run `ks doctor -v` to see the hook IDs and expressions
-that were refused. Run `ks lock` after editing the commands.
+plugin data directory. Run `ks doctor -v` or `ks doctor --json` to see the hook
+IDs and expressions that were refused. Run `ks lock` after editing the commands.
 
 When testing the result on Codex, refresh the installed plugin after source
 changes so the cache picks up the new files. In the local fixture,

@@ -562,11 +562,11 @@ impl AdapterWarning {
         ))
         .help("use ${PLUGIN_ROOT} or ${CLAUDE_PLUGIN_ROOT} for the plugin folder in the hook command, then run ks lock");
         if verbose {
-            diagnostic.causes.extend(
-                hooks
-                    .iter()
-                    .map(|(id, expression)| format!("{id} uses {expression}")),
-            );
+            diagnostic
+                .causes
+                .extend(hooks.iter().map(|(id, expression)| {
+                    format!("{id} uses `{}`", expression.replace('`', "\\x60"))
+                }));
         }
         diagnostic
     }
