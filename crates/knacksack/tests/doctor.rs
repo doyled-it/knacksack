@@ -935,6 +935,66 @@ esac
     }
 
     #[test]
+    fn unsupported_hook_details_in_json_and_narrow_verbose_output() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let expression = "${CLAUDE_PLUGIN_ROOT:-/folder with spaces}";
+        let id = "hooks/hooks.json:session_start:0:0";
+        let hooks = root.join("plugin/hooks");
+        fs::create_dir_all(&hooks).unwrap();
+        fs::write(
+            hooks.join("hooks.json"),
+            serde_json::json!({"hooks": {"SessionStart": [{"hooks": [
+                {"type": "command", "command": format!("{expression}/run")}
+            ]}]}})
+            .to_string(),
+        )
+        .unwrap();
+        fs::write(
+            root.join("ks.toml"),
+            "[dependencies]\ndemo = { path = 'plugin', agents = ['codex'] }\n",
+        )
+        .unwrap();
+        let config = root.join("home/.codex/config.toml");
+        fs::create_dir_all(config.parent().unwrap()).unwrap();
+        fs::write(
+            &config,
+            format!(
+                "[projects.{:?}]\ntrust_level = 'trusted'\n",
+                root.display().to_string()
+            ),
+        )
+        .unwrap();
+        agent(&root, "codex", CODEX);
+        command(&root).args(["sync", "--trust"]).assert().success();
+
+        let result = command(&root).args(["doctor", "--json"]).assert().success();
+        let document: serde_json::Value =
+            serde_json::from_slice(&result.get_output().stdout).unwrap();
+        let note = document["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|finding| finding["id"] == "hook_command_unsupported")
+            .unwrap();
+        assert_eq!(note["severity"], "note");
+        assert_eq!(
+            note["causes"],
+            serde_json::json!([format!("{id} uses `{expression}`")])
+        );
+        assert!(!note["headline"].as_str().unwrap().contains("-v"));
+
+        command(&root)
+            .args(["doctor", "-v"])
+            .env("COLUMNS", "40")
+            .assert()
+            .success()
+            .stderr(contains(format!(
+                "  cause: {id}\n         uses\n         `{expression}`\n"
+            )));
+    }
+
+    #[test]
     fn invalid_claude_settings_prevent_disabled_findings() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();

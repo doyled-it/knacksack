@@ -1037,6 +1037,30 @@ esac
     }
 
     #[test]
+    fn codex_gate_preserves_native_copy_when_a_hook_cannot_run() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        fixture_with(
+            &root,
+            |repo| {
+                let hooks = repo.join("demo/hooks");
+                fs::create_dir(&hooks).unwrap();
+                fs::write(hooks.join("hooks.json"), r#"{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"${CLAUDE_PLUGIN_DATA}/run"}]}]}}"#).unwrap();
+            },
+            &[],
+        );
+        codex(&root, "https://example.test/team/market");
+        command(&root)
+            .args(["adopt", "-g", "--yes", "--trust"])
+            .assert()
+            .code(1)
+            .stderr(contains("cannot run on Codex"));
+        assert!(root.join("home/managed").exists());
+        assert!(!root.join("home/codex-removed").exists());
+        assert!(!root.join("state/adopt-journal.jsonl").exists());
+    }
+
+    #[test]
     fn codex_gate_keeps_the_verification_commands_own_help() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().canonicalize().unwrap();

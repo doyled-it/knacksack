@@ -132,9 +132,23 @@ sets `installation` to `AVAILABLE` and `authentication` to `ON_INSTALL`.
 These defaults come from the local compatibility fixture. The build also
 derives `.codex-mcp.json` from a plugin's `.mcp.json`, using plugin-relative
 paths in place of `${CLAUDE_PLUGIN_ROOT}/` and setting `cwd` to `.` for
-servers with a command. Use `${CLAUDE_PLUGIN_ROOT:-${PLUGIN_ROOT}}` in shared hook
-commands. The build leaves `hooks/hooks.json` alone. See the
+servers with a command. The build leaves `hooks/hooks.json` alone. See the
 [compatibility proof](https://github.com/doyled-it/knacksack/blob/main/docs/proof/agent-assumptions.md#4-codex-plugin-parts-partial).
+
+Use `"${CLAUDE_PLUGIN_ROOT:-${PLUGIN_ROOT}}/bin/my-hook.sh"` for shared hook
+commands. In Codex 0.170.0, both `${PLUGIN_ROOT}` and `${CLAUDE_PLUGIN_ROOT}`
+resolve to the installed plugin folder. Codex substitutes every literal
+occurrence, including inside single and double quotes and immediately before
+or after a quote. It also supports the reverse fallback,
+`${PLUGIN_ROOT:-${CLAUDE_PLUGIN_ROOT}}`. In double quotes, the unbraced
+`$PLUGIN_ROOT` and `$CLAUDE_PLUGIN_ROOT` forms expand through the shell using
+values from the hook environment.
+
+`ks` requires the reported command to match the verified expansion exactly.
+It refuses other braced expressions, including arbitrary defaults, nested
+defaults and `${CLAUDE_PLUGIN_DATA}`. The data variable points to a separate
+plugin data directory. Run `ks doctor -v` or `ks doctor --json` to see the hook
+IDs and expressions that were refused. Run `ks lock` after editing the commands.
 
 When testing the result on Codex, refresh the installed plugin after source
 changes so the cache picks up the new files. In the local fixture,

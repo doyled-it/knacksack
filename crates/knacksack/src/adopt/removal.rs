@@ -9,7 +9,7 @@ use serde::Serialize;
 
 use crate::{
     agents::{
-        AdapterError, Agent, NativeScope, VerifyKind,
+        AdapterError, AdapterWarning, Agent, NativeScope, VerifyKind,
         claude::ClaudeAdapter,
         codex::CodexAdapter,
         state::{ScopeLock, atomic_write},
@@ -267,6 +267,11 @@ fn gate(
                 return Err(diagnostic);
             }
             return Err(failure(issue.detail));
+        }
+        if let Some(warning) = verification.warnings.iter().find(|warning| {
+            matches!(warning, AdapterWarning::HookCommandUnsupported { package, .. } if package == &locked.name)
+        }) {
+            return Err(failure(warning.diagnostic().headline));
         }
         Ok(None)
     }
