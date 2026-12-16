@@ -102,6 +102,7 @@ fn table(rows: &[Row<'_>], verbose: bool) -> Vec<String> {
 }
 
 pub(super) fn run(globals: &Globals) -> ExitCode {
+    crate::progress::phase("Reading the lock", None);
     let rows = (|| {
         let paths = scope::require_paths(globals, "outdated")?;
         let (manifest, lock) = scope::read_graph_at(globals, &paths, "outdated")?;
@@ -122,7 +123,9 @@ pub(super) fn run(globals: &Globals) -> ExitCode {
             mode: Mode::PreferLocked,
         };
         let mut rows = Vec::new();
+        crate::progress::phase("Checking package versions", Some(lock.packages.len()));
         for package in &lock.packages {
+            crate::progress::step(&package.name);
             let mut row = Row {
                 name: &package.name,
                 current: diff::revision(package),
@@ -163,6 +166,7 @@ pub(super) fn run(globals: &Globals) -> ExitCode {
             rows.push(row);
         }
         rows.sort_by_key(|row| row.name);
+        crate::progress::end();
         if !globals.json {
             if rows.is_empty() {
                 sync::lines(["No packages"]);
@@ -174,6 +178,7 @@ pub(super) fn run(globals: &Globals) -> ExitCode {
             "packages": rows, "outcomes": [], "warnings": [], "notes": [],
         }))
     })();
+    crate::progress::end();
     match rows {
         Ok(document) => sync::data(globals, document),
         Err(error) => sync::failure(globals, &error, Map::new()),

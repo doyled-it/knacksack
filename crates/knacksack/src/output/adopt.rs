@@ -155,6 +155,15 @@ fn write_preview(
                     .or_default()
                     .insert(row.agent.display_name());
             }
+            if package.is_some_and(|package| package.comparison_timed_out) {
+                notes
+                    .entry(
+                        "the native revision comparison timed out, so the lock uses the source tip"
+                            .into(),
+                    )
+                    .or_default()
+                    .insert(row.agent.display_name());
+            }
         }
     }
     for PreviewGroup {
@@ -358,16 +367,23 @@ fn short_commit(commit: &str) -> &str {
 
 fn version_change(row: &Candidate, package: &Package) -> Option<String> {
     let from = row.native.version.as_deref().unwrap_or("unknown");
-    if row.agent == Agent::Codex {
-        let matched = package
-            .rows
-            .iter()
-            .find(|candidate| candidate.note_key() == row.note_key())
-            .and_then(|candidate| candidate.native_match.as_ref());
+    if row.agent == Agent::Codex || package.comparison_timed_out {
+        let matched = if row.agent == Agent::Codex {
+            package
+                .rows
+                .iter()
+                .find(|candidate| candidate.note_key() == row.note_key())
+                .and_then(|candidate| candidate.native_match.as_ref())
+                .map(|(commit, _)| commit.as_str())
+        } else {
+            row.native.commit.as_deref()
+        };
         let to = package.locked.commit.as_deref()?;
         return match matched {
-            Some((commit, _)) if commit == to => None,
-            Some((commit, _)) => Some(format!(
+            Some(commit) if commit.eq_ignore_ascii_case(to) => package
+                .comparison_timed_out
+                .then(|| format!("{from} {}", short_commit(to))),
+            Some(commit) => Some(format!(
                 "{from} {} -> {}",
                 short_commit(commit),
                 short_commit(to)
@@ -741,6 +757,7 @@ mod tests {
                 locked,
                 rows: vec![row.clone()],
                 unconfirmed_tags: BTreeSet::new(),
+                comparison_timed_out: false,
                 ready: false,
             }],
             preview_rows: vec![row],

@@ -58,10 +58,18 @@ pub(super) struct Preparation {
 }
 
 pub(super) fn prepare_marketplace(root: &Path, marketplace: &Marketplace) -> Preparation {
+    crate::progress::phase(
+        "Scanning marketplace entries",
+        Some(marketplace.plugin.len()),
+    );
     let mut plan = Preparation::default();
     let mut names = BTreeMap::new();
     let mut paths = BTreeSet::new();
     for plugin in &marketplace.plugin {
+        crate::progress::step(match plugin {
+            MarketplacePlugin::Local { .. } => "local entry",
+            MarketplacePlugin::Remote(remote) => &remote.name,
+        });
         let path = match plugin {
             MarketplacePlugin::Local { path } => path,
             MarketplacePlugin::Remote(remote) => {

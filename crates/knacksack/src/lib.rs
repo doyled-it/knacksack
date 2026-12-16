@@ -30,6 +30,7 @@ pub mod lock;
 pub mod manifest;
 pub mod marketplace;
 pub mod output;
+mod progress;
 pub mod registry {
     //! Registry index records and validation for the CLI.
 
@@ -99,6 +100,7 @@ pub fn run<I: IntoIterator<Item = OsString>>(args: I) -> ExitCode {
     match parsed {
         Ok(cli) => {
             let globals = cli.globals();
+            let _progress = progress::install(&globals);
             commands::dispatch(cli.command, &globals)
         }
         Err(error) => print_clap_error(&error, colour_arg(&args)),

@@ -22,6 +22,7 @@ pub(crate) mod git;
 mod host;
 
 pub(super) fn run(globals: &Globals, options: ReleaseOptions) -> ExitCode {
+    crate::progress::phase("Checking release inputs", None);
     let result = (|| {
         let selected = package::select(options.plugin.as_deref())?;
         let plan = Plan::prepare(&selected, &options)?;
@@ -152,6 +153,7 @@ impl Plan {
             return super::success(globals, &status, fields);
         }
 
+        crate::progress::phase("Publishing release", None);
         let result = (|| {
             if self.create_tag {
                 git.capture(&tag_args, "check Git tag permissions and retry ks release")?;

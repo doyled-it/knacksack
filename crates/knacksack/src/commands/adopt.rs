@@ -21,8 +21,11 @@ use crate::{
 use super::{lock::ProcessRegistry, scope, sync::ADAPTERS};
 
 pub(super) fn run(globals: &Globals, options: &AdoptArgs) -> ExitCode {
+    crate::progress::phase("Finding native plugins", None);
     let mut report = ResultSet::default();
-    match execute(globals, options, &mut report) {
+    let result = execute(globals, options, &mut report);
+    crate::progress::end();
+    match result {
         Err(error) => super::report_sanitized(globals, &error),
         Ok(completed) => render::finish(
             globals,
@@ -88,6 +91,7 @@ fn execute(
     if options.dry_run || (!globals.quiet && !globals.json) {
         adoption.preview_edits(&mut plan);
     }
+    crate::progress::end();
     let confirming = !options.dry_run && !options.yes && render::can_confirm(globals);
     if let Err(error) = render::preview(
         globals,
@@ -188,7 +192,7 @@ fn execute(
         &plan.packages,
         &lock,
         options.remove_project_scope,
-        |request| render::confirm_removal(globals, request),
+        |request| confirm_removal(globals, request),
         report,
     );
     for row in plan.packages.iter().flat_map(|package| &package.rows) {
@@ -198,6 +202,10 @@ fn execute(
         }
     }
     Ok(true)
+}
+
+fn confirm_removal(globals: &Globals, request: adopt::Confirmation<'_>) -> bool {
+    crate::progress::suspended(|| render::confirm_removal(globals, request))
 }
 
 fn adoption_confirmed(answer: Answer, globals: &Globals) -> Result<bool, Diagnostic> {
@@ -224,6 +232,24 @@ fn invocation(globals: &Globals) -> &'static str {
 mod tests {
     use super::*;
     use crate::output::colour::ColorChoice;
+
+    #[test]
+    fn native_removal_confirmation_pauses_progress() {
+        let globals = Globals {
+            quiet: false,
+            verbose: 0,
+            json: true,
+            locked: false,
+            global: false,
+            color: ColorChoice::Auto,
+        };
+        crate::progress::assert_paused(|| {
+            assert!(!confirm_removal(
+                &globals,
+                adopt::Confirmation::Modified("example")
+            ));
+        });
+    }
 
     #[test]
     fn refusal_is_a_no_op_but_an_unavailable_prompt_requires_yes() {

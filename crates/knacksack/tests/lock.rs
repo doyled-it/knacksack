@@ -81,6 +81,38 @@ fn tree_checksum(directory: &Path) -> String {
 }
 
 #[test]
+fn piped_lock_keeps_status_and_json_streams_free_of_progress() {
+    let project = Project::new();
+    project.write("ks.toml", LOCAL);
+    project.write("pkg/ks.toml", "[package]\nname = 'local'\n");
+
+    let normal = project.command().assert().success().stdout(is_empty());
+    let stderr = String::from_utf8_lossy(&normal.get_output().stderr);
+    assert_eq!(stderr.lines().count(), 1, "{stderr}");
+    assert!(stderr.starts_with("Locked 1 package in "), "{stderr}");
+    assert!(!stderr.contains('\r'), "{stderr:?}");
+
+    project
+        .command()
+        .arg("--quiet")
+        .assert()
+        .success()
+        .stdout(is_empty())
+        .stderr(is_empty());
+    let json = project
+        .command()
+        .arg("--json")
+        .assert()
+        .success()
+        .stderr(is_empty());
+    let stdout = &json.get_output().stdout;
+    assert_eq!(
+        serde_json::from_slice::<Value>(stdout).unwrap()["status"],
+        "ok"
+    );
+}
+
+#[test]
 fn locks_a_path_dependency_chain_at_the_project_root() {
     let project = Project::new();
     project.write("ks.toml", "[dependencies]\nparent = {path = 'pkg'}\n");

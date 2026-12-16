@@ -23,6 +23,7 @@ use crate::{
 };
 
 pub(super) fn run(globals: &Globals, remote: bool, against: Option<&str>) -> ExitCode {
+    crate::progress::phase("Checking package files", None);
     let start = Instant::now();
     let mut findings = Findings::default();
     let result = env::current_dir()
@@ -45,6 +46,7 @@ pub(super) fn run(globals: &Globals, remote: bool, against: Option<&str>) -> Exi
             }
             kind
         });
+    crate::progress::end();
     let kind = match result {
         Ok(kind) => kind,
         Err(error) => {
