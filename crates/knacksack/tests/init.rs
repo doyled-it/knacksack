@@ -37,6 +37,7 @@ impl Sandbox {
         command
             .env_clear()
             .env("HOME", &self.home)
+            .env("USERPROFILE", &self.home)
             .env("KNACKSACK_CONFIG_DIR", &self.config)
             .current_dir(dir)
             .arg("init");
@@ -105,6 +106,7 @@ fn a_new_project_is_found_by_later_commands() {
     let mut list = cargo_bin_cmd!("ks");
     list.env_clear()
         .env("HOME", &sandbox.home)
+        .env("USERPROFILE", &sandbox.home)
         .env("KNACKSACK_CONFIG_DIR", &sandbox.config)
         .current_dir(&sandbox.project)
         .args(["why", "nothing"])

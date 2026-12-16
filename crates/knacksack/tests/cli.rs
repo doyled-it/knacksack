@@ -240,6 +240,7 @@ fn global_options_work_after_subcommands() {
     ] {
         isolated(cargo_bin_cmd!("ks"))
             .env("HOME", config.path().join("home"))
+            .env("USERPROFILE", config.path().join("home"))
             .env("KNACKSACK_CACHE_DIR", config.path().join("cache"))
             .env("KNACKSACK_STATE_DIR", config.path().join("state"))
             .env("KNACKSACK_CONFIG_DIR", config.path().join("config"))

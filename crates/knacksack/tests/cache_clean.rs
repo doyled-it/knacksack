@@ -63,6 +63,7 @@ impl Sandbox {
         command
             .env_clear()
             .env("HOME", &self.home)
+            .env("USERPROFILE", &self.home)
             .env("KNACKSACK_CACHE_DIR", &self.cache)
             .env("KNACKSACK_STATE_DIR", &self.state)
             .env("KNACKSACK_CONFIG_DIR", &self.config)

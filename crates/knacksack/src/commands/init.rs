@@ -90,12 +90,12 @@ fn target(globals: &Globals) -> Result<Target, Diagnostic> {
     }
     let manifest = cwd.join("ks.toml");
     match paths_for(Scope::Project, &cwd, &env) {
-        Ok(found) if found.manifest != manifest => {
+        Ok(found) if normalize(&found.manifest) != normalize(&manifest) => {
             return Err(inside_project(&found.manifest));
         }
         Ok(_) => return Err(already_exists(&manifest)),
         Err(ScopeError::BrokenManifest { path, .. }) => {
-            if path == manifest {
+            if normalize(&path) == normalize(&manifest) {
                 return Err(already_exists(&manifest));
             }
             return Err(inside_project(&path));

@@ -13,7 +13,11 @@ fn ks(binary: &str, home: &Path) -> Command {
         "ks" => cargo_bin_cmd!("ks"),
         _ => cargo_bin_cmd!("knacksack"),
     };
-    command.env_clear().env("HOME", home).current_dir(home);
+    command
+        .env_clear()
+        .env("HOME", home)
+        .env("USERPROFILE", home)
+        .current_dir(home);
     #[cfg(windows)]
     if let Some(system_root) = std::env::var_os("SystemRoot") {
         command.env("SystemRoot", system_root);
