@@ -101,6 +101,11 @@ home_guard_snapshot() {
       echo "$(awk '/^\[/ {skip = ($0 ~ /^\[projects\./)} !skip' "$REAL_HOME/$f" | shasum -a 256 | cut -d' ' -f1)  $REAL_HOME/$f (without [projects.*] tables)" >> "$out"
     elif [ -f "$REAL_HOME/$f" ]; then shasum -a 256 "$REAL_HOME/$f" >> "$out"; else echo "absent $f" >> "$out"; fi
   done
+  for d in .claude/plugins .codex/plugins .agents; do
+    if [ -d "$REAL_HOME/$d" ]; then
+      echo "dir $d $(find "$REAL_HOME/$d" \( -name .in_use -o -name synced -o -name store \) -prune -o -print 2>/dev/null | wc -l | tr -d ' ') entries" >> "$out"
+    else echo "absent $d" >> "$out"; fi
+  done
 }
 
 home_check() {
@@ -115,11 +120,11 @@ EOF
   find "$REAL_HOME/Library/Keychains" -newer "$SCRATCH/.stamp" -print 2>&1 || :
   echo "--- end of list ---"
   home_guard_snapshot "$SCRATCH/guard.after"
-  echo "--- agent config hashes in the real home, before and after ---"
+  echo "--- agent config hashes and plugin directory counts in the real home ---"
   if diff "$SCRATCH/guard.before" "$SCRATCH/guard.after"; then
-    echo "PASS: agent config hashes match"
+    echo "PASS: agent config hashes and plugin directory counts match"
   else
-    echo "FAIL: agent config hashes changed"
+    echo "FAIL: agent config hashes or plugin directory counts changed"
     return 1
   fi
 }
