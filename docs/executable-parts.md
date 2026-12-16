@@ -15,6 +15,7 @@ See the [recorded approval prompts](https://github.com/doyled-it/knacksack/blob/
 | Loader | Parts it defines |
 | --- | --- |
 | `hooks/hooks.json` and files named by `hooks` | Hook groups under `hooks` and module paths under `modules` |
+| Markdown frontmatter in `.md` and `.mdx` files | Hook groups under a top-level `hooks` key |
 | `.mcp.json`, `.codex-mcp.json`, and files named by `mcpServers` | Servers under `mcpServers`, or a bare map of servers |
 | `.lsp.json` and files named by `lspServers` | Servers under `lspServers`, or a bare map of servers |
 | `monitors/monitors.json` and files named by `experimental.monitors` or `monitors` | A bare monitor array or an array under `monitors` |
@@ -56,6 +57,21 @@ definition path is the first loader path. A part's reach is the sorted set
 of its definition paths, shared code paths, and loader paths with nonempty
 remainders.
 
+A Markdown hook uses the Markdown file path in its ID. The loader matches
+the top-level `hooks` key without regard to ASCII case and expects the same
+event map as the JSON hook loader. It classifies files under the package's
+`agents/` or `commands/` directory using the store's path matching rules.
+Other Markdown hooks are classified as skill hooks.
+
+The loader parses a block as YAML when it contains a backslash or the
+substring `hooks` in any ASCII case. It accepts one document up to 1 MiB
+and 16 levels of nesting. Mapping keys must be scalars. YAML syntax errors,
+duplicate keys, anchors, aliases, tags, merge keys, and floats under
+`hooks` are loader errors.
+Vertical tab, form feed, next line, line separator, and paragraph separator
+are also errors in a block that triggers parsing. A manifest command's
+inline `content` is refused if its frontmatter would trigger parsing.
+
 ## Shared code and extra loader fields
 
 Shared code includes every entry except the regular files in this table.
@@ -88,6 +104,10 @@ breaks are CR, LF, CRLF, vertical tab, form feed, next line, line separator,
 and paragraph separator. Command Markdown body shell lines and
 frontmatter keys such as `allowed-tools` remain under the agent's tool prompts.
 Files outside the package tree are outside the checksum.
+
+An edit inside a hashed frontmatter block, including a description change,
+changes every part digest in the package. A body-only edit leaves the part
+digests unchanged when only the frontmatter is hashed.
 
 A hook loader contributes all top-level fields except `hooks` and `modules`.
 A wrapped MCP, LSP, or monitor loader contributes the fields outside its
@@ -132,7 +152,6 @@ noninteger numbers.
 ## Accepted gaps
 
 - Loader and link paths use NFC normalization and the store's Unicode simple case folding rule. Some filesystems equate characters that Unicode simple case folding leaves distinct.
-- Markdown frontmatter still contributes the raw block described above. JSON loaders define the hook parts described on this page.
 - Programs under `bin/` and scripts under `workflows/` can contribute shared code. They have no dedicated part IDs.
 - The named-file rule matches literal path and base-name substrings. File names formed at run time by a glob or concatenation can fall outside that check.
 - An array in a manifest's `hooks` or `mcpServers` field is a loader error.
@@ -140,7 +159,8 @@ noninteger numbers.
 ## Test vectors
 
 Each vector gives its input entries and expected code and part digests or
-an expected error. A vector with a `base` starts with that earlier vector's
+an expected error. The optional `sources` map gives the expected source for
+each Markdown hook. A vector with a `base` starts with that earlier vector's
 entries. Its own entries replace paths of the same name, and `remove` drops
 paths from the base. The Rust integration tests and the
 [Python reference](https://github.com/doyled-it/knacksack/blob/main/docs/checksum-reference.py) both check these vectors.
@@ -1243,16 +1263,23 @@ paths from the base. The Rust integration tests and the
   "name": "frontmatter escaped hook key",
   "base": "base",
   "entries": [
-    {"path": "commands/example.md", "kind": "f", "text": "---\n\"\\x68ooks\": first\n---\nbody"}
+    {"path": "commands/example.md", "kind": "f", "text": "---\n\"\\x68ooks\": {Stop: [{hooks: [{command: first}]}]}\n---\nbody"}
   ],
   "expected": {
-    "shared": ["commands/example.md", "src/helpers.py"],
-    "code": "sha256:599adaf044e04929178634da73514f89044e20fa8a94b3b7a6206c734cc24b59",
+    "shared": [
+      "commands/example.md",
+      "src/helpers.py"
+    ],
+    "code": "sha256:1c7d7e935696fbd40e50f5f9cd4be9335a3a2adc0a724c6afaf9c70b3d185f29",
     "parts": {
-      "hook:hooks/hooks.json:session_start:0:0": {"path": "hooks/hooks.json", "digest": "sha256:897ce417a67eeb747da47034169035c0d06577de07bdd44d43491c08984e5692"},
-      "hook:hooks/hooks.json:session_start:0:1": {"path": "hooks/hooks.json", "digest": "sha256:b85f212bb51fce4b972a39d26e1de7ee727d566de57bc3a5f409a7c8bf141c0b"},
-      "mcp:one": {"path": ".mcp.json", "digest": "sha256:439a272eab4c46903f229e27cdf7159bfd67e4835dba4ac367375ccf71925537"},
-      "mcp:two": {"path": ".mcp.json", "digest": "sha256:457cbf79f87f172d3183fefad4567c7f17e11c9875053e31f26012356ce44fe0"}
+      "hook:commands/example.md:stop:0:0": {"path": "commands/example.md", "digest": "sha256:406f5f420d03d66795d2c9247f5546ef795a91abbeeff12e92403b980cc21dd1"},
+      "hook:hooks/hooks.json:session_start:0:0": {"path": "hooks/hooks.json", "digest": "sha256:447b4b10427ceb0006f34be991d01d053ed865d3602f91844b26b0b9cc9c5df9"},
+      "hook:hooks/hooks.json:session_start:0:1": {"path": "hooks/hooks.json", "digest": "sha256:a59bab3f1cac8d6afb73faa120ab65c35f5ecb4708f16531e90ed9c66a716401"},
+      "mcp:one": {"path": ".mcp.json", "digest": "sha256:1bc71627b1ec74dfacc14a1c35ddbb347ad6945ddc5e1e57b9ef3ca6db9779bf"},
+      "mcp:two": {"path": ".mcp.json", "digest": "sha256:10af2895ff2e1e50b1ff566394e845601a885d9f7001897de69fa0055ec484a6"}
+    },
+    "sources": {
+      "hook:commands/example.md:stop:0:0": "command"
     }
   }
 }
@@ -1265,16 +1292,23 @@ paths from the base. The Rust integration tests and the
   "name": "edit escaped frontmatter hook key",
   "base": "frontmatter escaped hook key",
   "entries": [
-    {"path": "commands/example.md", "kind": "f", "text": "---\n\"\\x68ooks\": second\n---\nbody"}
+    {"path": "commands/example.md", "kind": "f", "text": "---\n\"\\x68ooks\": {Stop: [{hooks: [{command: second}]}]}\n---\nbody"}
   ],
   "expected": {
-    "shared": ["commands/example.md", "src/helpers.py"],
-    "code": "sha256:7d5d4dd3e98e3bd751cff2d2638b6377e365b070eb285ba56e683bd1c6694c4b",
+    "shared": [
+      "commands/example.md",
+      "src/helpers.py"
+    ],
+    "code": "sha256:78e2a0bc8814060ef682d4ff5cf17c03d7be30fc464d8dcdcd98ab0003260b8f",
     "parts": {
-      "hook:hooks/hooks.json:session_start:0:0": {"path": "hooks/hooks.json", "digest": "sha256:69dbf0a5e652c95425543d02b0524616107a3804425c0acf5e436d4658dab363"},
-      "hook:hooks/hooks.json:session_start:0:1": {"path": "hooks/hooks.json", "digest": "sha256:09121233e57ecd8abaf4b298b96153ce6837165384f4e222452b9b66e60461bc"},
-      "mcp:one": {"path": ".mcp.json", "digest": "sha256:ed756ee6e1a2624ac3a7554191f135584e04f9180e743d59904cad9c500c366e"},
-      "mcp:two": {"path": ".mcp.json", "digest": "sha256:7a710dc69041e01ee3a4f4dd3569896c2459cffbba766179a61a2a8bd67cd256"}
+      "hook:commands/example.md:stop:0:0": {"path": "commands/example.md", "digest": "sha256:0fffcf0f2144e48a1d866ffd6b5bcf1f86661a59cfe5f7fbb829cd7934782cca"},
+      "hook:hooks/hooks.json:session_start:0:0": {"path": "hooks/hooks.json", "digest": "sha256:b413cd793db6e9554364b0f85926281db1a46d96ebd3046ddbda12727f83dd82"},
+      "hook:hooks/hooks.json:session_start:0:1": {"path": "hooks/hooks.json", "digest": "sha256:c2d397da59e5f02f469326fc3aa2befe5ede523c3d9bc928d46de9afba74430e"},
+      "mcp:one": {"path": ".mcp.json", "digest": "sha256:96ccbe2f7f674dc2d9d9ffcba99d8473bf2c5b123c31a02318916e6a4f546ad1"},
+      "mcp:two": {"path": ".mcp.json", "digest": "sha256:e29d90167aa7c427397b660f62e4e58142485ba13baf5ed304b52dabda684574"}
+    },
+    "sources": {
+      "hook:commands/example.md:stop:0:0": "command"
     }
   }
 }
@@ -1287,16 +1321,23 @@ paths from the base. The Rust integration tests and the
   "name": "quote a frontmatter hook key",
   "base": "base",
   "entries": [
-    {"path": "commands/example.md", "kind": "f", "text": "---\n\"hooks\": first\n---\nbody"}
+    {"path": "commands/example.md", "kind": "f", "text": "---\n\"hooks\": {Stop: [{hooks: [{command: first}]}]}\n---\nbody"}
   ],
   "expected": {
-    "shared": ["commands/example.md", "src/helpers.py"],
-    "code": "sha256:2f812cb9afd7430363c3192868854338ac605be8561d985843d3cb425d0794d2",
+    "shared": [
+      "commands/example.md",
+      "src/helpers.py"
+    ],
+    "code": "sha256:9adb5ac22ad9992d630cd2e79b10f3065f6d469e5c1b31701a8801cd137d9b25",
     "parts": {
-      "hook:hooks/hooks.json:session_start:0:0": {"path": "hooks/hooks.json", "digest": "sha256:de64a2cd042fe1dca26dfe53561875bf0f85a3ee11f0ae5b3add9e6bc4a9d7c1"},
-      "hook:hooks/hooks.json:session_start:0:1": {"path": "hooks/hooks.json", "digest": "sha256:59a9ee7fb0a11fc1d491b542bfa5b26fdb9dbb35dba199128ce40e0c0d8ab185"},
-      "mcp:one": {"path": ".mcp.json", "digest": "sha256:6bf65cda39bb7ea83b9e1a0f817d2efb0694280261555f12ef0478f1cc92d066"},
-      "mcp:two": {"path": ".mcp.json", "digest": "sha256:02909723054fb8736332187451e23cbe931533feaf3fb6408ff3ccadb982b23e"}
+      "hook:commands/example.md:stop:0:0": {"path": "commands/example.md", "digest": "sha256:67239602301ee5cf1247f5b1133e61af5f5802aa21e136c0a46e8c39a089e535"},
+      "hook:hooks/hooks.json:session_start:0:0": {"path": "hooks/hooks.json", "digest": "sha256:5d731ea6c56b5b4d806b3570296d18da308b6acd719acebc43fc11eba3a95aed"},
+      "hook:hooks/hooks.json:session_start:0:1": {"path": "hooks/hooks.json", "digest": "sha256:3ff6ae2883b08913af2c5fafbba3faebc1c39f672a2d8cf01df590c272ba2b25"},
+      "mcp:one": {"path": ".mcp.json", "digest": "sha256:76d445b065c6f952ee3bf973e12a4c8444990b3bf3eaa07b7709fb315ed62aa5"},
+      "mcp:two": {"path": ".mcp.json", "digest": "sha256:30c91cfd84f3855f3239ca5849a3145312ca584d22775d43b8dadb1347d6b7bc"}
+    },
+    "sources": {
+      "hook:commands/example.md:stop:0:0": "command"
     }
   }
 }
@@ -1309,16 +1350,23 @@ paths from the base. The Rust integration tests and the
   "name": "edit quoted frontmatter hook value",
   "base": "quote a frontmatter hook key",
   "entries": [
-    {"path": "commands/example.md", "kind": "f", "text": "---\n\"hooks\": second\n---\nbody"}
+    {"path": "commands/example.md", "kind": "f", "text": "---\n\"hooks\": {Stop: [{hooks: [{command: second}]}]}\n---\nbody"}
   ],
   "expected": {
-    "shared": ["commands/example.md", "src/helpers.py"],
-    "code": "sha256:47426278c5efe123c5d25898cdc32634cc3617cfb99ca07106faeb95337f8b14",
+    "shared": [
+      "commands/example.md",
+      "src/helpers.py"
+    ],
+    "code": "sha256:dfddbd5a37500fc5fdaddb26b3c0c07e2e2bcddf916e984a9f26d702077059a9",
     "parts": {
-      "hook:hooks/hooks.json:session_start:0:0": {"path": "hooks/hooks.json", "digest": "sha256:aafc9fdb9ec3a6e59a25b1c7ae220ff9fb3c47544869b0ec601e97d5cdc7da3d"},
-      "hook:hooks/hooks.json:session_start:0:1": {"path": "hooks/hooks.json", "digest": "sha256:ffef28ca99ac8f1934ea9762f7c07c2ca72c4562fb7434296e09ca1778824b40"},
-      "mcp:one": {"path": ".mcp.json", "digest": "sha256:b8529f8b21cf0da0b366daaf79ec84c5ea03bc76bbb7f027853942df0b2a4b12"},
-      "mcp:two": {"path": ".mcp.json", "digest": "sha256:eb6d9f86ed97988f7ff2db79c901108aba1bf031647b961d460198843ca6a253"}
+      "hook:commands/example.md:stop:0:0": {"path": "commands/example.md", "digest": "sha256:1a84c50f657d84c4da35b907d0adabead89dde2ffca5c559cd77e2bd679782ce"},
+      "hook:hooks/hooks.json:session_start:0:0": {"path": "hooks/hooks.json", "digest": "sha256:76a481666bfff0c9f9218efcd38b2d363d17388a92b4b42f2afcc2eb47642e5a"},
+      "hook:hooks/hooks.json:session_start:0:1": {"path": "hooks/hooks.json", "digest": "sha256:5603942607a78cbcabb32e1bd253acd955861be8377e941eac9a949ecf9d2086"},
+      "mcp:one": {"path": ".mcp.json", "digest": "sha256:20f4f4fe2d61b7c80442e0f3dc29f2741be4c62bc18920b54485b07945eebfef"},
+      "mcp:two": {"path": ".mcp.json", "digest": "sha256:d328f9692fa7d3366c824bfb84b95d74310bc9e70abebf531caf74abecae70b0"}
+    },
+    "sources": {
+      "hook:commands/example.md:stop:0:0": "command"
     }
   }
 }
@@ -1707,16 +1755,7 @@ paths from the base. The Rust integration tests and the
   "entries": [
     {"path": "commands/example.md", "kind": "f", "text": "---\fhooks: {}\f---\fbody"}
   ],
-  "expected": {
-    "shared": ["commands/example.md", "src/helpers.py"],
-    "code": "sha256:e7e6b75b3fadaa664f2fd7040cd97ebb6f992f817a5a16895202de632a6c76da",
-    "parts": {
-      "hook:hooks/hooks.json:session_start:0:0": {"path": "hooks/hooks.json", "digest": "sha256:628184905cdceaad1513e7edc3412864d4bc8c4a728fc83bce6ac7c36cc69999"},
-      "hook:hooks/hooks.json:session_start:0:1": {"path": "hooks/hooks.json", "digest": "sha256:8400c5a6c618ca02a6208ff0080a22803ac5ad52caac1a438dbcbf67526cd996"},
-      "mcp:one": {"path": ".mcp.json", "digest": "sha256:ca4567d578637ea4c3812d03fd5642539fe8fb3f852f7bcbdaf858cce4f804f8"},
-      "mcp:two": {"path": ".mcp.json", "digest": "sha256:09e1382151761d501f9e71221acb25a00016e5883c1a152510dde4b2a0650076"}
-    }
-  }
+  "expect_error": "ambiguous line break in frontmatter"
 }
 ```
 
@@ -1727,18 +1766,9 @@ paths from the base. The Rust integration tests and the
   "name": "next line frontmatter",
   "base": "base",
   "entries": [
-    {"path": "commands/example.md", "kind": "f", "text": "---hooks: {}---body"}
+    {"path": "commands/example.md", "kind": "f", "text": "---\u0085hooks: {}\u0085---\u0085body"}
   ],
-  "expected": {
-    "shared": ["commands/example.md", "src/helpers.py"],
-    "code": "sha256:389782dee9f12664f02986051711a94650e791a21533dcfb9e64ea6535e7830f",
-    "parts": {
-      "hook:hooks/hooks.json:session_start:0:0": {"path": "hooks/hooks.json", "digest": "sha256:6647eb4647a0187ef5c1e82a772d4a20ad15ce457e290d2bcb086beab03b6fbd"},
-      "hook:hooks/hooks.json:session_start:0:1": {"path": "hooks/hooks.json", "digest": "sha256:c90b112de1c5201d019f3e5ceb470c3499c99f4616444c98ccd09e3e9423ed59"},
-      "mcp:one": {"path": ".mcp.json", "digest": "sha256:285a4c0701f69b111015e97da132c8cd213feceb5cde88c3dcb332d7da9b6d4a"},
-      "mcp:two": {"path": ".mcp.json", "digest": "sha256:5f8b427199d5f671d1f5b331632a87bba64a74d3c9dffea26ee3f023b7d52d71"}
-    }
-  }
+  "expect_error": "ambiguous line break in frontmatter"
 }
 ```
 
@@ -1749,18 +1779,9 @@ paths from the base. The Rust integration tests and the
   "name": "line separator frontmatter",
   "base": "base",
   "entries": [
-    {"path": "commands/example.md", "kind": "f", "text": "--- hooks: {} --- body"}
+    {"path": "commands/example.md", "kind": "f", "text": "---\u2028hooks: {}\u2028---\u2028body"}
   ],
-  "expected": {
-    "shared": ["commands/example.md", "src/helpers.py"],
-    "code": "sha256:95186ba1842f88c9102ede6edd1f4d83fac6c7687cacb4b5de86f8d9bab34a3b",
-    "parts": {
-      "hook:hooks/hooks.json:session_start:0:0": {"path": "hooks/hooks.json", "digest": "sha256:eacdacd8a929306160e2930e52b6f0bb5946eca07f51e09f8be16fe1fdf8f7db"},
-      "hook:hooks/hooks.json:session_start:0:1": {"path": "hooks/hooks.json", "digest": "sha256:796bef8a8583f511b159c10833e68b0199d0f6084e59fb1fb7fa9fa77f12b804"},
-      "mcp:one": {"path": ".mcp.json", "digest": "sha256:742a23ce7c8e6d03014db35053f4903d15d667a1bf0f2dcec536ec5f16a8b25e"},
-      "mcp:two": {"path": ".mcp.json", "digest": "sha256:a8ca656eb08da8b1034ef942a1f59a1d33ef5f5a028604dc77503488de192d9e"}
-    }
-  }
+  "expect_error": "ambiguous line break in frontmatter"
 }
 ```
 
@@ -1771,18 +1792,9 @@ paths from the base. The Rust integration tests and the
   "name": "paragraph separator frontmatter",
   "base": "base",
   "entries": [
-    {"path": "commands/example.md", "kind": "f", "text": "--- hooks: {} --- body"}
+    {"path": "commands/example.md", "kind": "f", "text": "---\u2029hooks: {}\u2029---\u2029body"}
   ],
-  "expected": {
-    "shared": ["commands/example.md", "src/helpers.py"],
-    "code": "sha256:7ab0f1e9310744f043c898f96582515f9adc7ae1973fb02ef0d428ee75e65243",
-    "parts": {
-      "hook:hooks/hooks.json:session_start:0:0": {"path": "hooks/hooks.json", "digest": "sha256:67af51c661001fa5d606e719bd89d509acd972060294554779f4eb963f6f55c8"},
-      "hook:hooks/hooks.json:session_start:0:1": {"path": "hooks/hooks.json", "digest": "sha256:bc9c7a8dc7c24254fd384451851bdafd0b183137e20ab76dd3c6acc155d96638"},
-      "mcp:one": {"path": ".mcp.json", "digest": "sha256:09daa19f7f48674605b7bcf67128aeec0c65293d598fdd0e85e1f75d20edab72"},
-      "mcp:two": {"path": ".mcp.json", "digest": "sha256:b5c06713b4aeb0fa3ec12eb9f7c81609759bf254b34d44708eed3cfcd7c116cf"}
-    }
-  }
+  "expect_error": "ambiguous line break in frontmatter"
 }
 ```
 
@@ -1793,16 +1805,19 @@ paths from the base. The Rust integration tests and the
   "name": "frontmatter without a closing delimiter",
   "base": "base",
   "entries": [
-    {"path": "commands/example.md", "kind": "f", "text": "---\nhooks: {}\nbody"}
+    {"path": "commands/example.md", "kind": "f", "text": "---\nhooks: {}\n# no closing delimiter\n"}
   ],
   "expected": {
-    "shared": ["commands/example.md", "src/helpers.py"],
-    "code": "sha256:746c15158fb76e101d80be843a2a50792d687cf8346b553dbe9ded87630f49ba",
+    "shared": [
+      "commands/example.md",
+      "src/helpers.py"
+    ],
+    "code": "sha256:b83d4c9a3e6062bafa15807a2694a2f81f70443177cc3a40c1b562dcaac81456",
     "parts": {
-      "hook:hooks/hooks.json:session_start:0:0": {"path": "hooks/hooks.json", "digest": "sha256:f99ab11ad23a502a6b5cd37ffb5b2a66fd2c4ca074670a809eed3b7c7150e7c5"},
-      "hook:hooks/hooks.json:session_start:0:1": {"path": "hooks/hooks.json", "digest": "sha256:f2f5c79f1038d3f40877f9a2beb6d4aa737fbc348f2bd2d322e152aa3a59a63c"},
-      "mcp:one": {"path": ".mcp.json", "digest": "sha256:f5f119997bc9dabab55657f91379135a239e6658c703502057409204ca1df5b3"},
-      "mcp:two": {"path": ".mcp.json", "digest": "sha256:ca522232aa81b54ce042ae0669b34b7c9a45885b3578f676a75ad75d3438f31a"}
+      "hook:hooks/hooks.json:session_start:0:0": {"path": "hooks/hooks.json", "digest": "sha256:4f465f5d9ee31559fbe77b03a0b911897a33f0b1498837698f064606fa59c2d6"},
+      "hook:hooks/hooks.json:session_start:0:1": {"path": "hooks/hooks.json", "digest": "sha256:9c6dc659b5405f832bb57561472dc98b406c19bbad7cb13443146a732b6c4313"},
+      "mcp:one": {"path": ".mcp.json", "digest": "sha256:986252ce48cf603480782283cc11634415c078d19284222d1df9e755484248a2"},
+      "mcp:two": {"path": ".mcp.json", "digest": "sha256:f8835e96dcd44b5073498271c9b5c36a9d7efc825cb9fefb5ccd51c90ae9b652"}
     }
   }
 }
@@ -1839,16 +1854,7 @@ paths from the base. The Rust integration tests and the
   "entries": [
     {"path": "skills/a/SKILL.md", "kind": "f", "text": "---\ufeff\nhooks: x\n---\nbody"}
   ],
-  "expected": {
-    "shared": ["skills/a/SKILL.md", "src/helpers.py"],
-    "code": "sha256:58ee30867f18dad12120e7e49060cd65b1d245adcbbc36f79a0fb8bac3b2d725",
-    "parts": {
-      "hook:hooks/hooks.json:session_start:0:0": {"path": "hooks/hooks.json", "digest": "sha256:3f84fceb22883e8bad0b127714f1c9b9ecccf453a993be1bbc03a523ed2bd62d"},
-      "hook:hooks/hooks.json:session_start:0:1": {"path": "hooks/hooks.json", "digest": "sha256:863d4b47a8de2682341d0ca645be99444904eed195ddc9061bf63cde16d4761e"},
-      "mcp:one": {"path": ".mcp.json", "digest": "sha256:ea92175e2ad16af3fe9049aff6e73bde2aa00bfd7ff5c20f5dd0ee3130ce4681"},
-      "mcp:two": {"path": ".mcp.json", "digest": "sha256:258ef9888dfde65d989560cb27ce29d16e764839c48994fce6fedc43b2ca41a7"}
-    }
-  }
+  "expect_error": "hooks must be a JSON object"
 }
 ```
 
@@ -1861,16 +1867,7 @@ paths from the base. The Rust integration tests and the
   "entries": [
     {"path": "skills/a/SKILL.md", "kind": "f", "text": "---yaml\nhooks: x\n---\nbody"}
   ],
-  "expected": {
-    "shared": ["skills/a/SKILL.md", "src/helpers.py"],
-    "code": "sha256:58ee30867f18dad12120e7e49060cd65b1d245adcbbc36f79a0fb8bac3b2d725",
-    "parts": {
-      "hook:hooks/hooks.json:session_start:0:0": {"path": "hooks/hooks.json", "digest": "sha256:3f84fceb22883e8bad0b127714f1c9b9ecccf453a993be1bbc03a523ed2bd62d"},
-      "hook:hooks/hooks.json:session_start:0:1": {"path": "hooks/hooks.json", "digest": "sha256:863d4b47a8de2682341d0ca645be99444904eed195ddc9061bf63cde16d4761e"},
-      "mcp:one": {"path": ".mcp.json", "digest": "sha256:ea92175e2ad16af3fe9049aff6e73bde2aa00bfd7ff5c20f5dd0ee3130ce4681"},
-      "mcp:two": {"path": ".mcp.json", "digest": "sha256:258ef9888dfde65d989560cb27ce29d16e764839c48994fce6fedc43b2ca41a7"}
-    }
-  }
+  "expect_error": "hooks must be a JSON object"
 }
 ```
 
@@ -1883,16 +1880,7 @@ paths from the base. The Rust integration tests and the
   "entries": [
     {"path": "skills/a/SKILL.md", "kind": "f", "text": "--- yaml\nhooks: x\n---\nbody"}
   ],
-  "expected": {
-    "shared": ["skills/a/SKILL.md", "src/helpers.py"],
-    "code": "sha256:58ee30867f18dad12120e7e49060cd65b1d245adcbbc36f79a0fb8bac3b2d725",
-    "parts": {
-      "hook:hooks/hooks.json:session_start:0:0": {"path": "hooks/hooks.json", "digest": "sha256:3f84fceb22883e8bad0b127714f1c9b9ecccf453a993be1bbc03a523ed2bd62d"},
-      "hook:hooks/hooks.json:session_start:0:1": {"path": "hooks/hooks.json", "digest": "sha256:863d4b47a8de2682341d0ca645be99444904eed195ddc9061bf63cde16d4761e"},
-      "mcp:one": {"path": ".mcp.json", "digest": "sha256:ea92175e2ad16af3fe9049aff6e73bde2aa00bfd7ff5c20f5dd0ee3130ce4681"},
-      "mcp:two": {"path": ".mcp.json", "digest": "sha256:258ef9888dfde65d989560cb27ce29d16e764839c48994fce6fedc43b2ca41a7"}
-    }
-  }
+  "expect_error": "hooks must be a JSON object"
 }
 ```
 
@@ -1905,16 +1893,7 @@ paths from the base. The Rust integration tests and the
   "entries": [
     {"path": "skills/a/SKILL.md", "kind": "f", "text": "----\nhooks: x\n---\nbody"}
   ],
-  "expected": {
-    "shared": ["skills/a/SKILL.md", "src/helpers.py"],
-    "code": "sha256:58ee30867f18dad12120e7e49060cd65b1d245adcbbc36f79a0fb8bac3b2d725",
-    "parts": {
-      "hook:hooks/hooks.json:session_start:0:0": {"path": "hooks/hooks.json", "digest": "sha256:3f84fceb22883e8bad0b127714f1c9b9ecccf453a993be1bbc03a523ed2bd62d"},
-      "hook:hooks/hooks.json:session_start:0:1": {"path": "hooks/hooks.json", "digest": "sha256:863d4b47a8de2682341d0ca645be99444904eed195ddc9061bf63cde16d4761e"},
-      "mcp:one": {"path": ".mcp.json", "digest": "sha256:ea92175e2ad16af3fe9049aff6e73bde2aa00bfd7ff5c20f5dd0ee3130ce4681"},
-      "mcp:two": {"path": ".mcp.json", "digest": "sha256:258ef9888dfde65d989560cb27ce29d16e764839c48994fce6fedc43b2ca41a7"}
-    }
-  }
+  "expect_error": "hooks must be a JSON object"
 }
 ```
 
@@ -2182,5 +2161,458 @@ paths from the base. The Rust integration tests and the
     {"path":".claude-plugin/plugin.json","kind":"f","text":"{\"hooks\":{\"modules\":[\"a.js\"]}}"}
   ],
   "expect_error": "modules in an inline hooks object are not supported; list them in hooks/hooks.json"
+}
+```
+
+### Skill frontmatter hook in block YAML
+
+```executable-parts-vector
+{
+  "name": "Skill frontmatter hook in block YAML",
+  "entries": [
+    {"path": "skills/check/SKILL.md", "kind": "f", "text": "---\ndescription: sample\nhooks:\n  PreToolUse:\n    - matcher: all\n      hooks:\n        - command: check\n          type: command\n---\nbody\n"}
+  ],
+  "expected": {
+    "shared": [
+      "skills/check/SKILL.md"
+    ],
+    "code": "sha256:53e437fb0e5b8d448df53b69a8db6f8b936c085f5193cfc51d0344ee262d853d",
+    "parts": {
+      "hook:skills/check/SKILL.md:pre_tool_use:0:0": {"path": "skills/check/SKILL.md", "digest": "sha256:3b892fea69c8d0e29e9dfd8eaaa5dca10a5fcd93b94f338c9b50861ff05ea72a"}
+    },
+    "sources": {
+      "hook:skills/check/SKILL.md:pre_tool_use:0:0": "skill"
+    }
+  }
+}
+```
+
+### Edit a skill frontmatter hook
+
+```executable-parts-vector
+{
+  "name": "Edit a skill frontmatter hook",
+  "base": "Skill frontmatter hook in block YAML",
+  "entries": [
+    {"path": "skills/check/SKILL.md", "kind": "f", "text": "---\ndescription: sample\nhooks:\n  PreToolUse:\n    - matcher: all\n      hooks:\n        - command: changed\n          type: command\n---\nbody\n"}
+  ],
+  "expected": {
+    "shared": [
+      "skills/check/SKILL.md"
+    ],
+    "code": "sha256:f88ef3f79f6da5a23754b25f250ec5e9eb6f9c52b33dd79e19f30fceff5df545",
+    "parts": {
+      "hook:skills/check/SKILL.md:pre_tool_use:0:0": {"path": "skills/check/SKILL.md", "digest": "sha256:628d58be24d5002355ebcd56224fc2eadd1deed7aa3d9f893d517191b723911c"}
+    },
+    "sources": {
+      "hook:skills/check/SKILL.md:pre_tool_use:0:0": "skill"
+    }
+  }
+}
+```
+
+### Edit only the Markdown body
+
+```executable-parts-vector
+{
+  "name": "Edit only the Markdown body",
+  "base": "Skill frontmatter hook in block YAML",
+  "entries": [
+    {"path": "skills/check/SKILL.md", "kind": "f", "text": "---\ndescription: sample\nhooks:\n  PreToolUse:\n    - matcher: all\n      hooks:\n        - command: check\n          type: command\n---\nnew body\n"}
+  ],
+  "expected": {
+    "shared": [
+      "skills/check/SKILL.md"
+    ],
+    "code": "sha256:53e437fb0e5b8d448df53b69a8db6f8b936c085f5193cfc51d0344ee262d853d",
+    "parts": {
+      "hook:skills/check/SKILL.md:pre_tool_use:0:0": {"path": "skills/check/SKILL.md", "digest": "sha256:3b892fea69c8d0e29e9dfd8eaaa5dca10a5fcd93b94f338c9b50861ff05ea72a"}
+    },
+    "sources": {
+      "hook:skills/check/SKILL.md:pre_tool_use:0:0": "skill"
+    }
+  }
+}
+```
+
+### Hook key spelled with another case in flow YAML
+
+```executable-parts-vector
+{
+  "name": "Hook key spelled with another case in flow YAML",
+  "entries": [
+    {"path": "skills/check/SKILL.md", "kind": "f", "text": "---\nHooks: {PreToolUse: [{matcher: all, hooks: [{command: check, type: command}]}]}\n---\nbody\n"}
+  ],
+  "expected": {
+    "shared": [
+      "skills/check/SKILL.md"
+    ],
+    "code": "sha256:9910a1a96e8dcb2ba9ef8cff7d2691e43dada61fad6f0b9521162f476496d8da",
+    "parts": {
+      "hook:skills/check/SKILL.md:pre_tool_use:0:0": {"path": "skills/check/SKILL.md", "digest": "sha256:d1b9cc4b3856a95a7882570f7c8d7a872282dd0dd6026485c82244468f274172"}
+    },
+    "sources": {
+      "hook:skills/check/SKILL.md:pre_tool_use:0:0": "skill"
+    }
+  }
+}
+```
+
+### Indented quoted hook in BOM and CRLF frontmatter
+
+```executable-parts-vector
+{
+  "name": "Indented quoted hook in BOM and CRLF frontmatter",
+  "entries": [
+    {"path": "skills/check/SKILL.md", "kind": "f", "text": "\ufeff---\r\n  description: sample\r\n  \"hooks\":\r\n    PreToolUse:\r\n      - matcher: all\r\n        hooks:\r\n          - command: check\r\n            type: command\r\n---\r\nbody\r\n"}
+  ],
+  "expected": {
+    "shared": [
+      "skills/check/SKILL.md"
+    ],
+    "code": "sha256:15e9d1618f7962dd1ad56a3ccfdd27061ba90354c9f74578a9b0037c56817d24",
+    "parts": {
+      "hook:skills/check/SKILL.md:pre_tool_use:0:0": {"path": "skills/check/SKILL.md", "digest": "sha256:bb824c6973583b33591840cbf74971449157bbfcbe60a1ee7cf32953cb637cf6"}
+    },
+    "sources": {
+      "hook:skills/check/SKILL.md:pre_tool_use:0:0": "skill"
+    }
+  }
+}
+```
+
+### Command frontmatter hook
+
+```executable-parts-vector
+{
+  "name": "Command frontmatter hook",
+  "entries": [
+    {"path": "Commands/check.md", "kind": "f", "text": "---\nHooks: {PreToolUse: [{matcher: all, hooks: [{command: check, type: command}]}]}\n---\nbody\n"}
+  ],
+  "expected": {
+    "shared": [
+      "Commands/check.md"
+    ],
+    "code": "sha256:9f1a64235f778a4363b2761c63ad8ccc0ff4ded533d6d358b9085791011fcb96",
+    "parts": {
+      "hook:Commands/check.md:pre_tool_use:0:0": {"path": "Commands/check.md", "digest": "sha256:b979c13b55886377fcaa9afa024fa28aba97977ecc012ec0b7fe03f713c939e0"}
+    },
+    "sources": {
+      "hook:Commands/check.md:pre_tool_use:0:0": "command"
+    }
+  }
+}
+```
+
+### Agent frontmatter hook
+
+```executable-parts-vector
+{
+  "name": "Agent frontmatter hook",
+  "base": "Command frontmatter hook",
+  "entries": [
+    {"path": "Agents/check.md", "kind": "f", "text": "---\nHooks: {PreToolUse: [{matcher: all, hooks: [{command: check, type: command}]}]}\n---\nbody\n"}
+  ],
+  "expected": {
+    "shared": [
+      "Agents/check.md",
+      "Commands/check.md"
+    ],
+    "code": "sha256:0a11ebb51a23189b44cd02cd7ee39629c872473ae68bda2927062185a6b7d206",
+    "parts": {
+      "hook:Commands/check.md:pre_tool_use:0:0": {"path": "Commands/check.md", "digest": "sha256:b4dda4d8b061a9046d3a61ce0f55f722fe43f5a74e201a1a8cabaf8a596058d7"},
+      "hook:Agents/check.md:pre_tool_use:0:0": {"path": "Agents/check.md", "digest": "sha256:04f6f19b98d0f75fdd3dadb34e4f299e29e03a58c79dbbe965791c0b57a63ae5"}
+    },
+    "sources": {
+      "hook:Commands/check.md:pre_tool_use:0:0": "command",
+      "hook:Agents/check.md:pre_tool_use:0:0": "agent"
+    }
+  }
+}
+```
+
+### Frontmatter mentions hooks in description only
+
+```executable-parts-vector
+{
+  "name": "Frontmatter mentions hooks in description only",
+  "entries": [
+    {"path": "skills/check/SKILL.md", "kind": "f", "text": "---\ndescription: uses hooks\n---\nbody\n"}
+  ],
+  "expected": {
+    "shared": [
+      "skills/check/SKILL.md"
+    ],
+    "code": "sha256:e7553fdda3ab1597a8ccfde7336884a1a44dc5f7b3ef5817e0b7ed0b848c214c",
+    "parts": {}
+  }
+}
+```
+
+### Nested metadata hooks
+
+```executable-parts-vector
+{
+  "name": "Nested metadata hooks",
+  "entries": [
+    {"path": "skills/check/SKILL.md", "kind": "f", "text": "---\nmetadata:\n  hooks: {Stop: [{hooks: [{command: check}]}]}\n---\nbody\n"}
+  ],
+  "expected": {
+    "shared": [
+      "skills/check/SKILL.md"
+    ],
+    "code": "sha256:0536bf1883d7e332692c76fca8ab7df0e02f3767aba99e1391e8ac835ec51332",
+    "parts": {}
+  }
+}
+```
+
+### Malformed YAML without a hook trigger
+
+```executable-parts-vector
+{
+  "name": "Malformed YAML without a hook trigger",
+  "entries": [
+    {"path": "skills/check/SKILL.md", "kind": "f", "text": "---\ndescription: [\n---\nbody\n"}
+  ],
+  "expected": {
+    "shared": [],
+    "code": "sha256:b18aef64fec6afd4ae19e37665b12d36f66169d813701e03bc3712cf1a4c3964",
+    "parts": {}
+  }
+}
+```
+
+### Duplicate key inside frontmatter
+
+```executable-parts-vector
+{
+  "name": "Duplicate key inside frontmatter",
+  "entries": [
+    {"path": "skills/check/SKILL.md", "kind": "f", "text": "---\nhooks: {}\nmetadata: {flag: first, flag: second}\n---\nbody\n"}
+  ],
+  "expect_error": "duplicate YAML key"
+}
+```
+
+### Anchor and alias inside frontmatter
+
+```executable-parts-vector
+{
+  "name": "Anchor and alias inside frontmatter",
+  "entries": [
+    {"path": "skills/check/SKILL.md", "kind": "f", "text": "---\nmetadata: &settings {ok: true}\nhooks: *settings\n---\nbody\n"}
+  ],
+  "expect_error": "YAML anchors"
+}
+```
+
+### Tagged frontmatter
+
+```executable-parts-vector
+{
+  "name": "Tagged frontmatter",
+  "entries": [
+    {"path": "skills/check/SKILL.md", "kind": "f", "text": "---\nhooks: !!map {}\n---\nbody\n"}
+  ],
+  "expect_error": "YAML tags"
+}
+```
+
+### Merge key inside frontmatter
+
+```executable-parts-vector
+{
+  "name": "Merge key inside frontmatter",
+  "entries": [
+    {"path": "skills/check/SKILL.md", "kind": "f", "text": "---\nhooks: {}\nmetadata: {\"<<\": {ok: true}}\n---\nbody\n"}
+  ],
+  "expect_error": "YAML merge keys"
+}
+```
+
+### Float inside a frontmatter hook
+
+```executable-parts-vector
+{
+  "name": "Float inside a frontmatter hook",
+  "entries": [
+    {"path": "skills/check/SKILL.md", "kind": "f", "text": "---\nhooks: {Stop: [{hooks: [{timeout: 1e2}]}]}\n---\nbody\n"}
+  ],
+  "expect_error": "floats are not supported under hooks"
+}
+```
+
+### Second YAML document after an end marker
+
+```executable-parts-vector
+{
+  "name": "Second YAML document after an end marker",
+  "entries": [
+    {"path": "skills/check/SKILL.md", "kind": "f", "text": "---\nhooks: {}\n...\ndescription: second\n---\nbody\n"}
+  ],
+  "expect_error": "document"
+}
+```
+
+### Invalid frontmatter YAML mentioning hooks
+
+```executable-parts-vector
+{
+  "name": "Invalid frontmatter YAML mentioning hooks",
+  "entries": [
+    {"path": "skills/check/SKILL.md", "kind": "f", "text": "---\ndescription: hooks\nsequence: [\n---\nbody\n"}
+  ],
+  "expect_error": "invalid frontmatter YAML"
+}
+```
+
+### Vertical tab inside frontmatter
+
+```executable-parts-vector
+{
+  "name": "Vertical tab inside frontmatter",
+  "entries": [
+    {"path": "skills/check/SKILL.md", "kind": "f", "text": "---\nhooks: {}\u000bdescription: demo\n---\nbody\n"}
+  ],
+  "expect_error": "ambiguous line break in frontmatter"
+}
+```
+
+### Attached text closes the frontmatter block
+
+```executable-parts-vector
+{
+  "name": "Attached text closes the frontmatter block",
+  "entries": [
+    {"path": "skills/check/SKILL.md", "kind": "f", "text": "---\nHooks: {PreToolUse: [{matcher: all, hooks: [{command: check, type: command}]}]}\n---x\nhooks: [\n"}
+  ],
+  "expected": {
+    "shared": [
+      "skills/check/SKILL.md"
+    ],
+    "code": "sha256:9910a1a96e8dcb2ba9ef8cff7d2691e43dada61fad6f0b9521162f476496d8da",
+    "parts": {
+      "hook:skills/check/SKILL.md:pre_tool_use:0:0": {"path": "skills/check/SKILL.md", "digest": "sha256:d1b9cc4b3856a95a7882570f7c8d7a872282dd0dd6026485c82244468f274172"}
+    },
+    "sources": {
+      "hook:skills/check/SKILL.md:pre_tool_use:0:0": "skill"
+    }
+  }
+}
+```
+
+### Four dashes closes the frontmatter block
+
+```executable-parts-vector
+{
+  "name": "Four dashes closes the frontmatter block",
+  "entries": [
+    {"path": "skills/check/SKILL.md", "kind": "f", "text": "---\nHooks: {PreToolUse: [{matcher: all, hooks: [{command: check, type: command}]}]}\n----\nhooks: [\n"}
+  ],
+  "expected": {
+    "shared": [
+      "skills/check/SKILL.md"
+    ],
+    "code": "sha256:9910a1a96e8dcb2ba9ef8cff7d2691e43dada61fad6f0b9521162f476496d8da",
+    "parts": {
+      "hook:skills/check/SKILL.md:pre_tool_use:0:0": {"path": "skills/check/SKILL.md", "digest": "sha256:d1b9cc4b3856a95a7882570f7c8d7a872282dd0dd6026485c82244468f274172"}
+    },
+    "sources": {
+      "hook:skills/check/SKILL.md:pre_tool_use:0:0": "skill"
+    }
+  }
+}
+```
+
+### Indented dashes closes the frontmatter block
+
+```executable-parts-vector
+{
+  "name": "Indented dashes closes the frontmatter block",
+  "entries": [
+    {"path": "skills/check/SKILL.md", "kind": "f", "text": "---\nHooks: {PreToolUse: [{matcher: all, hooks: [{command: check, type: command}]}]}\n  ---\nhooks: [\n"}
+  ],
+  "expected": {
+    "shared": [
+      "skills/check/SKILL.md"
+    ],
+    "code": "sha256:9910a1a96e8dcb2ba9ef8cff7d2691e43dada61fad6f0b9521162f476496d8da",
+    "parts": {
+      "hook:skills/check/SKILL.md:pre_tool_use:0:0": {"path": "skills/check/SKILL.md", "digest": "sha256:d1b9cc4b3856a95a7882570f7c8d7a872282dd0dd6026485c82244468f274172"}
+    },
+    "sources": {
+      "hook:skills/check/SKILL.md:pre_tool_use:0:0": "skill"
+    }
+  }
+}
+```
+
+### Trailing space closes the frontmatter block
+
+```executable-parts-vector
+{
+  "name": "Trailing space closes the frontmatter block",
+  "entries": [
+    {"path": "skills/check/SKILL.md", "kind": "f", "text": "---\nHooks: {PreToolUse: [{matcher: all, hooks: [{command: check, type: command}]}]}\n--- \nhooks: [\n"}
+  ],
+  "expected": {
+    "shared": [
+      "skills/check/SKILL.md"
+    ],
+    "code": "sha256:9910a1a96e8dcb2ba9ef8cff7d2691e43dada61fad6f0b9521162f476496d8da",
+    "parts": {
+      "hook:skills/check/SKILL.md:pre_tool_use:0:0": {"path": "skills/check/SKILL.md", "digest": "sha256:d1b9cc4b3856a95a7882570f7c8d7a872282dd0dd6026485c82244468f274172"}
+    },
+    "sources": {
+      "hook:skills/check/SKILL.md:pre_tool_use:0:0": "skill"
+    }
+  }
+}
+```
+
+### YAML end marker does not close the Markdown block
+
+```executable-parts-vector
+{
+  "name": "YAML end marker does not close the Markdown block",
+  "entries": [
+    {"path": "skills/check/SKILL.md", "kind": "f", "text": "---\nhooks: {}\n...\n# remains part of the shared bytes\n---\nbody\n"}
+  ],
+  "expected": {
+    "shared": [
+      "skills/check/SKILL.md"
+    ],
+    "code": "sha256:e42c6112384dc0c0468bd69d8bd4940f1f01266b22b63e2d94f5b0349faaff12",
+    "parts": {}
+  }
+}
+```
+
+### Manifest inline command content with a hook
+
+```executable-parts-vector
+{
+  "name": "Manifest inline command content with a hook",
+  "entries": [
+    {"path": ".claude-plugin/plugin.json", "kind": "f", "text": "{\"commands\": {\"check\": {\"content\": \"---\\nHooks: {PreToolUse: [{matcher: all, hooks: [{command: check, type: command}]}]}\\n---\\nbody\\n\"}}}"}
+  ],
+  "expect_error": "hooks in inline command content are not supported"
+}
+```
+
+### Manifest inline command body that mentions hooks
+
+```executable-parts-vector
+{
+  "name": "Manifest inline command body that mentions hooks",
+  "entries": [
+    {"path": ".claude-plugin/plugin.json", "kind": "f", "text": "{\"commands\": {\"check\": {\"content\": \"---\\ndescription: check\\n---\\nbody mentions hooks\"}}}"}
+  ],
+  "expected": {
+    "shared": [],
+    "code": "sha256:b18aef64fec6afd4ae19e37665b12d36f66169d813701e03bc3712cf1a4c3964",
+    "parts": {}
+  }
 }
 ```
