@@ -532,7 +532,7 @@ pruned roots (relative to the home): Library,Documents,Downloads,Desktop,Movies,
 --- end of list ---
 ```
 
-Each one-line audit compares real-home agent config hashes and directory counts around the preceding command. The broader mtime scans also pick up writes from other live sessions and the OS. Every agent command uses the scratch HOME and runs without signing in.
+The recorded audits compared real-home agent config hashes and directory counts around the preceding command. The current harness uses the config hash comparison as its pass or fail result. Its informational mtime scan excludes live-session policy limits, history and in-use markers. Every agent command uses the scratch HOME and runs without signing in.
 
 ## Findings
 
