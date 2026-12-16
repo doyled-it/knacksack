@@ -62,8 +62,8 @@ A declared power is a statement from the publisher. `ks` shows it and records it
 
 The lock records an approval for each executable part the installation uses. An update asks again only for the parts it affects:
 
-- A change that touches only skills, text or the version asks nothing.
-- A change to one hook's definition, for example its command, asks again for that hook only.
+- A change to a skill's Markdown body asks nothing when the package hashes only its frontmatter. A version bump alone asks nothing when it changes no shared code.
+- A change to one loader hook's definition, such as its command in `hooks/hooks.json`, asks again for that hook only. A change inside hashed Markdown frontmatter also changes the shared code, so all executable parts in the package need a new approval.
 - A change to a script or any other file the package ships asks again for every executable part in the package, because any of them could run it. The prompt says "code shipped with this package changed".
 - A change to the powers a part declares asks again for that part, and the update preview says what the part now also does or no longer does.
 

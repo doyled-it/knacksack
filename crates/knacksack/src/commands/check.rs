@@ -131,7 +131,7 @@ fn check_lock(
             .help("run `ks lock` from this directory")
     })?;
     let current = Lock::parse(&current)?;
-    for line in diff::approvals(&before, &current, verbose, None) {
+    for line in diff::approvals(&before, &current, verbose, None, &[]) {
         findings.warning(Diagnostic::warning(crate::output::sanitize::text(&line)));
     }
     Ok(())

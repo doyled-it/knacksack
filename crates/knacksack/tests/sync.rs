@@ -2399,7 +2399,6 @@ fn update_highlights_a_dropped_powers_declaration_without_claiming_reduced_acces
         .stdout(contains("no longer writes").not());
 }
 
-#[cfg(unix)]
 const REVIEW_FIXTURES: &[(&str, &str, &str, &str)] = &[
     (
         ".lsp.json",
@@ -2439,9 +2438,18 @@ const REVIEW_FIXTURES: &[(&str, &str, &str, &str)] = &[
     ),
 ];
 
-#[cfg(unix)]
 fn review_fixture(root: &Path, fixtures: &[(&str, &str, &str, &str)]) {
+    #[cfg(unix)]
     scripted_agents(root);
+    #[cfg(windows)]
+    {
+        // A local binary answers the version probe without requiring an agent
+        // or a shell. Claude's verification reads the installed files.
+        fs::create_dir_all(root.join("bin")).unwrap();
+        let executable = root.join("bin/claude.exe");
+        fs::copy(env!("CARGO_BIN_EXE_ks"), &executable).unwrap();
+        knacksack::exec_support::wait_until_executable(&executable);
+    }
     let plugin = root.join("plugin");
     fs::create_dir_all(plugin.join("code")).unwrap();
     fs::write(plugin.join("code/mod.js"), "export {};").unwrap();
@@ -2457,7 +2465,6 @@ fn review_fixture(root: &Path, fixtures: &[(&str, &str, &str, &str)]) {
     .unwrap();
 }
 
-#[cfg(unix)]
 #[test]
 fn every_executable_kind_appears_in_one_review_and_in_json() {
     let dir = tempfile::tempdir().unwrap();
@@ -2510,7 +2517,6 @@ fn every_executable_kind_appears_in_one_review_and_in_json() {
     }
 }
 
-#[cfg(unix)]
 #[test]
 fn lsp_only_review_names_the_server() {
     let dir = tempfile::tempdir().unwrap();
@@ -2559,7 +2565,6 @@ fn codex_only_add_does_not_review_claude_parts() {
     assert!(!String::from_utf8_lossy(&output.stderr).contains("language server:"));
 }
 
-#[cfg(unix)]
 #[test]
 fn local_info_lists_ignored_hooks_and_single_agent_parts() {
     let dir = tempfile::tempdir().unwrap();
@@ -2583,7 +2588,6 @@ fn local_info_lists_ignored_hooks_and_single_agent_parts() {
     assert_eq!(parts[1]["agents"], serde_json::json!(["claude"]));
 }
 
-#[cfg(unix)]
 #[test]
 fn local_info_respects_targets_and_registry_short_names_keep_their_meaning() {
     let dir = tempfile::tempdir().unwrap();
@@ -2615,7 +2619,6 @@ fn local_info_respects_targets_and_registry_short_names_keep_their_meaning() {
     }
 }
 
-#[cfg(unix)]
 #[test]
 fn local_info_falls_back_to_lock_only_labels_when_the_tree_is_unavailable() {
     let dir = tempfile::tempdir().unwrap();
@@ -2642,7 +2645,6 @@ fn local_info_falls_back_to_lock_only_labels_when_the_tree_is_unavailable() {
     assert!(!output.contains(".lsp.json"), "{output}");
 }
 
-#[cfg(unix)]
 #[test]
 fn loose_frontmatter_hook_explains_it_cannot_be_skipped() {
     let dir = tempfile::tempdir().unwrap();
@@ -2790,6 +2792,23 @@ fn interactive_review_shows_monitor_module_and_setting_commands() {
 
 #[cfg(unix)]
 #[test]
+fn accepted_review_does_not_repeat_new_part_notes() {
+    let dir = tempfile::tempdir().unwrap();
+    review_fixture(dir.path(), &REVIEW_FIXTURES[..1]);
+    let result = review_prompt(dir.path(), "y");
+    let output = String::from_utf8_lossy(&result.stdout);
+    assert!(result.status.success(), "{output}");
+    assert_eq!(
+        output
+            .matches("language server: pyright-lsp (.lsp.json)")
+            .count(),
+        1,
+        "{output}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
 #[ignore = "proof transcript uses Python 3 and a pseudo terminal"]
 fn executable_part_prompt_transcript() {
     for (name, fixtures) in [
@@ -2830,7 +2849,6 @@ fn executable_part_prompt_transcript() {
     }
 }
 
-#[cfg(unix)]
 #[test]
 fn lock_listings_name_every_kind() {
     let dir = tempfile::tempdir().unwrap();
@@ -2840,6 +2858,25 @@ fn lock_listings_name_every_kind() {
         .args(["sync", "--agent", "claude", "--trust"])
         .assert()
         .success();
+    let lock =
+        knacksack::lock::Lock::parse(&fs::read_to_string(root.join("ks.lock")).unwrap()).unwrap();
+    let approvals: Vec<_> = lock.packages[0]
+        .approvals
+        .iter()
+        .map(|approval| (approval.kind.as_str(), approval.id.as_str()))
+        .collect();
+    assert_eq!(
+        approvals,
+        [
+            ("hook", "hooks/hooks.json:session_start:0:0"),
+            ("hook", "skills/fm-skill/SKILL.md:pre_tool_use:0:0"),
+            ("mcp", "example"),
+            ("lsp", "pyright-lsp"),
+            ("monitor", "proof-monitor"),
+            ("module", "code/mod.js"),
+            ("setting", "statusLine"),
+        ]
+    );
     for args in [["why", "demo"].as_slice(), &["list", "-v"]] {
         let result = command(root).args(args).assert().success();
         let output = String::from_utf8_lossy(&result.get_output().stdout);

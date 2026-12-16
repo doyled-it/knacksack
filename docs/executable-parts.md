@@ -191,6 +191,7 @@ noninteger numbers.
 ## Accepted gaps
 
 - Loader and link paths use NFC normalization and the store's Unicode simple case folding rule. Some filesystems equate characters that Unicode simple case folding leaves distinct.
+- The offline proof checks discovery and installation of skill frontmatter hooks. Running them in a Claude Code session requires a login and remains unverified by that proof.
 - Programs under `bin/` and scripts matching `workflows/*.js` can contribute shared code. They have no dedicated part IDs.
 - Shell lines in skill and command Markdown bodies and `allowed-tools` frontmatter remain under the agent's tool permissions. They have no dedicated part IDs.
 - The named-file rule matches literal path and base-name substrings. File names formed at run time by a glob or concatenation can fall outside that check.

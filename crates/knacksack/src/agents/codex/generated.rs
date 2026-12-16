@@ -11,7 +11,7 @@ use crate::{
     agents::{
         AdapterError, Agent, DesiredPackage,
         build::{self, BuildError, BuildSpec, FinishCtx, NoRewrite},
-        parts::{MANIFESTS, MCP_FILES, View},
+        parts::{DEFAULT_HOOKS, MANIFESTS, MCP_FILES, View},
     },
     checksum::{Checksum, Domain, checksum, entries_from_dir},
 };
@@ -69,6 +69,11 @@ fn finish(context: FinishCtx<'_>) -> Result<(), BuildError> {
         .find(|part| part.runs_on(Agent::Codex))
         .and_then(|part| part.id.split_once(':'))
         .map(|(path, _)| path);
+    if let Some(path) = view.loader_path(DEFAULT_HOOKS)?
+        && Some(path.as_str()) != hook_source
+    {
+        omit_hook_modules(&view, &path)?;
+    }
     if let Some(path) = hook_source {
         if super::has_multiple_hook_files(context.parts) {
             return Err(invalid("Codex skipped the whole plugin because it has hooks in multiple files. Move the hooks to one file and run ks lock.".into()));
@@ -83,6 +88,8 @@ fn finish(context: FinishCtx<'_>) -> Result<(), BuildError> {
             let bytes =
                 pretty(&json!({"hooks": events})).map_err(|error| invalid(error.to_string()))?;
             fs::write(dir.join(path), bytes).map_err(|error| invalid(error.to_string()))?;
+        } else if path != MANIFESTS[1] {
+            omit_hook_modules(&view, path)?;
         }
         if path != MANIFESTS[1] {
             manifest.insert("hooks".into(), json!(format!("./{path}")));
@@ -112,6 +119,19 @@ fn finish(context: FinishCtx<'_>) -> Result<(), BuildError> {
     }
     let bytes = pretty(&manifest).map_err(|error| invalid(error.to_string()))?;
     fs::write(&codex_path, bytes).map_err(|error| invalid(error.to_string()))
+}
+
+fn omit_hook_modules(view: &View<'_>, path: &str) -> Result<(), BuildError> {
+    // Codex rejects the whole hook loader if it sees the Claude-only modules key.
+    if let Some(mut loader) = view.read_json(path)?
+        && loader.shift_remove("modules").is_some()
+    {
+        loader.entry("hooks").or_insert_with(|| json!({}));
+        let path = view.root.join(path);
+        let bytes = build::json_bytes(&path, &loader)?;
+        fs::write(&path, bytes).map_err(|source| BuildError::Io { path, source })?;
+    }
+    Ok(())
 }
 
 fn pretty(value: &impl serde::Serialize) -> Result<Vec<u8>, serde_json::Error> {
@@ -188,6 +208,66 @@ fn rewrite_mcp(value: &mut Value) {
 mod tests {
     use super::*;
     use crate::agents::{PackageKind, parts};
+
+    #[test]
+    fn generated_hook_loaders_omit_claude_modules() {
+        for (path, referenced, has_hook) in [
+            ("hooks/hooks.json", false, true),
+            ("config/extra-hooks.json", true, true),
+            ("hooks/hooks.json", false, false),
+        ] {
+            let scratch = tempfile::tempdir().unwrap();
+            let tree = scratch.path().join("tree");
+            let loader_path = tree.join(path);
+            fs::create_dir_all(loader_path.parent().unwrap()).unwrap();
+            fs::create_dir_all(tree.join("code")).unwrap();
+            fs::write(tree.join("code/mod.js"), "export {};").unwrap();
+            let mut source = json!({"description": "proof", "modules": ["./code/mod.js"]});
+            let hooks = if has_hook {
+                json!({"Stop": [{"hooks": [{"type": "command", "command": "fixture"}]}]})
+            } else {
+                json!({})
+            };
+            if has_hook {
+                source["hooks"] = hooks.clone();
+            }
+            fs::write(&loader_path, pretty(&source).unwrap()).unwrap();
+            if referenced {
+                fs::create_dir(tree.join(".claude-plugin")).unwrap();
+                fs::write(
+                    tree.join(MANIFESTS[0]),
+                    pretty(&json!({"name": "demo", "hooks": path})).unwrap(),
+                )
+                .unwrap();
+            }
+            let package = DesiredPackage {
+                name: "demo".into(),
+                version: None,
+                source: crate::source::SourceId::path("tree").unwrap(),
+                checksum: directory_checksum(&tree).unwrap(),
+                parts: parts::parse(&tree).unwrap(),
+                tree,
+                without: vec![],
+                kind: PackageKind::Plugin,
+                approvals: vec![],
+            };
+            let dest = scratch.path().join("generated");
+            build(&package, &dest).unwrap();
+            let generated = View::new(&dest).read_json(path).unwrap().unwrap();
+            assert_eq!(
+                Value::Object(generated),
+                json!({"description": "proof", "hooks": hooks})
+            );
+            assert_eq!(
+                fs::read_to_string(&loader_path).unwrap(),
+                String::from_utf8(pretty(&source).unwrap()).unwrap()
+            );
+            assert_eq!(
+                parts::parse(&dest).unwrap().for_agent(Agent::Codex).count(),
+                usize::from(has_hook)
+            );
+        }
+    }
 
     #[test]
     fn a_frontmatter_hook_and_an_inline_lsp_do_not_block_codex_generation() {

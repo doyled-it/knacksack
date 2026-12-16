@@ -671,6 +671,7 @@ impl Engine<'_> {
                     &prospective,
                     request.verbose,
                     Some(&mut trees),
+                    &[],
                 ));
                 if report.diff.is_empty() {
                     report.diff.push("No package changes".into());
@@ -806,6 +807,11 @@ impl Engine<'_> {
                     &prospective,
                     request.verbose,
                     Some(&mut trees),
+                    if request.trust || request.dry_run {
+                        &[]
+                    } else {
+                        &report.needed
+                    },
                 ));
             }
             report.lock = prospective;

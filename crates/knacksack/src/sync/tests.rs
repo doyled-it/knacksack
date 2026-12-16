@@ -1231,7 +1231,8 @@ fn approval_prompt_for_a_hook_definition_edit_leaves_mcp_unchanged() {
             &previous,
             &Lock::new(vec![shared_edit.clone()]),
             false,
-            Some(&mut trees)
+            Some(&mut trees),
+            &[],
         ),
         [
             "demo's hook: session_start (hooks/hooks.json) (code shipped with this package changed since you approved 1.0.0)",

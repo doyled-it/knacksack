@@ -152,14 +152,17 @@ struct SkipScope {
 }
 
 impl Needed {
+    pub(super) fn matches_approval(&self, package: &str, approval: &Approval) -> bool {
+        self.package == package && self.approval == *approval
+    }
+
     pub(super) fn unreviewed_agent(&self, reviewed: &[Self]) -> Option<&'static str> {
         self.agents
             .iter()
             .copied()
             .find(|agent| {
                 !reviewed.iter().any(|part| {
-                    part.package == self.package
-                        && part.approval == self.approval
+                    part.matches_approval(&self.package, &self.approval)
                         && part.agents.contains(agent)
                 })
             })

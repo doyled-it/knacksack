@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use knacksack_index::powers::PowerTable;
 
-use super::trust::{ChangeReason, History};
+use super::trust::{ChangeReason, History, Needed};
 use crate::{
     agents::Agent,
     checksum::Checksum,
@@ -51,6 +51,7 @@ pub(crate) fn approvals(
     new: &Lock,
     verbose: bool,
     mut trees: Option<&mut Trees<'_>>,
+    reviewed: &[Needed],
 ) -> Vec<String> {
     let mut lines = Vec::new();
     // Parts that keep their approval are noise unless something else asks, or with `-v`.
@@ -100,7 +101,16 @@ pub(crate) fn approvals(
             };
             let review = history(previous, package, approval, trees);
             let state = match &review {
-                History::New => "is new".to_owned(),
+                History::New => {
+                    if !verbose
+                        && reviewed
+                            .iter()
+                            .any(|part| part.matches_approval(&package.name, approval))
+                    {
+                        continue;
+                    }
+                    "is new".to_owned()
+                }
                 History::Changed {
                     approved,
                     reason,
@@ -384,7 +394,13 @@ mod tests {
     fn approval_lines(old: &Lock, new: &Lock, verbose: bool) -> Vec<String> {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open(dir.path()).unwrap();
-        approvals(old, new, verbose, Some(&mut Trees::new(&store, &store)))
+        approvals(
+            old,
+            new,
+            verbose,
+            Some(&mut Trees::new(&store, &store)),
+            &[],
+        )
     }
 
     fn digest(text: &str) -> crate::checksum::Checksum {
@@ -549,7 +565,13 @@ mod tests {
         let old = locked("1.0.0", "fs.write=['~/.cache/x']", &store);
         let new = locked("1.1.0", "net=['example.org']", &preview);
         assert_eq!(
-            approvals(&old, &new, false, Some(&mut Trees::new(&store, &preview))),
+            approvals(
+                &old,
+                &new,
+                false,
+                Some(&mut Trees::new(&store, &preview)),
+                &[]
+            ),
             [
                 "demo's MCP server: demo (the declared powers changed since you approved 1.0.0)",
                 "  the publisher no longer says it writes `~/.cache/x`",
@@ -559,7 +581,13 @@ mod tests {
         );
         std::fs::remove_dir_all(store.tree_path(&old.packages[0].checksum)).unwrap();
         assert_eq!(
-            approvals(&old, &new, false, Some(&mut Trees::new(&store, &preview))),
+            approvals(
+                &old,
+                &new,
+                false,
+                Some(&mut Trees::new(&store, &preview)),
+                &[]
+            ),
             [
                 "demo's MCP server: demo (the declared powers changed since you approved 1.0.0)",
                 "  earlier powers are not available",
@@ -590,7 +618,7 @@ mod tests {
         );
         updated.without.push("hook:session_start".into());
         let new = Lock::new(vec![updated]);
-        let warnings = approvals(&old, &new, false, None);
+        let warnings = approvals(&old, &new, false, None, &[]);
         assert_eq!(warnings.len(), 1);
         assert_eq!(
             warnings[0],

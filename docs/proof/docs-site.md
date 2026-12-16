@@ -206,3 +206,23 @@ Tables, page by page, as they look now:
 - Not changed: on a phone, a flag such as `--tag` in running text can wrap after its first hyphen. Keeping every inline code span on one line would push long ones such as URLs off the screen.
 - Not changed: the browser console logs a warning for each `checksum-vector` and `executable-parts-vector` block on the format pages, because the highlighter does not know those names. The blocks render as plain text.
 - Not changed: the tutorial and how-to pages show a command and its output in two boxes. It keeps the command copyable without a prompt character.
+
+## Issue 77 approval documentation
+
+The update guide now distinguishes Markdown body edits from edits to hashed
+frontmatter. The executable-parts reference records the offline Claude Code
+verification limit. The concepts, migration, planned-work and adoption pages
+now describe executable-part approval. The `proof/docs-site.sh` replay ran
+49 site-build tests.
+The required Chrome layout check passed outside the sandbox at both 390 px
+and 820 px on the updated 17-page site.
+
+```text
+$ python3 -I scripts/docs_site.py build
+staged 17 pages into <repo>/target/docs-stage
+sources: ok
+contrast: ok
+table css: ok
+html: ok
+layout: ok
+```
