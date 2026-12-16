@@ -201,12 +201,48 @@ fn a_closing_brace_in_the_cache_path_cannot_close_a_default_early() {
     );
 }
 
+#[test]
+fn a_dollar_and_open_brace_in_the_cache_path_are_refused() {
+    let cache = Path::new("/scratch/cache/${unfinished");
+    assert!(trust::expand_command("${PLUGIN_ROOT}/x", cache).is_err());
+    assert!(trust::expand_command("${CLAUDE_PLUGIN_ROOT:-${PLUGIN_ROOT}}/x", cache).is_err());
+}
+
+#[test]
+fn a_root_token_in_the_cache_path_is_not_expanded_again() {
+    let cache = Path::new("/scratch/cache/${CLAUDE_PLUGIN_ROOT}");
+    assert!(trust::expand_command("${PLUGIN_ROOT}/x", cache).is_err());
+    assert!(trust::expand_command("${CLAUDE_PLUGIN_ROOT:-${PLUGIN_ROOT}}/x", cache).is_err());
+}
+
 macro_rules! refused_hook_form {
     ($name:ident, $source:literal) => {
         #[test]
         fn $name() {
             assert!(!trust::hook_command_supported($source));
             assert!(trust::expand_command($source, Path::new(FORM_CACHE)).is_err());
+        }
+    };
+    ($name:ident, reported_cache = $reported_cache:expr) => {
+        #[test]
+        fn $name() {
+            let source = "${CLAUDE_PLUGIN_ROOT:-${PLUGIN_ROOT}}/x";
+            let case = TrustCase::new(source, false);
+            assert!(trust::hook_command_supported(source));
+            let expected = trust::expand_command(source, &case.cache).unwrap();
+            let reported_cache = ($reported_cache)(case.cache.to_str().unwrap());
+            let reported = format!("${{CLAUDE_PLUGIN_ROOT:-{reported_cache}}}/x");
+            assert_ne!(expected, reported);
+            let mut hook = case.hook.clone();
+            hook["command"] = json!(reported);
+            let verification = case.verify_with(hook);
+            assert!(
+                verification
+                    .issues
+                    .iter()
+                    .any(|issue| issue.detail.contains("command differs")),
+                "{verification:?}"
+            );
         }
     };
 }
@@ -231,17 +267,19 @@ refused_hook_form!(
 refused_hook_form!(refuses_home, "${HOME}/x");
 refused_hook_form!(refuses_unterminated_token, "${PLUGIN_ROOT/x");
 refused_hook_form!(refuses_plus_expansion, "${PLUGIN_ROOT:+x}");
+refused_hook_form!(refuses_assign_default, "${PLUGIN_ROOT:=x}");
+refused_hook_form!(refuses_unset_only_default, "${PLUGIN_ROOT-x}");
 refused_hook_form!(
     refuses_root_followed_by_data,
     "${PLUGIN_ROOT}${CLAUDE_PLUGIN_DATA}"
 );
 refused_hook_form!(
     refuses_trailing_slash_default,
-    "${CLAUDE_PLUGIN_ROOT:-/scratch/cache/demo/1.0.0/}/x"
+    reported_cache = |cache: &str| format!("{cache}/")
 );
 refused_hook_form!(
     refuses_different_case_default,
-    "${CLAUDE_PLUGIN_ROOT:-/scratch/cache/Demo/1.0.0}/x"
+    reported_cache = str::to_ascii_uppercase
 );
 refused_hook_form!(
     refuses_hard_coded_cache_default,
