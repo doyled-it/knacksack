@@ -2,6 +2,7 @@
 
 pub mod applicability;
 mod discover;
+mod frontmatter;
 mod json;
 mod links;
 
@@ -23,7 +24,7 @@ pub use json::{canonical_json, read_json_strict, read_loader_json};
 
 pub type JsonObject = Map<String, Value>;
 
-/// Maximum size of an individual plugin JSON loader.
+/// Maximum size of an individual plugin loader.
 pub const MAX_LOADER_BYTES: usize = 1024 * 1024;
 
 /// Read a loader's JSON object by its package-relative path.
@@ -373,6 +374,8 @@ fn discover(loaders: &mut LoaderView<'_>) -> Result<Vec<PartDefinitions>, Execut
             manifests.push((path, object));
         }
     }
+    frontmatter::check_inline_commands(&manifests)?;
+    let frontmatter = frontmatter::hooks(loaders.paths.values().flatten().copied())?;
     let settings = discover::settings(|path, role| loaders.load(path, role))?;
     let (hooks, modules) = discover::hooks(&manifests, |path, role| loaders.load(path, role))?;
     loaders.check_modules(&modules)?;
@@ -389,6 +392,7 @@ fn discover(loaders: &mut LoaderView<'_>) -> Result<Vec<PartDefinitions>, Execut
         hooks
             .into_iter()
             .map(Definition::hook)
+            .chain(frontmatter)
             .chain(mcp)
             .chain(lsp)
             .chain(monitors)
@@ -617,11 +621,16 @@ pub fn is_inert_update(before: &[Entry], after: &[Entry]) -> Result<bool, Execut
             }
             return Ok(false);
         }
-        if before_loader.is_some()
-            || after_loader.is_some()
-            || old.is_some_and(|entry| shared_bytes(entry, false, &before_paths).is_some())
-            || new.is_some_and(|entry| shared_bytes(entry, false, &after_paths).is_some())
-        {
+        if before_loader.is_some() || after_loader.is_some() {
+            return Ok(false);
+        }
+        let old = old.and_then(|entry| {
+            shared_bytes(entry, false, &before_paths).map(|bytes| (entry.kind, bytes))
+        });
+        let new = new.and_then(|entry| {
+            shared_bytes(entry, false, &after_paths).map(|bytes| (entry.kind, bytes))
+        });
+        if old != new {
             return Ok(false);
         }
     }
@@ -699,7 +708,7 @@ fn shared_bytes<'a>(entry: &'a Entry, loader: bool, paths: &SharedPaths<'_>) -> 
     let path = entry.path.to_ascii_lowercase();
     let basename = path.rsplit('/').next().expect("path has a basename");
     let extension = basename.rsplit_once('.').map_or("", |(_, suffix)| suffix);
-    let markdown = matches!(extension, "md" | "mdx");
+    let markdown = frontmatter::is_markdown(basename);
     let inert_candidate = loader
         || markdown
         || matches!(
@@ -716,7 +725,10 @@ fn shared_bytes<'a>(entry: &'a Entry, loader: bool, paths: &SharedPaths<'_>) -> 
         return Some(&entry.bytes);
     }
     if markdown && !loader {
-        return markdown_hooks(&entry.bytes);
+        return frontmatter::block(&entry.bytes).filter(|block| {
+            frontmatter::mentions_hooks(block)
+                || frontmatter::contains_ascii_case(block, b"mcpservers")
+        });
     }
     None
 }
@@ -744,50 +756,6 @@ fn document_basename(name: &str) -> bool {
                         .all(|byte| byte.is_ascii_alphanumeric() || b"-_".contains(&byte)))
         })
     })
-}
-
-fn markdown_hooks(bytes: &[u8]) -> Option<&[u8]> {
-    let mut rest = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes);
-    if !rest.starts_with(b"---") {
-        return None;
-    }
-    take_markdown_line(&mut rest)?;
-    let body = rest;
-    let block = loop {
-        let offset = body.len() - rest.len();
-        let Some(line) = take_markdown_line(&mut rest) else {
-            break body;
-        };
-        if std::str::from_utf8(line).is_ok_and(|text| text.trim().starts_with("---")) {
-            break &body[..offset];
-        }
-    };
-    let has_executable_content = block.contains(&b'\\')
-        || [b"hooks".as_slice(), b"mcpservers"].iter().any(|needle| {
-            block
-                .windows(needle.len())
-                .any(|word| word.eq_ignore_ascii_case(needle))
-        });
-    has_executable_content.then_some(block)
-}
-
-fn take_markdown_line<'a>(rest: &mut &'a [u8]) -> Option<&'a [u8]> {
-    let bytes = *rest;
-    if bytes.is_empty() {
-        return None;
-    }
-    for (index, _) in bytes.iter().enumerate() {
-        let line_break = match &bytes[index..] {
-            [b'\r', b'\n', ..] | [0xc2, 0x85, ..] => 2,
-            [b'\r' | b'\n' | 0x0b | 0x0c, ..] => 1,
-            [0xe2, 0x80, 0xa8 | 0xa9, ..] => 3,
-            _ => continue,
-        };
-        *rest = &bytes[index + line_break..];
-        return Some(&bytes[..index]);
-    }
-    *rest = &[];
-    Some(bytes)
 }
 
 fn frame(output: &mut impl std::io::Write, field: &[u8]) {

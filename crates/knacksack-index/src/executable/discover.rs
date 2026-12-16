@@ -50,9 +50,13 @@ impl Definition {
     }
 
     pub(super) fn hook(hook: HookDefinition) -> Self {
+        Self::hook_with_source(hook, PartSource::PluginHook)
+    }
+
+    pub(super) fn hook_with_source(hook: HookDefinition, source: PartSource) -> Self {
         let value = hook.definition();
         Self {
-            source: PartSource::PluginHook,
+            source,
             id: hook.id,
             path: hook.path,
             value,
@@ -507,7 +511,7 @@ fn components(
     Ok(())
 }
 
-fn as_object<'a>(
+pub(super) fn as_object<'a>(
     path: &str,
     field: &str,
     value: &'a Value,

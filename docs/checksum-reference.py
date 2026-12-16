@@ -2,10 +2,12 @@
 
 import hashlib
 import json
+import math
 import re
 import sys
 import unicodedata
 from collections import deque
+from itertools import chain
 from pathlib import Path
 
 TAGS = {"tree": b"knacksack-tree-v1\0", "exec": b"knacksack-exec-v2\0"}
@@ -383,6 +385,245 @@ def markdown_frontmatter(raw):
     return raw[start:]
 
 
+def mentions_hooks(block):
+    return block is not None and (b"\\" in block or b"hooks" in block.lower())
+
+
+# The vectors use scalar keys, block mappings and sequences, and YAML flow
+# collections. Keep this reader independent of the crate and of PyYAML.
+YAML_QUOTED = re.compile(r'"(?:[^"\\]|\\.)*"' r"|'(?:[^']|'')*'")
+YAML_FLOAT = re.compile(r"[+-]?(?:[0-9]+\.?[0-9]*|\.[0-9]+)(?:[eE][+-]?[0-9]+)?")
+
+
+def yaml_positions(text, delimiter):
+    stack = []
+    index = 0
+    while index < len(text):
+        char = text[index]
+        if char in "\"'" and (index == 0 or text[index - 1] in " \t:{[,"):
+            quoted = YAML_QUOTED.match(text, index)
+            if not quoted:
+                raise ValueError("invalid frontmatter YAML quote")
+            index = quoted.end()
+            continue
+        if char == "#" and (index == 0 or text[index - 1].isspace()):
+            if delimiter == "#" and not stack:
+                yield index
+            break
+        if char == delimiter and not stack:
+            yield index
+        if char in "[{":
+            stack.append("]" if char == "[" else "}")
+        elif char in "]}" and (not stack or stack.pop() != char):
+            raise ValueError("invalid frontmatter YAML collection")
+        index += 1
+    if stack:
+        raise ValueError("invalid frontmatter YAML collection")
+
+
+def yaml_pair(text, flow=False):
+    for index in yaml_positions(text, ":"):
+        key = text[:index].strip()
+        after = text[index + 1 :]
+        if not after or after[0].isspace() or flow and key.startswith(("'", '"')):
+            return key, after.strip()
+    return None
+
+
+def yaml_scalar(text, under_hooks):
+    if text.startswith(("'", '"')):
+        if not YAML_QUOTED.fullmatch(text):
+            raise ValueError("invalid frontmatter YAML quote")
+        if text[0] == "'":
+            return text[1:-1].replace("''", "'")
+        escapes = dict(
+            zip('0abtnvfre /\\"N_LP', '\0\a\b\t\n\v\f\r\x1b /\\"\x85\xa0\u2028\u2029')
+        )
+
+        def unescape(match):
+            escape = match[1]
+            if escape[0] in "xuU":
+                return chr(int(escape[1:], 16))
+            if escape not in escapes:
+                raise ValueError("invalid frontmatter YAML escape")
+            return escapes[escape]
+
+        return re.sub(
+            r"\\(x[0-9a-fA-F]{2}|u[0-9a-fA-F]{4}|U[0-9a-fA-F]{8}|.)",
+            unescape,
+            text[1:-1],
+        )
+    if text in {"", "~", "null", "Null", "NULL"}:
+        return None
+    if text in {"true", "True", "TRUE", "false", "False", "FALSE"}:
+        return text.lower() == "true"
+    if re.fullmatch(r"[+-]?[0-9]+|0x[0-9a-fA-F]+|0o[0-7]+", text):
+        number = int(text, 0) if text.startswith(("0x", "0o")) else int(text)
+        if -(1 << 63) <= number < (1 << 63):
+            return number
+        if under_hooks:
+            raise ValueError("integer exceeds signed 64-bit range")
+    if YAML_FLOAT.fullmatch(text):
+        if under_hooks:
+            raise ValueError("floats are not supported under hooks")
+        number = float(text)
+        return (
+            str(int(number))
+            if math.isfinite(number) and number.is_integer()
+            else str(number)
+        )
+    if text in {
+        ".inf",
+        ".Inf",
+        ".INF",
+        "+.inf",
+        "+.Inf",
+        "+.INF",
+        "-.inf",
+        "-.Inf",
+        "-.INF",
+        ".nan",
+        ".NaN",
+        ".NAN",
+    }:
+        if under_hooks:
+            raise ValueError("floats are not supported under hooks")
+        return text.lstrip("+").lower()
+    return text
+
+
+class FrontmatterYaml:
+    def __init__(self, block):
+        self.lines = deque()
+        if len(block) > 1024 * 1024:
+            raise ValueError("frontmatter exceeds the byte limit")
+        text = block.decode("utf-8")
+        if any(char in text for char in "\v\f\x85\u2028\u2029"):
+            raise ValueError("ambiguous line break in frontmatter")
+        document_ended = False
+        for line in re.split(r"\r\n|\r|\n", text):
+            stripped = line.lstrip(" ")
+            comment = next(yaml_positions(stripped, "#"), len(stripped))
+            token = stripped[:comment].rstrip()
+            if not token:
+                continue
+            if document_ended:
+                raise ValueError("more than one YAML document in frontmatter")
+            if token == "..." and line == stripped:
+                document_ended = True
+            else:
+                self.lines.append((len(line) - len(stripped), token))
+
+    def parse(self):
+        if not self.lines:
+            return None
+        value = self.block(self.lines[0][0], 0, False)
+        if self.lines:
+            raise ValueError("invalid frontmatter YAML indentation")
+        return value
+
+    @staticmethod
+    def sequence(text):
+        return text == "-" or text.startswith("- ")
+
+    @staticmethod
+    def check_depth(depth):
+        if depth >= 16:
+            raise ValueError("frontmatter nesting exceeds 16 levels")
+
+    def block(self, indent, depth, under_hooks):
+        first = self.lines[0][1]
+        if self.sequence(first):
+            self.check_depth(depth)
+            result = []
+            while (
+                self.lines
+                and self.lines[0][0] == indent
+                and self.sequence(self.lines[0][1])
+            ):
+                _, line = self.lines.popleft()
+                item = line[1:].lstrip(" ")
+                if item and not item.startswith(("{", "[")) and yaml_pair(item):
+                    nested_indent = indent + len(line) - len(item)
+                    self.lines.appendleft((nested_indent, item))
+                    result.append(self.block(nested_indent, depth + 1, under_hooks))
+                else:
+                    result.append(self.block_value(item, indent, depth, under_hooks))
+            return result
+        if not first.startswith(("{", "[")) and yaml_pair(first):
+            self.check_depth(depth)
+            result = {}
+            while self.lines and self.lines[0][0] == indent:
+                _, line = self.lines.popleft()
+                pair = yaml_pair(line)
+                if pair is None:
+                    raise ValueError("invalid frontmatter YAML mapping")
+                key, value = pair
+                key, child_hooks = self.key(key, result, depth, under_hooks)
+                result[key] = self.block_value(value, indent, depth, child_hooks)
+            return result
+        self.lines.popleft()
+        return self.inline(first, depth, under_hooks)
+
+    def block_value(self, item, indent, depth, under_hooks):
+        if not item and self.lines:
+            nested_indent, child = self.lines[0]
+            if (
+                nested_indent > indent
+                or nested_indent == indent
+                and self.sequence(child)
+            ):
+                return self.block(nested_indent, depth + 1, under_hooks)
+        return self.inline(item, depth + 1, under_hooks)
+
+    def key(self, text, entries, depth, under_hooks):
+        key = self.inline(text, depth + 1, under_hooks)
+        if isinstance(key, (list, dict)):
+            raise TypeError("YAML mapping keys must be scalars")
+        if not isinstance(key, str):
+            key = json.dumps(key)
+        if key == "<<":
+            raise ValueError("YAML merge keys are not supported")
+        hooks_key = depth == 0 and key.translate(ASCII_LOWER) == "hooks"
+        if (
+            key in entries
+            or hooks_key
+            and any(other.translate(ASCII_LOWER) == "hooks" for other in entries)
+        ):
+            raise ValueError(f"duplicate YAML key {key!r}")
+        return key, under_hooks or hooks_key
+
+    def inline(self, text, depth, under_hooks):
+        for prefix, label in (("&", "anchors"), ("*", "aliases"), ("!", "tags")):
+            if text.startswith(prefix):
+                raise ValueError(f"YAML {label} are not supported")
+        if not text.startswith(("{", "[")):
+            return yaml_scalar(text, under_hooks)
+        self.check_depth(depth)
+        mapping = text.startswith("{")
+        inner = text[1:-1]
+        if not text.endswith("}" if mapping else "]"):
+            raise ValueError("invalid frontmatter YAML collection")
+        items = []
+        start = 0
+        for end in chain(yaml_positions(inner, ","), (len(inner),)):
+            items.append(inner[start:end].strip())
+            start = end + 1
+        if not items[-1]:
+            items.pop()
+        if not mapping:
+            return [self.inline(item, depth + 1, under_hooks) for item in items]
+        result = {}
+        for item in items:
+            pair = yaml_pair(item, flow=True)
+            if pair is None:
+                raise ValueError("invalid frontmatter YAML flow mapping")
+            key, value = pair
+            key, child_hooks = self.key(key, result, depth, under_hooks)
+            result[key] = self.inline(value, depth + 1, child_hooks)
+        return result
+
+
 def relative_path(path):
     if path.startswith("/") or re.search(r"[:?#\\\x00-\x1f\x7f-\x9f]", path):
         raise ValueError(f"invalid component path {path!r}")
@@ -397,13 +638,14 @@ def hook_event_id(event):
     return event.translate(ASCII_LOWER)
 
 
-def executable_parts(entries):
+def executable_parts(entries, *, include_sources=False):
     paths = {}
     for entry in entries:
         paths.setdefault(folded_path(entry["path"]), []).append(entry)
     loaded = {}
     remainders = {}
     definitions = {}
+    sources = {}
     module_tree = None
     resolve_module_link = None
 
@@ -473,8 +715,9 @@ def executable_parts(entries):
         key = (kind, part_id)
         definitions.setdefault(key, []).append((path, definition))
 
-    def add_hooks(path, events):
-        events = object_field(events)
+    def add_hooks(path, events, source=None):
+        if not isinstance(events, dict):
+            raise TypeError(f"{path}: hooks must be a JSON object")
         for event in sorted(events, key=lambda key: (hook_event_id(key), key)):
             groups = events[event]
             if not event or ":" in event or not isinstance(groups, list):
@@ -483,7 +726,7 @@ def executable_parts(entries):
                 metadata = object_field(group).copy()
                 hooks = metadata.pop("hooks", None)
                 if not isinstance(hooks, list):
-                    raise TypeError("expected a hooks array")
+                    raise TypeError("hook group must contain a hooks array")
                 for hook_index, hook in enumerate(hooks):
                     part_id = (
                         f"{path}:{hook_event_id(event)}:{group_index}:{hook_index}"
@@ -494,6 +737,8 @@ def executable_parts(entries):
                         path,
                         {"event": event, "group": metadata, "hook": object_field(hook)},
                     )
+                    if source is not None:
+                        sources[f"hook:{part_id}"] = source
 
     def check_name(name, kind):
         if not isinstance(name, str) or not re.fullmatch(
@@ -516,6 +761,36 @@ def executable_parts(entries):
             add("monitor", name, path, monitor)
 
     manifests = [found for path in MANIFESTS if (found := load(path, "manifest"))]
+    for path, manifest in manifests:
+        commands = manifest.get("commands")
+        if not isinstance(commands, dict):
+            continue
+        for command in commands.values():
+            content = command.get("content") if isinstance(command, dict) else None
+            if isinstance(content, str) and mentions_hooks(
+                markdown_frontmatter(content.encode())
+            ):
+                raise ValueError(
+                    f"{path}: hooks in inline command content are not supported"
+                )
+    for entry in entries:
+        path = entry["path"]
+        basename = path.rsplit("/", 1)[-1].translate(ASCII_LOWER)
+        if entry["kind"] == "l" or not basename.endswith((".md", ".mdx")):
+            continue
+        block = markdown_frontmatter(entry_bytes(entry))
+        if not mentions_hooks(block):
+            continue
+        try:
+            document = FrontmatterYaml(block).parse()
+        except (TypeError, ValueError) as error:
+            raise ValueError(f"{path}: {error}") from error
+        if isinstance(document, dict):
+            root = folded_path(path).partition("/")[0]
+            source = {"agents": "agent", "commands": "command"}.get(root, "skill")
+            for key, value in document.items():
+                if key.translate(ASCII_LOWER) == "hooks":
+                    add_hooks(path, value, source)
     if found := load("settings.json", "settings"):
         path, value = found
         if "hooks" in value:
@@ -687,11 +962,14 @@ def executable_parts(entries):
             "path": path,
             "digest": "sha256:" + digest.hexdigest(),
         }
-    return {
+    result = {
         "shared": sorted(entry["path"] for entry in shared),
         "code": code,
         "parts": parts,
     }
+    if include_sources:
+        result["sources"] = sources
+    return result
 
 
 def executable_entries(vector, previous):
@@ -717,7 +995,9 @@ def verify(vector, previous):
         entries = executable_entries(vector, previous)
         previous[vector["name"]] = entries
         try:
-            actual = executable_parts(entries)
+            actual = executable_parts(
+                entries, include_sources="sources" in vector.get("expected", {})
+            )
         except (TypeError, ValueError) as error:
             expected_error = vector.get("expect_error")
             if expected_error and expected_error in str(error):

@@ -155,6 +155,94 @@ fn executable_markdown_hooks_cover_frontmatter_only() {
 }
 
 #[test]
+fn discovers_hooks_in_markdown_and_tracks_frontmatter_edits() {
+    use knacksack_index::executable::{PartSource, is_inert_update};
+
+    let markdown =
+        "---\ndescription: Demo\nHooks: {PreToolUse: [{hooks: [{command: check}]}]}\n---\nbody";
+    let paths = [
+        ("skills/demo/SKILL.md", PartSource::SkillFrontmatterHook),
+        ("COMMANDS/demo.MD", PartSource::CommandFrontmatterHook),
+        ("Agents/demo.md", PartSource::AgentFrontmatterHook),
+        ("nested/agents/demo.md", PartSource::SkillFrontmatterHook),
+    ];
+    for (path, source) in paths {
+        let before = [file(path, markdown)];
+        let parts = discover(&before);
+        let [part] = parts.parts.as_slice() else {
+            panic!("expected one frontmatter hook in {path}");
+        };
+        assert_eq!(part.source, source);
+        assert_eq!(part.id, format!("{path}:pre_tool_use:0:0"));
+        assert_eq!(part.definition_paths, [path]);
+        let body_edit = [file(path, &markdown.replace("body", "new body"))];
+        let block_edit = [file(path, &markdown.replace("Demo", "Updated"))];
+        assert!(is_inert_update(&before, &body_edit).unwrap());
+        assert!(changed(&before, &body_edit).is_empty());
+        assert!(!is_inert_update(&before, &block_edit).unwrap());
+        assert_eq!(
+            changed(&before, &block_edit).as_slice(),
+            std::slice::from_ref(&part.id)
+        );
+    }
+}
+
+#[test]
+fn rejects_ambiguous_frontmatter_and_inline_command_hooks() {
+    let path = "skills/demo/SKILL.md";
+    let deep = format!("hooks: {{}}\nother: {}0{}", "[".repeat(16), "]".repeat(16));
+    let big = format!("description: hooks{}", " ".repeat(1024 * 1024));
+    for (block, reason) in [
+        ("hooks: {}\nmetadata: {x: 1, x: 2}", "duplicate"),
+        (
+            "hooks: {}\nmetadata: {1.0: first, 1e0: second}",
+            "duplicate",
+        ),
+        ("Hooks: {}\nhooks: {}", "duplicate"),
+        ("hooks: &empty {}\nmetadata: *empty", "anchor"),
+        ("hooks: *empty", "unknown anchor"),
+        ("hooks: !!map {}", "tag"),
+        ("hooks: {}\nmetadata: {\"<<\": {}}", "merge key"),
+        (
+            "hooks: {Stop: [{hooks: [{command: check, value: 1.0}]}]}",
+            "float",
+        ),
+        (
+            "hooks: {Stop: [{hooks: [{command: check, value: .inf}]}]}",
+            "float",
+        ),
+        (
+            "hooks: {Stop: [{matcher: all}]}",
+            "must contain a hooks array",
+        ),
+        ("hooks: []", "hooks must be a JSON object"),
+        ("hooks: [", "YAML"),
+        ("hooks: {}\n...\nmetadata: second", "document"),
+        (&deep, "nesting"),
+        (&big, "byte limit"),
+    ] {
+        let entries = [file(path, &format!("---\n{block}\n---\n"))];
+        let error = executable_parts(&entries, &EntryFiles::new(&entries))
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains(path) && error.contains(reason), "{error}");
+    }
+    let manifest = ".claude-plugin/plugin.json";
+    let entries = [file(
+        manifest,
+        r#"{"commands":{"demo":{"content":"\uFEFF---\nHooks: {}\n---\nbody"}}}"#,
+    )];
+    let error = executable_parts(&entries, &EntryFiles::new(&entries))
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains(manifest), "{error}");
+    assert!(
+        error.contains("hooks in inline command content are not supported"),
+        "{error}"
+    );
+}
+
+#[test]
 fn executable_loaders_use_tree_spelling_and_reject_collisions() {
     let mut entries = sample().to_vec();
     entries[0].path = "Hooks/Hooks.JSON".into();
@@ -238,6 +326,8 @@ struct VectorDigests {
     shared: Vec<String>,
     code: String,
     parts: std::collections::BTreeMap<String, VectorPart>,
+    #[serde(default)]
+    sources: std::collections::BTreeMap<String, String>,
 }
 
 #[derive(Debug, PartialEq, serde::Deserialize)]
@@ -281,6 +371,8 @@ fn executable_parts_match_public_vectors() {
             assert!(error.contains(&expected), "{}: {error}", vector.name);
         } else {
             let actual = result.unwrap_or_else(|error| panic!("{}: {error}", vector.name));
+            let expected = vector.expected.unwrap();
+            let mut sources = BTreeMap::new();
             let digests = VectorDigests {
                 shared: actual.shared.into_iter().map(|entry| entry.path).collect(),
                 code: Checksum::from_digest(actual.code_digest).to_string(),
@@ -288,8 +380,22 @@ fn executable_parts_match_public_vectors() {
                     .parts
                     .into_iter()
                     .map(|part| {
+                        use knacksack_index::executable::PartSource;
+
+                        let id = format!("{}:{}", part.kind.as_str(), part.id);
+                        if !expected.sources.is_empty() {
+                            let source = match part.source {
+                                PartSource::AgentFrontmatterHook => Some("agent"),
+                                PartSource::CommandFrontmatterHook => Some("command"),
+                                PartSource::SkillFrontmatterHook => Some("skill"),
+                                _ => None,
+                            };
+                            if let Some(source) = source {
+                                sources.insert(id.clone(), source.to_owned());
+                            }
+                        }
                         (
-                            format!("{}:{}", part.kind.as_str(), part.id),
+                            id,
                             VectorPart {
                                 path: part.definition_path,
                                 digest: Checksum::from_digest(part.digest).to_string(),
@@ -297,12 +403,13 @@ fn executable_parts_match_public_vectors() {
                         )
                     })
                     .collect(),
+                sources,
             };
-            assert_eq!(digests, vector.expected.unwrap(), "{}", vector.name);
+            assert_eq!(digests, expected, "{}", vector.name);
         }
         previous.insert(vector.name, entries);
     }
-    assert_eq!(previous.len(), 102);
+    assert_eq!(previous.len(), 127);
 }
 
 #[test]
@@ -424,7 +531,7 @@ fn frontmatter_opens_on_any_dashed_first_line() {
     let before = sample();
     for opener in ["---\u{feff}", "---yaml", "--- yaml", "----"] {
         let mut after = before.clone();
-        after[5].bytes = format!("{opener}\nhooks: x\n---\nbody").into_bytes();
+        after[5].bytes = format!("{opener}\nhooks: {{}}\n---\nbody").into_bytes();
         assert_eq!(changed(&before, &after).len(), 4, "{opener:?}");
     }
 }
