@@ -771,3 +771,16 @@ fn powers_digest_distinguishes_fields_and_treats_missing_as_empty() {
     let empty: Powers = toml::from_str("net = []\n[fs]\nread = []").unwrap();
     assert_eq!(powers_digest(&empty), powers_digest(&Powers::default()));
 }
+#[test]
+fn round_trips_folder_marketplace_records_in_path_order() {
+    let checksum = format!("sha256:{}", "a".repeat(64));
+    let input = format!(
+        "version = 1\n[[path-marketplace]]\npath = \"../skills\"\nchecksum = \"{checksum}\"\n\
+         [[path-marketplace]]\npath = \"../addons\"\nchecksum = \"{checksum}\"\n"
+    );
+    let canonical = Lock::parse(&input).unwrap().write().unwrap();
+    assert!(canonical.find("../addons").unwrap() < canonical.find("../skills").unwrap());
+    assert_eq!(Lock::parse(&canonical).unwrap().write().unwrap(), canonical);
+    assert!(Lock::parse(&input.replace("../addons", "../skills")).is_err());
+    assert!(Lock::parse(&input.replace("../addons", r"C:\\skills")).is_err());
+}

@@ -20,7 +20,7 @@ use crate::{
     registry::{Fetched, Mismatch, PackageKey, PublishRecord, verify_record},
     resolve::{
         model::Origin,
-        path_catalog::{package_directory, path_package_diagnostic},
+        path_catalog::{path_package_diagnostic, source_directory},
         solve::{Chosen, Solution},
         version::V,
     },
@@ -30,9 +30,23 @@ use crate::{
 
 /// Check the recorded checksums of all local path packages.
 pub fn paths_match(existing: &Lock, manifest_dir: &Path) -> Result<bool, LockError> {
+    for record in &existing.path_marketplaces {
+        if crate::marketplace::folder::read(manifest_dir, &record.path)
+            .map_err(LockError::Root)?
+            .record
+            != *record
+        {
+            return Ok(false);
+        }
+    }
+    trees_match(existing, manifest_dir)
+}
+
+pub(super) fn trees_match(existing: &Lock, manifest_dir: &Path) -> Result<bool, LockError> {
     for pkg in &existing.packages {
-        if let Some(relative) = path_source(&pkg.source)
-            && pkg.checksum != path_checksum(manifest_dir, relative, &pkg.name)?
+        if path_source(&pkg.source).is_some()
+            && pkg.checksum
+                != path_checksum(manifest_dir, &pkg.source, pkg.via.as_deref(), &pkg.name)?
         {
             return Ok(false);
         }
@@ -47,10 +61,10 @@ pub(crate) fn store_path_package(
     store: &Store,
 ) -> Result<(), LockError> {
     let relative = path_source(&package.source).expect("path package");
-    let directory = package_directory(manifest_dir, relative)
+    let directory = source_directory(manifest_dir, &package.source, package.via.as_deref())
         .map_err(|message| LockError::Root(path_package_diagnostic(relative, &message)))?;
     let limits = Limits::default();
-    let entries = path_entries(&directory, limits)
+    let entries = path_entries(&directory, limits, package.via.is_some())
         .map_err(|diagnostic| path_policy_error(&package.name, diagnostic))?;
     store
         .add_tree(&entries, &package.checksum, NamePolicy::Host, limits)
@@ -87,8 +101,13 @@ pub(super) fn build(
     for chosen in &solution.chosen {
         let source = &chosen.source.id;
         let name = names[source];
-        if let Some(path) = path_source(source) {
-            let entries = read_path_entries(input.manifest_dir, path, name)?;
+        if path_source(source).is_some() {
+            let via = chosen
+                .source
+                .via_marketplace
+                .as_deref()
+                .filter(|via| via.starts_with("path+"));
+            let entries = read_path_entries(input.manifest_dir, source, via, name)?;
             let checksum = hash_path_entries(name, &entries, Limits::default())?;
             let approvals = carry_approvals(
                 name,
@@ -96,7 +115,7 @@ pub(super) fn build(
                 existing.get(source).copied(),
                 without.get(source),
             )?;
-            materialized.insert(source, (None, None, checksum, approvals));
+            materialized.insert(source, (None, via.map(str::to_owned), checksum, approvals));
         } else {
             let (request, via) = fetch_request(chosen, name, previous(source))?;
             git_packages.push((chosen, via));
@@ -556,23 +575,35 @@ fn path_source(source: &SourceId) -> Option<&str> {
     source.as_str().strip_prefix("path+")
 }
 
-fn path_checksum(base: &Path, relative: &str, name: &str) -> Result<Checksum, LockError> {
-    let entries = read_path_entries(base, relative, name)?;
+fn path_checksum(
+    base: &Path,
+    source: &SourceId,
+    via: Option<&str>,
+    name: &str,
+) -> Result<Checksum, LockError> {
+    let entries = read_path_entries(base, source, via, name)?;
     hash_path_entries(name, &entries, Limits::default())
 }
 
 /// Read a path package only when its contents still match the lock.
 pub(crate) fn verified_path_entries(base: &Path, package: &LockedPackage) -> Option<Vec<Entry>> {
-    let relative = path_source(&package.source)?;
-    let entries = read_path_entries(base, relative, &package.name).ok()?;
+    path_source(&package.source)?;
+    let entries =
+        read_path_entries(base, &package.source, package.via.as_deref(), &package.name).ok()?;
     let checksum = hash_path_entries(&package.name, &entries, Limits::default()).ok()?;
     (checksum == package.checksum).then_some(entries)
 }
 
-fn read_path_entries(base: &Path, relative: &str, name: &str) -> Result<Vec<Entry>, LockError> {
-    let directory = package_directory(base, relative)
+fn read_path_entries(
+    base: &Path,
+    source: &SourceId,
+    via: Option<&str>,
+    name: &str,
+) -> Result<Vec<Entry>, LockError> {
+    let relative = path_source(source).expect("path package");
+    let directory = source_directory(base, source, via)
         .map_err(|message| LockError::Root(path_package_diagnostic(relative, &message)))?;
-    path_entries(&directory, Limits::default())
+    path_entries(&directory, Limits::default(), via.is_some())
         .map_err(|diagnostic| path_policy_error(name, diagnostic))
 }
 
@@ -596,7 +627,11 @@ fn path_policy_error(name: &str, mut diagnostic: Diagnostic) -> LockError {
     LockError::Root(diagnostic)
 }
 
-fn path_entries(directory: &Path, limits: Limits) -> Result<Vec<Entry>, Diagnostic> {
+fn path_entries(
+    directory: &Path,
+    limits: Limits,
+    refuse_symlinks: bool,
+) -> Result<Vec<Entry>, Diagnostic> {
     let io_error = |err: std::io::Error| Diagnostic::new(err.to_string(), ExitCode::Failure);
     let mut directories: Vec<(String, ReadDir)> =
         vec![(String::new(), fs::read_dir(directory).map_err(io_error)?)];
@@ -635,6 +670,11 @@ fn path_entries(directory: &Path, limits: Limits) -> Result<Vec<Entry>, Diagnost
             .help("reduce the package entry count"));
         }
         let (kind, bytes) = if kind.is_symlink() {
+            if refuse_symlinks {
+                return Err(Diagnostic::problem(format!(
+                    "symlink at {path:?} is not allowed in a folder marketplace plugin"
+                )));
+            }
             let target = fs::read_link(child.path()).map_err(io_error)?;
             (
                 EntryKind::Symlink,

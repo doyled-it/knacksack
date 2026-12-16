@@ -12,6 +12,7 @@ use crate::git::{CacheRepo, Commit, FetchUrl, GitError};
 use crate::output::diagnostic::Diagnostic;
 use crate::source::{SourceError, SourceId, normalize_subdir};
 
+pub(crate) mod folder;
 mod plugin;
 
 #[cfg(test)]
@@ -44,6 +45,10 @@ pub enum MarketplaceSource<'a> {
     Url {
         key: &'a str,
     },
+    Folder {
+        path: &'a str,
+        identity: &'a SourceId,
+    },
 }
 
 impl fmt::Debug for Marketplace {
@@ -59,6 +64,7 @@ impl fmt::Debug for Marketplace {
 
 pub enum PluginEntry {
     Supported(MarketplacePlugin),
+    Folder(FolderPlugin),
     Invalid {
         /// Zero-based position in the manifest's plugin list.
         index: usize,
@@ -70,6 +76,12 @@ pub enum PluginEntry {
         kind: String,
         reason: Diagnostic,
     },
+}
+
+pub struct FolderPlugin {
+    pub name: String,
+    pub source: SourceId,
+    pub declared_dependencies: Vec<DeclaredDep>,
 }
 
 pub struct MarketplacePlugin {
@@ -273,6 +285,10 @@ impl Marketplace {
             MarketplaceSource::Url { key } => (
                 key,
                 "correct the marketplace manifest at this URL".to_owned(),
+            ),
+            MarketplaceSource::Folder { path, .. } => (
+                path,
+                format!("correct the `{path}` file in the marketplace folder"),
             ),
         };
         let invalid = |cause| invalid_manifest(path, cause, &help);

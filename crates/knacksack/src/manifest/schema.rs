@@ -28,6 +28,7 @@ pub struct Manifest {
 pub enum MarketplaceLocation {
     Git(String),
     Url(String),
+    Path(String),
 }
 
 impl<'de> Deserialize<'de> for MarketplaceLocation {
@@ -38,7 +39,7 @@ impl<'de> Deserialize<'de> for MarketplaceLocation {
             type Value = MarketplaceLocation;
 
             fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                f.write_str("a Git URL string or a table with one `url` key")
+                f.write_str("a Git URL string or a table with a `url` or `path` key")
             }
 
             fn visit_str<E: de::Error>(self, git: &str) -> Result<Self::Value, E> {
@@ -48,12 +49,17 @@ impl<'de> Deserialize<'de> for MarketplaceLocation {
             fn visit_map<A: de::MapAccess<'de>>(self, map: A) -> Result<Self::Value, A::Error> {
                 #[derive(Deserialize)]
                 #[serde(deny_unknown_fields)]
-                struct Url {
-                    url: String,
+                struct Location {
+                    url: Option<String>,
+                    path: Option<String>,
                 }
 
-                Url::deserialize(de::value::MapAccessDeserializer::new(map))
-                    .map(|entry| MarketplaceLocation::Url(entry.url))
+                let entry = Location::deserialize(de::value::MapAccessDeserializer::new(map))?;
+                match (entry.url, entry.path) {
+                    (Some(url), None) => Ok(MarketplaceLocation::Url(url)),
+                    (None, Some(path)) => Ok(MarketplaceLocation::Path(path)),
+                    _ => Err(de::Error::custom("use exactly one of `url` and `path`")),
+                }
             }
         }
 

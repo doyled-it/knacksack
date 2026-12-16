@@ -29,6 +29,7 @@ pub struct DirectoryHit {
 pub enum HitKind {
     Git { identity: SourceId, fetch: FetchUrl },
     Https { url: MarketplaceUrl },
+    Path { path: String, identity: SourceId },
 }
 
 impl fmt::Debug for DirectoryHit {
@@ -36,6 +37,7 @@ impl fmt::Debug for DirectoryHit {
         let key = match &self.kind {
             HitKind::Git { identity, .. } => identity.as_str(),
             HitKind::Https { url } => url.key(),
+            HitKind::Path { identity, .. } => identity.as_str(),
         };
         f.debug_struct("DirectoryHit")
             .field("key", &key)
@@ -93,6 +95,7 @@ impl StaticDirectory {
             MarketplaceLocation::Url(url) => Some(HitKind::Https {
                 url: MarketplaceUrl::parse(url).ok()?,
             }),
+            MarketplaceLocation::Path(path) => folder_kind(path),
         }
     }
 
@@ -165,10 +168,39 @@ impl MarketplaceDirectory for StaticDirectory {
                 note: None,
             });
         }
+        if via.is_some_and(|parent| parent.via_marketplace.as_deref() == Some(key))
+            && key.starts_with("path+")
+            && let Some(kind) = self.root.values().find_map(|location| {
+                let MarketplaceLocation::Path(path) = location else {
+                    return None;
+                };
+                let HitKind::Path { identity, .. } = folder_kind(path)? else {
+                    return None;
+                };
+                (identity.as_str() == key).then(|| HitKind::Path {
+                    path: path.clone(),
+                    identity,
+                })
+            })
+        {
+            return Ok(DirectoryHit {
+                kind,
+                origin: DirectoryOrigin::ViaParent,
+                note: None,
+            });
+        }
         if let Some(hit) = url_hit(key, DirectoryOrigin::Url) {
             return Ok(hit);
         }
-        if let Some(kind) = self.root_kind(key) {
+        if let Some(kind) = self.root_kind(key)
+            && (via.is_none()
+                || match &kind {
+                    HitKind::Path { identity, .. } => via.is_some_and(|parent| {
+                        parent.via_marketplace.as_deref() == Some(identity.as_str())
+                    }),
+                    _ => true,
+                })
+        {
             return Ok(DirectoryHit {
                 kind,
                 origin: DirectoryOrigin::Root,
@@ -183,6 +215,13 @@ impl MarketplaceDirectory for StaticDirectory {
         }
         Err(DirectoryError::unknown(key))
     }
+}
+
+fn folder_kind(path: &str) -> Option<HitKind> {
+    Some(HitKind::Path {
+        path: path.to_owned(),
+        identity: SourceId::marketplace_path(path).ok()?,
+    })
 }
 
 fn url_hit(key: &str, origin: DirectoryOrigin) -> Option<DirectoryHit> {

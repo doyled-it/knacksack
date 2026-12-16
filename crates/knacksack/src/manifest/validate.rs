@@ -26,6 +26,7 @@ const MAX_MARKETPLACES: usize = 64;
 const MARKETPLACES_HELP: &str = r#"use `marketplaces.<name> = "https://host/owner/repo"`"#;
 const URL_MARKETPLACE_HELP: &str =
     r#"use `marketplaces.<name> = { url = "https://host/path/marketplace.json" }`"#;
+const PATH_MARKETPLACE_HELP: &str = r#"use `marketplaces.<name> = { path = "../skills" }` or an absolute path with forward slashes"#;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ManifestProblem {
@@ -236,17 +237,27 @@ pub(crate) fn normalize_plugin_path(path: &str) -> Result<String, SourceError> {
     normalize_subdir(path)
 }
 
-pub(super) fn check_url_marketplace_form(
+pub(super) fn check_marketplace_form(
     text: &str,
     marketplaces: &BTreeMap<String, MarketplaceLocation>,
 ) -> Result<(), ManifestError> {
-    let mut urls = marketplaces
+    let mut tables = marketplaces
         .iter()
-        .filter_map(|(name, location)| {
-            matches!(location, MarketplaceLocation::Url(_)).then_some(name)
+        .filter_map(|(name, location)| match location {
+            MarketplaceLocation::Url(_) => Some((
+                name,
+                "an HTTPS marketplace requires an inline table with one `url` key",
+                URL_MARKETPLACE_HELP,
+            )),
+            MarketplaceLocation::Path(_) => Some((
+                name,
+                "a folder marketplace requires an inline table with one `path` key",
+                PATH_MARKETPLACE_HELP,
+            )),
+            MarketplaceLocation::Git(_) => None,
         })
         .peekable();
-    if urls.peek().is_none() {
+    if tables.peek().is_none() {
         return Ok(());
     }
     let document = toml_edit::Document::parse(text)
@@ -257,7 +268,7 @@ pub(super) fn check_url_marketplace_form(
     let mut error = ManifestError {
         problems: Vec::new(),
     };
-    for name in urls {
+    for (name, cause, help) in tables {
         if !table
             .and_then(|table| table.get(name))
             .is_some_and(toml_edit::Item::is_inline_table)
@@ -265,12 +276,46 @@ pub(super) fn check_url_marketplace_form(
             error.push(
                 &format!("marketplaces.{}", quote_key(name)),
                 "invalid marketplace declaration",
-                "an HTTPS marketplace requires an inline table with one `url` key",
-                URL_MARKETPLACE_HELP,
+                cause,
+                help,
             );
         }
     }
     error.finish()
+}
+
+pub(crate) fn absolute_marketplace_path(path: &str) -> bool {
+    path.starts_with('/')
+        || matches!(path.as_bytes(), [drive, b':', b'/', ..] if drive.is_ascii_alphabetic())
+}
+
+pub(crate) fn valid_marketplace_path(path: &str) -> bool {
+    if path.starts_with("//")
+        || path.contains(['\\', '~', '$', '%'])
+        || path.chars().any(char::is_control)
+    {
+        return false;
+    }
+    let absolute = absolute_marketplace_path(path);
+    if !absolute && !path.starts_with("./") && !path.starts_with("../") {
+        return false;
+    }
+    let remainder = if absolute && path.as_bytes().get(1) == Some(&b':') {
+        &path[3..]
+    } else {
+        path
+    };
+    let mut leading_parents = !absolute;
+    for component in remainder.split('/') {
+        match component {
+            "" | "." => {}
+            ".." if leading_parents => {}
+            ".." => return false,
+            name if name.contains(':') => return false,
+            _ => leading_parents = false,
+        }
+    }
+    true
 }
 
 fn validate_marketplaces(
@@ -297,6 +342,16 @@ fn validate_marketplaces(
                 "invalid marketplace name",
                 format!("`{name}` does not match `[a-z0-9][a-z0-9._-]*`"),
                 MARKETPLACES_HELP,
+            );
+        }
+        if let MarketplaceLocation::Path(path) = location
+            && !valid_marketplace_path(path)
+        {
+            error.push(
+                &table,
+                "invalid marketplace folder path",
+                "expected an absolute path or a path starting with ./ or ../, without expansions, backslashes or interior parent components",
+                PATH_MARKETPLACE_HELP,
             );
         }
         let MarketplaceLocation::Git(git) = location else {
@@ -870,7 +925,7 @@ pub(super) fn check_unknown_keys(document: &Table) -> Result<(), ManifestError> 
                 check_fields(
                     &format!("marketplaces.{}", quote_key(name)),
                     location,
-                    &["url"],
+                    &["url", "path"],
                     &mut error,
                 );
             }

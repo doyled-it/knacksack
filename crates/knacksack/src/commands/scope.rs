@@ -35,6 +35,7 @@ pub(super) fn read_graph_at(
     command: &str,
 ) -> Result<(manifest::Manifest, Lock), Diagnostic> {
     let manifest = manifest::parse(&manifest_bytes(&paths.manifest, command)?)?;
+    manifest.check_marketplace_scope(globals.global)?;
     let lock = read_lock(&paths.lock)?.ok_or_else(|| {
         Diagnostic::new("no ks.lock found", ExitCode::Failure).help(if globals.global {
             "run `ks lock -g`"

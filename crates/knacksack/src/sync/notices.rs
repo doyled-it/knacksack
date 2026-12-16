@@ -1,12 +1,85 @@
 //! Warnings a sync prints after it changes an agent, worded for people.
 
-use std::collections::BTreeSet;
+use std::{collections::BTreeSet, path::Path};
 
 use crate::{
     agents::{Agent, Desired, DesiredPackage, marker::OwnedPackage},
+    git::Git,
     lock::Lock,
-    output::diagnostic::Diagnostic,
+    marketplace::folder,
+    output::{diagnostic::Diagnostic, sanitize},
+    source::SourceId,
 };
+
+pub(super) fn ignored_marketplace_files(
+    git: &Git,
+    base: &Path,
+    lock: &Lock,
+    installing: &BTreeSet<String>,
+    verbose: bool,
+) -> Vec<Diagnostic> {
+    let mut notices = Vec::new();
+    let mut checked = BTreeSet::new();
+    for record in &lock.path_marketplaces {
+        let Ok(identity) = SourceId::marketplace_path(&record.path) else {
+            continue;
+        };
+        let subdirs: Vec<_> = lock
+            .packages
+            .iter()
+            .filter(|package| {
+                package.via.as_deref() == Some(identity.as_str())
+                    && installing.contains(&package.name)
+            })
+            .filter_map(|package| folder::plugin_subdir(&identity, &package.source))
+            .collect();
+        if subdirs.is_empty() || !checked.insert(identity) {
+            continue;
+        }
+        let Ok(directory) = folder::directory(base, &record.path) else {
+            continue;
+        };
+        let Ok(output) = git.ignored_files(&directory) else {
+            continue;
+        };
+        let files: BTreeSet<_> = output
+            .split(|byte| *byte == 0)
+            .filter(|bytes| !bytes.is_empty())
+            .filter_map(|bytes| std::str::from_utf8(bytes).ok())
+            .filter(|file| {
+                subdirs.iter().any(|subdir| {
+                    let relative = if *subdir == "." {
+                        Some(*file)
+                    } else {
+                        file.strip_prefix(subdir)
+                            .and_then(|rest| rest.strip_prefix('/'))
+                    };
+                    relative.is_some_and(|relative| {
+                        relative != "ks.lock" && !relative.split('/').any(|part| part == ".git")
+                    })
+                })
+            })
+            .collect();
+        let count = files.len();
+        if count > 0 {
+            let noun = if count == 1 { "file" } else { "files" };
+            let mut warning = Diagnostic::warning(format!(
+                "{count} Git-ignored {noun} will be installed from marketplace `{}`",
+                sanitize::text(&record.path)
+            ));
+            if verbose {
+                warning.causes.extend(
+                    files
+                        .into_iter()
+                        .take(20)
+                        .map(|file| sanitize::text(file).into_owned()),
+                );
+            }
+            notices.push(warning);
+        }
+    }
+    notices
+}
 
 /// Ask for one restart of one agent. The `previous version` cause appears only when a
 /// hook or MCP server that was already installed changed or went away for this agent.

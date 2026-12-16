@@ -209,6 +209,10 @@ fn write_preview(
                     "{alias} = {{ url = {} }}",
                     toml_edit::Value::from(url.as_str())
                 ),
+                MarketplaceLocation::Path(path) => format!(
+                    "{alias} = {{ path = {} }}",
+                    toml_edit::Value::from(path.as_str())
+                ),
             };
             preview_line(out, "", &entry)?;
         }

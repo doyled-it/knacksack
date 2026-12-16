@@ -5,10 +5,12 @@ use std::{collections::BTreeSet, fmt};
 use serde::{Deserialize, Deserializer, de};
 use toml::de::{DeTable, ValueDeserializer};
 
-use super::{DepRef, Lock, LockedMarketplace, LockedPackage, VERSION};
+use super::{DepRef, Lock, LockedMarketplace, LockedPackage, LockedPathMarketplace, VERSION};
 use crate::{
     ExitCode,
     https_marketplace::MarketplaceUrl,
+    manifest::valid_marketplace_path,
+    marketplace::folder::plugin_subdir,
     names::validate_package_name,
     output::diagnostic::Diagnostic,
     registry::{PackageKey, github_source_owner},
@@ -82,6 +84,8 @@ struct LockFile {
     version: u32,
     #[serde(default, rename = "marketplace")]
     marketplaces: Vec<LockedMarketplace>,
+    #[serde(default, rename = "path-marketplace")]
+    path_marketplaces: Vec<LockedPathMarketplace>,
     #[serde(default, rename = "package")]
     packages: Vec<LockedPackage>,
 }
@@ -113,11 +117,13 @@ impl Lock {
         let LockFile {
             version,
             marketplaces,
+            path_marketplaces,
             packages,
         } = LockFile::deserialize(toml::de::Deserializer::from(table)).map_err(toml_error)?;
         let mut lock = Self {
             version,
             marketplaces,
+            path_marketplaces,
             packages,
         };
         lock.validate()?;
@@ -144,6 +150,23 @@ impl Lock {
                 )));
             }
         }
+        let mut paths = BTreeSet::new();
+        let mut folders = BTreeSet::new();
+        for entry in &self.path_marketplaces {
+            if !valid_marketplace_path(&entry.path) {
+                return Err(LockError::Invalid("invalid marketplace folder path".into()));
+            }
+            if !paths.insert(&entry.path) {
+                return Err(LockError::Invalid(format!(
+                    "duplicate marketplace folder {:?}",
+                    entry.path
+                )));
+            }
+            folders.insert(
+                SourceId::marketplace_path(&entry.path)
+                    .map_err(|_| LockError::Invalid("invalid marketplace folder source".into()))?,
+            );
+        }
         let mut seen = BTreeSet::new();
         for pkg in &self.packages {
             if !validate_package_name(&pkg.name) {
@@ -159,7 +182,7 @@ impl Lock {
                 )));
             }
             validate_commit(pkg)?;
-            validate_locator(pkg)?;
+            validate_locator(pkg, &folders)?;
             validate_package_lists(pkg)?;
         }
         Ok(())
@@ -255,11 +278,31 @@ fn migrate(lock: &mut Lock) {
     }
 }
 
-fn validate_locator(pkg: &LockedPackage) -> Result<(), LockError> {
+fn validate_locator(pkg: &LockedPackage, folders: &BTreeSet<SourceId>) -> Result<(), LockError> {
     let Some(via) = &pkg.via else {
+        if let Some(path) = pkg.source.as_str().strip_prefix("path+")
+            && SourceId::path(path).is_err()
+        {
+            return Err(LockError::Invalid(format!(
+                "path package {:?} requires a folder marketplace locator",
+                pkg.name
+            )));
+        }
         return Ok(());
     };
     let name = &pkg.name;
+    if via.starts_with("path+") {
+        let folder = via
+            .parse::<SourceId>()
+            .ok()
+            .filter(|source| folders.contains(source));
+        if folder.is_some_and(|folder| plugin_subdir(&folder, &pkg.source).is_some()) {
+            return Ok(());
+        }
+        return Err(LockError::Invalid(format!(
+            "package {name:?} must belong to the recorded folder marketplace"
+        )));
+    }
     let key = via
         .strip_prefix("registry:")
         .and_then(|path| path.parse::<PackageKey>().ok())

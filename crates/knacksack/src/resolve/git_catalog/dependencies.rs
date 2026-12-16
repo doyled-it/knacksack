@@ -7,7 +7,7 @@ use super::{Discovered, GitCatalog, candidate_error, check_edge_count, diagnosti
 use crate::{
     git::{CacheRepo, Commit, FetchUrl, GitError},
     manifest::{self, Dependency, DependencySpec},
-    marketplace::{DeclaredDep, PluginEntry},
+    marketplace::DeclaredDep,
     names::validate_package_name,
     output::diagnostic::Diagnostic,
     resolve::{
@@ -31,19 +31,7 @@ impl GitCatalog {
             self.read_manifest(src, repo, commit, file, limit)
         })?;
 
-        if let Some(key) = &src.via_marketplace {
-            let listing = self.marketplace(key, Some(src))?;
-            for entry in &listing.marketplace.plugins {
-                if let PluginEntry::Supported(plugin) = entry
-                    && plugin.source == src.id
-                {
-                    check_edge_count(&src.id, edges.len() + plugin.declared_dependencies.len())?;
-                    for dependency in &plugin.declared_dependencies {
-                        edges.push(self.declared_edge(src, dependency)?);
-                    }
-                }
-            }
-        }
+        self.entry_dependencies(src, &mut edges)?;
         Ok(edges)
     }
 
@@ -144,7 +132,11 @@ impl GitCatalog {
         Ok(edges)
     }
 
-    fn declared_edge(&self, src: &SourceRef, dependency: &DeclaredDep) -> Discovered<Edge> {
+    pub(super) fn declared_edge(
+        &self,
+        src: &SourceRef,
+        dependency: &DeclaredDep,
+    ) -> Discovered<Edge> {
         let name = match dependency {
             DeclaredDep::Bare(name) | DeclaredDep::Qualified { name, .. } => name,
         };
@@ -202,7 +194,16 @@ impl GitCatalog {
                     "path dependencies are only allowed in root manifests and path packages".into(),
                 )
             })?;
-            let id = SourceId::path(&format!("{parent}/{path}"))
+            let folder_marketplace = src
+                .via_marketplace
+                .as_deref()
+                .filter(|marketplace| marketplace.starts_with("path+"));
+            let locate = if folder_marketplace.is_some() {
+                SourceId::marketplace_path
+            } else {
+                SourceId::path
+            };
+            let id = locate(&format!("{}/{path}", parent.trim_end_matches('/')))
                 .map_err(|error| invalid(error.to_string()))?;
             Edge {
                 name: name.to_owned(),
@@ -210,7 +211,7 @@ impl GitCatalog {
                 source: SourceRef {
                     id,
                     fetch: None,
-                    via_marketplace: None,
+                    via_marketplace: folder_marketplace.map(str::to_owned),
                     marketplace_fetch: None,
                     registry: None,
                 },
