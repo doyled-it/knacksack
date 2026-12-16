@@ -24,6 +24,7 @@ pub(crate) struct Candidate {
     pub native: NativePlugin,
     pub source: NativeSource,
     pub native_match: Option<(String, crate::checksum::Checksum)>,
+    pub history_timed_out: bool,
 }
 
 impl Candidate {
@@ -220,6 +221,7 @@ impl Adoption<'_> {
                     native,
                     source,
                     native_match: None,
+                    history_timed_out: false,
                 });
             }
         }

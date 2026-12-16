@@ -9,7 +9,7 @@ use serde::Serialize;
 
 use crate::{
     agents::{
-        AdapterError, Agent, NativeScope,
+        AdapterError, Agent, NativeScope, VerifyKind,
         claude::ClaudeAdapter,
         codex::CodexAdapter,
         state::{ScopeLock, atomic_write},
@@ -62,9 +62,15 @@ pub(crate) fn remove(
                     } else {
                         ""
                     };
-                    let help = error.help.pop().unwrap_or_else(|| format!(
-                        "Verify or repair the managed copy with `ks doctor{global} --fix`, then run `ks adopt{global} {key}`."
-                    ));
+                    let help = if !error.help.is_empty() {
+                        std::mem::take(&mut error.help).join(" ")
+                    } else if row.agent == Agent::Codex {
+                        "Run `codex plugin list --json` to inspect the managed copy.".into()
+                    } else {
+                        format!(
+                            "Verify or repair the managed copy with `ks doctor{global} --fix`, then run `ks adopt{global} {key}`."
+                        )
+                    };
                     report
                         .skipped
                         .push(Skipped::candidate(row, super::plan::reason(error)).help(help));
@@ -251,6 +257,15 @@ fn gate(
             .into_iter()
             .find(|issue| issue.plugin.as_ref().is_none_or(|plugin| *plugin == key))
         {
+            if issue.kind == VerifyKind::Other
+                && let Some((detail, help)) = issue.detail.split_once("\nhelp: ")
+            {
+                let mut diagnostic = failure(detail);
+                diagnostic
+                    .help
+                    .extend(help.split("\nhelp: ").map(str::to_owned));
+                return Err(diagnostic);
+            }
             return Err(failure(issue.detail));
         }
         Ok(None)

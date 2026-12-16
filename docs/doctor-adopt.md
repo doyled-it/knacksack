@@ -114,8 +114,10 @@ dependencies in place.
 Codex copies are matched by their cache contents against the plugin's source
 repository, including a re-exported plugin's upstream repository and package
 directory. Adopt checks the source tip first, then up to 200 earlier revisions
-that changed the package directory. If it cannot find a match, it selects the
-source tip. When the agents have different revisions of the same source, adopt
+that changed the package directory. Adopt gives tip lookup and cache comparison
+20 seconds in total. If it finds the tip but cannot find a cache match, it
+selects the source tip. The preview shows when the comparison timed out.
+When the agents have different revisions of the same source, adopt
 selects the newer revision for both.
 
 The preview lists proposed `[marketplaces]` entries after the plugin blocks.

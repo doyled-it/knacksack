@@ -189,6 +189,23 @@ impl CacheRepo {
     }
 
     pub fn ensure_commit(&self, url: &FetchUrl, commit: &Commit) -> Result<(), GitError> {
+        self.ensure_commit_with_fetch(url, commit, true)
+    }
+
+    pub(crate) fn ensure_shallow_commit(
+        &self,
+        url: &FetchUrl,
+        commit: &Commit,
+    ) -> Result<(), GitError> {
+        self.ensure_commit_with_fetch(url, commit, false)
+    }
+
+    fn ensure_commit_with_fetch(
+        &self,
+        url: &FetchUrl,
+        commit: &Commit,
+        allow_full_fetch: bool,
+    ) -> Result<(), GitError> {
         let _lock = self.lock()?;
         if !self.path.join("HEAD").is_file() {
             self.git.run(
@@ -209,7 +226,7 @@ impl CacheRepo {
         }
 
         let result = self
-            .fetch_commit(url, commit)
+            .fetch_commit(url, commit, allow_full_fetch)
             .and_then(|()| self.pin(commit, &pin));
         let cleanup = self.clear_fetch_refs();
         result.and(cleanup)
@@ -223,7 +240,10 @@ impl CacheRepo {
         subdir: Option<&str>,
     ) -> Result<Vec<Commit>, GitError> {
         let _lock = self.lock()?;
-        self.unshallow(url, std::slice::from_ref(head))?;
+        if self.path.join("shallow").is_file() {
+            let pin = format!("+{head}:refs/ks/{head}");
+            self.fetch(url, &["--deepen=200"], &[&pin])?;
+        }
         let mut args = vec!["rev-list", "--max-count=201", head.as_str(), "--"];
         let path = subdir.map(|dir| format!(":(literal){dir}"));
         args.extend(path.as_deref());
@@ -266,7 +286,12 @@ impl CacheRepo {
         Ok(())
     }
 
-    fn fetch_commit(&self, url: &FetchUrl, commit: &Commit) -> Result<(), GitError> {
+    fn fetch_commit(
+        &self,
+        url: &FetchUrl,
+        commit: &Commit,
+        allow_full_fetch: bool,
+    ) -> Result<(), GitError> {
         const SHA_REF: &str = "refs/ks-fetch/0";
         const NAMED_REF: &str = "refs/ks-fetch/1";
 
@@ -296,6 +321,13 @@ impl CacheRepo {
                 Err(error @ GitError::CommandFailed { .. }) => errors.push(error),
                 Err(error) => return Err(error),
             }
+        }
+
+        if !allow_full_fetch {
+            return Err(errors
+                .into_iter()
+                .next()
+                .unwrap_or_else(|| Self::mismatch(commit, actual)));
         }
 
         // The wildcard branch destination can include names such as 0 or 1.
@@ -553,7 +585,10 @@ impl CacheRepo {
                 Err(TryLockError::WouldBlock) => {}
                 Err(TryLockError::Error(error)) => return Err(error.into()),
             }
-            let remaining = self.lock_timeout.saturating_sub(start.elapsed());
+            let remaining = self
+                .lock_timeout
+                .saturating_sub(start.elapsed())
+                .min(self.git.deadline_remaining().unwrap_or(Duration::MAX));
             if remaining.is_zero() {
                 return Err(GitError::LockTimeout { path });
             }

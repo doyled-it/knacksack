@@ -1,6 +1,7 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::Path,
+    time::{Duration, Instant},
 };
 
 use semver::VersionReq;
@@ -8,7 +9,7 @@ use semver::VersionReq;
 use crate::{
     ExitCode,
     agents::{Agent, NativeSource, codex::CodexAdapter},
-    checksum::{Domain, checksum, entries_from_dir},
+    checksum::{Checksum, Domain, checksum, entries_from_dir},
     fetch::FetchOptions,
     git::{CacheRepo, Commit, FetchUrl, RefSpec, read_entries},
     https_marketplace::MarketplaceUrl,
@@ -46,7 +47,14 @@ struct Draft {
     locked: LockedPackage,
     tag_confirmed: bool,
     native_match: Option<(String, crate::checksum::Checksum)>,
+    history_timed_out: bool,
     fetch: Option<FetchUrl>,
+}
+
+struct CacheRevision {
+    commit: Commit,
+    checksum: Option<Checksum>,
+    timed_out: bool,
 }
 
 impl Planner<'_> {
@@ -248,6 +256,7 @@ impl Planner<'_> {
                 locked: locked.clone(),
                 tag_confirmed: true,
                 native_match: None,
+                history_timed_out: false,
                 fetch: None,
             });
         }
@@ -264,12 +273,18 @@ impl Planner<'_> {
             return Err("the marketplace now maps the native plugin to a different source".into());
         }
         let mut native_match = None;
+        let mut history_timed_out = false;
         let revised;
         let input = if row.agent == Agent::Codex {
-            let (commit, matched) = self.cache_revision(row, &edge)?;
+            let CacheRevision {
+                commit,
+                checksum,
+                timed_out,
+            } = self.cache_revision(row, &edge)?;
             edit.dependency.rev = Some(commit.to_string());
             edit.dependency.version = None;
-            native_match = matched.map(|checksum| (commit.to_string(), checksum));
+            native_match = checksum.map(|checksum| (commit.to_string(), checksum));
+            history_timed_out = timed_out;
             let text = batch_document("[dependencies]\n", std::slice::from_ref(&edit))
                 .map_err(reason)?
                 .to_string();
@@ -291,6 +306,7 @@ impl Planner<'_> {
                 locked: locked.clone(),
                 tag_confirmed: true,
                 native_match,
+                history_timed_out,
                 fetch: edge.source.fetch,
             });
         }
@@ -317,21 +333,23 @@ impl Planner<'_> {
             locked: locked.clone(),
             tag_confirmed,
             native_match,
+            history_timed_out,
             fetch: edge.source.fetch,
         })
     }
 
-    fn cache_revision(
-        &self,
-        row: &Candidate,
-        edge: &Edge,
-    ) -> Result<(Commit, Option<crate::checksum::Checksum>), String> {
+    fn cache_revision(&self, row: &Candidate, edge: &Edge) -> Result<CacheRevision, String> {
         let fetch = edge
             .source
             .fetch
             .as_ref()
             .ok_or("the package has no Git source")?;
-        let repo = CacheRepo::new(self.cache, &edge.source.id.repo(), self.fetch.git.clone());
+        let deadline = Instant::now() + Duration::from_secs(20);
+        let repo = CacheRepo::new(
+            self.cache,
+            &edge.source.id.repo(),
+            self.fetch.git.clone().with_deadline(deadline),
+        );
         let reference = match &edge.pin {
             Some(Pin::Rev(commit)) => RefSpec::Rev(commit.as_str().into()),
             Some(Pin::Branch(branch)) => RefSpec::Branch(branch.clone()),
@@ -345,10 +363,12 @@ impl Planner<'_> {
             .and_then(|path| entries_from_dir(&path).ok())
             .and_then(|entries| checksum(Domain::Tree, &entries).ok())
         else {
-            return Ok((head, None));
+            return Ok(CacheRevision {
+                commit: head,
+                checksum: None,
+                timed_out: Instant::now() >= deadline,
+            });
         };
-        repo.ensure_commit(fetch, &head)
-            .map_err(|error| error.to_string())?;
         let subdir = edge.source.id.subdir();
         let matches = |commit: &Commit| {
             read_entries(&repo, commit, subdir, &self.fetch.limits)
@@ -357,18 +377,24 @@ impl Planner<'_> {
                 .as_ref()
                 == Some(&installed)
         };
-        if matches(&head) {
-            return Ok((head, Some(installed)));
-        }
-        let matched = repo
-            .package_history(fetch, &head, subdir)
-            .ok()
-            .into_iter()
-            .flatten()
-            .find(matches);
-        Ok(match matched {
-            Some(commit) => (commit, Some(installed)),
-            None => (head, None),
+        let matched = if repo.ensure_shallow_commit(fetch, &head).is_err() {
+            None
+        } else if matches(&head) {
+            Some(head.clone())
+        } else {
+            repo.package_history(fetch, &head, subdir)
+                .ok()
+                .into_iter()
+                .flatten()
+                .take_while(|_| Instant::now() < deadline)
+                .find(matches)
+        };
+        let timed_out = Instant::now() >= deadline;
+        let matched = matched.filter(|_| !timed_out);
+        Ok(CacheRevision {
+            checksum: matched.as_ref().map(|_| installed),
+            commit: matched.unwrap_or(head),
+            timed_out,
         })
     }
 
@@ -523,6 +549,7 @@ impl Planner<'_> {
                 .iter()
                 .map(|(row, draft)| Candidate {
                     native_match: draft.native_match.clone(),
+                    history_timed_out: draft.history_timed_out,
                     ..row.clone()
                 })
                 .collect(),
@@ -810,6 +837,7 @@ mod shorthand_tests {
         let row = Candidate {
             agent: Agent::Claude,
             native_match: None,
+            history_timed_out: false,
             source: NativeSource::Git {
                 url: "https://github.com/team/demo".into(),
                 ref_: None,
@@ -855,6 +883,7 @@ mod shorthand_tests {
             locked: lock.packages[0].clone(),
             tag_confirmed: true,
             native_match: None,
+            history_timed_out: false,
             fetch: None,
         };
         let mut package = planner.package(&manifest, &[(row, draft)]).unwrap();

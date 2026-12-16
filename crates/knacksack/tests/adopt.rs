@@ -245,6 +245,84 @@ esac
     }
 
     #[test]
+    fn adopted_untagged_commit_stays_locked_and_can_be_updated() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let old = fixture(&root);
+        fixture_git(&root, &["tag", "-d", "v1.4.0"]);
+        fs::write(root.join("home/market.git/demo/README.md"), "New revision").unwrap();
+        fixture_git(&root, &["add", "."]);
+        fixture_git(&root, &["commit", "-m", "Update untagged package"]);
+        let tip = fixture_git(&root, &["rev-parse", "HEAD"]);
+        claude_with(&root, &old, true, "1.4.0", "user", None);
+        command(&root)
+            .args(["adopt", "-g", "--yes"])
+            .assert()
+            .code(0);
+        let manifest = fs::read_to_string(root.join("config/ks.toml")).unwrap();
+        assert!(!manifest.contains("rev ="));
+        assert!(!manifest.contains("version ="));
+        let lock = root.join("config/ks.lock");
+        let original = fs::read_to_string(&lock).unwrap();
+        assert!(original.contains(&old));
+        assert!(!original.contains(&tip));
+        command(&root)
+            .args(["outdated", "-g"])
+            .assert()
+            .code(0)
+            .stdout(contains("demo"))
+            .stdout(contains(format!("{} -> {}", &old[..7], &tip[..7])));
+        command(&root).args(["update", "-g"]).assert().code(0);
+        assert!(fs::read_to_string(&lock).unwrap().contains(&tip));
+    }
+
+    #[test]
+    fn adopts_a_reserved_name_after_the_validator_reports_only_that_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let commit = fixture_with(
+            &root,
+            |repo| {
+                fs::write(
+                repo.join(".claude-plugin/marketplace.json"),
+                r#"{"name":"native","owner":{"name":"Fixture"},"plugins":[{"name":"claude-security","source":"./demo"}]}"#,
+            ).unwrap();
+                fs::write(
+                    repo.join("demo/.claude-plugin/plugin.json"),
+                    r#"{"name":"claude-security","version":"1.4.0"}"#,
+                )
+                .unwrap();
+            },
+            &[],
+        );
+        claude(&root, &commit, false, "1.4.0");
+        let script = root.join("bin/claude");
+        let script_text = fs::read_to_string(&script).unwrap().replace("demo@native", "claude-security@native")
+            .replace(
+                r#""plugin validate "*) exit 1 ;;"#,
+                r#""plugin validate "*) printf '%s\n' '{"manifest":{"errors":[{"path":"name","message":"Plugin name \"claude-security\" is reserved"}]},"contents":[]}'; exit 1 ;;"#,
+            );
+        knacksack::exec_support::write_executable(&script, script_text);
+        let inventory = root.join("home/.claude/plugins/installed_plugins.json");
+        let contents = fs::read_to_string(&inventory)
+            .unwrap()
+            .replace("demo@native", "claude-security@native");
+        fs::write(inventory, contents).unwrap();
+        command(&root)
+            .args(["adopt", "--yes"])
+            .assert()
+            .code(0)
+            .stderr(contains("Claude Code rejects the name claude-security"))
+            .stderr(contains("Removed 1 native copy"));
+        assert!(root.join("home/removed").is_file());
+        assert!(
+            fs::read_to_string(root.join("state/adopt-journal.jsonl"))
+                .unwrap()
+                .contains("claude-security@native")
+        );
+    }
+
+    #[test]
     fn failed_validation_leaves_native_installed_then_rerun_removes_it() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().canonicalize().unwrap();
@@ -684,6 +762,41 @@ esac
     }
 
     #[test]
+    fn timed_out_cache_history_previews_why_the_source_tip_was_selected() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let tip = fixture(&root);
+        fixture_git(&root, &["tag", "-d", "v1.4.0"]);
+        let cache = root.join("home/.codex/plugins/cache/native/demo/1.4.0");
+        fs::create_dir_all(&cache).unwrap();
+        fs::write(cache.join("unknown.txt"), "No matching revision").unwrap();
+        codex(&root, "https://example.test/team/market");
+        let git = root.join("bin/git");
+        let real_git = fs::read_link(&git).unwrap();
+        fs::remove_file(&git).unwrap();
+        knacksack::exec_support::write_executable(
+            &git,
+            format!(
+                r#"#!/bin/sh
+case " $* " in
+  *" --unshallow "*) /usr/bin/touch "$HOME/full-fetch";;
+  *" --deepen=200 "*) /bin/sleep 60;;
+esac
+exec "{}" "$@"
+"#,
+                real_git.display()
+            ),
+        );
+        command(&root)
+            .args(["adopt", "-g", "--dry-run"])
+            .assert()
+            .code(0)
+            .stdout(contains(format!("1.4.0 -> {}", &tip[..7])))
+            .stdout(contains("the source history check timed out"));
+        assert!(!root.join("home/full-fetch").exists());
+    }
+
+    #[test]
     fn finds_a_reexported_cache_copy_in_its_upstream_repository() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().canonicalize().unwrap();
@@ -916,9 +1029,31 @@ esac
             .args(["adopt", "-g", "--yes"])
             .assert()
             .code(1)
-            .stderr(contains("ks doctor -g --fix"))
-            .stderr(contains("ks adopt -g demo@native"));
+            .stderr(contains("ks doctor -g --fix").not())
+            .stderr(contains("codex plugin list --json"));
         assert!(root.join("home/managed").is_file());
+        assert!(!root.join("home/codex-removed").exists());
+        assert!(!root.join("state/adopt-journal.jsonl").exists());
+    }
+
+    #[test]
+    fn codex_gate_keeps_the_verification_commands_own_help() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        fixture(&root);
+        codex(&root, "https://example.test/team/market");
+        let script = root.join("bin/codex");
+        let contents = fs::read_to_string(&script).unwrap().replace(
+            r#""app-server --stdio")"#,
+            r#""app-server --stdio") exit 7 ;;"app-server unused")"#,
+        );
+        knacksack::exec_support::write_executable(&script, contents);
+        command(&root)
+            .args(["adopt", "-g", "--yes"])
+            .assert()
+            .code(1)
+            .stderr(contains("run codex app-server --stdio to diagnose"))
+            .stderr(contains("ks doctor -g --fix").not());
         assert!(!root.join("home/codex-removed").exists());
         assert!(!root.join("state/adopt-journal.jsonl").exists());
     }
