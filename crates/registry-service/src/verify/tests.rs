@@ -1339,6 +1339,27 @@ fn new_executable_kinds_produce_records_flags_and_holds() {
 }
 
 #[test]
+fn publishes_a_hook_from_an_agent_file_when_loaded_as_a_command() {
+    let path = "agents/example.md";
+    let markdown = "---\nhooks: {Stop: [{hooks: [{command: check}]}]}\n---\n";
+    let result = verify(&with_files(PACKAGE, &[(path, markdown)]), None).unwrap();
+    assert!(!result.hold);
+
+    let plugin = r#"{"name":"sample","commands":["./agents/example.md"]}"#;
+    let gh = with_files(
+        PACKAGE,
+        &[(path, markdown), (".claude-plugin/plugin.json", plugin)],
+    );
+    let result = verify(&gh, None).unwrap();
+    assert!(result.hold);
+    assert!(
+        result
+            .flags
+            .contains(&"undeclared hooks: agents/example.md:stop:0:0".into())
+    );
+}
+
+#[test]
 fn powers_cannot_be_declared_for_a_part_ignored_by_all_agents() {
     let entries = [Entry {
         path: "hooks/hooks.json".into(),

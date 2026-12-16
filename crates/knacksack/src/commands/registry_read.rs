@@ -159,7 +159,7 @@ fn local_info(globals: &Globals, name: &str) -> Result<ExitCode, Diagnostic> {
         })
         .map(|approval| LocalPart {
             approval: approval.clone(),
-            source: record_source(approval.kind, &approval.id),
+            source: PartSource::from_approval(approval.kind, &approval.id),
             path: None,
             declared: None,
         });
@@ -469,7 +469,7 @@ impl PackageView {
                     )?;
                     write_review(out, theme, "      ", Some(&part.declared), true)?;
                 } else {
-                    let agents = part_agents(record_source(part.kind, &part.id), &[]);
+                    let agents = part_agents(PartSource::from_approval(part.kind, &part.id), &[]);
                     write!(out, "    {}", text(&executable_line(part.kind, &part.id)))?;
                     if let [agent] = agents.as_slice() {
                         write!(out, " ({})", agent.display_name())?;
@@ -516,28 +516,6 @@ impl PackageView {
             "created_at": self.file.created_at.to_string(), "owner_id": owner_id, "repo_id": repo_id,
             "in_cooling": self.cooling, "delisted": self.file.delisted, "malware": self.malware, "versions": versions,
         })
-    }
-}
-
-pub(super) fn record_source(kind: ApprovalKind, id: &str) -> PartSource {
-    match kind {
-        ApprovalKind::Hook if crate::lock::is_markdown_hook_id(id) => {
-            match id
-                .split_once('/')
-                .map(|(root, _)| knacksack_index::checksum::fold_package_path(root))
-                .as_deref()
-            {
-                Some("commands") => PartSource::CommandFrontmatterHook,
-                Some("agents") => PartSource::AgentFrontmatterHook,
-                _ => PartSource::SkillFrontmatterHook,
-            }
-        }
-        ApprovalKind::Hook => PartSource::PluginHook,
-        ApprovalKind::Mcp => PartSource::Mcp,
-        ApprovalKind::Lsp => PartSource::Lsp,
-        ApprovalKind::Monitor => PartSource::Monitor,
-        ApprovalKind::Module => PartSource::Module,
-        ApprovalKind::Setting => PartSource::Setting,
     }
 }
 

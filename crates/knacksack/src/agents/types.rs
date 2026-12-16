@@ -6,6 +6,7 @@ use knacksack_index::{
     executable::{
         ExecPart, PartSource,
         applicability::{Runs, runs},
+        markdown_hook_path,
     },
 };
 
@@ -44,56 +45,35 @@ impl PartId {
             PartSource::PluginHook => {
                 crate::lock::hook_event(&self.id).map(|event| format!("hook:{event}"))
             }
-            PartSource::SkillFrontmatterHook => {
-                let (folder, filename) = self.hook_file()?.rsplit_once('/')?;
-                let (kind, name) = folder.split_once('/')?;
-                (fold_package_path(kind) == "skills"
-                    && fold_package_path(filename) == "skill.md"
-                    && !name.contains('/'))
-                .then(|| format!("skills/{name}"))
+            PartSource::SkillFrontmatterHook
+            | PartSource::CommandFrontmatterHook
+            | PartSource::AgentFrontmatterHook => {
+                let (root, relative) = markdown_hook_path(&self.id)?.split_once('/')?;
+                let root = fold_package_path(root);
+                match root.as_str() {
+                    "skills" => {
+                        let (name, filename) = relative.split_once('/')?;
+                        (fold_package_path(filename) == "skill.md")
+                            .then(|| format!("skills/{name}"))
+                    }
+                    "commands" | "agents" => {
+                        let (name, extension) = relative.rsplit_once('.')?;
+                        (!name.contains('/') && extension.eq_ignore_ascii_case("md"))
+                            .then(|| format!("{root}/{name}"))
+                    }
+                    _ => None,
+                }
             }
-            PartSource::CommandFrontmatterHook | PartSource::AgentFrontmatterHook => {
-                let (kind, filename) = self.hook_file()?.split_once('/')?;
-                let (name, extension) = filename.rsplit_once('.')?;
-                (!name.contains('/') && extension.eq_ignore_ascii_case("md"))
-                    .then(|| format!("{}/{name}", fold_package_path(kind)))
-            }
-            _ => Some(format!("{}:{}", self.kind.as_str(), self.id)),
+            PartSource::Mcp
+            | PartSource::Lsp
+            | PartSource::Monitor
+            | PartSource::Module
+            | PartSource::Setting => Some(format!("{}:{}", self.kind.as_str(), self.id)),
         }
     }
 
     pub(crate) fn excluded_by(&self, selector: &str) -> bool {
-        if matches!(
-            (self.source, selector),
-            (PartSource::PluginHook | PartSource::Module, "hooks")
-                | (PartSource::CommandFrontmatterHook, "commands")
-                | (PartSource::AgentFrontmatterHook, "agents")
-        ) || self.selector().as_deref() == Some(selector)
-        {
-            return true;
-        }
-        let Some(path) = self.hook_file().map(fold_package_path) else {
-            return false;
-        };
-        if selector == "hooks" && path.starts_with("hooks/") {
-            return true;
-        }
-        match (self.source, selector.split_once('/')) {
-            (PartSource::SkillFrontmatterHook, Some(("skills", _))) => {
-                path.starts_with(&format!("{}/", fold_package_path(selector)))
-            }
-            (PartSource::CommandFrontmatterHook, Some(("commands", _)))
-            | (PartSource::AgentFrontmatterHook, Some(("agents", _))) => {
-                path == format!("{}.md", fold_package_path(selector))
-            }
-            _ => false,
-        }
-    }
-
-    fn hook_file(&self) -> Option<&str> {
-        (self.kind == ApprovalKind::Hook)
-            .then(|| self.id.rsplitn(4, ':').nth(3))
-            .flatten()
+        crate::lock::approval_excluded_by(self.kind, &self.id, selector)
     }
 }
 

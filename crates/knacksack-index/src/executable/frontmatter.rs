@@ -1,4 +1,4 @@
-use std::str::Chars;
+use std::{collections::BTreeMap, str::Chars};
 
 use serde_json::Value;
 use yaml_rust2::{
@@ -9,7 +9,7 @@ use yaml_rust2::{
 
 use super::{
     ExecutableError, JsonObject, MAX_LOADER_BYTES, PartSource,
-    discover::{Definition, ManifestFiles, as_object, hook_events},
+    discover::{Definition, ManifestFiles, as_object, component_path, hook_events},
 };
 use crate::checksum::{Entry, EntryKind, fold_package_path};
 
@@ -72,11 +72,34 @@ fn take_markdown_line<'a>(rest: &mut &'a [u8]) -> Option<&'a [u8]> {
 
 pub(super) fn hooks<'a>(
     entries: impl IntoIterator<Item = &'a Entry>,
+    manifests: &ManifestFiles,
 ) -> Result<Vec<Definition>, ExecutableError> {
+    let roots = component_roots(manifests)?;
     let mut definitions = Vec::new();
     for entry in entries {
         let path = &entry.path;
-        if entry.kind == EntryKind::Symlink || !is_markdown(path) {
+        let folded = fold_package_path(path);
+        let conventional = folded
+            .split_once('/')
+            .map_or(folded.as_str(), |(root, _)| root);
+        let listed = component_source(&roots, &folded);
+        let component = matches!(conventional, "skills" | "commands" | "agents")
+            || (folded == "skill.md" && manifests.is_empty());
+        if entry.kind == EntryKind::Symlink {
+            let listed_below =
+                roots
+                    .range(format!("{folded}/")..)
+                    .next()
+                    .is_some_and(|(root, _)| {
+                        root.strip_prefix(&folded)
+                            .is_some_and(|suffix| suffix.starts_with('/'))
+                    });
+            if component || listed.is_some() || listed_below {
+                return Err(ExecutableError::loader(path, "cannot copy plugin symlink"));
+            }
+            continue;
+        }
+        if !(component || listed.is_some()) || !is_markdown(path) {
             continue;
         }
         let Some(block) = block(&entry.bytes).filter(|block| mentions_hooks(block)) else {
@@ -87,11 +110,22 @@ pub(super) fn hooks<'a>(
             object
                 .iter()
                 .find(|(key, _)| key.eq_ignore_ascii_case("hooks"))
-                .map(|(_, value)| value)
+                .and_then(|(_, value)| (!value.is_null()).then_some(value))
         }) else {
             continue;
         };
-        let source = source(path);
+        let conventional = source(path);
+        let source = match (listed, conventional) {
+            (
+                Some(
+                    source
+                    @ (PartSource::SkillFrontmatterHook | PartSource::CommandFrontmatterHook),
+                ),
+                _,
+            ) => source,
+            (Some(listed), _) if !component => listed,
+            _ => conventional,
+        };
         definitions.extend(
             hook_events(path, as_object(path, "hooks", events)?)?
                 .into_iter()
@@ -101,7 +135,50 @@ pub(super) fn hooks<'a>(
     Ok(definitions)
 }
 
-fn source(path: &str) -> PartSource {
+fn component_roots(
+    manifests: &ManifestFiles,
+) -> Result<BTreeMap<String, PartSource>, ExecutableError> {
+    let mut roots = BTreeMap::new();
+    for (path, manifest) in manifests {
+        for (key, source) in [
+            ("commands", PartSource::CommandFrontmatterHook),
+            ("skills", PartSource::SkillFrontmatterHook),
+            ("agents", PartSource::AgentFrontmatterHook),
+        ] {
+            let Some(value) = manifest.get(key) else {
+                continue;
+            };
+            let paths: Box<dyn Iterator<Item = &Value>> = match value {
+                Value::Array(paths) => Box::new(paths.iter()),
+                Value::Object(entries) => Box::new(entries.values()),
+                _ => Box::new(std::iter::once(value)),
+            };
+            for entry in paths {
+                let Some(relative) = entry
+                    .as_str()
+                    .or_else(|| entry.get("source").and_then(Value::as_str))
+                else {
+                    continue;
+                };
+                let relative = fold_package_path(&component_path(path, relative)?);
+                roots
+                    .entry(relative)
+                    .and_modify(|prior: &mut PartSource| *prior = (*prior).min(source))
+                    .or_insert(source);
+            }
+        }
+    }
+    Ok(roots)
+}
+
+fn component_source(roots: &BTreeMap<String, PartSource>, path: &str) -> Option<PartSource> {
+    std::iter::once(path)
+        .chain(path.match_indices('/').map(|(end, _)| &path[..end]))
+        .filter_map(|path| roots.get(path).copied())
+        .min()
+}
+
+pub(super) fn source(path: &str) -> PartSource {
     match fold_package_path(path)
         .split_once('/')
         .map(|(root, _)| root)
@@ -110,6 +187,11 @@ fn source(path: &str) -> PartSource {
         Some("commands") => PartSource::CommandFrontmatterHook,
         _ => PartSource::SkillFrontmatterHook,
     }
+}
+
+/// Recover a Markdown hook's file path from its persisted ID.
+pub fn markdown_hook_path(id: &str) -> Option<&str> {
+    id.rsplitn(4, ':').nth(3).filter(|path| is_markdown(path))
 }
 
 pub(super) fn check_inline_commands(manifests: &ManifestFiles) -> Result<(), ExecutableError> {

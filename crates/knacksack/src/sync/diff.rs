@@ -8,8 +8,8 @@ use super::trust::{ChangeReason, History, Needed};
 use crate::{
     agents::Agent,
     checksum::Checksum,
-    executable::{EntryFiles, ExecPart, executable_parts},
-    lock::{Approval, ApprovalKind, Lock, LockedPackage, approval_manifest},
+    executable::{EntryFiles, ExecPart, PartSource, Runs, executable_parts, runs},
+    lock::{Approval, Lock, LockedPackage, approval_manifest},
     manifest::Manifest,
     output::{powers, sync::part_label},
     store::Store,
@@ -60,8 +60,11 @@ pub(crate) fn approvals(
     for package in &new.packages {
         let previous = previous_package(old, package);
         for approval in &package.approvals {
-            if let Some(trees) = trees.as_deref_mut()
-                && trees.skipped(&package.checksum, approval, &package.without)
+            if trees.is_some()
+                && package
+                    .without
+                    .iter()
+                    .any(|selector| approval.excluded_by(selector))
             {
                 continue;
             }
@@ -157,7 +160,10 @@ pub(crate) fn approvals(
         }
         if let (Some(previous), Some(trees)) = (previous, trees.as_deref_mut()) {
             for approval in &previous.approvals {
-                if !trees.skipped(&previous.checksum, approval, &package.without)
+                if !package
+                    .without
+                    .iter()
+                    .any(|selector| approval.excluded_by(selector))
                     && !package
                         .approvals
                         .iter()
@@ -308,34 +314,14 @@ impl<'a> Trees<'a> {
         approval: &Approval,
         agent: Agent,
     ) -> bool {
-        if let Some(part) = self.part(checksum, approval) {
-            return crate::executable::runs(agent, part.source) == crate::executable::Runs::Yes;
-        }
-        // Installed approvals exclude parts ignored by all agents. When the tree is gone,
-        // the only ambiguity in its lock is whether a hook came from frontmatter.
-        self.read(checksum).is_none()
-            && (agent == Agent::Claude
-                || approval.kind == ApprovalKind::Mcp
-                || (approval.kind == ApprovalKind::Hook
-                    && !crate::lock::is_markdown_hook_id(&approval.id)))
-    }
-
-    fn skipped(&mut self, checksum: &Checksum, approval: &Approval, selectors: &[String]) -> bool {
-        if selectors.is_empty() {
+        let source = if let Some(part) = self.part(checksum, approval) {
+            part.source
+        } else if self.read(checksum).is_none() {
+            PartSource::from_approval(approval.kind, &approval.id)
+        } else {
             return false;
-        }
-        let identity = self
-            .part(checksum, approval)
-            .map(crate::agents::PartId::from);
-        // Valid locks only retain approvals for surviving parts, so a missing tree does
-        // not require reconstructing container exclusions. The fallback handles stale
-        // approvals left by older locks for their loader events and exact part selectors.
-        selectors.iter().any(|selector| {
-            identity.as_ref().map_or_else(
-                || approval.excluded_by(selector),
-                |part| part.excluded_by(selector),
-            )
-        })
+        };
+        runs(agent, source) == Runs::Yes
     }
 
     fn part_powers(

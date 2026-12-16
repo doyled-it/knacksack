@@ -288,7 +288,110 @@ fn lock_round_trips_all_approval_kinds() {
     let bytes = lock.to_string();
     let parsed = Lock::parse(&bytes).unwrap();
     assert_eq!(parsed.packages[0].approvals, expected);
+    assert_eq!(
+        parsed.packages[0]
+            .approvals
+            .iter()
+            .map(|entry| entry.kind.as_str())
+            .collect::<Vec<_>>(),
+        ["hook", "mcp", "lsp", "monitor", "module", "setting"],
+    );
     assert_eq!(parsed.to_string(), bytes);
+}
+
+#[test]
+fn lock_and_tree_exclude_the_same_parts() {
+    use crate::{agents::PartId, executable::PartSource};
+
+    let lock = Lock::parse(GOLDEN).unwrap();
+    let mut approval = lock.packages[0].approvals[0].clone();
+    for (kind, source, id, excluded) in [
+        (
+            ApprovalKind::Hook,
+            PartSource::PluginHook,
+            "hooks/hooks.json:stop:0:0",
+            &["hooks", "hook:stop"][..],
+        ),
+        (
+            ApprovalKind::Hook,
+            PartSource::SkillFrontmatterHook,
+            "skills/demo/ref.md:stop:0:0",
+            &["skills/demo"],
+        ),
+        (
+            ApprovalKind::Hook,
+            PartSource::CommandFrontmatterHook,
+            "commands/demo.md:stop:0:0",
+            &["commands", "commands/demo"],
+        ),
+        (
+            ApprovalKind::Hook,
+            PartSource::AgentFrontmatterHook,
+            "agents/demo.md:stop:0:0",
+            &["agents", "agents/demo"],
+        ),
+        (
+            ApprovalKind::Hook,
+            PartSource::SkillFrontmatterHook,
+            "agents/demo.md:stop:0:0",
+            &["agents", "agents/demo"],
+        ),
+        (ApprovalKind::Mcp, PartSource::Mcp, "demo", &["mcp:demo"]),
+        (ApprovalKind::Lsp, PartSource::Lsp, "demo", &["lsp:demo"]),
+        (
+            ApprovalKind::Monitor,
+            PartSource::Monitor,
+            "demo",
+            &["monitor:demo"],
+        ),
+        (
+            ApprovalKind::Module,
+            PartSource::Module,
+            "demo.js",
+            &["hooks", "module:demo.js"],
+        ),
+        (
+            ApprovalKind::Setting,
+            PartSource::Setting,
+            "statusLine",
+            &["setting:statusLine"],
+        ),
+    ] {
+        approval.kind = kind;
+        approval.id = id.into();
+        let part = PartId {
+            kind,
+            source,
+            id: id.into(),
+        };
+        for selector in [
+            "hooks",
+            "hook:stop",
+            "hook:start",
+            "skills/demo",
+            "skills/other",
+            "commands",
+            "commands/demo",
+            "agents",
+            "agents/demo",
+            "mcp:demo",
+            "lsp:demo",
+            "monitor:demo",
+            "module:demo.js",
+            "setting:statusLine",
+        ] {
+            assert_eq!(
+                part.excluded_by(selector),
+                excluded.contains(&selector),
+                "tree: {id} with {selector}"
+            );
+            assert_eq!(
+                approval.excluded_by(selector),
+                part.excluded_by(selector),
+                "lock: {id} with {selector}"
+            );
+        }
+    }
 }
 
 #[test]

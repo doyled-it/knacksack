@@ -20,6 +20,7 @@ pub use discover::{
     DEFAULT_HOOKS, HookDefinition, MANIFESTS, MCP_FILES, ManifestFiles, McpDefinition,
     collect_hooks, collect_mcp, hook_events, snake_case, valid_server_name,
 };
+pub use frontmatter::markdown_hook_path;
 pub use json::{canonical_json, read_json_strict, read_loader_json};
 
 pub type JsonObject = Map<String, Value>;
@@ -372,6 +373,7 @@ impl<'a> LoaderView<'a> {
     }
 }
 
+#[derive(PartialEq)]
 struct PartDefinitions {
     source: PartSource,
     id: String,
@@ -388,7 +390,7 @@ fn discover(loaders: &mut LoaderView<'_>) -> Result<Vec<PartDefinitions>, Execut
         }
     }
     frontmatter::check_inline_commands(&manifests)?;
-    let frontmatter = frontmatter::hooks(loaders.paths.values().flatten().copied())?;
+    let frontmatter = frontmatter::hooks(loaders.paths.values().flatten().copied(), &manifests)?;
     let settings = discover::settings(|path, role| loaders.load(path, role))?;
     let (hooks, modules) = discover::hooks(&manifests, |path, role| loaders.load(path, role))?;
     loaders.check_modules(&modules)?;
@@ -599,6 +601,9 @@ pub fn is_inert_update(before: &[Entry], after: &[Entry]) -> Result<bool, Execut
     let mut after_loaders = LoaderView::new(after, &after_files);
     let before_definitions = discover(&mut before_loaders)?;
     let after_definitions = discover(&mut after_loaders)?;
+    if before_definitions != after_definitions {
+        return Ok(false);
+    }
     let before_paths = SharedPaths::new(before, &before_loaders, &before_definitions);
     let after_paths = SharedPaths::new(after, &after_loaders, &after_definitions);
     let paths: BTreeSet<_> = before_files

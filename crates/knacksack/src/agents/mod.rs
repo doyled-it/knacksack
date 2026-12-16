@@ -468,9 +468,13 @@ pub enum RestartCode {
 
 impl RestartCode {
     pub(crate) fn for_kind(kind: crate::lock::ApprovalKind) -> Self {
+        use crate::lock::ApprovalKind;
         match kind {
-            crate::lock::ApprovalKind::Hook | crate::lock::ApprovalKind::Mcp => Self::HookOrMcp,
-            _ => Self::Other,
+            ApprovalKind::Hook | ApprovalKind::Mcp => Self::HookOrMcp,
+            ApprovalKind::Lsp
+            | ApprovalKind::Monitor
+            | ApprovalKind::Module
+            | ApprovalKind::Setting => Self::Other,
         }
     }
 

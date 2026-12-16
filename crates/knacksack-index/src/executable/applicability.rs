@@ -1,7 +1,7 @@
 //! Which agents can run each kind of plugin component.
 
-use super::{ExecPart, ExecutableParts, PartKind};
-use crate::Agent;
+use super::{ExecPart, ExecutableParts, PartKind, frontmatter};
+use crate::{Agent, ApprovalKind};
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub enum PartSource {
@@ -17,6 +17,26 @@ pub enum PartSource {
 }
 
 impl PartSource {
+    /// Recover applicability from a registry record or lock without its source tree.
+    pub fn from_approval(kind: ApprovalKind, id: &str) -> Self {
+        match kind {
+            ApprovalKind::Hook => {
+                match frontmatter::markdown_hook_path(id).map(frontmatter::source) {
+                    None => Self::PluginHook,
+                    // An approval exists only for a runnable part. If it names an agent
+                    // file, the manifest loaded that file as a command or skill.
+                    Some(Self::AgentFrontmatterHook) => Self::SkillFrontmatterHook,
+                    Some(source) => source,
+                }
+            }
+            ApprovalKind::Mcp => Self::Mcp,
+            ApprovalKind::Lsp => Self::Lsp,
+            ApprovalKind::Monitor => Self::Monitor,
+            ApprovalKind::Module => Self::Module,
+            ApprovalKind::Setting => Self::Setting,
+        }
+    }
+
     pub(super) fn kind(self) -> PartKind {
         match self {
             Self::PluginHook
