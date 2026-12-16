@@ -6,8 +6,8 @@ use knacksack_index::ApprovalKind;
 
 use super::Lock;
 use crate::{
-    checksum::{Checksum, Entry, EntryKind},
-    executable::ExecPart,
+    checksum::{Checksum, Entry, EntryKind, fold_package_path},
+    executable::{ExecPart, markdown_hook_path},
     manifest::{self, Manifest, Powers},
     source::SourceId,
 };
@@ -23,30 +23,8 @@ pub struct Approval {
 }
 
 impl Approval {
-    pub(crate) fn hook_event(&self) -> Option<&str> {
-        (self.kind == ApprovalKind::Hook)
-            .then(|| hook_event(&self.id))
-            .flatten()
-    }
-
     pub(crate) fn excluded_by(&self, exclusion: &str) -> bool {
-        match self.kind {
-            ApprovalKind::Hook if is_markdown_hook_id(&self.id) => {
-                // Loader-event exclusions do not mask Markdown frontmatter. A whole
-                // hooks-directory exclusion still removes Markdown inside that directory.
-                exclusion == "hooks"
-                    && hook_file(&self.id).is_some_and(|path| {
-                        knacksack_index::checksum::fold_package_path(path).starts_with("hooks/")
-                    })
-            }
-            ApprovalKind::Hook => {
-                exclusion == "hooks"
-                    || exclusion
-                        .strip_prefix("hook:")
-                        .is_some_and(|event| self.hook_event() == Some(event))
-            }
-            kind => exclusion.split_once(':') == Some((kind.as_str(), self.id.as_str())),
-        }
+        approval_excluded_by(self.kind, &self.id, exclusion)
     }
 
     pub(crate) fn for_part<'a>(
@@ -71,17 +49,38 @@ pub(crate) fn hook_event(id: &str) -> Option<&str> {
     id.rsplit(':').nth(2)
 }
 
-/// Recognize a Markdown hook when only its lock ID is available.
-pub(crate) fn is_markdown_hook_id(id: &str) -> bool {
-    hook_file(id).is_some_and(|path| {
-        path.rsplit_once('.').is_some_and(|(_, ext)| {
-            ext.eq_ignore_ascii_case("md") || ext.eq_ignore_ascii_case("mdx")
-        })
-    })
-}
-
-fn hook_file(id: &str) -> Option<&str> {
-    id.rsplitn(4, ':').nth(3)
+pub(crate) fn approval_excluded_by(kind: ApprovalKind, id: &str, selector: &str) -> bool {
+    match kind {
+        ApprovalKind::Hook => {
+            let Some(path) = markdown_hook_path(id).map(fold_package_path) else {
+                return selector == "hooks"
+                    || selector
+                        .strip_prefix("hook:")
+                        .is_some_and(|event| hook_event(id) == Some(event));
+            };
+            // Container exclusions remove the file regardless of how a manifest lists it.
+            match selector {
+                "hooks" | "commands" | "agents" => path
+                    .split_once('/')
+                    .is_some_and(|(root, _)| root == selector),
+                _ if selector.starts_with("skills/") => {
+                    path.starts_with(&format!("{}/", fold_package_path(selector)))
+                }
+                _ if selector.starts_with("commands/") || selector.starts_with("agents/") => {
+                    path == format!("{}.md", fold_package_path(selector))
+                }
+                _ => false,
+            }
+        }
+        ApprovalKind::Mcp
+        | ApprovalKind::Lsp
+        | ApprovalKind::Monitor
+        | ApprovalKind::Module
+        | ApprovalKind::Setting => {
+            (kind == ApprovalKind::Module && selector == "hooks")
+                || selector.split_once(':') == Some((kind.as_str(), id))
+        }
+    }
 }
 
 /// Read the powers declarations from the same tree listing as the executable parts.

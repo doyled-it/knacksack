@@ -33,7 +33,7 @@ Each `[[package]]` has the following fields in this order.
 
 The manifest or `--agent` supplies the requested targets. Which agents are installed or enabled on a particular machine has no effect on `agents`. The local store records machine state.
 
-The writer sorts packages by `(name, source)` and sorts array items, using UTF-8 byte order for both. It writes arrays on one line and omits empty arrays and absent optional strings. It uses TOML basic strings, LF line endings, and exactly one trailing newline. The reader accepts entries in any order and rejects duplicate package `(name, source)` pairs. It also rejects duplicate entries within each package's `dependencies`, `without`, and `agents` arrays.
+The writer sorts packages by `(name, source)` and sorts array items, using UTF-8 byte order for both. [Approval entries](#approval-entries) have their own kind order. The writer puts arrays on one line and omits empty arrays and absent optional strings. It uses TOML basic strings, LF line endings, and exactly one trailing newline. The reader accepts entries in any order and rejects duplicate package `(name, source)` pairs. It also rejects duplicate entries within each package's `dependencies`, `without`, and `agents` arrays.
 
 For path packages, the caller computes the tree checksum from the working-tree
 directory with `entries_from_dir`. Git checkout line-ending conversion can change
@@ -69,8 +69,9 @@ A package can contain `[[package.approval]]` entries after its fields. An approv
 | `powers` | String | Digest of the part's declared powers. |
 
 Approval lookup requires the package name, source, kind, ID, and both digests
-to match. The writer sorts approval entries by `(kind, id)` and writes their fields
-in the order shown above. The reader rejects duplicate `(kind, id)` pairs within
+to match. The writer sorts approvals by kind in enum order (`hook`, `mcp`,
+`lsp`, `monitor`, `module`, `setting`), then by ID in UTF-8 byte order. It writes
+their fields in the order shown above. The reader rejects duplicate `(kind, id)` pairs within
 a package, even when their digests differ. Frontmatter hooks use the Markdown file in their hook ID. The lock records approvals only for parts that a targeted agent runs and excludes parts left out by `without`. When resolving a package from the
 same source, the lock keeps approvals only for parts whose kind, ID, part digest,
 and powers digest all match the new tree. Existing version 1 locks remain

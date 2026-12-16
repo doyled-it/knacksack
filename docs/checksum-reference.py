@@ -775,10 +775,46 @@ def executable_parts(entries, *, include_sources=False):
                 raise ValueError(
                     f"{path}: hooks in inline command content are not supported"
                 )
+    component_roots = {}
+    source_order = ("skill", "command", "agent")
+    for _, manifest in manifests:
+        for field, source in zip(("skills", "commands", "agents"), source_order):
+            value = manifest.get(field)
+            listed = value.values() if isinstance(value, dict) else value
+            if not isinstance(value, (list, dict)):
+                listed = [value]
+            for item in listed:
+                path = item.get("source") if isinstance(item, dict) else item
+                if isinstance(path, str):
+                    key = folded_path(relative_path(path))
+                    prior = component_roots.get(key, source)
+                    component_roots[key] = min(prior, source, key=source_order.index)
     for entry in entries:
         path = entry["path"]
+        folded = folded_path(path)
+        root = folded.partition("/")[0]
+        component = root in {"skills", "commands", "agents"} or (
+            folded == "skill.md" and not manifests
+        )
+        listed = min(
+            (
+                component_roots[parent]
+                for parent in (*parent_paths(folded), folded)
+                if parent in component_roots
+            ),
+            key=source_order.index,
+            default=None,
+        )
+        if entry["kind"] == "l":
+            if (
+                component
+                or listed
+                or any(key.startswith(folded + "/") for key in component_roots)
+            ):
+                raise ValueError(f"{path}: cannot copy plugin symlink")
+            continue
         basename = path.rsplit("/", 1)[-1].translate(ASCII_LOWER)
-        if entry["kind"] == "l" or not basename.endswith((".md", ".mdx")):
+        if not (component or listed) or not basename.endswith((".md", ".mdx")):
             continue
         block = markdown_frontmatter(entry_bytes(entry))
         if not mentions_hooks(block):
@@ -788,10 +824,11 @@ def executable_parts(entries, *, include_sources=False):
         except (TypeError, ValueError) as error:
             raise ValueError(f"{path}: {error}") from error
         if isinstance(document, dict):
-            root = folded_path(path).partition("/")[0]
             source = {"agents": "agent", "commands": "command"}.get(root, "skill")
+            if listed in {"skill", "command"} or (listed and not component):
+                source = listed
             for key, value in document.items():
-                if key.translate(ASCII_LOWER) == "hooks":
+                if key.translate(ASCII_LOWER) == "hooks" and value is not None:
                     add_hooks(path, value, source)
     if found := load("settings.json", "settings"):
         path, value = found
@@ -866,7 +903,11 @@ def executable_parts(entries, *, include_sources=False):
                     add("module", part_id, path, part_id)
 
     def wrapped(value, field):
-        return value.get(field, value) if isinstance(value, dict) else value
+        if isinstance(value, dict) and field in value:
+            if len(value) != 1:
+                raise ValueError(f"{field} wrapper may only contain `{field}`")
+            return value[field]
+        return value
 
     lsp_paths = set()
     if found := load(".lsp.json", "lspServers"):

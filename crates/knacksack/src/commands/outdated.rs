@@ -6,7 +6,7 @@ use serde_json::{Map, json};
 use crate::{
     ExitCode, Globals,
     agents::Agent,
-    executable::{Runs, runs},
+    executable::{PartSource, Runs, runs},
     fetch::FetchOptions,
     lock::{Approval, ApprovalKind, LockedPackage},
     output::{sanitize, sync},
@@ -298,7 +298,7 @@ fn executable_notes(
     };
     let mut notes = Vec::new();
     for part in &record.executables {
-        let source = super::registry_read::record_source(part.kind, &part.id);
+        let source = PartSource::from_approval(part.kind, &part.id);
         let approval = Approval {
             kind: part.kind,
             id: part.id.clone(),
@@ -331,7 +331,7 @@ fn executable_notes(
             };
             if ids
                 .split(", ")
-                .any(|id| targets(super::registry_read::record_source(kind, id)))
+                .any(|id| targets(PartSource::from_approval(kind, id)))
             {
                 let label = super::registry_read::undeclared_flag_label(flag).unwrap_or(flag);
                 notes.push(format!(

@@ -15,7 +15,7 @@ See the [recorded approval prompts](https://github.com/doyled-it/knacksack/blob/
 | Loader | Parts it defines |
 | --- | --- |
 | `hooks/hooks.json` and files named by `hooks` | Hook groups under `hooks` and module paths under `modules` |
-| Markdown frontmatter in `.md` and `.mdx` files | Hook groups under a top-level `hooks` key |
+| Component Markdown frontmatter in `.md` and `.mdx` files | Hook groups under a top-level `hooks` key |
 | `.mcp.json`, `.codex-mcp.json`, and files named by `mcpServers` | Servers under `mcpServers`, or a bare map of servers |
 | `.lsp.json` and files named by `lspServers` | Servers under `lspServers`, or a bare map of servers |
 | `monitors/monitors.json` and files named by `experimental.monitors` or `monitors` | A bare monitor array or an array under `monitors` |
@@ -30,7 +30,8 @@ and a string `command`. A command setting needs an object with a string
 A hooks file can list only modules. Each module entry must be a relative
 path to an existing file inside the package. An inline hooks object with
 `modules` is a loader error. List modules in `hooks/hooks.json` or a
-hooks file referenced by the manifest.
+hooks file referenced by the manifest. LSP and monitor file wrappers may
+contain only their `lspServers` or `monitors` key, respectively.
 
 The command settings `statusLine` and `subagentStatusLine` in the plugin's root
 `settings.json` have `setting` part IDs when they declare a command.
@@ -62,12 +63,20 @@ remainders.
 
 A Markdown hook uses the Markdown file path in its ID. The loader matches
 the top-level `hooks` key without regard to ASCII case and expects the same
-event map as the JSON hook loader. The store's path matching rules classify
-files under `agents/` as agent files and files under `commands/` as commands.
-Other Markdown hooks are classified as skill hooks. A file under `agents/`
-still defines agent hooks when `plugin.json` lists the file as a command.
-Claude Code ignores hooks in plugin agents, so `ks` skips the approval prompt
-for those hooks.
+event map as the JSON hook loader. An empty value or `~` defines no hooks.
+`ks` parses component Markdown under `skills/`, `commands/`, and `agents/`
+at any depth, a bare skill's root `SKILL.md`, and Markdown in files or
+directories named by the manifest's `skills`, `commands`, or `agents` keys.
+This is the `ks` reader's scope. The issue design records the agent's loading
+behaviour. Other Markdown follows the shared-code rules below without YAML
+parsing, so malformed documentation cannot block discovery.
+
+The store's path matching rules classify files by their component directories.
+A manifest `skills` or `commands` entry classifies a file as that component,
+even under `agents/`. Component paths reached through symlinks are refused.
+Claude Code ignores hooks loaded only as plugin agents, so `ks` skips the
+approval prompt for those hooks. A loose hook such as one in
+`skills/check/reference.md` has no individual skip selector.
 
 The loader parses a block as YAML when it contains a backslash or the
 substring `hooks` in any ASCII case. It accepts one document up to 1 MiB
@@ -88,6 +97,9 @@ lock time. For example, change `description: Use when: setting up hooks` to
 `ks` follows the YAML 1.2 core schema as read by `yaml-rust2`. Scalar
 interpretation differences with Claude Code affect the digest while hook
 discovery follows the top-level `hooks` mapping.
+
+`docs/checksum-reference.py` reads a YAML subset for vector consistency checks only.
+The Rust tests cover the YAML reader's acceptance and rejection rules.
 
 - `async: yes` keeps `yes` as a string.
 - `timeout: 0755` becomes the decimal integer `755`.
@@ -138,7 +150,8 @@ For Markdown frontmatter containing a backslash or the substring `hooks` or
 part or remainder contributes its full bytes. After an optional leading
 UTF-8 BOM, a first line that starts with `---` opens the block. The first
 later line whose Unicode-trimmed text starts with `---` closes the block. In the
-absence of a closing line, the block extends to the end of the file. Line
+case that an agent closes earlier, the reader can report extra hooks for review.
+In the absence of a closing line, the block extends to the end of the file. Line
 breaks are CR, LF, CRLF, vertical tab, form feed, next line, line separator,
 and paragraph separator. Command Markdown body shell lines and
 frontmatter keys such as `allowed-tools` remain under the agent's tool prompts.
@@ -149,9 +162,8 @@ changes every part digest in the package. A body-only edit leaves the part
 digests unchanged when only the frontmatter is hashed.
 
 A hook loader contributes all top-level fields except `hooks` and `modules`.
-A wrapped MCP, LSP, or monitor loader contributes the fields outside its
-`mcpServers`, `lspServers`, or `monitors` key. A bare loader contributes no
-extra fields. A settings loader keeps all fields except those that define
+A wrapped MCP loader contributes the fields outside its `mcpServers` key.
+A bare loader contributes no extra fields. A settings loader keeps all fields except those that define
 command parts. A plugin manifest contributes every field except
 `hooks`, `mcpServers`, `lspServers`, `monitors`, `name`, `version`, `description`,
 `author`, `homepage`, `repository`, `license`, `keywords`, `interface`,
@@ -160,6 +172,11 @@ only `monitors` is removed. If that leaves the object empty, it contributes
 no extra fields. An inline hook wrapper may contain only its
 inner `hooks` key. A sibling key is a loader error. Empty extra-field
 objects contribute no bytes.
+
+Recognizing `settings.json`, `.lsp.json`, and `monitors/monitors.json` as loaders
+and removing manifest `lspServers` from the remainder changes existing hook and
+MCP digests for packages using those shapes, with no migration because registry
+index v1 and the lock format are unreleased.
 
 ## Byte layout
 
@@ -2025,14 +2042,14 @@ paths from the base. The Rust integration tests and the
   "base": "Inline LSP server",
   "entries": [
     {"path":".claude-plugin/plugin.json","kind":"f","text":"{\"lspServers\":[\"./config/lsp.json\",{\"inline\":{\"command\":\"serve\"}},\"CONFIG/LSP.JSON\"]}"},
-    {"path":"config/lsp.json","kind":"f","text":"{\"lspServers\":{\"referenced\":{\"command\":\"start\"}},\"future\":\"value\"}"}
+    {"path":"config/lsp.json","kind":"f","text":"{\"lspServers\":{\"referenced\":{\"command\":\"start\"}}}"}
   ],
   "expected": {
     "shared": [],
     "code": "sha256:b18aef64fec6afd4ae19e37665b12d36f66169d813701e03bc3712cf1a4c3964",
     "parts": {
-      "lsp:referenced": {"path": "config/lsp.json", "digest": "sha256:39c1e1b00913fd5321a8d49d0dd4417b2cfdc3710d5c01b35771a0725ee4a496"},
-      "lsp:inline": {"path": ".claude-plugin/plugin.json", "digest": "sha256:a6b5a50c12021ab8af997d875c652077974ccbaa5ce462013fdc8b6c6755ecae"}
+      "lsp:referenced": {"path": "config/lsp.json", "digest": "sha256:f8228c31f815a31f9c03a413187953497747c0e98a49ec79003d08784c9db361"},
+      "lsp:inline": {"path": ".claude-plugin/plugin.json", "digest": "sha256:3008d3be0feb356417f58627d8ccba18156a36ea5873028e2b6fb59b6f9e3983"}
     }
   }
 }
@@ -2095,14 +2112,14 @@ paths from the base. The Rust integration tests and the
   "name": "Monitors in a manifest",
   "entries": [
     {"path":".claude-plugin/plugin.json","kind":"f","text":"{\"experimental\":{\"monitors\":\"./config/watch.json\",\"themes\":{\"dark\":{}}},\"monitors\":[{\"name\":\"inline\",\"command\":\"inline-watch\"}]}"},
-    {"path":"config/watch.json","kind":"f","text":"{\"monitors\":[{\"name\":\"wrapped\",\"command\":\"watch\"}],\"future\":\"value\"}"}
+    {"path":"config/watch.json","kind":"f","text":"{\"monitors\":[{\"name\":\"wrapped\",\"command\":\"watch\"}]}"}
   ],
   "expected": {
     "shared": [],
     "code": "sha256:b18aef64fec6afd4ae19e37665b12d36f66169d813701e03bc3712cf1a4c3964",
     "parts": {
-      "monitor:inline": {"path": ".claude-plugin/plugin.json", "digest": "sha256:29619ffa6c1d52796f2d3f03ea0de6727342ce71daf70edf69c950d3d58613d1"},
-      "monitor:wrapped": {"path": "config/watch.json", "digest": "sha256:cba546be55ea8abda6449c9a58ebc106f4d247cca88e057e5f9913f87e763c48"}
+      "monitor:inline": {"path": ".claude-plugin/plugin.json", "digest": "sha256:4e54a2753579adb121fe0a6b1cfb718a09ef5135aab92bb50164b1f3b2475223"},
+      "monitor:wrapped": {"path": "config/watch.json", "digest": "sha256:faa29c0db627a933ba5634d75f52ef4d9e5f11b8fd44fe72567500d1919e2d38"}
     }
   }
 }
@@ -2665,6 +2682,253 @@ paths from the base. The Rust integration tests and the
   "expected": {
     "shared": [],
     "code": "sha256:b18aef64fec6afd4ae19e37665b12d36f66169d813701e03bc3712cf1a4c3964",
+    "parts": {}
+  }
+}
+```
+
+### Agent file loaded as a command
+
+```executable-parts-vector
+{
+  "name": "Agent file loaded as a command",
+  "entries": [
+    {"path": ".claude-plugin/plugin.json", "kind": "f", "text": "{\"commands\":[\"./agents/check.md\"]}"},
+    {"path": "agents/check.md", "kind": "f", "text": "---\nhooks: {Stop: [{hooks: [{command: check}]}]}\n---\n"}
+  ],
+  "expected": {
+    "shared": ["agents/check.md"],
+    "code": "sha256:3c8d791e7816af54590e99ed1586d7b7631c7ed1be0a41c8d39997def99df718",
+    "parts": {
+      "hook:agents/check.md:stop:0:0": {"path": "agents/check.md", "digest": "sha256:8c9c9e2a8851c3cd2adcedd774c87f142db4bbe5fbccaed023ecda099437591b"}
+    },
+    "sources": {
+      "hook:agents/check.md:stop:0:0": "command"
+    }
+  }
+}
+```
+
+### Agent file loaded as a skill
+
+```executable-parts-vector
+{
+  "name": "Agent file loaded as a skill",
+  "entries": [
+    {"path": ".claude-plugin/plugin.json", "kind": "f", "text": "{\"skills\":[\"./agents/check.md\"]}"},
+    {"path": "agents/check.md", "kind": "f", "text": "---\nhooks: {Stop: [{hooks: [{command: check}]}]}\n---\n"}
+  ],
+  "expected": {
+    "shared": ["agents/check.md"],
+    "code": "sha256:3c8d791e7816af54590e99ed1586d7b7631c7ed1be0a41c8d39997def99df718",
+    "parts": {
+      "hook:agents/check.md:stop:0:0": {"path": "agents/check.md", "digest": "sha256:8c9c9e2a8851c3cd2adcedd774c87f142db4bbe5fbccaed023ecda099437591b"}
+    },
+    "sources": {
+      "hook:agents/check.md:stop:0:0": "skill"
+    }
+  }
+}
+```
+
+### Manifest command directory
+
+```executable-parts-vector
+{
+  "name": "Manifest command directory",
+  "entries": [
+    {"path": ".claude-plugin/plugin.json", "kind": "f", "text": "{\"commands\":[\"./components\"]}"},
+    {"path": "components/nested/check.md", "kind": "f", "text": "---\nhooks: {Stop: [{hooks: [{command: check}]}]}\n---\n"}
+  ],
+  "expected": {
+    "shared": ["components/nested/check.md"],
+    "code": "sha256:c2bd879691d5f77b33111efd5a73e096cfd71a7316f76e33ed42df078e47a8b5",
+    "parts": {
+      "hook:components/nested/check.md:stop:0:0": {"path": "components/nested/check.md", "digest": "sha256:fd9750bef6c1086503bf957cfadcbd379333333d93b9955dcbdafb31f4947c93"}
+    },
+    "sources": {
+      "hook:components/nested/check.md:stop:0:0": "command"
+    }
+  }
+}
+```
+
+### Skill symlink to an agent file
+
+```executable-parts-vector
+{
+  "name": "Skill symlink to an agent file",
+  "entries": [
+    {"path": "agents/check.md", "kind": "f", "text": "---\nhooks: {Stop: [{hooks: [{command: check}]}]}\n---\n"},
+    {"path": "skills/check/SKILL.md", "kind": "l", "text": "../../agents/check.md"}
+  ],
+  "expect_error": "cannot copy plugin symlink"
+}
+```
+
+### LSP wrapper with a sibling
+
+```executable-parts-vector
+{
+  "name": "LSP wrapper with a sibling",
+  "entries": [
+    {"path": ".lsp.json", "kind": "f", "text": "{\"lspServers\":{},\"extra\":{\"command\":\"serve\"}}"}
+  ],
+  "expect_error": "lspServers wrapper may only contain `lspServers`"
+}
+```
+
+### Monitor wrapper with a sibling
+
+```executable-parts-vector
+{
+  "name": "Monitor wrapper with a sibling",
+  "entries": [
+    {"path": "monitors/monitors.json", "kind": "f", "text": "{\"monitors\":[],\"extra\":[]}"}
+  ],
+  "expect_error": "monitors wrapper may only contain `monitors`"
+}
+```
+
+### Existing hooks and MCP with settings
+
+```executable-parts-vector
+{
+  "name": "Existing hooks and MCP with settings",
+  "entries": [
+    {"path": "settings.json", "kind": "f", "text": "{\"theme\":\"dark\",\"statusLine\":{\"command\":\"status\"}}"}
+  ],
+  "base": "base",
+  "expected": {
+    "shared": ["src/helpers.py"],
+    "code": "sha256:2e06308914b93f278cf4793b43196e6dcef2fbce26bb2ba62e163bc078a567f5",
+    "parts": {
+      "setting:statusLine": {"path": "settings.json", "digest": "sha256:66d83fa42061c327a98baa5c077cdcc01ac97071007cb05ac7b0758a26514d19"},
+      "hook:hooks/hooks.json:session_start:0:0": {"path": "hooks/hooks.json", "digest": "sha256:1f1532f3f26029b3666d59520f71d3a841872061a3f959558e9fb53eba7c96e9"},
+      "hook:hooks/hooks.json:session_start:0:1": {"path": "hooks/hooks.json", "digest": "sha256:d2e280a67af1e45d839893ea9919d878f156f5e17fbd0aaaa732d5d64f22a928"},
+      "mcp:one": {"path": ".mcp.json", "digest": "sha256:1bca0d718ccdff204a076ae78db2e8242497787b73b9af764ff16e01d1d06e2b"},
+      "mcp:two": {"path": ".mcp.json", "digest": "sha256:3f05863450ac856d2477895655a93a64e4797c81abc129861af220165672184a"}
+    }
+  }
+}
+```
+
+### Existing hooks and MCP with an LSP file
+
+```executable-parts-vector
+{
+  "name": "Existing hooks and MCP with an LSP file",
+  "entries": [
+    {"path": ".lsp.json", "kind": "f", "text": "{\"go\":{\"command\":\"gopls\"}}"}
+  ],
+  "base": "base",
+  "expected": {
+    "shared": ["src/helpers.py"],
+    "code": "sha256:2e06308914b93f278cf4793b43196e6dcef2fbce26bb2ba62e163bc078a567f5",
+    "parts": {
+      "hook:hooks/hooks.json:session_start:0:0": {"path": "hooks/hooks.json", "digest": "sha256:db91cb30b227a9fcac76bea898100964eed95f72b7fcd0a68f8549bdfbc804a7"},
+      "hook:hooks/hooks.json:session_start:0:1": {"path": "hooks/hooks.json", "digest": "sha256:cb8f68d11ed8b535dbe54ce8263ec6b804adc6d597e7b29d36d72a221b9c9121"},
+      "mcp:one": {"path": ".mcp.json", "digest": "sha256:2134a796317c9a21ca5583a05981c1e72a14d0a828ece17c8445a2113ee6059b"},
+      "mcp:two": {"path": ".mcp.json", "digest": "sha256:17878e42ff81a0ccb4cf96494b59bd1334355516736e7bbdf66290c8e26a62c8"},
+      "lsp:go": {"path": ".lsp.json", "digest": "sha256:cbab366f28bfa40ed15bb0a9980e448a0541774e1833ff9ec6b6b38c30948f91"}
+    }
+  }
+}
+```
+
+### Existing hooks and MCP with a monitor file
+
+```executable-parts-vector
+{
+  "name": "Existing hooks and MCP with a monitor file",
+  "entries": [
+    {"path": "monitors/monitors.json", "kind": "f", "text": "[{\"name\":\"watch\",\"command\":\"watch\"}]"}
+  ],
+  "base": "base",
+  "expected": {
+    "shared": ["src/helpers.py"],
+    "code": "sha256:2e06308914b93f278cf4793b43196e6dcef2fbce26bb2ba62e163bc078a567f5",
+    "parts": {
+      "hook:hooks/hooks.json:session_start:0:0": {"path": "hooks/hooks.json", "digest": "sha256:db91cb30b227a9fcac76bea898100964eed95f72b7fcd0a68f8549bdfbc804a7"},
+      "hook:hooks/hooks.json:session_start:0:1": {"path": "hooks/hooks.json", "digest": "sha256:cb8f68d11ed8b535dbe54ce8263ec6b804adc6d597e7b29d36d72a221b9c9121"},
+      "mcp:one": {"path": ".mcp.json", "digest": "sha256:2134a796317c9a21ca5583a05981c1e72a14d0a828ece17c8445a2113ee6059b"},
+      "mcp:two": {"path": ".mcp.json", "digest": "sha256:17878e42ff81a0ccb4cf96494b59bd1334355516736e7bbdf66290c8e26a62c8"},
+      "monitor:watch": {"path": "monitors/monitors.json", "digest": "sha256:3fc1bfbed73ae2cc7f5a6c67a952035ae2d8052047a286e7298ccc012714a62f"}
+    }
+  }
+}
+```
+
+### Existing hooks and MCP with manifest LSP servers
+
+```executable-parts-vector
+{
+  "name": "Existing hooks and MCP with manifest LSP servers",
+  "entries": [
+    {"path": ".claude-plugin/plugin.json", "kind": "f", "text": "{\"name\":\"sample\",\"lspServers\":{\"go\":{\"command\":\"gopls\"}}}"}
+  ],
+  "base": "base",
+  "expected": {
+    "shared": ["src/helpers.py"],
+    "code": "sha256:2e06308914b93f278cf4793b43196e6dcef2fbce26bb2ba62e163bc078a567f5",
+    "parts": {
+      "hook:hooks/hooks.json:session_start:0:0": {"path": "hooks/hooks.json", "digest": "sha256:db91cb30b227a9fcac76bea898100964eed95f72b7fcd0a68f8549bdfbc804a7"},
+      "hook:hooks/hooks.json:session_start:0:1": {"path": "hooks/hooks.json", "digest": "sha256:cb8f68d11ed8b535dbe54ce8263ec6b804adc6d597e7b29d36d72a221b9c9121"},
+      "mcp:one": {"path": ".mcp.json", "digest": "sha256:2134a796317c9a21ca5583a05981c1e72a14d0a828ece17c8445a2113ee6059b"},
+      "mcp:two": {"path": ".mcp.json", "digest": "sha256:17878e42ff81a0ccb4cf96494b59bd1334355516736e7bbdf66290c8e26a62c8"},
+      "lsp:go": {"path": ".claude-plugin/plugin.json", "digest": "sha256:af82ef1f9a707e9d816a760dfec79fda8a7d1f89daf5b4ff1de22f2b2153a00f"}
+    }
+  }
+}
+```
+
+### Malformed documentation contributes raw frontmatter
+
+```executable-parts-vector
+{
+  "name": "Malformed documentation contributes raw frontmatter",
+  "entries": [
+    {"path": "README.md", "kind": "f", "text": "---\nhooks: ["},
+    {"path": "docs/guide.md", "kind": "f", "text": "---\ntitle: {{ site.name }} hooks\n---\n"}
+  ],
+  "base": "base",
+  "expected": {
+    "shared": ["README.md", "docs/guide.md", "src/helpers.py"],
+    "code": "sha256:b2199f96976e550a5069ee310aa4c9da822e85780b6032af4e2dbd1b87817c3d",
+    "parts": {
+      "hook:hooks/hooks.json:session_start:0:0": {"path": "hooks/hooks.json", "digest": "sha256:463f77e2907abd62b1e6d623abd33368a209d2de6bd9c0de3a3c89da88772203"},
+      "hook:hooks/hooks.json:session_start:0:1": {"path": "hooks/hooks.json", "digest": "sha256:9c16ad4f4046b40e6062a45b4afc71820dfb1fbbefb3bf12f7e66aa21b70e9c7"},
+      "mcp:one": {"path": ".mcp.json", "digest": "sha256:62a5a33d2cea13adea6e97016caf222719158f0c08350b97737f027d5de2a04e"},
+      "mcp:two": {"path": ".mcp.json", "digest": "sha256:5d7196fdf60be59497b547bb9d47370e802ce751dcf5f6a227b8782341ba4aa7"}
+    }
+  }
+}
+```
+
+### Malformed loose skill frontmatter
+
+```executable-parts-vector
+{
+  "name": "Malformed loose skill frontmatter",
+  "entries": [
+    {"path": "skills/check/reference.md", "kind": "f", "text": "---\ntitle: {{ site.name }} hooks\n---\n"}
+  ],
+  "expect_error": "YAML"
+}
+```
+
+### Empty frontmatter hook values
+
+```executable-parts-vector
+{
+  "name": "Empty frontmatter hook values",
+  "entries": [
+    {"path": "skills/check/SKILL.md", "kind": "f", "text": "---\nhooks:\n---\n"},
+    {"path": "commands/check.md", "kind": "f", "text": "---\nhooks: ~\n---\n"}
+  ],
+  "expected": {
+    "shared": ["commands/check.md", "skills/check/SKILL.md"],
+    "code": "sha256:4457eba687444720389722ba85e3f76472a56d4c9209d53fa1139f1b3a2de32d",
     "parts": {}
   }
 }

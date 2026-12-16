@@ -164,7 +164,8 @@ fn discovers_hooks_in_markdown_and_tracks_frontmatter_edits() {
         ("skills/demo/SKILL.md", PartSource::SkillFrontmatterHook),
         ("COMMANDS/demo.MD", PartSource::CommandFrontmatterHook),
         ("Agents/demo.md", PartSource::AgentFrontmatterHook),
-        ("nested/agents/demo.md", PartSource::SkillFrontmatterHook),
+        ("skills/demo/reference.md", PartSource::SkillFrontmatterHook),
+        ("SKILL.md", PartSource::SkillFrontmatterHook),
     ];
     for (path, source) in paths {
         let before = [file(path, markdown)];
@@ -259,22 +260,152 @@ fn reports_the_file_for_a_bom_inside_hook_frontmatter() {
 }
 
 #[test]
-fn agent_path_classifies_hooks_even_when_the_manifest_lists_a_command() {
-    use knacksack_index::executable::PartSource;
+fn manifest_component_kind_can_make_an_agent_hook_runnable() {
+    use knacksack_index::{
+        Agent, ApprovalKind,
+        executable::{PartSource, Runs, is_inert_update, runs},
+    };
 
-    let entries = [
-        file(
-            ".claude-plugin/plugin.json",
+    for (manifest, path, expected) in [
+        (
             r#"{"commands":{"demo":{"source":"./agents/demo.md"}}}"#,
-        ),
-        file(
             "agents/demo.md",
-            "---\nhooks: {Stop: [{hooks: [{command: c}]}]}\n---\n",
+            PartSource::CommandFrontmatterHook,
         ),
-    ];
-    let parts = discover(&entries);
-    assert_eq!(parts.parts.len(), 1);
-    assert_eq!(parts.parts[0].source, PartSource::AgentFrontmatterHook);
+        (
+            r#"{"skills":["./agents/demo.md"]}"#,
+            "agents/demo.md",
+            PartSource::SkillFrontmatterHook,
+        ),
+        (
+            r#"{"commands":["./Components"]}"#,
+            "components/deep/demo.md",
+            PartSource::CommandFrontmatterHook,
+        ),
+    ] {
+        let entries = [
+            file(".claude-plugin/plugin.json", manifest),
+            file(path, "---\nhooks: {Stop: [{hooks: [{command: c}]}]}\n---\n"),
+        ];
+        let parts = discover(&entries);
+        assert_eq!(parts.parts.len(), 1);
+        assert_eq!(parts.parts[0].source, expected, "{manifest}");
+        let persisted = PartSource::from_approval(ApprovalKind::Hook, &parts.parts[0].id);
+        assert_eq!(runs(Agent::Claude, persisted), Runs::Yes);
+        assert_ne!(runs(Agent::Codex, persisted), Runs::Yes);
+
+        let before = [file(".claude-plugin/plugin.json", "{}"), entries[1].clone()];
+        assert!(!is_inert_update(&before, &entries).unwrap(), "{manifest}");
+    }
+}
+
+#[test]
+fn refuses_component_symlinks_that_could_reclassify_an_agent_hook() {
+    for (path, target, manifest) in [
+        ("skills/demo/SKILL.md", "../../agents/demo.md", "{}"),
+        ("commands/demo.md", "../agents/demo.md", "{}"),
+        ("extras", "agents", r#"{"skills":["./extras/demo.md"]}"#),
+    ] {
+        let mut link = file(path, target);
+        link.kind = EntryKind::Symlink;
+        let entries = [
+            link,
+            file(".claude-plugin/plugin.json", manifest),
+            file(
+                "agents/demo.md",
+                "---\nhooks: {Stop: [{hooks: [{command: c}]}]}\n---\n",
+            ),
+        ];
+        let error = executable_parts(&entries, &EntryFiles::new(&entries))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains(path) && error.contains("cannot copy plugin symlink"),
+            "{error}"
+        );
+    }
+}
+
+#[test]
+fn restricts_yaml_parsing_to_component_markdown() {
+    for (path, content) in [
+        ("README.md", "---\nhooks: ["),
+        ("docs/guide.md", "---\ntitle: {{ site.name }} hooks\n---\n"),
+    ] {
+        let part = file(".mcp.json", r#"{"one":{"command":"mcp"}}"#);
+        let before = [part.clone(), file(path, content)];
+        let after = [part, file(path, &content.replace("hooks", "other hooks"))];
+        assert_eq!(changed(&before, &after), ["one"]);
+        for component in ["skills/x/SKILL.md", "skills/x/reference.md", "SKILL.md"] {
+            let entries = [file(component, content)];
+            let error = executable_parts(&entries, &EntryFiles::new(&entries))
+                .unwrap_err()
+                .to_string();
+            assert!(
+                error.contains(component) && error.contains("YAML"),
+                "{error}"
+            );
+        }
+    }
+}
+
+#[test]
+fn null_frontmatter_hooks_are_empty() {
+    for value in ["", "~"] {
+        let entries = [file(
+            "skills/demo/SKILL.md",
+            &format!("---\nhooks: {value}\n---\n"),
+        )];
+        assert!(discover(&entries).parts.is_empty(), "{value:?}");
+    }
+}
+
+#[test]
+fn lsp_and_monitor_wrappers_reject_siblings_in_default_and_named_loaders() {
+    for (path, field, text) in [
+        (
+            ".lsp.json",
+            "lspServers",
+            r#"{"lspServers":{},"other":{"command":"example"}}"#,
+        ),
+        (
+            "monitors/monitors.json",
+            "monitors",
+            r#"{"monitors":[],"other":[]}"#,
+        ),
+    ] {
+        for entries in [
+            vec![file(path, text)],
+            vec![
+                file("loader.json", text),
+                file(
+                    ".claude-plugin/plugin.json",
+                    &format!(r#"{{"{field}":"./loader.json"}}"#),
+                ),
+            ],
+        ] {
+            let error = executable_parts(&entries, &EntryFiles::new(&entries))
+                .unwrap_err()
+                .to_string();
+            assert!(
+                error.contains(&entries[0].path)
+                    && error.contains(&format!("wrapper may only contain `{field}`")),
+                "{error}"
+            );
+        }
+    }
+}
+
+#[test]
+fn generated_canonical_manifest_collides_with_long_s_manifest() {
+    let mut entries = vec![file(".claude-plugin/plugin.jſon", "{}")];
+    assert!(discover(&entries).parts.is_empty());
+    entries.push(file(".claude-plugin/plugin.json", "{}"));
+    let error = executable_parts(&entries, &EntryFiles::new(&entries)).unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "cannot read loader \".claude-plugin/plugin.json\": multiple loader paths differ only by case or Unicode form, or repeat"
+    );
 }
 
 #[test]
@@ -444,7 +575,7 @@ fn executable_parts_match_public_vectors() {
         }
         previous.insert(vector.name, entries);
     }
-    assert_eq!(previous.len(), 128);
+    assert_eq!(previous.len(), 141);
 }
 
 #[test]

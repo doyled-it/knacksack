@@ -263,7 +263,8 @@ fn disk_and_index_agree_on_documented_parts_and_exclusions() {
             checked_combination = true;
         }
         for (number, without) in cases.into_iter().enumerate() {
-            let preview = parts_after_without(&tree, &without).unwrap();
+            let context = format!("{} with {without:?}", vector.name);
+            let preview = parts_after_without(&tree, &without).expect(&context);
             let expected: BTreeSet<_> = original
                 .iter()
                 .filter(|part| !without.iter().any(|selector| part.excluded_by(selector)))
@@ -288,10 +289,24 @@ fn disk_and_index_agree_on_documented_parts_and_exclusions() {
                     finish: &|_| Ok(()),
                 },
                 &dest,
-            )
-            .unwrap();
-            let installed = entries_from_dir(&dest).unwrap();
-            let index = executable_parts(&installed, &EntryFiles::new(&installed)).unwrap();
+            );
+            // A host that distinguishes the two spellings needs a generated
+            // canonical manifest. The staged tree must fail before publication.
+            if vector.name == "long s in plugin manifest filename"
+                && !tree.join(MANIFESTS[0]).exists()
+            {
+                let error = build.expect_err(&context);
+                assert!(
+                    matches!(error, super::super::build::BuildError::Parts(error)
+                        if error.cause == "cannot read loader \".claude-plugin/plugin.json\": multiple loader paths differ only by case or Unicode form, or repeat"),
+                    "{context}"
+                );
+                assert!(!dest.exists(), "{context}");
+                continue;
+            }
+            let build = build.expect(&context);
+            let installed = entries_from_dir(&dest).expect(&context);
+            let index = executable_parts(&installed, &EntryFiles::new(&installed)).expect(&context);
             assert_eq!(
                 disk_ids(&build.parts),
                 index_ids(&index),
@@ -306,7 +321,7 @@ fn disk_and_index_agree_on_documented_parts_and_exclusions() {
             );
         }
     }
-    assert_eq!(vectors.len(), 128);
+    assert_eq!(vectors.len(), 141);
     assert_eq!(
         checked_bulk,
         BTreeSet::from(["agents", "commands", "hooks"])

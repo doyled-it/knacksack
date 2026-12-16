@@ -317,7 +317,7 @@ fn lsp_servers(
     let servers = if inline {
         value
     } else {
-        value.get("lspServers").unwrap_or(value)
+        unwrap_loader(path, value, "lspServers")?
     };
     for (name, server) in as_object(path, "lspServers", servers)? {
         check_name(path, "LSP server", name)?;
@@ -336,7 +336,7 @@ pub(super) fn monitors(
         add_monitors(
             &mut definitions,
             &path,
-            value.get("monitors").unwrap_or(&value),
+            unwrap_loader(&path, &value, "monitors")?,
         )?;
     }
     for (path, manifest) in manifests {
@@ -356,7 +356,7 @@ pub(super) fn monitors(
                 add_monitors(
                     &mut definitions,
                     &loader,
-                    value.get("monitors").unwrap_or(&value),
+                    unwrap_loader(&loader, &value, "monitors")?,
                 )?;
             } else {
                 add_monitors(&mut definitions, path, value)?;
@@ -364,6 +364,24 @@ pub(super) fn monitors(
         }
     }
     Ok(definitions)
+}
+
+fn unwrap_loader<'a>(
+    path: &str,
+    value: &'a Value,
+    field: &str,
+) -> Result<&'a Value, ExecutableError> {
+    let Some(object) = value.as_object() else {
+        return Ok(value);
+    };
+    match object.get(field) {
+        Some(_) if object.len() != 1 => Err(ExecutableError::loader(
+            path,
+            format!("{field} wrapper may only contain `{field}`"),
+        )),
+        Some(wrapped) => Ok(wrapped),
+        None => Ok(value),
+    }
 }
 
 fn add_monitors(
@@ -448,7 +466,7 @@ fn load_required(
     })
 }
 
-fn component_path(path: &str, relative: &str) -> Result<String, ExecutableError> {
+pub(super) fn component_path(path: &str, relative: &str) -> Result<String, ExecutableError> {
     normalize_subdir(relative)
         .ok()
         .filter(|_| !relative.contains(':'))
