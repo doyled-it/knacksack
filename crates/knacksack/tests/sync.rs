@@ -1,6 +1,5 @@
 use assert_cmd::cargo::cargo_bin_cmd;
 use knacksack::output::powers::DECLARED_NOTE;
-#[cfg(unix)]
 use predicates::prelude::PredicateBooleanExt;
 use predicates::str::contains;
 use std::{fs, path::Path};
