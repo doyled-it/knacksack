@@ -776,6 +776,9 @@ def executable_parts(entries, *, include_sources=False):
                     f"{path}: hooks in inline command content are not supported"
                 )
     component_roots = {}
+    bare_skill = not manifests and any(
+        entry["path"] == "SKILL.md" and entry["kind"] != "l" for entry in entries
+    )
     source_order = ("skill", "command", "agent")
     for _, manifest in manifests:
         for field, source in zip(("skills", "commands", "agents"), source_order):
@@ -786,16 +789,16 @@ def executable_parts(entries, *, include_sources=False):
             for item in listed:
                 path = item.get("source") if isinstance(item, dict) else item
                 if isinstance(path, str):
-                    key = folded_path(relative_path(path))
+                    key = (
+                        "" if path in {".", "./"} else folded_path(relative_path(path))
+                    )
                     prior = component_roots.get(key, source)
                     component_roots[key] = min(prior, source, key=source_order.index)
     for entry in entries:
         path = entry["path"]
         folded = folded_path(path)
         root = folded.partition("/")[0]
-        component = root in {"skills", "commands", "agents"} or (
-            folded == "skill.md" and not manifests
-        )
+        component = bare_skill or root in {"skills", "commands", "agents"}
         listed = min(
             (
                 component_roots[parent]
@@ -824,11 +827,15 @@ def executable_parts(entries, *, include_sources=False):
         except (TypeError, ValueError) as error:
             raise ValueError(f"{path}: {error}") from error
         if isinstance(document, dict):
-            source = {"agents": "agent", "commands": "command"}.get(root, "skill")
+            source = (
+                "skill"
+                if bare_skill
+                else {"agents": "agent", "commands": "command"}.get(root, "skill")
+            )
             if listed in {"skill", "command"} or (listed and not component):
                 source = listed
             for key, value in document.items():
-                if key.translate(ASCII_LOWER) == "hooks" and value is not None:
+                if key.translate(ASCII_LOWER) == "hooks" and value not in (None, ""):
                     add_hooks(path, value, source)
     if found := load("settings.json", "settings"):
         path, value = found
@@ -852,7 +859,11 @@ def executable_parts(entries, *, include_sources=False):
             elif isinstance(inline, dict):
                 if field == "hooks":
                     events = inline.get("hooks", inline)
-                    if "modules" in inline or isinstance(events, dict) and "modules" in events:
+                    if (
+                        "modules" in inline
+                        or isinstance(events, dict)
+                        and "modules" in events
+                    ):
                         raise ValueError(
                             f"{path}: modules in an inline hooks object are not supported; "
                             "list them in hooks/hooks.json"
@@ -863,6 +874,10 @@ def executable_parts(entries, *, include_sources=False):
                         )
                     add_hooks(path, events)
                 else:
+                    if field in inline:
+                        raise ValueError(
+                            f"inline {field} must be a server map without a wrapper"
+                        )
                     add_servers(path, inline, "mcp")
             else:
                 raise TypeError(f"{field} must be an object or a relative file path")
@@ -875,8 +890,26 @@ def executable_parts(entries, *, include_sources=False):
             if field == "mcpServers":
                 add_servers(path, layout.get(field, layout), "mcp")
                 continue
-            if "hooks" in layout or "modules" not in layout:
-                add_hooks(path, layout.get("hooks"))
+            if "hooks" in layout:
+                if any(
+                    isinstance(value, list)
+                    and (
+                        not value
+                        or any(
+                            isinstance(group, dict) and "hooks" in group
+                            for group in value
+                        )
+                    )
+                    for key, value in layout.items()
+                    if key not in {"hooks", "modules", "description"}
+                ):
+                    raise ValueError("hook events must be inside the `hooks` object")
+                add_hooks(path, layout["hooks"])
+            elif "modules" not in layout or not layout.keys() <= {
+                "modules",
+                "description",
+            }:
+                raise ValueError("missing hooks object")
             if "modules" in layout:
                 for relative in array_field(layout["modules"], "modules"):
                     if not isinstance(relative, str):
@@ -931,6 +964,8 @@ def executable_parts(entries, *, include_sources=False):
                     loader, layout = load(requested, "lspServers", True)
                     add_servers(loader, wrapped(layout, "lspServers"), "lsp")
                 else:
+                    if isinstance(item, dict) and "lspServers" in item:
+                        raise ValueError("inline lspServers must be a server map without a wrapper")
                     add_servers(path, item, "lsp")
         experimental = manifest.get("experimental")
         monitor_sources = [manifest["monitors"]] if "monitors" in manifest else []

@@ -18,7 +18,7 @@ pub use applicability::{PartSource, Runs, approval_parts, runs, runs_on_any};
 use discover::Definition;
 pub use discover::{
     DEFAULT_HOOKS, HookDefinition, MANIFESTS, MCP_FILES, ManifestFiles, McpDefinition,
-    collect_hooks, collect_mcp, hook_events, snake_case, valid_server_name,
+    collect_hooks, collect_mcp, hook_events, hook_file_events, snake_case, valid_server_name,
 };
 pub use frontmatter::markdown_hook_path;
 pub use json::{canonical_json, read_json_strict, read_loader_json};
@@ -390,7 +390,17 @@ fn discover(loaders: &mut LoaderView<'_>) -> Result<Vec<PartDefinitions>, Execut
         }
     }
     frontmatter::check_inline_commands(&manifests)?;
-    let frontmatter = frontmatter::hooks(loaders.paths.values().flatten().copied(), &manifests)?;
+    let bare_skill = manifests.is_empty()
+        && loaders.paths.get("skill.md").is_some_and(|entries| {
+            entries
+                .iter()
+                .any(|entry| entry.path == "SKILL.md" && entry.kind != EntryKind::Symlink)
+        });
+    let frontmatter = frontmatter::hooks(
+        loaders.paths.values().flatten().copied(),
+        &manifests,
+        bare_skill,
+    )?;
     let settings = discover::settings(|path, role| loaders.load(path, role))?;
     let (hooks, modules) = discover::hooks(&manifests, |path, role| loaders.load(path, role))?;
     loaders.check_modules(&modules)?;

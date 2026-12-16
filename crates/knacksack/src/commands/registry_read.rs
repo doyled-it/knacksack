@@ -87,6 +87,7 @@ pub(super) fn run_info(globals: &Globals, name: &str, local: bool) -> ExitCode {
 
 struct LocalPart<'a> {
     label: String,
+    review_detail: Option<String>,
     approval: Approval,
     source: PartSource,
     path: Option<&'a str>,
@@ -114,7 +115,7 @@ fn local_info(globals: &Globals, name: &str) -> Result<ExitCode, Diagnostic> {
     let entries = super::scope::verified_package_entries(store.as_ref(), manifest_dir, package);
     if let Some(entries) = entries {
         let (kind, executable) = super::scope::local_parts(&entries, package).map_err(|error| {
-            Diagnostic::new("cannot read executable parts", ExitCode::Failure)
+            Diagnostic::new(super::scope::PARTS_UNREADABLE, ExitCode::Failure)
                 .cause(error.to_string())
         })?;
         let manifest = approval_manifest(&entries).map_err(|error| {
@@ -124,6 +125,7 @@ fn local_info(globals: &Globals, name: &str) -> Result<ExitCode, Diagnostic> {
             let (approval, declaration) = Approval::for_part(part, &manifest);
             LocalPart {
                 label: super::scope::local_part_label(kind, part, globals.verbose > 0),
+                review_detail: crate::agents::parts::execution_detail(part),
                 approval,
                 source: part.source,
                 path: Some(&part.definition_path),
@@ -144,6 +146,7 @@ fn local_info(globals: &Globals, name: &str) -> Result<ExitCode, Diagnostic> {
         })
         .map(|approval| LocalPart {
             label: sync::part_label(approval.kind, &approval.id, None, globals.verbose > 0),
+            review_detail: None,
             approval: approval.clone(),
             source: PartSource::from_approval(approval.kind, &approval.id),
             path: None,
@@ -247,6 +250,9 @@ fn write_local_info<'a>(
             write!(out, ", {} only", agent.display_name())?;
         }
         writeln!(out)?;
+        if let Some(detail) = &part.review_detail {
+            writeln!(out, "    {detail}")?;
+        }
         if verbose {
             writeln!(
                 out,

@@ -86,6 +86,7 @@ pub(crate) struct ExecutableCommand {
     pub(crate) event: Option<String>,
     pub(crate) handler: Option<String>,
     pub(crate) command: String,
+    pub(crate) review_detail: Option<String>,
 }
 
 impl From<&executable::ExecPart> for ExecutableCommand {
@@ -127,8 +128,96 @@ impl From<&executable::ExecPart> for ExecutableCommand {
                 .and_then(Value::as_str)
                 .map(str::to_owned),
             command,
+            review_detail: execution_detail(part),
         }
     }
+}
+
+/// Describe execution fields that need more than the basic command or URL.
+pub(crate) fn execution_detail(part: &executable::ExecPart) -> Option<String> {
+    use crate::output::sync::review_field;
+
+    let definitions = part.definitions.iter().filter_map(|(_, definition)| {
+        if part.kind == PartKind::Hook {
+            definition.get("hook")?.as_object().filter(|hook| {
+                hook.get("type")
+                    .and_then(Value::as_str)
+                    .is_none_or(|kind| kind == "command")
+            })
+        } else {
+            definition.as_object()
+        }
+    });
+    if !definitions.clone().any(|definition| {
+        definition.get("args").is_some_and(Value::is_array)
+            || (part.kind == PartKind::Hook
+                && definition.get("shell").is_some_and(Value::is_string))
+            || (part.kind == PartKind::Mcp && header_helpers(definition).next().is_some())
+    }) {
+        return None;
+    }
+    let details = definitions.map(|definition| {
+        if part.kind == PartKind::Hook {
+            let command = definition
+                .get("command")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            let mut action = format!("runs `{}`", review_field(command));
+            let args = definition.get("args").filter(|args| args.is_array());
+            if let Some(args) = args {
+                action.push_str(&format!(
+                    " with arguments `{}`",
+                    review_field(&args.to_string())
+                ));
+            }
+            if let Some(shell) = definition.get("shell").and_then(Value::as_str) {
+                if args.is_some() {
+                    action.push_str(&format!(" (configured shell `{}`)", review_field(shell)));
+                } else {
+                    action.push_str(&format!(" with shell `{}`", review_field(shell)));
+                }
+            }
+            return action;
+        }
+
+        let display = mcp_description(definition);
+        let mut action = if part.kind == PartKind::Mcp
+            && !definition.get("command").is_some_and(Value::is_string)
+            && definition.get("url").is_some_and(Value::is_string)
+        {
+            format!("connects to `{}`", review_field(&display))
+        } else if display == "command or URL not declared" {
+            String::new()
+        } else {
+            format!("runs `{}`", review_field(&display))
+        };
+        if part.kind == PartKind::Mcp {
+            for helper in header_helpers(definition) {
+                if !action.is_empty() {
+                    action.push_str(" and ");
+                }
+                action.push_str(&format!("runs `{}` for its headers", review_field(helper)));
+            }
+        }
+        if action.is_empty() {
+            "does not declare its command".into()
+        } else {
+            action
+        }
+    });
+    Some(
+        details
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect::<Vec<_>>()
+            .join(" / "),
+    )
+}
+
+fn header_helpers(definition: &JsonObject) -> impl Iterator<Item = &str> {
+    ["headersHelper", "http_headers_helper"]
+        .into_iter()
+        .filter_map(|key| definition.get(key).and_then(Value::as_str))
 }
 
 /// A plugin tree with staged file removals and JSON edits applied in memory.
@@ -336,6 +425,7 @@ fn collect_hooks(
             event: Some(hook.event),
             handler,
             command,
+            review_detail: None,
         });
     }
     Ok(commands)

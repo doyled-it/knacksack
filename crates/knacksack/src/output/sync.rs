@@ -163,7 +163,7 @@ pub(crate) fn part_label(
                 }
                 let container = match definition {
                     Some((source, _)) => frontmatter_container(source, file),
-                    None => lock_frontmatter_container(file),
+                    None => frontmatter_container(PartSource::from_approval(kind, id), file),
                 };
                 Some(match container {
                     Some(container) => format!("hook: {event} in {container} ({file})"),
@@ -208,23 +208,6 @@ fn frontmatter_container(source: PartSource, path: &str) -> Option<String> {
         PartSource::AgentFrontmatterHook => Some(format!("agent {stem}")),
         _ => None,
     }
-}
-
-/// Lock records identify conventional frontmatter containers by their file path.
-fn lock_frontmatter_container(path: &str) -> Option<String> {
-    let folded = knacksack_index::checksum::fold_package_path(path);
-    let (root, rest) = folded.split_once('/')?;
-    let source = match root {
-        "skills" if rest.ends_with("/skill.md") => PartSource::SkillFrontmatterHook,
-        "commands" if rest.ends_with(".md") || rest.ends_with(".mdx") => {
-            PartSource::CommandFrontmatterHook
-        }
-        "agents" if rest.ends_with(".md") || rest.ends_with(".mdx") => {
-            PartSource::AgentFrontmatterHook
-        }
-        _ => return None,
-    };
-    frontmatter_container(source, path)
 }
 
 pub(crate) fn review_field(raw: &str) -> String {

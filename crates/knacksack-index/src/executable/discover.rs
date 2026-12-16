@@ -157,16 +157,46 @@ pub(super) fn hooks(
                         "inline hooks wrapper may only contain `hooks`",
                     ));
                 }
-                Some(value) => as_object(path, "hooks", value)?,
+                Some(value) if inline => as_object(path, "hooks", value)?,
                 None if inline => object,
-                None if listed_modules.is_some() => return Ok(()),
-                None => return Err(ExecutableError::loader(path, "missing hooks object")),
+                _ => match hook_file_events(object)
+                    .map_err(|error| ExecutableError::loader(path, error))?
+                {
+                    Some(events) => events,
+                    None => return Ok(()),
+                },
             };
             hooks.extend(hook_events(path, events)?);
             Ok(())
         },
     )?;
     Ok((hooks, modules))
+}
+
+/// Read a hook file's wrapped events. A module-only file has no event map.
+pub fn hook_file_events(object: &JsonObject) -> Result<Option<&JsonObject>, &'static str> {
+    match object.get("hooks") {
+        Some(Value::Object(events)) => {
+            if object.iter().any(|(key, value)| {
+                !matches!(key.as_str(), "hooks" | "modules" | "description")
+                    && value.as_array().is_some_and(|groups| {
+                        groups.is_empty() || groups.iter().any(|group| group.get("hooks").is_some())
+                    })
+            }) {
+                return Err("hook events must be inside the `hooks` object");
+            }
+            Ok(Some(events))
+        }
+        Some(_) => Err("hooks must be a JSON object"),
+        None if object.contains_key("modules")
+            && object
+                .keys()
+                .all(|key| matches!(key.as_str(), "modules" | "description")) =>
+        {
+            Ok(None)
+        }
+        None => Err("missing hooks object"),
+    }
 }
 
 /// Enumerate hooks in one event map, ordered by normalized event and numeric indices.
@@ -250,8 +280,14 @@ pub(super) fn mcp(
         load,
         |path, object, inline| {
             let servers = match object.get("mcpServers") {
-                Some(wrapped) if !inline => as_object(path, "mcpServers", wrapped)?,
-                _ => object,
+                Some(_) if inline => {
+                    return Err(ExecutableError::loader(
+                        path,
+                        "inline mcpServers must be a server map without a `mcpServers` wrapper",
+                    ));
+                }
+                Some(wrapped) => as_object(path, "mcpServers", wrapped)?,
+                None => object,
             };
             for (name, server) in servers {
                 check_name(path, "MCP server", name)?;
@@ -315,6 +351,12 @@ fn lsp_servers(
     inline: bool,
 ) -> Result<(), ExecutableError> {
     let servers = if inline {
+        if value.get("lspServers").is_some() {
+            return Err(ExecutableError::loader(
+                path,
+                "inline lspServers must be a server map without a `lspServers` wrapper",
+            ));
+        }
         value
     } else {
         unwrap_loader(path, value, "lspServers")?

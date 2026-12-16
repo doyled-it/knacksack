@@ -96,30 +96,42 @@ fn write_explanation(
             .iter()
             .any(|exclusion| approval.excluded_by(exclusion))
     };
-    let verified =
-        super::scope::verified_package_entries(store, manifest_dir, package).and_then(|entries| {
-            let (kind, parts) = super::scope::local_parts(&entries, package).ok()?;
-            let manifest = approval_manifest(&entries).ok()?;
-            Some((kind, parts, manifest))
-        });
-    if let Some((kind, parts, manifest)) = verified {
-        for part in crate::executable::approval_parts(&parts).filter(|part| {
-            let id = crate::agents::PartId::from(*part);
-            package.agents.is_empty() || package.agents.iter().any(|&agent| id.runs_on(agent))
-        }) {
-            let (_, declaration) = Approval::for_part(part, &manifest);
-            let label = super::scope::local_part_label(kind, part, verbose);
-            writeln!(out, "  {}", sanitize::entry(&label))?;
-            let table = declaration.map(crate::manifest::Powers::table);
-            powers::write_review(out, theme, "    ", table.as_ref(), verbose)?;
+    let verified = super::scope::verified_package_entries(store, manifest_dir, package)
+        .map(|entries| {
+            let (kind, parts) =
+                super::scope::local_parts(&entries, package).map_err(|error| error.to_string())?;
+            let manifest = approval_manifest(&entries)?;
+            Ok::<_, String>((kind, parts, manifest))
+        })
+        .transpose();
+    let error = match verified {
+        Ok(Some((kind, parts, manifest))) => {
+            for part in crate::executable::approval_parts(&parts).filter(|part| {
+                let id = crate::agents::PartId::from(*part);
+                package.agents.is_empty() || package.agents.iter().any(|&agent| id.runs_on(agent))
+            }) {
+                let (_, declaration) = Approval::for_part(part, &manifest);
+                let label = super::scope::local_part_label(kind, part, verbose);
+                writeln!(out, "  {}", sanitize::entry(&label))?;
+                if let Some(detail) = crate::agents::parts::execution_detail(part) {
+                    writeln!(out, "    {detail}")?;
+                }
+                let table = declaration.map(crate::manifest::Powers::table);
+                powers::write_review(out, theme, "    ", table.as_ref(), verbose)?;
+            }
+            return Ok(());
         }
-    } else if package.approvals.is_empty() {
-        let warning = theme.paint(
-            Theme::warning(),
-            "could not read this package to list its hooks and MCP servers",
-        );
+        Ok(None) => None,
+        Err(error) => Some(error),
+    };
+    if error.is_some() || package.approvals.is_empty() {
+        let warning = theme.paint(Theme::warning(), super::scope::PARTS_UNREADABLE);
         writeln!(out, "  {warning}")?;
-    } else {
+        if let Some(error) = error {
+            writeln!(out, "    {}", sanitize::text(&error))?;
+        }
+    }
+    if !package.approvals.is_empty() {
         let unavailable = theme.paint(Theme::warning(), "powers are not available");
         for approval in package
             .approvals

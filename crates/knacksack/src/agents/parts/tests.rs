@@ -115,7 +115,7 @@ fn disk_and_index_agree_on_documented_parts_and_exclusions() {
     use crate::{
         agents::{
             Agent, PackageKind,
-            build::{BuildSpec, NoRewrite, build_plugin, parts_after_without},
+            build::{BuildSpec, NoRewrite, build_plugin, package_kind, part_survives_wrapping},
         },
         checksum::{Entry, EntryKind, entries_from_dir},
         executable::{EntryFiles, executable_parts},
@@ -226,6 +226,7 @@ fn disk_and_index_agree_on_documented_parts_and_exclusions() {
         if entries.iter().any(|entry| entry.kind == EntryKind::Symlink) {
             continue;
         }
+        let kind = package_kind(|path| tree.join(path).is_file());
         let selectors: BTreeSet<_> = original
             .iter()
             .filter_map(PartId::selector)
@@ -262,11 +263,25 @@ fn disk_and_index_agree_on_documented_parts_and_exclusions() {
             cases.push(vec![(*first).into(), (*second).into()]);
             checked_combination = true;
         }
+        if kind == PackageKind::BareSkill {
+            cases.push(Vec::new());
+        }
         for (number, without) in cases.into_iter().enumerate() {
             let context = format!("{} with {without:?}", vector.name);
-            let preview = parts_after_without(&tree, &without).expect(&context);
+            let spec = BuildSpec {
+                name: "fixture",
+                version: None,
+                agent: Agent::Claude,
+                kind,
+                tree: &tree,
+                without: &without,
+                rewrite: &NoRewrite,
+                finish: &|_| Ok(()),
+            };
+            let preview = spec.expected_parts().expect(&context);
             let expected: BTreeSet<_> = original
                 .iter()
+                .filter(|part| part_survives_wrapping(kind, part.source))
                 .filter(|part| !without.iter().any(|selector| part.excluded_by(selector)))
                 .cloned()
                 .collect();
@@ -277,19 +292,7 @@ fn disk_and_index_agree_on_documented_parts_and_exclusions() {
                 vector.name
             );
             let dest = scratch.path().join(format!("generated-{number}"));
-            let build = build_plugin(
-                &BuildSpec {
-                    name: "fixture",
-                    version: None,
-                    agent: Agent::Claude,
-                    kind: PackageKind::Plugin,
-                    tree: &tree,
-                    without: &without,
-                    rewrite: &NoRewrite,
-                    finish: &|_| Ok(()),
-                },
-                &dest,
-            );
+            let build = build_plugin(&spec, &dest);
             // A host that distinguishes the two spellings needs a generated
             // canonical manifest. The staged tree must fail before publication.
             if vector.name == "long s in plugin manifest filename"
@@ -306,7 +309,17 @@ fn disk_and_index_agree_on_documented_parts_and_exclusions() {
             }
             let build = build.expect(&context);
             let installed = entries_from_dir(&dest).expect(&context);
-            let index = executable_parts(&installed, &EntryFiles::new(&installed)).expect(&context);
+            let mut index =
+                executable_parts(&installed, &EntryFiles::new(&installed)).expect(&context);
+            if kind == PackageKind::BareSkill {
+                for part in &mut index.parts {
+                    part.id = part
+                        .id
+                        .strip_prefix("skills/fixture/")
+                        .expect(&context)
+                        .to_owned();
+                }
+            }
             assert_eq!(
                 disk_ids(&build.parts),
                 index_ids(&index),
@@ -321,7 +334,7 @@ fn disk_and_index_agree_on_documented_parts_and_exclusions() {
             );
         }
     }
-    assert_eq!(vectors.len(), 141);
+    assert_eq!(vectors.len(), 143);
     assert_eq!(
         checked_bulk,
         BTreeSet::from(["agents", "commands", "hooks"])

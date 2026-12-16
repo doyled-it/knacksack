@@ -9,7 +9,7 @@ use crate::{
     agents::AgentEnv,
     executable::{approval_parts, runs},
     lock::Lock,
-    output::{diagnostic::Diagnostic, sync},
+    output::{diagnostic::Diagnostic, sanitize, sync},
     store::{Store, StoreEnv, cache_dir},
     sync::{
         desired, engine,
@@ -131,10 +131,26 @@ fn rows(globals: &Globals) -> Result<Vec<Value>, Diagnostic> {
             let mut row = sync::package(package);
             if globals.verbose > 0 && !globals.json {
                 let manifest_dir = session.paths.manifest.parent().expect("scope has a parent");
-                let labels = scope::verified_package_entries(store.as_ref(), manifest_dir, package)
-                    .and_then(|entries| scope::local_parts(&entries, package).ok())
-                    .map_or_else(
-                        || {
+                let parts = scope::verified_package_entries(store.as_ref(), manifest_dir, package)
+                    .map(|entries| scope::local_parts(&entries, package))
+                    .transpose();
+                let labels = match parts {
+                    Ok(Some((kind, parts))) => approval_parts(&parts)
+                        .filter(|part| {
+                            package.agents.is_empty()
+                                || package.agents.iter().any(|&agent| {
+                                    runs(agent, part.source) == crate::executable::Runs::Yes
+                                })
+                        })
+                        .map(|part| scope::local_part_label(kind, part, true))
+                        .collect(),
+                    fallback => {
+                        let mut labels = Vec::new();
+                        if let Err(error) = fallback {
+                            labels.push(scope::PARTS_UNREADABLE.to_owned());
+                            labels.push(format!("  {}", sanitize::text(&error.to_string())));
+                        }
+                        labels.extend(
                             package
                                 .approvals
                                 .iter()
@@ -144,21 +160,11 @@ fn rows(globals: &Globals) -> Result<Vec<Value>, Diagnostic> {
                                         .iter()
                                         .any(|selector| part.excluded_by(selector))
                                 })
-                                .map(|part| sync::part_label(part.kind, &part.id, None, true))
-                                .collect::<Vec<_>>()
-                        },
-                        |(kind, parts)| {
-                            approval_parts(&parts)
-                                .filter(|part| {
-                                    package.agents.is_empty()
-                                        || package.agents.iter().any(|&agent| {
-                                            runs(agent, part.source) == crate::executable::Runs::Yes
-                                        })
-                                })
-                                .map(|part| scope::local_part_label(kind, part, true))
-                                .collect()
-                        },
-                    );
+                                .map(|part| sync::part_label(part.kind, &part.id, None, true)),
+                        );
+                        labels
+                    }
+                };
                 row["executable_labels"] = json!(labels);
             }
             let mut outcomes = Map::new();

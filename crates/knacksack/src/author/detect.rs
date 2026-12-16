@@ -80,11 +80,17 @@ pub struct Components {
 pub fn scan_components(root: &Path) -> io::Result<Components> {
     let hooks_path = root.join(HOOKS);
     let hooks = match read_object(&hooks_path)? {
-        Some(document) => match document.get("hooks") {
-            Some(serde_json::Value::Object(hooks)) => keys(hooks),
-            None if document.contains_key("modules") => Vec::new(),
-            _ => return Err(invalid(&hooks_path, "expected an object at hooks")),
-        },
+        Some(document) => crate::executable::hook_file_events(&document)
+            .map_err(|error| {
+                let message = match error {
+                    "missing hooks object" | "hooks must be a JSON object" => {
+                        "expected an object at hooks"
+                    }
+                    other => other,
+                };
+                invalid(&hooks_path, message)
+            })?
+            .map_or_else(Vec::new, keys),
         None => Vec::new(),
     };
     let mcp_path = root.join(MCP);

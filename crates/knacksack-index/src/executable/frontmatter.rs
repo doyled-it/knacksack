@@ -73,6 +73,7 @@ fn take_markdown_line<'a>(rest: &mut &'a [u8]) -> Option<&'a [u8]> {
 pub(super) fn hooks<'a>(
     entries: impl IntoIterator<Item = &'a Entry>,
     manifests: &ManifestFiles,
+    bare_skill: bool,
 ) -> Result<Vec<Definition>, ExecutableError> {
     let roots = component_roots(manifests)?;
     let mut definitions = Vec::new();
@@ -83,8 +84,7 @@ pub(super) fn hooks<'a>(
             .split_once('/')
             .map_or(folded.as_str(), |(root, _)| root);
         let listed = component_source(&roots, &folded);
-        let component = matches!(conventional, "skills" | "commands" | "agents")
-            || (folded == "skill.md" && manifests.is_empty());
+        let component = bare_skill || matches!(conventional, "skills" | "commands" | "agents");
         if entry.kind == EntryKind::Symlink {
             let listed_below =
                 roots
@@ -110,21 +110,19 @@ pub(super) fn hooks<'a>(
             object
                 .iter()
                 .find(|(key, _)| key.eq_ignore_ascii_case("hooks"))
-                .and_then(|(_, value)| (!value.is_null()).then_some(value))
+                .and_then(|(_, value)| {
+                    (!value.is_null() && value.as_str() != Some("")).then_some(value)
+                })
         }) else {
             continue;
         };
-        let conventional = source(path);
-        let source = match (listed, conventional) {
-            (
-                Some(
-                    source
-                    @ (PartSource::SkillFrontmatterHook | PartSource::CommandFrontmatterHook),
-                ),
-                _,
+        let source = match listed {
+            _ if bare_skill => PartSource::SkillFrontmatterHook,
+            Some(
+                source @ (PartSource::SkillFrontmatterHook | PartSource::CommandFrontmatterHook),
             ) => source,
-            (Some(listed), _) if !component => listed,
-            _ => conventional,
+            Some(source) if !component => source,
+            _ => source(path),
         };
         definitions.extend(
             hook_events(path, as_object(path, "hooks", events)?)?
@@ -160,7 +158,10 @@ fn component_roots(
                 else {
                     continue;
                 };
-                let relative = fold_package_path(&component_path(path, relative)?);
+                let relative = match relative {
+                    "." | "./" => String::new(),
+                    _ => fold_package_path(&component_path(path, relative)?),
+                };
                 roots
                     .entry(relative)
                     .and_modify(|prior: &mut PartSource| *prior = (*prior).min(source))
@@ -174,6 +175,7 @@ fn component_roots(
 fn component_source(roots: &BTreeMap<String, PartSource>, path: &str) -> Option<PartSource> {
     std::iter::once(path)
         .chain(path.match_indices('/').map(|(end, _)| &path[..end]))
+        .chain(std::iter::once(""))
         .filter_map(|path| roots.get(path).copied())
         .min()
 }

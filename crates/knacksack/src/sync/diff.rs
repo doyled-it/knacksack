@@ -174,6 +174,24 @@ pub(crate) fn approvals(
                 }
             }
         }
+        if let Some(trees) = trees.as_deref() {
+            let current = trees.read_error(&package.checksum);
+            let earlier = previous
+                .filter(|previous| previous.checksum != package.checksum)
+                .and_then(|previous| trees.read_error(&previous.checksum));
+            if let Some(error) = earlier {
+                lines.push(format!(
+                    "could not read the previous executable parts for package {:?}: {error}",
+                    package.name
+                ));
+            }
+            if let Some(error) = current {
+                lines.push(format!(
+                    "could not read executable parts for package {:?}: {error}",
+                    package.name
+                ));
+            }
+        }
     }
     if verbose || asks {
         return lines;
@@ -251,13 +269,13 @@ pub(super) fn previous_package<'a>(
 pub(crate) struct Trees<'a> {
     store: &'a Store,
     preview: &'a Store,
-    cached: BTreeMap<Checksum, Option<TreeDigests>>,
+    cached: BTreeMap<Checksum, Result<Option<TreeDigests>, String>>,
 }
 
 struct TreeDigests {
     code: [u8; 32],
     parts: Vec<ExecPart>,
-    manifest: Option<Manifest>,
+    manifest: Result<Manifest, String>,
 }
 
 struct PartDigests {
@@ -283,15 +301,31 @@ impl<'a> Trees<'a> {
                 } else {
                     self.preview
                 };
-                let entries = store.verified_entries(checksum).ok()?;
-                let executable = executable_parts(&entries, &EntryFiles::new(&entries)).ok()?;
-                Some(TreeDigests {
+                if !store.contains(checksum) {
+                    return Ok(None);
+                }
+                let entries = store
+                    .verified_entries(checksum)
+                    .map_err(|error| error.to_string())?;
+                let executable = executable_parts(&entries, &EntryFiles::new(&entries))
+                    .map_err(|error| error.to_string())?;
+                Ok(Some(TreeDigests {
                     code: executable.code_digest,
                     parts: executable.parts,
-                    manifest: approval_manifest(&entries).ok(),
-                })
+                    manifest: approval_manifest(&entries),
+                }))
             })
             .as_ref()
+            .ok()?
+            .as_ref()
+    }
+
+    fn read_error(&self, checksum: &Checksum) -> Option<&str> {
+        match self.cached.get(checksum)? {
+            Err(error) => Some(error),
+            Ok(Some(tree)) => tree.manifest.as_ref().err().map(String::as_str),
+            Ok(None) => None,
+        }
     }
 
     fn part(&mut self, checksum: &Checksum, approval: &Approval) -> Option<&ExecPart> {
@@ -334,7 +368,7 @@ impl<'a> Trees<'a> {
             .parts
             .iter()
             .find(|part| approval.kind == part.kind.into() && approval.id == part.id)?;
-        let (current, declaration) = Approval::for_part(part, tree.manifest.as_ref()?);
+        let (current, declaration) = Approval::for_part(part, tree.manifest.as_ref().ok()?);
         (current.powers == approval.powers).then(|| declaration.map(crate::manifest::Powers::table))
     }
 
@@ -424,6 +458,55 @@ mod tests {
     }
 
     const HOOK: &str = "hooks/hooks.json:session_start:0:0";
+
+    #[test]
+    fn diff_keeps_the_lock_approval_and_reports_a_loader_failure() {
+        use crate::{
+            checksum::{Entry, EntryKind},
+            store::{Limits, NamePolicy},
+        };
+
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        let entries = [Entry {
+            path: ".lsp.json".into(),
+            kind: EntryKind::File,
+            bytes: b"{".to_vec(),
+        }];
+        let checksum = checksum(Domain::Tree, &entries).unwrap();
+        store
+            .add_tree(&entries, &checksum, NamePolicy::Host, Limits::default())
+            .unwrap();
+        let mut broken = package(
+            "demo",
+            "1.0.0",
+            "old",
+            vec![approval(ApprovalKind::Hook, HOOK, "old")],
+        );
+        broken.checksum = checksum;
+        let current = package(
+            "demo",
+            "1.0.1",
+            "new",
+            vec![approval(ApprovalKind::Hook, HOOK, "new")],
+        );
+        let lines = approvals(
+            &Lock::new(vec![broken]),
+            &Lock::new(vec![current]),
+            false,
+            Some(&mut Trees::new(&store, &store)),
+            &[],
+        );
+        assert!(lines.iter().any(|line| line.contains("session_start")));
+        assert_eq!(
+            lines
+                .iter()
+                .filter(|line| line.contains("cannot read loader \".lsp.json\""))
+                .count(),
+            1,
+            "{lines:?}"
+        );
+    }
 
     #[test]
     fn lock_diff_names_frontmatter_containers() {

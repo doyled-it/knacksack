@@ -15,6 +15,9 @@ use crate::{
     store::Store,
 };
 
+pub(super) const PARTS_UNREADABLE: &str =
+    "could not read this package to list the parts that run code";
+
 pub(super) fn scope_id(globals: &Globals, paths: &ScopePaths) -> Result<ScopeId, Diagnostic> {
     if globals.global {
         Ok(ScopeId::global())

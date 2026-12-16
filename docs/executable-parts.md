@@ -27,11 +27,14 @@ mixing these forms. `experimental.monitors` and the legacy `monitors` key
 accept a relative path or an inline array. A monitor needs a string `name`
 and a string `command`. A command setting needs an object with a string
 `command`. A top-level `hooks` key in plugin settings is a loader error.
-A hooks file can list only modules. Each module entry must be a relative
+A hooks file without an event map can contain `modules` and an optional
+`description`. Put event groups inside the `hooks` object. A sibling array
+shaped like hook groups, including an empty array, is a loader error. Each module entry must be a relative
 path to an existing file inside the package. An inline hooks object with
 `modules` is a loader error. List modules in `hooks/hooks.json` or a
 hooks file referenced by the manifest. LSP and monitor file wrappers may
-contain only their `lspServers` or `monitors` key, respectively.
+contain only their `lspServers` or `monitors` key, respectively. Inline MCP and
+LSP entries use a server map directly under the manifest key.
 
 The command settings `statusLine` and `subagentStatusLine` in the plugin's root
 `settings.json` have `setting` part IDs when they declare a command.
@@ -63,10 +66,15 @@ remainders.
 
 A Markdown hook uses the Markdown file path in its ID. The loader matches
 the top-level `hooks` key without regard to ASCII case and expects the same
-event map as the JSON hook loader. An empty value or `~` defines no hooks.
-`ks` parses component Markdown under `skills/`, `commands/`, and `agents/`
-at any depth, a bare skill's root `SKILL.md`, and Markdown in files or
-directories named by the manifest's `skills`, `commands`, or `agents` keys.
+event map as the JSON hook loader. An empty value, `~`, or an empty string
+defines no hooks.
+`ks` parses component Markdown under a plugin's `skills/`, `commands/`, and
+`agents/` at any depth. It also parses files named by the manifest's `skills`,
+`commands`, or `agents` keys and all Markdown beneath directories named there.
+Use `.` or `./` to include the whole package for that component kind.
+A package with a root `SKILL.md` and no plugin manifest is a bare skill.
+`ks` reads all its Markdown as skill content because installation copies the
+whole package under `skills/<name>/`. Hook IDs use the source package paths.
 This is the `ks` reader's scope. The issue design records the agent's loading
 behaviour. Other Markdown follows the shared-code rules below without YAML
 parsing, so malformed documentation cannot block discovery.
@@ -76,7 +84,13 @@ A manifest `skills` or `commands` entry classifies a file as that component,
 even under `agents/`. Component paths reached through symlinks are refused.
 Claude Code ignores hooks loaded only as plugin agents, so `ks` skips the
 approval prompt for those hooks. A loose hook such as one in
-`skills/check/reference.md` has no individual skip selector.
+`skills/check/reference.md` has no individual skip selector. A bare skill's
+root `SKILL.md` hook has no individual skip selector because leaving out its
+container would leave out the whole skill.
+
+The review shows a command hook's explicit `shell` or `args`, server arguments,
+and any MCP `headersHelper` or `http_headers_helper` command. Each helper is
+shown alongside the endpoint it supplies headers for.
 
 The loader parses a block as YAML when it contains a backslash or the
 substring `hooks` in any ASCII case. It accepts one document up to 1 MiB
@@ -213,6 +227,11 @@ noninteger numbers.
 - Shell lines in skill and command Markdown bodies and `allowed-tools` frontmatter remain under the agent's tool permissions. They have no dedicated part IDs.
 - The named-file rule matches literal path and base-name substrings. File names formed at run time by a glob or concatenation can fall outside that check.
 - An array in a manifest's `hooks` or `mcpServers` field is a loader error.
+
+For a wrapped `.mcp.json` file, `ks` lists only the servers inside
+`mcpServers`. Whether an agent also reads sibling keys is unverified. The
+canonical bytes of those siblings are in the part digest, so changing them
+asks for approval again.
 
 ## Test vectors
 
@@ -2924,12 +2943,61 @@ paths from the base. The Rust integration tests and the
   "name": "Empty frontmatter hook values",
   "entries": [
     {"path": "skills/check/SKILL.md", "kind": "f", "text": "---\nhooks:\n---\n"},
-    {"path": "commands/check.md", "kind": "f", "text": "---\nhooks: ~\n---\n"}
+    {"path": "commands/check.md", "kind": "f", "text": "---\nhooks: ~\n---\n"},
+    {"path": "skills/check/reference.md", "kind": "f", "text": "---\nhooks: ''\n---\n"}
   ],
   "expected": {
-    "shared": ["commands/check.md", "skills/check/SKILL.md"],
-    "code": "sha256:4457eba687444720389722ba85e3f76472a56d4c9209d53fa1139f1b3a2de32d",
+    "shared": ["commands/check.md", "skills/check/SKILL.md", "skills/check/reference.md"],
+    "code": "sha256:ce542a8296d1219aacdba9c3720622fc3cb69c5b85924fea38898bf5c8a3df28",
     "parts": {}
+  }
+}
+```
+
+### Bare skill support Markdown
+
+```executable-parts-vector
+{
+  "name": "Bare skill support Markdown",
+  "entries": [
+    {"path": "SKILL.md", "kind": "f", "text": "---\nname: demo\n---\n"},
+    {"path": "ref.md", "kind": "f", "text": "---\nhooks: {Stop: [{hooks: [{command: c}]}]}\n---\n"},
+    {"path": "agents/nested/reviewer.md", "kind": "f", "text": "---\nhooks: {Stop: [{hooks: [{command: c}]}]}\n---\n"},
+    {"path": "docs/deep/guide.md", "kind": "f", "text": "---\nhooks: {Stop: [{hooks: [{command: c}]}]}\n---\n"},
+    {"path": "references/r.md", "kind": "f", "text": "---\nhooks: {Stop: [{hooks: [{command: c}]}]}\n---\n"}
+  ],
+  "expected": {
+    "shared": ["agents/nested/reviewer.md", "docs/deep/guide.md", "ref.md", "references/r.md"],
+    "code": "sha256:de22f507db0f70c05641d2240df3d35c9e14175431695d391402311e4bf29f46",
+    "parts": {
+      "hook:agents/nested/reviewer.md:stop:0:0": {"path": "agents/nested/reviewer.md", "digest": "sha256:1b38d1ed7f8e07a133519576f06ab1a26afceb166acbb305662ba6c4433fa8c9"},
+      "hook:docs/deep/guide.md:stop:0:0": {"path": "docs/deep/guide.md", "digest": "sha256:1b2ed2319cd27d04f89695e2d80b84462daa43040fcf58a95cae47d0cd699268"},
+      "hook:ref.md:stop:0:0": {"path": "ref.md", "digest": "sha256:935e3d969becad4c4ccc3a748e9ad752089d9c63a43995a35f3f0d67cbdc6ec1"},
+      "hook:references/r.md:stop:0:0": {"path": "references/r.md", "digest": "sha256:6e5847807372146862154b516bf51ef867b935a8a017a0c7a4fbd56eb84715b5"}
+    },
+    "sources": {"hook:agents/nested/reviewer.md:stop:0:0": "skill", "hook:docs/deep/guide.md:stop:0:0": "skill", "hook:ref.md:stop:0:0": "skill", "hook:references/r.md:stop:0:0": "skill"}
+  }
+}
+```
+
+### Settings metadata contributes a loader remainder
+
+```executable-parts-vector
+{
+  "name": "Settings metadata contributes a loader remainder",
+  "base": "base",
+  "entries": [
+    {"path": "settings.json", "kind": "f", "text": "{\"theme\":\"dark\"}"}
+  ],
+  "expected": {
+    "shared": ["src/helpers.py"],
+    "code": "sha256:2e06308914b93f278cf4793b43196e6dcef2fbce26bb2ba62e163bc078a567f5",
+    "parts": {
+      "hook:hooks/hooks.json:session_start:0:0": {"path": "hooks/hooks.json", "digest": "sha256:1f1532f3f26029b3666d59520f71d3a841872061a3f959558e9fb53eba7c96e9"},
+      "hook:hooks/hooks.json:session_start:0:1": {"path": "hooks/hooks.json", "digest": "sha256:d2e280a67af1e45d839893ea9919d878f156f5e17fbd0aaaa732d5d64f22a928"},
+      "mcp:one": {"path": ".mcp.json", "digest": "sha256:1bca0d718ccdff204a076ae78db2e8242497787b73b9af764ff16e01d1d06e2b"},
+      "mcp:two": {"path": ".mcp.json", "digest": "sha256:3f05863450ac856d2477895655a93a64e4797c81abc129861af220165672184a"}
+    }
   }
 }
 ```

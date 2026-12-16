@@ -85,8 +85,8 @@ Each `<spec>` is a package name, or `name@<requirement>` with a [SemVer](https:/
 
 Source and pin options need exactly one spec. Adding a name that is already in the manifest updates its entry and keeps the options you leave out. Repeated `--without` and `--agent` options add to the existing lists.
 
-Use `hook:<event>`, `mcp:<name>`, `lsp:<name>`, `monitor:<name>`, `module:<path>`,
-or `setting:<name>` to exclude an executable part. Write hook events in snake_case,
+Pass `--without` with `hook:<event>`, `mcp:<name>`, `lsp:<name>`, `monitor:<name>`,
+`module:<path>`, or `setting:<name>` to exclude an executable part. Write hook events in snake_case,
 such as `hook:session_start`. The event selector removes hooks only from plugin
 hook files and manifests. To exclude a frontmatter hook, use `skills/<name>`,
 `commands/<name>`, or `agents/<name>` to remove its container. The bulk selectors

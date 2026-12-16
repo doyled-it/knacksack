@@ -9,7 +9,7 @@ use crate::{
     executable::{PartSource, Runs, runs},
     fetch::FetchOptions,
     lock::{Approval, ApprovalKind, LockedPackage},
-    output::{sanitize, sync},
+    output::{diagnostic::Diagnostic, sanitize, sync},
     registry::{PublishRecord, undeclared_flag},
     resolve::{
         catalog::Catalog,
@@ -19,7 +19,7 @@ use crate::{
         registry_status::{self as shared_registry_status, Cause, RegistryStatus},
         version::V,
     },
-    store::{StoreEnv, cache_dir},
+    store::{Store, StoreEnv, cache_dir},
     sync::{diff, edit},
 };
 
@@ -110,6 +110,7 @@ pub(super) fn run(globals: &Globals) -> ExitCode {
         let (manifest, lock) = scope::read_graph_at(globals, &paths, "outdated")?;
         let dir = paths.manifest.parent().expect("scope files have a parent");
         let cache = cache_dir(&StoreEnv::from_process())?;
+        let store = Store::open(&cache).ok();
         let catalog = catalog_for(
             &manifest,
             &cache,
@@ -126,7 +127,16 @@ pub(super) fn run(globals: &Globals) -> ExitCode {
         };
         let mut rows = Vec::new();
         let mut notes = Vec::new();
+        let mut warnings = Vec::new();
         for package in &lock.packages {
+            if let Some(entries) = scope::verified_package_entries(store.as_ref(), dir, package)
+                && let Err(error) = scope::local_parts(&entries, package)
+            {
+                warnings.push(
+                    Diagnostic::warning(format!("{}: {}", package.name, scope::PARTS_UNREADABLE))
+                        .cause(error.to_string()),
+                );
+            }
             let mut row = Row {
                 name: &package.name,
                 current: diff::revision(package),
@@ -179,9 +189,9 @@ pub(super) fn run(globals: &Globals) -> ExitCode {
                 sync::lines(table(&rows, globals.verbose > 0));
             }
         }
-        sync::notices(globals, &[], &notes);
+        sync::notices(globals, &warnings, &notes);
         Ok(json!({
-            "packages": rows, "outcomes": [], "warnings": [], "notes": notes,
+            "packages": rows, "outcomes": [], "warnings": warnings.iter().map(sync::diagnostic).collect::<Vec<_>>(), "notes": notes,
         }))
     })();
     match rows {

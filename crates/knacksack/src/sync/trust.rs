@@ -122,6 +122,8 @@ pub struct Needed {
     id: String,
     event: Option<String>,
     command: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    review_detail: Option<String>,
     powers_declared: bool,
     pub(crate) case: Case,
     earlier_checksum_confirmed: bool,
@@ -196,6 +198,7 @@ impl Needed {
             id: id.into(),
             event: None,
             command: command.into(),
+            review_detail: None,
             powers_declared: false,
             case,
             earlier_checksum_confirmed: false,
@@ -241,6 +244,9 @@ impl Needed {
 
     /// What the part does, in words: runs a command, connects to a URL or loads code.
     fn action(&self) -> String {
+        if let Some(detail) = &self.review_detail {
+            return detail.clone();
+        }
         if self.part_kind == ApprovalKind::Module {
             return review_field(&self.command);
         }
@@ -696,6 +702,7 @@ pub(super) fn prepare(
                     id: approval.id.clone(),
                     event: source.and_then(|source| source.event.clone()),
                     command,
+                    review_detail: source.and_then(|source| source.review_detail.clone()),
                     powers_declared,
                     case,
                     earlier_checksum_confirmed,

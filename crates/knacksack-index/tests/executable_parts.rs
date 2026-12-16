@@ -260,6 +260,146 @@ fn reports_the_file_for_a_bom_inside_hook_frontmatter() {
 }
 
 #[test]
+fn markdown_in_a_bare_skill_keeps_its_path_and_runs_as_skill_frontmatter() {
+    use knacksack_index::executable::PartSource;
+
+    let hook = "---\nhooks: {Stop: [{hooks: [{command: c}]}]}\n---\n";
+    let entries = [
+        file("SKILL.md", "---\nname: demo\n---\n"),
+        file("ref.md", hook),
+        file("references/r.md", hook),
+        file("agents/nested/reviewer.md", hook),
+        file("docs/deep/guide.md", hook),
+    ];
+    let parts = discover(&entries);
+    assert_eq!(parts.parts.len(), 4);
+    for entry in &entries[1..] {
+        let id = format!("{}:stop:0:0", entry.path);
+        let part = parts.parts.iter().find(|part| part.id == id).unwrap();
+        assert_eq!(part.source, PartSource::SkillFrontmatterHook);
+        assert_eq!(part.definition_path, entry.path);
+    }
+}
+
+#[test]
+fn manifest_component_root_paths_cover_the_package() {
+    use knacksack_index::executable::PartSource;
+
+    let hook = "---\nhooks: {Stop: [{hooks: [{command: c}]}]}\n---\n";
+    for (key, source) in [
+        ("skills", PartSource::SkillFrontmatterHook),
+        ("commands", PartSource::CommandFrontmatterHook),
+        ("agents", PartSource::AgentFrontmatterHook),
+    ] {
+        for path in [".", "./"] {
+            let manifest = format!(r#"{{"{key}":"{path}"}}"#);
+            let entries = [
+                file(".claude-plugin/plugin.json", &manifest),
+                file("SKILL.md", hook),
+                file("references/deep/r.md", hook),
+            ];
+            let parts = discover(&entries);
+            assert_eq!(parts.parts.len(), 2, "{manifest}");
+            assert!(
+                parts.parts.iter().all(|part| part.source == source),
+                "{manifest}"
+            );
+        }
+        for path in ["..", "../", "nested/../again"] {
+            let manifest = format!(r#"{{"{key}":"{path}"}}"#);
+            let entries = [file(".claude-plugin/plugin.json", &manifest)];
+            let error = executable_parts(&entries, &EntryFiles::new(&entries))
+                .unwrap_err()
+                .to_string();
+            assert!(error.contains("invalid component path"), "{error}");
+        }
+    }
+}
+
+#[test]
+fn a_wrapped_mcp_loader_hashes_siblings_without_listing_them_as_servers() {
+    let entries = |value| {
+        [file(
+            ".mcp.json",
+            &format!(
+                r#"{{"mcpServers":{{"listed":{{"command":"main"}}}},"other":{{"command":"{value}"}}}}"#
+            ),
+        )]
+    };
+    let base = discover(&entries("first"));
+    let changed = discover(&entries("second"));
+    assert_eq!(base.parts.len(), 1);
+    assert_eq!(changed.parts.len(), 1);
+    assert_eq!(base.parts[0].id, "listed");
+    assert_eq!(changed.parts[0].id, "listed");
+    assert_eq!(base.code_digest, changed.code_digest);
+    assert_ne!(base.parts[0].digest, changed.parts[0].digest);
+}
+
+#[test]
+fn hook_files_refuse_flat_events_next_to_wrapped_hooks_or_modules() {
+    for text in [
+        r#"{"modules":[],"Stop":[{"hooks":[{"command":"fixture"}]}]}"#,
+        r#"{"hooks":{},"Stop":[{"hooks":[{"command":"fixture"}]}]}"#,
+        r#"{"hooks":{},"Stop":[]}"#,
+        r#"{"hooks":null,"modules":[]}"#,
+        r#"{"modules":[],"extra":true}"#,
+    ] {
+        let entries = [file("hooks/hooks.json", text)];
+        let error = executable_parts(&entries, &EntryFiles::new(&entries))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("hooks/hooks.json") && error.contains("hooks"),
+            "{error}"
+        );
+    }
+    assert!(
+        discover(&[file(
+            "hooks/hooks.json",
+            r#"{"modules":[],"description":"Modules only"}"#
+        )])
+        .parts
+        .is_empty()
+    );
+}
+
+#[test]
+fn inline_server_maps_refuse_nested_wrappers() {
+    for field in ["mcpServers", "lspServers"] {
+        let manifest = format!(r#"{{"{field}":{{"{field}":{{"demo":{{"command":"fixture"}}}}}}}}"#);
+        let entries = [file(".claude-plugin/plugin.json", &manifest)];
+        let error = executable_parts(&entries, &EntryFiles::new(&entries))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains(&format!("inline {field} must be a server map")),
+            "{error}"
+        );
+    }
+}
+
+#[test]
+fn skill_folders_and_manifest_skill_directories_include_nested_markdown() {
+    use knacksack_index::executable::PartSource;
+
+    let hook = "---\nhooks: {Stop: [{hooks: [{command: c}]}]}\n---\n";
+    let entries = [
+        file(".claude-plugin/plugin.json", r#"{"skills":["./other"]}"#),
+        file("skills/demo/deep/nested/ref.md", hook),
+        file("other/deep/nested/ref.md", hook),
+        file("other-extra/deep/nested/ref.md", hook),
+    ];
+    let parts = discover(&entries);
+    assert_eq!(parts.parts.len(), 2);
+    for entry in &entries[1..3] {
+        let id = format!("{}:stop:0:0", entry.path);
+        let part = parts.parts.iter().find(|part| part.id == id).unwrap();
+        assert_eq!(part.source, PartSource::SkillFrontmatterHook);
+    }
+}
+
+#[test]
 fn manifest_component_kind_can_make_an_agent_hook_runnable() {
     use knacksack_index::{
         Agent, ApprovalKind,
@@ -351,7 +491,7 @@ fn restricts_yaml_parsing_to_component_markdown() {
 
 #[test]
 fn null_frontmatter_hooks_are_empty() {
-    for value in ["", "~"] {
+    for value in ["", "~", "''", "\"\""] {
         let entries = [file(
             "skills/demo/SKILL.md",
             &format!("---\nhooks: {value}\n---\n"),
@@ -575,7 +715,7 @@ fn executable_parts_match_public_vectors() {
         }
         previous.insert(vector.name, entries);
     }
-    assert_eq!(previous.len(), 141);
+    assert_eq!(previous.len(), 143);
 }
 
 #[test]

@@ -2273,7 +2273,7 @@ fn why_warns_when_an_edited_skill_no_longer_matches_the_lock() {
         .success()
         .stdout(concat!(
             "demo (direct requirement in ks.toml)\n",
-            "  \x1b[1m\x1b[33mcould not read this package to list its hooks and MCP servers\x1b[0m\n",
+            "  \x1b[1m\x1b[33mcould not read this package to list the parts that run code\x1b[0m\n",
         ));
 }
 
@@ -2305,7 +2305,7 @@ fn why_warns_when_the_git_package_cache_has_been_cleaned() {
         .success()
         .stdout(concat!(
             "demo (direct requirement in ks.toml)\n",
-            "  could not read this package to list its hooks and MCP servers\n",
+            "  could not read this package to list the parts that run code\n",
         ));
 }
 
@@ -2350,7 +2350,7 @@ fn why_reads_the_locked_path_package_without_a_cached_tree() {
             .success()
             .stdout(concat!(
                 "demo (direct requirement in ks.toml)\n",
-                "  \x1b[1m\x1b[33mcould not read this package to list its hooks and MCP servers\x1b[0m\n",
+                "  \x1b[1m\x1b[33mcould not read this package to list the parts that run code\x1b[0m\n",
             ));
     }
 }
@@ -2955,7 +2955,7 @@ fn claude_only_kinds_preserve_the_restart_cause_after_cache_eviction() {
 fn bare_skill_queries_follow_the_install_view() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
-    let hook = ("ref.md", REVIEW_FIXTURES[4].1, "hook", "");
+    let hook = ("references/r.md", REVIEW_FIXTURES[4].1, "hook", "");
     review_fixture(root, &[REVIEW_FIXTURES[0], hook]);
     fs::write(root.join("plugin/SKILL.md"), "---\nname: demo\n---\n").unwrap();
     let dry_run = command(root)
@@ -2964,11 +2964,31 @@ fn bare_skill_queries_follow_the_install_view() {
         .success()
         .stdout(contains("cannot be skipped on its own"))
         .stdout(contains("language server:").not());
-    assert!(String::from_utf8_lossy(&dry_run.get_output().stdout).contains("ref.md"));
+    assert!(String::from_utf8_lossy(&dry_run.get_output().stdout).contains("references/r.md"));
     command(root)
         .args(["sync", "--agent", "claude", "--trust"])
         .assert()
         .success();
+    let lock =
+        knacksack::lock::Lock::parse(&fs::read_to_string(root.join("ks.lock")).unwrap()).unwrap();
+    let [approval] = lock.packages[0].approvals.as_slice() else {
+        panic!("expected an approval for the bare skill's support hook");
+    };
+    let entries = knacksack::checksum::entries_from_dir(&root.join("plugin")).unwrap();
+    let parts = knacksack::executable::executable_parts(
+        &entries,
+        &knacksack::executable::EntryFiles::new(&entries),
+    )
+    .unwrap();
+    let part = parts
+        .parts
+        .iter()
+        .find(|part| part.id == approval.id)
+        .unwrap();
+    assert_eq!(
+        approval.digest,
+        knacksack::checksum::Checksum::from_digest(part.digest)
+    );
     for args in [
         &["info", "--local", "demo"][..],
         &["why", "demo"][..],
@@ -2979,9 +2999,188 @@ fn bare_skill_queries_follow_the_install_view() {
             .assert()
             .success()
             .stdout(contains("language server:").not())
-            .stdout(contains("ref.md"))
+            .stdout(contains("references/r.md"))
             .stdout(contains("cannot be skipped on its own"));
     }
+}
+
+#[test]
+fn bare_skill_hooks_agree_between_preview_and_install() {
+    for path in [
+        "SKILL.md",
+        "ref.md",
+        "sub/SKILL.md",
+        "commands/c.md",
+        "agents/a.md",
+        "references/r.md",
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let hook =
+            "---\nname: demo\nhooks: {Stop: [{hooks: [{type: command, command: fixture}]}]}\n---\n";
+        review_fixture(root, &[(path, hook, "", "")]);
+        if path != "SKILL.md" {
+            fs::write(root.join("plugin/SKILL.md"), "---\nname: demo\n---\n").unwrap();
+        }
+        let label = format!("hook: stop in skill frontmatter ({path})");
+        let preview = command(root)
+            .args(["sync", "--agent", "claude", "--dry-run"])
+            .assert()
+            .success();
+        let stdout = std::str::from_utf8(&preview.get_output().stdout).unwrap();
+        let line = stdout
+            .lines()
+            .find(|line| line.contains(&label))
+            .unwrap_or_else(|| panic!("{path}: {stdout}"));
+        assert!(line.contains("runs `fixture`"), "{line}");
+        if path == "SKILL.md" {
+            assert!(line.contains("cannot be skipped on its own"), "{line}");
+        }
+        command(root)
+            .args(["sync", "--agent", "claude", "--trust"])
+            .assert()
+            .success();
+        let lock = knacksack::lock::Lock::parse(&fs::read_to_string(root.join("ks.lock")).unwrap())
+            .unwrap();
+        let [approval] = lock.packages[0].approvals.as_slice() else {
+            panic!("{path}: expected one approval")
+        };
+        assert_eq!(approval.id, format!("{path}:stop:0:0"));
+        let why = command(root)
+            .args(["why", "demo"])
+            .assert()
+            .success()
+            .stdout(contains(&label as &str));
+        if path == "SKILL.md" {
+            why.stdout(contains("cannot be skipped on its own"));
+        }
+    }
+}
+
+#[test]
+fn review_and_queries_show_additional_command_fields() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    review_fixture(
+        root,
+        &[
+            (
+                ".mcp.json",
+                r#"{"h":{"type":"http","url":"https://x.test","headersHelper":"get-headers"},"native":{"type":"http","url":"https://other.test","http_headers_helper":"native-headers"},"stdio":{"command":"serve","args":["mcp option"]}}"#,
+                "",
+                "",
+            ),
+            (
+                "hooks/hooks.json",
+                r#"{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"run-exec","args":["two words",""]},{"type":"command","command":"run-shell","shell":"powershell"}]}]}}"#,
+                "",
+                "",
+            ),
+            (
+                ".lsp.json",
+                r#"{"lsp":{"command":"language","args":["lsp option"]}}"#,
+                "",
+                "",
+            ),
+            (
+                "monitors/monitors.json",
+                r#"[{"name":"watch","command":"monitor","args":["monitor option"]}]"#,
+                "",
+                "",
+            ),
+        ],
+    );
+    command(root).arg("lock").assert().success();
+    let descriptions = [
+        "connects to `https://x.test` and runs `get-headers` for its headers",
+        "connects to `https://other.test` and runs `native-headers` for its headers",
+        "runs `serve \"mcp option\"`",
+        "runs `run-exec` with arguments `[\"two words\",\"\"]`",
+        "runs `run-shell` with shell `powershell`",
+        "runs `language \"lsp option\"`",
+        "runs `monitor \"monitor option\"`",
+    ];
+    for args in [
+        &["sync", "--agent", "claude", "--dry-run"][..],
+        &["info", "--local", "demo"][..],
+        &["why", "demo"][..],
+    ] {
+        let result = command(root).args(args).assert().success();
+        let stdout = std::str::from_utf8(&result.get_output().stdout).unwrap();
+        for description in descriptions {
+            assert!(
+                stdout
+                    .lines()
+                    .any(|line| line.trim_end().ends_with(description)),
+                "{args:?}: missing {description:?}\n{stdout}"
+            );
+        }
+    }
+}
+
+#[test]
+fn queries_report_invalid_executable_loaders() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    review_fixture(root, &[(".lsp.json", "{", "", "")]);
+    assert_query_discovery_error(root, ".lsp.json", "EOF while parsing an object");
+}
+
+#[cfg(unix)]
+#[test]
+fn queries_report_component_symlinks() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    review_fixture(root, &[]);
+    fs::create_dir(root.join("plugin/skills")).unwrap();
+    std::os::unix::fs::symlink("../code", root.join("plugin/skills/x")).unwrap();
+    assert_query_discovery_error(root, "skills/x", "cannot copy plugin symlink");
+}
+
+fn assert_query_discovery_error(root: &Path, path: &str, reason: &str) {
+    command(root).arg("lock").assert().success();
+    let headline = "could not read this package to list the parts that run code";
+    for args in [&["why", "demo"][..], &["list", "-v"][..]] {
+        command(root)
+            .args(args)
+            .assert()
+            .success()
+            .stdout(contains(headline))
+            .stdout(contains(format!("    cannot read loader \"{path}\"")))
+            .stdout(contains(reason));
+    }
+    command(root)
+        .args(["info", "--local", "demo"])
+        .assert()
+        .failure()
+        .stderr(contains(headline))
+        .stderr(contains(path))
+        .stderr(contains(reason));
+    command(root)
+        .args(["outdated", "-v"])
+        .assert()
+        .success()
+        .stderr(contains(headline))
+        .stderr(contains(path))
+        .stderr(contains(reason));
+
+    let lock_path = root.join("ks.lock");
+    let mut lock = knacksack::lock::Lock::parse(&fs::read_to_string(&lock_path).unwrap()).unwrap();
+    let package = &mut lock.packages[0];
+    package.approvals.push(knacksack::lock::Approval {
+        kind: knacksack::lock::ApprovalKind::Mcp,
+        id: "previously-recorded".into(),
+        digest: package.checksum.clone(),
+        powers: package.checksum.clone(),
+    });
+    fs::write(lock_path, lock.write().unwrap()).unwrap();
+    command(root)
+        .args(["list", "-v"])
+        .assert()
+        .success()
+        .stdout(contains(headline))
+        .stdout(contains(reason))
+        .stdout(contains("MCP server: previously-recorded"));
 }
 
 #[test]
