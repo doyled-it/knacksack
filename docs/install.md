@@ -46,6 +46,10 @@ These are the channels the first release will use. None of them works until that
 
 Release archives for macOS, Linux and Windows will also be attached to each GitHub release, with a `SHA256SUMS` file.
 
+## Shell completions
+
+`ks completions <shell>` prints a completion script for bash, zsh, fish, PowerShell or Elvish, covering both `ks` and `knacksack`. The [command reference](commands.md#ks-completions) gives the line to add to your shell's startup file.
+
 ## Update
 
 An installation made by the install script or a release archive updates itself with `ks self update`. `ks self update --check` only reports whether an update exists. Installs made with Cargo or Homebrew print the upgrade command for that tool instead.

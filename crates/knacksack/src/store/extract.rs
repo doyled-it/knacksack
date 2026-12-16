@@ -198,6 +198,18 @@ impl Store {
     /// precision and near-simultaneous cleanup do not affect the cutoff.
     /// Stages held by an active extraction are skipped regardless of age.
     pub fn sweep_stale(&self, older_than: Duration) -> Result<(), StoreError> {
+        // Stage registration holds this lock from directory creation until the
+        // stage lock is held. A sweep cannot mistake that interval for a crash.
+        // A cache with no staging folder has nothing to sweep and needs no lock.
+        if !self.root.join("tmp").is_dir() {
+            return Ok(());
+        }
+        let _registration = self.lock_store()?;
+        self.sweep_stale_locked(older_than)
+    }
+
+    /// [`Store::sweep_stale`] for a caller that already holds the store lock.
+    pub(crate) fn sweep_stale_locked(&self, older_than: Duration) -> Result<(), StoreError> {
         let tmp = self.root.join("tmp");
         let entries = match fs::read_dir(&tmp) {
             Ok(entries) => entries,
@@ -210,9 +222,6 @@ impl Store {
                 ));
             }
         };
-        // Stage registration holds this lock from directory creation until the
-        // stage lock is held. A sweep cannot mistake that interval for a crash.
-        let _registration = self.lock_store()?;
         let now = SystemTime::now();
         let mut first_error = None;
         for entry in entries {

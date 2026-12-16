@@ -1,5 +1,6 @@
 //! Content-addressed package store and safe extraction.
 
+pub mod clean;
 mod extract;
 pub mod location;
 pub mod policy;

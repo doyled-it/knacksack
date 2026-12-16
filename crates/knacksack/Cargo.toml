@@ -26,6 +26,7 @@ anstream.workspace = true
 anstyle.workspace = true
 base64.workspace = true
 clap.workspace = true
+clap_complete.workspace = true
 ed25519-dalek.workspace = true
 serde_json.workspace = true
 tempfile.workspace = true

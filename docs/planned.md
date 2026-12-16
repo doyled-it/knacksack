@@ -1,20 +1,8 @@
 <!-- diataxis: reference -->
 
-# Planned commands
+# Planned work
 
-These commands are in the command list and in `ks --help`, but they do nothing yet. Each one prints an error that begins ``error: `ks <command>` is not implemented yet``, adds a `cause:` and a `help:` line, and exits with code 3. This page lists what each is meant to do and what to use today. It will change as they are built.
-
-## ks init
-
-Create a package manifest. Until it exists, `ks add` creates a `ks.toml` when a project has none, and `ks new` creates a manifest for a skill, plugin or marketplace you author. The format is on the [ks.toml page](manifest.md).
-
-## ks cache clean
-
-Delete cached package data. The cache folder is safe to delete by hand: knacksack fetches again when it needs a tree. Do not delete the state folder, which holds the marketplaces that Claude Code loads plugins from. The [environment page](environment.md#folders) says which is which.
-
-## ks completions
-
-Generate shell completions for a shell you name. There is no workaround.
+Every command in `ks --help` works. This page lists what is planned and not built yet.
 
 ## Powers and the confirmation prompt
 
