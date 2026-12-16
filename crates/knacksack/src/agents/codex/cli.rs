@@ -37,11 +37,10 @@ pub(super) fn run(env: &AgentEnv, spec: &CommandSpec) -> Result<CommandOutput, A
     if output.status == 0 {
         return Ok(output);
     }
-    let message = if output.stderr.trim().is_empty() {
-        format!("exited with status {}", output.status)
-    } else {
-        output.stderr.trim().to_owned()
-    };
+    let mut message = output.failure_detail();
+    if message.is_empty() {
+        message = format!("exited with status {}", output.status);
+    }
     Err(error(spec, message))
 }
 

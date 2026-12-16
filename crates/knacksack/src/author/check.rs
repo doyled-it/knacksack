@@ -1,5 +1,5 @@
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, HashSet},
     env, fs,
     io::{self, Read},
     path::Path,
@@ -8,6 +8,8 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
+
+use serde_json::Value;
 
 use crate::{
     ExitCode,
@@ -21,14 +23,14 @@ use crate::{
         self, Agent, Dependency, Manifest, Marketplace, MarketplacePlugin, MarketplaceRemote,
         Package, Powers,
     },
-    output::diagnostic::Diagnostic,
+    output::{diagnostic::Diagnostic, sanitize},
     source::public_url,
     store::{Store, StoreEnv, cache_dir},
 };
 
 use super::{
-    Generation, Kind, build, claude, codex, detect::find_kind, optional, read_object, read_skill,
-    relative_error, scan_components,
+    Generation, Kind, build, catalog::entries_by_name, claude, codex, detect::find_kind,
+    generated::read_document, optional, read_object, read_skill, relative_error, scan_components,
 };
 
 #[derive(Default)]
@@ -519,6 +521,17 @@ fn check_plugin_metadata(
 
 fn check_marketplace(root: &Path, marketplace: &Marketplace, probe: bool, findings: &mut Findings) {
     let plan = build::prepare_marketplace(root, marketplace);
+    let catalog_path = root.join(claude::MARKETPLACE_FILE);
+    let catalog = plan
+        .files
+        .iter()
+        .find(|file| file.path() == catalog_path)
+        .and_then(|_| read_document(&catalog_path).ok().flatten());
+    let catalog_entries = entries_by_name(
+        catalog
+            .as_ref()
+            .and_then(|document| document.get("plugins")),
+    );
     for entry in &marketplace.plugin {
         match entry {
             MarketplacePlugin::Local { .. } => findings.plugins += 1,
@@ -554,9 +567,22 @@ fn check_marketplace(root: &Path, marketplace: &Marketplace, probe: bool, findin
     }
     for (path, manifest) in plan.plugins {
         let mut plugin = Findings::default();
+        let directory = root.join(&path);
+        let package = manifest
+            .package
+            .as_ref()
+            .expect("listed plugin has a package");
+        if let Some(entry) = catalog_entries.get(package.name.as_str()) {
+            check_catalog_dependencies(
+                &directory,
+                &package.name,
+                entry.get("dependencies"),
+                &mut plugin,
+            );
+        }
         // The build plan already compares the generated plugin metadata.
-        check_without(&root.join(&path), root, &manifest, &mut plugin);
-        check_plugin(&root.join(&path), root, &manifest, false, &mut plugin);
+        check_without(&directory, root, &manifest, &mut plugin);
+        check_plugin(&directory, root, &manifest, false, &mut plugin);
         findings.problems.extend(
             plugin
                 .problems
@@ -568,6 +594,45 @@ fn check_marketplace(root: &Path, marketplace: &Marketplace, probe: bool, findin
                 .warnings
                 .into_iter()
                 .map(|entry| entry.for_plugin(&path)),
+        );
+    }
+}
+
+fn check_catalog_dependencies(
+    root: &Path,
+    name: &str,
+    catalog: Option<&Value>,
+    findings: &mut Findings,
+) {
+    let Ok(document) = read_document(&root.join(claude::PLUGIN_FILE)) else {
+        return;
+    };
+    let plugin = document
+        .as_ref()
+        .and_then(|document| document.get("dependencies"));
+    let matches = match (
+        catalog.and_then(Value::as_array),
+        plugin.and_then(Value::as_array),
+    ) {
+        (Some(catalog), Some(plugin)) => {
+            catalog.iter().collect::<HashSet<_>>() == plugin.iter().collect::<HashSet<_>>()
+        }
+        _ => catalog == plugin,
+    };
+    if !matches {
+        let display = |value: Option<&Value>| {
+            value.map_or_else(
+                || "absent".to_owned(),
+                |value| sanitize::text(&value.to_string()).into_owned(),
+            )
+        };
+        findings.warning(
+            Diagnostic::warning(format!(
+                "catalog dependencies differ from plugin.json for `{name}`"
+            ))
+            .cause(format!("catalog dependencies: {}", display(catalog)))
+            .cause(format!("plugin.json dependencies: {}", display(plugin)))
+            .help("edit the entry or plugin.json so they match"),
         );
     }
 }

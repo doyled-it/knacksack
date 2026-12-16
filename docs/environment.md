@@ -15,7 +15,7 @@ Holds the global `ks.toml` and `ks.lock`, and `registry.toml`. Override with `KN
 
 ### Cache
 
-Holds downloaded package trees and repositories. It is safe to delete. Override with `KNACKSACK_CACHE_DIR`.
+Holds downloaded package trees, repositories and marketplace and registry downloads. It is safe to delete: `ks` fetches again what it needs, which takes the network and the package sources. [`ks cache clean`](commands.md#ks-cache-clean) removes it and says how much space it freed. Override with `KNACKSACK_CACHE_DIR`.
 
 - Linux: `~/.cache/knacksack`
 - macOS: `~/Library/Caches/knacksack`
@@ -68,5 +68,5 @@ Replacing the URL without also setting the root keys makes the write commands re
 | 0 | Success. A command that only found warnings also exits 0. |
 | 1 | The command failed. |
 | 2 | The command line was not valid. Usage errors go to stderr even with `--json`. |
-| 3 | The command is not implemented yet. See [planned commands](planned.md). |
+| 3 | Reserved for a listed command that is not built yet. No command exits with it in this version. See [planned work](planned.md). |
 | 4 | `--locked` was given and the command would change `ks.lock`. |

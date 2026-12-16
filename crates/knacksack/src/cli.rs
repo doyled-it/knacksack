@@ -361,8 +361,15 @@ pub(crate) enum Command {
     /// Manage cached package data
     #[command(subcommand)]
     Cache(CacheCommand),
-    /// Generate completions for a shell
-    Completions { shell: String },
+    /// Print a completion script for a shell
+    ///
+    /// One script covers both `ks` and `knacksack`. Add the install line for your shell to its
+    /// startup file; the commands reference lists them.
+    Completions {
+        /// The shell to print the script for.
+        #[arg(value_enum, value_name = "SHELL")]
+        shell: clap_complete::Shell,
+    },
     /// Show sample status and diagnostic output
     #[command(name = "__style-demo", hide = true)]
     StyleDemo,
@@ -439,7 +446,15 @@ pub(crate) enum SelfCommand {
 #[derive(Subcommand)]
 pub(crate) enum CacheCommand {
     /// Remove cached package data
-    Clean,
+    ///
+    /// Packages are fetched again from their sources the next time a command needs them.
+    /// That needs the network, and the source must still exist. Installed plugins are not
+    /// affected.
+    Clean {
+        /// Report what would be removed and how much space it would free.
+        #[arg(long)]
+        dry_run: bool,
+    },
 }
 
 #[cfg(test)]

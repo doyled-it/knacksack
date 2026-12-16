@@ -28,17 +28,25 @@ impl GeneratedFile {
         owned: &[&str],
         mut fields: Map<String, Value>,
     ) -> io::Result<Self> {
+        fields.values_mut().for_each(Value::sort_all_objects);
+        Self::edit(path, |document| {
+            for key in owned {
+                document.shift_remove(*key);
+            }
+            merge_fields(document, fields);
+        })
+    }
+
+    pub(super) fn edit(
+        path: PathBuf,
+        edit: impl FnOnce(&mut Map<String, Value>),
+    ) -> io::Result<Self> {
         let existing = read_destination(&path)?;
         let mut document = match &existing {
             Some(bytes) => json_object(&path, bytes)?,
             None => Map::new(),
         };
-        for key in owned {
-            document.shift_remove(*key);
-        }
-        fields.sort_keys();
-        fields.values_mut().for_each(Value::sort_all_objects);
-        document.extend(fields);
+        edit(&mut document);
         Self::prepare(path, document, existing)
     }
 
@@ -85,6 +93,26 @@ impl GeneratedFile {
     pub(super) fn bytes(&self) -> &[u8] {
         &self.bytes
     }
+}
+
+pub(super) fn merge_fields(document: &mut Map<String, Value>, mut fields: Map<String, Value>) {
+    fields.sort_keys();
+    for (key, mut value) in fields {
+        if let (Some(Value::Object(current)), Value::Object(next)) =
+            (document.get_mut(&key), &mut value)
+        {
+            current.retain(|key, _| next.contains_key(key));
+            merge_fields(current, std::mem::take(next));
+        } else {
+            document.insert(key, value);
+        }
+    }
+}
+
+pub(super) fn read_document(path: &Path) -> io::Result<Option<Map<String, Value>>> {
+    read_destination(path)?
+        .map(|bytes| json_object(path, &bytes))
+        .transpose()
 }
 
 fn read_destination(path: &Path) -> io::Result<Option<Vec<u8>>> {

@@ -206,9 +206,8 @@ fn planned_commands_are_still_stubs() {
         return;
     };
     let planned = fs::read_to_string(docs.join("planned.md")).expect("docs/planned.md exists");
-    let planned_sections = sections(&planned);
-    assert!(!planned_sections.is_empty(), "planned.md lists no commands");
-    for (path, _) in planned_sections {
+    // planned.md may list no commands: every command in the tree is built.
+    for (path, _) in sections(&planned) {
         // Run in an empty folder: the day a command is implemented it must not write here.
         let scratch = tempfile::tempdir().expect("scratch folder");
         let mut command = cargo_bin_cmd!("ks");

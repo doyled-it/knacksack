@@ -106,14 +106,28 @@ their own plugin metadata. To bump or release a remote plugin, run
 Run `ks marketplace build` from the marketplace folder. It writes
 `.claude-plugin/marketplace.json` and `.agents/plugins/marketplace.json`
 at the root, and `.claude-plugin/plugin.json` and
-`.codex-plugin/plugin.json` in each listed local plugin. The build preserves
-unmanaged top-level keys and keeps their order, including within nested
-objects. It replaces the entire `plugins` array and `owner` object,
-discarding extra keys inside them.
-The build sorts generated manifest keys and writes JSON with two-space
-indentation and a trailing newline.
+`.codex-plugin/plugin.json` in each listed local plugin. The catalogs list
+plugins in the order in `ks.toml`. The build matches existing entries by name,
+keeps hand-written keys such as `author` and `dependencies`, and preserves
+their order and nested values. New entries start with generated keys only,
+and entries removed from `ks.toml` disappear. When renaming a plugin, update
+its name in both catalogs before rebuilding to carry over its hand-written keys.
 
-For Codex entries, the generated category is `Productivity` and the policy
+In `.claude-plugin/marketplace.json`, the build writes each entry's `name`
+and `source`. It writes `description` when the manifest supplies one and
+keeps the entry's existing description otherwise. It updates `owner.name`
+and preserves other owner keys such as `email` and `url`. In either catalog,
+the build drops entry-level `version`, `sha`, and `ref` when a plugin switches
+between local and remote sources or changes its remote repository or subdirectory.
+
+In marketplace catalogs, existing keys keep their positions and new
+generated keys are appended in sorted order. In `plugin.json` files, the
+build sorts generated fields and preserves the order of hand-written fields.
+The build writes JSON with two-space indentation and a trailing newline. In
+`.agents/plugins/marketplace.json`, it writes `name`, `source`, `category`,
+and `policy`. The category comes from the matching entry in
+`.claude-plugin/marketplace.json`, then the existing entry in
+`.agents/plugins/marketplace.json`, with `Productivity` as the default. The policy
 sets `installation` to `AVAILABLE` and `authentication` to `ON_INSTALL`.
 These defaults come from the local compatibility fixture. The build also
 derives `.codex-mcp.json` from a plugin's `.mcp.json`, using plugin-relative
@@ -192,6 +206,12 @@ command.
 
 Run `ks marketplace build` to refresh stale files. For a build-only check
 in CI, run `ks marketplace build --check` to compare without writing.
+
+For a local plugin, `ks check` compares the `dependencies` list in the root
+`.claude-plugin/marketplace.json` entry with the list in the plugin's
+`.claude-plugin/plugin.json`. Order and repeated entries do not affect the
+comparison. If the sets differ, edit either list so they match. The build
+preserves both lists as written.
 
 For dependencies with `without` entries, `ks check` inspects local path packages
 and package trees already in the cache for the working lock. It warns when a

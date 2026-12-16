@@ -11,8 +11,11 @@ use crate::{ExitCode, Globals};
 
 mod add;
 mod adopt;
+mod cache;
 mod check;
+mod completions;
 mod doctor;
+mod init;
 mod list;
 mod lock;
 mod marketplace;
@@ -31,41 +34,39 @@ mod version;
 mod why;
 
 pub(crate) fn dispatch(command: Command, globals: &Globals) -> ExitCode {
-    let path = match command {
-        Command::Init => "init",
-        Command::Add(args) => return add::run(globals, args),
+    match command {
+        Command::Init => init::run(globals),
+        Command::Add(args) => add::run(globals, args),
         Command::Remove {
             pkg,
             agent,
             trust,
             skip_registry_check,
-        } => return remove::run(globals, &pkg, &agent, trust, skip_registry_check),
+        } => remove::run(globals, &pkg, &agent, trust, skip_registry_check),
         Command::Sync {
             agent,
             dry_run,
             trust,
             skip_registry_check,
-        } => return sync::run(globals, &agent, dry_run, trust, skip_registry_check),
+        } => sync::run(globals, &agent, dry_run, trust, skip_registry_check),
         Command::Lock {
             skip_registry_check,
-        } => return lock::run(globals, skip_registry_check),
+        } => lock::run(globals, skip_registry_check),
         Command::Update {
             pkg,
             dry_run,
             trust,
             agent,
             skip_registry_check,
-        } => {
-            return update::run(globals, pkg, &agent, dry_run, trust, skip_registry_check);
-        }
-        Command::Outdated => return outdated::run(globals),
-        Command::Tree => return tree::run(globals),
-        Command::Why { pkg } => return why::run(globals, &pkg),
-        Command::List => return list::run(globals),
-        Command::Search { query } => return registry_read::run_search(globals, &query),
-        Command::Info { pkg, local } => return registry_read::run_info(globals, &pkg, local),
-        Command::Doctor { fix, offline, yes } => return doctor::run(globals, fix, offline, yes),
-        Command::Adopt(args) => return adopt::run(globals, &args),
+        } => update::run(globals, pkg, &agent, dry_run, trust, skip_registry_check),
+        Command::Outdated => outdated::run(globals),
+        Command::Tree => tree::run(globals),
+        Command::Why { pkg } => why::run(globals, &pkg),
+        Command::List => list::run(globals),
+        Command::Search { query } => registry_read::run_search(globals, &query),
+        Command::Info { pkg, local } => registry_read::run_info(globals, &pkg, local),
+        Command::Doctor { fix, offline, yes } => doctor::run(globals, fix, offline, yes),
+        Command::Adopt(args) => adopt::run(globals, &args),
         Command::New {
             skill,
             marketplace,
@@ -80,59 +81,44 @@ pub(crate) fn dispatch(command: Command, globals: &Globals) -> ExitCode {
             } else {
                 Kind::Plugin
             };
-            return new::run(globals, kind, name.as_deref(), standalone);
+            new::run(globals, kind, name.as_deref(), standalone)
         }
-        Command::Check { remote, against } => {
-            return check::run(globals, remote, against.as_deref());
-        }
+        Command::Check { remote, against } => check::run(globals, remote, against.as_deref()),
         Command::Version {
             change,
             plugin,
             dry_run,
-        } => {
-            return version::run(globals, change, plugin.as_deref(), dry_run);
-        }
-        Command::Release(options) => return release::run(globals, options),
+        } => version::run(globals, change, plugin.as_deref(), dry_run),
+        Command::Release(options) => release::run(globals, options),
         Command::Publish { tag, dry_run } => {
-            return registry_write::publish(globals, tag.as_deref(), dry_run);
+            registry_write::publish(globals, tag.as_deref(), dry_run)
         }
         Command::Yank {
             pkg,
             version,
             reason,
-        } => {
-            return registry_write::owner_action(
-                globals,
-                &pkg,
-                &version,
-                reason.as_deref(),
-                crate::registry_client::publish::Action::Yank,
-            );
-        }
-        Command::Unyank { pkg, version } => {
-            return registry_write::owner_action(
-                globals,
-                &pkg,
-                &version,
-                None,
-                crate::registry_client::publish::Action::Unyank,
-            );
-        }
+        } => registry_write::owner_action(
+            globals,
+            &pkg,
+            &version,
+            reason.as_deref(),
+            crate::registry_client::publish::Action::Yank,
+        ),
+        Command::Unyank { pkg, version } => registry_write::owner_action(
+            globals,
+            &pkg,
+            &version,
+            None,
+            crate::registry_client::publish::Action::Unyank,
+        ),
         Command::Marketplace(MarketplaceCommand::Build { check }) => {
-            return marketplace::run(globals, check);
+            marketplace::run(globals, check)
         }
-        Command::SelfManagement(SelfCommand::Update { check }) => {
-            return self_update::run(check, globals);
-        }
-        Command::Cache(CacheCommand::Clean) => "cache clean",
-        Command::Completions { .. } => "completions",
-        Command::StyleDemo => return style_demo(globals),
-    };
-    not_implemented(path, globals)
-}
-
-fn not_implemented(path: &str, globals: &Globals) -> ExitCode {
-    report(globals, &Diagnostic::not_implemented(path), None)
+        Command::SelfManagement(SelfCommand::Update { check }) => self_update::run(check, globals),
+        Command::Cache(CacheCommand::Clean { dry_run }) => cache::run(globals, dry_run),
+        Command::Completions { shell } => completions::run(globals, shell),
+        Command::StyleDemo => style_demo(globals),
+    }
 }
 
 fn style_demo(globals: &Globals) -> ExitCode {

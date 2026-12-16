@@ -27,6 +27,151 @@ struct Fixture {
 }
 
 #[test]
+fn adoption_gate_accepts_only_one_reserved_error_for_the_installed_name() {
+    let f = Fixture::new();
+    let scope = ScopeId::global();
+    let desired = f.desired_named("claude-security", "1.0.0");
+    f.sync(&scope, &desired).unwrap();
+    let owner = ClaudeAdapter.owned(&f.env, &scope).unwrap().unwrap();
+    let package = &owner.packages[0];
+    let dir = f
+        .marketplace(&scope, owner.generation)
+        .join("plugins/claude-security");
+    let error = serde_json::json!({
+        "path": "name",
+        "message": "Plugin name \"claude-security\" is reserved: choose another name"
+    });
+    let other = serde_json::json!({"path": "version", "message": "Invalid version"});
+    let response = |manifest, contents| {
+        serde_json::json!({
+            "manifest": {"errors": manifest},
+            "contents": contents
+        })
+        .to_string()
+    };
+    let run_gate = |status, stdout| {
+        f.runner.push(
+            "claude",
+            &["plugin", "validate", dir.to_str().unwrap(), "--json"],
+            Ok(CommandOutput {
+                status,
+                stdout,
+                stderr: String::new(),
+            }),
+        );
+        ClaudeAdapter::adoption_gate(&f.env, &scope, &owner, package)
+    };
+    let empty = serde_json::json!([]);
+    let reserved = serde_json::json!([error]);
+    let valid = response(reserved.clone(), empty.clone());
+    assert_eq!(
+        run_gate(1, valid.clone()).unwrap().as_deref(),
+        Some(
+            "Claude Code rejects the name claude-security for a plugin outside its own marketplace; ks checked the rest of the manifest and the plugin files"
+        )
+    );
+    assert!(run_gate(2, valid).is_err());
+    let warnings =
+        r#"{"manifest":{"errors":[],"warnings":[{"message":"Advisory"}]},"contents":[]}"#;
+    assert_eq!(run_gate(0, warnings.into()).unwrap(), None);
+    assert!(run_gate(1, warnings.into()).is_err());
+    for (stdout, message) in [
+        (
+            response(serde_json::json!([other]), empty.clone()),
+            "Invalid version",
+        ),
+        (
+            response(serde_json::json!([error, other]), empty.clone()),
+            "Invalid version",
+        ),
+        (
+            response(reserved.clone(), serde_json::json!([{"errors":[other]}])),
+            "Invalid version",
+        ),
+        (
+            response(
+                empty.clone(),
+                serde_json::json!([{"errors":[error]},{"errors":[other]}]),
+            ),
+            "Invalid version",
+        ),
+        (
+            response(
+                serde_json::json!([{"path":"name","message":"Plugin name \"other\" is reserved"}]),
+                empty.clone(),
+            ),
+            "other",
+        ),
+        (
+            response(
+                serde_json::json!([{"path":"name","message":"Plugin name \"claude-securityx\" is reserved"}]),
+                empty.clone(),
+            ),
+            "claude-securityx",
+        ),
+        (
+            response(
+                serde_json::json!([{"path":"name","message":" Plugin name \"claude-security\" is reserved"}]),
+                empty.clone(),
+            ),
+            "reserved",
+        ),
+        (
+            response(
+                serde_json::json!([{"path":"version","message":error["message"]}]),
+                empty.clone(),
+            ),
+            "reserved",
+        ),
+        (
+            response(
+                serde_json::json!([{"message":error["message"]}]),
+                empty.clone(),
+            ),
+            "reserved",
+        ),
+        (
+            response(serde_json::json!([{"path":"name"}]), empty),
+            "path",
+        ),
+        (r#"{"manifest":{"errors":[]}}"#.into(), "manifest"),
+        ("bad response".into(), "bad response"),
+    ] {
+        let failure = run_gate(1, stdout).unwrap_err().to_string();
+        assert!(failure.contains(message), "{failure}");
+    }
+}
+
+#[test]
+fn command_failure_uses_bounded_redacted_stdout_when_stderr_is_empty() {
+    let f = Fixture::new();
+    let args = ["plugin", "list", "--json"];
+    f.runner.push(
+        "claude",
+        &args,
+        Ok(CommandOutput {
+            status: 7,
+            stdout: format!(
+                "failed at https://user:secret@example.org/repo?key=hidden\x1b\n{}\nlast line",
+                "a".repeat(500)
+            ),
+            stderr: " \n".into(),
+        }),
+    );
+    let message = run(&f.env, &args, None, LIST_TIMEOUT)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        message.contains("exited 7: failed at https://example.org/repo"),
+        "{message}"
+    );
+    assert!(message.len() < 375, "{message}");
+    for hidden in ["secret", "hidden", "\x1b", "\n", "last line"] {
+        assert!(!message.contains(hidden), "{message}");
+    }
+}
+
+#[test]
 fn uninstall_removes_generations_and_only_settings_created_by_the_adapter() {
     for preexisting in [false, true] {
         let f = Fixture::new();
@@ -814,15 +959,19 @@ impl Fixture {
     }
 
     fn desired(&self, version: &str) -> Desired {
+        self.desired_named("demo", version)
+    }
+
+    fn desired_named(&self, name: &str, version: &str) -> Desired {
         let path = self.scratch.path().join("store");
         fs::create_dir_all(&path).unwrap();
         fs::write(
             path.join("SKILL.md"),
-            "---\nname: demo\ndescription: A demo skill\n---\nSay hello.\n",
+            format!("---\nname: {name}\ndescription: A {name} skill\n---\nSay hello.\n"),
         )
         .unwrap();
         Desired::new(vec![DesiredPackage {
-            name: "demo".into(),
+            name: name.into(),
             version: Some(version.parse().unwrap()),
             source: SourceId::path("fixture").unwrap(),
             checksum: checksum(Domain::Tree, &entries_from_dir(&path).unwrap()).unwrap(),
@@ -830,7 +979,7 @@ impl Fixture {
             without: Vec::new(),
             kind: PackageKind::BareSkill,
             parts: Parts {
-                skills: vec!["demo".into()],
+                skills: vec![name.into()],
                 ..Parts::default()
             },
             approvals: Vec::new(),

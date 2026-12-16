@@ -2,7 +2,7 @@
 
 # Commands
 
-Every command is available as `ks` and as `knacksack`. Commands that do not exist yet are on the [planned commands](planned.md) page.
+Every command is available as `ks` and as `knacksack`. Work that is planned and not built yet is on the [planned work](planned.md) page.
 
 Run `ks <command> --help` for the options your installed version accepts. Use the [environment page](environment.md) for variables and exit codes.
 
@@ -24,6 +24,41 @@ These options work on every command.
 A project is a folder whose `ks.toml` has a `[dependencies]` table, or that has a `ks.lock` beside the manifest. `ks` looks in the current folder and its parents, and stops at the first Git repository root or at your home folder. If neither is an ancestor, only the current folder is checked. A folder whose `ks.toml` describes a package you author (a `[package]` table and no dependencies) is not a project: `ks add` refuses to run there. The global scope keeps its files in the knacksack config folder ([`KNACKSACK_CONFIG_DIR`](environment.md) overrides it).
 
 Data goes to stdout and messages to stderr.
+
+## ks init
+
+Create an empty `ks.toml`.
+
+```sh
+ks init
+ks init -g
+```
+
+`ks init` writes a manifest with an empty `[dependencies]` table in the current folder. It does not resolve, lock or install anything, and it writes no `ks.lock`. Use it to commit a manifest first, or to write dependencies by hand and then run [`ks lock`](#ks-lock). With `-g` it writes the global manifest in the knacksack config folder and creates the folder when it is missing.
+
+```toml
+# Packages this project installs. Add one with `ks add <name>`.
+[dependencies]
+```
+
+[`ks add`](#ks-add) also creates a `ks.toml` when a project has none, but only as part of adding a package. [`ks new`](#ks-new) creates a manifest for a skill, plugin or marketplace you publish, with a `[package]` table. `ks init` never writes `[package]`.
+
+`ks init` never changes an existing file. It stops with exit code 1 when any of these is true:
+
+- `ks.toml` already exists, whatever it holds. This includes an empty file, a broken file, a directory and a symbolic link. A manifest that describes a package you author gets a message that says so.
+- The folder is inside a project whose `ks.toml` is in a parent folder, within the same Git repository or home folder boundary that `ks add` uses. A second manifest would hide the parent one for every command run there.
+- A `ks.lock` sits beside the missing manifest. Restore `ks.toml`, or delete the lock to start again.
+- The folder is your home folder, or the global config folder or a folder inside it, without `-g`.
+
+The file appears whole or not at all, and two runs at the same moment cannot both succeed.
+
+```text
+$ ks init
+Created ks.toml in /home/example/project
+  next: run `ks add <package>` to install one
+```
+
+With `--json` the document has `path`, `scope` (`project` or `global`) and `created`.
 
 ## ks add
 
@@ -194,7 +229,8 @@ See [doctor and adopt](doctor-adopt.md) for scope, repair behavior, and JSON out
 
 ## ks adopt
 
-Bring native agent plugins under knacksack management. Preview the manifest edits and any version changes with `ks adopt --dry-run`. After confirmation, adopt syncs and verifies the managed copy before attempting to remove the native copy.
+Bring native agent plugins under knacksack management. Preview the manifest edits and any version or revision changes with `ks adopt --dry-run`. The confirmation counts packages and native plugin copies. After confirmation, adopt syncs and verifies the managed copy before attempting to remove the native copy.
+New declarations allow updates, and `ks.lock` records the selected revision.
 
 ```sh
 ks adopt [options] [<plugin>...]
@@ -296,7 +332,7 @@ ks check [options]
 | `--remote` | Also contact each Git repository a marketplace lists, to check that it advertises the tags it names. A pinned commit that Git does not advertise, or a tag that points at a different commit than the pin, gives a warning. Each probe stops after 30 seconds. |
 | `--against <ref>` | Also compare `ks.lock` with the one at a Git ref and warn once for each executable approval that was added or changed. Run it from the folder that holds `ks.lock`. It names the parts and says whether their code or definition, their declared powers, or both changed. Use it on a pull request to see what trust the change adds. |
 
-Errors give exit code 1. Warnings alone give exit code 0. See [author a skill, plugin or marketplace](authoring.md#check-your-work) for what is checked.
+Errors give exit code 1. Warnings alone give exit code 0. A marketplace check warns when a local plugin's catalog entry and `plugin.json` declare different dependencies. See [author a skill, plugin or marketplace](authoring.md#check-your-work) for what is checked.
 
 ## ks version
 
@@ -368,7 +404,7 @@ ks unyank <package> <version>
 
 ## ks marketplace build
 
-Write a marketplace's catalogs from its `ks.toml`.
+Write a marketplace's catalogs from its `ks.toml`, preserving hand-written entry fields for plugins with the same name.
 
 ```sh
 ks marketplace build [options]
@@ -393,3 +429,65 @@ ks self update [options]
 | `--check` | Report whether an update is available, without downloading or installing. |
 
 Installs made with Cargo or Homebrew report the upgrade command of that package manager instead of replacing the binary.
+
+## ks cache clean
+
+Delete cached package data and report the space freed.
+
+```sh
+ks cache clean [--dry-run]
+```
+
+| Option | Effect |
+| --- | --- |
+| `--dry-run` | Report what would be removed and how much space it would free. Remove nothing. |
+
+The cache folder holds package trees, Git repositories, HTTPS marketplace manifests and registry downloads. [The environment page](environment.md#cache) gives its location. `ks` fetches what it needs again from the package sources, so the next command that needs a package is slower and needs the network. If an upstream repository has been deleted or rewritten, or a marketplace manifest has changed, the cache held the only copy of what you locked. Run `--dry-run` first when that matters.
+
+Installed plugins keep working. Claude Code and Codex load copies that `ks` made in the [state folder](environment.md#state) and in the agents' own folders. `ks cache clean` never reads or changes the state folder, the config folder or the agents' folders, and it does not read your manifest or lock. A `ks sync` that has nothing to change stays a no-op. A command that must change something fetches what it needs again.
+
+```text
+$ ks cache clean
+Freed 48.2 MiB from the cache in 214ms
+```
+
+With `-v` a second line says what was removed and from where. The figure is the size of the files removed, not the disk blocks they used.
+
+What it removes is limited to the entries `ks` writes, in the shapes `ks` writes them. It keeps the cache folder itself, the lock files inside it, and anything else it finds there. It prints a note that counts what it left, and `-v` names the entries. It does not follow symbolic links.
+
+It refuses to run when the cache folder could hold more than cached data: the filesystem root, your home folder or a folder above it, the state folder, the config folder, the Claude Code or Codex folder, or any folder that contains or sits inside one of those. Links are resolved first. This guards against a wrong `KNACKSACK_CACHE_DIR`.
+
+```text
+$ KNACKSACK_CACHE_DIR=$HOME ks cache clean
+error: refusing to clean `/home/example` as the cache folder
+  cause: it is your home folder, which holds more than knacksack data
+  help: set KNACKSACK_CACHE_DIR to a folder only knacksack uses, or unset it
+```
+
+Another `ks` can run at the same time. `ks cache clean` skips repositories and marketplaces that the other command holds, and package staging folders that an install is writing. It waits up to ten seconds for the package store, then keeps it. A warning counts what it kept. Run the clean again when that command finishes. A `ks` command that is reading a package at the moment it is removed can fail, and the message may name a Git repository or a missing file and read as if the package were broken. Run the command again and it fetches what it needs.
+
+If an entry cannot be removed, for example because of its permissions, the rest is still removed and the command exits with code 1.
+
+`--json` prints `path`, `dry_run`, `freed_bytes`, `removed` (counts of `trees`, `repositories`, `marketplaces` and `registries`), `kept_in_use`, `left_unrecognised` and `skipped_links`.
+
+## ks completions
+
+Print a completion script for a shell.
+
+```sh
+ks completions <shell>
+```
+
+`<shell>` is `bash`, `elvish`, `fish`, `powershell` or `zsh`. The script goes to stdout and nothing else is printed. One script completes both `ks` and `knacksack`, and either binary prints the same text. `--json`, `--quiet` and `--verbose` do not change it. Hidden commands are not included. A missing or unknown shell is a usage error with exit code 2.
+
+Add the install line for your shell to its startup file. Each line runs `ks` when the shell starts.
+
+| Shell | File | Line |
+| --- | --- | --- |
+| bash | `~/.bashrc` | `eval "$(ks completions bash)"` |
+| zsh | `~/.zshrc`, after `autoload -Uz compinit && compinit` | `eval "$(ks completions zsh)"` |
+| fish | `~/.config/fish/config.fish`, inside `if status is-interactive` | `ks completions fish \| source` |
+| PowerShell | the file named by `$PROFILE` | `ks completions powershell \| Out-String \| Invoke-Expression` |
+| Elvish | `~/.config/elvish/rc.elv` | `eval (ks completions elvish \| slurp)` |
+
+The bash line uses `eval` because the macOS system bash, version 3.2, cannot read `source <(...)`. In zsh, the line must come after `compinit`. Open a new shell, type `ks ` and press Tab to check it.
