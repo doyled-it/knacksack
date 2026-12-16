@@ -10,7 +10,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use knacksack_index::{
     Agent,
-    executable::{ExecutableParts, PartKind},
+    executable::{ExecutableParts, PartKind, PartSource},
     names::validate_package_name,
 };
 use semver::Version;
@@ -360,6 +360,18 @@ pub(crate) fn commands_after_without(
     Ok(exclusions(tree, without)?.executable_commands()?)
 }
 
+pub(crate) fn package_kind(is_file: impl Fn(&str) -> bool) -> PackageKind {
+    if !parts::MANIFESTS.into_iter().any(&is_file) && is_file("SKILL.md") {
+        PackageKind::BareSkill
+    } else {
+        PackageKind::Plugin
+    }
+}
+
+pub(crate) fn part_survives_wrapping(kind: PackageKind, source: PartSource) -> bool {
+    kind == PackageKind::Plugin || source == PartSource::SkillFrontmatterHook
+}
+
 impl BuildSpec<'_> {
     /// Preview parts after exclusions and wrapping, before callbacks.
     pub fn expected_parts(&self) -> Result<Parts, BuildError> {
@@ -381,7 +393,7 @@ impl BuildSpec<'_> {
         let mut parts = view.parse()?;
         parts
             .hooks
-            .retain(|part| part.source == crate::executable::PartSource::SkillFrontmatterHook);
+            .retain(|part| part_survives_wrapping(self.kind, part.source));
         Ok(Parts {
             skills: vec![self.name.into()],
             hooks: parts.hooks,

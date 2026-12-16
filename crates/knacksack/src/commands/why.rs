@@ -9,7 +9,6 @@ use serde_json::json;
 
 use crate::{
     ExitCode, Globals,
-    executable::{EntryFiles, executable_parts},
     lock::{Approval, LockedPackage, approval_manifest},
     output::{diagnostic::Diagnostic, powers, sanitize, sync, theme::Theme},
     store::{Store, StoreEnv, cache_dir},
@@ -99,26 +98,17 @@ fn write_explanation(
     };
     let verified =
         super::scope::verified_package_entries(store, manifest_dir, package).and_then(|entries| {
-            let parts = executable_parts(&entries, &EntryFiles::new(&entries)).ok()?;
+            let (kind, parts) = super::scope::local_parts(&entries, package).ok()?;
             let manifest = approval_manifest(&entries).ok()?;
-            Some((parts, manifest))
+            Some((kind, parts, manifest))
         });
-    if let Some((parts, manifest)) = verified {
-        for part in crate::executable::applicability::approval_parts(&parts).filter(|part| {
+    if let Some((kind, parts, manifest)) = verified {
+        for part in crate::executable::approval_parts(&parts).filter(|part| {
             let id = crate::agents::PartId::from(*part);
-            (package.agents.is_empty() || package.agents.iter().any(|&agent| id.runs_on(agent)))
-                && !package
-                    .without
-                    .iter()
-                    .any(|selector| id.excluded_by(selector))
+            package.agents.is_empty() || package.agents.iter().any(|&agent| id.runs_on(agent))
         }) {
-            let (approval, declaration) = Approval::for_part(part, &manifest);
-            let label = sync::part_label(
-                approval.kind,
-                &approval.id,
-                Some((part.source, &part.definition_path)),
-                verbose,
-            );
+            let (_, declaration) = Approval::for_part(part, &manifest);
+            let label = super::scope::local_part_label(kind, part, verbose);
             writeln!(out, "  {}", sanitize::entry(&label))?;
             let table = declaration.map(crate::manifest::Powers::table);
             powers::write_review(out, theme, "    ", table.as_ref(), verbose)?;

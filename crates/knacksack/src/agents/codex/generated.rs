@@ -211,10 +211,11 @@ mod tests {
 
     #[test]
     fn generated_hook_loaders_omit_claude_modules() {
-        for (path, referenced, has_hook) in [
-            ("hooks/hooks.json", false, true),
-            ("config/extra-hooks.json", true, true),
-            ("hooks/hooks.json", false, false),
+        for (path, referenced, has_hook, inline) in [
+            ("hooks/hooks.json", false, true, false),
+            ("config/extra-hooks.json", true, true, false),
+            ("hooks/hooks.json", false, false, false),
+            ("hooks/hooks.json", false, false, true),
         ] {
             let scratch = tempfile::tempdir().unwrap();
             let tree = scratch.path().join("tree");
@@ -232,11 +233,16 @@ mod tests {
                 source["hooks"] = hooks.clone();
             }
             fs::write(&loader_path, pretty(&source).unwrap()).unwrap();
-            if referenced {
+            if referenced || inline {
+                let hooks = if inline {
+                    json!({"Stop": [{"hooks": [{"type": "command", "command": "fixture"}]}]})
+                } else {
+                    json!(path)
+                };
                 fs::create_dir(tree.join(".claude-plugin")).unwrap();
                 fs::write(
                     tree.join(MANIFESTS[0]),
-                    pretty(&json!({"name": "demo", "hooks": path})).unwrap(),
+                    pretty(&json!({"name": "demo", "hooks": hooks})).unwrap(),
                 )
                 .unwrap();
             }
@@ -264,8 +270,18 @@ mod tests {
             );
             assert_eq!(
                 parts::parse(&dest).unwrap().for_agent(Agent::Codex).count(),
-                usize::from(has_hook)
+                usize::from(has_hook || inline)
             );
+            if inline {
+                let view = View::new(&dest);
+                assert_eq!(
+                    view.read_json(MANIFESTS[1]).unwrap().unwrap()["hooks"],
+                    "./.claude-plugin/plugin.json"
+                );
+                let parts = parts::parse(&dest).unwrap();
+                assert_eq!(parts.hooks[0].id, ".claude-plugin/plugin.json:stop:0:0");
+                assert!(parts.modules.is_empty());
+            }
         }
     }
 

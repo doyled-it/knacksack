@@ -279,9 +279,15 @@ Registry lookups need a configured registry, like `ks search`.
 | `--local` | Look up the package in the current lock and read its verified tree. |
 
 With `--local`, a part that runs on one targeted agent names that agent.
-An ignored part reports why the targeted agents do not run it. If the tree
-is unavailable, the command notes that the tree is not cached and lists
-the recorded approvals.
+For example, `hook: pre_tool_use in skill review-code (skills/review-code/SKILL.md), Claude Code only`.
+An ignored part reports why the targeted agents do not run it. For a bare
+skill, the listing follows the generated skill wrapper and includes only
+its frontmatter hooks. A loose hook is marked as unable to be skipped on
+its own.
+
+If the command cannot verify the tree, it lists any recorded approvals and
+suggests running `ks sync` to refresh the tree. If there are no recorded
+approvals to show, the note says that no executable parts can be listed.
 
 `ks info --local --json` returns `package.executables`, with these fields
 for each part.

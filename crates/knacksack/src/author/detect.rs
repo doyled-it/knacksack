@@ -80,12 +80,11 @@ pub struct Components {
 pub fn scan_components(root: &Path) -> io::Result<Components> {
     let hooks_path = root.join(HOOKS);
     let hooks = match read_object(&hooks_path)? {
-        Some(document) => keys(
-            document
-                .get("hooks")
-                .and_then(serde_json::Value::as_object)
-                .ok_or_else(|| invalid(&hooks_path, "expected an object at hooks"))?,
-        ),
+        Some(document) => match document.get("hooks") {
+            Some(serde_json::Value::Object(hooks)) => keys(hooks),
+            None if document.contains_key("modules") => Vec::new(),
+            _ => return Err(invalid(&hooks_path, "expected an object at hooks")),
+        },
         None => Vec::new(),
     };
     let mcp_path = root.join(MCP);

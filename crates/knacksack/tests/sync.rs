@@ -2575,7 +2575,7 @@ fn local_info_lists_ignored_hooks_and_single_agent_parts() {
     command(root).arg("lock").assert().success();
     command(root).args(["info", "--local", "demo"]).assert().success()
         .stdout(contains("hook: pre_tool_use in agent reviewer (agents/reviewer.md): not asked about; Claude Code ignores hooks in plugin agents"))
-        .stdout(contains("language server: pyright-lsp (.lsp.json) (Claude Code)"));
+        .stdout(contains("language server: pyright-lsp (.lsp.json), Claude Code only"));
     let result = command(root)
         .args(["info", "--local", "demo", "--json"])
         .assert()
@@ -2634,12 +2634,12 @@ fn local_info_falls_back_to_lock_only_labels_when_the_tree_is_unavailable() {
         .args(["info", "--local", "demo"])
         .assert()
         .success()
-        .stderr(contains("package tree is not cached"));
+        .stderr(contains("package tree is unavailable or has changed"));
     let output = String::from_utf8_lossy(&result.get_output().stdout);
     assert!(
         output
             .lines()
-            .any(|line| line == "  language server: pyright-lsp (Claude Code)"),
+            .any(|line| line == "  language server: pyright-lsp, Claude Code only"),
         "{output}"
     );
     assert!(!output.contains(".lsp.json"), "{output}");
@@ -2664,6 +2664,11 @@ fn loose_frontmatter_hook_explains_it_cannot_be_skipped() {
 
 #[cfg(unix)]
 fn review_prompt(root: &Path, answer: &str) -> std::process::Output {
+    review_prompt_for(root, answer, &["sync", "--agent", "claude"])
+}
+
+#[cfg(unix)]
+fn review_prompt_for(root: &Path, answer: &str, args: &[&str]) -> std::process::Output {
     let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../proof/pty-answer.py");
     std::process::Command::new("python3")
         .env_clear()
@@ -2674,15 +2679,8 @@ fn review_prompt(root: &Path, answer: &str) -> std::process::Output {
         .env("CLAUDE_CONFIG_DIR", root.join("home/.claude"))
         .current_dir(root)
         .arg(script)
-        .args([
-            answer,
-            env!("CARGO_BIN_EXE_ks"),
-            "--color",
-            "never",
-            "sync",
-            "--agent",
-            "claude",
-        ])
+        .args([answer, env!("CARGO_BIN_EXE_ks"), "--color", "never"])
+        .args(args)
         .env(
             "PATH",
             std::env::join_paths([root.join("bin"), "/usr/bin".into(), "/bin".into()]).unwrap(),
@@ -2951,4 +2949,96 @@ fn claude_only_kinds_preserve_the_restart_cause_after_cache_eviction() {
             "{file}: {document}"
         );
     }
+}
+
+#[test]
+fn bare_skill_queries_follow_the_install_view() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let hook = ("ref.md", REVIEW_FIXTURES[4].1, "hook", "");
+    review_fixture(root, &[REVIEW_FIXTURES[0], hook]);
+    fs::write(root.join("plugin/SKILL.md"), "---\nname: demo\n---\n").unwrap();
+    let dry_run = command(root)
+        .args(["sync", "--agent", "claude", "--dry-run"])
+        .assert()
+        .success()
+        .stdout(contains("cannot be skipped on its own"))
+        .stdout(contains("language server:").not());
+    assert!(String::from_utf8_lossy(&dry_run.get_output().stdout).contains("ref.md"));
+    command(root)
+        .args(["sync", "--agent", "claude", "--trust"])
+        .assert()
+        .success();
+    for args in [
+        &["info", "--local", "demo"][..],
+        &["why", "demo"][..],
+        &["list", "-v"][..],
+    ] {
+        command(root)
+            .args(args)
+            .assert()
+            .success()
+            .stdout(contains("language server:").not())
+            .stdout(contains("ref.md"))
+            .stdout(contains("cannot be skipped on its own"));
+    }
+}
+
+#[test]
+fn local_info_explains_when_no_parts_can_be_listed() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    review_fixture(root, &[]);
+    fs::write(root.join("plugin/SKILL.md"), "---\nname: demo\n---\n").unwrap();
+    command(root).arg("lock").assert().success();
+    fs::write(root.join("plugin/SKILL.md"), "Changed since the lock.\n").unwrap();
+    command(root)
+        .args(["info", "--local", "demo"])
+        .assert()
+        .success()
+        .stderr(contains("no executable parts can be listed"))
+        .stderr(contains("`ks sync`"));
+}
+
+#[cfg(unix)]
+#[test]
+fn skipping_another_part_still_reviews_frontmatter_under_an_event_exclusion() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let loader = (
+        "hooks/hooks.json",
+        r#"{"hooks":{"PreToolUse":[{"hooks":[{"type":"command","command":"loader-hook"}]}]}}"#,
+        "hook",
+        "",
+    );
+    review_fixture(root, &[REVIEW_FIXTURES[0], REVIEW_FIXTURES[4], loader]);
+    fs::rename(root.join("ks.toml"), root.join("fixture.toml")).unwrap();
+    let result = review_prompt_for(
+        root,
+        "s:1",
+        &[
+            "add",
+            "demo",
+            "--path",
+            "plugin",
+            "--agent",
+            "claude",
+            "--without",
+            "hook:pre_tool_use",
+        ],
+    );
+    let output = String::from_utf8_lossy(&result.stdout);
+    assert!(result.status.success(), "{output}");
+    assert!(output.contains("runs `skill-hook`"), "{output}");
+    assert!(!output.contains("loader-hook"), "{output}");
+    let lock =
+        knacksack::lock::Lock::parse(&fs::read_to_string(root.join("ks.lock")).unwrap()).unwrap();
+    let package = &lock.packages[0];
+    assert!(package.without.contains(&"lsp:pyright-lsp".to_owned()));
+    assert!(package.without.contains(&"hook:pre_tool_use".to_owned()));
+    assert_eq!(package.approvals.len(), 1);
+    assert_eq!(
+        package.approvals[0].id,
+        "skills/fm-skill/SKILL.md:pre_tool_use:0:0"
+    );
 }

@@ -740,7 +740,7 @@ impl Engine<'_> {
                                     "adoption requires approval for all executable parts",
                                     ExitCode::Failure,
                                 )
-                                .cause("adoption keeps the native plugin's hooks and MCP servers")
+                                .cause("adoption keeps the native plugin's hooks, MCP servers and other parts that run code")
                                 .help(format!(
                                     "run `ks adopt{scope}` to review the parts or `ks adopt{scope} --trust` to approve them"
                                 ));

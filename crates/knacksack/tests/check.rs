@@ -1061,3 +1061,86 @@ fn remote_probe_times_out_and_kills_git() {
             .success()
     );
 }
+
+#[test]
+fn checks_module_only_hook_loaders_and_module_declarations() {
+    let (_dir, root) = scaffold("--plugin");
+    put(
+        &root,
+        "hooks/hooks.json",
+        r#"{"modules":["./code/mod.js"]}"#,
+    );
+    put(&root, "code/mod.js", "export {};");
+    ks(&root, &["check", "--quiet"])
+        .assert()
+        .success()
+        .stderr(contains("Powers for module `code/mod.js` are undeclared"));
+    put(
+        &root,
+        "ks.toml",
+        "[package]\nname = 'sample'\nversion = '0.1.0'\n[module.\"code/mod.js\"]\nfs = []\n",
+    );
+    ks(&root, &["check", "--quiet"])
+        .assert()
+        .success()
+        .stderr("");
+}
+
+#[test]
+fn check_restricts_executable_powers_to_targeted_agents() {
+    let (_dir, root) = scaffold("--plugin");
+    put(&root, ".lsp.json", r#"{"py":{"command":"pyright"}}"#);
+    put(
+        &root,
+        "monitors/monitors.json",
+        r#"[{"name":"watch","command":"watch"}]"#,
+    );
+    put(
+        &root,
+        "settings.json",
+        r#"{"statusLine":{"command":"show-status"}}"#,
+    );
+    put(
+        &root,
+        "skills/sample/ref.md",
+        "---\nhooks: {PreToolUse: [{hooks: [{command: fixture}]}]}\n---\n",
+    );
+    put(&root, "agents/example.md", "");
+    for (targets, claude_runs) in [
+        ("'codex'", false),
+        ("'claude'", true),
+        ("'claude', 'codex'", true),
+    ] {
+        let manifest =
+            format!("[package]\nname = 'sample'\nversion = '0.1.0'\nagents = [{targets}]\n");
+        put(&root, "ks.toml", &manifest);
+        let result = ks(&root, &["check", "--json"]).assert().success();
+        let value = document(&result);
+        let warnings = value["warnings"].as_array().unwrap();
+        assert_eq!(
+            warnings
+                .iter()
+                .filter(|warning| warning["headline"]
+                    .as_str()
+                    .unwrap()
+                    .starts_with("Powers for"))
+                .count(),
+            if claude_runs { 4 } else { 0 },
+            "{value}"
+        );
+        if !claude_runs {
+            assert!(!value.to_string().contains("set agents"), "{value}");
+        }
+        put(&root, "ks.toml", &format!("{manifest}[lsp.py]\n"));
+        let mut command = ks(&root, &["check", "--json"]);
+        if claude_runs {
+            command.assert().success();
+        } else {
+            command
+                .assert()
+                .code(1)
+                .stderr(contains("has no matching language server"))
+                .stderr(contains("Codex does not load this"));
+        }
+    }
+}

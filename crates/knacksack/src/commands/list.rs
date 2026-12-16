@@ -6,8 +6,8 @@ use serde_json::{Map, Value, json};
 
 use crate::{
     ExitCode, Globals,
-    agents::{AgentEnv, PartId},
-    executable::{EntryFiles, executable_parts, runs_on_any},
+    agents::AgentEnv,
+    executable::{approval_parts, runs},
     lock::Lock,
     output::{diagnostic::Diagnostic, sync},
     store::{Store, StoreEnv, cache_dir},
@@ -132,38 +132,30 @@ fn rows(globals: &Globals) -> Result<Vec<Value>, Diagnostic> {
             if globals.verbose > 0 && !globals.json {
                 let manifest_dir = session.paths.manifest.parent().expect("scope has a parent");
                 let labels = scope::verified_package_entries(store.as_ref(), manifest_dir, package)
-                    .and_then(|entries| executable_parts(&entries, &EntryFiles::new(&entries)).ok())
+                    .and_then(|entries| scope::local_parts(&entries, package).ok())
                     .map_or_else(
                         || {
                             package
                                 .approvals
                                 .iter()
+                                .filter(|part| {
+                                    !package
+                                        .without
+                                        .iter()
+                                        .any(|selector| part.excluded_by(selector))
+                                })
                                 .map(|part| sync::part_label(part.kind, &part.id, None, true))
                                 .collect::<Vec<_>>()
                         },
-                        |parts| {
-                            parts
-                                .parts
-                                .iter()
-                                .filter_map(|part| {
-                                    let id = PartId::from(part);
-                                    ((if package.agents.is_empty() {
-                                        runs_on_any(part.source)
-                                    } else {
-                                        package.agents.iter().any(|&agent| id.runs_on(agent))
-                                    }) && !package
-                                        .without
-                                        .iter()
-                                        .any(|selector| id.excluded_by(selector)))
-                                    .then(|| {
-                                        sync::part_label(
-                                            id.kind,
-                                            &id.id,
-                                            Some((part.source, &part.definition_path)),
-                                            true,
-                                        )
-                                    })
+                        |(kind, parts)| {
+                            approval_parts(&parts)
+                                .filter(|part| {
+                                    package.agents.is_empty()
+                                        || package.agents.iter().any(|&agent| {
+                                            runs(agent, part.source) == crate::executable::Runs::Yes
+                                        })
                                 })
+                                .map(|part| scope::local_part_label(kind, part, true))
                                 .collect()
                         },
                     );

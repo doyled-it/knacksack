@@ -4,8 +4,8 @@ use std::{collections::BTreeMap, path::Path};
 
 use crate::{
     agents::{
-        AdapterError, Agent, Desired, DesiredPackage, PackageKind, build,
-        codex::has_multiple_hook_files, parts::MANIFESTS, support::loadable,
+        AdapterError, Agent, Desired, DesiredPackage, build, codex::has_multiple_hook_files,
+        support::loadable,
     },
     checksum::{Domain, checksum, entries_from_dir},
     executable::{EntryFiles, applicability::approval_parts, executable_parts},
@@ -141,13 +141,7 @@ pub fn package(
             (kind, Default::default(), Vec::new())
         }
         Mode::Preview | Mode::Full => {
-            let kind = if !MANIFESTS.iter().any(|p| tree.join(p).is_file())
-                && tree.join("SKILL.md").is_file()
-            {
-                PackageKind::BareSkill
-            } else {
-                PackageKind::Plugin
-            };
+            let kind = build::package_kind(|path| tree.join(path).is_file());
             let parts = build::BuildSpec {
                 name: &locked.name,
                 version: locked.version.as_ref(),

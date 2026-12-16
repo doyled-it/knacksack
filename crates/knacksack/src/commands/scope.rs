@@ -4,11 +4,12 @@ use std::{env, fs, io, path::Path};
 
 use crate::{
     ExitCode, Globals,
-    agents::ScopeId,
-    checksum::Entry,
+    agents::{PackageKind, PartId, ScopeId, build},
+    checksum::{Entry, EntryKind},
+    executable::{EntryFiles, ExecPart, ExecutableError, ExecutableParts, executable_parts},
     lock::{Lock, LockedPackage},
     manifest,
-    output::diagnostic::Diagnostic,
+    output::{diagnostic::Diagnostic, sync},
     resolve::lockgen::verified_path_entries,
     scope::{Scope, ScopeEnv, ScopeError, ScopePaths, paths_for},
     store::Store,
@@ -236,6 +237,41 @@ pub(super) fn verified_package_entries(
     store
         .and_then(|store| store.verified_entries(&package.checksum).ok())
         .or_else(|| verified_path_entries(manifest_dir, package))
+}
+
+/// Keep the parts the build can load, retaining the definitions from the verified tree.
+pub(super) fn local_parts(
+    entries: &[Entry],
+    package: &LockedPackage,
+) -> Result<(PackageKind, ExecutableParts), ExecutableError> {
+    let kind = build::package_kind(|path| {
+        entries
+            .iter()
+            .any(|entry| entry.path == path && entry.kind != EntryKind::Symlink)
+    });
+    let mut parts = executable_parts(entries, &EntryFiles::new(entries))?;
+    parts.parts.retain(|part| {
+        let id = PartId::from(part);
+        build::part_survives_wrapping(kind, part.source)
+            && !package
+                .without
+                .iter()
+                .any(|selector| id.excluded_by(selector))
+    });
+    Ok((kind, parts))
+}
+
+pub(super) fn local_part_label(kind: PackageKind, part: &ExecPart, verbose: bool) -> String {
+    let mut label = sync::part_label(
+        part.kind.into(),
+        &part.id,
+        Some((part.source, &part.definition_path)),
+        verbose,
+    );
+    if kind == PackageKind::BareSkill && PartId::from(part).selector().is_none() {
+        label.push_str(" (cannot be skipped on its own)");
+    }
+    label
 }
 
 pub(super) fn read_lock(path: &Path) -> Result<Option<Lock>, Diagnostic> {

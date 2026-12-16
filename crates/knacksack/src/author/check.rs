@@ -16,7 +16,7 @@ use crate::{
     agents::build::inspect_exclusions,
     checksum::entries_from_dir,
     executable::{
-        EntryFiles, ExecutableError, ExecutableParts, MANIFESTS, approval_parts, executable_parts,
+        EntryFiles, ExecutableError, ExecutableParts, MANIFESTS, Runs, executable_parts, runs,
     },
     lock::Lock,
     manifest::{
@@ -339,28 +339,37 @@ fn check_plugin(
         }
     }
 
-    let package_targets = manifest
-        .package
-        .as_ref()
-        .and_then(|package| package.agents.as_ref());
-    let codex = package_targets
-        .into_iter()
-        .chain(manifest.agents.as_ref())
-        .all(|agents| agents.contains(&Agent::Codex));
-    if codex && root.join("agents").is_dir() {
+    let targets = targeted_agents(manifest);
+    if targets.contains(&Agent::Codex) && root.join("agents").is_dir() {
         let cause = if root == report_root {
             "the plugin contains an agents/ directory".to_owned()
         } else {
             format!("the plugin contains a `{}/` directory", relative("agents"))
         };
-        findings.warning(
-            Diagnostic::warning("agents are ignored on Codex")
-                .cause(cause)
-                .help(format!(
-                    "set agents = [\"claude\"] under [package] in {manifest_path}"
-                )),
-        );
+        let mut diagnostic = Diagnostic::warning("agents are ignored on Codex").cause(cause);
+        if targets.contains(&Agent::Claude) {
+            diagnostic = diagnostic.help(format!(
+                "set agents = [\"claude\"] under [package] in {manifest_path}"
+            ));
+        }
+        findings.warning(diagnostic);
     }
+}
+
+fn targeted_agents(manifest: &Manifest) -> Vec<Agent> {
+    let package_targets = manifest
+        .package
+        .as_ref()
+        .and_then(|package| package.agents.as_ref());
+    [Agent::Claude, Agent::Codex]
+        .into_iter()
+        .filter(|agent| {
+            package_targets
+                .into_iter()
+                .chain(manifest.agents.as_ref())
+                .all(|agents| agents.contains(agent))
+        })
+        .collect()
 }
 
 fn check_executable_powers(
@@ -397,6 +406,7 @@ fn check_executable_powers(
             return;
         }
     };
+    let targets = targeted_agents(manifest);
     for (kind, section, declarations) in manifest.powers_tables() {
         check_powers(
             kind,
@@ -404,6 +414,7 @@ fn check_executable_powers(
             &manifest_path,
             declarations,
             &selection,
+            &targets,
             findings,
         );
     }
@@ -415,6 +426,7 @@ fn check_powers(
     manifest_path: &str,
     declarations: &BTreeMap<String, Powers>,
     selection: &ExecutableParts,
+    targets: &[Agent],
     findings: &mut Findings,
 ) {
     use crate::lock::ApprovalKind;
@@ -427,8 +439,15 @@ fn check_powers(
         ApprovalKind::Setting => "status line",
     };
     let matches_kind = |part: &crate::executable::ExecPart| ApprovalKind::from(part.kind) == kind;
-    let mut detected: Vec<_> = approval_parts(selection)
-        .filter(|part| matches_kind(part))
+    let mut detected: Vec<_> = selection
+        .parts
+        .iter()
+        .filter(|part| {
+            matches_kind(part)
+                && targets
+                    .iter()
+                    .any(|&agent| runs(agent, part.source) == Runs::Yes)
+        })
         .map(|part| part.id.as_str())
         .collect();
     detected.sort_unstable();
@@ -456,12 +475,20 @@ fn check_powers(
             let mut diagnostic = problem(format!(
                 "powers table `[{section}.{table}]` in `{manifest_path}` has no matching {component}"
             ));
-            if selection
+            if let Some(part) = selection
                 .parts
                 .iter()
-                .any(|part| matches_kind(part) && part.id == *name)
+                .find(|part| matches_kind(part) && part.id == *name)
             {
-                diagnostic = diagnostic.cause("no supported agent runs this part");
+                let reason = match targets {
+                    [agent] => match runs(*agent, part.source) {
+                        Runs::No(reason) => reason,
+                        Runs::Yes => unreachable!("a runnable part would have matched"),
+                    },
+                    [] => "the manifest targets no agents",
+                    _ => "no supported agent runs this part",
+                };
+                diagnostic = diagnostic.cause(reason);
             }
             findings.problem(
                 diagnostic
@@ -799,6 +826,7 @@ mod tests {
             "ks.toml",
             &manifest.hooks,
             &selection,
+            &[Agent::Claude, Agent::Codex],
             &mut findings,
         );
         assert!(findings.warnings.is_empty());

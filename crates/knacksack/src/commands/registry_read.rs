@@ -4,8 +4,8 @@ use serde_json::{Value, json};
 
 use crate::{
     ExitCode, Globals,
-    agents::{Agent, PartId},
-    executable::{EntryFiles, PartSource, Runs, executable_parts, runs, runs_on_any},
+    agents::Agent,
+    executable::{PartSource, Runs, runs, runs_on_any},
     lock::{Approval, ApprovalKind, LockedPackage, approval_manifest},
     output::{diagnostic::Diagnostic, powers::write_review, sanitize::text, sync, theme::Theme},
     registry::{
@@ -86,6 +86,7 @@ pub(super) fn run_info(globals: &Globals, name: &str, local: bool) -> ExitCode {
 }
 
 struct LocalPart<'a> {
+    label: String,
     approval: Approval,
     source: PartSource,
     path: Option<&'a str>,
@@ -112,43 +113,27 @@ fn local_info(globals: &Globals, name: &str) -> Result<ExitCode, Diagnostic> {
     let manifest_dir = paths.manifest.parent().expect("scope has a parent");
     let entries = super::scope::verified_package_entries(store.as_ref(), manifest_dir, package);
     if let Some(entries) = entries {
-        let executable =
-            executable_parts(&entries, &EntryFiles::new(&entries)).map_err(|error| {
-                Diagnostic::new("cannot read executable parts", ExitCode::Failure)
-                    .cause(error.to_string())
-            })?;
+        let (kind, executable) = super::scope::local_parts(&entries, package).map_err(|error| {
+            Diagnostic::new("cannot read executable parts", ExitCode::Failure)
+                .cause(error.to_string())
+        })?;
         let manifest = approval_manifest(&entries).map_err(|error| {
             Diagnostic::new("cannot read the package manifest", ExitCode::Failure).cause(error)
         })?;
-        let parts = executable.parts.iter().filter_map(|part| {
-            let id = PartId::from(part);
-            if package
-                .without
-                .iter()
-                .any(|selector| id.excluded_by(selector))
-            {
-                return None;
-            }
+        let parts = executable.parts.iter().map(|part| {
             let (approval, declaration) = Approval::for_part(part, &manifest);
-            Some(LocalPart {
+            LocalPart {
+                label: super::scope::local_part_label(kind, part, globals.verbose > 0),
                 approval,
                 source: part.source,
                 path: Some(&part.definition_path),
                 declared: declaration.map(crate::manifest::Powers::table),
-            })
+            }
         });
         return Ok(render_local_info(globals, package, parts));
     }
 
-    sync::notices(
-        globals,
-        &[],
-        &[format!(
-            "{} package tree is not cached; listing lock approvals",
-            package.name
-        )],
-    );
-    let parts = package
+    let mut parts = package
         .approvals
         .iter()
         .filter(|approval| {
@@ -158,11 +143,27 @@ fn local_info(globals: &Globals, name: &str) -> Result<ExitCode, Diagnostic> {
                 .any(|selector| approval.excluded_by(selector))
         })
         .map(|approval| LocalPart {
+            label: sync::part_label(approval.kind, &approval.id, None, globals.verbose > 0),
             approval: approval.clone(),
             source: record_source(approval.kind, &approval.id),
             path: None,
             declared: None,
-        });
+        })
+        .peekable();
+    let scope = if globals.global { " -g" } else { "" };
+    let listed = if parts.peek().is_some() {
+        "only recorded approvals are available"
+    } else {
+        "no executable parts can be listed"
+    };
+    sync::notices(
+        globals,
+        &[],
+        &[format!(
+            "{} package tree is unavailable or has changed, so {listed}. Run `ks sync{scope}` to refresh it",
+            package.name
+        )],
+    );
     Ok(render_local_info(globals, package, parts))
 }
 
@@ -231,14 +232,8 @@ fn write_local_info<'a>(
     writeln!(out, "  Source: {}", text(package.source.as_str()))?;
     for part in parts {
         let approval = &part.approval;
-        let label = sync::part_label(
-            approval.kind,
-            &approval.id,
-            part.path.map(|path| (part.source, path)),
-            verbose,
-        );
         let agents = part_agents(part.source, &package.agents);
-        write!(out, "  {}", text(&label))?;
+        write!(out, "  {}", text(&part.label))?;
         if let Some(reason) = ignored_reason(part.source, &package.agents, &agents) {
             let status = if runs_on_any(part.source) {
                 "not run"
@@ -249,7 +244,7 @@ fn write_local_info<'a>(
             continue;
         }
         if let [agent] = agents.as_slice() {
-            write!(out, " ({})", agent.display_name())?;
+            write!(out, ", {} only", agent.display_name())?;
         }
         writeln!(out)?;
         if verbose {
