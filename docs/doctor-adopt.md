@@ -85,7 +85,7 @@ excluded from native inventory.
 
 | Option | Effect |
 | --- | --- |
-| `--dry-run` | Show one block per plugin with its key, agents, scope, version, native source, proposed dependency, and any notes. Source and tag checks can use the network. |
+| `--dry-run` | Show the plugin keys, agents, scopes, source, proposed dependency, and any version or revision changes. Source history checks can use the network. |
 | `--yes` | Confirm the listed adoptions and version changes, including without a terminal. |
 | `--trust` | Confirm hooks and MCP servers that require approval. |
 | `--agent claude\|codex` | Consider native copies on one agent. |
@@ -93,7 +93,10 @@ excluded from native inventory.
 | `--json` | Emit one JSON object for the outcome or command error. |
 
 Adopt declares the original Git or HTTPS marketplace in `[marketplaces]` and
-adds a dependency with the installed commit or an exact version requirement.
+records the selected commit and any matching version in `ks.lock`. New
+dependencies in `ks.toml` use the marketplace without a version or commit pin,
+so `ks outdated` can find later releases and `ks update` can select them.
+Existing version and commit pins stay in place.
 It restricts a dependency to the agent on which it found the native copy. When
 both agents use the same package source and subdirectory, they share one
 dependency. Local-directory marketplaces, credentialed addresses, and
@@ -102,15 +105,27 @@ project `ks.toml` is created when there is a dependency to add. Adopt uses
 the nearest Git ancestor below your home folder. If there is none, it uses
 the current directory. Use `ks adopt -g` from your home folder for user-scope
 plugins. If an existing shorthand dependency resolves to the same source,
-adopt keeps its version range and agent targets.
+adopt keeps its version range and agent targets. If an existing pin restricts
+the agents, adopt leaves copies on other agents in place.
 Native plugins that are also dependencies of other adopted plugins become
 direct dependencies. Removing the parent with `ks remove` leaves those direct
 dependencies in place.
 
+Codex copies are matched by their cache contents against the plugin's source
+repository, including a re-exported plugin's upstream repository and package
+directory. Adopt checks the source tip first, then up to 200 earlier revisions
+that changed the package directory. Adopt gives tip lookup and cache comparison
+20 seconds in total. If it finds the tip but cannot find a cache match, it
+selects the source tip. The preview shows when the comparison timed out.
+When the agents have different revisions of the same source, adopt
+selects the newer revision for both.
+
 The preview lists proposed `[marketplaces]` entries after the plugin blocks.
-A plugin excluded by a rule has a `not adopted` note with the reason. The
-summary counts new dependencies and plugins already in `ks.toml` separately
-from removed native copies.
+A plugin excluded by a rule has a `not adopted` note with the reason. All
+version or revision changes appear before the confirmation prompt. The prompt
+counts packages and native plugin copies separately. The result counts adopted
+packages, including entries already in `ks.toml`, and reports native removals
+separately.
 
 Adopt requires approval for every hook or MCP server in its trust prompt.
 Declining leaves the native copy and the project files intact. Per-part
@@ -122,8 +137,11 @@ Adopt publishes `ks.toml`, writes `ks.lock`, then syncs. It checks the managed
 copy before removing the native copy. Codex verification checks the installed
 plugin and its expected parts through the app-server. Claude Code has no
 loaded-plugin query. Its gate checks the managed settings, generated
-marketplace and plugin files, and `claude plugin validate`. If adoption was
-interrupted after the manifest was written, rerun the command to finish sync
+marketplace and plugin files, and `claude plugin validate`. The managed
+plugin must be enabled. When the validator reports only that the plugin's
+exact name is reserved, adopt records a note and can remove the native copy.
+Other validation errors are reported and the native copy stays installed.
+If adoption was interrupted after the manifest was written, rerun the command to finish sync
 before the removal checks. If the matching managed copy is already installed,
 the rerun goes directly to those checks.
 

@@ -151,19 +151,27 @@ impl Engine<'_> {
         } else {
             Ok(guard?)
         };
-        self.sync_inner(request, guard, &[], load, make_catalog)
+        self.sync_inner(request, guard, &[], None, load, make_catalog)
     }
 
-    /// Reconcile while the caller holds the command lock through post-apply work.
+    /// Reconcile an adoption using its reviewed lock while the caller holds the command lock.
     pub(crate) fn sync_guarded(
         &self,
         request: &Request<'_>,
         guard: &ScopeLock,
         reviewed: &[LockedPackage],
+        preview: &Lock,
         load: impl FnOnce() -> Result<(String, Option<String>), Diagnostic>,
         make_catalog: impl FnOnce(&Manifest, &Path, Option<&Lock>) -> CompositeCatalog,
     ) -> Result<Report, Diagnostic> {
-        self.sync_inner(request, Ok(Some(guard)), reviewed, load, make_catalog)
+        self.sync_inner(
+            request,
+            Ok(Some(guard)),
+            reviewed,
+            Some(preview),
+            load,
+            make_catalog,
+        )
     }
 
     fn sync_inner(
@@ -171,6 +179,7 @@ impl Engine<'_> {
         request: &Request<'_>,
         guard: Result<Option<impl Sized>, Diagnostic>,
         reviewed: &[LockedPackage],
+        preview: Option<&Lock>,
         load: impl FnOnce() -> Result<(String, Option<String>), Diagnostic>,
         make_catalog: impl FnOnce(&Manifest, &Path, Option<&Lock>) -> CompositeCatalog,
     ) -> Result<Report, Diagnostic> {
@@ -217,6 +226,7 @@ impl Engine<'_> {
             });
         if !request.dry_run
             && !request.repair
+            && preview.is_none()
             && !edited
             && matches!(request.operation, Operation::Sync)
             && let (Some(lock), Some(stamp)) = (&existing, &stamped)
@@ -283,9 +293,13 @@ impl Engine<'_> {
         } else {
             None
         };
-        let base = pruned.as_ref().or(existing.as_ref());
+        let base = if request.locked {
+            pruned.as_ref().or(existing.as_ref())
+        } else {
+            preview.or(pruned.as_ref()).or(existing.as_ref())
+        };
         let valid = !is_update
-            && ((!edited && stamped.is_some())
+            && ((preview.is_none() && !edited && stamped.is_some())
                 || (manifest.marketplaces.is_empty()
                     && base.is_some_and(|lock| {
                         lock.marketplaces.is_empty()

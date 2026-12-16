@@ -233,6 +233,31 @@ pub struct CommandOutput {
     pub stderr: String,
 }
 
+impl CommandOutput {
+    pub(super) fn stdout_excerpt(&self) -> String {
+        let lines = self
+            .stdout
+            .trim()
+            .lines()
+            .take(3)
+            .collect::<Vec<_>>()
+            .join(" ");
+        crate::git::process::redact_stderr(&crate::output::sanitize::text(&lines))
+            .chars()
+            .take(300)
+            .collect()
+    }
+
+    pub(super) fn failure_detail(&self) -> String {
+        let stderr = self.stderr.trim();
+        if stderr.is_empty() {
+            self.stdout_excerpt()
+        } else {
+            stderr.to_owned()
+        }
+    }
+}
+
 /// Failure to run a command or collect its output.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum RunError {

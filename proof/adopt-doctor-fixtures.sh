@@ -35,3 +35,28 @@ make_local_marketplace() {
   printf '{ "name": "localp", "version": "1.0.0", "description": "Fixture local plugin" }\n' > "$dir/plugins/localp/.claude-plugin/plugin.json"
   printf -- '---\nname: localp\ndescription: Fixture local skill.\n---\nSay hello.\n' > "$dir/plugins/localp/skills/localp/SKILL.md"
 }
+
+make_adopt_pins_repo() {
+  work=$SCRATCH/repo-work/adopt-pins
+  bare=$SCRATCH/repos/adopt-pins.git
+  plain=$work/plugins/untagged
+  reserved=$work/plugins/claude-adopt-fixture
+  mkdir -p "$SCRATCH/repos" "$work/.agents/plugins" "$work/.claude-plugin" \
+    "$plain/.codex-plugin" "$plain/skills/untagged" \
+    "$reserved/.claude-plugin" "$reserved/skills/claude-adopt-fixture" "$reserved/agents" "$reserved/hooks"
+  git init -q --bare "$bare"
+  git -C "$work" init -q -b main
+  git -C "$work" remote add origin "$bare"
+  printf '%s\n' '{"name":"adopt-pins","owner":{"name":"fixture"},"plugins":[{"name":"claude-adopt-fixture","source":"./plugins/claude-adopt-fixture"},{"name":"untagged","source":"./plugins/untagged"}]}' > "$work/.claude-plugin/marketplace.json"
+  printf '%s\n' '{"name":"adopt-pins","plugins":[{"name":"untagged","source":{"source":"local","path":"./plugins/untagged"},"policy":{"installation":"AVAILABLE","authentication":"ON_INSTALL"},"category":"Productivity"}]}' > "$work/.agents/plugins/marketplace.json"
+  printf '%s\n' '{"name":"untagged","version":"1.0.0","description":"Fixture skill","skills":"./skills/"}' > "$plain/.codex-plugin/plugin.json"
+  printf -- '---\nname: untagged\ndescription: Fixture skill.\n---\nSay hello.\n' > "$plain/skills/untagged/SKILL.md"
+  printf '%s\n' '{"name":"claude-adopt-fixture","version":"1.0.0","description":"Fixture plugin"}' > "$reserved/.claude-plugin/plugin.json"
+  printf -- '---\nname: claude-adopt-fixture\ndescription: Fixture skill.\n---\nSay hello.\n' > "$reserved/skills/claude-adopt-fixture/SKILL.md"
+  printf -- '---\nname: claude-adopt-fixture\ndescription: Fixture agent.\n---\nSay hello.\n' > "$reserved/agents/claude-adopt-fixture.md"
+  printf '%s\n' '{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"echo fixture"}]}]}}' > "$reserved/hooks/hooks.json"
+  git -C "$work" add -A
+  fixture_commit "$work" "Add untagged fixtures"
+  git -C "$work" -c core.hooksPath=/dev/null push -q origin main
+  git --git-dir="$bare" symbolic-ref HEAD refs/heads/main
+}

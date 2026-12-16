@@ -469,20 +469,25 @@ pub(super) fn disabled(
     scope: &ScopeId,
     owner: &Owner,
 ) -> Result<Vec<String>, AdapterError> {
+    let settings = plugin_settings(env, scope)?;
+    Ok(owner
+        .packages
+        .iter()
+        .filter(|package| settings[&package.plugin_key].as_bool() == Some(false))
+        .map(|package| package.plugin_key.clone())
+        .collect())
+}
+
+pub(super) fn plugin_settings(env: &AgentEnv, scope: &ScopeId) -> Result<Value, AdapterError> {
     let file = scope
         .root()
         .map_or_else(|| user_settings(env), project_settings);
     let Some(snapshot) = Snapshot::read(&file)? else {
-        return Ok(Vec::new());
+        return Ok(Value::Null);
     };
     let settings: Value =
         serde_json::from_str(&snapshot.text).map_err(|error| settings::invalid(&file, error))?;
-    Ok(owner
-        .packages
-        .iter()
-        .filter(|package| settings[PLUGINS][&package.plugin_key].as_bool() == Some(false))
-        .map(|package| package.plugin_key.clone())
-        .collect())
+    Ok(settings.get(PLUGINS).cloned().unwrap_or(Value::Null))
 }
 
 pub(super) fn orphans(

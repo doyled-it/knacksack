@@ -1,14 +1,17 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::Path,
+    time::{Duration, Instant},
 };
 
 use semver::VersionReq;
 
 use crate::{
     ExitCode,
-    agents::{Agent, NativeSource},
+    agents::{Agent, NativeSource, codex::CodexAdapter},
+    checksum::{Checksum, Domain, checksum, entries_from_dir},
     fetch::FetchOptions,
+    git::{CacheRepo, Commit, FetchUrl, RefSpec, read_entries},
     https_marketplace::MarketplaceUrl,
     lock::{Lock, LockedPackage},
     manifest::{self, Dependency, DependencySpec, Manifest, MarketplaceLocation},
@@ -19,6 +22,7 @@ use crate::{
         composite::CompositeCatalog,
         directory::{BUILT_IN_NAME, BUILT_IN_URL},
         lockgen::{self, LockInput, Mode},
+        model::{Edge, Pin},
         version::V,
     },
     source::SourceId,
@@ -42,6 +46,15 @@ struct Draft {
     edit: AddSpec,
     locked: LockedPackage,
     tag_confirmed: bool,
+    native_match: Option<(String, crate::checksum::Checksum)>,
+    history_timed_out: bool,
+    fetch: Option<FetchUrl>,
+}
+
+struct CacheRevision {
+    commit: Commit,
+    checksum: Option<Checksum>,
+    timed_out: bool,
 }
 
 impl Planner<'_> {
@@ -59,6 +72,8 @@ impl Planner<'_> {
                 Some("the native plugin key is invalid")
             } else if conflicts.contains(alias) {
                 Some("the marketplace alias points to different sources")
+            } else if pinned_target_excludes(&manifest, name, row.agent) {
+                Some("the existing pinned dependency does not target this agent")
             } else {
                 match &row.source {
                     NativeSource::Local { .. } => {
@@ -161,7 +176,7 @@ impl Planner<'_> {
         let batch: Vec<_> = output
             .packages
             .iter()
-            .filter_map(|p| p.edit.clone())
+            .filter_map(|package| resolution_edit(&manifest, package))
             .collect();
         let joint = self.resolve(self.text, &batch, self.prior);
         let joint = match joint {
@@ -172,13 +187,15 @@ impl Planner<'_> {
                 let mut edits = Vec::new();
                 let mut lock = baseline;
                 for package in std::mem::take(&mut output.packages) {
-                    edits.extend(package.edit.clone());
+                    let edit = resolution_edit(&manifest, &package);
+                    let had_edit = edit.is_some();
+                    edits.extend(edit);
                     accepted.push(package);
                     match self.resolve(self.text, &edits, self.prior) {
                         Ok(resolved) if identities_match(&resolved, &accepted) => lock = resolved,
                         result => {
                             let rejected = accepted.pop().expect("just added");
-                            if rejected.edit.is_some() {
+                            if had_edit {
                                 edits.pop();
                             }
                             let reason = match result {
@@ -202,13 +219,20 @@ impl Planner<'_> {
             if let Some(resolved) = locked_package(&joint, &package.locked.name) {
                 package.locked = resolved.clone();
             }
+            if !package.already_declared
+                && let Some(edit) = &mut package.edit
+            {
+                edit.dependency.rev = None;
+                edit.dependency.version = None;
+            }
         }
+        output.lock = Some(joint);
         Ok(())
     }
 
     fn probe(&self, manifest: &Manifest, row: &Candidate) -> Result<Draft, String> {
         let name = &row.native.name;
-        let edit = proposal(row)?;
+        let mut edit = proposal(row)?;
         let existing = match manifest.dependencies.get(name) {
             Some(Dependency::Table(spec)) => Some(spec.as_ref()),
             _ => None,
@@ -231,6 +255,9 @@ impl Planner<'_> {
                 edit,
                 locked: locked.clone(),
                 tag_confirmed: true,
+                native_match: None,
+                history_timed_out: false,
+                fetch: None,
             });
         }
         let input_text = batch_document("[dependencies]\n", std::slice::from_ref(&edit))
@@ -245,6 +272,27 @@ impl Planner<'_> {
         if stated_source(row).is_some_and(|source| source != edge.source.id) {
             return Err("the marketplace now maps the native plugin to a different source".into());
         }
+        let mut native_match = None;
+        let mut history_timed_out = false;
+        let revised;
+        let input = if row.agent == Agent::Codex {
+            let CacheRevision {
+                commit,
+                checksum,
+                timed_out,
+            } = self.cache_revision(row, &edge)?;
+            edit.dependency.rev = Some(commit.to_string());
+            edit.dependency.version = None;
+            native_match = checksum.map(|checksum| (commit.to_string(), checksum));
+            history_timed_out = timed_out;
+            let text = batch_document("[dependencies]\n", std::slice::from_ref(&edit))
+                .map_err(reason)?
+                .to_string();
+            revised = manifest::parse(&text).map_err(|error| error.to_string())?;
+            self.input(&revised, self.prior)
+        } else {
+            input
+        };
         let matching = prior.filter(|locked| locked.source == edge.source.id).or_else(|| {
             self.prior.into_iter().flat_map(|lock| &lock.packages).find(|locked| {
                 locked.source == edge.source.id && self.adoption.owned_matches(row, locked)
@@ -257,6 +305,9 @@ impl Planner<'_> {
                 edit,
                 locked: locked.clone(),
                 tag_confirmed: true,
+                native_match,
+                history_timed_out,
+                fetch: edge.source.fetch,
             });
         }
         if edit.dependency.rev.is_none() && edit.dependency.version.is_none() {
@@ -281,6 +332,69 @@ impl Planner<'_> {
             edit,
             locked: locked.clone(),
             tag_confirmed,
+            native_match,
+            history_timed_out,
+            fetch: edge.source.fetch,
+        })
+    }
+
+    fn cache_revision(&self, row: &Candidate, edge: &Edge) -> Result<CacheRevision, String> {
+        let fetch = edge
+            .source
+            .fetch
+            .as_ref()
+            .ok_or("the package has no Git source")?;
+        let deadline = Instant::now() + Duration::from_secs(20);
+        let repo = CacheRepo::new(
+            self.cache,
+            &edge.source.id.repo(),
+            self.fetch.git.clone().with_deadline(deadline),
+        );
+        let reference = match &edge.pin {
+            Some(Pin::Rev(commit)) => RefSpec::Rev(commit.as_str().into()),
+            Some(Pin::Branch(branch)) => RefSpec::Branch(branch.clone()),
+            Some(Pin::Tag(tag)) => RefSpec::Tag(tag.clone()),
+            None => RefSpec::DefaultBranch,
+        };
+        let head = repo
+            .head_of(fetch, reference)
+            .map_err(|error| error.to_string())?;
+        let Some(installed) = CodexAdapter::native_cache(self.adoption.env, &row.native)
+            .and_then(|path| entries_from_dir(&path).ok())
+            .and_then(|entries| checksum(Domain::Tree, &entries).ok())
+        else {
+            return Ok(CacheRevision {
+                commit: head,
+                checksum: None,
+                timed_out: Instant::now() >= deadline,
+            });
+        };
+        let subdir = edge.source.id.subdir();
+        let matches = |commit: &Commit| {
+            read_entries(&repo, commit, subdir, &self.fetch.limits)
+                .ok()
+                .and_then(|entries| checksum(Domain::Tree, &entries).ok())
+                .as_ref()
+                == Some(&installed)
+        };
+        let matched = if repo.ensure_shallow_commit(fetch, &head).is_err() {
+            None
+        } else if matches(&head) {
+            Some(head.clone())
+        } else {
+            repo.package_history(fetch, &head, subdir)
+                .ok()
+                .into_iter()
+                .flatten()
+                .take_while(|_| Instant::now() < deadline)
+                .find(matches)
+        };
+        let timed_out = Instant::now() >= deadline;
+        let matched = matched.filter(|_| !timed_out);
+        Ok(CacheRevision {
+            checksum: matched.as_ref().map(|_| installed),
+            commit: matched.unwrap_or(head),
+            timed_out,
         })
     }
 
@@ -345,12 +459,24 @@ impl Planner<'_> {
             Some(Dependency::Table(spec)) => Some(spec.as_ref()),
             _ => None,
         };
+        let selected = if existing.is_none() || prior_spec.is_some_and(can_retain_revision) {
+            self.newest_draft(drafts, draft)?
+        } else {
+            draft
+        };
         let mut edit = draft.edit.clone();
         edit.name = name.into();
-        let mut locked = draft.locked.clone();
+        let mut locked = selected.locked.clone();
         locked.name = name.into();
         if let Some(spec) = prior_spec {
             edit.dependency = spec.clone();
+        } else if existing.is_none() {
+            edit.dependency
+                .rev
+                .clone_from(&selected.edit.dependency.rev);
+            edit.dependency
+                .version
+                .clone_from(&selected.edit.dependency.version);
         }
         let agents = [Agent::Claude, Agent::Codex];
         let native_targets: Vec<_> = agents
@@ -363,7 +489,8 @@ impl Planner<'_> {
             .or(manifest.agents.as_deref())
             .unwrap_or_default();
         if existing.is_none()
-            || !declared_targets.is_empty()
+            || prior_spec.is_some_and(|spec| !has_explicit_pin(spec))
+                && !declared_targets.is_empty()
                 && !native_targets
                     .iter()
                     .all(|agent| declared_targets.contains(agent))
@@ -418,7 +545,14 @@ impl Planner<'_> {
             } else {
                 locked
             },
-            rows: drafts.iter().map(|(row, _)| row.clone()).collect(),
+            rows: drafts
+                .iter()
+                .map(|(row, draft)| Candidate {
+                    native_match: draft.native_match.clone(),
+                    history_timed_out: draft.history_timed_out,
+                    ..row.clone()
+                })
+                .collect(),
             unconfirmed_tags: drafts
                 .iter()
                 .filter(|(_, draft)| !draft.tag_confirmed)
@@ -426,6 +560,42 @@ impl Planner<'_> {
                 .collect(),
             ready,
         })
+    }
+
+    fn newest_draft<'a>(
+        &self,
+        drafts: &'a [(Candidate, Draft)],
+        first: &'a Draft,
+    ) -> Result<&'a Draft, String> {
+        let commits: BTreeSet<_> = drafts
+            .iter()
+            .filter_map(|(_, draft)| draft.locked.commit.as_deref())
+            .collect();
+        if commits.len() < 2 {
+            return Ok(first);
+        }
+        let fetch = drafts
+            .iter()
+            .find_map(|(_, draft)| draft.fetch.as_ref())
+            .ok_or("the package has no Git source")?;
+        let commits = commits
+            .into_iter()
+            .map(str::parse)
+            .collect::<Result<Vec<Commit>, _>>()
+            .map_err(|error| error.to_string())?;
+        let repo = CacheRepo::new(
+            self.cache,
+            &first.locked.source.repo(),
+            self.fetch.git.clone(),
+        );
+        let newest = repo
+            .newest_commit(fetch, &commits)
+            .map_err(|error| error.to_string())?;
+        drafts
+            .iter()
+            .map(|(_, draft)| draft)
+            .find(|draft| draft.locked.commit.as_deref() == Some(newest.as_str()))
+            .ok_or_else(|| "could not compare the native revisions".into())
     }
 
     fn input<'a>(&'a self, manifest: &'a Manifest, prior: Option<&'a Lock>) -> LockInput<'a> {
@@ -458,6 +628,46 @@ impl Planner<'_> {
             .map(|output| output.lock)
             .map_err(|error| error.diagnostic(false))
     }
+}
+
+fn can_retain_revision(spec: &DependencySpec) -> bool {
+    (spec.marketplace.is_some() || spec.git.is_some()) && !has_explicit_pin(spec)
+}
+
+fn has_explicit_pin(spec: &DependencySpec) -> bool {
+    spec.version.is_some() || spec.rev.is_some() || spec.branch.is_some() || spec.tag.is_some()
+}
+
+fn pinned_target_excludes(manifest: &Manifest, name: &str, agent: Agent) -> bool {
+    match manifest.dependencies.get(name) {
+        Some(Dependency::Table(spec)) if has_explicit_pin(spec) => {
+            let targets = if spec.agents.is_empty() {
+                manifest.agents.as_deref().unwrap_or_default()
+            } else {
+                &spec.agents
+            };
+            !targets.is_empty() && !targets.contains(&agent)
+        }
+        _ => false,
+    }
+}
+
+fn resolution_edit(manifest: &Manifest, package: &Package) -> Option<AddSpec> {
+    let mut edit = package.edit.clone();
+    if !package.ready
+        && let Some(commit) = &package.locked.commit
+        && let Some(Dependency::Table(spec)) = manifest.dependencies.get(&package.locked.name)
+        && can_retain_revision(spec)
+    {
+        edit.get_or_insert_with(|| AddSpec {
+            name: package.locked.name.clone(),
+            marketplace: None,
+            dependency: (**spec).clone(),
+        })
+        .dependency
+        .rev = Some(commit.clone());
+    }
+    edit
 }
 
 fn proposal(row: &Candidate) -> Result<AddSpec, String> {
@@ -626,6 +836,8 @@ mod shorthand_tests {
         )).unwrap();
         let row = Candidate {
             agent: Agent::Claude,
+            native_match: None,
+            history_timed_out: false,
             source: NativeSource::Git {
                 url: "https://github.com/team/demo".into(),
                 ref_: None,
@@ -670,14 +882,23 @@ mod shorthand_tests {
             edit: proposal(&row).unwrap(),
             locked: lock.packages[0].clone(),
             tag_confirmed: true,
+            native_match: None,
+            history_timed_out: false,
+            fetch: None,
         };
-        let package = planner.package(&manifest, &[(row, draft)]).unwrap();
+        let mut package = planner.package(&manifest, &[(row, draft)]).unwrap();
         assert!(package.edit.is_none(), "the shorthand must remain verbatim");
         assert!(package.locked.agents.is_empty());
+        let mut second_copy = package.rows[0].clone();
+        second_copy.agent = Agent::Codex;
+        package.rows.push(second_copy);
         let plan = Plan {
             packages: vec![package],
             ..Plan::default()
         };
-        assert!(crate::output::adopt::adoption_prompt(&plan).contains("revision changes"));
+        assert_eq!(
+            crate::output::adopt::adoption_prompt(&plan),
+            "Adopt 1 package (2 plugin copies) with the version or revision changes shown above?"
+        );
     }
 }

@@ -23,6 +23,8 @@ pub(crate) struct Candidate {
     pub agent: Agent,
     pub native: NativePlugin,
     pub source: NativeSource,
+    pub native_match: Option<(String, crate::checksum::Checksum)>,
+    pub history_timed_out: bool,
 }
 
 impl Candidate {
@@ -51,6 +53,7 @@ pub(crate) struct Package {
 #[derive(Default)]
 pub(crate) struct Plan {
     pub packages: Vec<Package>,
+    pub lock: Option<Lock>,
     pub skipped: Vec<Skipped>,
     pub warnings: Vec<Diagnostic>,
     pub notes: Vec<String>,
@@ -101,7 +104,6 @@ impl Skipped {
 #[derive(Default)]
 pub(crate) struct ResultSet {
     pub adopted: BTreeSet<String>,
-    pub already_declared: BTreeSet<String>,
     pub removed: Vec<Removed>,
     pub skipped: Vec<Skipped>,
     pub notes: Vec<String>,
@@ -218,6 +220,8 @@ impl Adoption<'_> {
                     agent,
                     native,
                     source,
+                    native_match: None,
+                    history_timed_out: false,
                 });
             }
         }

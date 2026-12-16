@@ -88,12 +88,20 @@ fn execute(
     if options.dry_run || (!globals.quiet && !globals.json) {
         adoption.preview_edits(&mut plan);
     }
-    render::preview(
+    let confirming = !options.dry_run && !options.yes && render::can_confirm(globals);
+    if let Err(error) = render::preview(
         globals,
         &mut plan,
         options.dry_run,
         options.remove_project_scope,
-    );
+        confirming,
+    ) && confirming
+    {
+        return Err(
+            Diagnostic::new("could not show the adoption preview", ExitCode::Failure)
+                .cause(error.to_string()),
+        );
+    }
     report.skipped.append(&mut plan.skipped);
     report.warnings.append(&mut plan.warnings);
     report.notes.append(&mut plan.notes);
@@ -151,6 +159,7 @@ fn execute(
             },
             guard.as_ref().expect("live adoption holds a command lock"),
             &reviewed,
+            plan.lock.as_ref().expect("planned adoption has a lock"),
             || Ok((text, lock_bytes)),
             |manifest, cache, prior| {
                 catalog_for(
