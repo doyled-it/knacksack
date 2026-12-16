@@ -373,15 +373,21 @@ fn version_change(row: &Candidate, package: &Package) -> Option<String> {
 
 pub(crate) fn adoption_prompt(plan: &Plan) -> String {
     let count = plan.packages.len();
-    let noun = if count == 1 { "plugin" } else { "plugins" };
-    let changes = has_changes(plan);
-    let detail = if changes {
+    let copies: usize = plan.packages.iter().map(|package| package.rows.len()).sum();
+    let noun = if count == 1 { "package" } else { "packages" };
+    let copy_noun = if copies == 1 {
+        "plugin copy"
+    } else {
+        "plugin copies"
+    };
+    let detail = if has_changes(plan) {
         " with the version or revision changes shown above"
     } else {
         ""
     };
-    format!("Adopt {count} {noun}{detail}?")
+    format!("Adopt {count} {noun} ({copies} {copy_noun}){detail}?")
 }
+
 fn has_changes(plan: &Plan) -> bool {
     plan.packages.iter().any(|package| {
         package
@@ -521,15 +527,10 @@ fn write_outcome(
         match outcome {
             Finish::Declined { .. } => writeln!(out, "Nothing changed.")?,
             Finish::Completed { dry_run: false } => {
-                let already_declared = report.already_declared.len();
-                let adopted = report.adopted.len() - already_declared;
+                let adopted = report.adopted.len();
                 let removed = report.removed.len();
                 let packages = if adopted == 1 { "package" } else { "packages" };
-                write!(out, "Adopted {adopted} {packages}")?;
-                if already_declared > 0 {
-                    write!(out, ", {already_declared} already in ks.toml")?;
-                }
-                writeln!(out)?;
+                writeln!(out, "Adopted {adopted} {packages}")?;
                 writeln!(
                     out,
                     "Removed {removed} {}",

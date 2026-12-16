@@ -812,13 +812,19 @@ mod shorthand_tests {
             native_match: None,
             fetch: None,
         };
-        let package = planner.package(&manifest, &[(row, draft)]).unwrap();
+        let mut package = planner.package(&manifest, &[(row, draft)]).unwrap();
         assert!(package.edit.is_none(), "the shorthand must remain verbatim");
         assert!(package.locked.agents.is_empty());
+        let mut second_copy = package.rows[0].clone();
+        second_copy.agent = Agent::Codex;
+        package.rows.push(second_copy);
         let plan = Plan {
             packages: vec![package],
             ..Plan::default()
         };
-        assert!(crate::output::adopt::adoption_prompt(&plan).contains("revision changes"));
+        assert_eq!(
+            crate::output::adopt::adoption_prompt(&plan),
+            "Adopt 1 package (2 plugin copies) with the version or revision changes shown above?"
+        );
     }
 }

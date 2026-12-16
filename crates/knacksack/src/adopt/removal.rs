@@ -67,9 +67,6 @@ pub(crate) fn remove(
                 continue;
             }
             report.adopted.insert(locked.name.clone());
-            if package.already_declared {
-                report.already_declared.insert(locked.name.clone());
-            }
             if row.native.scope == NativeScope::Project
                 && !project_removal
                 && !confirm(Confirmation::SharedSettings(key))

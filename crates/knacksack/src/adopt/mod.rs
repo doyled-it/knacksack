@@ -103,7 +103,6 @@ impl Skipped {
 #[derive(Default)]
 pub(crate) struct ResultSet {
     pub adopted: BTreeSet<String>,
-    pub already_declared: BTreeSet<String>,
     pub removed: Vec<Removed>,
     pub skipped: Vec<Skipped>,
     pub notes: Vec<String>,

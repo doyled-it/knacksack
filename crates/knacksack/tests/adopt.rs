@@ -258,7 +258,7 @@ esac
         let result = command(&root).args(["adopt", "--yes"]).assert().success();
         assert!(
             String::from_utf8_lossy(&result.get_output().stderr)
-                .ends_with("Adopted 0 packages, 1 already in ks.toml\nRemoved 1 native copy\n")
+                .ends_with("Adopted 1 package\nRemoved 1 native copy\n")
         );
         assert_eq!(fs::read(root.join("ks.lock")).unwrap(), lock);
         assert!(root.join("home/removed").exists());
