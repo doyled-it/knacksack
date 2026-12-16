@@ -74,7 +74,7 @@ Each `<spec>` is a package name, or `name@<requirement>` with a [SemVer](https:/
 | --- | --- |
 | `--git <url>` | Read the package from this Git repository. |
 | `--subdir <directory>` | Read it from this folder inside the repository. |
-| `--marketplace <name>` | Read it from a marketplace declared in `ks.toml`, or the built-in one. |
+| `--marketplace <alias>[=<url>]` | Use a declared or built-in marketplace. With `alias=url`, declare its Git repository and the dependency in the same manifest edit. |
 | `--registry <owner/name>` | Select an exact registry package. |
 | `--path <directory>` | Read it from a folder inside the project. The path is relative, uses `/`, and has no `..` parts. |
 | `--rev <commit>`, `--branch <branch>`, `--tag <tag>` | Pin a Git source. |
@@ -84,6 +84,8 @@ Each `<spec>` is a package name, or `name@<requirement>` with a [SemVer](https:/
 | `--skip-registry-check` | Skip the online registry check and print one warning naming the unchecked packages. |
 
 Source and pin options need exactly one spec. Adding a name that is already in the manifest updates its entry and keeps the options you leave out. Repeated `--without` and `--agent` options add to the existing lists.
+
+For example, `ks add roadmap --marketplace team-skills=https://example.org/team/skills` declares `team-skills` in `[marketplaces]` and uses it for `roadmap`. The repository URL must use HTTPS or SSH. To use an unpublished branch, push it first and use the repository's HTTPS URL.
 
 If there is no `ks.toml`, `ks add` creates one in the current folder and reports the path. It never creates one in your home folder.
 
@@ -141,6 +143,8 @@ ks lock [options]
 | `--skip-registry-check` | Skip the online registry check and print one warning naming the unchecked packages. |
 
 An existing lock that already satisfies the manifest is kept, and `ks lock` only replaces the file when the result changes. With `--locked` it reports a stale lock with exit code 4 and leaves the file alone. See [dependency resolution](resolution.md).
+
+If the package cache changes while the lock is being resolved, wait for the other command to finish and run `ks lock` again.
 
 ## ks update
 
@@ -285,6 +289,8 @@ ks check [options]
 | `--against <ref>` | Also compare `ks.lock` with the one at a Git ref, and warn once for each hook or MCP server approval that was added or changed. Run it from the folder that holds `ks.lock`. It names the parts and says whether their code or definition, their declared powers, or both changed, and never prints the powers themselves. Use it on a pull request to see what trust the change adds. |
 
 Errors give exit code 1. Warnings alone give exit code 0. A marketplace check warns when a local plugin's catalog entry and `plugin.json` declare different dependencies. See [author a skill, plugin or marketplace](authoring.md#check-your-work) for what is checked.
+
+A plugin that contains agent definitions alongside other components gets a note when it targets Codex. A plugin with only agent definitions and packaging files gets a warning because Codex skips the plugin.
 
 ## ks version
 

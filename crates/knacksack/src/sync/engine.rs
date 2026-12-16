@@ -199,6 +199,7 @@ impl Engine<'_> {
                 &original_manifest,
                 add,
                 self.session.manifest_dir(),
+                self.session.scope.root().is_none(),
             )?),
             Operation::AddMany(specs) => Some(edit::PreparedEdit {
                 document: edit::batch_document(&original_manifest, specs)?,

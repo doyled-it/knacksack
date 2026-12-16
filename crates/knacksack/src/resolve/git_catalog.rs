@@ -17,7 +17,7 @@ use serde::Serialize;
 
 use super::{
     catalog::{Catalog, CatalogError, diagnostic_text},
-    directory::{DirectoryOrigin, HitKind, MarketplaceDirectory},
+    directory::{DirectoryHit, DirectoryOrigin, HitKind, MarketplaceDirectory},
     model::{Candidate, Candidates, Edge, Origin, Pin, SourceRef},
     version::{CommitId, V, parse_tag},
 };
@@ -296,7 +296,20 @@ impl GitCatalog {
         req: VersionReq,
         via: Option<&SourceRef>,
     ) -> Discovered<Edge> {
-        let listing = self.marketplace(marketplace, via)?;
+        let hit = self.directory.resolve(marketplace, via).map_err(|error| {
+            if crate::names::validate_package_name(marketplace)
+                && via.is_none_or(|parent| parent.id.as_str().starts_with("path+"))
+            {
+                CatalogError::Diagnostic(
+                    Diagnostic::problem(format!("{marketplace} is not declared")).help(
+                        crate::sync::edit::marketplace_add_help(name, Some(marketplace), false),
+                    ),
+                )
+            } else {
+                unresolved_marketplace(via, error)
+            }
+        })?;
+        let listing = self.marketplace_listing(marketplace, hit)?;
         let plugin = find_plugin(&listing, name)?;
         let source = self.plugin_source(&listing, plugin);
         let pin = match &plugin.pin {
@@ -386,13 +399,14 @@ impl GitCatalog {
     }
 
     fn marketplace(&self, key: &str, via: Option<&SourceRef>) -> Discovered<Arc<Listing>> {
-        let hit = self.directory.resolve(key, via).map_err(|error| {
-            let source = via.map_or_else(
-                || SourceId::path(".").expect("valid root path"),
-                |parent| parent.id.clone(),
-            );
-            candidate_error(&source, diagnostic_text(&error.into()))
-        })?;
+        let hit = self
+            .directory
+            .resolve(key, via)
+            .map_err(|error| unresolved_marketplace(via, error))?;
+        self.marketplace_listing(key, hit)
+    }
+
+    fn marketplace_listing(&self, key: &str, hit: DirectoryHit) -> Discovered<Arc<Listing>> {
         {
             let mut observations = self.observations.lock().expect("catalog observations");
             if let std::collections::btree_map::Entry::Vacant(entry) =
@@ -420,8 +434,14 @@ impl GitCatalog {
                 .map_err(|error| source_error(&identity, error.into()))?;
             repo.ensure_commit(&fetch, &commit)
                 .map_err(|error| fetch_error(&identity, error.into()))?;
-            let marketplace = Marketplace::read(&repo, &commit, &identity, &fetch)
-                .map_err(|error| candidate_error(&identity, diagnostic_text(&error.into())))?;
+            let marketplace =
+                Marketplace::read(&repo, &commit, &identity, &fetch).map_err(|error| {
+                    if error.cache_changed() {
+                        CatalogError::Diagnostic(error.into())
+                    } else {
+                        candidate_error(&identity, diagnostic_text(&error.into()))
+                    }
+                })?;
             Ok(Arc::new(Listing {
                 kind: ListingKind::Git {
                     identity,
@@ -539,6 +559,17 @@ impl GitCatalog {
                 }))
             })
     }
+}
+
+fn unresolved_marketplace(
+    via: Option<&SourceRef>,
+    error: super::directory::DirectoryError,
+) -> CatalogError {
+    let source = via.map_or_else(
+        || SourceId::path(".").expect("valid root path"),
+        |parent| parent.id.clone(),
+    );
+    candidate_error(&source, diagnostic_text(&error.into()))
 }
 
 impl Catalog for GitCatalog {

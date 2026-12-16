@@ -73,28 +73,32 @@ pub(super) fn root_edge(
     marketplace_add_help: bool,
 ) -> Result<(Edge, Option<ShortNameResolution>, Option<PackageKey>), LockError> {
     let (req, spec) = dependency_parts(dependency);
-    let (source, marketplace_pin, resolution, gone) = if let Some(marketplace) =
-        spec.and_then(|spec| spec.marketplace.as_deref())
-    {
-        let edge = catalog
-            .git
-            .edge_for_marketplace(marketplace, name, req.clone(), None)
-            .map_err(|error| problem(name, "could not resolve its marketplace source", error))?;
-        (edge.source, edge.pin, None, None)
-    } else {
-        let existing = input
-            .existing
-            .filter(|_| !matches!(input.mode, Mode::Fresh));
-        let (source, resolution, gone) = direct_source(
-            name,
-            spec,
-            existing,
-            input.manifest,
-            catalog,
-            marketplace_add_help,
-        )?;
-        (source, None, resolution, gone)
-    };
+    let (source, marketplace_pin, resolution, gone) =
+        if let Some(marketplace) = spec.and_then(|spec| spec.marketplace.as_deref()) {
+            let edge = catalog
+                .git
+                .edge_for_marketplace(marketplace, name, req.clone(), None)
+                .map_err(|error| match error {
+                    crate::resolve::catalog::CatalogError::Diagnostic(diagnostic) => {
+                        LockError::Root(diagnostic)
+                    }
+                    error => problem(name, "could not resolve its marketplace source", error),
+                })?;
+            (edge.source, edge.pin, None, None)
+        } else {
+            let existing = input
+                .existing
+                .filter(|_| !matches!(input.mode, Mode::Fresh));
+            let (source, resolution, gone) = direct_source(
+                name,
+                spec,
+                existing,
+                input.manifest,
+                catalog,
+                marketplace_add_help,
+            )?;
+            (source, None, resolution, gone)
+        };
     let pin = match spec {
         Some(spec) => explicit_pin(name, spec)?.or(marketplace_pin),
         None => marketplace_pin,

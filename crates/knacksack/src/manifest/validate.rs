@@ -345,12 +345,23 @@ fn validate_marketplaces(
                 git_help,
             );
         } else if !parse_marketplace_git_url(git).is_ok_and(is_marketplace_repository_root) {
-            error.push(
-                &table,
-                "invalid marketplace Git URL",
-                "requires an HTTPS or SSH Git URL for a repository root",
-                git_help,
-            );
+            let local = git
+                .get(..7)
+                .is_some_and(|prefix| prefix.eq_ignore_ascii_case("file://"))
+                || (!git.is_empty() && !git.contains(':'))
+                || std::path::Path::new(git).is_absolute();
+            let (cause, help) = if local {
+                (
+                    "requires an HTTPS or SSH Git URL for a repository root (local paths and file:// repositories are refused)",
+                    "push the branch and use its HTTPS Git URL in [marketplaces]",
+                )
+            } else {
+                (
+                    "requires an HTTPS or SSH Git URL for a repository root",
+                    git_help,
+                )
+            };
+            error.push(&table, "invalid marketplace Git URL", cause, help);
         }
     }
 }

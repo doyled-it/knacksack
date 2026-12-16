@@ -2,6 +2,7 @@
 
 use semver::VersionReq;
 
+use crate::resolve::directory::BUILT_IN_NAME;
 use crate::{
     ExitCode,
     lock::Lock,
@@ -69,7 +70,14 @@ impl Operation<'_> {
                     ("--tag", &spec.tag),
                 ] {
                     if let Some(value) = value {
-                        let argument = if matches!(flag, "--git" | "--marketplace") {
+                        let argument = if flag == "--marketplace" {
+                            match marketplace_declaration(value) {
+                                Some((alias, url)) => {
+                                    format!("{alias}={}", crate::git::remote::retry_argument(url))
+                                }
+                                None => crate::git::remote::retry_argument(value),
+                            }
+                        } else if flag == "--git" {
                             crate::git::remote::retry_argument(value)
                         } else {
                             value.clone()
@@ -180,12 +188,46 @@ pub(super) fn add(
     text: &str,
     add: &Add<'_>,
     manifest_dir: &std::path::Path,
+    global: bool,
 ) -> Result<PreparedEdit, Diagnostic> {
     let manifest = manifest::parse(text)?;
     let mut document = ManifestDoc::parse(text)?;
     if manifest.package.is_some() && !document.has_dependencies_table() {
         return Err(package_folder());
     }
+    let marketplace = add.overrides.marketplace.as_deref();
+    let alias = if let Some((alias, url)) = marketplace.and_then(marketplace_declaration) {
+        let location = MarketplaceLocation::Git(url.to_owned());
+        if let Some(existing) = manifest.marketplaces.get(alias)
+            && existing != &location
+        {
+            return Err(Diagnostic::new(
+                format!("{alias} is already declared with another address"),
+                ExitCode::Failure,
+            )
+            .help(format!(
+                "edit `marketplaces.{alias}` in ks.toml before running `ks add`"
+            )));
+        }
+        document.add_marketplace(alias, &location)?;
+        Some(alias)
+    } else {
+        if let Some(alias) = marketplace
+            && validate_package_name(alias)
+            && alias != BUILT_IN_NAME
+            && !manifest.marketplaces.contains_key(alias)
+            && let Some((name, requirement)) = add.specs.first()
+        {
+            let name = requirement
+                .as_ref()
+                .map_or_else(|| name.clone(), |req| format!("{name}@{req}"));
+            return Err(
+                Diagnostic::new(format!("{alias} is not declared"), ExitCode::Failure)
+                    .help(marketplace_add_help(&name, Some(alias), global)),
+            );
+        }
+        marketplace
+    };
     let mut notes = Vec::new();
     for (name, req) in add.specs {
         let mut spec = spec_of(&manifest, name);
@@ -195,8 +237,8 @@ pub(super) fn add(
             spec.marketplace = None;
             spec.registry = None;
             spec.path = None;
-        } else if let Some(marketplace) = &overrides.marketplace {
-            spec.marketplace = Some(marketplace.clone());
+        } else if let Some(marketplace) = alias {
+            spec.marketplace = Some(marketplace.to_owned());
             spec.git = None;
             spec.subdir = None;
             spec.registry = None;
@@ -244,6 +286,22 @@ pub(super) fn add(
         }
     }
     Ok(PreparedEdit { document, notes })
+}
+
+fn marketplace_declaration(value: &str) -> Option<(&str, &str)> {
+    value
+        .split_once('=')
+        .filter(|(alias, _)| validate_package_name(alias))
+}
+
+pub(crate) fn marketplace_add_help(name: &str, alias: Option<&str>, global: bool) -> String {
+    let scope = if global { " -g" } else { "" };
+    let name = quote_argument(name);
+    let marketplace = match alias {
+        Some(alias) => format!("{alias}=https://github.com/example-org/{alias}"),
+        None => "<alias>=<url>".to_owned(),
+    };
+    format!("`ks add{scope} {name} --marketplace {marketplace}`")
 }
 
 fn invalid_add(name: &str, spec: &DependencySpec, error: impl std::fmt::Display) -> Diagnostic {
@@ -431,6 +489,7 @@ mod option_tests {
                 overrides: &overrides,
             },
             std::path::Path::new("."),
+            false,
         )
         .unwrap();
         let manifest = manifest::parse(&edited.document.to_string()).unwrap();

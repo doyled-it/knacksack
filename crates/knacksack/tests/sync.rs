@@ -1030,6 +1030,162 @@ impl<'a> GitProject<'a> {
 
 #[cfg(unix)]
 #[test]
+fn marketplace_add_declares_alias_and_dependency_together() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let git = GitProject::new(&root);
+    let repo = git.repo("team-skills");
+    fs::create_dir_all(repo.join(".claude-plugin")).unwrap();
+    fs::create_dir_all(repo.join("plugins/roadmap")).unwrap();
+    fs::write(
+        repo.join(".claude-plugin/marketplace.json"),
+        r#"{"name":"team-skills","owner":{"name":"Example"},"plugins":[{"name":"roadmap","source":"./plugins/roadmap"}]}"#,
+    )
+    .unwrap();
+    fs::write(repo.join("plugins/roadmap/SKILL.md"), "Roadmap\n").unwrap();
+    git.commit(&repo, "marketplace", None);
+    fs::write(
+        root.join("ks.toml"),
+        "# project\n[marketplaces]\n# leave this here\nother = 'https://example.org/team/other'\n\n[dependencies]\n# direct dependencies\n",
+    )
+    .unwrap();
+    git.command()
+        .args([
+            "add",
+            "roadmap",
+            "--marketplace",
+            "team-skills=https://example.test/team/team-skills",
+        ])
+        .assert()
+        .success();
+    let text = fs::read_to_string(root.join("ks.toml")).unwrap();
+    assert!(text.starts_with(
+        "# project\n[marketplaces]\n# leave this here\nother = 'https://example.org/team/other'\n"
+    ));
+    assert!(text.contains("team-skills = \"https://example.test/team/team-skills\""));
+    assert!(text.contains("# direct dependencies\n"), "{text}");
+    let doc: toml_edit::DocumentMut = text.parse().unwrap();
+    assert_eq!(
+        doc["dependencies"]["roadmap"]["marketplace"].as_str(),
+        Some("team-skills")
+    );
+}
+
+#[test]
+fn undeclared_marketplace_names_the_alias_and_declaration_command() {
+    let temp = tempfile::tempdir().unwrap();
+    command(temp.path())
+        .args(["add", "-g", "roadmap", "--marketplace", "example-org-skills"])
+        .assert()
+        .code(1)
+        .stderr(predicates::str::contains("error: example-org-skills is not declared"))
+        .stderr(predicates::str::contains("help: `ks add -g roadmap --marketplace example-org-skills=https://github.com/example-org/example-org-skills`"));
+}
+
+#[test]
+fn local_marketplaces_and_path_dependencies_have_actionable_help() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    for url in ["./catalog", "file:///catalog"] {
+        command(root)
+            .args(["add", "roadmap", "--marketplace", &format!("tools={url}")])
+            .assert()
+            .code(1)
+            .stderr(contains("local paths and file:// repositories"))
+            .stderr(contains("push the branch and use its HTTPS Git URL"));
+        assert!(!root.join("ks.toml").exists());
+    }
+    fs::create_dir(root.join("plugin")).unwrap();
+    fs::write(
+        root.join("plugin/ks.toml"),
+        "[dependencies]\nroadmap = '*'\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("ks.toml"),
+        "[dependencies]\ndemo = { path = 'plugin' }\n",
+    )
+    .unwrap();
+    command(root)
+        .arg("lock")
+        .assert()
+        .code(1)
+        .stderr(contains("declare the marketplace that lists roadmap"))
+        .stderr(contains("`ks add roadmap --marketplace <alias>=<url>`"));
+
+    fs::write(
+        root.join("plugin/ks.toml"),
+        "[dependencies]\nroadmap = { marketplace = 'example-org-skills' }\n",
+    )
+    .unwrap();
+    command(root).arg("lock").assert().code(1)
+        .stderr(contains("example-org-skills is not declared"))
+        .stderr(contains("`ks add roadmap --marketplace example-org-skills=https://github.com/example-org/example-org-skills`"));
+}
+
+#[cfg(unix)]
+#[test]
+fn lock_reports_when_cache_clean_interrupts_a_manifest_read() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let git = GitProject::new(&root);
+    let repo = git.repo("demo");
+    fs::write(
+        repo.join("ks.toml"),
+        "[package]\nname = 'demo'\nversion = '1.0.0'\n",
+    )
+    .unwrap();
+    git.commit(&repo, "demo", Some("v1.0.0"));
+    git.command().arg("init").assert().success();
+    fs::write(
+        root.join("ks.toml"),
+        "[dependencies]\ndemo = { git = 'https://example.test/team/demo' }\n",
+    )
+    .unwrap();
+
+    let shim = root.join("bin/git");
+    let real_git = fs::read_link(&shim).unwrap();
+    fs::remove_file(&shim).unwrap();
+    knacksack::exec_support::write_executable(
+        &shim,
+        r#"#!/bin/sh
+set -eu
+[ -n "${FIXTURE_GIT:-}" ] || exit 0
+case " $* " in
+  *" ls-tree "*":(top,literal)ks.toml "*)
+    printf '%s\n' "$PWD" > "$HOME/interrupted"
+    (cd "$HOME"; "$FIXTURE_KS" cache clean) >&2
+    ;;
+esac
+exec "$FIXTURE_GIT" "$@"
+"#,
+    );
+    let result = git
+        .command()
+        .env("FIXTURE_GIT", real_git)
+        .env("FIXTURE_KS", env!("CARGO_BIN_EXE_ks"))
+        .arg("lock")
+        .assert()
+        .code(1);
+    let cached = fs::read_to_string(root.join("home/interrupted")).unwrap_or_else(|error| {
+        panic!(
+            "{error}: {}",
+            String::from_utf8_lossy(&result.get_output().stderr)
+        )
+    });
+    assert!(!Path::new(cached.trim()).join("objects").exists());
+    result
+        .stderr(contains(
+            "error: the package cache changed while ks was reading it",
+        ))
+        .stderr(contains(
+            "another ks command (for example ks cache clean) changed",
+        ))
+        .stderr(contains("help: run `ks lock` again"));
+}
+
+#[cfg(unix)]
+#[test]
 fn git_add_merges_flags_and_named_update_and_outdated_use_local_refs() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().canonicalize().unwrap();

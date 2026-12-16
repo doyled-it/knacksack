@@ -39,6 +39,7 @@ pub fn explain_with(error: &SolveError, verbose: bool) -> Diagnostic {
         SolveError::NoSolution(details) => explain_failure(details, verbose),
         SolveError::Catalog { error, fetch } => {
             let (source, message) = match error {
+                CatalogError::Diagnostic(diagnostic) => return diagnostic.clone(),
                 CatalogError::Source { source, message }
                 | CatalogError::Candidate {
                     source, message, ..
