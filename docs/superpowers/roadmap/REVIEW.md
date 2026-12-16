@@ -83,6 +83,8 @@ Each was made by root (or an epic lead, confirmed by root) without Michael. Newe
 - 2026-12-15, #16 (root): the "untested agent version" warning stops for patch releases and shows once per new minor or major version; doctor lists both versions.
 - 2026-12-15, #16 adopt and doctor (PRs 72, 76, 79, merged), limits root accepted: Claude Code cannot list loaded plugins, so before removing a native copy adopt checks settings, files and `claude plugin validate`; doctor's yank and malware lines leave the registry's reason to `ks info`; the yank and malware run is recorded from a test harness because the release binary speaks HTTPS only. A self-update test failed once on windows-arm64 (file in use) and passed on rerun; a lead is checking whether it is a real bug.
 - 2026-12-15, #26 (root): started as design and rehearsal only, in fresh clones and a scratch home. No push to doyled-it-skills or agentic-dev-setup before Michael approves.
+- 2026-12-16, PR 84 (root): `ks self update` on Windows retries for about 2.5 seconds when another program holds a binary. The shared test helper `exec_support` is a hidden public module of the library, accepted for now. One test run under heavy load kept a copied `ks` busy for 10 seconds, cause unknown.
+- 2026-12-16 (root): leads answer two prompts in their own workers' terminals, so work does not stop overnight: skip untrusted Codex hooks, and approve one local commit in the worker's own worktree. Everything else still goes to root.
 
 ## Decided by Michael
 
@@ -100,6 +102,10 @@ Each was made by root (or an epic lead, confirmed by root) without Michael. Newe
 - 2026-12-15: roadmap Version 5. ks reads the code behind every part that runs on its own and says what it found and what it could not follow, whether or not the author declared powers (new issue, required for v1). Today 0 of 47 cached plugin versions declare powers, and the approved design had only a registry-side scan.
 - 2026-12-15: #18 sandbox. An undeclared part runs unlimited by default, and the prompt offers to limit it to what ks found. Linux ships a partial sandbox with its gaps named. Also agreed: 50 ms per launch, a part that cannot be sandboxed does not run, undeclared environment variables are hidden from declared parts, started programs inherit the sandbox without a list of allowed programs, and macOS uses Apple's deprecated sandbox call.
 - 2026-12-15: roadmap Version 6. Build `ks init`, `ks cache clean` and `ks completions` before 0.1.0 (new issue "Finish the small commands"), instead of hiding them or shipping them as stubs.
+- 2026-12-15: passed the #82 design. `ks init` never overwrites and refuses inside an existing project; `ks cache clean` deletes only what ks made in the cache, without asking first, and has `--dry-run`; `ks completions` covers bash, zsh, fish, PowerShell and elvish for both binaries.
+- 2026-12-15: roadmap Version 7. New issue "Fix what the rehearsal found", required for v1 and done before any real switch.
+- 2026-12-15: approved the #26 plan. One pull request in doyled-it-skills and one in agentic-dev-setup (a `--ks` mode, today's installer stays the default), opened after the fixes. Michael switches first, the other two developers after 0.1.0. The 9 re-exported upstream plugins keep following their latest code. The installer removes the old marketplace entry from both agents after a switch.
+- 2026-12-15: passed the #80 design with changes. Each prompt opens with "ks cannot verify this code", then says whether the code uses the network, writes files, starts programs or reads secrets, then names what ks found. Gate G needs those answers right for at least 95% of parts on a fresh sample, and a miss comes back to Michael before it ships.
 
 ## Waiting for Michael's go (outward steps)
 
@@ -108,6 +114,7 @@ Each was made by root (or an epic lead, confirmed by root) without Michael. Newe
 - #24 and the crate split: the first real release publishes knacksack-index before knacksack, and the crates.io token must be allowed to create that crate name.
 - #25 docs site: going live on Cloudflare Workers static assets (Michael's choice, the way big-eiffel and ogham do it). One-time dashboard steps are in RELEASING.md under "Host the docs site": import the repository as a Workers build (build `python3 -I scripts/docs_site.py build`, deploy `npx wrangler deploy`, production branch main), then attach knacksack.doyled-it.com. Each merge to main redeploys after that.
 - #23: pin the real registry root keys in the client before 0.1.0 if the registry ships with it.
+- #26: merging the doyled-it-skills and agentic-dev-setup pull requests, and switching Michael's own machine. Root asks before each.
 
 ## Nits accepted without a fix
 
