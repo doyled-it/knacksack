@@ -140,7 +140,7 @@ fn project_boundary<'a>(
         .find(|&dir| Some(dir) == home || has_git(dir))
 }
 
-fn canonical_path(path: &Path) -> PathBuf {
+pub(crate) fn canonical_path(path: &Path) -> PathBuf {
     let resolved = path
         .canonicalize()
         .or_else(|_| std::path::absolute(path))

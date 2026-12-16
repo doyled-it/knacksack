@@ -14,7 +14,7 @@ use crate::{
     ExitCode, Globals,
     manifest::{self, ManifestDoc},
     output::{diagnostic::Diagnostic, json::success_document, status::Status, theme::Theme},
-    scope::{Scope, ScopeEnv, ScopeError, global_dir, paths_for},
+    scope::{Scope, ScopeEnv, ScopeError, canonical_path, global_dir, paths_for},
 };
 
 const PROJECT_MANIFEST: &str =
@@ -111,7 +111,7 @@ fn target(globals: &Globals) -> Result<Target, Diagnostic> {
 }
 
 fn normalize(path: &Path) -> PathBuf {
-    path.canonicalize().unwrap_or_else(|_| path.to_owned())
+    canonical_path(path)
 }
 
 fn create(target: &Target) -> Result<(), Diagnostic> {
