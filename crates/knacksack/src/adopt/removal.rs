@@ -11,9 +11,10 @@ use crate::{
     agents::{
         AdapterError, Agent, NativeScope,
         claude::ClaudeAdapter,
+        codex::CodexAdapter,
         state::{ScopeLock, atomic_write},
     },
-    checksum::{Entry, EntryKind, entries_from_dir},
+    checksum::{Domain, Entry, EntryKind, checksum, entries_from_dir},
     lock::{Lock, LockedPackage},
     output::diagnostic::Diagnostic,
     sync::edit::quote_argument,
@@ -278,6 +279,19 @@ fn edit_notice(reason: &str) -> String {
 }
 
 fn edit_state(adoption: &Adoption<'_>, row: &Candidate, locked: &LockedPackage) -> EditState {
+    if row.agent == Agent::Codex {
+        let Some((_, expected)) = &row.native_match else {
+            return EditState::Unknown("the native cache could not be matched to source files");
+        };
+        return match CodexAdapter::native_cache(adoption.env, &row.native)
+            .and_then(|path| entries_from_dir(&path).ok())
+            .and_then(|entries| checksum(Domain::Tree, &entries).ok())
+        {
+            Some(found) if &found == expected => EditState::Clean,
+            Some(_) => EditState::Modified,
+            None => EditState::Unknown("the native install folder could not be read"),
+        };
+    }
     let native = &row.native;
     let version = native
         .version

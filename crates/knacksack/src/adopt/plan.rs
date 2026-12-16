@@ -7,8 +7,10 @@ use semver::VersionReq;
 
 use crate::{
     ExitCode,
-    agents::{Agent, NativeSource},
+    agents::{Agent, NativeSource, codex::CodexAdapter},
+    checksum::{Domain, checksum, entries_from_dir},
     fetch::FetchOptions,
+    git::{CacheRepo, Commit, RefSpec, read_entries},
     https_marketplace::MarketplaceUrl,
     lock::{Lock, LockedPackage},
     manifest::{self, Dependency, DependencySpec, Manifest, MarketplaceLocation},
@@ -19,6 +21,7 @@ use crate::{
         composite::CompositeCatalog,
         directory::{BUILT_IN_NAME, BUILT_IN_URL},
         lockgen::{self, LockInput, Mode},
+        model::{Edge, Pin},
         version::V,
     },
     source::SourceId,
@@ -42,6 +45,7 @@ struct Draft {
     edit: AddSpec,
     locked: LockedPackage,
     tag_confirmed: bool,
+    native_match: Option<(String, crate::checksum::Checksum)>,
 }
 
 impl Planner<'_> {
@@ -215,7 +219,7 @@ impl Planner<'_> {
 
     fn probe(&self, manifest: &Manifest, row: &Candidate) -> Result<Draft, String> {
         let name = &row.native.name;
-        let edit = proposal(row)?;
+        let mut edit = proposal(row)?;
         let existing = match manifest.dependencies.get(name) {
             Some(Dependency::Table(spec)) => Some(spec.as_ref()),
             _ => None,
@@ -238,6 +242,7 @@ impl Planner<'_> {
                 edit,
                 locked: locked.clone(),
                 tag_confirmed: true,
+                native_match: None,
             });
         }
         let input_text = batch_document("[dependencies]\n", std::slice::from_ref(&edit))
@@ -252,6 +257,21 @@ impl Planner<'_> {
         if stated_source(row).is_some_and(|source| source != edge.source.id) {
             return Err("the marketplace now maps the native plugin to a different source".into());
         }
+        let mut native_match = None;
+        let revised;
+        let input = if row.agent == Agent::Codex {
+            let (commit, matched) = self.cache_revision(row, &edge)?;
+            edit.dependency.rev = Some(commit.to_string());
+            edit.dependency.version = None;
+            native_match = matched.map(|checksum| (commit.to_string(), checksum));
+            let text = batch_document("[dependencies]\n", std::slice::from_ref(&edit))
+                .map_err(reason)?
+                .to_string();
+            revised = manifest::parse(&text).map_err(|error| error.to_string())?;
+            self.input(&revised, self.prior)
+        } else {
+            input
+        };
         let matching = prior.filter(|locked| locked.source == edge.source.id).or_else(|| {
             self.prior.into_iter().flat_map(|lock| &lock.packages).find(|locked| {
                 locked.source == edge.source.id && self.adoption.owned_matches(row, locked)
@@ -264,6 +284,7 @@ impl Planner<'_> {
                 edit,
                 locked: locked.clone(),
                 tag_confirmed: true,
+                native_match,
             });
         }
         if edit.dependency.rev.is_none() && edit.dependency.version.is_none() {
@@ -288,6 +309,58 @@ impl Planner<'_> {
             edit,
             locked: locked.clone(),
             tag_confirmed,
+            native_match,
+        })
+    }
+
+    fn cache_revision(
+        &self,
+        row: &Candidate,
+        edge: &Edge,
+    ) -> Result<(Commit, Option<crate::checksum::Checksum>), String> {
+        let fetch = edge
+            .source
+            .fetch
+            .as_ref()
+            .ok_or("the package has no Git source")?;
+        let repo = CacheRepo::new(self.cache, &edge.source.id.repo(), self.fetch.git.clone());
+        let reference = match &edge.pin {
+            Some(Pin::Rev(commit)) => RefSpec::Rev(commit.as_str().into()),
+            Some(Pin::Branch(branch)) => RefSpec::Branch(branch.clone()),
+            Some(Pin::Tag(tag)) => RefSpec::Tag(tag.clone()),
+            None => RefSpec::DefaultBranch,
+        };
+        let head = repo
+            .head_of(fetch, reference)
+            .map_err(|error| error.to_string())?;
+        let Some(installed) = CodexAdapter::native_cache(self.adoption.env, &row.native)
+            .and_then(|path| entries_from_dir(&path).ok())
+            .and_then(|entries| checksum(Domain::Tree, &entries).ok())
+        else {
+            return Ok((head, None));
+        };
+        repo.ensure_commit(fetch, &head)
+            .map_err(|error| error.to_string())?;
+        let subdir = edge.source.id.subdir();
+        let matches = |commit: &Commit| {
+            read_entries(&repo, commit, subdir, &self.fetch.limits)
+                .ok()
+                .and_then(|entries| checksum(Domain::Tree, &entries).ok())
+                .as_ref()
+                == Some(&installed)
+        };
+        if matches(&head) {
+            return Ok((head, Some(installed)));
+        }
+        let matched = repo
+            .package_history(fetch, &head, subdir)
+            .ok()
+            .into_iter()
+            .flatten()
+            .find(matches);
+        Ok(match matched {
+            Some(commit) => (commit, Some(installed)),
+            None => (head, None),
         })
     }
 
@@ -425,7 +498,13 @@ impl Planner<'_> {
             } else {
                 locked
             },
-            rows: drafts.iter().map(|(row, _)| row.clone()).collect(),
+            rows: drafts
+                .iter()
+                .map(|(row, draft)| Candidate {
+                    native_match: draft.native_match.clone(),
+                    ..row.clone()
+                })
+                .collect(),
             unconfirmed_tags: drafts
                 .iter()
                 .filter(|(_, draft)| !draft.tag_confirmed)
@@ -633,6 +712,7 @@ mod shorthand_tests {
         )).unwrap();
         let row = Candidate {
             agent: Agent::Claude,
+            native_match: None,
             source: NativeSource::Git {
                 url: "https://github.com/team/demo".into(),
                 ref_: None,
@@ -677,6 +757,7 @@ mod shorthand_tests {
             edit: proposal(&row).unwrap(),
             locked: lock.packages[0].clone(),
             tag_confirmed: true,
+            native_match: None,
         };
         let package = planner.package(&manifest, &[(row, draft)]).unwrap();
         assert!(package.edit.is_none(), "the shorthand must remain verbatim");

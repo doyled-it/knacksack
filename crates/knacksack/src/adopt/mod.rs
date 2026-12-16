@@ -23,6 +23,7 @@ pub(crate) struct Candidate {
     pub agent: Agent,
     pub native: NativePlugin,
     pub source: NativeSource,
+    pub native_match: Option<(String, crate::checksum::Checksum)>,
 }
 
 impl Candidate {
@@ -219,6 +220,7 @@ impl Adoption<'_> {
                     agent,
                     native,
                     source,
+                    native_match: None,
                 });
             }
         }

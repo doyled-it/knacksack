@@ -324,6 +324,23 @@ fn short_commit(commit: &str) -> &str {
 
 fn version_change(row: &Candidate, package: &Package) -> Option<String> {
     let from = row.native.version.as_deref().unwrap_or("unknown");
+    if row.agent == Agent::Codex {
+        let matched = package
+            .rows
+            .iter()
+            .find(|candidate| candidate.note_key() == row.note_key())
+            .and_then(|candidate| candidate.native_match.as_ref());
+        let to = package.locked.commit.as_deref()?;
+        return match matched {
+            Some((commit, _)) if commit == to => None,
+            Some((commit, _)) => Some(format!(
+                "{from} {} -> {}",
+                short_commit(commit),
+                short_commit(to)
+            )),
+            None => Some(format!("{from} -> {}", short_commit(to))),
+        };
+    }
     let to_version = package.locked.version.as_ref().map(ToString::to_string);
     let to = to_version
         .as_deref()
@@ -594,6 +611,7 @@ mod tests {
         let plan = Plan {
             preview_rows: vec![Candidate {
                 agent: Agent::Claude,
+                native_match: None,
                 source: NativeSource::Unknown {
                     why: "the marketplace is no longer registered".into(),
                 },

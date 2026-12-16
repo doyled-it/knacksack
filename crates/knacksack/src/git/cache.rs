@@ -215,6 +215,39 @@ impl CacheRepo {
         result.and(cleanup)
     }
 
+    /// List at most 200 earlier revisions that changed the package tree.
+    pub(crate) fn package_history(
+        &self,
+        url: &FetchUrl,
+        head: &Commit,
+        subdir: Option<&str>,
+    ) -> Result<Vec<Commit>, GitError> {
+        let _lock = self.lock()?;
+        self.unshallow(url, std::slice::from_ref(head))?;
+        let mut args = vec!["rev-list", "--max-count=201", head.as_str(), "--"];
+        let path = subdir.map(|dir| format!(":(literal){dir}"));
+        args.extend(path.as_deref());
+        let output = self.git.run(&self.path, &args, false)?;
+        text(&output)?
+            .lines()
+            .map(parse_output_oid)
+            .filter(|result| !matches!(result, Ok(commit) if commit == head))
+            .take(200)
+            .collect()
+    }
+
+    fn unshallow(&self, url: &FetchUrl, commits: &[Commit]) -> Result<(), GitError> {
+        if self.path.join("shallow").is_file() {
+            let refs: Vec<_> = commits
+                .iter()
+                .map(|commit| format!("+{commit}:refs/ks/{commit}"))
+                .collect();
+            let refs: Vec<_> = refs.iter().map(String::as_str).collect();
+            self.fetch(url, &["--unshallow"], &refs)?;
+        }
+        Ok(())
+    }
+
     fn fetch_commit(&self, url: &FetchUrl, commit: &Commit) -> Result<(), GitError> {
         const SHA_REF: &str = "refs/ks-fetch/0";
         const NAMED_REF: &str = "refs/ks-fetch/1";

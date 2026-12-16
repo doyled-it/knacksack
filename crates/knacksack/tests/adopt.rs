@@ -578,36 +578,126 @@ esac
     }
 
     #[test]
-    fn a_native_copy_that_cannot_resolve_does_not_block_the_other_agent() {
+    fn unmatched_cache_previews_the_source_tip_and_can_be_adopted() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().canonicalize().unwrap();
-        let commit = fixture(&root);
-        claude_with(&root, &commit, true, "1.4.0", "user", None);
+        let tip = fixture(&root);
+        fixture_git(&root, &["tag", "-d", "v1.4.0"]);
         codex(&root, "https://example.test/team/market");
-        let script = root.join("bin/codex");
-        knacksack::exec_support::write_executable(
-            &script,
-            fs::read_to_string(&script).unwrap().replace(
-                r#""marketplaceName":"native","version":"1.4.0""#,
-                r#""marketplaceName":"native","version":"3.0.0""#,
-            ),
-        );
-        let result = command(&root)
-            .args(["adopt", "-g", "--yes", "--json"])
+        command(&root)
+            .args(["adopt", "-g", "--dry-run"])
             .assert()
-            .code(1);
-        let value: serde_json::Value = serde_json::from_slice(&result.get_output().stdout).unwrap();
-        assert_eq!(
-            value["removed"],
-            serde_json::json!([{"agent":"claude","plugin":"demo@native","scope":"user"}])
-        );
+            .success()
+            .stdout(contains(format!("user scope, 1.4.0 -> {}", &tip[..7])));
+        command(&root)
+            .args(["adopt", "-g", "--yes"])
+            .assert()
+            .success();
+        assert!(root.join("home/codex-removed").exists());
         assert!(
-            value["skipped"][0]["reason"]
-                .as_str()
+            fs::read_to_string(root.join("config/ks.lock"))
                 .unwrap()
-                .contains("tag could not be confirmed")
+                .contains(&tip)
         );
-        assert!(!root.join("home/codex-removed").exists());
+    }
+
+    #[test]
+    fn adopts_an_untagged_cache_copy_from_the_source_history() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let old = fixture(&root);
+        fixture_git(&root, &["tag", "-d", "v1.4.0"]);
+        let cache = root.join("home/.codex/plugins/cache/native/demo/1.4.0/.claude-plugin");
+        fs::create_dir_all(&cache).unwrap();
+        let source = root.join("home/market.git/demo/.claude-plugin/plugin.json");
+        fs::copy(&source, cache.join("plugin.json")).unwrap();
+        fs::write(&source, r#"{"name":"demo","version":"1.5.0"}"#).unwrap();
+        fixture_git(&root, &["commit", "-am", "Update"]);
+        codex(&root, "https://example.test/team/market");
+        command(&root)
+            .args(["adopt", "-g", "--dry-run"])
+            .assert()
+            .success()
+            .stdout(contains("user scope, 1.4.0\n"));
+        command(&root)
+            .args(["adopt", "-g", "--yes"])
+            .assert()
+            .success();
+        assert!(root.join("home/codex-removed").exists());
+        assert!(
+            fs::read_to_string(root.join("config/ks.lock"))
+                .unwrap()
+                .contains(&old)
+        );
+    }
+
+    #[test]
+    fn finds_a_reexported_cache_copy_in_its_upstream_repository() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        fixture_with(
+            &root,
+            |repo| {
+                fs::write(repo.join(".claude-plugin/marketplace.json"),
+                r#"{"name":"native","owner":{"name":"Fixture"},"plugins":[{"name":"demo","source":{"source":"git-subdir","url":"https://example.test/team/upstream","path":"demo"}}]}"#).unwrap();
+            },
+            &[],
+        );
+        let home = root.join("home");
+        let upstream = home.join("upstream.git");
+        let path = upstream.to_str().unwrap();
+        fixture_git(&root, &["clone", ".", path]);
+        let git = |args: &[&str]| {
+            let mut command = vec!["-C", path];
+            command.extend_from_slice(args);
+            fixture_git(&root, &command)
+        };
+        git(&["tag", "-d", "v1.4.0"]);
+        let manifest = upstream.join("demo/.claude-plugin/plugin.json");
+        fs::write(
+            &manifest,
+            r#"{"name":"demo","version":"1.4.0","description":"Upstream"}"#,
+        )
+        .unwrap();
+        git(&["commit", "-am", "Publish upstream plugin"]);
+        let old = git(&["rev-parse", "HEAD"]);
+        let cache = home.join(".codex/plugins/cache/native/demo/1.4.0/.claude-plugin");
+        fs::create_dir_all(&cache).unwrap();
+        fs::copy(&manifest, cache.join("plugin.json")).unwrap();
+        fs::write(&manifest, r#"{"name":"demo","version":"1.5.0"}"#).unwrap();
+        git(&["commit", "-am", "Update upstream plugin"]);
+        let config = home.join(".gitconfig");
+        let original = fs::read_to_string(&config).unwrap();
+        let ssh = root.join("bin/ssh-fixture");
+        knacksack::exec_support::write_executable(
+            &ssh,
+            r#"#!/bin/sh
+case "$1" in
+  fixture-upstream) exec git upload-pack "$HOME/upstream.git";;
+  *) exec git upload-pack "$HOME/market.git";;
+esac
+"#,
+        );
+        let original = original
+            .lines()
+            .filter(|line| !line.trim_start().starts_with("sshCommand"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        fs::write(&config, format!(
+            "{original}\n    sshCommand = {}\n[url \"ssh://fixture-upstream/upstream\"]\n    insteadOf = https://example.test/team/upstream\n",
+            ssh.display(),
+        )).unwrap();
+        codex(&root, "https://example.test/team/market");
+        command(&root)
+            .args(["adopt", "-g", "--yes"])
+            .assert()
+            .success();
+        let lock = fs::read_to_string(root.join("config/ks.lock")).unwrap();
+        assert!(lock.contains(&old), "{lock}");
+        assert!(
+            lock.contains("https://example.test/team/upstream?subdir=demo"),
+            "{lock}"
+        );
     }
 
     #[test]
@@ -783,6 +873,13 @@ esac
         let commit = fixture(&root);
         claude_with(&root, &commit, true, "1.4.0", "user", None);
         codex(&root, "https://example.test/team/market");
+        let cache = root.join("home/.codex/plugins/cache/native/demo/1.4.0/.claude-plugin");
+        fs::create_dir_all(&cache).unwrap();
+        fs::copy(
+            root.join("home/market.git/demo/.claude-plugin/plugin.json"),
+            cache.join("plugin.json"),
+        )
+        .unwrap();
         let output = command(&root)
             .args(["adopt", "-g", "--dry-run"])
             .assert()
