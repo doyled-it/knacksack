@@ -25,6 +25,12 @@ A project is a folder whose `ks.toml` has a `[dependencies]` table, or that has 
 
 Data goes to stdout and messages to stderr.
 
+### Progress
+
+While a command resolves dependencies, fetches packages or checks an installation, the terminal shows the current phase, elapsed time and, when available, a count, the current item and the operation in progress. The line refreshes every second, fits the current terminal width, and clears before a prompt or command output. Ctrl-C leaves the last progress line on screen. If the terminal cannot rewrite the line or colour is disabled, the command prints a line at each phase change and every five seconds while work continues.
+
+Progress appears only on terminal stderr. Use `--quiet` or `--json` to turn it off. Redirecting stderr to a file or pipe also turns it off.
+
 ## ks init
 
 Create an empty `ks.toml`.

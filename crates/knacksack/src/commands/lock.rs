@@ -48,6 +48,7 @@ impl From<Diagnostic> for ResolveError {
 }
 
 pub(super) fn run(globals: &Globals, skip_registry_check: bool) -> ExitCode {
+    crate::progress::phase("Locking dependencies", None);
     let start = Instant::now();
     let paths = match scope_paths(globals) {
         Ok(paths) => paths,
@@ -93,6 +94,7 @@ fn finish(
     start: Instant,
     resolved: Result<(LockOutput, Option<Lock>, ScopePaths), ResolveError>,
 ) -> ExitCode {
+    crate::progress::end();
     let (output, existing, paths) = match resolved {
         Ok(resolved) => resolved,
         Err(ResolveError::Input(diagnostic)) => return report(globals, diagnostic),

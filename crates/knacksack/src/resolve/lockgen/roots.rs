@@ -51,6 +51,7 @@ pub(super) fn root_edges(
         .dependencies
         .iter()
         .map(|(name, dependency)| {
+            crate::progress::step(name);
             let (edge, resolution, gone) =
                 root_edge(input, catalog, name, dependency, marketplace_add_help)?;
             short_names.extend(resolution);

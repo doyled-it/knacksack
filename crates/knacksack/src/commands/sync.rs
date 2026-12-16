@@ -49,6 +49,7 @@ pub(super) fn run_operation(
     trust: bool,
     skip_registry_check: bool,
 ) -> ExitCode {
+    crate::progress::phase("Checking scope", None);
     let start = Instant::now();
     let removed_roots = match &operation {
         Operation::Remove(names) => names
@@ -66,6 +67,7 @@ pub(super) fn run_operation(
         trust,
         skip_registry_check,
     );
+    crate::progress::end();
     let mut report = match result {
         Ok(report) => report,
         Err(error) => return output::sync::failure(globals, &error, Map::new()),
@@ -216,11 +218,7 @@ fn execute(
     let session = Session::new(paths, id, &env.state_dir);
     let fetch = FetchOptions::default();
     let cache = cache_dir(&StoreEnv::from_process())?;
-    let show_diff = |lines: &[String]| {
-        if !globals.json {
-            output::sync::diff(globals, lines);
-        }
-    };
+    let show_diff = |lines: &[String]| render_diff(globals, lines);
     let preview = dry_run
         .then(tempfile::tempdir)
         .transpose()
@@ -331,10 +329,29 @@ fn execute(
     Ok(report)
 }
 
+fn render_diff(globals: &Globals, lines: &[String]) {
+    if !globals.json {
+        crate::progress::suspended(|| output::sync::diff(globals, lines));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::{cell::RefCell, fs, sync::Arc};
+
+    #[test]
+    fn diff_rendering_pauses_progress() {
+        let globals = Globals {
+            quiet: false,
+            verbose: 0,
+            json: false,
+            locked: false,
+            global: false,
+            color: crate::output::colour::ColorChoice::Auto,
+        };
+        crate::progress::assert_paused(|| render_diff(&globals, &[]));
+    }
 
     use crate::{
         agents::{ScopeId, env::FakeRunner},

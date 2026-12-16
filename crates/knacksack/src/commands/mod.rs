@@ -165,6 +165,7 @@ fn report_diagnostics(
     status: Option<&Status>,
     fields: Map<String, Value>,
 ) -> ExitCode {
+    crate::progress::end();
     let (theme, colour) = Theme::stderr_with_stream_colour(globals);
     {
         let mut stderr = AutoStream::new(io::stderr().lock(), colour);
@@ -184,6 +185,7 @@ fn report_diagnostics(
 }
 
 fn success(globals: &Globals, status: &Status, fields: Value) -> ExitCode {
+    crate::progress::end();
     if globals.json {
         let document = crate::output::json::success_document(fields.as_object().cloned());
         let _ = writeln!(io::stdout().lock(), "{document}");
