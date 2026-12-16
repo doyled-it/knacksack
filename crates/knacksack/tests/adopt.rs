@@ -50,7 +50,7 @@ fn explicitly_requested_missing_plugin_is_reported() {
 mod unix {
     use super::*;
     use predicates::{prelude::PredicateBooleanExt, str::contains};
-    use std::{os::unix::fs::PermissionsExt, process::Command};
+    use std::process::Command;
 
     fn fixture(root: &Path) -> String {
         fixture_with(root, |_| {}, &[])
@@ -141,7 +141,7 @@ mod unix {
         )
         .unwrap();
         let path = root.join("bin/claude");
-        fs::write(
+        knacksack::exec_support::write_executable(
             &path,
             format!(
                 r#"#!/bin/sh
@@ -161,9 +161,7 @@ esac
 "#,
                 u8::from(!validate)
             ),
-        )
-        .unwrap();
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+        );
     }
 
     #[test]
@@ -319,7 +317,7 @@ esac
                 format!(r#"    if [ -f "$HOME/removed" ]; then printf '%s\n' '{user_only}'; else printf '%s\n' '{both}'; fi ;;"#)
             } else { line.to_owned() }
         }).collect::<Vec<_>>().join("\n");
-        fs::write(&agent, script).unwrap();
+        knacksack::exec_support::write_executable(&agent, script);
         let inventory = || {
             let output = Command::new(&agent)
                 .env_clear()
@@ -384,14 +382,13 @@ esac
         claude(&root, &"a".repeat(40), true, "1.4.0");
         let agent = root.join("bin/claude");
         let script = fs::read_to_string(&agent).unwrap();
-        fs::write(
+        knacksack::exec_support::write_executable(
             &agent,
             script.replace(
                 "https://example.test/",
                 "https://fixture-secret@example.test/",
             ),
-        )
-        .unwrap();
+        );
         let output = command(&root)
             .args(["adopt", "--dry-run", "--json"])
             .assert()
@@ -399,11 +396,10 @@ esac
         let json = String::from_utf8_lossy(&output.get_output().stdout);
         assert!(json.contains("contains credentials"));
         assert!(!json.contains("fixture-secret"));
-        fs::write(
+        knacksack::exec_support::write_executable(
             &agent,
             script.replace("\"name\":\"native\"", "\"name\":\"moved\""),
-        )
-        .unwrap();
+        );
         command(&root)
             .args(["adopt", "--dry-run"])
             .assert()
@@ -452,8 +448,7 @@ case "$*" in
   *) exit 2 ;;
 esac
 "#;
-        fs::write(&path, script.replace("@SOURCE@", source)).unwrap();
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+        knacksack::exec_support::write_executable(&path, script.replace("@SOURCE@", source));
     }
 
     #[test]
@@ -504,13 +499,12 @@ esac
         claude_with(&root, &commit, true, "1.4.0", "user", None);
         codex(&root, "https://example.test/team/market.git");
         let script = root.join("bin/claude");
-        fs::write(
+        knacksack::exec_support::write_executable(
             &script,
             fs::read_to_string(&script)
                 .unwrap()
                 .replace("printf '%s' \"$*\" > \"$HOME/removed\"", "exit 9"),
-        )
-        .unwrap();
+        );
         let result = command(&root)
             .args(["adopt", "-g", "--yes", "--json"])
             .assert()
@@ -548,14 +542,13 @@ esac
         claude_with(&root, &commit, true, "1.4.0", "user", None);
         codex(&root, "https://example.test/team/market");
         let script = root.join("bin/codex");
-        fs::write(
+        knacksack::exec_support::write_executable(
             &script,
             fs::read_to_string(&script).unwrap().replace(
                 r#""marketplaceName":"native","version":"1.4.0""#,
                 r#""marketplaceName":"native","version":"3.0.0""#,
             ),
-        )
-        .unwrap();
+        );
         let result = command(&root)
             .args(["adopt", "-g", "--yes", "--json"])
             .assert()
@@ -588,7 +581,7 @@ esac
                 "if [ -f \"$HOME/removed\" ];",
                 "if [ -f \"$HOME/native-updated\" ]; then printf '%s\\n' '[{\"id\":\"demo@native\",\"scope\":\"local\",\"version\":\"2.0.0\",\"enabled\":true,\"projectPath\":\"@ROOT@\"}]';\n    elif [ -f \"$HOME/removed\" ];",
             ).replace("@ROOT@", &root.to_string_lossy());
-        fs::write(&script, edited).unwrap();
+        knacksack::exec_support::write_executable(&script, edited);
         command(&root)
             .args(["adopt", "--yes"])
             .assert()
@@ -605,7 +598,7 @@ esac
         claude_with(&root, &commit, true, "1.4.0", "user", None);
         codex(&root, "https://example.test/team/market");
         let script = root.join("bin/codex");
-        fs::write(
+        knacksack::exec_support::write_executable(
             &script,
             fs::read_to_string(&script)
                 .unwrap()
@@ -614,8 +607,7 @@ esac
                     r#""name":"demo","marketplaceName":"native""#,
                     r#""name":"alternate","marketplaceName":"native""#,
                 ),
-        )
-        .unwrap();
+        );
         command(&root)
             .args(["adopt", "-g", "--yes"])
             .assert()
@@ -684,14 +676,13 @@ esac
         fixture(&root);
         codex(&root, "https://example.test/team/market");
         let script = root.join("bin/codex");
-        fs::write(
+        knacksack::exec_support::write_executable(
             &script,
             fs::read_to_string(&script).unwrap().replace(
                 r#""marketplaceName":"ks-global","version":"1.4.0""#,
                 r#""marketplaceName":"ks-global","version":"9.0.0""#,
             ),
-        )
-        .unwrap();
+        );
         command(&root)
             .args(["adopt", "-g", "--yes"])
             .assert()
@@ -768,14 +759,13 @@ esac
         let root = dir.path().canonicalize().unwrap();
         claude_with(&root, &"a".repeat(40), true, "1.4.0", "user", None);
         let agent = root.join("bin/claude");
-        fs::write(
+        knacksack::exec_support::write_executable(
             &agent,
             fs::read_to_string(&agent).unwrap().replace(
                 "https://example.test/team/market",
                 "https://secret@example.test/team/market",
             ),
-        )
-        .unwrap();
+        );
         codex(&root, "https://secret@example.test/team/market");
         let result = command(&root)
             .args(["adopt", "-g", "--dry-run"])
@@ -816,7 +806,7 @@ esac
             r#""source":"git","url":"https://example.test/team/market""#,
             r#""source":"directory","path":"/example/local-marketplace""#,
         );
-        fs::write(&agent, script).unwrap();
+        knacksack::exec_support::write_executable(&agent, script);
         command(&root)
             .args(["adopt", "--dry-run"])
             .assert()
@@ -938,7 +928,7 @@ esac
             .unwrap()
             .replace("demo@native", "demo@claude-plugins-official")
             .replace(r#""name":"native""#, r#""name":"claude-plugins-official""#);
-        fs::write(&agent, &original).unwrap();
+        knacksack::exec_support::write_executable(&agent, &original);
         let records = root.join("home/.claude/plugins/installed_plugins.json");
         fs::write(
             &records,
@@ -955,11 +945,10 @@ esac
                 "not adopted: the marketplace alias points to different sources",
             ));
         let builtin = "https://github.com/anthropics/claude-plugins-official";
-        fs::write(
+        knacksack::exec_support::write_executable(
             &agent,
             original.replace("https://example.test/team/market", builtin),
-        )
-        .unwrap();
+        );
         let config = root.join("home/.gitconfig");
         let settings = fs::read_to_string(&config)
             .unwrap()
@@ -1004,7 +993,7 @@ esac
                 format!(r#"    printf '%s\n' '{inventory}' ;;"#)
             } else { line.into() }
         }).collect::<Vec<_>>().join("\n");
-        fs::write(&agent, script).unwrap();
+        knacksack::exec_support::write_executable(&agent, script);
         let result = command(&root)
             .args(["adopt", "--dry-run", "--json"])
             .assert()
