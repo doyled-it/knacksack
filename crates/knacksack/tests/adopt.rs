@@ -56,6 +56,20 @@ mod unix {
         fixture_with(root, |_| {}, &[])
     }
 
+    fn fixture_git(root: &Path, args: &[&str]) -> String {
+        let output = Command::new(root.join("bin/git"))
+            .env_clear()
+            .env("PATH", root.join("bin"))
+            .env("HOME", root.join("home"))
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .current_dir(root.join("home/market.git"))
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{args:?}: {output:?}");
+        String::from_utf8(output.stdout).unwrap().trim().to_owned()
+    }
+
     fn fixture_with(root: &Path, populate: impl FnOnce(&Path), tags: &[&str]) -> String {
         let git = Command::new("which").arg("git").output().unwrap();
         fs::create_dir_all(root.join("bin")).unwrap();
@@ -88,19 +102,7 @@ mod unix {
 "#,
         )
         .unwrap();
-        let git = |args: &[&str]| {
-            let output = Command::new(root.join("bin/git"))
-                .env_clear()
-                .env("PATH", root.join("bin"))
-                .env("HOME", root.join("home"))
-                .env("GIT_CONFIG_NOSYSTEM", "1")
-                .current_dir(&repo)
-                .args(args)
-                .output()
-                .unwrap();
-            assert!(output.status.success(), "{args:?}: {output:?}");
-            String::from_utf8(output.stdout).unwrap().trim().to_owned()
-        };
+        let git = |args: &[&str]| fixture_git(root, args);
         git(&["init", "-b", "main"]);
         populate(&repo);
         git(&["add", "."]);
@@ -182,7 +184,7 @@ esac
                 "    from    https://example.test/team/market (demo)\n",
             ))
             .stdout(contains("demo = {"))
-            .stdout(contains(format!("rev = \"{}\"", &commit[..7])))
+            .stdout(contains("rev =").not())
             .stdout(contains("native = \"https://example.test/team/market\""));
         assert!(!root.join("ks.toml").exists());
         command(&root)
@@ -191,7 +193,11 @@ esac
             .success()
             .stderr(contains("Removed 1 native copy"));
         let manifest = fs::read_to_string(root.join("ks.toml")).unwrap();
-        assert!(manifest.contains(&commit));
+        assert!(!manifest.contains("rev ="));
+        assert!(!manifest.contains("version ="));
+        let locked = fs::read_to_string(root.join("ks.lock")).unwrap();
+        assert!(locked.contains(&commit));
+        command(&root).args(["lock", "--locked"]).assert().success();
         assert!(
             fs::read_to_string(root.join("home/removed"))
                 .unwrap()
@@ -199,6 +205,43 @@ esac
         );
         let journal = fs::read_to_string(root.join("state/adopt-journal.jsonl")).unwrap();
         assert!(journal.contains("claude plugin install demo@native --scope local"));
+    }
+
+    #[test]
+    fn adopted_version_stays_locked_and_can_be_updated() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let old = fixture(&root);
+        fs::write(
+            root.join("home/market.git/demo/.claude-plugin/plugin.json"),
+            r#"{"name":"demo","version":"1.5.0"}"#,
+        )
+        .unwrap();
+        fixture_git(&root, &["commit", "-am", "Update"]);
+        fixture_git(&root, &["tag", "v1.5.0"]);
+        let tip = fixture_git(&root, &["rev-parse", "HEAD"]);
+        claude_with(&root, &old, true, "1.4.0", "user", None);
+        command(&root)
+            .args(["adopt", "-g", "--yes"])
+            .assert()
+            .success();
+        let manifest = fs::read_to_string(root.join("config/ks.toml")).unwrap();
+        assert!(!manifest.contains("rev ="));
+        assert!(!manifest.contains("version ="));
+        let lock = root.join("config/ks.lock");
+        let original = fs::read_to_string(&lock).unwrap();
+        assert!(original.contains(&old));
+        assert!(original.contains("1.4.0"));
+        command(&root)
+            .args(["lock", "-g", "--locked"])
+            .assert()
+            .success();
+        command(&root)
+            .args(["outdated", "-g"])
+            .assert()
+            .stdout(contains("1.5.0"));
+        command(&root).args(["update", "-g"]).assert().success();
+        assert!(fs::read_to_string(&lock).unwrap().contains(&tip));
     }
 
     #[test]

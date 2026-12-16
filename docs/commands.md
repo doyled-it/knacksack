@@ -214,6 +214,7 @@ See [doctor and adopt](doctor-adopt.md) for scope, repair behavior, and JSON out
 ## ks adopt
 
 Bring native agent plugins under knacksack management. Preview the manifest edits and any version changes with `ks adopt --dry-run`. After confirmation, adopt syncs and verifies the managed copy before attempting to remove the native copy.
+New declarations allow updates, and `ks.lock` records the selected revision.
 
 ```sh
 ks adopt [options] [<plugin>...]

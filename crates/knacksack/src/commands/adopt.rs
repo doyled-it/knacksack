@@ -151,6 +151,7 @@ fn execute(
             },
             guard.as_ref().expect("live adoption holds a command lock"),
             &reviewed,
+            plan.lock.as_ref().expect("planned adoption has a lock"),
             || Ok((text, lock_bytes)),
             |manifest, cache, prior| {
                 catalog_for(

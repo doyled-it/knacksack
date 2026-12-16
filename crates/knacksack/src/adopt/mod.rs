@@ -51,6 +51,7 @@ pub(crate) struct Package {
 #[derive(Default)]
 pub(crate) struct Plan {
     pub packages: Vec<Package>,
+    pub lock: Option<Lock>,
     pub skipped: Vec<Skipped>,
     pub warnings: Vec<Diagnostic>,
     pub notes: Vec<String>,

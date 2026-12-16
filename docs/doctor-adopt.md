@@ -93,7 +93,10 @@ excluded from native inventory.
 | `--json` | Emit one JSON object for the outcome or command error. |
 
 Adopt declares the original Git or HTTPS marketplace in `[marketplaces]` and
-adds a dependency with the installed commit or an exact version requirement.
+records the selected commit and any matching version in `ks.lock`. New
+dependencies in `ks.toml` use the marketplace without a version or commit pin,
+so `ks outdated` can find later releases and `ks update` can select them.
+Existing version and commit pins stay in place.
 It restricts a dependency to the agent on which it found the native copy. When
 both agents use the same package source and subdirectory, they share one
 dependency. Local-directory marketplaces, credentialed addresses, and

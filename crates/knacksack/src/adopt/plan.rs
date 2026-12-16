@@ -202,7 +202,14 @@ impl Planner<'_> {
             if let Some(resolved) = locked_package(&joint, &package.locked.name) {
                 package.locked = resolved.clone();
             }
+            if !package.already_declared
+                && let Some(edit) = &mut package.edit
+            {
+                edit.dependency.rev = None;
+                edit.dependency.version = None;
+            }
         }
+        output.lock = Some(joint);
         Ok(())
     }
 
