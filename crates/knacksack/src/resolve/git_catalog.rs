@@ -141,6 +141,7 @@ struct Observations {
 
 pub struct GitCatalog {
     cache_dir: PathBuf,
+    pub(super) global_scope: bool,
     git: Git,
     directory: Box<dyn MarketplaceDirectory>,
     https_reader: Box<dyn HttpsMarketplaceReader>,
@@ -164,6 +165,7 @@ impl GitCatalog {
     ) -> Self {
         Self {
             cache_dir,
+            global_scope: false,
             git,
             directory,
             https_reader,
@@ -302,7 +304,11 @@ impl GitCatalog {
             {
                 CatalogError::Diagnostic(
                     Diagnostic::problem(format!("{marketplace} is not declared")).help(
-                        crate::sync::edit::marketplace_add_help(name, Some(marketplace), false),
+                        crate::sync::edit::marketplace_add_help(
+                            name,
+                            Some(marketplace),
+                            self.global_scope,
+                        ),
                     ),
                 )
             } else {

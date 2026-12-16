@@ -348,7 +348,10 @@ fn validate_marketplaces(
             let local = git
                 .get(..7)
                 .is_some_and(|prefix| prefix.eq_ignore_ascii_case("file://"))
-                || (!git.is_empty() && !git.contains(':'))
+                || ["./", "../", "~/", ".\\", "..\\", "~\\"]
+                    .iter()
+                    .any(|prefix| git.starts_with(prefix))
+                || (!git.is_empty() && !git.contains([':', '/', '\\']))
                 || std::path::Path::new(git).is_absolute();
             let (cause, help) = if local {
                 (

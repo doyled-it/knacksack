@@ -20,6 +20,7 @@ pub(super) const POLL: Duration = Duration::from_millis(10);
 const STDOUT_CAP: usize = 32 * 1024 * 1024;
 const STDERR_CAP: usize = 128 * 1024;
 const TREE_RECORD_LIMIT: &str = "ls-tree record count";
+pub(crate) const CACHE_READ_RETRY: &str = "run `ks lock` again";
 const PIPE_GRACE: Duration = Duration::from_secs(2);
 const PIPE_DRAIN: Duration = Duration::from_millis(100);
 static SCRATCH_SEQUENCE: AtomicU64 = AtomicU64::new(0);
@@ -1073,7 +1074,7 @@ impl From<GitError> for Diagnostic {
             ),
             GitError::CacheChanged { path } => (
                 format!("another ks command (for example ks cache clean) changed {}", path.display()),
-                "run `ks lock` again".into(),
+                CACHE_READ_RETRY.into(),
             ),
             GitError::OutputLimit(stream) => (
                 format!("the {stream} exceeded the maximum size Knacksack accepts"),

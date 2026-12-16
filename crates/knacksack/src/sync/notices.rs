@@ -1,9 +1,12 @@
 //! Warnings a sync prints after it changes an agent, worded for people.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::{
-    agents::{Agent, Desired, DesiredPackage, marker::OwnedPackage},
+    agents::{
+        Agent, Desired, DesiredPackage, build::commands_after_without,
+        codex::supports_hook_command, marker::OwnedPackage,
+    },
     lock::Lock,
     output::diagnostic::Diagnostic,
 };
@@ -47,17 +50,45 @@ pub(super) fn hooks_in_multiple_files(package: &DesiredPackage, verbose: bool) -
     warning
 }
 
+pub(super) fn unavailable_codex_hooks(
+    codex: &[DesiredPackage],
+    claude: &[DesiredPackage],
+) -> Result<BTreeMap<String, BTreeSet<String>>, Diagnostic> {
+    let mut unavailable = BTreeMap::new();
+    for package in codex.iter().filter(|package| {
+        !package.parts.hooks.is_empty() && !claude.iter().any(|other| other.name == package.name)
+    }) {
+        let commands = commands_after_without(&package.tree, &package.without)?;
+        let supported: BTreeSet<_> = commands
+            .into_iter()
+            .filter(supports_hook_command)
+            .map(|command| command.part.id)
+            .collect();
+        let ids: BTreeSet<_> = package
+            .parts
+            .hooks
+            .iter()
+            .filter(|hook| !supported.contains(&hook.id))
+            .map(|hook| hook.id.clone())
+            .collect();
+        if !ids.is_empty() {
+            unavailable.insert(package.name.clone(), ids);
+        }
+    }
+    Ok(unavailable)
+}
+
 /// Whether an installed hook or MCP server of this agent had its definition or code
 /// changed, or was removed. The part digests in the two locks decide, so a skills-only
 /// update leaves the previous hook where it was. A first install has no previous version,
 /// and a changed powers declaration does not replace the program.
-pub(super) fn executable_replaced(
+pub(super) fn executable_replaced<'a>(
     previous: &Lock,
     current: &Lock,
-    before: &[OwnedPackage],
+    before: impl IntoIterator<Item = &'a OwnedPackage>,
 ) -> bool {
     before
-        .iter()
+        .into_iter()
         .filter(|owned| owned.has_executable_parts)
         .any(|owned| {
             let Some(old) = previous

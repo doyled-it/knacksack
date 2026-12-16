@@ -144,14 +144,6 @@ struct SkipScope {
 }
 
 impl Needed {
-    pub(super) fn unavailable_hook(&self, package: &str, id: &str) -> bool {
-        self.part_kind == ApprovalKind::Hook
-            && self.package == package
-            && self.id == id
-            && self.agents == [Agent::Codex.as_str()]
-            && self.grant.is_none()
-    }
-
     pub(super) fn unreviewed_agent(&self, reviewed: &[Self]) -> Option<&'static str> {
         self.agents
             .iter()

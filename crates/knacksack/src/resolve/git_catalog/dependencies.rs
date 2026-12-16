@@ -253,7 +253,11 @@ impl GitCatalog {
                                 ))
                                 .help(format!(
                                     "declare the marketplace that lists {name} with {}",
-                                    crate::sync::edit::marketplace_add_help(name, None, false)
+                                    crate::sync::edit::marketplace_add_help(
+                                        name,
+                                        None,
+                                        self.global_scope
+                                    )
                                 ))
                                 .help(format!(
                                     "set `marketplace = \"<alias>\"` for {name} in the path package"

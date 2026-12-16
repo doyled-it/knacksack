@@ -587,7 +587,10 @@ impl Engine<'_> {
                                     names: package.parts.agents.clone(),
                                 }
                                 .diagnostic_with_details(request.verbose);
-                                report.notes.push(note.headline);
+                                report.notes.push(format!(
+                                    "{}. {name} is not installed for Codex",
+                                    note.headline
+                                ));
                                 report.notes.extend(
                                     note.causes.into_iter().map(|name| format!("  {name}")),
                                 );
@@ -670,6 +673,20 @@ impl Engine<'_> {
             }
 
             let new_approvals = report.needed.iter().any(|part| part.case == Case::New);
+            let unavailable_hooks = if new_approvals {
+                let packages_for = |agent| {
+                    planned
+                        .iter()
+                        .find(|(adapter, _, _, _)| adapter.agent() == agent)
+                        .map_or(&[][..], |(_, desired, _, _)| desired.packages.as_slice())
+                };
+                notices::unavailable_codex_hooks(
+                    packages_for(Agent::Codex),
+                    packages_for(Agent::Claude),
+                )?
+            } else {
+                Default::default()
+            };
             trust::describe_history(&mut report.needed, previous, &report.lock, &mut trees);
             let mut prospective = report.lock.clone();
             trust::add_lock_approvals(&mut prospective, &report.needed);
@@ -682,7 +699,7 @@ impl Engine<'_> {
                     &prospective,
                     request.verbose,
                     Some(&mut trees),
-                    &report.needed,
+                    &unavailable_hooks,
                 ));
                 if report.diff.is_empty() {
                     report.diff.push("No package changes".into());
@@ -813,7 +830,7 @@ impl Engine<'_> {
                     &prospective,
                     request.verbose,
                     Some(&mut trees),
-                    &report.needed,
+                    &unavailable_hooks,
                 ));
             }
             report.lock = prospective;
@@ -1184,16 +1201,20 @@ impl Engine<'_> {
                 add_warning(report, warning.diagnostic_with_details(verbose));
             }
         }
-        if restart {
-            let warning = if removed > 0 && changed_here.is_empty() {
-                notices::restart_after_removal(adapter.agent())
-            } else {
+        if restart && removed > 0 {
+            add_warning(report, notices::restart_after_removal(adapter.agent()));
+        }
+        if restart && (removed == 0 || !changed_here.is_empty()) {
+            let retained = before
+                .iter()
+                .filter(|old| packages.iter().any(|next| next.name == old.name));
+            add_warning(
+                report,
                 notices::restart(
                     adapter.agent(),
-                    notices::executable_replaced(previous, &report.lock, before),
-                )
-            };
-            add_warning(report, warning);
+                    notices::executable_replaced(previous, &report.lock, retained),
+                ),
+            );
         }
         for warning in notices::codex_project_mcp(
             adapter.agent(),

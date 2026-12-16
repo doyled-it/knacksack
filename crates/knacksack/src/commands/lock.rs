@@ -192,7 +192,8 @@ fn resolve_in_scope(
         manifest_dir,
         registry,
         existing.as_ref(),
-    );
+    )
+    .with_global_scope(globals.global);
     let mut output = resolve_and_lock_with(
         &LockInput {
             manifest: &manifest,

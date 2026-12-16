@@ -1,10 +1,10 @@
 //! Change descriptions for the prospective lock.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use knacksack_index::powers::PowerTable;
 
-use super::trust::{ChangeReason, History, Needed};
+use super::trust::{ChangeReason, History};
 use crate::{
     checksum::Checksum,
     executable::{EntryFiles, ExecPart, executable_parts},
@@ -51,7 +51,7 @@ pub(crate) fn approvals(
     verbose: bool,
     trees: Option<&mut Trees<'_>>,
 ) -> Vec<String> {
-    approvals_for_agents(old, new, verbose, trees, &[])
+    approvals_for_agents(old, new, verbose, trees, &BTreeMap::new())
 }
 
 pub(super) fn approvals_for_agents(
@@ -59,7 +59,7 @@ pub(super) fn approvals_for_agents(
     new: &Lock,
     verbose: bool,
     mut trees: Option<&mut Trees<'_>>,
-    needed: &[Needed],
+    unavailable_hooks: &BTreeMap<String, BTreeSet<String>>,
 ) -> Vec<String> {
     let label = |approval: &Approval| {
         if verbose {
@@ -127,9 +127,9 @@ pub(super) fn approvals_for_agents(
             };
             let review = history(previous, package, approval, trees);
             if matches!(review, History::New) && approval.kind == ApprovalKind::Hook {
-                if !needed
-                    .iter()
-                    .any(|part| part.unavailable_hook(&package.name, &approval.id))
+                if !unavailable_hooks
+                    .get(&package.name)
+                    .is_some_and(|ids| ids.contains(&approval.id))
                 {
                     new_hooks.push(&approval.id);
                 }

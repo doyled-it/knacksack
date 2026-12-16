@@ -297,9 +297,9 @@ Use these entries in a dependency's `without` list or with `ks add --without`.
 
 ## Warnings after a change
 
-Sync prints one `restart <agent> to load the changes` warning for each agent
-it changed, naming Claude Code or Codex. After an uninstall, it asks you to
-restart the agent to stop the removed plugins. The `previous version of a hook or
+Sync asks you to restart each agent that needs to load package changes.
+If it removed plugins, it also asks you to restart the agent to stop them.
+The `previous version of a hook or
 MCP server may run once more` cause appears only when the definition or code
 of an installed hook or MCP server changed, or the part was removed, for that
 agent. The part digests in the two locks decide, so an update that changes only
