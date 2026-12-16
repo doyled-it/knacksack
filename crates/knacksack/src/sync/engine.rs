@@ -154,7 +154,7 @@ impl Engine<'_> {
         self.sync_inner(request, guard, &[], None, load, make_catalog)
     }
 
-    /// Reconcile while the caller holds the command lock through post-apply work.
+    /// Reconcile an adoption using its reviewed lock while the caller holds the command lock.
     pub(crate) fn sync_guarded(
         &self,
         request: &Request<'_>,
@@ -226,6 +226,7 @@ impl Engine<'_> {
             });
         if !request.dry_run
             && !request.repair
+            && preview.is_none()
             && !edited
             && matches!(request.operation, Operation::Sync)
             && let (Some(lock), Some(stamp)) = (&existing, &stamped)

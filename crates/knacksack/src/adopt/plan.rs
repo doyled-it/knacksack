@@ -64,6 +64,8 @@ impl Planner<'_> {
                 Some("the native plugin key is invalid")
             } else if conflicts.contains(alias) {
                 Some("the marketplace alias points to different sources")
+            } else if pinned_target_excludes(&manifest, name, row.agent) {
+                Some("the existing pinned dependency does not target this agent")
             } else {
                 match &row.source {
                     NativeSource::Local { .. } => {
@@ -166,7 +168,7 @@ impl Planner<'_> {
         let batch: Vec<_> = output
             .packages
             .iter()
-            .filter_map(|p| p.edit.clone())
+            .filter_map(|package| resolution_edit(&manifest, package))
             .collect();
         let joint = self.resolve(self.text, &batch, self.prior);
         let joint = match joint {
@@ -177,13 +179,15 @@ impl Planner<'_> {
                 let mut edits = Vec::new();
                 let mut lock = baseline;
                 for package in std::mem::take(&mut output.packages) {
-                    edits.extend(package.edit.clone());
+                    let edit = resolution_edit(&manifest, &package);
+                    let had_edit = edit.is_some();
+                    edits.extend(edit);
                     accepted.push(package);
                     match self.resolve(self.text, &edits, self.prior) {
                         Ok(resolved) if identities_match(&resolved, &accepted) => lock = resolved,
                         result => {
                             let rejected = accepted.pop().expect("just added");
-                            if rejected.edit.is_some() {
+                            if had_edit {
                                 edits.pop();
                             }
                             let reason = match result {
@@ -429,7 +433,7 @@ impl Planner<'_> {
             Some(Dependency::Table(spec)) => Some(spec.as_ref()),
             _ => None,
         };
-        let selected = if existing.is_none() {
+        let selected = if existing.is_none() || prior_spec.is_some_and(can_retain_revision) {
             self.newest_draft(drafts, draft)?
         } else {
             draft
@@ -459,7 +463,8 @@ impl Planner<'_> {
             .or(manifest.agents.as_deref())
             .unwrap_or_default();
         if existing.is_none()
-            || !declared_targets.is_empty()
+            || prior_spec.is_some_and(|spec| !has_explicit_pin(spec))
+                && !declared_targets.is_empty()
                 && !native_targets
                     .iter()
                     .all(|agent| declared_targets.contains(agent))
@@ -596,6 +601,46 @@ impl Planner<'_> {
             .map(|output| output.lock)
             .map_err(|error| error.diagnostic(false))
     }
+}
+
+fn can_retain_revision(spec: &DependencySpec) -> bool {
+    (spec.marketplace.is_some() || spec.git.is_some()) && !has_explicit_pin(spec)
+}
+
+fn has_explicit_pin(spec: &DependencySpec) -> bool {
+    spec.version.is_some() || spec.rev.is_some() || spec.branch.is_some() || spec.tag.is_some()
+}
+
+fn pinned_target_excludes(manifest: &Manifest, name: &str, agent: Agent) -> bool {
+    match manifest.dependencies.get(name) {
+        Some(Dependency::Table(spec)) if has_explicit_pin(spec) => {
+            let targets = if spec.agents.is_empty() {
+                manifest.agents.as_deref().unwrap_or_default()
+            } else {
+                &spec.agents
+            };
+            !targets.is_empty() && !targets.contains(&agent)
+        }
+        _ => false,
+    }
+}
+
+fn resolution_edit(manifest: &Manifest, package: &Package) -> Option<AddSpec> {
+    let mut edit = package.edit.clone();
+    if !package.ready
+        && let Some(commit) = &package.locked.commit
+        && let Some(Dependency::Table(spec)) = manifest.dependencies.get(&package.locked.name)
+        && can_retain_revision(spec)
+    {
+        edit.get_or_insert_with(|| AddSpec {
+            name: package.locked.name.clone(),
+            marketplace: None,
+            dependency: (**spec).clone(),
+        })
+        .dependency
+        .rev = Some(commit.clone());
+    }
+    edit
 }
 
 fn proposal(row: &Candidate) -> Result<AddSpec, String> {

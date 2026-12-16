@@ -278,6 +278,47 @@ esac
         assert_eq!(fs::read_to_string(root.join("ks.toml")).unwrap(), manifest);
         assert!(root.join("ks.lock").exists());
         assert!(root.join("home/removed").exists());
+
+        fs::create_dir_all(root.join("config")).unwrap();
+        fs::write(root.join("config/ks.toml"), &manifest).unwrap();
+        codex(&root, "https://example.test/team/market");
+        command(&root)
+            .args(["adopt", "-g", "--yes", "demo"])
+            .assert()
+            .code(1)
+            .stdout(contains(
+                "the existing pinned dependency does not target this agent",
+            ));
+        assert_eq!(
+            fs::read_to_string(root.join("config/ks.toml")).unwrap(),
+            manifest
+        );
+        assert!(!root.join("home/codex-removed").exists());
+    }
+
+    #[test]
+    fn resuming_after_publishing_an_unpinned_manifest_keeps_the_native_revision() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let old = fixture(&root);
+        fs::write(
+            root.join("home/market.git/demo/.claude-plugin/plugin.json"),
+            r#"{"name":"demo","version":"1.5.0"}"#,
+        )
+        .unwrap();
+        fixture_git(&root, &["commit", "-am", "Update"]);
+        fixture_git(&root, &["tag", "v1.5.0"]);
+        claude(&root, &old, true, "1.4.0");
+        let manifest = "[dependencies]\ndemo = { marketplace = 'native', agents = ['claude'] }\n[marketplaces]\nnative = 'https://example.test/team/market'\n";
+        fs::write(root.join("ks.toml"), manifest).unwrap();
+        command(&root).args(["adopt", "--yes"]).assert().success();
+        assert_eq!(fs::read_to_string(root.join("ks.toml")).unwrap(), manifest);
+        assert!(
+            fs::read_to_string(root.join("ks.lock"))
+                .unwrap()
+                .contains(&old)
+        );
+        assert!(root.join("home/removed").exists());
     }
 
     #[test]
