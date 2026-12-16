@@ -56,7 +56,14 @@ fn all_files(root: &Path) -> Vec<String> {
             if meta.is_dir() {
                 walk(&path, root, found);
             } else {
-                found.push(path.strip_prefix(root).unwrap().display().to_string());
+                found.push(
+                    path.strip_prefix(root)
+                        .unwrap()
+                        .components()
+                        .map(|part| part.as_os_str().to_string_lossy().into_owned())
+                        .collect::<Vec<_>>()
+                        .join("/"),
+                );
             }
         }
     }
@@ -322,7 +329,8 @@ fn accepts_an_ordinary_cache_folder() {
     let (_temp, home, state, config) = layout();
     let cache = home.join(".cache/knacksack");
     let resolved = check_cache_folder(&cache, &protected(&home, &state, &config)).unwrap();
-    assert_eq!(resolved, cache);
+    let expected = home.canonicalize().unwrap().join(".cache/knacksack");
+    assert_eq!(resolved, expected);
 }
 
 #[test]

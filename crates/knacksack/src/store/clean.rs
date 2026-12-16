@@ -95,10 +95,13 @@ struct Run<'a> {
 
 impl Run<'_> {
     fn relative(&self, path: &Path) -> String {
+        // Names read the same on every system, so output and tests do not depend on `\\`.
         path.strip_prefix(self.cache)
             .unwrap_or(path)
-            .to_string_lossy()
-            .into_owned()
+            .components()
+            .map(|part| part.as_os_str().to_string_lossy().into_owned())
+            .collect::<Vec<_>>()
+            .join("/")
     }
 
     fn unrecognised(&mut self, path: &Path) {
