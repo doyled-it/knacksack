@@ -34,6 +34,13 @@ work = { path = "../skills" }
 [dependencies]
 $ ks add roadmap --marketplace work (terminal, answer: yes)
 HOME=<scratch>
+  Checking scope  0s
+  Waiting for scope  0s
+  Checking agents  0s
+  Checking the lock  0s
+  Resolving dependencies  0 of 1  0s
+  Solving dependency constraints  0s
+  Preparing packages  0 of 2  0s
 roadmap (untagged), for Claude Code and Codex:
   1. hook: session_start (hooks/hooks.json) runs `sh "${PLUGIN_ROOT}/demo.sh"`
     new
@@ -43,7 +50,9 @@ roadmap (untagged), for Claude Code and Codex:
     does not say what it may do: assume it can read and write anything and reach any server
 Enter s to skip selected hooks or MCP servers.
 Install these? [y/N/s] y
-Installed 2 packages in 12.93s
+  Applying agent changes  0 of 2  0s
+  Applying agent changes  2 of 2  codex  codex app-server  5s
+Installed 2 packages in 6.08s
 warning: 1 Git-ignored file will be installed from marketplace `../skills`
 warning: restart Claude Code to load the changes
 warning: restart Codex to load the changes
@@ -80,6 +89,13 @@ error: ks.lock is out of date
 [exit 4]
 $ ks sync (terminal, answer: yes)
 HOME=<scratch>
+  Checking scope  0s
+  Waiting for scope  0s
+  Checking agents  0s
+  Checking the lock  0s
+  Resolving dependencies  0 of 1  0s
+  Solving dependency constraints  0s
+  Preparing packages  0 of 2  0s
 roadmap (untagged), for Claude Code and Codex:
   1. hook: session_start (hooks/hooks.json) runs `sh "${PLUGIN_ROOT}/demo.sh"`
     code shipped with this package changed since you approved path+../skills/plugins/roadmap
@@ -89,7 +105,8 @@ roadmap (untagged), for Claude Code and Codex:
     does not say what it may do: assume it can read and write anything and reach any server
 Enter s to skip selected hooks or MCP servers.
 Install these? [y/N/s] y
-Installed 1 package in 7.14s
+  Applying agent changes  0 of 2  0s
+Installed 1 package in 4.63s
 warning: 1 Git-ignored file will be installed from marketplace `../skills`
 warning: restart Claude Code to load the changes
   cause: the previous version of a hook or MCP server may run once more
@@ -110,7 +127,7 @@ warning: Powers for hook `hooks/hooks.json:session_start:0:0` are undeclared. It
         net, env, and exec permissions
 warning: Powers for MCP server `demo-mcp` are undeclared. It is treated as able to read and write anything. in `plugins/roadmap`
   help: add `[mcp.demo-mcp]` in `plugins/roadmap/ks.toml` with fs, net, env, and exec permissions
-Checked 1 marketplace and 11 plugins in 489ms
+Checked 1 marketplace and 11 plugins in 47ms
   2 warnings
 [exit 0]
 ```
@@ -120,17 +137,14 @@ Checked 1 marketplace and 11 plugins in 489ms
 ```text
 $ ks sync
 HOME=<scratch>
-Installed 9 packages in 15.84s
+Installed 9 packages in 7.28s
 warning: restart Claude Code to load the changes
 warning: restart Codex to load the changes
 [exit 0]
 $ ks sync
 HOME=<scratch>
-Audited 11 packages in 256ms
+Audited 11 packages in 62ms
 [exit 0]
-HOME=<scratch>
-Median of 20 no-op runs: 173.6 ms (over 100 ms)
-Load averages: 62.87 68.87 64.09
 ```
 
 ## Missing folder
@@ -150,7 +164,7 @@ error: cannot read the marketplace folder
 ```text
 $ ks sync --trust
 HOME=<scratch>
-Installed 1 package in 13.28s
+Installed 1 package in 10.33s
 warning: restart Claude Code to load the changes
   cause: the previous version of a hook or MCP server may run once more
   help: two restarts may be needed to load the new version
@@ -163,6 +177,17 @@ warning: Codex does not start MCP servers from project plugins
 note: roadmap's hook: session_start (hooks/hooks.json) (code shipped with this package changed since you approved path+../skills/plugins/roadmap)
 note: roadmap's MCP server: demo-mcp (code shipped with this package changed since you approved path+../skills/plugins/roadmap)
 [exit 0]
+$ ks sync --trust
+HOME=<scratch>
+Installed 11 packages in 6.80s
+warning: restart Claude Code to load the changes
+warning: restart Codex to load the changes
+warning: Codex does not start MCP servers from project plugins
+  cause: demo-mcp from roadmap will not run in Codex
+  help: run `ks add -g roadmap --agent codex` with the same source to use it in Codex
+note: roadmap's hook: session_start (hooks/hooks.json) is new
+note: roadmap's MCP server: demo-mcp is new
+[exit 0]
 HOME=<scratch>
 HOME=<scratch>
 HOME=<scratch>
@@ -170,13 +195,25 @@ HOME=<scratch>
 work = "https://example.org/skills.git"
 $ ks lock
 HOME=<scratch>
-Locked 11 packages in 52.08s
+Locked 11 packages in 26.60s
 [exit 0]
 HOME=<scratch>
 roadmap changed from path+../skills/plugins/roadmap to git+https://example.org/skills?subdir=plugins/roadmap
 Same tree checksum, Git commit recorded, folder record removed, approvals cleared.
 $ ks sync (terminal, answer: yes)
 HOME=<scratch>
+  Checking scope  0s
+  Waiting for scope  0s
+  Checking agents  0s
+  Checking the lock  0s
+  Resolving dependencies  0 of 10  0s
+  Solving dependency constraints  2s
+  Solving dependency constraints  git cat-file  7s
+  Solving dependency constraints  git cat-file  12s
+  Solving dependency constraints  git ls-tree  17s
+  Solving dependency constraints  git cat-file  22s
+  Fetching packages  0 of 11  25s
+  Preparing packages  0 of 11  25s
 roadmap (untagged), for Claude Code and Codex:
   1. hook: session_start (hooks/hooks.json) runs `sh "${PLUGIN_ROOT}/demo.sh"`
     new
@@ -186,7 +223,8 @@ roadmap (untagged), for Claude Code and Codex:
     does not say what it may do: assume it can read and write anything and reach any server
 Enter s to skip selected hooks or MCP servers.
 Install these? [y/N/s] y
-Installed 11 packages in 48.45s
+  Applying agent changes  0 of 2  25s
+Installed 11 packages in 30.31s
 warning: restart Claude Code to load the changes
 warning: restart Codex to load the changes
 warning: Codex does not start MCP servers from project plugins
@@ -213,6 +251,18 @@ roadmap  untagged  git+https://example.org/skills?subdir=plugins/roadmap  claude
 [exit 0]
 ```
 
+## Compare no-op sync on the same eleven plugins
+
+Folder sync rereads and hashes every file in the selected plugin trees on each no-op sync. The cost grows with the number of files and the total bytes read. Git sync can reuse the locked commit and checksums.
+
+```text
+HOME=<scratch>
+Folder median of 20 no-op runs: 26.5 ms wall, 14.9 ms CPU (user + sys)
+Folder wall median is under 100 ms
+Git median of 20 no-op runs: 15.5 ms wall, 6.8 ms CPU (user + sys)
+Load averages: 50.27 58.09 53.19
+```
+
 ## Release refuses a local dependency
 
 ```text
@@ -222,14 +272,14 @@ Wrote 0 files, 25 unchanged
 [exit 0]
 $ ks check
 HOME=<scratch>
-warning: dependency `external` uses the local marketplace `work` (`../other`)
+warning: dependency `external` uses the local marketplace `work` (`../other`) in `plugins/roadmap`
   help: use a Git source or remove the local dependency before release
 warning: Powers for hook `hooks/hooks.json:session_start:0:0` are undeclared. It is treated as able to read and write anything. in `plugins/roadmap`
   help: add `[hooks."hooks/hooks.json:session_start:0:0"]` in `plugins/roadmap/ks.toml` with fs,
         net, env, and exec permissions
 warning: Powers for MCP server `demo-mcp` are undeclared. It is treated as able to read and write anything. in `plugins/roadmap`
   help: add `[mcp.demo-mcp]` in `plugins/roadmap/ks.toml` with fs, net, env, and exec permissions
-Checked 1 marketplace and 11 plugins in 294ms
+Checked 1 marketplace and 11 plugins in 21ms
   3 warnings
 [exit 0]
 HOME=<scratch>
@@ -244,18 +294,17 @@ error: release refused because it uses local dependencies
 
 ## Real-home audit
 
+The before and after SHA-256 hashes cover Claude Code settings.json, settings.local.json, installed_plugins.json and known_marketplaces.json, Codex config.toml (excluding [projects.*] tables) and hooks.json, and .agents/plugins/marketplace.json. The guard also compares entry counts under .claude/plugins, .codex/plugins and .agents, pruning .in_use, synced and store. The file modification times below are informational.
+
 ```text
 --- agent config in the real home, before and after (expect identical) ---
 identical
---- files under <home> newer than the stamp, minus other applications (expect none) ---
+--- files under <home> newer than the stamp, after pruning common shared application paths (informational) ---
 pruned roots (relative to the home): Library,Documents,Downloads,Desktop,Movies,Music,Public,Applications,.docker,.cargo,.rustup,.npm,.gradle,.m2,.local/share/uv,.config/gitlab-watch,.config/claude-handoff,.codex/sessions,.codex/.tmp,.codex/logs_*,.codex/state_*,.codex/thread_history_*,.codex/models_cache.json,.codex/tmp,.claude.json,.claude.json.lock,.codex/cloud-config-bundle-cache.json,.cache,.Trash,projects,Pictures,orca,.claude/projects,.claude/sessions,.claude/history.jsonl,.claude/file-history,.claude/backups,.claude/remote-settings.json,.claude/remote-settings.json.synced-at,.claude/remote-settings.json.signature.json,.claude/shell-snapshots,.claude/todos,.claude/session-env,.claude/paste-cache,.claude/plans,.claude/tasks,.claude/downloads,.claude/cache,.claude/debug,.claude/logs,
 <home>/.claude/policy-limits.json.signature.json
+<home>/.claude/skills/synced/<id>_<id>/manifest.json
+<home>/.claude/skills/synced/<id>_<id>/.last-complete-round
 <home>/.claude/policy-limits.json.stamp.json
-<home>/.codex/history.jsonl
 (~/Library is pruned above except its Keychains folder, where an agent sign-in would write. The OS touches login.keychain-db all day, so a bare mtime there proves nothing; no sign-in command is ever run:)
-<home>/Library/Keychains
-<home>/Library/Keychains/login.keychain-db
-<home>/Library/Keychains/<id>/keychain-2.db-wal
-<home>/Library/Keychains/<id>/keychain-2.db
 --- end of list ---
 ```

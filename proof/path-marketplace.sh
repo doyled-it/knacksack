@@ -13,16 +13,19 @@ SCRATCH=$(cd "$(mktemp -d)" && pwd -P)
 scratch_init
 AGENT_ENV="NO_COLOR=1 COLUMNS=100 KNACKSACK_CONFIG_DIR=$SCRATCH/config KNACKSACK_STATE_DIR=$SCRATCH/state KNACKSACK_CACHE_DIR=$SCRATCH/cache GIT_CONFIG_NOSYSTEM=1"
 export AGENT_ENV
-mkdir -p "$SCRATCH/project"
+mkdir -p "$SCRATCH/project" "$SCRATCH/folder-project"
 mkdir -p "$SCRATCH/.codex"
 printf '[projects."%s/project"]\ntrust_level = "trusted"\n' "$SCRATCH" > "$SCRATCH/.codex/config.toml"
+printf '[projects."%s/folder-project"]\ntrust_level = "trusted"\n' "$SCRATCH" >> "$SCRATCH/.codex/config.toml"
 
 endblock() { printf '```\n'; }
 finish() {
   status=$?
   trap - 0
-  printf '\n## Real-home audit\n\n```text\n'
-  home_check
+  printf '\n## Real-home audit\n\n'
+  printf '%s\n\n' 'The before and after SHA-256 hashes cover Claude Code settings.json, settings.local.json, installed_plugins.json and known_marketplaces.json, Codex config.toml (excluding [projects.*] tables) and hooks.json, and .agents/plugins/marketplace.json. The guard also compares entry counts under .claude/plugins, .codex/plugins and .agents, pruning .in_use, synced and store. The file modification times below are informational.'
+  printf '```text\n'
+  home_check | sed 's/minus other applications (expect none)/after pruning common shared application paths (informational)/'
   cmp -s "$SCRATCH/guard.before" "$SCRATCH/guard.after" || status=1
   endblock
   exit "$status"
@@ -105,19 +108,6 @@ for index in 1 2 3 4 5 6 7 8 9; do
 done
 run 0 sync
 run 0 sync
-agent python3 -I -c '
-import os, statistics, subprocess, sys, time
-values = []
-for _ in range(20):
-    start = time.monotonic()
-    result = subprocess.run([sys.argv[1], "sync"], capture_output=True, check=True)
-    values.append((time.monotonic() - start) * 1000)
-    assert b"Audited 11 packages" in result.stderr, result.stderr
-median = statistics.median(values)
-comparison = "under" if median < 100 else "over"
-print(f"Median of 20 no-op runs: {median:.1f} ms ({comparison} 100 ms)")
-print("Load averages:", *(f"{load:.2f}" for load in os.getloadavg()))
-' "$KS"
 endblock
 
 printf '\n## Missing folder\n\n```text\n'
@@ -129,6 +119,11 @@ endblock
 printf '\n## Switch to Git\n\n```text\n'
 mv ../skills/plugins/roadmap/demo.local ../demo.local
 run 0 sync --trust
+cp ks.toml ../folder-project/ks.toml
+(
+  cd ../folder-project
+  run 0 sync --trust
+)
 agent git -C ../skills add -A
 agent git -C ../skills -c user.name=Fixture -c user.email=fixture@example.org -c commit.gpgsign=false commit -qm updated
 agent git clone -q --bare ../skills ../skills.git
@@ -149,7 +144,7 @@ assert all(p["source"].startswith("path+") and "commit" not in p for p in before
 assert all(p["source"].startswith("git+") and p["commit"] for p in after["package"])
 a = next(p for p in before["package"] if p["name"] == "roadmap")
 b = next(p for p in after["package"] if p["name"] == "roadmap")
-assert a["checksum"] == b["checksum"]
+assert {p["name"]: p["checksum"] for p in before["package"]} == {p["name"]: p["checksum"] for p in after["package"]}
 assert len(a["approval"]) == 2 and "approval" not in b
 print("roadmap changed from {} to {}".format(a["source"], b["source"]))
 print("Same tree checksum, Git commit recorded, folder record removed, approvals cleared.")
@@ -159,9 +154,47 @@ run 0 list
 test "$(grep -c 'claude: installed  codex: installed' "$SCRATCH/command.out")" -eq 11
 endblock
 
+printf '\n## Compare no-op sync on the same eleven plugins\n\n'
+printf '%s\n\n' 'Folder sync rereads and hashes every file in the selected plugin trees on each no-op sync. The cost grows with the number of files and the total bytes read. Git sync can reuse the locked commit and checksums.'
+printf '```text\n'
+agent python3 -I -c '
+import os, resource, statistics, subprocess, sys, time
+
+binary, folder, git = sys.argv[1:]
+sources = {"Folder": folder, "Git": git}
+values = {name: [] for name in sources}
+
+def cpu():
+    children = resource.getrusage(resource.RUSAGE_CHILDREN)
+    return children.ru_utime + children.ru_stime
+
+def audit(directory):
+    start_cpu = cpu()
+    start_wall = time.monotonic()
+    result = subprocess.run([binary, "sync"], cwd=directory, capture_output=True, check=True)
+    wall_ms = (time.monotonic() - start_wall) * 1000
+    cpu_ms = (cpu() - start_cpu) * 1000
+    assert b"Audited 11 packages" in result.stderr, result.stderr
+    return wall_ms, cpu_ms
+
+for directory in sources.values():
+    audit(directory)
+for i in range(20):
+    for name in (("Folder", "Git") if i % 2 == 0 else ("Git", "Folder")):
+        values[name].append(audit(sources[name]))
+for name, runs in values.items():
+    wall, child_cpu = map(statistics.median, zip(*runs))
+    print(f"{name} median of 20 no-op runs: {wall:.1f} ms wall, {child_cpu:.1f} ms CPU (user + sys)")
+    if name == "Folder":
+        print("Folder wall median is", "under" if wall < 100 else "at or over", "100 ms")
+print("Load averages:", *(f"{load:.2f}" for load in os.getloadavg()))
+' "$KS" "$SCRATCH/folder-project" "$SCRATCH/project"
+endblock
+
 printf '\n## Release refuses a local dependency\n\n```text\n'
 cd "$SCRATCH/skills"
-printf '\n[marketplaces]\nwork = { path = "../other" }\n[dependencies]\nexternal = { marketplace = "work" }\n' >> ks.toml
+printf '\n[marketplaces]\nwork = { path = "../other" }\n' >> ks.toml
+printf 'external = { marketplace = "work" }\n' >> plugins/roadmap/ks.toml
 run 0 marketplace build
 run 0 check
 agent git add -A

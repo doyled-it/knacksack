@@ -39,9 +39,12 @@ example = { marketplace = "tools" }
 ```
 
 A `path` table selects a [folder marketplace](manifest.md#marketplaces). The
-catalog and local plugins come from the working tree. Bare dependencies of a
-local plugin use that same catalog. Remote entries are still Git packages.
-A Git package cannot select a dependency from a folder marketplace.
+catalog and local plugins come from the working tree. An unqualified
+dependency in a folder catalog entry uses that same catalog, even when
+the entry installs a Git package. A local plugin's own manifest can also
+resolve an unqualified dependency in the folder catalog that supplied it.
+Dependencies declared in a fetched Git package cannot use a folder
+marketplace. Only the root manifest can name a folder marketplace alias.
 
 When the catalog or a plugin tree changes, the next lock, sync or update
 resolves it again. With `--locked`, changed content exits 4 and a missing
