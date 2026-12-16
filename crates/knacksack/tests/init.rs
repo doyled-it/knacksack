@@ -19,7 +19,15 @@ struct Sandbox {
 
 fn sandbox() -> Sandbox {
     let root = tempdir().unwrap();
-    let base = root.path().canonicalize().unwrap();
+    // Windows reports a resolved path with a `\\?\` prefix that ks does not print.
+    let base = PathBuf::from(
+        root.path()
+            .canonicalize()
+            .unwrap()
+            .to_string_lossy()
+            .trim_start_matches(r"\\?\")
+            .to_owned(),
+    );
     let home = base.join("home");
     let project = home.join("project");
     fs::create_dir_all(project.join(".git")).unwrap();
