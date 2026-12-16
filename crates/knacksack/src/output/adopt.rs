@@ -23,20 +23,20 @@ pub(crate) fn preview(
     plan: &mut Plan,
     dry_run: bool,
     remove_project_scope: bool,
-) {
-    if (globals.json || globals.quiet) && !dry_run {
-        return;
+    confirming: bool,
+) -> io::Result<()> {
+    if (globals.json || globals.quiet) && !dry_run && !(confirming && has_changes(plan)) {
+        return Ok(());
     }
-    let rendered = if globals.json {
+    let shown = if globals.json || (confirming && (globals.quiet || !io::stdout().is_terminal())) {
         write_preview(&mut io::stderr().lock(), plan, remove_project_scope)
     } else {
         write_preview(&mut io::stdout().lock(), plan, remove_project_scope)
-    };
-    if let Ok(shown) = rendered {
-        for index in shown {
-            plan.skipped[index].previewed = true;
-        }
+    }?;
+    for index in shown {
+        plan.skipped[index].previewed = true;
     }
+    Ok(())
 }
 
 fn write_preview(
@@ -342,6 +342,16 @@ fn version_change(row: &Candidate, package: &Package) -> Option<String> {
         };
     }
     let to_version = package.locked.version.as_ref().map(ToString::to_string);
+    if to_version.is_none()
+        && row
+            .native
+            .commit
+            .as_deref()
+            .zip(package.locked.commit.as_deref())
+            .is_some_and(|(installed, selected)| installed.eq_ignore_ascii_case(selected))
+    {
+        return None;
+    }
     let to = to_version
         .as_deref()
         .or_else(|| package.locked.commit.as_deref().map(short_commit))
@@ -364,12 +374,7 @@ fn version_change(row: &Candidate, package: &Package) -> Option<String> {
 pub(crate) fn adoption_prompt(plan: &Plan) -> String {
     let count = plan.packages.len();
     let noun = if count == 1 { "plugin" } else { "plugins" };
-    let changes = plan.packages.iter().any(|package| {
-        package
-            .rows
-            .iter()
-            .any(|row| version_change(row, package).is_some())
-    });
+    let changes = has_changes(plan);
     let detail = if changes {
         " with the version or revision changes shown above"
     } else {
@@ -377,8 +382,21 @@ pub(crate) fn adoption_prompt(plan: &Plan) -> String {
     };
     format!("Adopt {count} {noun}{detail}?")
 }
+fn has_changes(plan: &Plan) -> bool {
+    plan.packages.iter().any(|package| {
+        package
+            .rows
+            .iter()
+            .any(|row| version_change(row, package).is_some())
+    })
+}
+
+pub(crate) fn can_confirm(globals: &Globals) -> bool {
+    !globals.json && io::stdin().is_terminal() && io::stderr().is_terminal()
+}
+
 pub(crate) fn confirm(globals: &Globals, message: &str) -> Answer {
-    if globals.json || !io::stdin().is_terminal() || !io::stderr().is_terminal() {
+    if !can_confirm(globals) {
         return Answer::Unavailable;
     }
     if confirm_from(&mut io::stdin().lock(), &mut io::stderr().lock(), message) {
