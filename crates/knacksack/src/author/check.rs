@@ -342,19 +342,28 @@ fn check_plugin(
         .into_iter()
         .chain(manifest.agents.as_ref())
         .all(|agents| agents.contains(&Agent::Codex));
-    if codex && root.join("agents").is_dir() {
+    if codex
+        && root.join("agents").is_dir()
+        && let Ok(parts) = crate::agents::parts::parse(root)
+        && !parts.agents.is_empty()
+    {
         let cause = if root == report_root {
             "the plugin contains an agents/ directory".to_owned()
         } else {
             format!("the plugin contains a `{}/` directory", relative("agents"))
         };
-        findings.warning(
+        let loadable = crate::agents::support::loadable(Agent::Codex, root, &parts);
+        let diagnostic = if loadable {
+            Diagnostic::note("agent definitions are used by Claude Code only; the plugin still installs on Codex")
+                .cause(cause)
+        } else {
             Diagnostic::warning("agents are ignored on Codex")
                 .cause(cause)
                 .help(format!(
                     "set agents = [\"claude\"] under [package] in {manifest_path}"
-                )),
-        );
+                ))
+        };
+        findings.warning(diagnostic);
     }
 }
 

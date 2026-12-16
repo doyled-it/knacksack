@@ -48,7 +48,8 @@ Create marketplaces outside existing marketplace directories.
 The marketplace description is optional. Each local plugin path is relative
 to the marketplace folder and stays inside it. The build takes a local
 plugin's name, version, and optional description from its own `[package]`
-table.
+table. Removing a local plugin's description from `[package]` removes it from
+the generated Claude Code catalog entry.
 
 ### List a plugin from another Git repository
 
@@ -184,7 +185,9 @@ common command lines. A string such as `/bin/sh script.sh` still passes.
 
 Both agents are targets by default. Use `agents` at the top level or in
 `[package]` to narrow the targets. Codex ignores a plugin's `agents/`
-directory. For a Claude-only plugin, set `agents = ["claude"]` in `[package]`.
+directory. If the plugin also has other loadable components, `ks check`
+reports this as a note. If only agent definitions and packaging files
+remain, it warns and suggests `agents = ["claude"]` in `[package]`.
 
 From the marketplace root, `ks check` checks each local plugin's components,
 skill frontmatter, and powers. It validates remote entries and warns about

@@ -209,6 +209,42 @@ fn generates_plugin_files_and_translates_mcp_paths_without_changing_input() {
 }
 
 #[test]
+fn omitting_a_local_description_removes_only_its_generated_value() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    let marketplace = parse("[marketplace]\nname = 'tools'\nowner = 'Example'\n")
+        .unwrap()
+        .marketplace
+        .unwrap();
+    let plugin = parse("[package]\nname = 'sample'\nversion = '1.2.3'\n")
+        .unwrap()
+        .package
+        .unwrap();
+    put(
+        root,
+        claude::MARKETPLACE_FILE,
+        r#"{"plugins":[{"name":"sample","description":"stale","source":"./plugins/sample","category":"Tools"}]}"#,
+    );
+    claude::marketplace(
+        root,
+        &marketplace,
+        &[ListedPlugin::Local {
+            package: &plugin,
+            path: "plugins/sample",
+        }],
+    )
+    .unwrap()
+    .write()
+    .unwrap();
+    let catalog: serde_json::Value =
+        serde_json::from_slice(&fs::read(root.join(claude::MARKETPLACE_FILE)).unwrap()).unwrap();
+    assert_eq!(
+        catalog["plugins"][0],
+        json!({"name":"sample","source":"./plugins/sample","category":"Tools"})
+    );
+}
+
+#[test]
 fn a_non_object_manifest_is_not_overwritten() {
     let dir = tempdir().unwrap();
     let root = dir.path();

@@ -418,8 +418,8 @@ fn rejects_invalid_manifest_and_incomplete_skill_frontmatter() {
 #[test]
 fn warns_when_agents_are_ignored_and_honors_narrowed_targets() {
     let (_dir, root) = scaffold("--plugin");
-    fs::create_dir(root.join("agents")).unwrap();
-    fs::remove_dir_all(root.join(".codex-plugin")).unwrap();
+    put(&root, "agents/review.md", "Review changes.");
+    fs::remove_dir_all(root.join("skills")).unwrap();
     let output = ks(&root, &["check", "--json"])
         .assert()
         .success()
@@ -651,7 +651,8 @@ fn malformed_hooks_have_relative_diagnostics_with_help() {
 #[test]
 fn check_honors_no_color_and_wraps_help_for_narrow_terminals() {
     let (_dir, root) = scaffold("--plugin");
-    fs::create_dir(root.join("agents")).unwrap();
+    put(&root, "agents/review.md", "Review changes.");
+    fs::remove_dir_all(root.join("skills")).unwrap();
     let output = ks(&root, &["check", "--quiet"])
         .env("FORCE_COLOR", "1")
         .env("NO_COLOR", "1")
@@ -683,7 +684,7 @@ fn marketplace_check_reports_findings_for_each_listed_plugin() {
         .assert()
         .success()
         .stderr(contains("Checked 1 marketplace and 2 plugins in "))
-        .stderr(contains("agents are ignored"))
+        .stderr(contains("note: agent definitions are used by Claude Code only; the plugin still installs on Codex"))
         .stderr(contains("plugins/tools"));
 
     put(&root, "plugins/other/skills/other/SKILL.md", "");
@@ -746,12 +747,7 @@ fn marketplace_check_reports_findings_for_each_listed_plugin() {
             .unwrap()
             .contains("plugins/tools/agents/")
     );
-    assert!(
-        warning["help"][0]
-            .as_str()
-            .unwrap()
-            .contains("plugins/tools/ks.toml")
-    );
+    assert!(warning["help"].is_null() || warning["help"] == json!([]));
 }
 
 #[test]
