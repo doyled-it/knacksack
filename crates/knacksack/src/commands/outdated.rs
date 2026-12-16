@@ -107,6 +107,7 @@ pub(super) fn run(globals: &Globals) -> ExitCode {
         let paths = scope::require_paths(globals, "outdated")?;
         let (manifest, lock) = scope::read_graph_at(globals, &paths, "outdated")?;
         let dir = paths.manifest.parent().expect("scope files have a parent");
+        crate::marketplace::folder::check_locked_directories(dir, &lock)?;
         let cache = cache_dir(&StoreEnv::from_process())?;
         let catalog = catalog_for(
             &manifest,

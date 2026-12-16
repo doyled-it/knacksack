@@ -3,7 +3,7 @@
 use semver::VersionReq;
 use serde_json::Value;
 
-use super::{Discovered, GitCatalog, candidate_error, check_edge_count, diagnostic_text};
+use super::{Discovered, GitCatalog, Listing, candidate_error, check_edge_count, diagnostic_text};
 use crate::{
     git::{CacheRepo, Commit, FetchUrl, GitError},
     manifest::{self, Dependency, DependencySpec},
@@ -122,7 +122,7 @@ impl GitCatalog {
                 }).collect::<Discovered<Vec<_>>>()?;
                 for dependency in &declarations {
                     edges.push(
-                        self.declared_edge(src, dependency)
+                        self.declared_edge(src, dependency, None)
                             .map_err(|err| in_manifest(path, err))?,
                     );
                 }
@@ -136,6 +136,7 @@ impl GitCatalog {
         &self,
         src: &SourceRef,
         dependency: &DeclaredDep,
+        folder_catalog: Option<&Listing>,
     ) -> Discovered<Edge> {
         let name = match dependency {
             DeclaredDep::Bare(name) | DeclaredDep::Qualified { name, .. } => name,
@@ -159,6 +160,11 @@ impl GitCatalog {
                     )
                 })?);
             }
+        }
+        if spec.marketplace.is_none()
+            && let Some(listing) = folder_catalog
+        {
+            return self.edge_from_listing(listing, name, spec.version.unwrap_or(VersionReq::STAR));
         }
         self.dependency_edge(src, name, spec, None)
     }

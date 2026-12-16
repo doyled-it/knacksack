@@ -292,7 +292,7 @@ pub(crate) fn absolute_marketplace_path(path: &str) -> bool {
 pub(crate) fn valid_marketplace_path(path: &str) -> bool {
     if path.starts_with("//")
         || path.contains(['\\', '~', '$', '%'])
-        || path.chars().any(char::is_control)
+        || path.chars().any(crate::marketplace::invalid_path_character)
     {
         return false;
     }
@@ -334,6 +334,7 @@ fn validate_marketplaces(
         );
         return;
     }
+    let mut folder_paths = BTreeMap::new();
     for (name, location) in marketplaces {
         let table = format!("marketplaces.{}", quote_key(name));
         if !validate_package_name(name) {
@@ -352,6 +353,18 @@ fn validate_marketplaces(
                 "invalid marketplace folder path",
                 "expected an absolute path or a path starting with ./ or ../, without expansions, backslashes or interior parent components",
                 PATH_MARKETPLACE_HELP,
+            );
+        }
+        if let MarketplaceLocation::Path(path) = location
+            && valid_marketplace_path(path)
+            && let Ok(identity) = SourceId::marketplace_path(path)
+            && let Some(first) = folder_paths.insert(identity, name)
+        {
+            error.push(
+                &table,
+                "marketplace aliases name the same marketplace folder",
+                format!("`{first}` and `{name}` both name `{path}`"),
+                "keep one alias for this folder",
             );
         }
         let MarketplaceLocation::Git(git) = location else {

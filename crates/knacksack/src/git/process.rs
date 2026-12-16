@@ -203,25 +203,22 @@ impl Git {
     }
 
     /// List ignored untracked files relative to the working directory.
-    pub(crate) fn ignored_files(&self, root: &Path) -> Result<Vec<u8>, GitError> {
+    pub(crate) fn ignored_files(&self, root: &Path, subdirs: &[&str]) -> Result<Vec<u8>, GitError> {
         let git = self.clone().with_timeout(Duration::from_secs(2));
         git.check_version()?;
-        git.capture(
-            Location::Worktree(root),
-            &[
-                "-c",
-                "core.fsmonitor=false",
-                "ls-files",
-                "--others",
-                "--ignored",
-                "--exclude-standard",
-                "-z",
-                "--",
-                ".",
-            ],
-            false,
-            STDOUT_CAP,
-        )
+        let mut args = vec![
+            "-c",
+            "core.fsmonitor=false",
+            "--literal-pathspecs",
+            "ls-files",
+            "--others",
+            "--ignored",
+            "--exclude-standard",
+            "-z",
+            "--",
+        ];
+        args.extend_from_slice(subdirs);
+        git.capture(Location::Worktree(root), &args, false, STDOUT_CAP)
     }
 
     /// Read a file from a commit relative to a working directory in the repository.

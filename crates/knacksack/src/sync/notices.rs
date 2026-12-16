@@ -39,13 +39,33 @@ pub(super) fn ignored_marketplace_files(
         let Ok(directory) = folder::directory(base, &record.path) else {
             continue;
         };
-        let Ok(output) = git.ignored_files(&directory) else {
+        if !directory
+            .ancestors()
+            .any(|parent| parent.join(".git").symlink_metadata().is_ok())
+        {
             continue;
+        }
+        let output = git
+            .ignored_files(&directory, &subdirs)
+            .map_err(|error| error.to_string())
+            .and_then(|bytes| {
+                String::from_utf8(bytes).map_err(|error| error.utf8_error().to_string())
+            });
+        let output = match output {
+            Ok(output) => output,
+            Err(reason) => {
+                notices.push(
+                    Diagnostic::warning(format!(
+                        "could not count Git-ignored files in marketplace `{}`",
+                        sanitize::text(&record.path)
+                    ))
+                    .cause(sanitize::text(&reason).into_owned()),
+                );
+                continue;
+            }
         };
         let files: BTreeSet<_> = output
-            .split(|byte| *byte == 0)
-            .filter(|bytes| !bytes.is_empty())
-            .filter_map(|bytes| std::str::from_utf8(bytes).ok())
+            .split_terminator('\0')
             .filter(|file| {
                 subdirs.iter().any(|subdir| {
                     let relative = if *subdir == "." {

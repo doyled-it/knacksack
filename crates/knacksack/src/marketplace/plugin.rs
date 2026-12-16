@@ -299,6 +299,16 @@ fn remote_source(
     subdir: Option<&str>,
     object: &Map<String, Value>,
 ) -> Result<GitSource, Rejection> {
+    if url
+        .chars()
+        .chain(subdir.into_iter().flat_map(str::chars))
+        .any(super::invalid_path_character)
+    {
+        return Err(invalid(
+            "source contains a control or Unicode format character",
+            "remove the character from the source URL or subdirectory",
+        ));
+    }
     let fetch = FetchUrl::parse(url)?;
     let subdir = subdir.map(normalize_subdir).transpose()?;
     let repo = SourceId::parse_git(url, None)?;

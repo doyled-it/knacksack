@@ -192,15 +192,10 @@ impl MarketplaceDirectory for StaticDirectory {
         if let Some(hit) = url_hit(key, DirectoryOrigin::Url) {
             return Ok(hit);
         }
-        if let Some(kind) = self.root_kind(key)
-            && (via.is_none()
-                || match &kind {
-                    HitKind::Path { identity, .. } => via.is_some_and(|parent| {
-                        parent.via_marketplace.as_deref() == Some(identity.as_str())
-                    }),
-                    _ => true,
-                })
-        {
+        if let Some(kind) = self.root_kind(key) {
+            if via.is_some() && matches!(kind, HitKind::Path { .. }) {
+                return Err(DirectoryError::unknown(key));
+            }
             return Ok(DirectoryHit {
                 kind,
                 origin: DirectoryOrigin::Root,

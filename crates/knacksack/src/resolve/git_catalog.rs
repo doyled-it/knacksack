@@ -16,7 +16,7 @@ use semver::VersionReq;
 use serde::Serialize;
 
 use super::{
-    catalog::{Catalog, CatalogError, diagnostic_text},
+    catalog::{Catalog, CatalogError, FOLDER_ENTRY_CAUSE, diagnostic_text},
     directory::{DirectoryOrigin, HitKind, MarketplaceDirectory},
     model::{Candidate, Candidates, Edge, Origin, Pin, SourceRef},
     version::{CommitId, V, parse_tag},
@@ -61,6 +61,8 @@ enum ListingKind {
     },
     Path {
         identity: SourceId,
+        folder: String,
+        file: &'static str,
     },
 }
 
@@ -69,7 +71,7 @@ impl Listing {
         match &self.kind {
             ListingKind::Git { identity, .. } => identity.as_str(),
             ListingKind::Https { url } => url.key(),
-            ListingKind::Path { identity } => identity.as_str(),
+            ListingKind::Path { identity, .. } => identity.as_str(),
         }
     }
 
@@ -77,7 +79,7 @@ impl Listing {
         match &self.kind {
             ListingKind::Git { identity, .. } => candidate_error(identity, message),
             ListingKind::Https { url } => https_error(url, message),
-            ListingKind::Path { identity } => candidate_error(identity, message),
+            ListingKind::Path { identity, .. } => candidate_error(identity, message),
         }
     }
 }
@@ -333,8 +335,17 @@ impl GitCatalog {
         {
             return Err(listing.error("a Git package cannot depend on a folder marketplace"));
         }
-        let plugin = find_plugin(&listing, name)?;
-        let source = self.plugin_source(&listing, plugin);
+        self.edge_from_listing(&listing, name, req)
+    }
+
+    fn edge_from_listing(
+        &self,
+        listing: &Listing,
+        name: &str,
+        req: VersionReq,
+    ) -> Discovered<Edge> {
+        let plugin = find_plugin(listing, name)?;
+        let source = self.plugin_source(listing, plugin);
         let pin = if let ListedPlugin::Git(plugin) = plugin {
             match &plugin.pin {
                 _ if plugin.is_local => None,
@@ -471,7 +482,11 @@ impl GitCatalog {
             )
             .map_err(|error| candidate_error(&identity, diagnostic_text(&error.into())))?;
             Ok(Arc::new(Listing {
-                kind: ListingKind::Path { identity },
+                kind: ListingKind::Path {
+                    identity,
+                    folder: folder.to_owned(),
+                    file: manifest.file,
+                },
                 marketplace,
             }))
         })
@@ -485,18 +500,34 @@ impl GitCatalog {
         if let Some(key) = &src.via_marketplace {
             let listing = self.marketplace(key, Some(src))?;
             for entry in &listing.marketplace.plugins {
-                let dependencies: &[DeclaredDep] = match entry {
+                let (plugin, dependencies): (&str, &[DeclaredDep]) = match entry {
                     PluginEntry::Supported(plugin) if plugin.source == src.id => {
-                        &plugin.declared_dependencies
+                        (&plugin.name, &plugin.declared_dependencies)
                     }
                     PluginEntry::Folder(plugin) if plugin.source == src.id => {
-                        &plugin.declared_dependencies
+                        (&plugin.name, &plugin.declared_dependencies)
                     }
                     _ => continue,
                 };
                 check_edge_count(&src.id, edges.len() + dependencies.len())?;
                 for dependency in dependencies {
-                    edges.push(self.declared_edge(src, dependency)?);
+                    let edge = match &listing.kind {
+                        ListingKind::Path { folder, file, .. } => {
+                            self.declared_edge(src, dependency, Some(&listing)).map_err(|error| {
+                                let (message, retryable) = match error {
+                                    CatalogError::Source { message, .. } => (message, true),
+                                    CatalogError::Candidate { message, retryable, .. } => (message, retryable),
+                                };
+                                CatalogError::Candidate {
+                                    source: src.id.clone(),
+                                    message: format!("{FOLDER_ENTRY_CAUSE} `{plugin}` in `{folder}/{file}` declares a dependency that could not be resolved: {message}"),
+                                    retryable,
+                                }
+                            })
+                        }
+                        _ => self.declared_edge(src, dependency, None),
+                    };
+                    edges.push(edge?);
                 }
             }
         }

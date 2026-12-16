@@ -57,6 +57,16 @@ pub(crate) fn directory(base: &Path, declared: &str) -> Result<PathBuf, Diagnost
     Ok(directory)
 }
 
+pub(crate) fn check_locked_directories(
+    base: &Path,
+    lock: &crate::lock::Lock,
+) -> Result<(), Diagnostic> {
+    for record in &lock.path_marketplaces {
+        directory(base, &record.path)?;
+    }
+    Ok(())
+}
+
 pub(crate) fn read(base: &Path, declared: &str) -> Result<FolderManifest, Diagnostic> {
     let directory = directory(base, declared)?;
     let error = |cause| {
@@ -122,6 +132,7 @@ pub(crate) fn plugin_subdir<'a>(folder: &SourceId, source: &'a SourceId) -> Opti
     // Disallow a second root or parent prefix even when a crafted lock shares
     // the folder's string prefix.
     (!subdir.contains(':')
+        && !subdir.chars().any(super::invalid_path_character)
         && SourceId::path(subdir)
             .ok()?
             .as_str()

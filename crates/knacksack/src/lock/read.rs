@@ -150,22 +150,19 @@ impl Lock {
                 )));
             }
         }
-        let mut paths = BTreeSet::new();
         let mut folders = BTreeSet::new();
         for entry in &self.path_marketplaces {
             if !valid_marketplace_path(&entry.path) {
                 return Err(LockError::Invalid("invalid marketplace folder path".into()));
             }
-            if !paths.insert(&entry.path) {
+            let identity = SourceId::marketplace_path(&entry.path)
+                .map_err(|_| LockError::Invalid("invalid marketplace folder source".into()))?;
+            if !folders.insert(identity) {
                 return Err(LockError::Invalid(format!(
                     "duplicate marketplace folder {:?}",
                     entry.path
                 )));
             }
-            folders.insert(
-                SourceId::marketplace_path(&entry.path)
-                    .map_err(|_| LockError::Invalid("invalid marketplace folder source".into()))?,
-            );
         }
         let mut seen = BTreeSet::new();
         for pkg in &self.packages {

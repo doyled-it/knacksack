@@ -76,7 +76,12 @@ fn warns_once_about_ignored_files_inside_selected_plugins() {
     knacksack::exec_support::write_executable(&bin.join("claude"), b"#!/bin/sh\necho '2.1.121'\n");
     let path = std::env::join_paths([bin, git_dir]).unwrap();
     fixture.write("skills/.gitignore", "*.local\n");
-    fixture.write("skills/plugins/helper/ignored.local", "copied");
+    for i in 0..25 {
+        fixture.write(
+            &format!("skills/plugins/helper/ignored-{i:02}.local"),
+            "copied",
+        );
+    }
     fixture.write("skills/other.local", "not copied");
     assert!(
         Process::new("git")
@@ -99,43 +104,42 @@ fn warns_once_about_ignored_files_inside_selected_plugins() {
     let stderr = String::from_utf8_lossy(&result.get_output().stderr);
     assert_eq!(
         stderr
-            .matches("1 Git-ignored file will be installed")
+            .matches("25 Git-ignored files will be installed")
             .count(),
         1,
         "{stderr}"
     );
-    assert!(stderr.contains("plugins/helper/ignored.local"), "{stderr}");
+    assert_eq!(
+        stderr.matches("plugins/helper/ignored-").count(),
+        20,
+        "{stderr}"
+    );
+    assert!(!stderr.contains("ignored-20.local"), "{stderr}");
     assert!(!stderr.contains("other.local"), "{stderr}");
+
+    fs::rename(
+        fixture.root().join("skills/.git"),
+        fixture.root().join("saved-git"),
+    )
+    .unwrap();
+    fixture.write("skills/.git", "gitdir: absent");
+    fixture
+        .ks()
+        .env("PATH", &path)
+        .args(["sync", "--agent", "claude", "--dry-run"])
+        .assert()
+        .success()
+        .stderr(contains("could not count Git-ignored files"));
 }
 
 #[cfg(unix)]
-#[test]
-fn switching_to_git_requests_fresh_approval_for_the_same_hook_and_server() {
+fn clone_git_fixture(fixture: &Fixture, path: &std::ffi::OsStr) {
     use std::process::Command as Process;
 
-    let fixture = Fixture::new();
-    let path = std::env::var_os("PATH").unwrap();
-    let bin = fixture.root().join("bin");
-    fs::create_dir(&bin).unwrap();
-    knacksack::exec_support::write_executable(
-        &bin.join("claude"),
-        b"#!/bin/sh\ncase \"$*\" in --version) echo '2.1.347';; 'plugin list --json') echo '[]';; *) exit 2;; esac\n",
-    );
-    let path =
-        std::env::join_paths(std::iter::once(bin).chain(std::env::split_paths(&path))).unwrap();
-    fs::create_dir(fixture.root().join("skills/plugins/roadmap/hooks")).unwrap();
-    fixture.write(
-        "skills/plugins/roadmap/hooks/hooks.json",
-        r#"{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"echo example"}]}]}}"#,
-    );
-    fixture.write(
-        "skills/plugins/roadmap/.mcp.json",
-        r#"{"mcpServers":{"example-server":{"command":"echo","args":["example"]}}}"#,
-    );
     let git = |args: &[&str]| {
         let output = Process::new("git")
             .env_clear()
-            .env("PATH", &path)
+            .env("PATH", path)
             .env("HOME", fixture.root().join("home"))
             .env("GIT_CONFIG_NOSYSTEM", "1")
             .current_dir(fixture.root().join("skills"))
@@ -162,6 +166,108 @@ fn switching_to_git_requests_fresh_approval_for_the_same_hook_and_server() {
         "fixture",
     ]);
     git(&["clone", "-q", "--bare", ".", "../home/fixture.git"]);
+    fixture.write("home/.gitconfig",
+        "[ssh]\nvariant = simple\n[core]\nsshCommand = sh -c 'exec git upload-pack \"$HOME/fixture.git\"'\n[url \"ssh://example.org/fixture\"]\ninsteadOf = https://example.org/example-org/skills.git\n");
+}
+
+#[cfg(unix)]
+#[test]
+fn remote_entry_uses_its_folder_catalog_but_remote_manifest_cannot_use_a_folder_alias() {
+    let fixture = Fixture::new();
+    fixture.write("skills/plugins/roadmap/ks.toml", "");
+    let path = std::env::var_os("PATH").unwrap();
+    clone_git_fixture(&fixture, &path);
+    let remote = CATALOG.replace(
+        r#""source":"./plugins/roadmap""#,
+        r#""source":{"source":"git-subdir","url":"https://example.org/example-org/skills.git","path":"plugins/roadmap"},"dependencies":["helper"]"#,
+    );
+    fixture.write("skills/.claude-plugin/marketplace.json", &remote);
+    fixture
+        .ks()
+        .env("PATH", &path)
+        .arg("lock")
+        .assert()
+        .success();
+    let lock =
+        Lock::parse(&fs::read_to_string(fixture.root().join("project/ks.lock")).unwrap()).unwrap();
+    assert!(lock.packages.iter().any(|p| {
+        p.name == "roadmap"
+            && p.commit.is_some()
+            && p.dependencies
+                .iter()
+                .map(|d| d.name.as_str())
+                .eq(["helper"])
+    }));
+    assert!(
+        lock.packages
+            .iter()
+            .any(|p| p.name == "helper" && p.commit.is_none())
+    );
+    fixture
+        .ks()
+        .env("PATH", &path)
+        .args(["lock", "--locked"])
+        .assert()
+        .success();
+
+    fixture.write(
+        "skills/.claude-plugin/marketplace.json",
+        &remote.replace(
+            r#""dependencies":["helper"]"#,
+            r#""dependencies":["missing"]"#,
+        ),
+    );
+    fixture
+        .ks()
+        .env("PATH", &path)
+        .arg("lock")
+        .assert()
+        .code(1)
+        .stderr(contains("folder catalog entry"))
+        .stderr(contains(
+            "`roadmap` in `../skills/.claude-plugin/marketplace.json`",
+        ))
+        .stderr(contains("remove it from the folder catalog entry"));
+
+    let fixture = Fixture::new();
+    fixture.write(
+        "skills/plugins/roadmap/ks.toml",
+        "[dependencies]\nhelper = { marketplace = 'work' }\n",
+    );
+    clone_git_fixture(&fixture, &path);
+    fixture.write("skills/.claude-plugin/marketplace.json", &remote);
+    fixture
+        .ks()
+        .env("PATH", &path)
+        .args(["lock", "--json"])
+        .assert()
+        .code(1)
+        .stdout(contains("unknown marketplace"));
+}
+
+#[cfg(unix)]
+#[test]
+fn switching_to_git_requests_fresh_approval_for_the_same_hook_and_server() {
+    let fixture = Fixture::new();
+    let path = std::env::var_os("PATH").unwrap();
+    let bin = fixture.root().join("bin");
+    fs::create_dir(&bin).unwrap();
+    knacksack::exec_support::write_executable(
+        &bin.join("claude"),
+        b"#!/bin/sh\ncase \"$*\" in --version) echo '2.1.347';; 'plugin list --json') echo '[]';; *) exit 2;; esac\n",
+    );
+    let path =
+        std::env::join_paths(std::iter::once(bin).chain(std::env::split_paths(&path))).unwrap();
+    fs::create_dir(fixture.root().join("skills/plugins/roadmap/hooks")).unwrap();
+    fixture.write(
+        "skills/plugins/roadmap/hooks/hooks.json",
+        r#"{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"echo example"}]}]}}"#,
+    );
+    fixture.write(
+        "skills/plugins/roadmap/.mcp.json",
+        r#"{"mcpServers":{"example-server":{"command":"echo","args":["example"]}}}"#,
+    );
+    clone_git_fixture(&fixture, &path);
     fixture
         .ks()
         .env("PATH", &path)
@@ -183,8 +289,6 @@ fn switching_to_git_requests_fresh_approval_for_the_same_hook_and_server() {
             .len(),
         2
     );
-    fixture.write("home/.gitconfig",
-        "[ssh]\nvariant = simple\n[core]\nsshCommand = sh -c 'exec git upload-pack \"$HOME/fixture.git\"'\n[url \"ssh://example.org/fixture\"]\ninsteadOf = https://example.org/example-org/skills.git\n");
     fixture.write(
         "project/ks.toml",
         &MANIFEST.replace(
@@ -288,16 +392,13 @@ fn path_marketplace_lock_is_portable_and_bare_dependencies_use_the_same_folder()
         .assert()
         .success()
         .stderr(contains("Audited 2 packages"));
-    eprintln!(
-        "unchanged folder marketplace sync took {:?}",
-        start.elapsed()
-    );
+    assert!(start.elapsed() < std::time::Duration::from_secs(2));
 }
 
 #[test]
 fn missing_folder_fails_lock_and_sync_and_drift_uses_exit_four() {
     let fixture = Fixture::new();
-    fixture.ks().arg("lock").assert().success();
+    fixture.ks().arg("sync").assert().success();
     fixture.write("skills/plugins/helper/README.md", "changed");
     fixture.ks().args(["lock", "--locked"]).assert().code(4);
     fixture.ks().arg("lock").assert().success();
@@ -311,7 +412,30 @@ fn missing_folder_fails_lock_and_sync_and_drift_uses_exit_four() {
         fixture.root().join("elsewhere"),
     )
     .unwrap();
-    for args in [&["lock", "--locked"][..], &["sync", "--locked"], &["sync"]] {
+    fn snapshot(root: &Path) -> Vec<(std::path::PathBuf, knacksack::checksum::Checksum)> {
+        use knacksack::checksum::{Domain, checksum, entries_from_dir};
+        ["state", "project"]
+            .into_iter()
+            .filter_map(|name| {
+                let path = root.join(name);
+                path.is_dir().then(|| {
+                    let entries = entries_from_dir(&path).unwrap();
+                    (path, checksum(Domain::Tree, &entries).unwrap())
+                })
+            })
+            .collect()
+    }
+    let before = snapshot(fixture.root());
+    let project = fixture.root().join("project");
+    let manifest = fs::read(project.join("ks.toml")).unwrap();
+    let lock = fs::read(project.join("ks.lock")).unwrap();
+    for args in [
+        &["lock", "--locked"][..],
+        &["sync", "--locked"],
+        &["sync"],
+        &["doctor"],
+        &["outdated"],
+    ] {
         fixture
             .ks()
             .args(args)
@@ -322,6 +446,9 @@ fn missing_folder_fails_lock_and_sync_and_drift_uses_exit_four() {
             .stderr(contains(
                 "check it out there or remove the marketplace from ks.toml",
             ));
+        assert_eq!(snapshot(fixture.root()), before);
+        assert_eq!(fs::read(project.join("ks.toml")).unwrap(), manifest);
+        assert_eq!(fs::read(project.join("ks.lock")).unwrap(), lock);
     }
 }
 
@@ -351,6 +478,16 @@ fn project_check_warns_about_absolute_paths_and_global_lock_requires_one() {
         ));
     fixture.write("config/ks.toml", &MANIFEST.replace("../skills", folder));
     fixture.ks().args(["lock", "-g"]).assert().success();
+    fixture
+        .ks()
+        .args(["lock", "-g", "--locked"])
+        .assert()
+        .success();
+    fixture
+        .ks()
+        .args(["sync", "-g", "--locked"])
+        .assert()
+        .success();
 }
 
 #[test]
@@ -361,6 +498,7 @@ fn folder_marketplace_rejects_escaping_entries() {
         "/absolute",
         "C:/absolute",
         "./plugins/../roadmap",
+        "./plugins/road\u{202e}map",
     ] {
         fixture.write(
             "skills/.claude-plugin/marketplace.json",
@@ -420,4 +558,75 @@ fn folder_marketplace_refuses_manifest_directory_and_tree_symlinks() {
         .assert()
         .code(1)
         .stderr(contains("symlink"));
+}
+
+#[test]
+fn folder_aliases_cannot_repeat_a_normalized_path() {
+    let fixture = Fixture::new();
+    for (a, b) in [
+        ("../skills", "../skills/"),
+        ("./skills", ".//skills"),
+        ("c:/work", "C:/work"),
+    ] {
+        fixture.write("project/ks.toml", &format!(
+            "[marketplaces]\none = {{ path = '{a}' }}\ntwo = {{ path = '{b}' }}\n[dependencies]\n"
+        ));
+        fixture
+            .ks()
+            .arg("lock")
+            .assert()
+            .code(1)
+            .stderr(contains("same marketplace folder"));
+    }
+    fixture.write("project/ks.toml", MANIFEST);
+    fixture.ks().arg("lock").assert().success();
+    let text = fs::read_to_string(fixture.root().join("project/ks.lock")).unwrap();
+    let mut lock = Lock::parse(&text).unwrap();
+    let mut duplicate = lock.path_marketplaces[0].clone();
+    duplicate.path.push('/');
+    lock.path_marketplaces.push(duplicate);
+    assert!(Lock::parse(&lock.write().unwrap()).is_err());
+}
+
+#[test]
+fn marketplace_folder_must_be_a_directory_and_rejects_format_characters() {
+    let fixture = Fixture::new();
+    fixture.write("file", "not a folder");
+    fixture.write("project/ks.toml", &MANIFEST.replace("../skills", "../file"));
+    fixture
+        .ks()
+        .arg("lock")
+        .assert()
+        .code(1)
+        .stderr(contains("must be a directory"));
+    fixture.write(
+        "project/ks.toml",
+        &MANIFEST.replace("../skills", "../sk\u{202e}ills"),
+    );
+    fixture
+        .ks()
+        .arg("lock")
+        .assert()
+        .code(1)
+        .stderr(contains("invalid marketplace folder path"));
+}
+
+#[test]
+fn a_path_package_cannot_name_a_root_folder_alias() {
+    let fixture = Fixture::new();
+    fs::create_dir(fixture.root().join("project/roadmap")).unwrap();
+    fixture.write(
+        "project/ks.toml",
+        &MANIFEST.replace("marketplace = 'work'", "path = './roadmap'"),
+    );
+    fixture.write(
+        "project/roadmap/ks.toml",
+        "[dependencies]\nhelper = { marketplace = 'work' }\n",
+    );
+    fixture
+        .ks()
+        .arg("lock")
+        .assert()
+        .code(1)
+        .stderr(contains("unknown marketplace"));
 }
