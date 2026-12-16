@@ -1,5 +1,5 @@
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, HashSet},
     env, fs,
     io::{self, Read},
     path::Path,
@@ -587,7 +587,16 @@ fn check_catalog_dependencies(
     let plugin = document
         .as_ref()
         .and_then(|document| document.get("dependencies"));
-    if catalog != plugin {
+    let matches = match (
+        catalog.and_then(Value::as_array),
+        plugin.and_then(Value::as_array),
+    ) {
+        (Some(catalog), Some(plugin)) => {
+            catalog.iter().collect::<HashSet<_>>() == plugin.iter().collect::<HashSet<_>>()
+        }
+        _ => catalog == plugin,
+    };
+    if !matches {
         let display = |value: Option<&Value>| {
             value.map_or_else(
                 || "absent".to_owned(),

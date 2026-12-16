@@ -97,9 +97,15 @@ impl GeneratedFile {
 
 pub(super) fn merge_fields(document: &mut Map<String, Value>, mut fields: Map<String, Value>) {
     fields.sort_keys();
-    for (key, value) in fields {
-        document.shift_remove(&key);
-        document.insert(key, value);
+    for (key, mut value) in fields {
+        if let (Some(Value::Object(current)), Value::Object(next)) =
+            (document.get_mut(&key), &mut value)
+        {
+            current.retain(|key, _| next.contains_key(key));
+            merge_fields(current, std::mem::take(next));
+        } else {
+            document.insert(key, value);
+        }
     }
 }
 

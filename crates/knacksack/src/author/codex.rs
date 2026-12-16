@@ -48,8 +48,9 @@ pub fn marketplace(
     plugins: &[ListedPlugin<'_>],
 ) -> io::Result<GeneratedFile> {
     let claude = read_document(&root.join(claude::MARKETPLACE_FILE))?;
-    let entries = entries_by_name(claude.as_ref().and_then(|catalog| catalog.get("plugins")));
-    let plugins = plugins
+    let claude_entries =
+        entries_by_name(claude.as_ref().and_then(|catalog| catalog.get("plugins")));
+    let mut plugins = plugins
         .iter()
         .map(|plugin| {
             let source = match plugin {
@@ -58,9 +59,6 @@ pub fn marketplace(
                 }
                 ListedPlugin::Remote(remote) => remote_source(remote)?,
             };
-            let category = entries
-                .get(plugin.name())
-                .and_then(|entry| entry.get("category"));
             Ok(Map::from_iter([
                 ("name".into(), json!(plugin.name())),
                 ("source".into(), source),
@@ -68,20 +66,30 @@ pub fn marketplace(
                     "policy".into(),
                     json!({"authentication": "ON_INSTALL", "installation": "AVAILABLE"}),
                 ),
-                (
-                    "category".into(),
-                    category.cloned().unwrap_or_else(|| json!("Productivity")),
-                ),
             ]))
         })
         .collect::<io::Result<Vec<_>>>()?;
     GeneratedFile::edit(root.join(MARKETPLACE_FILE), |document| {
+        let existing = document.get("plugins");
+        let codex_entries = entries_by_name(existing);
+        for entry in &mut plugins {
+            let name = entry["name"].as_str().expect("generated plugin has a name");
+            let category = claude_entries
+                .get(name)
+                .and_then(|entry| entry.get("category"))
+                .or_else(|| {
+                    codex_entries
+                        .get(name)
+                        .and_then(|entry| entry.get("category"))
+                });
+            entry.insert(
+                "category".into(),
+                category.cloned().unwrap_or_else(|| json!("Productivity")),
+            );
+        }
         let fields = Map::from_iter([
             ("name".into(), json!(marketplace.name)),
-            (
-                "plugins".into(),
-                merge_entries(document.get("plugins"), plugins),
-            ),
+            ("plugins".into(), merge_entries(existing, plugins)),
         ]);
         merge_fields(document, fields);
     })

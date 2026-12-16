@@ -43,14 +43,12 @@ pub fn marketplace(
         })
         .collect::<io::Result<Vec<_>>>()?;
     GeneratedFile::edit(root.join(MARKETPLACE_FILE), |document| {
-        let mut owner = match document.shift_remove("owner") {
-            Some(Value::Object(owner)) => owner,
-            _ => Map::new(),
-        };
-        merge_fields(
-            &mut owner,
-            Map::from_iter([("name".into(), json!(marketplace.owner))]),
-        );
+        let mut owner = document
+            .get("owner")
+            .and_then(Value::as_object)
+            .cloned()
+            .unwrap_or_default();
+        owner.insert("name".into(), json!(marketplace.owner));
         let mut fields = Map::from_iter([
             ("name".into(), json!(marketplace.name)),
             ("owner".into(), Value::Object(owner)),
@@ -59,9 +57,10 @@ pub fn marketplace(
                 merge_entries(document.get("plugins"), plugins),
             ),
         ]);
-        document.shift_remove("description");
         if let Some(description) = &marketplace.description {
             fields.insert("description".into(), json!(description));
+        } else {
+            document.shift_remove("description");
         }
         merge_fields(document, fields);
     })

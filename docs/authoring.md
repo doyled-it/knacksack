@@ -120,11 +120,13 @@ and preserves other owner keys such as `email` and `url`. In either catalog,
 the build drops entry-level `version`, `sha`, and `ref` when a plugin switches
 between local and remote sources or changes its remote repository or subdirectory.
 
-The build preserves unmanaged top-level keys, sorts generated keys, and writes
-JSON with two-space indentation and a trailing newline. In
+Existing keys keep their positions, including generated keys whose values
+change. The build appends new generated keys in sorted order and writes JSON
+with two-space indentation and a trailing newline. In
 `.agents/plugins/marketplace.json`, it writes `name`, `source`, `category`,
 and `policy`. The category comes from the matching entry in
-`.claude-plugin/marketplace.json` and defaults to `Productivity`. The policy
+`.claude-plugin/marketplace.json`, then the existing entry in
+`.agents/plugins/marketplace.json`, with `Productivity` as the default. The policy
 sets `installation` to `AVAILABLE` and `authentication` to `ON_INSTALL`.
 These defaults come from the local compatibility fixture. The build also
 derives `.codex-mcp.json` from a plugin's `.mcp.json`, using plugin-relative
@@ -195,8 +197,9 @@ in CI, run `ks marketplace build --check` to compare without writing.
 
 For a local plugin, `ks check` compares the `dependencies` list in the root
 `.claude-plugin/marketplace.json` entry with the list in the plugin's
-`.claude-plugin/plugin.json`. If they differ, edit either list so they match.
-The build preserves both lists as written.
+`.claude-plugin/plugin.json`. Order and repeated entries do not affect the
+comparison. If the sets differ, edit either list so they match. The build
+preserves both lists as written.
 
 For dependencies with `without` entries, `ks check` inspects local path packages
 and package trees already in the cache for the working lock. It warns when a

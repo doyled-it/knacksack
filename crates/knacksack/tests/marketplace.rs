@@ -161,11 +161,11 @@ fn build_preserves_custom_key_order_and_sorts_generated_fields() {
         catalog.as_object().unwrap().keys().collect::<Vec<_>>(),
         [
             "z-custom",
-            "a-custom",
-            "description",
-            "name",
             "owner",
-            "plugins"
+            "a-custom",
+            "plugins",
+            "description",
+            "name"
         ]
     );
     assert_eq!(
@@ -176,7 +176,7 @@ fn build_preserves_custom_key_order_and_sorts_generated_fields() {
             .collect::<Vec<_>>(),
         ["last", "first"]
     );
-    assert_eq!(catalog["owner"], json!({"extra":true,"name":"Example"}));
+    assert_eq!(catalog["owner"], json!({"name":"Example","extra":true}));
     let plugin = catalog["plugins"][0].as_object().unwrap();
     assert_eq!(
         plugin.keys().collect::<Vec<_>>(),
@@ -197,30 +197,30 @@ fn catalogs_with_custom_entry_metadata_round_trip_without_a_diff() {
         ),
     );
     let claude = json!({
-        "description": "Local tools", "name": "tools",
-        "owner": {"url": "https://example.org", "email": "tools@example.org", "name": "Example"},
+        "name": "tools", "description": "Local tools", "homepage": "https://example.org",
+        "owner": {"name": "Example", "email": "tools@example.org", "url": "https://example.org"},
         "plugins": [
             {
-                "category": "Search", "author": "Example", "dependencies": ["lint"],
-                "extra": {"second": {"z": 1, "a": 2}, "first": 3},
-                "description": "Find examples", "name": "search", "source": "./plugins/search"
+                "name": "search", "description": "Find examples", "author": "Example", "category": "Search",
+                "source": "./plugins/search", "dependencies": ["lint"],
+                "extra": {"second": {"z": 1, "a": 2}, "first": 3}
             },
             {
-                "description": "Hand-written description", "author": {"url": "https://example.org", "name": "Example"},
-                "name": "lint", "source": {"source": "url", "url": "https://example.org/lint"}
+                "name": "lint", "description": "Hand-written description", "author": {"url": "https://example.org", "name": "Example"},
+                "source": {"url": "https://example.org/lint", "source": "url"}
             }
         ]
     });
     let codex = json!({
-        "name": "tools",
+        "name": "tools", "extra": true,
         "plugins": [
             {
-                "z-custom": {"second": 2, "first": 1}, "a-custom": true, "category": "Search", "name": "search",
-                "policy": {"authentication": "ON_INSTALL", "installation": "AVAILABLE"},
-                "source": {"path": "./plugins/search", "source": "local"}
+                "name": "search", "z-custom": {"second": 2, "first": 1}, "category": "Search",
+                "source": {"source": "local", "path": "./plugins/search"}, "a-custom": true,
+                "policy": {"installation": "AVAILABLE", "authentication": "ON_INSTALL"}
             },
             {
-                "category": "Productivity", "name": "lint",
+                "category": "Development", "name": "lint",
                 "policy": {"authentication": "ON_INSTALL", "installation": "AVAILABLE"},
                 "source": {"source": "url", "url": "https://example.org/lint"}
             }
@@ -232,7 +232,6 @@ fn catalogs_with_custom_entry_metadata_round_trip_without_a_diff() {
     for (path, expected) in FILES.iter().zip(&catalogs) {
         put(root, path, expected);
     }
-    build(root).arg("--check").assert().success();
     build(root)
         .assert()
         .success()
@@ -240,6 +239,7 @@ fn catalogs_with_custom_entry_metadata_round_trip_without_a_diff() {
     for (path, expected) in FILES.iter().zip(catalogs) {
         assert_eq!(fs::read_to_string(root.join(path)).unwrap(), expected);
     }
+    build(root).arg("--check").assert().success();
 }
 
 #[test]
@@ -294,6 +294,10 @@ unpinned = true
         assert!(!bytes.contains(&b'\r'));
         assert!(bytes.ends_with(b"\n"));
     }
+    assert_eq!(
+        read(root, FILES[0])["plugins"][0]["category"],
+        "Productivity"
+    );
     build(root).arg("--check").assert().success();
 }
 
@@ -310,7 +314,10 @@ fn drops_only_source_tied_keys_when_source_changes() {
     let a = remote("https://example.org/a", "one");
     let b = remote("https://example.org/b", "one");
     let c = remote("https://example.org/b", "two");
+    let moved_local = MARKETPLACE.replace("./plugins//search/", "plugins/moved");
+    put(root, "plugins/moved/ks.toml", PACKAGE);
     for (before, after, keep_pins) in [
+        (MARKETPLACE, moved_local.as_str(), true),
         (MARKETPLACE, a.as_str(), false),
         (&a, &a, true),
         (&a, &b, false),
@@ -342,6 +349,36 @@ fn drops_only_source_tied_keys_when_source_changes() {
 }
 
 #[test]
+fn github_shorthand_keeps_pins_for_the_same_repository() {
+    let dir = fixture();
+    let root = dir.path();
+    put(
+        root,
+        "ks.toml",
+        "[marketplace]\nname = 'tools'\nowner = 'Example'\n[[marketplace.plugin]]\nname = 'search'\ngit = 'https://github.com/example/search.git'\nunpinned = true\n",
+    );
+    for path in &FILES[..2] {
+        put(
+            root,
+            path,
+            r#"{"plugins":[{"name":"search","source":{"source":"github","repo":"example/search"},"version":"1.2.3","sha":"0123456789abcdef0123456789abcdef01234567","ref":"v1.2.3"}]}"#,
+        );
+    }
+    build(root).assert().success();
+    for path in &FILES[..2] {
+        let catalog = read(root, path);
+        let plugin = &catalog["plugins"][0];
+        assert_eq!(
+            plugin["source"],
+            json!({"source":"url","url":"https://github.com/example/search.git"})
+        );
+        for key in ["version", "sha", "ref"] {
+            assert!(plugin.get(key).is_some(), "{path} {key}");
+        }
+    }
+}
+
+#[test]
 fn check_warns_when_local_catalog_dependencies_differ() {
     let dir = fixture();
     let root = dir.path();
@@ -368,7 +405,10 @@ fn check_warns_when_local_catalog_dependencies_differ() {
         .stderr(contains("plugin.json dependencies: [\"plugin-only\"]"))
         .stderr(contains("edit the entry or plugin.json so they match"));
 
-    plugin["dependencies"] = json!(["catalog-only"]);
+    catalog["plugins"][0]["dependencies"] =
+        json!(["lint", {"name":"search-tools","version":"^1.2"}]);
+    put(root, FILES[1], &catalog.to_string());
+    plugin["dependencies"] = json!([{"version":"^1.2","name":"search-tools"}, "lint", "lint"]);
     put(root, FILES[2], &plugin.to_string());
     build(root).assert().success();
     ks(root)
