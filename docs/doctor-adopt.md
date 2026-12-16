@@ -117,8 +117,10 @@ directory. Adopt checks the source tip first, then up to 200 earlier revisions
 that changed the package directory. Adopt gives tip lookup and cache comparison
 20 seconds in total. If it finds the tip but cannot find a cache match, it
 selects the source tip. The preview shows when the comparison timed out.
-When the agents have different revisions of the same source, adopt
-selects the newer revision for both.
+When the agents have different revisions of the same source, adopt gives
+the revision comparison a separate 20-second budget. It selects the newer
+revision for both when it can finish the comparison. If it times out, the
+preview shows the known native revisions and adoption locks the source tip.
 
 The preview lists proposed `[marketplaces]` entries after the plugin blocks.
 For a re-export, the plugin block shows the upstream repository and package

@@ -946,6 +946,68 @@ esac
     }
 
     #[test]
+    fn comparison_timeout_shows_both_native_revisions_and_locks_the_tip() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let old = fixture(&root);
+        let source = root.join("home/market.git/demo/.claude-plugin/plugin.json");
+        fs::write(&source, r#"{"name":"demo","version":"1.5.0"}"#).unwrap();
+        fixture_git(&root, &["commit", "-am", "Installed by the second agent"]);
+        let middle = fixture_git(&root, &["rev-parse", "HEAD"]);
+        let cache = root.join("home/.codex/plugins/cache/native/demo/1.5.0/.claude-plugin");
+        fs::create_dir_all(&cache).unwrap();
+        fs::copy(&source, cache.join("plugin.json")).unwrap();
+        fs::write(&source, r#"{"name":"demo","version":"1.6.0"}"#).unwrap();
+        fixture_git(&root, &["commit", "-am", "Current upstream tip"]);
+        let tip = fixture_git(&root, &["rev-parse", "HEAD"]);
+
+        claude_with(&root, &old, true, "1.4.0", "user", None);
+        codex(&root, "https://example.test/team/market");
+        let script = root.join("bin/codex");
+        let text = fs::read_to_string(&script)
+            .unwrap()
+            .replace("1.4.0", "1.5.0");
+        knacksack::exec_support::write_executable(&script, text);
+
+        let git = root.join("bin/git");
+        let real_git = fs::read_link(&git).unwrap();
+        fs::remove_file(&git).unwrap();
+        knacksack::exec_support::write_executable(
+            &git,
+            r#"#!/bin/sh
+for argument do
+  case "$argument" in
+    --date-order)
+      printf 'comparing revisions\n' > "$HOME/comparison"
+      /bin/sleep 24
+      ;;
+    --unshallow)
+      printf 'unexpected full history fetch\n' > "$HOME/unshallowed"
+      ;;
+  esac
+done
+exec "$FIXTURE_GIT" "$@"
+"#,
+        );
+
+        command(&root)
+            .env("FIXTURE_GIT", real_git)
+            .timeout(std::time::Duration::from_secs(90))
+            .args(["adopt", "-g", "--yes"])
+            .assert()
+            .success()
+            .stdout(contains("the native revision comparison timed out"))
+            .stdout(contains(format!("{} -> {}", &old[..7], &tip[..7])))
+            .stdout(contains(format!("{} -> {}", &middle[..7], &tip[..7])));
+        assert!(root.join("home/comparison").exists());
+        assert!(!root.join("home/unshallowed").exists());
+        let lock =
+            knacksack::lock::Lock::parse(&fs::read_to_string(root.join("config/ks.lock")).unwrap())
+                .unwrap();
+        assert_eq!(lock.packages[0].commit.as_deref(), Some(tip.as_str()));
+    }
+
+    #[test]
     fn a_native_copy_changed_while_verifying_is_left_installed() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().canonicalize().unwrap();

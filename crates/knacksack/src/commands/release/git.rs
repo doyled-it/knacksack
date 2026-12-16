@@ -41,6 +41,7 @@ impl Git<'_> {
 }
 
 fn git_output(root: &Path, args: &[&str]) -> Result<Output, Diagnostic> {
+    crate::progress::git(args.first().copied());
     Command::new("git")
         .current_dir(root)
         .env("GIT_TERMINAL_PROMPT", "0")

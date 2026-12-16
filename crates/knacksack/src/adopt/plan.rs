@@ -11,7 +11,7 @@ use crate::{
     agents::{Agent, NativeSource, codex::CodexAdapter},
     checksum::{Checksum, Domain, checksum, entries_from_dir},
     fetch::FetchOptions,
-    git::{CacheRepo, Commit, FetchUrl, RefSpec, read_entries},
+    git::{CacheRepo, Commit, FetchUrl, GitError, RefSpec, read_entries},
     https_marketplace::MarketplaceUrl,
     lock::{Lock, LockedPackage},
     manifest::{self, Dependency, DependencySpec, Manifest, MarketplaceLocation},
@@ -31,6 +31,8 @@ use crate::{
 
 use super::{Adoption, Candidate, Package, Plan, Skipped, locked_package};
 
+const HISTORY_BUDGET: Duration = Duration::from_secs(20);
+
 pub(crate) type Preview<'a> = dyn Fn(&Manifest, &Path, Option<&Lock>) -> CompositeCatalog + 'a;
 
 pub(crate) struct Planner<'a> {
@@ -49,10 +51,12 @@ struct Draft {
     native_match: Option<(String, crate::checksum::Checksum)>,
     history_timed_out: bool,
     fetch: Option<FetchUrl>,
+    source_tip: Option<Commit>,
 }
 
 struct CacheRevision {
     commit: Commit,
+    tip: Commit,
     checksum: Option<Checksum>,
     timed_out: bool,
 }
@@ -105,8 +109,10 @@ impl Planner<'_> {
 
         let mut names = BTreeMap::new();
         let mut conflicting_names = BTreeSet::new();
+        let probes = crate::progress::batch("Probing plugins", eligible.len());
         let drafts: Vec<_> = eligible
             .into_iter()
+            .inspect(|row| probes.step(&row.native.name))
             .filter_map(|row| match self.probe(&manifest, &row) {
                 Ok(draft) => {
                     let source = draft.locked.source.clone();
@@ -136,6 +142,7 @@ impl Planner<'_> {
                 }
             })
             .collect();
+        drop(probes);
         let mut by_source = BTreeMap::<_, Vec<_>>::new();
         for (row, draft) in drafts {
             if conflicting_names.contains(&row.native.name) {
@@ -157,7 +164,9 @@ impl Planner<'_> {
                     .push((row, draft));
             }
         }
+        crate::progress::phase("Planning adoptions", Some(by_source.len()));
         for drafts in by_source.into_values() {
+            crate::progress::step(&drafts[0].0.native.name);
             match self.package(&manifest, &drafts) {
                 Ok(package) => output.packages.push(package),
                 Err(reason) => output.skipped.extend(
@@ -259,6 +268,7 @@ impl Planner<'_> {
                 native_match: None,
                 history_timed_out: false,
                 fetch: None,
+                source_tip: None,
             });
         }
         let input_text = batch_document("[dependencies]\n", std::slice::from_ref(&edit))
@@ -275,10 +285,12 @@ impl Planner<'_> {
         }
         let mut native_match = None;
         let mut history_timed_out = false;
+        let mut source_tip = None;
         let revised;
         let input = if row.agent == Agent::Codex {
             let CacheRevision {
                 commit,
+                tip,
                 checksum,
                 timed_out,
             } = self.cache_revision(row, &edge)?;
@@ -286,6 +298,7 @@ impl Planner<'_> {
             edit.dependency.version = None;
             native_match = checksum.map(|checksum| (commit.to_string(), checksum));
             history_timed_out = timed_out;
+            source_tip = Some(tip);
             let text = batch_document("[dependencies]\n", std::slice::from_ref(&edit))
                 .map_err(reason)?
                 .to_string();
@@ -309,6 +322,7 @@ impl Planner<'_> {
                 native_match,
                 history_timed_out,
                 fetch: edge.source.fetch,
+                source_tip,
             });
         }
         if edit.dependency.rev.is_none() && edit.dependency.version.is_none() {
@@ -336,6 +350,7 @@ impl Planner<'_> {
             native_match,
             history_timed_out,
             fetch: edge.source.fetch,
+            source_tip,
         })
     }
 
@@ -345,7 +360,7 @@ impl Planner<'_> {
             .fetch
             .as_ref()
             .ok_or("the package has no Git source")?;
-        let deadline = Instant::now() + Duration::from_secs(20);
+        let deadline = Instant::now() + HISTORY_BUDGET;
         let repo = CacheRepo::new(
             self.cache,
             &edge.source.id.repo(),
@@ -365,7 +380,8 @@ impl Planner<'_> {
             .and_then(|entries| checksum(Domain::Tree, &entries).ok())
         else {
             return Ok(CacheRevision {
-                commit: head,
+                commit: head.clone(),
+                tip: head,
                 checksum: None,
                 timed_out: Instant::now() >= deadline,
             });
@@ -394,7 +410,8 @@ impl Planner<'_> {
         let matched = matched.filter(|_| !timed_out);
         Ok(CacheRevision {
             checksum: matched.as_ref().map(|_| installed),
-            commit: matched.unwrap_or(head),
+            commit: matched.unwrap_or_else(|| head.clone()),
+            tip: head,
             timed_out,
         })
     }
@@ -463,21 +480,30 @@ impl Planner<'_> {
         let selected = if existing.is_none() || prior_spec.is_some_and(can_retain_revision) {
             self.newest_draft(drafts, draft)?
         } else {
-            draft
+            Some(draft)
         };
+        let comparison_timed_out = selected.is_none();
         let mut edit = draft.edit.clone();
         edit.name = name.into();
-        let mut locked = selected.locked.clone();
+        let mut locked = match selected {
+            Some(selected) => selected.locked.clone(),
+            None => self.lock_tip(drafts, draft)?,
+        };
         locked.name = name.into();
         if let Some(spec) = prior_spec {
             edit.dependency = spec.clone();
         } else if existing.is_none() {
-            edit.dependency
-                .rev
-                .clone_from(&selected.edit.dependency.rev);
-            edit.dependency
-                .version
-                .clone_from(&selected.edit.dependency.version);
+            if let Some(selected) = selected {
+                edit.dependency
+                    .rev
+                    .clone_from(&selected.edit.dependency.rev);
+                edit.dependency
+                    .version
+                    .clone_from(&selected.edit.dependency.version);
+            } else {
+                edit.dependency.rev.clone_from(&locked.commit);
+                edit.dependency.version = None;
+            }
         }
         let agents = [Agent::Claude, Agent::Codex];
         let native_targets: Vec<_> = agents
@@ -523,7 +549,8 @@ impl Planner<'_> {
         }
         let edited =
             !shorthand && (prior_spec != Some(&edit.dependency) || edit.marketplace.is_some());
-        let ready = !edited
+        let ready = !comparison_timed_out
+            && !edited
             && prior.is_some_and(|prior| {
                 prior.source == locked.source
                     && if let Some(Dependency::Version(req)) = existing {
@@ -559,6 +586,7 @@ impl Planner<'_> {
                 .filter(|(_, draft)| !draft.tag_confirmed)
                 .map(|(row, _)| row.agent.as_str())
                 .collect(),
+            comparison_timed_out,
             ready,
         })
     }
@@ -567,13 +595,13 @@ impl Planner<'_> {
         &self,
         drafts: &'a [(Candidate, Draft)],
         first: &'a Draft,
-    ) -> Result<&'a Draft, String> {
+    ) -> Result<Option<&'a Draft>, String> {
         let commits: BTreeSet<_> = drafts
             .iter()
             .filter_map(|(_, draft)| draft.locked.commit.as_deref())
             .collect();
         if commits.len() < 2 {
-            return Ok(first);
+            return Ok(Some(first));
         }
         let fetch = drafts
             .iter()
@@ -589,14 +617,56 @@ impl Planner<'_> {
             &first.locked.source.repo(),
             self.fetch.git.clone(),
         );
-        let newest = repo
-            .newest_commit(fetch, &commits)
-            .map_err(|error| error.to_string())?;
+        crate::progress::note("Comparing native revisions");
+        let newest = match repo.newest_commit(fetch, &commits, Instant::now() + HISTORY_BUDGET) {
+            Ok(newest) => newest,
+            Err(GitError::Timeout { .. } | GitError::LockTimeout { .. }) => return Ok(None),
+            Err(error) => return Err(error.to_string()),
+        };
         drafts
             .iter()
             .map(|(_, draft)| draft)
             .find(|draft| draft.locked.commit.as_deref() == Some(newest.as_str()))
+            .map(Some)
             .ok_or_else(|| "could not compare the native revisions".into())
+    }
+
+    fn lock_tip(
+        &self,
+        drafts: &[(Candidate, Draft)],
+        first: &Draft,
+    ) -> Result<LockedPackage, String> {
+        crate::progress::note("Locking the source tip");
+        let tip = if let Some(tip) = drafts
+            .iter()
+            .find_map(|(_, draft)| draft.source_tip.as_ref())
+        {
+            tip.clone()
+        } else {
+            let fetch = drafts
+                .iter()
+                .find_map(|(_, draft)| draft.fetch.as_ref())
+                .ok_or("the package has no Git source")?;
+            let git = self
+                .fetch
+                .git
+                .clone()
+                .with_deadline(Instant::now() + HISTORY_BUDGET);
+            CacheRepo::new(self.cache, &first.locked.source.repo(), git)
+                .head_of(fetch, RefSpec::DefaultBranch)
+                .map_err(|error| error.to_string())?
+        };
+        let mut edit = first.edit.clone();
+        edit.dependency.rev = Some(tip.to_string());
+        edit.dependency.version = None;
+        self.resolve("[dependencies]\n", std::slice::from_ref(&edit), self.prior)
+            .map_err(reason)?
+            .packages
+            .into_iter()
+            .find(|package| package.name == edit.name && package.source == first.locked.source)
+            .ok_or_else(|| {
+                "the resolver did not keep the plugin source when locking its tip".into()
+            })
     }
 
     fn input<'a>(&'a self, manifest: &'a Manifest, prior: Option<&'a Lock>) -> LockInput<'a> {
@@ -886,6 +956,7 @@ mod shorthand_tests {
             native_match: None,
             history_timed_out: false,
             fetch: None,
+            source_tip: None,
         };
         let mut package = planner.package(&manifest, &[(row, draft)]).unwrap();
         assert!(package.edit.is_none(), "the shorthand must remain verbatim");

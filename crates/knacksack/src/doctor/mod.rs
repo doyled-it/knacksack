@@ -138,8 +138,10 @@ pub(crate) struct Doctor<'a> {
 impl Doctor<'_> {
     /// Collect scope findings with one cumulative verification subprocess budget.
     pub(crate) fn scoped(&self, selected: &Selected<'_>, verify_budget: &mut Duration) -> Scoped {
+        crate::progress::phase("Verifying agents", Some(self.adapters.len()));
         let mut result = Scoped::default();
         for adapter in self.adapters {
+            crate::progress::step(adapter.agent().as_str());
             scoped::agent(self, *adapter, selected, verify_budget, &mut result);
         }
         scoped::skipped(selected, &mut result.findings);
@@ -149,9 +151,11 @@ impl Doctor<'_> {
 
     /// Read agent inventory once and find abandoned project state.
     pub(crate) fn machine(&self, selected: Option<&Selected<'_>>) -> Machine {
+        crate::progress::phase("Reading agent inventory", Some(self.adapters.len()));
         let mut result = Machine::default();
         let mut versions = Vec::new();
         for adapter in self.adapters {
+            crate::progress::step(adapter.agent().as_str());
             inventory::collect(
                 self,
                 *adapter,

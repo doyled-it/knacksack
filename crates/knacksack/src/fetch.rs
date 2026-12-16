@@ -99,6 +99,9 @@ pub fn fetch_all(
     options: &FetchOptions,
     on_event: &(dyn Fn(FetchEvent) + Sync),
 ) -> Vec<Result<Fetched, FetchError>> {
+    if !requests.is_empty() {
+        crate::progress::phase("Fetching packages", Some(requests.len()));
+    }
     fetch_all_impl(
         store,
         cache_dir,
@@ -144,6 +147,7 @@ fn fetch_all_impl(
         }
         let first = indices[0];
         let request = &requests[first];
+        crate::progress::current(&request.name);
         let ref_member = indices
             .iter()
             .copied()
@@ -175,6 +179,7 @@ fn fetch_all_impl(
         let elapsed = started.elapsed();
         for index in indices {
             let name = &requests[index].name;
+            crate::progress::step(name);
             let result = named_result(shared.clone(), name);
             let event = match &result {
                 Err(_) => FetchEvent::Failed { name: name.clone() },

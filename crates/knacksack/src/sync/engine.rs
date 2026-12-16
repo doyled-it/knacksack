@@ -218,6 +218,7 @@ impl Engine<'_> {
             .unwrap_or_else(|| original_manifest.clone());
         let mut edited = manifest_bytes != original_manifest;
         let manifest = manifest::parse(&manifest_bytes)?;
+        crate::progress::phase("Checking agents", None);
         let (agents, absent) = self.select(request.agents)?;
         let store = Store::open(self.cache_dir)?;
         let stamped = existing
@@ -489,11 +490,13 @@ impl Engine<'_> {
         let mut lock = lock;
         let mut accepted: Option<Vec<Needed>> = None;
         let (mut report, planned, prepared, skipped, targets) = loop {
+            crate::progress::phase("Preparing packages", Some(lock.packages.len()));
             let mode = desired::Mode::Preview;
             let prepared = lock
                 .packages
                 .iter()
                 .map(|package| {
+                    crate::progress::step(&package.name);
                     let input_store = if request.dry_run && !store.contains(&package.checksum) {
                         &work_store
                     } else {
@@ -862,7 +865,13 @@ impl Engine<'_> {
             evidence.accept(&report.needed).map_err(adapter_error)?;
         }
         let mut versions = Vec::new();
+        if !request.dry_run && !planned.is_empty() {
+            crate::progress::phase("Applying agent changes", Some(planned.len()));
+        }
         for (adapter, wanted, owned, plan) in planned {
+            if !request.dry_run {
+                crate::progress::step(adapter.agent().as_str());
+            }
             for warning in plan.warnings.iter() {
                 if matches!(warning, AdapterWarning::UntestedAgentVersion { .. }) {
                     versions.push(warning.clone());
@@ -1246,6 +1255,7 @@ impl Engine<'_> {
     }
 
     fn verify(&self, adapter: &dyn Adapter, report: &mut Report, verbose: bool) {
+        crate::progress::note("Verifying");
         let scope = &self.session.scope;
         let verified = adapter
             .owned(self.env, scope)

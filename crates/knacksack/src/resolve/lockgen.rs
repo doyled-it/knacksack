@@ -313,6 +313,7 @@ pub fn resolve_and_lock_with(
     fetch: &FetchOptions,
     options: &LockOptions<'_>,
 ) -> Result<LockOutput, LockError> {
+    crate::progress::phase("Checking the lock", None);
     let reads = read_marketplaces(input, &catalog.git, options.refresh_marketplaces)?;
     let records: Vec<_> = reads
         .iter()
@@ -389,6 +390,10 @@ pub fn resolve_and_lock_with(
                 .collect(),
         )
     };
+    crate::progress::phase(
+        "Resolving dependencies",
+        Some(input.manifest.dependencies.len()),
+    );
     let roots::RootEdges {
         edges: roots,
         short_names,
@@ -422,6 +427,7 @@ pub fn resolve_and_lock_with(
             }
         }
     }
+    crate::progress::phase("Solving dependency constraints", None);
     catalog.warm(
         &roots
             .iter()
