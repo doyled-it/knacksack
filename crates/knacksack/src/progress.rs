@@ -432,6 +432,7 @@ fn git_label(verb: Option<&str>) -> &'static str {
         Some("ls-remote") => "git ls-remote",
         Some("ls-tree") => "git ls-tree",
         Some("push") => "git push",
+        Some("rev-list") => "git rev-list",
         Some("rev-parse") => "git rev-parse",
         Some("status") => "git status",
         Some("tag") => "git tag",

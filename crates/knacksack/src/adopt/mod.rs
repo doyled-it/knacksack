@@ -47,6 +47,7 @@ pub(crate) struct Package {
     pub locked: LockedPackage,
     pub rows: Vec<Candidate>,
     pub unconfirmed_tags: BTreeSet<&'static str>,
+    pub comparison_timed_out: bool,
     pub ready: bool,
 }
 
