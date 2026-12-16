@@ -232,7 +232,16 @@ fn keeps_a_repository_another_process_holds() {
     assert!(root.join("git").join(REPO).join("objects/pack/p").exists());
     assert_eq!(report.marketplaces, 1);
     drop(lock);
-    let report = clean(&root, false);
+    // A child forked by a parallel test thread inherits the descriptor until
+    // its exec, so the lock can outlive the drop for an instant. Retry.
+    let mut report = clean(&root, false);
+    for _ in 0..100 {
+        if report.repositories == 1 {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+        report = clean(&root, false);
+    }
     assert_eq!(report.repositories, 1);
     assert_eq!(report.kept_in_use, 0);
 }
