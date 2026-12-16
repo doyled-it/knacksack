@@ -5,8 +5,11 @@ use serde_json::{Map, Value, json};
 use crate::manifest::{Marketplace, Package};
 
 use super::{
-    GeneratedFile, HOOKS, ListedPlugin, MCP, invalid, mcp_servers, plugin_fields, read_object,
-    remote_source,
+    GeneratedFile, HOOKS, ListedPlugin, MCP,
+    catalog::{entries_by_name, merge_entries},
+    claude,
+    generated::{merge_fields, read_document},
+    invalid, mcp_servers, plugin_fields, read_object, remote_source,
 };
 
 pub(super) const PLUGIN_DIR: &str = ".codex-plugin";
@@ -44,31 +47,52 @@ pub fn marketplace(
     marketplace: &Marketplace,
     plugins: &[ListedPlugin<'_>],
 ) -> io::Result<GeneratedFile> {
-    let plugins = plugins
+    let claude = read_document(&root.join(claude::MARKETPLACE_FILE))?;
+    let claude_entries =
+        entries_by_name(claude.as_ref().and_then(|catalog| catalog.get("plugins")));
+    let mut plugins = plugins
         .iter()
         .map(|plugin| {
             let source = match plugin {
                 ListedPlugin::Local { path, .. } => {
-                    json!({"source": "local", "path": format!("./{path}")})
+                    json!({"path": format!("./{path}"), "source": "local"})
                 }
                 ListedPlugin::Remote(remote) => remote_source(remote)?,
             };
-            Ok(json!({
-                "name": plugin.name(),
-                "source": source,
-                "policy": {"installation": "AVAILABLE", "authentication": "ON_INSTALL"},
-                "category": "Productivity",
-            }))
+            Ok(Map::from_iter([
+                ("name".into(), json!(plugin.name())),
+                ("source".into(), source),
+                (
+                    "policy".into(),
+                    json!({"authentication": "ON_INSTALL", "installation": "AVAILABLE"}),
+                ),
+            ]))
         })
         .collect::<io::Result<Vec<_>>>()?;
-    GeneratedFile::merge(
-        root.join(MARKETPLACE_FILE),
-        &["name", "plugins"],
-        Map::from_iter([
+    GeneratedFile::edit(root.join(MARKETPLACE_FILE), |document| {
+        let existing = document.get("plugins");
+        let codex_entries = entries_by_name(existing);
+        for entry in &mut plugins {
+            let name = entry["name"].as_str().expect("generated plugin has a name");
+            let category = claude_entries
+                .get(name)
+                .and_then(|entry| entry.get("category"))
+                .or_else(|| {
+                    codex_entries
+                        .get(name)
+                        .and_then(|entry| entry.get("category"))
+                });
+            entry.insert(
+                "category".into(),
+                category.cloned().unwrap_or_else(|| json!("Productivity")),
+            );
+        }
+        let fields = Map::from_iter([
             ("name".into(), json!(marketplace.name)),
-            ("plugins".into(), json!(plugins)),
-        ]),
-    )
+            ("plugins".into(), merge_entries(existing, plugins)),
+        ]);
+        merge_fields(document, fields);
+    })
 }
 
 pub fn mcp(root: &Path) -> io::Result<Option<GeneratedFile>> {
