@@ -281,11 +281,10 @@ esac
             &CLAUDE.replace("2.1.347", "  unreleased build  "),
         );
         agent(root, "codex", CODEX);
-        fs::write(
-            root.join("bin/codex"),
+        knacksack::exec_support::write_executable(
+            &root.join("bin/codex"),
             CODEX.replace(r#"printf 'codex-cli 0.170.0\n'"#, "exit 2"),
-        )
-        .unwrap();
+        );
         let result = command(root).args(["doctor", "--json"]).assert().success();
         let report: serde_json::Value =
             serde_json::from_slice(&result.get_output().stdout).unwrap();

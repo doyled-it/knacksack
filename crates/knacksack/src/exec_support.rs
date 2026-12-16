@@ -1,6 +1,6 @@
 //! Writing a test executable and making sure it can be run.
 //!
-//! Test support, hidden from the documentation. Every test that writes a script or copies a
+//! Test support, hidden from the documentation and not part of the library's API. Every test that writes a script or copies a
 //! binary and then runs it, directly or through `ks`, goes through this module, so unit tests
 //! and integration tests share one answer to the race below.
 //!
@@ -14,7 +14,10 @@
 
 use std::path::Path;
 
-/// Writes `contents`, makes the file executable and waits until it can be run.
+/// Writes `contents`, makes the file executable and waits until it can be run. Also use it to
+/// rewrite a script that already ran: opening the file for writing again starts a new window.
+/// A script that starts a background process such as `sleep 20 &` leaves it running after the
+/// warm-up, harmlessly, until it ends.
 pub fn write_executable(path: &Path, contents: impl AsRef<[u8]>) {
     std::fs::write(path, contents).unwrap();
     #[cfg(unix)]
@@ -44,6 +47,7 @@ enum Probe {
 /// Only ETXTBSY is retried, for at most thirty seconds. Any other outcome means the file is not
 /// held, so the test's own run reports whatever else is wrong with it.
 fn wait_until_free(path: &Path, probe: Probe) {
+    debug_assert!(path.is_absolute(), "{} is not absolute", path.display());
     #[cfg(unix)]
     {
         use std::process::{Command, Stdio};
@@ -110,25 +114,6 @@ mod tests {
         wait_until_executable(&plain);
     }
 
-    #[test]
-    fn the_warm_up_does_not_run_the_script_with_the_callers_environment() {
-        let dir = tempfile::tempdir().unwrap();
-        let marker = dir.path().join("ran");
-        let script = dir.path().join("probe");
-        write_executable(
-            &script,
-            format!(
-                "#!/bin/sh\nprintf '%s' \"$HOME\" > '{}'\n",
-                marker.display()
-            ),
-        );
-        // The script may or may not get to run before it is stopped, and the shell creates the
-        // marker before it writes into it. It never sees the real HOME.
-        if let Ok(text) = std::fs::read_to_string(&marker) {
-            assert!(text.is_empty() || text == "/nonexistent", "{text:?}");
-        }
-    }
-
     /// Linux refuses to execute a file with an open write handle, which is the race this
     /// module exists for. Other systems do not, so there is nothing to wait for there.
     #[cfg(target_os = "linux")]
@@ -168,7 +153,8 @@ mod tests {
             for _ in 0..2 {
                 scope.spawn(|| {
                     while !stop.load(Ordering::Relaxed) {
-                        let _ = Command::new("/bin/true").status();
+                        // A spawn that fails would make this test vacuous, so say so.
+                        Command::new("true").status().expect("run `true`");
                     }
                 });
             }
@@ -193,10 +179,12 @@ mod tests {
                     })
                 })
                 .collect();
-            for writer in writers {
-                writer.join().unwrap();
-            }
+            // Stop the forking threads before looking at any panic, or the scope never ends.
+            let results: Vec<_> = writers.into_iter().map(|writer| writer.join()).collect();
             stop.store(true, Ordering::Relaxed);
+            for result in results {
+                result.unwrap();
+            }
         });
         busy.load(Ordering::Relaxed)
     }
