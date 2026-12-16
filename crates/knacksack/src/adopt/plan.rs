@@ -85,6 +85,12 @@ impl Planner<'_> {
             };
             if let Some(reason) = reason {
                 let mut skip = Skipped::candidate(row, reason);
+                if output.implicit_selection
+                    && (reason == "the marketplace is a local directory or file"
+                        || matches!(&row.source, NativeSource::Unknown { why } if why == reason))
+                {
+                    skip.problem = false;
+                }
                 if reason == "the marketplace is no longer registered" {
                     skip.help = Some(format!(
                         "`{} plugin marketplace add <marketplace-source>`",

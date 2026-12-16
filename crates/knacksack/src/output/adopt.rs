@@ -601,7 +601,15 @@ fn write_outcome(
         } else {
             "plugin copies"
         };
-        writeln!(out, "note: {copies} {noun} not adopted (reasons above)")?;
+        let summary = format!("{copies} {noun} not adopted (reasons above)");
+        for line in super::width::wrap(
+            &summary,
+            super::width::wrap_width(theme.width),
+            "note: ",
+            "      ",
+        ) {
+            writeln!(out, "{line}")?;
+        }
     }
 
     if !quiet {
@@ -661,6 +669,19 @@ mod tests {
             .unwrap();
             assert_eq!(out, b"note: 1 plugin copy not adopted (reasons above)\n");
             assert_eq!(code, expected);
+            out.clear();
+            write_outcome(
+                &mut out,
+                &Theme::plain(30),
+                &report,
+                false,
+                Finish::from_completion(true, true, named),
+            )
+            .unwrap();
+            assert_eq!(
+                out,
+                b"note: 1 plugin copy not\n      adopted (reasons above)\n"
+            );
         }
     }
 

@@ -102,13 +102,6 @@ fn execute(
                 .cause(error.to_string()),
         );
     }
-    if plan.implicit_selection {
-        for skip in &mut plan.skipped {
-            if skip.row.is_some() {
-                skip.problem = false;
-            }
-        }
-    }
     report.skipped.append(&mut plan.skipped);
     report.warnings.append(&mut plan.warnings);
     report.notes.append(&mut plan.notes);

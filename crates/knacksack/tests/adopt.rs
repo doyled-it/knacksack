@@ -540,7 +540,7 @@ esac
         command(&root)
             .args(["adopt", "--dry-run"])
             .assert()
-            .success()
+            .code(1)
             .stdout(contains(
                 "not adopted: the marketplace alias points to different sources",
             ))
@@ -551,6 +551,21 @@ esac
             .assert()
             .code(1);
         assert!(!root.join("ks.lock").exists());
+    }
+
+    #[test]
+    fn an_unreachable_source_is_a_problem_during_an_unnamed_scan() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let commit = fixture(&root);
+        claude(&root, &commit, true, "1.4.0");
+        fs::rename(root.join("home/market.git"), root.join("home/unavailable")).unwrap();
+        command(&root)
+            .args(["adopt", "--dry-run"])
+            .assert()
+            .code(1)
+            .stdout(contains("cannot reach the marketplace"))
+            .stderr(contains("Once the marketplace is reachable"));
     }
 
     #[test]
@@ -669,7 +684,7 @@ esac
         let output = command(&root)
             .args(["adopt", "-g", "--dry-run", "--json"])
             .assert()
-            .success()
+            .code(1)
             .stderr(contains(
                 "note: 2 plugin copies not adopted (reasons above)",
             ));
@@ -867,6 +882,13 @@ esac
             ssh.display(),
         )).unwrap();
         codex(&root, "https://example.test/team/market");
+        command(&root)
+            .args(["adopt", "-g", "--dry-run"])
+            .assert()
+            .success()
+            .stdout(contains(
+                "    from    example.test/team/upstream demo\n    via     native\n",
+            ));
         command(&root)
             .args(["adopt", "-g", "--yes"])
             .assert()
@@ -1349,7 +1371,7 @@ esac
         command(&root)
             .args(["adopt", "--dry-run"])
             .assert()
-            .success()
+            .code(1)
             .stdout(contains(
                 "not adopted: the marketplace alias points to different sources",
             ));
@@ -1406,7 +1428,7 @@ esac
         let result = command(&root)
             .args(["adopt", "--dry-run", "--json"])
             .assert()
-            .success();
+            .code(1);
         let json: serde_json::Value = serde_json::from_slice(&result.get_output().stdout).unwrap();
         assert_eq!(json["skipped"].as_array().unwrap().len(), 1, "{json}");
         assert_eq!(json["skipped"][0]["plugin"], "second@native");

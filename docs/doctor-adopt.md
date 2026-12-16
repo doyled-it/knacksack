@@ -172,8 +172,8 @@ removed plugins. If a removal fails, adopt leaves both copies, records
 
 | Exit code | Meaning |
 | --- | --- |
-| 0 | Adoption succeeded, there was nothing to adopt, or you declined adoption with no named plugin blocked. Skipped copies during an unnamed scan and deferred shared-settings removals are informational. |
-| 1 | A named plugin was blocked, inventory could not be read, or a removal or verification failed. Without a terminal, adoption requires `--yes` unless you use `--dry-run`. |
+| 0 | Adoption succeeded, there was nothing to adopt, or you declined adoption with no named plugin blocked. In an unnamed scan, copies with unavailable native source information are informational. Deferring shared-settings removal is also informational. |
+| 1 | A named plugin was blocked, inventory could not be read, a source was unreachable, resolution failed, or a removal or verification failed. Without a terminal, adoption requires `--yes` unless you use `--dry-run`. |
 | 2 | Invalid command-line usage. |
 | 4 | `--locked` prevented a change to the lockfile. |
 
