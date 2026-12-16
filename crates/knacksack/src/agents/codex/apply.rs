@@ -50,14 +50,16 @@ pub(super) fn reusable_layout(
         .packages
         .iter()
         .chain(owner.failures.iter().map(|failure| &failure.package))
-        .map(|package| (package.name.as_str(), &package.fingerprint))
+        .map(|package| (package.name.as_str(), package))
         .collect();
     if previous.len() != desired.packages.len() {
         return Ok(false);
     }
     for package in &desired.packages {
         let wanted = OwnedPackage::from_desired(scope, package, KS_VERSION)?;
-        if previous.get(package.name.as_str()) != Some(&&wanted.fingerprint) {
+        if !previous.get(package.name.as_str()).is_some_and(|previous| {
+            previous.source == wanted.source && previous.fingerprint == wanted.fingerprint
+        }) {
             return Ok(false);
         }
     }
