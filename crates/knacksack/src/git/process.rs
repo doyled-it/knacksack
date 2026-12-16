@@ -960,6 +960,9 @@ pub enum GitError {
     LockTimeout {
         path: PathBuf,
     },
+    CacheChanged {
+        path: PathBuf,
+    },
     OutputLimit(&'static str),
     Io(io::Error),
     Termination(io::Error),
@@ -1000,6 +1003,9 @@ impl fmt::Display for GitError {
                 "timed out waiting for Git cache lock at {}",
                 path.display()
             ),
+            Self::CacheChanged { .. } => {
+                f.write_str("the package cache changed while ks was reading it")
+            }
             Self::OutputLimit(stream) => write!(f, "Git {stream} exceeded the output limit"),
             Self::Io(_) => f.write_str("Git I/O failed"),
             Self::Termination(_) => f.write_str("could not stop the Git process tree"),
@@ -1064,6 +1070,10 @@ impl From<GitError> for Diagnostic {
             GitError::LockTimeout { .. } => (
                 "another process holds the Git cache lock".into(),
                 "wait for the other operation to finish and retry".into(),
+            ),
+            GitError::CacheChanged { path } => (
+                format!("another ks command (for example ks cache clean) changed {}", path.display()),
+                "run `ks lock` again".into(),
             ),
             GitError::OutputLimit(stream) => (
                 format!("the {stream} exceeded the maximum size Knacksack accepts"),
