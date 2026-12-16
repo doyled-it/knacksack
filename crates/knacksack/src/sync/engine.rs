@@ -755,8 +755,13 @@ impl Engine<'_> {
                                 && keys.iter().all(|key| skippable.contains(key)) =>
                         {
                             report.needed.retain(|part| !keys.contains(&part.key()));
-                            manifest_bytes =
-                                trust::apply_skips(&manifest_bytes, &direct, &mut lock, keys)?;
+                            manifest_bytes = trust::apply_skips(
+                                &manifest_bytes,
+                                &direct,
+                                &mut lock,
+                                &prepared,
+                                keys,
+                            )?;
                             edited = true;
                             changed = true;
                             accepted = Some(report.needed);
@@ -833,7 +838,7 @@ impl Engine<'_> {
             };
             if !request.dry_run {
                 wanted
-                    .check_local_approvals(&self.env.state_dir)
+                    .check_local_approvals(&self.env.state_dir, adapter.agent())
                     .map_err(adapter_error)?;
                 let input = ApplyInput {
                     adapter,
@@ -841,7 +846,9 @@ impl Engine<'_> {
                     plan: &plan,
                     previous,
                 };
-                if let Some(changed) = self.apply(input, owned, &mut result, &mut report) {
+                if let Some(changed) =
+                    self.apply(input, owned, &mut result, &mut report, &mut trees)
+                {
                     let granted = match evidence.grant(
                         adapter,
                         self.env,
@@ -1093,6 +1100,7 @@ impl Engine<'_> {
         owned: Owned,
         result: &mut AgentResult,
         report: &mut Report,
+        trees: &mut diff::Trees<'_>,
     ) -> Option<bool> {
         let ApplyInput {
             adapter,
@@ -1156,7 +1164,16 @@ impl Engine<'_> {
                 report,
                 notices::restart(
                     adapter.agent(),
-                    notices::executable_replaced(previous, &report.lock, before),
+                    notices::executable_replaced(
+                        previous,
+                        &report.lock,
+                        before,
+                        |package, approval| {
+                            trees
+                                .part_id(&package.checksum, approval)
+                                .is_some_and(|part| part.runs_on(adapter.agent()))
+                        },
+                    ),
                 ),
             );
         }

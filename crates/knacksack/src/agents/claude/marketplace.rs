@@ -70,16 +70,14 @@ impl Stage {
                 Ok(entries) => {
                     verify_store_checksum(&package.tree, &package.checksum, &entries)?;
                     let has_executable_parts =
-                        !package.parts.hooks.is_empty() || !package.parts.mcp.is_empty();
+                        package.parts.for_agent(Agent::Claude).next().is_some();
                     if has_executable_parts {
                         let executable = executable_parts(&entries, &EntryFiles::new(&entries))
                             .map_err(|error| AdapterError::invalid_package(&package.name, error))?;
                         if package.approvals.iter().any(|approval| {
                             package
                                 .parts
-                                .hooks
-                                .iter()
-                                .chain(&package.parts.mcp)
+                                .for_agent(Agent::Claude)
                                 .any(|part| part.kind == approval.kind && part.id == approval.id)
                                 && !executable.parts.iter().any(|part| {
                                     approval.kind == part.kind.into()
@@ -106,7 +104,7 @@ impl Stage {
             };
             let result = match staged {
                 Ok(built) => {
-                    package.check_built_parts(&built.parts)?;
+                    package.check_built_parts(&built.parts, Agent::Claude)?;
                     let mut record = OwnedPackage::from_desired(scope, package, KS_VERSION)?;
                     record.generated_checksum = Some(built.generated_checksum);
                     packages.push(record);
@@ -393,7 +391,7 @@ pub(super) fn has_executables(generation: &Path) -> bool {
                 return false;
             }
             crate::agents::parts::parse(&entry.path()).map_or(true, |parts| {
-                !parts.hooks.is_empty() || !parts.mcp.is_empty()
+                parts.for_agent(Agent::Claude).next().is_some()
             })
         })
     })

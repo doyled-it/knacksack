@@ -308,6 +308,7 @@ pub(super) fn parse_key(key: &str) -> Option<(&str, PartId)> {
         plugin,
         PartId {
             kind: ApprovalKind::Hook,
+            source: crate::executable::PartSource::PluginHook,
             id: key.split_once(':')?.1.to_owned(),
         },
     ))

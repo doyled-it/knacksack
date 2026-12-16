@@ -107,14 +107,19 @@ fn write_explanation(
             Some((parts, manifest))
         });
     if let Some((parts, manifest)) = verified {
-        for part in &parts.parts {
+        for part in crate::executable::applicability::approval_parts(&parts).filter(|part| {
+            let id = crate::agents::PartId::from(*part);
+            (package.agents.is_empty() || package.agents.iter().any(|&agent| id.runs_on(agent)))
+                && !package
+                    .without
+                    .iter()
+                    .any(|selector| id.excluded_by(selector))
+        }) {
             let (approval, declaration) = Approval::for_part(part, &manifest);
-            if !skipped(&approval) {
-                let label = sync::executable_label(approval.kind, &approval.id);
-                writeln!(out, "  {}", sanitize::entry(&label))?;
-                let table = declaration.map(crate::manifest::Powers::table);
-                powers::write_review(out, theme, "    ", table.as_ref(), verbose)?;
-            }
+            let label = sync::executable_label(approval.kind, &approval.id);
+            writeln!(out, "  {}", sanitize::entry(&label))?;
+            let table = declaration.map(crate::manifest::Powers::table);
+            powers::write_review(out, theme, "    ", table.as_ref(), verbose)?;
         }
     } else if package.approvals.is_empty() {
         let warning = theme.paint(

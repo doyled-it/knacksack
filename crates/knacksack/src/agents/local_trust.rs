@@ -6,6 +6,13 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
+use knacksack_index::{
+    Agent,
+    executable::{
+        PartSource,
+        applicability::{Runs, runs},
+    },
+};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -67,7 +74,12 @@ impl LocalTrust {
         package: &str,
         source: &SourceId,
         approval: &Approval,
+        agent: Agent,
+        part_source: PartSource,
     ) -> bool {
+        if runs(agent, part_source) != Runs::Yes {
+            return false;
+        }
         let key = approval_key(package, source, approval);
         self.records
             .approvals
@@ -81,14 +93,13 @@ impl LocalTrust {
         package: &str,
         source: &SourceId,
         approval: &Approval,
+        agent: Agent,
+        part: &PartId,
     ) -> Result<(), AdapterError> {
-        if self.local_approval_required(package, source, approval) {
+        if self.local_approval_required(package, source, approval, agent, part.source) {
             return Err(AdapterError::LocalApprovalRequired {
                 package: package.into(),
-                part: PartId {
-                    kind: approval.kind,
-                    id: approval.id.clone(),
-                },
+                part: part.clone(),
             });
         }
         Ok(())
@@ -345,6 +356,7 @@ mod tests {
                 plugin_key: "demo@ks-global".into(),
                 hook: PartId {
                     kind: approval.kind,
+                    source: PartSource::PluginHook,
                     id: approval.id.clone(),
                 },
                 command: "true".into(),
@@ -395,17 +407,41 @@ mod tests {
         };
         let mut a = LocalTrust::open(dir.path()).unwrap();
         let mut b = LocalTrust::open(dir.path()).unwrap();
-        assert!(a.local_approval_required("demo", &source, &first));
+        assert!(a.local_approval_required(
+            "demo",
+            &source,
+            &first,
+            Agent::Claude,
+            PartSource::PluginHook
+        ));
         a.record("demo", &source, &first).unwrap();
         b.record("demo", &source, &second).unwrap();
         let persisted = LocalTrust::open(dir.path()).unwrap();
-        assert!(!persisted.local_approval_required("demo", &source, &first));
-        assert!(!persisted.local_approval_required("demo", &source, &second));
+        assert!(!persisted.local_approval_required(
+            "demo",
+            &source,
+            &first,
+            Agent::Claude,
+            PartSource::PluginHook
+        ));
+        assert!(!persisted.local_approval_required(
+            "demo",
+            &source,
+            &second,
+            Agent::Claude,
+            PartSource::Mcp
+        ));
         let changed = Approval {
             powers: first.digest.clone(),
             ..first
         };
-        assert!(persisted.local_approval_required("demo", &source, &changed));
+        assert!(persisted.local_approval_required(
+            "demo",
+            &source,
+            &changed,
+            Agent::Claude,
+            PartSource::PluginHook
+        ));
     }
 
     #[test]
@@ -417,9 +453,27 @@ mod tests {
         let mut trust = LocalTrust::open(state.path()).unwrap();
         trust.record("one", &source, &approval).unwrap();
         let trust = LocalTrust::open(state.path()).unwrap();
-        assert!(!trust.local_approval_required("one", &source, &approval));
-        assert!(trust.local_approval_required("two", &source, &approval));
-        assert!(trust.local_approval_required("one", &other_source, &approval));
+        assert!(!trust.local_approval_required(
+            "one",
+            &source,
+            &approval,
+            Agent::Claude,
+            PartSource::PluginHook
+        ));
+        assert!(trust.local_approval_required(
+            "two",
+            &source,
+            &approval,
+            Agent::Claude,
+            PartSource::PluginHook
+        ));
+        assert!(trust.local_approval_required(
+            "one",
+            &other_source,
+            &approval,
+            Agent::Claude,
+            PartSource::PluginHook
+        ));
     }
 
     #[test]

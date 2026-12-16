@@ -286,14 +286,21 @@ Use these entries in a dependency's `without` list or with `ks add --without`.
 
 | Selector | Removes |
 | --- | --- |
-| `hooks` | All hooks |
-| `hook:<event>` | Every hook of the snake_case event for every agent, for example `hook:session_start` |
+| `hooks` | Plugin hook loaders and their modules |
+| `hook:<event>` | Every plugin loader hook for a snake_case event such as `hook:session_start` |
 | `mcp:<name>` | One MCP server |
+| `lsp:<name>` | One language server |
+| `monitor:<name>` | One monitor |
+| `module:<path>` | One module registration, by its package-relative path |
+| `setting:<name>` | One command setting, by its key in `settings.json` |
 | `skills/<name>` | One skill |
 | `commands/<name>` | One command |
 | `commands` | All commands supplied by the plugin |
 | `agents/<name>` | One agent definition |
 | `agents` | All agent definitions supplied by the plugin |
+
+Exclude a frontmatter hook by excluding the skill, command, or agent file
+that contains it. An event selector applies to plugin hook loaders.
 
 ## Warnings after a change
 

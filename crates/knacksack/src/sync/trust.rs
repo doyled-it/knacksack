@@ -16,7 +16,7 @@ use crate::{
         build, codex::supports_hook_command, local_trust::LocalTrust, state::atomic_write,
     },
     checksum::Checksum,
-    lock::{Approval, ApprovalKind, Lock, hook_event},
+    lock::{Approval, ApprovalKind, Lock},
     output::{
         diagnostic::Diagnostic,
         powers::{POWERS_CHANGED, write_review},
@@ -128,6 +128,8 @@ pub struct Needed {
     #[serde(skip)]
     part_kind: ApprovalKind,
     #[serde(skip)]
+    selector: Option<String>,
+    #[serde(skip)]
     powers: PowerTable,
     #[serde(skip)]
     approval: Approval,
@@ -159,17 +161,9 @@ impl Needed {
     }
 
     pub(crate) fn key(&self) -> PartKey {
-        let selector = match self.part_kind {
-            ApprovalKind::Hook => self
-                .approval
-                .hook_event()
-                .map(|event| format!("hook:{event}"))
-                .expect("a discovered hook ID includes an event"),
-            kind => format!("{}:{}", kind.as_str(), self.id),
-        };
         PartKey {
             package: self.package.clone(),
-            selector,
+            selector: self.selector.clone().unwrap_or_default(),
         }
     }
 
@@ -198,6 +192,11 @@ impl Needed {
             earlier_checksum_confirmed: false,
             history: History::New,
             part_kind: kind,
+            selector: if kind == ApprovalKind::Hook {
+                crate::lock::hook_event(id).map(|event| format!("hook:{event}"))
+            } else {
+                Some(format!("{}:{id}", kind.as_str()))
+            },
             powers: PowerTable::default(),
             approval: Approval {
                 kind,
@@ -448,6 +447,10 @@ fn blocked_headline(needed: &[Needed]) -> String {
             for (kind, one, many) in [
                 (ApprovalKind::Hook, "hook", "hooks"),
                 (ApprovalKind::Mcp, "MCP server", "MCP servers"),
+                (ApprovalKind::Lsp, "language server", "language servers"),
+                (ApprovalKind::Monitor, "monitor", "monitors"),
+                (ApprovalKind::Module, "module", "modules"),
+                (ApprovalKind::Setting, "status line", "status lines"),
             ] {
                 match count(kind) {
                     0 => {}
@@ -517,6 +520,13 @@ pub(super) fn prepare(
         }
         let commands = build::commands_after_without(&package.tree, &package.without)?;
         for (approval, declaration) in approvals {
+            let Some(part) = package
+                .parts
+                .for_agent(agent)
+                .find(|part| part.kind == approval.kind && part.id == approval.id)
+            else {
+                continue;
+            };
             let powers_declared = declaration.is_some();
             let present = lock.is_approved(
                 &package.name,
@@ -544,7 +554,13 @@ pub(super) fn prepare(
             };
             let case = if !present {
                 Some(Case::New)
-            } else if local.local_approval_required(&package.name, &package.source, &approval) {
+            } else if local.local_approval_required(
+                &package.name,
+                &package.source,
+                &approval,
+                agent,
+                part.source,
+            ) {
                 Some(Case::Local)
             } else if grant
                 .as_ref()
@@ -587,6 +603,7 @@ pub(super) fn prepare(
                     earlier_checksum_confirmed,
                     history: History::New,
                     part_kind: approval.kind,
+                    selector: part.selector(),
                     powers: declaration.map_or_else(PowerTable::default, |powers| powers.table()),
                     approval: approval.clone(),
                     grant,
@@ -617,9 +634,9 @@ pub(super) fn describe_skip_scope(
     lock: &Lock,
 ) {
     for key in skippable {
-        let Some(event) = key.selector.strip_prefix("hook:") else {
+        if !key.selector.starts_with("hook:") {
             continue;
-        };
+        }
         let package = packages
             .iter()
             .find(|package| package.name == key.package)
@@ -631,7 +648,7 @@ pub(super) fn describe_skip_scope(
             .expect("the reviewed package is in the lock");
         let mut scope = SkipScope::default();
         for part in &package.parts.hooks {
-            if hook_event(&part.id) != Some(event) {
+            if part.selector().as_deref() != Some(key.selector.as_str()) {
                 continue;
             }
             scope.hooks += 1;
@@ -698,6 +715,7 @@ pub(super) fn apply_skips(
     text: &str,
     direct: &crate::manifest::Manifest,
     lock: &mut Lock,
+    prepared: &[DesiredPackage],
     skipped: Vec<PartKey>,
 ) -> Result<String, Diagnostic> {
     let mut document = crate::manifest::ManifestDoc::parse(text)?;
@@ -715,9 +733,18 @@ pub(super) fn apply_skips(
             .iter_mut()
             .find(|package| package.name == name)
             .expect("the skipped groups came from the lock");
-        package
-            .approvals
-            .retain(|part| !selectors.iter().any(|selector| part.excluded_by(selector)));
+        let parts = &prepared
+            .iter()
+            .find(|item| item.name == name)
+            .expect("the reviewed package was prepared")
+            .parts;
+        package.approvals.retain(|approval| {
+            !parts.executable().any(|part| {
+                part.kind == approval.kind
+                    && part.id == approval.id
+                    && selectors.iter().any(|selector| part.excluded_by(selector))
+            })
+        });
         for selector in selectors {
             if !package.without.contains(&selector) {
                 package.without.push(selector.clone());
@@ -872,7 +899,11 @@ impl Evidence {
                     && scope
                         .plugin_key(&package.name)
                         .is_ok_and(|key| key == entry.plugin)
-                    && package.parts.hooks.iter().any(|hook| hook.id == entry.hook)
+                    && package
+                        .parts
+                        .hooks
+                        .iter()
+                        .any(|hook| hook.runs_on(adapter.agent()) && hook.id == entry.hook)
             }) && owned.as_ref().is_none_or(|owner| {
                 owner
                     .packages
@@ -884,11 +915,13 @@ impl Evidence {
         if self.entries.len() != count {
             self.write()?;
         }
-        if !wanted
-            .packages
-            .iter()
-            .any(|package| !package.parts.hooks.is_empty())
-        {
+        if !wanted.packages.iter().any(|package| {
+            package
+                .parts
+                .hooks
+                .iter()
+                .any(|hook| hook.runs_on(adapter.agent()))
+        }) {
             return Ok(false);
         }
         if let Some(owner) = &owned {
@@ -1035,6 +1068,7 @@ mod tests {
                 hooks: [&part.id, &approved.id]
                     .map(|id| PartId {
                         kind: ApprovalKind::Hook,
+                        source: crate::executable::PartSource::PluginHook,
                         id: id.clone(),
                     })
                     .into(),

@@ -31,10 +31,11 @@ const TIMEOUT: Duration = Duration::from_secs(30);
 pub struct CodexAdapter;
 
 pub(crate) fn has_multiple_hook_files(parts: &super::Parts) -> bool {
-    let Some(first) = parts.hooks.first().and_then(|part| part.id.split_once(':')) else {
+    let mut hooks = parts.hooks.iter().filter(|part| part.runs_on(Agent::Codex));
+    let Some(first) = hooks.next().and_then(|part| part.id.split_once(':')) else {
         return false;
     };
-    parts.hooks.iter().any(|part| {
+    hooks.any(|part| {
         !part
             .id
             .split_once(':')
@@ -44,6 +45,7 @@ pub(crate) fn has_multiple_hook_files(parts: &super::Parts) -> bool {
 
 pub(crate) fn supports_hook_command(source: &super::parts::ExecutableCommand) -> bool {
     source.part.kind == knacksack_index::ApprovalKind::Hook
+        && source.part.runs_on(Agent::Codex)
         && source
             .handler
             .as_deref()
@@ -563,7 +565,11 @@ fn verify_components(
 ) -> Result<(), AdapterError> {
     let mut report =
         |kind, detail| issues.push(VerifyIssue::new(kind, Some(&package.plugin_key), detail));
-    for hook in &expected.hooks {
+    for hook in expected
+        .hooks
+        .iter()
+        .filter(|part| part.runs_on(Agent::Codex))
+    {
         if !observed_hooks.contains(hook) {
             report(
                 VerifyKind::PartMissing,
@@ -600,7 +606,10 @@ fn verify_components(
     } else {
         expected.mcp.as_slice()
     };
-    for server in expected_mcp {
+    for server in expected_mcp
+        .iter()
+        .filter(|part| part.runs_on(Agent::Codex))
+    {
         let servers = rpc::mcp(env, scope, &server.id)?;
         match servers.iter().find(|row| {
             row.plugin_id.as_deref() == Some(&package.plugin_key) && row.name == server.id

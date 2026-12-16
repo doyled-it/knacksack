@@ -8,7 +8,7 @@ use crate::{
         codex::has_multiple_hook_files, parts::MANIFESTS, support::loadable,
     },
     checksum::{Domain, checksum, entries_from_dir},
-    executable::{EntryFiles, executable_parts},
+    executable::{EntryFiles, applicability::approval_parts, executable_parts},
     lock::{Approval, Lock, LockedPackage, approval_manifest},
     manifest,
     store::Store,
@@ -191,7 +191,7 @@ fn verified_approvals(
     parts: &crate::agents::Parts,
     tree: &Path,
 ) -> Result<Vec<Approval>, AdapterError> {
-    if (parts.hooks.is_empty() && parts.mcp.is_empty()) || package.approvals.is_empty() {
+    if package.approvals.is_empty() {
         return Ok(Vec::new());
     }
     let computed = computed_approvals(&package.name, &package.checksum, parts, tree)?;
@@ -209,7 +209,7 @@ pub(super) fn computed_approvals(
     parts: &crate::agents::Parts,
     tree: &Path,
 ) -> Result<Vec<(Approval, Option<manifest::Powers>)>, AdapterError> {
-    if parts.hooks.is_empty() && parts.mcp.is_empty() {
+    if parts.executable().next().is_none() {
         return Ok(Vec::new());
     }
     let entries = entries_from_dir(tree).map_err(|error| AdapterError::io(tree, error))?;
@@ -221,18 +221,19 @@ pub(super) fn computed_approvals(
     }
     let executable = executable_parts(&entries, &EntryFiles::new(&entries))
         .map_err(|error| AdapterError::invalid_package(name, error))?;
-    let surviving = parts.hooks.iter().chain(&parts.mcp);
     let manifest =
         approval_manifest(&entries).map_err(|error| AdapterError::invalid_package(name, error))?;
-    surviving
-        .map(|part| {
-            let definition = executable
-                .parts
-                .iter()
-                .find(|definition| part.kind == definition.kind.into() && part.id == definition.id)
-                .ok_or_else(unapproved)?;
-            let (approval, powers) = Approval::for_part(definition, &manifest);
-            Ok((approval, powers.cloned()))
+    Ok(approval_parts(&executable)
+        .filter(|definition| {
+            parts.executable().any(|part| {
+                part.kind == definition.kind.into()
+                    && part.id == definition.id
+                    && part.source == definition.source
+            })
         })
-        .collect()
+        .map(|definition| {
+            let (approval, powers) = Approval::for_part(definition, &manifest);
+            (approval, powers.cloned())
+        })
+        .collect())
 }

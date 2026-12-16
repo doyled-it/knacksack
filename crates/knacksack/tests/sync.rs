@@ -593,7 +593,7 @@ fn agent_definitions_install_for_claude_and_are_skipped_for_codex() {
 
 #[cfg(unix)]
 #[test]
-fn codex_installs_plugins_with_lsp_monitors_or_bin_and_no_parsed_parts() {
+fn codex_installs_plugins_with_lsp_monitors_or_bin_without_approvals() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path();
     scripted_agents(root);
@@ -621,7 +621,26 @@ fn codex_installs_plugins_with_lsp_monitors_or_bin_and_no_parsed_parts() {
     command(root)
         .args(["sync", "--agent", "codex"])
         .assert()
+        .failure()
+        .stderr(contains("monitors must be a JSON array"));
+    assert!(!root.join("ks.lock").exists());
+    fs::write(
+        root.join("monitors/monitors.json"),
+        r#"[{"name":"fixture","command":"fixture-monitor"}]"#,
+    )
+    .unwrap();
+    command(root)
+        .args(["sync", "--agent", "codex"])
+        .assert()
         .success();
+    let lock =
+        knacksack::lock::Lock::parse(&fs::read_to_string(root.join("ks.lock")).unwrap()).unwrap();
+    assert!(
+        lock.packages
+            .iter()
+            .all(|package| package.approvals.is_empty())
+    );
+    assert!(!root.join("state/trust/local-approvals.json").exists());
     let output = command(root).args(["list", "--json"]).assert().success();
     let list: serde_json::Value = serde_json::from_slice(&output.get_output().stdout).unwrap();
     assert_eq!(

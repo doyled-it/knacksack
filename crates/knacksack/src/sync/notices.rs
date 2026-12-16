@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 
 use crate::{
     agents::{Agent, Desired, DesiredPackage, marker::OwnedPackage},
-    lock::Lock,
+    lock::{Approval, ApprovalKind, Lock, LockedPackage},
     output::diagnostic::Diagnostic,
 };
 
@@ -32,6 +32,7 @@ pub(super) fn executable_replaced(
     previous: &Lock,
     current: &Lock,
     before: &[OwnedPackage],
+    mut runs: impl FnMut(&LockedPackage, &Approval) -> bool,
 ) -> bool {
     before
         .iter()
@@ -49,13 +50,15 @@ pub(super) fn executable_replaced(
                 .iter()
                 .find(|package| package.name == owned.name);
             old.approvals.iter().any(|approval| {
-                !new.is_some_and(|new| {
-                    new.approvals.iter().any(|kept| {
-                        kept.kind == approval.kind
-                            && kept.id == approval.id
-                            && kept.digest == approval.digest
+                matches!(approval.kind, ApprovalKind::Hook | ApprovalKind::Mcp)
+                    && runs(old, approval)
+                    && !new.is_some_and(|new| {
+                        new.approvals.iter().any(|kept| {
+                            kept.kind == approval.kind
+                                && kept.id == approval.id
+                                && kept.digest == approval.digest
+                        })
                     })
-                })
             })
         })
 }
@@ -85,15 +88,19 @@ pub(crate) fn codex_project_mcp_notices(
 ) -> Vec<Diagnostic> {
     let mut warnings = Vec::new();
     for package in prepared {
-        if package.parts.mcp.is_empty() || !names.contains(&package.name) {
+        if !names.contains(&package.name) {
             continue;
         }
         let servers: Vec<_> = package
             .parts
             .mcp
             .iter()
+            .filter(|part| part.runs_on(Agent::Codex))
             .map(|part| part.id.as_str())
             .collect();
+        if servers.is_empty() {
+            continue;
+        }
         let locked = lock
             .packages
             .iter()
@@ -157,6 +164,7 @@ mod tests {
                 mcp: if executable {
                     vec![PartId {
                         kind: ApprovalKind::Mcp,
+                        source: crate::executable::PartSource::Mcp,
                         id: "demo-mcp".into(),
                     }]
                 } else {
@@ -215,6 +223,9 @@ mod tests {
     #[test]
     fn only_a_changed_or_removed_hook_or_server_counts_as_replaced() {
         use ApprovalKind::{Hook, Mcp};
+        let replaced = |old: &Lock, new: &Lock, owned: &[OwnedPackage]| {
+            executable_replaced(old, new, owned, |_, _| true)
+        };
         let hooky = vec![owned("hooky", "1", true)];
         let plain = vec![owned("plain", "2", false)];
         let both = [hooky.clone(), plain.clone()].concat();
@@ -224,27 +235,27 @@ mod tests {
             &[(Hook, hook.0, hook.1, 'e'), (Mcp, "demo-mcp", 'b', 'e')],
         );
         // A first install, a package without parts and a package that gains parts replace nothing.
-        assert!(!executable_replaced(&Lock::new(Vec::new()), &before, &[]));
-        assert!(!executable_replaced(&before, &before, &both[1..]));
+        assert!(!replaced(&Lock::new(Vec::new()), &before, &[]));
+        assert!(!replaced(&before, &before, &both[1..]));
         // The tree changed (new owned fingerprint) but every part digest is the same.
         let skills_only = vec![owned("hooky", "3", true)];
-        assert!(!executable_replaced(&before, &before, &hooky));
-        assert!(!executable_replaced(&before, &before, &skills_only));
+        assert!(!replaced(&before, &before, &hooky));
+        assert!(!replaced(&before, &before, &skills_only));
         // A changed declaration does not replace the program.
         let powers = locked_parts(
             "hooky",
             &[(Hook, hook.0, hook.1, 'f'), (Mcp, "demo-mcp", 'b', 'e')],
         );
-        assert!(!executable_replaced(&before, &powers, &hooky));
+        assert!(!replaced(&before, &powers, &hooky));
         // A changed definition or code, a removed part and a removed package do.
         let edited = locked_parts(
             "hooky",
             &[(Hook, hook.0, 'c', 'e'), (Mcp, "demo-mcp", 'b', 'e')],
         );
-        assert!(executable_replaced(&before, &edited, &hooky));
+        assert!(replaced(&before, &edited, &hooky));
         let dropped = locked_parts("hooky", &[(Mcp, "demo-mcp", 'b', 'e')]);
-        assert!(executable_replaced(&before, &dropped, &hooky));
-        assert!(executable_replaced(&before, &Lock::new(Vec::new()), &hooky));
+        assert!(replaced(&before, &dropped, &hooky));
+        assert!(replaced(&before, &Lock::new(Vec::new()), &hooky));
     }
 
     fn lock_for(name: &str, via: Option<&str>) -> Lock {

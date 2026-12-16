@@ -62,20 +62,14 @@ pub(crate) fn approvals(
     // Parts that keep their approval are noise unless something else asks, or with `-v`.
     let mut unchanged = Vec::new();
     let mut asks = false;
-    let lock_only = trees.is_none();
     for package in &new.packages {
         let previous = previous_package(old, package);
-        let skipped = |approval: &Approval| {
-            package
-                .without
-                .iter()
-                .any(|exclusion| approval.excluded_by(exclusion))
-        };
-        for approval in package
-            .approvals
-            .iter()
-            .filter(|approval| lock_only || !skipped(approval))
-        {
+        for approval in &package.approvals {
+            if let Some(trees) = trees.as_deref_mut()
+                && trees.skipped(&package.checksum, approval, &package.without)
+            {
+                continue;
+            }
             let Some(trees) = trees.as_deref_mut() else {
                 let (action, reason) =
                     match previous.and_then(|old| previous_approval(old, approval)) {
@@ -156,18 +150,16 @@ pub(crate) fn approvals(
                 }
             }
         }
-        for approval in previous
-            .into_iter()
-            .filter(|_| trees.is_some())
-            .flat_map(|old| &old.approvals)
-            .filter(|approval| !skipped(approval))
-        {
-            if !package
-                .approvals
-                .iter()
-                .any(|kept| kept.kind == approval.kind && kept.id == approval.id)
-            {
-                lines.push(format!("{}'s {} is removed", package.name, label(approval)));
+        if let (Some(previous), Some(trees)) = (previous, trees.as_deref_mut()) {
+            for approval in &previous.approvals {
+                if !trees.skipped(&previous.checksum, approval, &package.without)
+                    && !package
+                        .approvals
+                        .iter()
+                        .any(|kept| kept.kind == approval.kind && kept.id == approval.id)
+                {
+                    lines.push(format!("{}'s {} is removed", package.name, label(approval)));
+                }
             }
         }
     }
@@ -288,6 +280,31 @@ impl<'a> Trees<'a> {
                 })
             })
             .as_ref()
+    }
+
+    pub(super) fn part_id(
+        &mut self,
+        checksum: &Checksum,
+        approval: &Approval,
+    ) -> Option<crate::agents::PartId> {
+        self.read(checksum)?
+            .parts
+            .iter()
+            .find(|part| approval.kind == part.kind.into() && approval.id == part.id)
+            .map(Into::into)
+    }
+
+    fn skipped(&mut self, checksum: &Checksum, approval: &Approval, selectors: &[String]) -> bool {
+        if selectors.is_empty() {
+            return false;
+        }
+        let identity = self.part_id(checksum, approval);
+        selectors.iter().any(|selector| {
+            identity.as_ref().map_or_else(
+                || approval.excluded_by(selector),
+                |part| part.excluded_by(selector),
+            )
+        })
     }
 
     fn part_powers(

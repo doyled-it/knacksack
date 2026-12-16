@@ -48,6 +48,93 @@ fn bare_skill() -> Entry {
 }
 
 #[test]
+fn approval_review_includes_only_parts_that_the_agent_runs() {
+    use super::trust::{self, Evidence};
+    use crate::agents::{Desired, local_trust::LocalTrust};
+
+    let directory = tempfile::tempdir().unwrap();
+    let store = Store::open(directory.path()).unwrap();
+    let scope = ScopeId::global();
+    let local = LocalTrust::open(directory.path()).unwrap();
+    let evidence = Evidence::read(&directory.path().join("pending.json"), &scope).unwrap();
+    let hook = (
+        "hooks/hooks.json",
+        r#"{"hooks":{"Stop":[{"hooks":[{"command":"fixture"}]}]},"modules":["fixture.js"]}"#,
+    );
+    let mcp = (".mcp.json", r#"{"fixture":{"command":"fixture"}}"#);
+    let lsp = (".lsp.json", r#"{"fixture":{"command":"fixture"}}"#);
+    let monitor = (
+        "monitors/monitors.json",
+        r#"[{"name":"fixture","command":"fixture"}]"#,
+    );
+    let setting = ("settings.json", r#"{"statusLine":{"command":"fixture"}}"#);
+    let agent_hook = (
+        "agents/fixture.md",
+        "---\nhooks: {Stop: [{hooks: [{command: fixture}]}]}\n---\n",
+    );
+    for (files, claude, codex) in [
+        (
+            vec![
+                hook,
+                mcp,
+                lsp,
+                monitor,
+                setting,
+                agent_hook,
+                ("fixture.js", ""),
+            ],
+            vec!["hook", "lsp", "mcp", "module", "monitor", "setting"],
+            vec!["hook", "mcp"],
+        ),
+        (vec![lsp], vec!["lsp"], vec![]),
+        (vec![agent_hook], vec![], vec![]),
+    ] {
+        let entries: Vec<_> = files
+            .into_iter()
+            .map(|(path, contents)| Entry {
+                path: path.into(),
+                kind: EntryKind::File,
+                bytes: contents.as_bytes().into(),
+            })
+            .collect();
+        let mut locked = package("demo", SourceId::path("plugin").unwrap());
+        locked.checksum = checksum(Domain::Tree, &entries).unwrap();
+        store
+            .add_tree(
+                &entries,
+                &locked.checksum,
+                NamePolicy::Host,
+                Limits::default(),
+            )
+            .unwrap();
+        let lock = Lock::new(vec![locked]);
+        let preview = desired::prepare(&lock, &store, desired::Mode::Preview).unwrap();
+        for (agent, expected) in [(Agent::Claude, claude), (Agent::Codex, codex)] {
+            let mut wanted = Desired::new(preview.clone()).unwrap();
+            let mut needed = Vec::new();
+            trust::prepare(
+                &scope,
+                &mut wanted,
+                agent,
+                &lock,
+                &local,
+                &evidence,
+                &mut needed,
+            )
+            .unwrap();
+            let mut actual: Vec<_> = wanted.packages[0]
+                .approvals
+                .iter()
+                .map(|approval| approval.kind.as_str())
+                .collect();
+            actual.sort_unstable();
+            assert_eq!(actual, expected, "{}", agent.as_str());
+            assert_eq!(needed.len(), expected.len());
+        }
+    }
+}
+
+#[test]
 fn interrupted_batch_publishes_only_the_manifest_and_sync_resumes_it() {
     use super::edit::{AddSpec, Operation};
     use crate::resolve::{lockgen::catalog_for, registry::NoRegistry};
@@ -847,15 +934,20 @@ fn preview_reads_hook_parts_without_validating_lock_approvals() {
 
 #[test]
 fn committed_lock_prompts_once_before_writes_and_acceptance_preserves_lock_bytes() {
-    committed_lock_prompts_once(false);
+    committed_lock_prompts_once(false, false);
 }
 
 #[test]
 fn committed_old_format_approval_asks_once_and_rewrites_the_digest() {
-    committed_lock_prompts_once(true);
+    committed_lock_prompts_once(true, false);
 }
 
-fn committed_lock_prompts_once(old_format: bool) {
+#[test]
+fn locked_lsp_only_install_declines_before_writes_then_audits_offline() {
+    committed_lock_prompts_once(false, true);
+}
+
+fn committed_lock_prompts_once(old_format: bool, lsp_only: bool) {
     use super::trust::{Answer, Case, Needed, Prompter};
     use crate::agents::env::CommandOutput;
     use std::cell::Cell;
@@ -864,27 +956,32 @@ fn committed_lock_prompts_once(old_format: bool) {
         calls: Cell<usize>,
         accept: bool,
         old_format: bool,
+        lsp_only: bool,
     }
     impl Prompter for FakePrompt {
         fn confirm(&self, needed: &[Needed], _: &[crate::sync::trust::PartKey]) -> Answer {
             self.calls.set(self.calls.get() + 1);
-            assert_eq!(needed.len(), 2);
+            assert_eq!(needed.len(), if self.lsp_only { 1 } else { 2 });
             assert!(needed.iter().all(|part| part.case
                 == if self.old_format {
                     Case::New
                 } else {
                     Case::Local
                 }));
-            assert!(
-                needed
-                    .iter()
-                    .any(|part| part.description().contains("session_start")
-                        && part.description().contains("echo fixture"))
-            );
-            assert!(needed.iter().any(|part| {
-                part.description()
-                    .contains("connects to `https://example.test/mcp`")
-            }));
+            if self.lsp_only {
+                assert_eq!(needed[0].key().selector, "lsp:fixture");
+            } else {
+                assert!(
+                    needed
+                        .iter()
+                        .any(|part| part.description().contains("session_start")
+                            && part.description().contains("echo fixture"))
+                );
+                assert!(needed.iter().any(|part| {
+                    part.description()
+                        .contains("connects to `https://example.test/mcp`")
+                }));
+            }
             if self.accept {
                 Answer::Accepted
             } else {
@@ -896,17 +993,26 @@ fn committed_lock_prompts_once(old_format: bool) {
     let root = dir.path();
     let scope_dir = root.join("scope");
     let plugin = scope_dir.join("plugin");
-    fs::create_dir_all(plugin.join("hooks")).unwrap();
-    fs::write(
+    fs::create_dir_all(&plugin).unwrap();
+    if lsp_only {
+        fs::write(
+            plugin.join(".lsp.json"),
+            br#"{"fixture":{"command":"fixture"}}"#,
+        )
+        .unwrap();
+    } else {
+        fs::create_dir(plugin.join("hooks")).unwrap();
+        fs::write(
         plugin.join("hooks/hooks.json"),
         br#"{"hooks":{"SessionStart":[{"hooks":[{"command":"echo fixture","type":"command"}]}]}}"#,
     )
     .unwrap();
-    fs::write(
-        plugin.join(".mcp.json"),
-        br#"{"remote":{"url":"https://example.test/mcp"}}"#,
-    )
-    .unwrap();
+        fs::write(
+            plugin.join(".mcp.json"),
+            br#"{"remote":{"url":"https://example.test/mcp"}}"#,
+        )
+        .unwrap();
+    }
     let cache = root.join("cache");
     let store = Store::open(&cache).unwrap();
     let entries = crate::checksum::entries_from_dir(&plugin).unwrap();
@@ -995,6 +1101,7 @@ fn committed_lock_prompts_once(old_format: bool) {
         calls: Cell::new(0),
         accept: false,
         old_format,
+        lsp_only,
     };
     let declined = run(&no, false);
     assert_eq!(no.calls.get(), 1);
@@ -1007,6 +1114,7 @@ fn committed_lock_prompts_once(old_format: bool) {
         calls: Cell::new(0),
         accept: true,
         old_format,
+        lsp_only,
     };
     let installed = run(&yes, false);
     assert_eq!(yes.calls.get(), 1);
@@ -1015,7 +1123,9 @@ fn committed_lock_prompts_once(old_format: bool) {
     assert_eq!(installed_lock == lock, !old_format);
     assert!(env.state_dir.join("trust/local-approvals.json").exists());
     let calls = runner.calls().len();
-    assert!(run(&yes, false).audited);
+    let audited = run(&yes, false);
+    assert!(audited.audited);
+    assert!(audited.notes.is_empty() && audited.warnings.is_empty());
     assert_eq!(yes.calls.get(), 1);
     assert_eq!(runner.calls().len(), calls);
     if old_format {

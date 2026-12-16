@@ -712,20 +712,18 @@ mod tests {
     use super::*;
     use crate::{
         checksum::{Entry, EntryKind},
-        executable::PartSource,
         lock::ApprovalKind,
     };
 
     #[test]
     fn check_rejects_a_powers_table_for_a_part_no_supported_agent_runs() {
         let entries = [Entry {
-            path: "hooks/hooks.json".into(),
+            path: "agents/fixture.md".into(),
             kind: EntryKind::File,
-            bytes: br#"{"hooks":{"PreToolUse":[{"hooks":[{"command":"fixture"}]}]}}"#.to_vec(),
+            bytes: b"---\nhooks: {PreToolUse: [{hooks: [{command: fixture}]}]}\n---\n".to_vec(),
         }];
-        let mut selection = executable_parts(&entries, &EntryFiles::new(&entries)).unwrap();
-        selection.parts[0].source = PartSource::AgentFrontmatterHook;
-        let manifest = manifest::parse("[hooks.\"hooks/hooks.json:pre_tool_use:0:0\"]").unwrap();
+        let selection = executable_parts(&entries, &EntryFiles::new(&entries)).unwrap();
+        let manifest = manifest::parse("[hooks.\"agents/fixture.md:pre_tool_use:0:0\"]").unwrap();
         let mut findings = Findings::default();
         check_powers(
             ApprovalKind::Hook,

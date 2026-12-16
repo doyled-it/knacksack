@@ -256,13 +256,10 @@ pub struct DesiredPackage {
 
 impl DesiredPackage {
     /// Whether every executable part has an unambiguous verified lock approval.
-    pub fn approved(&self) -> bool {
-        self.executable_parts()
+    pub fn approved(&self, agent: Agent) -> bool {
+        self.parts
+            .for_agent(agent)
             .all(|part| self.approval_for(part).is_some())
-    }
-
-    fn executable_parts(&self) -> impl Iterator<Item = &PartId> {
-        self.parts.hooks.iter().chain(&self.parts.mcp)
     }
 
     fn approval_for(&self, part: &PartId) -> Option<&Approval> {
@@ -275,8 +272,12 @@ impl DesiredPackage {
     }
 
     /// Confirm that the generated parts are the same set the core prepared.
-    pub fn check_built_parts(&self, parts: &Parts) -> Result<(), AdapterError> {
-        if &self.parts != parts {
+    pub fn check_built_parts(&self, parts: &Parts, agent: Agent) -> Result<(), AdapterError> {
+        if self.parts.skills != parts.skills
+            || self.parts.commands != parts.commands
+            || self.parts.agents != parts.agents
+            || self.parts.for_agent(agent).ne(parts.for_agent(agent))
+        {
             return Err(AdapterError::Conflict {
                 message: format!(
                     "built parts differ from the desired parts for {:?}",
@@ -323,9 +324,9 @@ impl Desired {
     }
 
     /// Recheck all executable approvals before applying any changes.
-    pub fn check_approvals(&self) -> Result<(), AdapterError> {
+    pub fn check_approvals(&self, agent: Agent) -> Result<(), AdapterError> {
         for package in &self.packages {
-            if !package.approved() {
+            if !package.approved(agent) {
                 return Err(AdapterError::Unapproved {
                     package: package.name.clone(),
                 });
@@ -335,23 +336,33 @@ impl Desired {
     }
 
     /// Refuse installation until all verified approvals are confirmed locally.
-    pub fn check_local_approvals(&self, state_dir: &Path) -> Result<(), AdapterError> {
-        self.check_approvals()?;
+    pub fn check_local_approvals(
+        &self,
+        state_dir: &Path,
+        agent: Agent,
+    ) -> Result<(), AdapterError> {
+        self.check_approvals(agent)?;
         if self
             .packages
             .iter()
-            .any(|package| package.executable_parts().next().is_some())
+            .any(|package| package.parts.for_agent(agent).next().is_some())
         {
             let trust = local_trust::LocalTrust::open(state_dir)?;
             for package in &self.packages {
-                for part in package.executable_parts() {
+                for part in package.parts.for_agent(agent) {
                     let approval =
                         package
                             .approval_for(part)
                             .ok_or_else(|| AdapterError::Unapproved {
                                 package: package.name.clone(),
                             })?;
-                    trust.require_confirmation(&package.name, &package.source, approval)?;
+                    trust.require_confirmation(
+                        &package.name,
+                        &package.source,
+                        approval,
+                        agent,
+                        part,
+                    )?;
                 }
             }
         }
@@ -762,7 +773,12 @@ impl ApprovedTrust {
         let part = executable
             .parts
             .iter()
-            .find(|part| part.kind == PartKind::Hook && part.id == item.hook.id)
+            .find(|part| {
+                part.kind == PartKind::Hook
+                    && part.id == item.hook.id
+                    && crate::executable::applicability::runs(Agent::Codex, part.source)
+                        == crate::executable::applicability::Runs::Yes
+            })
             .ok_or_else(unapproved)?;
         let manifest = approval_manifest(&entries)
             .map_err(|error| AdapterError::invalid_package(&package.name, error))?;
@@ -1377,7 +1393,7 @@ mod contract_tests {
             desired: &Desired,
             _: &Plan,
         ) -> Result<Applied, AdapterError> {
-            desired.check_approvals()?;
+            desired.check_approvals(self.agent())?;
             Ok(Applied::default())
         }
 
@@ -1439,11 +1455,12 @@ mod contract_tests {
         let mut package = marker::tests::package("demo");
         let part = PartId {
             kind: crate::lock::ApprovalKind::Hook,
+            source: crate::executable::PartSource::PluginHook,
             id: "hooks/hooks.json:session_start:0:0".into(),
         };
         package.parts.hooks.push(part.clone());
         assert!(
-            matches!(Desired::new(vec![package.clone()]).unwrap().check_approvals(), Err(AdapterError::Unapproved { package }) if package == "demo")
+            matches!(Desired::new(vec![package.clone()]).unwrap().check_approvals(Agent::Claude), Err(AdapterError::Unapproved { package }) if package == "demo")
         );
         package.approvals.push(Approval {
             kind: part.kind,
@@ -1454,16 +1471,20 @@ mod contract_tests {
         assert!(
             Desired::new(vec![package.clone()])
                 .unwrap()
-                .check_approvals()
+                .check_approvals(Agent::Claude)
                 .is_ok()
         );
-        assert!(package.check_built_parts(&package.parts).is_ok());
+        assert!(
+            package
+                .check_built_parts(&package.parts, Agent::Claude)
+                .is_ok()
+        );
         let parts = Parts {
             skills: vec!["surprise".to_owned()],
             ..Parts::default()
         };
         assert!(matches!(
-            package.check_built_parts(&parts),
+            package.check_built_parts(&parts, Agent::Claude),
             Err(AdapterError::Conflict { .. })
         ));
     }
@@ -1475,6 +1496,7 @@ mod contract_tests {
         let mut package = marker::tests::package("demo");
         let part = PartId {
             kind: ApprovalKind::Mcp,
+            source: crate::executable::PartSource::Mcp,
             id: "sample-server".into(),
         };
         package.parts.mcp.push(part.clone());
@@ -1503,24 +1525,30 @@ mod contract_tests {
             ],
         ] {
             package.approvals = approvals;
-            assert!(!package.approved());
+            assert!(!package.approved(Agent::Claude));
             assert!(matches!(
                 Desired::new(vec![package.clone()])
                     .unwrap()
-                    .check_local_approvals(scratch.path()),
+                    .check_local_approvals(scratch.path(), Agent::Claude),
                 Err(AdapterError::Unapproved { .. })
             ));
         }
         package.approvals = vec![approval.clone()];
-        assert!(package.approved());
+        assert!(package.approved(Agent::Claude));
         let desired = Desired::new(vec![package.clone()]).unwrap();
-        let error = desired.check_local_approvals(scratch.path()).unwrap_err();
+        let error = desired
+            .check_local_approvals(scratch.path(), Agent::Claude)
+            .unwrap_err();
         assert!(matches!(error, AdapterError::LocalApprovalRequired { .. }));
         assert!(Diagnostic::from(error).help[0].contains("ks sync --trust"));
         local_trust::LocalTrust::open(scratch.path())
             .unwrap()
             .record(&package.name, &package.source, &approval)
             .unwrap();
-        assert!(desired.check_local_approvals(scratch.path()).is_ok());
+        assert!(
+            desired
+                .check_local_approvals(scratch.path(), Agent::Claude)
+                .is_ok()
+        );
     }
 }

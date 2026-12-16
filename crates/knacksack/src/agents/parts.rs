@@ -1,4 +1,4 @@
-//! Enumerate plugin components and derive the hook and MCP approval IDs.
+//! Read plugin components and their approval IDs.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -8,8 +8,10 @@ use std::path::{Path, PathBuf};
 
 use knacksack_index::{
     ApprovalKind,
-    checksum::fold_package_path,
-    executable::{self, ExecutableError, PluginFiles},
+    checksum::{entries_from_dir, fold_package_path},
+    executable::{
+        self, EntryFiles, ExecutableError, ExecutableParts, PartKind, PartSource, PluginFiles,
+    },
 };
 
 use executable::ManifestFiles;
@@ -92,7 +94,7 @@ pub(super) struct View<'a> {
     /// Files and directories masked from the source tree.
     pub(super) removed: BTreeSet<PathBuf>,
     /// Updated JSON objects, keyed by source-relative path.
-    pub(super) json: BTreeMap<PathBuf, JsonObject>,
+    pub(super) json: BTreeMap<PathBuf, Value>,
 }
 
 impl<'a> View<'a> {
@@ -107,17 +109,57 @@ impl<'a> View<'a> {
 
     /// Read parts from the current view.
     pub(super) fn parse(&self) -> Result<Parts, PartsError> {
-        let manifests = self.manifests()?;
-        Ok(Parts {
+        let discovered = self.executable()?;
+        let mut parts = Parts {
             skills: self.component_names("skills", true)?,
             commands: self.component_names("commands", false)?,
             agents: self.component_names("agents", false)?,
-            hooks: collect_hooks(self, &manifests)?
-                .into_iter()
-                .map(|hook| hook.part)
-                .collect(),
-            mcp: collect_mcp(self, &manifests)?.into_keys().collect(),
-        })
+            ..Parts::default()
+        };
+        for definition in &discovered.parts {
+            let group = match definition.kind {
+                PartKind::Hook => &mut parts.hooks,
+                PartKind::Mcp => &mut parts.mcp,
+                PartKind::Lsp => &mut parts.lsp,
+                PartKind::Monitor => &mut parts.monitors,
+                PartKind::Module => &mut parts.modules,
+                PartKind::Setting => &mut parts.settings,
+            };
+            group.push(definition.into());
+        }
+        for group in [
+            &mut parts.mcp,
+            &mut parts.lsp,
+            &mut parts.monitors,
+            &mut parts.modules,
+            &mut parts.settings,
+        ] {
+            group.sort_unstable();
+        }
+        Ok(parts)
+    }
+
+    pub(super) fn executable(&self) -> Result<ExecutableParts, PartsError> {
+        let meta = self
+            .root
+            .symlink_metadata()
+            .map_err(|error| PartsError::new(self.root, error))?;
+        reject_link(self.root, &meta)?;
+        let mut entries =
+            entries_from_dir(self.root).map_err(|error| PartsError::new(self.root, error))?;
+        entries.retain(|entry| {
+            !Path::new(&entry.path)
+                .ancestors()
+                .any(|path| self.removed.contains(path))
+        });
+        for entry in &mut entries {
+            if let Some(json) = self.json.get(Path::new(&entry.path)) {
+                entry.bytes = super::build::json_bytes(Path::new(&entry.path), json)
+                    .map_err(|error| PartsError::new(self.root.join(&entry.path), error))?;
+            }
+        }
+        executable::executable_parts(&entries, &EntryFiles::new(&entries))
+            .map_err(|error| PartsError::new(self.root, error))
     }
 
     /// Mask one event in the conventional, referenced and inline hook loaders.
@@ -145,7 +187,7 @@ impl<'a> View<'a> {
                     };
                     if remove_event(events) {
                         matched = true;
-                        self.json.insert(path.into(), manifest);
+                        self.json.insert(path.into(), Value::Object(manifest));
                     }
                 }
                 _ => {}
@@ -157,7 +199,7 @@ impl<'a> View<'a> {
                 && remove_event(events)
             {
                 matched = true;
-                self.json.insert(path.into(), loader);
+                self.json.insert(path.into(), Value::Object(loader));
             }
         }
         Ok(matched)
@@ -255,6 +297,7 @@ fn collect_hooks(
         commands.push(ExecutableCommand {
             part: PartId {
                 kind: ApprovalKind::Hook,
+                source: PartSource::PluginHook,
                 id: hook.id,
             },
             event: Some(hook.event),
@@ -276,6 +319,7 @@ fn collect_mcp(
         descriptions
             .entry(PartId {
                 kind: ApprovalKind::Mcp,
+                source: PartSource::Mcp,
                 id: server.id,
             })
             .or_default()
@@ -399,7 +443,7 @@ impl View<'_> {
             .transpose()
     }
 
-    fn read_json_value(&self, relative: &str) -> Result<Option<Value>, PartsError> {
+    pub(super) fn read_json_value(&self, relative: &str) -> Result<Option<Value>, PartsError> {
         let path = self.root.join(relative);
         let Some(meta) = self.metadata(Path::new(relative))? else {
             return Ok(None);
@@ -409,7 +453,7 @@ impl View<'_> {
         }
 
         if let Some(json) = self.json.get(Path::new(relative)) {
-            return Ok(Some(Value::Object(json.clone())));
+            return Ok(Some(json.clone()));
         }
         let mut bytes = Vec::new();
         File::open(&path)

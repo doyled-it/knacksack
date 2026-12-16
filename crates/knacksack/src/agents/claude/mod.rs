@@ -178,7 +178,7 @@ impl Adapter for ClaudeAdapter {
         desired: &Desired,
         plan: &Plan,
     ) -> Result<Applied, AdapterError> {
-        desired.check_local_approvals(&env.state_dir)?;
+        desired.check_local_approvals(&env.state_dir, Agent::Claude)?;
         if !desired.packages.is_empty() && scope.is_orphan() {
             return Err(AdapterError::Conflict {
                 message: format!("the project for {} is missing", scope.marketplace_name()),

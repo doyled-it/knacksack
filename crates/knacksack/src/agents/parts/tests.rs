@@ -37,6 +37,7 @@ fn parses_the_proof_plugin_in_both_agent_layouts() {
         parts.mcp,
         [PartId {
             kind: ApprovalKind::Mcp,
+            source: crate::executable::PartSource::Mcp,
             id: "proof-mcp".into()
         }]
     );
@@ -68,6 +69,224 @@ fn empty_tree_has_no_parts() {
     let dir = tempdir().unwrap();
     assert_eq!(parse(dir.path()).unwrap(), Parts::default());
     assert!(hook_commands(dir.path()).unwrap().is_empty());
+}
+
+#[test]
+fn disk_parts_include_frontmatter_hooks() {
+    let dir = tempdir().unwrap();
+    write(
+        dir.path(),
+        "skills/fixture/SKILL.md",
+        "---\nhooks: {Stop: [{hooks: [{command: fixture}]}]}\n---\n",
+    );
+    let parsed = parse(dir.path()).unwrap();
+    assert_eq!(parsed.hooks[0].id, "skills/fixture/SKILL.md:stop:0:0");
+}
+
+#[test]
+fn frontmatter_approval_exclusions_use_the_generated_container_path() {
+    let dir = tempdir().unwrap();
+    for path in [
+        "skills/demo/SKILL.md",
+        "skills/demo/reference.md",
+        "commands/demo.md",
+    ] {
+        write(
+            dir.path(),
+            path,
+            "---\nhooks: {Stop: [{hooks: [{command: fixture}]}]}\n---\n",
+        );
+    }
+
+    let original = parse(dir.path()).unwrap();
+    let selectors = ["skills/DEMO".to_owned(), "commands/DEMO".to_owned()];
+    let generated = crate::agents::build::parts_after_without(dir.path(), &selectors).unwrap();
+    assert!(generated.hooks.is_empty());
+    assert!(
+        original
+            .hooks
+            .iter()
+            .all(|hook| selectors.iter().any(|selector| hook.excluded_by(selector)))
+    );
+}
+
+#[test]
+fn disk_and_index_agree_on_documented_parts_and_exclusions() {
+    use crate::{
+        agents::{
+            Agent, PackageKind,
+            build::{BuildSpec, NoRewrite, build_plugin, parts_after_without},
+        },
+        checksum::{Entry, EntryKind, entries_from_dir},
+        executable::{EntryFiles, executable_parts},
+    };
+
+    #[derive(serde::Deserialize)]
+    struct Vector {
+        name: String,
+        base: Option<String>,
+        #[serde(default)]
+        remove: Vec<String>,
+        entries: Vec<VectorEntry>,
+    }
+
+    #[derive(serde::Deserialize)]
+    struct VectorEntry {
+        path: String,
+        kind: String,
+        text: String,
+    }
+
+    let disk_ids = |parts: &Parts| parts.executable().cloned().collect::<BTreeSet<_>>();
+    let index_ids = |parts: &ExecutableParts| {
+        parts
+            .parts
+            .iter()
+            .map(PartId::from)
+            .collect::<BTreeSet<_>>()
+    };
+    let mut vectors = BTreeMap::<String, BTreeMap<String, Entry>>::new();
+    let document = include_str!("../../../../../docs/executable-parts.md");
+    for block in document.split("```executable-parts-vector").skip(1) {
+        let vector: Vector = serde_json::from_str(block.split_once("```").unwrap().0).unwrap();
+        let mut files = vector
+            .base
+            .map_or_else(BTreeMap::new, |base| vectors[&base].clone());
+        for path in vector.remove {
+            files.remove(&path);
+        }
+        for entry in vector.entries {
+            files.insert(
+                entry.path.clone(),
+                Entry {
+                    path: entry.path,
+                    kind: match entry.kind.as_str() {
+                        "f" => EntryKind::File,
+                        "x" => EntryKind::Executable,
+                        "l" => EntryKind::Symlink,
+                        other => panic!("unknown entry type {other}"),
+                    },
+                    bytes: entry.text.into_bytes(),
+                },
+            );
+        }
+        vectors.insert(vector.name.clone(), files.clone());
+        let entries: Vec<_> = files.into_values().collect();
+        if cfg!(windows) && entries.iter().any(|entry| entry.kind == EntryKind::Symlink) {
+            continue;
+        }
+        let scratch = tempdir().unwrap();
+        let tree = scratch.path().join("source");
+        fs::create_dir(&tree).unwrap();
+        for entry in &entries {
+            if entry.kind == EntryKind::Symlink {
+                #[cfg(unix)]
+                {
+                    let path = tree.join(&entry.path);
+                    fs::create_dir_all(path.parent().unwrap()).unwrap();
+                    std::os::unix::fs::symlink(std::str::from_utf8(&entry.bytes).unwrap(), path)
+                        .unwrap();
+                }
+            } else {
+                write(&tree, &entry.path, &entry.bytes);
+                #[cfg(unix)]
+                if entry.kind == EntryKind::Executable {
+                    use std::os::unix::fs::PermissionsExt;
+                    fs::set_permissions(tree.join(&entry.path), fs::Permissions::from_mode(0o700))
+                        .unwrap();
+                }
+            }
+        }
+        // The index tests cover collisions and spellings the host cannot represent.
+        let mut installed = entries_from_dir(&tree).unwrap();
+        installed.sort_by(|a, b| a.path.cmp(&b.path));
+        if installed
+            .iter()
+            .map(|entry| &entry.path)
+            .ne(entries.iter().map(|entry| &entry.path))
+        {
+            continue;
+        }
+        let indexed = executable_parts(&entries, &EntryFiles::new(&entries));
+        let disk = parse(&tree);
+        let original = match (indexed, disk) {
+            (Ok(index), Ok(disk)) => {
+                assert_eq!(disk_ids(&disk), index_ids(&index), "{}", vector.name);
+                disk_ids(&disk)
+            }
+            (Err(index), Err(disk)) => {
+                assert_eq!(index.to_string(), disk.cause, "{}", vector.name);
+                continue;
+            }
+            other => panic!("{}: discovery differs: {other:?}", vector.name),
+        };
+        // The actual build refuses all symlinks, even when the index accepts the tree.
+        if entries.iter().any(|entry| entry.kind == EntryKind::Symlink) {
+            continue;
+        }
+        let selectors: BTreeSet<_> = original
+            .iter()
+            .filter_map(PartId::selector)
+            .filter(|selector| crate::manifest::valid_without(selector))
+            .filter(|selector| {
+                !selector.starts_with("skills/")
+                    && !selector.starts_with("agents/")
+                    && !selector.starts_with("commands/")
+                    || crate::agents::build::inspect_exclusions(
+                        &tree,
+                        std::slice::from_ref(selector),
+                    )
+                    .unwrap()
+                    .0
+                    .is_empty()
+            })
+            .collect();
+        for (number, selector) in selectors.into_iter().enumerate() {
+            let without = [selector.clone()];
+            let preview = parts_after_without(&tree, &without).unwrap();
+            let expected: BTreeSet<_> = original
+                .iter()
+                .filter(|part| !part.excluded_by(&selector))
+                .cloned()
+                .collect();
+            assert_eq!(
+                disk_ids(&preview),
+                expected,
+                "{} with {selector}",
+                vector.name
+            );
+            let dest = scratch.path().join(format!("generated-{number}"));
+            let build = build_plugin(
+                &BuildSpec {
+                    name: "fixture",
+                    version: None,
+                    agent: Agent::Claude,
+                    kind: PackageKind::Plugin,
+                    tree: &tree,
+                    without: &without,
+                    rewrite: &NoRewrite,
+                    finish: &|_| Ok(()),
+                },
+                &dest,
+            )
+            .unwrap();
+            let installed = entries_from_dir(&dest).unwrap();
+            let index = executable_parts(&installed, &EntryFiles::new(&installed)).unwrap();
+            assert_eq!(
+                disk_ids(&build.parts),
+                index_ids(&index),
+                "{} with {selector}",
+                vector.name
+            );
+            assert_eq!(
+                disk_ids(&build.parts),
+                expected,
+                "{} with {selector}",
+                vector.name
+            );
+        }
+    }
+    assert_eq!(vectors.len(), 128);
 }
 
 #[test]

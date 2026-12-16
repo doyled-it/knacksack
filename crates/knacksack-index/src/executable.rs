@@ -237,7 +237,18 @@ impl<'a> LoaderView<'a> {
     }
 
     fn load(&mut self, requested: &str, role: discover::Loader) -> discover::LoadResult {
-        let Some(entries) = self.paths.get(&fold_package_path(requested)) else {
+        let folded = fold_package_path(requested);
+        let Some(entries) = self.paths.get(&folded) else {
+            if folded.match_indices('/').any(|(index, _)| {
+                self.paths.get(&folded[..index]).is_some_and(|entries| {
+                    entries.iter().any(|entry| entry.kind == EntryKind::Symlink)
+                })
+            }) {
+                return Err(ExecutableError::loader(
+                    requested,
+                    "plugin loaders cannot be reached through symlinks",
+                ));
+            }
             return Ok(None);
         };
         let [entry] = entries.as_slice() else {

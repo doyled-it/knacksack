@@ -41,7 +41,7 @@ pub(super) fn build(package: &DesiredPackage, dest: &Path) -> Result<Checksum, A
         dest,
     )
     .map_err(|error| AdapterError::io(dest, error))?;
-    package.check_built_parts(&built.parts)?;
+    package.check_built_parts(&built.parts, Agent::Codex)?;
     Ok(built.generated_checksum)
 }
 
@@ -65,7 +65,8 @@ fn finish(context: FinishCtx<'_>) -> Result<(), BuildError> {
     let hook_source = context
         .parts
         .hooks
-        .first()
+        .iter()
+        .find(|part| part.runs_on(Agent::Codex))
         .and_then(|part| part.id.split_once(':'))
         .map(|(path, _)| path);
     if let Some(path) = hook_source {
@@ -89,7 +90,12 @@ fn finish(context: FinishCtx<'_>) -> Result<(), BuildError> {
     } else {
         manifest.remove("hooks");
     }
-    if !context.parts.mcp.is_empty() {
+    if context
+        .parts
+        .mcp
+        .iter()
+        .any(|part| part.runs_on(Agent::Codex))
+    {
         let servers = mcp_servers(&view, [&claude, &manifest]).map_err(invalid)?;
         let native = view.read_json(MCP_FILES[1])?.unwrap_or_default();
         let mut document = if native.contains_key("mcpServers") {
@@ -175,5 +181,49 @@ fn rewrite_mcp(value: &mut Value) {
         Value::Array(values) => values.iter_mut().for_each(rewrite_mcp),
         Value::Object(values) => values.values_mut().for_each(rewrite_mcp),
         _ => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::agents::{PackageKind, parts};
+
+    #[test]
+    fn a_frontmatter_hook_and_an_inline_lsp_do_not_block_codex_generation() {
+        let scratch = tempfile::tempdir().unwrap();
+        let tree = scratch.path().join("tree");
+        for (path, content) in [
+            (
+                ".claude-plugin/plugin.json",
+                r#"{"name":"demo","hooks":{"Stop":[{"hooks":[{"command":"fixture"}]}]},"lspServers":{"fixture":{"command":"fixture"}}}"#,
+            ),
+            (
+                "skills/fixture/SKILL.md",
+                "---\nhooks: {Stop: [{hooks: [{command: fixture}]}]}\n---\n",
+            ),
+        ] {
+            let file = tree.join(path);
+            fs::create_dir_all(file.parent().unwrap()).unwrap();
+            fs::write(file, content).unwrap();
+        }
+        let package = DesiredPackage {
+            name: "demo".into(),
+            version: None,
+            source: crate::source::SourceId::path("tree").unwrap(),
+            checksum: directory_checksum(&tree).unwrap(),
+            parts: parts::parse(&tree).unwrap(),
+            tree,
+            without: vec![],
+            kind: PackageKind::Plugin,
+            approvals: vec![],
+        };
+        assert_eq!(package.parts.hooks.len(), 2);
+        assert_eq!(package.parts.lsp.len(), 1);
+        let dest = scratch.path().join("generated");
+        build(&package, &dest).unwrap();
+        let generated = parts::parse(&dest).unwrap();
+        assert_eq!(generated.for_agent(Agent::Codex).count(), 1);
+        assert!(dest.join("skills/fixture/SKILL.md").is_file());
     }
 }

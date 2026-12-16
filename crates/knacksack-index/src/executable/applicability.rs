@@ -3,7 +3,7 @@
 use super::{ExecPart, ExecutableParts, PartKind};
 use crate::Agent;
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub enum PartSource {
     PluginHook,
     SkillFrontmatterHook,

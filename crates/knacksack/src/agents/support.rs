@@ -14,8 +14,7 @@ pub fn loadable(agent: Agent, tree: &Path, parts: &Parts) -> bool {
         || parts.agents.is_empty()
         || !parts.skills.is_empty()
         || !parts.commands.is_empty()
-        || !parts.hooks.is_empty()
-        || !parts.mcp.is_empty()
+        || parts.for_agent(agent).next().is_some()
     {
         return true;
     }
@@ -94,6 +93,7 @@ mod tests {
             Parts {
                 hooks: vec![PartId {
                     kind: ApprovalKind::Hook,
+                    source: crate::executable::PartSource::PluginHook,
                     id: "hooks/hooks.json:session_start:0:0".into(),
                 }],
                 ..agents.clone()
@@ -101,6 +101,7 @@ mod tests {
             Parts {
                 mcp: vec![PartId {
                     kind: ApprovalKind::Mcp,
+                    source: crate::executable::PartSource::Mcp,
                     id: "fixture-server".into(),
                 }],
                 ..agents.clone()
