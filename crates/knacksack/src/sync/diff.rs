@@ -6,6 +6,7 @@ use knacksack_index::powers::PowerTable;
 
 use super::trust::{ChangeReason, History};
 use crate::{
+    agents::Agent,
     checksum::Checksum,
     executable::{EntryFiles, ExecPart, executable_parts},
     lock::{Approval, ApprovalKind, Lock, LockedPackage, approval_manifest},
@@ -282,7 +283,7 @@ impl<'a> Trees<'a> {
             .as_ref()
     }
 
-    pub(super) fn part_id(
+    fn part_id(
         &mut self,
         checksum: &Checksum,
         approval: &Approval,
@@ -292,6 +293,20 @@ impl<'a> Trees<'a> {
             .iter()
             .find(|part| approval.kind == part.kind.into() && approval.id == part.id)
             .map(Into::into)
+    }
+
+    pub(super) fn previous_part_runs(
+        &mut self,
+        checksum: &Checksum,
+        approval: &Approval,
+        agent: Agent,
+    ) -> bool {
+        if let Some(part) = self.part_id(checksum, approval) {
+            return part.runs_on(agent);
+        }
+        // Keep lock-based restart warnings for hooks and MCP when the old tree is unavailable.
+        self.read(checksum).is_none()
+            && matches!(approval.kind, ApprovalKind::Hook | ApprovalKind::Mcp)
     }
 
     fn skipped(&mut self, checksum: &Checksum, approval: &Approval, selectors: &[String]) -> bool {

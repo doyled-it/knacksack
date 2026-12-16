@@ -105,6 +105,41 @@ fn warns_about_dead_exclusions_and_references_in_remaining_files() {
     }));
 }
 
+fn rejects_unmatched_project_powers(table: &str, component: &str) {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    put(
+        root,
+        "ks.toml",
+        &format!("[dependencies]\npart = {{ path = 'part', without = ['hooks'] }}\n[{table}]\n"),
+    );
+    put(root, "part/hooks/hooks.json", r#"{"hooks":{}}"#);
+    ks(root, &["check", "--quiet"])
+        .assert()
+        .code(1)
+        .stderr(contains(format!("has no matching {component}")));
+}
+
+#[test]
+fn check_rejects_unmatched_project_lsp_powers() {
+    rejects_unmatched_project_powers("lsp.missing", "language server");
+}
+
+#[test]
+fn check_rejects_unmatched_project_monitor_powers() {
+    rejects_unmatched_project_powers("monitor.missing", "monitor");
+}
+
+#[test]
+fn check_rejects_unmatched_project_module_powers() {
+    rejects_unmatched_project_powers("module.'code/missing.js'", "module");
+}
+
+#[test]
+fn check_rejects_unmatched_project_setting_powers() {
+    rejects_unmatched_project_powers("setting.statusLine", "status line");
+}
+
 #[test]
 fn checks_command_paths_without_warning_about_the_word_commands() {
     let dir = tempdir().unwrap();

@@ -1397,6 +1397,23 @@ fn existing_claude_approval_does_not_confirm_codex_or_a_changed_store_tree() {
 
 #[test]
 fn add_prompts_once_and_publishes_selected_exclusions_before_applying() {
+    add_with_skip(
+        "hook:session_start",
+        "hooks/hooks.json",
+        r#"{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"echo fixture"}]}]}}"#,
+    );
+}
+
+#[test]
+fn skipping_an_lsp_records_the_selector_and_removes_the_server_from_the_install() {
+    add_with_skip(
+        "lsp:omitted",
+        ".lsp.json",
+        r#"{"omitted":{"command":"fixture"}}"#,
+    );
+}
+
+fn add_with_skip(selector: &'static str, file: &str, contents: &str) {
     use super::{
         edit::{Add, Operation},
         trust::{Answer, Case, Needed, PartKey, Prompter},
@@ -1407,7 +1424,7 @@ fn add_prompts_once_and_publishes_selected_exclusions_before_applying() {
     };
     use std::cell::Cell;
 
-    struct Prompt(Cell<usize>, Answer);
+    struct Prompt(Cell<usize>, Answer, &'static str);
     impl Prompter for Prompt {
         fn confirm(&self, parts: &[Needed], skippable: &[PartKey]) -> Answer {
             self.0.set(self.0.get() + 1);
@@ -1418,7 +1435,7 @@ fn add_prompts_once_and_publishes_selected_exclusions_before_applying() {
                     .iter()
                     .map(|key| key.selector.as_str())
                     .collect::<Vec<_>>(),
-                ["hook:session_start", "mcp:kept"]
+                [self.2, "mcp:kept"]
             );
             self.1.clone()
         }
@@ -1437,11 +1454,7 @@ fn add_prompts_once_and_publishes_selected_exclusions_before_applying() {
     let root = temp.path();
     let scope = root.join("scope");
     fs::create_dir_all(scope.join("plugin/hooks")).unwrap();
-    fs::write(
-        scope.join("plugin/hooks/hooks.json"),
-        br#"{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"echo fixture"}]}]}}"#,
-    )
-    .unwrap();
+    fs::write(scope.join("plugin").join(file), contents).unwrap();
     fs::write(
         scope.join("plugin/.mcp.json"),
         br#"{"kept":{"command":"echo fixture"},"last":{},"first":{}}"#,
@@ -1522,7 +1535,7 @@ fn add_prompts_once_and_publishes_selected_exclusions_before_applying() {
             },
         )
     };
-    let decline = Prompt(Cell::new(0), Answer::Declined);
+    let decline = Prompt(Cell::new(0), Answer::Declined, selector);
     let report = run(&decline, false).unwrap();
     assert_eq!(
         report.blocked.unwrap().help,
@@ -1536,8 +1549,9 @@ fn add_prompts_once_and_publishes_selected_exclusions_before_applying() {
             Cell::new(0),
             Answer::Skip(vec![PartKey {
                 package: "demo".into(),
-                selector: "hook:session_start".into(),
+                selector: selector.into(),
             }]),
+            selector,
         )
     };
     fs::remove_file(&session.paths.lock).unwrap();
@@ -1546,7 +1560,7 @@ fn add_prompts_once_and_publishes_selected_exclusions_before_applying() {
     assert!(run(&rejected, false).is_err());
     assert_eq!(rejected.0.get(), 1);
     let partial = fs::read_to_string(&session.paths.manifest).unwrap();
-    assert!(partial.contains("hook:session_start"));
+    assert!(partial.contains(selector));
     assert!(ClaudeAdapter.owned(&env, &session.scope).unwrap().is_none());
     fs::remove_dir(&session.paths.lock).unwrap();
     fs::write(&session.paths.lock, &old_lock).unwrap();
@@ -1563,10 +1577,7 @@ fn add_prompts_once_and_publishes_selected_exclusions_before_applying() {
     assert!(!partial.replace("\r\n", "").contains(['\r', '\n']));
     let lock = Lock::parse(&fs::read_to_string(&session.paths.lock).unwrap()).unwrap();
     let package = &lock.packages[0];
-    assert_eq!(
-        package.without,
-        ["hook:session_start", "mcp:first", "mcp:last"]
-    );
+    assert_eq!(package.without, [selector, "mcp:first", "mcp:last"]);
     let manifest::Dependency::Table(spec) =
         &manifest::parse(&partial).unwrap().dependencies["demo"]
     else {
@@ -1577,6 +1588,16 @@ fn add_prompts_once_and_publishes_selected_exclusions_before_applying() {
     assert!(matches!(package.approvals.as_slice(), [approval] if approval.id == "kept"));
     let installed = ClaudeAdapter.owned(&env, &session.scope).unwrap().unwrap();
     assert_eq!(installed.packages[0].without, package.without);
+    let plugin = crate::agents::state::marketplace_dir(
+        &env.state_dir,
+        Agent::Claude,
+        &session.scope,
+        installed.generation,
+    )
+    .join("plugins/demo");
+    let parts = crate::agents::parts::parse(&plugin).unwrap();
+    assert!(parts.hooks.is_empty() && parts.lsp.is_empty());
+    assert!(matches!(parts.mcp.as_slice(), [part] if part.id == "kept"));
 
     fs::remove_file(session.stamp_path()).unwrap();
     let locked = engine

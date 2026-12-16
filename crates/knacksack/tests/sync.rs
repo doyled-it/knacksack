@@ -260,6 +260,44 @@ fn sync_reports_a_duplicate_mcp_loader_key_with_package_diagnostic() {
 
 #[cfg(unix)]
 #[test]
+fn sync_refuses_a_duplicate_hook_key_even_when_hooks_are_excluded() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    scripted_agents(root);
+    fs::create_dir_all(root.join("plugin/hooks")).unwrap();
+    fs::write(
+        root.join("plugin/hooks/hooks.json"),
+        r#"{"hooks":{"Stop":[],"Stop":[]}}"#,
+    )
+    .unwrap();
+    fs::write(
+        root.join("ks.toml"),
+        "[dependencies]\ndemo={path='plugin',without=['hooks']}\n",
+    )
+    .unwrap();
+    let result = command(root)
+        .args(["sync", "--agent", "claude", "--json"])
+        .assert()
+        .code(1);
+    let json: serde_json::Value = serde_json::from_slice(&result.get_output().stdout).unwrap();
+    assert!(
+        json["error"]["cause"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|cause| {
+                cause
+                    .as_str()
+                    .unwrap()
+                    .contains(r#"cannot read loader "hooks/hooks.json": duplicate JSON key "Stop""#)
+            }),
+        "{json}"
+    );
+    assert!(!root.join("ks.lock").exists());
+}
+
+#[cfg(unix)]
+#[test]
 fn executable_package_requires_approval_and_trust_records_it_in_locked_order() {
     use predicates::prelude::PredicateBooleanExt;
     let temp = tempfile::tempdir().unwrap();
@@ -589,6 +627,35 @@ fn agent_definitions_install_for_claude_and_are_skipped_for_codex() {
     codex.write(&owner_file(Agent::Codex)).unwrap();
     assert_eq!(list()["codex"], "failed");
     assert_eq!(fs::read(root.join("home/calls")).unwrap(), after_refresh);
+}
+
+#[cfg(unix)]
+#[test]
+fn an_agent_frontmatter_only_plugin_installs_without_asking_claude_or_codex() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    scripted_agents(root);
+    fs::create_dir_all(root.join("plugin/agents")).unwrap();
+    fs::write(
+        root.join("plugin/agents/reviewer.md"),
+        "---\nname: reviewer\ndescription: Review changes\nhooks: {Stop: [{hooks: [{type: command, command: fixture}]}]}\n---\nReview changes.\n",
+    ).unwrap();
+    fs::write(
+        root.join("ks.toml"),
+        "[dependencies]\ndemo={path='plugin',agents=['claude','codex']}\n",
+    )
+    .unwrap();
+    command(root).arg("sync").assert().success();
+    let result = command(root).args(["list", "--json"]).assert().success();
+    let json: serde_json::Value = serde_json::from_slice(&result.get_output().stdout).unwrap();
+    assert_eq!(
+        json["packages"][0]["agents"],
+        serde_json::json!({"claude": "installed", "codex": "skipped"})
+    );
+    let lock =
+        knacksack::lock::Lock::parse(&fs::read_to_string(root.join("ks.lock")).unwrap()).unwrap();
+    assert!(lock.packages[0].approvals.is_empty());
+    assert!(!root.join("state/trust/local-approvals.json").exists());
 }
 
 #[cfg(unix)]
@@ -2070,6 +2137,55 @@ fn restart_and_codex_mcp_warnings_are_per_agent_and_only_when_they_apply() {
         .find(|warning| warning["headline"] == "restart Claude Code to load the changes")
         .unwrap_or_else(|| panic!("{changed:?}"));
     assert_eq!(claude["cause"], serde_json::json!([once_more]));
+}
+
+#[cfg(unix)]
+#[test]
+fn changing_a_hook_or_mcp_after_cache_eviction_keeps_the_restart_cause() {
+    for (file, before, after) in [
+        (
+            "hooks/hooks.json",
+            r#"{"hooks":{"Stop":[{"hooks":[{"command":"fixture-one"}]}]}}"#,
+            r#"{"hooks":{"Stop":[{"hooks":[{"command":"fixture-two"}]}]}}"#,
+        ),
+        (
+            ".mcp.json",
+            r#"{"demo":{"command":"fixture-one"}}"#,
+            r#"{"demo":{"command":"fixture-two"}}"#,
+        ),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        scripted_agents(root);
+        let path = root.join("plugin").join(file);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, before).unwrap();
+        fs::write(
+            root.join("ks.toml"),
+            "[dependencies]\ndemo={path='plugin',agents=['claude']}\n",
+        )
+        .unwrap();
+        command(root).args(["sync", "--trust"]).assert().success();
+        // The cache clean subcommand is a stub. Evict the real scratch cache in its place.
+        fs::remove_dir_all(root.join("cache")).unwrap();
+        fs::write(&path, after).unwrap();
+        let result = command(root)
+            .args(["update", "demo", "--trust", "--json"])
+            .assert()
+            .success();
+        let json: serde_json::Value = serde_json::from_slice(&result.get_output().stdout).unwrap();
+        let warning = json["warnings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|warning| warning["headline"] == "restart Claude Code to load the changes")
+            .unwrap_or_else(|| panic!("missing restart warning for {file}: {json}"));
+        assert_eq!(
+            warning["cause"],
+            serde_json::json!(["the previous version of a hook or MCP server may run once more"]),
+            "{file}"
+        );
+    }
 }
 
 #[test]

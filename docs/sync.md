@@ -301,6 +301,8 @@ Use these entries in a dependency's `without` list or with `ks add --without`.
 
 Exclude a frontmatter hook by excluding the skill, command, or agent file
 that contains it. An event selector applies to plugin hook loaders.
+Sync validates the original executable loaders before applying exclusions, so
+a malformed hook loader stops sync even when `without` contains `hooks`.
 
 ## Warnings after a change
 

@@ -43,12 +43,19 @@ Each `<spec>` is a package name, or `name@<requirement>` with a [SemVer](https:/
 | `--registry <owner/name>` | Select an exact registry package. |
 | `--path <directory>` | Read it from a folder inside the project. The path is relative, uses `/`, and has no `..` parts. |
 | `--rev <commit>`, `--branch <branch>`, `--tag <tag>` | Pin a Git source. |
-| `--without <part>` | Leave a part of the package out: `hooks`, `agents`, `commands`, `skills/<name>`, `mcp:<name>` or `hook:<event>`. Write the event in snake_case, for example `hook:session_start`: it removes every hook for that event, for every agent. Repeat the option to leave out several. |
+| `--without <part>` | Leave out part of a package. Repeat the option to exclude several parts. |
 | `--agent <agent>[,<agent>]` | Install for these agents only: `claude`, `codex`. |
 | `--trust` | Accept the hooks and MCP servers listed for confirmation, without a prompt. |
 | `--skip-registry-check` | Skip the online registry check and print one warning naming the unchecked packages. |
 
 Source and pin options need exactly one spec. Adding a name that is already in the manifest updates its entry and keeps the options you leave out. Repeated `--without` and `--agent` options add to the existing lists.
+
+Use `hook:<event>`, `mcp:<name>`, `lsp:<name>`, `monitor:<name>`, `module:<path>`,
+or `setting:<name>` to exclude an executable part. Write hook events in snake_case,
+such as `hook:session_start`. The event selector removes hooks only from plugin
+hook files and manifests. To exclude a frontmatter hook, use `skills/<name>`,
+`commands/<name>`, or `agents/<name>` to remove its container. The bulk selectors
+are `hooks`, `commands`, and `agents`.
 
 If there is no `ks.toml`, `ks add` creates one in the current folder and reports the path. It never creates one in your home folder.
 

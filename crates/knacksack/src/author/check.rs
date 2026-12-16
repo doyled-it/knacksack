@@ -115,7 +115,10 @@ pub(crate) fn inspect(
         {
             if let Some(manifest) = &manifest {
                 check_without(root, root, manifest, findings);
-                if !manifest.hooks.is_empty() || !manifest.mcp.is_empty() {
+                if manifest
+                    .powers_tables()
+                    .any(|(_, _, entries)| !entries.is_empty())
+                {
                     check_executable_powers(root, root, manifest, findings);
                 }
             }

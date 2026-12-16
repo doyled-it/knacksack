@@ -18,9 +18,9 @@ fn executable_selectors_remove_only_the_named_definition() {
         ),
         (
             "hooks/hooks.json",
-            r#"{"modules":["./one.js","two.js"]}"#,
+            r#"{"modules":["./one.js","two.js"],"hooks":{"Stop":[{"hooks":[{"command":"fixture"}]}]}}"#,
             "module:one.js",
-            serde_json::json!({"modules":["two.js"]}),
+            serde_json::json!({"modules":["two.js"],"hooks":{"Stop":[{"hooks":[{"command":"fixture"}]}]}}),
         ),
         (
             "settings.json",
@@ -303,6 +303,10 @@ fn reports_unknown_or_missing_components_without_leaving_a_stage() {
         "commands/missing",
         "agents/missing",
         "mcp:missing",
+        "lsp:missing",
+        "monitor:missing",
+        "module:code/missing.js",
+        "setting:statusLine",
         "hooks",
     ] {
         let without = [name.to_owned()];

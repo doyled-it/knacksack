@@ -147,6 +147,8 @@ fn disk_and_index_agree_on_documented_parts_and_exclusions() {
     };
     let mut vectors = BTreeMap::<String, BTreeMap<String, Entry>>::new();
     let document = include_str!("../../../../../docs/executable-parts.md");
+    let mut checked_bulk = BTreeSet::new();
+    let mut checked_combination = false;
     for block in document.split("```executable-parts-vector").skip(1) {
         let vector: Vector = serde_json::from_str(block.split_once("```").unwrap().0).unwrap();
         let mut files = vector
@@ -241,18 +243,36 @@ fn disk_and_index_agree_on_documented_parts_and_exclusions() {
                     .is_empty()
             })
             .collect();
-        for (number, selector) in selectors.into_iter().enumerate() {
-            let without = [selector.clone()];
+        let bulk: Vec<_> = ["hooks", "commands", "agents"]
+            .into_iter()
+            .filter(|selector| {
+                crate::agents::build::inspect_exclusions(&tree, &[(*selector).into()])
+                    .unwrap()
+                    .0
+                    .is_empty()
+            })
+            .collect();
+        checked_bulk.extend(bulk.iter().copied());
+        let mut cases: Vec<_> = selectors
+            .into_iter()
+            .chain(bulk.iter().map(|selector| (*selector).to_owned()))
+            .map(|selector| vec![selector])
+            .collect();
+        if !checked_combination && let [first, second, ..] = bulk.as_slice() {
+            cases.push(vec![(*first).into(), (*second).into()]);
+            checked_combination = true;
+        }
+        for (number, without) in cases.into_iter().enumerate() {
             let preview = parts_after_without(&tree, &without).unwrap();
             let expected: BTreeSet<_> = original
                 .iter()
-                .filter(|part| !part.excluded_by(&selector))
+                .filter(|part| !without.iter().any(|selector| part.excluded_by(selector)))
                 .cloned()
                 .collect();
             assert_eq!(
                 disk_ids(&preview),
                 expected,
-                "{} with {selector}",
+                "{} with {without:?}",
                 vector.name
             );
             let dest = scratch.path().join(format!("generated-{number}"));
@@ -275,18 +295,23 @@ fn disk_and_index_agree_on_documented_parts_and_exclusions() {
             assert_eq!(
                 disk_ids(&build.parts),
                 index_ids(&index),
-                "{} with {selector}",
+                "{} with {without:?}",
                 vector.name
             );
             assert_eq!(
                 disk_ids(&build.parts),
                 expected,
-                "{} with {selector}",
+                "{} with {without:?}",
                 vector.name
             );
         }
     }
     assert_eq!(vectors.len(), 128);
+    assert_eq!(
+        checked_bulk,
+        BTreeSet::from(["agents", "commands", "hooks"])
+    );
+    assert!(checked_combination);
 }
 
 #[test]

@@ -1169,9 +1169,7 @@ impl Engine<'_> {
                         &report.lock,
                         before,
                         |package, approval| {
-                            trees
-                                .part_id(&package.checksum, approval)
-                                .is_some_and(|part| part.runs_on(adapter.agent()))
+                            trees.previous_part_runs(&package.checksum, approval, adapter.agent())
                         },
                     ),
                 ),
