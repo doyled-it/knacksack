@@ -131,6 +131,7 @@ struct ApplyInput<'a> {
     desired: &'a Desired,
     plan: &'a crate::agents::Plan,
     previous: &'a Lock,
+    verbose: bool,
 }
 
 impl Engine<'_> {
@@ -846,7 +847,10 @@ impl Engine<'_> {
                 if matches!(warning, AdapterWarning::UntestedAgentVersion { .. }) {
                     versions.push(warning.clone());
                 } else {
-                    add_warning(&mut report, warning.diagnostic());
+                    add_warning(
+                        &mut report,
+                        warning.diagnostic_with_details(request.verbose),
+                    );
                 }
             }
             let mut result = AgentResult {
@@ -863,6 +867,7 @@ impl Engine<'_> {
                     desired: &wanted,
                     plan: &plan,
                     previous,
+                    verbose: request.verbose,
                 };
                 if let Some(changed) = self.apply(input, owned, &mut result, &mut report) {
                     let granted = match evidence.grant(
@@ -881,7 +886,7 @@ impl Engine<'_> {
                     };
                     report.hook_trust_updated |= granted;
                     if !request.repair && (changed || granted) {
-                        self.verify(adapter, &mut report);
+                        self.verify(adapter, &mut report, request.verbose);
                     }
                 }
             }
@@ -1122,6 +1127,7 @@ impl Engine<'_> {
             desired,
             plan,
             previous,
+            verbose,
         } = input;
         let scope = &self.session.scope;
         let apply = || -> Result<_, AdapterError> {
@@ -1171,7 +1177,7 @@ impl Engine<'_> {
             ) {
                 restart = true;
             } else {
-                add_warning(report, warning.diagnostic());
+                add_warning(report, warning.diagnostic_with_details(verbose));
             }
         }
         if restart {
@@ -1212,7 +1218,7 @@ impl Engine<'_> {
         Some(owned != after || applied.needs_restart)
     }
 
-    fn verify(&self, adapter: &dyn Adapter, report: &mut Report) {
+    fn verify(&self, adapter: &dyn Adapter, report: &mut Report, verbose: bool) {
         crate::progress::note("Verifying");
         let scope = &self.session.scope;
         let verified = adapter
@@ -1220,6 +1226,9 @@ impl Engine<'_> {
             .and_then(|owned| adapter.verify(self.env, scope, &owned));
         match verified {
             Ok(verification) => {
+                for warning in verification.warnings {
+                    add_warning(report, warning.diagnostic_with_details(verbose));
+                }
                 for finding in verification.findings {
                     add_warning(
                         report,

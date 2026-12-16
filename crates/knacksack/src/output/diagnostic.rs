@@ -12,6 +12,7 @@ pub struct Diagnostic {
     pub causes: Vec<String>,
     pub help: Vec<String>,
     pub code: ExitCode,
+    pub(crate) is_note: bool,
 }
 
 impl Diagnostic {
@@ -21,11 +22,19 @@ impl Diagnostic {
             causes: Vec::new(),
             help: Vec::new(),
             code,
+            is_note: false,
         }
     }
 
     pub fn warning(headline: impl Into<String>) -> Self {
         Self::new(headline, ExitCode::Success)
+    }
+
+    pub(crate) fn note(headline: impl Into<String>) -> Self {
+        Self {
+            is_note: true,
+            ..Self::warning(headline)
+        }
     }
 
     pub(crate) fn problem(headline: impl Into<String>) -> Self {
@@ -52,7 +61,9 @@ impl Diagnostic {
     }
 
     pub fn render(&self, out: &mut impl Write, theme: &Theme) -> io::Result<()> {
-        let label = if self.code == ExitCode::Success {
+        let label = if self.is_note {
+            "note".into()
+        } else if self.code == ExitCode::Success {
             theme.paint(Theme::warning(), "warning")
         } else {
             theme.paint(Theme::error_label(), "error")

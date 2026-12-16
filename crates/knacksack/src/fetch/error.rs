@@ -54,10 +54,9 @@ impl FetchDiagnostic {
 impl From<FetchDiagnostic> for Diagnostic {
     fn from(error: FetchDiagnostic) -> Self {
         Self {
-            headline: error.headline,
             causes: error.causes,
             help: error.help,
-            code: error.code,
+            ..Self::new(error.headline, error.code)
         }
     }
 }

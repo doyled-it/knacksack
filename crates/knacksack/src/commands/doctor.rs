@@ -111,6 +111,7 @@ fn execute(globals: &Globals, options: Options) -> Result<ResultSet, Diagnostic>
         global_lock: global_lock.as_ref(),
         global_root: global.as_ref().and_then(|paths| paths.manifest.parent()),
         verbose: globals.verbose > 0,
+        json: globals.json,
     };
     let session = paths
         .map(|paths| {
@@ -413,6 +414,7 @@ mod tests {
             global_lock: None,
             global_root: Some(root),
             verbose: false,
+            json: true,
         };
         let manifest = root.join("ks.toml");
         let lock = root.join("ks.lock");

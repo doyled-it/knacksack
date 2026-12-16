@@ -132,6 +132,7 @@ pub(crate) struct Doctor<'a> {
     pub global_lock: Option<&'a Lock>,
     pub global_root: Option<&'a Path>,
     pub verbose: bool,
+    pub json: bool,
 }
 
 impl Doctor<'_> {
@@ -141,14 +142,7 @@ impl Doctor<'_> {
         let mut result = Scoped::default();
         for adapter in self.adapters {
             crate::progress::step(adapter.agent().as_str());
-            scoped::agent(
-                self.env,
-                *adapter,
-                selected,
-                verify_budget,
-                self.verbose,
-                &mut result,
-            );
+            scoped::agent(self, *adapter, selected, verify_budget, &mut result);
         }
         scoped::skipped(selected, &mut result.findings);
         scoped::codex_gap(self, selected, &mut result.findings);
