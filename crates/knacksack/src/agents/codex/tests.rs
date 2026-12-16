@@ -16,7 +16,34 @@ use crate::agents::{
 use crate::checksum::{Domain, checksum, entries_from_dir};
 use crate::source::SourceId;
 
-use super::CodexAdapter;
+use super::{CodexAdapter, cli};
+
+#[test]
+fn command_failure_uses_bounded_redacted_stdout_when_stderr_is_empty() {
+    let (_temp, env, runner, _) = fixture();
+    let spec = cli::spec(&env, ["plugin", "list", "--json"]);
+    runner.push(
+        "codex",
+        &["plugin", "list", "--json"],
+        Ok(CommandOutput {
+            status: 7,
+            stdout: format!(
+                "failed at https://user:secret@example.test/repo?key=hidden\x1b\n{}\nlast line",
+                "a".repeat(500)
+            ),
+            stderr: " \n".into(),
+        }),
+    );
+    let message = cli::run(&env, &spec).unwrap_err().to_string();
+    assert!(
+        message.contains("failed at https://example.test/repo"),
+        "{message}"
+    );
+    assert!(message.len() < 375, "{message}");
+    for hidden in ["secret", "hidden", "\x1b", "\n", "last line"] {
+        assert!(!message.contains(hidden), "{message}");
+    }
+}
 
 pub(super) fn package(base: &Path, name: &str) -> DesiredPackage {
     let tree = base.join(name);
