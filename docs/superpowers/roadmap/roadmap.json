@@ -1105,7 +1105,7 @@
     {
       "id": "rehearsal-fixes",
       "title": "Fix what the rehearsal found",
-      "detail": "Fix what moving a real 17-plugin setup onto ks showed: Codex hooks that ks refuses to approve, doctor failing on a healthy install, adopt skipping Codex copies, failing on claude-* names and pinning versions, marketplace build dropping fields, minutes of silence, and confusing messages. Then repeat the rehearsal",
+      "detail": "Fix what moving a real 17-plugin setup onto ks showed: Codex hooks that ks refuses to approve, doctor failing on a healthy install, adopt skipping Codex copies, failing on claude-* names and pinning versions, marketplace build dropping fields, minutes of silence, and confusing messages. Then repeat the rehearsal. Also let ks read a marketplace from a local folder, so authors can try one before pushing it",
       "epic": "release",
       "status": "in_progress",
       "depends_on": [
@@ -1115,7 +1115,10 @@
       "gates": [
         {
           "gate": "D",
-          "passed": false
+          "passed": true,
+          "evidence": "https://github.com/doyled-it/knacksack/issues/86",
+          "approved_by": "Michael Doyle",
+          "approved_on": "2026-12-16"
         },
         {
           "gate": "R",

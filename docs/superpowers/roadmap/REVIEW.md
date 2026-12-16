@@ -106,6 +106,8 @@ Each was made by root (or an epic lead, confirmed by root) without Michael. Newe
 - 2026-12-15: roadmap Version 7. New issue "Fix what the rehearsal found", required for v1 and done before any real switch.
 - 2026-12-15: approved the #26 plan. One pull request in doyled-it-skills and one in agentic-dev-setup (a `--ks` mode, today's installer stays the default), opened after the fixes. Michael switches first, the other two developers after 0.1.0. The 9 re-exported upstream plugins keep following their latest code. The installer removes the old marketplace entry from both agents after a switch.
 - 2026-12-15: passed the #80 design with changes. Each prompt opens with "ks cannot verify this code", then says whether the code uses the network, writes files, starts programs or reads secrets, then names what ks found. Gate G needs those answers right for at least 95% of parts on a fresh sample, and a miss comes back to Michael before it ships.
+- 2026-12-16: passed the #86 design. ks accepts the Codex hook forms that real Codex runs proved and refuses the rest; adopt takes over Codex copies, works for claude-* names, writes no version pins, and shows any version change before the confirmation; slow commands show one progress line. The 17-plugin rehearsal repeats right after these fixes, without waiting for #80.
+- 2026-12-16: a marketplace in a local folder is part of 0.1.0 (in #86). Root had recommended leaving it for later.
 
 ## Waiting for Michael's go (outward steps)
 
