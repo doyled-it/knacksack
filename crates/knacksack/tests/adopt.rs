@@ -50,7 +50,7 @@ fn explicitly_requested_missing_plugin_is_reported() {
 mod unix {
     use super::*;
     use predicates::{prelude::PredicateBooleanExt, str::contains};
-    use std::{os::unix::fs::PermissionsExt, process::Command};
+    use std::process::Command;
 
     fn fixture(root: &Path) -> String {
         fixture_with(root, |_| {}, &[])
@@ -141,7 +141,7 @@ mod unix {
         )
         .unwrap();
         let path = root.join("bin/claude");
-        fs::write(
+        knacksack::exec_support::write_executable(
             &path,
             format!(
                 r#"#!/bin/sh
@@ -161,9 +161,7 @@ esac
 "#,
                 u8::from(!validate)
             ),
-        )
-        .unwrap();
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+        );
     }
 
     #[test]
@@ -452,8 +450,7 @@ case "$*" in
   *) exit 2 ;;
 esac
 "#;
-        fs::write(&path, script.replace("@SOURCE@", source)).unwrap();
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+        knacksack::exec_support::write_executable(&path, script.replace("@SOURCE@", source));
     }
 
     #[test]

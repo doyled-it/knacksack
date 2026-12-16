@@ -19,6 +19,8 @@ pub mod agents;
 pub mod author;
 mod cli;
 mod commands;
+#[doc(hidden)]
+pub mod exec_support;
 mod exit;
 pub mod fetch;
 pub mod git;

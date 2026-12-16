@@ -77,25 +77,11 @@ mod unix {
     use super::*;
     use knacksack::agents::{Agent, ScopeId, marker::Owner, state};
     use predicates::{prelude::PredicateBooleanExt, str::contains};
-    use std::os::unix::fs::PermissionsExt;
 
     fn agent(root: &Path, name: &str, script: &str) {
         fs::create_dir_all(root.join("bin")).unwrap();
-        let path = root.join("bin").join(name);
-        fs::write(&path, script).unwrap();
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+        knacksack::exec_support::write_executable(&root.join("bin").join(name), script);
         fs::create_dir_all(root.join("home")).unwrap();
-        let warmed = std::process::Command::new(&path)
-            .env_clear()
-            .env("HOME", root.join("home"))
-            .env("PATH", root.join("bin"))
-            .arg("--version")
-            .output()
-            .unwrap();
-        assert!(
-            warmed.status.success(),
-            "{name} fixture did not start: {warmed:?}"
-        );
     }
 
     const CLAUDE: &str = r#"#!/bin/sh
@@ -111,23 +97,6 @@ esac
         "Machine-wide checks\n",
         "note: agent versions: Claude Code 2.1.347 (tested 2.1.345, 2.1.347)\n",
     );
-
-    #[test]
-    fn fake_agent_is_warmed_before_sync() {
-        let dir = tempfile::tempdir().unwrap();
-        agent(
-            dir.path(),
-            "claude",
-            &CLAUDE.replace(
-                "--version) printf",
-                "--version) printf warm > \"$HOME/warmed\"; printf",
-            ),
-        );
-        assert_eq!(
-            fs::read_to_string(dir.path().join("home/warmed")).unwrap(),
-            "warm"
-        );
-    }
 
     #[test]
     fn an_unused_native_marketplace_is_only_listed_with_verbose() {

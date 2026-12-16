@@ -53,10 +53,10 @@ fn ignores_empty_dot_and_relative_path_entries() {
     spec.cwd = Some(root.path().to_owned());
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
-        let file = root.path().join("ks-fake-agent");
-        std::fs::write(&file, "#!/bin/sh\nexit 7\n").unwrap();
-        std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o700)).unwrap();
+        crate::exec_support::write_executable(
+            &root.path().join("ks-fake-agent"),
+            "#!/bin/sh\nexit 7\n",
+        );
     }
     #[cfg(windows)]
     std::fs::write(root.path().join("ks-fake-agent.cmd"), "@exit /b 7\r\n").unwrap();
@@ -294,11 +294,9 @@ fn timeout_reaps_the_child_and_stops_its_grandchild() {
 #[cfg(unix)]
 #[test]
 fn missing_interpreter_is_not_found() {
-    use std::os::unix::fs::PermissionsExt;
     let scratch = tempfile::tempdir().unwrap();
     let program = scratch.path().join("missing-interpreter");
-    std::fs::write(&program, "#!/no-such-ks-test-interpreter\n").unwrap();
-    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
+    crate::exec_support::write_executable(&program, "#!/no-such-ks-test-interpreter\n");
     let env = AgentEnv::new(
         scratch.path().to_owned(),
         scratch.path().join("state"),
