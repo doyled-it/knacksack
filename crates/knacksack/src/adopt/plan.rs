@@ -104,8 +104,10 @@ impl Planner<'_> {
 
         let mut names = BTreeMap::new();
         let mut conflicting_names = BTreeSet::new();
+        let probes = crate::progress::batch("Probing plugins", eligible.len());
         let drafts: Vec<_> = eligible
             .into_iter()
+            .inspect(|row| probes.step(&row.native.name))
             .filter_map(|row| match self.probe(&manifest, &row) {
                 Ok(draft) => {
                     let source = draft.locked.source.clone();
@@ -135,6 +137,7 @@ impl Planner<'_> {
                 }
             })
             .collect();
+        drop(probes);
         let mut by_source = BTreeMap::<_, Vec<_>>::new();
         for (row, draft) in drafts {
             if conflicting_names.contains(&row.native.name) {

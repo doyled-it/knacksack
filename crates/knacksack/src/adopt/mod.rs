@@ -141,6 +141,7 @@ impl Adoption<'_> {
     }
 
     pub fn collect(&self, names: &[String], agent: Option<Agent>) -> Plan {
+        crate::progress::phase("Finding native plugins", None);
         let root = self.session.scope.root();
         let mut plan = Plan {
             implicit_selection: names.is_empty(),

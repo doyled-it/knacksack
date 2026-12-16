@@ -40,11 +40,14 @@ pub(crate) fn remove(
     let mut markets = BTreeMap::<_, BTreeSet<_>>::new();
     let journal = adoption.env.state_dir.join("adopt-journal.jsonl");
     let mut journal_written = false;
+    let total = packages.iter().map(|package| package.rows.len()).sum();
+    crate::progress::phase("Removing native copies", Some(total));
     for package in packages {
         let locked = locked_package(lock, &package.locked.name).filter(|locked| {
             locked.source == package.locked.source && locked.checksum == package.locked.checksum
         });
         for row in &package.rows {
+            crate::progress::step(&row.native.name);
             let key = &row.native.key;
             let Some(locked) = locked else {
                 report.skipped.push(Skipped::candidate(
@@ -53,6 +56,7 @@ pub(crate) fn remove(
                 ));
                 continue;
             };
+            crate::progress::note("Verifying managed copy");
             match gate(adoption, row, locked) {
                 Ok(Some(note)) => report.notes.push(note),
                 Ok(None) => {}
@@ -117,6 +121,7 @@ pub(crate) fn remove(
             journal_written = true;
             let mut expected = row.native.clone();
             expected.marketplace_source = Some(row.source.clone());
+            crate::progress::note("Removing native copy");
             let result = adapter.remove_native(adoption.env, &expected);
             if let Err(error) = result {
                 let marked = append_journal(&journal, row, Some("removal_failed"));

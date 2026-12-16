@@ -23,7 +23,10 @@ use crate::{
 use super::{lock::ProcessRegistry, scope, sync::ADAPTERS};
 
 pub(super) fn run(globals: &Globals, fix: bool, offline: bool, yes: bool) -> ExitCode {
-    match execute(globals, Options { fix, offline, yes }) {
+    crate::progress::phase("Checking scope", None);
+    let result = execute(globals, Options { fix, offline, yes });
+    crate::progress::end();
+    match result {
         Ok(result) => render::print(
             globals,
             &result.scoped,
@@ -158,6 +161,7 @@ fn check(
         && !scoped.repair.is_empty()
     {
         if !globals.quiet && !globals.json {
+            crate::progress::end();
             render::repair(&format!(
                 "Repairing managed installations in {}",
                 session.scope.root().map_or_else(
@@ -177,8 +181,9 @@ fn check(
     }
     let mut cleanup_failures = Vec::new();
     if fix {
+        crate::progress::phase("Checking for stale projects", None);
         for stale in doctor.stale_projects() {
-            if render::confirm_removal(yes, globals.quiet, stale.project())
+            if confirm_removal(yes, globals.quiet, stale.project())
                 && let Err(error) = stale.remove(
                     env,
                     doctor
@@ -209,6 +214,10 @@ fn check(
         machine,
         outside_project: session.is_none(),
     })
+}
+
+fn confirm_removal(yes: bool, quiet: bool, project: &std::path::Path) -> bool {
+    crate::progress::suspended(|| render::confirm_removal(yes, quiet, project))
 }
 
 fn registry_findings(selected: &Selected<'_>, offline: bool, verbose: bool) -> Vec<Finding> {
@@ -301,6 +310,7 @@ fn repair(
             )
         },
     );
+    crate::progress::end();
     if !globals.json && !globals.quiet {
         if let Ok(report) = &result {
             notices(globals, &report.warnings, &[]);
@@ -349,6 +359,17 @@ fn repair(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn stale_project_removal_confirmation_pauses_progress() {
+        crate::progress::assert_paused(|| {
+            assert!(super::confirm_removal(
+                true,
+                true,
+                std::path::Path::new("example")
+            ));
+        });
+    }
+
     use std::{cell::Cell, collections::BTreeMap, fs, sync::Arc};
 
     use crate::{

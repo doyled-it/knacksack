@@ -389,6 +389,7 @@ fn validate_batch_arguments(
 
 impl CommandRunner for RealRunner {
     fn run(&self, spec: &CommandSpec) -> Result<CommandOutput, RunError> {
+        crate::progress::agent(&spec.program, &spec.args);
         let program = resolve_program(spec)?;
         validate_batch_arguments(&program, &spec.args, cfg!(windows))?;
         let mut command = Command::new(program);
