@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use super::{
     Budget, CodeFindings, Edge, Finding, Language, MAX_INPUT_BYTES, ReadOutput, Reason, js,
-    launch::{Launch, launches, package_root_path, url_host},
+    launch::{Launch, launches, package_root_path, preload_env, url_host},
     python, read_shell, shell,
     shell::EdgeKind,
 };
@@ -43,6 +43,11 @@ pub(super) fn read_part(
         reader
             .findings
             .skip(&part.definition_path, "no launch found");
+    }
+    for (file, _name) in preload_env(part) {
+        reader
+            .findings
+            .uncertain(Reason::LoadsCodeAtRunTime, file, 1);
     }
     for (file, launch) in launches(part) {
         reader.launch(file, launch);
