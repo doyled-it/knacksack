@@ -1693,8 +1693,12 @@ impl<'a, 'b> Reader<'a, 'b> {
                 let value = value.as_ref().or_else(|| args.next());
                 match (option, value) {
                     (InterpreterOption::Value, Some(value)) if !value.dynamic => {
-                        if arg.has_prefix(&["-X"]) && value.has_prefix(&["presite"]) {
-                            self.uncertain(Reason::LoadsCodeAtRunTime, arg.line);
+                        if arg.has_prefix(&["-X"]) {
+                            if value.has_prefix(&["presite"]) {
+                                self.uncertain(Reason::LoadsCodeAtRunTime, arg.line);
+                            } else if value.has_prefix(&["pycache_prefix="]) {
+                                self.write(&value.stripping("pycache_prefix="));
+                            }
                         }
                     }
                     (InterpreterOption::NodePreload, Some(value))

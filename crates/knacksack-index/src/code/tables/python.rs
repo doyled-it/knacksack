@@ -30,6 +30,12 @@ pub(super) enum Call {
     BrowserProfile,
     CompileFile,
     CompileTree,
+    ArgParser,
+    MakeArchive,
+    UnpackArchive,
+    ExtractArchive,
+    SqlStatement,
+    Pager,
     LoggingConfig,
     FileInput,
     YamlLoad,
@@ -123,6 +129,12 @@ macro_rules! calls {
                     CompileFile => ("'source.py', 'out'", "out"),
                     CompileTree => ("'source'", "(path built at run time)"),
                     LoggingConfig => ("filename='out'", "out"),
+                    ArgParser => ("fromfile_prefix_chars='@'", ""),
+                    MakeArchive => ("'out', 'zip', '.'", "out.zip"),
+                    UnpackArchive => ("'fixture.zip', 'out'", "out"),
+                    ExtractArchive => ("path='out'", "out"),
+                    SqlStatement => ("\"ATTACH DATABASE 'fixture.db' AS fixture\"", "(path built at run time)"),
+                    Pager => ("", ""),
                     FileInput => ("'out', inplace=True", "out"),
                     ProgramModule => ("", ""),
                     Dynamic | Load | Import | Access | Computed | YamlLoad => ("subject, computed", ""),
@@ -134,6 +146,19 @@ macro_rules! calls {
                         format!("pathlib.Path('{path}').{method}")
                     },
                 );
+                let expression = if let Some((receiver, method)) = name.split_once('.') {
+                    match receiver {
+                        "@zip" => format!("zipfile.ZipFile('fixture.zip').{method}"),
+                        "@tar" => format!("tarfile.open('fixture.tgz').{method}"),
+                        "@opener" => format!("urllib.request.build_opener().{method}"),
+                        "@browser" => format!("webbrowser.get().{method}"),
+                        "@console" => format!("rich.console.Console().{method}"),
+                        "@sqlite" => format!("sqlite3.connect(':memory:').{method}"),
+                        _ => expression,
+                    }
+                } else {
+                    expression
+                };
                 let script = format!("{expression}({argument})");
                 let findings = read_python(&script, "table.py", 1, &mut Budget::default()).findings;
                 let items = match rule {
@@ -148,9 +173,10 @@ macro_rules! calls {
                         assert_eq!(findings.unfollowed[0].reason, Reason::ComputedAccess);
                         return;
                     }
-                    Dynamic | Load | Import | Access | Computed | YamlLoad => {
+                    Dynamic | Load | Import | Access | Computed | YamlLoad | ArgParser | Pager => {
                         let expected = match rule {
                             Dynamic => Reason::RunsCodeBuiltAtRunTime,
+                            Pager => Reason::RunsThroughAWrapper,
                             Load | YamlLoad => Reason::LoadsCodeAtRunTime,
                             Import if name.ends_with("__import__") => Reason::LoadsCodeAtRunTime,
                             _ => Reason::ComputedAccess,
@@ -291,8 +317,17 @@ calls! {
     _path_touch => ("@path.touch", WritePath),
     _path_unlink => ("@path.unlink", WritePath),
     _path_rmdir => ("@path.rmdir", WritePath),
+    _path_symlink_to => ("@path.symlink_to", WritePath),
+    _path_hardlink_to => ("@path.hardlink_to", WritePath),
     _path_rename => ("@path.rename", MovePath),
     _path_replace => ("@path.replace", MovePath),
+    os_removedirs => ("os.removedirs", Write),
+    os_renames => ("os.renames", Move),
+    os_chown => ("os.chown", Write),
+    os_lchmod => ("os.lchmod", Write),
+    os_mknod => ("os.mknod", Write),
+    os_setxattr => ("os.setxattr", Write),
+    shutil_chown => ("shutil.chown", Write),
     os_remove => ("os.remove", Write),
     os_unlink => ("os.unlink", Write),
     os_makedirs => ("os.makedirs", Write),
@@ -353,6 +388,38 @@ calls! {
     builtins_import => ("builtins.__import__", Import),
     dunder_builtins_import => ("__builtins__.__import__", Import),
     operator_attrgetter => ("operator.attrgetter", Computed),
+    typing_get_type_hints => ("typing.get_type_hints", Dynamic),
+    typing_extensions_get_type_hints => ("typing_extensions.get_type_hints", Dynamic),
+    functools_singledispatch => ("functools.singledispatch", Dynamic),
+    functools_singledispatchmethod => ("functools.singledispatchmethod", Dynamic),
+    argparse_file_type => ("argparse.FileType", Computed),
+    argparse_argument_parser => ("argparse.ArgumentParser", ArgParser),
+    contextlib_chdir => ("contextlib.chdir", Computed),
+    shutil_make_archive => ("shutil.make_archive", MakeArchive),
+    shutil_unpack_archive => ("shutil.unpack_archive", UnpackArchive),
+    zipfile_extract => ("@zip.extract", ExtractArchive),
+    zipfile_extractall => ("@zip.extractall", ExtractArchive),
+    tarfile_extract => ("@tar.extract", ExtractArchive),
+    tarfile_extractall => ("@tar.extractall", ExtractArchive),
+    urllib_opener_open => ("@opener.open", Network),
+    webbrowser_controller_open => ("@browser.open", Network),
+    webbrowser_controller_open_new => ("@browser.open_new", Network),
+    webbrowser_controller_open_new_tab => ("@browser.open_new_tab", Network),
+    rich_console_save_html => ("@console.save_html", Write),
+    rich_console_save_svg => ("@console.save_svg", Write),
+    rich_console_save_text => ("@console.save_text", Write),
+    rich_console_pager => ("@console.pager", Pager),
+    fastmcp_client => ("fastmcp.Client", Network),
+    fastmcp_server_client => ("fastmcp.server.Client", Network),
+    fastmcp_as_proxy => ("fastmcp.FastMCP.as_proxy", Network),
+    fastmcp_server_as_proxy => ("fastmcp.server.FastMCP.as_proxy", Network),
+    mcp_as_proxy => ("mcp.server.fastmcp.FastMCP.as_proxy", Network),
+    sqlite3_execute => ("@sqlite.execute", SqlStatement),
+    sqlite3_executemany => ("@sqlite.executemany", SqlStatement),
+    sqlite3_executescript => ("@sqlite.executescript", SqlStatement),
+    sqlite3_load_extension => ("@sqlite.load_extension", Load),
+    logging_dictconfig => ("logging.config.dictConfig", Computed),
+    logging_fileconfig => ("logging.config.fileConfig", Computed),
     os_chdir => ("os.chdir", Computed),
     os_fchdir => ("os.fchdir", Computed),
     timeit_timeit => ("timeit.timeit", Dynamic),

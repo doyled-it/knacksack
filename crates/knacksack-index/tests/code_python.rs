@@ -214,7 +214,10 @@ print("text", file=sys.stderr)
 "#,
     );
     assert_eq!(names(&got.writes), ["copy", "gone", "new", "note", "old"]);
-    assert!(got.unfollowed.is_empty());
+    // The unresolved receiver of write_text could be a path chosen at runtime.
+    assert_eq!(got.unfollowed.len(), 1);
+    assert_eq!(got.unfollowed[0].reason, Reason::ComputedAccess);
+    assert_eq!(got.unfollowed[0].line, 8);
 }
 
 #[test]

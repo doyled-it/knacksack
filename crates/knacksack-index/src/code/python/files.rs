@@ -180,6 +180,52 @@ impl Reader<'_, '_, '_> {
         Ok(())
     }
 
+    pub(super) fn make_archive(&mut self, open: usize, line: usize) -> Result<(), LimitReached> {
+        let base = self.argument(open, 0, "base_name")?;
+        let format = self.argument(open, 1, "format")?;
+        let base = self.operand(base)?.into_text();
+        let format = self.operand(format)?.into_text();
+        let extension = match format.as_deref() {
+            Some("zip") => Some(".zip"),
+            Some("tar") => Some(".tar"),
+            Some("gztar") => Some(".tar.gz"),
+            Some("bztar") => Some(".tar.bz2"),
+            Some("xztar") => Some(".tar.xz"),
+            Some("zstdtar") => Some(".tar.zst"),
+            _ => None,
+        };
+        if let (Some(base), Some(extension)) = (base, extension) {
+            self.budget.spend(base.len() + extension.len())?;
+            self.write(Some(&format!("{base}{extension}")), line);
+        } else {
+            self.write(None, line);
+        }
+        for (index, keyword) in [(2, "root_dir"), (3, "base_dir")] {
+            if let Some(value) = self.argument(open, index, keyword)? {
+                let path = self.operand(Some(value))?.into_text();
+                self.read(path.as_deref(), line);
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn sql_statement(&mut self, open: usize, line: usize) -> Result<(), LimitReached> {
+        let sql = self.argument(open, 0, "sql")?;
+        let sql = self.operand(sql)?.into_text();
+        let mut words = sql.as_deref().unwrap_or_default().split_whitespace();
+        match words.next() {
+            Some(verb) if verb.eq_ignore_ascii_case("ATTACH") => self.write(None, line),
+            Some(verb)
+                if verb.eq_ignore_ascii_case("SELECT")
+                    && words
+                        .next()
+                        .is_some_and(|word| word.bytes().all(|byte| byte.is_ascii_digit()))
+                    && words.next().is_none() => {}
+            _ => self.uncertain(Reason::ComputedAccess, line),
+        }
+        Ok(())
+    }
+
     pub(super) fn write_argument(
         &mut self,
         open: usize,
@@ -225,7 +271,9 @@ impl Reader<'_, '_, '_> {
                     .is_some_and(|suffix| sensitive_path(&format!("~/{suffix}")))
             {
                 self.sensitive_read(path, line);
-            } else if path.split('/').any(|part| part == "..")
+            } else if ((path.starts_with(['/', '~']) || path.starts_with("$HOME/"))
+                && path.contains(['*', '?', '[']))
+                || path.split('/').any(|part| part == "..")
                 || absolute_home.is_some_and(only_dots_and_slashes)
                 || home_root(path)
                 || (path.starts_with('/') && only_dots_and_slashes(path))
