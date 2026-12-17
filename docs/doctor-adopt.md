@@ -41,6 +41,10 @@ deadline. It stops on a transport failure. If a package record is missing or
 fails verification, doctor checks the remaining records and lists the packages
 it could not check.
 An absent agent is a problem when a locked package explicitly targets it.
+When plugins are installed both outside ks and by ks, doctor counts them for
+each agent. Use `-v` for the package names. Run the `ks adopt --dry-run`
+command shown in the warning to review how to bring the native copies under
+ks management. JSON includes each duplicate finding.
 
 Without `--fix`, doctor leaves ks and agent state unchanged. With `--fix`, it
 prints each action before it runs unless `--quiet` is set. After a managed

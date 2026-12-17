@@ -115,6 +115,43 @@ pub struct NativePlugin {
     pub marketplace_source: Option<NativeSource>,
 }
 
+impl NativePlugin {
+    pub(crate) fn reported_version(&self) -> Option<&str> {
+        self.version.as_deref().filter(|version| {
+            !version.is_empty() && *version != "local" && self.cache_revision().is_none()
+        })
+    }
+
+    pub(crate) fn reported_revision(&self) -> Option<&str> {
+        self.commit.as_deref().or_else(|| self.cache_revision())
+    }
+
+    fn cache_revision(&self) -> Option<&str> {
+        let (revision, suffix) = self.version.as_deref()?.split_once('-')?;
+        (revision.len() == 12
+            && suffix.len() == 8
+            && revision
+                .bytes()
+                .chain(suffix.bytes())
+                .all(|byte| byte.is_ascii_hexdigit()))
+        .then_some(revision)
+    }
+
+    pub(crate) fn installed_version_label(&self) -> String {
+        if let Some(version) = self.reported_version() {
+            format!("installed version {version}")
+        } else if let Some(revision) = self.reported_revision() {
+            format!("installed revision {}", short_revision(revision))
+        } else {
+            "installed version unknown".into()
+        }
+    }
+}
+
+pub(crate) fn short_revision(revision: &str) -> &str {
+    revision.get(..7).unwrap_or(revision)
+}
+
 pub(super) fn canonical_project(path: &Path) -> PathBuf {
     if path.is_absolute()
         && let Ok(scope) = ScopeId::project(path)

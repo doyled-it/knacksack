@@ -39,6 +39,8 @@ pub(crate) struct Finding {
     pub headline: String,
     pub causes: Vec<String>,
     pub fix: Vec<String>,
+    #[serde(skip)]
+    pub native_duplicate: Option<(Agent, String)>,
 }
 
 impl Finding {
@@ -61,6 +63,7 @@ impl Finding {
             headline: diagnostic.headline,
             causes: diagnostic.causes,
             fix: diagnostic.help,
+            native_duplicate: None,
         }
     }
 

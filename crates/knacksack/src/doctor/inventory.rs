@@ -148,7 +148,7 @@ pub(super) fn collect(
             diagnostic,
         )
     }));
-    native_plugins(agent, &native.plugins, doctor.verbose, findings);
+    native_plugins(agent, &native.plugins, doctor, findings);
     let mut checked_other_projects = BTreeMap::new();
     for plugin in native.plugins.iter().filter(|plugin| !plugin.enabled) {
         let root = plugin
@@ -257,7 +257,7 @@ pub(super) fn collect(
 fn native_plugins(
     agent: Agent,
     plugins: &[NativePlugin],
-    verbose: bool,
+    doctor: &Doctor<'_>,
     findings: &mut Vec<Finding>,
 ) {
     if plugins.is_empty() {
@@ -270,18 +270,29 @@ fn native_plugins(
         if count == 1 { "plugin" } else { "plugins" }
     ))
     .help("`ks adopt --dry-run` or `ks adopt -g --dry-run` for user installations");
-    if verbose {
-        diagnostic
-            .causes
-            .extend(plugins.iter().map(|plugin| match &plugin.project {
-                Some(project) => format!(
-                    "{} ({}, {})",
-                    plugin.key,
-                    plugin.scope.as_str(),
-                    project.display()
-                ),
-                None => format!("{} ({})", plugin.key, plugin.scope.as_str()),
-            }));
+    if doctor.verbose {
+        diagnostic.causes.extend(plugins.iter().map(|plugin| {
+            let scope = plugin.scope.as_str();
+            let key = &plugin.key;
+            let project = plugin
+                .project
+                .as_ref()
+                .map_or_else(String::new, |project| format!(", {}", project.display()));
+            if doctor.json {
+                return format!("{key} ({scope}{project})");
+            }
+            let source = match (&plugin.read_from_folder, &plugin.marketplace_source) {
+                (Some(path), _) | (_, Some(NativeSource::Local { path })) => {
+                    format!("the local folder {}", path.display())
+                }
+                (_, Some(NativeSource::Git { url, .. })) => format!("Git {url}"),
+                _ => format!("marketplace {}", plugin.marketplace),
+            };
+            format!(
+                "{key} ({scope} scope{project}), installed from {source}, {}",
+                plugin.installed_version_label()
+            )
+        }));
     }
     findings.push(Finding::new(
         "native_plugins",
@@ -385,9 +396,8 @@ fn native_duplicate(
     } else {
         "the same name is installed outside ks and in ks"
     };
-    let fix = if different {
-        ks(scope, "remove", &format!(" {}", package.name))
-    } else {
+    let remove = ks(scope, "remove", &format!(" {}", package.name));
+    let adopt = (!different).then(|| {
         let global = if native.scope == NativeScope::User {
             " -g"
         } else {
@@ -397,24 +407,27 @@ fn native_duplicate(
         if let Some(project) = &native.project {
             command.push_str(&format!(" from `{}`", project.display()));
         }
-        format!(
-            "{command} or {}",
-            ks(scope, "remove", &format!(" {}", package.name))
-        )
-    };
-    findings.push(Finding::new(
+        command
+    });
+    let fix = adopt
+        .as_ref()
+        .map_or_else(|| remove.clone(), |adopt| format!("{adopt} or {remove}"));
+    let agent = adapter.agent();
+    let mut finding = Finding::new(
         "duplicate_plugin",
         Severity::Warning,
-        Some(adapter.agent()),
+        Some(agent),
         Some(scope),
         Diagnostic::warning(if different {
-            format!("{} has {description}", adapter.agent().display_name())
+            format!("{} has {description}", agent.display_name())
         } else {
-            format!("in {}, {description}", adapter.agent().display_name())
+            format!("in {}, {description}", agent.display_name())
         })
         .cause(format!("{} and {}", native.key, package.plugin_key))
         .help(fix),
-    ));
+    );
+    finding.native_duplicate = adopt.map(|command| (agent, command));
+    findings.push(finding);
 }
 
 fn scoped_duplicates(

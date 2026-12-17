@@ -1174,6 +1174,29 @@ esac
     }
 
     #[test]
+    fn rehearsal_doctor_names_the_native_marketplace_and_revision() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        agent(root, "claude", &CLAUDE.replace(
+            "\"plugin list --json\") printf '[]\\n' ;;",
+            "\"plugin list --json\") printf '[{\"id\":\"demo@fixture\",\"scope\":\"user\",\"enabled\":true,\"version\":\"03ee161f621d-c616a5e9\"}]\\n' ;;",
+        ));
+        command(root)
+            .args(["doctor", "-v"])
+            .env("COLUMNS", "100")
+            .assert()
+            .success()
+            .stderr(concat!(
+                "No project manifest found. Checked machine-wide state only.\n",
+                "Machine-wide checks\n",
+                "note: 1 Claude Code plugin installed outside ks\n",
+                "  cause: demo@fixture (user scope), installed from marketplace fixture, installed revision 03ee161\n",
+                "  help: `ks adopt --dry-run` or `ks adopt -g --dry-run` for user installations\n",
+                "note: agent versions: Claude Code 2.1.347 (tested 2.1.345, 2.1.347)\n",
+            ));
+    }
+
+    #[test]
     fn native_inventory_warns_when_a_plugin_is_disabled_and_lists_unused_marketplaces() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
@@ -1292,9 +1315,11 @@ esac
             .args(["doctor", "--quiet"])
             .assert()
             .success()
-            .stderr(contains("the same name is installed outside ks and in ks"))
-            .stderr(contains("ks adopt -g --dry-run"))
-            .stderr(contains("ks remove demo"));
+            .stderr(contains(
+                "in Claude Code, 1 plugin is installed both outside ks and by ks",
+            ))
+            .stderr(contains("help: `ks adopt -g --dry-run`"))
+            .stderr(contains("demo@fixture").not());
         let inventory = root.join("home/.claude/plugins/installed_plugins.json");
         fs::create_dir_all(inventory.parent().unwrap()).unwrap();
         fs::write(inventory, r#"{"version":2,"plugins":{"demo@fixture":[{"scope":"user","entryDeclarations":{"relativeSource":"./plugins/demo"}}]}}"#).unwrap();
@@ -1372,6 +1397,8 @@ esac
             .args(["doctor", "--quiet"])
             .assert()
             .success()
-            .stderr(contains("the same name is installed outside ks and in ks"));
+            .stderr(contains(
+                "in Claude Code, 1 plugin is installed both outside ks and by ks",
+            ));
     }
 }

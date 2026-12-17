@@ -177,12 +177,12 @@ esac
             .args(["adopt", "--dry-run"])
             .assert()
             .success()
-            .stdout(contains("1.0.0 -> 1.4.0"))
+            .stdout(contains("installed version 1.0.0, selected version 1.4.0"))
             .stdout(contains(
-                "demo@native   Claude Code, local scope, 1.0.0 -> 1.4.0\n",
+                "demo@native   Claude Code, local scope, installed version 1.0.0, selected version 1.4.0\n",
             ))
             .stdout(contains(
-                "    from    https://example.test/team/market (demo)\n",
+                "    source  installed from Git https://example.test/team/market (demo)\n",
             ))
             .stdout(contains("demo = {"))
             .stdout(contains("rev =").not())
@@ -865,7 +865,10 @@ esac
             .args(["adopt", "-g", "--dry-run"])
             .assert()
             .success()
-            .stdout(contains(format!("user scope, 1.4.0 -> {}", &tip[..7])));
+            .stdout(contains(format!(
+                "user scope, installed version 1.4.0, selected revision {}",
+                &tip[..7]
+            )));
         command(&root)
             .args(["adopt", "-g", "--yes"])
             .assert()
@@ -895,7 +898,7 @@ esac
             .args(["adopt", "-g", "--dry-run"])
             .assert()
             .success()
-            .stdout(contains("user scope, 1.4.0\n"));
+            .stdout(contains("user scope, installed version 1.4.0\n"));
         command(&root)
             .args(["adopt", "-g", "--yes"])
             .assert()
@@ -938,7 +941,10 @@ exec "{}" "$@"
             .args(["adopt", "-g", "--dry-run"])
             .assert()
             .code(0)
-            .stdout(contains(format!("1.4.0 -> {}", &tip[..7])))
+            .stdout(contains(format!(
+                "installed version 1.4.0, selected revision {}",
+                &tip[..7]
+            )))
             .stdout(contains("the source history check timed out"));
         assert!(!root.join("home/full-fetch").exists());
     }
@@ -1005,7 +1011,7 @@ esac
             .assert()
             .success()
             .stdout(contains(
-                "    from    example.test/team/upstream demo\n    via     native\n",
+                "    source  installed from marketplace native\n            selected Git source https://example.test/team/upstream (demo)\n",
             ));
         command(&root)
             .args(["adopt", "-g", "--yes"])
@@ -1043,8 +1049,10 @@ esac
             .args(["adopt", "-g", "--dry-run"])
             .assert()
             .success()
-            .stdout(contains("Claude Code, user scope, 1.4.0 -> 1.5.0"))
-            .stdout(contains("Codex, user scope, 1.5.0\n"));
+            .stdout(contains(
+                "Claude Code, user scope, installed version 1.4.0, selected version 1.5.0",
+            ))
+            .stdout(contains("Codex, user scope, installed version 1.5.0\n"));
         command(&root)
             .args(["adopt", "-g", "--yes"])
             .assert()
@@ -1115,8 +1123,16 @@ exec "$FIXTURE_GIT" "$@"
             .assert()
             .success()
             .stdout(contains("the native revision comparison timed out"))
-            .stdout(contains(format!("{} -> {}", &old[..7], &tip[..7])))
-            .stdout(contains(format!("{} -> {}", &middle[..7], &tip[..7])));
+            .stdout(contains(format!(
+                "installed revision {}, selected revision {}",
+                &old[..7],
+                &tip[..7]
+            )))
+            .stdout(contains(format!(
+                "installed revision {}, selected revision {}",
+                &middle[..7],
+                &tip[..7]
+            )));
         assert!(root.join("home/comparison").exists());
         assert!(!root.join("home/unshallowed").exists());
         let lock =

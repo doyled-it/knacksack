@@ -17,6 +17,7 @@ pub mod types;
 pub(crate) mod version;
 
 pub(crate) use native::same_project;
+pub(crate) use native::short_revision;
 pub use native::{Native, NativePlugin, NativeScope, NativeSource};
 pub use types::{PackageKind, PartId, Parts};
 
