@@ -150,6 +150,18 @@ fn sort_unique<T: Ord>(items: &mut Vec<T>) {
 }
 
 impl CodeFindings {
+    pub(super) fn extend(&mut self, other: Self) {
+        self.hosts.extend(other.hosts);
+        self.programs.extend(other.programs);
+        self.writes.extend(other.writes);
+        self.env.extend(other.env);
+        self.reads.extend(other.reads);
+        self.unfollowed.extend(other.unfollowed);
+        self.mentions.extend(other.mentions);
+        self.files.read.extend(other.files.read);
+        self.files.skipped.extend(other.files.skipped);
+    }
+
     /// Sort and deduplicate the facts, then derive the five answers.
     pub fn finish(&mut self) {
         for facts in [

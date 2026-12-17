@@ -1,0 +1,367 @@
+use knacksack_index::code::{Answer, Budget, Question, Reason, read_shell};
+
+#[test]
+fn reads_quotes_comments_tests_substitutions_case_and_continuations() {
+    let script = r#"
+# curl https://comment.example
+say() { printf '%s' "https://mention.example"; }
+say
+[[ -r "$HOME/.ssh/id" ]] && echo "$(curl https://contact.example/p)"
+echo "`touch from-backticks`"
+case "$MODE" in
+    (one|two) cat "${HOME}/.aws/config" ;;
+    *) printf '%s' "literal \\" ;;
+esac
+tou\
+ch from-continuation
+"#;
+    let got = read_shell(script, "script.sh", 1, &mut Budget::default());
+    let names = |facts: Vec<knacksack_index::code::Finding>| {
+        facts
+            .into_iter()
+            .map(|fact| (fact.name, fact.line))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        names(got.findings.programs),
+        [
+            ("cat".into(), 8),
+            ("curl".into(), 5),
+            ("touch".into(), 6),
+            ("touch".into(), 11)
+        ]
+    );
+    assert_eq!(names(got.findings.hosts), [("contact.example".into(), 5)]);
+    assert_eq!(
+        names(got.findings.mentions),
+        [("https://mention.example".into(), 3)]
+    );
+    assert_eq!(
+        names(got.findings.reads),
+        [
+            ("$HOME/.ssh/id".into(), 5),
+            ("${HOME}/.aws/config".into(), 8)
+        ]
+    );
+    assert_eq!(
+        names(got.findings.writes),
+        [
+            ("from-backticks".into(), 6),
+            ("from-continuation".into(), 12)
+        ]
+    );
+}
+
+#[test]
+fn propagates_literal_commands_and_loop_lists_and_counts_only_prior_assignments() {
+    let got = read_shell(
+        "echo \"$PATH $PPID $RANDOM ${BASH_SOURCE[0]}\"\nPATH=local\necho \"$PATH\"\ntool=curl\n\"$tool\" https://example.test\nfor tool in touch mkdir; do \"$tool\" target; done",
+        "script.sh",
+        1,
+        &mut Budget::default(),
+    );
+    assert_eq!(
+        got.findings
+            .env
+            .iter()
+            .map(|fact| fact.name.as_str())
+            .collect::<Vec<_>>(),
+        ["PATH"]
+    );
+    assert_eq!(
+        got.findings
+            .programs
+            .iter()
+            .map(|fact| fact.name.as_str())
+            .collect::<Vec<_>>(),
+        ["curl", "mkdir", "touch"]
+    );
+    assert_eq!(got.findings.writes[0].name, "target");
+    assert_eq!(got.findings.writes.len(), 1);
+}
+
+#[test]
+fn emits_edges_and_leaves_python_and_js_for_their_readers() {
+    let script = "source \"${CLAUDE_PLUGIN_ROOT}/hooks/helper.sh\"\n./sibling.sh\nnode -e 'embedded js'\npython3 - <<'PY'\nembedded python\nPY\nsh <<-SH\n\ttouch nested\n\tSH\nsh -c 'curl https://shell.example'\n";
+    let got = read_shell(script, "hooks/entry.sh", 1, &mut Budget::default());
+    assert_eq!(
+        got.edges
+            .iter()
+            .map(|item| item.path.as_str())
+            .collect::<Vec<_>>(),
+        ["hooks/helper.sh", "sibling.sh"]
+    );
+    assert_eq!(
+        got.embedded
+            .iter()
+            .map(|item| (item.language.as_str(), item.text.as_str(), item.line))
+            .collect::<Vec<_>>(),
+        [
+            ("javascript", "embedded js", 3),
+            ("python", "embedded python\n", 5),
+        ]
+    );
+    assert!(
+        got.findings
+            .unfollowed
+            .iter()
+            .any(|item| item.reason == Reason::RunsThroughAWrapper)
+    );
+    assert_eq!(got.findings.hosts[0].name, "shell.example");
+    assert_eq!(got.findings.writes[0].name, "nested");
+}
+
+#[test]
+fn records_redirects_and_dynamic_operands_conservatively() {
+    let got = read_shell(
+        "echo >a 2>>b &>c <>d > /dev/null > /dev/stdout 2>&1\necho >\"$TARGET\"\n\"$TOOL\" hi\nsource \"$FILE\"",
+        "script.sh",
+        1,
+        &mut Budget::default(),
+    );
+    assert_eq!(
+        got.findings
+            .writes
+            .iter()
+            .map(|item| item.name.as_str())
+            .collect::<Vec<_>>(),
+        ["(path built at run time)", "a", "b", "c", "d"]
+    );
+    assert!(
+        got.findings
+            .unfollowed
+            .iter()
+            .any(|item| item.reason == Reason::ProgramFromVariable)
+    );
+    assert!(
+        got.findings
+            .unfollowed
+            .iter()
+            .any(|item| item.reason == Reason::LoadsCodeAtRunTime)
+    );
+    assert_eq!(
+        got.findings.answers,
+        [
+            Answer::CannotTell,
+            Answer::Yes,
+            Answer::CannotTell,
+            Answer::Yes,
+            Answer::CannotTell
+        ]
+    );
+}
+
+#[test]
+fn nesting_is_bounded_by_the_reader() {
+    let script = format!("{}echo hello{}", "echo $(".repeat(500), ")".repeat(500));
+    let got = read_shell(&script, "deep.sh", 1, &mut Budget::default());
+    assert_eq!(
+        got.findings.answers[Question::Network as usize],
+        Answer::CannotTell
+    );
+    assert!(
+        got.findings
+            .unfollowed
+            .iter()
+            .any(|item| item.reason == Reason::LimitReached)
+    );
+}
+
+#[test]
+fn reports_wrappers_downloads_and_indirect_environment_reads() {
+    let got = read_shell(
+        "git -c name=value log\nfind . -exec helper {} +\nawk 'BEGIN{}'\nperl -e 'pass'\nbash < file\nssh example.test command\nuvx package\nprintenv NAME\nprintenv \"$KEY\"\nenv",
+        "script.sh",
+        1,
+        &mut Budget::default(),
+    );
+    let reasons = got
+        .findings
+        .unfollowed
+        .iter()
+        .map(|item| (item.line, item.reason))
+        .collect::<Vec<_>>();
+    for line in 1..=6 {
+        assert!(reasons.contains(&(line, Reason::RunsThroughAWrapper)));
+    }
+    assert!(reasons.contains(&(7, Reason::DownloadsAndRuns)));
+    assert!(reasons.contains(&(9, Reason::EnvNameAtRunTime)));
+    assert!(reasons.contains(&(10, Reason::ReadsWholeEnvironment)));
+    assert_eq!(got.findings.hosts[0].name, "(host given at run time)");
+    assert_eq!(got.findings.hosts[1].name, "example.test");
+    assert_eq!(
+        got.findings
+            .env
+            .iter()
+            .map(|item| item.name.as_str())
+            .collect::<Vec<_>>(),
+        ["KEY", "NAME"]
+    );
+}
+
+#[test]
+fn reads_shell_launches_and_files_using_folded_reach() {
+    use knacksack_index::{
+        checksum::{Entry, EntryKind},
+        code::read_part,
+        executable::{EntryFiles, executable_parts},
+    };
+    let mut entries = vec![
+        Entry { path: "hooks/hooks.json".into(), kind: EntryKind::File, bytes: br#"{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"\"${CLAUDE_PLUGIN_ROOT}/hooks/START.sh\"","shell":"bash"}]}]}}"#.to_vec() },
+        Entry { path: "hooks/START.sh".into(), kind: EntryKind::File, bytes: b"curl https://example.test".to_vec() },
+    ];
+    let parts = executable_parts(&entries, &EntryFiles::new(&entries)).unwrap();
+    entries[1].path = "hooks/start.sh".into();
+    entries.push(Entry {
+        path: "outside.sh".into(),
+        kind: EntryKind::File,
+        bytes: b"touch outside".to_vec(),
+    });
+    let got = read_part(&entries, &parts, &parts.parts[0]);
+    assert_eq!(got.files.read, ["hooks/start.sh"]);
+    assert_eq!(got.hosts[0].name, "example.test");
+    assert_eq!(
+        got.programs
+            .iter()
+            .map(|item| item.name.as_str())
+            .collect::<Vec<_>>(),
+        ["curl", "hooks/START.sh"]
+    );
+    assert_eq!(
+        got.answers,
+        [
+            Answer::Yes,
+            Answer::NoSign,
+            Answer::Yes,
+            Answer::Yes,
+            Answer::NoSign
+        ]
+    );
+}
+
+#[test]
+fn assignments_in_subshells_and_functions_do_not_hide_later_environment_reads() {
+    let got = read_shell(
+        "(TOKEN=local)\nf() { PASSWORD=local; }\necho \"$TOKEN $PASSWORD\"",
+        "script.sh",
+        1,
+        &mut Budget::default(),
+    );
+    assert_eq!(
+        got.findings
+            .env
+            .iter()
+            .map(|fact| fact.name.as_str())
+            .collect::<Vec<_>>(),
+        ["PASSWORD", "TOKEN"]
+    );
+}
+
+#[test]
+fn shell_execution_evasions_never_report_no_sign_of_a_program() {
+    for script in [
+        "touch* path",
+        "helper=\"curl https://example.test\"; $helper",
+        "name=words; $(cat \"$name\")",
+        "command -p curl https://example.test",
+        "git -ccore.pager='printf test' log",
+        "alias seen='curl https://example.test'; seen",
+    ] {
+        let got = read_shell(script, "script.sh", 1, &mut Budget::default());
+        assert_ne!(
+            got.findings.answers[Question::Programs as usize],
+            Answer::NoSign,
+            "{script}"
+        );
+        assert_ne!(
+            got.findings.answers[Question::Network as usize],
+            Answer::NoSign,
+            "{script}"
+        );
+    }
+}
+
+#[test]
+fn transport_arguments_distinguish_contacts_from_data_and_options() {
+    let script = "curl -d 'url=https://payload.example' https://curl.example\nssh -p 2222 me@ssh.example 'echo https://remote-text.example'";
+    let got = read_shell(script, "script.sh", 1, &mut Budget::default());
+    assert_eq!(
+        got.findings
+            .hosts
+            .iter()
+            .map(|item| item.name.as_str())
+            .collect::<Vec<_>>(),
+        ["curl.example", "ssh.example"]
+    );
+    assert_eq!(
+        got.findings
+            .mentions
+            .iter()
+            .map(|item| item.name.as_str())
+            .collect::<Vec<_>>(),
+        ["https://payload.example", "https://remote-text.example"]
+    );
+}
+
+#[test]
+fn records_attached_interpreter_code_options() {
+    let got = read_shell(
+        "python3 -c'first'\nnode --eval='second'",
+        "script.sh",
+        1,
+        &mut Budget::default(),
+    );
+    assert_eq!(
+        got.embedded
+            .iter()
+            .map(|item| (item.language.as_str(), item.text.as_str()))
+            .collect::<Vec<_>>(),
+        [("python", "first"), ("javascript", "second"),]
+    );
+}
+
+#[test]
+fn follows_no_files_during_shell_reading() {
+    let got = read_shell("exec ./second.sh", "script.sh", 1, &mut Budget::default());
+    assert_eq!(got.edges[0].path, "second.sh");
+    assert_eq!(got.findings.programs[0].name, "second.sh");
+    assert!(got.findings.files.read.is_empty());
+}
+
+#[test]
+fn an_unread_language_still_counts_toward_the_part_input_cap() {
+    use knacksack_index::{
+        checksum::{Entry, EntryKind},
+        code::{MAX_INPUT_BYTES, read_part},
+        executable::{EntryFiles, executable_parts},
+    };
+    let mut entries = vec![
+        Entry {
+            path: ".mcp.json".into(),
+            kind: EntryKind::File,
+            bytes: br#"{"server":{"command":"example"}}"#.to_vec(),
+        },
+        Entry {
+            path: "a.txt".into(),
+            kind: EntryKind::File,
+            bytes: Vec::new(),
+        },
+        Entry {
+            path: "z.sh".into(),
+            kind: EntryKind::File,
+            bytes: b"curl https://example.test".to_vec(),
+        },
+    ];
+    let parts = executable_parts(&entries, &EntryFiles::new(&entries)).unwrap();
+    entries[1].bytes.resize(MAX_INPUT_BYTES - 1024, b' ');
+    entries[2].bytes.resize(1025, b' ');
+    let got = read_part(&entries, &parts, &parts.parts[0]);
+    assert_eq!(
+        got.files.skipped,
+        [
+            ("a.txt".into(), "language not read".into()),
+            ("z.sh".into(), "input exceeds 32 MiB per part".into()),
+        ]
+    );
+    assert!(got.hosts.is_empty());
+}
