@@ -10,7 +10,7 @@ use std::{
 
 use anstream::{AutoStream, ColorChoice};
 use terminal_size::{Width, terminal_size_of};
-use unicode_width::UnicodeWidthChar;
+use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use crate::{
     Globals,
@@ -300,15 +300,18 @@ fn line(phase: &Phase, elapsed: Duration, width: usize) -> String {
     if let Some(total) = phase.total {
         body.push_str(&format!("  {} of {total}", phase.done));
     }
-    for label in [&phase.item, &phase.activity] {
-        if !label.is_empty() {
-            body.push_str("  ");
-            body.push_str(label);
-        }
+    if !phase.item.is_empty() {
+        body.push_str("  ");
+        body.push_str(&phase.item);
     }
     let time = format!("  {}s", elapsed.as_secs());
     if width <= time.len() {
         return time[time.len() - width..].into();
+    }
+    if !phase.activity.is_empty() && body.width() + 2 + phase.activity.width() + time.len() <= width
+    {
+        body.push_str("  ");
+        body.push_str(&phase.activity);
     }
     let mut remaining = width - time.len();
     let body: String = body
@@ -442,10 +445,15 @@ fn git_label(verb: Option<&str>) -> &'static str {
 }
 
 pub(crate) fn agent(program: &str, args: &[String]) {
-    with_display(|display, now| display.note(&agent_label(program, args), now));
+    with_display(|display, now| {
+        if let Some(phase) = &display.phase {
+            let label = agent_label(program, args, &phase.item);
+            display.note(&label, now);
+        }
+    });
 }
 
-fn agent_label(program: &str, args: &[String]) -> String {
+fn agent_label(program: &str, args: &[String], item: &str) -> String {
     let program = Path::new(program)
         .file_stem()
         .and_then(|name| name.to_str());
@@ -469,7 +477,10 @@ fn agent_label(program: &str, args: &[String]) -> String {
             let mut label = format!("{name} plugin {action}");
             if let Some(key) = args.get(2)
                 && key.split_once('@').is_some_and(|(plugin, market)| {
-                    validate_package_name(plugin) && validate_package_name(market)
+                    plugin != item
+                        && key != item
+                        && validate_package_name(plugin)
+                        && validate_package_name(market)
                 })
             {
                 label.push(' ');

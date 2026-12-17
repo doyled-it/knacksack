@@ -1959,6 +1959,51 @@ fn review_add_refuses_global_config_even_when_it_has_a_manifest() {
 }
 
 #[test]
+fn rehearsal_edits_without_agents_report_the_written_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::create_dir(root.join("pkg")).unwrap();
+    fs::write(root.join("pkg/SKILL.md"), "fixture").unwrap();
+    fs::write(root.join("ks.toml"), "[dependencies]\n").unwrap();
+    for (color, args, status, reset, next) in [
+        (
+            "never",
+            &["add", "foo", "--path", "pkg"][..],
+            "Wrote ks.toml and ks.lock. No agent was available to sync the dependency.",
+            "",
+            "next",
+        ),
+        (
+            "never",
+            &["add", "foo", "--path", "pkg"][..],
+            "Kept ks.toml and ks.lock unchanged. No agent was available to sync the dependency.",
+            "",
+            "next",
+        ),
+        (
+            "always",
+            &["remove", "foo"][..],
+            "\x1b[1m\x1b[32mWrote\x1b[0m ks.toml and ks.lock. No agent was available to apply the change.",
+            "\x1b[0m",
+            "\x1b[1m\x1b[36mnext",
+        ),
+    ] {
+        command(root)
+            .args(["--color", color])
+            .args(args)
+            .assert()
+            .success()
+            .stderr(format!(
+                "{status}\n  {next}{reset}: run `ks sync` once an agent is available\n"
+            ));
+        let manifest = fs::read_to_string(root.join("ks.toml")).unwrap();
+        let lock = fs::read_to_string(root.join("ks.lock")).unwrap();
+        assert_eq!(manifest.contains("foo"), args[0] == "add");
+        assert_eq!(lock.contains("foo"), args[0] == "add");
+    }
+}
+
+#[test]
 fn review_add_and_update_status_describe_the_actual_changes() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
@@ -1975,7 +2020,9 @@ fn review_add_and_update_status_describe_the_actual_changes() {
         .args(["add", "foo", "--path", "pkg"])
         .assert()
         .success()
-        .stderr(contains("Locked 1 package"));
+        .stderr(contains(
+            "Wrote ks.toml and ks.lock. No agent was available to sync the dependency.",
+        ));
     command(root)
         .arg("update")
         .assert()

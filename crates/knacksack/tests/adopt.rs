@@ -49,8 +49,17 @@ fn explicitly_requested_missing_plugin_is_reported() {
 #[cfg(unix)]
 mod unix {
     use super::*;
-    use predicates::{prelude::PredicateBooleanExt, str::contains};
+    use predicates::{
+        prelude::{Predicate, PredicateBooleanExt},
+        str::contains,
+    };
     use std::process::Command;
+
+    fn contains_preview_text(expected: String) -> impl Predicate<str> {
+        predicates::function::function(move |text: &str| {
+            text.replace("\n    ", " ").contains(&expected)
+        })
+    }
 
     fn fixture(root: &Path) -> String {
         fixture_with(root, |_| {}, &[])
@@ -177,12 +186,12 @@ esac
             .args(["adopt", "--dry-run"])
             .assert()
             .success()
-            .stdout(contains("1.0.0 -> 1.4.0"))
+            .stdout(contains_preview_text(format!(
+                "demo@native   Claude Code, local scope, installed version 1.0.0 (revision {revision}), selected version 1.4.0 (revision {revision})",
+                revision = &commit[..7],
+            )))
             .stdout(contains(
-                "demo@native   Claude Code, local scope, 1.0.0 -> 1.4.0\n",
-            ))
-            .stdout(contains(
-                "    from    https://example.test/team/market (demo)\n",
+                "    source  installed from Git https://example.test/team/market (demo)\n",
             ))
             .stdout(contains("demo = {"))
             .stdout(contains("rev =").not())
@@ -865,7 +874,10 @@ esac
             .args(["adopt", "-g", "--dry-run"])
             .assert()
             .success()
-            .stdout(contains(format!("user scope, 1.4.0 -> {}", &tip[..7])));
+            .stdout(contains(format!(
+                "user scope, installed version 1.4.0, selected revision {}",
+                &tip[..7]
+            )));
         command(&root)
             .args(["adopt", "-g", "--yes"])
             .assert()
@@ -895,7 +907,10 @@ esac
             .args(["adopt", "-g", "--dry-run"])
             .assert()
             .success()
-            .stdout(contains("user scope, 1.4.0\n"));
+            .stdout(contains(format!(
+                "user scope, installed version 1.4.0 (revision {})\n",
+                &old[..7]
+            )));
         command(&root)
             .args(["adopt", "-g", "--yes"])
             .assert()
@@ -938,7 +953,10 @@ exec "{}" "$@"
             .args(["adopt", "-g", "--dry-run"])
             .assert()
             .code(0)
-            .stdout(contains(format!("1.4.0 -> {}", &tip[..7])))
+            .stdout(contains(format!(
+                "installed version 1.4.0, selected revision {}",
+                &tip[..7]
+            )))
             .stdout(contains("the source history check timed out"));
         assert!(!root.join("home/full-fetch").exists());
     }
@@ -1005,7 +1023,7 @@ esac
             .assert()
             .success()
             .stdout(contains(
-                "    from    example.test/team/upstream demo\n    via     native\n",
+                "    source  installed from marketplace native\n            selected Git source https://example.test/team/upstream (demo)\n",
             ));
         command(&root)
             .args(["adopt", "-g", "--yes"])
@@ -1043,8 +1061,11 @@ esac
             .args(["adopt", "-g", "--dry-run"])
             .assert()
             .success()
-            .stdout(contains("Claude Code, user scope, 1.4.0 -> 1.5.0"))
-            .stdout(contains("Codex, user scope, 1.5.0\n"));
+            .stdout(contains_preview_text(format!(
+                "Claude Code, user scope, installed version 1.4.0 (revision {}), selected version 1.5.0 (revision {})",
+                &old[..7], &tip[..7],
+            )))
+            .stdout(contains(format!("Codex, user scope, installed version 1.5.0 (revision {})\n", &tip[..7])));
         command(&root)
             .args(["adopt", "-g", "--yes"])
             .assert()
@@ -1115,8 +1136,16 @@ exec "$FIXTURE_GIT" "$@"
             .assert()
             .success()
             .stdout(contains("the native revision comparison timed out"))
-            .stdout(contains(format!("{} -> {}", &old[..7], &tip[..7])))
-            .stdout(contains(format!("{} -> {}", &middle[..7], &tip[..7])));
+            .stdout(contains_preview_text(format!(
+                "installed version 1.4.0 (revision {}), selected revision {}",
+                &old[..7],
+                &tip[..7]
+            )))
+            .stdout(contains_preview_text(format!(
+                "installed version 1.5.0 (revision {}), selected revision {}",
+                &middle[..7],
+                &tip[..7]
+            )));
         assert!(root.join("home/comparison").exists());
         assert!(!root.join("home/unshallowed").exists());
         let lock =
@@ -1653,11 +1682,15 @@ exec "${0%/*}/real/git" "$@"
             .success();
         let text = String::from_utf8_lossy(&output.get_output().stdout);
         assert!(text.contains("Claude Code and Codex"), "{text}");
-        assert!(text.contains("local edits could not be checked"), "{text}");
+        assert!(
+            text.contains("Local edits could not be checked for 1 plugin copy"),
+            "{text}"
+        );
         assert!(
             text.lines().all(|line| line.chars().count() <= 100),
             "{text}"
         );
+        assert!(!text.contains("the native install folder"), "{text}");
         let trace = fs::read_to_string(root.join("home/git-trace")).unwrap();
         assert_eq!(
             trace.lines().filter(|line| *line == "refs").count(),

@@ -49,9 +49,9 @@ fn preview_to(
         return Ok(());
     }
     let shown = if globals.json || (confirming && (globals.quiet || !stdout_terminal)) {
-        write_preview(stderr, plan, remove_project_scope)
+        write_preview(stderr, plan, remove_project_scope, globals.verbose > 0)
     } else {
-        write_preview(stdout, plan, remove_project_scope)
+        write_preview(stdout, plan, remove_project_scope, globals.verbose > 0)
     }?;
     for index in shown {
         plan.skipped[index].previewed = true;
@@ -63,9 +63,11 @@ fn write_preview(
     out: &mut impl Write,
     plan: &Plan,
     remove_project_scope: bool,
+    verbose: bool,
 ) -> io::Result<BTreeSet<usize>> {
     let mut shown = BTreeSet::new();
     let mut blocks = Vec::<PreviewGroup>::new();
+    let mut unchecked = 0;
     for row in &plan.preview_rows {
         let package = plan.packages.iter().find(|package| {
             package
@@ -83,18 +85,22 @@ fn write_preview(
             key: &row.native.key,
             scope: row.native.scope.as_str(),
             source: source_label(row, package),
-            via: reexport_marketplace(row, package),
+            selected_source: selected_source(row, package),
             edit: package
                 .and_then(|package| package.edit.as_ref())
                 .map(manifest_entry),
             version: package
                 .and_then(|package| version_change(row, package))
                 .unwrap_or_else(|| {
-                    row.native
-                        .version
-                        .as_deref()
-                        .unwrap_or("unknown")
-                        .to_owned()
+                    let version = row.native.reported_version();
+                    let revision = match package {
+                        Some(package) => installed_revision(row, package)
+                            .or_else(|| row.native.reported_revision()),
+                        None if version.is_none() => row.native.reported_revision(),
+                        // Keep identical version labels together for unresolved copies.
+                        None => None,
+                    };
+                    crate::agents::version_label("installed", version, revision)
                 }),
             blocker: skip.map(|(index, skip)| {
                 if crate::adopt::marketplace_unreachable(&skip.reason) {
@@ -140,9 +146,19 @@ fn write_preview(
                     .or_default()
                     .insert(row.agent.display_name());
             }
-            if let Some(note) = plan.preview_notes.get(&row.note_key()) {
+            let note = match plan.preview_notes.get(&row.note_key()) {
+                Some(crate::adopt::PreviewEdit::Modified) => {
+                    Some("local edits require separate removal confirmation.".into())
+                }
+                Some(crate::adopt::PreviewEdit::Unchecked(reason)) => {
+                    unchecked += 1;
+                    verbose.then(|| format!("local edits could not be checked because {reason}."))
+                }
+                None => None,
+            };
+            if let Some(note) = note {
                 notes
-                    .entry(note.clone())
+                    .entry(note)
                     .or_default()
                     .insert(row.agent.display_name());
             }
@@ -180,9 +196,9 @@ fn write_preview(
             block.version
         );
         preview_line(out, "", &format!("{}{detail}", block.key))?;
-        preview_line(out, "    from    ", &block.source)?;
-        if let Some(via) = block.via {
-            preview_line(out, "    via     ", via)?;
+        preview_line(out, "    source  ", &block.source)?;
+        if let Some(source) = block.selected_source {
+            preview_line(out, "            ", &source)?;
         }
         if let Some(edit) = block.edit {
             preview_line(out, "    adds    ", &edit)?;
@@ -231,12 +247,28 @@ fn write_preview(
         }
         writeln!(out)?;
     }
+    if unchecked > 0 {
+        let copies = if unchecked == 1 {
+            "plugin copy"
+        } else {
+            "plugin copies"
+        };
+        let summary = format!(
+            "Local edits could not be checked for {unchecked} {copies} because the installed files could not be compared with the source. The journal cannot restore edits to the native cache."
+        );
+        for line in super::width::wrap(&summary, 100, "", "  ") {
+            writeln!(out, "{line}")?;
+        }
+        if !verbose {
+            writeln!(out, "Run with -v to see which copies and why.")?;
+        }
+    }
     if plan
         .preview_rows
         .iter()
         .any(|row| row.agent == Agent::Claude)
     {
-        let note = "Claude Code checks settings and generated files and validates the plugin manifest. It has no loaded-plugin query.";
+        let note = "ks checks the files and settings and validates the manifest. It cannot confirm what Claude Code actually loads.";
         for line in super::width::wrap(note, 100, "", "  ") {
             writeln!(out, "{line}")?;
         }
@@ -255,7 +287,7 @@ struct PreviewBlock<'a> {
     key: &'a str,
     scope: &'static str,
     source: String,
-    via: Option<&'a str>,
+    selected_source: Option<String>,
     edit: Option<String>,
     version: String,
     blocker: Option<&'a str>,
@@ -265,19 +297,20 @@ fn agent_names(agents: &BTreeSet<&'static str>) -> String {
     agents.iter().copied().collect::<Vec<_>>().join(" and ")
 }
 
+fn selected_source(row: &Candidate, package: Option<&Package>) -> Option<String> {
+    let package = package.filter(|package| reexport_marketplace(row, Some(package)).is_some())?;
+    let source = &package.locked.source;
+    let repo = source.repo();
+    let url = repo.as_str().trim_start_matches("git+");
+    Some(source.subdir().map_or_else(
+        || format!("selected Git source {url}"),
+        |path| format!("selected Git source {url} ({path})"),
+    ))
+}
+
 fn source_label(row: &Candidate, package: Option<&Package>) -> String {
-    if reexport_marketplace(row, package).is_some()
-        && let Some(package) = package
-    {
-        let source = &package.locked.source;
-        let repo = source.repo();
-        let repo = repo.as_str();
-        let repo = repo
-            .trim_start_matches("git+")
-            .trim_start_matches("https://");
-        return source
-            .subdir()
-            .map_or_else(|| repo.into(), |path| format!("{repo} {path}"));
+    if let Some(marketplace) = reexport_marketplace(row, package) {
+        return format!("installed from marketplace {marketplace}");
     }
     match &row.source {
         NativeSource::Git { url, subdir, .. } => {
@@ -289,11 +322,19 @@ fn source_label(row: &Candidate, package: Option<&Package>) -> String {
                     })
                     .and_then(|package| package.locked.source.subdir())
             });
-            subdir.map_or_else(|| url.clone(), |subdir| format!("{url} ({subdir})"))
+            subdir.map_or_else(
+                || format!("installed from Git {url}"),
+                |subdir| format!("installed from Git {url} ({subdir})"),
+            )
         }
-        NativeSource::Https { url } => url.clone(),
-        NativeSource::Local { path } => path.display().to_string(),
-        NativeSource::Unknown { .. } => "unknown".into(),
+        NativeSource::Https { url } => format!(
+            "installed from marketplace {} ({url})",
+            row.native.marketplace
+        ),
+        NativeSource::Local { path } => {
+            format!("installed from the local folder {}", path.display())
+        }
+        NativeSource::Unknown { .. } => "installed source unknown".into(),
     }
 }
 
@@ -331,7 +372,7 @@ fn manifest_entry(edit: &crate::sync::edit::AddSpec) -> String {
     if let Some(pin) = spec
         .rev
         .as_ref()
-        .map(|rev| format!("rev = \"{}\"", short_commit(rev)))
+        .map(|rev| format!("rev = \"{}\"", crate::agents::short_revision(rev)))
         .or_else(|| {
             spec.version
                 .as_ref()
@@ -395,64 +436,46 @@ fn preview_line(out: &mut impl Write, prefix: &str, text: &str) -> io::Result<()
     Ok(())
 }
 
-fn short_commit(commit: &str) -> &str {
-    commit.get(..7).unwrap_or(commit)
+fn installed_revision<'a>(row: &'a Candidate, package: &'a Package) -> Option<&'a str> {
+    if row.agent == Agent::Codex {
+        package
+            .rows
+            .iter()
+            .find(|candidate| candidate.note_key() == row.note_key())
+            .and_then(|candidate| candidate.native_match.as_ref())
+            .map(|(commit, _)| commit.as_str())
+    } else {
+        row.native.reported_revision()
+    }
 }
 
 fn version_change(row: &Candidate, package: &Package) -> Option<String> {
-    let from = row.native.version.as_deref().unwrap_or("unknown");
-    if row.agent == Agent::Codex || package.comparison_timed_out {
-        let matched = if row.agent == Agent::Codex {
-            package
-                .rows
-                .iter()
-                .find(|candidate| candidate.note_key() == row.note_key())
-                .and_then(|candidate| candidate.native_match.as_ref())
-                .map(|(commit, _)| commit.as_str())
-        } else {
-            row.native.commit.as_deref()
-        };
-        let to = package.locked.commit.as_deref()?;
-        return match matched {
-            Some(commit) if commit.eq_ignore_ascii_case(to) => package
-                .comparison_timed_out
-                .then(|| format!("{from} {}", short_commit(to))),
-            Some(commit) => Some(format!(
-                "{from} {} -> {}",
-                short_commit(commit),
-                short_commit(to)
-            )),
-            None => Some(format!("{from} -> {}", short_commit(to))),
-        };
-    }
-    let to_version = package.locked.version.as_ref().map(ToString::to_string);
-    if to_version.is_none()
-        && row
-            .native
-            .commit
-            .as_deref()
-            .zip(package.locked.commit.as_deref())
-            .is_some_and(|(installed, selected)| installed.eq_ignore_ascii_case(selected))
-    {
+    use crate::agents::version_label;
+
+    let selected_revision = package.locked.commit.as_deref();
+    let installed_revision = installed_revision(row, package);
+    let revisions_match = installed_revision
+        .zip(selected_revision)
+        .is_some_and(|(from, to)| {
+            to.get(..from.len())
+                .is_some_and(|prefix| from.eq_ignore_ascii_case(prefix))
+        });
+    let installed_version = row.native.reported_version();
+    let selected_version = package.locked.version.as_ref().map(ToString::to_string);
+    let version_changed = row.agent != Agent::Codex
+        && !package.comparison_timed_out
+        && selected_version.is_some()
+        && installed_version != selected_version.as_deref();
+    if !version_changed && (selected_revision.is_none() || revisions_match) {
         return None;
     }
-    let to = to_version
-        .as_deref()
-        .or_else(|| package.locked.commit.as_deref().map(short_commit))
-        .unwrap_or("unknown");
-    if from != to {
-        return Some(format!("{from} -> {to}"));
-    }
-    if let (Some(from_commit), Some(to_commit)) = (&row.native.commit, &package.locked.commit)
-        && !from_commit.eq_ignore_ascii_case(to_commit)
-    {
-        return Some(format!(
-            "{from} {} -> {}",
-            short_commit(from_commit),
-            short_commit(to_commit)
-        ));
-    }
-    None
+    let installed = version_label(
+        "installed",
+        installed_version,
+        installed_revision.or_else(|| row.native.reported_revision()),
+    );
+    let selected = version_label("selected", selected_version.as_deref(), selected_revision);
+    Some(format!("{installed}, {selected}"))
 }
 
 pub(crate) fn adoption_prompt(plan: &Plan) -> String {
@@ -775,8 +798,108 @@ mod tests {
         );
     }
 
+    fn preview_fixture(name: &str, source: NativeSource, version: Option<&str>) -> Candidate {
+        Candidate {
+            agent: Agent::Codex,
+            source,
+            native_match: None,
+            history_timed_out: false,
+            native: NativePlugin {
+                version: version.map(str::to_owned),
+                ..crate::agents::fixture_plugin(name)
+            },
+        }
+    }
+
     #[test]
-    fn renders_a_blocked_preview_and_the_claude_gate_limit() {
+    fn rehearsal_preview_lists_unchecked_reasons_only_with_verbose() {
+        use crate::adopt::PreviewEdit;
+        let mut plan = Plan {
+            preview_rows: vec![
+                preview_fixture(
+                    "demo",
+                    NativeSource::Https {
+                        url: "https://example.org/market.json".into(),
+                    },
+                    Some("1.0.0"),
+                ),
+                preview_fixture(
+                    "extra",
+                    NativeSource::Local {
+                        path: "plugins".into(),
+                    },
+                    None,
+                ),
+            ],
+            ..Plan::default()
+        };
+        let rows = [
+            "demo@native   Codex, user scope, installed version 1.0.0\n    source  installed from marketplace native (https://example.org/market.json)\n",
+            "extra@native   Codex, user scope, installed version unknown\n    source  installed from the local folder plugins\n",
+        ];
+        let render = |plan: &Plan, verbose| {
+            let mut out = Vec::new();
+            write_preview(&mut out, plan, false, verbose).unwrap();
+            String::from_utf8(out).unwrap()
+        };
+        assert_eq!(render(&plan, false), format!("{}\n{}\n", rows[0], rows[1]));
+        for (row, reason) in plan.preview_rows.iter().zip([
+            "the native and selected versions could not be matched",
+            "the native install folder is unavailable",
+        ]) {
+            plan.preview_notes
+                .insert(row.note_key(), PreviewEdit::Unchecked(reason));
+        }
+        let summary = "Local edits could not be checked for 2 plugin copies because the installed files could not be\n  compared with the source. The journal cannot restore edits to the native cache.\n";
+        assert_eq!(
+            render(&plan, false),
+            format!(
+                "{}\n{}\n{summary}Run with -v to see which copies and why.\n",
+                rows[0], rows[1]
+            )
+        );
+        assert_eq!(
+            render(&plan, true),
+            format!(
+                "{}    note    local edits could not be checked because the native and selected versions could not be\n            matched.\n\n{}    note    local edits could not be checked because the native install folder is unavailable.\n\n{summary}",
+                rows[0], rows[1],
+            )
+        );
+    }
+
+    #[test]
+    fn rehearsal_changed_revisions_keep_both_reported_versions() {
+        let locked = crate::lock::Lock::parse(&format!(
+            "version = 1\n[[package]]\nname = 'demo'\nsource = 'git+https://example.org/team/demo'\nversion = '1.5.0'\ncommit = '{}'\nchecksum = 'sha256:{}'\n",
+            "a".repeat(40), "0".repeat(64)
+        )).unwrap().packages.remove(0);
+        let mut row = preview_fixture(
+            "demo",
+            NativeSource::Unknown {
+                why: "fixture".into(),
+            },
+            Some("1.4.0"),
+        );
+        row.native_match = Some(("b".repeat(40), locked.checksum.clone()));
+        let package = Package {
+            already_declared: true,
+            edit: None,
+            locked,
+            rows: vec![row.clone()],
+            unconfirmed_tags: BTreeSet::new(),
+            comparison_timed_out: false,
+            ready: false,
+        };
+        assert_eq!(
+            version_change(&row, &package).as_deref(),
+            Some(
+                "installed version 1.4.0 (revision bbbbbbb), selected version 1.5.0 (revision aaaaaaa)"
+            )
+        );
+    }
+
+    #[test]
+    fn rehearsal_renders_a_blocked_preview_and_the_gate_limit() {
         let plan = Plan {
             preview_rows: vec![Candidate {
                 agent: Agent::Claude,
@@ -807,21 +930,21 @@ mod tests {
             ..Plan::default()
         };
         let mut out = Vec::new();
-        write_preview(&mut out, &plan, false).unwrap();
+        write_preview(&mut out, &plan, false, false).unwrap();
         assert_eq!(
             String::from_utf8(out).unwrap(),
             concat!(
-                "demo@native   Claude Code, project scope, 1.0.0\n",
-                "    from    unknown\n",
+                "demo@native   Claude Code, project scope, installed version 1.0.0\n",
+                "    source  installed source unknown\n",
                 "    note    not adopted: the marketplace is no longer registered\n",
                 "\n",
-                "Claude Code checks settings and generated files and validates the plugin manifest. It has no\n  loaded-plugin query.\n",
+                "ks checks the files and settings and validates the manifest. It cannot confirm what Claude Code\n  actually loads.\n",
             )
         );
     }
 
     #[test]
-    fn sends_changed_interactive_rows_to_stderr_and_reports_a_write_failure() {
+    fn rehearsal_sends_changed_interactive_rows_to_stderr_and_reports_a_write_failure() {
         let locked = crate::lock::Lock::parse(&format!(
             "version = 1\n[[package]]\nname = 'demo'\nsource = 'git+https://example.org/team/demo'\ncommit = '{}'\nchecksum = 'sha256:{}'\n",
             "a".repeat(40), "0".repeat(64)
@@ -870,6 +993,12 @@ mod tests {
             preview_rows: vec![row],
             ..Plan::default()
         };
+        plan.preview_notes.insert(
+            plan.preview_rows[0].note_key(),
+            crate::adopt::PreviewEdit::Unchecked(
+                "the native cache could not be matched to source files",
+            ),
+        );
         for (quiet, stdout_terminal) in [(true, true), (false, false)] {
             let globals = Globals {
                 global: true,
@@ -893,7 +1022,7 @@ mod tests {
             assert!(stdout.is_empty());
             assert_eq!(
                 String::from_utf8(stderr).unwrap(),
-                "demo@native   Codex, user scope, 1.0.0 -> aaaaaaa\n    from    github.com/example-org/upstream plugins/demo\n    via     native\n    note    already in ks.toml\n\n"
+                "demo@native   Codex, user scope, installed version 1.0.0, selected revision aaaaaaa\n    source  installed from marketplace native\n            selected Git source https://github.com/example-org/upstream (plugins/demo)\n    note    already in ks.toml\n\nLocal edits could not be checked for 1 plugin copy because the installed files could not be compared\n  with the source. The journal cannot restore edits to the native cache.\nRun with -v to see which copies and why.\n"
             );
             let mut closed = &mut [][..];
             let error = preview_to(
@@ -940,14 +1069,14 @@ mod tests {
         .unwrap();
         preview_line(
             &mut out,
-            "    from    ",
+            "    source  ",
             &format!("https://example.test/{first}/{last}/marketplace.json"),
         )
         .unwrap();
         assert_eq!(
             String::from_utf8(out).unwrap(),
             format!(
-                "{first}@\n    {last}   Claude Code, user scope, 1.0.0\n    from    https://example.test/{first}/\n            {last}/marketplace.json\n"
+                "{first}@\n    {last}   Claude Code, user scope, 1.0.0\n    source  https://example.test/{first}/\n            {last}/marketplace.json\n"
             )
         );
     }

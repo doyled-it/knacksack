@@ -252,6 +252,7 @@ fn git_and_agent_labels_only_use_known_commands_and_valid_plugin_keys() {
         agent_label(
             program,
             &args.iter().map(|arg| (*arg).into()).collect::<Vec<_>>(),
+            "",
         )
     };
     let program = crate::agents::Agent::Claude.as_str();
@@ -286,4 +287,71 @@ fn renderer_sanitizes_control_characters_and_paths() {
         written(&display),
         "  Resolving  0s\n  Resolving  roadmap  5s\n  Resolving  10s\n"
     );
+}
+
+#[test]
+fn rehearsal_omits_a_subprocess_argument_when_it_repeats_the_item() {
+    for (theme, dim, reset) in [
+        (Theme::plain(80), "", ""),
+        (Theme::coloured(80), "\x1b[2m", "\x1b[0m"),
+    ] {
+        let mut display = display(theme, REWRITE);
+        let start = Instant::now();
+        display.phase("Removing native copies", Some(32), start);
+        display.item("workspace-skills", true, start + REDRAW);
+        display.note(
+            &agent_label(
+                Agent::Codex.as_str(),
+                &[
+                    "plugin".into(),
+                    "remove".into(),
+                    "workspace-skills@native".into(),
+                ],
+                "workspace-skills",
+            ),
+            start + REDRAW * 2,
+        );
+        assert_eq!(
+            written(&display),
+            format!(
+                "\r\x1b[2K{dim}  Removing native copies  0 of 32  0s{reset}\r\x1b[2K{dim}  Removing native copies  1 of 32  workspace-skills  0s{reset}\r\x1b[2K{dim}  Removing native copies  1 of 32  workspace-skills  codex plugin remove  0s{reset}"
+            )
+        );
+    }
+}
+
+#[test]
+fn rehearsal_progress_keeps_notes_and_command_names_that_end_with_the_item() {
+    for (item, note, expected) in [
+        (
+            "copy",
+            "Verifying managed copy",
+            "  Working  copy  Verifying managed copy  0s",
+        ),
+        (
+            "tip",
+            "Locking the source tip",
+            "  Working  tip  Locking the source tip  0s",
+        ),
+        (
+            "plugin",
+            "claude plugin",
+            "  Working  plugin  claude plugin  0s",
+        ),
+        (
+            "marketplace",
+            "claude plugin marketplace",
+            "  Working  marketplace  claude plugin marketplace  0s",
+        ),
+    ] {
+        let mut display = display(Theme::plain(100), REWRITE);
+        let start = Instant::now();
+        display.phase("Working", None, start);
+        display.item(item, false, start);
+        display.note(note, start + REDRAW);
+        assert_eq!(
+            written(&display),
+            format!("\r\x1b[2K  Working  0s\r\x1b[2K{expected}")
+        );
+    }
 }

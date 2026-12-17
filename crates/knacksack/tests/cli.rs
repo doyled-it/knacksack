@@ -399,3 +399,98 @@ fn output_to_a_closed_pipe_preserves_the_command_exit_status() {
         assert_eq!(status.code(), Some(code), "{args:?}");
     }
 }
+
+#[test]
+fn rehearsal_add_source_conflict_shows_a_single_package_example() {
+    let dir = tempfile::tempdir().unwrap();
+    for (args, example) in [
+        (&["add", "a", "b", "--rev", "abc"][..], "ks add a --rev abc"),
+        (
+            &["-g", "add", "a", "b", "--marketplace", "m"][..],
+            "ks -g add a --marketplace m",
+        ),
+        (
+            &[
+                "add",
+                "a",
+                "b",
+                "--git",
+                "https://example.org/repo",
+                "--subdir",
+                "tools/a",
+                "--branch",
+                "main",
+                "--without",
+                "hooks",
+                "--without",
+                "commands",
+            ][..],
+            "ks add a --git https://example.org/repo --subdir tools/a --branch main --without hooks --without commands",
+        ),
+        (
+            &["add", "a", "b", "--path", "./plugins/a"][..],
+            "ks add a --path ./plugins/a",
+        ),
+        (
+            &[
+                "add",
+                "a",
+                "b",
+                "--git",
+                "https://example.org/repo",
+                "--tag",
+                "v1.0.0",
+            ][..],
+            "ks add a --git https://example.org/repo --tag v1.0.0",
+        ),
+        (
+            &["add", "a", "b", "--registry", "owner/a"][..],
+            "ks add a --registry owner/a",
+        ),
+    ] {
+        for (color, error, usage, help, bold, reset) in [
+            ("never", "error:", "Usage:", "help", "", ""),
+            (
+                "always",
+                "\x1b[1m\x1b[31merror:",
+                "\x1b[1m\x1b[36mUsage:",
+                "\x1b[1m\x1b[36mhelp",
+                "\x1b[1m",
+                "\x1b[0m",
+            ),
+        ] {
+            let result = isolated(cargo_bin_cmd!("ks"))
+                .current_dir(dir.path())
+                .env("HOME", dir.path())
+                .env("USERPROFILE", dir.path())
+                .env("KNACKSACK_CONFIG_DIR", dir.path().join("config"))
+                .env("KNACKSACK_CACHE_DIR", dir.path().join("cache"))
+                .env("KNACKSACK_STATE_DIR", dir.path().join("state"))
+                .args(["--color", color])
+                .args(args)
+                .assert()
+                .code(2)
+                .stdout(is_empty());
+            let stderr = std::str::from_utf8(&result.get_output().stderr).unwrap();
+            let mut lines = stderr.lines();
+            let diagnostic =
+                format!("{error}{reset} source and pin options require exactly one package");
+            assert_eq!(lines.next(), Some(diagnostic.as_str()));
+            let help_line =
+                format!("  {help}{reset}: run one command per package, for example `{example}`");
+            assert_eq!(lines.next(), Some(help_line.as_str()));
+            assert_eq!(lines.next(), Some(""));
+            let usage_line = lines.next().unwrap();
+            assert!(
+                usage_line.starts_with(&format!("{usage}{reset} {bold}")),
+                "{stderr}"
+            );
+            assert!(
+                usage_line.ends_with(&format!("{reset} [OPTIONS] <COMMAND>")),
+                "{stderr}"
+            );
+            let more_help = format!("For more information, try '{bold}--help{reset}'.");
+            assert_eq!(lines.collect::<Vec<_>>(), ["", more_help.as_str()]);
+        }
+    }
+}

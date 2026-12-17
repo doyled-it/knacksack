@@ -115,6 +115,52 @@ pub struct NativePlugin {
     pub marketplace_source: Option<NativeSource>,
 }
 
+impl NativePlugin {
+    pub(crate) fn reported_version(&self) -> Option<&str> {
+        self.version.as_deref().filter(|version| {
+            !version.is_empty() && *version != "local" && self.cache_revision().is_none()
+        })
+    }
+
+    pub(crate) fn reported_revision(&self) -> Option<&str> {
+        self.commit.as_deref().or_else(|| self.cache_revision())
+    }
+
+    fn cache_revision(&self) -> Option<&str> {
+        let (revision, suffix) = self.version.as_deref()?.split_once('-')?;
+        (revision.len() == 12
+            && suffix.len() == 8
+            && revision
+                .bytes()
+                .chain(suffix.bytes())
+                .all(|byte| byte.is_ascii_hexdigit()))
+        .then_some(revision)
+    }
+
+    pub(crate) fn installed_version_label(&self) -> String {
+        version_label(
+            "installed",
+            self.reported_version(),
+            self.reported_revision(),
+        )
+    }
+}
+
+pub(crate) fn version_label(side: &str, version: Option<&str>, revision: Option<&str>) -> String {
+    match (version, revision.map(short_revision)) {
+        (Some(version), Some(revision)) => {
+            format!("{side} version {version} (revision {revision})")
+        }
+        (Some(version), None) => format!("{side} version {version}"),
+        (None, Some(revision)) => format!("{side} revision {revision}"),
+        (None, None) => format!("{side} version unknown"),
+    }
+}
+
+pub(crate) fn short_revision(revision: &str) -> &str {
+    revision.get(..7).unwrap_or(revision)
+}
+
 pub(super) fn canonical_project(path: &Path) -> PathBuf {
     if path.is_absolute()
         && let Ok(scope) = ScopeId::project(path)
@@ -205,4 +251,82 @@ fn has_credentials(address: &str) -> bool {
                 !scheme.eq_ignore_ascii_case("ssh") || userinfo.contains(':')
             })
         })
+}
+
+#[cfg(test)]
+pub(crate) fn fixture_plugin(name: &str) -> NativePlugin {
+    NativePlugin {
+        key: format!("{name}@native"),
+        name: name.into(),
+        marketplace: "native".into(),
+        scope: NativeScope::User,
+        project: None,
+        version: None,
+        enabled: true,
+        install_path: None,
+        read_from_folder: None,
+        commit: None,
+        subdir: None,
+        marketplace_source: None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rehearsal_native_versions_distinguish_cache_revisions_and_versions() {
+        let mut plugin = fixture_plugin("demo");
+        for (version, commit, cache, reported_version, reported_revision, label) in [
+            (None, None, None, None, None, "installed version unknown"),
+            (
+                Some("local"),
+                None,
+                None,
+                None,
+                None,
+                "installed version unknown",
+            ),
+            (
+                Some("03ee161f621d-c616a5e9"),
+                None,
+                Some("03ee161f621d"),
+                None,
+                Some("03ee161f621d"),
+                "installed revision 03ee161",
+            ),
+            (
+                Some("03ee161f621d-z616a5e9"),
+                None,
+                None,
+                Some("03ee161f621d-z616a5e9"),
+                None,
+                "installed version 03ee161f621d-z616a5e9",
+            ),
+            (
+                Some("03ee161f621d-c616a5e9"),
+                Some("abcdef01234"),
+                Some("03ee161f621d"),
+                None,
+                Some("abcdef01234"),
+                "installed revision abcdef0",
+            ),
+            (
+                Some("1.4.0-rc.1"),
+                Some("abcdef01234"),
+                None,
+                Some("1.4.0-rc.1"),
+                Some("abcdef01234"),
+                "installed version 1.4.0-rc.1 (revision abcdef0)",
+            ),
+        ] {
+            plugin.version = version.map(str::to_owned);
+            plugin.commit = commit.map(str::to_owned);
+            assert_eq!(plugin.cache_revision(), cache);
+            assert_eq!(plugin.reported_version(), reported_version);
+            assert_eq!(plugin.reported_revision(), reported_revision);
+            assert_eq!(plugin.installed_version_label(), label);
+        }
+    }
 }

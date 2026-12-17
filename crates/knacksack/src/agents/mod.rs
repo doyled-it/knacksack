@@ -16,8 +16,11 @@ pub mod support;
 pub mod types;
 pub(crate) mod version;
 
+#[cfg(test)]
+pub(crate) use native::fixture_plugin;
 pub(crate) use native::same_project;
 pub use native::{Native, NativePlugin, NativeScope, NativeSource};
+pub(crate) use native::{short_revision, version_label};
 pub use types::{PackageKind, PartId, Parts};
 
 use std::path::{Path, PathBuf};

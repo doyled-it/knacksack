@@ -209,8 +209,12 @@ fn execute(
         report,
     );
     for row in plan.packages.iter().flat_map(|package| &package.rows) {
-        if let Some(note) = plan.preview_notes.get(&row.note_key()) {
-            let shown = row.note(note);
+        if let Some(note) = plan
+            .preview_notes
+            .get(&row.note_key())
+            .and_then(adopt::PreviewEdit::removal_notice)
+        {
+            let shown = row.note(&note);
             report.notes.retain(|note| *note != shown);
         }
     }

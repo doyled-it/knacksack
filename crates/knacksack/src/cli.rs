@@ -1,6 +1,10 @@
 use clap::{ArgAction, ArgGroup, Parser, Subcommand, ValueEnum, builder::Styles, error::ErrorKind};
 
-use crate::output::colour::ColorChoice;
+use crate::{
+    manifest::DependencySpec,
+    output::{colour::ColorChoice, sanitize, theme::Theme},
+    sync::edit::{Add, Operation},
+};
 
 fn parse_agent(name: &str) -> Result<crate::agents::Agent, &'static str> {
     use crate::agents::Agent;
@@ -87,9 +91,21 @@ impl Cli {
                 || args.branch.is_some()
                 || args.tag.is_some())
         {
+            let mut example = Operation::Add(Add {
+                specs: &args.pkg[..1],
+                overrides: &args.overrides(),
+            })
+            .invocation(false);
+            if self.global {
+                example.insert_str("ks".len(), " -g");
+            }
+            let example = sanitize::text(&example);
+            let help = Theme::coloured(0).paint(Theme::help_label(), "help");
             return Err(command.error(
                 ErrorKind::ArgumentConflict,
-                "source and pin options require exactly one package",
+                format!(
+                    "source and pin options require exactly one package\n  {help}: run one command per package, for example `{example}`"
+                ),
             ));
         }
         Ok(self)
@@ -181,6 +197,24 @@ pub(crate) struct AddArgs {
     /// Skip the online registry safety check for locked packages.
     #[arg(long)]
     pub skip_registry_check: bool,
+}
+
+impl AddArgs {
+    pub(crate) fn overrides(&self) -> DependencySpec {
+        DependencySpec {
+            git: self.git.clone(),
+            subdir: self.subdir.clone(),
+            marketplace: self.marketplace.clone(),
+            registry: self.registry.clone(),
+            path: self.path.clone(),
+            rev: self.rev.clone(),
+            branch: self.branch.clone(),
+            tag: self.tag.clone(),
+            without: self.without.clone(),
+            agents: self.agent.clone(),
+            ..Default::default()
+        }
+    }
 }
 
 #[derive(clap::Args)]

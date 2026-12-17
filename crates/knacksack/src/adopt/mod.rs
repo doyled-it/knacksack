@@ -19,7 +19,7 @@ use crate::{
 };
 
 pub(crate) use plan::Planner;
-pub(crate) use removal::{Confirmation, remove};
+pub(crate) use removal::{Confirmation, PreviewEdit, remove};
 
 #[derive(Clone)]
 pub(crate) struct Candidate {
@@ -62,7 +62,7 @@ pub(crate) struct Plan {
     pub warnings: Vec<Diagnostic>,
     pub notes: Vec<String>,
     pub preview_rows: Vec<Candidate>,
-    pub preview_notes: BTreeMap<(&'static str, String, NativeScope), String>,
+    pub preview_notes: BTreeMap<(&'static str, String, NativeScope), PreviewEdit>,
     pub implicit_selection: bool,
 }
 

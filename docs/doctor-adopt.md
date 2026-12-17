@@ -41,6 +41,11 @@ deadline. It stops on a transport failure. If a package record is missing or
 fails verification, doctor checks the remaining records and lists the packages
 it could not check.
 An absent agent is a problem when a locked package explicitly targets it.
+When plugins are installed both outside ks and by ks, doctor counts them for
+each agent. Use `-v` for the package names. Run the `ks adopt --dry-run`
+command shown in the warning to review how to bring the native copies under
+ks management. For removal, use the individual remove commands shown with
+`-v`. JSON includes each duplicate finding.
 
 Without `--fix`, doctor leaves ks and agent state unchanged. With `--fix`, it
 prints each action before it runs unless `--quiet` is set. After a managed
@@ -127,7 +132,8 @@ For a re-export, the plugin block shows the upstream repository and package
 directory, followed by the marketplace it came through.
 A plugin excluded by a rule has a `not adopted` note with the reason. The
 result gives one count of skipped copies. All
-version or revision changes appear before the confirmation prompt. The prompt
+version or revision changes appear before the confirmation prompt. The preview
+shows both when the version and revision are known. The prompt
 counts packages and native plugin copies separately. The result counts adopted
 packages, including entries already in `ks.toml`, and reports native removals
 separately.
@@ -148,10 +154,10 @@ If the prompt includes an unrelated dependency already in `ks.toml`, run
 
 Adopt publishes `ks.toml`, writes `ks.lock`, then syncs. It checks the managed
 copy before removing the native copy. Codex verification checks the installed
-plugin and its expected parts through the app-server. Claude Code has no
-loaded-plugin query. Its gate checks the managed settings, generated
-marketplace and plugin files, and `claude plugin validate`. The managed
-plugin must be enabled. When the validator reports only that the plugin's
+plugin and its expected parts through the app-server. For Claude Code, ks
+checks the managed settings and files and validates the plugin manifest.
+The managed plugin must be enabled. These checks cannot confirm what the
+agent actually loaded. When the validator reports only that the plugin's
 exact name is reserved, adopt records a note and can remove the native copy.
 Other validation errors are reported and the native copy stays installed.
 If adoption was interrupted after the manifest was written, rerun the command to finish sync
@@ -166,9 +172,9 @@ A user-scope copy of the same plugin stays installed alongside the project copy.
 If you leave the project-scope copy in place, adopt gives the command to
 remove it later.
 When matching source files are available, adopt checks for local edits and
-asks separately before removing a modified copy. It reports when the check
-could not be made in the preview. The reinstall journal cannot restore
-edits made to the native cached files.
+asks separately before removing a modified copy. The preview counts copies
+whose local edits could not be checked. Use `-v` for the reason for each copy.
+The reinstall journal cannot restore edits made to the native cached files.
 
 Before each removal, adopt records the reinstall command in
 `adopt-journal.jsonl` in the [state directory](environment.md#folders).
