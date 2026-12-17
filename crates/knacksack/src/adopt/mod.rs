@@ -183,6 +183,7 @@ impl Adoption<'_> {
                 .map(|row| row.key.clone())
                 .collect();
             let mut noted = BTreeSet::new();
+            let mut selected_plugins = Vec::new();
             for native in inventory.plugins {
                 let eligible = match native.scope {
                     NativeScope::User => root.is_none(),
@@ -213,11 +214,10 @@ impl Adoption<'_> {
                         native.key
                     ));
                 }
-                let source = adapter
-                    .native_source(self.env, &native)
-                    .unwrap_or_else(|error| NativeSource::Unknown {
-                        why: error.to_string(),
-                    });
+                selected_plugins.push(native);
+            }
+            let sources = adapter.native_sources(self.env, &selected_plugins);
+            for (native, source) in selected_plugins.into_iter().zip(sources) {
                 plan.preview_rows.push(Candidate {
                     agent,
                     native,

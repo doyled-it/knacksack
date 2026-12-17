@@ -523,14 +523,25 @@ impl Adapter for ClaudeAdapter {
         env: &AgentEnv,
         plugin: &NativePlugin,
     ) -> Result<NativeSource, AdapterError> {
-        let rows = native_marketplaces(env)?;
-        Ok(rows
-            .into_iter()
-            .find(|row| row.name == plugin.marketplace)
-            .map_or_else(
-                || NativeSource::unknown("the marketplace is no longer registered"),
-                |row| row.source(plugin.subdir.as_deref()),
-            ))
+        Ok(listed_native_source(&native_marketplaces(env)?, plugin))
+    }
+
+    fn native_sources(&self, env: &AgentEnv, plugins: &[NativePlugin]) -> Vec<NativeSource> {
+        if plugins.is_empty() {
+            return Vec::new();
+        }
+        match native_marketplaces(env) {
+            Ok(rows) => plugins
+                .iter()
+                .map(|plugin| listed_native_source(&rows, plugin))
+                .collect(),
+            Err(error) => vec![
+                NativeSource::Unknown {
+                    why: error.to_string()
+                };
+                plugins.len()
+            ],
+        }
     }
 
     fn remove_native(&self, env: &AgentEnv, plugin: &NativePlugin) -> Result<(), AdapterError> {
@@ -801,24 +812,33 @@ struct NativeMarketplace {
 }
 
 impl NativeMarketplace {
-    fn source(self, subdir: Option<&str>) -> NativeSource {
+    fn source(&self, subdir: Option<&str>) -> NativeSource {
         match self.source.as_str() {
-            "directory" | "file" if self.path.is_some() => NativeSource::Local {
-                path: self.path.unwrap(),
-            },
-            "github" if let Some(repo) = self.repo => {
+            "directory" | "file" if let Some(path) = &self.path => {
+                NativeSource::Local { path: path.clone() }
+            }
+            "github" if let Some(repo) = &self.repo => {
                 let address = if repo.contains("://") || repo.contains(':') {
-                    repo
+                    repo.clone()
                 } else {
                     format!("https://github.com/{repo}")
                 };
-                NativeSource::git(&address, self.ref_, subdir)
+                NativeSource::git(&address, self.ref_.clone(), subdir)
             }
-            "git" if let Some(url) = self.url => NativeSource::git(&url, self.ref_, subdir),
-            "url" if let Some(url) = self.url => NativeSource::https(&url),
+            "git" if let Some(url) = &self.url => NativeSource::git(url, self.ref_.clone(), subdir),
+            "url" if let Some(url) = &self.url => NativeSource::https(url),
             _ => NativeSource::unknown("the marketplace has an unsupported source"),
         }
     }
+}
+
+fn listed_native_source(rows: &[NativeMarketplace], plugin: &NativePlugin) -> NativeSource {
+    rows.iter()
+        .find(|row| row.name == plugin.marketplace)
+        .map_or_else(
+            || NativeSource::unknown("the marketplace is no longer registered"),
+            |row| row.source(plugin.subdir.as_deref()),
+        )
 }
 
 fn native_marketplaces(env: &AgentEnv) -> Result<Vec<NativeMarketplace>, AdapterError> {

@@ -1199,6 +1199,19 @@ pub trait Adapter {
         })
     }
 
+    /// Resolve sources in inventory order for one read-only adoption preview.
+    fn native_sources(&self, env: &AgentEnv, plugins: &[NativePlugin]) -> Vec<NativeSource> {
+        plugins
+            .iter()
+            .map(|plugin| {
+                self.native_source(env, plugin)
+                    .unwrap_or_else(|error| NativeSource::Unknown {
+                        why: error.to_string(),
+                    })
+            })
+            .collect()
+    }
+
     /// Remove a native install after the caller verifies its managed replacement.
     fn remove_native(&self, _env: &AgentEnv, _plugin: &NativePlugin) -> Result<(), AdapterError> {
         Err(AdapterError::Unsupported {

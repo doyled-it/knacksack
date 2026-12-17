@@ -1266,6 +1266,7 @@ case "$*" in
   "plugin list --json")
     printf '%s\n' '[{"id":"demo@native","scope":"user","version":"1.4.0","enabled":true},{"id":"alternate@second","scope":"user","version":"1.4.0","enabled":true}]' ;;
   "plugin marketplace list --json")
+    printf 'list\n' >> "$HOME/marketplace-inventory"
     printf '%s\n' '[{"name":"native","source":"git","url":"https://example.test/team/market"},{"name":"second","source":"git","url":"https://example.test/team/second"}]' ;;
   *) exit 2 ;;
 esac
@@ -1299,6 +1300,10 @@ exec "${0%/*}/real/git" "$@"
             .success();
         let overlap = fs::read_to_string(root.join("home/overlap")).unwrap();
         assert_eq!(overlap.lines().count(), 2, "{overlap}");
+        assert_eq!(
+            fs::read_to_string(root.join("home/marketplace-inventory")).unwrap(),
+            "list\n"
+        );
     }
 
     #[test]
