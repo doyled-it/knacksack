@@ -1181,7 +1181,12 @@
         {
           "ref": "doyled-it/knacksack#95",
           "url": "https://github.com/doyled-it/knacksack/pull/95",
-          "state": "opened"
+          "state": "merged"
+        },
+        {
+          "ref": "doyled-it/knacksack#97",
+          "url": "https://github.com/doyled-it/knacksack/pull/97",
+          "state": "merged"
         }
       ]
     },
@@ -1501,6 +1506,18 @@
       "author": "root",
       "title": "Clearer messages are merged; the code reader is under way",
       "text": "PR 94 is on main, so six of the rehearsal fixes are in. PR 95 (local folder marketplace) is green and in its last review. The second half of the adopt speed work is in review, and the repeated rehearsal starts after PR 95. For #80, the first part of the code reader is built and in two independent reviews."
+    },
+    {
+      "date": "2026-12-16",
+      "author": "root",
+      "title": "Local folder marketplaces and faster adopt are merged",
+      "text": "PR 95 lets ks use a marketplace from a folder, with the guide \"Try your changes before you publish\". PR 97 cut the adopt dry run on the real 17-plugin setup from about 158 to 72 seconds. A module path bug that makes ks refuse claude-security is being fixed before the repeated rehearsal. Gate G for #86 is open."
+    },
+    {
+      "date": "2026-12-16",
+      "author": "root",
+      "title": "The code reader is safe but says too little",
+      "text": "Two attack reviews of the #80 reader failed, and a measurement on 40 real plugin parts then showed it answers \"cannot tell\" for 157 of 200 questions. One round narrows it and a fresh hold-out measures it. If it stays below root's bar, Michael chooses the way forward. #18 waits behind it."
     }
   ],
   "agreed_by": "Michael Doyle",
