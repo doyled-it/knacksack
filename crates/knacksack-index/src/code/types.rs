@@ -114,6 +114,9 @@ pub struct Unfollowed {
 pub struct FilesSeen {
     pub read: Vec<String>,
     pub skipped: Vec<(String, String)>,
+    pub launch: Vec<Finding>,
+    pub remote: Vec<Finding>,
+    pub package_limit_reached: bool,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
@@ -163,6 +166,9 @@ impl CodeFindings {
         self.mentions.extend(other.mentions);
         self.files.read.extend(other.files.read);
         self.files.skipped.extend(other.files.skipped);
+        self.files.launch.extend(other.files.launch);
+        self.files.remote.extend(other.files.remote);
+        self.files.package_limit_reached |= other.files.package_limit_reached;
     }
 
     /// Sort and deduplicate the facts, then derive the five answers.
@@ -180,6 +186,12 @@ impl CodeFindings {
         sort_unique(&mut self.unfollowed);
         sort_unique(&mut self.files.read);
         sort_unique(&mut self.files.skipped);
+        sort_unique(&mut self.files.launch);
+        sort_unique(&mut self.files.remote);
+        if self.files.package_limit_reached {
+            self.answers = [Answer::CannotTell; 5];
+            return;
+        }
         self.answers = Question::ALL.map(|question| {
             let observed = match question {
                 Question::Network => !self.hosts.is_empty(),
@@ -219,5 +231,10 @@ impl CodeFindings {
     pub(super) fn skip(&mut self, file: &str, why: &str) {
         self.files.skipped.push((file.into(), why.into()));
         self.uncertain(Reason::FileNotRead, file, 1);
+    }
+
+    pub(super) fn package_limit(&mut self, file: &str) {
+        self.files.package_limit_reached = true;
+        self.uncertain(Reason::LimitReached, file, 1);
     }
 }

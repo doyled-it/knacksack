@@ -54,7 +54,7 @@ with open(os.environ["CLAUDE_PLUGIN_DATA"] + "/note.json", "w") as note:
         [
             Answer::NoSign,
             Answer::Yes,
-            Answer::Yes,
+            Answer::NoSign,
             Answer::Yes,
             Answer::NoSign
         ]
@@ -75,7 +75,7 @@ sp.run(cmd)
     );
     assert_eq!(
         names(&got.programs),
-        ["(a program chosen at run time)", "git", "hook.py"]
+        ["(a program chosen at run time)", "git"]
     );
     assert_eq!(got.unfollowed.len(), 1);
     assert_eq!(got.unfollowed[0].reason, Reason::CommandBuiltAtRunTime);
@@ -143,7 +143,7 @@ fn lexer_handles_shebang_continuations_comments_and_string_prefixes() {
     );
     assert_eq!(
         names(&got.programs),
-        ["(a program chosen at run time)", "git", "hook"]
+        ["(a program chosen at run time)", "git"]
     );
     assert_eq!(got.programs[1].line, 3);
     assert!(
@@ -176,8 +176,7 @@ run(twice)
             "(a program chosen at run time)",
             "(a program chosen at run time)",
             "(a program chosen at run time)",
-            "git",
-            "hook.py"
+            "git"
         ]
     );
     assert_eq!(
@@ -315,7 +314,7 @@ fn literal_process_downloads_report_a_program_network_and_uncertainty() {
         "hook.py",
         "import subprocess, os\nsubprocess.run(['uv', 'run', '--with', 'package', 'runner'])\nos.system('pip install package')",
     );
-    assert_eq!(names(&got.programs), ["hook.py", "pip", "uv"]);
+    assert_eq!(names(&got.programs), ["pip", "uv"]);
     assert_eq!(
         names(&got.hosts),
         ["(host given at run time)", "(host given at run time)"]

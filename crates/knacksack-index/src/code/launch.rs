@@ -17,6 +17,130 @@ pub(super) enum Launch<'a> {
     Unread,
 }
 
+impl Launch<'_> {
+    pub(super) fn starting_word(&self) -> Option<(&str, usize)> {
+        match self {
+            Self::Argv { program, .. } => Some((program, 1)),
+            Self::Shell { command, .. } => starting_word(command),
+            _ => None,
+        }
+    }
+
+    pub(super) fn arguments(&self) -> impl Iterator<Item = &str> {
+        let (first, args) = match self {
+            Self::Argv { program, args } => (Some(*program), args.as_slice()),
+            Self::Shell { command, .. } => (Some(*command), &[][..]),
+            _ => (None, &[][..]),
+        };
+        first.into_iter().chain(args.iter().copied())
+    }
+}
+
+pub(super) const ROOT_ENV: &[&str] = &["CLAUDE_PLUGIN_ROOT", "PLUGIN_ROOT", "CLAUDE_PLUGIN_DATA"];
+
+pub(super) fn interpreter(word: &str) -> bool {
+    let word = word.rsplit('/').next().unwrap_or(word);
+    matches!(
+        word,
+        "sh" | "bash"
+            | "dash"
+            | "zsh"
+            | "ksh"
+            | "node"
+            | "nodejs"
+            | "bun"
+            | "deno"
+            | "ruby"
+            | "perl"
+            | "php"
+            | "lua"
+            | "pwsh"
+            | "powershell"
+    ) || word.strip_prefix("python").is_some_and(|suffix| {
+        suffix
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || byte == b'.')
+    })
+}
+
+fn starting_word(mut command: &str) -> Option<(&str, usize)> {
+    let mut line = 1;
+    loop {
+        let trimmed = command.trim_start();
+        line += command[..command.len() - trimmed.len()]
+            .bytes()
+            .filter(|byte| *byte == b'\n')
+            .count();
+        if let Some(comment) = trimmed.strip_prefix('#') {
+            command = comment.split_once('\n')?.1;
+            line += 1;
+            continue;
+        }
+        let word = if let Some(quote @ ('"' | '\'')) = trimmed.chars().next() {
+            let (word, rest) = trimmed[1..].split_once(quote)?;
+            if rest.starts_with(|ch: char| !word_boundary(ch)) || word.contains('\\') {
+                return None;
+            }
+            word
+        } else {
+            trimmed.split(word_boundary).next()?
+        };
+        if word.is_empty() {
+            return None;
+        }
+        if let Some((name, _)) = word.split_once('=')
+            && name.starts_with(|ch: char| ch.is_ascii_alphabetic() || ch == '_')
+            && name
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+        {
+            command = &trimmed[word.len()..];
+            continue;
+        }
+        return Some((word, line));
+    }
+}
+
+fn word_boundary(ch: char) -> bool {
+    ch.is_ascii_whitespace() || matches!(ch, ';' | '|' | '&' | '(' | ')' | '<' | '>')
+}
+
+pub(super) fn repeats_word(command: &str, word: &str) -> bool {
+    let boundary = |ch| word_boundary(ch) || matches!(ch, '\'' | '"');
+    command
+        .match_indices(word)
+        .filter(|(start, _)| {
+            let before = &command[..*start];
+            let after = &command[*start + word.len()..];
+            (before.is_empty() || before.ends_with(boundary))
+                && (after.is_empty() || after.starts_with(boundary))
+        })
+        .nth(1)
+        .is_some()
+}
+
+pub(super) fn root_mentions(text: &str, name: &str) -> (bool, bool) {
+    let mut expansion = false;
+    let mut other = false;
+    for (offset, _) in text.match_indices(name) {
+        let before = &text[..offset];
+        let after = &text[offset + name.len()..];
+        let identifier = |ch: char| ch == '_' || ch.is_ascii_alphanumeric();
+        if before.ends_with(identifier) || after.starts_with(identifier) {
+            continue;
+        }
+        let braced = before
+            .strip_suffix('{')
+            .is_some_and(|prefix| prefix.ends_with('$'));
+        if before.ends_with('$') || (braced && after.starts_with('}')) {
+            expansion = true;
+        } else {
+            other = true;
+        }
+    }
+    (expansion, other)
+}
+
 pub(super) fn launches(part: &ExecPart) -> impl Iterator<Item = (&str, Launch<'_>)> {
     part.definitions
         .iter()
@@ -26,7 +150,7 @@ pub(super) fn launches(part: &ExecPart) -> impl Iterator<Item = (&str, Launch<'_
 fn launch(kind: PartKind, definition: &Value) -> Launch<'_> {
     let launch = match kind {
         PartKind::Hook => definition.get("hook").and_then(shell),
-        PartKind::Setting => shell(definition),
+        PartKind::Setting | PartKind::Monitor => shell(definition),
         PartKind::Module => definition.as_str().map(Launch::Module),
         PartKind::Mcp if definition.get("command").is_none() => definition
             .get("url")
@@ -67,7 +191,7 @@ fn command(value: &Value) -> Option<&str> {
 }
 
 /// Environment variables that make an interpreter or loader run other code before the program.
-const PRELOAD_ENV: &[&str] = &[
+pub const PRELOAD_ENV: &[&str] = &[
     "BASH_ENV",
     "ENV",
     "PROMPT_COMMAND",

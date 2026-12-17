@@ -312,7 +312,7 @@ fn reads_shell_launches_and_files_using_folded_reach() {
             .iter()
             .map(|item| item.name.as_str())
             .collect::<Vec<_>>(),
-        ["curl", "hooks/START.sh"]
+        ["curl"]
     );
     assert_eq!(
         got.answers,
@@ -320,9 +320,15 @@ fn reads_shell_launches_and_files_using_folded_reach() {
             Answer::Yes,
             Answer::NoSign,
             Answer::Yes,
-            Answer::Yes,
+            Answer::NoSign,
             Answer::NoSign
         ]
+    );
+    assert!(
+        got.files
+            .launch
+            .iter()
+            .any(|fact| fact.name == "hooks/START.sh")
     );
 }
 
@@ -447,7 +453,7 @@ fn an_unread_language_still_counts_toward_the_part_input_cap() {
         got.files.skipped,
         [
             ("a.txt".into(), "language not read".into()),
-            ("z.sh".into(), "input exceeds 32 MiB per part".into()),
+            ("z.sh".into(), "input exceeds 4 MiB per part".into()),
         ]
     );
     assert!(got.hosts.is_empty());

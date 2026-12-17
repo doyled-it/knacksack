@@ -95,8 +95,30 @@ fn a_remote_mcp_reads_no_files_and_reports_only_its_host() {
     );
     assert!(got.files.read.is_empty());
     assert!(got.files.skipped.is_empty());
+    assert_eq!(
+        got.files.remote,
+        [Finding {
+            name: "example.test".into(),
+            file: ".mcp.json".into(),
+            line: 1,
+        }]
+    );
     assert!(got.unfollowed.is_empty());
     assert_eq!(got.reader_version, READER_VERSION);
+}
+
+#[test]
+fn a_monitor_reads_its_command_as_shell() {
+    let entries = [file(
+        "monitors/monitors.json",
+        r#"[{"name":"mon","command":"echo ready; curl https://example.test"}]"#,
+    )];
+    let parts = executable_parts(&entries, &EntryFiles::new(&entries)).unwrap();
+    let got = read_part(&entries, &parts, &parts.parts[0]);
+    assert_eq!(got.answers, [Yes, NoSign, Yes, NoSign, NoSign]);
+    assert_eq!(got.hosts[0].name, "example.test");
+    assert_eq!(got.programs[0].name, "curl");
+    assert!(got.unfollowed.is_empty());
 }
 
 #[test]
@@ -147,7 +169,7 @@ fn unread_files_are_reported_with_specific_details() {
             ),
             ("link.sh".into(), "file is a symlink".into()),
             ("other.bat".into(), "language not read".into()),
-            ("oversize.sh".into(), "input exceeds 32 MiB per part".into()),
+            ("oversize.sh".into(), "file exceeds 4 MiB".into()),
         ]
     );
     assert_eq!(
@@ -156,11 +178,19 @@ fn unread_files_are_reported_with_specific_details() {
     );
     assert_eq!(
         got.unfollowed,
-        [1, 2, 3, 4, 5].map(|line| Unfollowed {
-            reason: Reason::FileNotRead,
-            file: ".mcp.json".into(),
-            line,
-        })
+        [1, 2, 3, 4, 5]
+            .into_iter()
+            .map(|line| Unfollowed {
+                reason: Reason::FileNotRead,
+                file: ".mcp.json".into(),
+                line,
+            })
+            .chain([Unfollowed {
+                reason: Reason::LimitReached,
+                file: "oversize.sh".into(),
+                line: 1,
+            }])
+            .collect::<Vec<_>>()
     );
 }
 

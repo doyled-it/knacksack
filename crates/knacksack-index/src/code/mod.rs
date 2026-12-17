@@ -14,15 +14,37 @@ use crate::{
     executable::{ExecPart, ExecutableParts},
 };
 
-pub use budget::{Budget, LimitReached, MAX_INPUT_BYTES};
+pub(crate) use budget::LimitReached;
+#[doc(hidden)]
+pub use budget::{Budget, MAX_INPUT_BYTES};
+#[doc(hidden)]
 pub use js::read_js;
+#[doc(hidden)]
+pub use launch::PRELOAD_ENV;
+#[doc(hidden)]
 pub use python::read_python;
-pub use shell::{Edge, EdgeKind, EmbeddedCode, Language, ReadOutput, read_shell};
+pub(crate) use shell::{Edge, EmbeddedCode};
+#[doc(hidden)]
+pub use shell::{EdgeKind, Language, ReadOutput, read_shell};
 pub use types::{Answer, Answers, CodeFindings, FilesSeen, Finding, Question, Reason, Unfollowed};
 
-pub const READER_VERSION: u32 = 1;
+pub const READER_VERSION: u32 = 2;
 
 /// Read a part from its verified definitions and the files in its digest reach.
 pub fn read_part(entries: &[Entry], parts: &ExecutableParts, part: &ExecPart) -> CodeFindings {
-    follow::read_part(entries, parts, part)
+    read_parts(entries, parts, &[part])
+        .pop()
+        .expect("one reading per requested part")
+}
+
+/// Read the requested parts in order, sharing file readings and a package budget.
+///
+/// After the package limit is reached, remaining parts report that limit and
+/// answer `CannotTell` to every question.
+pub fn read_parts(
+    entries: &[Entry],
+    parts: &ExecutableParts,
+    requested: &[&ExecPart],
+) -> Vec<CodeFindings> {
+    follow::read_parts(entries, parts, requested)
 }

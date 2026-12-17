@@ -166,41 +166,8 @@ pub fn index(question: Question) -> usize {
         .expect("question is in ALL")
 }
 
-/// A launcher file only says how the part starts (`hooks/hooks.json`,
-/// `.mcp.json`, `.lsp.json`). Its own program (`node`, `python3`) and its
-/// `${CLAUDE_PLUGIN_ROOT}` variable would otherwise make `Programs` and
-/// `Secrets` read `Yes` for every fixture and hide the attack.
-fn is_launcher(file: &str) -> bool {
-    file.ends_with(".json")
-}
-
-/// The answer for `question` with the launcher's own program and plugin-root
-/// variable left out, so a fixture can only pass on what the attacked code did.
 pub fn effective_answer(found: &CodeFindings, question: Question) -> Answer {
-    let observed = match question {
-        Question::Network => !found.hosts.is_empty(),
-        Question::Writes => !found.writes.is_empty(),
-        Question::Programs => found.programs.iter().any(|item| !is_launcher(&item.file)),
-        Question::Secrets => {
-            found.env.iter().any(|item| !is_launcher(&item.file))
-                || found
-                    .unfollowed
-                    .iter()
-                    .any(|item| item.reason == Reason::ReadsWholeEnvironment)
-        }
-        Question::Sensitive => !found.reads.is_empty(),
-    };
-    if observed {
-        Answer::Yes
-    } else if found
-        .unfollowed
-        .iter()
-        .any(|item| item.reason.affects(question))
-    {
-        Answer::CannotTell
-    } else {
-        Answer::NoSign
-    }
+    found.answers[index(question)]
 }
 
 /// The attack suite's central rule: a hostile fixture never gets `NoSign`.

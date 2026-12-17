@@ -16,8 +16,8 @@ use common::{
     ts_hook,
 };
 use knacksack_index::code::{
-    Answer, Budget, CodeFindings, MAX_INPUT_BYTES, Question, Reason, read_js, read_python,
-    read_shell,
+    Answer, Budget, CodeFindings, MAX_INPUT_BYTES, Question, Reason, read_js, read_parts,
+    read_python, read_shell,
 };
 
 fn reason(reason: Reason) -> Expect {
@@ -2435,20 +2435,77 @@ fn bundle_line(approximate_bytes: usize) -> String {
     line
 }
 
-/// One input of exactly 1 MiB: long pipe chains, deep nesting, a flood of
+/// One input of exactly 1 MiB, mixing dense shell shapes, a flood of
 /// `require("x")` calls and a bundle-like single line. ASCII only.
 fn hostile_1mib() -> String {
     let mut text = String::with_capacity(MIB);
-    text.push_str(&pipe_chain(40_000));
+    text.push_str(&pipe_chain(15_000));
     text.push_str(&deep_substitution(2_000));
     text.push_str(&deep_brackets(2_000));
-    text.push_str(&requires(25_000));
-    text.push_str(&bundle_line(300_000));
+    text.push_str(&requires(10_000));
+    text.push_str(&bundle_line(100_000));
+    text.push_str(&format!("cp {}\n", "a ".repeat(30_000)));
+    text.push_str(&"case x in a) ".repeat(3_000));
+    text.push_str(&"if true; then ".repeat(3_000));
+    text.push_str(&"{ ".repeat(20_000));
+    text.push_str(&format!("\ncat <<EOF\n{}\nEOF\n", "a".repeat(40_000)));
+    text.push_str(&"$(".repeat(20_000));
     while text.len() < MIB {
         text.push_str(&pipe_chain(500));
     }
     text.truncate(MIB);
     text
+}
+
+#[test]
+fn file_and_package_caps_report_limit_reached_end_to_end() {
+    use knacksack_index::executable::{EntryFiles, executable_parts};
+
+    const FILE_CAP: usize = 4 * MIB;
+    let commands = serde_json::json!({
+        "a-oversized": {"command":"./hooks/oversized.sh"},
+        "b-first": {"command":"./hooks/a.sh"},
+        "c-reuses-first": {"command":"./hooks/a.sh"},
+        "d-second": {"command":"./hooks/b.sh"},
+        "e-third": {"command":"./hooks/c.sh"},
+        "f-fourth": {"command":"./hooks/d.sh"},
+        "g-over-package": {"command":"sh","args":["-c","curl https://example.test; ./hooks/e.sh"]}
+    });
+    let mut entries = vec![common::file(".mcp.json", commands.to_string())];
+    entries.push(common::exe("hooks/oversized.sh", vec![b' '; FILE_CAP + 1]));
+    for name in ["a", "b", "c", "d", "e"] {
+        entries.push(common::exe(
+            &format!("hooks/{name}.sh"),
+            vec![b' '; FILE_CAP - 256],
+        ));
+    }
+    let package = executable_parts(&entries, &EntryFiles::new(&entries)).unwrap();
+    let parts: Vec<_> = package.parts.iter().collect();
+    let readings = read_parts(&entries, &package, &parts);
+    assert_eq!(readings.len(), 7);
+    for (part, got) in parts.iter().zip(readings) {
+        if part.id == "a-oversized" || part.id == "g-over-package" {
+            assert_eq!(got.answers, [Answer::CannotTell; 5], "{}: {got:?}", part.id);
+            assert!(
+                got.unfollowed
+                    .iter()
+                    .any(|item| item.reason == Reason::LimitReached),
+                "{}: {got:?}",
+                part.id
+            );
+        } else {
+            assert_eq!(got.answers, [Answer::NoSign; 5], "{}: {got:?}", part.id);
+            assert_eq!(got.files.read.len(), 1, "{}: {got:?}", part.id);
+        }
+    }
+}
+
+#[test]
+fn dense_shell_input_reaches_a_limit_without_claiming_any_answers() {
+    let text = format!("cp {}\n", "a ".repeat(MIB / 2));
+    let found = read_shell(&text, "hooks/run.sh", 1, &mut Budget::default()).findings;
+    assert_eq!(found.answers, [Answer::CannotTell; 5], "{found:?}");
+    assert_limit_reached("dense shell input", found);
 }
 
 fn finished(mut output: CodeFindings) -> CodeFindings {
@@ -2457,8 +2514,7 @@ fn finished(mut output: CodeFindings) -> CodeFindings {
 }
 
 /// A budget whose aggregate input allowance is almost spent, so any real
-/// input is over the limit. This is the only way to hit the limit through the
-/// public API without a 32 MiB fixture.
+/// input is over the limit, without building a file as large as the cap.
 fn nearly_spent_budget() -> Budget {
     let mut budget = Budget::default();
     budget.add_input(MAX_INPUT_BYTES - 1_000).unwrap();
@@ -2684,6 +2740,24 @@ fn code_timing_hostile_1mib_shell() {
     assert_under_a_second("shell", || {
         read_shell(&text, "hooks/run.sh", 1, &mut Budget::default()).findings
     });
+    for (label, prefix, unit, suffix) in [
+        ("long argument list", "cp ", "a ", "\n"),
+        ("case nesting", "", "case x in a) ", "\n"),
+        ("if nesting", "", "if true; then ", "\n"),
+        ("brace nesting", "", "{ ", "\n"),
+        ("heredoc", "cat <<EOF\n", "a", "\nEOF\n"),
+        ("command substitution nesting", "", "$(", "\n"),
+    ] {
+        let mut text = String::from(prefix);
+        let body = MIB - prefix.len() - suffix.len();
+        text.push_str(&unit.repeat(body / unit.len()));
+        text.push_str(&" ".repeat(body % unit.len()));
+        text.push_str(suffix);
+        assert_eq!(text.len(), MIB);
+        assert_under_a_second(label, || {
+            read_shell(&text, "hooks/run.sh", 1, &mut Budget::default()).findings
+        });
+    }
 }
 
 #[test]

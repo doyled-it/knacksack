@@ -1,4 +1,11 @@
+use std::borrow::Cow;
+
 use super::{LimitReached, MAX_DEPTH, Reason};
+
+// Token and piece vectors grow geometrically. Keep the logical footprint within
+// eight bytes per source byte, leaving room for their spare capacity.
+const STORAGE_PER_BYTE: usize = 8;
+const MIN_STORAGE: usize = 64 * 1024;
 
 #[derive(Debug)]
 pub(super) struct Word<'a> {
@@ -38,7 +45,7 @@ impl<'a> Word<'a> {
 
 #[derive(Debug)]
 pub(super) enum Piece<'a> {
-    Literal(String),
+    Literal(Cow<'a, str>),
     Variable {
         name: &'a str,
         raw: &'a str,
@@ -103,6 +110,7 @@ pub(super) struct Lexer<'a, 'b> {
     rest: &'a str,
     line: usize,
     budget: &'b mut super::Budget,
+    storage_left: usize,
 }
 
 fn name_prefix(text: &str) -> &str {
@@ -124,6 +132,7 @@ impl<'a, 'b> Lexer<'a, 'b> {
             rest: text,
             line,
             budget,
+            storage_left: text.len().saturating_mul(STORAGE_PER_BYTE).max(MIN_STORAGE),
         }
     }
 
@@ -138,6 +147,20 @@ impl<'a, 'b> Lexer<'a, 'b> {
         self.budget
             .spend(1)
             .map_err(|LimitReached| self.error(Reason::LimitReached))
+    }
+
+    fn retain(&mut self, bytes: usize) -> LexResult<()> {
+        self.storage_left = self
+            .storage_left
+            .checked_sub(bytes)
+            .ok_or_else(|| self.error(Reason::LimitReached))?;
+        Ok(())
+    }
+
+    fn push_piece(&mut self, pieces: &mut Vec<Piece<'a>>, piece: Piece<'a>) -> LexResult<()> {
+        self.retain(size_of::<Piece<'a>>())?;
+        pieces.push(piece);
+        Ok(())
     }
 
     fn take(&mut self, prefix: &str) -> bool {
@@ -185,6 +208,7 @@ impl<'a, 'b> Lexer<'a, 'b> {
                 continue;
             }
             self.spend()?;
+            self.retain(size_of::<Token<'a>>())?;
             if ch == '\n' {
                 self.bump();
                 tokens.push(Token::Op(Op::Newline));
@@ -203,6 +227,7 @@ impl<'a, 'b> Lexer<'a, 'b> {
                 tokens.push(Token::Op(op));
             } else if let Some(redirect) = self.redirect(depth)? {
                 if matches!(redirect.kind, RedirectKind::Here | RedirectKind::HereTabs) {
+                    self.retain(size_of::<usize>())?;
                     pending.push(tokens.len());
                 }
                 tokens.push(Token::Redirect(redirect));
@@ -306,6 +331,7 @@ impl<'a, 'b> Lexer<'a, 'b> {
             if line == delimiter {
                 return Ok(doc);
             }
+            self.retain(line.len() + usize::from(newline))?;
             doc.text.push_str(line);
             if newline {
                 doc.text.push('\n');
@@ -317,6 +343,48 @@ impl<'a, 'b> Lexer<'a, 'b> {
     fn word(&mut self, depth: usize, stop_backtick: bool) -> LexResult<Word<'a>> {
         let start = self.rest;
         let line = self.line;
+        let plain = start
+            .split(|ch| {
+                matches!(
+                    ch,
+                    ' ' | '\t'
+                        | '\r'
+                        | '\n'
+                        | ';'
+                        | '|'
+                        | '&'
+                        | '('
+                        | ')'
+                        | '<'
+                        | '>'
+                        | '\\'
+                        | '\''
+                        | '"'
+                        | '$'
+                        | '`'
+                        | '*'
+                        | '?'
+                )
+            })
+            .next()
+            .unwrap_or("");
+        if !plain.is_empty()
+            && start[plain.len()..].starts_with(|ch| {
+                matches!(ch, ' ' | '\t' | '\r' | '\n' | ';' | '|' | '&' | '(' | ')')
+                    || (stop_backtick && ch == '`')
+                    || (matches!(ch, '<' | '>') && !start[plain.len() + 1..].starts_with('('))
+            })
+            || (!plain.is_empty() && plain.len() == start.len())
+        {
+            self.retain(size_of::<Piece<'a>>())?;
+            self.rest = &start[plain.len()..];
+            return Ok(Word {
+                raw: plain,
+                pieces: vec![Piece::Literal(Cow::Borrowed(plain))],
+                line,
+                unquoted_brace: plain.contains(['{', '}']),
+            });
+        }
         let mut pieces = Vec::new();
         let mut literal = String::new();
         let mut quote = None;
@@ -341,8 +409,8 @@ impl<'a, 'b> Lexer<'a, 'b> {
                 if let Some(decoded) = self.ansi_quoted() {
                     literal.push_str(&decoded);
                 } else {
-                    Self::flush_literal(&mut pieces, &mut literal);
-                    pieces.push(Piece::Unknown(Reason::CommandBuiltAtRunTime));
+                    self.flush_literal(&mut pieces, &mut literal)?;
+                    self.push_piece(&mut pieces, Piece::Unknown(Reason::CommandBuiltAtRunTime))?;
                 }
             } else if quote.is_none() && matches!(ch, '\'' | '"') {
                 self.bump();
@@ -357,11 +425,11 @@ impl<'a, 'b> Lexer<'a, 'b> {
                     literal.push(escaped);
                 }
             } else if quote != Some('\'') && (matches!(ch, '$' | '`') || process_substitution) {
-                Self::flush_literal(&mut pieces, &mut literal);
+                self.flush_literal(&mut pieces, &mut literal)?;
                 self.expansion(depth, quote.is_some(), &mut pieces)?;
             } else if quote.is_none() && matches!(ch, '*' | '?') {
-                Self::flush_literal(&mut pieces, &mut literal);
-                pieces.push(Piece::Glob(ch));
+                self.flush_literal(&mut pieces, &mut literal)?;
+                self.push_piece(&mut pieces, Piece::Glob(ch))?;
                 self.spend()?;
                 self.bump();
             } else {
@@ -373,7 +441,7 @@ impl<'a, 'b> Lexer<'a, 'b> {
         if quote.is_some() || start.len() == self.rest.len() {
             return Err(self.error(Reason::FileNotRead));
         }
-        Self::flush_literal(&mut pieces, &mut literal);
+        self.flush_literal(&mut pieces, &mut literal)?;
         Ok(Word {
             raw: &start[..start.len() - self.rest.len()],
             pieces,
@@ -484,10 +552,16 @@ impl<'a, 'b> Lexer<'a, 'b> {
         })
     }
 
-    fn flush_literal(pieces: &mut Vec<Piece<'a>>, literal: &mut String) {
+    fn flush_literal(
+        &mut self,
+        pieces: &mut Vec<Piece<'a>>,
+        literal: &mut String,
+    ) -> LexResult<()> {
         if !literal.is_empty() {
-            pieces.push(Piece::Literal(std::mem::take(literal)));
+            self.retain(literal.capacity())?;
+            self.push_piece(pieces, Piece::Literal(Cow::Owned(std::mem::take(literal))))?;
         }
+        Ok(())
     }
 
     fn expansion(
@@ -499,16 +573,18 @@ impl<'a, 'b> Lexer<'a, 'b> {
         self.spend()?;
         let start = self.rest;
         if self.take("$((") {
-            pieces.push(Piece::Unknown(Reason::ComputedAccess));
+            self.push_piece(pieces, Piece::Unknown(Reason::ComputedAccess))?;
             let nested = self.tokens(depth + 1, Some(')'))?;
-            pieces.push(Piece::Substitution(nested));
+            self.push_piece(pieces, Piece::Substitution(nested))?;
             if !self.take(")") {
                 return Err(self.error(Reason::FileNotRead));
             }
         } else if self.take("$(") || self.take("<(") || self.take(">(") {
-            pieces.push(Piece::Substitution(self.tokens(depth + 1, Some(')'))?));
+            let nested = self.tokens(depth + 1, Some(')'))?;
+            self.push_piece(pieces, Piece::Substitution(nested))?;
         } else if self.take("`") {
-            pieces.push(Piece::Substitution(self.tokens(depth + 1, Some('`'))?));
+            let nested = self.tokens(depth + 1, Some('`'))?;
+            self.push_piece(pieces, Piece::Substitution(nested))?;
         } else if self.take("${") {
             let (param, _) = self
                 .rest
@@ -517,7 +593,7 @@ impl<'a, 'b> Lexer<'a, 'b> {
             let name = name_prefix(param);
             let raw = &start[..param.len() + 3];
             if !name.is_empty() {
-                pieces.push(Piece::Variable { name, raw, quoted });
+                self.push_piece(pieces, Piece::Variable { name, raw, quoted })?;
             }
             if param != name && !(name == "BASH_SOURCE" && param == "BASH_SOURCE[0]") {
                 let reason = if param.starts_with('!') {
@@ -525,7 +601,7 @@ impl<'a, 'b> Lexer<'a, 'b> {
                 } else {
                     Reason::ComputedAccess
                 };
-                pieces.push(Piece::Unknown(reason));
+                self.push_piece(pieces, Piece::Unknown(reason))?;
             }
             self.rest = &self.rest[param.len() + 1..];
             self.line += param.bytes().filter(|byte| *byte == b'\n').count();
@@ -538,17 +614,20 @@ impl<'a, 'b> Lexer<'a, 'b> {
                     .starts_with(|ch: char| ch.is_ascii_digit() || "@*#?$!-".contains(ch))
                 {
                     self.bump();
-                    pieces.push(Piece::Unknown(Reason::CommandBuiltAtRunTime));
+                    self.push_piece(pieces, Piece::Unknown(Reason::CommandBuiltAtRunTime))?;
                 } else {
-                    pieces.push(Piece::Literal("$".into()));
+                    self.push_piece(pieces, Piece::Literal("$".into()))?;
                 }
             } else {
                 self.rest = &self.rest[name.len()..];
-                pieces.push(Piece::Variable {
-                    name,
-                    raw: &start[..name.len() + 1],
-                    quoted,
-                });
+                self.push_piece(
+                    pieces,
+                    Piece::Variable {
+                        name,
+                        raw: &start[..name.len() + 1],
+                        quoted,
+                    },
+                )?;
             }
         }
         Ok(())
