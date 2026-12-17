@@ -155,7 +155,8 @@ is usable. The wait for another command to release the guard is up to
 An agent is present when its executable is on PATH, its config directory
 exists, or the selected scope has an ownership marker for it. A slow sync
 reports absent agents unless `--quiet` is set. If an explicitly selected
-agent is unavailable, the command fails.
+agent is unavailable, the command fails. With no agent available, add and
+remove report which files they wrote and show the sync command to run later.
 
 ## Fetches and apply failures
 

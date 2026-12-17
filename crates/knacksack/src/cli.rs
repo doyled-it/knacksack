@@ -89,7 +89,7 @@ impl Cli {
         {
             return Err(command.error(
                 ErrorKind::ArgumentConflict,
-                "source and pin options require exactly one package",
+                "source and pin options require exactly one package\n  help: run one command per package, for example `ks add demo --marketplace example`",
             ));
         }
         Ok(self)

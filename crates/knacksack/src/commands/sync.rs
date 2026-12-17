@@ -72,7 +72,10 @@ pub(super) fn run_operation(
         Ok(report) => report,
         Err(error) => return output::sync::failure(globals, &error, Map::new()),
     };
-    if !globals.quiet && !report.absent_agents.is_empty() {
+    let no_agent_edit = !dry_run
+        && matches!(command, "add" | "remove")
+        && report.absent_agents.len() == ADAPTERS.len();
+    if !globals.quiet && !report.absent_agents.is_empty() && (!no_agent_edit || globals.json) {
         if report.absent_agents.len() == ADAPTERS.len() {
             report.notes.push("no supported agent found".into());
         } else {
@@ -150,6 +153,23 @@ pub(super) fn run_operation(
         }
         return output::sync::data(globals, fields);
     }
+    if no_agent_edit {
+        let message = "No agent was available to install packages.";
+        let status = match (report.manifest_written, report.lock_written) {
+            (true, true) => Status::new("Wrote").summary(format!("ks.toml and ks.lock. {message}")),
+            (true, false) => Status::new("Wrote").summary(format!("ks.toml. {message}")),
+            (false, true) => Status::new("Wrote").summary(format!("ks.lock. {message}")),
+            (false, false) => Status::new(message),
+        }
+        .next(if globals.global {
+            "run `ks sync -g` once an agent is available"
+        } else {
+            "run `ks sync` once an agent is available"
+        });
+        let result = super::success(globals, &status, fields);
+        output::sync::notices(globals, &report.warnings, &report.notes);
+        return result;
+    }
     let status = match (installed, report.removed) {
         _ if command == "update"
             && report.updated == 0
@@ -159,9 +179,6 @@ pub(super) fn run_operation(
         }
         _ if command == "update" => Status::new("Updated").count(report.updated, "package"),
         _ if command == "remove" => Status::new("Removed").count(removed_roots, "dependency"),
-        (0, _) if command == "add" && report.absent_agents.len() == ADAPTERS.len() => {
-            Status::new("Locked").count(report.lock.packages.len(), "package")
-        }
         _ if command == "add" => Status::new("Installed").count(installed, "package"),
         (0, 0) if report.hook_trust_updated => Status::new("Updated").summary("Codex hook trust"),
         (0, 0) if report.audited => {

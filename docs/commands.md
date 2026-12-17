@@ -89,7 +89,7 @@ Each `<spec>` is a package name, or `name@<requirement>` with a [SemVer](https:/
 | `--trust` | Accept the executable parts listed for confirmation, without a prompt. |
 | `--skip-registry-check` | Skip the online registry check and print one warning naming the unchecked packages. |
 
-Source and pin options need exactly one spec. Adding a name that is already in the manifest updates its entry and keeps the options you leave out. Repeated `--without` and `--agent` options add to the existing lists.
+When using a source or pin option, run one `ks add` command per package. Adding a name that is already in the manifest updates its entry and keeps the options you leave out. Repeated `--without` and `--agent` options add to the existing lists.
 
 For example, `ks add roadmap --marketplace team-skills=https://example.org/team/skills` declares `team-skills` in `[marketplaces]` and uses it for `roadmap`. The repository URL must use HTTPS or SSH. To use an unpublished branch, push it first and use the repository's HTTPS URL.
 
@@ -104,7 +104,7 @@ are `hooks`, `commands`, and `agents`.
 
 If there is no `ks.toml`, `ks add` creates one in the current folder and reports the path. It never creates one in your home folder.
 
-`ks add` writes `ks.toml`, then `ks.lock`, then installs. If the install step fails, both files keep the new dependency. Run [`ks sync`](#ks-sync) to retry.
+`ks add` writes `ks.toml`, then `ks.lock`, then installs. If the install step fails, both files keep the new dependency. Run [`ks sync`](#ks-sync) to retry. If no agent is available, the command saves the dependency and reports what it wrote. Run `ks sync` once an agent is available, or `ks sync -g` for the global scope.
 
 ## ks remove
 
@@ -120,7 +120,7 @@ ks remove <package>... [options]
 | `--trust` | Accept the listed executable parts of the packages that remain, without a prompt. |
 | `--skip-registry-check` | Skip the online registry check. |
 
-A name that is not a direct dependency is reported together with the packages that need it. A package that another dependency still needs stays installed. Removing the last dependency writes an empty lock and removes the installations knacksack made in that scope.
+A name that is not a direct dependency is reported together with the packages that need it. A package that another dependency still needs stays installed. Removing the last dependency writes an empty lock and removes the installations knacksack made in that scope. If no agent is available, the command reports the files it wrote and how to sync later.
 
 If a package that stays cannot be fetched, the pruned manifest and lock are saved, the command exits 1, and `ks sync` finishes the job once the source is reachable.
 

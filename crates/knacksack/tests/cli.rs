@@ -399,3 +399,33 @@ fn output_to_a_closed_pipe_preserves_the_command_exit_status() {
         assert_eq!(status.code(), Some(code), "{args:?}");
     }
 }
+
+#[test]
+fn rehearsal_add_source_conflict_shows_a_single_package_example() {
+    let dir = tempfile::tempdir().unwrap();
+    for (color, error, usage, bold, reset) in [
+        ("never", "error:", "Usage:", "", ""),
+        (
+            "always",
+            "\x1b[1m\x1b[31merror:",
+            "\x1b[1m\x1b[36mUsage:",
+            "\x1b[1m",
+            "\x1b[0m",
+        ),
+    ] {
+        isolated(cargo_bin_cmd!("ks"))
+            .current_dir(dir.path())
+            .env("HOME", dir.path())
+            .env("USERPROFILE", dir.path())
+            .env("KNACKSACK_CONFIG_DIR", dir.path().join("config"))
+            .env("KNACKSACK_CACHE_DIR", dir.path().join("cache"))
+            .env("KNACKSACK_STATE_DIR", dir.path().join("state"))
+            .args(["--color", color, "add", "demo", "extra", "--marketplace", "example"])
+            .assert()
+            .code(2)
+            .stdout(is_empty())
+            .stderr(format!(
+                "{error}{reset} source and pin options require exactly one package\n  help: run one command per package, for example `ks add demo --marketplace example`\n\n{usage}{reset} {bold}ks{reset} [OPTIONS] <COMMAND>\n\nFor more information, try '{bold}--help{reset}'.\n"
+            ));
+    }
+}

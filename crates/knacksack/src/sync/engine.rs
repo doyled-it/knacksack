@@ -85,6 +85,8 @@ pub struct Report {
     pub agents: Vec<AgentResult>,
     /// All selected agent installations were current on the stamped fast path.
     pub audited: bool,
+    pub(crate) manifest_written: bool,
+    pub(crate) lock_written: bool,
     /// This invocation committed at least one Codex hook grant.
     pub hook_trust_updated: bool,
     /// Diagnostics for individual failed operations.
@@ -874,8 +876,11 @@ impl Engine<'_> {
                 &mut report.warnings,
                 recheck.check(Phase::BeforeApply, &targets)?,
             );
-            self.write_scope(&manifest_bytes, edited, &report.lock, changed, reviewed)?
-                .or(lock_bytes)
+            let written =
+                self.write_scope(&manifest_bytes, edited, &report.lock, changed, reviewed)?;
+            report.manifest_written = edited;
+            report.lock_written = written.is_some();
+            written.or(lock_bytes)
         };
         if !request.dry_run {
             evidence
@@ -1328,6 +1333,8 @@ impl Report {
             lock,
             agents: Vec::new(),
             audited: false,
+            manifest_written: false,
+            lock_written: false,
             hook_trust_updated: false,
             failed: Vec::new(),
             warnings: Vec::new(),
