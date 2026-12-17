@@ -150,6 +150,8 @@ fn execute(
             command: invocation(globals),
             skip: false,
         };
+        // Keep the preview's ref and object caches through sync so the lock
+        // still reflects the revisions shown for confirmation.
         let synced = Engine {
             session: &session,
             env: &env,

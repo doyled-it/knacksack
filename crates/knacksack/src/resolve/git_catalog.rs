@@ -50,7 +50,30 @@ struct Listing {
 }
 
 #[derive(Default)]
-pub(crate) struct GitMarketplaces(Memo<(SourceId, OsString), Discovered<Arc<Listing>>>);
+pub(crate) struct GitMarketplaces(Mutex<BTreeMap<(SourceId, OsString), MarketplaceSlot>>);
+
+type MarketplaceSlot = Arc<Mutex<Option<Arc<Listing>>>>;
+
+impl GitMarketplaces {
+    fn get_or_read(
+        &self,
+        key: (SourceId, OsString),
+        read: impl FnOnce() -> Discovered<Arc<Listing>>,
+    ) -> Discovered<Arc<Listing>> {
+        let entry = self
+            .0
+            .lock()
+            .expect("shared marketplace memo")
+            .entry(key)
+            .or_default()
+            .clone();
+        let mut listing = entry.lock().expect("shared marketplace listing");
+        if let Some(listing) = &*listing {
+            return Ok(Arc::clone(listing));
+        }
+        Ok(Arc::clone(listing.insert(read()?)))
+    }
+}
 
 enum ListingKind {
     Git {
@@ -427,7 +450,7 @@ impl GitCatalog {
             let key = (identity.clone(), fetch.as_arg().to_owned());
             let read = || self.read_git_marketplace(identity, fetch);
             match &self.shared_marketplaces {
-                Some(marketplaces) => marketplaces.0.get_or_init(key, read),
+                Some(marketplaces) => marketplaces.get_or_read(key, read),
                 None => read(),
             }
         })
