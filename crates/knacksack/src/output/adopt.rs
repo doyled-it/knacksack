@@ -578,6 +578,7 @@ fn write_outcome(
     quiet: bool,
     outcome: Finish,
 ) -> io::Result<ExitCode> {
+    let code = outcome.code(report);
     sync::write_notices(out, theme, &report.warnings, &report.notes)?;
     let mut by_plugin = BTreeMap::<_, (bool, BTreeSet<_>, BTreeSet<_>)>::new();
     for skip in &report.skipped {
@@ -604,7 +605,7 @@ fn write_outcome(
             error = error.help(help);
         }
         let error = sanitize::diagnostic(&error);
-        if problem && !error.causes.is_empty() {
+        if problem && (code == ExitCode::Failure || !error.causes.is_empty()) {
             error.render(out, theme)?;
         } else {
             error.render_labelled(out, theme, "note")?;
@@ -653,7 +654,7 @@ fn write_outcome(
             Finish::Completed { dry_run: true } => {}
         }
     }
-    Ok(outcome.code(report))
+    Ok(code)
 }
 
 #[cfg(test)]

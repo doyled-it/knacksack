@@ -17,11 +17,11 @@ use crate::{
     checksum::{Domain, Entry, EntryKind, checksum, entries_from_dir},
     lock::{Lock, LockedPackage},
     output::diagnostic::Diagnostic,
-    sync::{edit::quote_argument, session::Skips},
+    sync::edit::quote_argument,
 };
 
 use super::{
-    Adoption, Candidate, Package, Plan, Removed, ResultSet, Skipped, locked_package, plan::failure,
+    Adoption, Candidate, Package, Removed, ResultSet, Skipped, locked_package, plan::failure,
 };
 
 pub(crate) enum Confirmation<'a> {
@@ -31,9 +31,8 @@ pub(crate) enum Confirmation<'a> {
 
 pub(crate) fn remove(
     adoption: &Adoption<'_>,
-    plan: &Plan,
+    packages: &[Package],
     lock: &Lock,
-    skips: &Skips,
     project_removal: bool,
     confirm: impl Fn(Confirmation<'_>) -> bool,
     report: &mut ResultSet,
@@ -41,9 +40,9 @@ pub(crate) fn remove(
     let mut markets = BTreeMap::<_, BTreeSet<_>>::new();
     let journal = adoption.env.state_dir.join("adopt-journal.jsonl");
     let mut journal_written = false;
-    let total = plan.packages.iter().map(|package| package.rows.len()).sum();
+    let total = packages.iter().map(|package| package.rows.len()).sum();
     crate::progress::phase("Removing native copies", Some(total));
-    for package in &plan.packages {
+    for package in packages {
         let locked = locked_package(lock, &package.locked.name).filter(|locked| {
             locked.source == package.locked.source && locked.checksum == package.locked.checksum
         });
@@ -57,18 +56,6 @@ pub(crate) fn remove(
                 ));
                 continue;
             };
-            if let Some(&reason) = skips
-                .get(row.agent.as_str())
-                .and_then(|packages| packages.get(&locked.name))
-            {
-                report.skipped.push(Skipped::unsupported(
-                    row,
-                    reason,
-                    plan.implicit_selection,
-                    package.rows.iter().any(|copy| copy.agent != row.agent),
-                ));
-                continue;
-            }
             crate::progress::note("Verifying managed copy");
             match gate(adoption, row, locked) {
                 Ok(Some(note)) => report.notes.push(note),

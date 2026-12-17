@@ -1245,6 +1245,92 @@ exec "$FIXTURE_GIT" "$@"
     }
 
     #[test]
+    fn unsupported_native_copy_stays_locked_only_as_a_dependency() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let commit = fixture_with(
+            &root,
+            |repo| {
+                fs::write(
+                    repo.join(".claude-plugin/marketplace.json"),
+                    r#"{"name":"native","owner":{"name":"Fixture"},"plugins":[{"name":"demo","source":"./demo"},{"name":"lib","source":"./lib"}]}"#,
+                )
+                .unwrap();
+                fs::write(
+                    repo.join("demo/ks.toml"),
+                    "[dependencies]\nlib = { git = 'https://example.test/team/market', subdir = 'lib' }\n",
+                )
+                .unwrap();
+                fs::create_dir_all(repo.join("lib/.claude-plugin")).unwrap();
+                fs::write(
+                    repo.join("lib/.claude-plugin/plugin.json"),
+                    r#"{"name":"lib","version":"1.4.0"}"#,
+                )
+                .unwrap();
+                fs::create_dir(repo.join("lib/agents")).unwrap();
+                fs::write(repo.join("lib/agents/review.md"), "Review changes.\n").unwrap();
+            },
+            &["lib--v1.4.0"],
+        );
+        let cache = root.join("home/.codex/plugins/cache/native/lib/1.4.0");
+        fs::create_dir_all(cache.join(".claude-plugin")).unwrap();
+        fs::create_dir(cache.join("agents")).unwrap();
+        let lib = root.join("home/market.git/lib");
+        for file in [".claude-plugin/plugin.json", "agents/review.md"] {
+            fs::copy(lib.join(file), cache.join(file)).unwrap();
+        }
+        fs::write(
+            lib.join(".claude-plugin/plugin.json"),
+            r#"{"name":"lib","version":"1.5.0"}"#,
+        )
+        .unwrap();
+        fixture_git(&root, &["commit", "-am", "Update the library"]);
+        fixture_git(&root, &["tag", "lib--v1.5.0"]);
+        let lib_tip = fixture_git(&root, &["rev-parse", "HEAD"]);
+        claude_with(&root, &commit, true, "1.4.0", "user", None);
+        codex(&root, "https://example.test/team/market.git");
+        let script = root.join("bin/codex");
+        knacksack::exec_support::write_executable(
+            &script,
+            fs::read_to_string(&script).unwrap().replace("demo", "lib"),
+        );
+
+        let result = command(&root)
+            .args(["adopt", "-g", "--yes", "--json"])
+            .assert()
+            .success();
+        let outcome: serde_json::Value =
+            serde_json::from_slice(&result.get_output().stdout).unwrap();
+        assert_eq!(
+            outcome,
+            serde_json::json!({
+                "status":"ok",
+                "adopted":["demo"],
+                "removed":[{"agent":"claude","plugin":"demo@native","scope":"user"}],
+                "skipped":[{"plugin":"lib@native","reason":"Codex cannot load this plugin's agent definitions, so there is nothing to adopt for it."}]
+            })
+        );
+        let manifest = fs::read_to_string(root.join("config/ks.toml")).unwrap();
+        let dependencies = knacksack::manifest::parse(&manifest).unwrap().dependencies;
+        assert_eq!(dependencies.keys().collect::<Vec<_>>(), ["demo"]);
+        assert!(manifest.contains("agents = [\"claude\"]"), "{manifest}");
+        let lock = fs::read_to_string(root.join("config/ks.lock")).unwrap();
+        let lock = knacksack::lock::Lock::parse(&lock).unwrap();
+        let [demo, lib] = lock.packages.as_slice() else {
+            panic!("expected the direct and transitive package, got {lock:?}");
+        };
+        assert_eq!(demo.name, "demo");
+        assert_eq!(lib.name, "lib");
+        assert_eq!(lib.commit.as_deref(), Some(lib_tip.as_str()));
+        assert_eq!(demo.dependencies[0].name, lib.name);
+        assert_eq!(lib.agents, [knacksack::agents::Agent::Claude]);
+        let calls = fs::read_to_string(root.join("home/codex-calls")).unwrap();
+        assert!(!calls.contains("plugin add"), "{calls}");
+        assert!(!calls.contains("plugin remove"), "{calls}");
+        assert!(!root.join("home/codex-removed").exists());
+    }
+
+    #[test]
     fn native_copy_with_hooks_in_two_files_is_skipped() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().canonicalize().unwrap();
@@ -1299,8 +1385,9 @@ exec "$FIXTURE_GIT" "$@"
             .args(["adopt", "-g", "--yes", "--agent", "codex", "demo@native"])
             .assert()
             .code(1)
-            .stderr(contains("note: adoption of demo@native"))
-            .stderr(contains("help: There is nothing to retry on Codex."))
+            .stderr(contains(
+                "warning: adoption of demo@native\n  help: There is nothing to retry on Codex.\n",
+            ))
             .stderr(contains("to retry adoption of").not());
         let result = command(root)
             .env("COLUMNS", "160")

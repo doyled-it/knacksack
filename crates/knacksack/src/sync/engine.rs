@@ -27,7 +27,7 @@ use super::{
     desired, diff,
     edit::{self, Operation},
     notices,
-    session::{Session, SkipReason, Skips, Stamp},
+    session::{Session, SkipReason, Stamp},
     transport,
     trust::{self, Answer, Case, Evidence, Needed, Prompter},
 };
@@ -153,10 +153,9 @@ impl Engine<'_> {
             Ok(guard?)
         };
         self.sync_inner(request, guard, &[], None, load, make_catalog)
-            .map(|(report, _)| report)
     }
 
-    /// Reconcile the reviewed adoption lock and return intentional skips for native removal.
+    /// Reconcile an adoption using its reviewed lock while the caller holds the command lock.
     pub(crate) fn sync_guarded(
         &self,
         request: &Request<'_>,
@@ -165,7 +164,7 @@ impl Engine<'_> {
         preview: &Lock,
         load: impl FnOnce() -> Result<(String, Option<String>), Diagnostic>,
         make_catalog: impl FnOnce(&Manifest, &Path, Option<&Lock>) -> CompositeCatalog,
-    ) -> Result<(Report, Skips), Diagnostic> {
+    ) -> Result<Report, Diagnostic> {
         self.sync_inner(
             request,
             Ok(Some(guard)),
@@ -184,7 +183,7 @@ impl Engine<'_> {
         preview: Option<&Lock>,
         load: impl FnOnce() -> Result<(String, Option<String>), Diagnostic>,
         make_catalog: impl FnOnce(&Manifest, &Path, Option<&Lock>) -> CompositeCatalog,
-    ) -> Result<(Report, Skips), Diagnostic> {
+    ) -> Result<Report, Diagnostic> {
         let (original_manifest, lock_bytes) = load()?;
         let existing = lock_bytes.as_deref().map(Lock::parse).transpose()?;
         let is_remove = matches!(request.operation, Operation::Remove(_));
@@ -252,7 +251,7 @@ impl Engine<'_> {
             {
                 let mut report = Report::new(lock.clone(), Vec::new());
                 report.audited = true;
-                return Ok((report, stamp.skipped.clone()));
+                return Ok(report);
             }
         }
 
@@ -730,7 +729,7 @@ impl Engine<'_> {
                         stale_lock(&self.session.scope)
                             .cause("the installation needs new lock approvals"),
                     );
-                    return Ok((report, skipped));
+                    return Ok(report);
                 }
                 if let Some(accepted) = &accepted {
                     // Trimming hooks can make a plugin eligible for another adapter.
@@ -805,7 +804,7 @@ impl Engine<'_> {
                                 ));
                             }
                             report.blocked = Some(diagnostic);
-                            return Ok((report, skipped));
+                            return Ok(report);
                         }
                         Answer::Skip(keys)
                             if !keys.is_empty()
@@ -838,7 +837,7 @@ impl Engine<'_> {
                                 &direct,
                                 global,
                             ));
-                            return Ok((report, skipped));
+                            return Ok(report);
                         }
                     }
                 }
@@ -962,7 +961,7 @@ impl Engine<'_> {
                 &report.lock,
                 desired::kinds(&prepared),
             )
-            .with_skips(skipped.clone())
+            .with_skips(skipped)
             .write(self.stamp)
             .map_err(adapter_error)?;
         }
@@ -978,7 +977,7 @@ impl Engine<'_> {
                 }
             }
         }
-        Ok((report, skipped))
+        Ok(report)
     }
 
     fn current_registry_packages(

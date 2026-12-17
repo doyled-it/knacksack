@@ -131,11 +131,8 @@ fn execute(
     {
         return Ok(false);
     }
-    let (lock, skips) = if plan.packages.iter().all(|package| package.ready) {
-        (
-            existing.expect("a ready package has a lock"),
-            Default::default(),
-        )
+    let lock = if plan.packages.iter().all(|package| package.ready) {
+        existing.expect("a ready package has a lock")
     } else {
         let edits: Vec<_> = plan
             .packages
@@ -155,7 +152,7 @@ fn execute(
         };
         // Keep the preview's ref and object caches through sync so the lock
         // still reflects the revisions shown for confirmation.
-        let (synced, skips) = Engine {
+        let synced = Engine {
             session: &session,
             env: &env,
             cache_dir: &cache,
@@ -201,13 +198,12 @@ fn execute(
                 .warnings
                 .push(Diagnostic::warning(error.headline).cause(error.causes.join(": ")));
         }
-        (synced.lock, skips)
+        synced.lock
     };
     adopt::remove(
         &adoption,
-        &plan,
+        &plan.packages,
         &lock,
-        &skips,
         options.remove_project_scope,
         |request| confirm_removal(globals, request),
         report,
