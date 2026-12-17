@@ -81,3 +81,85 @@ The largest measured costs follow the Git subprocess count. Sharing successful
 remote and catalog observations comes first, followed by reducing local
 object reads and overlapping independent remote work. Native installation
 evidence and the checks immediately before each removal stay separate.
+
+## Measurement after each change
+
+Each build started from a copy of the same native installation with an empty
+managed cache. The dry run warmed that cache for the real run. Real runs used
+a terminal and answered the adoption and trust prompts. The final release
+binary was built at `8f9e654`. Git counts below are
+for processes started by `ks`. Git processes started inside agent commands
+are included in agent elapsed time.
+
+| Build | Run | Wall | Git interval union | Git excluding batch lifetimes | Agent CLI time | Git calls | One-minute load, start to end |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | --- |
+| Base | Dry | 158.49 s | 106.35 s | 104.48 s | 10.30 s | 1,479 | 31.73 to 18.95 |
+| Base | Real | 222.53 s | 103.15 s | 101.21 s | 61.57 s | 1,568 | 18.15 to 20.66 |
+| Shared refs and marketplaces | Dry | 121.22 s | 64.84 s | 61.86 s | 9.59 s | 1,172 | 22.01 to 20.39 |
+| Shared refs and marketplaces | Real | 166.09 s | 45.49 s | 42.47 s | 67.52 s | 1,256 | 23.27 to 19.70 |
+| Batch objects and tree reuse | Dry | 63.74 s | 47.42 s | 28.24 s | 11.37 s | 556 | 23.73 to 18.32 |
+| Batch objects and tree reuse | Real | 171.10 s | 156.59 s | 26.21 s | 94.51 s | 550 | 20.73 to 25.40 |
+| Bounded ref probes | Dry | 97.66 s | 54.88 s | 33.69 s | 40.65 s | 556 | 23.69 to 36.08 |
+| Bounded ref probes | Real | 179.12 s | 169.44 s | 26.32 s | 104.49 s | 550 | 32.63 to 45.03 |
+| Shared native inventory | Dry | 71.72 s | 68.54 s | 41.69 s | 1.37 s | 556 | 42.15 to 34.34 |
+| Shared native inventory | Real | 161.05 s | 159.48 s | 26.47 s | 84.22 s | 550 | 31.71 to 36.26 |
+
+The Git interval union includes the lifetimes of persistent batch readers,
+which sit idle between object requests. It can overlap agent time. The
+column excluding batch lifetimes measures the other Git processes and
+provides a consistent comparison across builds. Real agent time rose
+by 27 seconds between the second and third builds while time in other Git
+processes fell by 16 seconds.
+
+With bounded probes, the three ref listings summed to 2.69 s and occupied
+1.82 s of wall time. The batch stage ran the three listings sequentially in
+2.05 s. The dry run for bounded probes overlapped the workspace verification
+suite, and agent calls alone took 29 seconds longer than on the previous build.
+Sharing the native registration list reduced the dry run from 19 agent
+commands to three, and the real run from 156 agent commands to 140.
+Removal still rechecks each candidate before uninstalling.
+
+| Build and run | `ls-remote` | `cat-file` | Of which `--batch` | `ls-tree` | `for-each-ref` | `rev-parse` | Other Git |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Base, dry | 112 | 566 | 107 | 411 | 189 | 186 | 15 |
+| Base, real | 117 | 605 | 107 | 463 | 190 | 190 | 3 |
+| Shared refs and marketplaces, dry | 3 | 467 | 107 | 378 | 156 | 153 | 15 |
+| Shared refs and marketplaces, real | 3 | 506 | 107 | 430 | 157 | 157 | 3 |
+| Batch objects and tree reuse, dry | 3 | 159 | 3 | 70 | 156 | 153 | 15 |
+| Batch objects and tree reuse, real | 3 | 160 | 3 | 70 | 157 | 157 | 3 |
+| Bounded ref probes, dry | 3 | 159 | 3 | 70 | 156 | 153 | 15 |
+| Bounded ref probes, real | 3 | 160 | 3 | 70 | 157 | 157 | 3 |
+| Shared native inventory, dry | 3 | 159 | 3 | 70 | 156 | 153 | 15 |
+| Shared native inventory, real | 3 | 160 | 3 | 70 | 157 | 157 | 3 |
+
+The other dry-run calls comprised four fetches, three repository
+initializations, six ref writes, one history listing, and one version
+check. The other real-run calls comprised one fetch, one history listing,
+and one version check.
+
+The final dry run took 55% less wall time and made 62% fewer Git calls
+than the base. The real run took 28% less wall time and made 65% fewer
+Git calls. Every dry run exited 0. The real runs adopted 17 packages and
+removed 32 native copies. They exited 1 because one agent could not
+verify a managed copy of `code-simplifier`. The managed lockfiles matched
+byte for byte across all five builds. The base and final dry previews
+were identical. Their real output also matched after stripping terminal
+progress redraws. The audited real agent settings had identical hashes
+before and after each run.
+
+## Interleaved dry-run replay
+
+After the final real run, the base and final binaries each ran again
+from a fresh copy of the same native installation with an empty managed
+cache. The replays started at similar one-minute loads. Their previews
+matched byte for byte, and each build reproduced its earlier Git counts.
+
+| Build | Wall | Git interval union | Git excluding batch lifetimes | Agent CLI time | Git calls | One-minute load, start to end |
+| --- | ---: | ---: | ---: | ---: | ---: | --- |
+| Base | 221.25 s | 148.41 s | 143.92 s | 12.16 s | 1,479 | 32.05 to 29.94 |
+| Final | 73.33 s | 68.82 s | 43.87 s | 3.83 s | 556 | 29.98 to 43.34 |
+
+This record covers two dry runs each for the base and final builds and
+one real run per build. The final code passed formatting, Clippy with
+warnings denied, and the full locked workspace test suite with two
+test threads.
