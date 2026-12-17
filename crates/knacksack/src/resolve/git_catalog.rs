@@ -7,6 +7,7 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet},
+    ffi::OsString,
     path::PathBuf,
     sync::{Arc, Mutex, OnceLock},
     thread,
@@ -47,6 +48,9 @@ struct Listing {
     kind: ListingKind,
     marketplace: Marketplace,
 }
+
+#[derive(Default)]
+pub(crate) struct GitMarketplaces(Memo<(SourceId, OsString), Discovered<Arc<Listing>>>);
 
 enum ListingKind {
     Git {
@@ -149,6 +153,7 @@ pub struct GitCatalog {
     tags: Memo<SourceId, Discovered<Arc<[TagRef]>>>,
     heads: Memo<(SourceId, String), Discovered<Commit>>,
     marketplaces: Memo<SourceId, Discovered<Arc<Listing>>>,
+    shared_marketplaces: Option<Arc<GitMarketplaces>>,
     https_marketplaces: Memo<String, Discovered<Arc<Listing>>>,
     commits: Memo<CommitKey, Discovered<()>>,
     manifests: Memo<ManifestKey, Discovered<Vec<Edge>>>,
@@ -172,6 +177,7 @@ impl GitCatalog {
             tags: Memo::default(),
             heads: Memo::default(),
             marketplaces: Memo::default(),
+            shared_marketplaces: None,
             https_marketplaces: Memo::default(),
             commits: Memo::default(),
             manifests: Memo::default(),
@@ -182,6 +188,10 @@ impl GitCatalog {
     pub fn with_marketplace_checksums(mut self, checksums: BTreeMap<String, String>) -> Self {
         self.marketplace_checksums = checksums;
         self
+    }
+
+    pub(crate) fn share_git_marketplaces(&mut self, marketplaces: Arc<GitMarketplaces>) {
+        self.shared_marketplaces = Some(marketplaces);
     }
 
     pub fn take_marketplace_reads(&self) -> Vec<MarketplaceRead> {
@@ -414,23 +424,36 @@ impl GitCatalog {
 
     fn git_marketplace(&self, identity: SourceId, fetch: FetchUrl) -> Discovered<Arc<Listing>> {
         self.marketplaces.get_or_init(identity.clone(), || {
-            let repo = self.repo(&identity);
-            let commit = repo
-                .head_of(&fetch, RefSpec::DefaultBranch)
-                .map_err(|error| source_error(&identity, error.into()))?;
-            repo.ensure_commit(&fetch, &commit)
-                .map_err(|error| fetch_error(&identity, error.into()))?;
-            let marketplace = Marketplace::read(&repo, &commit, &identity, &fetch)
-                .map_err(|error| candidate_error(&identity, diagnostic_text(&error.into())))?;
-            Ok(Arc::new(Listing {
-                kind: ListingKind::Git {
-                    identity,
-                    fetch,
-                    commit: CommitId::from(&commit),
-                },
-                marketplace,
-            }))
+            let key = (identity.clone(), fetch.as_arg().to_owned());
+            let read = || self.read_git_marketplace(identity, fetch);
+            match &self.shared_marketplaces {
+                Some(marketplaces) => marketplaces.0.get_or_init(key, read),
+                None => read(),
+            }
         })
+    }
+
+    fn read_git_marketplace(
+        &self,
+        identity: SourceId,
+        fetch: FetchUrl,
+    ) -> Discovered<Arc<Listing>> {
+        let repo = self.repo(&identity);
+        let commit = repo
+            .head_of(&fetch, RefSpec::DefaultBranch)
+            .map_err(|error| source_error(&identity, error.into()))?;
+        repo.ensure_commit(&fetch, &commit)
+            .map_err(|error| fetch_error(&identity, error.into()))?;
+        let marketplace = Marketplace::read(&repo, &commit, &identity, &fetch)
+            .map_err(|error| candidate_error(&identity, diagnostic_text(&error.into())))?;
+        Ok(Arc::new(Listing {
+            kind: ListingKind::Git {
+                identity,
+                fetch,
+                commit: CommitId::from(&commit),
+            },
+            marketplace,
+        }))
     }
 
     pub(super) fn prepare_https_marketplace(

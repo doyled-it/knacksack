@@ -1197,6 +1197,19 @@ exec "$FIXTURE_GIT" "$@"
             cache.join("plugin.json"),
         )
         .unwrap();
+        let git = root.join("bin/git");
+        fs::create_dir(root.join("bin/real")).unwrap();
+        fs::rename(&git, root.join("bin/real/git")).unwrap();
+        knacksack::exec_support::write_executable(
+            &git,
+            r#"#!/bin/sh
+case " $* " in
+  *" ls-remote "*) printf 'refs\n' ;;
+  *" ls-tree "*":(top,literal).claude-plugin/marketplace.json "*) printf 'catalog\n' ;;
+esac >> "$HOME/git-trace"
+exec "${0%/*}/real/git" "$@"
+"#,
+        );
         let output = command(&root)
             .args(["adopt", "-g", "--dry-run"])
             .assert()
@@ -1207,6 +1220,17 @@ exec "$FIXTURE_GIT" "$@"
         assert!(
             text.lines().all(|line| line.chars().count() <= 100),
             "{text}"
+        );
+        let trace = fs::read_to_string(root.join("home/git-trace")).unwrap();
+        assert_eq!(
+            trace.lines().filter(|line| *line == "refs").count(),
+            1,
+            "{trace}"
+        );
+        assert_eq!(
+            trace.lines().filter(|line| *line == "catalog").count(),
+            1,
+            "{trace}"
         );
     }
 

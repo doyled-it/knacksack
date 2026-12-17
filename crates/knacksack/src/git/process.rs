@@ -4,17 +4,20 @@
 //! gets its own process group but can still inherit a controlling terminal.
 //! SSH_ASKPASS_REQUIRE=never and null stdin apply in either case.
 
-use std::ffi::OsStr;
+use std::collections::BTreeMap;
+use std::ffi::{OsStr, OsString};
 use std::fmt;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdout, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, mpsc};
+use std::sync::{Arc, Mutex, TryLockError, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::{ExitCode, output::diagnostic::Diagnostic};
+
+use super::FetchUrl;
 
 pub(super) const POLL: Duration = Duration::from_millis(10);
 const STDOUT_CAP: usize = 32 * 1024 * 1024;
@@ -81,6 +84,7 @@ pub struct Git {
     deadline: Option<Instant>,
     env: Option<GitEnv>,
     version: Option<Arc<Mutex<bool>>>,
+    remote_refs: Option<Arc<RemoteRefs>>,
     #[cfg(test)]
     executable: PathBuf,
 }
@@ -92,6 +96,7 @@ impl Default for Git {
             deadline: None,
             env: None,
             version: None,
+            remote_refs: None,
             #[cfg(test)]
             executable: PathBuf::from("git"),
         }
@@ -99,6 +104,64 @@ impl Default for Git {
 }
 
 impl Git {
+    pub(crate) fn memoize_remote_refs(mut self) -> Self {
+        self.remote_refs = Some(Arc::default());
+        self
+    }
+
+    pub(super) fn advertised_refs(&self, url: &FetchUrl) -> Result<Option<Arc<[u8]>>, GitError> {
+        let Some(refs) = &self.remote_refs else {
+            return Ok(None);
+        };
+        let entry = refs
+            .0
+            .lock()
+            .expect("remote refs cache")
+            .entry(url.as_arg().to_owned())
+            .or_default()
+            .clone();
+        let started = Instant::now();
+        let mut snapshot = loop {
+            let remaining = self
+                .timeout
+                .saturating_sub(started.elapsed())
+                .min(self.deadline_remaining().unwrap_or(Duration::MAX));
+            if remaining.is_zero() {
+                return Err(GitError::Timeout {
+                    command: "git ls-remote".into(),
+                    duration: self.timeout,
+                });
+            }
+            match entry.try_lock() {
+                Ok(snapshot) => break snapshot,
+                Err(TryLockError::WouldBlock) => thread::sleep(POLL.min(remaining)),
+                Err(TryLockError::Poisoned(_)) => {
+                    return Err(GitError::InvalidOutput(
+                        "remote ref discovery was interrupted",
+                    ));
+                }
+            }
+        };
+        if let Some(snapshot) = &*snapshot {
+            return Ok(Some(Arc::clone(snapshot)));
+        }
+        let args = [
+            OsStr::new("ls-remote"),
+            OsStr::new("--symref"),
+            OsStr::new("--"),
+            url.as_arg(),
+            OsStr::new("HEAD"),
+            OsStr::new("refs/heads/*"),
+            OsStr::new("refs/tags/*"),
+        ];
+        match self.run_outside(&args, url.is_local()) {
+            Ok(bytes) => Ok(Some(Arc::clone(snapshot.insert(bytes.into())))),
+            // A large repository can still satisfy a narrow ref lookup.
+            Err(GitError::OutputLimit(_)) => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
     pub fn with_timeout(mut self, timeout: Duration) -> Self {
         self.timeout = timeout;
         self
@@ -510,6 +573,17 @@ impl Git {
             }
             thread::sleep(POLL);
         }
+    }
+}
+
+type RefSnapshot = Arc<Mutex<Option<Arc<[u8]>>>>;
+
+#[derive(Default)]
+struct RemoteRefs(Mutex<BTreeMap<OsString, RefSnapshot>>);
+
+impl fmt::Debug for RemoteRefs {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("RemoteRefs").finish_non_exhaustive()
     }
 }
 

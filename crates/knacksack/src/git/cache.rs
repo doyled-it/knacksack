@@ -561,6 +561,27 @@ impl CacheRepo {
         options: &[&str],
         patterns: Option<&[&str]>,
     ) -> Result<Vec<u8>, GitError> {
+        if let Some(snapshot) = self.git.advertised_refs(url)? {
+            let mut selected = Vec::new();
+            for row in snapshot.split_inclusive(|&byte| byte == b'\n') {
+                let Some(name) = row
+                    .strip_suffix(b"\n")
+                    .unwrap_or(row)
+                    .splitn(2, |&byte| byte == b'\t')
+                    .nth(1)
+                else {
+                    continue;
+                };
+                let matches = match patterns {
+                    Some(patterns) => patterns.iter().any(|pattern| pattern.as_bytes() == name),
+                    None => name.starts_with(b"refs/tags/"),
+                };
+                if matches {
+                    selected.extend_from_slice(row);
+                }
+            }
+            return Ok(selected);
+        }
         let mut args = vec![OsStr::new("ls-remote")];
         args.extend(options.iter().map(OsStr::new));
         args.extend([OsStr::new("--"), url.as_arg()]);

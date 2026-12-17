@@ -48,7 +48,7 @@ impl FetchUrl {
         }
     }
 
-    pub(super) fn as_arg(&self) -> &OsStr {
+    pub(crate) fn as_arg(&self) -> &OsStr {
         match self {
             Self::Remote(remote) => OsStr::new(&remote.0),
             #[cfg(test)]
