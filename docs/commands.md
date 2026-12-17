@@ -89,7 +89,7 @@ Each `<spec>` is a package name, or `name@<requirement>` with a [SemVer](https:/
 | `--trust` | Accept the executable parts listed for confirmation, without a prompt. |
 | `--skip-registry-check` | Skip the online registry check and print one warning naming the unchecked packages. |
 
-When using a source or pin option, run one `ks add` command per package. Adding a name that is already in the manifest updates its entry and keeps the options you leave out. Repeated `--without` and `--agent` options add to the existing lists.
+When using a source or pin option, run one `ks add` command per package. If you supply several packages, the error shows how to run the command for the first package with your options. Adding a name that is already in the manifest updates its entry and keeps the options you leave out. Repeated `--without` and `--agent` options add to the existing lists.
 
 For example, `ks add roadmap --marketplace team-skills=https://example.org/team/skills` declares `team-skills` in `[marketplaces]` and uses it for `roadmap`. The repository URL must use HTTPS or SSH. To use an unpublished branch, push it first and use the repository's HTTPS URL.
 
@@ -104,7 +104,7 @@ are `hooks`, `commands`, and `agents`.
 
 If there is no `ks.toml`, `ks add` creates one in the current folder and reports the path. It never creates one in your home folder.
 
-`ks add` writes `ks.toml`, then `ks.lock`, then installs. If the install step fails, both files keep the new dependency. Run [`ks sync`](#ks-sync) to retry. If no agent is available, the command saves the dependency and reports what it wrote. Run `ks sync` once an agent is available, or `ks sync -g` for the global scope.
+`ks add` writes `ks.toml`, then `ks.lock`, then installs. If the install step fails, both files keep the new dependency. Run [`ks sync`](#ks-sync) to retry. If no agent is available, the command reports whether it wrote the manifest or lock. Run `ks sync` once an agent is available, or `ks sync -g` for the global scope.
 
 ## ks remove
 

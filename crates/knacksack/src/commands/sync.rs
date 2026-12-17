@@ -154,12 +154,21 @@ pub(super) fn run_operation(
         return output::sync::data(globals, fields);
     }
     if no_agent_edit {
-        let message = "No agent was available to install packages.";
+        let message = if command == "remove" {
+            "No agent was available to apply the change."
+        } else {
+            "No agent was available to sync the dependency."
+        };
         let status = match (report.manifest_written, report.lock_written) {
             (true, true) => Status::new("Wrote").summary(format!("ks.toml and ks.lock. {message}")),
             (true, false) => Status::new("Wrote").summary(format!("ks.toml. {message}")),
             (false, true) => Status::new("Wrote").summary(format!("ks.lock. {message}")),
-            (false, false) => Status::new(message),
+            (false, false) => {
+                report
+                    .notes
+                    .retain(|note| !note.starts_with("updated dependency "));
+                Status::new("Kept").summary(format!("ks.toml and ks.lock unchanged. {message}"))
+            }
         }
         .next(if globals.global {
             "run `ks sync -g` once an agent is available"
