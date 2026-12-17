@@ -28,7 +28,7 @@ pub(crate) use shell::{Edge, EmbeddedCode};
 pub use shell::{EdgeKind, Language, ReadOutput, read_shell};
 pub use types::{Answer, Answers, CodeFindings, FilesSeen, Finding, Question, Reason, Unfollowed};
 
-pub const READER_VERSION: u32 = 2;
+pub const READER_VERSION: u32 = 3;
 
 /// Read a part from its verified definitions and the files in its digest reach.
 pub fn read_part(entries: &[Entry], parts: &ExecutableParts, part: &ExecPart) -> CodeFindings {

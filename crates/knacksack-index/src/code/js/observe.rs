@@ -13,6 +13,27 @@ use crate::code::{
 
 const UNKNOWN_HOST: &str = "(host given at run time)";
 const UNKNOWN_PATH: &str = "(path built at run time)";
+const UNKNOWN_PROGRAM: &str = "(a program chosen at run time)";
+
+fn is_rooted(path: &str) -> bool {
+    path.starts_with('/') || path == "~" || path.starts_with("~/")
+}
+
+fn home_relative(path: &str) -> Option<&str> {
+    if path == "~" || path == "/root" {
+        return Some("");
+    }
+    if let Some(rest) = path
+        .strip_prefix("~/")
+        .or_else(|| path.strip_prefix("/root/"))
+    {
+        return Some(rest);
+    }
+    let rest = path
+        .strip_prefix("/home/")
+        .or_else(|| path.strip_prefix("/Users/"))?;
+    Some(rest.split_once('/').map_or("", |(_, tail)| tail))
+}
 
 impl<'a> Reader<'a, '_> {
     pub(super) fn call(
@@ -27,6 +48,22 @@ impl<'a> Reader<'a, '_> {
         match action {
             Action::Shell | Action::Process | Action::Fork => {
                 self.process(action, open, end, line)?
+            }
+            Action::Worker => self.worker(first, syntax.arg(open, end, 1), line)?,
+            Action::DynamicLoad => self.uncertain(Reason::LoadsCodeAtRunTime, line),
+            Action::Chdir => self.change_directory(first, line)?,
+            Action::ProgramUnknown => self.program(UNKNOWN_PROGRAM, line),
+            Action::Browser => {
+                self.program(UNKNOWN_PROGRAM, line);
+                self.host(UNKNOWN_HOST, line);
+            }
+            Action::Git => self.program("git", line),
+            Action::GitNetwork => {
+                self.program("git", line);
+                self.destination(first, false, line)?;
+            }
+            Action::GitClient | Action::NetworkClient => {
+                self.uncertain(Reason::ComputedAccess, line)
             }
             Action::Url => self.destination(first, false, line)?,
             Action::UrlSecond => self.destination(syntax.arg(open, end, 1), false, line)?,
@@ -67,6 +104,22 @@ impl<'a> Reader<'a, '_> {
                 }
             }
             Action::Read => self.read(first, line)?,
+            Action::ReadGlob => {
+                let cwd = syntax.property(syntax.arg(open, end, 1), &["cwd"]);
+                if let Some(cwd) = cwd {
+                    self.read(cwd, line)?;
+                }
+                if let Some(close) = syntax
+                    .close(first.start, "[")
+                    .filter(|end| *end + 1 == first.end)
+                {
+                    for path in syntax.range_arg(first.start, close) {
+                        self.read(path, line)?;
+                    }
+                } else {
+                    self.read(first, line)?;
+                }
+            }
             Action::Dotenv => {
                 if let Some(path) = syntax.property(first, &["path"]) {
                     self.read(path, line)?;
@@ -144,6 +197,48 @@ impl<'a> Reader<'a, '_> {
             .push(Finding::new(host, self.file, line));
     }
 
+    fn program(&mut self, program: &str, line: usize) {
+        self.output
+            .findings
+            .programs
+            .push(Finding::new(program, self.file, line));
+    }
+
+    fn worker(
+        &mut self,
+        input: Range<usize>,
+        options: Range<usize>,
+        line: usize,
+    ) -> Result<(), LimitReached> {
+        let syntax = self.syntax;
+        if !options.is_empty() {
+            let object = syntax
+                .close(options.start, "{")
+                .filter(|end| *end + 1 == options.end);
+            if !object.is_some_and(|end| {
+                syntax.range_arg(options.start, end).all(|field| {
+                    let key = syntax.atom(field.start);
+                    key.is_some()
+                        && syntax.is(field.start + 1, ":")
+                        && (key != Some("eval")
+                            || (field.len() == 3 && syntax.is(field.start + 2, "false")))
+                })
+            }) {
+                self.uncertain(Reason::RunsCodeBuiltAtRunTime, line);
+                return Ok(());
+            }
+        }
+        if let Some(path) = self
+            .literal(input)?
+            .filter(|path| super::local_import(path) || path.starts_with('/'))
+        {
+            self.import_edge(path, line);
+        } else {
+            self.uncertain(Reason::LoadsCodeAtRunTime, line);
+        }
+        Ok(())
+    }
+
     fn destination(
         &mut self,
         input: Range<usize>,
@@ -176,17 +271,71 @@ impl<'a> Reader<'a, '_> {
 
     fn read(&mut self, path: Range<usize>, line: usize) -> Result<(), LimitReached> {
         if let Some(path) = self.path(path, 0)? {
-            self.budget.spend(1)?;
-            if tables::sensitive_path(&path) {
+            let (resolved, escaped_home) = self.resolved_path(&path)?;
+            let relative_home = home_relative(&resolved);
+            if tables::sensitive_path(&resolved)
+                || relative_home.is_some_and(|rest| tables::sensitive_path(&format!("~/{rest}")))
+            {
+                let display = if self.cwd.is_some() && !is_rooted(&path) {
+                    resolved.as_str()
+                } else {
+                    path.as_ref()
+                };
                 self.output
                     .findings
                     .reads
-                    .push(Finding::new(path, self.file, line));
+                    .push(Finding::new(display, self.file, line));
+            } else if escaped_home || resolved == "/" || relative_home == Some("") {
+                self.uncertain(Reason::ComputedAccess, line);
             }
         } else {
             self.uncertain(Reason::ComputedAccess, line);
         }
         Ok(())
+    }
+
+    fn change_directory(&mut self, path: Range<usize>, line: usize) -> Result<(), LimitReached> {
+        if let Some(path) = self.path(path, 0)? {
+            let (resolved, escaped_home) = self.resolved_path(&path)?;
+            if !escaped_home && is_rooted(&resolved) && self.cwd.is_none() {
+                self.cwd = Some(resolved);
+                return Ok(());
+            }
+        }
+        // Keep the previously observed directory as a possible origin.
+        self.uncertain(Reason::ComputedAccess, line);
+        Ok(())
+    }
+
+    fn resolved_path(&mut self, path: &str) -> Result<(String, bool), LimitReached> {
+        let path = match &self.cwd {
+            Some(directory) if !is_rooted(path) => {
+                self.budget
+                    .spend(directory.len().saturating_add(path.len()).max(1))?;
+                Cow::Owned(format!("{directory}/{path}"))
+            }
+            _ => {
+                self.budget.spend(path.len().max(1))?;
+                Cow::Borrowed(path)
+            }
+        };
+        let mut parts = Vec::new();
+        let mut escaped_home = false;
+        for part in path.split('/') {
+            match part {
+                "" | "." => {}
+                ".." => match parts.last() {
+                    Some(&"~") => escaped_home = true,
+                    Some(&"..") | None if !path.starts_with('/') => parts.push(".."),
+                    _ => {
+                        parts.pop();
+                    }
+                },
+                _ => parts.push(part),
+            }
+        }
+        let root = if path.starts_with('/') { "/" } else { "" };
+        Ok((format!("{root}{}", parts.join("/")), escaped_home))
     }
 
     pub(super) fn read_default_env(&mut self, line: usize) {
@@ -234,7 +383,16 @@ impl<'a> Reader<'a, '_> {
         }
         let second = syntax.arg(open, end, 1);
         let third = syntax.arg(open, end, 2);
-        let args = if let Some(cmd) = syntax.property(first.clone(), &["cmd"]) {
+        let args = if let Some(command) = syntax.property(first.clone(), &["command"]) {
+            let Some(program) = self.literal(command)? else {
+                self.uncertain(Reason::CommandBuiltAtRunTime, line);
+                return Ok(());
+            };
+            argv.push(program);
+            syntax
+                .property(first.clone(), &["args"])
+                .unwrap_or(end..end)
+        } else if let Some(cmd) = syntax.property(first.clone(), &["cmd"]) {
             cmd
         } else if syntax.is(first.start, "[") {
             first.clone()

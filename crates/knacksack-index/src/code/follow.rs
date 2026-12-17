@@ -19,11 +19,14 @@ use crate::{
     executable::{ExecPart, ExecutableParts},
 };
 
+mod javascript;
+
+use javascript::JsPackageError;
+
 const OUTSIDE_PACKAGE: &str = "runs a file that is not in the package";
 const FILE_LIMIT: &str = "file exceeds 4 MiB";
 const PART_LIMIT: &str = "input exceeds 4 MiB per part";
 const PACKAGE_LIMIT: &str = "package reading limit reached";
-const JS_EXTENSIONS: &[&str] = &[".js", ".mjs", ".cjs", ".ts", ".mts", ".cts"];
 
 pub(super) fn read_parts(
     entries: &[Entry],
@@ -79,6 +82,8 @@ type Content<'a> = Result<Script<'a>, &'static str>;
 struct Script<'a> {
     text: &'a str,
     extension: Option<Language>,
+    extensionless: bool,
+    // A present shebang may name an unsupported interpreter.
     shebang: Option<Option<Language>>,
     batch: bool,
 }
@@ -116,6 +121,7 @@ impl<'a, 'p> Package<'a, 'p> {
             package: self,
             reach,
             pending: BTreeMap::new(),
+            javascript_packages: BTreeMap::new(),
             seen: BTreeSet::new(),
             seen_paths: BTreeSet::new(),
             findings: CodeFindings::default(),
@@ -188,6 +194,7 @@ struct Reader<'a, 'p, 'r> {
     package: &'r mut Package<'a, 'p>,
     reach: Reach,
     pending: BTreeMap<(&'a str, Edge), &'a Entry>,
+    javascript_packages: javascript::PackageCache<'a>,
     seen: BTreeSet<ReadingKey<'a>>,
     seen_paths: BTreeSet<&'a str>,
     findings: CodeFindings,
@@ -402,6 +409,30 @@ impl<'a> Reader<'a, '_, '_> {
             }
             _ => {}
         }
+        if let EdgeKind::JavaScriptPackage { known } = edge.kind {
+            let result = self.javascript_package(directory, &edge.path);
+            match result {
+                Ok(Some(entry)) if self.reach.contains(&fold_package_path(&entry.path)) => {
+                    self.pending.insert((&entry.path, edge), entry);
+                }
+                Ok(Some(entry)) => {
+                    self.skip(&entry.path, "file is outside the part's reach", &edge)
+                }
+                Ok(None) if !known => {
+                    self.findings
+                        .uncertain(Reason::UnknownPackage, &edge.file, edge.line)
+                }
+                Ok(None) => {}
+                Err(JsPackageError::Unread) => {
+                    self.skip(&edge.path, "package entry point not read", &edge)
+                }
+                Err(JsPackageError::Limit) => {
+                    self.findings
+                        .uncertain(Reason::LimitReached, &edge.file, edge.line)
+                }
+            }
+            return;
+        }
         let (directory, target) = match edge.kind {
             EdgeKind::Script { rooted: true, .. }
             | EdgeKind::ScriptWithPath { rooted: true, .. }
@@ -436,16 +467,6 @@ impl<'a> Reader<'a, '_, '_> {
             .files
             .get_key_value(&fold_package_path(path))
             .map(|(key, entry)| (key.as_str(), *entry))
-    }
-
-    fn javascript(&self, path: &str) -> Option<(&str, Option<&'a Entry>)> {
-        self.lookup(path).or_else(|| {
-            JS_EXTENSIONS
-                .iter()
-                .map(|ext| format!("{path}{ext}"))
-                .chain(JS_EXTENSIONS.iter().map(|ext| format!("{path}/index{ext}")))
-                .find_map(|candidate| self.lookup(&candidate))
-        })
     }
 
     fn python(&self, path: &str) -> Option<(&str, Option<&'a Entry>)> {
@@ -729,6 +750,7 @@ fn file_content(entry: &Entry) -> Content<'_> {
         .rsplit_once('.')
         .map(|(_, ext)| ext.to_ascii_lowercase());
     let batch = matches!(extension.as_deref(), Some("bat" | "cmd"));
+    let extensionless = extension.is_none();
     let extension = match extension.as_deref() {
         _ if python::is_python_file(path, "") => Some(Language::Python),
         _ if js::js_file(path, "") => Some(Language::JavaScript),
@@ -742,6 +764,7 @@ fn file_content(entry: &Entry) -> Content<'_> {
     Ok(Script {
         text,
         extension,
+        extensionless,
         shebang,
         batch,
     })
@@ -875,6 +898,9 @@ fn language(script: Script<'_>, kind: EdgeKind) -> Result<Language, ReadFailure>
         } => Some(language),
         EdgeKind::UnsupportedScript { .. } => None,
         EdgeKind::PythonImport { .. } | EdgeKind::PythonImportMember => Some(Language::Python),
+        EdgeKind::JavaScriptImport | EdgeKind::JavaScriptPackage { .. } => (script.extensionless
+            || script.extension == Some(Language::JavaScript))
+        .then_some(Language::JavaScript),
         EdgeKind::Script { language: None, .. }
         | EdgeKind::ScriptWithPath { language: None, .. }
         | EdgeKind::Command => {
@@ -890,7 +916,6 @@ fn language(script: Script<'_>, kind: EdgeKind) -> Result<Language, ReadFailure>
                 script.extension
             }
         }
-        _ => script.extension.or_else(|| script.shebang.flatten()),
     };
     inferred.ok_or_else(|| ReadFailure::unread("language not read"))
 }
@@ -947,6 +972,7 @@ mod tests {
             package: &mut package,
             reach: Rc::new(BTreeSet::from([entry.path.clone()])),
             pending: BTreeMap::new(),
+            javascript_packages: BTreeMap::new(),
             seen: BTreeSet::new(),
             seen_paths: BTreeSet::new(),
             findings: CodeFindings::default(),
@@ -996,6 +1022,7 @@ mod tests {
             package: &mut package,
             reach: Rc::new(BTreeSet::from([entry.path.clone()])),
             pending: BTreeMap::new(),
+            javascript_packages: BTreeMap::new(),
             seen: BTreeSet::new(),
             seen_paths: BTreeSet::new(),
             findings: CodeFindings::default(),

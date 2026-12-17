@@ -90,8 +90,23 @@ impl<'a> Lexer<'a> {
         self.bytes().get(self.at).copied()
     }
 
+    fn unicode(&self) -> Option<char> {
+        self.byte()
+            .filter(|byte| !byte.is_ascii())
+            .and_then(|_| self.source[self.at..].chars().next())
+    }
+
+    fn line_break(&self) -> bool {
+        matches!(self.byte(), Some(b'\r' | b'\n')) || self.unicode().is_some_and(unicode_line_break)
+    }
+
     fn bump(&mut self) -> Option<u8> {
         let byte = self.byte()?;
+        if let Some(ch) = self.unicode() {
+            self.line += usize::from(unicode_line_break(ch));
+            self.at += ch.len_utf8();
+            return Some(byte);
+        }
         self.line += usize::from(
             byte == b'\n' || (byte == b'\r' && self.bytes().get(self.at + 1) != Some(&b'\n')),
         );
@@ -116,11 +131,12 @@ impl<'a> Lexer<'a> {
     }
 
     fn until_newline(&mut self) {
-        while self
-            .byte()
-            .is_some_and(|byte| !matches!(byte, b'\r' | b'\n'))
-        {
-            self.at += 1;
+        while !self.line_break() && self.bump().is_some() {}
+    }
+
+    fn word_tail(&mut self) {
+        while self.byte().is_some_and(word_byte) && !self.unicode().is_some_and(unicode_separator) {
+            self.bump();
         }
     }
 
@@ -132,7 +148,11 @@ impl<'a> Lexer<'a> {
             let start = self.at;
             let line = self.line;
             let next = self.bytes().get(start + 1).copied();
+            let separator = self.unicode().is_some_and(unicode_separator);
             self.bump();
+            if separator {
+                continue;
+            }
             let previous = self.tokens.last();
             let kind = match byte {
                 b' ' | b'\t' | b'\n' | b'\r' | 0x0b | 0x0c => continue,
@@ -221,9 +241,8 @@ impl<'a> Lexer<'a> {
                     Kind::Opaque
                 }
                 byte if word_byte(byte) => {
-                    while self.byte().is_some_and(word_byte) {
-                        self.at += 1;
-                    }
+                    let member = previous.is_some_and(|token| token.is(".") || token.is("?."));
+                    self.word_tail();
                     let word = &self.source[start..self.at];
                     self.regex = matches!(
                         word,
@@ -241,8 +260,7 @@ impl<'a> Lexer<'a> {
                             | "instanceof"
                             | "else"
                             | "do"
-                    ) && !previous
-                        .is_some_and(|token| token.is(".") || token.is("?."));
+                    ) && !member;
                     Kind::Word(word)
                 }
                 b'.' | b'?' | b'=' | b'+' | b'-' | b'!' | b'<' | b'>' | b'&' | b'|' | b'^'
@@ -343,16 +361,15 @@ impl<'a> Lexer<'a> {
 
     fn regex_literal(&mut self) -> Kind<'a> {
         let mut class = false;
-        while let Some(byte) = self.bump() {
+        while !self.line_break()
+            && let Some(byte) = self.bump()
+        {
             match byte {
-                b'\n' | b'\r' => break,
-                b'\\' if !matches!(self.byte(), Some(b'\r' | b'\n')) => self.skip_escape(),
+                b'\\' if !self.line_break() => self.skip_escape(),
                 b'[' => class = true,
                 b']' => class = false,
                 b'/' if !class => {
-                    while self.byte().is_some_and(word_byte) {
-                        self.at += 1;
-                    }
+                    self.word_tail();
                     return Kind::Opaque;
                 }
                 _ => {}
@@ -360,6 +377,19 @@ impl<'a> Lexer<'a> {
         }
         Kind::Invalid
     }
+}
+
+fn unicode_line_break(ch: char) -> bool {
+    matches!(ch, '\u{2028}' | '\u{2029}')
+}
+
+fn unicode_separator(ch: char) -> bool {
+    unicode_line_break(ch)
+        || matches!(
+            ch,
+            '\u{00a0}' | '\u{1680}' | '\u{2000}'
+                ..='\u{200a}' | '\u{202f}' | '\u{205f}' | '\u{3000}' | '\u{feff}'
+        )
 }
 
 fn word_byte(byte: u8) -> bool {
@@ -386,7 +416,7 @@ pub(super) fn decoded(raw: &str) -> Option<Cow<'_, str>> {
             'f' => '\u{000c}',
             'v' => '\u{000b}',
             '0' if !chars.peek().is_some_and(char::is_ascii_digit) => '\0',
-            '\n' => continue,
+            '\n' | '\u{2028}' | '\u{2029}' => continue,
             '\r' => {
                 if chars.peek() == Some(&'\n') {
                     chars.next();

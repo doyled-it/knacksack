@@ -1,6 +1,7 @@
 use super::{
-    BTreeMap, Budget, Finding, LimitReached, Reader, Syntax,
+    BTreeMap, Budget, EdgeKind, Finding, LimitReached, Reader, Syntax,
     calls::{self, Action},
+    modules::{self, Module},
 };
 
 #[derive(Clone, Copy, Eq, PartialEq)]
@@ -15,7 +16,10 @@ impl<'a> Target<'a> {
     }
 
     pub(super) fn module(module: &'a str) -> Self {
-        Self::new(module.strip_prefix("node:").unwrap_or(module), "")
+        Self::new(
+            calls::canonical_module(module.strip_prefix("node:").unwrap_or(module)),
+            "",
+        )
     }
 
     pub(super) fn is_env(self) -> bool {
@@ -39,7 +43,14 @@ impl<'a> Target<'a> {
         !self.module.is_empty() && matches!(self.name, "fetch" | "eval" | "Function" | "process")
     }
 
-    fn member(self, name: &'a str) -> Self {
+    pub(super) fn is_effectful_namespace(self) -> bool {
+        self.name.is_empty()
+            && !self.module.is_empty()
+            && (!self.module.starts_with('@') || self.module.contains('/'))
+            && calls::has_module(self.module)
+    }
+
+    pub(super) fn member(self, name: &'a str) -> Self {
         match (self.module, self.name, name) {
             ("fs", "", "promises") => Self::module("fs/promises"),
             ("dns", "", "promises") => Self::module("dns/promises"),
@@ -49,6 +60,16 @@ impl<'a> Target<'a> {
             ("@import", "", "meta") => Self::new("@import", "meta"),
             ("@function", "", "constructor") => Self::new("", "Function"),
             ("process", "", "mainModule") => Self::module("@process.mainModule"),
+            ("@module", "", "constructor") => Self::module("module"),
+            ("module", "Module", "_load") => Self::new("module", "_load"),
+            ("playwright", "", "chromium" | "firefox" | "webkit") => self,
+            (
+                "@client",
+                "",
+                "messages" | "responses" | "chat" | "completions" | "embeddings" | "files"
+                | "models" | "rest" | "repos" | "issues" | "pulls" | "users",
+            ) => self,
+            (module, "", "default") if calls::action(module, "").is_some() => self,
             ("@global", "", name) => global(name),
             ("" | "@unknown" | "@computed", _, "fetch" | "eval" | "Function" | "process") => {
                 Self::new("@computed", name)
@@ -65,6 +86,7 @@ fn global(name: &str) -> Target<'_> {
         "Bun" => Target::module("@bun"),
         "Deno" => Target::module("@deno"),
         "Reflect" => Target::module("@reflect"),
+        "Object" => Target::module("@object"),
         "globalThis" | "global" | "window" | "self" => Target::module("@global"),
         "module" => Target::module("@module"),
         "import" => Target::module("@import"),
@@ -154,7 +176,7 @@ impl<'a> Reader<'a, '_> {
         } else if syntax.is(at, "new") {
             let (target, after, inner) = self.reference(at + 1, depth + 1)?;
             // A constructed socket can already include its .connect member.
-            if target.module == "@socket" {
+            if matches!(target.module, "@socket" | "@client" | "@git") {
                 return Ok((target, after, inner));
             }
             unknown
@@ -183,10 +205,23 @@ impl<'a> Reader<'a, '_> {
                 self.budget.spend(1)?;
                 match target.action() {
                     Some(Action::Load) => {
+                        let dynamic = target.module == "@import";
                         self.load(syntax.arg(open, end, 0), syntax.0[at].line, &mut target);
+                        if dynamic
+                            && target.is_effectful_namespace()
+                            && let Some(("then", after)) = syntax.member(end + 1)
+                        {
+                            return Ok((Target::new("@import.then", target.module), after, origin));
+                        }
                     }
                     Some(Action::RequireFactory) => target = Target::new("", "require"),
                     Some(Action::SocketObject) => target = Target::module("@socket"),
+                    Some(Action::GitClient) => target = Target::module("@git"),
+                    Some(Action::NetworkClient) => target = Target::module("@client"),
+                    None if !target.name.is_empty() && modules::opaque_calls(target.module) => {
+                        target = Target::new("@computed", target.name);
+                        break;
+                    }
                     _ => break,
                 }
                 cursor = end + 1;
@@ -267,12 +302,28 @@ impl<'a> Reader<'a, '_> {
         Ok(())
     }
 
+    pub(super) fn assignment(&mut self, at: usize, name: &'a str) -> Result<(), LimitReached> {
+        let syntax = self.syntax;
+        let start = at + 2;
+        if !syntax.starts_statement(at) {
+            return self.forget_target(name);
+        }
+        let (target, after, origin) = self.reference(start, 0)?;
+        if target.is_effectful_namespace() && syntax.ends_expression(after) {
+            self.handled_references.insert(origin);
+            self.handled_references.insert(start);
+            self.bindings
+                .put(name, Binding::Target(target), self.budget)
+        } else {
+            self.forget_target(name)
+        }
+    }
+
     pub(super) fn declaration(&mut self, at: usize) -> Result<Option<usize>, LimitReached> {
         let syntax = self.syntax;
-        let mut next = if syntax.is(at, "import")
-            && !syntax.is(at + 1, "(")
-            && !syntax.is(at + 1, ".")
-        {
+        let mut next = if syntax.is(at, "export") {
+            self.reexport(at)
+        } else if syntax.is(at, "import") && !syntax.is(at + 1, "(") && !syntax.is(at + 1, ".") {
             self.static_import(at)?
         } else if ["const", "let", "var"]
             .iter()
@@ -360,8 +411,12 @@ impl<'a> Reader<'a, '_> {
             && target.module != "@unknown"
             && (target.name.is_empty() && !target.module.is_empty() || target.action().is_some())
         {
-            if target.action().is_some() && syntax.close(syntax.call_open(after), "(").is_none() {
+            if target.is_effectful_namespace()
+                || (target.action().is_some()
+                    && syntax.close(syntax.call_open(after), "(").is_none())
+            {
                 self.handled_references.insert(origin);
+                self.handled_references.insert(rhs);
             }
             Binding::Target(target)
         } else {
@@ -428,15 +483,49 @@ impl<'a> Reader<'a, '_> {
         Ok(cursor + 2)
     }
 
-    fn record_import(&mut self, module: &str, line: usize) {
-        if super::local_import(module) {
+    fn reexport(&mut self, at: usize) -> usize {
+        let syntax = self.syntax;
+        let start = at + 1 + usize::from(syntax.is(at + 1, "type"));
+        let from = if syntax.is(start, "*") {
+            start + if syntax.is(start + 1, "as") { 3 } else { 1 }
+        } else if let Some(close) = syntax.close(start, "{") {
+            close + 1
+        } else {
+            return at;
+        };
+        if syntax.is(from, "from")
+            && let Some(module) = syntax.literal(from + 1)
+        {
+            if start == at + 1 {
+                self.record_import(module, syntax.0[at].line);
+            }
+            return from + 2;
+        }
+        at
+    }
+
+    pub(super) fn record_import(&mut self, module: &str, line: usize) {
+        if super::local_import(module) || module.starts_with(['/', '\\']) {
             self.import_edge(module, line);
         } else if module.starts_with("data:") {
             self.uncertain(super::Reason::ComputedAccess, line);
         } else if module.starts_with("https://") || module.starts_with("http://") {
             self.uncertain(super::Reason::DownloadsAndRuns, line);
-        } else if module == "dotenv/config" {
-            self.read_default_env(line);
+        } else if let Some(class) = modules::builtin(module) {
+            if class == Module::Unknown {
+                self.uncertain(super::Reason::UnknownPackage, line);
+            }
+        } else {
+            if module == "dotenv/config" {
+                self.read_default_env(line);
+            }
+            self.edge(
+                module,
+                line,
+                EdgeKind::JavaScriptPackage {
+                    known: modules::classify(module) != Module::Unknown,
+                },
+            );
         }
     }
 
@@ -538,7 +627,15 @@ impl Syntax<'_> {
         None
     }
 
-    fn ends_expression(self, at: usize) -> bool {
+    pub(super) fn starts_statement(self, at: usize) -> bool {
+        at == 0
+            || [";", "{", "}"].iter().any(|token| self.is(at - 1, token))
+            || (self.new_line(at)
+                && (self.atom(at - 1).is_some()
+                    || [")", "]"].iter().any(|token| self.is(at - 1, token))))
+    }
+
+    pub(super) fn ends_expression(self, at: usize) -> bool {
         if at >= self.0.len()
             || [",", ";", ")", "}", "]", "as", "satisfies"]
                 .iter()
@@ -547,9 +644,11 @@ impl Syntax<'_> {
             return true;
         }
         self.new_line(at)
-            && !["(", "[", ".", "?.", "+", "-", "*", "/", "?", ":"]
-                .iter()
-                .any(|word| self.is(at, word))
+            && ![
+                "(", "[", ".", "?.", "+", "-", "*", "/", "?", ":", "&&", "||", "??",
+            ]
+            .iter()
+            .any(|word| self.is(at, word))
     }
 
     pub(super) fn type_end(self, mut at: usize, limit: usize) -> usize {
