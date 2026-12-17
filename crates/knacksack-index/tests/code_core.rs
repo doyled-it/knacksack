@@ -38,6 +38,7 @@ reason_cases! {
     built_command, CommandBuiltAtRunTime, "command-built-at-run-time", [true; 5], [CannotTell; 5];
     variable_program, ProgramFromVariable, "program-from-variable", [true; 5], [CannotTell; 5];
     wrapper, RunsThroughAWrapper, "runs-through-a-wrapper", [true; 5], [CannotTell; 5];
+    unknown_program, UnknownProgram, "unknown-program", [true; 5], [CannotTell; 5];
     runtime_code, RunsCodeBuiltAtRunTime, "runs-code-built-at-run-time", [true; 5], [CannotTell; 5];
     runtime_load, LoadsCodeAtRunTime, "loads-code-at-run-time", [true; 5], [CannotTell; 5];
     download, DownloadsAndRuns, "downloads-and-runs", [true; 5], [CannotTell; 5];

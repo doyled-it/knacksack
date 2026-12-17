@@ -7,6 +7,7 @@ use super::{
 };
 
 mod lexer;
+mod sed;
 
 use lexer::{Lexer, Op, Piece, Redirect, RedirectKind, Token, Word, identifier};
 
@@ -57,6 +58,7 @@ pub enum EdgeKind {
         rooted: bool,
     },
     Command,
+    UnknownCommand,
     JavaScriptImport,
     PythonImport {
         required: bool,
@@ -108,6 +110,35 @@ impl Value {
 
     pub(super) fn is(&self, text: &str) -> bool {
         self.texts.iter().any(|value| value == text)
+    }
+
+    pub(super) fn is_one_of(&self, words: &[&str]) -> bool {
+        words.iter().any(|word| self.is(word))
+    }
+
+    pub(super) fn short_flag(&self, flag: char) -> bool {
+        self.texts.iter().any(|text| {
+            text.strip_prefix('-')
+                .is_some_and(|flags| !flags.starts_with('-') && flags.contains(flag))
+        })
+    }
+
+    pub(super) fn runs_awk_code(&self) -> bool {
+        self.dynamic
+            || self.texts.iter().any(|text| {
+                text.contains("system")
+                    || text.contains('|')
+                    || text.contains("ENVIRON")
+                    || text.contains("BEGIN")
+                    || text.starts_with("-f")
+                    || text.starts_with("--file")
+            })
+    }
+
+    pub(super) fn is_keychain_command(&self) -> bool {
+        self.texts.iter().any(|text| {
+            text.starts_with("find-") || text.ends_with("-keychain") || text == "export"
+        })
     }
 
     pub(super) fn starts_with(&self, prefix: char) -> bool {
@@ -402,7 +433,7 @@ impl<'a, 'b> Reader<'a, 'b> {
                             self.scopes.pop();
                         }
                     }
-                    Some("then" | "else" | "elif" | "do" | "!" | "time") if command.empty() => {}
+                    Some("then" | "else" | "elif" | "do" | "!") if command.empty() => {}
                     Some("[[") if command.empty() => {
                         test = true;
                         command.words.push(word);
@@ -528,7 +559,7 @@ impl<'a, 'b> Reader<'a, 'b> {
                 self.resolve(&redirect.target, depth)?
             };
             if matches!(kind, RedirectKind::Read | RedirectKind::ReadWrite) {
-                self.sensitive(&target);
+                self.read_path(&target);
             }
             if matches!(kind, RedirectKind::Write | RedirectKind::ReadWrite) {
                 self.write(&target);
@@ -546,10 +577,36 @@ impl<'a, 'b> Reader<'a, 'b> {
             }
             return Ok(());
         }
+        let command_word = command.words[assignments];
+        if let Some(braces) = command_word.command_braces() {
+            match braces {
+                Ok((prefix, choices, suffix)) => {
+                    let mut words = Vec::new();
+                    for word in choices.split(',') {
+                        self.budget
+                            .spend(prefix.len() + word.len() + suffix.len() + 1)?;
+                        if !prefix.is_empty() || !word.is_empty() || !suffix.is_empty() {
+                            words.push(Value::literal(
+                                &format!("{prefix}{word}{suffix}"),
+                                command_word.line,
+                            ));
+                        }
+                    }
+                    if words.is_empty() {
+                        self.uncertain(Reason::CommandBuiltAtRunTime, command_word.line);
+                        return Ok(());
+                    }
+                    values.splice(assignments..=assignments, words);
+                }
+                Err(()) => {
+                    self.uncertain(Reason::CommandBuiltAtRunTime, command_word.line);
+                    return Ok(());
+                }
+            }
+        }
         let (program, args) = values[assignments..]
             .split_first()
             .expect("command has a word");
-        let command_word = command.words[assignments];
         match command_word.bare() {
             Some("for" | "select") => {
                 if let [name, keyword, items @ ..] = args
@@ -575,9 +632,7 @@ impl<'a, 'b> Reader<'a, 'b> {
                 for (word, value) in command.words[assignments + 1..].iter().zip(args) {
                     self.assign(word, value, branch);
                 }
-                if program.is("export") {
-                    self.environment(Environment::Export, args, program.line);
-                }
+                self.environment_reader(command_word.raw, args, program.line);
             }
             Some("unset" | "read" | "readarray" | "mapfile" | "getopts") => {
                 for arg in args {
@@ -588,26 +643,6 @@ impl<'a, 'b> Reader<'a, 'b> {
                                 .insert(name.clone(), Value::unknown(arg.line));
                         }
                     }
-                }
-            }
-            Some("command" | "builtin" | "exec") => {
-                if program.is("exec") {
-                    self.uncertain(Reason::RunsCodeBuiltAtRunTime, program.line);
-                }
-                let args = if args.first().is_some_and(|arg| arg.is("-p")) {
-                    &args[1..]
-                } else {
-                    args
-                };
-                let args = if args.first().is_some_and(|arg| arg.is("--")) {
-                    &args[1..]
-                } else {
-                    args
-                };
-                if let Some((program, args)) = args.split_first()
-                    && !program.starts_with('-')
-                {
-                    self.program_value(program, args, &redirects, command.pipe_in, depth, true)?;
                 }
             }
             _ => self.program_value(program, args, &redirects, command.pipe_in, depth, true)?,
@@ -677,7 +712,36 @@ impl<'a, 'b> Reader<'a, 'b> {
         {
             return Ok(());
         }
-        if !shell || !tables::BUILTINS.contains(&program) {
+        if shell
+            && program == "command"
+            && args.first().is_some_and(|arg| arg.is_one_of(&["-v", "-V"]))
+        {
+            return Ok(());
+        }
+        let forwarded = if shell && matches!(program, "command" | "builtin" | "exec" | "time") {
+            let args = if matches!(program, "command" | "time")
+                && args.first().is_some_and(|arg| arg.is("-p"))
+            {
+                &args[1..]
+            } else {
+                args
+            };
+            let args = if args.first().is_some_and(|arg| arg.is("--")) {
+                &args[1..]
+            } else {
+                args
+            };
+            args.split_first()
+                .filter(|(callee, _)| !callee.starts_with('-'))
+        } else {
+            None
+        };
+        // A direct replacement by a package script keeps the script as the program.
+        let replaces_with_script = program == "exec"
+            && forwarded.is_some_and(
+                |(callee, _)| matches!(callee.texts.as_slice(), [callee] if is_script_path(callee)),
+            );
+        if !replaces_with_script && (!shell || !tables::BUILTINS.contains(&program)) {
             self.output.findings.programs.push(Finding::new(
                 package_path(program),
                 self.file,
@@ -686,10 +750,14 @@ impl<'a, 'b> Reader<'a, 'b> {
         }
         if is_script_path(program) {
             self.script_edge(program, line, None);
+            return Ok(());
         }
         if shell {
             match program {
                 "source" | "." => {
+                    if let Some(path) = args.first() {
+                        self.read_path(path);
+                    }
                     self.source(args.first(), line, Language::Shell);
                     return Ok(());
                 }
@@ -699,48 +767,50 @@ impl<'a, 'b> Reader<'a, 'b> {
                 _ => {}
             }
         }
-        if let Some((_, kind)) = tables::ENVIRONMENT_READERS
-            .iter()
-            .find(|(reader, _)| name == *reader)
-        {
-            self.environment(*kind, args, line);
-        }
+        self.environment_reader(name, args, line);
         let downloader = matches_table(tables::DOWNLOADERS, name, args);
         if downloader {
             self.uncertain(Reason::DownloadsAndRuns, line);
         }
-        let wrapper = matches_table(tables::WRAPPERS, name, args);
+        let wrapper = matches_table(tables::WRAPPERS, name, args)
+            || matches_table(tables::RUNTIME_COMMANDS, name, args);
         if wrapper {
             self.uncertain(Reason::RunsThroughAWrapper, line);
         }
+        if let Some((callee, args)) = forwarded {
+            if depth + 1 >= MAX_DEPTH {
+                return Err(LimitReached);
+            }
+            return self.program_value(callee, args, redirects, pipe_in, depth + 1, true);
+        }
         let network = downloader
             || tables::NETWORK_PROGRAMS.contains(&name)
-            || (name == "git" && args.iter().any(|arg| arg.is("clone") || arg.is("fetch")));
+            || matches_table(tables::NETWORK_COMMANDS, name, args);
         self.urls(args, name, network, line)?;
-        if name == "security"
-            && args
-                .iter()
-                .flat_map(|arg| &arg.texts)
-                .any(|text| text.starts_with("find-"))
-        {
+        let keychain = matches_table(tables::KEYCHAIN_COMMANDS, name, args);
+        if keychain {
             self.output
                 .findings
                 .reads
                 .push(Finding::new("keychain", self.file, line));
         }
-        if let Some((_, operands, options)) = tables::WRITE_PROGRAMS
+        let git_write = matches_table(tables::GIT_WRITES, name, args);
+        if git_write {
+            self.git_write(args, line);
+        }
+        let write_program = tables::WRITE_PROGRAMS
             .iter()
-            .find(|(program, _, _)| name == *program)
-        {
+            .find(|(program, _, _)| name == *program);
+        if let Some((_, operands, options)) = write_program {
             self.write_program(*operands, options, args, line);
         } else if !matches!(name, "echo" | "printf" | ":" | "test" | "[" | "[[") {
             for arg in args {
-                self.sensitive(arg);
+                self.read_path(arg);
             }
         } else if matches!(name, "test" | "[" | "[[") {
             for pair in args.windows(2) {
                 if pair[0].is("-r") || pair[0].is("-e") || pair[0].is("-f") || pair[0].is("-d") {
-                    self.sensitive(&pair[1]);
+                    self.read_path(&pair[1]);
                 }
             }
         } else if name == "printf" && args.first().is_some_and(|arg| arg.is("-v")) {
@@ -748,15 +818,31 @@ impl<'a, 'b> Reader<'a, 'b> {
         }
         if let Some(language) = interpreter(name) {
             self.interpret(language, args, redirects, pipe_in, line, depth);
-        } else if matches!(
-            name,
-            "ruby" | "pwsh" | "powershell" | "perl" | "lua" | "php" | "Rscript" | "tclsh"
-        ) {
-            if args.iter().any(|arg| {
-                ["-e", "-E", "-c", "-Command"]
+        } else if tables::OPAQUE_INTERPRETERS.contains(&name) {
+            if pipe_in
+                || redirects.iter().any(|redirect| {
+                    matches!(
+                        redirect.kind,
+                        RedirectKind::Read
+                            | RedirectKind::Here
+                            | RedirectKind::HereTabs
+                            | RedirectKind::HereString
+                    )
+                })
+                || args
                     .iter()
-                    .any(|flag| arg.is(flag))
-            }) {
+                    .take_while(|arg| arg.starts_with('-'))
+                    .any(|arg| {
+                        arg.has_prefix(&["-e", "-E", "-c", "-r"])
+                            || arg.is_one_of(&[
+                                "-Command",
+                                "-command",
+                                "-EncodedCommand",
+                                "-enc",
+                                "-",
+                            ])
+                    })
+            {
                 self.uncertain(Reason::RunsThroughAWrapper, line);
             } else if let Some(arg) = args.iter().find(|arg| !arg.starts_with('-')) {
                 if arg.dynamic {
@@ -772,9 +858,34 @@ impl<'a, 'b> Reader<'a, 'b> {
                         );
                     }
                 }
+            } else {
+                self.uncertain(Reason::RunsThroughAWrapper, line);
             }
+        } else if !(network
+            || wrapper
+            || keychain
+            || git_write
+            || write_program.is_some()
+            || tables::BUILTINS.contains(&program)
+            || tables::PURE_PROGRAMS.contains(&name)
+            || tables::ENVIRONMENT_READERS
+                .iter()
+                .any(|(reader, _)| name == *reader)
+            || matches_table(tables::GIT_QUERIES, name, args))
+        {
+            self.uncertain(Reason::UnknownProgram, line);
+            self.edge(program, line, EdgeKind::UnknownCommand);
         }
         Ok(())
+    }
+
+    fn environment_reader(&mut self, name: &str, args: &[Value], line: usize) {
+        if let Some((_, kind)) = tables::ENVIRONMENT_READERS
+            .iter()
+            .find(|(reader, _)| name == *reader)
+        {
+            self.environment(*kind, args, line);
+        }
     }
 
     fn environment(&mut self, kind: Environment, args: &[Value], line: usize) {
@@ -783,6 +894,15 @@ impl<'a, 'b> Reader<'a, 'b> {
                 self.uncertain(Reason::ReadsWholeEnvironment, line)
             }
             Environment::Export if args.iter().any(|arg| arg.is("-p")) => {
+                self.uncertain(Reason::ReadsWholeEnvironment, line)
+            }
+            Environment::NoOperands if args.is_empty() => {
+                self.uncertain(Reason::ReadsWholeEnvironment, line)
+            }
+            Environment::Flag(flag)
+                if args.iter().any(|arg| arg.short_flag(flag))
+                    && args.iter().all(|arg| arg.starts_with('-')) =>
+            {
                 self.uncertain(Reason::ReadsWholeEnvironment, line)
             }
             Environment::Names => {
@@ -886,8 +1006,17 @@ impl<'a, 'b> Reader<'a, 'b> {
         Ok(())
     }
 
-    fn sensitive(&mut self, arg: &Value) {
+    fn read_path(&mut self, arg: &Value) {
         for text in &arg.texts {
+            let mut components = text.split('/').filter(|part| !matches!(*part, "" | "."));
+            if text.starts_with('/')
+                && matches!(components.next(), Some("proc"))
+                && components.next().is_some()
+                && matches!(components.next(), Some("environ"))
+                && components.next().is_none()
+            {
+                self.uncertain(Reason::ReadsWholeEnvironment, arg.line);
+            }
             if tables::sensitive_path(text) {
                 self.output
                     .findings
@@ -935,12 +1064,23 @@ impl<'a, 'b> Reader<'a, 'b> {
         let mut next_value = false;
         let mut sed_in_place = false;
         let mut sed_expression = false;
+        let mut sed_inline = false;
+        let mut sed_file = false;
+        let mut reference = false;
         let mut target_directory = false;
         for arg in args {
             if next_value {
                 if target_directory {
                     self.write(arg);
                     target_directory = false;
+                }
+                if sed_inline {
+                    self.sed_expression(arg);
+                    sed_inline = false;
+                }
+                if sed_file {
+                    self.read_path(arg);
+                    sed_file = false;
                 }
                 next_value = false;
             } else if options && arg.is("--") {
@@ -953,11 +1093,40 @@ impl<'a, 'b> Reader<'a, 'b> {
                 next_value = true;
             } else if options && arg.starts_with('-') && !arg.is("-") {
                 next_value = option_values.iter().any(|option| arg.is(option));
-                sed_in_place |= arg
-                    .texts
-                    .iter()
-                    .any(|text| text.starts_with("-i") || text.starts_with("--in-place"));
-                sed_expression |= next_value;
+                reference |= arg.has_prefix(&["--reference"]);
+                if matches!(kind, WriteOperands::Sed) {
+                    for option in &arg.texts {
+                        match sed::option(option) {
+                            Some(sed::OptionKind::InPlace) => sed_in_place = true,
+                            Some(sed::OptionKind::Expression(expression)) => {
+                                sed_expression = true;
+                                if expression.is_empty() {
+                                    sed_inline = true;
+                                    next_value = true;
+                                } else {
+                                    self.sed_expression(&Value {
+                                        dynamic: arg.dynamic,
+                                        ..Value::literal(expression, arg.line)
+                                    });
+                                }
+                            }
+                            Some(sed::OptionKind::File(path)) => {
+                                sed_expression = true;
+                                self.uncertain(Reason::RunsThroughAWrapper, arg.line);
+                                if path.is_empty() {
+                                    sed_file = true;
+                                    next_value = true;
+                                } else {
+                                    self.read_path(&Value {
+                                        dynamic: arg.dynamic,
+                                        ..Value::literal(path, arg.line)
+                                    });
+                                }
+                            }
+                            None => {}
+                        }
+                    }
+                }
                 if let Some(value) = arg
                     .texts
                     .iter()
@@ -973,7 +1142,7 @@ impl<'a, 'b> Reader<'a, 'b> {
             WriteOperands::All | WriteOperands::Move => {
                 for arg in positionals {
                     if matches!(kind, WriteOperands::Move) {
-                        self.sensitive(arg);
+                        self.read_path(arg);
                     }
                     self.write(arg);
                 }
@@ -981,14 +1150,17 @@ impl<'a, 'b> Reader<'a, 'b> {
             WriteOperands::Destination => {
                 if let Some((dest, sources)) = positionals.split_last() {
                     for source in sources {
-                        self.sensitive(source);
+                        self.read_path(source);
                     }
                     self.write(dest);
                 }
             }
             WriteOperands::Sed => {
+                if !sed_expression && let Some(expression) = positionals.first() {
+                    self.sed_expression(expression);
+                }
                 for arg in positionals.into_iter().skip(usize::from(!sed_expression)) {
-                    self.sensitive(arg);
+                    self.read_path(arg);
                     if sed_in_place {
                         self.write(arg);
                     }
@@ -999,17 +1171,78 @@ impl<'a, 'b> Reader<'a, 'b> {
                     let input = arg.stripping("if=");
                     let output = arg.stripping("of=");
                     if !input.texts.is_empty() {
-                        self.sensitive(&input);
+                        self.read_path(&input);
                     }
                     if !output.texts.is_empty() || arg.dynamic {
                         self.write(&output);
                     }
                 }
             }
+            WriteOperands::Mode => {
+                for arg in positionals.into_iter().skip(usize::from(!reference)) {
+                    self.write(arg);
+                }
+            }
+            WriteOperands::Temporary => {
+                if let Some(template) = positionals.last() {
+                    self.write(template);
+                } else {
+                    self.write(&Value::literal(UNKNOWN_PATH, line));
+                }
+            }
+            WriteOperands::Split => {
+                if let Some(input) = positionals.first() {
+                    self.read_path(input);
+                }
+                if let Some(prefix) = positionals.get(1) {
+                    self.write(prefix);
+                } else {
+                    self.write(&Value::literal(UNKNOWN_PATH, line));
+                }
+            }
         }
         if next_value {
             self.uncertain(Reason::ComputedAccess, line);
         }
+    }
+
+    fn sed_expression(&mut self, expression: &Value) {
+        if expression.dynamic {
+            self.uncertain(Reason::RunsThroughAWrapper, expression.line);
+            return;
+        }
+        for text in &expression.texts {
+            sed::scan(text, |effect| match effect {
+                sed::Effect::Write(path) => self.write(&Value::literal(path, expression.line)),
+                sed::Effect::Read(path) => self.read_path(&Value::literal(path, expression.line)),
+                sed::Effect::Unfollowed => {
+                    self.uncertain(Reason::RunsThroughAWrapper, expression.line)
+                }
+            });
+        }
+    }
+
+    fn git_write(&mut self, args: &[Value], line: usize) {
+        let mut location = ".";
+        let mut args = args.iter();
+        while let Some(arg) = args.next().filter(|arg| arg.starts_with('-')) {
+            if arg.is_one_of(&["-C", "--git-dir", "--work-tree"]) {
+                location = args
+                    .next()
+                    .filter(|arg| !arg.dynamic)
+                    .and_then(|arg| arg.texts.first())
+                    .map_or(UNKNOWN_PATH, String::as_str);
+            } else if let Some(path) = arg.texts.iter().find_map(|text| {
+                text.strip_prefix("-C")
+                    .or_else(|| text.strip_prefix("--git-dir="))
+                    .or_else(|| text.strip_prefix("--work-tree="))
+            }) {
+                location = if arg.dynamic { UNKNOWN_PATH } else { path };
+            } else if arg.is_one_of(&["-c", "--namespace", "--config-env"]) {
+                args.next();
+            }
+        }
+        self.write(&Value::literal(location, line));
     }
 
     fn interpret(

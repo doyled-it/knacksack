@@ -114,7 +114,12 @@ impl<'a> Reader<'a> {
         self.collect(output, "");
     }
 
-    fn collect(&mut self, output: ReadOutput, directory: &str) {
+    fn collect(&mut self, mut output: ReadOutput, directory: &str) {
+        // At this layer the package contents can resolve an otherwise unknown command.
+        output
+            .findings
+            .unfollowed
+            .retain(|item| item.reason != Reason::UnknownProgram);
         for edge in output.edges {
             self.follow(edge, directory);
         }
@@ -130,7 +135,12 @@ impl<'a> Reader<'a> {
             _ => (directory, edge.path.as_str()),
         };
         let Some(path) = normalize(directory, target) else {
-            self.skip(&edge.path, OUTSIDE_PACKAGE, &edge);
+            if edge.kind == EdgeKind::UnknownCommand {
+                self.findings
+                    .uncertain(Reason::UnknownProgram, &edge.file, edge.line);
+            } else {
+                self.skip(&edge.path, OUTSIDE_PACKAGE, &edge);
+            }
             return;
         };
         let candidate = match edge.kind {
@@ -155,6 +165,10 @@ impl<'a> Reader<'a> {
                 edge.kind,
                 EdgeKind::Command | EdgeKind::PythonImport { required: false }
             ) => {}
+            None if edge.kind == EdgeKind::UnknownCommand => {
+                self.findings
+                    .uncertain(Reason::UnknownProgram, &edge.file, edge.line);
+            }
             None => self.skip(&path, OUTSIDE_PACKAGE, &edge),
         }
     }

@@ -5,6 +5,7 @@ pub(super) struct Word<'a> {
     pub raw: &'a str,
     pub pieces: Vec<Piece<'a>>,
     pub line: usize,
+    unquoted_brace: bool,
 }
 
 impl<'a> Word<'a> {
@@ -13,6 +14,25 @@ impl<'a> Word<'a> {
             [Piece::Literal(text)] if text == self.raw => Some(self.raw),
             _ => None,
         }
+    }
+
+    pub fn command_braces(&self) -> Option<Result<(&'a str, &'a str, &'a str), ()>> {
+        if !self.unquoted_brace || !(self.raw.contains(',') || self.raw.contains("..")) {
+            return None;
+        }
+        Some(
+            self.bare()
+                .and_then(|raw| raw.split_once('{'))
+                .and_then(|(prefix, rest)| {
+                    let (choices, suffix) = rest.split_once('}')?;
+                    (choices.contains(',')
+                        && !choices.contains('{')
+                        && !suffix.contains(['{', '}'])
+                        && !prefix.contains('}'))
+                    .then_some((prefix, choices, suffix))
+                })
+                .ok_or(()),
+        )
     }
 }
 
@@ -300,6 +320,7 @@ impl<'a, 'b> Lexer<'a, 'b> {
         let mut pieces = Vec::new();
         let mut literal = String::new();
         let mut quote = None;
+        let mut unquoted_brace = false;
         while let Some(ch) = self.rest.chars().next() {
             let process_substitution =
                 quote.is_none() && (self.rest.starts_with("<(") || self.rest.starts_with(">("));
@@ -315,6 +336,14 @@ impl<'a, 'b> Lexer<'a, 'b> {
             if quote == Some(ch) {
                 self.bump();
                 quote = None;
+            } else if quote.is_none() && self.take("$'") {
+                self.spend()?;
+                if let Some(decoded) = self.ansi_quoted() {
+                    literal.push_str(&decoded);
+                } else {
+                    Self::flush_literal(&mut pieces, &mut literal);
+                    pieces.push(Piece::Unknown(Reason::CommandBuiltAtRunTime));
+                }
             } else if quote.is_none() && matches!(ch, '\'' | '"') {
                 self.bump();
                 quote = Some(ch);
@@ -336,6 +365,7 @@ impl<'a, 'b> Lexer<'a, 'b> {
                 self.spend()?;
                 self.bump();
             } else {
+                unquoted_brace |= quote.is_none() && matches!(ch, '{' | '}');
                 literal.push(ch);
                 self.bump();
             }
@@ -348,7 +378,84 @@ impl<'a, 'b> Lexer<'a, 'b> {
             raw: &start[..start.len() - self.rest.len()],
             pieces,
             line,
+            unquoted_brace,
         })
+    }
+
+    fn ansi_quoted(&mut self) -> Option<String> {
+        let mut bytes = Vec::new();
+        let mut valid = true;
+        while let Some(ch) = self.bump() {
+            match ch {
+                '\'' => return valid.then(|| String::from_utf8(bytes).ok()).flatten(),
+                '\\' => valid &= self.ansi_escape(&mut bytes).is_some(),
+                ch => bytes.extend_from_slice(ch.encode_utf8(&mut [0; 4]).as_bytes()),
+            }
+        }
+        None
+    }
+
+    fn ansi_escape(&mut self, bytes: &mut Vec<u8>) -> Option<()> {
+        let ch = self.bump()?;
+        let byte = match ch {
+            'a' => 7,
+            'b' => 8,
+            'e' | 'E' => 27,
+            'f' => 12,
+            'n' => b'\n',
+            'r' => b'\r',
+            't' => b'\t',
+            'v' => 11,
+            '\\' | '\'' | '"' | '?' => ch as u8,
+            'x' => self.ansi_digits(16, 2)?.try_into().ok()?,
+            '0'..='7' => {
+                let len = self.rest.len();
+                let remaining = self.ansi_digits(8, 2).unwrap_or_default();
+                let digits = len - self.rest.len();
+                (ch.to_digit(8)? * 8u32.pow(digits as u32) + remaining)
+                    .try_into()
+                    .ok()?
+            }
+            'u' | 'U' => {
+                let width = if ch == 'u' { 4 } else { 8 };
+                let code = char::from_u32(self.ansi_digits(16, width)?)?;
+                if code == '\0' {
+                    return None;
+                }
+                bytes.extend_from_slice(code.encode_utf8(&mut [0; 4]).as_bytes());
+                return Some(());
+            }
+            'c' => {
+                let control = self.bump()?;
+                if !control.is_ascii() {
+                    return None;
+                }
+                if control == '?' {
+                    127
+                } else {
+                    control as u8 & 31
+                }
+            }
+            '\n' => return Some(()),
+            _ => return None,
+        };
+        if byte == 0 {
+            return None;
+        }
+        bytes.push(byte);
+        Some(())
+    }
+
+    fn ansi_digits(&mut self, radix: u32, width: usize) -> Option<u32> {
+        let mut number = None;
+        for _ in 0..width {
+            let Some(value) = self.rest.chars().next().and_then(|ch| ch.to_digit(radix)) else {
+                break;
+            };
+            self.bump();
+            number = Some(number.unwrap_or(0) * radix + value);
+        }
+        number
     }
 
     pub fn template(&mut self, depth: usize) -> LexResult<Word<'a>> {
@@ -369,7 +476,12 @@ impl<'a, 'b> Lexer<'a, 'b> {
                 }
             }
         }
-        Ok(Word { raw, pieces, line })
+        Ok(Word {
+            raw,
+            pieces,
+            line,
+            unquoted_brace: false,
+        })
     }
 
     fn flush_literal(pieces: &mut Vec<Piece<'a>>, literal: &mut String) {

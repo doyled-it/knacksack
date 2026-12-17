@@ -38,6 +38,7 @@ pub enum Reason {
     LoadsCodeAtRunTime,
     DownloadsAndRuns,
     RunsThroughAWrapper,
+    UnknownProgram,
     ComputedAccess,
     ReadsWholeEnvironment,
     EnvNameAtRunTime,
@@ -55,6 +56,7 @@ impl Reason {
             Self::LoadsCodeAtRunTime => "loads-code-at-run-time",
             Self::DownloadsAndRuns => "downloads-and-runs",
             Self::RunsThroughAWrapper => "runs-through-a-wrapper",
+            Self::UnknownProgram => "unknown-program",
             Self::ComputedAccess => "computed-access",
             Self::ReadsWholeEnvironment => "reads-whole-environment",
             Self::EnvNameAtRunTime => "env-name-at-run-time",
@@ -76,6 +78,7 @@ impl Reason {
             | Self::LoadsCodeAtRunTime
             | Self::DownloadsAndRuns
             | Self::RunsThroughAWrapper
+            | Self::UnknownProgram
             | Self::ComputedAccess
             | Self::FileNotRead
             | Self::LimitReached => true,

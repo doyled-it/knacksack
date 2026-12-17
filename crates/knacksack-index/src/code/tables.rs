@@ -27,9 +27,7 @@ pub(super) const BUILTINS: &[&str] = &[
     "bg",
     "bind",
     "break",
-    "builtin",
     "cd",
-    "command",
     "compgen",
     "complete",
     "compopt",
@@ -40,7 +38,6 @@ pub(super) const BUILTINS: &[&str] = &[
     "echo",
     "enable",
     "eval",
-    "exec",
     "exit",
     "export",
     "false",
@@ -142,6 +139,51 @@ tested_table! {
     dig => "dig",
     host => "host",
     nslookup => "nslookup",
+    socat => "socat",
+    rsync => "rsync",
+    traceroute => "traceroute",
+    mtr => "mtr",
+    whois => "whois",
+}
+
+tested_table! {
+    PURE_PROGRAMS: &str, pure, pure;
+    awk => "awk",
+    basename => "basename",
+    base64 => "base64",
+    cat => "cat",
+    cmp => "cmp",
+    column => "column",
+    cut => "cut",
+    date => "date",
+    diff => "diff",
+    dirname => "dirname",
+    file => "file",
+    find => "find",
+    fold => "fold",
+    gawk => "gawk",
+    grep => "grep",
+    head => "head",
+    id => "id",
+    jq => "jq",
+    ls => "ls",
+    mawk => "mawk",
+    md5sum => "md5sum",
+    nl => "nl",
+    paste => "paste",
+    readlink => "readlink",
+    realpath => "realpath",
+    sha256sum => "sha256sum",
+    shasum => "shasum",
+    sort => "sort",
+    stat => "stat",
+    tail => "tail",
+    tr => "tr",
+    uname => "uname",
+    uniq => "uniq",
+    wc => "wc",
+    which => "which",
+    whoami => "whoami",
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -149,6 +191,9 @@ pub(super) enum WriteOperands {
     All,
     Destination,
     Move,
+    Mode,
+    Temporary,
+    Split,
     Sed,
     Dd,
 }
@@ -174,6 +219,13 @@ tested_table! {
     ),
     ln => ("ln", WriteOperands::Destination, &["-S", "--suffix"]),
     rm => ("rm", WriteOperands::All, &[]),
+    unlink => ("unlink", WriteOperands::All, &[]),
+    shred => ("shred", WriteOperands::All, &["-n", "-s", "--iterations", "--size"]),
+    chmod => ("chmod", WriteOperands::Mode, &["--reference"]),
+    chown => ("chown", WriteOperands::Mode, &["--reference"]),
+    chgrp => ("chgrp", WriteOperands::Mode, &["--reference"]),
+    mktemp => ("mktemp", WriteOperands::Temporary, &["-p", "--tmpdir", "--suffix"]),
+    split => ("split", WriteOperands::Split, &["-a", "-b", "-C", "-l", "-n", "--bytes", "--lines", "--line-bytes", "--number", "--suffix-length"]),
     dd => ("dd", WriteOperands::Dd, &[]),
     truncate => (
         "truncate",
@@ -191,9 +243,14 @@ tested_table! {
 pub(super) enum Arguments {
     Any,
     NonEmpty,
-    First(&'static str),
+    FirstOf(&'static [&'static str]),
     Include(&'static [&'static str]),
     Prefix(&'static [&'static str]),
+    Empty,
+    DenoUrl,
+    AwkCode,
+    Git(&'static str, Option<&'static str>),
+    Keychain,
     SshCommand,
 }
 
@@ -202,9 +259,26 @@ impl Arguments {
         match self {
             Self::Any => true,
             Self::NonEmpty => !args.is_empty(),
-            Self::First(word) => args.first().is_some_and(|arg| arg.is(word)),
+            Self::FirstOf(words) => args.first().is_some_and(|arg| arg.is_one_of(words)),
             Self::Include(words) => args.iter().any(|arg| words.iter().any(|word| arg.is(word))),
             Self::Prefix(prefixes) => args.iter().any(|arg| arg.has_prefix(prefixes)),
+            Self::Empty => args.is_empty(),
+            Self::DenoUrl => {
+                args.first().is_some_and(|arg| arg.is("run"))
+                    && args[1..]
+                        .iter()
+                        .any(|arg| arg.has_prefix(&["https://", "http://", "jsr:", "npm:"]))
+            }
+            Self::AwkCode => args.iter().any(super::shell::Value::runs_awk_code),
+            Self::Git(command, subcommand) => {
+                let args = git_subcommand(args);
+                args.first().is_some_and(|arg| arg.is(command))
+                    && subcommand
+                        .is_none_or(|subcommand| args.get(1).is_some_and(|arg| arg.is(subcommand)))
+            }
+            Self::Keychain => args
+                .first()
+                .is_some_and(super::shell::Value::is_keychain_command),
             Self::SshCommand => ssh_destination(args).is_some_and(|index| index + 1 < args.len()),
         }
     }
@@ -222,12 +296,115 @@ tested_table! {
         "find",
         Arguments::Include(&["-exec", "-execdir", "-ok", "-okdir"]),
     ),
-    awk => ("awk", Arguments::Any),
-    gawk => ("gawk", Arguments::Any),
-    mawk => ("mawk", Arguments::Any),
-    perl => ("perl", Arguments::Include(&["-e", "-E"])),
+    awk => ("awk", Arguments::AwkCode),
+    gawk => ("gawk", Arguments::AwkCode),
+    mawk => ("mawk", Arguments::AwkCode),
     git => ("git", Arguments::Prefix(&["-c", "--config-env"])),
     ssh => ("ssh", Arguments::SshCommand),
+    doas => ("doas", Arguments::Any),
+    setsid => ("setsid", Arguments::Any),
+    stdbuf => ("stdbuf", Arguments::Any),
+    busybox => ("busybox", Arguments::Any),
+    flock => ("flock", Arguments::Any),
+    su => ("su", Arguments::Any),
+    chroot => ("chroot", Arguments::Any),
+    unshare => ("unshare", Arguments::Any),
+    nsenter => ("nsenter", Arguments::Any),
+    strace => ("strace", Arguments::Any),
+    ltrace => ("ltrace", Arguments::Any),
+    time => ("time", Arguments::Any),
+    command => ("command", Arguments::Any),
+    builtin => ("builtin", Arguments::Any),
+    exec => ("exec", Arguments::Any),
+    coproc => ("coproc", Arguments::Any),
+    watch => ("watch", Arguments::Any),
+    ionice => ("ionice", Arguments::Any),
+    taskset => ("taskset", Arguments::Any),
+    caffeinate => ("caffeinate", Arguments::Any),
+    systemd_run => ("systemd-run", Arguments::Any),
+    script => ("script", Arguments::Any),
+    expect => ("expect", Arguments::Any),
+    parallel => ("parallel", Arguments::Any),
+    entr => ("entr", Arguments::Any),
+}
+
+tested_table! {
+    OPAQUE_INTERPRETERS: &str, opaque_interpreters, opaque_interpreter;
+    lua => "lua",
+    osascript => "osascript",
+    perl => "perl",
+    php => "php",
+    powershell => "powershell",
+    pwsh => "pwsh",
+    rscript => "Rscript",
+    ruby => "ruby",
+    tclsh => "tclsh",
+}
+
+tested_table! {
+    NETWORK_COMMANDS: (&str, Arguments), network_commands, network_command;
+    openssl => ("openssl", Arguments::FirstOf(&["s_client", "s_server"])),
+    git_push => ("git", Arguments::Git("push", None)),
+    git_fetch => ("git", Arguments::Git("fetch", None)),
+    git_pull => ("git", Arguments::Git("pull", None)),
+    git_clone => ("git", Arguments::Git("clone", None)),
+    git_ls_remote => ("git", Arguments::Git("ls-remote", None)),
+    git_remote_update => ("git", Arguments::Git("remote", Some("update"))),
+    git_submodule_update => ("git", Arguments::Git("submodule", Some("update"))),
+}
+
+tested_table! {
+    GIT_WRITES: (&str, Arguments), git_writes, repository_write;
+    add => ("git", Arguments::Git("add", None)),
+    branch => ("git", Arguments::Git("branch", None)),
+    checkout => ("git", Arguments::Git("checkout", None)),
+    clean => ("git", Arguments::Git("clean", None)),
+    commit => ("git", Arguments::Git("commit", None)),
+    config => ("git", Arguments::Git("config", None)),
+    init => ("git", Arguments::Git("init", None)),
+    merge => ("git", Arguments::Git("merge", None)),
+    mv => ("git", Arguments::Git("mv", None)),
+    rebase => ("git", Arguments::Git("rebase", None)),
+    reset => ("git", Arguments::Git("reset", None)),
+    rm => ("git", Arguments::Git("rm", None)),
+    stash => ("git", Arguments::Git("stash", None)),
+    switch => ("git", Arguments::Git("switch", None)),
+    tag => ("git", Arguments::Git("tag", None)),
+}
+
+tested_table! {
+    GIT_QUERIES: (&str, Arguments), git_queries, repository_query;
+    blame => ("git", Arguments::Git("blame", None)),
+    describe => ("git", Arguments::Git("describe", None)),
+    diff => ("git", Arguments::Git("diff", None)),
+    log => ("git", Arguments::Git("log", None)),
+    ls_files => ("git", Arguments::Git("ls-files", None)),
+    rev_parse => ("git", Arguments::Git("rev-parse", None)),
+    show => ("git", Arguments::Git("show", None)),
+    status => ("git", Arguments::Git("status", None)),
+    help => ("git", Arguments::FirstOf(&["help", "--help", "--version"])),
+    no_arguments => ("git", Arguments::Empty),
+}
+
+fn git_subcommand(mut args: &[super::shell::Value]) -> &[super::shell::Value] {
+    while let Some((arg, rest)) = args.split_first() {
+        if !arg.starts_with('-') {
+            break;
+        }
+        args = if arg.is_one_of(&[
+            "-C",
+            "-c",
+            "--git-dir",
+            "--work-tree",
+            "--namespace",
+            "--config-env",
+        ]) {
+            rest.get(1..).unwrap_or_default()
+        } else {
+            rest
+        };
+    }
+    args
 }
 
 pub(super) fn ssh_destination(args: &[super::shell::Value]) -> Option<usize> {
@@ -273,9 +450,29 @@ tested_table! {
     DOWNLOADERS: (&str, Arguments), downloads, download;
     npx => ("npx", Arguments::Any),
     uvx => ("uvx", Arguments::Any),
-    pip => ("pip", Arguments::First("install")),
-    pip3 => ("pip3", Arguments::First("install")),
-    npm => ("npm", Arguments::First("install")),
+    bunx => ("bunx", Arguments::Any),
+    pip => ("pip", Arguments::FirstOf(&["install", "download", "wheel"])),
+    pip3 => ("pip3", Arguments::FirstOf(&["install", "download", "wheel"])),
+    pipx => ("pipx", Arguments::FirstOf(&["run", "install", "runpip", "upgrade", "upgrade-all", "inject"])),
+    npm => ("npm", Arguments::FirstOf(&["install", "i", "add", "ci", "exec", "x", "update", "up"])),
+    pnpm => ("pnpm", Arguments::FirstOf(&["install", "i", "add", "dlx", "exec", "update", "up", "fetch"])),
+    yarn => ("yarn", Arguments::FirstOf(&["install", "add", "dlx", "exec", "upgrade", "up"])),
+    bun => ("bun", Arguments::FirstOf(&["install", "i", "add", "x", "update"])),
+    uv => ("uv", Arguments::FirstOf(&["run", "pip", "tool", "sync", "lock", "add"])),
+    go => ("go", Arguments::FirstOf(&["run", "install", "get"])),
+    cargo => ("cargo", Arguments::FirstOf(&["install", "run"])),
+    docker => ("docker", Arguments::FirstOf(&["run", "pull"])),
+    deno => ("deno", Arguments::DenoUrl),
+    gem => ("gem", Arguments::FirstOf(&["install", "fetch", "update"])),
+    brew => ("brew", Arguments::FirstOf(&["install", "reinstall", "fetch", "update", "upgrade", "tap"])),
+}
+
+tested_table! {
+    RUNTIME_COMMANDS: (&str, Arguments), runtime_commands, runtime_command;
+    npm => ("npm", Arguments::FirstOf(&["run", "run-script", "start", "test", "stop", "restart"])),
+    pnpm => ("pnpm", Arguments::FirstOf(&["run", "run-script", "start", "test", "stop", "restart"])),
+    yarn => ("yarn", Arguments::FirstOf(&["run", "start", "test", "stop", "restart"])),
+    bun => ("bun", Arguments::FirstOf(&["run", "start", "test"])),
 }
 
 #[derive(Clone, Copy)]
@@ -283,6 +480,8 @@ pub(super) enum Environment {
     Names,
     Whole,
     Export,
+    NoOperands,
+    Flag(char),
 }
 
 tested_table! {
@@ -290,6 +489,15 @@ tested_table! {
     printenv => ("printenv", Environment::Names),
     env => ("env", Environment::Whole),
     export => ("export", Environment::Export),
+    set => ("set", Environment::NoOperands),
+    declare => ("declare", Environment::Flag('x')),
+    typeset => ("typeset", Environment::Flag('x')),
+    compgen => ("compgen", Environment::Flag('e')),
+}
+
+tested_table! {
+    KEYCHAIN_COMMANDS: (&str, Arguments), keychain_commands, keychain;
+    security => ("security", Arguments::Keychain),
 }
 
 tested_table! {
@@ -316,21 +524,30 @@ tested_table! {
 }
 
 pub(super) fn sensitive_path(path: &str) -> bool {
-    let path = path
+    let home = path
         .strip_prefix("${HOME}")
         .or_else(|| path.strip_prefix("$HOME"))
         .filter(|rest| rest.starts_with('/'))
-        .map_or_else(
-            || std::borrow::Cow::Borrowed(path),
-            |rest| format!("~{rest}").into(),
-        );
-    let basename = path.rsplit('/').next().unwrap_or_default();
+        .or_else(|| {
+            path.split_once('/')
+                .filter(|(first, _)| first.starts_with('~'))
+                .map(|(_, rest)| rest)
+        });
+    let components = |component: &&str| !matches!(*component, "" | ".");
+    let basename = path.rsplit('/').find(components).unwrap_or_default();
+    let lower = basename.to_ascii_lowercase();
     SENSITIVE_PATHS.iter().any(|place| {
         if *place == ".env" {
-            basename == ".env" || basename.starts_with(".env.")
+            lower == ".env" || lower.starts_with(".env.")
         } else {
-            path.strip_prefix(place)
-                .is_some_and(|suffix| suffix.is_empty() || suffix.starts_with('/'))
+            home.is_some_and(|rest| {
+                let mut actual = rest.split('/').filter(components);
+                place[2..].split('/').all(|expected| {
+                    actual
+                        .next()
+                        .is_some_and(|part| part.eq_ignore_ascii_case(expected))
+                })
+            })
         }
     })
 }
@@ -349,10 +566,20 @@ mod tests {
         assert_eq!(got.findings.hosts[0].name, "host.example");
     }
 
+    pub(super) fn pure(program: &str) {
+        let got = read(program).findings;
+        assert_eq!(got.programs[0].name, program);
+        assert!(got.unfollowed.is_empty());
+        assert!(got.writes.is_empty());
+        assert!(got.hosts.is_empty());
+    }
+
     pub(super) fn writes((program, operands, _): (&str, WriteOperands, &[&str])) {
         let args = match operands {
-            WriteOperands::All => "dest",
+            WriteOperands::All | WriteOperands::Temporary => "dest",
             WriteOperands::Destination | WriteOperands::Move => "src dest",
+            WriteOperands::Mode => "mode dest",
+            WriteOperands::Split => "src dest",
             WriteOperands::Sed => "-i 's/a/b/' dest",
             WriteOperands::Dd => "if=src of=dest",
         };
@@ -360,15 +587,61 @@ mod tests {
         assert!(got.findings.writes.iter().any(|item| item.name == "dest"));
     }
 
-    fn example(arguments: Arguments) -> &'static str {
+    fn example(arguments: Arguments) -> String {
         match arguments {
-            Arguments::Any => "",
-            Arguments::NonEmpty => "example",
-            Arguments::First(word) => word,
-            Arguments::Include(words) => words[0],
-            Arguments::Prefix(words) => words[0],
-            Arguments::SshCommand => "example command",
+            Arguments::Any => String::new(),
+            Arguments::NonEmpty => "example".into(),
+            Arguments::FirstOf(words) | Arguments::Include(words) | Arguments::Prefix(words) => {
+                words[0].into()
+            }
+            Arguments::Empty => String::new(),
+            Arguments::DenoUrl => "run https://host.example/path".into(),
+            Arguments::AwkCode => "'BEGIN { system(\"command\") }'".into(),
+            Arguments::Git(command, None) => command.into(),
+            Arguments::Git(command, Some(subcommand)) => format!("{command} {subcommand}"),
+            Arguments::Keychain => "dump-keychain".into(),
+            Arguments::SshCommand => "example command".into(),
         }
+    }
+
+    pub(super) fn network_command((program, arguments): (&str, Arguments)) {
+        let got = read(&format!("{program} {}", example(arguments)));
+        assert!(!got.findings.hosts.is_empty());
+    }
+
+    pub(super) fn repository_write((program, arguments): (&str, Arguments)) {
+        let got = read(&format!("{program} -C repo {}", example(arguments)));
+        assert_eq!(got.findings.writes[0].name, "repo");
+    }
+
+    pub(super) fn repository_query((program, arguments): (&str, Arguments)) {
+        pure_command(program, &example(arguments));
+    }
+
+    fn pure_command(program: &str, args: &str) {
+        let got = read(&format!("{program} {args}")).findings;
+        assert_eq!(got.programs[0].name, program);
+        assert!(got.unfollowed.is_empty());
+        assert!(got.writes.is_empty());
+        assert!(got.hosts.is_empty());
+    }
+
+    pub(super) fn opaque_interpreter(program: &str) {
+        let got = read(&format!("{program} <<'END'\ncode\nEND\n"));
+        assert_eq!(got.findings.programs[0].name, program);
+        assert_eq!(
+            got.findings.unfollowed[0].reason,
+            Reason::RunsThroughAWrapper
+        );
+    }
+
+    pub(super) fn keychain((program, arguments): (&str, Arguments)) {
+        let got = read(&format!("{program} {}", example(arguments)));
+        assert_eq!(got.findings.reads[0].name, "keychain");
+    }
+
+    pub(super) fn runtime_command(row: (&str, Arguments)) {
+        wrapper(row);
     }
 
     pub(super) fn wrapper((program, arguments): (&str, Arguments)) {
@@ -383,26 +656,38 @@ mod tests {
     }
 
     pub(super) fn download((program, arguments): (&str, Arguments)) {
-        let got = read(&format!("{program} {}", example(arguments)));
-        assert_eq!(got.findings.programs[0].name, program);
-        assert!(!got.findings.hosts.is_empty());
-        assert!(
-            got.findings
-                .unfollowed
-                .iter()
-                .any(|item| item.reason == Reason::DownloadsAndRuns)
-        );
+        let examples = match arguments {
+            Arguments::FirstOf(words) => words.iter().map(|word| (*word).to_owned()).collect(),
+            _ => vec![example(arguments)],
+        };
+        for args in examples {
+            let got = read(&format!("{program} {args}"));
+            assert_eq!(got.findings.programs[0].name, program);
+            assert!(!got.findings.hosts.is_empty());
+            assert!(
+                got.findings
+                    .unfollowed
+                    .iter()
+                    .any(|item| item.reason == Reason::DownloadsAndRuns)
+            );
+        }
     }
 
     pub(super) fn environment((program, kind): (&str, Environment)) {
         match kind {
-            Environment::Whole => assert!(
-                read(program)
-                    .findings
-                    .unfollowed
-                    .iter()
-                    .any(|item| item.reason == Reason::ReadsWholeEnvironment)
-            ),
+            Environment::Whole | Environment::NoOperands | Environment::Flag(_) => {
+                let args = match kind {
+                    Environment::Flag(flag) => format!("-{flag}"),
+                    _ => String::new(),
+                };
+                assert!(
+                    read(&format!("{program} {args}"))
+                        .findings
+                        .unfollowed
+                        .iter()
+                        .any(|item| item.reason == Reason::ReadsWholeEnvironment)
+                )
+            }
             Environment::Export => assert_eq!(
                 read(&format!("{program} NEW=$TOKEN")).findings.env[0].name,
                 "TOKEN"

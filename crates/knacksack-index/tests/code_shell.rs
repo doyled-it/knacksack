@@ -1,6 +1,99 @@
 use knacksack_index::code::{Answer, Budget, Question, Reason, read_shell};
 
 #[test]
+fn reads_ansi_c_escapes_and_one_level_of_command_braces() {
+    for script in [
+        r"$'\x63\165\u0072\U0000006c' https://example.test",
+        "{curl,https://example.test}",
+    ] {
+        let got = read_shell(script, "script.sh", 5, &mut Budget::default());
+        assert_eq!(got.findings.hosts[0].name, "example.test");
+        assert_eq!(got.findings.hosts[0].line, 5);
+        assert!(got.findings.unfollowed.is_empty());
+    }
+    for script in [r"$'\uD800' operand", "{curl,{wget,nc}} example.test"] {
+        let got = read_shell(script, "script.sh", 5, &mut Budget::default());
+        assert!(
+            got.findings
+                .unfollowed
+                .iter()
+                .any(|item| { item.reason == Reason::CommandBuiltAtRunTime && item.line == 5 })
+        );
+    }
+}
+
+#[test]
+fn ordinary_filters_stay_readable_but_unlisted_programs_are_unfollowed() {
+    let got = read_shell(
+        "cat input | sed 's/a/b/' | awk '{print $1}' | grep example\ncommand -v tool\nunlisted-program",
+        "script.sh",
+        3,
+        &mut Budget::default(),
+    );
+    assert_eq!(got.findings.unfollowed.len(), 1);
+    assert_eq!(
+        got.findings.unfollowed[0].reason.as_str(),
+        "unknown-program"
+    );
+    assert_eq!(got.findings.unfollowed[0].line, 5);
+    assert!(
+        got.findings
+            .programs
+            .iter()
+            .any(|item| item.name == "unlisted-program")
+    );
+}
+
+#[test]
+fn distinguishes_sed_program_operands_from_in_place_flags() {
+    let got = read_shell(
+        "sed -e's/a/i/' input\nsed -n -e '/^x/w addressed.txt' -e 's/x/y/w substituted.txt' input\nsed -ni 's/x/y/' edited.txt",
+        "script.sh",
+        10,
+        &mut Budget::default(),
+    );
+    assert_eq!(
+        got.findings
+            .writes
+            .iter()
+            .map(|item| (item.name.as_str(), item.line))
+            .collect::<Vec<_>>(),
+        [
+            ("addressed.txt", 11),
+            ("edited.txt", 12),
+            ("substituted.txt", 11)
+        ]
+    );
+}
+
+#[test]
+fn resolves_a_bare_package_command_from_the_part_reach() {
+    use knacksack_index::{
+        checksum::{Entry, EntryKind},
+        code::read_part,
+        executable::{EntryFiles, executable_parts},
+    };
+    let entries = [
+        Entry {
+            path: "hooks/hooks.json".into(),
+            kind: EntryKind::File,
+            bytes: br#"{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"helper"}]}]}}"#
+                .to_vec(),
+        },
+        Entry {
+            path: "helper".into(),
+            kind: EntryKind::Executable,
+            bytes: b"#!/bin/sh\ncurl https://example.test\n".to_vec(),
+        },
+    ];
+    let parts = executable_parts(&entries, &EntryFiles::new(&entries)).unwrap();
+    let got = read_part(&entries, &parts, &parts.parts[0]);
+    assert_eq!(got.files.read, ["helper"]);
+    assert_eq!(got.hosts[0].name, "example.test");
+    assert!(got.unfollowed.is_empty());
+}
+
+#[test]
 fn reads_quotes_comments_tests_substitutions_case_and_continuations() {
     let script = r#"
 # curl https://comment.example
