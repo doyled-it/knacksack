@@ -1465,6 +1465,38 @@ mod tests {
     }
 
     #[test]
+    fn review_shows_one_folder_line_per_package_across_agent_sets() {
+        let folder = (PathBuf::from("/work/team skills"), "../team skills".into());
+        let mut claude = hook(Case::New);
+        claude.agents = vec!["claude"];
+        claude.folder = Some(folder.clone());
+        let mut codex = mcp(Case::New);
+        codex.agents = vec!["codex"];
+        codex.folder = Some(folder.clone());
+        let mut other = hook(Case::New);
+        other.package = "other".into();
+        other.agents = vec!["claude"];
+        other.folder = Some(folder);
+
+        let lines = review_lines(&[claude, other, codex], false);
+        let headers_and_folders: Vec<_> = lines
+            .iter()
+            .filter(|line| !line.starts_with(' ') || line.starts_with("  from the folder "))
+            .map(String::as_str)
+            .collect();
+        assert_eq!(
+            headers_and_folders,
+            [
+                "hooky 1.0.0, for Claude Code:",
+                "  from the folder /work/team skills (declared as ../team skills)",
+                "other 1.0.0, for Claude Code:",
+                "  from the folder /work/team skills (declared as ../team skills)",
+                "hooky 1.0.0, for Codex:",
+            ]
+        );
+    }
+
+    #[test]
     fn raw_part_ids_appear_only_with_verbose() {
         let lines = review_lines(&[hook(Case::New)], true);
         assert_eq!(
