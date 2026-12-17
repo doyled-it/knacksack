@@ -152,6 +152,7 @@ case "$*" in
   "plugin list --json")
     if [ -f "$HOME/removed" ]; then printf '[]\n'; else printf '%s\n' '[{row}]'; fi ;;
   "plugin marketplace list --json")
+    if test -f "$HOME/removed"; then printf 'after-removal\n'; else printf 'before-removal\n'; fi >> "$HOME/marketplace-inventory"
     printf '%s\n' '[{{"name":"native","source":"git","url":"https://example.test/team/market"}}]' ;;
   "plugin validate "*) exit {} ;;
   "plugin uninstall demo@native --scope {scope} --keep-data --json")
@@ -187,12 +188,18 @@ esac
             .stdout(contains("rev =").not())
             .stdout(contains("native = \"https://example.test/team/market\""));
         assert!(!root.join("ks.toml").exists());
+        fs::write(root.join("home/marketplace-inventory"), "").unwrap();
         command(&root)
             .args(["adopt", "--yes"])
             .assert()
             .success()
             .stderr(contains("restart Claude Code to stop the removed plugins"))
             .stderr(contains("Removed 1 native copy"));
+        // The unused-marketplace notice makes one separate read after uninstall.
+        assert_eq!(
+            fs::read_to_string(root.join("home/marketplace-inventory")).unwrap(),
+            "before-removal\nbefore-removal\nafter-removal\n"
+        );
         let manifest = fs::read_to_string(root.join("ks.toml")).unwrap();
         assert!(!manifest.contains("rev ="));
         assert!(!manifest.contains("version ="));
@@ -206,6 +213,117 @@ esac
         );
         let journal = fs::read_to_string(root.join("state/adopt-journal.jsonl")).unwrap();
         assert!(journal.contains("claude plugin install demo@native --scope local"));
+    }
+
+    fn wrap_fixture_git(root: &Path, script: &str) {
+        let git = root.join("bin/git");
+        fs::create_dir(root.join("bin/real")).unwrap();
+        fs::rename(&git, root.join("bin/real/git")).unwrap();
+        knacksack::exec_support::write_executable(&git, script);
+    }
+
+    #[test]
+    fn a_marketplace_ref_failure_leaves_the_next_native_copy_eligible() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        fixture(&root);
+        fs::write(
+            root.join("ks.lock"),
+            knacksack::lock::Lock::new(Vec::new()).write().unwrap(),
+        )
+        .unwrap();
+        knacksack::exec_support::write_executable(
+            &root.join("bin/claude"),
+            r#"#!/bin/sh
+case "$*" in
+  "plugin list --json")
+    printf '%s\n' '[{"id":"demo@native","scope":"local","version":"1.4.0","enabled":true,"projectPath":"'"$PWD"'"},{"id":"alternate@native","scope":"local","version":"1.4.0","enabled":true,"projectPath":"'"$PWD"'"}]' ;;
+  "plugin marketplace list --json")
+    printf '%s\n' '[{"name":"native","source":"git","url":"https://example.test/team/market"}]' ;;
+  *) exit 2 ;;
+esac
+"#,
+        );
+        wrap_fixture_git(
+            &root,
+            r#"#!/bin/sh
+case " $* " in
+  *" ls-remote "*)
+    if [ ! -f "$HOME/ref-attempt" ]; then
+      : > "$HOME/ref-attempt"
+      printf 'temporary ref failure\n' >&2
+      exit 1
+    fi ;;
+esac
+exec "${0%/*}/real/git" "$@"
+"#,
+        );
+        command(&root)
+            .args(["adopt", "--dry-run"])
+            .assert()
+            .code(1)
+            .stderr(contains("warning: demo@native"))
+            .stderr(contains("temporary ref failure"))
+            .stdout(contains("alternate = {"));
+    }
+
+    #[test]
+    fn adoption_sync_reuses_reviewed_refs_and_objects_when_the_marketplace_moves() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let old = fixture(&root);
+        claude_with(&root, &old, true, "1.4.0", "user", None);
+        fs::write(
+            root.join("home/market.git/.claude-plugin/marketplace.json"),
+            r#"{"name":"native","owner":{"name":"Fixture"},"plugins":[]}"#,
+        )
+        .unwrap();
+        fixture_git(
+            &root,
+            &["commit", "-am", "Remove demo from the marketplace"],
+        );
+        let moved = fixture_git(&root, &["rev-parse", "HEAD"]);
+        fixture_git(&root, &["update-ref", "refs/heads/main", &old]);
+        fs::write(root.join("home/moved"), &moved).unwrap();
+        wrap_fixture_git(
+            &root,
+            r#"#!/bin/sh
+real="${0%/*}/real/git"
+case " $* " in
+  *" ls-remote "*)
+    printf 'refs\n' >> "$HOME/git-trace"
+    "$real" "$@" || exit $?
+    if [ ! -f "$HOME/ref-moved" ]; then
+      IFS= read -r moved < "$HOME/moved" || :
+      "$real" -C "$HOME/market.git" update-ref refs/heads/main "$moved" || exit $?
+      : > "$HOME/ref-moved"
+    fi
+    exit 0 ;;
+  *" ls-tree "*":(top,literal).claude-plugin/marketplace.json "*)
+    printf 'catalog\n' >> "$HOME/git-trace" ;;
+  *" cat-file --batch "*)
+    printf 'batch\n' >> "$HOME/git-trace" ;;
+esac
+exec "$real" "$@"
+"#,
+        );
+        command(&root)
+            .args(["adopt", "-g", "--yes"])
+            .assert()
+            .success()
+            .stderr(contains("Removed 1 native copy"));
+        assert_eq!(fixture_git(&root, &["rev-parse", "HEAD"]), moved);
+        let lock = fs::read_to_string(root.join("config/ks.lock")).unwrap();
+        assert!(lock.contains(&old), "{lock}");
+        assert!(!lock.contains(&moved), "{lock}");
+        let trace = fs::read_to_string(root.join("home/git-trace")).unwrap();
+        for kind in ["refs", "catalog", "batch"] {
+            assert_eq!(
+                trace.lines().filter(|line| *line == kind).count(),
+                1,
+                "{trace}"
+            );
+        }
     }
 
     #[test]
@@ -1233,6 +1351,22 @@ exec "$FIXTURE_GIT" "$@"
             cache.join("plugin.json"),
         )
         .unwrap();
+        let git = root.join("bin/git");
+        fs::create_dir(root.join("bin/real")).unwrap();
+        fs::rename(&git, root.join("bin/real/git")).unwrap();
+        knacksack::exec_support::write_executable(
+            &git,
+            r#"#!/bin/sh
+case " $* " in
+  *" ls-remote "*) printf 'refs\n' ;;
+  *" ls-tree "*":(top,literal).claude-plugin/marketplace.json "*) printf 'catalog\n' ;;
+  *" ls-tree -r "*":demo "*) printf 'package-tree\n' ;;
+  *" cat-file --batch "*) printf 'batch\n' ;;
+  *" cat-file blob "*|*" cat-file -s "*) printf 'single-blob\n' ;;
+esac >> "$HOME/git-trace"
+exec "${0%/*}/real/git" "$@"
+"#,
+        );
         let output = command(&root)
             .args(["adopt", "-g", "--dry-run"])
             .assert()
@@ -1243,6 +1377,86 @@ exec "$FIXTURE_GIT" "$@"
         assert!(
             text.lines().all(|line| line.chars().count() <= 100),
             "{text}"
+        );
+        let trace = fs::read_to_string(root.join("home/git-trace")).unwrap();
+        assert_eq!(
+            trace.lines().filter(|line| *line == "refs").count(),
+            1,
+            "{trace}"
+        );
+        assert_eq!(
+            trace.lines().filter(|line| *line == "catalog").count(),
+            1,
+            "{trace}"
+        );
+        assert_eq!(trace.lines().filter(|line| *line == "batch").count(), 1);
+        assert_eq!(
+            trace.lines().filter(|line| *line == "package-tree").count(),
+            1,
+            "{trace}"
+        );
+        assert!(!trace.contains("single-blob"), "{trace}");
+    }
+
+    #[test]
+    fn dry_run_overlaps_ref_advertisements_for_independent_marketplaces() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        fixture(&root);
+        fixture_git(
+            &root,
+            &[
+                "config",
+                "--global",
+                "--add",
+                "url.ssh://fixture/market.insteadOf",
+                "https://example.test/team/second",
+            ],
+        );
+        knacksack::exec_support::write_executable(
+            &root.join("bin/claude"),
+            r#"#!/bin/sh
+case "$*" in
+  "plugin list --json")
+    printf '%s\n' '[{"id":"demo@native","scope":"user","version":"1.4.0","enabled":true},{"id":"alternate@second","scope":"user","version":"1.4.0","enabled":true}]' ;;
+  "plugin marketplace list --json")
+    printf 'list\n' >> "$HOME/marketplace-inventory"
+    printf '%s\n' '[{"name":"native","source":"git","url":"https://example.test/team/market"},{"name":"second","source":"git","url":"https://example.test/team/second"}]' ;;
+  *) exit 2 ;;
+esac
+"#,
+        );
+        let git = root.join("bin/git");
+        fs::create_dir(root.join("bin/real")).unwrap();
+        fs::rename(&git, root.join("bin/real/git")).unwrap();
+        knacksack::exec_support::write_executable(
+            &git,
+            r#"#!/bin/sh
+case " $* " in
+  *" ls-remote "*" https://example.test/team/market "*) own=first; other=second ;;
+  *" ls-remote "*" https://example.test/team/second "*) own=second; other=first ;;
+esac
+if [ -n "$own" ] && [ ! -f "$HOME/$own" ]; then
+  : > "$HOME/$own"
+  wait_count=0
+  while [ ! -f "$HOME/$other" ] && [ "$wait_count" -lt 60 ]; do
+    /bin/sleep 0.05
+    wait_count=$((wait_count + 1))
+  done
+  if [ -f "$HOME/$other" ]; then printf '%s\n' "$own" >> "$HOME/overlap"; fi
+fi
+exec "${0%/*}/real/git" "$@"
+"#,
+        );
+        command(&root)
+            .args(["adopt", "-g", "--dry-run"])
+            .assert()
+            .success();
+        let overlap = fs::read_to_string(root.join("home/overlap")).unwrap();
+        assert_eq!(overlap.lines().count(), 2, "{overlap}");
+        assert_eq!(
+            fs::read_to_string(root.join("home/marketplace-inventory")).unwrap(),
+            "list\n"
         );
     }
 

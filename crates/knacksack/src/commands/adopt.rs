@@ -1,5 +1,7 @@
 //! Move native plugins into one managed scope.
 
+use std::sync::Arc;
+
 use crate::{
     ExitCode, Globals,
     adopt::{self, Adoption, Planner, ResultSet},
@@ -61,7 +63,12 @@ fn execute(
     let text = scope::add_manifest_bytes(&session.paths.manifest)?;
     let lock_bytes = scope::lock_bytes(&session.paths.lock)?;
     let existing = lock_bytes.as_deref().map(Lock::parse).transpose()?;
-    let fetch = FetchOptions::default();
+    let defaults = FetchOptions::default();
+    let fetch = FetchOptions {
+        git: defaults.git.memoize_remote_refs().memoize_objects(),
+        ..defaults
+    };
+    let marketplaces = Arc::default();
     let preview = tempfile::tempdir().map_err(|error| {
         Diagnostic::new(
             "cannot create a registry preview directory",
@@ -77,14 +84,18 @@ fn execute(
         cache: &cache,
         fetch: &fetch,
         catalog: &|manifest, cache, prior| {
-            catalog_for(
+            let mut catalog = catalog_for(
                 manifest,
                 cache,
                 fetch.git.clone(),
                 session.manifest_dir(),
                 Box::new(ProcessRegistry::preview(preview.path())),
                 prior,
-            )
+            );
+            catalog
+                .git
+                .share_git_marketplaces(Arc::clone(&marketplaces));
+            catalog
         },
     }
     .prepare(&mut plan)?;
@@ -139,6 +150,8 @@ fn execute(
             command: invocation(globals),
             skip: false,
         };
+        // Keep the preview's ref and object caches through sync so the lock
+        // still reflects the revisions shown for confirmation.
         let synced = Engine {
             session: &session,
             env: &env,

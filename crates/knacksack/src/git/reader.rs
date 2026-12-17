@@ -192,7 +192,7 @@ pub fn read_entries(
     Ok(repo
         .git
         .batch(repo.path(), requests, move |stdout| {
-            read_blobs(BufReader::new(stdout), blobs)
+            read_blobs(stdout, blobs)
         })
         .map_err(|error| repo.classify_read_error(error, true))?)
 }
@@ -323,7 +323,7 @@ fn parse_blob(metadata: &[u8], path: &str) -> Result<Blob, ReadError> {
     let size = fields
         .next()
         .ok_or(GitError::InvalidOutput("missing blob size"))?;
-    if size == "-" {
+    if matches!(size, "-" | "BAD") {
         return Err(GitError::InvalidOutput("missing cached blob").into());
     }
     let size = size
@@ -352,28 +352,11 @@ fn check_limit(path: &str, name: &'static str, value: usize, max: usize) -> Resu
     Ok(())
 }
 
-fn read_blobs(mut stream: BufReader<impl Read>, blobs: Vec<Blob>) -> Result<Vec<Entry>, GitError> {
+fn read_blobs(stream: &mut BufReader<impl Read>, blobs: Vec<Blob>) -> Result<Vec<Entry>, GitError> {
     let mut entries = Vec::with_capacity(blobs.len());
     let mut header = Vec::with_capacity(80);
     for blob in blobs {
-        header.clear();
-        stream.by_ref().take(128).read_until(b'\n', &mut header)?;
-        if header.ends_with(b" missing\n") {
-            return Err(GitError::InvalidOutput("missing cached blob"));
-        }
-        let expected = format!("{} blob {}\n", blob.oid, blob.size);
-        if header != expected.as_bytes() {
-            return Err(GitError::InvalidOutput(
-                "cat-file returned an unexpected blob or size",
-            ));
-        }
-        let mut bytes = vec![0; blob.size];
-        stream.read_exact(&mut bytes)?;
-        let mut separator = [0];
-        stream.read_exact(&mut separator)?;
-        if &separator != b"\n" {
-            return Err(GitError::InvalidOutput("missing cat-file blob separator"));
-        }
+        let bytes = read_batch_blob(stream, &blob.oid, blob.size, &mut header)?;
         entries.push(Entry {
             path: blob.path,
             kind: blob.kind,
@@ -386,4 +369,31 @@ fn read_blobs(mut stream: BufReader<impl Read>, blobs: Vec<Blob>) -> Result<Vec<
         ));
     }
     Ok(entries)
+}
+
+pub(super) fn read_batch_blob(
+    stream: &mut BufReader<impl Read>,
+    oid: &Commit,
+    size: usize,
+    header: &mut Vec<u8>,
+) -> Result<Vec<u8>, GitError> {
+    header.clear();
+    stream.by_ref().take(128).read_until(b'\n', header)?;
+    if header.ends_with(b" missing\n") {
+        return Err(GitError::InvalidOutput("missing cached blob"));
+    }
+    let expected = format!("{oid} blob {size}\n");
+    if *header != expected.as_bytes() {
+        return Err(GitError::InvalidOutput(
+            "cat-file returned an unexpected blob or size",
+        ));
+    }
+    let mut bytes = vec![0; size];
+    stream.read_exact(&mut bytes)?;
+    let mut separator = [0];
+    stream.read_exact(&mut separator)?;
+    if &separator != b"\n" {
+        return Err(GitError::InvalidOutput("missing cat-file blob separator"));
+    }
+    Ok(bytes)
 }

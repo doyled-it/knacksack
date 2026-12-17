@@ -11,7 +11,8 @@ use std::time::{Duration, Instant};
 
 use sha2::{Digest, Sha256};
 
-use super::process::POLL;
+use super::process::{POLL, STDOUT_CAP};
+use super::reader::read_batch_blob;
 use super::{FetchUrl, Git, GitError};
 use crate::source::SourceId;
 
@@ -475,17 +476,19 @@ impl CacheRepo {
         let pathspec = format!(":(top,literal){path}");
         let entries = self
             .git
-            .run(
+            .run_tree(
                 &self.path,
                 &[
                     "ls-tree",
+                    "-l",
                     "-z",
                     "--full-tree",
                     commit.as_str(),
                     "--",
                     &pathspec,
                 ],
-                false,
+                STDOUT_CAP,
+                1,
             )
             .map_err(|error| self.classify_read_error(error, true))?;
         if entries.is_empty() {
@@ -498,35 +501,40 @@ impl CacheRepo {
         if entry_path != path {
             return Err(GitError::InvalidOutput("expected an exact Git tree path"));
         }
-        let oid = object
+        let metadata = object
             .strip_prefix("100644 blob ")
             .or_else(|| object.strip_prefix("100755 blob "))
             .ok_or(GitError::InvalidOutput(
                 "manifest path is not a regular file",
             ))?;
+        let (oid, size) = metadata
+            .split_once(' ')
+            .ok_or(GitError::InvalidOutput("expected a Git object size"))?;
         let oid = parse_output_oid(oid)?;
-        let size = self
-            .git
-            .run(&self.path, &["cat-file", "-s", "--", oid.as_str()], false)
-            .map_err(|error| self.classify_read_error(error, true))?;
-        let size = text(&size)?
-            .trim()
+        let size = size.trim();
+        if matches!(size, "-" | "BAD") {
+            return Err(
+                self.classify_read_error(GitError::InvalidOutput("missing cached blob"), true)
+            );
+        }
+        let size = size
             .parse::<u64>()
             .map_err(|_| GitError::InvalidOutput("expected a Git object size"))?;
         if size > max_bytes {
             return Err(GitError::OutputLimit("blob"));
         }
-
-        let blob = self
-            .git
-            .run(&self.path, &["cat-file", "blob", "--", oid.as_str()], false)
-            .map_err(|error| self.classify_read_error(error, true))?;
-        if blob.len() as u64 != size {
-            return Err(GitError::InvalidOutput(
-                "Git blob did not match its reported size",
-            ));
+        if size > STDOUT_CAP as u64 {
+            return Err(GitError::OutputLimit("stdout"));
         }
-        Ok(Some(blob))
+
+        let size = usize::try_from(size).map_err(|_| GitError::OutputLimit("blob"))?;
+        let request = format!("{oid}\n").into_bytes();
+        self.git
+            .batch(&self.path, request, move |stream| {
+                read_batch_blob(stream, &oid, size, &mut Vec::with_capacity(80))
+            })
+            .map(Some)
+            .map_err(|error| self.classify_read_error(error, true))
     }
 
     pub(super) fn classify_read_error(&self, error: GitError, expects_object: bool) -> GitError {
@@ -603,6 +611,27 @@ impl CacheRepo {
         options: &[&str],
         patterns: Option<&[&str]>,
     ) -> Result<Vec<u8>, GitError> {
+        if let Some(snapshot) = self.git.advertised_refs(url)? {
+            let mut selected = Vec::new();
+            for row in snapshot.split_inclusive(|&byte| byte == b'\n') {
+                let Some(name) = row
+                    .strip_suffix(b"\n")
+                    .unwrap_or(row)
+                    .splitn(2, |&byte| byte == b'\t')
+                    .nth(1)
+                else {
+                    continue;
+                };
+                let matches = match patterns {
+                    Some(patterns) => patterns.iter().any(|pattern| pattern.as_bytes() == name),
+                    None => name.starts_with(b"refs/tags/"),
+                };
+                if matches {
+                    selected.extend_from_slice(row);
+                }
+            }
+            return Ok(selected);
+        }
         let mut args = vec![OsStr::new("ls-remote")];
         args.extend(options.iter().map(OsStr::new));
         args.extend([OsStr::new("--"), url.as_arg()]);
@@ -713,6 +742,34 @@ fn ref_rows(output: &[u8]) -> impl Iterator<Item = Result<Option<(&str, Commit)>
 mod tests {
     use super::*;
     use crate::git::testutil::Fixture;
+
+    #[test]
+    fn reports_a_missing_blob_with_its_tree_still_cached() {
+        use crate::git::reader::{Limits, ReadError, read_entries};
+
+        let fixture = Fixture::new();
+        let commit = fixture.commit_files(&[("ks.toml", b"data", false)]);
+        let oid = fixture.run_at(fixture.work(), ["rev-parse", "HEAD:ks.toml"]);
+        let mut cache = fixture.cache().0;
+        cache.path = fixture.work().join(".git");
+        let (shard, rest) = oid.trim().split_at(2);
+        fs::rename(
+            cache.path.join("objects").join(shard).join(rest),
+            fixture.work().join("moved-blob"),
+        )
+        .unwrap();
+
+        let blob = cache.read_blob(&commit, "ks.toml", 10);
+        assert!(
+            matches!(blob, Err(GitError::CacheChanged { .. })),
+            "{blob:?}"
+        );
+        let tree = read_entries(&cache, &commit, None, &Limits::default());
+        assert!(
+            matches!(tree, Err(ReadError::Git(GitError::CacheChanged { .. }))),
+            "{tree:?}"
+        );
+    }
 
     #[cfg(unix)]
     #[test]

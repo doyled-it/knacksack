@@ -110,6 +110,9 @@ impl Planner<'_> {
         let mut names = BTreeMap::new();
         let mut conflicting_names = BTreeSet::new();
         let probes = crate::progress::batch("Probing plugins", eligible.len());
+        if self.prior.is_none() {
+            self.warm_git_sources(&eligible);
+        }
         let drafts: Vec<_> = eligible
             .into_iter()
             .inspect(|row| probes.step(&row.native.name))
@@ -238,6 +241,55 @@ impl Planner<'_> {
         }
         output.lock = Some(joint);
         Ok(())
+    }
+
+    fn warm_git_sources(&self, eligible: &[Candidate]) {
+        let mut marketplaces: BTreeMap<_, Vec<_>> = BTreeMap::new();
+        for row in eligible {
+            if matches!(row.source, NativeSource::Git { .. })
+                && let Ok(edit) = proposal(row)
+            {
+                marketplaces
+                    .entry(row.native.marketplace.as_str())
+                    .or_default()
+                    .push((row, edit));
+            }
+        }
+        self.fetch
+            .git
+            .warm_remote_refs(marketplaces.values().filter_map(|rows| {
+                match rows[0].1.marketplace.as_ref().map(|(_, location)| location) {
+                    Some(MarketplaceLocation::Git(url)) => FetchUrl::parse(url).ok(),
+                    None => FetchUrl::parse(BUILT_IN_URL).ok(),
+                    Some(MarketplaceLocation::Url(_) | MarketplaceLocation::Path(_)) => None,
+                }
+            }));
+
+        let mut upstream = Vec::new();
+        for (alias, rows) in marketplaces {
+            let Ok(text) = batch_document("[dependencies]\n", std::slice::from_ref(&rows[0].1))
+            else {
+                continue;
+            };
+            let Ok(manifest) = manifest::parse(&text.to_string()) else {
+                continue;
+            };
+            let catalog = (self.catalog)(&manifest, self.cache, None);
+            upstream.extend(rows.iter().filter_map(|(row, edit)| {
+                if row.agent != Agent::Codex
+                    && edit.dependency.rev.is_none()
+                    && edit.dependency.version.is_none()
+                {
+                    return None;
+                }
+                let source = catalog.git.lookup(alias, &row.native.name, None).ok()?;
+                if stated_source(row).is_some_and(|stated| stated != source.id) {
+                    return None;
+                }
+                source.fetch
+            }));
+        }
+        self.fetch.git.warm_remote_refs(upstream);
     }
 
     fn probe(&self, manifest: &Manifest, row: &Candidate) -> Result<Draft, String> {

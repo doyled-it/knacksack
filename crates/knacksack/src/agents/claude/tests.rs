@@ -625,6 +625,47 @@ fn user_native_removal_runs_from_home_and_keeps_the_marketplace() {
 }
 
 #[test]
+fn native_removal_refuses_a_marketplace_changed_since_inventory() {
+    let f = Fixture::new();
+    let marketplace = ["plugin", "marketplace", "list", "--json"];
+    for url in ["https://example.org/old", "https://example.org/new"] {
+        f.runner.push(
+            "claude",
+            &marketplace,
+            Ok(CommandOutput {
+                status: 0,
+                stdout: serde_json::json!([
+                    {"name": "ks-proof", "source": "git", "url": url}
+                ])
+                .to_string(),
+                stderr: String::new(),
+            }),
+        );
+        f.runner.push(
+            "claude",
+            LIST_ARGS,
+            Ok(CommandOutput {
+                status: 0,
+                stdout: NATIVE_LIST.into(),
+                stderr: String::new(),
+            }),
+        );
+    }
+    let mut plugin = ClaudeAdapter.list_native(&f.env).unwrap().plugins.remove(0);
+    plugin.marketplace_source = ClaudeAdapter
+        .native_sources(&f.env, std::slice::from_ref(&plugin))
+        .pop();
+    assert!(matches!(
+        ClaudeAdapter.remove_native(&f.env, &plugin),
+        Err(AdapterError::Conflict { message }) if message.contains("native marketplace changed")
+    ));
+    let calls = f.runner.calls();
+    assert_eq!(calls.len(), 4);
+    assert_eq!(calls[2].args, LIST_ARGS);
+    assert_eq!(calls[3].args, marketplace);
+}
+
+#[test]
 fn resolves_claude_marketplace_sources_without_exposing_credentials() {
     use crate::agents::NativeSource;
     use serde_json::json;
