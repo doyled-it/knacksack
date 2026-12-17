@@ -65,7 +65,13 @@ pub(super) fn find_kind(root: &Path, marketplace: bool) -> io::Result<Option<Kin
         (false, true) => Ok(Some(Kind::Plugin)),
         (false, false) => crate::agents::build::root_skill_file(root)
             .map(|file| file.map(|_| Kind::Skill))
-            .map_err(|error| invalid(root, error)),
+            .map_err(|error| {
+                if error.is_symlink() {
+                    io::Error::new(io::ErrorKind::InvalidData, error)
+                } else {
+                    invalid(root, error)
+                }
+            }),
     }
 }
 

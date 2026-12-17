@@ -13,7 +13,11 @@ use serde_json::Value;
 
 use crate::{
     ExitCode,
-    agents::build::inspect_exclusions,
+    agents::{
+        AdapterError,
+        build::{inspect_exclusions, root_skill_file},
+        parts::PartsError,
+    },
     checksum::entries_from_dir,
     executable::{
         EntryFiles, ExecutableError, ExecutableParts, MANIFESTS, Runs, executable_parts, runs,
@@ -108,8 +112,16 @@ pub(crate) fn inspect(
             .cause(cause)
             .help("run ks new --skill, ks new --plugin, or ks new --marketplace to create one")
     };
-    let kind = find_kind(root, marketplace)
-        .map_err(|error| detection_error(relative_error(root, &error)))?;
+    let kind = find_kind(root, marketplace).map_err(|error| {
+        if let Some(link) = error
+            .get_ref()
+            .and_then(|cause| cause.downcast_ref::<PartsError>())
+        {
+            root_skill_link_problem(root, manifest.as_ref(), link)
+        } else {
+            detection_error(relative_error(root, &error))
+        }
+    })?;
     let Some(kind) = kind else {
         let has_folder = manifest.as_ref().is_some_and(|manifest| {
             manifest
@@ -166,8 +178,8 @@ pub(crate) fn inspect(
     match kind {
         Kind::Skill => {
             let expected = root.file_name().unwrap_or_default().to_string_lossy();
-            let skill = crate::agents::build::root_skill_file(root)
-                .map_err(|error| detection_error(error.to_string()))?;
+            let skill =
+                root_skill_file(root).map_err(|error| detection_error(error.to_string()))?;
             check_skill(
                 root,
                 skill.as_deref().unwrap_or("SKILL.md"),
@@ -368,6 +380,12 @@ fn check_plugin(
     check_metadata: bool,
     findings: &mut Findings,
 ) {
+    if let Err(error) = root_skill_file(root)
+        && error.is_symlink()
+    {
+        findings.problem(root_skill_link_problem(root, Some(manifest), &error));
+        return;
+    }
     let relative = |path: &str| build::relative_path(report_root, &root.join(path));
     let manifest_path = relative("ks.toml");
     match scan_components(root) {
@@ -416,6 +434,18 @@ fn check_plugin(
         }
         findings.warning(diagnostic);
     }
+}
+
+fn root_skill_link_problem(
+    root: &Path,
+    manifest: Option<&Manifest>,
+    error: &PartsError,
+) -> Diagnostic {
+    let folder = root.file_name().unwrap_or_default().to_string_lossy();
+    let name = manifest
+        .and_then(|manifest| manifest.package.as_ref())
+        .map_or(folder.as_ref(), |package| package.name.as_str());
+    AdapterError::invalid_package(name, error).into()
 }
 
 fn targeted_agents(manifest: &Manifest) -> Vec<Agent> {
