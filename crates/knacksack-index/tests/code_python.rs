@@ -117,7 +117,7 @@ send(
 }
 
 #[test]
-fn computed_access_is_unfollowed_and_installed_imports_are_inert() {
+fn computed_access_and_unknown_installed_imports_are_unfollowed() {
     let got = script(
         "hook.py",
         r#"import os, installed_module
@@ -131,7 +131,11 @@ getattr(os, "system")
             .iter()
             .map(|item| (item.reason, item.line))
             .collect::<Vec<_>>(),
-        [(Reason::ComputedAccess, 2), (Reason::ComputedAccess, 3)]
+        [
+            (Reason::UnknownPackage, 1),
+            (Reason::ComputedAccess, 2),
+            (Reason::ComputedAccess, 3)
+        ]
     );
 }
 

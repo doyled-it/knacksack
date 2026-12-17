@@ -115,15 +115,29 @@ impl<'a, 's> Reader<'a, 's, '_> {
         depth: usize,
     ) -> Result<Value<'s>, LimitReached> {
         let at = range.start;
+        let Some(first_close) = self.tokens.close(chain) else {
+            return Ok(Value::Unknown);
+        };
+        let (chain, name) = if self.tokens.mark(first_close + 1, b'.')
+            && first_close + 2 < range.end
+            && let Some(module) = self.imported_modules.get(&first_close)
+        {
+            let end = self.tokens.chain(first_close + 2);
+            let member = self.tokens.dotted(first_close + 2, end);
+            self.budget.spend(module.len() + member.len())?;
+            (end, Cow::Owned(format!("{module}.{member}")))
+        } else {
+            (
+                chain,
+                self.resolved_name(at, chain, self.tokens.name(at).unwrap_or_default())?,
+            )
+        };
         let Some(close) = self.tokens.close(chain) else {
             return Ok(Value::Unknown);
         };
         if close >= range.end {
             return Ok(Value::Unknown);
         }
-        let name = self
-            .bindings
-            .resolved(self.tokens, at, chain, self.budget)?;
         let arg = self.tokens.arguments(chain).next().map(|(_, range)| range);
         if self.tokens.mark(chain, b'[') && name == "os.environ" && close + 1 == range.end {
             return self.environment_path(chain + 1..close, constants, depth);
@@ -133,19 +147,18 @@ impl<'a, 's> Reader<'a, 's, '_> {
         }
         let value = match name.as_ref() {
             "pathlib.Path.home" => Value::Path(Some(Cow::Borrowed("~"))),
-            "pathlib.Path" | "os.path.expanduser" => {
+            "pathlib.Path" => Value::Path(if arg.is_some() {
+                self.join_paths(chain, None, constants, depth)?
+            } else {
+                Some(Cow::Borrowed("."))
+            }),
+            "os.path.expanduser" => {
                 let value = if let Some(arg) = arg {
                     self.value(arg, constants, depth + 1)?.into_text()
-                } else if name == "pathlib.Path" {
-                    Some(Cow::Borrowed("."))
                 } else {
                     None
                 };
-                if name == "pathlib.Path" {
-                    Value::Path(value)
-                } else {
-                    value.map_or(Value::Unknown, |text| Value::Text(text, None))
-                }
+                value.map_or(Value::Unknown, |text| Value::Text(text, None))
             }
             "os.getenv" | "os.environ.get" if close + 1 == range.end => {
                 if let Some(arg) = arg {

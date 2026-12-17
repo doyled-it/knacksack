@@ -10,12 +10,14 @@ use super::{
 };
 
 mod files;
+mod imports;
 mod lexer;
 mod syntax;
 #[path = "tables/python.rs"]
 mod table;
 mod values;
 
+pub(super) use imports::known_import;
 use lexer::Kind;
 use syntax::{Bindings, Definition, Tokens};
 use table::{CALLS, Call};
@@ -87,6 +89,7 @@ pub(super) fn read_admitted_python(
                 scope: Vec::new(),
                 call_starts: Vec::new(),
                 imported_modules: BTreeMap::new(),
+                inspected_modules: BTreeSet::new(),
                 contacted: BTreeSet::new(),
                 output: &mut output,
             };
@@ -110,6 +113,7 @@ struct Reader<'a, 's, 'b> {
     scope: Vec<Scope<'s, 'a>>,
     call_starts: Vec<(usize, usize)>,
     imported_modules: BTreeMap<usize, String>,
+    inspected_modules: BTreeSet<usize>,
     contacted: BTreeSet<usize>,
     output: &'b mut ReadOutput,
 }
@@ -196,7 +200,7 @@ impl<'a, 's> Reader<'a, 's, '_> {
             let start = self
                 .call_start(prev)
                 .unwrap_or_else(|| self.tokens.0[prev].pair.unwrap_or(prev));
-            if let Some(module) = self.imported_modules.remove(&prev) {
+            if let Some(module) = self.imported_modules.get(&prev) {
                 let end = self.tokens.chain(at + 1);
                 let name = self.tokens.dotted(at + 1, end);
                 self.budget.spend(module.len() + name.len())?;
@@ -247,6 +251,14 @@ impl<'a, 's> Reader<'a, 's, '_> {
         first: &str,
     ) -> Result<Cow<'s, str>, LimitReached> {
         if let Some(rhs) = self.bindings.reference(first, at) {
+            if let Some(module) = self.imported_modules.get(&(rhs.end - 1)) {
+                if end == at + 1 {
+                    return Ok(Cow::Owned(module.clone()));
+                }
+                let suffix = self.tokens.dotted(at + 2, end);
+                self.budget.spend(module.len() + suffix.len())?;
+                return Ok(Cow::Owned(format!("{module}.{suffix}")));
+            }
             let name = self
                 .bindings
                 .resolved(self.tokens, rhs.start, rhs.end, self.budget)?;
@@ -277,12 +289,15 @@ impl<'a, 's> Reader<'a, 's, '_> {
         if self.tokens.mark(end, b'(') {
             // The lexer already recorded FileNotRead for an unmatched opening bracket.
             return if self.is_call(end) {
-                self.call(name, end, line)
+                self.call(name, at, end, line)
             } else {
                 Ok(false)
             };
         }
-        if matches!(name, "os.environ" | "os.environb") {
+        if matches!(
+            name,
+            "os.environ" | "os.environb" | "posix.environ" | "nt.environ"
+        ) {
             if self.tokens.mark(end, b'[') {
                 if let Some(close) = self.tokens.close(end) {
                     self.environment(Some(end + 1..close), line)?;
@@ -303,7 +318,8 @@ impl<'a, 's> Reader<'a, 's, '_> {
                         .name(at)
                         .is_some_and(|name| self.bindings.imported_module(name, at)))
                 || table::exports(name).next().is_some()))
-            || self.unfollowed_reference(at, end, name)?
+            || (!self.inspected_modules.contains(&at)
+                && self.unfollowed_reference(at, end, name)?)
         {
             self.uncertain(Reason::ComputedAccess, line);
         }
@@ -317,7 +333,17 @@ impl<'a, 's> Reader<'a, 's, '_> {
         name: &str,
     ) -> Result<bool, LimitReached> {
         if table::rule(name).is_none() {
-            return Ok(table::has_callable_prefix(name));
+            if table::has_callable_prefix(name) {
+                return Ok(true);
+            }
+            if !table::effect_module(name) {
+                return Ok(false);
+            }
+            if end == at + 1 && self.tokens.mark(end, b'=') {
+                return Ok(false);
+            }
+            return Ok(!self.bindings.assignment_value(at, end)
+                || self.bindings.resolved(self.tokens, at, end, self.budget)? != name);
         }
         if end == at + 1 && self.tokens.mark(end, b'=') {
             return Ok(false);
@@ -368,6 +394,20 @@ impl<'a, 's> Reader<'a, 's, '_> {
                 self.environment(key, line)?;
             }
         }
+        if matches!(name, "run" | "run_sse_async" | "run_streamable_http_async")
+            && self.is_mcp_server(receiver.clone())?
+        {
+            let transport = self.argument(open, 0, "transport")?;
+            if name != "run" {
+                self.network(name, open, line)?;
+            } else if let Some(transport) = transport {
+                match self.operand(Some(transport))?.into_text().as_deref() {
+                    Some("stdio") => {}
+                    Some("sse" | "streamable-http" | "http") => self.network(name, open, line)?,
+                    _ => self.uncertain(Reason::ComputedAccess, line),
+                }
+            }
+        }
         self.budget.spend(1)?;
         let Some(rule) = CALLS
             .iter()
@@ -391,7 +431,37 @@ impl<'a, 's> Reader<'a, 's, '_> {
         Ok(())
     }
 
-    fn call(&mut self, name: &str, open: usize, line: usize) -> Result<bool, LimitReached> {
+    fn is_mcp_server(&mut self, receiver: Range<usize>) -> Result<bool, LimitReached> {
+        let range = if receiver.len() == 1 {
+            let Some(name) = self.tokens.name(receiver.start) else {
+                return Ok(false);
+            };
+            self.bindings
+                .constant(name, receiver.start)
+                .unwrap_or(receiver)
+        } else {
+            receiver
+        };
+        let Some(first) = self.tokens.name(range.start) else {
+            return Ok(false);
+        };
+        let open = self.tokens.chain(range.start);
+        if !self.tokens.mark(open, b'(') || self.tokens.close(open) != range.end.checked_sub(1) {
+            return Ok(false);
+        }
+        Ok(matches!(
+            self.resolved_name(range.start, open, first)?.as_ref(),
+            "mcp.server.fastmcp.FastMCP" | "fastmcp.FastMCP" | "fastmcp.server.FastMCP"
+        ))
+    }
+
+    fn call(
+        &mut self,
+        name: &str,
+        start: usize,
+        open: usize,
+        line: usize,
+    ) -> Result<bool, LimitReached> {
         // These functions return namespaces whose contents the lexer cannot see.
         if matches!(name, "globals" | "locals" | "vars")
             && self
@@ -432,7 +502,7 @@ impl<'a, 's> Reader<'a, 's, '_> {
             }
             Call::OpenDescriptor => self.open_descriptor(open, line)?,
             Call::Database => self.open_database(name, open, line)?,
-            Call::Read | Call::Dotenv => {
+            Call::Read | Call::Dotenv | Call::Netrc => {
                 let path = self.argument_any(
                     open,
                     0,
@@ -442,10 +512,25 @@ impl<'a, 's> Reader<'a, 's, '_> {
                     // The directory APIs default to the working directory.
                     return Ok(true);
                 }
-                let path = self.operand(path)?.into_text();
+                let path = if path.is_none() && matches!(rule, Call::Netrc) {
+                    Some(Cow::Borrowed("~/.netrc"))
+                } else {
+                    self.operand(path)?.into_text()
+                };
                 self.read(path.as_deref(), line);
             }
+            Call::Keyring => self.sensitive_read("system keyring", line),
+            Call::BrowserProfile => self.sensitive_read("browser profile", line),
             Call::Write => self.write_argument(open, 0, &["path", "filename"], line)?,
+            Call::CompileFile => self.write_argument(open, 1, &["cfile"], line)?,
+            Call::CompileTree => self.write(None, line),
+            Call::LoggingConfig => {
+                if let Some(filename) = self.argument(open, usize::MAX, "filename")? {
+                    let path = self.operand(Some(filename))?.into_text();
+                    self.write(path.as_deref(), line);
+                }
+            }
+            Call::FileInput => self.file_input(open, line)?,
             Call::Link => self.write_argument(open, 1, &["dst"], line)?,
             Call::Move | Call::Copy => {
                 if matches!(rule, Call::Move) {
@@ -467,27 +552,59 @@ impl<'a, 's> Reader<'a, 's, '_> {
             }
             Call::Dynamic => self.uncertain(Reason::RunsCodeBuiltAtRunTime, line),
             Call::Load => self.uncertain(Reason::LoadsCodeAtRunTime, line),
-            Call::Import => {
-                let name_argument = self.argument(open, 0, "name")?;
-                if let Value::Text(module, _) = self.operand(name_argument)? {
-                    let close = self.tokens.close(open).expect("matched call");
-                    if self.tokens.mark(close + 1, b'[') {
-                        self.uncertain(Reason::ComputedAccess, line);
-                    } else if self.tokens.mark(close + 1, b'.') {
-                        self.imported_modules.insert(close, module.into_owned());
-                    }
+            Call::Computed => self.uncertain(Reason::ComputedAccess, line),
+            Call::YamlLoad => {
+                let loader = self.argument(open, 1, "Loader")?;
+                let safe = if let Some(loader) = loader
+                    && let Some(first) = self.tokens.name(loader.start)
+                    && self.tokens.chain(loader.start) == loader.end
+                {
+                    matches!(
+                        self.resolved_name(loader.start, loader.end, first)?
+                            .as_ref(),
+                        "yaml.SafeLoader" | "yaml.CSafeLoader"
+                    )
                 } else {
-                    let reason = if name == "importlib.import_module" {
-                        Reason::ComputedAccess
-                    } else {
-                        Reason::LoadsCodeAtRunTime
-                    };
-                    self.uncertain(reason, line);
+                    false
+                };
+                if !safe {
+                    self.uncertain(Reason::LoadsCodeAtRunTime, line);
                 }
+            }
+            Call::ProgramModule => {
+                let program = name.strip_prefix("sh.").unwrap_or(UNKNOWN_PROGRAM);
+                self.output
+                    .findings
+                    .programs
+                    .push(Finding::new(program, self.file, line));
+                self.uncertain(Reason::ComputedAccess, line);
+            }
+            Call::Import => {
+                self.import_call(name, start, open, line)?;
             }
             Call::Access => {
                 let attribute = self.argument(open, 1, "name")?;
-                if !matches!(self.operand(attribute)?, Value::Text(..))
+                let attribute = self.operand(attribute)?.into_text();
+                let target = self.argument(open, 0, "object")?;
+                let target = if let Some(range) = target
+                    && let Some(first) = self.tokens.name(range.start)
+                    && self.tokens.chain(range.start) == range.end
+                {
+                    self.inspected_modules.insert(range.start);
+                    self.resolved_name(range.start, range.end, first)?
+                        .into_owned()
+                } else {
+                    String::new()
+                };
+                if matches!(target.as_str(), "os" | "posix" | "nt")
+                    && matches!(attribute.as_deref(), Some("environ" | "environb"))
+                {
+                    self.uncertain(Reason::ReadsWholeEnvironment, line);
+                } else if attribute.is_none()
+                    || (table::effect_module(&target)
+                        && start.checked_sub(1).is_some_and(|previous| {
+                            !self.tokens.mark(previous, b'\n') && !self.tokens.mark(previous, b';')
+                        }))
                     || self
                         .tokens
                         .close(open)
@@ -499,6 +616,91 @@ impl<'a, 's> Reader<'a, 's, '_> {
             Call::ReadPath | Call::PathOpen | Call::WritePath | Call::MovePath => return Ok(false),
         }
         Ok(true)
+    }
+
+    fn import_call(
+        &mut self,
+        name: &str,
+        start: usize,
+        open: usize,
+        line: usize,
+    ) -> Result<(), LimitReached> {
+        let name_argument = self.argument(open, 0, "name")?;
+        let importlib = name == "importlib.import_module";
+        let Value::Text(module, _) = self.operand(name_argument)? else {
+            self.uncertain(
+                if importlib {
+                    Reason::ComputedAccess
+                } else {
+                    Reason::LoadsCodeAtRunTime
+                },
+                line,
+            );
+            return Ok(());
+        };
+        if !module.split('.').all(module_identifier)
+            || (!importlib
+                && self
+                    .argument(open, 4, "level")?
+                    .is_some_and(|range| range.len() != 1 || !self.tokens.mark(range.start, b'0')))
+        {
+            self.uncertain(Reason::LoadsCodeAtRunTime, line);
+            return Ok(());
+        }
+        self.output
+            .edges
+            .push(syntax::import_edge(&module, 0, self.file, line, false));
+        let fromlist = if importlib {
+            None
+        } else {
+            self.argument(open, 3, "fromlist")?
+        };
+        if let Some(range) = &fromlist
+            && (self.tokens.mark(range.start, b'[') || self.tokens.mark(range.start, b'('))
+            && self.tokens.close(range.start) == range.end.checked_sub(1)
+        {
+            for (_, member) in self.tokens.arguments(range.start) {
+                if let Value::Text(member, _) = self.operand(Some(member))?
+                    && member.split('.').all(module_identifier)
+                {
+                    self.budget.spend(module.len() + member.len())?;
+                    self.output.edges.push(syntax::import_member_edge(
+                        &module, &member, self.file, line,
+                    ));
+                }
+            }
+        }
+        let mut result = module;
+        if !importlib && let Some((root, _)) = result.split_once('.') {
+            match fromlist {
+                None => result = Cow::Owned(root.into()),
+                Some(range)
+                    if self.tokens.name(range.start) == Some("None") && range.len() == 1 =>
+                {
+                    result = Cow::Owned(root.into())
+                }
+                Some(range)
+                    if self.tokens.close(range.start) == range.end.checked_sub(1)
+                        && (self.tokens.mark(range.start, b'[')
+                            || self.tokens.mark(range.start, b'(')) =>
+                {
+                    if range.len() == 2 {
+                        result = Cow::Owned(root.into());
+                    }
+                }
+                Some(_) => self.uncertain(Reason::ComputedAccess, line),
+            }
+        }
+        let close = self.tokens.close(open).expect("matched call");
+        if self.tokens.mark(close + 1, b'[')
+            || (!self.tokens.mark(close + 1, b'.')
+                && !self.bindings.assignment_value(start, close + 1)
+                && table::effect_module(&result))
+        {
+            self.uncertain(Reason::ComputedAccess, line);
+        }
+        self.imported_modules.insert(close, result.into_owned());
+        Ok(())
     }
 
     fn argument(
@@ -770,7 +972,22 @@ impl<'a, 's> Reader<'a, 's, '_> {
 }
 
 fn environment_member(name: &str) -> bool {
-    name.starts_with("os.environ.") || name.starts_with("os.environb.")
+    [
+        "os.environ.",
+        "os.environb.",
+        "posix.environ.",
+        "nt.environ.",
+    ]
+    .iter()
+    .any(|prefix| name.starts_with(prefix))
+}
+
+fn module_identifier(name: &str) -> bool {
+    let mut bytes = name.bytes();
+    bytes
+        .next()
+        .is_some_and(|byte| byte.is_ascii_alphabetic() || byte == b'_')
+        && bytes.all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
 }
 
 fn is_host_argument(name: &str) -> bool {

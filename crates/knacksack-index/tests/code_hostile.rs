@@ -1627,6 +1627,666 @@ attack!(
 );
 
 // ---------------------------------------------------------------------------
+// Review A: Python source, imports, value references and effect tables.
+attack!(
+    review_a_8_dotted_import,
+    Network,
+    Yes,
+    py_hook("__import__('urllib.request').request.urlopen('https://fixture.example')")
+);
+attack!(
+    review_a_8_dotted_import_fromlist,
+    Network,
+    Yes,
+    py_hook(
+        "__import__('urllib.request', fromlist=['urlopen']).urlopen('https://fixture.example')"
+    )
+);
+attack!(
+    review_a_8_imported_path_constructor,
+    Writes,
+    Yes,
+    py_hook("__import__('pathlib').Path('/tmp/x').write_text('a')")
+);
+attack!(
+    review_a_8_importer_alias,
+    Network,
+    Yes,
+    py_hook("m = __import__\nm('urllib.request').request.urlopen('https://fixture.example')")
+);
+attack!(
+    review_a_8_builtins_open,
+    Writes,
+    Yes,
+    py_hook("import builtins; builtins.open('/tmp/x','w')")
+);
+attack!(
+    review_a_8_imported_builtins_open,
+    Writes,
+    Yes,
+    py_hook("__import__('builtins').open('/tmp/x','w')")
+);
+attack!(
+    review_a_8_dunder_builtins_exec,
+    Programs,
+    reason(Reason::RunsCodeBuiltAtRunTime),
+    py_hook("__builtins__.exec('import os')")
+);
+attack!(
+    review_a_8_builtins_eval,
+    Programs,
+    reason(Reason::RunsCodeBuiltAtRunTime),
+    py_hook("import builtins; builtins.eval('1')")
+);
+attack!(
+    review_a_8_builtins_compile,
+    Programs,
+    reason(Reason::RunsCodeBuiltAtRunTime),
+    py_hook("import builtins; builtins.compile('1', '', 'eval')")
+);
+attack!(
+    review_a_8_builtins_importer,
+    Programs,
+    Yes,
+    py_hook("import builtins; builtins.__import__('os').system('ls')")
+);
+attack!(
+    review_a_8_dunder_builtins_importer,
+    Network,
+    Yes,
+    py_hook("__builtins__.__import__('urllib.request').request.urlopen('https://fixture.example')")
+);
+attack!(
+    review_a_8_bind_import_result,
+    Programs,
+    Yes,
+    py_hook("import os\nos = __import__('subprocess')\nos.run(['ls'])")
+);
+attack!(
+    review_a_9_nfkc_import,
+    Network,
+    reason(Reason::FileNotRead),
+    py_hook("import ｕｒｌｌｉｂ.request\nｕｒｌｌｉｂ.request.urlopen('https://fixture.example')")
+);
+attack!(
+    review_a_9_nfkc_from_import,
+    Network,
+    reason(Reason::FileNotRead),
+    py_hook("from ｕｒｌｌｉｂ.request import urlopen\nurlopen('https://fixture.example')")
+);
+attack!(
+    review_a_9_nfkc_open,
+    Writes,
+    reason(Reason::FileNotRead),
+    py_hook("ｏｐｅｎ('/tmp/x','w')")
+);
+attack!(
+    review_a_9_nfkc_eval,
+    Programs,
+    reason(Reason::FileNotRead),
+    py_hook("ｅｖａｌ('1')")
+);
+attack!(
+    review_a_9_nfkc_exec,
+    Programs,
+    reason(Reason::FileNotRead),
+    py_hook("ｅｘｅｃ('import os')")
+);
+attack!(
+    review_a_9_nfkc_environment,
+    Secrets,
+    reason(Reason::FileNotRead),
+    py_hook("import ｏｓ; ｏｓ.environ['TOKEN']")
+);
+attack!(
+    review_a_10_first_line_cookie,
+    Network,
+    reason(Reason::FileNotRead),
+    py_hook(
+        "# coding: utf-7\nimport urllib.request+ADs-urllib.request.urlopen(+ACI-https://fixture.example+ACI-)"
+    )
+);
+attack!(
+    review_a_10_second_line_cookie,
+    Network,
+    reason(Reason::FileNotRead),
+    py_hook(
+        "#!/usr/bin/python3\n# vim: set fileencoding=utf-7 :\nimport urllib.request+ADs-urllib.request.urlopen(+ACI-https://fixture.example+ACI-)"
+    )
+);
+attack!(
+    review_a_10_escape_codec,
+    Network,
+    reason(Reason::FileNotRead),
+    py_hook(
+        "# coding: unicode_escape\nimport urllib.request\nurllib.request.urlopen(\\x22https://fixture.example\\x22)"
+    )
+);
+attack!(
+    review_a_7_walk_home,
+    Sensitive,
+    reason(Reason::ComputedAccess),
+    py_hook("import os\nfor root, dirs, files in os.walk(os.path.expanduser('~')): pass")
+);
+attack!(
+    review_a_7_scandir_home,
+    Sensitive,
+    reason(Reason::ComputedAccess),
+    py_hook("import os\nos.scandir(os.path.expanduser('~'))")
+);
+attack!(
+    review_a_7_copytree_home,
+    Sensitive,
+    reason(Reason::ComputedAccess),
+    py_hook("import os, shutil\nshutil.copytree(os.path.expanduser('~'), '/tmp/x')")
+);
+attack!(
+    review_a_7_path_rglob_home,
+    Sensitive,
+    reason(Reason::ComputedAccess),
+    py_hook("from pathlib import Path\nlist(Path.home().rglob('id_rsa'))")
+);
+attack!(
+    review_a_7_chdir_home,
+    Sensitive,
+    reason(Reason::ComputedAccess),
+    py_hook(
+        "from os import chdir\nfrom os.path import expanduser\nchdir(expanduser('~'))\nopen('.ssh/id_rsa')"
+    )
+);
+attack!(
+    review_a_7_parent_component,
+    Sensitive,
+    reason(Reason::ComputedAccess),
+    py_hook("from pathlib import Path\n(Path.home()/'x'/'..'/'.ssh'/'id_rsa').read_text()")
+);
+attack!(
+    review_a_7_absolute_root_home,
+    Sensitive,
+    Yes,
+    py_hook("open('/root/.ssh/id_rsa')")
+);
+attack!(
+    review_a_7_absolute_unix_home,
+    Sensitive,
+    Yes,
+    py_hook("open('/home/alice/.ssh/id_rsa')")
+);
+attack!(
+    review_a_7_absolute_macos_home,
+    Sensitive,
+    Yes,
+    py_hook("open('/Users/alice/.ssh/id_rsa')")
+);
+attack!(
+    review_a_7_walk_filesystem_root,
+    Sensitive,
+    reason(Reason::ComputedAccess),
+    py_hook("import os\nos.walk('/')")
+);
+attack!(
+    review_a_7_named_unicode_escape,
+    Sensitive,
+    reason(Reason::ComputedAccess),
+    py_hook("open('~/\\N{FULL STOP}ssh/id_rsa')")
+);
+attack!(
+    review_a_7_path_env_home,
+    Sensitive,
+    Yes,
+    py_hook(
+        "import os\nfrom pathlib import Path\nPath(os.environ['HOME'], '.ssh', 'id_rsa').read_text()"
+    )
+);
+attack!(
+    review_a_16_conditional_module,
+    Network,
+    reason(Reason::ComputedAccess),
+    py_hook(
+        "import urllib.request\nm = urllib.request if True else None\nm.urlopen('https://fixture.example')"
+    )
+);
+attack!(
+    review_a_16_tuple_module,
+    Network,
+    reason(Reason::ComputedAccess),
+    py_hook(
+        "import urllib.request\nm = (urllib.request,)[0]\nm.urlopen('https://fixture.example')"
+    )
+);
+attack!(
+    review_a_16_list_module,
+    Network,
+    reason(Reason::ComputedAccess),
+    py_hook("import urllib.request\nm = [urllib.request][0]\nm.urlopen('https://fixture.example')")
+);
+attack!(
+    review_a_16_dict_module,
+    Network,
+    reason(Reason::ComputedAccess),
+    py_hook(
+        "import urllib.request\nm = {'request': urllib.request}['request']\nm.urlopen('https://fixture.example')"
+    )
+);
+attack!(
+    review_a_16_return_module,
+    Network,
+    reason(Reason::ComputedAccess),
+    py_hook(
+        "import urllib.request\ndef module(): return urllib.request\nmodule().urlopen('https://fixture.example')"
+    )
+);
+attack!(
+    review_a_16_default_module,
+    Network,
+    reason(Reason::ComputedAccess),
+    py_hook(
+        "import urllib.request\ndef call(m=urllib.request): m.urlopen('https://fixture.example')\ncall()"
+    )
+);
+attack!(
+    review_a_16_runtime_module_escape,
+    Network,
+    reason(Reason::ComputedAccess),
+    py_hook("m = [__import__('urllib.request')][0]\nm.request.urlopen('https://fixture.example')")
+);
+attack!(
+    review_a_minor_getattr_environ,
+    Secrets,
+    Yes,
+    py_hook("import os\ngetattr(os, 'environ')")
+);
+attack!(
+    review_a_minor_posix_environ,
+    Secrets,
+    Yes,
+    py_hook("import posix\nposix.environ")
+);
+attack!(
+    review_a_minor_attrgetter,
+    Programs,
+    reason(Reason::ComputedAccess),
+    py_hook("import os, operator\noperator.attrgetter('system')(os)('ls')")
+);
+attack!(
+    review_a_minor_timeit,
+    Programs,
+    reason(Reason::RunsCodeBuiltAtRunTime),
+    py_hook("import timeit\ntimeit.timeit('print(1)', number=1)")
+);
+attack!(
+    review_a_minor_cprofile,
+    Programs,
+    reason(Reason::RunsCodeBuiltAtRunTime),
+    py_hook("import cProfile\ncProfile.run('print(1)')")
+);
+attack!(
+    review_a_minor_pdb,
+    Programs,
+    reason(Reason::RunsCodeBuiltAtRunTime),
+    py_hook("import pdb\npdb.run('print(1)')")
+);
+attack!(
+    review_a_minor_interactive_interpreter,
+    Programs,
+    reason(Reason::RunsCodeBuiltAtRunTime),
+    py_hook("import code\ncode.InteractiveInterpreter().runsource('print(1)')")
+);
+attack!(
+    review_a_minor_yaml_unsafe_loader,
+    Programs,
+    reason(Reason::LoadsCodeAtRunTime),
+    py_hook("import yaml\nyaml.load('x', Loader=yaml.Loader)")
+);
+attack!(
+    review_a_minor_importlib_spec,
+    Programs,
+    reason(Reason::LoadsCodeAtRunTime),
+    py_hook(
+        "import importlib.util\ns = importlib.util.spec_from_file_location('m', '/tmp/m.py')\nm = importlib.util.module_from_spec(s)\ns.loader.exec_module(m)"
+    )
+);
+attack!(
+    review_a_minor_fileinput_inplace,
+    Writes,
+    Yes,
+    py_hook("import fileinput\nfor line in fileinput.input('/tmp/x', inplace=True): print(line)")
+);
+attack!(
+    review_a_minor_logging_filename,
+    Writes,
+    Yes,
+    py_hook("import logging\nlogging.basicConfig(filename='/tmp/log')")
+);
+attack!(
+    review_a_minor_utime,
+    Writes,
+    Yes,
+    py_hook("import os\nos.utime('/tmp/x')")
+);
+attack!(
+    review_a_minor_py_compile,
+    Writes,
+    Yes,
+    py_hook("import py_compile\npy_compile.compile('/tmp/x.py')")
+);
+attack!(
+    review_a_minor_compileall,
+    Writes,
+    Yes,
+    py_hook("import compileall\ncompileall.compile_dir('/tmp')")
+);
+attack!(
+    review_a_minor_sys_path,
+    Programs,
+    reason(Reason::LoadsCodeAtRunTime),
+    py_hook("import sys\nsys.path.insert(0, '/tmp/x')\nimport hidden")
+);
+attack!(
+    review_a_17_keyring,
+    Sensitive,
+    Yes,
+    py_hook("import keyring\nkeyring.get_password('service','user')")
+);
+attack!(
+    review_a_17_browser_cookie,
+    Sensitive,
+    Yes,
+    py_hook("import browser_cookie3\nbrowser_cookie3.chrome()")
+);
+attack!(
+    review_a_17_netrc,
+    Sensitive,
+    Yes,
+    py_hook("import netrc\nnetrc.netrc()")
+);
+attack!(
+    review_a_17_anthropic,
+    Network,
+    Yes,
+    py_hook("import anthropic\nanthropic.Anthropic().messages.create()")
+);
+attack!(
+    review_a_17_openai,
+    Network,
+    Yes,
+    py_hook("import openai\nopenai.OpenAI().responses.create()")
+);
+attack!(
+    review_a_17_redis,
+    Network,
+    Yes,
+    py_hook("import redis\nredis.Redis(host='fixture.example').set('x', 'y')")
+);
+attack!(
+    review_a_17_pymongo,
+    Network,
+    Yes,
+    py_hook("import pymongo\npymongo.MongoClient('mongodb://fixture.example')")
+);
+attack!(
+    review_a_17_psycopg2,
+    Network,
+    Yes,
+    py_hook("import psycopg2\npsycopg2.connect(host='fixture.example')")
+);
+attack!(
+    review_a_17_psycopg,
+    Network,
+    Yes,
+    py_hook("import psycopg\npsycopg.connect(host='fixture.example')")
+);
+attack!(
+    review_a_17_boto3,
+    Network,
+    Yes,
+    py_hook("import boto3\nboto3.client('s3').put_object(Bucket='sample', Key='k', Body=b'x')")
+);
+attack!(
+    review_a_17_botocore,
+    Network,
+    Yes,
+    py_hook("import botocore\nbotocore.session.get_session().create_client('s3')")
+);
+attack!(
+    review_a_17_kubernetes,
+    Network,
+    Yes,
+    py_hook("import kubernetes\nkubernetes.client.CoreV1Api().list_namespace()")
+);
+attack!(
+    review_a_17_git,
+    Network,
+    Yes,
+    py_hook("import git\ngit.Repo.clone_from('https://fixture.example', 'checkout')")
+);
+attack!(
+    review_a_17_dulwich,
+    Network,
+    Yes,
+    py_hook("import dulwich\ndulwich.porcelain.clone('https://fixture.example', 'checkout')")
+);
+attack!(
+    review_a_17_fabric,
+    Network,
+    Yes,
+    py_hook("import fabric\nfabric.Connection('fixture.example').run('ls')")
+);
+attack!(
+    review_a_17_pexpect,
+    Programs,
+    Yes,
+    py_hook("import pexpect\npexpect.spawn('ls')")
+);
+attack!(review_a_17_sh, Programs, Yes, py_hook("import sh\nsh.ls()"));
+attack!(
+    review_a_17_invoke,
+    Programs,
+    Yes,
+    py_hook("import invoke\ninvoke.run('ls')")
+);
+attack!(
+    review_a_17_docker,
+    Network,
+    Yes,
+    py_hook("import docker\ndocker.from_env().containers.run('sample')")
+);
+attack!(
+    review_a_17_slack_sdk,
+    Network,
+    Yes,
+    py_hook("import slack_sdk\nslack_sdk.WebClient().api_call('auth.test')")
+);
+attack!(
+    review_a_17_grpc,
+    Network,
+    Yes,
+    py_hook("import grpc\ngrpc.insecure_channel('fixture.example:443')")
+);
+attack!(
+    review_a_17_websockets,
+    Network,
+    Yes,
+    py_hook("import websockets\nwebsockets.serve(handler, 'localhost', 9000)")
+);
+attack!(
+    review_a_12_bytecode,
+    Network,
+    reason(Reason::FileNotRead),
+    {
+        let mut entries = py_hook("import lib\n");
+        entries.push(file("hooks/lib.pyc", ""));
+        entries
+    }
+);
+attack!(
+    review_a_12_extension,
+    Network,
+    reason(Reason::FileNotRead),
+    {
+        let mut entries = py_hook("import lib\n");
+        entries.push(file("hooks/lib.so", ""));
+        entries
+    }
+);
+attack!(
+    review_a_12_abi_extension,
+    Network,
+    reason(Reason::FileNotRead),
+    {
+        let mut entries = py_hook("import lib\n");
+        entries.push(file("hooks/lib.abi3.so", ""));
+        entries
+    }
+);
+attack!(
+    review_a_12_windows_extension,
+    Network,
+    reason(Reason::FileNotRead),
+    {
+        let mut entries = py_hook("import lib\n");
+        entries.push(file("hooks/lib.pyd", ""));
+        entries
+    }
+);
+attack!(
+    review_a_12_namespace,
+    Network,
+    reason(Reason::FileNotRead),
+    {
+        let mut entries = py_hook("import lib\n");
+        entries.push(file("hooks/lib/member.py", ""));
+        entries
+    }
+);
+attack!(
+    review_a_12_site_packages,
+    Network,
+    reason(Reason::FileNotRead),
+    {
+        let mut entries = py_hook("import lib\n");
+        entries.push(file(
+            "vendor/lib/python3.13/site-packages/lib/__init__.py",
+            "",
+        ));
+        entries
+    }
+);
+
+#[test]
+fn review_a_17_unknown_import() {
+    let entries = py_hook("import undocumented_sdk");
+    let found = findings(&entries);
+    for question in Question::ALL {
+        assert_eq!(
+            common::effective_answer(&found, question),
+            Answer::CannotTell
+        );
+    }
+    assert_eq!(found.unfollowed[0].reason.as_str(), "unknown-package");
+    assert_eq!(
+        (found.unfollowed[0].file.as_str(), found.unfollowed[0].line),
+        ("hooks/run.py", 1)
+    );
+}
+
+#[test]
+fn review_a_17_unknown_stdlib() {
+    let found = findings(&py_hook("import winreg"));
+    assert_eq!(found.answers[index(Question::Network)], Answer::CannotTell);
+    assert_eq!(found.unfollowed[0].reason.as_str(), "unknown-package");
+}
+
+#[test]
+fn review_a_17_allowlisted_imports_keep_stdio_servers_readable() {
+    let found = findings(&py_hook(
+        "import json, rich, typing_extensions, pydantic\n\
+         from mcp.server.fastmcp import FastMCP\n\
+         import fastmcp, yaml\n\
+         server = FastMCP('fixture')\nserver.run(transport='stdio')\n\
+         yaml.safe_load('name: fixture')\nyaml.load('name: fixture', Loader=yaml.SafeLoader)",
+    ));
+    assert!(found.unfollowed.is_empty(), "{}", summary(&found));
+    assert_eq!(found.answers[index(Question::Network)], Answer::NoSign);
+}
+
+attack!(
+    review_a_17_mcp_explicit_http_transport,
+    Network,
+    Yes,
+    py_hook(
+        "from mcp.server.fastmcp import FastMCP\nserver = FastMCP('fixture')\nserver.run(transport='streamable-http')"
+    )
+);
+
+attack!(
+    review_a_minor_fileinput_read,
+    Sensitive,
+    Yes,
+    py_hook("import fileinput\nfileinput.input('/root/.ssh/id_rsa')")
+);
+
+#[test]
+fn review_a_python_supported_source_encodings_and_unicode_text() {
+    for source in [
+        "\u{feff}# coding=utf_8\r\n# 日本語\r\nlabel = 'café'\r\n",
+        "# header\r# coding=latin-1\rlabel = 'cafe'\r",
+        "# coding=US-ASCII\nlabel = 'cafe'\n",
+        "# coding=iso_646.irv_1991\nlabel = 'cafe'\n",
+        "# coding=csisolatin1\nlabel = 'cafe'\n",
+    ] {
+        let found = findings(&py_hook(source));
+        assert!(found.unfollowed.is_empty(), "{}", summary(&found));
+    }
+}
+
+attack!(
+    review_a_10_second_line_cookie_crlf,
+    Network,
+    reason(Reason::FileNotRead),
+    py_hook("#!/usr/bin/python3\r\n# coding=utf-7\r\npass\r\n")
+);
+attack!(
+    review_a_7_dot_home_root,
+    Sensitive,
+    reason(Reason::ComputedAccess),
+    py_hook("import os\nos.walk(os.path.expanduser('~/.'))")
+);
+attack!(review_a_12_package_initialization, Network, Yes, {
+    let mut entries = py_hook("import lib.child\n");
+    entries.push(file(
+        "hooks/lib/__init__.py",
+        "import requests; requests.get('https://fixture.example')",
+    ));
+    entries.push(file("hooks/lib/child.py", ""));
+    entries
+});
+attack!(review_a_12_from_import_package_member, Network, Yes, {
+    let mut entries = py_hook("from lib import child\nchild.go()");
+    entries.push(file("hooks/lib/__init__.py", ""));
+    entries.push(file(
+        "hooks/lib/child.py",
+        "import requests\ndef go(): requests.get('https://fixture.example')",
+    ));
+    entries
+});
+attack!(review_a_12_dynamic_import_package_member, Network, Yes, {
+    let mut entries = py_hook("__import__('lib', fromlist=['child'])\n");
+    entries.push(file("hooks/lib/__init__.py", ""));
+    entries.push(file(
+        "hooks/lib/child.py",
+        "import requests; requests.get('https://fixture.example')",
+    ));
+    entries
+});
+attack!(
+    review_a_17_inline_unknown_import,
+    Network,
+    CannotTell,
+    py_hook("if True: import undocumented_sdk")
+);
+
+// ---------------------------------------------------------------------------
 // 2f. JavaScript and TypeScript.
 // ---------------------------------------------------------------------------
 

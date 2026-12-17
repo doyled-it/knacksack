@@ -3,6 +3,43 @@ use std::ops::Range;
 use super::{Finding, LimitReached, Reader, Reason, UNKNOWN_PATH, Value, sensitive_path, shell};
 
 impl Reader<'_, '_, '_> {
+    pub(super) fn file_input(&mut self, open: usize, line: usize) -> Result<(), LimitReached> {
+        let inplace = self.argument(open, 1, "inplace")?;
+        let inplace = match inplace {
+            None => false,
+            Some(range) if range.len() == 1 && self.tokens.name(range.start) == Some("True") => {
+                true
+            }
+            Some(range) if range.len() == 1 && self.tokens.name(range.start) == Some("False") => {
+                false
+            }
+            Some(_) => {
+                self.uncertain(Reason::ComputedAccess, line);
+                false
+            }
+        };
+        let file = self.argument(open, 0, "files")?;
+        match self.operand(file)? {
+            Value::List(list) if self.tokens.close(list) != Some(list + 1) => {
+                for (_, arg) in self.tokens.arguments(list) {
+                    let path = self.operand(Some(arg))?.into_text();
+                    self.file_input_path(path.as_deref(), inplace, line);
+                }
+            }
+            other => self.file_input_path(other.into_text().as_deref(), inplace, line),
+        }
+        Ok(())
+    }
+
+    fn file_input_path(&mut self, path: Option<&str>, inplace: bool, line: usize) {
+        if path != Some("-") {
+            self.read(path.filter(|path| !path.is_empty()), line);
+            if inplace {
+                self.write(path, line);
+            }
+        }
+    }
+
     pub(super) fn open(
         &mut self,
         path: Option<&str>,
@@ -181,14 +218,52 @@ impl Reader<'_, '_, '_> {
             if matches!(path, "/proc/self/environ" | "/proc/thread-self/environ") {
                 self.uncertain(Reason::ReadsWholeEnvironment, line);
             }
-            if sensitive_path(path) {
-                self.output
-                    .findings
-                    .reads
-                    .push(Finding::new(path, self.file, line));
+            let absolute_home = absolute_home_suffix(path);
+            if sensitive_path(path)
+                || absolute_home
+                    .filter(|suffix| !suffix.is_empty())
+                    .is_some_and(|suffix| sensitive_path(&format!("~/{suffix}")))
+            {
+                self.sensitive_read(path, line);
+            } else if path.split('/').any(|part| part == "..")
+                || absolute_home.is_some_and(only_dots_and_slashes)
+                || home_root(path)
+                || (path.starts_with('/') && only_dots_and_slashes(path))
+            {
+                self.uncertain(Reason::ComputedAccess, line);
             }
         } else {
             self.uncertain(Reason::ComputedAccess, line);
         }
+    }
+
+    pub(super) fn sensitive_read(&mut self, path: &str, line: usize) {
+        self.output
+            .findings
+            .reads
+            .push(Finding::new(path, self.file, line));
+    }
+}
+
+fn home_root(path: &str) -> bool {
+    let (root, tail) = path.split_once('/').unwrap_or((path, ""));
+    (root.starts_with('~') || matches!(root, "$HOME" | "${HOME}")) && only_dots_and_slashes(tail)
+}
+
+fn only_dots_and_slashes(path: &str) -> bool {
+    path.split('/').all(|part| matches!(part, "" | "."))
+}
+
+fn absolute_home_suffix(path: &str) -> Option<&str> {
+    let path = path.strip_prefix('/')?;
+    let (first, rest) = path.split_once('/').unwrap_or((path, ""));
+    let rest = rest.trim_start_matches('/');
+    match first {
+        "root" => Some(rest),
+        "home" | "Users" if !rest.is_empty() => Some(
+            rest.split_once('/')
+                .map_or("", |(_, tail)| tail.trim_start_matches('/')),
+        ),
+        _ => None,
     }
 }
