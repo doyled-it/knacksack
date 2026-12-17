@@ -387,7 +387,9 @@ fn marketplace_diagnostics_include_headline_cause_and_help() {
         match entry {
             PluginEntry::Invalid { diagnostic, .. } => assert_diagnostic(diagnostic),
             PluginEntry::Unsupported { reason, .. } => assert_diagnostic(reason),
-            PluginEntry::Supported(_) => panic!("expected a rejected plugin"),
+            PluginEntry::Supported(_) | PluginEntry::Folder(_) => {
+                panic!("expected a rejected plugin")
+            }
         }
     }
 }

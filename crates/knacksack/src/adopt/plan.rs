@@ -818,6 +818,7 @@ fn identity(location: &MarketplaceLocation) -> Option<String> {
         MarketplaceLocation::Url(url) => {
             MarketplaceUrl::parse(url).ok().map(|url| url.key().into())
         }
+        MarketplaceLocation::Path(path) => Some(format!("path+{path}")),
     }
 }
 

@@ -218,6 +218,7 @@ impl Engine<'_> {
             .unwrap_or_else(|| original_manifest.clone());
         let mut edited = manifest_bytes != original_manifest;
         let manifest = manifest::parse(&manifest_bytes)?;
+        manifest.check_marketplace_scope(self.session.scope.root().is_none())?;
         crate::progress::phase("Checking agents", None);
         let (agents, absent) = self.select(request.agents)?;
         let store = Store::open(self.cache_dir)?;
@@ -306,6 +307,7 @@ impl Engine<'_> {
                 || (manifest.marketplaces.is_empty()
                     && base.is_some_and(|lock| {
                         lock.marketplaces.is_empty()
+                            && lock.path_marketplaces.is_empty()
                             && lockgen::lock_satisfies(&manifest, lock)
                             && lockgen::paths_match(lock, self.session.manifest_dir())
                                 .unwrap_or(false)
@@ -511,6 +513,7 @@ impl Engine<'_> {
             report.warnings.clone_from(&warnings);
             let mut planned = Vec::new();
             let mut trees_to_verify = BTreeSet::new();
+            let mut installing = BTreeSet::new();
             let skipped = desired::skips(&report.lock, &prepared);
             for &adapter in &agents {
                 let agent = adapter.agent();
@@ -629,6 +632,7 @@ impl Engine<'_> {
                                 || plan.steps.iter().any(|step| matches!(step,
                                     Step::InstallPlugin { plugin } | Step::EnablePlugin { plugin } if plugin == &key))
                             {
+                                installing.insert(package.name.clone());
                                 materialising.insert(package.name.clone());
                             }
                         }
@@ -690,6 +694,11 @@ impl Engine<'_> {
             } else {
                 Default::default()
             };
+            trust::describe_folders(
+                &mut report.needed,
+                &report.lock,
+                self.session.manifest_dir(),
+            )?;
             trust::describe_history(&mut report.needed, previous, &report.lock, &mut trees);
             let mut prospective = report.lock.clone();
             trust::add_lock_approvals(&mut prospective, &report.needed);
@@ -849,6 +858,13 @@ impl Engine<'_> {
             }
             report.lock = prospective;
             changed |= new_approvals;
+            report.warnings.extend(notices::ignored_marketplace_files(
+                &self.fetch.git,
+                self.session.manifest_dir(),
+                &report.lock,
+                &installing,
+                request.verbose,
+            ));
             break (report, planned, prepared, skipped, targets);
         };
         let bytes = if request.dry_run {
@@ -1201,9 +1217,9 @@ impl Engine<'_> {
         let changed_here: BTreeSet<String> = packages
             .iter()
             .filter(|p| {
-                !before
-                    .iter()
-                    .any(|old| old.name == p.name && old.fingerprint == p.fingerprint)
+                !before.iter().any(|old| {
+                    old.name == p.name && old.source == p.source && old.fingerprint == p.fingerprint
+                })
             })
             .map(|p| p.name.clone())
             .collect();

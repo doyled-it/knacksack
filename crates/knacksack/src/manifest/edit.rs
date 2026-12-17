@@ -83,9 +83,14 @@ impl ManifestDoc {
         }
         let value = match location {
             MarketplaceLocation::Git(url) => Value::from(url.as_str()),
-            MarketplaceLocation::Url(url) => {
+            MarketplaceLocation::Url(value) | MarketplaceLocation::Path(value) => {
                 let mut table = InlineTable::new();
-                table.insert("url", Value::from(url.as_str()));
+                let key = if matches!(location, MarketplaceLocation::Url(_)) {
+                    "url"
+                } else {
+                    "path"
+                };
+                table.insert(key, Value::from(value.as_str()));
                 Value::InlineTable(table)
             }
         };

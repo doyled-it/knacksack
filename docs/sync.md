@@ -209,7 +209,9 @@ all rows.
 
 Sync asks once before installing executable parts that need confirmation.
 The prompt groups parts by package and agent and shows what each part runs or loads, what its
-publisher says it needs, and why it needs confirmation. The statement starts with
+publisher says it needs, and why it needs confirmation. For a package from a folder
+marketplace, one line beneath the package header shows the resolved folder and
+the path declared in the manifest. Each powers statement starts with
 `The publisher says` and ends with `Nothing enforces this yet.` The entries
 themselves come with `-v`. Each selectable number covers a loader hook event, a
 skill or command containing a frontmatter hook, or one MCP server, language

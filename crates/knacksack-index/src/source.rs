@@ -7,7 +7,7 @@ use std::{borrow::Cow, fmt};
 const HTTPS_GIT_HOSTS: &[&str] = &["github.com", "gitlab.com", "bitbucket.org", "codeberg.org"];
 const SUBDIR: &str = "?subdir=";
 
-/// A canonical Git or relative path identity suitable for the lockfile.
+/// A canonical Git or path identity suitable for the lockfile.
 #[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct SourceId(String);
 
@@ -27,6 +27,46 @@ impl SourceId {
     pub fn path(rel: &str) -> Result<Self, SourceError> {
         let path = relative_path(rel).ok_or(SourceError::InvalidPath)?;
         let path = if path.is_empty() { "." } else { &path };
+        Ok(Self(format!("path+{path}")))
+    }
+
+    /// Derive a path identity for a package reached through a folder marketplace.
+    pub fn marketplace_path(path: &str) -> Result<Self, SourceError> {
+        let invalid = SourceError::InvalidPath;
+        if path.is_empty()
+            || path.starts_with("//")
+            || path.contains(['\\', '~', '$', '%'])
+            || path.chars().any(char::is_control)
+        {
+            return Err(invalid);
+        }
+        let (root, rest) = if let Some(rest) = path.strip_prefix('/') {
+            ("/".to_owned(), rest)
+        } else if has_drive_prefix(path) {
+            if path.as_bytes().get(2) != Some(&b'/') {
+                return Err(invalid);
+            }
+            (path[..3].to_ascii_uppercase(), &path[3..])
+        } else {
+            (String::new(), path)
+        };
+        let mut leading_parents = root.is_empty();
+        let mut segments = Vec::new();
+        for part in rest.split('/') {
+            match part {
+                "" | "." => continue,
+                ".." if leading_parents => {}
+                ".." => return Err(invalid),
+                name if name.contains(':') => return Err(invalid),
+                _ => leading_parents = false,
+            }
+            segments.push(part);
+        }
+        let path = if root.is_empty() && segments.is_empty() {
+            ".".to_owned()
+        } else {
+            format!("{root}{}", segments.join("/"))
+        };
         Ok(Self(format!("path+{path}")))
     }
 
@@ -65,7 +105,15 @@ impl FromStr for SourceId {
 
     fn from_str(value: &str) -> Result<Self, Self::Err> {
         let id = if let Some(path) = value.strip_prefix("path+") {
-            Self::path(path)?
+            if path.starts_with('/')
+                || path == ".."
+                || path.starts_with("../")
+                || has_drive_prefix(path)
+            {
+                Self::marketplace_path(path)?
+            } else {
+                Self::path(path)?
+            }
         } else if let Some(git) = value.strip_prefix("git+") {
             let (url, subdir) = match git.split_once(SUBDIR) {
                 Some((url, dir)) => (url, Some(dir)),
@@ -555,11 +603,35 @@ mod tests {
     }
 
     #[test]
+    fn parses_canonical_folder_marketplace_sources() {
+        for source in [
+            "path+../skills/plugins/roadmap",
+            "path+../../skills",
+            "path+/work/skills",
+            "path+C:/work/skills",
+        ] {
+            assert_eq!(source.parse::<SourceId>().unwrap().as_str(), source);
+            assert!(SourceId::path(source.strip_prefix("path+").unwrap()).is_err());
+        }
+        for source in [
+            "path+c:/work/skills",
+            "path+C:skills",
+            "path+//host/share",
+            "path+//?/C:/skills",
+            "path+../skills/../other",
+            "path+../skills//plugin",
+            "path+/work/./skills",
+            r"path+C:\work\skills",
+        ] {
+            assert!(source.parse::<SourceId>().is_err(), "{source}");
+        }
+    }
+
+    #[test]
     fn rejects_noncanonical_ids() {
         for input in [
             "https://example.org/a/b",
             "path+./foo",
-            "path+../outside",
             "git+ssh://github.com/a/b",
             "git+https://GitHub.com/a/b",
             "git+https://github.com/A/B",

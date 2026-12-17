@@ -231,7 +231,8 @@ pub fn catalog_for(
             Box::new(StaticDirectory::from(&manifest.marketplaces)),
             Box::new(Reader::new(cache_dir.to_owned(), UreqTransport::new())),
         )
-        .with_marketplace_checksums(marketplace_checksums(existing)),
+        .with_marketplace_checksums(marketplace_checksums(existing))
+        .with_manifest_dir(manifest_dir.to_owned()),
         registry: RegistryCatalog::new(registry, locked),
         path: PathCatalog::new(manifest_dir.to_owned()),
     }
@@ -256,7 +257,7 @@ fn read_marketplaces(
         .values()
         .filter_map(|location| match location {
             MarketplaceLocation::Url(url) => Some(url),
-            MarketplaceLocation::Git(_) => None,
+            MarketplaceLocation::Git(_) | MarketplaceLocation::Path(_) => None,
         })
         .collect();
     let mut failure = None;
@@ -314,6 +315,35 @@ pub fn resolve_and_lock_with(
     options: &LockOptions<'_>,
 ) -> Result<LockOutput, LockError> {
     crate::progress::phase("Checking the lock", None);
+    let path_records = input
+        .manifest
+        .marketplaces
+        .values()
+        .filter_map(|location| match location {
+            MarketplaceLocation::Path(path) => Some(path),
+            _ => None,
+        })
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .map(|path| catalog.git.folder_record(path).map_err(LockError::Root))
+        .collect::<Result<Vec<_>, _>>()?;
+    let matching_folders = input.existing.is_some_and(|existing| {
+        existing.path_marketplaces.len() == path_records.len()
+            && path_records
+                .iter()
+                .all(|record| existing.path_marketplaces.contains(record))
+    });
+    if matches!(input.mode, Mode::CheckLocked)
+        && let Some(existing) = input.existing
+        && (!existing.path_marketplaces.is_empty() || !path_records.is_empty())
+        && (!matching_folders || !packages::trees_match(existing, input.manifest_dir)?)
+    {
+        return Err(LockError::Mismatch(
+            Diagnostic::new("ks.lock is out of date", ExitCode::LockedWouldChange)
+                .cause("a folder marketplace or path package changed")
+                .help("run `ks lock`"),
+        ));
+    }
     let reads = read_marketplaces(input, &catalog.git, options.refresh_marketplaces)?;
     let records: Vec<_> = reads
         .iter()
@@ -339,14 +369,16 @@ pub fn resolve_and_lock_with(
         .collect::<Result<_, LockError>>()?;
     if matches!(input.mode, Mode::PreferLocked | Mode::CheckLocked)
         && let Some(existing) = input.existing
+        && matching_folders
         && existing.marketplaces.len() == records.len()
         && records
             .iter()
             .all(|record| existing.marketplaces.contains(record))
         && roots::lock_satisfies_with(input.manifest, existing, |marketplace, name| {
-            catalog.git.locked_https_plugin(marketplace, name)
+            catalog.git.locked_manifest_plugin(marketplace, name)
         })
-        && packages::paths_match(existing, input.manifest_dir)?
+        && (matches!(input.mode, Mode::CheckLocked) && !path_records.is_empty()
+            || packages::trees_match(existing, input.manifest_dir)?)
     {
         return Ok(LockOutput {
             unchanged: true,
@@ -474,6 +506,7 @@ pub fn resolve_and_lock_with(
         options.recheck,
     )?;
     lock.marketplaces = records;
+    lock.path_marketplaces = path_records;
     catalog
         .git
         .cache_marketplace_changes()

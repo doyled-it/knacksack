@@ -11,6 +11,7 @@
 
 - [Add, update and remove packages](manage-packages.md)
 - [Author a skill, plugin or marketplace](authoring.md)
+- [Try your changes before you publish](try-local-changes.md)
 - [Migrate from claude plugin and codex plugin](migrate.md)
 
 # Reference

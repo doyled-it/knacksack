@@ -182,6 +182,7 @@ fn resolve_in_scope(
 ) -> Result<(LockOutput, Option<Lock>, ScopePaths), ResolveError> {
     let manifest =
         manifest::parse(&manifest_bytes(&paths.manifest, "lock")?).map_err(Diagnostic::from)?;
+    manifest.check_marketplace_scope(globals.global)?;
     let existing = read_lock(&paths.lock)?;
     let manifest_dir = paths.manifest.parent().expect("scope paths have a parent");
     let cache = cache_dir(store_env).map_err(Diagnostic::from)?;

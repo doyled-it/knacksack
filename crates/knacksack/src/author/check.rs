@@ -20,8 +20,8 @@ use crate::{
     },
     lock::Lock,
     manifest::{
-        self, Agent, Dependency, Manifest, Marketplace, MarketplacePlugin, MarketplaceRemote,
-        Package, Powers,
+        self, Agent, Dependency, Manifest, Marketplace, MarketplaceLocation, MarketplacePlugin,
+        MarketplaceRemote, Package, Powers, absolute_marketplace_path,
     },
     output::{diagnostic::Diagnostic, sanitize},
     source::public_url,
@@ -30,7 +30,8 @@ use crate::{
 
 use super::{
     Generation, Kind, build, catalog::entries_by_name, claude, codex, detect::find_kind,
-    generated::read_document, optional, read_object, read_skill, relative_error, scan_components,
+    generated::read_document, local_dependencies, optional, read_object, read_skill,
+    relative_error, scan_components,
 };
 
 #[derive(Default)]
@@ -110,12 +111,31 @@ pub(crate) fn inspect(
     let kind = find_kind(root, marketplace)
         .map_err(|error| detection_error(relative_error(root, &error)))?;
     let Some(kind) = kind else {
+        let has_folder = manifest.as_ref().is_some_and(|manifest| {
+            manifest
+                .marketplaces
+                .values()
+                .any(|location| matches!(location, MarketplaceLocation::Path(_)))
+        });
         if allow_project
+            || has_folder
             || manifest
                 .as_ref()
                 .is_some_and(|manifest| manifest.package.is_none() && has_exclusions(manifest))
         {
             if let Some(manifest) = &manifest {
+                for (name, entry) in &manifest.marketplaces {
+                    if let MarketplaceLocation::Path(path) = entry
+                        && absolute_marketplace_path(path)
+                    {
+                        findings.warning(
+                            Diagnostic::warning(format!(
+                                "the absolute path for marketplace `{name}` is machine specific"
+                            ))
+                            .cause(sanitize::text(path).into_owned()),
+                        );
+                    }
+                }
                 check_without(root, root, manifest, findings);
                 if manifest
                     .powers_tables()
@@ -136,6 +156,13 @@ pub(crate) fn inspect(
             .help("add ks.toml to this folder")
     })?;
     check_without(root, root, &manifest, findings);
+    let inherited = if kind == Kind::Marketplace || root.join(".git").exists() {
+        BTreeMap::new()
+    } else {
+        local_dependencies::parent_marketplace(root, None)?
+            .map_or_else(BTreeMap::new, |(_, parent)| parent.marketplaces)
+    };
+    warn_local_dependencies(root, &manifest, &inherited, findings);
     match kind {
         Kind::Skill => {
             let expected = root.file_name().unwrap_or_default().to_string_lossy();
@@ -153,11 +180,28 @@ pub(crate) fn inspect(
         Kind::Marketplace => check_marketplace(
             root,
             manifest.marketplace.as_ref().expect("marketplace detected"),
+            &manifest.marketplaces,
             remote,
             findings,
         ),
     }
     Ok(Some(kind))
+}
+
+fn warn_local_dependencies(
+    root: &Path,
+    manifest: &Manifest,
+    inherited: &BTreeMap<String, MarketplaceLocation>,
+    findings: &mut Findings,
+) {
+    for cause in local_dependencies::manifest_causes(root, manifest, inherited, false)
+        .into_iter()
+        .chain(local_dependencies::generated_causes(
+            root, manifest, inherited,
+        ))
+    {
+        findings.warning(Diagnostic::warning(cause).help(local_dependencies::HELP));
+    }
 }
 
 fn has_exclusions(manifest: &Manifest) -> bool {
@@ -564,7 +608,31 @@ fn check_plugin_metadata(
     }
 }
 
-fn check_marketplace(root: &Path, marketplace: &Marketplace, probe: bool, findings: &mut Findings) {
+fn check_marketplace(
+    root: &Path,
+    marketplace: &Marketplace,
+    inherited: &BTreeMap<String, MarketplaceLocation>,
+    probe: bool,
+    findings: &mut Findings,
+) {
+    for file in [claude::MARKETPLACE_FILE, codex::MARKETPLACE_FILE] {
+        let Ok(Some(document)) = read_document(&root.join(file)) else {
+            continue;
+        };
+        for (name, entry) in entries_by_name(document.get("plugins")) {
+            if entry
+                .get("source")
+                .and_then(|source| source.get("source"))
+                .and_then(Value::as_str)
+                == Some("git")
+            {
+                findings.warning(Diagnostic::warning(format!(
+                    "catalog entry `{}` uses source kind `git`, which is rejected when published",
+                    sanitize::text(name)
+                )).cause(file).help("use source kind `url` for a Git repository"));
+            }
+        }
+    }
     let plan = build::prepare_marketplace(root, marketplace);
     let catalog_path = root.join(claude::MARKETPLACE_FILE);
     let catalog = plan
@@ -638,6 +706,7 @@ fn check_marketplace(root: &Path, marketplace: &Marketplace, probe: bool, findin
         }
         // The build plan already compares the generated plugin metadata.
         check_without(&directory, root, &manifest, &mut plugin);
+        warn_local_dependencies(&directory, &manifest, inherited, &mut plugin);
         check_plugin(&directory, root, &manifest, false, &mut plugin);
         findings.problems.extend(
             plugin

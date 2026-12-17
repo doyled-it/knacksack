@@ -20,6 +20,25 @@ fn package() -> PackageFile {
 }
 
 #[test]
+fn registry_records_reject_folder_marketplace_sources() {
+    let key = "team/alpha".parse().unwrap();
+    let folder = "path+../skills/plugins/alpha";
+    for (git, expected) in [
+        (
+            "git+https://github.com/team/repo?subdir=plugin",
+            "publish source must be a github.com repository",
+        ),
+        (
+            "git+https://github.com/other/repo",
+            "must be a canonical Git source",
+        ),
+    ] {
+        let error = PackageFile::parse(&key, &fixture("good").replace(git, folder)).unwrap_err();
+        assert!(error.to_string().contains(expected), "{error}");
+    }
+}
+
+#[test]
 fn folds_package_events_in_order() {
     let file = package();
     assert_eq!(file.key.to_string(), "team/alpha");

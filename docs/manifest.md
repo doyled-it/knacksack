@@ -66,13 +66,28 @@ A bare name or a name with only `version` is a short name, resolved only in the 
 
 ## [marketplaces]
 
-Declares marketplaces beyond the built-in `claude-plugins-official`. A string is a Git repository. An inline table with `url` is an HTTPS marketplace manifest.
+Declares marketplaces beyond the built-in `claude-plugins-official`. A string
+identifies a Git repository. An inline table with `url` identifies an HTTPS
+marketplace manifest. An inline table with `path` identifies a working-tree folder.
 Use `ks add <package> --marketplace <alias>=<url>` to add a Git marketplace and a dependency in the same edit.
 
 ```toml
 [marketplaces]
+example = "https://example.org/skills.git"
 tools = { url = "https://example.org/catalog/marketplace.json" }
+work = { path = "../skills" }
 ```
+
+Folder paths use forward slashes. In a project, use an absolute path or a
+path relative to the manifest folder starting with `./` or `../`. A global
+manifest requires an absolute path. Tilde and environment variables are
+unsupported, as are UNC, device and drive-relative paths.
+
+The folder must contain `.claude-plugin/marketplace.json` or
+`.agents/plugins/marketplace.json`. The first takes precedence. A catalog's
+local source must stay inside the folder. Symlinks within those plugin trees
+or on the way to their manifests are refused. See
+[Try your changes before you publish](try-local-changes.md).
 
 ## Authoring tables
 

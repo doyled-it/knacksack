@@ -224,6 +224,17 @@ command.
 Run `ks marketplace build` to refresh stale files. For a build-only check
 in CI, run `ks marketplace build --check` to compare without writing.
 
+Use a [folder marketplace](try-local-changes.md) to try unpushed changes.
+Folder installs include Git-ignored files inside the installed plugin
+trees. Sync warns once per marketplace when it installs such files.
+Use `-v` to list up to 20 paths.
+
+`ks check` warns about local marketplace dependencies and paths that escape
+a package. `ks release` refuses these dependencies. Both commands also check
+the dependency declarations in generated plugin manifests and catalogs for
+local path references. The marketplace build uses the authoring table
+`[marketplace]`.
+
 For a local plugin, `ks check` compares the `dependencies` list in the root
 `.claude-plugin/marketplace.json` entry with the list in the plugin's
 `.claude-plugin/plugin.json`. Order and repeated entries do not affect the

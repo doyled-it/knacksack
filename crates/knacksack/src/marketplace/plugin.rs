@@ -2,8 +2,8 @@ use serde::Deserialize;
 use serde_json::{Map, Value};
 
 use super::{
-    DeclaredDep, MarketplacePlugin, MarketplaceSource, Pin, PluginEntry, normalize_local_path,
-    validate_string,
+    DeclaredDep, FolderPlugin, MarketplacePlugin, MarketplaceSource, Pin, PluginEntry,
+    normalize_local_path, validate_string,
 };
 use crate::ExitCode;
 use crate::git::{Commit, FetchUrl, cache::validate_ref_hint};
@@ -24,7 +24,12 @@ pub(super) struct RawPlugin {
     reference: Value,
 }
 
-struct ResolvedSource {
+enum ResolvedSource {
+    Git(GitSource),
+    Folder(SourceId),
+}
+
+struct GitSource {
     identity: SourceId,
     repo: SourceId,
     subdir: Option<String>,
@@ -42,7 +47,7 @@ impl RawPlugin {
         context: MarketplaceSource<'_>,
     ) -> PluginEntry {
         match self.resolve_source(plugin_root, context) {
-            Ok(source) => PluginEntry::Supported(MarketplacePlugin {
+            Ok(ResolvedSource::Git(source)) => PluginEntry::Supported(MarketplacePlugin {
                 name: self.name,
                 version: self.version,
                 source: source.identity,
@@ -52,6 +57,11 @@ impl RawPlugin {
                 is_local: source.is_local,
                 pin: source.pin,
                 ref_hint: source.ref_hint,
+                declared_dependencies: self.dependencies,
+            }),
+            Ok(ResolvedSource::Folder(source)) => PluginEntry::Folder(FolderPlugin {
+                name: self.name,
+                source,
                 declared_dependencies: self.dependencies,
             }),
             Err(Rejection::Invalid(mut reason)) => {
@@ -149,12 +159,18 @@ impl RawPlugin {
                     )?;
                     relative_source(required(object, "path")?, plugin_root, context)
                 }
-                "url" => remote_source(required(object, "url")?, None, object),
+                "url" => {
+                    remote_source(required(object, "url")?, None, object).map(ResolvedSource::Git)
+                }
+                "git" if matches!(context, MarketplaceSource::Folder { .. }) => {
+                    remote_source(required(object, "url")?, None, object).map(ResolvedSource::Git)
+                }
                 "git-subdir" => remote_source(
                     required(object, "url")?,
                     Some(required(object, "path")?),
                     object,
-                ),
+                )
+                .map(ResolvedSource::Git),
                 "github" => {
                     let repo = required(object, "repo")?;
                     if !repo.split_once('/').is_some_and(|(owner, name)| {
@@ -166,6 +182,7 @@ impl RawPlugin {
                         ));
                     }
                     remote_source(&format!("https://github.com/{repo}"), None, object)
+                        .map(ResolvedSource::Git)
                 }
                 kind => Err(Rejection::Unsupported(kind.to_owned())),
             },
@@ -212,15 +229,9 @@ fn relative_source(
     plugin_root: Option<&str>,
     context: MarketplaceSource<'_>,
 ) -> Result<ResolvedSource, Rejection> {
-    let MarketplaceSource::Git {
-        identity,
-        fetch,
-        commit,
-        ..
-    } = context
-    else {
+    if matches!(context, MarketplaceSource::Url { .. }) {
         return Err(Rejection::RelativePath);
-    };
+    }
     bounded("source path", path)?;
     let first_segment = path.split('/').find(|part| !matches!(*part, "." | ""));
     if path.contains("://") || first_segment.is_some_and(|part| part.contains(':')) {
@@ -233,6 +244,27 @@ fn relative_source(
         Some(root) => format!("{root}/{path}"),
         None => path,
     });
+    let (identity, fetch, commit) = match context {
+        MarketplaceSource::Folder { identity, .. } => {
+            let source = if let Some(subdir) = subdir {
+                let folder = identity
+                    .as_str()
+                    .strip_prefix("path+")
+                    .expect("folder identity");
+                SourceId::marketplace_path(&format!("{}/{subdir}", folder.trim_end_matches('/')))?
+            } else {
+                identity.clone()
+            };
+            return Ok(ResolvedSource::Folder(source));
+        }
+        MarketplaceSource::Git {
+            identity,
+            fetch,
+            commit,
+            ..
+        } => (identity, fetch, commit),
+        MarketplaceSource::Url { .. } => unreachable!("URL marketplace has no local sources"),
+    };
     let source = match subdir.as_deref() {
         Some(subdir) => {
             let repo = identity
@@ -243,7 +275,7 @@ fn relative_source(
         }
         None => identity.clone(),
     };
-    Ok(ResolvedSource {
+    Ok(ResolvedSource::Git(GitSource {
         identity: source,
         repo: identity.clone(),
         subdir,
@@ -251,7 +283,7 @@ fn relative_source(
         is_local: true,
         pin: Pin::Rev(commit.clone()),
         ref_hint: None,
-    })
+    }))
 }
 
 fn valid_github_segment(segment: &str) -> bool {
@@ -266,7 +298,17 @@ fn remote_source(
     url: &str,
     subdir: Option<&str>,
     object: &Map<String, Value>,
-) -> Result<ResolvedSource, Rejection> {
+) -> Result<GitSource, Rejection> {
+    if url
+        .chars()
+        .chain(subdir.into_iter().flat_map(str::chars))
+        .any(super::invalid_path_character)
+    {
+        return Err(invalid(
+            "source contains a control or Unicode format character",
+            "remove the character from the source URL or subdirectory",
+        ));
+    }
     let fetch = FetchUrl::parse(url)?;
     let subdir = subdir.map(normalize_subdir).transpose()?;
     let repo = SourceId::parse_git(url, None)?;
@@ -295,7 +337,7 @@ fn remote_source(
             None,
         ),
     };
-    Ok(ResolvedSource {
+    Ok(GitSource {
         identity,
         repo,
         subdir,

@@ -1,15 +1,111 @@
 //! Warnings a sync prints after it changes an agent, worded for people.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::Path,
+};
 
 use crate::{
     agents::{
         Agent, Desired, DesiredPackage, RestartCode, build::commands_after_without,
         codex::supports_hook_command, marker::OwnedPackage,
     },
+    git::Git,
     lock::{Approval, Lock, LockedPackage},
-    output::diagnostic::Diagnostic,
+    marketplace::folder,
+    output::{diagnostic::Diagnostic, sanitize},
+    source::SourceId,
 };
+
+pub(super) fn ignored_marketplace_files(
+    git: &Git,
+    base: &Path,
+    lock: &Lock,
+    installing: &BTreeSet<String>,
+    verbose: bool,
+) -> Vec<Diagnostic> {
+    let mut notices = Vec::new();
+    let mut checked = BTreeSet::new();
+    for record in &lock.path_marketplaces {
+        let Ok(identity) = SourceId::marketplace_path(&record.path) else {
+            continue;
+        };
+        let subdirs: Vec<_> = lock
+            .packages
+            .iter()
+            .filter(|package| {
+                package.via.as_deref() == Some(identity.as_str())
+                    && installing.contains(&package.name)
+            })
+            .filter_map(|package| folder::plugin_subdir(&identity, &package.source))
+            .collect();
+        if subdirs.is_empty() || !checked.insert(identity) {
+            continue;
+        }
+        let Ok(directory) = folder::directory(base, &record.path) else {
+            continue;
+        };
+        if !directory
+            .ancestors()
+            .any(|parent| parent.join(".git").symlink_metadata().is_ok())
+        {
+            continue;
+        }
+        let output = git
+            .ignored_files(&directory, &subdirs)
+            .map_err(|error| error.to_string())
+            .and_then(|bytes| {
+                String::from_utf8(bytes).map_err(|error| error.utf8_error().to_string())
+            });
+        let output = match output {
+            Ok(output) => output,
+            Err(reason) => {
+                notices.push(
+                    Diagnostic::warning(format!(
+                        "could not count Git-ignored files in marketplace `{}`",
+                        sanitize::text(&record.path)
+                    ))
+                    .cause(sanitize::text(&reason).into_owned()),
+                );
+                continue;
+            }
+        };
+        let files: BTreeSet<_> = output
+            .split_terminator('\0')
+            .filter(|file| {
+                subdirs.iter().any(|subdir| {
+                    let relative = if *subdir == "." {
+                        Some(*file)
+                    } else {
+                        file.strip_prefix(subdir)
+                            .and_then(|rest| rest.strip_prefix('/'))
+                    };
+                    relative.is_some_and(|relative| {
+                        relative != "ks.lock" && !relative.split('/').any(|part| part == ".git")
+                    })
+                })
+            })
+            .collect();
+        let count = files.len();
+        if count > 0 {
+            let noun = if count == 1 { "file" } else { "files" };
+            let mut warning = Diagnostic::warning(format!(
+                "{count} Git-ignored {noun} will be installed from marketplace `{}`",
+                sanitize::text(&record.path)
+            ));
+            if verbose {
+                warning.causes.extend(
+                    files
+                        .into_iter()
+                        .take(20)
+                        .map(|file| sanitize::text(file).into_owned()),
+                );
+            }
+            notices.push(warning);
+        }
+    }
+    notices
+}
 
 /// Ask for one restart of one agent. The `previous version` cause appears only when a
 /// executable part that was already installed changed or went away for this agent.

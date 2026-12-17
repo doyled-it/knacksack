@@ -8,6 +8,8 @@ use super::{
 };
 use crate::{output::diagnostic::Diagnostic, source::SourceId};
 
+pub(super) const FOLDER_ENTRY_CAUSE: &str = "folder catalog entry";
+
 pub trait Catalog {
     fn candidates(&self, src: &SourceRef) -> Result<Candidates, CatalogError>;
     fn resolve_pin(&self, src: &SourceRef, pin: &Pin) -> Result<CommitId, CatalogError>;
