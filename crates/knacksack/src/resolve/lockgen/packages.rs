@@ -11,7 +11,7 @@ use super::{LockError, LockInput, Mode};
 use crate::{
     ExitCode,
     checksum::{Checksum, Domain, Entry, EntryKind, checksum},
-    executable::{EntryFiles, executable_parts},
+    executable::{EntryFiles, ExecutableParts, approval_parts, executable_parts},
     fetch::{FetchError, FetchOptions, FetchRequest, Target, fetch_all},
     git::{CacheRepo, Commit, FetchUrl, read_entries},
     lock::{Approval, ApprovalKind, DepRef, Lock, LockedPackage, approval_manifest},
@@ -246,28 +246,25 @@ fn carry_approvals(
     let Some(old) = old else {
         return Ok(Vec::new());
     };
-    let mut eligible = old
-        .approvals
-        .iter()
-        .filter(|approval| {
-            !without
-                .into_iter()
-                .flatten()
-                .any(|exclusion| approval.excluded_by(exclusion))
-        })
-        .peekable();
-    if eligible.peek().is_none() {
+    if old.approvals.is_empty() {
         return Ok(Vec::new());
     }
     let executable = executable_parts(entries, &EntryFiles::new(entries))
         .map_err(|error| executable_error(name, error))?;
     let manifest = approval_manifest(entries).map_err(|error| executable_error(name, error))?;
-    let computed: BTreeSet<_> = executable
-        .parts
-        .iter()
+    let computed: BTreeSet<_> = approval_parts(&executable)
+        .filter(|part| {
+            let identity = crate::agents::PartId::from(*part);
+            !without
+                .into_iter()
+                .flatten()
+                .any(|exclusion| identity.excluded_by(exclusion))
+        })
         .map(|part| Approval::for_part(part, &manifest).0)
         .collect();
-    Ok(eligible
+    Ok(old
+        .approvals
+        .iter()
         .filter(|approval| computed.contains(*approval))
         .cloned()
         .collect())
@@ -469,29 +466,11 @@ fn verify_registry_tree(
     })?;
     let executable = executable_parts(&entries, &EntryFiles::new(&entries))
         .map_err(|error| executable_error(&request.name, error))?;
-    let executables: Vec<_> = executable
-        .parts
-        .iter()
-        .filter_map(|part| {
-            let (approval, declared) = Approval::for_part(part, &manifest);
-            declared.map(|_| (approval.kind, approval.id, approval.digest, approval.powers))
-        })
+    let executables = registry_approvals(&executable, &manifest)
+        .map_err(|reason| manifest_error(&reason))?
+        .into_iter()
+        .map(|approval| (approval.kind, approval.id, approval.digest, approval.powers))
         .collect();
-    for (kind, declarations) in [
-        (ApprovalKind::Hook, &manifest.hooks),
-        (ApprovalKind::Mcp, &manifest.mcp),
-    ] {
-        if let Some(id) = declarations.keys().find(|id| {
-            !executables
-                .iter()
-                .any(|(actual_kind, actual_id, _, _)| kind == *actual_kind && *id == actual_id)
-        }) {
-            return Err(manifest_error(&format!(
-                "ks.toml declares {} {id:?} but no such part was found",
-                kind.as_str()
-            )));
-        }
-    }
     let fetched = Fetched {
         commit: commit.to_string(),
         tree_checksum: actual,
@@ -508,6 +487,40 @@ fn verify_registry_tree(
             .extend(mismatches.into_iter().map(registry_mismatch_message));
         LockError::Mismatch(diagnostic)
     })
+}
+
+fn registry_approvals(
+    executable: &ExecutableParts,
+    manifest: &manifest::Manifest,
+) -> Result<Vec<Approval>, String> {
+    let approvals: Vec<_> = approval_parts(executable)
+        .filter_map(|part| {
+            let (approval, declared) = Approval::for_part(part, manifest);
+            declared.map(|_| approval)
+        })
+        .collect();
+    for (kind, _, declarations) in manifest.powers_tables() {
+        if let Some(id) = declarations.keys().find(|id| {
+            !approvals
+                .iter()
+                .any(|approval| kind == approval.kind && *id == &approval.id)
+        }) {
+            let reason = if executable
+                .parts
+                .iter()
+                .any(|part| ApprovalKind::from(part.kind) == kind && part.id == *id)
+            {
+                "no supported agent runs this part"
+            } else {
+                "no such part was found"
+            };
+            return Err(format!(
+                "ks.toml declares {} {id:?} but {reason}",
+                kind.as_str()
+            ));
+        }
+    }
+    Ok(approvals)
 }
 
 fn registry_mismatch_message(mismatch: Mismatch) -> String {
@@ -701,4 +714,95 @@ fn check_path_size(path: &str, size: u64, total: usize, limits: Limits) -> Resul
         .help("reduce the package size"));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn carry_over_respects_source_specific_skips_and_changes_only_the_edited_lsp() {
+        let mut entries: Vec<_> = [
+            (
+                ".lsp.json",
+                r#"{"one":{"command":"fixture"},"two":{"command":"fixture"}}"#,
+            ),
+            (
+                "skills/fixture/SKILL.md",
+                "---\nhooks: {Stop: [{hooks: [{command: fixture}]}]}\n---\n",
+            ),
+            (
+                "agents/fixture.md",
+                "---\nhooks: {Stop: [{hooks: [{command: fixture}]}]}\n---\n",
+            ),
+            ("README.md", "original"),
+        ]
+        .into_iter()
+        .map(|(path, content)| Entry {
+            path: path.into(),
+            kind: EntryKind::File,
+            bytes: content.as_bytes().into(),
+        })
+        .collect();
+        let parts = executable_parts(&entries, &EntryFiles::new(&entries)).unwrap();
+        let mut lock = LockedPackage {
+            name: "demo".into(),
+            version: None,
+            source: crate::source::SourceId::path("demo").unwrap(),
+            via: None,
+            commit: None,
+            dependencies: vec![],
+            without: vec![],
+            agents: vec![],
+            agent_trust: Default::default(),
+            checksum: checksum(Domain::Tree, &entries).unwrap(),
+            approvals: parts
+                .parts
+                .iter()
+                .map(|part| Approval::for_part(part, &Default::default()).0)
+                .collect(),
+        };
+        entries[3].bytes = b"unrelated documentation edit".to_vec();
+        let without = BTreeSet::from(["hook:stop".into()]);
+        let carried = carry_approvals("demo", &entries, Some(&lock), Some(&without)).unwrap();
+        assert_eq!(carried.len(), 3);
+        assert!(
+            carried
+                .iter()
+                .any(|part| part.id == "skills/fixture/SKILL.md:stop:0:0")
+        );
+        lock.approvals = carried;
+        entries[0].bytes = br#"{"one":{"command":"changed"},"two":{"command":"fixture"}}"#.to_vec();
+        let carried = carry_approvals("demo", &entries, Some(&lock), None).unwrap();
+        assert_eq!(carried.len(), 2);
+        assert!(carried.iter().any(|part| part.id == "two"));
+        assert!(!carried.iter().any(|part| part.id == "one"));
+        let without = BTreeSet::from(["lsp:two".into(), "skills/fixture".into()]);
+        assert!(
+            carry_approvals("demo", &entries, Some(&lock), Some(&without))
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn registry_verification_rejects_a_declaration_for_a_part_no_supported_agent_runs() {
+        let entries = [Entry {
+            path: "agents/fixture.md".into(),
+            kind: EntryKind::File,
+            bytes: b"---\nhooks: {PreToolUse: [{hooks: [{command: fixture}]}]}\n---\n".to_vec(),
+        }];
+        let selection = executable_parts(&entries, &EntryFiles::new(&entries)).unwrap();
+        let manifest = manifest::parse("[hooks.\"agents/fixture.md:pre_tool_use:0:0\"]").unwrap();
+
+        assert_eq!(
+            registry_approvals(&selection, &manifest).unwrap_err(),
+            "ks.toml declares hook \"agents/fixture.md:pre_tool_use:0:0\" but no supported agent runs this part"
+        );
+        assert!(
+            registry_approvals(&selection, &manifest::Manifest::default())
+                .unwrap()
+                .is_empty()
+        );
+    }
 }

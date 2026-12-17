@@ -469,6 +469,111 @@ fn doctor_checks_the_signed_loopback_registry() {
 }
 
 #[test]
+fn info_and_outdated_use_signed_parts_even_with_a_locked_short_name() {
+    const CHILD: &str = "KNACKSACK_TEST_INFO_OUTDATED";
+    if let Ok(mode) = env::var(CHILD) {
+        let args = match mode.as_str() {
+            "info" => vec!["ks", "info", "demo"],
+            _ => vec!["ks", "outdated", "--json"],
+        };
+        assert_eq!(crate::run(args.into_iter().map(OsString::from)) as u8, 0);
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::create_dir(root.join("config")).unwrap();
+    fs::create_dir(root.join("home")).unwrap();
+    let port = serve(
+        signed_files(vec![
+            file(
+                "team",
+                "demo",
+                vec![
+                    identity("team", "demo", (11, 22), "2026-10-01T00:00:00Z"),
+                    publish("team", "1.0.0", "Old", &[], vec![]),
+                    publish(
+                        "team",
+                        "1.1.0",
+                        "New",
+                        &["undeclared hooks: skills/demo/SKILL.md:pre_tool_use:0:0"],
+                        vec![part("lsp", "pyright-lsp", [&[]; 5])],
+                    ),
+                ],
+            ),
+            hint("demo", &[("team", "demo")]),
+        ]),
+        Replies::default(),
+    );
+    fs::write(
+        root.join("config/registry.toml"),
+        format!(
+            "url = 'http://127.0.0.1:{port}'\nroot_keys = [{{ key_id = 'root', public = '{}' }}]\n",
+            public(1)
+        ),
+    )
+    .unwrap();
+    fs::write(
+        root.join("ks.toml"),
+        "[dependencies]\ndemo = {registry='team/demo'}\n",
+    )
+    .unwrap();
+    let lock = |agents: &str| {
+        fs::write(root.join("ks.lock"), format!("version = 1\n[[package]]\nname = 'demo'\nversion = '1.0.0'\nsource = 'git+https://github.com/team/repo'\nvia = 'registry:team/demo'\ncommit = '{COMMIT}'\nchecksum = '{ZEROS}'\n{agents}")).unwrap();
+    };
+    let run = |mode| {
+        let mut command = Command::new(env::current_exe().unwrap());
+        command.env_clear().env(CHILD, mode)
+            .env("HOME", root.join("home")).env("USERPROFILE", root.join("home"))
+            .env("KNACKSACK_CONFIG_DIR", root.join("config"))
+            .env("KNACKSACK_CACHE_DIR", root.join("cache"))
+            .env("KNACKSACK_STATE_DIR", root.join("state")).current_dir(root)
+            .args(["--exact", "registry_client::proof_tests::info_and_outdated_use_signed_parts_even_with_a_locked_short_name", "--nocapture"]);
+        #[cfg(windows)]
+        if let Some(system_root) = env::var_os("SystemRoot") {
+            command.env("SystemRoot", system_root);
+        }
+        let result = command.output().unwrap();
+        let stdout = String::from_utf8(result.stdout).unwrap();
+        assert!(
+            result.status.success(),
+            "{stdout}\n{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        stdout
+    };
+    let notes = || {
+        let stdout = run("outdated");
+        let json: Value =
+            serde_json::from_str(stdout.lines().find(|line| line.starts_with('{')).unwrap())
+                .unwrap();
+        json["notes"].clone()
+    };
+    lock("");
+    assert_eq!(
+        notes(),
+        json!([
+            "demo 1.1.0 adds or changes language server: pyright-lsp",
+            "demo 1.1.0 contains undeclared hooks"
+        ])
+    );
+    lock("agents = ['codex']\n");
+    assert_eq!(notes(), json!([]));
+    let output = run("info");
+    assert!(
+        output
+            .lines()
+            .any(|line| line == "Registry candidates for demo"),
+        "{output}"
+    );
+    assert!(
+        output
+            .lines()
+            .any(|line| line == "    language server: pyright-lsp (Claude Code)"),
+        "{output}"
+    );
+}
+
+#[test]
 #[ignore = "prints the doctor registry transcript; see docs/proof/adopt-doctor.md"]
 fn doctor_registry_transcript() {
     let config = PathBuf::from(env::var("KNACKSACK_CONFIG_DIR").expect("set KNACKSACK_CONFIG_DIR"));

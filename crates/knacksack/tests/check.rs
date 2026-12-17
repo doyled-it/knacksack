@@ -105,6 +105,41 @@ fn warns_about_dead_exclusions_and_references_in_remaining_files() {
     }));
 }
 
+fn rejects_unmatched_project_powers(table: &str, component: &str) {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    put(
+        root,
+        "ks.toml",
+        &format!("[dependencies]\npart = {{ path = 'part', without = ['hooks'] }}\n[{table}]\n"),
+    );
+    put(root, "part/hooks/hooks.json", r#"{"hooks":{}}"#);
+    ks(root, &["check", "--quiet"])
+        .assert()
+        .code(1)
+        .stderr(contains(format!("has no matching {component}")));
+}
+
+#[test]
+fn check_rejects_unmatched_project_lsp_powers() {
+    rejects_unmatched_project_powers("lsp.missing", "language server");
+}
+
+#[test]
+fn check_rejects_unmatched_project_monitor_powers() {
+    rejects_unmatched_project_powers("monitor.missing", "monitor");
+}
+
+#[test]
+fn check_rejects_unmatched_project_module_powers() {
+    rejects_unmatched_project_powers("module.'code/missing.js'", "module");
+}
+
+#[test]
+fn check_rejects_unmatched_project_setting_powers() {
+    rejects_unmatched_project_powers("setting.statusLine", "status line");
+}
+
 #[test]
 fn checks_command_paths_without_warning_about_the_word_commands() {
     let dir = tempdir().unwrap();
@@ -298,6 +333,21 @@ powers = "{}"
         .assert()
         .success()
         .stderr(contains("Checked 1 plugin"));
+
+    let lock = package('d', 'f', true);
+    put(
+        &root,
+        "ks.lock",
+        &format!(
+            "{lock}\n[[package.approval]]\nkind = 'lsp'\nid = 'pyright-lsp'\ndigest = 'sha256:{}'\npowers = 'sha256:{}'\n",
+            "a".repeat(64),
+            "e".repeat(64)
+        ),
+    );
+    assert_eq!(
+        warnings("HEAD", false),
+        ["sample 1.0.0: approval for language server pyright-lsp added"]
+    );
 }
 
 #[test]
@@ -533,6 +583,27 @@ fn check_reports_a_missing_referenced_hook_loader() {
         .assert()
         .code(1)
         .stderr(contains("extra.json").and(contains("hooks file is missing")));
+}
+
+#[test]
+fn check_reports_undeclared_and_unknown_new_executable_powers() {
+    let (_dir, root) = scaffold("--plugin");
+    put(&root, ".lsp.json", r#"{"sample":{"command":"sample"}}"#);
+    ks(&root, &["check", "--quiet"])
+        .assert()
+        .success()
+        .stderr(contains(
+            "Powers for language server `sample` are undeclared",
+        ));
+    put(
+        &root,
+        "ks.toml",
+        "[package]\nname = 'sample'\nversion = '0.1.0'\n[lsp.sample]\n[module.'code/missing.js']\n",
+    );
+    ks(&root, &["check", "--quiet"])
+        .assert()
+        .code(1)
+        .stderr(contains("has no matching module"));
 }
 
 #[test]
@@ -1001,4 +1072,87 @@ fn remote_probe_times_out_and_kills_git() {
             .status
             .success()
     );
+}
+
+#[test]
+fn checks_module_only_hook_loaders_and_module_declarations() {
+    let (_dir, root) = scaffold("--plugin");
+    put(
+        &root,
+        "hooks/hooks.json",
+        r#"{"modules":["./code/mod.js"]}"#,
+    );
+    put(&root, "code/mod.js", "export {};");
+    ks(&root, &["check", "--quiet"])
+        .assert()
+        .success()
+        .stderr(contains("Powers for module `code/mod.js` are undeclared"));
+    put(
+        &root,
+        "ks.toml",
+        "[package]\nname = 'sample'\nversion = '0.1.0'\n[module.\"code/mod.js\"]\nfs = []\n",
+    );
+    ks(&root, &["check", "--quiet"])
+        .assert()
+        .success()
+        .stderr("");
+}
+
+#[test]
+fn check_restricts_executable_powers_to_targeted_agents() {
+    let (_dir, root) = scaffold("--plugin");
+    put(&root, ".lsp.json", r#"{"py":{"command":"pyright"}}"#);
+    put(
+        &root,
+        "monitors/monitors.json",
+        r#"[{"name":"watch","command":"watch"}]"#,
+    );
+    put(
+        &root,
+        "settings.json",
+        r#"{"statusLine":{"command":"show-status"}}"#,
+    );
+    put(
+        &root,
+        "skills/sample/ref.md",
+        "---\nhooks: {PreToolUse: [{hooks: [{command: fixture}]}]}\n---\n",
+    );
+    put(&root, "agents/example.md", "");
+    for (targets, claude_runs) in [
+        ("'codex'", false),
+        ("'claude'", true),
+        ("'claude', 'codex'", true),
+    ] {
+        let manifest =
+            format!("[package]\nname = 'sample'\nversion = '0.1.0'\nagents = [{targets}]\n");
+        put(&root, "ks.toml", &manifest);
+        let result = ks(&root, &["check", "--json"]).assert().success();
+        let value = document(&result);
+        let warnings = value["warnings"].as_array().unwrap();
+        assert_eq!(
+            warnings
+                .iter()
+                .filter(|warning| warning["headline"]
+                    .as_str()
+                    .unwrap()
+                    .starts_with("Powers for"))
+                .count(),
+            if claude_runs { 4 } else { 0 },
+            "{value}"
+        );
+        if !claude_runs {
+            assert!(!value.to_string().contains("set agents"), "{value}");
+        }
+        put(&root, "ks.toml", &format!("{manifest}[lsp.py]\n"));
+        let mut command = ks(&root, &["check", "--json"]);
+        if claude_runs {
+            command.assert().success();
+        } else {
+            command
+                .assert()
+                .code(1)
+                .stderr(contains("has no matching language server"))
+                .stderr(contains("Codex does not load this"));
+        }
+    }
 }

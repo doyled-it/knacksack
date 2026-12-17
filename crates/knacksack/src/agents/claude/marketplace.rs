@@ -4,12 +4,14 @@ use std::{
 };
 
 use crate::agents::{
-    AdapterError, Agent, Desired, PackageOutcome, ScopeId,
+    AdapterError, Agent, Desired, PackageOutcome, RestartCode, ScopeId,
     build::{self, BuildError, BuildSpec, FinishCtx, MarketplaceEntry, NoRewrite},
     marker::{KS_VERSION, OwnedPackage},
     state,
 };
-use crate::checksum::{Checksum, Domain, Entry, EntryKind, checksum, entries_from_dir};
+use crate::checksum::{
+    Checksum, Domain, Entry, EntryKind, checksum, entries_from_dir, fold_package_path,
+};
 use crate::executable::{EntryFiles, executable_parts};
 
 use super::files;
@@ -70,16 +72,16 @@ impl Stage {
                 Ok(entries) => {
                     verify_store_checksum(&package.tree, &package.checksum, &entries)?;
                     let has_executable_parts =
-                        !package.parts.hooks.is_empty() || !package.parts.mcp.is_empty();
+                        package.parts.for_agent(Agent::Claude).next().is_some();
                     if has_executable_parts {
                         let executable = executable_parts(&entries, &EntryFiles::new(&entries))
                             .map_err(|error| AdapterError::invalid_package(&package.name, error))?;
+                        // Expected parts already reflect the tree exclusions, including
+                        // removed Markdown containers. Use them to select lock approvals.
                         if package.approvals.iter().any(|approval| {
                             package
                                 .parts
-                                .hooks
-                                .iter()
-                                .chain(&package.parts.mcp)
+                                .for_agent(Agent::Claude)
                                 .any(|part| part.kind == approval.kind && part.id == approval.id)
                                 && !executable.parts.iter().any(|part| {
                                     approval.kind == part.kind.into()
@@ -106,7 +108,7 @@ impl Stage {
             };
             let result = match staged {
                 Ok(built) => {
-                    package.check_built_parts(&built.parts)?;
+                    package.check_built_parts(&built.parts, Agent::Claude)?;
                     let mut record = OwnedPackage::from_desired(scope, package, KS_VERSION)?;
                     record.generated_checksum = Some(built.generated_checksum);
                     packages.push(record);
@@ -216,7 +218,12 @@ fn verify_staged_files(
                 .map_err(|error| AdapterError::io(dest, error))?;
         }
         if spec.kind == crate::agents::PackageKind::BareSkill {
-            entry.path = format!("skills/{}/{}", spec.name, entry.path);
+            let path = if fold_package_path(&entry.path) == "skill.md" {
+                "SKILL.md"
+            } else {
+                &entry.path
+            };
+            entry.path = format!("skills/{}/{path}", spec.name);
         }
     }
     let mut actual = entries_from_dir(dest).map_err(|error| AdapterError::io(dest, error))?;
@@ -385,18 +392,27 @@ pub(super) fn remove_stray_stages(parent: &Path) -> Result<(), AdapterError> {
     Ok(())
 }
 
-pub(super) fn has_executables(generation: &Path) -> bool {
-    fs::read_dir(generation.join("plugins")).is_ok_and(|mut plugins| {
-        plugins.any(|entry| {
-            let Ok(entry) = entry else { return true };
+pub(super) fn restart_code(generation: &Path) -> Option<RestartCode> {
+    fs::read_dir(generation.join("plugins"))
+        .ok()?
+        .filter_map(|entry| {
+            let Ok(entry) = entry else {
+                return Some(RestartCode::HookOrMcp);
+            };
             if !entry.file_type().is_ok_and(|kind| kind.is_dir()) {
-                return false;
+                return None;
             }
-            crate::agents::parts::parse(&entry.path()).map_or(true, |parts| {
-                !parts.hooks.is_empty() || !parts.mcp.is_empty()
-            })
+            crate::agents::parts::parse(&entry.path()).map_or(
+                Some(RestartCode::HookOrMcp),
+                |parts| {
+                    parts
+                        .for_agent(Agent::Claude)
+                        .map(|part| RestartCode::for_kind(part.kind))
+                        .max()
+                },
+            )
         })
-    })
+        .max()
 }
 
 fn remove_directory(path: &Path) -> Result<(), AdapterError> {

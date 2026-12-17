@@ -1914,6 +1914,7 @@ fn verify_does_not_expect_a_project_plugin_to_start_an_mcp_server() {
     let expected = Parts {
         mcp: vec![PartId {
             kind: ApprovalKind::Mcp,
+            source: crate::executable::PartSource::Mcp,
             id: "demo-mcp".into(),
         }],
         ..Parts::default()

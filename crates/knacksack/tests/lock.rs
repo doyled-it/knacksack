@@ -258,7 +258,7 @@ fn lock_reports_invalid_loaders_when_it_rechecks_existing_approvals() {
 }
 
 #[test]
-fn lock_skips_approval_discovery_for_a_skill_without_existing_approvals() {
+fn lock_validates_loaders_without_recording_new_approvals() {
     let project = Project::new();
     project.write("ks.toml", LOCAL);
     project.write("pkg/skills/demo/SKILL.md", "skill content");
@@ -266,6 +266,18 @@ fn lock_skips_approval_discovery_for_a_skill_without_existing_approvals() {
         "pkg/.claude-plugin/plugin.json",
         r#"{"name":"local","description":"one","description":"two"}"#,
     );
+    project
+        .command()
+        .assert()
+        .failure()
+        .stderr(contains("duplicate JSON key \"description\""));
+    assert!(!project.root.join("ks.lock").exists());
+
+    project.write(
+        "pkg/.claude-plugin/plugin.json",
+        r#"{"name":"local","description":"one"}"#,
+    );
+    project.write("pkg/.mcp.json", r#"{"sample":{"command":"fixture"}}"#);
     project.command().assert().success();
     assert!(
         Lock::parse(&project.lock_text()).unwrap().packages[0]

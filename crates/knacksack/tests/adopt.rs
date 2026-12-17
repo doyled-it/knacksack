@@ -1368,19 +1368,39 @@ exec "$FIXTURE_GIT" "$@"
     }
 
     #[test]
-    fn hook_and_mcp_adoption_requires_separate_unattended_trust() {
+    fn executable_parts_require_separate_adoption_trust() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().canonicalize().unwrap();
         let commit = fixture_with(
             &root,
             |repo| {
                 fs::create_dir(repo.join("demo/hooks")).unwrap();
-                fs::write(repo.join("demo/hooks/hooks.json"), r#"{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"echo fixture"}]}]}}"#).unwrap();
+                fs::write(repo.join("demo/hooks/hooks.json"), r#"{"modules":["code/mod.js"],"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"echo fixture"}]}]}}"#).unwrap();
                 fs::write(
                     repo.join("demo/.mcp.json"),
                     r#"{"mcpServers":{"fixture":{"command":"fixture"}}}"#,
                 )
                 .unwrap();
+                for (path, content) in [
+                    (".lsp.json", r#"{"py":{"command":"pyright"}}"#),
+                    (
+                        "monitors/monitors.json",
+                        r#"[{"name":"watch","command":"watch"}]"#,
+                    ),
+                    (
+                        "settings.json",
+                        r#"{"statusLine":{"command":"show-status"}}"#,
+                    ),
+                    ("code/mod.js", "export {};"),
+                    (
+                        "skills/demo/SKILL.md",
+                        "---\nname: demo\nhooks: {PreToolUse: [{hooks: [{command: skill-hook}]}]}\n---\n",
+                    ),
+                ] {
+                    let path = repo.join("demo").join(path);
+                    fs::create_dir_all(path.parent().unwrap()).unwrap();
+                    fs::write(path, content).unwrap();
+                }
             },
             &[],
         );
@@ -1390,6 +1410,48 @@ exec "$FIXTURE_GIT" "$@"
             .assert()
             .code(1)
             .stderr(contains("--trust"));
+        let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../proof/pty-answer.py");
+        let declined = Command::new("python3")
+            .env_clear()
+            .env("HOME", root.join("home"))
+            .env("KNACKSACK_CONFIG_DIR", root.join("config"))
+            .env("KNACKSACK_CACHE_DIR", root.join("cache"))
+            .env("KNACKSACK_STATE_DIR", root.join("state"))
+            .env(
+                "PATH",
+                std::env::join_paths([root.join("bin"), "/usr/bin".into(), "/bin".into()]).unwrap(),
+            )
+            .current_dir(&root)
+            .arg(script)
+            .args([
+                "n",
+                env!("CARGO_BIN_EXE_ks"),
+                "--color",
+                "never",
+                "adopt",
+                "--yes",
+            ])
+            .output()
+            .unwrap();
+        let output = String::from_utf8_lossy(&declined.stdout);
+        assert!(!declined.status.success(), "{output}");
+        assert!(
+            output
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+                .contains("hooks, MCP servers and other parts that run code"),
+            "{output}"
+        );
+        for label in [
+            "language server: py",
+            "monitor: watch",
+            "module: code/mod.js",
+            "status line: statusLine",
+            "hook: pre_tool_use in skill demo",
+        ] {
+            assert!(output.contains(label), "{output}");
+        }
         for path in [
             "ks.toml",
             "ks.lock",
@@ -1406,7 +1468,24 @@ exec "$FIXTURE_GIT" "$@"
             .success();
         let lock = knacksack::lock::Lock::parse(&fs::read_to_string(root.join("ks.lock")).unwrap())
             .unwrap();
-        assert_eq!(lock.packages[0].approvals.len(), 2);
+        let approvals: std::collections::BTreeSet<_> = lock.packages[0]
+            .approvals
+            .iter()
+            .map(|approval| (approval.kind.as_str(), approval.id.as_str()))
+            .collect();
+        assert_eq!(
+            approvals,
+            [
+                ("hook", "hooks/hooks.json:session_start:0:0"),
+                ("hook", "skills/demo/SKILL.md:pre_tool_use:0:0"),
+                ("mcp", "fixture"),
+                ("lsp", "py"),
+                ("monitor", "watch"),
+                ("module", "code/mod.js"),
+                ("setting", "statusLine"),
+            ]
+            .into()
+        );
         assert!(root.join("home/removed").exists());
     }
 

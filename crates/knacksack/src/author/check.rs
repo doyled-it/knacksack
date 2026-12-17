@@ -15,7 +15,9 @@ use crate::{
     ExitCode,
     agents::build::inspect_exclusions,
     checksum::entries_from_dir,
-    executable::{EntryFiles, ExecutableError, MANIFESTS, PartKind, executable_parts},
+    executable::{
+        EntryFiles, ExecutableError, ExecutableParts, MANIFESTS, Runs, executable_parts, runs,
+    },
     lock::Lock,
     manifest::{
         self, Agent, Dependency, Manifest, Marketplace, MarketplacePlugin, MarketplaceRemote,
@@ -115,7 +117,10 @@ pub(crate) fn inspect(
         {
             if let Some(manifest) = &manifest {
                 check_without(root, root, manifest, findings);
-                if !manifest.hooks.is_empty() || !manifest.mcp.is_empty() {
+                if manifest
+                    .powers_tables()
+                    .any(|(_, _, entries)| !entries.is_empty())
+                {
                     check_executable_powers(root, root, manifest, findings);
                 }
             }
@@ -134,7 +139,14 @@ pub(crate) fn inspect(
     match kind {
         Kind::Skill => {
             let expected = root.file_name().unwrap_or_default().to_string_lossy();
-            check_skill(root, "SKILL.md", &expected, findings);
+            let skill = crate::agents::build::root_skill_file(root)
+                .map_err(|error| detection_error(error.to_string()))?;
+            check_skill(
+                root,
+                skill.as_deref().unwrap_or("SKILL.md"),
+                &expected,
+                findings,
+            );
             check_executable_powers(root, root, &manifest, findings);
         }
         Kind::Plugin => check_plugin(root, root, &manifest, true, findings),
@@ -334,36 +346,48 @@ fn check_plugin(
         }
     }
 
-    let package_targets = manifest
-        .package
-        .as_ref()
-        .and_then(|package| package.agents.as_ref());
-    let codex = package_targets
-        .into_iter()
-        .chain(manifest.agents.as_ref())
-        .all(|agents| agents.contains(&Agent::Codex));
-    if codex && root.join("agents").is_dir() {
+    let targets = targeted_agents(manifest);
+    if targets.contains(&Agent::Codex) && root.join("agents").is_dir() {
         let cause = if root == report_root {
             "the plugin contains an agents/ directory".to_owned()
         } else {
             format!("the plugin contains a `{}/` directory", relative("agents"))
         };
         use crate::agents::{parts, support::loadable};
-        let diagnostic = match parts::parse(root) {
+        let mut diagnostic = match parts::parse(root) {
             Ok(parts) if parts.agents.is_empty() => {
                 Diagnostic::note("the plugin's agents/ directory has no agent definitions")
             }
             Ok(parts) if loadable(Agent::Codex, root, &parts) => Diagnostic::note(
                 "agent definitions are used by Claude Code only; the plugin still installs on Codex",
             ),
-            Ok(_) => Diagnostic::warning("agents are ignored on Codex").help(format!(
-                "set agents = [\"claude\"] under [package] in {manifest_path}"
-            )),
+            Ok(_) => Diagnostic::warning("agents are ignored on Codex"),
             Err(_) => Diagnostic::note("agents/ can only be used by Claude Code")
                 .cause("the plugin's components could not be read"),
-        };
-        findings.warning(diagnostic.cause(cause));
+        }.cause(cause);
+        if !diagnostic.is_note && targets.contains(&Agent::Claude) {
+            diagnostic = diagnostic.help(format!(
+                "set agents = [\"claude\"] under [package] in {manifest_path}"
+            ));
+        }
+        findings.warning(diagnostic);
     }
+}
+
+fn targeted_agents(manifest: &Manifest) -> Vec<Agent> {
+    let package_targets = manifest
+        .package
+        .as_ref()
+        .and_then(|package| package.agents.as_ref());
+    [Agent::Claude, Agent::Codex]
+        .into_iter()
+        .filter(|agent| {
+            package_targets
+                .into_iter()
+                .chain(manifest.agents.as_ref())
+                .all(|agents| agents.contains(agent))
+        })
+        .collect()
 }
 
 fn check_executable_powers(
@@ -400,34 +424,52 @@ fn check_executable_powers(
             return;
         }
     };
-    for (kind, section, declarations) in [
-        (PartKind::Hook, "hooks", &manifest.hooks),
-        (PartKind::Mcp, "mcp", &manifest.mcp),
-    ] {
-        let mut detected: Vec<_> = selection
-            .parts
-            .iter()
-            .filter(|part| part.kind == kind)
-            .map(|part| part.id.as_str())
-            .collect();
-        detected.sort_unstable();
-        check_powers(section, &manifest_path, declarations, &detected, findings);
+    let targets = targeted_agents(manifest);
+    for (kind, section, declarations) in manifest.powers_tables() {
+        check_powers(
+            kind,
+            section,
+            &manifest_path,
+            declarations,
+            &selection,
+            &targets,
+            findings,
+        );
     }
 }
 
 fn check_powers(
+    kind: crate::lock::ApprovalKind,
     section: &str,
     manifest_path: &str,
     declarations: &BTreeMap<String, Powers>,
-    detected: &[&str],
+    selection: &ExecutableParts,
+    targets: &[Agent],
     findings: &mut Findings,
 ) {
-    let component = if section == "hooks" {
-        "hook"
-    } else {
-        "MCP server"
+    use crate::lock::ApprovalKind;
+    let component = match kind {
+        ApprovalKind::Hook => "hook",
+        ApprovalKind::Mcp => "MCP server",
+        ApprovalKind::Lsp => "language server",
+        ApprovalKind::Monitor => "monitor",
+        ApprovalKind::Module => "module",
+        ApprovalKind::Setting => "status line",
     };
-    for &name in detected {
+    let matches_kind = |part: &crate::executable::ExecPart| ApprovalKind::from(part.kind) == kind;
+    let mut detected: Vec<_> = selection
+        .parts
+        .iter()
+        .filter(|part| {
+            matches_kind(part)
+                && targets
+                    .iter()
+                    .any(|&agent| runs(agent, part.source) == Runs::Yes)
+        })
+        .map(|part| part.id.as_str())
+        .collect();
+    detected.sort_unstable();
+    for &name in &detected {
         if !declarations.contains_key(name) {
             let table = toml_edit::Key::new(name);
             findings.warning(
@@ -448,12 +490,30 @@ fn check_powers(
                     .collect::<Vec<_>>()
                     .join(", ")
             };
+            let mut diagnostic = problem(format!(
+                "powers table `[{section}.{table}]` in `{manifest_path}` has no matching {component}"
+            ));
+            if let Some(part) = selection
+                .parts
+                .iter()
+                .find(|part| matches_kind(part) && part.id == *name)
+            {
+                let reason = match targets {
+                    [agent] => match runs(*agent, part.source) {
+                        Runs::No(reason) => reason,
+                        Runs::Yes => unreachable!("a runnable part would have matched"),
+                    },
+                    [] => "the manifest targets no agents",
+                    _ => "no supported agent runs this part",
+                };
+                diagnostic = diagnostic.cause(reason);
+            }
             findings.problem(
-                problem(format!(
-                    "powers table `[{section}.{table}]` in `{manifest_path}` has no matching {component}"
-                ))
-                .cause(format!("real {component} IDs: {real}"))
-                .help(format!("remove the table or correct the component name in `{manifest_path}`")),
+                diagnostic
+                    .cause(format!("real {component} IDs: {real}"))
+                    .help(format!(
+                        "remove the table or correct the component name in `{manifest_path}`"
+                    )),
             );
         }
     }
@@ -770,4 +830,40 @@ fn git_probe_output(command: &mut Command) -> io::Result<(ExitStatus, Vec<u8>)> 
 
 fn problem(headline: impl Into<String>) -> Diagnostic {
     Diagnostic::new(headline, ExitCode::Failure)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        checksum::{Entry, EntryKind},
+        lock::ApprovalKind,
+    };
+
+    #[test]
+    fn check_rejects_a_powers_table_for_a_part_no_supported_agent_runs() {
+        let entries = [Entry {
+            path: "agents/fixture.md".into(),
+            kind: EntryKind::File,
+            bytes: b"---\nhooks: {PreToolUse: [{hooks: [{command: fixture}]}]}\n---\n".to_vec(),
+        }];
+        let selection = executable_parts(&entries, &EntryFiles::new(&entries)).unwrap();
+        let manifest = manifest::parse("[hooks.\"agents/fixture.md:pre_tool_use:0:0\"]").unwrap();
+        let mut findings = Findings::default();
+        check_powers(
+            ApprovalKind::Hook,
+            "hooks",
+            "ks.toml",
+            &manifest.hooks,
+            &selection,
+            &[Agent::Claude, Agent::Codex],
+            &mut findings,
+        );
+        assert!(findings.warnings.is_empty());
+        assert_eq!(findings.problems.len(), 1);
+        assert_eq!(
+            findings.problems[0].diagnostic.causes,
+            ["no supported agent runs this part", "real hook IDs: none"]
+        );
+    }
 }

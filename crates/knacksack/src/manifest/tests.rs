@@ -3,6 +3,53 @@ use crate::{ExitCode, output::diagnostic::Diagnostic};
 use std::fmt::Write as _;
 
 #[test]
+fn executable_powers_tables_parse_validate_and_survive_edits() {
+    for table in [
+        "lsp.pyright",
+        "monitor.watch",
+        "module.\"code/mod.js\"",
+        "setting.statusLine",
+        "hooks.\"skills/x/SKILL.md:pre_tool_use:0:0\"",
+    ] {
+        let input = format!("[{table}]\nfs.read = ['~/state']\nenv = ['HOME'] # retained\n");
+        parse(&input).unwrap();
+        let mut doc = ManifestDoc::parse(&input).unwrap();
+        doc.add_dependency("tool", &DependencySpec::default())
+            .unwrap();
+        assert!(doc.to_string().starts_with(&input));
+
+        for (field, diagnostic) in [
+            ("nenv = ['HOME']", "unknown manifest key"),
+            ("exec = ['git --version']", "invalid powers entry"),
+        ] {
+            let error = parse(&format!("{input}{field}\n")).unwrap_err();
+            assert!(error.to_string().contains(diagnostic), "{error}");
+        }
+    }
+}
+
+#[test]
+fn executable_exclusions_allow_names_and_normalized_module_paths() {
+    for selector in [
+        "lsp:server",
+        "monitor:watch",
+        "module:code/mod.js",
+        "setting:statusLine",
+    ] {
+        assert!(super::valid_without(selector), "{selector}");
+    }
+    for selector in [
+        "lsp:",
+        "monitor:a/b",
+        "module:../mod.js",
+        "module:./mod.js",
+        "setting:bad key",
+    ] {
+        assert!(!super::valid_without(selector), "{selector}");
+    }
+}
+
+#[test]
 fn marketplaces_parse_and_survive_manifest_edits() {
     let input = concat!(
         "# Trusted repositories\r\n",

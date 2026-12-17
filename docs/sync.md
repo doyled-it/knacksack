@@ -104,7 +104,7 @@ Outdated checks direct dependency sources online. The result shows the
 locked version, the newest version compatible with the manifest requirement,
 and the latest available version. For untagged Git packages it shows the
 short locked commit and the current tip when the tracked ref changed.
-Transitive packages show `held by <parent>`.
+Transitive packages show `held by <parent>`. For a newer compatible registry release, notes name added or changed executable records and any kinds with undeclared parts.
 
 An unreachable source is reported on its package row. Other packages are
 still checked and the command exits 0. Outdated leaves the lock and agent
@@ -205,14 +205,15 @@ up and `unreachable` when the registry cannot be read. An unreachable
 source is reported on its package row. `ks list` aligns its columns across
 all rows.
 
-## Hook and MCP approvals
+## Executable part approvals
 
-Sync asks once before installing hooks or MCP servers that need confirmation.
-The prompt groups parts by package and shows what each part runs, what its
+Sync asks once before installing executable parts that need confirmation.
+The prompt groups parts by package and agent and shows what each part runs or loads, what its
 publisher says it needs, and why it needs confirmation. The statement starts with
 `The publisher says` and ends with `Nothing enforces this yet.` The entries
-themselves come with `-v`. Each selectable number covers one hook
-event or one MCP server. A part with no powers table says `does not say what it
+themselves come with `-v`. Each selectable number covers a loader hook event, a
+skill or command containing a frontmatter hook, or one MCP server, language
+server, monitor, module or command setting. A part with no powers table says `does not say what it
 may do` and tells you to assume unrestricted reads, writes and network access.
 
 | Situation | Example reason |
@@ -236,8 +237,19 @@ attempts. A valid list accepts the remaining parts in the same review.
 
 Only direct dependencies in the root `ks.toml` can be skipped at the prompt.
 To exclude part of a transitive dependency, add it directly with
-`ks add <pkg> --without <entry>`. A skipped hook is excluded for Claude Code
-and Codex alike, even if you already approved it for one agent.
+`ks add <pkg> --without <entry>`. A skip applies to every agent, even if you already approved the part for one agent.
+Skipping a frontmatter hook leaves out its container, including hooks in other
+files in the same skill folder. These are the group and hook lines from a
+sample prompt.
+
+```text
+  1. skill s1 (3 hooks)
+    skipping this leaves out the whole skill s1, including hooks in other files in its folder
+    hook: pre_tool_use in skill s1 (skills/s1/SKILL.md) runs `first-hook`
+    hook: pre_tool_use in skill s1 (skills/s1/SKILL.md) runs `second-hook`
+    hook: pre_tool_use in skill s1 (skills/s1/reference.md) runs `reference-hook` (cannot be skipped on its own; skipping skill s1 also leaves it out)
+```
+
 Sync records skips as `without` entries in the manifest, writes the lock, then
 applies the installation. Declining leaves the manifest, lock, approval records,
 and agent settings unchanged.
@@ -286,28 +298,42 @@ Use these entries in a dependency's `without` list or with `ks add --without`.
 
 | Selector | Removes |
 | --- | --- |
-| `hooks` | All hooks |
-| `hook:<event>` | Every hook of the snake_case event for every agent, for example `hook:session_start` |
+| `hooks` | Plugin hook loaders and their modules |
+| `hook:<event>` | Every plugin loader hook for a snake_case event such as `hook:session_start` |
 | `mcp:<name>` | One MCP server |
+| `lsp:<name>` | One language server |
+| `monitor:<name>` | One monitor |
+| `module:<path>` | One module registration, by its package-relative path |
+| `setting:<name>` | One command setting, by its key in `settings.json` |
 | `skills/<name>` | One skill |
 | `commands/<name>` | One command |
 | `commands` | All commands supplied by the plugin |
 | `agents/<name>` | One agent definition |
 | `agents` | All agent definitions supplied by the plugin |
 
+Exclude a frontmatter hook by excluding the skill, command, or agent file
+that contains it. An event selector applies to plugin hook loaders.
+Sync validates the original executable loaders before applying exclusions, so
+a malformed hook loader stops sync even when `without` contains `hooks`.
+
 ## Warnings after a change
 
-Sync asks you to restart each agent that needs to load package changes.
-If it removed plugins, it also asks you to restart the agent to stop them.
-The `previous version of a hook or
-MCP server may run once more` cause appears only when the definition or code
-of an installed hook or MCP server changed, or the part was removed, for that
-agent. The part digests in the two locks decide, so an update that changes only
-skills or text, or only a powers declaration, gives no cause.
+Sync asks you to restart each agent to load package changes. When an
+installed hook or MCP server in a retained package changed or was removed,
+the cause is `the previous version of a hook or MCP server may run once
+more`. When another kind of executable part in a retained package changed
+or was removed, the cause is `the previous version of code this package runs
+may run once more`. Sync compares part digests in the two locks. Changes to
+skills, text or a publisher's declaration alone give no cause.
 
-Sync reports new hooks as one count per package. Hooks that the selected
-agents cannot run are excluded from that count. Use `-v` to see individual
-hook IDs and names of agent definitions.
+When sync removes plugins, it asks you to restart the affected agent to stop
+them. A sync that also installs or updates packages prints both warnings for
+that agent.
+
+Sync groups new hooks from plugin hook loaders into one count per package.
+Only hooks available to a selected agent count. Frontmatter hook notices
+identify the skill or command that contains the hook. Use `-v` to see
+individual hook IDs and names of agent definitions.
 
 Codex starts MCP servers only from plugins enabled in the user config, and a
 project install enables the plugin in the project. When a project-scope

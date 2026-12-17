@@ -7,8 +7,10 @@ use serde_json::{Map, Value, json};
 use crate::{
     ExitCode, Globals,
     agents::AgentEnv,
+    executable::{approval_parts, runs},
     lock::Lock,
-    output::{diagnostic::Diagnostic, sync},
+    output::{diagnostic::Diagnostic, sanitize, sync},
+    store::{Store, StoreEnv, cache_dir},
     sync::{
         desired, engine,
         session::{Session, Stamp},
@@ -24,7 +26,17 @@ pub(super) fn run(globals: &Globals) -> ExitCode {
                 if rows.is_empty() {
                     sync::lines(["No packages"]);
                 } else {
-                    sync::lines(table(&rows));
+                    let lines = table(&rows);
+                    sync::lines(lines.into_iter().zip(&rows).flat_map(|(line, row)| {
+                        std::iter::once(line).chain(
+                            row["executable_labels"]
+                                .as_array()
+                                .into_iter()
+                                .flatten()
+                                .filter_map(Value::as_str)
+                                .map(|label| format!("  {label}")),
+                        )
+                    }));
                 }
             }
             sync::data(globals, json!({"packages": rows}))
@@ -104,12 +116,57 @@ fn rows(globals: &Globals) -> Result<Vec<Value>, Diagnostic> {
             agents.push((agent, adapter.owned(&env, &session.scope)?));
         }
     }
+    let store = (globals.verbose > 0 && !globals.json)
+        .then(|| {
+            cache_dir(&StoreEnv::from_process())
+                .and_then(Store::open)
+                .ok()
+        })
+        .flatten();
     let mut packages = lock.packages;
     packages.sort_by(|a, b| (&a.name, &a.source).cmp(&(&b.name, &b.source)));
     Ok(packages
         .iter()
         .map(|package| {
             let mut row = sync::package(package);
+            if globals.verbose > 0 && !globals.json {
+                let manifest_dir = session.paths.manifest.parent().expect("scope has a parent");
+                let parts = scope::verified_package_entries(store.as_ref(), manifest_dir, package)
+                    .map(|entries| scope::local_parts(&entries, package))
+                    .transpose();
+                let labels = match parts {
+                    Ok(Some((kind, parts))) => approval_parts(&parts)
+                        .filter(|part| {
+                            package.agents.is_empty()
+                                || package.agents.iter().any(|&agent| {
+                                    runs(agent, part.source) == crate::executable::Runs::Yes
+                                })
+                        })
+                        .map(|part| scope::local_part_label(kind, part, true))
+                        .collect(),
+                    fallback => {
+                        let mut labels = Vec::new();
+                        if let Err(error) = fallback {
+                            labels.push(scope::PARTS_UNREADABLE.to_owned());
+                            labels.push(format!("  {}", sanitize::text(&error.to_string())));
+                        }
+                        labels.extend(
+                            package
+                                .approvals
+                                .iter()
+                                .filter(|part| {
+                                    !package
+                                        .without
+                                        .iter()
+                                        .any(|selector| part.excluded_by(selector))
+                                })
+                                .map(|part| sync::part_label(part.kind, &part.id, None, true)),
+                        );
+                        labels
+                    }
+                };
+                row["executable_labels"] = json!(labels);
+            }
             let mut outcomes = Map::new();
             for (agent, owned) in &agents {
                 let matches = |p: &crate::agents::marker::OwnedPackage| {

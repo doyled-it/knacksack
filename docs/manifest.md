@@ -15,7 +15,7 @@
 | `[marketplaces]` | Extra marketplaces to look names up in. Read only from the root manifest. |
 | `[marketplace]` and `[[marketplace.plugin]]` | Describes a marketplace you publish. |
 | `agents` | Limits the agents a package or manifest targets. |
-| `[hooks.<event>]` and `[mcp.<server>]` | Declare the powers of a plugin's hooks and MCP servers. |
+| `[hooks.<id>]`, `[mcp.<server>]`, `[lsp.<server>]`, `[monitor.<name>]`, `[module."<path>"]`, `[setting.<key>]` | Declare the powers of executable plugin parts. |
 
 ## [package]
 
@@ -59,7 +59,7 @@ A source key (`git`, `marketplace`, `registry` or `path`) says where the package
 - `subdir` needs `git`.
 - `registry` cannot be combined with `subdir` or a pin. Use `version` to choose a release.
 - A pinned Git dependency can only use `version = "*"`.
-- Each `without` entry is `hooks`, `agents`, `commands`, `skills/<name>`, `mcp:<name>` or `hooks:<name>`.
+- Each `without` entry is `hooks`, `hook:<event>`, `mcp:<name>`, `lsp:<name>`, `monitor:<name>`, `module:<path>`, `setting:<key>`, `skills/<name>`, `commands/<name>`, `agents/<name>`, `commands` or `agents`. Use the normalized path for a module. `hook:<event>` masks hooks from plugin hook loaders. Use `skills/<name>` or `commands/<name>` to leave out a frontmatter hook together with its skill or command.
 - A dependency name follows the package name rule: 1 to 64 characters of lowercase letters, digits, `.`, `_` and `-`, starting with a letter or digit.
 
 A bare name or a name with only `version` is a short name, resolved only in the root manifest: `ks` checks the registry, every marketplace you declare and the built-in one. The [resolution page](resolution.md) explains the order and the pins.
@@ -82,6 +82,6 @@ The tables for [marketplaces you publish](authoring.md#add-a-plugin-to-a-marketp
 | --- | --- |
 | `[marketplace]` | `name` and `owner` (required, not blank), `description` (optional) |
 | `[[marketplace.plugin]]` | A local plugin by path, or a remote one with `name`, `git`, `subdir`, `rev`, `tag`, `description` and `unpinned`. |
-| `[hooks.<event>]`, `[mcp.<server>]` | `fs.read`, `fs.write`, `net`, `env` and `exec`: lists of short entries. |
+| Each powers table | `fs.read`, `fs.write`, `net`, `env` and `exec` are lists of short entries. |
 
 See also the [ks.lock format](lock.md), which `ks` writes from this file.
