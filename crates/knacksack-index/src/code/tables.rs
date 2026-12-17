@@ -300,6 +300,10 @@ tested_table! {
     gawk => ("gawk", Arguments::AwkCode),
     mawk => ("mawk", Arguments::AwkCode),
     git => ("git", Arguments::Prefix(&["-c", "--config-env"])),
+    git_exec => ("git", Arguments::Include(&["-x", "--exec", "--ext-diff", "--textconv"])),
+    git_exec_attached => ("git", Arguments::Prefix(&["-x", "--exec="])),
+    jq_file => ("jq", Arguments::Prefix(&["-f", "--from-file", "-L"])),
+    sort_compressor => ("sort", Arguments::Prefix(&["--compress-program"])),
     ssh => ("ssh", Arguments::SshCommand),
     doas => ("doas", Arguments::Any),
     setsid => ("setsid", Arguments::Any),
@@ -479,19 +483,22 @@ tested_table! {
 pub(super) enum Environment {
     Names,
     Whole,
-    Export,
     NoOperands,
     Flag(char),
+    Declaration,
+    Jq,
 }
 
 tested_table! {
     ENVIRONMENT_READERS: (&str, Environment), environment_readers, environment;
     printenv => ("printenv", Environment::Names),
     env => ("env", Environment::Whole),
-    export => ("export", Environment::Export),
+    export => ("export", Environment::Declaration),
     set => ("set", Environment::NoOperands),
-    declare => ("declare", Environment::Flag('x')),
-    typeset => ("typeset", Environment::Flag('x')),
+    declare => ("declare", Environment::Declaration),
+    typeset => ("typeset", Environment::Declaration),
+    readonly => ("readonly", Environment::Declaration),
+    jq => ("jq", Environment::Jq),
     compgen => ("compgen", Environment::Flag('e')),
 }
 
@@ -518,36 +525,69 @@ tested_table! {
     linux_brave => "~/.config/BraveSoftware",
     mozilla => "~/.mozilla",
     claude => "~/.claude",
+    claude_json => "~/.claude.json",
     codex => "~/.codex",
     claude_config => "~/.config/claude",
+    npmrc => "~/.npmrc",
+    git_credentials => "~/.git-credentials",
+    pypirc => "~/.pypirc",
+    bash_history => "~/.bash_history",
+    zsh_history => "~/.zsh_history",
+    gh_config => "~/.config/gh",
+    cloudflared => "~/.cloudflared",
+    shadow => "/etc/shadow",
+    sudoers => "/etc/sudoers",
     env_file => ".env",
 }
 
+fn path_components(path: &str) -> impl Iterator<Item = &str> + Clone {
+    path.split('/').filter(|part| !matches!(*part, "" | "."))
+}
+
+fn below_home(path: &str) -> Option<impl Iterator<Item = &str> + Clone> {
+    let mut parts = path_components(path);
+    let first = parts.next()?;
+    if path.starts_with('/') {
+        match first {
+            "root" => {}
+            "home" | "Users" => {
+                let user = parts.next()?;
+                if user == ".." {
+                    return None;
+                }
+            }
+            _ => return None,
+        }
+    } else if !(first.starts_with('~') || matches!(first, "$HOME" | "${HOME}")) {
+        return None;
+    }
+    Some(parts)
+}
+
+pub(super) fn broad_read_root(path: &str) -> bool {
+    (path.starts_with('/') && path_components(path).next().is_none())
+        || below_home(path).is_some_and(|mut rest| rest.next().is_none())
+}
+
 pub(super) fn sensitive_path(path: &str) -> bool {
-    let home = path
-        .strip_prefix("${HOME}")
-        .or_else(|| path.strip_prefix("$HOME"))
-        .filter(|rest| rest.starts_with('/'))
-        .or_else(|| {
-            path.split_once('/')
-                .filter(|(first, _)| first.starts_with('~'))
-                .map(|(_, rest)| rest)
-        });
-    let components = |component: &&str| !matches!(*component, "" | ".");
-    let basename = path.rsplit('/').find(components).unwrap_or_default();
+    let home = below_home(path);
+    let basename = path_components(path).last().unwrap_or_default();
     let lower = basename.to_ascii_lowercase();
     SENSITIVE_PATHS.iter().any(|place| {
         if *place == ".env" {
             lower == ".env" || lower.starts_with(".env.")
-        } else {
-            home.is_some_and(|rest| {
-                let mut actual = rest.split('/').filter(components);
-                place[2..].split('/').all(|expected| {
+        } else if let Some(place) = place.strip_prefix("~/") {
+            home.clone().is_some_and(|mut actual| {
+                place.split('/').all(|expected| {
                     actual
                         .next()
                         .is_some_and(|part| part.eq_ignore_ascii_case(expected))
                 })
             })
+        } else {
+            let mut actual = path_components(path);
+            path.starts_with('/')
+                && path_components(place).all(|expected| actual.next() == Some(expected))
         }
     })
 }
@@ -675,9 +715,15 @@ mod tests {
 
     pub(super) fn environment((program, kind): (&str, Environment)) {
         match kind {
-            Environment::Whole | Environment::NoOperands | Environment::Flag(_) => {
+            Environment::Whole
+            | Environment::NoOperands
+            | Environment::Flag(_)
+            | Environment::Declaration
+            | Environment::Jq => {
                 let args = match kind {
                     Environment::Flag(flag) => format!("-{flag}"),
+                    Environment::Declaration => "-p".into(),
+                    Environment::Jq => "-n env".into(),
                     _ => String::new(),
                 };
                 assert!(
@@ -688,10 +734,6 @@ mod tests {
                         .any(|item| item.reason == Reason::ReadsWholeEnvironment)
                 )
             }
-            Environment::Export => assert_eq!(
-                read(&format!("{program} NEW=$TOKEN")).findings.env[0].name,
-                "TOKEN"
-            ),
             Environment::Names => assert_eq!(
                 read(&format!("{program} TOKEN")).findings.env[0].name,
                 "TOKEN"
