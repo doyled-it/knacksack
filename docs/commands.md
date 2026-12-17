@@ -348,7 +348,7 @@ ks check [options]
 
 Errors give exit code 1. Warnings alone give exit code 0. A marketplace check warns when a local plugin's catalog entry and `plugin.json` declare different dependencies. See [author a skill, plugin or marketplace](authoring.md#check-your-work) for what is checked.
 
-If a bare skill's root `SKILL.md` is a symlink, `ks check` reports that plugin components cannot be symlinks, as `ks lock` and `ks sync` do. Replace the symlink with a regular file.
+If the root `SKILL.md` of a bare skill or plugin is a symlink, `ks check`, `ks lock`, and `ks sync` report that plugin components cannot be symlinks. Installation copies the entire source tree, so this also applies to a root file outside the plugin's declared components. Replace the symlink with a regular file.
 
 ## ks version
 
