@@ -160,7 +160,7 @@ pub(super) fn apply(
             message: format!("project for Codex scope {:?} is missing", scope.key()),
         });
     }
-    desired.check_local_approvals(&env.state_dir)?;
+    desired.check_local_approvals(&env.state_dir, Agent::Codex)?;
     let state = state::scope_dir(&env.state_dir, Agent::Codex, scope);
     let _scope_lock = ScopeLock::acquire(&state, TIMEOUT)?;
     let _settings_lock = lock_user_settings(env)?;
@@ -228,7 +228,12 @@ pub(super) fn apply(
     for package in &desired.packages {
         let plugin = scope.plugin_key(&package.name)?;
         keys.insert(plugin.clone());
-        for part in &package.parts.hooks {
+        for part in package
+            .parts
+            .hooks
+            .iter()
+            .filter(|part| part.runs_on(Agent::Codex))
+        {
             let key = format!("{plugin}:{}", part.id);
             user.check_table(&["hooks", "state", &key], &ownership)?;
         }

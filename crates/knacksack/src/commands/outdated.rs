@@ -5,9 +5,12 @@ use serde_json::{Map, json};
 
 use crate::{
     ExitCode, Globals,
+    agents::Agent,
+    executable::{PartSource, Runs, runs},
     fetch::FetchOptions,
-    lock::LockedPackage,
-    output::{sanitize, sync},
+    lock::{Approval, ApprovalKind, LockedPackage},
+    output::{diagnostic::Diagnostic, sanitize, sync},
+    registry::{PublishRecord, undeclared_flag},
     resolve::{
         catalog::Catalog,
         composite::CompositeCatalog,
@@ -16,7 +19,7 @@ use crate::{
         registry_status::{self as shared_registry_status, Cause, RegistryStatus},
         version::V,
     },
-    store::{StoreEnv, cache_dir},
+    store::{Store, StoreEnv, cache_dir},
     sync::{diff, edit},
 };
 
@@ -109,6 +112,7 @@ pub(super) fn run(globals: &Globals) -> ExitCode {
         let dir = paths.manifest.parent().expect("scope files have a parent");
         crate::marketplace::folder::check_locked_directories(dir, &lock)?;
         let cache = cache_dir(&StoreEnv::from_process())?;
+        let store = Store::open(&cache).ok();
         let catalog = catalog_for(
             &manifest,
             &cache,
@@ -124,9 +128,19 @@ pub(super) fn run(globals: &Globals) -> ExitCode {
             mode: Mode::PreferLocked,
         };
         let mut rows = Vec::new();
+        let mut notes = Vec::new();
+        let mut warnings = Vec::new();
         crate::progress::phase("Checking package versions", Some(lock.packages.len()));
         for package in &lock.packages {
             crate::progress::step(&package.name);
+            if let Some(entries) = scope::verified_package_entries(store.as_ref(), dir, package)
+                && let Err(error) = scope::local_parts(&entries, package)
+            {
+                warnings.push(
+                    Diagnostic::warning(format!("{}: {}", package.name, scope::PARTS_UNREADABLE))
+                        .cause(error.to_string()),
+                );
+            }
             let mut row = Row {
                 name: &package.name,
                 current: diff::revision(package),
@@ -161,8 +175,13 @@ pub(super) fn run(globals: &Globals) -> ExitCode {
                             .collect::<Vec<_>>()
                             .join(": ")
                     })
-                    .and_then(|edge| inspect(&catalog, package, &edge, &mut row));
-                row.error = result.err();
+                    .and_then(|edge| {
+                        inspect(&catalog, package, &edge, &mut row, globals.verbose > 0)
+                    });
+                match result {
+                    Ok(package_notes) => notes.extend(package_notes),
+                    Err(error) => row.error = Some(error),
+                }
             }
             rows.push(row);
         }
@@ -175,8 +194,9 @@ pub(super) fn run(globals: &Globals) -> ExitCode {
                 sync::lines(table(&rows, globals.verbose > 0));
             }
         }
+        sync::notices(globals, &warnings, &notes);
         Ok(json!({
-            "packages": rows, "outcomes": [], "warnings": [], "notes": [],
+            "packages": rows, "outcomes": [], "warnings": warnings.iter().map(sync::diagnostic).collect::<Vec<_>>(), "notes": notes,
         }))
     })();
     crate::progress::end();
@@ -221,29 +241,29 @@ fn inspect(
     package: &LockedPackage,
     edge: &Edge,
     row: &mut Row<'_>,
-) -> Result<(), String> {
+    verbose: bool,
+) -> Result<Vec<String>, String> {
     let candidates = catalog
         .candidates(&edge.source)
         .map_err(|error| error.to_string())?;
-    let versions: Vec<_> = candidates
-        .tagged
-        .iter()
-        .filter_map(|candidate| {
-            if matches!(&candidate.origin, Origin::Registry(state) if state.yank.is_some()) {
-                return None;
-            }
-            match &candidate.v {
-                V::Tagged(version) => Some(version),
-                V::Fixed(_) => None,
-            }
-        })
-        .collect();
-    row.latest = versions.iter().copied().max().map(ToString::to_string);
-    row.compatible = versions
-        .into_iter()
-        .filter(|version| edge.req.matches(version))
+    let tagged =
+        candidates
+            .tagged
+            .iter()
+            .filter_map(|candidate| match (&candidate.v, &candidate.origin) {
+                (_, Origin::Registry(state)) if state.yank.is_some() => None,
+                (V::Tagged(version), origin) => Some((version, origin)),
+                _ => None,
+            });
+    row.latest = tagged
+        .clone()
+        .map(|(version, _)| version)
         .max()
         .map(ToString::to_string);
+    let compatible = tagged
+        .filter(|(version, _)| edge.req.matches(version))
+        .max_by_key(|(version, _)| *version);
+    row.compatible = compatible.map(|(version, _)| version.to_string());
     if package.version.is_none()
         && let Some(locked) = package.commit.as_deref()
     {
@@ -266,7 +286,79 @@ fn inspect(
             .filter(|tip| tip.as_str() != locked)
             .map(|tip| diff::short_commit(tip.as_str()));
     }
-    Ok(())
+    Ok(match compatible {
+        Some((version, Origin::Registry(state)))
+            if package
+                .version
+                .as_ref()
+                .is_some_and(|current| version > current) =>
+        {
+            executable_notes(package, version, &state.record, verbose)
+        }
+        _ => Vec::new(),
+    })
+}
+
+fn executable_notes(
+    package: &LockedPackage,
+    version: &semver::Version,
+    record: &PublishRecord,
+    verbose: bool,
+) -> Vec<String> {
+    let targets = |source| {
+        [Agent::Claude, Agent::Codex].into_iter().any(|agent| {
+            (package.agents.is_empty() || package.agents.contains(&agent))
+                && (record.agents.is_empty() || record.agents.contains(&agent))
+                && runs(agent, source) == Runs::Yes
+        })
+    };
+    let mut notes = Vec::new();
+    for part in &record.executables {
+        let source = PartSource::from_approval(part.kind, &part.id);
+        let approval = Approval {
+            kind: part.kind,
+            id: part.id.clone(),
+            digest: part.digest.clone(),
+            powers: part.powers.clone(),
+        };
+        let id = crate::agents::PartId {
+            kind: part.kind,
+            source,
+            id: part.id.clone(),
+        };
+        if targets(source)
+            && !package
+                .without
+                .iter()
+                .any(|selector| id.excluded_by(selector))
+            && (package.source != record.source || !package.approvals.contains(&approval))
+        {
+            notes.push(format!(
+                "{} {version} adds or changes {}",
+                package.name,
+                sync::part_label(part.kind, &part.id, None, verbose)
+            ));
+        }
+    }
+    for kind in ApprovalKind::ALL {
+        for flag in &record.checks.flagged {
+            let Some(ids) = flag.strip_prefix(undeclared_flag(kind)) else {
+                continue;
+            };
+            if ids
+                .split(", ")
+                .any(|id| targets(PartSource::from_approval(kind, id)))
+            {
+                let label = super::registry_read::undeclared_flag_label(flag).unwrap_or(flag);
+                notes.push(format!(
+                    "{} {version} contains {}",
+                    package.name,
+                    if verbose { flag } else { label }
+                ));
+            }
+        }
+    }
+    notes
 }
 
 #[cfg(test)]
@@ -378,6 +470,59 @@ mod registry_tests {
     use super::*;
     use crate::registry::{PackageFile, PackageKey};
     use knacksack_index::registry::YankKind;
+
+    #[test]
+    fn newer_registry_executable_notes_name_declared_and_undeclared_kinds() {
+        use crate::lock::{Approval, ApprovalKind};
+
+        let key: PackageKey = "team/alpha".parse().unwrap();
+        let file = PackageFile::parse(
+            &key,
+            include_str!("../../tests/fixtures/registry/good.jsonl"),
+        )
+        .unwrap();
+        let version = "1.1.0".parse().unwrap();
+        let earlier = &file.version(&version).unwrap().record;
+        let mut newer = earlier.clone();
+        let part = &mut newer.executables[0];
+        part.kind = ApprovalKind::Lsp;
+        part.id = "pyright".into();
+        let part = part.clone();
+        newer.checks.flagged = vec!["undeclared monitors: watch".into()];
+        let mut package = LockedPackage {
+            name: key.name.clone(),
+            source: earlier.source.clone(),
+            via: Some(format!("registry:{key}")),
+            version: Some(version),
+            commit: Some(earlier.commit.clone()),
+            checksum: earlier.checksum.clone(),
+            dependencies: vec![],
+            without: vec![],
+            agents: vec![],
+            approvals: vec![],
+            agent_trust: Default::default(),
+        };
+        let newer_version = "1.2.0".parse().unwrap();
+        assert_eq!(
+            executable_notes(&package, &newer_version, &newer, false),
+            [
+                "alpha 1.2.0 adds or changes language server: pyright",
+                "alpha 1.2.0 contains undeclared monitors",
+            ]
+        );
+        package.approvals.push(Approval {
+            kind: part.kind,
+            id: part.id,
+            digest: part.digest,
+            powers: part.powers,
+        });
+        package.agents.push(crate::agents::Agent::Codex);
+        newer
+            .checks
+            .flagged
+            .push("undeclared hooks: skills/s1/SKILL.md:pre_tool_use:0:0".into());
+        assert!(executable_notes(&package, &newer_version, &newer, false).is_empty());
+    }
 
     #[test]
     fn locked_flags_come_from_the_registry_entry_only() {

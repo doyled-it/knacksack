@@ -4,10 +4,11 @@ use knacksack::manifest::{self, Agent, Dependency, Manifest, Powers};
 use knacksack_index::{
     ApprovalKind,
     checksum::{Checksum, Domain, Entry, EntryKind, checksum},
-    executable::{EntryFiles, ExecutableParts, PartKind, executable_parts},
+    executable::{EntryFiles, ExecutableParts, approval_parts, executable_parts},
     registry::{
         DependencyRecord, ExecutableRecord, MAX_PACKAGE_LINE_BYTES, PackageFile, PackageKey,
         PublishChecks, PublishRecord, Publisher, Timestamp, UNDECLARED_CONTENT_FLAG,
+        is_undeclared_executable_flag, undeclared_flag,
     },
     source::{SourceId, normalize_subdir},
 };
@@ -27,13 +28,6 @@ use crate::{
 
 const MAX_DEPENDENCIES: usize = 100;
 const MAX_FLAGS: usize = 200;
-const UNDECLARED_HOOKS_FLAG: &str = "undeclared hooks: ";
-const UNDECLARED_MCP_FLAG: &str = "undeclared mcp: ";
-const UNDECLARED_PREFIXES: [&str; 3] = [
-    UNDECLARED_HOOKS_FLAG,
-    UNDECLARED_MCP_FLAG,
-    UNDECLARED_CONTENT_FLAG,
-];
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
 #[serde(deny_unknown_fields)]
@@ -396,6 +390,10 @@ fn read_manifest(entries: &[Entry]) -> Result<Manifest, ServiceError> {
             ("dependencies", "dependency name"),
             ("hooks", "hook ID"),
             ("mcp", "server ID"),
+            ("lsp", "language server ID"),
+            ("monitor", "monitor ID"),
+            ("module", "module ID"),
+            ("setting", "setting ID"),
         ] {
             if let Some(table) = document.get(section).and_then(toml::Value::as_table) {
                 for id in table.keys() {
@@ -463,35 +461,29 @@ fn check_declared_powers(record: &PublishRecord) -> Result<(), ServiceError> {
     Ok(())
 }
 
-struct FinalSelector;
-
-impl FinalSelector {
-    fn select(entries: &[Entry], manifest: &Manifest) -> Result<ExecutableParts, ServiceError> {
-        let mut selection = executable_parts(entries, &EntryFiles::new(entries))
-            .map_err(|error| invalid("invalid_executable", error.to_string()))?;
-        selection
-            .parts
-            .sort_unstable_by(|a, b| (a.kind, &a.id).cmp(&(b.kind, &b.id)));
-
-        for (kind, tables) in [
-            (PartKind::Hook, &manifest.hooks),
-            (PartKind::Mcp, &manifest.mcp),
-        ] {
-            for id in tables.keys() {
+fn check_executable_declarations(
+    selection: &ExecutableParts,
+    manifest: &Manifest,
+) -> Result<(), ServiceError> {
+    let eligible: BTreeSet<_> = approval_parts(selection)
+        .map(|part| (ApprovalKind::from(part.kind), part.id.as_str()))
+        .collect();
+    for kind in ApprovalKind::ALL {
+        for id in manifest.powers_table(kind).keys() {
+            if !eligible.contains(&(kind, id.as_str())) {
+                let mut message = format!("powers table names unknown {} {id:?}", kind.as_str());
                 if selection
                     .parts
-                    .binary_search_by(|part| (part.kind, &part.id).cmp(&(kind, id)))
-                    .is_err()
+                    .iter()
+                    .any(|part| ApprovalKind::from(part.kind) == kind && part.id == *id)
                 {
-                    return Err(invalid(
-                        "unknown_executable",
-                        format!("powers table names unknown {} {id:?}", kind.as_str()),
-                    ));
+                    message.push_str(". No supported agent runs this part");
                 }
+                return Err(invalid("unknown_executable", message));
             }
         }
-        Ok(selection)
     }
+    Ok(())
 }
 
 type ExecutableChecks = (Vec<ExecutableRecord>, Vec<String>);
@@ -500,15 +492,14 @@ fn check_executables(
     entries: &[Entry],
     manifest: &Manifest,
 ) -> Result<ExecutableChecks, ServiceError> {
-    let ExecutableParts {
-        parts,
-        shared,
-        loaders,
-        ..
-    } = FinalSelector::select(entries, manifest)?;
+    let selection = executable_parts(entries, &EntryFiles::new(entries))
+        .map_err(|error| invalid("invalid_executable", error.to_string()))?;
+    check_executable_declarations(&selection, manifest)?;
+    let mut parts: Vec<_> = approval_parts(&selection).collect();
+    parts.sort_unstable_by(|a, b| (a.kind, &a.id).cmp(&(b.kind, &b.id)));
     // A loader can also be in shared code. Scan each path once per powers table.
-    let files: Vec<_> = scan_files(&shared)
-        .chain(scan_files(&loaders))
+    let files: Vec<_> = scan_files(&selection.shared)
+        .chain(scan_files(&selection.loaders))
         .map(|file| (file.path, file))
         .collect::<BTreeMap<_, _>>()
         .into_values()
@@ -520,24 +511,13 @@ fn check_executables(
     }
 
     let mut executables = Vec::new();
-    let mut undeclared_hooks = Vec::new();
-    let mut undeclared_mcp = Vec::new();
+    let mut undeclared_ids = BTreeMap::<_, Vec<_>>::new();
     let mut undeclared_digests = Vec::new();
     let mut scanned_powers = BTreeSet::new();
     for part in parts {
         check_entry_text(&part.id, "executable ID")?;
-        let (kind, powers, undeclared_ids) = match part.kind {
-            PartKind::Hook => (
-                ApprovalKind::Hook,
-                manifest.hooks.get(&part.id),
-                &mut undeclared_hooks,
-            ),
-            PartKind::Mcp => (
-                ApprovalKind::Mcp,
-                manifest.mcp.get(&part.id),
-                &mut undeclared_mcp,
-            ),
-        };
+        let kind = ApprovalKind::from(part.kind);
+        let powers = manifest.powers_table(kind).get(&part.id);
 
         let scan_powers = powers.unwrap_or(&empty);
         let declared = scan_powers.table();
@@ -549,26 +529,24 @@ fn check_executables(
         if powers.is_some() {
             executables.push(ExecutableRecord {
                 kind,
-                id: part.id,
+                id: part.id.clone(),
                 digest: Checksum::from_digest(part.digest),
                 powers: powers_digest,
                 declared,
             });
         } else {
-            undeclared_ids.push(part.id);
+            undeclared_ids
+                .entry(kind)
+                .or_default()
+                .push(part.id.as_str());
             undeclared_digests.push(part.digest);
         }
     }
 
-    let mut undeclared = Vec::new();
-    for (prefix, ids) in [
-        (UNDECLARED_HOOKS_FLAG, undeclared_hooks),
-        (UNDECLARED_MCP_FLAG, undeclared_mcp),
-    ] {
-        if !ids.is_empty() {
-            undeclared.push(format!("{prefix}{}", ids.join(", ")));
-        }
-    }
+    let mut undeclared: Vec<_> = undeclared_ids
+        .into_iter()
+        .map(|(kind, ids)| format!("{}{}", undeclared_flag(kind), ids.join(", ")))
+        .collect();
     if !undeclared_digests.is_empty() {
         undeclared_digests.sort_unstable();
         let mut content = Sha256::new();
@@ -633,7 +611,9 @@ fn undeclared_changes(latest: Option<&PublishRecord>, flags: &[String]) -> bool 
     let undeclared = |flags: &[String]| {
         let mut found: Vec<String> = flags
             .iter()
-            .filter(|flag| UNDECLARED_PREFIXES.iter().any(|p| flag.starts_with(p)))
+            .filter(|flag| {
+                flag.starts_with(UNDECLARED_CONTENT_FLAG) || is_undeclared_executable_flag(flag)
+            })
             .cloned()
             .collect();
         found.sort_unstable();

@@ -20,6 +20,7 @@ pub(super) const POLL: Duration = Duration::from_millis(10);
 const STDOUT_CAP: usize = 32 * 1024 * 1024;
 const STDERR_CAP: usize = 128 * 1024;
 const TREE_RECORD_LIMIT: &str = "ls-tree record count";
+pub(crate) const CACHE_READ_RETRY: &str = "run `ks lock` again";
 const PIPE_GRACE: Duration = Duration::from_secs(2);
 const PIPE_DRAIN: Duration = Duration::from_millis(100);
 static SCRATCH_SEQUENCE: AtomicU64 = AtomicU64::new(0);
@@ -980,6 +981,9 @@ pub enum GitError {
     LockTimeout {
         path: PathBuf,
     },
+    CacheChanged {
+        path: PathBuf,
+    },
     OutputLimit(&'static str),
     Io(io::Error),
     Termination(io::Error),
@@ -1020,6 +1024,9 @@ impl fmt::Display for GitError {
                 "timed out waiting for Git cache lock at {}",
                 path.display()
             ),
+            Self::CacheChanged { .. } => {
+                f.write_str("the package cache changed while ks was reading it")
+            }
             Self::OutputLimit(stream) => write!(f, "Git {stream} exceeded the output limit"),
             Self::Io(_) => f.write_str("Git I/O failed"),
             Self::Termination(_) => f.write_str("could not stop the Git process tree"),
@@ -1084,6 +1091,10 @@ impl From<GitError> for Diagnostic {
             GitError::LockTimeout { .. } => (
                 "another process holds the Git cache lock".into(),
                 "wait for the other operation to finish and retry".into(),
+            ),
+            GitError::CacheChanged { path } => (
+                format!("another ks command (for example ks cache clean) changed {}", path.display()),
+                CACHE_READ_RETRY.into(),
             ),
             GitError::OutputLimit(stream) => (
                 format!("the {stream} exceeded the maximum size Knacksack accepts"),

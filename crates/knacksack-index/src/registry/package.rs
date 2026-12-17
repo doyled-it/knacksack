@@ -375,3 +375,49 @@ fn source_id<'de, D: Deserializer<'de>>(deserializer: D) -> Result<SourceId, D::
         .parse()
         .map_err(de::Error::custom)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn parses_a_publish_line_with_all_new_executable_kinds() {
+        let identity = json!({
+            "v": 1, "type": "identity", "owner": "team", "name": "demo",
+            "owner_id": 1, "repo_id": 2, "created_at": "2026-01-01T00:00:00Z",
+        });
+        let parts = [
+            ("lsp", ApprovalKind::Lsp, "pyright"),
+            ("monitor", ApprovalKind::Monitor, "watch"),
+            ("module", ApprovalKind::Module, "code/mod.js"),
+            ("setting", ApprovalKind::Setting, "statusLine"),
+        ];
+        let digest = Checksum::from_digest([1; 32]);
+        let declared = PowerTable::default();
+        let executables = parts.map(|(kind, _, id)| {
+            json!({
+                "kind": kind, "id": id, "digest": digest,
+                "powers": declared.digest(), "declared": declared,
+            })
+        });
+        let publish = json!({
+            "v": 1, "type": "publish", "version": "1.0.0", "tag": "v1.0.0",
+            "source": "git+https://github.com/team/demo", "commit": "a".repeat(40),
+            "checksum": digest, "dependencies": [], "executables": executables, "agents": [],
+            "checks": {"manifest_valid": true, "flagged": []},
+            "publisher": "oidc", "published_at": "2026-01-02T00:00:00Z",
+        });
+        let package = PackageFile::parse(
+            &"team/demo".parse().unwrap(),
+            &format!("{identity}\n{publish}\n"),
+        )
+        .unwrap();
+        let records = &package.versions.values().next().unwrap().record.executables;
+        let parsed: Vec<_> = records
+            .iter()
+            .map(|part| (part.kind, part.id.as_str()))
+            .collect();
+        assert_eq!(parsed, parts.map(|(_, kind, id)| (kind, id)));
+    }
+}

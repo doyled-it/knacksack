@@ -15,7 +15,11 @@ pub(super) fn entries_by_name(plugins: Option<&Value>) -> BTreeMap<&str, &Map<St
         .collect()
 }
 
-pub(super) fn merge_entries(existing: Option<&Value>, generated: Vec<Map<String, Value>>) -> Value {
+pub(super) fn merge_entries(
+    existing: Option<&Value>,
+    generated: Vec<Map<String, Value>>,
+    managed_local_fields: &[&str],
+) -> Value {
     let existing = entries_by_name(existing);
     Value::Array(
         generated
@@ -27,11 +31,19 @@ pub(super) fn merge_entries(existing: Option<&Value>, generated: Vec<Map<String,
                 let mut entry = existing
                     .get(name)
                     .map_or_else(Map::new, |entry| (*entry).clone());
+                let location = source_location(&fields["source"]);
                 if let Some(previous) = entry.get("source")
-                    && source_location(previous) != source_location(&fields["source"])
+                    && source_location(previous) != location
                 {
                     for key in ["version", "sha", "ref"] {
                         entry.shift_remove(key);
+                    }
+                }
+                if location == Some(SourceLocation::Local) {
+                    for key in managed_local_fields {
+                        if !fields.contains_key(*key) {
+                            entry.shift_remove(*key);
+                        }
                     }
                 }
                 merge_fields(&mut entry, fields);

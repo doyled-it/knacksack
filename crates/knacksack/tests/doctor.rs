@@ -588,6 +588,74 @@ esac
     }
 
     #[test]
+    fn repair_requires_local_approval_for_each_new_executable_kind() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        agent(root, "claude", CLAUDE);
+        for (path, content) in [
+            (".lsp.json", r#"{"py":{"command":"pyright"}}"#),
+            (
+                "monitors/monitors.json",
+                r#"[{"name":"watch","command":"watch"}]"#,
+            ),
+            (
+                "settings.json",
+                r#"{"statusLine":{"command":"show-status"}}"#,
+            ),
+            ("hooks/hooks.json", r#"{"modules":["code/mod.js"]}"#),
+            ("code/mod.js", "export {};"),
+            (
+                "skills/demo/SKILL.md",
+                "---\nname: demo\nhooks: {PreToolUse: [{hooks: [{command: skill-hook}]}]}\n---\n",
+            ),
+        ] {
+            let path = root.join("plugin").join(path);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, content).unwrap();
+        }
+        fs::write(
+            root.join("ks.toml"),
+            "[dependencies]\ndemo = { path = 'plugin', agents = ['claude'] }\n",
+        )
+        .unwrap();
+        command(root).args(["sync", "--trust"]).assert().success();
+        let scope = ScopeId::project(root).unwrap();
+        let state = root.join("state");
+        let generated =
+            state::marketplace_dir(&state, Agent::Claude, &scope, 1).join("plugins/demo");
+        fs::remove_dir_all(&generated).unwrap();
+        let approval_path = state.join("trust/local-approvals.json");
+        let approvals = fs::read(&approval_path).unwrap();
+        fs::remove_file(&approval_path).unwrap();
+        let result = command(root)
+            .args(["doctor", "--fix", "--offline"])
+            .env("COLUMNS", "100")
+            .assert()
+            .code(1);
+        let output = String::from_utf8_lossy(&result.get_output().stderr);
+        for label in [
+            "language server: py",
+            "monitor: watch",
+            "module: code/mod.js",
+            "status line: statusLine",
+            "hook: pre_tool_use in skill demo",
+        ] {
+            assert!(output.contains(label), "{output}");
+        }
+        assert!(!approval_path.exists() && !generated.exists());
+        let repaired =
+            state::marketplace_dir(&state, Agent::Claude, &scope, 2).join("plugins/demo");
+        assert!(!repaired.exists());
+        fs::write(approval_path, approvals).unwrap();
+        command(root)
+            .args(["doctor", "--fix", "--offline"])
+            .assert()
+            .success();
+        assert!(repaired.join(".lsp.json").is_file());
+        assert!(repaired.join("skills/demo/SKILL.md").is_file());
+    }
+
+    #[test]
     fn repair_that_requires_approval_leaves_the_installation_alone() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
@@ -966,7 +1034,11 @@ esac
         )
         .unwrap();
         agent(&root, "codex", CODEX);
-        command(&root).args(["sync", "--trust"]).assert().success();
+        command(&root)
+            .args(["sync", "--trust"])
+            .assert()
+            .success()
+            .stderr(contains("new hook in demo").not());
 
         let result = command(&root).args(["doctor", "--json"]).assert().success();
         let document: serde_json::Value =
@@ -978,6 +1050,12 @@ esac
             .find(|finding| finding["id"] == "hook_command_unsupported")
             .unwrap();
         assert_eq!(note["severity"], "note");
+        assert_eq!(
+            note["fix"],
+            serde_json::json!([
+                "use ${PLUGIN_ROOT} or ${CLAUDE_PLUGIN_ROOT} for the plugin folder in the hook command, then run ks lock"
+            ])
+        );
         assert_eq!(
             note["causes"],
             serde_json::json!([format!("{id} uses `{expression}`")])

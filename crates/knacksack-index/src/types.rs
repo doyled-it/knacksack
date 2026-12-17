@@ -24,18 +24,35 @@ impl Agent {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd, Deserialize)]
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd, Deserialize, serde::Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ApprovalKind {
     Hook,
     Mcp,
+    Lsp,
+    Monitor,
+    Module,
+    Setting,
 }
 
 impl ApprovalKind {
+    pub const ALL: [Self; 6] = [
+        Self::Hook,
+        Self::Mcp,
+        Self::Lsp,
+        Self::Monitor,
+        Self::Module,
+        Self::Setting,
+    ];
+
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Hook => "hook",
             Self::Mcp => "mcp",
+            Self::Lsp => "lsp",
+            Self::Monitor => "monitor",
+            Self::Module => "module",
+            Self::Setting => "setting",
         }
     }
 }

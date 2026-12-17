@@ -89,7 +89,7 @@ pub fn marketplace(
         }
         let fields = Map::from_iter([
             ("name".into(), json!(marketplace.name)),
-            ("plugins".into(), merge_entries(existing, plugins)),
+            ("plugins".into(), merge_entries(existing, plugins, &[])),
         ]);
         merge_fields(document, fields);
     })

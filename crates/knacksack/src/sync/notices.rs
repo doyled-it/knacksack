@@ -1,11 +1,17 @@
 //! Warnings a sync prints after it changes an agent, worded for people.
 
-use std::{collections::BTreeSet, path::Path};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::Path,
+};
 
 use crate::{
-    agents::{Agent, Desired, DesiredPackage, marker::OwnedPackage},
+    agents::{
+        Agent, Desired, DesiredPackage, RestartCode, build::commands_after_without,
+        codex::supports_hook_command, marker::OwnedPackage,
+    },
     git::Git,
-    lock::Lock,
+    lock::{Approval, Lock, LockedPackage},
     marketplace::folder,
     output::{diagnostic::Diagnostic, sanitize},
     source::SourceId,
@@ -102,55 +108,113 @@ pub(super) fn ignored_marketplace_files(
 }
 
 /// Ask for one restart of one agent. The `previous version` cause appears only when a
-/// hook or MCP server that was already installed changed or went away for this agent.
-pub(super) fn restart(agent: Agent, executable_replaced: bool) -> Diagnostic {
+/// executable part that was already installed changed or went away for this agent.
+pub(super) fn restart(agent: Agent, executable_replaced: Option<RestartCode>) -> Diagnostic {
     let warning = Diagnostic::warning(format!(
         "restart {} to load the changes",
         agent.display_name()
     ));
-    if executable_replaced {
+    if let Some(code) = executable_replaced {
         warning
-            .cause("the previous version of a hook or MCP server may run once more")
+            .cause(code.cause())
             .help("two restarts may be needed to load the new version")
     } else {
         warning
     }
 }
 
-/// Whether an installed hook or MCP server of this agent had its definition or code
+pub(crate) fn restart_after_removal(agent: Agent) -> Diagnostic {
+    Diagnostic::warning(format!(
+        "restart {} to stop the removed plugins",
+        agent.display_name()
+    ))
+}
+
+pub(super) fn hooks_in_multiple_files(package: &DesiredPackage, verbose: bool) -> Diagnostic {
+    let count = package.parts.hooks.len();
+    let mut warning = Diagnostic::warning(format!(
+        "{count} hooks in {} do not run on Codex",
+        package.name
+    ))
+    .cause("Codex skips the entire plugin because its hooks use multiple files")
+    .help("move the hooks to one file and run `ks lock`");
+    if verbose {
+        warning
+            .causes
+            .extend(package.parts.hooks.iter().map(|hook| hook.id.clone()));
+    }
+    warning
+}
+
+pub(super) fn unavailable_codex_hooks(
+    codex: &[DesiredPackage],
+    claude: &[DesiredPackage],
+) -> Result<BTreeMap<String, BTreeSet<String>>, Diagnostic> {
+    let mut unavailable = BTreeMap::new();
+    for package in codex.iter().filter(|package| {
+        !package.parts.hooks.is_empty() && !claude.iter().any(|other| other.name == package.name)
+    }) {
+        let commands = commands_after_without(&package.tree, &package.without)?;
+        let supported: BTreeSet<_> = commands
+            .into_iter()
+            .filter(supports_hook_command)
+            .map(|command| command.part.id)
+            .collect();
+        let ids: BTreeSet<_> = package
+            .parts
+            .hooks
+            .iter()
+            .filter(|hook| !supported.contains(&hook.id))
+            .map(|hook| hook.id.clone())
+            .collect();
+        if !ids.is_empty() {
+            unavailable.insert(package.name.clone(), ids);
+        }
+    }
+    Ok(unavailable)
+}
+
+/// Whether an installed executable part of this agent had its definition or code
 /// changed, or was removed. The part digests in the two locks decide, so a skills-only
-/// update leaves the previous hook where it was. A first install has no previous version,
+/// update leaves the previous executable part where it was. A first install has no previous version,
 /// and a changed powers declaration does not replace the program.
-pub(super) fn executable_replaced(
+pub(super) fn executable_replaced<'a>(
     previous: &Lock,
     current: &Lock,
-    before: &[OwnedPackage],
-) -> bool {
-    before
-        .iter()
+    before: impl IntoIterator<Item = &'a OwnedPackage>,
+    mut runs: impl FnMut(&LockedPackage, &Approval) -> bool,
+) -> Option<RestartCode> {
+    let mut code = None;
+    for owned in before
+        .into_iter()
         .filter(|owned| owned.has_executable_parts)
-        .any(|owned| {
-            let Some(old) = previous
-                .packages
-                .iter()
-                .find(|package| package.name == owned.name)
-            else {
-                return false;
-            };
-            let new = current
-                .packages
-                .iter()
-                .find(|package| package.name == owned.name);
-            old.approvals.iter().any(|approval| {
-                !new.is_some_and(|new| {
+    {
+        let Some(old) = previous
+            .packages
+            .iter()
+            .find(|package| package.name == owned.name)
+        else {
+            continue;
+        };
+        let new = current
+            .packages
+            .iter()
+            .find(|package| package.name == owned.name);
+        for approval in &old.approvals {
+            if runs(old, approval)
+                && !new.is_some_and(|new| {
                     new.approvals.iter().any(|kept| {
                         kept.kind == approval.kind
                             && kept.id == approval.id
                             && kept.digest == approval.digest
                     })
                 })
-            })
-        })
+            {
+                code = code.max(Some(RestartCode::for_kind(approval.kind)));
+            }
+        }
+    }
+    code
 }
 
 /// Codex starts MCP servers only from plugins enabled in the user config, and a project
@@ -178,15 +242,19 @@ pub(crate) fn codex_project_mcp_notices(
 ) -> Vec<Diagnostic> {
     let mut warnings = Vec::new();
     for package in prepared {
-        if package.parts.mcp.is_empty() || !names.contains(&package.name) {
+        if !names.contains(&package.name) {
             continue;
         }
         let servers: Vec<_> = package
             .parts
             .mcp
             .iter()
+            .filter(|part| part.runs_on(Agent::Codex))
             .map(|part| part.id.as_str())
             .collect();
+        if servers.is_empty() {
+            continue;
+        }
         let locked = lock
             .packages
             .iter()
@@ -250,6 +318,7 @@ mod tests {
                 mcp: if executable {
                     vec![PartId {
                         kind: ApprovalKind::Mcp,
+                        source: crate::executable::PartSource::Mcp,
                         id: "demo-mcp".into(),
                     }]
                 } else {
@@ -272,10 +341,10 @@ mod tests {
 
     #[test]
     fn a_restart_names_the_agent_and_explains_a_replaced_executable_only_when_it_was() {
-        let plain = restart(Agent::Claude, false);
+        let plain = restart(Agent::Claude, None);
         assert_eq!(plain.headline, "restart Claude Code to load the changes");
         assert!(plain.causes.is_empty() && plain.help.is_empty());
-        let replaced = restart(Agent::Codex, true);
+        let replaced = restart(Agent::Codex, Some(RestartCode::HookOrMcp));
         assert_eq!(replaced.headline, "restart Codex to load the changes");
         assert_eq!(
             replaced.causes,
@@ -308,6 +377,9 @@ mod tests {
     #[test]
     fn only_a_changed_or_removed_hook_or_server_counts_as_replaced() {
         use ApprovalKind::{Hook, Mcp};
+        let replaced = |old: &Lock, new: &Lock, owned: &[OwnedPackage]| {
+            executable_replaced(old, new, owned, |_, _| true).is_some()
+        };
         let hooky = vec![owned("hooky", "1", true)];
         let plain = vec![owned("plain", "2", false)];
         let both = [hooky.clone(), plain.clone()].concat();
@@ -317,27 +389,27 @@ mod tests {
             &[(Hook, hook.0, hook.1, 'e'), (Mcp, "demo-mcp", 'b', 'e')],
         );
         // A first install, a package without parts and a package that gains parts replace nothing.
-        assert!(!executable_replaced(&Lock::new(Vec::new()), &before, &[]));
-        assert!(!executable_replaced(&before, &before, &both[1..]));
+        assert!(!replaced(&Lock::new(Vec::new()), &before, &[]));
+        assert!(!replaced(&before, &before, &both[1..]));
         // The tree changed (new owned fingerprint) but every part digest is the same.
         let skills_only = vec![owned("hooky", "3", true)];
-        assert!(!executable_replaced(&before, &before, &hooky));
-        assert!(!executable_replaced(&before, &before, &skills_only));
+        assert!(!replaced(&before, &before, &hooky));
+        assert!(!replaced(&before, &before, &skills_only));
         // A changed declaration does not replace the program.
         let powers = locked_parts(
             "hooky",
             &[(Hook, hook.0, hook.1, 'f'), (Mcp, "demo-mcp", 'b', 'e')],
         );
-        assert!(!executable_replaced(&before, &powers, &hooky));
+        assert!(!replaced(&before, &powers, &hooky));
         // A changed definition or code, a removed part and a removed package do.
         let edited = locked_parts(
             "hooky",
             &[(Hook, hook.0, 'c', 'e'), (Mcp, "demo-mcp", 'b', 'e')],
         );
-        assert!(executable_replaced(&before, &edited, &hooky));
+        assert!(replaced(&before, &edited, &hooky));
         let dropped = locked_parts("hooky", &[(Mcp, "demo-mcp", 'b', 'e')]);
-        assert!(executable_replaced(&before, &dropped, &hooky));
-        assert!(executable_replaced(&before, &Lock::new(Vec::new()), &hooky));
+        assert!(replaced(&before, &dropped, &hooky));
+        assert!(replaced(&before, &Lock::new(Vec::new()), &hooky));
     }
 
     fn lock_for(name: &str, via: Option<&str>) -> Lock {

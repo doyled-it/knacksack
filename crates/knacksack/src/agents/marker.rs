@@ -21,7 +21,7 @@ const MAX_MARKER_BYTES: u64 = 4 * 1024 * 1024;
 pub(super) const KS_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// Revision of the generated marketplace layout and staged hook IDs.
-pub const GENERATOR_VERSION: u32 = 3;
+pub const GENERATOR_VERSION: u32 = 4;
 
 /// Marker view used by an adapter. An absent marker means no recorded ownership.
 pub type Owned = Option<Owner>;
@@ -140,7 +140,7 @@ pub struct OwnedPackage {
     pub store_checksum: Checksum,
     /// Checksum of the final generated tree, once built.
     pub generated_checksum: Option<Checksum>,
-    /// The package contains a hook or MCP server.
+    /// The package contains a part that can run code.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub has_executable_parts: bool,
     /// Command hooks that Codex can grant for this generation.
@@ -454,7 +454,10 @@ impl OwnedPackage {
             source: package.source.clone(),
             store_checksum: package.checksum.clone(),
             generated_checksum: None,
-            has_executable_parts: !package.parts.hooks.is_empty() || !package.parts.mcp.is_empty(),
+            has_executable_parts: package
+                .parts
+                .executable()
+                .any(|part| crate::executable::applicability::runs_on_any(part.source)),
             codex_hook_ids: Vec::new(),
             plugin_key: scope.plugin_key(&package.name)?,
             without,

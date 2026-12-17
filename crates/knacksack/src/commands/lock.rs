@@ -195,7 +195,8 @@ fn resolve_in_scope(
         manifest_dir,
         registry,
         existing.as_ref(),
-    );
+    )
+    .with_global_scope(globals.global);
     let mut output = resolve_and_lock_with(
         &LockInput {
             manifest: &manifest,
@@ -217,6 +218,22 @@ fn resolve_in_scope(
         },
     )
     .map_err(ResolveError::Resolution)?;
+    for package in &output.lock.packages {
+        if store.contains(&package.checksum) {
+            crate::sync::desired::package(package, &store, &crate::sync::desired::Mode::Preview)
+                .map_err(Diagnostic::from)?;
+        } else if let Some(entries) =
+            super::scope::verified_package_entries(None, manifest_dir, package)
+        {
+            // An unchanged lock can have path dependencies absent from the cache.
+            super::scope::local_parts(&entries, package).map_err(|error| {
+                Diagnostic::from(crate::agents::AdapterError::invalid_package(
+                    &package.name,
+                    error,
+                ))
+            })?;
+        }
+    }
     if !globals.locked && !output.unchanged {
         let targets = output
             .lock

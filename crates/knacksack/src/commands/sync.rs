@@ -139,7 +139,12 @@ pub(super) fn run_operation(
                 output::sync::lines(lines);
             }
             if !report.needed.is_empty() {
-                output::sync::lines(["Hooks and MCP servers that need your confirmation"]);
+                let heading = if crate::sync::trust::hooks_or_mcp_only(&report.needed) {
+                    "Hooks and MCP servers that need your confirmation"
+                } else {
+                    "Parts that run code and need your confirmation"
+                };
+                output::sync::lines([heading]);
                 output::sync::review(globals, &report.needed);
             }
         }
@@ -227,6 +232,33 @@ fn execute(
         })?;
     let registry = ProcessRegistry::installation(preview.as_ref().map(|dir| dir.path()));
     let invocation = operation.invocation(globals.global);
+    let cache_retry = |diagnostic: &mut Diagnostic| {
+        let Some(help) = diagnostic
+            .help
+            .iter_mut()
+            .find(|help| *help == crate::git::process::CACHE_READ_RETRY)
+        else {
+            return;
+        };
+        let mut retry = invocation.clone();
+        for (enabled, flag) in [
+            (dry_run, "--dry-run"),
+            (trust, "--trust"),
+            (globals.locked, "--locked"),
+            (skip_registry_check, "--skip-registry-check"),
+        ] {
+            if enabled {
+                retry.push(' ');
+                retry.push_str(flag);
+            }
+        }
+        if !agents.is_empty() {
+            let names: Vec<_> = agents.iter().map(|agent| agent.as_str()).collect();
+            retry.push_str(" --agent ");
+            retry.push_str(&names.join(","));
+        }
+        *help = format!("run `{retry}` again");
+    };
     let recheck = RegistryCheck {
         provider: &registry,
         command: &invocation,
@@ -277,8 +309,16 @@ fn execute(
                 }),
                 existing,
             )
+            .with_global_scope(globals.global)
         },
-    )?;
+    )
+    .map_err(|mut error| {
+        cache_retry(&mut error);
+        error
+    })?;
+    for error in report.failed.iter_mut().chain(report.blocked.iter_mut()) {
+        cache_retry(error);
+    }
     let other_scope = Globals {
         global: !globals.global,
         ..*globals

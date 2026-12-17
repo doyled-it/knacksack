@@ -89,10 +89,11 @@ impl Planner<'_> {
             };
             if let Some(reason) = reason {
                 let mut skip = Skipped::candidate(row, reason);
-                if matches!(row.source, NativeSource::Local { .. })
-                    || reason == "the marketplace address contains credentials"
+                if output.implicit_selection
+                    && (reason == "the marketplace is a local directory or file"
+                        || matches!(&row.source, NativeSource::Unknown { why } if why == reason))
                 {
-                    skip.problem = !output.implicit_selection;
+                    skip.problem = false;
                 }
                 if reason == "the marketplace is no longer registered" {
                     skip.help = Some(format!(

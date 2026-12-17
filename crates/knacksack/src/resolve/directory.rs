@@ -150,7 +150,10 @@ impl MarketplaceDirectory for StaticDirectory {
                     note: None,
                 });
             }
-            return Err(DirectoryError::unknown(key));
+            return Err(DirectoryError {
+                folder_alias: true,
+                ..DirectoryError::unknown(key)
+            });
         }
 
         if let Ok(url) = MarketplaceUrl::parse(key)
@@ -238,12 +241,14 @@ fn git_kind(url: &str) -> Option<HitKind> {
 #[derive(Debug)]
 pub struct DirectoryError {
     key: String,
+    pub(super) folder_alias: bool,
 }
 
 impl DirectoryError {
     pub fn unknown(key: &str) -> Self {
         Self {
             key: public_url(key).into_owned(),
+            folder_alias: false,
         }
     }
 }
@@ -258,6 +263,10 @@ impl std::error::Error for DirectoryError {}
 
 impl From<DirectoryError> for Diagnostic {
     fn from(error: DirectoryError) -> Self {
+        if error.folder_alias {
+            return Self::new(error.to_string(), ExitCode::Failure)
+                .cause("folder marketplace aliases are only available in the root manifest");
+        }
         let example_key = if validate_package_name(&error.key) {
             &error.key
         } else {

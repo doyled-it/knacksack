@@ -140,22 +140,25 @@ pub enum DeclaredDep {
     },
 }
 
-pub struct MarketplaceError(Diagnostic);
+pub struct MarketplaceError {
+    diagnostic: Diagnostic,
+    cache_changed: bool,
+}
 
 impl fmt::Debug for MarketplaceError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("MarketplaceError")
-            .field("headline", &self.0.headline)
-            .field("causes", &self.0.causes)
-            .field("help", &self.0.help)
+            .field("headline", &self.diagnostic.headline)
+            .field("causes", &self.diagnostic.causes)
+            .field("help", &self.diagnostic.help)
             .finish()
     }
 }
 
 impl fmt::Display for MarketplaceError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.0.headline)?;
-        for cause in &self.0.causes {
+        f.write_str(&self.diagnostic.headline)?;
+        for cause in &self.diagnostic.causes {
             write!(f, ": {cause}")?;
         }
         Ok(())
@@ -166,7 +169,20 @@ impl std::error::Error for MarketplaceError {}
 
 impl From<MarketplaceError> for Diagnostic {
     fn from(error: MarketplaceError) -> Self {
-        error.0
+        error.diagnostic
+    }
+}
+
+impl MarketplaceError {
+    fn new(diagnostic: Diagnostic) -> Self {
+        Self {
+            diagnostic,
+            cache_changed: false,
+        }
+    }
+
+    pub(crate) fn cache_changed(&self) -> bool {
+        self.cache_changed
     }
 }
 
@@ -180,7 +196,7 @@ impl Marketplace {
     ) -> Result<Self, MarketplaceError> {
         let identity = marketplace_identity.as_str();
         if !identity.starts_with("git+") || identity.contains('?') {
-            return Err(MarketplaceError(
+            return Err(MarketplaceError::new(
                 Diagnostic::new("invalid marketplace identity", ExitCode::Failure)
                     .cause("a marketplace must identify the root of a Git repository")
                     .help("use a Git identity without a package subdirectory"),
@@ -188,11 +204,17 @@ impl Marketplace {
         }
         for path in MANIFESTS {
             let blob = repo.read_blob(commit, path, MAX_BYTES).map_err(|error| {
+                if matches!(error, GitError::CacheChanged { .. }) {
+                    return MarketplaceError {
+                        diagnostic: error.into(),
+                        cache_changed: true,
+                    };
+                }
                 if matches!(
                     error,
                     GitError::InvalidOutput("manifest path is not a regular file")
                 ) {
-                    return MarketplaceError(
+                    return MarketplaceError::new(
                         Diagnostic::new(
                             format!("marketplace manifest path {path} is not a regular file"),
                             ExitCode::Failure,
@@ -212,7 +234,7 @@ impl Marketplace {
                         "check that the marketplace commit is available and the manifest is a file",
                     )
                 };
-                MarketplaceError(
+                MarketplaceError::new(
                     Diagnostic::new(
                         format!("cannot read marketplace manifest {path}"),
                         ExitCode::Failure,
@@ -233,7 +255,7 @@ impl Marketplace {
                 );
             }
         }
-        Err(MarketplaceError(
+        Err(MarketplaceError::new(
             Diagnostic::new("marketplace manifest is missing", ExitCode::Failure)
                 .cause(format!(
                     "the commit {commit} contains neither {} nor {}",
@@ -358,7 +380,7 @@ impl Marketplace {
                 }
                 Entry::Occupied(entry) => {
                     let (first_index, first_name) = entry.get();
-                    return Err(MarketplaceError(
+                    return Err(MarketplaceError::new(
                         Diagnostic::new(
                             format!("duplicate plugin names {first_name:?} and {name:?} in {path}"),
                             ExitCode::Failure,
@@ -492,7 +514,7 @@ fn normalize_local_path(path: &str) -> Result<Option<String>, SourceError> {
 }
 
 fn invalid_manifest(path: &str, cause: String, help: &str) -> MarketplaceError {
-    MarketplaceError(
+    MarketplaceError::new(
         Diagnostic::new(
             format!("invalid marketplace manifest {path}"),
             ExitCode::Failure,

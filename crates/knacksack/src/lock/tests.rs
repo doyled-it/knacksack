@@ -266,6 +266,152 @@ fn lock_round_trip_preserves_canonical_bytes_and_agent_strings() {
 }
 
 #[test]
+fn lock_round_trips_all_approval_kinds() {
+    let mut lock = Lock::parse(GOLDEN).unwrap();
+    let package = &mut lock.packages[0];
+    for (kind, id) in [
+        (ApprovalKind::Lsp, "pyright"),
+        (ApprovalKind::Monitor, "watch"),
+        (ApprovalKind::Module, "code/mod.js"),
+        (ApprovalKind::Setting, "statusLine"),
+    ] {
+        let mut approval = package.approvals[0].clone();
+        approval.kind = kind;
+        approval.id = id.into();
+        assert!(approval.excluded_by(&format!("{}:{id}", kind.as_str())));
+        package.approvals.push(approval);
+    }
+    package.approvals.sort();
+    let expected = package.approvals.clone();
+    assert_eq!(expected.len(), 6);
+    package.approvals.reverse();
+    let bytes = lock.to_string();
+    let parsed = Lock::parse(&bytes).unwrap();
+    assert_eq!(parsed.packages[0].approvals, expected);
+    assert_eq!(
+        parsed.packages[0]
+            .approvals
+            .iter()
+            .map(|entry| entry.kind.as_str())
+            .collect::<Vec<_>>(),
+        ["hook", "mcp", "lsp", "monitor", "module", "setting"],
+    );
+    assert_eq!(parsed.to_string(), bytes);
+}
+
+#[test]
+fn lock_and_tree_exclude_the_same_parts() {
+    use crate::{agents::PartId, executable::PartSource};
+
+    let lock = Lock::parse(GOLDEN).unwrap();
+    let mut approval = lock.packages[0].approvals[0].clone();
+    for (kind, source, id, excluded) in [
+        (
+            ApprovalKind::Hook,
+            PartSource::PluginHook,
+            "hooks/hooks.json:stop:0:0",
+            &["hooks", "hook:stop"][..],
+        ),
+        (
+            ApprovalKind::Hook,
+            PartSource::SkillFrontmatterHook,
+            "skills/demo/ref.md:stop:0:0",
+            &["skills/demo"],
+        ),
+        (
+            ApprovalKind::Hook,
+            PartSource::CommandFrontmatterHook,
+            "commands/demo.md:stop:0:0",
+            &["commands", "commands/demo"],
+        ),
+        (
+            ApprovalKind::Hook,
+            PartSource::AgentFrontmatterHook,
+            "agents/demo.md:stop:0:0",
+            &["agents", "agents/demo"],
+        ),
+        (
+            ApprovalKind::Hook,
+            PartSource::SkillFrontmatterHook,
+            "agents/demo.md:stop:0:0",
+            &["agents", "agents/demo"],
+        ),
+        (ApprovalKind::Mcp, PartSource::Mcp, "demo", &["mcp:demo"]),
+        (ApprovalKind::Lsp, PartSource::Lsp, "demo", &["lsp:demo"]),
+        (
+            ApprovalKind::Monitor,
+            PartSource::Monitor,
+            "demo",
+            &["monitor:demo"],
+        ),
+        (
+            ApprovalKind::Module,
+            PartSource::Module,
+            "demo.js",
+            &["hooks", "module:demo.js"],
+        ),
+        (
+            ApprovalKind::Setting,
+            PartSource::Setting,
+            "statusLine",
+            &["setting:statusLine"],
+        ),
+    ] {
+        approval.kind = kind;
+        approval.id = id.into();
+        let part = PartId {
+            kind,
+            source,
+            id: id.into(),
+        };
+        for selector in [
+            "hooks",
+            "hook:stop",
+            "hook:start",
+            "skills/demo",
+            "skills/other",
+            "commands",
+            "commands/demo",
+            "agents",
+            "agents/demo",
+            "mcp:demo",
+            "lsp:demo",
+            "monitor:demo",
+            "module:demo.js",
+            "setting:statusLine",
+        ] {
+            assert_eq!(
+                part.excluded_by(selector),
+                excluded.contains(&selector),
+                "tree: {id} with {selector}"
+            );
+            assert_eq!(
+                approval.excluded_by(selector),
+                part.excluded_by(selector),
+                "lock: {id} with {selector}"
+            );
+        }
+    }
+}
+
+#[test]
+fn lock_only_loader_exclusions_leave_frontmatter_hooks_outside_the_hooks_directory_listed() {
+    let lock = Lock::parse(GOLDEN).unwrap();
+    let mut approval = lock.packages[0].approvals[0].clone();
+    approval.kind = ApprovalKind::Hook;
+    approval.id = "skills/demo/SKILL.md:pre_tool_use:0:0".into();
+    assert!(!approval.excluded_by("hooks"));
+    assert!(!approval.excluded_by("hook:pre_tool_use"));
+
+    approval.id = "hooks/reference.md:pre_tool_use:0:0".into();
+    assert!(approval.excluded_by("hooks"));
+
+    approval.id = "hooks/hooks.json:pre_tool_use:0:0".into();
+    assert!(approval.excluded_by("hooks"));
+    assert!(approval.excluded_by("hook:pre_tool_use"));
+}
+
+#[test]
 fn lock_accepts_shuffled_packages_and_writes_them_in_order() {
     let (header, records) = GOLDEN.split_once("[[package]]").unwrap();
     let (alpha, beta) = records.split_once("\n\n[[package]]").unwrap();

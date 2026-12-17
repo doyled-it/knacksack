@@ -9,7 +9,7 @@ use serde::Serialize;
 
 use crate::{
     agents::{
-        AdapterError, AdapterWarning, Agent, NativeScope, VerifyKind,
+        AdapterError, AdapterWarning, Agent, NativeScope,
         claude::ClaudeAdapter,
         codex::CodexAdapter,
         state::{ScopeLock, atomic_write},
@@ -169,14 +169,11 @@ pub(crate) fn remove(
         .into_iter()
         .filter(|agent| markets.contains_key(agent.as_str()))
     {
-        if !report.warnings.iter().any(|warning| {
-            warning.headline == format!("restart {} to load the changes", agent.display_name())
-        }) {
-            report.notes.push(format!(
-                "Restart {} to see the change.",
-                agent.display_name()
-            ));
-        }
+        let load = format!("restart {} to load the changes", agent.display_name());
+        report.warnings.retain(|warning| warning.headline != load);
+        report
+            .warnings
+            .push(crate::sync::notices::restart_after_removal(agent));
     }
 }
 
@@ -262,16 +259,10 @@ fn gate(
             .into_iter()
             .find(|issue| issue.plugin.as_ref().is_none_or(|plugin| *plugin == key))
         {
-            if issue.kind == VerifyKind::Other
-                && let Some((detail, help)) = issue.detail.split_once("\nhelp: ")
-            {
-                let mut diagnostic = failure(detail);
-                diagnostic
-                    .help
-                    .extend(help.split("\nhelp: ").map(str::to_owned));
-                return Err(diagnostic);
-            }
-            return Err(failure(issue.detail));
+            let (detail, help) = issue.into_detail();
+            let mut diagnostic = failure(detail);
+            diagnostic.help = help;
+            return Err(diagnostic);
         }
         if let Some(warning) = verification.warnings.iter().find(|warning| {
             matches!(warning, AdapterWarning::HookCommandUnsupported { package, .. } if package == &locked.name)

@@ -316,11 +316,15 @@ fn verification(
         Diagnostic::problem(headline)
     } else {
         Diagnostic::warning(headline)
-    }
-    .cause(issue.detail);
-    match issue.kind {
+    };
+    let kind = issue.kind;
+    let plugin = issue.plugin.clone();
+    let (detail, help) = issue.into_detail();
+    diagnostic.causes.push(detail);
+    diagnostic.help = help;
+    match kind {
         Drift | Missing | PartMissing | VersionMismatch => {
-            if issue.kind == PartMissing {
+            if kind == PartMissing {
                 diagnostic.causes.push(format!(
                     "restart {} first and check again",
                     agent.display_name()
@@ -333,7 +337,7 @@ fn verification(
             });
         }
         Disabled => {
-            if let Some(plugin) = issue.plugin {
+            if let Some(plugin) = plugin {
                 if agent == Agent::Codex && scope.root().is_none() {
                     diagnostic.causes = vec![format!(
                         "{plugin} is disabled in the Codex user configuration"
@@ -351,7 +355,7 @@ fn verification(
             }
         }
         EnabledUnexpectedly => {
-            if let Some(plugin) = issue.plugin {
+            if let Some(plugin) = plugin {
                 diagnostic.help.push(format!(
                     "set `plugins.{plugin:?}.enabled = false` in the Codex user config.toml"
                 ));
@@ -363,7 +367,10 @@ fn verification(
                 .push("read what the hook runs before trusting it".into());
             diagnostic.help.push(ks(scope, "sync", " --trust"));
         }
-        CouldNotCheck | Other => diagnostic.help.push(ks(scope, "doctor", " -v")),
+        CouldNotCheck | Other if diagnostic.help.is_empty() => {
+            diagnostic.help.push(ks(scope, "doctor", " -v"))
+        }
+        CouldNotCheck | Other => {}
     }
     (
         Finding::new(id, severity, Some(agent), Some(scope), diagnostic),
@@ -477,6 +484,25 @@ mod tests {
     use std::sync::Mutex;
 
     use super::*;
+
+    #[test]
+    fn adapter_help_stays_separate_in_doctor_json() {
+        let issue = VerifyIssue {
+            kind: VerifyKind::Other,
+            plugin: None,
+            detail: "a hook command differs\nhelp: run `ks sync`".into(),
+        };
+        let (finding, _) = verification(Agent::Codex, &ScopeId::global(), issue, false);
+        let document = crate::output::doctor::json_document(&[finding], &[]);
+        assert_eq!(
+            document["findings"][0]["causes"],
+            serde_json::json!(["a hook command differs"])
+        );
+        assert_eq!(
+            document["findings"][0]["fix"],
+            serde_json::json!(["run `ks sync`"])
+        );
+    }
 
     #[test]
     fn verification_has_one_deadline_for_all_child_commands() {

@@ -30,9 +30,32 @@ use std::fmt;
 
 const VERSION: u64 = 1;
 pub const MAX_PACKAGE_LINE_BYTES: usize = 65_536;
-/// Start of the service's flag that carries a digest of what undeclared hook and MCP
-/// files load. The service compares it between versions and clients hide it by default.
+/// Start of the service's flag that carries a digest of undeclared executable parts.
 pub const UNDECLARED_CONTENT_FLAG: &str = "undeclared content: ";
+
+pub const UNDECLARED_HOOKS_FLAG: &str = "undeclared hooks: ";
+pub const UNDECLARED_MCP_FLAG: &str = "undeclared mcp: ";
+pub const UNDECLARED_LSP_FLAG: &str = "undeclared lsp: ";
+pub const UNDECLARED_MONITORS_FLAG: &str = "undeclared monitors: ";
+pub const UNDECLARED_MODULES_FLAG: &str = "undeclared modules: ";
+pub const UNDECLARED_SETTINGS_FLAG: &str = "undeclared settings: ";
+
+pub fn undeclared_flag(kind: crate::ApprovalKind) -> &'static str {
+    match kind {
+        crate::ApprovalKind::Hook => UNDECLARED_HOOKS_FLAG,
+        crate::ApprovalKind::Mcp => UNDECLARED_MCP_FLAG,
+        crate::ApprovalKind::Lsp => UNDECLARED_LSP_FLAG,
+        crate::ApprovalKind::Monitor => UNDECLARED_MONITORS_FLAG,
+        crate::ApprovalKind::Module => UNDECLARED_MODULES_FLAG,
+        crate::ApprovalKind::Setting => UNDECLARED_SETTINGS_FLAG,
+    }
+}
+
+pub fn is_undeclared_executable_flag(flag: &str) -> bool {
+    crate::ApprovalKind::ALL
+        .into_iter()
+        .any(|kind| flag.starts_with(undeclared_flag(kind)))
+}
 
 #[derive(Debug)]
 pub enum RegistryError {

@@ -1,4 +1,4 @@
-//! Enumerate plugin components and derive the hook and MCP approval IDs.
+//! Read plugin components and their approval IDs.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -8,8 +8,10 @@ use std::path::{Path, PathBuf};
 
 use knacksack_index::{
     ApprovalKind,
-    checksum::fold_package_path,
-    executable::{self, ExecutableError, PluginFiles},
+    checksum::{entries_from_dir, fold_package_path},
+    executable::{
+        self, EntryFiles, ExecutableError, ExecutableParts, PartKind, PartSource, PluginFiles,
+    },
 };
 
 use executable::ManifestFiles;
@@ -80,9 +82,157 @@ pub fn hook_commands(dir: &Path) -> Result<Vec<(PartId, String)>, PartsError> {
 /// Source spelling of an executable part shown for review.
 pub(crate) struct ExecutableCommand {
     pub(crate) part: PartId,
+    pub(crate) path: String,
     pub(crate) event: Option<String>,
     pub(crate) handler: Option<String>,
     pub(crate) command: String,
+    pub(crate) review_detail: Option<String>,
+}
+
+impl From<&executable::ExecPart> for ExecutableCommand {
+    fn from(part: &executable::ExecPart) -> Self {
+        let definition = &part.definitions[0].1;
+        let hook = definition
+            .get("hook")
+            .filter(|_| part.kind == PartKind::Hook);
+        let command = match part.kind {
+            PartKind::Hook => hook
+                .and_then(|hook| hook.get("command"))
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_owned(),
+            PartKind::Mcp => part
+                .definitions
+                .iter()
+                .filter_map(|(_, definition)| definition.as_object())
+                .map(mcp_description)
+                .collect::<BTreeSet<_>>()
+                .into_iter()
+                .collect::<Vec<_>>()
+                .join(" / "),
+            PartKind::Lsp | PartKind::Monitor | PartKind::Setting => definition
+                .as_object()
+                .map_or_else(String::new, mcp_description),
+            PartKind::Module => "loads code into Claude Code".to_owned(),
+        };
+        Self {
+            part: part.into(),
+            path: part.definition_path.clone(),
+            event: definition
+                .get("event")
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+                .filter(|_| part.kind == PartKind::Hook),
+            handler: hook
+                .and_then(|hook| hook.get("type"))
+                .and_then(Value::as_str)
+                .map(str::to_owned),
+            command,
+            review_detail: Some(execution_detail(part)),
+        }
+    }
+}
+
+/// Describe a verified part the same way in the prompt and local queries.
+pub(crate) fn execution_detail(part: &executable::ExecPart) -> String {
+    use crate::output::sanitize::entry;
+
+    if part.kind == PartKind::Module {
+        return "loads code into Claude Code".into();
+    }
+
+    let definitions = part.definitions.iter().filter_map(|(_, definition)| {
+        if part.kind == PartKind::Hook {
+            definition.get("hook")?.as_object()
+        } else {
+            definition.as_object()
+        }
+    });
+    let details = definitions.map(|definition| {
+        let mut action = if part.kind == PartKind::Hook {
+            hook_action(definition)
+        } else {
+            let display = mcp_description(definition);
+            if part.kind == PartKind::Mcp
+                && !definition.get("command").is_some_and(Value::is_string)
+                && definition.get("url").is_some_and(Value::is_string)
+            {
+                format!("connects to `{}`", entry(&display))
+            } else if display == "command or URL not declared" {
+                String::new()
+            } else {
+                format!("runs `{}`", entry(&display))
+            }
+        };
+        if part.kind == PartKind::Mcp {
+            for helper in header_helpers(definition) {
+                if !action.is_empty() {
+                    action.push_str(" and ");
+                }
+                action.push_str(&format!("runs `{}` for its headers", entry(helper)));
+            }
+        }
+        if action.is_empty() {
+            action.push_str("does not declare its command");
+        }
+        let mut separator = " with ";
+        for key in ["cwd", "envFile"] {
+            if let Some(value) = definition.get(key) {
+                let display = value
+                    .as_str()
+                    .map_or_else(|| value.to_string(), str::to_owned);
+                action.push_str(&format!("{separator}{key} `{}`", entry(&display)));
+                separator = " and ";
+            }
+        }
+        action
+    });
+    details
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect::<Vec<_>>()
+        .join(" / ")
+}
+
+fn hook_action(hook: &JsonObject) -> String {
+    use crate::output::sanitize::entry;
+
+    match hook.get("type").and_then(Value::as_str) {
+        None | Some("command") => {}
+        Some("http") if let Some(url) = hook.get("url").and_then(Value::as_str) => {
+            return format!("sends an HTTP request to `{}`", entry(url));
+        }
+        Some(handler) => {
+            let article = if handler == "agent" { "an" } else { "a" };
+            return format!("is {article} `{}` hook that ks cannot show", entry(handler));
+        }
+    }
+    let mut action = hook
+        .get("command")
+        .and_then(Value::as_str)
+        .filter(|command| !command.is_empty())
+        .map_or_else(
+            || "does not declare its command".into(),
+            |command| format!("runs `{}`", entry(command)),
+        );
+    let args = hook.get("args").filter(|args| args.is_array());
+    if let Some(args) = args {
+        action.push_str(&format!(" with arguments `{}`", entry(&args.to_string())));
+    }
+    if let Some(shell) = hook.get("shell").and_then(Value::as_str) {
+        if args.is_some() {
+            action.push_str(&format!(" (configured shell `{}`)", entry(shell)));
+        } else {
+            action.push_str(&format!(" with shell `{}`", entry(shell)));
+        }
+    }
+    action
+}
+
+fn header_helpers(definition: &JsonObject) -> impl Iterator<Item = &str> {
+    ["headersHelper", "http_headers_helper"]
+        .into_iter()
+        .filter_map(|key| definition.get(key).and_then(Value::as_str))
 }
 
 /// A plugin tree with staged file removals and JSON edits applied in memory.
@@ -92,7 +242,7 @@ pub(super) struct View<'a> {
     /// Files and directories masked from the source tree.
     pub(super) removed: BTreeSet<PathBuf>,
     /// Updated JSON objects, keyed by source-relative path.
-    pub(super) json: BTreeMap<PathBuf, JsonObject>,
+    pub(super) json: BTreeMap<PathBuf, Value>,
 }
 
 impl<'a> View<'a> {
@@ -107,17 +257,57 @@ impl<'a> View<'a> {
 
     /// Read parts from the current view.
     pub(super) fn parse(&self) -> Result<Parts, PartsError> {
-        let manifests = self.manifests()?;
-        Ok(Parts {
+        let discovered = self.executable()?;
+        let mut parts = Parts {
             skills: self.component_names("skills", true)?,
             commands: self.component_names("commands", false)?,
             agents: self.component_names("agents", false)?,
-            hooks: collect_hooks(self, &manifests)?
-                .into_iter()
-                .map(|hook| hook.part)
-                .collect(),
-            mcp: collect_mcp(self, &manifests)?.into_keys().collect(),
-        })
+            ..Parts::default()
+        };
+        for definition in &discovered.parts {
+            let group = match definition.kind {
+                PartKind::Hook => &mut parts.hooks,
+                PartKind::Mcp => &mut parts.mcp,
+                PartKind::Lsp => &mut parts.lsp,
+                PartKind::Monitor => &mut parts.monitors,
+                PartKind::Module => &mut parts.modules,
+                PartKind::Setting => &mut parts.settings,
+            };
+            group.push(definition.into());
+        }
+        for group in [
+            &mut parts.mcp,
+            &mut parts.lsp,
+            &mut parts.monitors,
+            &mut parts.modules,
+            &mut parts.settings,
+        ] {
+            group.sort_unstable();
+        }
+        Ok(parts)
+    }
+
+    pub(super) fn executable(&self) -> Result<ExecutableParts, PartsError> {
+        let meta = self
+            .root
+            .symlink_metadata()
+            .map_err(|error| PartsError::new(self.root, error))?;
+        reject_link(self.root, &meta)?;
+        let mut entries =
+            entries_from_dir(self.root).map_err(|error| PartsError::new(self.root, error))?;
+        entries.retain(|entry| {
+            !Path::new(&entry.path)
+                .ancestors()
+                .any(|path| self.removed.contains(path))
+        });
+        for entry in &mut entries {
+            if let Some(json) = self.json.get(Path::new(&entry.path)) {
+                entry.bytes = super::build::json_bytes(Path::new(&entry.path), json)
+                    .map_err(|error| PartsError::new(self.root.join(&entry.path), error))?;
+            }
+        }
+        executable::executable_parts(&entries, &EntryFiles::new(&entries))
+            .map_err(|error| PartsError::new(self.root, error))
     }
 
     /// Mask one event in the conventional, referenced and inline hook loaders.
@@ -145,7 +335,7 @@ impl<'a> View<'a> {
                     };
                     if remove_event(events) {
                         matched = true;
-                        self.json.insert(path.into(), manifest);
+                        self.json.insert(path.into(), Value::Object(manifest));
                     }
                 }
                 _ => {}
@@ -157,26 +347,14 @@ impl<'a> View<'a> {
                 && remove_event(events)
             {
                 matched = true;
-                self.json.insert(path.into(), loader);
+                self.json.insert(path.into(), Value::Object(loader));
             }
         }
         Ok(matched)
     }
 
     pub(super) fn executable_commands(&self) -> Result<Vec<ExecutableCommand>, PartsError> {
-        let manifests = self.manifests()?;
-        let mut commands = collect_hooks(self, &manifests)?;
-        commands.extend(
-            collect_mcp(self, &manifests)?
-                .into_iter()
-                .map(|(part, descriptions)| ExecutableCommand {
-                    part,
-                    event: None,
-                    handler: None,
-                    command: descriptions.into_iter().collect::<Vec<_>>().join(" / "),
-                }),
-        );
-        Ok(commands)
+        Ok(self.executable()?.parts.iter().map(Into::into).collect())
     }
 
     /// Read manifests that are visible in the view.
@@ -210,6 +388,10 @@ impl<'a> View<'a> {
 impl PluginFiles for View<'_> {
     fn json(&self, path: &str) -> Result<Option<JsonObject>, String> {
         self.read_json(path).map_err(|error| error.cause)
+    }
+
+    fn json_value(&self, path: &str) -> Result<Option<Value>, String> {
+        self.read_json_value(path).map_err(|error| error.cause)
     }
 
     fn resolve_json(&self, path: &str) -> Result<Option<(String, JsonObject)>, String> {
@@ -251,33 +433,17 @@ fn collect_hooks(
         commands.push(ExecutableCommand {
             part: PartId {
                 kind: ApprovalKind::Hook,
+                source: PartSource::PluginHook,
                 id: hook.id,
             },
+            path: hook.path,
             event: Some(hook.event),
             handler,
             command,
+            review_detail: None,
         });
     }
     Ok(commands)
-}
-
-fn collect_mcp(
-    view: &View<'_>,
-    manifests: &ManifestFiles,
-) -> Result<BTreeMap<PartId, BTreeSet<String>>, PartsError> {
-    let definitions = executable::collect_mcp(view, manifests)
-        .map_err(|error| discovery_error(view.root, error))?;
-    let mut descriptions = BTreeMap::<_, BTreeSet<_>>::new();
-    for server in definitions {
-        descriptions
-            .entry(PartId {
-                kind: ApprovalKind::Mcp,
-                id: server.id,
-            })
-            .or_default()
-            .insert(mcp_description(&server.server));
-    }
-    Ok(descriptions)
 }
 
 fn discovery_error(root: &Path, error: ExecutableError) -> PartsError {
@@ -295,12 +461,15 @@ fn mcp_description(server: &JsonObject) -> String {
         .unwrap_or("command or URL not declared")
         .to_owned();
     if let Some(args) = server.get("args").and_then(Value::as_array) {
-        for arg in args.iter().filter_map(Value::as_str) {
+        for arg in args {
             display.push(' ');
-            if arg.is_empty() || arg.chars().any(char::is_whitespace) {
-                display.push_str(&serde_json::to_string(arg).expect("argument serializes"));
-            } else {
+            if let Some(arg) = arg
+                .as_str()
+                .filter(|text| !text.is_empty() && !text.chars().any(char::is_whitespace))
+            {
                 display.push_str(arg);
+            } else {
+                display.push_str(&arg.to_string());
             }
         }
     }
@@ -327,6 +496,17 @@ pub(super) fn component_path(manifest: &Path, relative: &str) -> Result<String, 
 }
 
 impl View<'_> {
+    pub(super) fn file_path(&self, requested: &str) -> Result<Option<String>, PartsError> {
+        if let Some(path) = self.loader_path(requested)?
+            && self
+                .metadata(Path::new(&path))?
+                .is_some_and(|meta| meta.is_file())
+        {
+            return Ok(Some(path));
+        }
+        Ok(None)
+    }
+
     /// Resolve a path using the actual spelling of each visible component.
     pub(super) fn loader_path(&self, requested: &str) -> Result<Option<String>, PartsError> {
         let mut relative = PathBuf::new();
@@ -384,6 +564,18 @@ impl View<'_> {
 
     /// Read an edited or unchanged JSON component if it is visible.
     pub(super) fn read_json(&self, relative: &str) -> Result<Option<JsonObject>, PartsError> {
+        self.read_json_value(relative)?
+            .map(|value| match value {
+                Value::Object(object) => Ok(object),
+                _ => Err(PartsError::new(
+                    self.root.join(relative),
+                    "expected a JSON object",
+                )),
+            })
+            .transpose()
+    }
+
+    pub(super) fn read_json_value(&self, relative: &str) -> Result<Option<Value>, PartsError> {
         let path = self.root.join(relative);
         let Some(meta) = self.metadata(Path::new(relative))? else {
             return Ok(None);
@@ -405,10 +597,9 @@ impl View<'_> {
                 format!("JSON file exceeds the {MAX_JSON_BYTES} byte limit"),
             ));
         }
-        match executable::read_loader_json(&bytes).map_err(|error| PartsError::new(&path, error))? {
-            Value::Object(object) => Ok(Some(object)),
-            _ => Err(PartsError::new(path, "expected a JSON object")),
-        }
+        executable::read_loader_json(&bytes)
+            .map(Some)
+            .map_err(|error| PartsError::new(path, error))
     }
 
     /// Enumerate visible components in a conventional directory.
