@@ -4,7 +4,8 @@
 
 You never write `ks.lock`: `ks` does, and you commit it. Read this page when you review a lock in a pull request or write a tool that reads one.
 
-The `source` string, `via` locator, and `checksum` match the [registry index](registry-index.md), which fixes how a registry record maps to a lock entry.
+For registry packages, the [registry index](registry-index.md) defines how the
+`source` string, `via` locator, and `checksum` map to a lock entry.
 
 `ks.lock` records resolved packages in TOML. The generated file begins with two comment lines, a blank line, and the integer format version.
 
@@ -24,7 +25,7 @@ Each `[[package]]` has the following fields in this order.
 | `name` | String | Package name of 1 to 64 bytes matching `[a-z0-9][a-z0-9._-]*`. Dependency names follow the same rule. |
 | `version` | Optional string | Resolved semantic version. Untagged sources may omit it. |
 | `source` | String | Canonical package source, such as `git+https://github.com/team/repo?subdir=package` or `path+packages/local`. Together with `name`, this identifies the package. |
-| `via` | Optional string | Registry locator of the form `registry:<owner>/<name>`, in lowercase. The package `name` must equal the locator's name, the package source must be a `github.com` Git source (version 1 registries are GitHub only), and the locator's owner must equal the source repository's owner. The underlying source supplies the package identity. |
+| `via` | Optional string | A lowercase registry locator of the form `registry:<owner>/<name>` or the `path+` identity of a [folder marketplace](#folder-marketplace-records). For registry packages, the package name and GitHub repository owner must match the locator. |
 | `commit` | String for Git sources | Resolved commit in exactly 40 lowercase hex digits. Required for `git+...` sources and omitted for `path+...` sources. |
 | `checksum` | String | Package tree checksum, written as `sha256:` followed by 64 lowercase hex digits. |
 | `dependencies` | Array of strings | Resolved dependency identities. Each entry is the dependency name, one space, and the canonical source string. |
@@ -33,13 +34,20 @@ Each `[[package]]` has the following fields in this order.
 
 The manifest or `--agent` supplies the requested targets. Which agents are installed or enabled on a particular machine has no effect on `agents`. The local store records machine state.
 
-The writer sorts packages by `(name, source)` and sorts array items, using UTF-8 byte order for both. It writes arrays on one line and omits empty arrays and absent optional strings. It uses TOML basic strings, LF line endings, and exactly one trailing newline. The reader accepts entries in any order and rejects duplicate package `(name, source)` pairs. It also rejects duplicate entries within each package's `dependencies`, `without`, and `agents` arrays.
+The writer sorts packages by `(name, source)` and sorts array items, using UTF-8 byte order for both. [Approval entries](#approval-entries) have their own kind order. The writer puts arrays on one line and omits empty arrays and absent optional strings. It uses TOML basic strings, LF line endings, and exactly one trailing newline. The reader accepts entries in any order and rejects duplicate package `(name, source)` pairs. It also rejects duplicate entries within each package's `dependencies`, `without`, and `agents` arrays.
 
 For path packages, the caller computes the tree checksum from the working-tree
 directory with `entries_from_dir`. Git checkout line-ending conversion can change
 the bytes in that directory, so its checksum can differ from the Git tree checksum.
 
 See the [checksum format](checksum.md) for the tree and executable checksum definitions.
+
+Folder marketplace packages also use `path+` identities. The path joins the
+folder declaration and the plugin's directory. It uses forward slashes with
+no empty or dot components. Leading `..` components are allowed for relative
+marketplace sources. An absolute source starts with `/` or an uppercase drive
+letter followed by `:/`. UNC, device and drive-relative paths are refused.
+Registry records require Git sources.
 
 ## HTTPS marketplace records
 
@@ -57,21 +65,35 @@ entries, in URL order. The reader rejects duplicate URLs and unknown
 marketplace fields. Plugins from these marketplaces still record their
 individual Git sources and tree checksums.
 
+## Folder marketplace records
+
+A folder marketplace declared in the root manifest has a
+`[[path-marketplace]]` entry with the declared `path` and the SHA-256
+`checksum` of the exact catalog bytes. Records appear after HTTPS marketplace
+records in path order. Duplicate paths are refused.
+
+For a local plugin, `via` contains the canonical `path+` identity of its
+marketplace folder, and `source` contains the plugin's directory within that
+folder. The reader verifies that `via` matches a recorded folder and that
+the source stays within it. Remote entries retain their Git identity and
+commit.
+
 ## Approval entries
 
-A package can contain `[[package.approval]]` entries after its fields. An approval identifies a hook or MCP server by kind, ID, part digest, and powers digest. For a given package, a change to any of these four fields is a new approval.
+A package can contain `[[package.approval]]` entries after its fields. An approval identifies an executable part by kind, ID, part digest, and powers digest. For a given package, a change to any of these four fields is a new approval. Only parts that at least one supported agent runs can have an approval.
 
 | Field | Type | Meaning |
 | --- | --- | --- |
-| `kind` | String | `hook` or `mcp`. |
-| `id` | String | Nonempty ID of the hook or MCP server. |
+| `kind` | String | `hook`, `mcp`, `lsp`, `monitor`, `module` or `setting`. |
+| `id` | String | Nonempty hook ID, server name, monitor name, normalized module path or settings key. |
 | `digest` | String | SHA-256 [digest of this part](executable-parts.md), including its definition, extra loader fields, and the package's shared code. |
-| `powers` | String | Digest of the hook or server's declared powers. |
+| `powers` | String | Digest of the part's declared powers. |
 
 Approval lookup requires the package name, source, kind, ID, and both digests
-to match. The writer sorts approval entries by `(kind, id)` and writes their fields
-in the order shown above. The reader rejects duplicate `(kind, id)` pairs within
-a package, even when their digests differ. When resolving a package from the
+to match. The writer sorts approvals by kind in enum order (`hook`, `mcp`,
+`lsp`, `monitor`, `module`, `setting`), then by ID in UTF-8 byte order. It writes
+their fields in the order shown above. The reader rejects duplicate `(kind, id)` pairs within
+a package, even when their digests differ. Frontmatter hooks use the Markdown file in their hook ID. The lock records approvals only for parts that a targeted agent runs and excludes parts left out by `without`. When resolving a package from the
 same source, the lock keeps approvals only for parts whose kind, ID, part digest,
 and powers digest all match the new tree. Existing version 1 locks remain
 readable. A recorded package-wide digest requires fresh approval the next time

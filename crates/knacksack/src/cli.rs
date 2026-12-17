@@ -147,8 +147,8 @@ pub(crate) struct AddArgs {
     /// Read the package from this repository subdirectory.
     #[arg(long)]
     pub subdir: Option<String>,
-    /// Read from this declared marketplace.
-    #[arg(long)]
+    /// Read from a marketplace, or declare one with ALIAS=URL.
+    #[arg(long, value_name = "ALIAS[=URL]")]
     pub marketplace: Option<String>,
     /// Read the full registry package name.
     #[arg(long, value_name = "OWNER/NAME")]
@@ -165,8 +165,10 @@ pub(crate) struct AddArgs {
     /// Pin this tag.
     #[arg(long)]
     pub tag: Option<String>,
-    /// Exclude a package part. Use hooks, hook:<event> (snake_case), mcp:<name>,
-    /// skills/<name>, commands/<name>, agents/<name>, commands, or agents.
+    /// Exclude a package part. Use hook:<event> (snake_case), mcp:<name>,
+    /// lsp:<name>, monitor:<name>, module:<path>, or setting:<name>.
+    /// For containers, use skills/<name>, commands/<name>, agents/<name>,
+    /// hooks, commands, or agents.
     /// Repeat to exclude more parts.
     #[arg(long, value_name = "PART")]
     pub without: Vec<String>,
@@ -270,8 +272,13 @@ pub(crate) enum Command {
     List,
     /// Search the registry by package name
     Search { query: String },
-    /// Show verified registry package details
-    Info { pkg: String },
+    /// Show verified package details
+    Info {
+        pkg: String,
+        /// Show a package from the current lock
+        #[arg(long)]
+        local: bool,
+    },
     /// Check managed installations, native plugins and stale state
     Doctor {
         /// Repair managed installations and offer to remove stale project state

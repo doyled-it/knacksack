@@ -193,6 +193,7 @@ esac
             .args(["adopt", "--yes"])
             .assert()
             .success()
+            .stderr(contains("restart Claude Code to stop the removed plugins"))
             .stderr(contains("Removed 1 native copy"));
         // The unused-marketplace notice makes one separate read after uninstall.
         assert_eq!(
@@ -661,9 +662,28 @@ exec "$real" "$@"
             .stdout(contains(
                 "not adopted: the marketplace alias points to different sources",
             ))
-            .stderr(contains("warning: demo@native\n"))
+            .stderr("note: 1 plugin copy not adopted (reasons above)\n")
             .stderr(contains("alias points to different sources").not());
+        command(&root)
+            .args(["adopt", "--dry-run", "demo"])
+            .assert()
+            .code(1);
         assert!(!root.join("ks.lock").exists());
+    }
+
+    #[test]
+    fn an_unreachable_source_is_a_problem_during_an_unnamed_scan() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let commit = fixture(&root);
+        claude(&root, &commit, true, "1.4.0");
+        fs::rename(root.join("home/market.git"), root.join("home/unavailable")).unwrap();
+        command(&root)
+            .args(["adopt", "--dry-run"])
+            .assert()
+            .code(1)
+            .stdout(contains("cannot reach the marketplace"))
+            .stderr(contains("Once the marketplace is reachable"));
     }
 
     #[test]
@@ -693,6 +713,12 @@ exec "$real" "$@"
         );
         command(&root)
             .args(["adopt", "--dry-run"])
+            .assert()
+            .success()
+            .stderr(contains("1 plugin copy not adopted (reasons above)"))
+            .stderr(contains("claude plugin marketplace add"));
+        command(&root)
+            .args(["adopt", "demo", "--dry-run"])
             .assert()
             .code(1)
             .stderr(contains("claude plugin marketplace add"));
@@ -776,7 +802,10 @@ esac
         let output = command(&root)
             .args(["adopt", "-g", "--dry-run", "--json"])
             .assert()
-            .code(1);
+            .code(1)
+            .stderr(contains(
+                "note: 2 plugin copies not adopted (reasons above)",
+            ));
         let value: serde_json::Value = serde_json::from_slice(&output.get_output().stdout).unwrap();
         assert_eq!(value["skipped"].as_array().unwrap().len(), 2);
         assert!(!root.join("config/ks.toml").exists());
@@ -971,6 +1000,13 @@ esac
             ssh.display(),
         )).unwrap();
         codex(&root, "https://example.test/team/market");
+        command(&root)
+            .args(["adopt", "-g", "--dry-run"])
+            .assert()
+            .success()
+            .stdout(contains(
+                "    from    example.test/team/upstream demo\n    via     native\n",
+            ));
         command(&root)
             .args(["adopt", "-g", "--yes"])
             .assert()
@@ -1234,7 +1270,7 @@ exec "$FIXTURE_GIT" "$@"
             .args(["adopt", "-g", "--yes", "--trust"])
             .assert()
             .code(1)
-            .stderr(contains("cannot run on Codex"));
+            .stderr(contains("ks did not approve 1 hook in demo for Codex"));
         assert!(root.join("home/managed").exists());
         assert!(!root.join("home/codex-removed").exists());
         assert!(!root.join("state/adopt-journal.jsonl").exists());
@@ -1485,7 +1521,7 @@ exec "${0%/*}/real/git" "$@"
             .stdout(contains(
                 "not adopted: the marketplace is a local directory or file",
             ))
-            .stderr("");
+            .stderr("note: 1 plugin copy not adopted (reasons above)\n");
         command(&root)
             .args(["adopt", "--dry-run", "demo"])
             .assert()
@@ -1493,7 +1529,7 @@ exec "${0%/*}/real/git" "$@"
             .stdout(contains(
                 "not adopted: the marketplace is a local directory or file",
             ))
-            .stderr("warning: demo@native\n");
+            .stderr("note: 1 plugin copy not adopted (reasons above)\n");
         assert!(!root.join("ks.toml").exists());
     }
 
@@ -1546,19 +1582,39 @@ exec "${0%/*}/real/git" "$@"
     }
 
     #[test]
-    fn hook_and_mcp_adoption_requires_separate_unattended_trust() {
+    fn executable_parts_require_separate_adoption_trust() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().canonicalize().unwrap();
         let commit = fixture_with(
             &root,
             |repo| {
                 fs::create_dir(repo.join("demo/hooks")).unwrap();
-                fs::write(repo.join("demo/hooks/hooks.json"), r#"{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"echo fixture"}]}]}}"#).unwrap();
+                fs::write(repo.join("demo/hooks/hooks.json"), r#"{"modules":["code/mod.js"],"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"echo fixture"}]}]}}"#).unwrap();
                 fs::write(
                     repo.join("demo/.mcp.json"),
                     r#"{"mcpServers":{"fixture":{"command":"fixture"}}}"#,
                 )
                 .unwrap();
+                for (path, content) in [
+                    (".lsp.json", r#"{"py":{"command":"pyright"}}"#),
+                    (
+                        "monitors/monitors.json",
+                        r#"[{"name":"watch","command":"watch"}]"#,
+                    ),
+                    (
+                        "settings.json",
+                        r#"{"statusLine":{"command":"show-status"}}"#,
+                    ),
+                    ("code/mod.js", "export {};"),
+                    (
+                        "skills/demo/SKILL.md",
+                        "---\nname: demo\nhooks: {PreToolUse: [{hooks: [{command: skill-hook}]}]}\n---\n",
+                    ),
+                ] {
+                    let path = repo.join("demo").join(path);
+                    fs::create_dir_all(path.parent().unwrap()).unwrap();
+                    fs::write(path, content).unwrap();
+                }
             },
             &[],
         );
@@ -1568,6 +1624,48 @@ exec "${0%/*}/real/git" "$@"
             .assert()
             .code(1)
             .stderr(contains("--trust"));
+        let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../proof/pty-answer.py");
+        let declined = Command::new("python3")
+            .env_clear()
+            .env("HOME", root.join("home"))
+            .env("KNACKSACK_CONFIG_DIR", root.join("config"))
+            .env("KNACKSACK_CACHE_DIR", root.join("cache"))
+            .env("KNACKSACK_STATE_DIR", root.join("state"))
+            .env(
+                "PATH",
+                std::env::join_paths([root.join("bin"), "/usr/bin".into(), "/bin".into()]).unwrap(),
+            )
+            .current_dir(&root)
+            .arg(script)
+            .args([
+                "n",
+                env!("CARGO_BIN_EXE_ks"),
+                "--color",
+                "never",
+                "adopt",
+                "--yes",
+            ])
+            .output()
+            .unwrap();
+        let output = String::from_utf8_lossy(&declined.stdout);
+        assert!(!declined.status.success(), "{output}");
+        assert!(
+            output
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+                .contains("hooks, MCP servers and other parts that run code"),
+            "{output}"
+        );
+        for label in [
+            "language server: py",
+            "monitor: watch",
+            "module: code/mod.js",
+            "status line: statusLine",
+            "hook: pre_tool_use in skill demo",
+        ] {
+            assert!(output.contains(label), "{output}");
+        }
         for path in [
             "ks.toml",
             "ks.lock",
@@ -1584,7 +1682,24 @@ exec "${0%/*}/real/git" "$@"
             .success();
         let lock = knacksack::lock::Lock::parse(&fs::read_to_string(root.join("ks.lock")).unwrap())
             .unwrap();
-        assert_eq!(lock.packages[0].approvals.len(), 2);
+        let approvals: std::collections::BTreeSet<_> = lock.packages[0]
+            .approvals
+            .iter()
+            .map(|approval| (approval.kind.as_str(), approval.id.as_str()))
+            .collect();
+        assert_eq!(
+            approvals,
+            [
+                ("hook", "hooks/hooks.json:session_start:0:0"),
+                ("hook", "skills/demo/SKILL.md:pre_tool_use:0:0"),
+                ("mcp", "fixture"),
+                ("lsp", "py"),
+                ("monitor", "watch"),
+                ("module", "code/mod.js"),
+                ("setting", "statusLine"),
+            ]
+            .into()
+        );
         assert!(root.join("home/removed").exists());
     }
 

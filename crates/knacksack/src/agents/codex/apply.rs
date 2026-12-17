@@ -50,14 +50,16 @@ pub(super) fn reusable_layout(
         .packages
         .iter()
         .chain(owner.failures.iter().map(|failure| &failure.package))
-        .map(|package| (package.name.as_str(), &package.fingerprint))
+        .map(|package| (package.name.as_str(), package))
         .collect();
     if previous.len() != desired.packages.len() {
         return Ok(false);
     }
     for package in &desired.packages {
         let wanted = OwnedPackage::from_desired(scope, package, KS_VERSION)?;
-        if previous.get(package.name.as_str()) != Some(&&wanted.fingerprint) {
+        if !previous.get(package.name.as_str()).is_some_and(|previous| {
+            previous.source == wanted.source && previous.fingerprint == wanted.fingerprint
+        }) {
             return Ok(false);
         }
     }
@@ -158,7 +160,7 @@ pub(super) fn apply(
             message: format!("project for Codex scope {:?} is missing", scope.key()),
         });
     }
-    desired.check_local_approvals(&env.state_dir)?;
+    desired.check_local_approvals(&env.state_dir, Agent::Codex)?;
     let state = state::scope_dir(&env.state_dir, Agent::Codex, scope);
     let _scope_lock = ScopeLock::acquire(&state, TIMEOUT)?;
     let _settings_lock = lock_user_settings(env)?;
@@ -226,7 +228,12 @@ pub(super) fn apply(
     for package in &desired.packages {
         let plugin = scope.plugin_key(&package.name)?;
         keys.insert(plugin.clone());
-        for part in &package.parts.hooks {
+        for part in package
+            .parts
+            .hooks
+            .iter()
+            .filter(|part| part.runs_on(Agent::Codex))
+        {
             let key = format!("{plugin}:{}", part.id);
             user.check_table(&["hooks", "state", &key], &ownership)?;
         }

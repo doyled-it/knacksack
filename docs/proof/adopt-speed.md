@@ -172,3 +172,22 @@ This record covers two dry runs each for the base and final builds and
 one real run per build. The final code passed formatting, Clippy with
 warnings denied, and the full locked workspace test suite with two
 test threads.
+
+## Replay after merging the folder marketplace
+
+After merging main at `94a9b54`, one release dry run from the same pristine
+legacy installation exited 0 in 61.27 s. The one-, five-, and fifteen-minute
+load averages were 35.12, 39.42, and 48.39 at the start and 38.44, 38.32,
+and 47.25 at the end. The run made 556 Git calls, with the same counts per
+subcommand as the earlier final replay, including three ref advertisements
+and three batch readers.
+
+The preview changed only in the source lines for ten re-exported package
+rows. The merged renderer shows the upstream repository in `from` and the
+catalog alias in `via`. The rest of the preview matched byte for byte,
+including the selected versions and proposed manifest entries.
+
+Folder manifests stay in the per-catalog folder cache. Shared marketplace
+memoization applies to Git listings with a transport URL. Dependencies
+declared by a folder entry can still resolve through that entry's folder
+catalog when the entry itself fetches from Git.

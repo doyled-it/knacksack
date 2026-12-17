@@ -48,7 +48,8 @@ Create marketplaces outside existing marketplace directories.
 The marketplace description is optional. Each local plugin path is relative
 to the marketplace folder and stays inside it. The build takes a local
 plugin's name, version, and optional description from its own `[package]`
-table.
+table. Removing a local plugin's description from `[package]` removes it from
+the generated Claude Code catalog entry.
 
 ### List a plugin from another Git repository
 
@@ -157,13 +158,24 @@ changes so the cache picks up the new files. In the local fixture,
 ## Check your work
 
 Run `ks check` from the root of the skill, plugin, or marketplace. It checks
-`ks.toml`, skill frontmatter, plugin metadata, and whether each declared
-hook or MCP powers table has a corresponding component. Declare powers in
-`[hooks."<file>:<event>:<group>:<hook>"]` and `[mcp.<server>]`. Use the hook
-ID reported by `ks info -v` or the MCP server name. A powers table whose ID
-matches no executable part causes `ks check` to fail. Undeclared powers
-trigger a warning. The registry also rejects unmatched tables with
-`unknown_executable`.
+`ks.toml`, skill frontmatter, plugin metadata, and executable powers declarations.
+To declare powers, add a table keyed by the part's ID.
+
+| Part | Powers table |
+| --- | --- |
+| Hook | `[hooks."<file>:<event>:<group>:<hook>"]`. Use the hook ID reported by `ks info --local <package> -v`, including the Markdown path for a frontmatter hook. |
+| MCP server | `[mcp.<server>]` |
+| Language server | `[lsp.<server>]` |
+| Monitor | `[monitor.<name>]` |
+| Module | `[module."<path>"]`. Use the normalized path relative to the plugin root, such as `code/mod.js`. |
+| Command setting | `[setting.<key>]`, such as `[setting.statusLine]`. |
+
+Each table accepts `fs.read`, `fs.write`, `net`, `env` and `exec` lists.
+`ks check` warns when a supported agent runs a part that has no powers table.
+A table naming a missing part or a part that all supported agents ignore fails
+the check. The registry rejects those tables with `unknown_executable`.
+Use `ks check --against <ref>` from the folder that holds `ks.lock` to report
+added and changed approvals for every executable kind.
 
 The registry shows each declared power to people in plain words before install, so
 entries are short and plain: at most 32 entries per list, 128 bytes per entry and 4096
@@ -184,7 +196,9 @@ common command lines. A string such as `/bin/sh script.sh` still passes.
 
 Both agents are targets by default. Use `agents` at the top level or in
 `[package]` to narrow the targets. Codex ignores a plugin's `agents/`
-directory. For a Claude-only plugin, set `agents = ["claude"]` in `[package]`.
+directory. If the plugin also has other loadable components, `ks check`
+reports this as a note. If only agent definitions and packaging files
+remain, it warns and suggests `agents = ["claude"]` in `[package]`.
 
 From the marketplace root, `ks check` checks each local plugin's components,
 skill frontmatter, and powers. It validates remote entries and warns about
@@ -209,6 +223,17 @@ command.
 
 Run `ks marketplace build` to refresh stale files. For a build-only check
 in CI, run `ks marketplace build --check` to compare without writing.
+
+Use a [folder marketplace](try-local-changes.md) to try unpushed changes.
+Folder installs include Git-ignored files inside the installed plugin
+trees. Sync warns once per marketplace when it installs such files.
+Use `-v` to list up to 20 paths.
+
+`ks check` warns about local marketplace dependencies and paths that escape
+a package. `ks release` refuses these dependencies. Both commands also check
+the dependency declarations in generated plugin manifests and catalogs for
+local path references. The marketplace build uses the authoring table
+`[marketplace]`.
 
 For a local plugin, `ks check` compares the `dependencies` list in the root
 `.claude-plugin/marketplace.json` entry with the list in the plugin's

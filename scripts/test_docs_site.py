@@ -26,6 +26,11 @@ def write(root, rel, text):
 
 
 class SummaryTests(unittest.TestCase):
+    def test_folder_marketplace_guide_follows_authoring(self):
+        text = (docs_site.REPO / "site/SUMMARY.md").read_text()
+        pages = docs_site.summary_pages(text)
+        self.assertEqual(pages[pages.index("authoring.md") + 1], "try-local-changes.md")
+
     def test_pages_lists_local_links_in_order_and_ignores_external(self):
         text = (
             "# Summary\n\n[Home](index.md)\n\n# Guides\n\n"

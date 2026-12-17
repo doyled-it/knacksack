@@ -15,11 +15,13 @@ use crate::{
     ExitCode,
     agents::build::inspect_exclusions,
     checksum::entries_from_dir,
-    executable::{EntryFiles, ExecutableError, MANIFESTS, PartKind, executable_parts},
+    executable::{
+        EntryFiles, ExecutableError, ExecutableParts, MANIFESTS, Runs, executable_parts, runs,
+    },
     lock::Lock,
     manifest::{
-        self, Agent, Dependency, Manifest, Marketplace, MarketplacePlugin, MarketplaceRemote,
-        Package, Powers,
+        self, Agent, Dependency, Manifest, Marketplace, MarketplaceLocation, MarketplacePlugin,
+        MarketplaceRemote, Package, Powers, absolute_marketplace_path,
     },
     output::{diagnostic::Diagnostic, sanitize},
     source::public_url,
@@ -28,7 +30,8 @@ use crate::{
 
 use super::{
     Generation, Kind, build, catalog::entries_by_name, claude, codex, detect::find_kind,
-    generated::read_document, optional, read_object, read_skill, relative_error, scan_components,
+    generated::read_document, local_dependencies, optional, read_object, read_skill,
+    relative_error, scan_components,
 };
 
 #[derive(Default)]
@@ -108,14 +111,36 @@ pub(crate) fn inspect(
     let kind = find_kind(root, marketplace)
         .map_err(|error| detection_error(relative_error(root, &error)))?;
     let Some(kind) = kind else {
+        let has_folder = manifest.as_ref().is_some_and(|manifest| {
+            manifest
+                .marketplaces
+                .values()
+                .any(|location| matches!(location, MarketplaceLocation::Path(_)))
+        });
         if allow_project
+            || has_folder
             || manifest
                 .as_ref()
                 .is_some_and(|manifest| manifest.package.is_none() && has_exclusions(manifest))
         {
             if let Some(manifest) = &manifest {
+                for (name, entry) in &manifest.marketplaces {
+                    if let MarketplaceLocation::Path(path) = entry
+                        && absolute_marketplace_path(path)
+                    {
+                        findings.warning(
+                            Diagnostic::warning(format!(
+                                "the absolute path for marketplace `{name}` is machine specific"
+                            ))
+                            .cause(sanitize::text(path).into_owned()),
+                        );
+                    }
+                }
                 check_without(root, root, manifest, findings);
-                if !manifest.hooks.is_empty() || !manifest.mcp.is_empty() {
+                if manifest
+                    .powers_tables()
+                    .any(|(_, _, entries)| !entries.is_empty())
+                {
                     check_executable_powers(root, root, manifest, findings);
                 }
             }
@@ -131,21 +156,52 @@ pub(crate) fn inspect(
             .help("add ks.toml to this folder")
     })?;
     check_without(root, root, &manifest, findings);
+    let inherited = if kind == Kind::Marketplace || root.join(".git").exists() {
+        BTreeMap::new()
+    } else {
+        local_dependencies::parent_marketplace(root, None)?
+            .map_or_else(BTreeMap::new, |(_, parent)| parent.marketplaces)
+    };
+    warn_local_dependencies(root, &manifest, &inherited, findings);
     match kind {
         Kind::Skill => {
             let expected = root.file_name().unwrap_or_default().to_string_lossy();
-            check_skill(root, "SKILL.md", &expected, findings);
+            let skill = crate::agents::build::root_skill_file(root)
+                .map_err(|error| detection_error(error.to_string()))?;
+            check_skill(
+                root,
+                skill.as_deref().unwrap_or("SKILL.md"),
+                &expected,
+                findings,
+            );
             check_executable_powers(root, root, &manifest, findings);
         }
         Kind::Plugin => check_plugin(root, root, &manifest, true, findings),
         Kind::Marketplace => check_marketplace(
             root,
             manifest.marketplace.as_ref().expect("marketplace detected"),
+            &manifest.marketplaces,
             remote,
             findings,
         ),
     }
     Ok(Some(kind))
+}
+
+fn warn_local_dependencies(
+    root: &Path,
+    manifest: &Manifest,
+    inherited: &BTreeMap<String, MarketplaceLocation>,
+    findings: &mut Findings,
+) {
+    for cause in local_dependencies::manifest_causes(root, manifest, inherited, false)
+        .into_iter()
+        .chain(local_dependencies::generated_causes(
+            root, manifest, inherited,
+        ))
+    {
+        findings.warning(Diagnostic::warning(cause).help(local_dependencies::HELP));
+    }
 }
 
 fn has_exclusions(manifest: &Manifest) -> bool {
@@ -334,28 +390,48 @@ fn check_plugin(
         }
     }
 
-    let package_targets = manifest
-        .package
-        .as_ref()
-        .and_then(|package| package.agents.as_ref());
-    let codex = package_targets
-        .into_iter()
-        .chain(manifest.agents.as_ref())
-        .all(|agents| agents.contains(&Agent::Codex));
-    if codex && root.join("agents").is_dir() {
+    let targets = targeted_agents(manifest);
+    if targets.contains(&Agent::Codex) && root.join("agents").is_dir() {
         let cause = if root == report_root {
             "the plugin contains an agents/ directory".to_owned()
         } else {
             format!("the plugin contains a `{}/` directory", relative("agents"))
         };
-        findings.warning(
-            Diagnostic::warning("agents are ignored on Codex")
-                .cause(cause)
-                .help(format!(
-                    "set agents = [\"claude\"] under [package] in {manifest_path}"
-                )),
-        );
+        use crate::agents::{parts, support::loadable};
+        let mut diagnostic = match parts::parse(root) {
+            Ok(parts) if parts.agents.is_empty() => {
+                Diagnostic::note("the plugin's agents/ directory has no agent definitions")
+            }
+            Ok(parts) if loadable(Agent::Codex, root, &parts) => Diagnostic::note(
+                "agent definitions are used by Claude Code only; the plugin still installs on Codex",
+            ),
+            Ok(_) => Diagnostic::warning("agents are ignored on Codex"),
+            Err(_) => Diagnostic::note("agents/ can only be used by Claude Code")
+                .cause("the plugin's components could not be read"),
+        }.cause(cause);
+        if !diagnostic.is_note && targets.contains(&Agent::Claude) {
+            diagnostic = diagnostic.help(format!(
+                "set agents = [\"claude\"] under [package] in {manifest_path}"
+            ));
+        }
+        findings.warning(diagnostic);
     }
+}
+
+fn targeted_agents(manifest: &Manifest) -> Vec<Agent> {
+    let package_targets = manifest
+        .package
+        .as_ref()
+        .and_then(|package| package.agents.as_ref());
+    [Agent::Claude, Agent::Codex]
+        .into_iter()
+        .filter(|agent| {
+            package_targets
+                .into_iter()
+                .chain(manifest.agents.as_ref())
+                .all(|agents| agents.contains(agent))
+        })
+        .collect()
 }
 
 fn check_executable_powers(
@@ -392,34 +468,52 @@ fn check_executable_powers(
             return;
         }
     };
-    for (kind, section, declarations) in [
-        (PartKind::Hook, "hooks", &manifest.hooks),
-        (PartKind::Mcp, "mcp", &manifest.mcp),
-    ] {
-        let mut detected: Vec<_> = selection
-            .parts
-            .iter()
-            .filter(|part| part.kind == kind)
-            .map(|part| part.id.as_str())
-            .collect();
-        detected.sort_unstable();
-        check_powers(section, &manifest_path, declarations, &detected, findings);
+    let targets = targeted_agents(manifest);
+    for (kind, section, declarations) in manifest.powers_tables() {
+        check_powers(
+            kind,
+            section,
+            &manifest_path,
+            declarations,
+            &selection,
+            &targets,
+            findings,
+        );
     }
 }
 
 fn check_powers(
+    kind: crate::lock::ApprovalKind,
     section: &str,
     manifest_path: &str,
     declarations: &BTreeMap<String, Powers>,
-    detected: &[&str],
+    selection: &ExecutableParts,
+    targets: &[Agent],
     findings: &mut Findings,
 ) {
-    let component = if section == "hooks" {
-        "hook"
-    } else {
-        "MCP server"
+    use crate::lock::ApprovalKind;
+    let component = match kind {
+        ApprovalKind::Hook => "hook",
+        ApprovalKind::Mcp => "MCP server",
+        ApprovalKind::Lsp => "language server",
+        ApprovalKind::Monitor => "monitor",
+        ApprovalKind::Module => "module",
+        ApprovalKind::Setting => "status line",
     };
-    for &name in detected {
+    let matches_kind = |part: &crate::executable::ExecPart| ApprovalKind::from(part.kind) == kind;
+    let mut detected: Vec<_> = selection
+        .parts
+        .iter()
+        .filter(|part| {
+            matches_kind(part)
+                && targets
+                    .iter()
+                    .any(|&agent| runs(agent, part.source) == Runs::Yes)
+        })
+        .map(|part| part.id.as_str())
+        .collect();
+    detected.sort_unstable();
+    for &name in &detected {
         if !declarations.contains_key(name) {
             let table = toml_edit::Key::new(name);
             findings.warning(
@@ -440,12 +534,30 @@ fn check_powers(
                     .collect::<Vec<_>>()
                     .join(", ")
             };
+            let mut diagnostic = problem(format!(
+                "powers table `[{section}.{table}]` in `{manifest_path}` has no matching {component}"
+            ));
+            if let Some(part) = selection
+                .parts
+                .iter()
+                .find(|part| matches_kind(part) && part.id == *name)
+            {
+                let reason = match targets {
+                    [agent] => match runs(*agent, part.source) {
+                        Runs::No(reason) => reason,
+                        Runs::Yes => unreachable!("a runnable part would have matched"),
+                    },
+                    [] => "the manifest targets no agents",
+                    _ => "no supported agent runs this part",
+                };
+                diagnostic = diagnostic.cause(reason);
+            }
             findings.problem(
-                problem(format!(
-                    "powers table `[{section}.{table}]` in `{manifest_path}` has no matching {component}"
-                ))
-                .cause(format!("real {component} IDs: {real}"))
-                .help(format!("remove the table or correct the component name in `{manifest_path}`")),
+                diagnostic
+                    .cause(format!("real {component} IDs: {real}"))
+                    .help(format!(
+                        "remove the table or correct the component name in `{manifest_path}`"
+                    )),
             );
         }
     }
@@ -496,7 +608,31 @@ fn check_plugin_metadata(
     }
 }
 
-fn check_marketplace(root: &Path, marketplace: &Marketplace, probe: bool, findings: &mut Findings) {
+fn check_marketplace(
+    root: &Path,
+    marketplace: &Marketplace,
+    inherited: &BTreeMap<String, MarketplaceLocation>,
+    probe: bool,
+    findings: &mut Findings,
+) {
+    for file in [claude::MARKETPLACE_FILE, codex::MARKETPLACE_FILE] {
+        let Ok(Some(document)) = read_document(&root.join(file)) else {
+            continue;
+        };
+        for (name, entry) in entries_by_name(document.get("plugins")) {
+            if entry
+                .get("source")
+                .and_then(|source| source.get("source"))
+                .and_then(Value::as_str)
+                == Some("git")
+            {
+                findings.warning(Diagnostic::warning(format!(
+                    "catalog entry `{}` uses source kind `git`, which is rejected when published",
+                    sanitize::text(name)
+                )).cause(file).help("use source kind `url` for a Git repository"));
+            }
+        }
+    }
     let plan = build::prepare_marketplace(root, marketplace);
     let catalog_path = root.join(claude::MARKETPLACE_FILE);
     let catalog = plan
@@ -570,6 +706,7 @@ fn check_marketplace(root: &Path, marketplace: &Marketplace, probe: bool, findin
         }
         // The build plan already compares the generated plugin metadata.
         check_without(&directory, root, &manifest, &mut plugin);
+        warn_local_dependencies(&directory, &manifest, inherited, &mut plugin);
         check_plugin(&directory, root, &manifest, false, &mut plugin);
         findings.problems.extend(
             plugin
@@ -762,4 +899,40 @@ fn git_probe_output(command: &mut Command) -> io::Result<(ExitStatus, Vec<u8>)> 
 
 fn problem(headline: impl Into<String>) -> Diagnostic {
     Diagnostic::new(headline, ExitCode::Failure)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        checksum::{Entry, EntryKind},
+        lock::ApprovalKind,
+    };
+
+    #[test]
+    fn check_rejects_a_powers_table_for_a_part_no_supported_agent_runs() {
+        let entries = [Entry {
+            path: "agents/fixture.md".into(),
+            kind: EntryKind::File,
+            bytes: b"---\nhooks: {PreToolUse: [{hooks: [{command: fixture}]}]}\n---\n".to_vec(),
+        }];
+        let selection = executable_parts(&entries, &EntryFiles::new(&entries)).unwrap();
+        let manifest = manifest::parse("[hooks.\"agents/fixture.md:pre_tool_use:0:0\"]").unwrap();
+        let mut findings = Findings::default();
+        check_powers(
+            ApprovalKind::Hook,
+            "hooks",
+            "ks.toml",
+            &manifest.hooks,
+            &selection,
+            &[Agent::Claude, Agent::Codex],
+            &mut findings,
+        );
+        assert!(findings.warnings.is_empty());
+        assert_eq!(findings.problems.len(), 1);
+        assert_eq!(
+            findings.problems[0].diagnostic.causes,
+            ["no supported agent runs this part", "real hook IDs: none"]
+        );
+    }
 }

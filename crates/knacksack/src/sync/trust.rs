@@ -16,11 +16,13 @@ use crate::{
         build, codex::supports_hook_command, local_trust::LocalTrust, state::atomic_write,
     },
     checksum::Checksum,
-    lock::{Approval, ApprovalKind, Lock, hook_event},
+    executable::PartSource,
+    lock::{Approval, ApprovalKind, Lock},
+    marketplace::folder,
     output::{
         diagnostic::Diagnostic,
         powers::{POWERS_CHANGED, write_review},
-        sync::{executable_label, review_field},
+        sync::{part_label, review_field},
         theme::Theme,
     },
 };
@@ -116,17 +118,25 @@ impl ChangeReason {
 pub struct Needed {
     pub(crate) package: String,
     version: Option<String>,
+    #[serde(skip)]
+    folder: Option<(PathBuf, String)>,
     agents: Vec<&'static str>,
     kind: &'static str,
     id: String,
     event: Option<String>,
     command: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    review_detail: Option<String>,
     powers_declared: bool,
     pub(crate) case: Case,
     earlier_checksum_confirmed: bool,
     history: History,
     #[serde(skip)]
     part_kind: ApprovalKind,
+    #[serde(skip)]
+    definition: Option<(PartSource, String)>,
+    #[serde(skip)]
+    selector: Option<String>,
     #[serde(skip)]
     powers: PowerTable,
     #[serde(skip)]
@@ -135,23 +145,29 @@ pub struct Needed {
     grant: Option<GrantEvidence>,
     #[serde(skip)]
     skip_scope: SkipScope,
+    #[serde(skip)]
+    covered_by: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
 struct SkipScope {
     hooks: usize,
     already_approved: usize,
+    has_loose_hooks: bool,
 }
 
 impl Needed {
+    pub(super) fn matches_approval(&self, package: &str, approval: &Approval) -> bool {
+        self.package == package && self.approval == *approval
+    }
+
     pub(super) fn unreviewed_agent(&self, reviewed: &[Self]) -> Option<&'static str> {
         self.agents
             .iter()
             .copied()
             .find(|agent| {
                 !reviewed.iter().any(|part| {
-                    part.package == self.package
-                        && part.approval == self.approval
+                    part.matches_approval(&self.package, &self.approval)
                         && part.agents.contains(agent)
                 })
             })
@@ -159,17 +175,9 @@ impl Needed {
     }
 
     pub(crate) fn key(&self) -> PartKey {
-        let selector = match self.part_kind {
-            ApprovalKind::Hook => self
-                .approval
-                .hook_event()
-                .map(|event| format!("hook:{event}"))
-                .expect("a discovered hook ID includes an event"),
-            ApprovalKind::Mcp => format!("mcp:{}", self.id),
-        };
         PartKey {
             package: self.package.clone(),
-            selector,
+            selector: self.selector.clone().unwrap_or_default(),
         }
     }
 
@@ -188,16 +196,24 @@ impl Needed {
         Self {
             package: package.into(),
             version: version.map(Into::into),
+            folder: None,
             agents: agents.to_vec(),
             kind: kind.as_str(),
             id: id.into(),
             event: None,
             command: command.into(),
+            review_detail: None,
             powers_declared: false,
             case,
             earlier_checksum_confirmed: false,
             history: History::New,
             part_kind: kind,
+            definition: None,
+            selector: if kind == ApprovalKind::Hook {
+                crate::lock::hook_event(id).map(|event| format!("hook:{event}"))
+            } else {
+                Some(format!("{}:{id}", kind.as_str()))
+            },
             powers: PowerTable::default(),
             approval: Approval {
                 kind,
@@ -207,6 +223,7 @@ impl Needed {
             },
             grant: None,
             skip_scope: SkipScope::default(),
+            covered_by: None,
         }
     }
     #[cfg(test)]
@@ -219,23 +236,29 @@ impl Needed {
 
 impl Needed {
     fn label(&self, verbose: bool) -> String {
-        if verbose {
-            match self.part_kind {
-                ApprovalKind::Hook => format!("hook: {}", review_field(&self.id)),
-                ApprovalKind::Mcp => format!("MCP server: {}", review_field(&self.id)),
-            }
-        } else {
-            review_field(&executable_label(self.part_kind, &self.id))
-        }
+        review_field(&part_label(
+            self.part_kind,
+            &self.id,
+            self.definition
+                .as_ref()
+                .map(|(source, path)| (*source, path.as_str())),
+            verbose,
+        ))
     }
 
-    /// What the part does, in words: `runs `cmd``, `connects to `url``.
+    /// What the part does, in words: runs a command, connects to a URL or loads code.
     fn action(&self) -> String {
+        if let Some(detail) = &self.review_detail {
+            return detail.clone();
+        }
+        if self.part_kind == ApprovalKind::Module {
+            return review_field(&self.command);
+        }
         if let Some(handler) = self.command.strip_prefix("hook type not a command: ") {
             return format!("is a `{}` hook that ks cannot show", review_field(handler));
         }
         let command = review_field(&self.command);
-        if self.command == "command or URL not declared" {
+        if self.command.is_empty() || self.command == "command or URL not declared" {
             "does not declare its command".into()
         } else if self.part_kind == ApprovalKind::Mcp
             && (self.command.starts_with("https://") || self.command.starts_with("http://"))
@@ -244,6 +267,10 @@ impl Needed {
         } else {
             format!("runs `{command}`")
         }
+    }
+
+    fn cannot_skip(&self) -> bool {
+        self.part_kind == ApprovalKind::Hook && self.selector.is_none()
     }
 
     /// Why the part asks, in words.
@@ -290,13 +317,14 @@ pub(crate) fn write_review_lines(
         if shown.contains(&header) {
             continue;
         }
+        let first_package = !shown.iter().any(|(name, _)| *name == header.0);
         shown.push(header);
-        write_header(out, part, part.agents.iter().copied())?;
+        write_header(out, part, part.agents.iter().copied(), first_package)?;
         for part in needed
             .iter()
             .filter(|other| (other.package.as_str(), other.agents.as_slice()) == header)
         {
-            write_part(out, theme, part, verbose, "  ", "")?;
+            write_part(out, theme, part, verbose, "  ", "", 0)?;
         }
     }
     Ok(())
@@ -306,6 +334,7 @@ fn write_header<'a>(
     out: &mut impl Write,
     part: &Needed,
     agents: impl Iterator<Item = &'a str>,
+    show_folder: bool,
 ) -> io::Result<()> {
     let names: BTreeSet<_> = agents.map(agent_label).collect();
     let version = part
@@ -317,7 +346,16 @@ fn write_header<'a>(
         "{} {version}, for {}:",
         review_field(&part.package),
         names.into_iter().collect::<Vec<_>>().join(" and ")
-    )
+    )?;
+    if show_folder && let Some((resolved, declared)) = &part.folder {
+        writeln!(
+            out,
+            "  from the folder {} (declared as {})",
+            crate::output::sanitize::entry(&resolved.to_string_lossy()),
+            review_field(declared)
+        )?;
+    }
+    Ok(())
 }
 
 fn agent_label(name: &str) -> &str {
@@ -335,13 +373,34 @@ fn write_part(
     verbose: bool,
     indent: &str,
     number: &str,
+    header_agent_count: usize,
 ) -> io::Result<()> {
-    writeln!(
+    let agent = if part.agents.len() < header_agent_count {
+        format!(
+            " (for {})",
+            part.agents
+                .iter()
+                .map(|name| agent_label(name))
+                .collect::<Vec<_>>()
+                .join(" and ")
+        )
+    } else {
+        String::new()
+    };
+    write!(
         out,
-        "{indent}{number}{} {}",
+        "{indent}{number}{} {}{agent}",
         part.label(verbose),
         part.action()
     )?;
+    if part.cannot_skip() {
+        write!(out, " (cannot be skipped on its own")?;
+        if let Some(container) = part.covered_by.as_deref().and_then(container_name) {
+            write!(out, "; skipping {container} also leaves it out")?;
+        }
+        write!(out, ")")?;
+    }
+    writeln!(out)?;
     let details = format!("{indent}  ");
     writeln!(out, "{details}{}", part.reason())?;
     write_review(
@@ -351,6 +410,23 @@ fn write_part(
         part.powers_declared.then_some(&part.powers),
         verbose,
     )
+}
+
+fn container_name(selector: &str) -> Option<String> {
+    let (folder, name) = selector.split_once('/')?;
+    let kind = match folder {
+        "skills" => "skill",
+        "commands" => "command",
+        "agents" => "agent",
+        _ => return None,
+    };
+    Some(format!("{kind} {}", review_field(name)))
+}
+
+pub(crate) fn hooks_or_mcp_only(needed: &[Needed]) -> bool {
+    needed
+        .iter()
+        .all(|part| matches!(part.part_kind, ApprovalKind::Hook | ApprovalKind::Mcp))
 }
 
 pub(crate) fn write_prompt_lines(
@@ -368,27 +444,66 @@ pub(crate) fn write_prompt_lines(
         packages.entry(&part.package).or_default().push(part);
     }
     for (package, parts) in packages {
-        write_header(
-            out,
-            parts[0],
-            parts.iter().flat_map(|part| part.agents.iter().copied()),
-        )?;
+        let agents: BTreeSet<_> = parts
+            .iter()
+            .flat_map(|part| part.agents.iter().copied())
+            .collect();
+        write_header(out, parts[0], agents.iter().copied(), true)?;
         for (index, key) in skippable
             .iter()
             .enumerate()
             .filter(|(_, key)| key.package == *package)
         {
-            let members: Vec<_> = parts
+            let mut members: Vec<_> = parts
                 .iter()
                 .copied()
-                .filter(|part| part.key() == *key)
+                .filter(|part| {
+                    part.selector.as_ref() == Some(&key.selector)
+                        || part.covered_by.as_ref() == Some(&key.selector)
+                })
                 .collect();
-            let scope = members[0].skip_scope;
+            members.sort_by_key(|part| part.covered_by.is_some());
+            let scope = members
+                .iter()
+                .find(|part| part.selector.as_ref() == Some(&key.selector))
+                .expect("a skip option has a reviewed part")
+                .skip_scope;
+            let container = container_name(&key.selector);
             if let [part] = members.as_slice()
                 && scope.hooks <= members.len()
             {
                 let number = format!("{}. ", index + 1);
-                write_part(out, theme, part, verbose, "  ", &number)?;
+                write_part(out, theme, part, verbose, "  ", &number, agents.len())?;
+                if let Some(container) = &container {
+                    writeln!(out, "    skipping this hook leaves out {container}")?;
+                }
+            } else if let Some(container) = &container {
+                writeln!(
+                    out,
+                    "  {}. {container} ({} hooks)",
+                    index + 1,
+                    members.len()
+                )?;
+                write!(out, "    skipping this leaves out the whole {container}")?;
+                if scope.has_loose_hooks {
+                    write!(out, ", including hooks in other files in its folder")?;
+                }
+                writeln!(out)?;
+                if scope.already_approved > 0 {
+                    let noun = if scope.already_approved == 1 {
+                        "hook"
+                    } else {
+                        "hooks"
+                    };
+                    writeln!(
+                        out,
+                        "    also removes {} {noun} you already approved",
+                        scope.already_approved
+                    )?;
+                }
+                for part in members {
+                    write_part(out, theme, part, verbose, "    ", "", agents.len())?;
+                }
             } else {
                 let event =
                     review_field(key.selector.strip_prefix("hook:").unwrap_or(&key.selector));
@@ -415,15 +530,15 @@ pub(crate) fn write_prompt_lines(
                     )?;
                 }
                 for part in members {
-                    write_part(out, theme, part, verbose, "    ", "")?;
+                    write_part(out, theme, part, verbose, "    ", "", agents.len())?;
                 }
             }
         }
         for part in parts
             .into_iter()
-            .filter(|part| !skippable.contains(&part.key()))
+            .filter(|part| part.covered_by.is_none() && !skippable.contains(&part.key()))
         {
-            write_part(out, theme, part, verbose, "  ", "")?;
+            write_part(out, theme, part, verbose, "  ", "", agents.len())?;
         }
     }
     Ok(())
@@ -451,6 +566,10 @@ fn blocked_headline(needed: &[Needed]) -> String {
             for (kind, one, many) in [
                 (ApprovalKind::Hook, "hook", "hooks"),
                 (ApprovalKind::Mcp, "MCP server", "MCP servers"),
+                (ApprovalKind::Lsp, "language server", "language servers"),
+                (ApprovalKind::Monitor, "monitor", "monitors"),
+                (ApprovalKind::Module, "module", "modules"),
+                (ApprovalKind::Setting, "status line", "status lines"),
             ] {
                 match count(kind) {
                     0 => {}
@@ -462,7 +581,7 @@ fn blocked_headline(needed: &[Needed]) -> String {
         })
         .collect();
     let subject = match phrases.as_slice() {
-        [] => "hooks and MCP servers".to_owned(),
+        [] => "executable parts".to_owned(),
         [only] => only.clone(),
         [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
     };
@@ -520,6 +639,13 @@ pub(super) fn prepare(
         }
         let commands = build::commands_after_without(&package.tree, &package.without)?;
         for (approval, declaration) in approvals {
+            let Some(part) = package
+                .parts
+                .for_agent(agent)
+                .find(|part| part.kind == approval.kind && part.id == approval.id)
+            else {
+                continue;
+            };
             let powers_declared = declaration.is_some();
             let present = lock.is_approved(
                 &package.name,
@@ -547,7 +673,13 @@ pub(super) fn prepare(
             };
             let case = if !present {
                 Some(Case::New)
-            } else if local.local_approval_required(&package.name, &package.source, &approval) {
+            } else if local.local_approval_required(
+                &package.name,
+                &package.source,
+                &approval,
+                agent,
+                part.source,
+            ) {
                 Some(Case::Local)
             } else if grant
                 .as_ref()
@@ -580,20 +712,25 @@ pub(super) fn prepare(
                 let entry = Needed {
                     package: package.name.clone(),
                     version: package.version.as_ref().map(ToString::to_string),
+                    folder: None,
                     agents: vec![agent.as_str()],
                     kind: approval.kind.as_str(),
                     id: approval.id.clone(),
                     event: source.and_then(|source| source.event.clone()),
                     command,
+                    review_detail: source.and_then(|source| source.review_detail.clone()),
                     powers_declared,
                     case,
                     earlier_checksum_confirmed,
                     history: History::New,
                     part_kind: approval.kind,
+                    definition: source.map(|command| (part.source, command.path.clone())),
+                    selector: part.selector(),
                     powers: declaration.map_or_else(PowerTable::default, |powers| powers.table()),
                     approval: approval.clone(),
                     grant,
                     skip_scope: SkipScope::default(),
+                    covered_by: None,
                 };
                 if let Some(previous) = needed.iter_mut().find(|previous| {
                     previous.package == entry.package && previous.approval == entry.approval
@@ -612,6 +749,32 @@ pub(super) fn prepare(
     Ok(())
 }
 
+pub(super) fn describe_folders(
+    needed: &mut [Needed],
+    lock: &Lock,
+    manifest_dir: &Path,
+) -> Result<(), Diagnostic> {
+    for package in &lock.packages {
+        let Some(record) = folder::locked_record(lock, package) else {
+            continue;
+        };
+        let mut parts = needed
+            .iter_mut()
+            .filter(|part| part.package == package.name)
+            .peekable();
+        if parts.peek().is_none() {
+            continue;
+        }
+        let resolved = folder::directory(manifest_dir, &record.path)?;
+        #[cfg(windows)]
+        let resolved = crate::scope::canonical_path(&resolved);
+        for part in parts {
+            part.folder = Some((resolved.clone(), record.path.clone()));
+        }
+    }
+    Ok(())
+}
+
 /// Describe the full set of hooks a selector would exclude across agents.
 pub(super) fn describe_skip_scope(
     needed: &mut [Needed],
@@ -620,9 +783,12 @@ pub(super) fn describe_skip_scope(
     lock: &Lock,
 ) {
     for key in skippable {
-        let Some(event) = key.selector.strip_prefix("hook:") else {
+        if !needed
+            .iter()
+            .any(|part| part.part_kind == ApprovalKind::Hook && part.key() == *key)
+        {
             continue;
-        };
+        }
         let package = packages
             .iter()
             .find(|package| package.name == key.package)
@@ -633,16 +799,24 @@ pub(super) fn describe_skip_scope(
             .find(|package| package.name == key.package)
             .expect("the reviewed package is in the lock");
         let mut scope = SkipScope::default();
+        let container = container_name(&key.selector).is_some();
         for part in &package.parts.hooks {
-            if hook_event(&part.id) != Some(event) {
+            if !part.excluded_by(&key.selector) {
                 continue;
             }
             scope.hooks += 1;
-            let shown = needed.iter().any(|review| {
+            let mut review = needed.iter_mut().find(|review| {
                 review.package == key.package
                     && review.part_kind == ApprovalKind::Hook
                     && review.id == part.id
             });
+            if container && part.selector().is_none() {
+                scope.has_loose_hooks = true;
+                if let Some(review) = &mut review {
+                    review.covered_by = Some(key.selector.clone());
+                }
+            }
+            let shown = review.is_some();
             if !shown
                 && locked
                     .approvals
@@ -701,6 +875,7 @@ pub(super) fn apply_skips(
     text: &str,
     direct: &crate::manifest::Manifest,
     lock: &mut Lock,
+    prepared: &[DesiredPackage],
     skipped: Vec<PartKey>,
 ) -> Result<String, Diagnostic> {
     let mut document = crate::manifest::ManifestDoc::parse(text)?;
@@ -718,9 +893,18 @@ pub(super) fn apply_skips(
             .iter_mut()
             .find(|package| package.name == name)
             .expect("the skipped groups came from the lock");
-        package
-            .approvals
-            .retain(|part| !selectors.iter().any(|selector| part.excluded_by(selector)));
+        let parts = &prepared
+            .iter()
+            .find(|item| item.name == name)
+            .expect("the reviewed package was prepared")
+            .parts;
+        package.approvals.retain(|approval| {
+            !parts.executable().any(|part| {
+                part.kind == approval.kind
+                    && part.id == approval.id
+                    && selectors.iter().any(|selector| part.excluded_by(selector))
+            })
+        });
         for selector in selectors {
             if !package.without.contains(&selector) {
                 package.without.push(selector.clone());
@@ -875,7 +1059,11 @@ impl Evidence {
                     && scope
                         .plugin_key(&package.name)
                         .is_ok_and(|key| key == entry.plugin)
-                    && package.parts.hooks.iter().any(|hook| hook.id == entry.hook)
+                    && package
+                        .parts
+                        .hooks
+                        .iter()
+                        .any(|hook| hook.runs_on(adapter.agent()) && hook.id == entry.hook)
             }) && owned.as_ref().is_none_or(|owner| {
                 owner
                     .packages
@@ -887,11 +1075,13 @@ impl Evidence {
         if self.entries.len() != count {
             self.write()?;
         }
-        if !wanted
-            .packages
-            .iter()
-            .any(|package| !package.parts.hooks.is_empty())
-        {
+        if !wanted.packages.iter().any(|package| {
+            package
+                .parts
+                .hooks
+                .iter()
+                .any(|hook| hook.runs_on(adapter.agent()))
+        }) {
             return Ok(false);
         }
         if let Some(owner) = &owned {
@@ -973,10 +1163,9 @@ pub(super) fn blocked(
     match case {
         Answer::Declined => {
             let mut diagnostic = Diagnostic::new("installation declined", ExitCode::Failure);
-            if needed
-                .iter()
-                .any(|part| direct.dependencies.contains_key(&part.package))
-            {
+            if needed.iter().any(|part| {
+                part.selector.is_some() && direct.dependencies.contains_key(&part.package)
+            }) {
                 let help = if matches!(operation, Operation::Add(_)) {
                     "answer s at the prompt to skip a part, or pass `--without <part>`"
                 } else {
@@ -985,7 +1174,9 @@ pub(super) fn blocked(
                 diagnostic = diagnostic.help(help);
             }
             for key in needed.iter().map(Needed::key).collect::<BTreeSet<_>>() {
-                if !direct.dependencies.contains_key(&key.package) {
+                if crate::manifest::valid_without(&key.selector)
+                    && !direct.dependencies.contains_key(&key.package)
+                {
                     let scope = if global { " -g" } else { "" };
                     diagnostic = diagnostic.help(format!(
                         "run `ks add {} --without {}{scope}` to exclude this part",
@@ -1038,6 +1229,7 @@ mod tests {
                 hooks: [&part.id, &approved.id]
                     .map(|id| PartId {
                         kind: ApprovalKind::Hook,
+                        source: crate::executable::PartSource::PluginHook,
                         id: id.clone(),
                     })
                     .into(),
@@ -1070,6 +1262,129 @@ mod tests {
                 "    also removes 1 hook you already approved",
             ]
         );
+    }
+
+    #[test]
+    fn describe_skip_scope_counts_skill_and_command_hooks() {
+        use crate::agents::{PackageKind, PartId, Parts};
+        for (source, selector, path) in [
+            (
+                PartSource::SkillFrontmatterHook,
+                "skills/demo",
+                "skills/demo/SKILL.md",
+            ),
+            (
+                PartSource::CommandFrontmatterHook,
+                "commands/demo",
+                "commands/demo.md",
+            ),
+        ] {
+            let id = |index| format!("{path}:pre_tool_use:0:{index}");
+            let mut reviewed = Needed::fixture(
+                "demo",
+                None,
+                &["claude"],
+                ApprovalKind::Hook,
+                &id(0),
+                "run",
+                Case::New,
+            );
+            reviewed.selector = Some(selector.into());
+            let mut approved = reviewed.approval.clone();
+            approved.id = id(1);
+            let mut parts = [0, 1]
+                .map(|index| PartId {
+                    kind: ApprovalKind::Hook,
+                    source,
+                    id: id(index),
+                })
+                .to_vec();
+            if source == PartSource::SkillFrontmatterHook {
+                parts.push(PartId {
+                    kind: ApprovalKind::Hook,
+                    source,
+                    id: "skills/demo/reference.md:pre_tool_use:0:0".into(),
+                });
+            }
+            let mut all_reviews = vec![reviewed];
+            if let Some(loose) = parts.get(2) {
+                let mut review = Needed::fixture(
+                    "demo",
+                    None,
+                    &["claude"],
+                    ApprovalKind::Hook,
+                    &loose.id,
+                    "run",
+                    Case::New,
+                );
+                review.selector = None;
+                all_reviews.push(review);
+            }
+            let package_source = crate::source::SourceId::path("demo").unwrap();
+            let checksum = approved.digest.clone();
+            let package = DesiredPackage {
+                name: "demo".into(),
+                version: None,
+                source: package_source.clone(),
+                checksum: checksum.clone(),
+                tree: PathBuf::new(),
+                without: vec![],
+                kind: PackageKind::Plugin,
+                parts: Parts {
+                    hooks: parts,
+                    ..Parts::default()
+                },
+                approvals: vec![],
+            };
+            let lock = Lock::new(vec![crate::lock::LockedPackage {
+                name: "demo".into(),
+                source: package_source,
+                checksum,
+                version: None,
+                via: None,
+                commit: None,
+                dependencies: vec![],
+                without: vec![],
+                agents: vec![],
+                approvals: vec![approved],
+                agent_trust: Default::default(),
+            }]);
+            let key = all_reviews[0].key();
+            describe_skip_scope(
+                &mut all_reviews,
+                std::slice::from_ref(&key),
+                &[package],
+                &lock,
+            );
+            assert_eq!(all_reviews[0].skip_scope.already_approved, 1);
+            let scope = all_reviews[0].skip_scope;
+            if source == PartSource::CommandFrontmatterHook {
+                assert_eq!(scope.hooks, 2);
+                assert!(!scope.has_loose_hooks);
+            } else {
+                assert_eq!(scope.hooks, 3);
+                assert!(scope.has_loose_hooks);
+            }
+            if let Some(loose) = all_reviews.get(1) {
+                assert!(loose.key() != key);
+                let mut rendered = Vec::new();
+                write_prompt_lines(
+                    &mut rendered,
+                    &Theme::plain(80),
+                    &all_reviews,
+                    &[key],
+                    false,
+                )
+                .unwrap();
+                let output = String::from_utf8(rendered).unwrap();
+                assert!(
+                    output
+                        .lines()
+                        .any(|line| line == "  1. skill demo (2 hooks)"),
+                    "{output}"
+                );
+            }
+        }
     }
 
     fn hook(case: Case) -> Needed {
@@ -1119,6 +1434,81 @@ mod tests {
                 "    new",
                 "    does not say what it may do: assume it can read and write anything and reach any server",
             ]
+        );
+    }
+
+    #[test]
+    fn skip_prompt_shows_one_folder_line_below_the_package_header() {
+        let folder = (PathBuf::from("/work/team skills"), "../team skills".into());
+        let mut hook = hook(Case::New);
+        hook.folder = Some(folder.clone());
+        let mut mcp = mcp(Case::New);
+        mcp.folder = Some(folder);
+        let skippable = [hook.key(), mcp.key()];
+        let mut out = Vec::new();
+
+        write_prompt_lines(&mut out, &Theme::plain(80), &[hook, mcp], &skippable, false).unwrap();
+
+        let output = String::from_utf8(out).unwrap();
+        let folder_lines: Vec<_> = output
+            .lines()
+            .filter(|line| line.starts_with("  from the folder "))
+            .collect();
+        assert_eq!(
+            folder_lines,
+            ["  from the folder /work/team skills (declared as ../team skills)"]
+        );
+        assert_eq!(
+            output.lines().take(2).collect::<Vec<_>>(),
+            ["hooky 1.0.0, for Claude Code and Codex:", folder_lines[0]]
+        );
+    }
+
+    #[test]
+    fn review_shows_one_folder_line_per_package_across_agent_sets() {
+        let folder = (PathBuf::from("/work/team skills"), "../team skills".into());
+        let mut claude = hook(Case::New);
+        claude.agents = vec!["claude"];
+        claude.folder = Some(folder.clone());
+        let mut codex = mcp(Case::New);
+        codex.agents = vec!["codex"];
+        codex.folder = Some(folder.clone());
+        let mut other = hook(Case::New);
+        other.package = "other".into();
+        other.agents = vec!["claude"];
+        other.folder = Some(folder);
+
+        let lines = review_lines(&[claude, other, codex], false);
+        let headers_and_folders: Vec<_> = lines
+            .iter()
+            .filter(|line| !line.starts_with(' ') || line.starts_with("  from the folder "))
+            .map(String::as_str)
+            .collect();
+        assert_eq!(
+            headers_and_folders,
+            [
+                "hooky 1.0.0, for Claude Code:",
+                "  from the folder /work/team skills (declared as ../team skills)",
+                "other 1.0.0, for Claude Code:",
+                "  from the folder /work/team skills (declared as ../team skills)",
+                "hooky 1.0.0, for Codex:",
+            ]
+        );
+    }
+
+    #[test]
+    fn review_shows_the_entire_sanitized_resolved_folder_path() {
+        let parent = format!("/work/{}", "a".repeat(250));
+        let mut part = hook(Case::New);
+        part.folder = Some((
+            format!("{parent}/team\u{202e} skills").into(),
+            "../skills".into(),
+        ));
+
+        let lines = review_lines(&[part], false);
+        assert_eq!(
+            lines[1],
+            format!("  from the folder {parent}/team skills (declared as ../skills)")
         );
     }
 
@@ -1269,6 +1659,42 @@ mod tests {
             "hooky's 2 hooks and other's hook need confirmation on this machine"
         );
     }
+
+    macro_rules! blocked_kind {
+        ($test:ident, $kind:ident, $id:literal, $noun:literal) => {
+            #[test]
+            fn $test() {
+                let part = Needed::fixture(
+                    "demo",
+                    None,
+                    &["claude"],
+                    ApprovalKind::$kind,
+                    $id,
+                    "fixture",
+                    Case::New,
+                );
+                assert_eq!(
+                    blocked_headline(&[part]),
+                    concat!("demo's ", $noun, " needs confirmation on this machine"),
+                );
+            }
+        };
+    }
+
+    blocked_kind!(lsp_only_blocked_headline, Lsp, "pyright", "language server");
+    blocked_kind!(monitor_only_blocked_headline, Monitor, "watch", "monitor");
+    blocked_kind!(
+        module_only_blocked_headline,
+        Module,
+        "code/mod.js",
+        "module"
+    );
+    blocked_kind!(
+        setting_only_blocked_headline,
+        Setting,
+        "statusLine",
+        "status line"
+    );
 
     #[test]
     fn a_copied_grant_file_never_authorizes_the_same_package_in_another_project() {

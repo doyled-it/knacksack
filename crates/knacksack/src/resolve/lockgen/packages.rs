@@ -11,7 +11,7 @@ use super::{LockError, LockInput, Mode};
 use crate::{
     ExitCode,
     checksum::{Checksum, Domain, Entry, EntryKind, checksum},
-    executable::{EntryFiles, executable_parts},
+    executable::{EntryFiles, ExecutableParts, approval_parts, executable_parts},
     fetch::{FetchError, FetchOptions, FetchRequest, Target, fetch_all},
     git::{CacheRepo, Commit, FetchUrl, read_entries},
     lock::{Approval, ApprovalKind, DepRef, Lock, LockedPackage, approval_manifest},
@@ -20,7 +20,7 @@ use crate::{
     registry::{Fetched, Mismatch, PackageKey, PublishRecord, verify_record},
     resolve::{
         model::Origin,
-        path_catalog::{package_directory, path_package_diagnostic},
+        path_catalog::{path_package_diagnostic, source_directory},
         solve::{Chosen, Solution},
         version::V,
     },
@@ -30,9 +30,23 @@ use crate::{
 
 /// Check the recorded checksums of all local path packages.
 pub fn paths_match(existing: &Lock, manifest_dir: &Path) -> Result<bool, LockError> {
+    for record in &existing.path_marketplaces {
+        if crate::marketplace::folder::read(manifest_dir, &record.path)
+            .map_err(LockError::Root)?
+            .record
+            != *record
+        {
+            return Ok(false);
+        }
+    }
+    trees_match(existing, manifest_dir)
+}
+
+pub(super) fn trees_match(existing: &Lock, manifest_dir: &Path) -> Result<bool, LockError> {
     for pkg in &existing.packages {
-        if let Some(relative) = path_source(&pkg.source)
-            && pkg.checksum != path_checksum(manifest_dir, relative, &pkg.name)?
+        if path_source(&pkg.source).is_some()
+            && pkg.checksum
+                != path_checksum(manifest_dir, &pkg.source, pkg.via.as_deref(), &pkg.name)?
         {
             return Ok(false);
         }
@@ -47,10 +61,10 @@ pub(crate) fn store_path_package(
     store: &Store,
 ) -> Result<(), LockError> {
     let relative = path_source(&package.source).expect("path package");
-    let directory = package_directory(manifest_dir, relative)
+    let directory = source_directory(manifest_dir, &package.source, package.via.as_deref())
         .map_err(|message| LockError::Root(path_package_diagnostic(relative, &message)))?;
     let limits = Limits::default();
-    let entries = path_entries(&directory, limits)
+    let entries = path_entries(&directory, limits, package.via.is_some())
         .map_err(|diagnostic| path_policy_error(&package.name, diagnostic))?;
     store
         .add_tree(&entries, &package.checksum, NamePolicy::Host, limits)
@@ -87,8 +101,13 @@ pub(super) fn build(
     for chosen in &solution.chosen {
         let source = &chosen.source.id;
         let name = names[source];
-        if let Some(path) = path_source(source) {
-            let entries = read_path_entries(input.manifest_dir, path, name)?;
+        if path_source(source).is_some() {
+            let via = chosen
+                .source
+                .via_marketplace
+                .as_deref()
+                .filter(|via| via.starts_with("path+"));
+            let entries = read_path_entries(input.manifest_dir, source, via, name)?;
             let checksum = hash_path_entries(name, &entries, Limits::default())?;
             let approvals = carry_approvals(
                 name,
@@ -96,7 +115,7 @@ pub(super) fn build(
                 existing.get(source).copied(),
                 without.get(source),
             )?;
-            materialized.insert(source, (None, None, checksum, approvals));
+            materialized.insert(source, (None, via.map(str::to_owned), checksum, approvals));
         } else {
             let (request, via) = fetch_request(chosen, name, previous(source))?;
             git_packages.push((chosen, via));
@@ -246,28 +265,25 @@ fn carry_approvals(
     let Some(old) = old else {
         return Ok(Vec::new());
     };
-    let mut eligible = old
-        .approvals
-        .iter()
-        .filter(|approval| {
-            !without
-                .into_iter()
-                .flatten()
-                .any(|exclusion| approval.excluded_by(exclusion))
-        })
-        .peekable();
-    if eligible.peek().is_none() {
+    if old.approvals.is_empty() {
         return Ok(Vec::new());
     }
     let executable = executable_parts(entries, &EntryFiles::new(entries))
         .map_err(|error| executable_error(name, error))?;
     let manifest = approval_manifest(entries).map_err(|error| executable_error(name, error))?;
-    let computed: BTreeSet<_> = executable
-        .parts
-        .iter()
+    let computed: BTreeSet<_> = approval_parts(&executable)
+        .filter(|part| {
+            let identity = crate::agents::PartId::from(*part);
+            !without
+                .into_iter()
+                .flatten()
+                .any(|exclusion| identity.excluded_by(exclusion))
+        })
         .map(|part| Approval::for_part(part, &manifest).0)
         .collect();
-    Ok(eligible
+    Ok(old
+        .approvals
+        .iter()
         .filter(|approval| computed.contains(*approval))
         .cloned()
         .collect())
@@ -469,29 +485,11 @@ fn verify_registry_tree(
     })?;
     let executable = executable_parts(&entries, &EntryFiles::new(&entries))
         .map_err(|error| executable_error(&request.name, error))?;
-    let executables: Vec<_> = executable
-        .parts
-        .iter()
-        .filter_map(|part| {
-            let (approval, declared) = Approval::for_part(part, &manifest);
-            declared.map(|_| (approval.kind, approval.id, approval.digest, approval.powers))
-        })
+    let executables = registry_approvals(&executable, &manifest)
+        .map_err(|reason| manifest_error(&reason))?
+        .into_iter()
+        .map(|approval| (approval.kind, approval.id, approval.digest, approval.powers))
         .collect();
-    for (kind, declarations) in [
-        (ApprovalKind::Hook, &manifest.hooks),
-        (ApprovalKind::Mcp, &manifest.mcp),
-    ] {
-        if let Some(id) = declarations.keys().find(|id| {
-            !executables
-                .iter()
-                .any(|(actual_kind, actual_id, _, _)| kind == *actual_kind && *id == actual_id)
-        }) {
-            return Err(manifest_error(&format!(
-                "ks.toml declares {} {id:?} but no such part was found",
-                kind.as_str()
-            )));
-        }
-    }
     let fetched = Fetched {
         commit: commit.to_string(),
         tree_checksum: actual,
@@ -508,6 +506,40 @@ fn verify_registry_tree(
             .extend(mismatches.into_iter().map(registry_mismatch_message));
         LockError::Mismatch(diagnostic)
     })
+}
+
+fn registry_approvals(
+    executable: &ExecutableParts,
+    manifest: &manifest::Manifest,
+) -> Result<Vec<Approval>, String> {
+    let approvals: Vec<_> = approval_parts(executable)
+        .filter_map(|part| {
+            let (approval, declared) = Approval::for_part(part, manifest);
+            declared.map(|_| approval)
+        })
+        .collect();
+    for (kind, _, declarations) in manifest.powers_tables() {
+        if let Some(id) = declarations.keys().find(|id| {
+            !approvals
+                .iter()
+                .any(|approval| kind == approval.kind && *id == &approval.id)
+        }) {
+            let reason = if executable
+                .parts
+                .iter()
+                .any(|part| ApprovalKind::from(part.kind) == kind && part.id == *id)
+            {
+                "no supported agent runs this part"
+            } else {
+                "no such part was found"
+            };
+            return Err(format!(
+                "ks.toml declares {} {id:?} but {reason}",
+                kind.as_str()
+            ));
+        }
+    }
+    Ok(approvals)
 }
 
 fn registry_mismatch_message(mismatch: Mismatch) -> String {
@@ -556,23 +588,35 @@ fn path_source(source: &SourceId) -> Option<&str> {
     source.as_str().strip_prefix("path+")
 }
 
-fn path_checksum(base: &Path, relative: &str, name: &str) -> Result<Checksum, LockError> {
-    let entries = read_path_entries(base, relative, name)?;
+fn path_checksum(
+    base: &Path,
+    source: &SourceId,
+    via: Option<&str>,
+    name: &str,
+) -> Result<Checksum, LockError> {
+    let entries = read_path_entries(base, source, via, name)?;
     hash_path_entries(name, &entries, Limits::default())
 }
 
 /// Read a path package only when its contents still match the lock.
 pub(crate) fn verified_path_entries(base: &Path, package: &LockedPackage) -> Option<Vec<Entry>> {
-    let relative = path_source(&package.source)?;
-    let entries = read_path_entries(base, relative, &package.name).ok()?;
+    path_source(&package.source)?;
+    let entries =
+        read_path_entries(base, &package.source, package.via.as_deref(), &package.name).ok()?;
     let checksum = hash_path_entries(&package.name, &entries, Limits::default()).ok()?;
     (checksum == package.checksum).then_some(entries)
 }
 
-fn read_path_entries(base: &Path, relative: &str, name: &str) -> Result<Vec<Entry>, LockError> {
-    let directory = package_directory(base, relative)
+fn read_path_entries(
+    base: &Path,
+    source: &SourceId,
+    via: Option<&str>,
+    name: &str,
+) -> Result<Vec<Entry>, LockError> {
+    let relative = path_source(source).expect("path package");
+    let directory = source_directory(base, source, via)
         .map_err(|message| LockError::Root(path_package_diagnostic(relative, &message)))?;
-    path_entries(&directory, Limits::default())
+    path_entries(&directory, Limits::default(), via.is_some())
         .map_err(|diagnostic| path_policy_error(name, diagnostic))
 }
 
@@ -596,7 +640,11 @@ fn path_policy_error(name: &str, mut diagnostic: Diagnostic) -> LockError {
     LockError::Root(diagnostic)
 }
 
-fn path_entries(directory: &Path, limits: Limits) -> Result<Vec<Entry>, Diagnostic> {
+fn path_entries(
+    directory: &Path,
+    limits: Limits,
+    refuse_symlinks: bool,
+) -> Result<Vec<Entry>, Diagnostic> {
     let io_error = |err: std::io::Error| Diagnostic::new(err.to_string(), ExitCode::Failure);
     let mut directories: Vec<(String, ReadDir)> =
         vec![(String::new(), fs::read_dir(directory).map_err(io_error)?)];
@@ -635,6 +683,11 @@ fn path_entries(directory: &Path, limits: Limits) -> Result<Vec<Entry>, Diagnost
             .help("reduce the package entry count"));
         }
         let (kind, bytes) = if kind.is_symlink() {
+            if refuse_symlinks {
+                return Err(Diagnostic::problem(format!(
+                    "symlink at {path:?} is not allowed in a folder marketplace plugin"
+                )));
+            }
             let target = fs::read_link(child.path()).map_err(io_error)?;
             (
                 EntryKind::Symlink,
@@ -701,4 +754,95 @@ fn check_path_size(path: &str, size: u64, total: usize, limits: Limits) -> Resul
         .help("reduce the package size"));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn carry_over_respects_source_specific_skips_and_changes_only_the_edited_lsp() {
+        let mut entries: Vec<_> = [
+            (
+                ".lsp.json",
+                r#"{"one":{"command":"fixture"},"two":{"command":"fixture"}}"#,
+            ),
+            (
+                "skills/fixture/SKILL.md",
+                "---\nhooks: {Stop: [{hooks: [{command: fixture}]}]}\n---\n",
+            ),
+            (
+                "agents/fixture.md",
+                "---\nhooks: {Stop: [{hooks: [{command: fixture}]}]}\n---\n",
+            ),
+            ("README.md", "original"),
+        ]
+        .into_iter()
+        .map(|(path, content)| Entry {
+            path: path.into(),
+            kind: EntryKind::File,
+            bytes: content.as_bytes().into(),
+        })
+        .collect();
+        let parts = executable_parts(&entries, &EntryFiles::new(&entries)).unwrap();
+        let mut lock = LockedPackage {
+            name: "demo".into(),
+            version: None,
+            source: crate::source::SourceId::path("demo").unwrap(),
+            via: None,
+            commit: None,
+            dependencies: vec![],
+            without: vec![],
+            agents: vec![],
+            agent_trust: Default::default(),
+            checksum: checksum(Domain::Tree, &entries).unwrap(),
+            approvals: parts
+                .parts
+                .iter()
+                .map(|part| Approval::for_part(part, &Default::default()).0)
+                .collect(),
+        };
+        entries[3].bytes = b"unrelated documentation edit".to_vec();
+        let without = BTreeSet::from(["hook:stop".into()]);
+        let carried = carry_approvals("demo", &entries, Some(&lock), Some(&without)).unwrap();
+        assert_eq!(carried.len(), 3);
+        assert!(
+            carried
+                .iter()
+                .any(|part| part.id == "skills/fixture/SKILL.md:stop:0:0")
+        );
+        lock.approvals = carried;
+        entries[0].bytes = br#"{"one":{"command":"changed"},"two":{"command":"fixture"}}"#.to_vec();
+        let carried = carry_approvals("demo", &entries, Some(&lock), None).unwrap();
+        assert_eq!(carried.len(), 2);
+        assert!(carried.iter().any(|part| part.id == "two"));
+        assert!(!carried.iter().any(|part| part.id == "one"));
+        let without = BTreeSet::from(["lsp:two".into(), "skills/fixture".into()]);
+        assert!(
+            carry_approvals("demo", &entries, Some(&lock), Some(&without))
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn registry_verification_rejects_a_declaration_for_a_part_no_supported_agent_runs() {
+        let entries = [Entry {
+            path: "agents/fixture.md".into(),
+            kind: EntryKind::File,
+            bytes: b"---\nhooks: {PreToolUse: [{hooks: [{command: fixture}]}]}\n---\n".to_vec(),
+        }];
+        let selection = executable_parts(&entries, &EntryFiles::new(&entries)).unwrap();
+        let manifest = manifest::parse("[hooks.\"agents/fixture.md:pre_tool_use:0:0\"]").unwrap();
+
+        assert_eq!(
+            registry_approvals(&selection, &manifest).unwrap_err(),
+            "ks.toml declares hook \"agents/fixture.md:pre_tool_use:0:0\" but no supported agent runs this part"
+        );
+        assert!(
+            registry_approvals(&selection, &manifest::Manifest::default())
+                .unwrap()
+                .is_empty()
+        );
+    }
 }

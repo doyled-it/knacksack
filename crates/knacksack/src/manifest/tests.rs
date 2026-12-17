@@ -3,6 +3,95 @@ use crate::{ExitCode, output::diagnostic::Diagnostic};
 use std::fmt::Write as _;
 
 #[test]
+fn folder_marketplace_paths_are_portable() {
+    for path in [
+        "/work/skills",
+        "C:/work/skills",
+        "./skills",
+        "../skills",
+        "../../team/skills",
+    ] {
+        let text = format!("[marketplaces]\nwork = {{ path = '{path}' }}\n");
+        assert!(parse(&text).is_ok(), "{path}: {:?}", parse(&text));
+    }
+    for path in [
+        "",
+        ".",
+        "skills",
+        "~/skills",
+        "./$SKILLS",
+        "./%USERPROFILE%/skills",
+        r"\\host\share",
+        "//host/share",
+        r"\\.\C:\skills",
+        r"\\?\C:\skills",
+        "C:skills",
+        r".\skills",
+        r"C:\work\skills",
+    ] {
+        let text = format!("[marketplaces]\nwork = {{ path = '{path}' }}\n");
+        let error = parse(&text).unwrap_err();
+        assert_eq!(
+            error.problems[0].headline, "invalid marketplace folder path",
+            "{path}"
+        );
+    }
+    for text in [
+        "[marketplaces.work]\npath = './skills'",
+        "[marketplaces]\nwork = { path = './skills', url = 'https://example.org/marketplace.json' }",
+    ] {
+        assert!(parse(text).is_err());
+    }
+}
+
+#[test]
+fn executable_powers_tables_parse_validate_and_survive_edits() {
+    for table in [
+        "lsp.pyright",
+        "monitor.watch",
+        "module.\"code/mod.js\"",
+        "setting.statusLine",
+        "hooks.\"skills/x/SKILL.md:pre_tool_use:0:0\"",
+    ] {
+        let input = format!("[{table}]\nfs.read = ['~/state']\nenv = ['HOME'] # retained\n");
+        parse(&input).unwrap();
+        let mut doc = ManifestDoc::parse(&input).unwrap();
+        doc.add_dependency("tool", &DependencySpec::default())
+            .unwrap();
+        assert!(doc.to_string().starts_with(&input));
+
+        for (field, diagnostic) in [
+            ("nenv = ['HOME']", "unknown manifest key"),
+            ("exec = ['git --version']", "invalid powers entry"),
+        ] {
+            let error = parse(&format!("{input}{field}\n")).unwrap_err();
+            assert!(error.to_string().contains(diagnostic), "{error}");
+        }
+    }
+}
+
+#[test]
+fn executable_exclusions_allow_names_and_normalized_module_paths() {
+    for selector in [
+        "lsp:server",
+        "monitor:watch",
+        "module:code/mod.js",
+        "setting:statusLine",
+    ] {
+        assert!(super::valid_without(selector), "{selector}");
+    }
+    for selector in [
+        "lsp:",
+        "monitor:a/b",
+        "module:../mod.js",
+        "module:./mod.js",
+        "setting:bad key",
+    ] {
+        assert!(!super::valid_without(selector), "{selector}");
+    }
+}
+
+#[test]
 fn marketplaces_parse_and_survive_manifest_edits() {
     let input = concat!(
         "# Trusted repositories\r\n",
@@ -151,11 +240,11 @@ fn marketplaces_allow_at_most_64_entries() {
 }
 
 #[test]
-fn marketplaces_require_string_values() {
+fn marketplaces_reject_values_other_than_a_git_string_or_location_table() {
     assert_marketplaces_diagnostic(
         "[marketplaces]\nrepo = 42\n",
         "marketplaces.repo: invalid TOML manifest: TOML error at line 2, column 8: \
-         invalid type: integer `42`, expected a Git URL string or a table with one `url` key",
+         invalid type: integer `42`, expected a Git URL string or a table with a `url` or `path` key",
         r#"use `marketplaces.<name> = "https://host/owner/repo"`"#,
     );
 }

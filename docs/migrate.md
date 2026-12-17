@@ -38,6 +38,13 @@ codex plugin marketplace add <source>
 
 Add an entry to `[marketplaces]` in `ks.toml`. A string is a Git repository. A table with `url` is an HTTPS marketplace manifest. See [ks.toml](manifest.md#marketplaces).
 
+```toml
+[marketplaces]
+work = "https://example.org/skills.git"
+```
+
+For a checkout on disk, see [Try your changes before you publish](try-local-changes.md).
+
 ### Update a plugin
 
 You ran:
@@ -107,7 +114,7 @@ Then, for each plugin you want to move:
    ks add example-tools --git https://example.org/team/tools.git --subdir plugins/example-tools
    ```
 
-   If the plugin has hooks or MCP servers, `ks` shows them and asks once. See [confirm hooks and MCP servers](manage-packages.md#confirm-hooks-and-mcp-servers).
+   If the plugin has executable parts that need confirmation, `ks` shows them in one prompt. See [confirm executable parts](manage-packages.md#confirm-executable-parts).
 
 2. Check that `ks` installed it.
 

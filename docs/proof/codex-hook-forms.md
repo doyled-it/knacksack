@@ -67,6 +67,9 @@ note: 2 hooks in forms cannot run on Codex (they use unsupported variable substi
         hook command, then run ks lock
 ```
 
+Current wording says that ks did not approve the hooks for Codex and keeps
+the count and the `-v` hint.
+
 ```text
 No problems found
 doctor exit: 0

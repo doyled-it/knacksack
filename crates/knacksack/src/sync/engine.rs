@@ -199,6 +199,7 @@ impl Engine<'_> {
                 &original_manifest,
                 add,
                 self.session.manifest_dir(),
+                self.session.scope.root().is_none(),
             )?),
             Operation::AddMany(specs) => Some(edit::PreparedEdit {
                 document: edit::batch_document(&original_manifest, specs)?,
@@ -217,6 +218,7 @@ impl Engine<'_> {
             .unwrap_or_else(|| original_manifest.clone());
         let mut edited = manifest_bytes != original_manifest;
         let manifest = manifest::parse(&manifest_bytes)?;
+        manifest.check_marketplace_scope(self.session.scope.root().is_none())?;
         crate::progress::phase("Checking agents", None);
         let (agents, absent) = self.select(request.agents)?;
         let store = Store::open(self.cache_dir)?;
@@ -305,6 +307,7 @@ impl Engine<'_> {
                 || (manifest.marketplaces.is_empty()
                     && base.is_some_and(|lock| {
                         lock.marketplaces.is_empty()
+                            && lock.path_marketplaces.is_empty()
                             && lockgen::lock_satisfies(&manifest, lock)
                             && lockgen::paths_match(lock, self.session.manifest_dir())
                                 .unwrap_or(false)
@@ -510,6 +513,7 @@ impl Engine<'_> {
             report.warnings.clone_from(&warnings);
             let mut planned = Vec::new();
             let mut trees_to_verify = BTreeSet::new();
+            let mut installing = BTreeSet::new();
             let skipped = desired::skips(&report.lock, &prepared);
             for &adapter in &agents {
                 let agent = adapter.agent();
@@ -574,17 +578,29 @@ impl Engine<'_> {
                 };
                 if let Some(excluded) = skipped.get(agent.as_str()) {
                     for (name, reason) in excluded {
+                        let package = prepared
+                            .iter()
+                            .find(|package| &package.name == name)
+                            .expect("skips come from prepared packages");
                         match reason {
                             SkipReason::HookFiles => add_warning(
                                 &mut report,
-                                Diagnostic::warning(format!(
-                                    "Codex skipped {name:?} because its hooks use multiple files"
-                                ))
-                                .help("move the hooks to one file and run `ks lock`"),
+                                notices::hooks_in_multiple_files(package, request.verbose),
                             ),
-                            SkipReason::AgentsOnly => report.notes.push(format!(
-                                "{name} is not installed for Codex: it only has agent definitions, which Codex does not load"
-                            )),
+                            SkipReason::AgentsOnly => {
+                                let note = AdapterWarning::AgentsIgnored {
+                                    package: name.clone(),
+                                    names: package.parts.agents.clone(),
+                                }
+                                .diagnostic_with_details(request.verbose);
+                                report.notes.push(format!(
+                                    "{}. {name} is not installed for Codex",
+                                    note.headline
+                                ));
+                                report.notes.extend(
+                                    note.causes.into_iter().map(|name| format!("  {name}")),
+                                );
+                            }
                         }
                     }
                 }
@@ -616,6 +632,7 @@ impl Engine<'_> {
                                 || plan.steps.iter().any(|step| matches!(step,
                                     Step::InstallPlugin { plugin } | Step::EnablePlugin { plugin } if plugin == &key))
                             {
+                                installing.insert(package.name.clone());
                                 materialising.insert(package.name.clone());
                             }
                         }
@@ -663,6 +680,25 @@ impl Engine<'_> {
             }
 
             let new_approvals = report.needed.iter().any(|part| part.case == Case::New);
+            let unavailable_hooks = if new_approvals {
+                let packages_for = |agent| {
+                    planned
+                        .iter()
+                        .find(|(adapter, _, _, _)| adapter.agent() == agent)
+                        .map_or(&[][..], |(_, desired, _, _)| desired.packages.as_slice())
+                };
+                notices::unavailable_codex_hooks(
+                    packages_for(Agent::Codex),
+                    packages_for(Agent::Claude),
+                )?
+            } else {
+                Default::default()
+            };
+            trust::describe_folders(
+                &mut report.needed,
+                &report.lock,
+                self.session.manifest_dir(),
+            )?;
             trust::describe_history(&mut report.needed, previous, &report.lock, &mut trees);
             let mut prospective = report.lock.clone();
             trust::add_lock_approvals(&mut prospective, &report.needed);
@@ -670,11 +706,13 @@ impl Engine<'_> {
                 report.diff = diff::packages(previous, &prospective);
                 report.updated = report.diff.len();
                 report.diff.extend(marketplace_diff.iter().cloned());
-                report.diff.extend(diff::approvals(
+                report.diff.extend(diff::approvals_for_agents(
                     previous,
                     &prospective,
                     request.verbose,
                     Some(&mut trees),
+                    &[],
+                    &unavailable_hooks,
                 ));
                 if report.diff.is_empty() {
                     report.diff.push("No package changes".into());
@@ -743,7 +781,7 @@ impl Engine<'_> {
                                     "adoption requires approval for all executable parts",
                                     ExitCode::Failure,
                                 )
-                                .cause("adoption keeps the native plugin's hooks and MCP servers")
+                                .cause("adoption keeps the native plugin's hooks, MCP servers and other parts that run code")
                                 .help(format!(
                                     "run `ks adopt{scope}` to review the parts or `ks adopt{scope} --trust` to approve them"
                                 ));
@@ -773,8 +811,13 @@ impl Engine<'_> {
                                 && keys.iter().all(|key| skippable.contains(key)) =>
                         {
                             report.needed.retain(|part| !keys.contains(&part.key()));
-                            manifest_bytes =
-                                trust::apply_skips(&manifest_bytes, &direct, &mut lock, keys)?;
+                            manifest_bytes = trust::apply_skips(
+                                &manifest_bytes,
+                                &direct,
+                                &mut lock,
+                                &prepared,
+                                keys,
+                            )?;
                             edited = true;
                             changed = true;
                             accepted = Some(report.needed);
@@ -800,15 +843,28 @@ impl Engine<'_> {
                 }
             }
             if !is_update {
-                report.notes.extend(diff::approvals(
+                report.notes.extend(diff::approvals_for_agents(
                     previous,
                     &prospective,
                     request.verbose,
                     Some(&mut trees),
+                    if request.trust || request.dry_run {
+                        &[]
+                    } else {
+                        &report.needed
+                    },
+                    &unavailable_hooks,
                 ));
             }
             report.lock = prospective;
             changed |= new_approvals;
+            report.warnings.extend(notices::ignored_marketplace_files(
+                &self.fetch.git,
+                self.session.manifest_dir(),
+                &report.lock,
+                &installing,
+                request.verbose,
+            ));
             break (report, planned, prepared, skipped, targets);
         };
         let bytes = if request.dry_run {
@@ -860,7 +916,7 @@ impl Engine<'_> {
             };
             if !request.dry_run {
                 wanted
-                    .check_local_approvals(&self.env.state_dir)
+                    .check_local_approvals(&self.env.state_dir, adapter.agent())
                     .map_err(adapter_error)?;
                 let input = ApplyInput {
                     adapter,
@@ -869,7 +925,9 @@ impl Engine<'_> {
                     previous,
                     verbose: request.verbose,
                 };
-                if let Some(changed) = self.apply(input, owned, &mut result, &mut report) {
+                if let Some(changed) =
+                    self.apply(input, owned, &mut result, &mut report, &mut trees)
+                {
                     let granted = match evidence.grant(
                         adapter,
                         self.env,
@@ -1121,6 +1179,7 @@ impl Engine<'_> {
         owned: Owned,
         result: &mut AgentResult,
         report: &mut Report,
+        trees: &mut diff::Trees<'_>,
     ) -> Option<bool> {
         let ApplyInput {
             adapter,
@@ -1158,34 +1217,48 @@ impl Engine<'_> {
         let changed_here: BTreeSet<String> = packages
             .iter()
             .filter(|p| {
-                !before
-                    .iter()
-                    .any(|old| old.name == p.name && old.fingerprint == p.fingerprint)
+                !before.iter().any(|old| {
+                    old.name == p.name && old.source == p.source && old.fingerprint == p.fingerprint
+                })
             })
             .map(|p| p.name.clone())
             .collect();
         report.installed.extend(changed_here.iter().cloned());
-        report.removed += before
+        let removed = before
             .iter()
             .filter(|p| !packages.iter().any(|next| next.name == p.name))
             .count();
+        report.removed += removed;
         let mut restart = applied.needs_restart;
         for warning in applied.warnings {
             if matches!(
                 warning,
-                AdapterWarning::NeedsRestart | AdapterWarning::NeedsRestartAfterExecutableChange
+                AdapterWarning::NeedsRestart | AdapterWarning::NeedsRestartAfterExecutableChange(_)
             ) {
                 restart = true;
             } else {
                 add_warning(report, warning.diagnostic_with_details(verbose));
             }
         }
-        if restart {
+        if restart && removed > 0 {
+            add_warning(report, notices::restart_after_removal(adapter.agent()));
+        }
+        if restart && (removed == 0 || !changed_here.is_empty()) {
+            let retained = before
+                .iter()
+                .filter(|old| packages.iter().any(|next| next.name == old.name));
             add_warning(
                 report,
                 notices::restart(
                     adapter.agent(),
-                    notices::executable_replaced(previous, &report.lock, before),
+                    notices::executable_replaced(
+                        previous,
+                        &report.lock,
+                        retained,
+                        |package, approval| {
+                            trees.previous_part_runs(&package.checksum, approval, adapter.agent())
+                        },
+                    ),
                 ),
             );
         }

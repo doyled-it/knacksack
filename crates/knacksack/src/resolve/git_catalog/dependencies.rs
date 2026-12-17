@@ -3,11 +3,11 @@
 use semver::VersionReq;
 use serde_json::Value;
 
-use super::{Discovered, GitCatalog, candidate_error, check_edge_count, diagnostic_text};
+use super::{Discovered, GitCatalog, Listing, candidate_error, check_edge_count, diagnostic_text};
 use crate::{
     git::{CacheRepo, Commit, FetchUrl, GitError},
     manifest::{self, Dependency, DependencySpec},
-    marketplace::{DeclaredDep, PluginEntry},
+    marketplace::DeclaredDep,
     names::validate_package_name,
     output::diagnostic::Diagnostic,
     resolve::{
@@ -31,19 +31,7 @@ impl GitCatalog {
             self.read_manifest(src, repo, commit, file, limit)
         })?;
 
-        if let Some(key) = &src.via_marketplace {
-            let listing = self.marketplace(key, Some(src))?;
-            for entry in &listing.marketplace.plugins {
-                if let PluginEntry::Supported(plugin) = entry
-                    && plugin.source == src.id
-                {
-                    check_edge_count(&src.id, edges.len() + plugin.declared_dependencies.len())?;
-                    for dependency in &plugin.declared_dependencies {
-                        edges.push(self.declared_edge(src, dependency)?);
-                    }
-                }
-            }
-        }
+        self.entry_dependencies(src, &mut edges)?;
         Ok(edges)
     }
 
@@ -134,7 +122,7 @@ impl GitCatalog {
                 }).collect::<Discovered<Vec<_>>>()?;
                 for dependency in &declarations {
                     edges.push(
-                        self.declared_edge(src, dependency)
+                        self.declared_edge(src, dependency, None)
                             .map_err(|err| in_manifest(path, err))?,
                     );
                 }
@@ -144,7 +132,12 @@ impl GitCatalog {
         Ok(edges)
     }
 
-    fn declared_edge(&self, src: &SourceRef, dependency: &DeclaredDep) -> Discovered<Edge> {
+    pub(super) fn declared_edge(
+        &self,
+        src: &SourceRef,
+        dependency: &DeclaredDep,
+        folder_catalog: Option<&Listing>,
+    ) -> Discovered<Edge> {
         let name = match dependency {
             DeclaredDep::Bare(name) | DeclaredDep::Qualified { name, .. } => name,
         };
@@ -167,6 +160,11 @@ impl GitCatalog {
                     )
                 })?);
             }
+        }
+        if spec.marketplace.is_none()
+            && let Some(listing) = folder_catalog
+        {
+            return self.edge_from_listing(listing, name, spec.version.unwrap_or(VersionReq::STAR));
         }
         self.dependency_edge(src, name, spec, None)
     }
@@ -202,7 +200,16 @@ impl GitCatalog {
                     "path dependencies are only allowed in root manifests and path packages".into(),
                 )
             })?;
-            let id = SourceId::path(&format!("{parent}/{path}"))
+            let folder_marketplace = src
+                .via_marketplace
+                .as_deref()
+                .filter(|marketplace| marketplace.starts_with("path+"));
+            let locate = if folder_marketplace.is_some() {
+                SourceId::marketplace_path
+            } else {
+                SourceId::path
+            };
+            let id = locate(&format!("{}/{path}", parent.trim_end_matches('/')))
                 .map_err(|error| invalid(error.to_string()))?;
             Edge {
                 name: name.to_owned(),
@@ -210,7 +217,7 @@ impl GitCatalog {
                 source: SourceRef {
                     id,
                     fetch: None,
-                    via_marketplace: None,
+                    via_marketplace: folder_marketplace.map(str::to_owned),
                     marketplace_fetch: None,
                     registry: None,
                 },
@@ -244,6 +251,26 @@ impl GitCatalog {
                 .as_deref()
                 .or(src.via_marketplace.as_deref())
                 .ok_or_else(|| {
+                    if src.id.as_str().starts_with("path+") {
+                        return super::CatalogError::Diagnostic(
+                            Diagnostic::problem(format!("dependency {name} has no source"))
+                                .cause(format!(
+                                    "the path package {} does not specify where to find it",
+                                    src.id.as_str().trim_start_matches("path+")
+                                ))
+                                .help(format!(
+                                    "declare the marketplace that lists {name} with {}",
+                                    crate::sync::edit::marketplace_add_help(
+                                        name,
+                                        None,
+                                        self.global_scope
+                                    )
+                                ))
+                                .help(format!(
+                                    "set `marketplace = \"<alias>\"` for {name} in the path package"
+                                )),
+                        );
+                    }
                     candidate_error(
                         &src.id,
                         format!("dependency {name} has no source; add git or marketplace to it"),
@@ -279,6 +306,9 @@ impl GitCatalog {
                     format!("ignoring {path}: manifest path is not a regular file"),
                 );
                 Ok(None)
+            }
+            Err(error @ GitError::CacheChanged { .. }) => {
+                Err(super::CatalogError::Diagnostic(error.into()))
             }
             Err(error) => {
                 let detail = diagnostic_text(&Diagnostic::from(error));

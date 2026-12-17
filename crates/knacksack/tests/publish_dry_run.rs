@@ -62,6 +62,44 @@ fn ks(root: &Path, scratch: &Path) -> assert_cmd::Command {
 }
 
 #[test]
+fn refuses_a_folder_marketplace_source_as_the_publish_origin() {
+    let scratch = tempdir().unwrap();
+    let root = scratch.path().join("package");
+    fs::create_dir(&root).unwrap();
+    package(&root);
+    git(
+        &root,
+        &[
+            "remote",
+            "set-url",
+            "origin",
+            "path+../skills/plugins/example",
+        ],
+    );
+    ks(&root, scratch.path())
+        .args(["publish", "--dry-run"])
+        .assert()
+        .failure()
+        .stderr(contains("origin must point to a GitHub repository"));
+}
+
+#[test]
+fn refuses_to_publish_a_package_with_a_folder_marketplace_dependency() {
+    let scratch = tempdir().unwrap();
+    let root = scratch.path().join("package");
+    fs::create_dir(&root).unwrap();
+    package(&root);
+    let path = root.join("ks.toml");
+    let manifest = fs::read_to_string(&path).unwrap();
+    fs::write(path, format!("{manifest}\n[marketplaces]\nwork = {{ path = '../skills' }}\n[dependencies]\nhelper = {{ marketplace = 'work' }}\n")).unwrap();
+    ks(&root, scratch.path())
+        .args(["publish", "--dry-run"])
+        .assert()
+        .failure()
+        .stderr(contains("uses the local marketplace"));
+}
+
+#[test]
 fn a_dry_run_prints_one_human_line_and_json_only_on_request() {
     let scratch = tempdir().unwrap();
     let root = scratch.path().join("package");

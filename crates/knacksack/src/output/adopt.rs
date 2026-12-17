@@ -83,6 +83,7 @@ fn write_preview(
             key: &row.native.key,
             scope: row.native.scope.as_str(),
             source: source_label(row, package),
+            via: reexport_marketplace(row, package),
             edit: package
                 .and_then(|package| package.edit.as_ref())
                 .map(manifest_entry),
@@ -180,6 +181,9 @@ fn write_preview(
         );
         preview_line(out, "", &format!("{}{detail}", block.key))?;
         preview_line(out, "    from    ", &block.source)?;
+        if let Some(via) = block.via {
+            preview_line(out, "    via     ", via)?;
+        }
         if let Some(edit) = block.edit {
             preview_line(out, "    adds    ", &edit)?;
         }
@@ -218,6 +222,10 @@ fn write_preview(
                     "{alias} = {{ url = {} }}",
                     toml_edit::Value::from(url.as_str())
                 ),
+                MarketplaceLocation::Path(path) => format!(
+                    "{alias} = {{ path = {} }}",
+                    toml_edit::Value::from(path.as_str())
+                ),
             };
             preview_line(out, "", &entry)?;
         }
@@ -247,6 +255,7 @@ struct PreviewBlock<'a> {
     key: &'a str,
     scope: &'static str,
     source: String,
+    via: Option<&'a str>,
     edit: Option<String>,
     version: String,
     blocker: Option<&'a str>,
@@ -257,6 +266,19 @@ fn agent_names(agents: &BTreeSet<&'static str>) -> String {
 }
 
 fn source_label(row: &Candidate, package: Option<&Package>) -> String {
+    if reexport_marketplace(row, package).is_some()
+        && let Some(package) = package
+    {
+        let source = &package.locked.source;
+        let repo = source.repo();
+        let repo = repo.as_str();
+        let repo = repo
+            .trim_start_matches("git+")
+            .trim_start_matches("https://");
+        return source
+            .subdir()
+            .map_or_else(|| repo.into(), |path| format!("{repo} {path}"));
+    }
     match &row.source {
         NativeSource::Git { url, subdir, .. } => {
             let subdir = subdir.as_deref().or_else(|| {
@@ -273,6 +295,22 @@ fn source_label(row: &Candidate, package: Option<&Package>) -> String {
         NativeSource::Local { path } => path.display().to_string(),
         NativeSource::Unknown { .. } => "unknown".into(),
     }
+}
+
+fn reexport_marketplace<'a>(row: &'a Candidate, package: Option<&Package>) -> Option<&'a str> {
+    let source = &package?.locked.source;
+    if !source.as_str().starts_with("git+") {
+        return None;
+    }
+    let reexported = match &row.source {
+        NativeSource::Git {
+            url, subdir: None, ..
+        } => crate::source::SourceId::parse_git(url, None)
+            .is_ok_and(|native| native != source.repo()),
+        NativeSource::Https { .. } => true,
+        _ => false,
+    };
+    reexported.then_some(row.native.marketplace.as_str())
 }
 
 fn manifest_entry(edit: &crate::sync::edit::AddSpec) -> String {
@@ -551,10 +589,14 @@ fn write_outcome(
         helps.extend(skip.help.as_ref());
     }
     for (plugin, (problem, causes, helps)) in by_plugin {
-        if !problem && causes.is_empty() && helps.is_empty() {
+        if causes.is_empty() && helps.is_empty() {
             continue;
         }
-        let mut error = Diagnostic::warning(plugin);
+        let mut error = Diagnostic::warning(if causes.is_empty() {
+            format!("to retry adoption of {plugin}")
+        } else {
+            plugin.clone()
+        });
         for cause in causes {
             error = error.cause(cause);
         }
@@ -562,10 +604,31 @@ fn write_outcome(
             error = error.help(help);
         }
         let error = sanitize::diagnostic(&error);
-        if problem {
+        if problem && !error.causes.is_empty() {
             error.render(out, theme)?;
         } else {
             error.render_labelled(out, theme, "note")?;
+        }
+    }
+    let copies = report
+        .skipped
+        .iter()
+        .filter(|skip| skip.row.is_some())
+        .count();
+    if copies > 0 {
+        let noun = if copies == 1 {
+            "plugin copy"
+        } else {
+            "plugin copies"
+        };
+        let summary = format!("{copies} {noun} not adopted (reasons above)");
+        for line in super::width::wrap(
+            &summary,
+            super::width::wrap_width(theme.width),
+            "note: ",
+            "      ",
+        ) {
+            writeln!(out, "{line}")?;
         }
     }
 
@@ -601,6 +664,46 @@ mod tests {
     };
 
     use super::*;
+
+    #[test]
+    fn skipped_preview_rows_are_counted_without_repeating_their_keys() {
+        for (named, expected) in [(false, ExitCode::Success), (true, ExitCode::Failure)] {
+            let row = crate::adopt::Skipped {
+                previewed: true,
+                row: Some((Agent::Claude, NativeScope::User)),
+                problem: named,
+                ..crate::adopt::Skipped::new("demo@native", "cannot confirm the copy")
+            };
+            let report = ResultSet {
+                skipped: vec![row],
+                ..ResultSet::default()
+            };
+            let mut out = Vec::new();
+            let code = write_outcome(
+                &mut out,
+                &Theme::plain(80),
+                &report,
+                false,
+                Finish::from_completion(true, true, named),
+            )
+            .unwrap();
+            assert_eq!(out, b"note: 1 plugin copy not adopted (reasons above)\n");
+            assert_eq!(code, expected);
+            out.clear();
+            write_outcome(
+                &mut out,
+                &Theme::plain(30),
+                &report,
+                false,
+                Finish::from_completion(true, true, named),
+            )
+            .unwrap();
+            assert_eq!(
+                out,
+                b"note: 1 plugin copy not\n      adopted (reasons above)\n"
+            );
+        }
+    }
 
     #[test]
     fn declined_adoption_preserves_diagnostics_and_only_named_blockers_fail() {
@@ -750,7 +853,14 @@ mod tests {
             packages: vec![Package {
                 already_declared: false,
                 edit: None,
-                locked,
+                locked: crate::lock::LockedPackage {
+                    source: crate::source::SourceId::parse_git(
+                        "https://github.com/example-org/upstream",
+                        Some("plugins/demo"),
+                    )
+                    .unwrap(),
+                    ..locked
+                },
                 rows: vec![row.clone()],
                 unconfirmed_tags: BTreeSet::new(),
                 comparison_timed_out: false,
@@ -780,10 +890,9 @@ mod tests {
             )
             .unwrap();
             assert!(stdout.is_empty());
-            assert!(
-                String::from_utf8(stderr)
-                    .unwrap()
-                    .contains("demo@native   Codex, user scope, 1.0.0 -> aaaaaaa")
+            assert_eq!(
+                String::from_utf8(stderr).unwrap(),
+                "demo@native   Codex, user scope, 1.0.0 -> aaaaaaa\n    from    github.com/example-org/upstream plugins/demo\n    via     native\n    note    already in ks.toml\n\n"
             );
             let mut closed = &mut [][..];
             let error = preview_to(

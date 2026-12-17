@@ -10,6 +10,7 @@ This page defines the public registry index, version 1. The publish service writ
 
 - Each entry of `executables` now carries `declared`, the declared powers of the hook or server as a canonical table that must hash to `powers`. This changes version 1 before any release, so `v`, the path and `min_client` stay as they are and no index with the old shape was ever published. A client that reads the new field needs no migration path.
 - `executables[].digest` now holds the per-part digest of one hook or MCP server. It previously meant the package-wide executable digest. No index with that earlier meaning was published. The change keeps the index byte layout, `v`, and `min_client`.
+- `executables[].kind` also accepts `lsp`, `monitor`, `module` and `setting`. The record fields, `v`, index path and `min_client` stay the same.
 
 The index holds metadata only. Package files stay in the author's repository.
 
@@ -68,16 +69,20 @@ A `transfer` line replaces the recorded `owner_id` or `repo_id`, and it is the o
 | `tag` | String | The git tag that named the version. |
 | `checksum` | String | Tree checksum of the package folder at `commit`, `sha256:` and 64 lowercase hex digits. See [checksum](checksum.md). |
 | `dependencies` | Array | Declared dependencies, each `{name, req, source}`. `source` is a canonical `git+` source (a `path+` source is invalid) and is required, so a record never causes a short-name lookup. |
-| `executables` | Array | One `{kind, id, digest, powers, declared}` per hook or MCP server with declared powers. `kind`, `id`, `digest` and `powers` have the shape of a lock approval. `kind` is `hook` or `mcp`. `digest` is the [per-part digest](executable-parts.md). `declared` is described in [declared powers](#declared-powers). |
+| `executables` | Array | One `{kind, id, digest, powers, declared}` per executable part with declared powers that at least one supported agent runs. `kind`, `id`, `digest` and `powers` have the shape of a lock approval. `kind` is `hook`, `mcp`, `lsp`, `monitor`, `module` or `setting`. `digest` is the [per-part digest](executable-parts.md). `declared` is described in [declared powers](#declared-powers). |
 | `agents` | Array | Supported agents, `claude` and `codex`. |
 | `description` | String | Optional one-line description. |
 | `checks` | Object | Static check results: `manifest_valid` (boolean) and `flagged` (array of strings, empty when nothing was flagged). |
 | `publisher` | String | How the caller proved control: `oidc` or `device`. |
 | `published_at` | Timestamp | Set by the service. |
 
+Skill and command frontmatter hooks use the Markdown file path in a `hook` ID.
+Agent frontmatter hooks ignored by all supported agents are absent from
+`executables`.
+
 #### Declared powers
 
-`declared` is required. It has exactly the keys `fs` (an object with `read` and `write`), `net`, `env` and `exec`, and every list is present, even when empty. A missing or extra key makes the file invalid. It holds the powers the package's `ks.toml` declares for this hook or server:
+`declared` is required. It has exactly the keys `fs` (an object with `read` and `write`), `net`, `env` and `exec`, and every list is present, even when empty. A missing or extra key makes the file invalid. It holds the powers the package's `ks.toml` declares for the executable part.
 
 ```json
 {"fs":{"read":["~/.config/foo"],"write":[]},"net":["api.example.org"],"env":[],"exec":["git"]}
@@ -170,7 +175,7 @@ The client checks a record before it writes anything to the lock. Any mismatch s
 1. Fetch `source` and read `commit`. The commit must exist.
 2. Compute the tree checksum of the package folder at that commit and require it to equal `checksum`.
 3. Read `ks.toml` at that commit and require `[package].name` to equal the registry `name`.
-4. The set of hook and server IDs with powers tables in the package must match `executables` by kind and ID. For each entry, compute the [per-part digest](executable-parts.md) of the matching hook or server and require it to equal `digest`. The `powers` digest must equal the digest of the matching powers table in the manifest.
+4. The set of executable parts with powers tables in the package must match `executables` by kind and ID. Every table must name a part that a supported agent runs. For each entry, compute the [per-part digest](executable-parts.md) of the matching part and require it to equal `digest`. The `powers` digest must equal the digest of the matching powers table in the manifest.
 5. Require `source` to name the same GitHub owner as the registry `owner`.
 
 Agreement with an existing lock entry is a separate check. The lock's `source`, `commit` and `checksum` must equal the record's. A difference is reported and the lock is not changed. A locked package whose version carries a `malware` yank fails `--locked` installs, and a changed `owner_id` is reported.

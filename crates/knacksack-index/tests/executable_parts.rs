@@ -155,6 +155,430 @@ fn executable_markdown_hooks_cover_frontmatter_only() {
 }
 
 #[test]
+fn discovers_hooks_in_markdown_and_tracks_frontmatter_edits() {
+    use knacksack_index::executable::{PartSource, is_inert_update};
+
+    let markdown =
+        "---\ndescription: Demo\nHooks: {PreToolUse: [{hooks: [{command: check}]}]}\n---\nbody";
+    let paths = [
+        ("skills/demo/SKILL.md", PartSource::SkillFrontmatterHook),
+        ("COMMANDS/demo.MD", PartSource::CommandFrontmatterHook),
+        ("Agents/demo.md", PartSource::AgentFrontmatterHook),
+        ("skills/demo/reference.md", PartSource::SkillFrontmatterHook),
+        ("SKILL.md", PartSource::SkillFrontmatterHook),
+    ];
+    for (path, source) in paths {
+        let before = [file(path, markdown)];
+        let parts = discover(&before);
+        let [part] = parts.parts.as_slice() else {
+            panic!("expected one frontmatter hook in {path}");
+        };
+        assert_eq!(part.source, source);
+        assert_eq!(part.id, format!("{path}:pre_tool_use:0:0"));
+        assert_eq!(part.definition_paths, [path]);
+        let body_edit = [file(path, &markdown.replace("body", "new body"))];
+        let block_edit = [file(path, &markdown.replace("Demo", "Updated"))];
+        assert!(is_inert_update(&before, &body_edit).unwrap());
+        assert!(changed(&before, &body_edit).is_empty());
+        assert!(!is_inert_update(&before, &block_edit).unwrap());
+        assert_eq!(
+            changed(&before, &block_edit).as_slice(),
+            std::slice::from_ref(&part.id)
+        );
+    }
+}
+
+#[test]
+fn rejects_ambiguous_frontmatter_and_inline_command_hooks() {
+    let path = "skills/demo/SKILL.md";
+    let deep = format!("hooks: {{}}\nother: {}0{}", "[".repeat(16), "]".repeat(16));
+    let big = format!("description: hooks{}", " ".repeat(1024 * 1024));
+    for (block, reason) in [
+        ("hooks: {}\nmetadata: {x: 1, x: 2}", "duplicate"),
+        (
+            "hooks: {}\nmetadata: {1.0: first, 1e0: second}",
+            "duplicate",
+        ),
+        ("Hooks: {}\nhooks: {}", "duplicate"),
+        ("hooks: &empty {}\nmetadata: *empty", "anchor"),
+        ("hooks: !!map {}", "tag"),
+        ("hooks: {}\nmetadata: {\"<<\": {}}", "merge key"),
+        (
+            "hooks: {Stop: [{hooks: [{command: check, value: 1.0}]}]}",
+            "float",
+        ),
+        (
+            "hooks: {Stop: [{hooks: [{command: check, value: .inf}]}]}",
+            "float",
+        ),
+        (
+            "hooks: {Stop: [{matcher: all}]}",
+            "must contain a hooks array",
+        ),
+        ("hooks: []", "hooks must be a JSON object"),
+        ("hooks: [", "YAML"),
+        ("hooks: {}\n...\nmetadata: second", "document"),
+        (&deep, "nesting"),
+        (&big, "byte limit"),
+    ] {
+        let entries = [file(path, &format!("---\n{block}\n---\n"))];
+        let error = executable_parts(&entries, &EntryFiles::new(&entries))
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains(path) && error.contains(reason), "{error}");
+    }
+    let manifest = ".claude-plugin/plugin.json";
+    let entries = [file(
+        manifest,
+        r#"{"commands":{"demo":{"content":"\uFEFF---\nHooks: {}\n---\nbody"}}}"#,
+    )];
+    let error = executable_parts(&entries, &EntryFiles::new(&entries))
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains(manifest), "{error}");
+    assert!(
+        error.contains("hooks in inline command content are not supported"),
+        "{error}"
+    );
+}
+
+#[test]
+fn reports_the_file_for_a_bom_inside_hook_frontmatter() {
+    let path = "skills/demo/SKILL.md";
+    let entries = [file(
+        path,
+        "---\n\u{feff}hooks: {Stop: [{hooks: [{command: c}]}]}\n---\n",
+    )];
+    let error = executable_parts(&entries, &EntryFiles::new(&entries))
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains(path), "{error}");
+    assert!(
+        error.contains("byte order mark inside frontmatter is not supported"),
+        "{error}"
+    );
+}
+
+#[test]
+fn markdown_in_a_bare_skill_keeps_its_path_and_runs_as_skill_frontmatter() {
+    use knacksack_index::executable::PartSource;
+
+    let hook = "---\nhooks: {Stop: [{hooks: [{command: c}]}]}\n---\n";
+    for root in ["SKILL.md", "Skill.md", "skill.md"] {
+        let entries = [
+            file(root, hook),
+            file("ref.md", hook),
+            file("references/r.md", hook),
+            file("agents/nested/reviewer.md", hook),
+            file("docs/deep/guide.md", hook),
+        ];
+        let parts = discover(&entries);
+        assert_eq!(parts.parts.len(), 5, "{root}");
+        for entry in &entries {
+            let id = format!("{}:stop:0:0", entry.path);
+            let part = parts.parts.iter().find(|part| part.id == id).unwrap();
+            assert_eq!(part.source, PartSource::SkillFrontmatterHook);
+            assert_eq!(part.definition_path, entry.path);
+        }
+    }
+}
+
+#[test]
+fn manifest_component_root_paths_cover_the_package() {
+    use knacksack_index::executable::PartSource;
+
+    let hook = "---\nhooks: {Stop: [{hooks: [{command: c}]}]}\n---\n";
+    for (key, source) in [
+        ("skills", PartSource::SkillFrontmatterHook),
+        ("commands", PartSource::CommandFrontmatterHook),
+        ("agents", PartSource::AgentFrontmatterHook),
+    ] {
+        for path in [".", "./", "./.", ".//", "././"] {
+            let manifest = format!(r#"{{"{key}":"{path}"}}"#);
+            let entries = [
+                file(".claude-plugin/plugin.json", &manifest),
+                file("SKILL.md", hook),
+                file("references/deep/r.md", hook),
+            ];
+            let parts = discover(&entries);
+            assert_eq!(parts.parts.len(), 2, "{manifest}");
+            assert!(
+                parts.parts.iter().all(|part| part.source == source),
+                "{manifest}"
+            );
+        }
+        for path in ["..", "../", "nested/../again"] {
+            let manifest = format!(r#"{{"{key}":"{path}"}}"#);
+            let entries = [file(".claude-plugin/plugin.json", &manifest)];
+            let error = executable_parts(&entries, &EntryFiles::new(&entries))
+                .unwrap_err()
+                .to_string();
+            assert!(error.contains("invalid component path"), "{error}");
+        }
+    }
+}
+
+#[test]
+fn a_wrapped_mcp_loader_hashes_siblings_without_listing_them_as_servers() {
+    let entries = |value| {
+        [file(
+            ".mcp.json",
+            &format!(
+                r#"{{"mcpServers":{{"listed":{{"command":"main"}}}},"other":{{"command":"{value}"}}}}"#
+            ),
+        )]
+    };
+    let base = discover(&entries("first"));
+    let changed = discover(&entries("second"));
+    assert_eq!(base.parts.len(), 1);
+    assert_eq!(changed.parts.len(), 1);
+    assert_eq!(base.parts[0].id, "listed");
+    assert_eq!(changed.parts[0].id, "listed");
+    assert_eq!(base.code_digest, changed.code_digest);
+    assert_ne!(base.parts[0].digest, changed.parts[0].digest);
+}
+
+#[test]
+fn hook_files_refuse_flat_events_next_to_wrapped_hooks_or_modules() {
+    for text in [
+        r#"{"modules":[],"Stop":[{"hooks":[{"command":"fixture"}]}]}"#,
+        r#"{"hooks":{},"Stop":[{"hooks":[{"command":"fixture"}]}]}"#,
+        r#"{"hooks":{},"Stop":[]}"#,
+        r#"{"hooks":null,"modules":[]}"#,
+        r#"{"modules":[],"extra":true}"#,
+    ] {
+        let entries = [file("hooks/hooks.json", text)];
+        let error = executable_parts(&entries, &EntryFiles::new(&entries))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("hooks/hooks.json") && error.contains("hooks"),
+            "{error}"
+        );
+    }
+    assert!(
+        discover(&[file(
+            "hooks/hooks.json",
+            r#"{"modules":[],"description":"Modules only"}"#
+        )])
+        .parts
+        .is_empty()
+    );
+}
+
+#[test]
+fn hook_files_refuse_each_unknown_key() {
+    for (text, key) in [
+        (
+            r#"{"hooks":{},"Stop":[{"type":"command","command":"fixture"}]}"#,
+            "Stop",
+        ),
+        (
+            r#"{"hooks":{},"Stop":{"type":"command","command":"fixture"}}"#,
+            "Stop",
+        ),
+        (r#"{"modules":[],"unexpected":true}"#, "unexpected"),
+        (
+            r#"{"hooks":{},"$schema":"https://example.test/schema.json"}"#,
+            "$schema",
+        ),
+    ] {
+        let entries = [file("hooks/hooks.json", text)];
+        let error = executable_parts(&entries, &EntryFiles::new(&entries))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains(&format!("unexpected key {key:?} next to hooks")),
+            "{error}"
+        );
+    }
+}
+
+#[test]
+fn inline_server_maps_refuse_nested_wrappers() {
+    for field in ["mcpServers", "lspServers"] {
+        let manifest = format!(r#"{{"{field}":{{"{field}":{{"demo":{{"command":"fixture"}}}}}}}}"#);
+        let entries = [file(".claude-plugin/plugin.json", &manifest)];
+        let error = executable_parts(&entries, &EntryFiles::new(&entries))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains(&format!("inline {field} must be a server map")),
+            "{error}"
+        );
+    }
+}
+
+#[test]
+fn skill_folders_and_manifest_skill_directories_include_nested_markdown() {
+    use knacksack_index::executable::PartSource;
+
+    let hook = "---\nhooks: {Stop: [{hooks: [{command: c}]}]}\n---\n";
+    let entries = [
+        file(".claude-plugin/plugin.json", r#"{"skills":["./other"]}"#),
+        file("skills/demo/deep/nested/ref.md", hook),
+        file("other/deep/nested/ref.md", hook),
+        file("other-extra/deep/nested/ref.md", hook),
+    ];
+    let parts = discover(&entries);
+    assert_eq!(parts.parts.len(), 2);
+    for entry in &entries[1..3] {
+        let id = format!("{}:stop:0:0", entry.path);
+        let part = parts.parts.iter().find(|part| part.id == id).unwrap();
+        assert_eq!(part.source, PartSource::SkillFrontmatterHook);
+    }
+}
+
+#[test]
+fn manifest_component_kind_can_make_an_agent_hook_runnable() {
+    use knacksack_index::{
+        Agent, ApprovalKind,
+        executable::{PartSource, Runs, is_inert_update, runs},
+    };
+
+    for (manifest, path, expected) in [
+        (
+            r#"{"commands":{"demo":{"source":"./agents/demo.md"}}}"#,
+            "agents/demo.md",
+            PartSource::CommandFrontmatterHook,
+        ),
+        (
+            r#"{"skills":["./agents/demo.md"]}"#,
+            "agents/demo.md",
+            PartSource::SkillFrontmatterHook,
+        ),
+        (
+            r#"{"commands":["./Components"]}"#,
+            "components/deep/demo.md",
+            PartSource::CommandFrontmatterHook,
+        ),
+    ] {
+        let entries = [
+            file(".claude-plugin/plugin.json", manifest),
+            file(path, "---\nhooks: {Stop: [{hooks: [{command: c}]}]}\n---\n"),
+        ];
+        let parts = discover(&entries);
+        assert_eq!(parts.parts.len(), 1);
+        assert_eq!(parts.parts[0].source, expected, "{manifest}");
+        let persisted = PartSource::from_approval(ApprovalKind::Hook, &parts.parts[0].id);
+        assert_eq!(runs(Agent::Claude, persisted), Runs::Yes);
+        assert_ne!(runs(Agent::Codex, persisted), Runs::Yes);
+
+        let before = [file(".claude-plugin/plugin.json", "{}"), entries[1].clone()];
+        assert!(!is_inert_update(&before, &entries).unwrap(), "{manifest}");
+    }
+}
+
+#[test]
+fn refuses_component_symlinks_that_could_reclassify_an_agent_hook() {
+    for (path, target, manifest) in [
+        ("skills/demo/SKILL.md", "../../agents/demo.md", "{}"),
+        ("commands/demo.md", "../agents/demo.md", "{}"),
+        ("extras", "agents", r#"{"skills":["./extras/demo.md"]}"#),
+    ] {
+        let mut link = file(path, target);
+        link.kind = EntryKind::Symlink;
+        let entries = [
+            link,
+            file(".claude-plugin/plugin.json", manifest),
+            file(
+                "agents/demo.md",
+                "---\nhooks: {Stop: [{hooks: [{command: c}]}]}\n---\n",
+            ),
+        ];
+        let error = executable_parts(&entries, &EntryFiles::new(&entries))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains(path) && error.contains("cannot copy plugin symlink"),
+            "{error}"
+        );
+    }
+}
+
+#[test]
+fn restricts_yaml_parsing_to_component_markdown() {
+    for (path, content) in [
+        ("README.md", "---\nhooks: ["),
+        ("docs/guide.md", "---\ntitle: {{ site.name }} hooks\n---\n"),
+    ] {
+        let part = file(".mcp.json", r#"{"one":{"command":"mcp"}}"#);
+        let before = [part.clone(), file(path, content)];
+        let after = [part, file(path, &content.replace("hooks", "other hooks"))];
+        assert_eq!(changed(&before, &after), ["one"]);
+        for component in ["skills/x/SKILL.md", "skills/x/reference.md", "SKILL.md"] {
+            let entries = [file(component, content)];
+            let error = executable_parts(&entries, &EntryFiles::new(&entries))
+                .unwrap_err()
+                .to_string();
+            assert!(
+                error.contains(component) && error.contains("YAML"),
+                "{error}"
+            );
+        }
+    }
+}
+
+#[test]
+fn null_frontmatter_hooks_are_empty() {
+    for value in ["", "~", "''", "\"\""] {
+        let entries = [file(
+            "skills/demo/SKILL.md",
+            &format!("---\nhooks: {value}\n---\n"),
+        )];
+        assert!(discover(&entries).parts.is_empty(), "{value:?}");
+    }
+}
+
+#[test]
+fn lsp_and_monitor_wrappers_reject_siblings_in_default_and_named_loaders() {
+    for (path, field, text) in [
+        (
+            ".lsp.json",
+            "lspServers",
+            r#"{"lspServers":{},"other":{"command":"example"}}"#,
+        ),
+        (
+            "monitors/monitors.json",
+            "monitors",
+            r#"{"monitors":[],"other":[]}"#,
+        ),
+    ] {
+        for entries in [
+            vec![file(path, text)],
+            vec![
+                file("loader.json", text),
+                file(
+                    ".claude-plugin/plugin.json",
+                    &format!(r#"{{"{field}":"./loader.json"}}"#),
+                ),
+            ],
+        ] {
+            let error = executable_parts(&entries, &EntryFiles::new(&entries))
+                .unwrap_err()
+                .to_string();
+            assert!(
+                error.contains(&entries[0].path)
+                    && error.contains(&format!("wrapper may only contain `{field}`")),
+                "{error}"
+            );
+        }
+    }
+}
+
+#[test]
+fn generated_canonical_manifest_collides_with_long_s_manifest() {
+    let mut entries = vec![file(".claude-plugin/plugin.jſon", "{}")];
+    assert!(discover(&entries).parts.is_empty());
+    entries.push(file(".claude-plugin/plugin.json", "{}"));
+    let error = executable_parts(&entries, &EntryFiles::new(&entries)).unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "cannot read loader \".claude-plugin/plugin.json\": multiple loader paths differ only by case or Unicode form, or repeat"
+    );
+}
+
+#[test]
 fn executable_loaders_use_tree_spelling_and_reject_collisions() {
     let mut entries = sample().to_vec();
     entries[0].path = "Hooks/Hooks.JSON".into();
@@ -209,7 +633,7 @@ fn executable_unknown_manifest_fields_are_shared_remainders() {
     let mut after = before.clone();
     after[2] = file(
         ".codex-plugin/plugin.json",
-        r#"{"name":"sample","version":"1","lspServers":{"one":{}}}"#,
+        r#"{"name":"sample","version":"1","experimental":{"themes":{"dark":{}}}}"#,
     );
     assert_eq!(changed(&before, &after).len(), 4);
     assert_eq!(discover(&before).code_digest, discover(&after).code_digest);
@@ -238,6 +662,8 @@ struct VectorDigests {
     shared: Vec<String>,
     code: String,
     parts: std::collections::BTreeMap<String, VectorPart>,
+    #[serde(default)]
+    sources: std::collections::BTreeMap<String, String>,
 }
 
 #[derive(Debug, PartialEq, serde::Deserialize)]
@@ -281,6 +707,8 @@ fn executable_parts_match_public_vectors() {
             assert!(error.contains(&expected), "{}: {error}", vector.name);
         } else {
             let actual = result.unwrap_or_else(|error| panic!("{}: {error}", vector.name));
+            let expected = vector.expected.unwrap();
+            let mut sources = BTreeMap::new();
             let digests = VectorDigests {
                 shared: actual.shared.into_iter().map(|entry| entry.path).collect(),
                 code: Checksum::from_digest(actual.code_digest).to_string(),
@@ -288,8 +716,22 @@ fn executable_parts_match_public_vectors() {
                     .parts
                     .into_iter()
                     .map(|part| {
+                        use knacksack_index::executable::PartSource;
+
+                        let id = format!("{}:{}", part.kind.as_str(), part.id);
+                        if !expected.sources.is_empty() {
+                            let source = match part.source {
+                                PartSource::AgentFrontmatterHook => Some("agent"),
+                                PartSource::CommandFrontmatterHook => Some("command"),
+                                PartSource::SkillFrontmatterHook => Some("skill"),
+                                _ => None,
+                            };
+                            if let Some(source) = source {
+                                sources.insert(id.clone(), source.to_owned());
+                            }
+                        }
                         (
-                            format!("{}:{}", part.kind.as_str(), part.id),
+                            id,
                             VectorPart {
                                 path: part.definition_path,
                                 digest: Checksum::from_digest(part.digest).to_string(),
@@ -297,12 +739,13 @@ fn executable_parts_match_public_vectors() {
                         )
                     })
                     .collect(),
+                sources,
             };
-            assert_eq!(digests, vector.expected.unwrap(), "{}", vector.name);
+            assert_eq!(digests, expected, "{}", vector.name);
         }
         previous.insert(vector.name, entries);
     }
-    assert_eq!(previous.len(), 87);
+    assert_eq!(previous.len(), 143);
 }
 
 #[test]
@@ -424,7 +867,7 @@ fn frontmatter_opens_on_any_dashed_first_line() {
     let before = sample();
     for opener in ["---\u{feff}", "---yaml", "--- yaml", "----"] {
         let mut after = before.clone();
-        after[5].bytes = format!("{opener}\nhooks: x\n---\nbody").into_bytes();
+        after[5].bytes = format!("{opener}\nhooks: {{}}\n---\nbody").into_bytes();
         assert_eq!(changed(&before, &after).len(), 4, "{opener:?}");
     }
 }

@@ -64,6 +64,9 @@ impl Inputs {
     fn read(session: &Session) -> Result<Self, Diagnostic> {
         let lock_bytes = scope::lock_bytes(&session.paths.lock)?;
         let lock = lock_bytes.as_deref().map(Lock::parse).transpose()?;
+        if let Some(lock) = &lock {
+            crate::marketplace::folder::check_locked_directories(session.manifest_dir(), lock)?;
+        }
         let stamp = lock
             .as_ref()
             .zip(lock_bytes.as_deref())

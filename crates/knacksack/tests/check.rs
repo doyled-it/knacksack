@@ -105,6 +105,41 @@ fn warns_about_dead_exclusions_and_references_in_remaining_files() {
     }));
 }
 
+fn rejects_unmatched_project_powers(table: &str, component: &str) {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    put(
+        root,
+        "ks.toml",
+        &format!("[dependencies]\npart = {{ path = 'part', without = ['hooks'] }}\n[{table}]\n"),
+    );
+    put(root, "part/hooks/hooks.json", r#"{"hooks":{}}"#);
+    ks(root, &["check", "--quiet"])
+        .assert()
+        .code(1)
+        .stderr(contains(format!("has no matching {component}")));
+}
+
+#[test]
+fn check_rejects_unmatched_project_lsp_powers() {
+    rejects_unmatched_project_powers("lsp.missing", "language server");
+}
+
+#[test]
+fn check_rejects_unmatched_project_monitor_powers() {
+    rejects_unmatched_project_powers("monitor.missing", "monitor");
+}
+
+#[test]
+fn check_rejects_unmatched_project_module_powers() {
+    rejects_unmatched_project_powers("module.'code/missing.js'", "module");
+}
+
+#[test]
+fn check_rejects_unmatched_project_setting_powers() {
+    rejects_unmatched_project_powers("setting.statusLine", "status line");
+}
+
 #[test]
 fn checks_command_paths_without_warning_about_the_word_commands() {
     let dir = tempdir().unwrap();
@@ -298,6 +333,21 @@ powers = "{}"
         .assert()
         .success()
         .stderr(contains("Checked 1 plugin"));
+
+    let lock = package('d', 'f', true);
+    put(
+        &root,
+        "ks.lock",
+        &format!(
+            "{lock}\n[[package.approval]]\nkind = 'lsp'\nid = 'pyright-lsp'\ndigest = 'sha256:{}'\npowers = 'sha256:{}'\n",
+            "a".repeat(64),
+            "e".repeat(64)
+        ),
+    );
+    assert_eq!(
+        warnings("HEAD", false),
+        ["sample 1.0.0: approval for language server pyright-lsp added"]
+    );
 }
 
 #[test]
@@ -416,10 +466,24 @@ fn rejects_invalid_manifest_and_incomplete_skill_frontmatter() {
 }
 
 #[test]
-fn warns_when_agents_are_ignored_and_honors_narrowed_targets() {
+fn check_reports_the_agents_directory_when_empty_or_parts_are_unreadable() {
     let (_dir, root) = scaffold("--plugin");
     fs::create_dir(root.join("agents")).unwrap();
-    fs::remove_dir_all(root.join(".codex-plugin")).unwrap();
+    ks(&root, &["check"]).assert().success().stderr(contains(
+        "the plugin's agents/ directory has no agent definitions",
+    ));
+    put(&root, "hooks/hooks.json", "{");
+    ks(&root, &["check"])
+        .assert()
+        .code(1)
+        .stderr(contains("agents/ can only be used by Claude Code"));
+}
+
+#[test]
+fn warns_when_agents_are_ignored_and_honors_narrowed_targets() {
+    let (_dir, root) = scaffold("--plugin");
+    put(&root, "agents/review.md", "Review changes.");
+    fs::remove_dir_all(root.join("skills")).unwrap();
     let output = ks(&root, &["check", "--json"])
         .assert()
         .success()
@@ -519,6 +583,27 @@ fn check_reports_a_missing_referenced_hook_loader() {
         .assert()
         .code(1)
         .stderr(contains("extra.json").and(contains("hooks file is missing")));
+}
+
+#[test]
+fn check_reports_undeclared_and_unknown_new_executable_powers() {
+    let (_dir, root) = scaffold("--plugin");
+    put(&root, ".lsp.json", r#"{"sample":{"command":"sample"}}"#);
+    ks(&root, &["check", "--quiet"])
+        .assert()
+        .success()
+        .stderr(contains(
+            "Powers for language server `sample` are undeclared",
+        ));
+    put(
+        &root,
+        "ks.toml",
+        "[package]\nname = 'sample'\nversion = '0.1.0'\n[lsp.sample]\n[module.'code/missing.js']\n",
+    );
+    ks(&root, &["check", "--quiet"])
+        .assert()
+        .code(1)
+        .stderr(contains("has no matching module"));
 }
 
 #[test]
@@ -651,7 +736,8 @@ fn malformed_hooks_have_relative_diagnostics_with_help() {
 #[test]
 fn check_honors_no_color_and_wraps_help_for_narrow_terminals() {
     let (_dir, root) = scaffold("--plugin");
-    fs::create_dir(root.join("agents")).unwrap();
+    put(&root, "agents/review.md", "Review changes.");
+    fs::remove_dir_all(root.join("skills")).unwrap();
     let output = ks(&root, &["check", "--quiet"])
         .env("FORCE_COLOR", "1")
         .env("NO_COLOR", "1")
@@ -683,8 +769,9 @@ fn marketplace_check_reports_findings_for_each_listed_plugin() {
         .assert()
         .success()
         .stderr(contains("Checked 1 marketplace and 2 plugins in "))
-        .stderr(contains("agents are ignored"))
-        .stderr(contains("plugins/tools"));
+        .stderr(contains("note: agent definitions are used by Claude Code only; the plugin still installs on Codex"))
+        .stderr(contains("plugins/tools"))
+        .stderr(contains("1 warning").not());
 
     put(&root, "plugins/other/skills/other/SKILL.md", "");
     put(
@@ -738,6 +825,7 @@ fn marketplace_check_reports_findings_for_each_listed_plugin() {
             .contains("plugins/other/ks.toml")
     );
     let warning = &value["warnings"][0];
+    assert_eq!(warning["level"], "note");
     assert_eq!(warning["plugin"], "plugins/tools");
     assert_eq!(warning["cause"].as_array().unwrap().len(), 1);
     assert!(
@@ -746,12 +834,7 @@ fn marketplace_check_reports_findings_for_each_listed_plugin() {
             .unwrap()
             .contains("plugins/tools/agents/")
     );
-    assert!(
-        warning["help"][0]
-            .as_str()
-            .unwrap()
-            .contains("plugins/tools/ks.toml")
-    );
+    assert!(warning["help"].is_null() || warning["help"] == json!([]));
 }
 
 #[test]
@@ -989,4 +1072,87 @@ fn remote_probe_times_out_and_kills_git() {
             .status
             .success()
     );
+}
+
+#[test]
+fn checks_module_only_hook_loaders_and_module_declarations() {
+    let (_dir, root) = scaffold("--plugin");
+    put(
+        &root,
+        "hooks/hooks.json",
+        r#"{"modules":["./code/mod.js"]}"#,
+    );
+    put(&root, "code/mod.js", "export {};");
+    ks(&root, &["check", "--quiet"])
+        .assert()
+        .success()
+        .stderr(contains("Powers for module `code/mod.js` are undeclared"));
+    put(
+        &root,
+        "ks.toml",
+        "[package]\nname = 'sample'\nversion = '0.1.0'\n[module.\"code/mod.js\"]\nfs = []\n",
+    );
+    ks(&root, &["check", "--quiet"])
+        .assert()
+        .success()
+        .stderr("");
+}
+
+#[test]
+fn check_restricts_executable_powers_to_targeted_agents() {
+    let (_dir, root) = scaffold("--plugin");
+    put(&root, ".lsp.json", r#"{"py":{"command":"pyright"}}"#);
+    put(
+        &root,
+        "monitors/monitors.json",
+        r#"[{"name":"watch","command":"watch"}]"#,
+    );
+    put(
+        &root,
+        "settings.json",
+        r#"{"statusLine":{"command":"show-status"}}"#,
+    );
+    put(
+        &root,
+        "skills/sample/ref.md",
+        "---\nhooks: {PreToolUse: [{hooks: [{command: fixture}]}]}\n---\n",
+    );
+    put(&root, "agents/example.md", "");
+    for (targets, claude_runs) in [
+        ("'codex'", false),
+        ("'claude'", true),
+        ("'claude', 'codex'", true),
+    ] {
+        let manifest =
+            format!("[package]\nname = 'sample'\nversion = '0.1.0'\nagents = [{targets}]\n");
+        put(&root, "ks.toml", &manifest);
+        let result = ks(&root, &["check", "--json"]).assert().success();
+        let value = document(&result);
+        let warnings = value["warnings"].as_array().unwrap();
+        assert_eq!(
+            warnings
+                .iter()
+                .filter(|warning| warning["headline"]
+                    .as_str()
+                    .unwrap()
+                    .starts_with("Powers for"))
+                .count(),
+            if claude_runs { 4 } else { 0 },
+            "{value}"
+        );
+        if !claude_runs {
+            assert!(!value.to_string().contains("set agents"), "{value}");
+        }
+        put(&root, "ks.toml", &format!("{manifest}[lsp.py]\n"));
+        let mut command = ks(&root, &["check", "--json"]);
+        if claude_runs {
+            command.assert().success();
+        } else {
+            command
+                .assert()
+                .code(1)
+                .stderr(contains("has no matching language server"))
+                .stderr(contains("Codex does not load this"));
+        }
+    }
 }

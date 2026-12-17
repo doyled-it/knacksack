@@ -19,7 +19,7 @@ use serde::Deserialize;
 use super::{
     Adapter, AdapterError, AdapterWarning, Agent, AgentEnv, Applied, Current, Desired, Detection,
     Inspection, Native, NativePlugin, NativeScope, NativeSource, Owned, OwnerIdentity,
-    PackageOutcome, Plan, ScopeId, Step, Verification, VerifyIssue, VerifyKind,
+    PackageOutcome, Plan, RestartCode, ScopeId, Step, Verification, VerifyIssue, VerifyKind,
     env::CommandOutput,
     marker::{ExternalEntry, ExternalKind, FileStamp, Owner, Pending},
     native::{canonical_project, same_project},
@@ -181,7 +181,7 @@ impl Adapter for ClaudeAdapter {
         desired: &Desired,
         plan: &Plan,
     ) -> Result<Applied, AdapterError> {
-        desired.check_local_approvals(&env.state_dir)?;
+        desired.check_local_approvals(&env.state_dir, Agent::Claude)?;
         if !desired.packages.is_empty() && scope.is_orphan() {
             return Err(AdapterError::Conflict {
                 message: format!("the project for {} is missing", scope.marketplace_name()),
@@ -251,15 +251,28 @@ impl Adapter for ClaudeAdapter {
             .flat_map(|edit| edit.entries.iter().cloned())
             .collect();
         let owner_path = state::owner_path(&env.state_dir, AGENT, scope);
-        let executable_change = previous
+        let restart_code = desired
             .packages
             .iter()
-            .chain(&next.packages)
-            .any(|package| package.has_executable_parts)
-            || [previous.generation, latest(Some(&previous))]
-                .into_iter()
-                .filter(|generation| *generation != 0)
-                .any(|generation| marketplace::has_executables(&market(env, scope, generation)));
+            .flat_map(|package| package.parts.for_agent(AGENT))
+            .map(|part| RestartCode::for_kind(part.kind))
+            .chain(
+                [previous.generation, latest(Some(&previous))]
+                    .into_iter()
+                    .filter(|generation| *generation != 0)
+                    .filter_map(|generation| {
+                        marketplace::restart_code(&market(env, scope, generation))
+                    }),
+            )
+            .max()
+            .or_else(|| {
+                previous
+                    .packages
+                    .iter()
+                    .chain(&next.packages)
+                    .any(|package| package.has_executable_parts)
+                    .then_some(RestartCode::HookOrMcp)
+            });
         if !desired.repair && !desired.packages.is_empty() {
             marketplace::prune(&dir, previous.generation, latest(Some(&previous)))?;
         }
@@ -302,11 +315,10 @@ impl Adapter for ClaudeAdapter {
             next.last_files
                 .push(read_stamp(&dest.join(marketplace::MANIFEST))?);
         }
-        let mut warnings = vec![if executable_change {
-            AdapterWarning::NeedsRestartAfterExecutableChange
-        } else {
-            AdapterWarning::NeedsRestart
-        }];
+        let mut warnings = vec![restart_code.map_or(
+            AdapterWarning::NeedsRestart,
+            AdapterWarning::NeedsRestartAfterExecutableChange,
+        )];
         plan.check_stale_cleanup(scope)?;
         for edit in edits {
             edit.write()?;

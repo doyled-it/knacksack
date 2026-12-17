@@ -187,3 +187,4 @@ You made a package, installed it into two agents with one command, and read the 
 - Install packages from Git, a marketplace or the registry: [add, update and remove packages](manage-packages.md).
 - Turn the skill into a plugin or publish it: [author a skill, plugin or marketplace](authoring.md).
 - Already use `claude plugin` or `codex plugin`: [migrate from the agents' own commands](migrate.md).
+- Test a plugin from your own marketplace checkout in both agents. [Try your changes before you publish](try-local-changes.md).

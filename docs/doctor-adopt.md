@@ -87,7 +87,7 @@ excluded from native inventory.
 | --- | --- |
 | `--dry-run` | Show the plugin keys, agents, scopes, source, proposed dependency, and any version or revision changes. Source history checks can use the network. |
 | `--yes` | Confirm the listed adoptions and version changes, including without a terminal. |
-| `--trust` | Confirm hooks and MCP servers that require approval. |
+| `--trust` | Accept the executable parts that require approval. |
 | `--agent claude\|codex` | Consider native copies on one agent. |
 | `--remove-project-scope` | Allow removal from the shared Claude Code project settings. |
 | `--json` | Emit one JSON object for the outcome or command error. |
@@ -123,7 +123,10 @@ revision for both when it can finish the comparison. If it times out, the
 preview shows the known native revisions and adoption locks the source tip.
 
 The preview lists proposed `[marketplaces]` entries after the plugin blocks.
-A plugin excluded by a rule has a `not adopted` note with the reason. All
+For a re-export, the plugin block shows the upstream repository and package
+directory, followed by the marketplace it came through.
+A plugin excluded by a rule has a `not adopted` note with the reason. The
+result gives one count of skipped copies. All
 version or revision changes appear before the confirmation prompt. The prompt
 counts packages and native plugin copies separately. The result counts adopted
 packages, including entries already in `ks.toml`, and reports native removals
@@ -165,13 +168,14 @@ Adopt prints the journal path when it adds a record. Run the recorded command
 to reinstall the native copy. Claude Code is invoked with
 `--keep-data` to preserve persistent plugin data. Codex removes the agent's
 cached copy and offers no `--keep-data` flag. Marketplace registrations stay
-in place. If a removal fails, adopt leaves both copies, records
+in place. After removal, restart the agent named in the warning to stop the
+removed plugins. If a removal fails, adopt leaves both copies, records
 `"event":"removal_failed"` in the journal, and prints how to finish.
 
 | Exit code | Meaning |
 | --- | --- |
-| 0 | Adoption succeeded, there was nothing to adopt, you declined adoption with no named plugin blocked, you deferred shared-settings removal, or an unnamed local-directory or credentialed marketplace plugin was skipped. |
-| 1 | A named plugin was blocked or a removal or verification failed. Unregistered marketplaces, alias conflicts, unreachable sources, and resolution failures count even for unnamed plugins. Without a terminal, adoption requires `--yes`. |
+| 0 | Adoption succeeded, there was nothing to adopt, or you declined adoption with no named plugin blocked. In an unnamed scan, copies with unavailable native source information are informational. Deferring shared-settings removal is also informational. |
+| 1 | A named plugin was blocked, inventory could not be read, a source was unreachable, resolution failed, or a removal or verification failed. Without a terminal, adoption requires `--yes` unless you use `--dry-run`. |
 | 2 | Invalid command-line usage. |
 | 4 | `--locked` prevented a change to the lockfile. |
 

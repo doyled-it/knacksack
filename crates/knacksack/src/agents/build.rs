@@ -8,7 +8,11 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use knacksack_index::{Agent, names::validate_package_name};
+use knacksack_index::{
+    Agent,
+    executable::{ExecutableParts, PartKind, PartSource},
+    names::validate_package_name,
+};
 use semver::Version;
 use serde_json::{Value, json};
 
@@ -293,12 +297,16 @@ pub fn build_plugin(spec: &BuildSpec<'_>, dest: &Path) -> Result<BuildOutput, Bu
             write_json(&path, json)?;
         }
     }
-    if spec.kind == PackageKind::BareSkill {
-        if !dir.join("SKILL.md").is_file() {
-            return Err(BuildError::invalid(
-                spec.tree,
-                "a bare skill requires SKILL.md at its root",
-            ));
+    let original_skill = if spec.kind == PackageKind::BareSkill {
+        let original_skill = root_skill_file(&dir)?.ok_or_else(|| {
+            BuildError::invalid(spec.tree, "a bare skill requires SKILL.md at its root")
+        })?;
+        if original_skill != "SKILL.md" {
+            let temporary = stage.0.join("root-skill.md");
+            let canonical = dir.join("SKILL.md");
+            rename(&dir.join(&original_skill), &temporary)
+                .map_err(|error| BuildError::io(&temporary, error))?;
+            rename(&temporary, &canonical).map_err(|error| BuildError::io(&canonical, error))?;
         }
         let wrapped = stage.0.join("bare-skill");
         rename(&dir, &wrapped).map_err(|error| BuildError::io(&wrapped, error))?;
@@ -306,7 +314,10 @@ pub fn build_plugin(spec: &BuildSpec<'_>, dest: &Path) -> Result<BuildOutput, Bu
         fs::create_dir_all(&skills).map_err(|error| BuildError::io(&skills, error))?;
         let skill = skills.join(spec.name);
         rename(&wrapped, &skill).map_err(|error| BuildError::io(&skill, error))?;
-    }
+        Some(original_skill)
+    } else {
+        None
+    };
 
     ensure_manifest(spec, &dir)?;
     spec.rewrite.rewrite(&dir, &parts::parse(&dir)?)?;
@@ -319,7 +330,19 @@ pub fn build_plugin(spec: &BuildSpec<'_>, dest: &Path) -> Result<BuildOutput, Bu
         dir: &dir,
     })?;
     let tree = TreePaths::read(&dir)?;
-    let parts = parts::parse(&dir)?;
+    let mut parts = parts::parse(&dir)?;
+    if let Some(original_skill) = original_skill {
+        let prefix = format!("skills/{}/", spec.name);
+        for hook in &mut parts.hooks {
+            if let Some(original) = hook.id.strip_prefix(&prefix) {
+                hook.id = if let Some(suffix) = original.strip_prefix("SKILL.md:") {
+                    format!("{original_skill}:{suffix}")
+                } else {
+                    original.to_owned()
+                };
+            }
+        }
+    }
     tree.sync_files(&dir)?;
     let entries = entries_from_dir(&dir).map_err(|error| BuildError::io(&dir, error))?;
     let generated_checksum = checksum(Domain::Tree, &entries).map_err(BuildError::Checksum)?;
@@ -348,6 +371,35 @@ pub(crate) fn commands_after_without(
     Ok(exclusions(tree, without)?.executable_commands()?)
 }
 
+pub(crate) fn package_kind(is_file: impl Fn(&str) -> bool) -> PackageKind {
+    if !parts::MANIFESTS.into_iter().any(&is_file) && is_file("SKILL.md") {
+        PackageKind::BareSkill
+    } else {
+        PackageKind::Plugin
+    }
+}
+
+pub(crate) fn root_skill_file(root: &Path) -> Result<Option<String>, PartsError> {
+    View::new(root).file_path("SKILL.md")
+}
+
+pub(crate) fn package_kind_on_disk(root: &Path) -> Result<PackageKind, PartsError> {
+    if root_skill_file(root)?.is_none() {
+        return Ok(PackageKind::Plugin);
+    }
+    let view = View::new(root);
+    for manifest in parts::MANIFESTS {
+        if view.file_path(manifest)?.is_some() {
+            return Ok(PackageKind::Plugin);
+        }
+    }
+    Ok(PackageKind::BareSkill)
+}
+
+pub(crate) fn part_survives_wrapping(kind: PackageKind, source: PartSource) -> bool {
+    kind == PackageKind::Plugin || source == PartSource::SkillFrontmatterHook
+}
+
 impl BuildSpec<'_> {
     /// Preview parts after exclusions and wrapping, before callbacks.
     pub fn expected_parts(&self) -> Result<Parts, BuildError> {
@@ -356,18 +408,19 @@ impl BuildSpec<'_> {
         }
         TreePaths::read(self.tree)?;
         let view = exclusions(self.tree, self.without)?;
-        if !validate_package_name(self.name)
-            || !view
-                .metadata(Path::new("SKILL.md"))?
-                .is_some_and(|meta| meta.is_file())
-        {
+        if !validate_package_name(self.name) || view.file_path("SKILL.md")?.is_none() {
             return Err(BuildError::invalid(
                 self.tree,
                 "a bare skill requires a valid package name and SKILL.md at its root",
             ));
         }
+        let mut parts = view.parse()?;
+        parts
+            .hooks
+            .retain(|part| part_survives_wrapping(self.kind, part.source));
         Ok(Parts {
             skills: vec![self.name.into()],
+            hooks: parts.hooks,
             ..Parts::default()
         })
     }
@@ -709,8 +762,11 @@ impl TreePaths {
 
 pub(super) fn exclusions<'a>(root: &'a Path, without: &[String]) -> Result<View<'a>, BuildError> {
     let mut view = View::new(root);
+    let original = (!without.is_empty())
+        .then(|| view.executable())
+        .transpose()?;
     for name in without.iter().collect::<BTreeSet<_>>() {
-        if !exclude(&mut view, name)? && !name.starts_with("hook:") {
+        if !exclude(&mut view, name, original.as_ref())? && !name.starts_with("hook:") {
             return Err(BuildError::UnknownComponent { name: name.clone() });
         }
     }
@@ -724,18 +780,18 @@ pub(crate) fn inspect_exclusions<'a>(
 ) -> Result<(Vec<&'a str>, BTreeSet<PathBuf>), BuildError> {
     let mut unmatched = Vec::new();
     let mut view = View::new(root);
+    let original = (!without.is_empty())
+        .then(|| view.executable())
+        .transpose()?;
     for selector in without.iter().collect::<BTreeSet<_>>() {
-        if !exclude(&mut View::new(root), selector)? {
+        if !exclude(&mut View::new(root), selector, original.as_ref())? {
             unmatched.push(selector.as_str());
         }
-        exclude(&mut view, selector)?;
+        exclude(&mut view, selector, original.as_ref())?;
     }
     let mut markdown = BTreeSet::new();
-    if view
-        .metadata(Path::new("SKILL.md"))?
-        .is_some_and(|metadata| metadata.is_file())
-    {
-        markdown.insert(PathBuf::from("SKILL.md"));
+    if let Some(path) = view.file_path("SKILL.md")? {
+        markdown.insert(PathBuf::from(path));
     }
     for kind in ["skills", "commands", "agents"] {
         let skills = kind == "skills";
@@ -751,17 +807,19 @@ pub(crate) fn inspect_exclusions<'a>(
     Ok((unmatched, markdown))
 }
 
-fn exclude(view: &mut View<'_>, name: &str) -> Result<bool, BuildError> {
+fn exclude(
+    view: &mut View<'_>,
+    name: &str,
+    original: Option<&ExecutableParts>,
+) -> Result<bool, BuildError> {
     let matched = if name == "hooks" {
         exclude_hooks(view)?
     } else if matches!(name, "commands" | "agents") {
-        if view.component_names(name, false)?.is_empty() {
-            false
-        } else {
-            let path = view
-                .loader_path(name)?
-                .expect("the component directory exists");
-            view.removed.insert(path.into())
+        match view.loader_path(name)? {
+            Some(path) if !view.component_names(&path, false)?.is_empty() => {
+                view.removed.insert(path.into())
+            }
+            _ => false,
         }
     } else if let Some(event) = name.strip_prefix("hook:") {
         view.exclude_hook_event(event)?
@@ -770,26 +828,46 @@ fn exclude(view: &mut View<'_>, name: &str) -> Result<bool, BuildError> {
         .filter(|server| parts::valid_server_name(server))
     {
         exclude_mcp(view, server)?
+    } else if let Some((kind, id)) = name.split_once(':')
+        && let Some(kind) = match kind {
+            "lsp" => Some(PartKind::Lsp),
+            "monitor" => Some(PartKind::Monitor),
+            "module" => Some(PartKind::Module),
+            "setting" => Some(PartKind::Setting),
+            _ => None,
+        }
+    {
+        exclude_executable(
+            view,
+            original.expect("selectors have an original part list"),
+            kind,
+            id,
+        )?
     } else if let Some((kind, part)) = name.split_once('/')
         && !part.is_empty()
         && !part.contains(['/', '\\', ':', '\0'])
         && !matches!(part, "." | "..")
     {
-        let skill = kind == "skills";
-        if !matches!(kind, "skills" | "commands" | "agents")
-            || !view
-                .component_names(kind, skill)?
-                .iter()
-                .any(|name| name == part)
-        {
-            false
-        } else {
-            let path = if skill {
-                Path::new(kind).join(part)
-            } else {
-                Path::new(kind).join(format!("{part}.md"))
-            };
-            view.removed.insert(path)
+        let requested = match kind {
+            "skills" => format!("skills/{part}/SKILL.md"),
+            "commands" | "agents" => format!("{kind}/{part}.md"),
+            _ => return Ok(false),
+        };
+        match view.loader_path(&requested)? {
+            Some(path)
+                if view
+                    .metadata(Path::new(&path))?
+                    .is_some_and(|meta| meta.is_file()) =>
+            {
+                let path = PathBuf::from(path);
+                let removed = if kind == "skills" {
+                    path.parent().expect("skill directory").to_owned()
+                } else {
+                    path
+                };
+                view.removed.insert(removed)
+            }
+            _ => false,
         }
     } else {
         false
@@ -806,7 +884,7 @@ fn exclude_hooks(view: &mut View<'_>) -> Result<bool, BuildError> {
     }
     for (manifest, mut json) in view.manifests()? {
         if json.shift_remove("hooks").is_some() {
-            view.json.insert(manifest.into(), json);
+            view.json.insert(manifest.into(), Value::Object(json));
             matched = true;
         }
     }
@@ -847,7 +925,7 @@ fn exclude_mcp(view: &mut View<'_>, server: &str) -> Result<bool, BuildError> {
             view.removed.insert(PathBuf::from(&path));
             deleted.insert(fold_package_path(&path));
         } else {
-            view.json.insert(path.into(), json);
+            view.json.insert(path.into(), Value::Object(json));
         }
     }
     for (path, json) in &mut manifests {
@@ -865,10 +943,93 @@ fn exclude_mcp(view: &mut View<'_>, server: &str) -> Result<bool, BuildError> {
             }
             _ => continue,
         }
-        view.json
-            .insert(PathBuf::from(path.as_str()), std::mem::take(json));
+        view.json.insert(
+            PathBuf::from(path.as_str()),
+            Value::Object(std::mem::take(json)),
+        );
     }
     Ok(matched)
+}
+
+fn exclude_executable(
+    view: &mut View<'_>,
+    original: &ExecutableParts,
+    kind: PartKind,
+    id: &str,
+) -> Result<bool, PartsError> {
+    let Some(part) = original
+        .parts
+        .iter()
+        .find(|part| part.kind == kind && part.id == id)
+    else {
+        return Ok(false);
+    };
+    for path in &part.definition_paths {
+        let Some(mut json) = view.read_json_value(path)? else {
+            continue;
+        };
+        let is_manifest = parts::MANIFESTS.contains(&fold_package_path(path).as_str());
+        match kind {
+            PartKind::Lsp => {
+                if is_manifest {
+                    if let Some(servers) = json.get_mut("lspServers") {
+                        if let Some(entries) = servers.as_array_mut() {
+                            for entry in entries {
+                                remove_key(entry, id);
+                            }
+                        } else {
+                            remove_key(servers, id);
+                        }
+                    }
+                } else if let Some(servers) = json.get_mut("lspServers") {
+                    remove_key(servers, id);
+                } else {
+                    remove_key(&mut json, id);
+                }
+            }
+            PartKind::Monitor => {
+                if let Some(monitors) = json.get_mut("monitors") {
+                    remove_monitor(monitors, id);
+                } else if !is_manifest {
+                    remove_monitor(&mut json, id);
+                }
+                if is_manifest
+                    && let Some(monitors) = json
+                        .get_mut("experimental")
+                        .and_then(|value| value.get_mut("monitors"))
+                {
+                    remove_monitor(monitors, id);
+                }
+            }
+            PartKind::Module => {
+                if let Some(modules) = json.get_mut("modules").and_then(Value::as_array_mut) {
+                    modules.retain(|value| {
+                        value.as_str().is_none_or(|path| {
+                            crate::manifest::normalize_plugin_path(path).as_deref() != Ok(id)
+                        })
+                    });
+                }
+            }
+            PartKind::Setting => remove_key(&mut json, id),
+            PartKind::Hook | PartKind::Mcp => {
+                unreachable!("these parts have their own exclusion paths")
+            }
+        }
+        view.json.insert(path.into(), json);
+    }
+    Ok(true)
+}
+
+fn remove_key(value: &mut Value, key: &str) {
+    if let Some(object) = value.as_object_mut() {
+        object.shift_remove(key);
+    }
+}
+
+fn remove_monitor(value: &mut Value, name: &str) {
+    if let Some(monitors) = value.as_array_mut() {
+        monitors.retain(|monitor| monitor["name"].as_str() != Some(name));
+    }
 }
 
 pub(super) fn json_bytes(path: &Path, json: &impl serde::Serialize) -> Result<Vec<u8>, BuildError> {

@@ -2,10 +2,12 @@
 
 import hashlib
 import json
+import math
 import re
 import sys
 import unicodedata
 from collections import deque
+from itertools import chain
 from pathlib import Path
 
 TAGS = {"tree": b"knacksack-tree-v1\0", "exec": b"knacksack-exec-v2\0"}
@@ -93,8 +95,11 @@ MANIFEST_INERT = {
     "dependencies",
     "hooks",
     "mcpServers",
+    "lspServers",
+    "monitors",
 }
 MCP_FILES = (".mcp.json", ".codex-mcp.json")
+COMMAND_SETTINGS = ("statusLine", "subagentStatusLine")
 TEXT_AND_IMAGES = {
     "rst",
     "adoc",
@@ -220,8 +225,7 @@ def folded_path(path):
     return unicodedata.normalize("NFC", normalized.translate(SIMPLE_FOLD_EXCEPTIONS))
 
 
-def linked_paths(entries):
-    tree = {folded_path(entry["path"]): entry for entry in entries}
+def link_resolver(tree):
     directories = {""}
     for path in tree:
         while "/" in path:
@@ -266,6 +270,12 @@ def linked_paths(entries):
                 current = current.rpartition("/")[0]
         return current
 
+    return resolve
+
+
+def linked_paths(entries):
+    tree = {folded_path(entry["path"]): entry for entry in entries}
+    resolve = link_resolver(tree)
     targets = set()
     for entry in entries:
         if entry["kind"] == "l":
@@ -375,11 +385,252 @@ def markdown_frontmatter(raw):
     return raw[start:]
 
 
-def relative_path(path):
-    if path.startswith("/") or re.search(r"[:?#\\\x00-\x1f\x7f-\x9f]", path):
+def mentions_hooks(block):
+    return block is not None and (b"\\" in block or b"hooks" in block.lower())
+
+
+# The vectors use scalar keys, block mappings and sequences, and YAML flow
+# collections. Keep this reader independent of the crate and of PyYAML.
+YAML_QUOTED = re.compile(r'"(?:[^"\\]|\\.)*"' r"|'(?:[^']|'')*'")
+YAML_FLOAT = re.compile(r"[+-]?(?:[0-9]+\.?[0-9]*|\.[0-9]+)(?:[eE][+-]?[0-9]+)?")
+
+
+def yaml_positions(text, delimiter):
+    stack = []
+    index = 0
+    while index < len(text):
+        char = text[index]
+        if char in "\"'" and (index == 0 or text[index - 1] in " \t:{[,"):
+            quoted = YAML_QUOTED.match(text, index)
+            if not quoted:
+                raise ValueError("invalid frontmatter YAML quote")
+            index = quoted.end()
+            continue
+        if char == "#" and (index == 0 or text[index - 1].isspace()):
+            if delimiter == "#" and not stack:
+                yield index
+            break
+        if char == delimiter and not stack:
+            yield index
+        if char in "[{":
+            stack.append("]" if char == "[" else "}")
+        elif char in "]}" and (not stack or stack.pop() != char):
+            raise ValueError("invalid frontmatter YAML collection")
+        index += 1
+    if stack:
+        raise ValueError("invalid frontmatter YAML collection")
+
+
+def yaml_pair(text, flow=False):
+    for index in yaml_positions(text, ":"):
+        key = text[:index].strip()
+        after = text[index + 1 :]
+        if not after or after[0].isspace() or flow and key.startswith(("'", '"')):
+            return key, after.strip()
+    return None
+
+
+def yaml_scalar(text, under_hooks):
+    if text.startswith(("'", '"')):
+        if not YAML_QUOTED.fullmatch(text):
+            raise ValueError("invalid frontmatter YAML quote")
+        if text[0] == "'":
+            return text[1:-1].replace("''", "'")
+        escapes = dict(
+            zip('0abtnvfre /\\"N_LP', '\0\a\b\t\n\v\f\r\x1b /\\"\x85\xa0\u2028\u2029')
+        )
+
+        def unescape(match):
+            escape = match[1]
+            if escape[0] in "xuU":
+                return chr(int(escape[1:], 16))
+            if escape not in escapes:
+                raise ValueError("invalid frontmatter YAML escape")
+            return escapes[escape]
+
+        return re.sub(
+            r"\\(x[0-9a-fA-F]{2}|u[0-9a-fA-F]{4}|U[0-9a-fA-F]{8}|.)",
+            unescape,
+            text[1:-1],
+        )
+    if text in {"", "~", "null", "Null", "NULL"}:
+        return None
+    if text in {"true", "True", "TRUE", "false", "False", "FALSE"}:
+        return text.lower() == "true"
+    if re.fullmatch(r"[+-]?[0-9]+|0x[0-9a-fA-F]+|0o[0-7]+", text):
+        number = int(text, 0) if text.startswith(("0x", "0o")) else int(text)
+        if -(1 << 63) <= number < (1 << 63):
+            return number
+        if under_hooks:
+            raise ValueError("integer exceeds signed 64-bit range")
+    if YAML_FLOAT.fullmatch(text):
+        if under_hooks:
+            raise ValueError("floats are not supported under hooks")
+        number = float(text)
+        return (
+            str(int(number))
+            if math.isfinite(number) and number.is_integer()
+            else str(number)
+        )
+    if text in {
+        ".inf",
+        ".Inf",
+        ".INF",
+        "+.inf",
+        "+.Inf",
+        "+.INF",
+        "-.inf",
+        "-.Inf",
+        "-.INF",
+        ".nan",
+        ".NaN",
+        ".NAN",
+    }:
+        if under_hooks:
+            raise ValueError("floats are not supported under hooks")
+        return text.lstrip("+").lower()
+    return text
+
+
+class FrontmatterYaml:
+    def __init__(self, block):
+        self.lines = deque()
+        if len(block) > 1024 * 1024:
+            raise ValueError("frontmatter exceeds the byte limit")
+        text = block.decode("utf-8")
+        if "\ufeff" in text:
+            raise ValueError("byte order mark inside frontmatter is not supported")
+        if any(char in text for char in "\v\f\x85\u2028\u2029"):
+            raise ValueError("ambiguous line break in frontmatter")
+        document_ended = False
+        for line in re.split(r"\r\n|\r|\n", text):
+            stripped = line.lstrip(" ")
+            comment = next(yaml_positions(stripped, "#"), len(stripped))
+            token = stripped[:comment].rstrip()
+            if not token:
+                continue
+            if document_ended:
+                raise ValueError("more than one YAML document in frontmatter")
+            if token == "..." and line == stripped:
+                document_ended = True
+            else:
+                self.lines.append((len(line) - len(stripped), token))
+
+    def parse(self):
+        if not self.lines:
+            return None
+        value = self.block(self.lines[0][0], 0, False)
+        if self.lines:
+            raise ValueError("invalid frontmatter YAML indentation")
+        return value
+
+    @staticmethod
+    def sequence(text):
+        return text == "-" or text.startswith("- ")
+
+    @staticmethod
+    def check_depth(depth):
+        if depth >= 16:
+            raise ValueError("frontmatter nesting exceeds 16 levels")
+
+    def block(self, indent, depth, under_hooks):
+        first = self.lines[0][1]
+        if self.sequence(first):
+            self.check_depth(depth)
+            result = []
+            while (
+                self.lines
+                and self.lines[0][0] == indent
+                and self.sequence(self.lines[0][1])
+            ):
+                _, line = self.lines.popleft()
+                item = line[1:].lstrip(" ")
+                if item and not item.startswith(("{", "[")) and yaml_pair(item):
+                    nested_indent = indent + len(line) - len(item)
+                    self.lines.appendleft((nested_indent, item))
+                    result.append(self.block(nested_indent, depth + 1, under_hooks))
+                else:
+                    result.append(self.block_value(item, indent, depth, under_hooks))
+            return result
+        if not first.startswith(("{", "[")) and yaml_pair(first):
+            self.check_depth(depth)
+            result = {}
+            while self.lines and self.lines[0][0] == indent:
+                _, line = self.lines.popleft()
+                pair = yaml_pair(line)
+                if pair is None:
+                    raise ValueError("invalid frontmatter YAML mapping")
+                key, value = pair
+                key, child_hooks = self.key(key, result, depth, under_hooks)
+                result[key] = self.block_value(value, indent, depth, child_hooks)
+            return result
+        self.lines.popleft()
+        return self.inline(first, depth, under_hooks)
+
+    def block_value(self, item, indent, depth, under_hooks):
+        if not item and self.lines:
+            nested_indent, child = self.lines[0]
+            if (
+                nested_indent > indent
+                or nested_indent == indent
+                and self.sequence(child)
+            ):
+                return self.block(nested_indent, depth + 1, under_hooks)
+        return self.inline(item, depth + 1, under_hooks)
+
+    def key(self, text, entries, depth, under_hooks):
+        key = self.inline(text, depth + 1, under_hooks)
+        if isinstance(key, (list, dict)):
+            raise TypeError("YAML mapping keys must be scalars")
+        if not isinstance(key, str):
+            key = json.dumps(key)
+        if key == "<<":
+            raise ValueError("YAML merge keys are not supported")
+        hooks_key = depth == 0 and key.translate(ASCII_LOWER) == "hooks"
+        if (
+            key in entries
+            or hooks_key
+            and any(other.translate(ASCII_LOWER) == "hooks" for other in entries)
+        ):
+            raise ValueError(f"duplicate YAML key {key!r}")
+        return key, under_hooks or hooks_key
+
+    def inline(self, text, depth, under_hooks):
+        for prefix, label in (("&", "anchors"), ("*", "aliases"), ("!", "tags")):
+            if text.startswith(prefix):
+                raise ValueError(f"YAML {label} are not supported")
+        if not text.startswith(("{", "[")):
+            return yaml_scalar(text, under_hooks)
+        self.check_depth(depth)
+        mapping = text.startswith("{")
+        inner = text[1:-1]
+        if not text.endswith("}" if mapping else "]"):
+            raise ValueError("invalid frontmatter YAML collection")
+        items = []
+        start = 0
+        for end in chain(yaml_positions(inner, ","), (len(inner),)):
+            items.append(inner[start:end].strip())
+            start = end + 1
+        if not items[-1]:
+            items.pop()
+        if not mapping:
+            return [self.inline(item, depth + 1, under_hooks) for item in items]
+        result = {}
+        for item in items:
+            pair = yaml_pair(item, flow=True)
+            if pair is None:
+                raise ValueError("invalid frontmatter YAML flow mapping")
+            key, value = pair
+            key, child_hooks = self.key(key, result, depth, under_hooks)
+            result[key] = self.inline(value, depth + 1, child_hooks)
+        return result
+
+
+def relative_path(path, *, allow_root=False):
+    if not path or path.startswith("/") or re.search(r"[:?#\\\x00-\x1f\x7f-\x9f]", path):
         raise ValueError(f"invalid component path {path!r}")
     segments = [segment for segment in path.split("/") if segment not in {"", "."}]
-    if not segments or ".." in segments:
+    if (not segments and not allow_root) or ".." in segments:
         raise ValueError(f"invalid component path {path!r}")
     return "/".join(segments)
 
@@ -389,13 +640,16 @@ def hook_event_id(event):
     return event.translate(ASCII_LOWER)
 
 
-def executable_parts(entries):
+def executable_parts(entries, *, include_sources=False):
     paths = {}
     for entry in entries:
         paths.setdefault(folded_path(entry["path"]), []).append(entry)
     loaded = {}
     remainders = {}
     definitions = {}
+    sources = {}
+    module_tree = None
+    resolve_module_link = None
 
     def load(requested, role, required=False):
         matches = paths.get(folded_path(requested), [])
@@ -415,15 +669,35 @@ def executable_parts(entries):
             raw = entry_bytes(entry)
             if len(raw) > 1024 * 1024:
                 raise ValueError("JSON file exceeds the 1048576 byte limit")
-            value = object_field(strict_json(raw))
+            value = strict_json(raw)
             loaded[path] = value
-            remainders[path] = value.copy()
+            remainders[path] = value.copy() if isinstance(value, dict) else {}
         value = loaded[path]
-        excluded = MANIFEST_INERT if role == "manifest" else {role}
-        if role == "mcpServers" and role not in value:
-            excluded = value.keys()
+        if role != "monitors":
+            object_field(value)
+        remainder = remainders[path]
+        if role == "manifest":
+            excluded = MANIFEST_INERT
+            experimental = remainder.get("experimental")
+            if isinstance(experimental, dict) and "monitors" in experimental:
+                experimental = experimental.copy()
+                experimental.pop("monitors")
+                if experimental:
+                    remainder["experimental"] = experimental
+                else:
+                    remainder.pop("experimental")
+        elif role in {"mcpServers", "lspServers"}:
+            excluded = {role} if role in value else value.keys()
+        elif role == "hooks":
+            excluded = {"hooks", "modules"}
+        elif role == "settings":
+            excluded = {
+                key for key in COMMAND_SETTINGS if command_setting(value.get(key))
+            }
+        else:
+            excluded = {role}
         for field in excluded:
-            remainders[path].pop(field, None)
+            remainder.pop(field, None)
         return path, value
 
     def object_field(value):
@@ -431,12 +705,21 @@ def executable_parts(entries):
             raise TypeError("expected an object")
         return value
 
+    def array_field(value, field):
+        if not isinstance(value, list):
+            raise TypeError(f"{field} must be a JSON array")
+        return value
+
+    def command_setting(value):
+        return isinstance(value, dict) and isinstance(value.get("command"), str)
+
     def add(kind, part_id, path, definition):
         key = (kind, part_id)
         definitions.setdefault(key, []).append((path, definition))
 
-    def add_hooks(path, events):
-        events = object_field(events)
+    def add_hooks(path, events, source=None):
+        if not isinstance(events, dict):
+            raise TypeError(f"{path}: hooks must be a JSON object")
         for event in sorted(events, key=lambda key: (hook_event_id(key), key)):
             groups = events[event]
             if not event or ":" in event or not isinstance(groups, list):
@@ -445,7 +728,7 @@ def executable_parts(entries):
                 metadata = object_field(group).copy()
                 hooks = metadata.pop("hooks", None)
                 if not isinstance(hooks, list):
-                    raise TypeError("expected a hooks array")
+                    raise TypeError("hook group must contain a hooks array")
                 for hook_index, hook in enumerate(hooks):
                     part_id = (
                         f"{path}:{hook_event_id(event)}:{group_index}:{hook_index}"
@@ -456,17 +739,114 @@ def executable_parts(entries):
                         path,
                         {"event": event, "group": metadata, "hook": object_field(hook)},
                     )
+                    if source is not None:
+                        sources[f"hook:{part_id}"] = source
 
-    def add_mcp(path, servers):
+    def check_name(name, kind):
+        if not isinstance(name, str) or not re.fullmatch(
+            r"[A-Za-z0-9._-]{1,128}", name
+        ):
+            raise ValueError(f"invalid {kind} name {name!r}")
+
+    def add_servers(path, servers, kind):
         for name, server in object_field(servers).items():
-            if not re.fullmatch(r"[A-Za-z0-9._-]{1,128}", name):
-                raise ValueError(f"invalid MCP server name {name!r}")
-            add("mcp", name, path, object_field(server))
+            check_name(name, kind.upper() + " server")
+            add(kind, name, path, object_field(server))
+
+    def add_monitors(path, monitors):
+        for monitor in array_field(monitors, "monitors"):
+            monitor = object_field(monitor)
+            name = monitor.get("name")
+            check_name(name, "monitor")
+            if not isinstance(monitor.get("command"), str):
+                raise TypeError(f"monitor {name!r} must have a string command")
+            add("monitor", name, path, monitor)
 
     manifests = [found for path in MANIFESTS if (found := load(path, "manifest"))]
-    for field, defaults, add_parts in (
-        ("hooks", ("hooks/hooks.json",), add_hooks),
-        ("mcpServers", MCP_FILES, add_mcp),
+    for path, manifest in manifests:
+        commands = manifest.get("commands")
+        if not isinstance(commands, dict):
+            continue
+        for command in commands.values():
+            content = command.get("content") if isinstance(command, dict) else None
+            if isinstance(content, str) and mentions_hooks(
+                markdown_frontmatter(content.encode())
+            ):
+                raise ValueError(
+                    f"{path}: hooks in inline command content are not supported"
+                )
+    component_roots = {}
+    bare_skill = not manifests and any(
+        folded_path(entry["path"]) == "skill.md" and entry["kind"] != "l"
+        for entry in entries
+    )
+    source_order = ("skill", "command", "agent")
+    for _, manifest in manifests:
+        for field, source in zip(("skills", "commands", "agents"), source_order):
+            value = manifest.get(field)
+            listed = value.values() if isinstance(value, dict) else value
+            if not isinstance(value, (list, dict)):
+                listed = [value]
+            for item in listed:
+                path = item.get("source") if isinstance(item, dict) else item
+                if isinstance(path, str):
+                    key = folded_path(relative_path(path, allow_root=True))
+                    prior = component_roots.get(key, source)
+                    component_roots[key] = min(prior, source, key=source_order.index)
+    for entry in entries:
+        path = entry["path"]
+        folded = folded_path(path)
+        root = folded.partition("/")[0]
+        component = bare_skill or root in {"skills", "commands", "agents"}
+        listed = min(
+            (
+                component_roots[parent]
+                for parent in (*parent_paths(folded), folded)
+                if parent in component_roots
+            ),
+            key=source_order.index,
+            default=None,
+        )
+        if entry["kind"] == "l":
+            if (
+                component
+                or listed
+                or any(key.startswith(folded + "/") for key in component_roots)
+            ):
+                raise ValueError(f"{path}: cannot copy plugin symlink")
+            continue
+        basename = path.rsplit("/", 1)[-1].translate(ASCII_LOWER)
+        if not (component or listed) or not basename.endswith((".md", ".mdx")):
+            continue
+        block = markdown_frontmatter(entry_bytes(entry))
+        if not mentions_hooks(block):
+            continue
+        try:
+            document = FrontmatterYaml(block).parse()
+        except (TypeError, ValueError) as error:
+            raise ValueError(f"{path}: {error}") from error
+        if isinstance(document, dict):
+            source = (
+                "skill"
+                if bare_skill
+                else {"agents": "agent", "commands": "command"}.get(root, "skill")
+            )
+            if listed in {"skill", "command"} or (listed and not component):
+                source = listed
+            for key, value in document.items():
+                if key.translate(ASCII_LOWER) == "hooks" and value not in (None, ""):
+                    add_hooks(path, value, source)
+    if found := load("settings.json", "settings"):
+        path, value = found
+        if "hooks" in value:
+            raise ValueError(f"{path}: hooks in plugin settings.json are not supported")
+        for key in COMMAND_SETTINGS:
+            if command_setting(value.get(key)):
+                add("setting", key, path, value[key])
+
+    for field, defaults in (
+        ("hooks", ("hooks/hooks.json",)),
+        ("mcpServers", MCP_FILES),
     ):
         requested = dict.fromkeys(defaults, False)
         for path, manifest in manifests:
@@ -476,13 +856,28 @@ def executable_parts(entries):
             if isinstance(inline, str):
                 requested[relative_path(inline)] = True
             elif isinstance(inline, dict):
-                if field == "hooks" and field in inline:
-                    if len(inline) != 1:
+                if field == "hooks":
+                    events = inline.get("hooks", inline)
+                    if (
+                        "modules" in inline
+                        or isinstance(events, dict)
+                        and "modules" in events
+                    ):
+                        raise ValueError(
+                            f"{path}: modules in an inline hooks object are not supported; "
+                            "list them in hooks/hooks.json"
+                        )
+                    if "hooks" in inline and len(inline) != 1:
                         raise ValueError(
                             "inline hooks wrapper may only contain `hooks`"
                         )
-                    inline = inline[field]
-                add_parts(path, inline)
+                    add_hooks(path, events)
+                else:
+                    if field in inline:
+                        raise ValueError(
+                            f"inline {field} must be a server map without a wrapper"
+                        )
+                    add_servers(path, inline, "mcp")
             else:
                 raise TypeError(f"{field} must be an object or a relative file path")
         layouts = dict(
@@ -491,9 +886,83 @@ def executable_parts(entries):
             if (found := load(path, field, required))
         )
         for path, layout in layouts.items():
-            add_parts(
-                path, layout.get(field, layout if field == "mcpServers" else None)
-            )
+            if field == "mcpServers":
+                add_servers(path, layout.get(field, layout), "mcp")
+                continue
+            for key in layout:
+                if key not in {"hooks", "modules", "description"}:
+                    raise ValueError(f"unexpected key {json.dumps(key)} next to hooks")
+            if "hooks" in layout:
+                add_hooks(path, layout["hooks"])
+            elif "modules" not in layout:
+                raise ValueError("missing hooks object")
+            if "modules" in layout:
+                for relative in array_field(layout["modules"], "modules"):
+                    if not isinstance(relative, str):
+                        raise TypeError("modules must contain string paths")
+                    part_id = relative_path(relative)
+                    matches = paths.get(folded_path(part_id), [])
+                    if len(matches) != 1:
+                        raise ValueError(f"expected one matching module file {part_id!r}")
+                    if matches[0]["kind"] == "l":
+                        if module_tree is None:
+                            module_tree = {
+                                key: items[0] for key, items in paths.items()
+                                if len(items) == 1
+                            }
+                            resolve_module_link = link_resolver(module_tree)
+                        try:
+                            target = resolve_module_link(matches[0])
+                        except ValueError:
+                            target = None
+                        if target not in module_tree:
+                            raise ValueError(
+                                f"module file {part_id!r} must resolve inside the plugin"
+                            )
+                    add("module", part_id, path, part_id)
+
+    def wrapped(value, field):
+        if isinstance(value, dict) and field in value:
+            if len(value) != 1:
+                raise ValueError(f"{field} wrapper may only contain `{field}`")
+            return value[field]
+        return value
+
+    lsp_paths = set()
+    if found := load(".lsp.json", "lspServers"):
+        path, value = found
+        add_servers(path, wrapped(value, "lspServers"), "lsp")
+        lsp_paths.add(folded_path(path))
+    if found := load("monitors/monitors.json", "monitors"):
+        path, value = found
+        add_monitors(path, wrapped(value, "monitors"))
+
+    for path, manifest in manifests:
+        if "lspServers" in manifest:
+            value = manifest["lspServers"]
+            for item in value if isinstance(value, list) else [value]:
+                if isinstance(item, str):
+                    requested = relative_path(item)
+                    folded = folded_path(requested)
+                    if folded in lsp_paths:
+                        continue
+                    lsp_paths.add(folded)
+                    loader, layout = load(requested, "lspServers", True)
+                    add_servers(loader, wrapped(layout, "lspServers"), "lsp")
+                else:
+                    if isinstance(item, dict) and "lspServers" in item:
+                        raise ValueError("inline lspServers must be a server map without a wrapper")
+                    add_servers(path, item, "lsp")
+        experimental = manifest.get("experimental")
+        monitor_sources = [manifest["monitors"]] if "monitors" in manifest else []
+        if isinstance(experimental, dict) and "monitors" in experimental:
+            monitor_sources.append(experimental["monitors"])
+        for value in monitor_sources:
+            if isinstance(value, str):
+                loader, layout = load(relative_path(value), "monitors", True)
+                add_monitors(loader, wrapped(layout, "monitors"))
+            else:
+                add_monitors(path, value)
 
     strings = {
         text
@@ -534,6 +1003,10 @@ def executable_parts(entries):
                 for candidate in candidates[1:]
             ):
                 raise ValueError(f"duplicate hook ID {part_id!r}")
+        if kind in {"lsp", "monitor"} and len(candidates) > 1:
+            first = canonical_json(candidates[0][1])
+            if any(canonical_json(value) != first for _, value in candidates[1:]):
+                raise ValueError(f"duplicate {kind} ID {part_id!r}")
         unique = []
         for candidate in candidates:
             # Comparing canonical bytes preserves the distinction between bools and integers.
@@ -553,11 +1026,14 @@ def executable_parts(entries):
             "path": path,
             "digest": "sha256:" + digest.hexdigest(),
         }
-    return {
+    result = {
         "shared": sorted(entry["path"] for entry in shared),
         "code": code,
         "parts": parts,
     }
+    if include_sources:
+        result["sources"] = sources
+    return result
 
 
 def executable_entries(vector, previous):
@@ -583,7 +1059,9 @@ def verify(vector, previous):
         entries = executable_entries(vector, previous)
         previous[vector["name"]] = entries
         try:
-            actual = executable_parts(entries)
+            actual = executable_parts(
+                entries, include_sources="sources" in vector.get("expected", {})
+            )
         except (TypeError, ValueError) as error:
             expected_error = vector.get("expect_error")
             if expected_error and expected_error in str(error):

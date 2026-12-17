@@ -89,10 +89,11 @@ impl Planner<'_> {
             };
             if let Some(reason) = reason {
                 let mut skip = Skipped::candidate(row, reason);
-                if matches!(row.source, NativeSource::Local { .. })
-                    || reason == "the marketplace address contains credentials"
+                if output.implicit_selection
+                    && (reason == "the marketplace is a local directory or file"
+                        || matches!(&row.source, NativeSource::Unknown { why } if why == reason))
                 {
-                    skip.problem = !output.implicit_selection;
+                    skip.problem = false;
                 }
                 if reason == "the marketplace is no longer registered" {
                     skip.help = Some(format!(
@@ -260,7 +261,7 @@ impl Planner<'_> {
                 match rows[0].1.marketplace.as_ref().map(|(_, location)| location) {
                     Some(MarketplaceLocation::Git(url)) => FetchUrl::parse(url).ok(),
                     None => FetchUrl::parse(BUILT_IN_URL).ok(),
-                    Some(MarketplaceLocation::Url(_)) => None,
+                    Some(MarketplaceLocation::Url(_) | MarketplaceLocation::Path(_)) => None,
                 }
             }));
 
@@ -869,6 +870,7 @@ fn identity(location: &MarketplaceLocation) -> Option<String> {
         MarketplaceLocation::Url(url) => {
             MarketplaceUrl::parse(url).ok().map(|url| url.key().into())
         }
+        MarketplaceLocation::Path(path) => Some(format!("path+{path}")),
     }
 }
 

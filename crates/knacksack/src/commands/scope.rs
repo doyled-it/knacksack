@@ -4,12 +4,19 @@ use std::{env, fs, io, path::Path};
 
 use crate::{
     ExitCode, Globals,
-    agents::ScopeId,
-    lock::Lock,
+    agents::{PackageKind, PartId, ScopeId, build},
+    checksum::{Entry, EntryKind, fold_package_path},
+    executable::{EntryFiles, ExecPart, ExecutableError, ExecutableParts, executable_parts},
+    lock::{Lock, LockedPackage},
     manifest,
-    output::diagnostic::Diagnostic,
+    output::{diagnostic::Diagnostic, sync},
+    resolve::lockgen::verified_path_entries,
     scope::{Scope, ScopeEnv, ScopeError, ScopePaths, paths_for},
+    store::Store,
 };
+
+pub(super) const PARTS_UNREADABLE: &str =
+    "could not read this package to list the parts that run code";
 
 pub(super) fn scope_id(globals: &Globals, paths: &ScopePaths) -> Result<ScopeId, Diagnostic> {
     if globals.global {
@@ -35,6 +42,7 @@ pub(super) fn read_graph_at(
     command: &str,
 ) -> Result<(manifest::Manifest, Lock), Diagnostic> {
     let manifest = manifest::parse(&manifest_bytes(&paths.manifest, command)?)?;
+    manifest.check_marketplace_scope(globals.global)?;
     let lock = read_lock(&paths.lock)?.ok_or_else(|| {
         Diagnostic::new("no ks.lock found", ExitCode::Failure).help(if globals.global {
             "run `ks lock -g`"
@@ -223,6 +231,52 @@ pub(super) fn lock_bytes(path: &Path) -> Result<Option<String>, Diagnostic> {
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(read_error(path, error)),
     }
+}
+
+pub(super) fn verified_package_entries(
+    store: Option<&Store>,
+    manifest_dir: &Path,
+    package: &LockedPackage,
+) -> Option<Vec<Entry>> {
+    store
+        .and_then(|store| store.verified_entries(&package.checksum).ok())
+        .or_else(|| verified_path_entries(manifest_dir, package))
+}
+
+/// Keep the parts the build can load, retaining the definitions from the verified tree.
+pub(super) fn local_parts(
+    entries: &[Entry],
+    package: &LockedPackage,
+) -> Result<(PackageKind, ExecutableParts), ExecutableError> {
+    let kind = build::package_kind(|path| {
+        let path = fold_package_path(path);
+        entries
+            .iter()
+            .any(|entry| fold_package_path(&entry.path) == path && entry.kind != EntryKind::Symlink)
+    });
+    let mut parts = executable_parts(entries, &EntryFiles::new(entries))?;
+    parts.parts.retain(|part| {
+        let id = PartId::from(part);
+        build::part_survives_wrapping(kind, part.source)
+            && !package
+                .without
+                .iter()
+                .any(|selector| id.excluded_by(selector))
+    });
+    Ok((kind, parts))
+}
+
+pub(super) fn local_part_label(kind: PackageKind, part: &ExecPart, verbose: bool) -> String {
+    let mut label = sync::part_label(
+        part.kind.into(),
+        &part.id,
+        Some((part.source, &part.definition_path)),
+        verbose,
+    );
+    if kind == PackageKind::BareSkill && PartId::from(part).selector().is_none() {
+        label.push_str(" (cannot be skipped on its own)");
+    }
+    label
 }
 
 pub(super) fn read_lock(path: &Path) -> Result<Option<Lock>, Diagnostic> {

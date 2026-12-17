@@ -150,6 +150,10 @@ jobs:
         run: |
           actionlint
           shellcheck scripts/*.sh
+      - name: Build the index for WebAssembly on Rust 1.89
+        run: |
+          rustup toolchain install 1.89.0 --profile minimal --target wasm32-unknown-unknown
+          cargo +1.89.0 build -p knacksack-index --locked --target wasm32-unknown-unknown
       - name: Test release packaging
         run: |
           scripts/test-package.sh

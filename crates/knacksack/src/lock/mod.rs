@@ -7,7 +7,7 @@ mod write;
 pub use knacksack_index::ApprovalKind;
 
 pub use approval::{AddedApproval, Approval, approvals_added, powers_digest};
-pub(crate) use approval::{approval_manifest, hook_event};
+pub(crate) use approval::{approval_excluded_by, approval_manifest, hook_event};
 pub use read::LockError;
 
 use std::collections::BTreeMap;
@@ -21,6 +21,7 @@ pub struct Lock {
     /// Format version. Use [`Lock::new`] to construct a lock for writing.
     pub version: u32,
     pub marketplaces: Vec<LockedMarketplace>,
+    pub path_marketplaces: Vec<LockedPathMarketplace>,
     pub packages: Vec<LockedPackage>,
 }
 
@@ -30,6 +31,7 @@ impl Lock {
         Self {
             version: VERSION,
             marketplaces: Vec::new(),
+            path_marketplaces: Vec::new(),
             packages,
         }
     }
@@ -48,6 +50,15 @@ impl Lock {
 pub struct LockedMarketplace {
     pub url: String,
     /// Checksum of the exact bytes of the HTTPS manifest.
+    pub checksum: Checksum,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LockedPathMarketplace {
+    /// Folder path as declared in the root manifest.
+    pub path: String,
+    /// Checksum of the exact bytes of the working-tree marketplace manifest.
     pub checksum: Checksum,
 }
 

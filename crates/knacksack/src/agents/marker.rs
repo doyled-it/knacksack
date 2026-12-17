@@ -21,7 +21,7 @@ const MAX_MARKER_BYTES: u64 = 4 * 1024 * 1024;
 pub(super) const KS_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// Revision of the generated marketplace layout and staged hook IDs.
-pub const GENERATOR_VERSION: u32 = 3;
+pub const GENERATOR_VERSION: u32 = 4;
 
 /// Marker view used by an adapter. An absent marker means no recorded ownership.
 pub type Owned = Option<Owner>;
@@ -140,7 +140,7 @@ pub struct OwnedPackage {
     pub store_checksum: Checksum,
     /// Checksum of the final generated tree, once built.
     pub generated_checksum: Option<Checksum>,
-    /// The package contains a hook or MCP server.
+    /// The package contains a part that can run code.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub has_executable_parts: bool,
     /// Command hooks that Codex can grant for this generation.
@@ -380,7 +380,7 @@ impl Owner {
         }
     }
 
-    /// Compare package names and fingerprints without reading files or spawning a process.
+    /// Compare package names, sources and fingerprints without reading files or spawning a process.
     pub fn is_current(&self, desired: &Desired, identity: &OwnerIdentity) -> Current {
         if !identity.matches(self) {
             return Current::No("ownership marker identity changed".into());
@@ -397,7 +397,7 @@ impl Owner {
         let mut found: BTreeMap<_, _> = self
             .packages
             .iter()
-            .map(|package| (&package.name, &package.fingerprint))
+            .map(|package| (&package.name, package))
             .collect();
         if found.len() != desired.packages.len() || found.len() != self.packages.len() {
             return Current::No("package set changed".into());
@@ -409,7 +409,10 @@ impl Owner {
                     package.name
                 ));
             };
-            if previous != &package_fingerprint(package, KS_VERSION) {
+            if previous.source != package.source {
+                return Current::No(format!("source changed for {:?}", package.name));
+            }
+            if previous.fingerprint != package_fingerprint(package, KS_VERSION) {
                 return Current::No(format!("generation inputs changed for {:?}", package.name));
             }
         }
@@ -451,7 +454,10 @@ impl OwnedPackage {
             source: package.source.clone(),
             store_checksum: package.checksum.clone(),
             generated_checksum: None,
-            has_executable_parts: !package.parts.hooks.is_empty() || !package.parts.mcp.is_empty(),
+            has_executable_parts: package
+                .parts
+                .executable()
+                .any(|part| crate::executable::applicability::runs_on_any(part.source)),
             codex_hook_ids: Vec::new(),
             plugin_key: scope.plugin_key(&package.name)?,
             without,
@@ -652,6 +658,24 @@ pub(super) mod tests {
         ));
         assert!(matches!(
             owner.is_current(&Desired::new(vec![]).unwrap(), &identity),
+            Current::No(_)
+        ));
+    }
+
+    #[test]
+    fn treats_an_identical_tree_from_a_new_source_as_changed() {
+        let scope = ScopeId::global();
+        let identity = OwnerIdentity::new(Agent::Claude, &scope);
+        let mut package = package("demo");
+        let mut owner = Owner::new(Agent::Claude, &scope);
+        owner
+            .packages
+            .push(OwnedPackage::from_desired(&scope, &package, KS_VERSION).unwrap());
+
+        package.source = SourceId::marketplace_path("../skills/demo").unwrap();
+        let desired = Desired::new(vec![package]).unwrap();
+        assert!(matches!(
+            owner.is_current(&desired, &identity),
             Current::No(_)
         ));
     }

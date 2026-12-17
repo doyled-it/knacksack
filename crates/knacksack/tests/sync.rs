@@ -1,6 +1,5 @@
 use assert_cmd::cargo::cargo_bin_cmd;
 use knacksack::output::powers::DECLARED_NOTE;
-#[cfg(unix)]
 use predicates::prelude::PredicateBooleanExt;
 use predicates::str::contains;
 use std::{fs, path::Path};
@@ -242,7 +241,7 @@ fn sync_reports_a_duplicate_mcp_loader_key_with_package_diagnostic() {
     )
     .unwrap();
     fs::write(root.join("plugin/.mcp.json"), br#"{"demo":{},"demo":{}}"#).unwrap();
-    command(root).arg("lock").assert().success();
+    seed_demo_path_lock(root);
     let before = fs::read(root.join("ks.lock")).unwrap();
     command(root)
         .args(["sync", "--agent", "claude"])
@@ -256,6 +255,44 @@ fn sync_reports_a_duplicate_mcp_loader_key_with_package_diagnostic() {
                 .and(contains("help:")),
         );
     assert_eq!(fs::read(root.join("ks.lock")).unwrap(), before);
+}
+
+#[cfg(unix)]
+#[test]
+fn sync_refuses_a_duplicate_hook_key_even_when_hooks_are_excluded() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    scripted_agents(root);
+    fs::create_dir_all(root.join("plugin/hooks")).unwrap();
+    fs::write(
+        root.join("plugin/hooks/hooks.json"),
+        r#"{"hooks":{"Stop":[],"Stop":[]}}"#,
+    )
+    .unwrap();
+    fs::write(
+        root.join("ks.toml"),
+        "[dependencies]\ndemo={path='plugin',without=['hooks']}\n",
+    )
+    .unwrap();
+    let result = command(root)
+        .args(["sync", "--agent", "claude", "--json"])
+        .assert()
+        .code(1);
+    let json: serde_json::Value = serde_json::from_slice(&result.get_output().stdout).unwrap();
+    assert!(
+        json["error"]["cause"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|cause| {
+                cause
+                    .as_str()
+                    .unwrap()
+                    .contains(r#"cannot read loader "hooks/hooks.json": duplicate JSON key "Stop""#)
+            }),
+        "{json}"
+    );
+    assert!(!root.join("ks.lock").exists());
 }
 
 #[cfg(unix)]
@@ -437,6 +474,7 @@ fn codex_skips_multi_file_hooks_without_prompting() {
         .args(["sync", "--agent", "codex"])
         .assert()
         .success()
+        .stderr(contains("warning: 2 hooks in demo do not run on Codex"))
         .stderr(contains("because its hooks use multiple files"));
     assert!(!root.join("state/trust").exists());
     let calls = fs::read(root.join("home/calls")).unwrap();
@@ -451,6 +489,41 @@ fn codex_skips_multi_file_hooks_without_prompting() {
         .success()
         .stdout(contains(r#""codex":"skipped""#));
     assert_eq!(fs::read(root.join("home/calls")).unwrap(), calls);
+}
+
+#[cfg(unix)]
+#[test]
+fn groups_a_new_hook_if_claude_can_use_it_even_when_codex_cannot() {
+    for (targets, requested, count) in [
+        ("['codex']", "codex", 0),
+        ("['claude','codex']", "claude,codex", 1),
+    ] {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        scripted_agents(root);
+        fs::create_dir_all(root.join("plugin/hooks")).unwrap();
+        fs::write(root.join("plugin/hooks/hooks.json"), br#"{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"${CLAUDE_PLUGIN_DATA}/script"},{"type":"command","command":"${CLAUDE_PLUGIN_DATA}/other"}]}]}}"#).unwrap();
+        fs::write(
+            root.join("ks.toml"),
+            format!("[dependencies]\ndemo = {{ path = 'plugin', agents = {targets} }}\n"),
+        )
+        .unwrap();
+        let result = command(root)
+            .args(["sync", "--dry-run", "--json", "--agent", requested])
+            .assert()
+            .success();
+        let output: serde_json::Value =
+            serde_json::from_slice(&result.get_output().stdout).unwrap();
+        let lines = output["notes"].as_array().unwrap();
+        assert_eq!(
+            lines
+                .iter()
+                .filter(|line| **line == "2 new hooks in demo")
+                .count(),
+            count,
+            "{output}"
+        );
+    }
 }
 
 #[cfg(unix)]
@@ -535,7 +608,7 @@ fn agent_definitions_install_for_claude_and_are_skipped_for_codex() {
     assert_eq!(
         first["notes"],
         serde_json::json!([
-            "hooky is not installed for Codex: it only has agent definitions, which Codex does not load"
+            "1 agent definition in hooky is Claude Code only. hooky is not installed for Codex"
         ])
     );
     assert_eq!(
@@ -593,7 +666,36 @@ fn agent_definitions_install_for_claude_and_are_skipped_for_codex() {
 
 #[cfg(unix)]
 #[test]
-fn codex_installs_plugins_with_lsp_monitors_or_bin_and_no_parsed_parts() {
+fn an_agent_frontmatter_only_plugin_installs_without_asking_claude_or_codex() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    scripted_agents(root);
+    fs::create_dir_all(root.join("plugin/agents")).unwrap();
+    fs::write(
+        root.join("plugin/agents/reviewer.md"),
+        "---\nname: reviewer\ndescription: Review changes\nhooks: {Stop: [{hooks: [{type: command, command: fixture}]}]}\n---\nReview changes.\n",
+    ).unwrap();
+    fs::write(
+        root.join("ks.toml"),
+        "[dependencies]\ndemo={path='plugin',agents=['claude','codex']}\n",
+    )
+    .unwrap();
+    command(root).arg("sync").assert().success();
+    let result = command(root).args(["list", "--json"]).assert().success();
+    let json: serde_json::Value = serde_json::from_slice(&result.get_output().stdout).unwrap();
+    assert_eq!(
+        json["packages"][0]["agents"],
+        serde_json::json!({"claude": "installed", "codex": "skipped"})
+    );
+    let lock =
+        knacksack::lock::Lock::parse(&fs::read_to_string(root.join("ks.lock")).unwrap()).unwrap();
+    assert!(lock.packages[0].approvals.is_empty());
+    assert!(!root.join("state/trust/local-approvals.json").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn codex_installs_plugins_with_lsp_monitors_or_bin_without_approvals() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path();
     scripted_agents(root);
@@ -621,7 +723,26 @@ fn codex_installs_plugins_with_lsp_monitors_or_bin_and_no_parsed_parts() {
     command(root)
         .args(["sync", "--agent", "codex"])
         .assert()
+        .failure()
+        .stderr(contains("monitors must be a JSON array"));
+    assert!(!root.join("ks.lock").exists());
+    fs::write(
+        root.join("monitors/monitors.json"),
+        r#"[{"name":"fixture","command":"fixture-monitor"}]"#,
+    )
+    .unwrap();
+    command(root)
+        .args(["sync", "--agent", "codex"])
+        .assert()
         .success();
+    let lock =
+        knacksack::lock::Lock::parse(&fs::read_to_string(root.join("ks.lock")).unwrap()).unwrap();
+    assert!(
+        lock.packages
+            .iter()
+            .all(|package| package.approvals.is_empty())
+    );
+    assert!(!root.join("state/trust/local-approvals.json").exists());
     let output = command(root).args(["list", "--json"]).assert().success();
     let list: serde_json::Value = serde_json::from_slice(&output.get_output().stdout).unwrap();
     assert_eq!(
@@ -1030,6 +1151,225 @@ impl<'a> GitProject<'a> {
 
 #[cfg(unix)]
 #[test]
+fn marketplace_add_declares_alias_and_dependency_together() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let git = GitProject::new(&root);
+    let repo = git.repo("team-skills");
+    fs::create_dir_all(repo.join(".claude-plugin")).unwrap();
+    fs::create_dir_all(repo.join("plugins/roadmap")).unwrap();
+    fs::write(
+        repo.join(".claude-plugin/marketplace.json"),
+        r#"{"name":"team-skills","owner":{"name":"Example"},"plugins":[{"name":"roadmap","source":"./plugins/roadmap"}]}"#,
+    )
+    .unwrap();
+    fs::write(repo.join("plugins/roadmap/SKILL.md"), "Roadmap\n").unwrap();
+    git.commit(&repo, "marketplace", None);
+    fs::write(
+        root.join("ks.toml"),
+        "# project\n[marketplaces]\n# leave this here\nother = 'https://example.org/team/other'\n\n[dependencies]\n# direct dependencies\n",
+    )
+    .unwrap();
+    git.command()
+        .args([
+            "add",
+            "roadmap",
+            "--marketplace",
+            "team-skills=https://example.test/team/team-skills",
+        ])
+        .assert()
+        .success();
+    let text = fs::read_to_string(root.join("ks.toml")).unwrap();
+    assert!(text.starts_with(
+        "# project\n[marketplaces]\n# leave this here\nother = 'https://example.org/team/other'\n"
+    ));
+    assert!(text.contains("team-skills = \"https://example.test/team/team-skills\""));
+    assert!(text.contains("# direct dependencies\n"), "{text}");
+    let doc: toml_edit::DocumentMut = text.parse().unwrap();
+    assert_eq!(
+        doc["dependencies"]["roadmap"]["marketplace"].as_str(),
+        Some("team-skills")
+    );
+    for (url, code) in [
+        ("https://example.test/team/team-skills", 0),
+        ("https://example.test/team/another", 1),
+    ] {
+        let result = git
+            .command()
+            .args([
+                "add",
+                "roadmap",
+                "--marketplace",
+                &format!("team-skills={url}"),
+            ])
+            .assert()
+            .code(code);
+        if code == 1 {
+            result.stderr(contains(
+                "team-skills is already declared with another address",
+            ));
+        }
+        assert_eq!(fs::read_to_string(root.join("ks.toml")).unwrap(), text);
+    }
+}
+
+#[test]
+fn undeclared_marketplace_names_the_alias_and_declaration_command() {
+    let temp = tempfile::tempdir().unwrap();
+    command(temp.path())
+        .args(["add", "-g", "roadmap", "--marketplace", "example-org-skills"])
+        .assert()
+        .code(1)
+        .stderr(predicates::str::contains("error: example-org-skills is not declared"))
+        .stderr(predicates::str::contains("help: `ks add -g roadmap --marketplace example-org-skills=https://github.com/example-org/example-org-skills`"));
+}
+
+#[test]
+fn global_lock_and_sync_keep_scope_in_marketplace_declaration_help() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    fs::create_dir(root.join("config")).unwrap();
+    fs::write(
+        root.join("config/ks.toml"),
+        "[dependencies]\nroadmap = { marketplace = 'example-org-skills' }\n",
+    )
+    .unwrap();
+    for subcommand in ["lock", "sync"] {
+        command(root).args([subcommand, "-g"]).assert().code(1)
+            .stderr(contains("`ks add -g roadmap --marketplace example-org-skills=https://github.com/example-org/example-org-skills`"));
+    }
+}
+
+#[test]
+fn local_marketplaces_and_path_dependencies_have_actionable_help() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    for url in ["./catalog", "file:///catalog"] {
+        command(root)
+            .args(["add", "roadmap", "--marketplace", &format!("tools={url}")])
+            .assert()
+            .code(1)
+            .stderr(contains("local paths and file:// repositories"))
+            .stderr(contains("push the branch and use its HTTPS Git URL"));
+        assert!(!root.join("ks.toml").exists());
+    }
+    command(root)
+        .args(["add", "roadmap", "--marketplace", "tools=github.com/o/r"])
+        .assert()
+        .code(1)
+        .stderr(contains("requires an HTTPS or"))
+        .stderr(predicates::prelude::PredicateBooleanExt::not(contains(
+            "local paths",
+        )));
+    fs::create_dir(root.join("plugin")).unwrap();
+    fs::write(
+        root.join("plugin/ks.toml"),
+        "[dependencies]\nroadmap = '*'\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("ks.toml"),
+        "[dependencies]\ndemo = { path = 'plugin' }\n",
+    )
+    .unwrap();
+    command(root)
+        .arg("lock")
+        .assert()
+        .code(1)
+        .stderr(contains("declare the marketplace that lists roadmap"))
+        .stderr(contains("`ks add roadmap --marketplace <alias>=<url>`"));
+
+    fs::write(
+        root.join("plugin/ks.toml"),
+        "[dependencies]\nroadmap = { marketplace = 'example-org-skills' }\n",
+    )
+    .unwrap();
+    command(root).arg("lock").assert().code(1)
+        .stderr(contains("example-org-skills is not declared"))
+        .stderr(contains("`ks add roadmap --marketplace example-org-skills=https://github.com/example-org/example-org-skills`"));
+}
+
+#[cfg(unix)]
+#[test]
+fn lock_reports_when_cache_clean_interrupts_a_manifest_read() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let git = GitProject::new(&root);
+    let repo = git.repo("demo");
+    fs::write(
+        repo.join("ks.toml"),
+        "[package]\nname = 'demo'\nversion = '1.0.0'\n",
+    )
+    .unwrap();
+    git.commit(&repo, "demo", Some("v1.0.0"));
+    git.command().arg("init").assert().success();
+    fs::write(
+        root.join("ks.toml"),
+        "[dependencies]\ndemo = { git = 'https://example.test/team/demo' }\n",
+    )
+    .unwrap();
+    git.command().arg("lock").assert().success();
+    let old_lock = fs::read(root.join("ks.lock")).unwrap();
+    git.commit(&repo, "updated demo", Some("v1.1.0"));
+
+    let shim = root.join("bin/git");
+    let real_git = fs::read_link(&shim).unwrap();
+    fs::remove_file(&shim).unwrap();
+    knacksack::exec_support::write_executable(
+        &shim,
+        r#"#!/bin/sh
+set -eu
+[ -n "${FIXTURE_GIT:-}" ] || exit 0
+case " $* " in
+  *" ls-tree "*":(top,literal)ks.toml "*)
+    printf '%s\n' "$PWD" > "$HOME/interrupted"
+    (cd "$HOME"; "$FIXTURE_KS" cache clean) >&2
+    ;;
+esac
+exec "$FIXTURE_GIT" "$@"
+"#,
+    );
+    fs::remove_file(root.join("ks.lock")).unwrap();
+    for (args, retry) in [
+        (&["lock"][..], "ks lock"),
+        (&["sync"], "ks sync"),
+        (
+            &["add", "demo", "--git", "https://example.test/team/demo"],
+            "ks add demo --git https://example.test/team/demo",
+        ),
+        (&["update", "demo"], "ks update demo"),
+    ] {
+        if args[0] == "update" {
+            fs::write(root.join("ks.lock"), &old_lock).unwrap();
+        }
+        let result = git
+            .command()
+            .env("FIXTURE_GIT", &real_git)
+            .env("FIXTURE_KS", env!("CARGO_BIN_EXE_ks"))
+            .args(args)
+            .assert()
+            .code(1);
+        let cached = fs::read_to_string(root.join("home/interrupted")).unwrap_or_else(|error| {
+            panic!(
+                "{error}: {}",
+                String::from_utf8_lossy(&result.get_output().stderr)
+            )
+        });
+        assert!(!Path::new(cached.trim()).join("objects").exists());
+        fs::remove_file(root.join("home/interrupted")).unwrap();
+        result
+            .stderr(contains(
+                "error: the package cache changed while ks was reading it",
+            ))
+            .stderr(contains(
+                "another ks command (for example ks cache clean) changed",
+            ))
+            .stderr(contains(format!("help: run `{retry}` again")));
+    }
+}
+
+#[cfg(unix)]
+#[test]
 fn git_add_merges_flags_and_named_update_and_outdated_use_local_refs() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().canonicalize().unwrap();
@@ -1303,9 +1643,7 @@ fn adds_requiring_trust_preserve_existing_files_and_update_previews_show_approva
         .arg("--trust")
         .assert()
         .success()
-        .stderr(contains(
-            "plugin's hook: session_start (hooks/hooks.json) is new",
-        ));
+        .stderr(contains("note: 1 new hook in plugin"));
     let lock = fs::read(root.join("ks.lock")).unwrap();
 
     project.commit(&plugin, "second", Some("v1.1.0"));
@@ -2029,8 +2367,10 @@ fn restart_and_codex_mcp_warnings_are_per_agent_and_only_when_they_apply() {
             .any(|name| name.starts_with("Codex does not start"))
     );
 
-    // Removing it does the same.
     let removed = warnings(&["remove", "skill"]);
+    assert!(
+        headlines(&removed).contains(&"restart Claude Code to stop the removed plugins".into())
+    );
     assert!(
         !removed
             .iter()
@@ -2051,6 +2391,88 @@ fn restart_and_codex_mcp_warnings_are_per_agent_and_only_when_they_apply() {
         .find(|warning| warning["headline"] == "restart Claude Code to load the changes")
         .unwrap_or_else(|| panic!("{changed:?}"));
     assert_eq!(claude["cause"], serde_json::json!([once_more]));
+    fs::write(
+        root.join("ks.toml"),
+        "[dependencies]\ndemo = { path = 'plugin' }\nskill = { path = 'skill' }\n",
+    )
+    .unwrap();
+    command(root)
+        .args(["sync", "--trust", "--agent", "claude"])
+        .assert()
+        .success();
+    fs::write(root.join("skill/SKILL.md"), "Updated skill\n").unwrap();
+    fs::write(
+        root.join("ks.toml"),
+        "[dependencies]\nskill = { path = 'skill' }\n",
+    )
+    .unwrap();
+    let removed = warnings(&["sync", "--agent", "claude"]);
+    let claude = removed
+        .iter()
+        .find(|warning| warning["headline"] == "restart Claude Code to stop the removed plugins")
+        .unwrap_or_else(|| panic!("{removed:?}"));
+    assert_eq!(claude["cause"], serde_json::json!([]));
+    let names = headlines(&removed);
+    for headline in [
+        "restart Claude Code to stop the removed plugins",
+        "restart Claude Code to load the changes",
+    ] {
+        assert_eq!(names.iter().filter(|name| *name == headline).count(), 1);
+    }
+    assert!(
+        !removed
+            .iter()
+            .any(|warning| warning["cause"] == serde_json::json!([once_more]))
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn changing_a_hook_or_mcp_after_cache_eviction_keeps_the_restart_cause() {
+    for (file, before, after) in [
+        (
+            "hooks/hooks.json",
+            r#"{"hooks":{"Stop":[{"hooks":[{"command":"fixture-one"}]}]}}"#,
+            r#"{"hooks":{"Stop":[{"hooks":[{"command":"fixture-two"}]}]}}"#,
+        ),
+        (
+            ".mcp.json",
+            r#"{"demo":{"command":"fixture-one"}}"#,
+            r#"{"demo":{"command":"fixture-two"}}"#,
+        ),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        scripted_agents(root);
+        let path = root.join("plugin").join(file);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, before).unwrap();
+        fs::write(
+            root.join("ks.toml"),
+            "[dependencies]\ndemo={path='plugin',agents=['claude']}\n",
+        )
+        .unwrap();
+        command(root).args(["sync", "--trust"]).assert().success();
+        // The cache clean subcommand is a stub. Evict the real scratch cache in its place.
+        fs::remove_dir_all(root.join("cache")).unwrap();
+        fs::write(&path, after).unwrap();
+        let result = command(root)
+            .args(["update", "demo", "--trust", "--json"])
+            .assert()
+            .success();
+        let json: serde_json::Value = serde_json::from_slice(&result.get_output().stdout).unwrap();
+        let warning = json["warnings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|warning| warning["headline"] == "restart Claude Code to load the changes")
+            .unwrap_or_else(|| panic!("missing restart warning for {file}: {json}"));
+        assert_eq!(
+            warning["cause"],
+            serde_json::json!(["the previous version of a hook or MCP server may run once more"]),
+            "{file}"
+        );
+    }
 }
 
 #[test]
@@ -2096,10 +2518,10 @@ fn why_shows_summary_and_reserves_detail_for_verbose() {
     fs::write(root.join("ks.toml"), "[dependencies]\ndemo={path='demo'}\n").unwrap();
     fs::write(root.join("ks.lock"), lock.write().unwrap()).unwrap();
 
-    let head = "demo (direct requirement in ks.toml)\n  MCP server: demo\n";
+    let head = "demo (direct requirement in ks.toml)\n  MCP server: demo\n    runs `git`\n";
     let declared = format!("    The publisher says it only runs `git`. {DECLARED_NOTE}\n");
     let detail = "    Declared entries:\n      runs `git`\n";
-    let undeclared = "  MCP server: other\n    does not say what it may do: assume it can read and write anything and reach any server\n";
+    let undeclared = "  MCP server: other\n    runs `git`\n    does not say what it may do: assume it can read and write anything and reach any server\n";
     command(root)
         .args(["why", "demo"])
         .assert()
@@ -2138,7 +2560,7 @@ fn why_warns_when_an_edited_skill_no_longer_matches_the_lock() {
         .success()
         .stdout(concat!(
             "demo (direct requirement in ks.toml)\n",
-            "  \x1b[1m\x1b[33mcould not read this package to list its hooks and MCP servers\x1b[0m\n",
+            "  \x1b[1m\x1b[33mcould not read this package to list the parts that run code\x1b[0m\n",
         ));
 }
 
@@ -2170,7 +2592,7 @@ fn why_warns_when_the_git_package_cache_has_been_cleaned() {
         .success()
         .stdout(concat!(
             "demo (direct requirement in ks.toml)\n",
-            "  could not read this package to list its hooks and MCP servers\n",
+            "  could not read this package to list the parts that run code\n",
         ));
 }
 
@@ -2200,6 +2622,7 @@ fn why_reads_the_locked_path_package_without_a_cached_tree() {
             concat!(
                 "demo (direct requirement in ks.toml)\n",
                 "  MCP server: demo\n",
+                "    runs `git`\n",
                 "    The publisher says it only runs `git`. {}\n",
             ),
             DECLARED_NOTE
@@ -2215,7 +2638,7 @@ fn why_reads_the_locked_path_package_without_a_cached_tree() {
             .success()
             .stdout(concat!(
                 "demo (direct requirement in ks.toml)\n",
-                "  \x1b[1m\x1b[33mcould not read this package to list its hooks and MCP servers\x1b[0m\n",
+                "  \x1b[1m\x1b[33mcould not read this package to list the parts that run code\x1b[0m\n",
             ));
     }
 }
@@ -2262,4 +2685,978 @@ fn update_highlights_a_dropped_powers_declaration_without_claiming_reduced_acces
         .assert().success()
         .stdout(contains("  \x1b[1m\x1b[33mthe update removes the powers declaration: assume it can read and write anything and reach any server\x1b[0m"))
         .stdout(contains("no longer writes").not());
+}
+
+const REVIEW_FIXTURES: &[(&str, &str, &str, &str)] = &[
+    (
+        ".lsp.json",
+        r#"{"pyright-lsp":{"command":"pyright","args":["--stdio"]}}"#,
+        "lsp",
+        "language server: pyright-lsp (.lsp.json) runs `pyright --stdio`",
+    ),
+    (
+        "monitors/monitors.json",
+        r#"[{"name":"proof-monitor","command":"watch-project"}]"#,
+        "monitor",
+        "monitor: proof-monitor (monitors/monitors.json) runs `watch-project`",
+    ),
+    (
+        "hooks/hooks.json",
+        r#"{"modules":["./code/mod.js"],"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"loader-hook"}]}]}}"#,
+        "module",
+        "module: code/mod.js loads code into Claude Code",
+    ),
+    (
+        "settings.json",
+        r#"{"statusLine":{"type":"command","command":"show-status"}}"#,
+        "setting",
+        "status line: statusLine (settings.json) runs `show-status`",
+    ),
+    (
+        "skills/fm-skill/SKILL.md",
+        "---\nhooks: {PreToolUse: [{hooks: [{type: command, command: skill-hook}]}]}\n---\nReview changes.\n",
+        "hook",
+        "hook: pre_tool_use in skill fm-skill (skills/fm-skill/SKILL.md) runs `skill-hook`",
+    ),
+    (
+        ".mcp.json",
+        r#"{"example":{"command":"mcp-server"}}"#,
+        "mcp",
+        "MCP server: example runs `mcp-server`",
+    ),
+];
+
+fn review_fixture(root: &Path, fixtures: &[(&str, &str, &str, &str)]) {
+    #[cfg(unix)]
+    scripted_agents(root);
+    #[cfg(windows)]
+    {
+        // A local binary answers the version probe without requiring an agent
+        // or a shell. Claude's verification reads the installed files.
+        fs::create_dir_all(root.join("bin")).unwrap();
+        let executable = root.join("bin/claude.exe");
+        fs::copy(env!("CARGO_BIN_EXE_ks"), &executable).unwrap();
+        knacksack::exec_support::wait_until_executable(&executable);
+    }
+    let plugin = root.join("plugin");
+    fs::create_dir_all(plugin.join("code")).unwrap();
+    fs::write(plugin.join("code/mod.js"), "export {};").unwrap();
+    for (file, content, _, _) in fixtures {
+        let path = plugin.join(file);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, content).unwrap();
+    }
+    fs::write(
+        root.join("ks.toml"),
+        "[dependencies]\ndemo={path='plugin'}\n",
+    )
+    .unwrap();
+}
+
+#[test]
+fn every_executable_kind_appears_in_one_review_and_in_json() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    review_fixture(root, REVIEW_FIXTURES);
+    let result = command(root)
+        .args(["sync", "--dry-run", "--agent", "claude"])
+        .assert()
+        .success();
+    let output = String::from_utf8_lossy(&result.get_output().stdout);
+    println!("{output}");
+    assert_eq!(
+        output
+            .lines()
+            .filter(|line| *line == "demo (untagged), for Claude Code:")
+            .count(),
+        1
+    );
+    for (_, _, _, line) in REVIEW_FIXTURES {
+        assert!(
+            output
+                .lines()
+                .any(|candidate| candidate == format!("  {line}")),
+            "{output}"
+        );
+    }
+    let result = command(root)
+        .args(["sync", "--dry-run", "--agent", "claude", "--json"])
+        .assert()
+        .success();
+    let document: serde_json::Value = serde_json::from_slice(&result.get_output().stdout).unwrap();
+    let parts = document["needed"].as_array().unwrap();
+    for (kind, id, command) in [
+        ("lsp", "pyright-lsp", "pyright --stdio"),
+        ("monitor", "proof-monitor", "watch-project"),
+        ("module", "code/mod.js", "loads code into Claude Code"),
+        ("setting", "statusLine", "show-status"),
+        (
+            "hook",
+            "skills/fm-skill/SKILL.md:pre_tool_use:0:0",
+            "skill-hook",
+        ),
+    ] {
+        assert!(
+            parts
+                .iter()
+                .any(|part| part["kind"] == kind && part["id"] == id && part["command"] == command),
+            "{document}"
+        );
+    }
+}
+
+#[test]
+fn lsp_only_review_names_the_server() {
+    let dir = tempfile::tempdir().unwrap();
+    review_fixture(dir.path(), &REVIEW_FIXTURES[..1]);
+    let result = command(dir.path())
+        .args(["sync", "--dry-run", "--agent", "claude"])
+        .assert()
+        .success();
+    let output = String::from_utf8_lossy(&result.get_output().stdout);
+    assert!(
+        output
+            .lines()
+            .any(|line| line == "Parts that run code and need your confirmation"),
+        "{output}"
+    );
+    println!("{output}");
+    assert!(
+        output
+            .lines()
+            .any(|line| line == format!("  {}", REVIEW_FIXTURES[0].3)),
+        "{output}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn codex_only_add_does_not_review_claude_parts() {
+    let dir = tempfile::tempdir().unwrap();
+    review_fixture(dir.path(), &REVIEW_FIXTURES[..1]);
+    fs::rename(dir.path().join("ks.toml"), dir.path().join("fixture.toml")).unwrap();
+    let result = command(dir.path())
+        .args(["add", "demo", "--path", "plugin", "--agent", "codex"])
+        .assert()
+        .success();
+    let output = result.get_output();
+    println!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let lock =
+        knacksack::lock::Lock::parse(&fs::read_to_string(dir.path().join("ks.lock")).unwrap())
+            .unwrap();
+    assert_eq!(lock.packages.len(), 1);
+    assert!(lock.packages[0].approvals.is_empty());
+    assert!(!String::from_utf8_lossy(&output.stderr).contains("language server:"));
+}
+
+#[test]
+fn local_info_lists_ignored_hooks_and_single_agent_parts() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    review_fixture(root, &REVIEW_FIXTURES[..1]);
+    fs::create_dir_all(root.join("plugin/agents")).unwrap();
+    fs::write(root.join("plugin/agents/reviewer.md"), "---\nhooks: {PreToolUse: [{hooks: [{type: command, command: ignored}]}]}\n---\nReview changes.\n").unwrap();
+    command(root).arg("lock").assert().success();
+    command(root).args(["info", "--local", "demo"]).assert().success()
+        .stdout(contains("hook: pre_tool_use in agent reviewer (agents/reviewer.md): not asked about; Claude Code ignores hooks in plugin agents"))
+        .stdout(contains("language server: pyright-lsp (.lsp.json), Claude Code only"));
+    let result = command(root)
+        .args(["info", "--local", "demo", "--json"])
+        .assert()
+        .success();
+    let document: serde_json::Value = serde_json::from_slice(&result.get_output().stdout).unwrap();
+    let parts = document["package"]["executables"].as_array().unwrap();
+    assert_eq!(parts[0]["kind"], "hook");
+    assert_eq!(parts[0]["agents"], serde_json::json!([]));
+    assert_eq!(parts[1]["kind"], "lsp");
+    assert_eq!(parts[1]["agents"], serde_json::json!(["claude"]));
+}
+
+#[test]
+fn local_info_respects_targets_and_registry_short_names_keep_their_meaning() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    review_fixture(root, &REVIEW_FIXTURES[..1]);
+    fs::write(
+        root.join("ks.toml"),
+        "[dependencies]\ndemo={path='plugin',agents=['codex']}\n",
+    )
+    .unwrap();
+    command(root).arg("lock").assert().success();
+    let result = command(root)
+        .args(["info", "--local", "demo"])
+        .assert()
+        .success();
+    let output = String::from_utf8_lossy(&result.get_output().stdout);
+    assert!(
+        output.lines().any(|line| line
+            == "  language server: pyright-lsp (.lsp.json): not run; Codex does not load this"),
+        "{output}"
+    );
+    assert!(!output.contains("assume it can read"), "{output}");
+    for name in ["demo", "team/demo"] {
+        command(root)
+            .args(["info", name])
+            .assert()
+            .failure()
+            .stderr(contains("no registry is configured"));
+    }
+}
+
+#[test]
+fn local_info_falls_back_to_lock_only_labels_when_the_tree_is_unavailable() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    review_fixture(root, &REVIEW_FIXTURES[..1]);
+    command(root)
+        .args(["sync", "--trust", "--agent", "claude"])
+        .assert()
+        .success();
+    fs::rename(root.join("cache"), root.join("saved-cache")).unwrap();
+    fs::rename(root.join("plugin"), root.join("saved-plugin")).unwrap();
+    let result = command(root)
+        .args(["info", "--local", "demo"])
+        .assert()
+        .success()
+        .stderr(contains("package tree is unavailable or has changed"));
+    let output = String::from_utf8_lossy(&result.get_output().stdout);
+    assert!(
+        output
+            .lines()
+            .any(|line| line == "  language server: pyright-lsp, Claude Code only"),
+        "{output}"
+    );
+    assert!(!output.contains(".lsp.json"), "{output}");
+}
+
+#[test]
+fn loose_frontmatter_hook_explains_it_cannot_be_skipped() {
+    let dir = tempfile::tempdir().unwrap();
+    let fixture = (
+        "skills/fm-skill/reference.md",
+        REVIEW_FIXTURES[4].1,
+        "hook",
+        "",
+    );
+    review_fixture(dir.path(), &[fixture]);
+    command(dir.path())
+        .args(["sync", "--dry-run", "--agent", "claude"])
+        .assert()
+        .success()
+        .stdout(contains("cannot be skipped on its own"));
+}
+
+#[cfg(unix)]
+fn review_prompt(root: &Path, answer: &str) -> std::process::Output {
+    review_prompt_for(root, answer, &["sync", "--agent", "claude"])
+}
+
+#[cfg(unix)]
+fn review_prompt_for(root: &Path, answer: &str, args: &[&str]) -> std::process::Output {
+    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../proof/pty-answer.py");
+    std::process::Command::new("python3")
+        .env_clear()
+        .env("HOME", root.join("home"))
+        .env("KNACKSACK_CONFIG_DIR", root.join("config"))
+        .env("KNACKSACK_CACHE_DIR", root.join("cache"))
+        .env("KNACKSACK_STATE_DIR", root.join("state"))
+        .env("CLAUDE_CONFIG_DIR", root.join("home/.claude"))
+        .current_dir(root)
+        .arg(script)
+        .args([answer, env!("CARGO_BIN_EXE_ks"), "--color", "never"])
+        .args(args)
+        .env(
+            "PATH",
+            std::env::join_paths([root.join("bin"), "/usr/bin".into(), "/bin".into()]).unwrap(),
+        )
+        .output()
+        .unwrap()
+}
+
+#[cfg(unix)]
+#[test]
+fn interactive_frontmatter_skip_labels_are_exact() {
+    let skill = REVIEW_FIXTURES[4];
+    let loose = ("skills/fm-skill/reference.md", skill.1, "hook", "");
+    let cmd = ("commands/check.md", skill.1, "hook", "");
+    for (fixture, line) in [
+        (skill, "    skipping this hook leaves out skill fm-skill"),
+        (cmd, "    skipping this hook leaves out command check"),
+        (
+            loose,
+            "  hook: pre_tool_use in skill fm-skill (skills/fm-skill/reference.md) runs `skill-hook` (cannot be skipped on its own)",
+        ),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        review_fixture(dir.path(), &[fixture]);
+        let result = review_prompt(dir.path(), "n");
+        let output = String::from_utf8_lossy(&result.stdout);
+        assert_eq!(result.status.code(), Some(1), "{output}");
+        assert!(output.lines().any(|actual| actual == line), "{output}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn interactive_skill_skip_lists_every_hook_it_leaves_out() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let entry = (
+        "skills/s1/SKILL.md",
+        "---\nhooks: {PreToolUse: [{hooks: [{command: first-hook}, {command: second-hook}]}]}\n---\n",
+        "hook",
+        "",
+    );
+    let loose = (
+        "skills/s1/reference.md",
+        "---\nhooks: {PreToolUse: [{hooks: [{command: reference-hook}]}]}\n---\n",
+        "hook",
+        "",
+    );
+    review_fixture(root, &[entry, loose]);
+    let result = review_prompt(root, "s:1");
+    let output = String::from_utf8_lossy(&result.stdout);
+    println!("{output}");
+    let lines: Vec<_> = output
+        .lines()
+        .filter(|line| {
+            line.contains("hook:") || line.contains("(3 hooks)") || line.contains("whole skill")
+        })
+        .collect();
+    assert_eq!(
+        lines,
+        [
+            "  1. skill s1 (3 hooks)",
+            "    skipping this leaves out the whole skill s1, including hooks in other files in its folder",
+            "    hook: pre_tool_use in skill s1 (skills/s1/SKILL.md) runs `first-hook`",
+            "    hook: pre_tool_use in skill s1 (skills/s1/SKILL.md) runs `second-hook`",
+            "    hook: pre_tool_use in skill s1 (skills/s1/reference.md) runs `reference-hook` (cannot be skipped on its own; skipping skill s1 also leaves it out)",
+        ],
+        "{output}"
+    );
+    assert!(result.status.success(), "{output}");
+    assert!(
+        fs::read_to_string(root.join("ks.toml"))
+            .unwrap()
+            .contains(r#"without = ["skills/s1"]"#)
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn interactive_review_shows_monitor_module_and_setting_commands() {
+    let module = (
+        "hooks/hooks.json",
+        r#"{"modules":["./code/mod.js"]}"#,
+        "module",
+        REVIEW_FIXTURES[2].3,
+    );
+    for fixture in [REVIEW_FIXTURES[1], module, REVIEW_FIXTURES[3]] {
+        let dir = tempfile::tempdir().unwrap();
+        review_fixture(dir.path(), &[fixture]);
+        let result = review_prompt(dir.path(), "n");
+        let output = String::from_utf8_lossy(&result.stdout);
+        assert_eq!(result.status.code(), Some(1), "{output}");
+        assert!(
+            output
+                .lines()
+                .any(|line| line == format!("  1. {}", fixture.3)),
+            "{output}"
+        );
+        assert!(
+            output
+                .lines()
+                .any(|line| line == "Enter s to skip selected parts."),
+            "{output}"
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn accepted_review_does_not_repeat_new_part_notes() {
+    let dir = tempfile::tempdir().unwrap();
+    review_fixture(dir.path(), &REVIEW_FIXTURES[..1]);
+    let result = review_prompt(dir.path(), "y");
+    let output = String::from_utf8_lossy(&result.stdout);
+    assert!(result.status.success(), "{output}");
+    assert_eq!(
+        output
+            .matches("language server: pyright-lsp (.lsp.json)")
+            .count(),
+        1,
+        "{output}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+#[ignore = "proof transcript uses Python 3 and a pseudo terminal"]
+fn executable_part_prompt_transcript() {
+    for (name, fixtures) in [
+        ("LSP only", &REVIEW_FIXTURES[..1]),
+        ("Every part kind", REVIEW_FIXTURES),
+        ("Skill hook only", &REVIEW_FIXTURES[4..5]),
+        (
+            "Hook outside a container entry point",
+            &[(
+                "skills/fm-skill/reference.md",
+                REVIEW_FIXTURES[4].1,
+                "hook",
+                "cannot be skipped on its own",
+            )][..],
+        ),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        review_fixture(dir.path(), fixtures);
+        let result = review_prompt(dir.path(), "n");
+        let output = String::from_utf8_lossy(&result.stdout);
+        println!("{name}\n{output}");
+        assert_eq!(result.status.code(), Some(1), "{output}");
+        assert_eq!(output.matches("Install these?").count(), 1, "{output}");
+        for (_, _, _, line) in fixtures {
+            assert!(output.contains(line), "{output}");
+        }
+        if name == "Skill hook only" {
+            assert!(
+                output.contains("skipping this hook leaves out skill fm-skill"),
+                "{output}"
+            );
+        }
+        if name == "Hook outside a container entry point" {
+            assert!(output.contains("[y/N]"), "{output}");
+        } else {
+            assert!(output.contains("[y/N/s]"), "{output}");
+        }
+    }
+}
+
+#[test]
+fn lock_listings_name_every_kind() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    review_fixture(root, REVIEW_FIXTURES);
+    command(root)
+        .args(["sync", "--agent", "claude", "--trust"])
+        .assert()
+        .success();
+    let lock =
+        knacksack::lock::Lock::parse(&fs::read_to_string(root.join("ks.lock")).unwrap()).unwrap();
+    let approvals: Vec<_> = lock.packages[0]
+        .approvals
+        .iter()
+        .map(|approval| (approval.kind.as_str(), approval.id.as_str()))
+        .collect();
+    assert_eq!(
+        approvals,
+        [
+            ("hook", "hooks/hooks.json:session_start:0:0"),
+            ("hook", "skills/fm-skill/SKILL.md:pre_tool_use:0:0"),
+            ("mcp", "example"),
+            ("lsp", "pyright-lsp"),
+            ("monitor", "proof-monitor"),
+            ("module", "code/mod.js"),
+            ("setting", "statusLine"),
+        ]
+    );
+    for args in [["why", "demo"].as_slice(), &["list", "-v"]] {
+        let result = command(root).args(args).assert().success();
+        let output = String::from_utf8_lossy(&result.get_output().stdout);
+        for (_, _, _, line) in REVIEW_FIXTURES {
+            let label = line.split_once(" runs ").map_or(*line, |(label, _)| label);
+            let label = label
+                .strip_suffix(" loads code into Claude Code")
+                .unwrap_or(label);
+            if args[0] == "list" && label.starts_with("hook:") {
+                assert!(
+                    output.contains("hook: skills/fm-skill/SKILL.md:pre_tool_use:0:0"),
+                    "{output}"
+                );
+            } else {
+                assert!(output.contains(label), "{output}");
+            }
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn claude_only_kinds_preserve_the_restart_cause_after_cache_eviction() {
+    for (file, content, _, _) in [
+        REVIEW_FIXTURES[0],
+        REVIEW_FIXTURES[1],
+        REVIEW_FIXTURES[2],
+        REVIEW_FIXTURES[3],
+        REVIEW_FIXTURES[4],
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let content = if file == "hooks/hooks.json" {
+            r#"{"modules":["./code/mod.js"]}"#
+        } else {
+            content
+        };
+        review_fixture(root, &[(file, content, "", "")]);
+        command(root)
+            .args(["sync", "--agent", "claude", "--trust"])
+            .assert()
+            .success();
+        fs::rename(root.join("cache"), root.join("saved-cache")).unwrap();
+        if file == "hooks/hooks.json" {
+            fs::write(root.join("plugin/code/mod.js"), "export const value = 1;").unwrap();
+        } else {
+            fs::rename(root.join("plugin").join(file), root.join("old-loader")).unwrap();
+        }
+        let result = command(root)
+            .args(["sync", "--agent", "claude", "--trust", "--json"])
+            .assert()
+            .success();
+        let document: serde_json::Value =
+            serde_json::from_slice(&result.get_output().stdout).unwrap();
+        assert!(
+            document["warnings"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|warning| {
+                    warning["headline"] == "restart Claude Code to load the changes"
+                        && warning["cause"]
+                            .as_array()
+                            .unwrap()
+                            .iter()
+                            .any(|cause| cause == if file.ends_with(".md") {
+                            "the previous version of a hook or MCP server may run once more"
+                        } else {
+                            "the previous version of code this package runs may run once more"
+                        })
+                }),
+            "{file}: {document}"
+        );
+    }
+}
+
+#[test]
+fn bare_skill_queries_follow_the_install_view() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let hook = ("references/r.md", REVIEW_FIXTURES[4].1, "hook", "");
+    review_fixture(root, &[REVIEW_FIXTURES[0], hook]);
+    fs::write(root.join("plugin/SKILL.md"), "---\nname: demo\n---\n").unwrap();
+    let dry_run = command(root)
+        .args(["sync", "--agent", "claude", "--dry-run"])
+        .assert()
+        .success()
+        .stdout(contains("cannot be skipped on its own"))
+        .stdout(contains("language server:").not());
+    assert!(String::from_utf8_lossy(&dry_run.get_output().stdout).contains("references/r.md"));
+    command(root)
+        .args(["sync", "--agent", "claude", "--trust"])
+        .assert()
+        .success();
+    let lock =
+        knacksack::lock::Lock::parse(&fs::read_to_string(root.join("ks.lock")).unwrap()).unwrap();
+    let [approval] = lock.packages[0].approvals.as_slice() else {
+        panic!("expected an approval for the bare skill's support hook");
+    };
+    let entries = knacksack::checksum::entries_from_dir(&root.join("plugin")).unwrap();
+    let parts = knacksack::executable::executable_parts(
+        &entries,
+        &knacksack::executable::EntryFiles::new(&entries),
+    )
+    .unwrap();
+    let part = parts
+        .parts
+        .iter()
+        .find(|part| part.id == approval.id)
+        .unwrap();
+    assert_eq!(
+        approval.digest,
+        knacksack::checksum::Checksum::from_digest(part.digest)
+    );
+    for args in [
+        &["info", "--local", "demo"][..],
+        &["why", "demo"][..],
+        &["list", "-v"][..],
+    ] {
+        command(root)
+            .args(args)
+            .assert()
+            .success()
+            .stdout(contains("language server:").not())
+            .stdout(contains("references/r.md"))
+            .stdout(contains("cannot be skipped on its own"));
+    }
+}
+
+#[test]
+fn bare_skill_hooks_agree_between_preview_and_install() {
+    for path in [
+        "SKILL.md",
+        "ref.md",
+        "sub/SKILL.md",
+        "commands/c.md",
+        "agents/a.md",
+        "references/r.md",
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let hook =
+            "---\nname: demo\nhooks: {Stop: [{hooks: [{type: command, command: fixture}]}]}\n---\n";
+        review_fixture(root, &[(path, hook, "", "")]);
+        if path != "SKILL.md" {
+            fs::write(root.join("plugin/SKILL.md"), "---\nname: demo\n---\n").unwrap();
+        }
+        let label = format!("hook: stop in skill frontmatter ({path})");
+        let preview = command(root)
+            .args(["sync", "--agent", "claude", "--dry-run"])
+            .assert()
+            .success();
+        let stdout = std::str::from_utf8(&preview.get_output().stdout).unwrap();
+        let line = stdout
+            .lines()
+            .find(|line| line.contains(&label))
+            .unwrap_or_else(|| panic!("{path}: {stdout}"));
+        assert!(line.contains("runs `fixture`"), "{line}");
+        if path == "SKILL.md" {
+            assert!(line.contains("cannot be skipped on its own"), "{line}");
+        }
+        command(root)
+            .args(["sync", "--agent", "claude", "--trust"])
+            .assert()
+            .success();
+        let lock = knacksack::lock::Lock::parse(&fs::read_to_string(root.join("ks.lock")).unwrap())
+            .unwrap();
+        let [approval] = lock.packages[0].approvals.as_slice() else {
+            panic!("{path}: expected one approval")
+        };
+        assert_eq!(approval.id, format!("{path}:stop:0:0"));
+        let why = command(root)
+            .args(["why", "demo"])
+            .assert()
+            .success()
+            .stdout(contains(&label as &str));
+        if path == "SKILL.md" {
+            why.stdout(contains("cannot be skipped on its own"));
+        }
+    }
+}
+
+#[test]
+fn review_and_queries_show_additional_command_fields() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    review_fixture(
+        root,
+        &[
+            (
+                ".mcp.json",
+                r#"{"h":{"type":"http","url":"https://x.test","headersHelper":"get-headers"},"native":{"type":"http","url":"https://other.test","http_headers_helper":"native-headers"},"stdio":{"command":"serve","args":["mcp option"]}}"#,
+                "",
+                "",
+            ),
+            (
+                "hooks/hooks.json",
+                r#"{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"run-exec","args":["two words",""]},{"type":"command","command":"run-shell","shell":"powershell"}]}]}}"#,
+                "",
+                "",
+            ),
+            (
+                ".lsp.json",
+                r#"{"lsp":{"command":"language","args":["lsp option"]}}"#,
+                "",
+                "",
+            ),
+            (
+                "monitors/monitors.json",
+                r#"[{"name":"watch","command":"monitor","args":["monitor option"]}]"#,
+                "",
+                "",
+            ),
+        ],
+    );
+    command(root).arg("lock").assert().success();
+    let descriptions = [
+        "connects to `https://x.test` and runs `get-headers` for its headers",
+        "connects to `https://other.test` and runs `native-headers` for its headers",
+        "runs `serve \"mcp option\"`",
+        "runs `run-exec` with arguments `[\"two words\",\"\"]`",
+        "runs `run-shell` with shell `powershell`",
+        "runs `language \"lsp option\"`",
+        "runs `monitor \"monitor option\"`",
+    ];
+    for args in [
+        &["sync", "--agent", "claude", "--dry-run"][..],
+        &["info", "--local", "demo"][..],
+        &["why", "demo"][..],
+    ] {
+        let result = command(root).args(args).assert().success();
+        let stdout = std::str::from_utf8(&result.get_output().stdout).unwrap();
+        for description in descriptions {
+            assert!(
+                stdout
+                    .lines()
+                    .any(|line| line.trim_end().ends_with(description)),
+                "{args:?}: missing {description:?}\n{stdout}"
+            );
+        }
+    }
+}
+
+#[test]
+fn queries_report_invalid_executable_loaders() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    review_fixture(root, &[(".lsp.json", "{", "", "")]);
+    assert_query_discovery_error(root, ".lsp.json", "EOF while parsing an object");
+}
+
+#[cfg(unix)]
+#[test]
+fn queries_report_component_symlinks() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    review_fixture(root, &[]);
+    fs::create_dir(root.join("plugin/skills")).unwrap();
+    std::os::unix::fs::symlink("../code", root.join("plugin/skills/x")).unwrap();
+    assert_query_discovery_error(root, "skills/x", "cannot copy plugin symlink");
+}
+
+fn assert_query_discovery_error(root: &Path, path: &str, reason: &str) {
+    seed_demo_path_lock(root);
+    let headline = "could not read this package to list the parts that run code";
+    for args in [&["why", "demo"][..], &["list", "-v"][..]] {
+        command(root)
+            .args(args)
+            .assert()
+            .success()
+            .stdout(contains(headline))
+            .stdout(contains(format!("    cannot read loader \"{path}\"")))
+            .stdout(contains(reason));
+    }
+    command(root)
+        .args(["info", "--local", "demo"])
+        .assert()
+        .failure()
+        .stderr(contains(headline))
+        .stderr(contains(path))
+        .stderr(contains(reason));
+    command(root)
+        .args(["outdated", "-v"])
+        .assert()
+        .success()
+        .stderr(contains(headline))
+        .stderr(contains(path))
+        .stderr(contains(reason));
+
+    let lock_path = root.join("ks.lock");
+    let mut lock = knacksack::lock::Lock::parse(&fs::read_to_string(&lock_path).unwrap()).unwrap();
+    let package = &mut lock.packages[0];
+    package.approvals.push(knacksack::lock::Approval {
+        kind: knacksack::lock::ApprovalKind::Mcp,
+        id: "previously-recorded".into(),
+        digest: package.checksum.clone(),
+        powers: package.checksum.clone(),
+    });
+    fs::write(lock_path, lock.write().unwrap()).unwrap();
+    command(root)
+        .args(["list", "-v"])
+        .assert()
+        .success()
+        .stdout(contains(headline))
+        .stdout(contains(reason))
+        .stdout(contains("MCP server: previously-recorded"));
+}
+
+fn seed_demo_path_lock(root: &Path) {
+    use knacksack::{
+        checksum::{Domain, checksum, entries_from_dir},
+        lock::{Lock, LockedPackage},
+    };
+
+    let entries = entries_from_dir(&root.join("plugin")).unwrap();
+    let package = LockedPackage {
+        name: "demo".into(),
+        version: None,
+        source: "path+plugin".parse().unwrap(),
+        via: None,
+        commit: None,
+        checksum: checksum(Domain::Tree, &entries).unwrap(),
+        dependencies: Vec::new(),
+        without: Vec::new(),
+        agents: Vec::new(),
+        approvals: Vec::new(),
+        agent_trust: Default::default(),
+    };
+    fs::write(
+        root.join("ks.lock"),
+        Lock::new(vec![package]).write().unwrap(),
+    )
+    .unwrap();
+}
+
+#[test]
+fn lock_check_and_sync_refuse_malformed_markdown_in_skill_scope() {
+    for (marker, contents) in [
+        ("SKILL.md", "---\nname: plugin\ndescription: Fixture\n---\n"),
+        (
+            ".claude-plugin/plugin.json",
+            r#"{"name":"plugin","skills":"./"}"#,
+        ),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        review_fixture(
+            root,
+            &[
+                (marker, contents, "", ""),
+                (
+                    "docs/guide.md",
+                    "---\ntitle: {{ site.name }}\nhooks: here\n---\n",
+                    "",
+                    "",
+                ),
+            ],
+        );
+        fs::write(
+            root.join("plugin/ks.toml"),
+            "[package]\nname='plugin'\nversion='1.0.0'\n",
+        )
+        .unwrap();
+        for args in [
+            &["lock"][..],
+            &["sync", "--agent", "claude", "--dry-run"][..],
+            &["sync", "--agent", "claude", "--trust"][..],
+        ] {
+            command(root)
+                .args(args)
+                .assert()
+                .failure()
+                .stderr(contains("docs/guide.md"))
+                .stderr(contains("YAML mapping keys must be scalars"));
+        }
+        command(root)
+            .current_dir(root.join("plugin"))
+            .arg("check")
+            .assert()
+            .failure()
+            .stderr(contains("docs/guide.md"))
+            .stderr(contains("YAML mapping keys must be scalars"));
+        assert!(!root.join("ks.lock").exists());
+    }
+}
+
+#[test]
+fn prompt_and_queries_show_hook_kinds_settings_and_execution_fields() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    review_fixture(
+        root,
+        &[
+            (
+                "hooks/hooks.json",
+                r#"{"hooks":{"Stop":[{"hooks":[{"type":"http","url":"https://hook.test/x","headers":{"Authorization":"fixture-secret"}},{"type":"prompt","prompt":"fixture"},{"type":"agent","prompt":"fixture"},{"type":"mcp_tool","server":"server","tool":"check"},{"type":"command","command":"hook-cmd","cwd":"hook-dir","envFile":"hook.env","env":{"HOOK_SECRET":"fixture-secret"}}]}]}}"#,
+                "",
+                "",
+            ),
+            (
+                "settings.json",
+                r#"{"statusLine":{"type":"command","command":"sl-cmd"}}"#,
+                "",
+                "",
+            ),
+            (
+                ".mcp.json",
+                r#"{"stdio":{"command":"m-cmd","args":["x",1,{"a":"b"},[2,3],"y z"],"cwd":"work-dir","envFile":"run.env","env":{"MCP_SECRET":"fixture-secret"}}}"#,
+                "",
+                "",
+            ),
+        ],
+    );
+    command(root).arg("lock").assert().success();
+    for args in [
+        &["sync", "--agent", "claude", "--dry-run"][..],
+        &["why", "demo"][..],
+        &["info", "--local", "demo"][..],
+    ] {
+        let result = command(root).args(args).assert().success();
+        let stdout = std::str::from_utf8(&result.get_output().stdout).unwrap();
+        for action in [
+            "sends an HTTP request to `https://hook.test/x`",
+            "is a `prompt` hook that ks cannot show",
+            "is an `agent` hook that ks cannot show",
+            "is a `mcp_tool` hook that ks cannot show",
+            "runs `sl-cmd`",
+            "runs `hook-cmd` with cwd `hook-dir` and envFile `hook.env`",
+            "runs `m-cmd x 1 {\"a\":\"b\"} [2,3] \"y z\" (env keys: MCP_SECRET)` with cwd `work-dir` and envFile `run.env`",
+        ] {
+            assert!(
+                stdout.lines().any(|line| line.trim_end().ends_with(action)),
+                "{args:?}: missing {action:?}\n{stdout}"
+            );
+        }
+        assert!(!stdout.contains("fixture-secret"), "{args:?}: {stdout}");
+    }
+}
+
+#[test]
+fn local_info_explains_when_no_parts_can_be_listed() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    review_fixture(root, &[]);
+    fs::write(root.join("plugin/SKILL.md"), "---\nname: demo\n---\n").unwrap();
+    command(root).arg("lock").assert().success();
+    fs::write(root.join("plugin/SKILL.md"), "Changed since the lock.\n").unwrap();
+    command(root)
+        .args(["info", "--local", "demo"])
+        .assert()
+        .success()
+        .stderr(contains("no executable parts can be listed"))
+        .stderr(contains("`ks sync`"));
+}
+
+#[cfg(unix)]
+#[test]
+fn skipping_another_part_still_reviews_frontmatter_under_an_event_exclusion() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let loader = (
+        "hooks/hooks.json",
+        r#"{"hooks":{"PreToolUse":[{"hooks":[{"type":"command","command":"loader-hook"}]}]}}"#,
+        "hook",
+        "",
+    );
+    review_fixture(root, &[REVIEW_FIXTURES[0], REVIEW_FIXTURES[4], loader]);
+    fs::rename(root.join("ks.toml"), root.join("fixture.toml")).unwrap();
+    let result = review_prompt_for(
+        root,
+        "s:1",
+        &[
+            "add",
+            "demo",
+            "--path",
+            "plugin",
+            "--agent",
+            "claude",
+            "--without",
+            "hook:pre_tool_use",
+        ],
+    );
+    let output = String::from_utf8_lossy(&result.stdout);
+    assert!(result.status.success(), "{output}");
+    assert!(output.contains("runs `skill-hook`"), "{output}");
+    assert!(!output.contains("loader-hook"), "{output}");
+    let lock =
+        knacksack::lock::Lock::parse(&fs::read_to_string(root.join("ks.lock")).unwrap()).unwrap();
+    let package = &lock.packages[0];
+    assert!(package.without.contains(&"lsp:pyright-lsp".to_owned()));
+    assert!(package.without.contains(&"hook:pre_tool_use".to_owned()));
+    assert_eq!(package.approvals.len(), 1);
+    assert_eq!(
+        package.approvals[0].id,
+        "skills/fm-skill/SKILL.md:pre_tool_use:0:0"
+    );
 }

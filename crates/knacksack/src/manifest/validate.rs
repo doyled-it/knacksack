@@ -26,6 +26,7 @@ const MAX_MARKETPLACES: usize = 64;
 const MARKETPLACES_HELP: &str = r#"use `marketplaces.<name> = "https://host/owner/repo"`"#;
 const URL_MARKETPLACE_HELP: &str =
     r#"use `marketplaces.<name> = { url = "https://host/path/marketplace.json" }`"#;
+const PATH_MARKETPLACE_HELP: &str = r#"use `marketplaces.<name> = { path = "../skills" }` or an absolute path with forward slashes"#;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ManifestProblem {
@@ -220,7 +221,7 @@ impl Manifest {
                 validate_dependency(&table, name, spec, &mut error);
             }
         }
-        for (section, powers) in [("hooks", &self.hooks), ("mcp", &self.mcp)] {
+        for (_, section, powers) in self.powers_tables() {
             for (name, power) in powers {
                 validate_powers(&format!("{section}.{}", quote_key(name)), power, &mut error);
             }
@@ -236,17 +237,27 @@ pub(crate) fn normalize_plugin_path(path: &str) -> Result<String, SourceError> {
     normalize_subdir(path)
 }
 
-pub(super) fn check_url_marketplace_form(
+pub(super) fn check_marketplace_form(
     text: &str,
     marketplaces: &BTreeMap<String, MarketplaceLocation>,
 ) -> Result<(), ManifestError> {
-    let mut urls = marketplaces
+    let mut tables = marketplaces
         .iter()
-        .filter_map(|(name, location)| {
-            matches!(location, MarketplaceLocation::Url(_)).then_some(name)
+        .filter_map(|(name, location)| match location {
+            MarketplaceLocation::Url(_) => Some((
+                name,
+                "an HTTPS marketplace requires an inline table with one `url` key",
+                URL_MARKETPLACE_HELP,
+            )),
+            MarketplaceLocation::Path(_) => Some((
+                name,
+                "a folder marketplace requires an inline table with one `path` key",
+                PATH_MARKETPLACE_HELP,
+            )),
+            MarketplaceLocation::Git(_) => None,
         })
         .peekable();
-    if urls.peek().is_none() {
+    if tables.peek().is_none() {
         return Ok(());
     }
     let document = toml_edit::Document::parse(text)
@@ -257,7 +268,7 @@ pub(super) fn check_url_marketplace_form(
     let mut error = ManifestError {
         problems: Vec::new(),
     };
-    for name in urls {
+    for (name, cause, help) in tables {
         if !table
             .and_then(|table| table.get(name))
             .is_some_and(toml_edit::Item::is_inline_table)
@@ -265,12 +276,46 @@ pub(super) fn check_url_marketplace_form(
             error.push(
                 &format!("marketplaces.{}", quote_key(name)),
                 "invalid marketplace declaration",
-                "an HTTPS marketplace requires an inline table with one `url` key",
-                URL_MARKETPLACE_HELP,
+                cause,
+                help,
             );
         }
     }
     error.finish()
+}
+
+pub(crate) fn absolute_marketplace_path(path: &str) -> bool {
+    path.starts_with('/')
+        || matches!(path.as_bytes(), [drive, b':', b'/', ..] if drive.is_ascii_alphabetic())
+}
+
+pub(crate) fn valid_marketplace_path(path: &str) -> bool {
+    if path.starts_with("//")
+        || path.contains(['\\', '~', '$', '%'])
+        || path.chars().any(crate::marketplace::invalid_path_character)
+    {
+        return false;
+    }
+    let absolute = absolute_marketplace_path(path);
+    if !absolute && !path.starts_with("./") && !path.starts_with("../") {
+        return false;
+    }
+    let remainder = if absolute && path.as_bytes().get(1) == Some(&b':') {
+        &path[3..]
+    } else {
+        path
+    };
+    let mut leading_parents = !absolute;
+    for component in remainder.split('/') {
+        match component {
+            "" | "." => {}
+            ".." if leading_parents => {}
+            ".." => return false,
+            name if name.contains(':') => return false,
+            _ => leading_parents = false,
+        }
+    }
+    true
 }
 
 fn validate_marketplaces(
@@ -289,6 +334,7 @@ fn validate_marketplaces(
         );
         return;
     }
+    let mut folder_paths = BTreeMap::new();
     for (name, location) in marketplaces {
         let table = format!("marketplaces.{}", quote_key(name));
         if !validate_package_name(name) {
@@ -297,6 +343,28 @@ fn validate_marketplaces(
                 "invalid marketplace name",
                 format!("`{name}` does not match `[a-z0-9][a-z0-9._-]*`"),
                 MARKETPLACES_HELP,
+            );
+        }
+        if let MarketplaceLocation::Path(path) = location
+            && !valid_marketplace_path(path)
+        {
+            error.push(
+                &table,
+                "invalid marketplace folder path",
+                "expected an absolute path or a path starting with ./ or ../, without expansions, backslashes or interior parent components",
+                PATH_MARKETPLACE_HELP,
+            );
+        }
+        if let MarketplaceLocation::Path(path) = location
+            && valid_marketplace_path(path)
+            && let Ok(identity) = SourceId::marketplace_path(path)
+            && let Some(first) = folder_paths.insert(identity, name)
+        {
+            error.push(
+                &table,
+                "marketplace aliases name the same marketplace folder",
+                format!("`{first}` and `{name}` both name `{path}`"),
+                "keep one alias for this folder",
             );
         }
         let MarketplaceLocation::Git(git) = location else {
@@ -345,12 +413,26 @@ fn validate_marketplaces(
                 git_help,
             );
         } else if !parse_marketplace_git_url(git).is_ok_and(is_marketplace_repository_root) {
-            error.push(
-                &table,
-                "invalid marketplace Git URL",
-                "requires an HTTPS or SSH Git URL for a repository root",
-                git_help,
-            );
+            let local = git
+                .get(..7)
+                .is_some_and(|prefix| prefix.eq_ignore_ascii_case("file://"))
+                || ["./", "../", "~/", ".\\", "..\\", "~\\"]
+                    .iter()
+                    .any(|prefix| git.starts_with(prefix))
+                || (!git.is_empty() && !git.contains([':', '/', '\\']))
+                || std::path::Path::new(git).is_absolute();
+            let (cause, help) = if local {
+                (
+                    "requires an HTTPS or SSH Git URL for a repository root (local paths and file:// repositories are refused)",
+                    "push the branch and use its HTTPS Git URL in [marketplaces]",
+                )
+            } else {
+                (
+                    "requires an HTTPS or SSH Git URL for a repository root",
+                    git_help,
+                )
+            };
+            error.push(&table, "invalid marketplace Git URL", cause, help);
         }
     }
 }
@@ -614,7 +696,7 @@ fn validate_dependency(table: &str, name: &str, spec: &DependencySpec, error: &m
                 .map(crate::executable::snake_case)
                 .filter(|event| valid_without(&format!("hook:{event}")))
                 .map_or_else(
-                    || "use `hooks`, `hook:<event>`, `mcp:<name>`, `skills/<name>`, `commands/<name>`, `agents/<name>`, `commands`, or `agents`".to_owned(),
+                    || "use `hooks`, `hook:<event>`, `mcp:<name>`, `lsp:<name>`, `monitor:<name>`, `module:<path>`, `setting:<key>`, `skills/<name>`, `commands/<name>`, `agents/<name>`, `commands`, or `agents`".to_owned(),
                     |event| format!("write `hook:{event}` with the event in snake_case"),
                 );
             error.push(
@@ -662,10 +744,21 @@ pub(crate) fn valid_without(entry: &str) -> bool {
         || entry
             .strip_prefix("hook:")
             .is_some_and(|event| valid_name(event) && event == crate::executable::snake_case(event))
-        || ["skills/", "commands/", "agents/", "mcp:"]
-            .into_iter()
-            .filter_map(|prefix| entry.strip_prefix(prefix))
-            .any(valid_name)
+        || entry
+            .strip_prefix("module:")
+            .is_some_and(|path| normalize_plugin_path(path).as_deref() == Ok(path))
+        || [
+            "skills/",
+            "commands/",
+            "agents/",
+            "mcp:",
+            "lsp:",
+            "monitor:",
+            "setting:",
+        ]
+        .into_iter()
+        .filter_map(|prefix| entry.strip_prefix(prefix))
+        .any(valid_name)
 }
 
 fn validate_powers(table: &str, powers: &Powers, error: &mut ManifestError) {
@@ -800,23 +893,19 @@ fn valid_powers_path(path: &str) -> bool {
 }
 
 pub(super) fn check_unknown_keys(document: &Table) -> Result<(), ManifestError> {
+    let sections = knacksack_index::ApprovalKind::ALL.map(Manifest::powers_section);
+    let mut known = vec![
+        "package",
+        "marketplace",
+        "marketplaces",
+        "dependencies",
+        "agents",
+    ];
+    known.extend(sections);
     let mut error = ManifestError {
         problems: Vec::new(),
     };
-    check_fields(
-        "ks.toml",
-        document,
-        &[
-            "package",
-            "marketplace",
-            "marketplaces",
-            "dependencies",
-            "agents",
-            "hooks",
-            "mcp",
-        ],
-        &mut error,
-    );
+    check_fields("ks.toml", document, &known, &mut error);
     if let Some(package) = document.get("package").and_then(toml::Value::as_table) {
         check_fields(
             "package",
@@ -870,7 +959,7 @@ pub(super) fn check_unknown_keys(document: &Table) -> Result<(), ManifestError> 
                 check_fields(
                     &format!("marketplaces.{}", quote_key(name)),
                     location,
-                    &["url"],
+                    &["url", "path"],
                     &mut error,
                 );
             }
@@ -900,7 +989,7 @@ pub(super) fn check_unknown_keys(document: &Table) -> Result<(), ManifestError> 
             }
         }
     }
-    for section in ["hooks", "mcp"] {
+    for section in sections {
         if let Some(powers) = document.get(section).and_then(toml::Value::as_table) {
             for (id, power) in powers {
                 if let Some(power) = power.as_table() {

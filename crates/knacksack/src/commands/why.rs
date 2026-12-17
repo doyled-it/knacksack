@@ -9,10 +9,9 @@ use serde_json::json;
 
 use crate::{
     ExitCode, Globals,
-    executable::{EntryFiles, executable_parts},
-    lock::{Approval, LockedPackage, approval_manifest},
+    lock::{Approval, Lock, LockedPackage, approval_manifest},
+    marketplace::folder,
     output::{diagnostic::Diagnostic, powers, sanitize, sync, theme::Theme},
-    resolve::lockgen::verified_path_entries,
     store::{Store, StoreEnv, cache_dir},
     sync::graph::{Graph, SelectionError},
 };
@@ -49,6 +48,11 @@ pub(super) fn run(globals: &Globals, query: &str) -> ExitCode {
                 "run `ks lock`"
             }),
         })?;
+        let manifest_dir = paths.manifest.parent().expect("scope paths have a parent");
+        let folder = chains
+            .first()
+            .and_then(|chain| chain.last())
+            .and_then(|package| folder_location(&lock, manifest_dir, package));
         if !globals.json {
             let theme = Theme::for_stdout(globals);
             let store = cache_dir(&StoreEnv::from_process())
@@ -59,17 +63,38 @@ pub(super) fn run(globals: &Globals, query: &str) -> ExitCode {
                 &theme,
                 &chains,
                 store.as_ref(),
-                paths.manifest.parent().expect("scope paths have a parent"),
+                manifest_dir,
+                folder.as_ref(),
                 globals.verbose > 0,
             );
         }
-        Ok(json!({"packages": chains.iter().map(|chain| chain.iter()
-            .map(|package| sync::package(package)).collect::<Vec<_>>()).collect::<Vec<_>>()}))
+        let mut fields = json!({"packages": chains.iter().map(|chain| chain.iter()
+            .map(|package| sync::package(package)).collect::<Vec<_>>()).collect::<Vec<_>>()});
+        if let Some((declared, resolved)) = folder {
+            fields["marketplace_folder"] = json!({"declared": declared, "resolved": resolved});
+        }
+        Ok(fields)
     });
     match result {
         Ok(fields) => sync::data(globals, fields),
         Err(error) => sync::failure(globals, &error, Default::default()),
     }
+}
+
+fn folder_location<'a>(
+    lock: &'a Lock,
+    base: &Path,
+    package: &LockedPackage,
+) -> Option<(&'a str, String)> {
+    let record = folder::locked_record(lock, package)?;
+    let resolved = folder::directory(base, &record.path).ok()?;
+    if resolved.starts_with(base.canonicalize().ok()?) {
+        return None;
+    }
+    let resolved = resolved.display().to_string();
+    #[cfg(windows)]
+    let resolved = resolved.trim_start_matches(r"\\?\").replace('\\', "/");
+    Some((&record.path, resolved))
 }
 
 fn write_explanation(
@@ -78,6 +103,7 @@ fn write_explanation(
     chains: &[Vec<&LockedPackage>],
     store: Option<&Store>,
     manifest_dir: &Path,
+    folder: Option<&(&str, String)>,
     verbose: bool,
 ) -> io::Result<()> {
     for chain in chains {
@@ -91,6 +117,14 @@ fn write_explanation(
     let Some(package) = chains.first().and_then(|chain| chain.last()) else {
         return Ok(());
     };
+    if let Some((declared, resolved)) = folder {
+        writeln!(
+            out,
+            "  marketplace folder: {} ({})",
+            sanitize::text(declared),
+            sanitize::text(resolved)
+        )?;
+    }
 
     let skipped = |approval: &Approval| {
         package
@@ -98,38 +132,47 @@ fn write_explanation(
             .iter()
             .any(|exclusion| approval.excluded_by(exclusion))
     };
-    let verified = store
-        .and_then(|store| store.verified_entries(&package.checksum).ok())
-        .or_else(|| verified_path_entries(manifest_dir, package))
-        .and_then(|entries| {
-            let parts = executable_parts(&entries, &EntryFiles::new(&entries)).ok()?;
-            let manifest = approval_manifest(&entries).ok()?;
-            Some((parts, manifest))
-        });
-    if let Some((parts, manifest)) = verified {
-        for part in &parts.parts {
-            let (approval, declaration) = Approval::for_part(part, &manifest);
-            if !skipped(&approval) {
-                let label = sync::executable_label(approval.kind, &approval.id);
+    let verified = super::scope::verified_package_entries(store, manifest_dir, package)
+        .map(|entries| {
+            let (kind, parts) =
+                super::scope::local_parts(&entries, package).map_err(|error| error.to_string())?;
+            let manifest = approval_manifest(&entries)?;
+            Ok::<_, String>((kind, parts, manifest))
+        })
+        .transpose();
+    let error = match verified {
+        Ok(Some((kind, parts, manifest))) => {
+            for part in crate::executable::approval_parts(&parts).filter(|part| {
+                let id = crate::agents::PartId::from(*part);
+                package.agents.is_empty() || package.agents.iter().any(|&agent| id.runs_on(agent))
+            }) {
+                let (_, declaration) = Approval::for_part(part, &manifest);
+                let label = super::scope::local_part_label(kind, part, verbose);
                 writeln!(out, "  {}", sanitize::entry(&label))?;
+                writeln!(out, "    {}", crate::agents::parts::execution_detail(part))?;
                 let table = declaration.map(crate::manifest::Powers::table);
                 powers::write_review(out, theme, "    ", table.as_ref(), verbose)?;
             }
+            return Ok(());
         }
-    } else if package.approvals.is_empty() {
-        let warning = theme.paint(
-            Theme::warning(),
-            "could not read this package to list its hooks and MCP servers",
-        );
+        Ok(None) => None,
+        Err(error) => Some(error),
+    };
+    if error.is_some() || package.approvals.is_empty() {
+        let warning = theme.paint(Theme::warning(), super::scope::PARTS_UNREADABLE);
         writeln!(out, "  {warning}")?;
-    } else {
+        if let Some(error) = error {
+            writeln!(out, "    {}", sanitize::text(&error))?;
+        }
+    }
+    if !package.approvals.is_empty() {
         let unavailable = theme.paint(Theme::warning(), "powers are not available");
         for approval in package
             .approvals
             .iter()
             .filter(|approval| !skipped(approval))
         {
-            let label = sync::executable_label(approval.kind, &approval.id);
+            let label = sync::part_label(approval.kind, &approval.id, None, verbose);
             writeln!(out, "  {}", sanitize::entry(&label))?;
             writeln!(out, "    {unavailable}")?;
         }

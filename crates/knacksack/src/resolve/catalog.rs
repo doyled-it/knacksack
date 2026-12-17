@@ -8,6 +8,8 @@ use super::{
 };
 use crate::{output::diagnostic::Diagnostic, source::SourceId};
 
+pub(super) const FOLDER_ENTRY_CAUSE: &str = "folder catalog entry";
+
 pub trait Catalog {
     fn candidates(&self, src: &SourceRef) -> Result<Candidates, CatalogError>;
     fn resolve_pin(&self, src: &SourceRef, pin: &Pin) -> Result<CommitId, CatalogError>;
@@ -26,6 +28,7 @@ pub trait Catalog {
 
 #[derive(Clone, Debug)]
 pub enum CatalogError {
+    Diagnostic(Diagnostic),
     Source {
         source: SourceId,
         message: String,
@@ -40,6 +43,7 @@ pub enum CatalogError {
 impl fmt::Display for CatalogError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::Diagnostic(diagnostic) => f.write_str(&diagnostic.headline),
             Self::Source { source, message }
             | Self::Candidate {
                 source, message, ..

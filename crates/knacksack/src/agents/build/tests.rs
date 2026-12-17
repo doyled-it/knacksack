@@ -1,4 +1,115 @@
 use super::*;
+
+#[test]
+fn executable_selectors_remove_only_the_named_definition() {
+    let tree = tempfile::tempdir().unwrap();
+    for (path, content, selector, expected) in [
+        (
+            ".lsp.json",
+            r#"{"one":{"command":"fixture"},"two":{"command":"fixture"}}"#,
+            "lsp:one",
+            serde_json::json!({"two":{"command":"fixture"}}),
+        ),
+        (
+            "monitors/monitors.json",
+            r#"[{"name":"one","command":"fixture"},{"name":"two","command":"fixture"}]"#,
+            "monitor:one",
+            serde_json::json!([{"name":"two","command":"fixture"}]),
+        ),
+        (
+            "hooks/hooks.json",
+            r#"{"modules":["./one.js","two.js"],"hooks":{"Stop":[{"hooks":[{"command":"fixture"}]}]}}"#,
+            "module:one.js",
+            serde_json::json!({"modules":["two.js"],"hooks":{"Stop":[{"hooks":[{"command":"fixture"}]}]}}),
+        ),
+        (
+            "settings.json",
+            r#"{"statusLine":{"command":"fixture"},"theme":"dark"}"#,
+            "setting:statusLine",
+            serde_json::json!({"theme":"dark"}),
+        ),
+    ] {
+        let file = tree.path().join(path);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(file, content).unwrap();
+        fs::write(tree.path().join("one.js"), "").unwrap();
+        fs::write(tree.path().join("two.js"), "").unwrap();
+        let view = exclusions(tree.path(), &[selector.into()]).unwrap();
+        assert_eq!(
+            serde_json::to_value(&view.json[Path::new(path)]).unwrap(),
+            expected,
+            "{selector}"
+        );
+    }
+}
+
+#[test]
+fn hook_event_and_container_skips_are_independent() {
+    let scratch = tempfile::tempdir().unwrap();
+    let tree = scratch.path().join("source");
+    for (path, content) in [
+        (
+            "hooks/hooks.json",
+            r#"{"hooks":{"Stop":[{"hooks":[{"command":"fixture"}]}]}}"#,
+        ),
+        (
+            "skills/fixture/SKILL.md",
+            "---\nhooks: {Stop: [{hooks: [{command: fixture}]}]}\n---\n",
+        ),
+        (
+            "commands/fixture.md",
+            "---\nhooks: {Stop: [{hooks: [{command: fixture}]}]}\n---\n",
+        ),
+    ] {
+        let file = tree.join(path);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(file, content).unwrap();
+    }
+    let cases = [
+        (vec!["hook:stop"], [false, true, true]),
+        (vec!["skills/fixture"], [true, false, true]),
+        (vec!["commands/fixture", "hook:stop"], [false, true, false]),
+        (
+            vec!["skills/fixture", "commands/fixture", "hook:stop"],
+            [false, false, false],
+        ),
+    ];
+    for (number, (selectors, present)) in cases.into_iter().enumerate() {
+        let without: Vec<_> = selectors.into_iter().map(String::from).collect();
+        let dest = scratch.path().join(format!("copy-{number}"));
+        let output = build_plugin(
+            &BuildSpec {
+                name: "fixture",
+                version: None,
+                agent: Agent::Claude,
+                kind: PackageKind::Plugin,
+                tree: &tree,
+                without: &without,
+                rewrite: &NoRewrite,
+                finish: &|_| Ok(()),
+            },
+            &dest,
+        )
+        .unwrap();
+        for (path, present) in [
+            "hooks/hooks.json",
+            "skills/fixture/SKILL.md",
+            "commands/fixture.md",
+        ]
+        .into_iter()
+        .zip(present)
+        {
+            let id = format!("{path}:stop:0:0");
+            assert_eq!(
+                output.parts.hooks.iter().any(|part| part.id == id),
+                present,
+                "{without:?}"
+            );
+            let contents = fs::read_to_string(dest.join(path)).unwrap_or_default();
+            assert_eq!(contents.contains("Stop"), present, "{without:?}");
+        }
+    }
+}
 use tempfile::tempdir;
 
 fn put(root: &Path, file: &str, bytes: &str) {
@@ -192,6 +303,10 @@ fn reports_unknown_or_missing_components_without_leaving_a_stage() {
         "commands/missing",
         "agents/missing",
         "mcp:missing",
+        "lsp:missing",
+        "monitor:missing",
+        "module:code/missing.js",
+        "setting:statusLine",
         "hooks",
     ] {
         let without = [name.to_owned()];
