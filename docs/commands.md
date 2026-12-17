@@ -94,7 +94,9 @@ Source and pin options need exactly one spec. Adding a name that is already in t
 For example, `ks add roadmap --marketplace team-skills=https://example.org/team/skills` declares `team-skills` in `[marketplaces]` and uses it for `roadmap`. The repository URL must use HTTPS or SSH. To use an unpublished branch, push it first and use the repository's HTTPS URL.
 
 Pass `--without` with `hook:<event>`, `mcp:<name>`, `lsp:<name>`, `monitor:<name>`,
-`module:<path>`, or `setting:<name>` to exclude an executable part. Write hook events in snake_case,
+`module:<path>`, or `setting:<name>` to exclude an executable part. Use the
+resolved plugin-root-relative path for a module, such as
+`module:hooks/live/register.js`. Write hook events in snake_case,
 such as `hook:session_start`. The event selector removes hooks only from plugin
 hook files and manifests. To exclude a frontmatter hook, use `skills/<name>`,
 `commands/<name>`, or `agents/<name>` to remove its container. The bulk selectors

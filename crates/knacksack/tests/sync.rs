@@ -2702,7 +2702,7 @@ const REVIEW_FIXTURES: &[(&str, &str, &str, &str)] = &[
     ),
     (
         "hooks/hooks.json",
-        r#"{"modules":["./code/mod.js"],"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"loader-hook"}]}]}}"#,
+        r#"{"modules":["../code/mod.js"],"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"loader-hook"}]}]}}"#,
         "module",
         "module: code/mod.js loads code into Claude Code",
     ),
@@ -3051,7 +3051,7 @@ fn interactive_skill_skip_lists_every_hook_it_leaves_out() {
 fn interactive_review_shows_monitor_module_and_setting_commands() {
     let module = (
         "hooks/hooks.json",
-        r#"{"modules":["./code/mod.js"]}"#,
+        r#"{"modules":["../code/mod.js"]}"#,
         "module",
         REVIEW_FIXTURES[2].3,
     );
@@ -3196,7 +3196,7 @@ fn claude_only_kinds_preserve_the_restart_cause_after_cache_eviction() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
         let content = if file == "hooks/hooks.json" {
-            r#"{"modules":["./code/mod.js"]}"#
+            r#"{"modules":["../code/mod.js"]}"#
         } else {
             content
         };

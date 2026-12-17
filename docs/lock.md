@@ -85,7 +85,7 @@ A package can contain `[[package.approval]]` entries after its fields. An approv
 | Field | Type | Meaning |
 | --- | --- | --- |
 | `kind` | String | `hook`, `mcp`, `lsp`, `monitor`, `module` or `setting`. |
-| `id` | String | Nonempty hook ID, server name, monitor name, normalized module path or settings key. |
+| `id` | String | Nonempty hook ID, server name, monitor name, module path relative to the plugin root and resolved from its hooks file, or settings key. |
 | `digest` | String | SHA-256 [digest of this part](executable-parts.md), including its definition, extra loader fields, and the package's shared code. |
 | `powers` | String | Digest of the part's declared powers. |
 

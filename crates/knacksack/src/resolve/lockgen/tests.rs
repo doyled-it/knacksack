@@ -1250,7 +1250,7 @@ fn verified_registry_tree_must_match_each_executable_and_powers_declaration() {
         ("plugin/hooks/setup.sh", b"fixture", false),
         (
             "plugin/hooks/hooks.json",
-            br#"{"hooks":{"SessionStart":[{"hooks":[{"command":"setup.sh"}]}]},"modules":["./code/mod.js"]}"#,
+            br#"{"hooks":{"SessionStart":[{"hooks":[{"command":"setup.sh"}]}]},"modules":["../code/mod.js"]}"#,
             false,
         ),
         (
