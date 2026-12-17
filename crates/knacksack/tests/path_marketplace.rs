@@ -2,10 +2,20 @@ use std::{fs, path::Path, time::Instant};
 
 use assert_cmd::{Command, cargo::cargo_bin_cmd};
 use knacksack::lock::Lock;
-use predicates::str::contains;
+use predicates::{Predicate, function::function, str::contains};
 
 const CATALOG: &str = r#"{"name":"example-org","plugins":[{"name":"roadmap","source":"./plugins/roadmap"},{"name":"helper","source":"./plugins/helper"}]}"#;
 const MANIFEST: &str = "[marketplaces]\nwork = { path = '../skills' }\n[dependencies]\nroadmap = { marketplace = 'work' }\n";
+
+fn contains_words(expected: &'static str) -> impl Predicate<str> {
+    function(move |text: &str| {
+        text.split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .contains(expected)
+    })
+    .fn_name(expected)
+}
 
 struct Fixture {
     scratch: tempfile::TempDir,
@@ -104,6 +114,9 @@ fn warns_once_about_ignored_files_inside_selected_plugins() {
     let stderr = String::from_utf8_lossy(&result.get_output().stderr);
     assert_eq!(
         stderr
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
             .matches("25 Git-ignored files will be installed")
             .count(),
         1,
@@ -129,7 +142,7 @@ fn warns_once_about_ignored_files_inside_selected_plugins() {
         .args(["sync", "--agent", "claude", "--dry-run"])
         .assert()
         .success()
-        .stderr(contains("could not count Git-ignored files"));
+        .stderr(contains_words("could not count Git-ignored files"));
 }
 
 #[cfg(unix)]
@@ -223,11 +236,11 @@ fn remote_entry_uses_its_folder_catalog_but_remote_manifest_cannot_use_a_folder_
         .arg("lock")
         .assert()
         .code(1)
-        .stderr(contains("folder catalog entry"))
-        .stderr(contains(
+        .stderr(contains_words("folder catalog entry"))
+        .stderr(contains_words(
             "`roadmap` in `../skills/.claude-plugin/marketplace.json`",
         ))
-        .stderr(contains("remove it from the folder catalog entry"));
+        .stderr(contains_words("remove it from the folder catalog entry"));
 
     let fixture = Fixture::new();
     fixture.write(
@@ -391,7 +404,7 @@ fn path_marketplace_lock_is_portable_and_bare_dependencies_use_the_same_folder()
         .arg("sync")
         .assert()
         .success()
-        .stderr(contains("Audited 2 packages"));
+        .stderr(contains_words("Audited 2 packages"));
     assert!(start.elapsed() < std::time::Duration::from_secs(2));
 }
 
@@ -441,9 +454,11 @@ fn missing_folder_fails_lock_and_sync_and_drift_uses_exit_four() {
             .args(args)
             .assert()
             .code(1)
-            .stderr(contains("the marketplace folder ../skills does not exist"))
+            .stderr(contains_words(
+                "the marketplace folder ../skills does not exist",
+            ))
             .stderr(contains("ks.toml"))
-            .stderr(contains(
+            .stderr(contains_words(
                 "check it out there or remove the marketplace from ks.toml",
             ));
         assert_eq!(snapshot(fixture.root()), before);
@@ -464,7 +479,7 @@ fn project_check_warns_about_absolute_paths_and_global_lock_requires_one() {
         .arg("check")
         .assert()
         .success()
-        .stderr(contains("is machine specific"));
+        .stderr(contains_words("is machine specific"));
     fixture.ks().arg("lock").assert().success();
     fs::create_dir(fixture.root().join("config")).unwrap();
     fixture.write("config/ks.toml", MANIFEST);
@@ -473,7 +488,7 @@ fn project_check_warns_about_absolute_paths_and_global_lock_requires_one() {
         .args(["lock", "-g"])
         .assert()
         .code(1)
-        .stderr(contains(
+        .stderr(contains_words(
             "a global folder marketplace requires an absolute path",
         ));
     fixture.write("config/ks.toml", &MANIFEST.replace("../skills", folder));
@@ -509,7 +524,7 @@ fn folder_marketplace_rejects_escaping_entries() {
             .arg("lock")
             .assert()
             .code(1)
-            .stderr(contains("invalid marketplace plugin"));
+            .stderr(contains_words("invalid marketplace plugin"));
     }
 }
 
@@ -576,7 +591,7 @@ fn folder_aliases_cannot_repeat_a_normalized_path() {
             .arg("lock")
             .assert()
             .code(1)
-            .stderr(contains("same marketplace folder"));
+            .stderr(contains_words("same marketplace folder"));
     }
     fixture.write("project/ks.toml", MANIFEST);
     fixture.ks().arg("lock").assert().success();
@@ -595,10 +610,11 @@ fn marketplace_folder_must_be_a_directory_and_rejects_format_characters() {
     fixture.write("project/ks.toml", &MANIFEST.replace("../skills", "../file"));
     fixture
         .ks()
+        .env("COLUMNS", "25")
         .arg("lock")
         .assert()
         .code(1)
-        .stderr(contains("must be a directory"));
+        .stderr(contains_words("must be a directory"));
     fixture.write(
         "project/ks.toml",
         &MANIFEST.replace("../skills", "../sk\u{202e}ills"),
@@ -608,7 +624,7 @@ fn marketplace_folder_must_be_a_directory_and_rejects_format_characters() {
         .arg("lock")
         .assert()
         .code(1)
-        .stderr(contains("invalid marketplace folder path"));
+        .stderr(contains_words("invalid marketplace folder path"));
 }
 
 #[test]
@@ -628,5 +644,5 @@ fn a_path_package_cannot_name_a_root_folder_alias() {
         .arg("lock")
         .assert()
         .code(1)
-        .stderr(contains("unknown marketplace"));
+        .stderr(contains_words("unknown marketplace"));
 }

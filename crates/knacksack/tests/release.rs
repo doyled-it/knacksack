@@ -78,6 +78,7 @@ impl Repo {
         command
             .env_clear()
             .envs(self.env())
+            .env("COLUMNS", "100")
             .current_dir(root)
             .args(args);
         command
