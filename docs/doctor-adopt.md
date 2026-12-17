@@ -146,6 +146,9 @@ marketplace and plugin files, and `claude plugin validate`. The managed
 plugin must be enabled. When the validator reports only that the plugin's
 exact name is reserved, adopt records a note and can remove the native copy.
 Other validation errors are reported and the native copy stays installed.
+If sync skips a plugin because the agent cannot load its agent definitions,
+adopt keeps that native copy. The skipped copy is informational in an unnamed
+scan and blocks an explicit request for that copy.
 If adoption was interrupted after the manifest was written, rerun the command to finish sync
 before the removal checks. If the matching managed copy is already installed,
 the rerun goes directly to those checks.

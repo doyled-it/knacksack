@@ -1228,6 +1228,52 @@ exec "$FIXTURE_GIT" "$@"
     }
 
     #[test]
+    fn agent_only_native_copy_stays_installed_when_the_other_copy_is_adopted() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let commit = fixture_with(
+            &root,
+            |repo| {
+                let agents = repo.join("demo/agents");
+                fs::create_dir(&agents).unwrap();
+                fs::write(agents.join("review.md"), "Review changes.\n").unwrap();
+            },
+            &[],
+        );
+        claude_with(&root, &commit, true, "1.4.0", "user", None);
+        codex(&root, "https://example.test/team/market.git");
+
+        let result = command(&root)
+            .args(["adopt", "-g", "--yes", "--json"])
+            .assert()
+            .success();
+        let value: serde_json::Value = serde_json::from_slice(&result.get_output().stdout).unwrap();
+        assert_eq!(
+            value,
+            serde_json::json!({
+                "status":"ok",
+                "adopted":["demo"],
+                "removed":[{"agent":"claude","plugin":"demo@native","scope":"user"}],
+                "skipped":[{"plugin":"demo@native","reason":"Codex cannot load this plugin's agent definitions. The native copy was kept."}]
+            })
+        );
+        let journal = fs::read_to_string(root.join("state/adopt-journal.jsonl")).unwrap();
+        assert_eq!(journal.lines().count(), 1);
+        assert!(!root.join("home/managed").exists());
+        assert!(!root.join("home/codex-removed").exists());
+
+        command(&root)
+            .args(["adopt", "-g", "--yes", "--agent", "codex", "demo@native"])
+            .assert()
+            .code(1)
+            .stderr(contains("warning: demo@native"))
+            .stderr(contains(
+                "Run `codex plugin list --json` to see the native copy.",
+            ))
+            .stderr(contains("the matching managed plugin was not installed").not());
+    }
+
+    #[test]
     fn codex_gate_failure_keeps_both_copies_and_gives_a_finishing_command() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().canonicalize().unwrap();

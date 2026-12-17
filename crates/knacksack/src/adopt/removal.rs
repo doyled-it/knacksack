@@ -17,11 +17,14 @@ use crate::{
     checksum::{Domain, Entry, EntryKind, checksum, entries_from_dir},
     lock::{Lock, LockedPackage},
     output::diagnostic::Diagnostic,
-    sync::edit::quote_argument,
+    sync::{
+        edit::quote_argument,
+        session::{SkipReason, Skips},
+    },
 };
 
 use super::{
-    Adoption, Candidate, Package, Removed, ResultSet, Skipped, locked_package, plan::failure,
+    Adoption, Candidate, Package, Plan, Removed, ResultSet, Skipped, locked_package, plan::failure,
 };
 
 pub(crate) enum Confirmation<'a> {
@@ -31,8 +34,9 @@ pub(crate) enum Confirmation<'a> {
 
 pub(crate) fn remove(
     adoption: &Adoption<'_>,
-    packages: &[Package],
+    plan: &Plan,
     lock: &Lock,
+    skips: &Skips,
     project_removal: bool,
     confirm: impl Fn(Confirmation<'_>) -> bool,
     report: &mut ResultSet,
@@ -40,9 +44,9 @@ pub(crate) fn remove(
     let mut markets = BTreeMap::<_, BTreeSet<_>>::new();
     let journal = adoption.env.state_dir.join("adopt-journal.jsonl");
     let mut journal_written = false;
-    let total = packages.iter().map(|package| package.rows.len()).sum();
+    let total = plan.packages.iter().map(|package| package.rows.len()).sum();
     crate::progress::phase("Removing native copies", Some(total));
-    for package in packages {
+    for package in &plan.packages {
         let locked = locked_package(lock, &package.locked.name).filter(|locked| {
             locked.source == package.locked.source && locked.checksum == package.locked.checksum
         });
@@ -56,6 +60,26 @@ pub(crate) fn remove(
                 ));
                 continue;
             };
+            if skips
+                .get(row.agent.as_str())
+                .and_then(|packages| packages.get(&locked.name))
+                == Some(&SkipReason::AgentsOnly)
+            {
+                let reason = format!(
+                    "{} cannot load this plugin's agent definitions. The native copy was kept.",
+                    row.agent.display_name()
+                );
+                let mut skip = Skipped::candidate(row, reason);
+                skip.problem = !plan.implicit_selection;
+                if skip.problem {
+                    skip.help = Some(format!(
+                        "Run `{} plugin list --json` to see the native copy.",
+                        row.agent.as_str()
+                    ));
+                }
+                report.skipped.push(skip);
+                continue;
+            }
             crate::progress::note("Verifying managed copy");
             match gate(adoption, row, locked) {
                 Ok(Some(note)) => report.notes.push(note),
