@@ -5,13 +5,13 @@
 //! of the exact shapes knacksack writes, never follows a symlink, never deletes
 //! a lock file, and skips what another process holds.
 
-use std::fs::{self, File, TryLockError};
+use std::fs::{self, TryLockError};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use super::Store;
-use crate::{ExitCode, output::diagnostic::Diagnostic};
+use crate::{ExitCode, fs_lock::FileLock, output::diagnostic::Diagnostic};
 
 const STORE_LOCK: &str = "publish.lock";
 const GIT_LOCK: &str = "ks.lock";
@@ -388,21 +388,9 @@ fn is_hex(name: &str, length: usize) -> bool {
 
 enum Held {
     /// The lock is held, or there is no lock file to hold.
-    Yes(Option<CleanLock>),
+    Yes(Option<FileLock>),
     Busy,
     Error(io::Error),
-}
-
-struct CleanLock {
-    file: File,
-}
-
-impl Drop for CleanLock {
-    fn drop(&mut self) {
-        // A forked child can inherit the descriptor until exec. Unlock before
-        // closing so that copy cannot make the next clean see a busy entry.
-        let _ = self.file.unlock();
-    }
 }
 
 /// Take an advisory lock on an existing file, waiting at most `wait`.
@@ -423,7 +411,7 @@ fn hold(path: &Path, wait: Duration, create: bool) -> Held {
     let start = Instant::now();
     loop {
         match file.try_lock() {
-            Ok(()) => return Held::Yes(Some(CleanLock { file })),
+            Ok(()) => return Held::Yes(Some(FileLock::from_locked(file))),
             Err(TryLockError::WouldBlock) => {
                 if start.elapsed() >= wait {
                     return Held::Busy;

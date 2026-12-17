@@ -349,7 +349,7 @@ case " $* " in
     if [ ! -f "$HOME/started" ]; then
       : > "$HOME/started"
       read request
-      # Send both lines in one block so the buffer check sees the extra line.
+      # A pipe write under PIPE_BUF is atomic, so send both lines in one block.
       dd if="$HOME/batch-response" bs=512 count=1 2>/dev/null || exit 1
     fi
     while read request; do printf 'restarted\n'; done ;;
