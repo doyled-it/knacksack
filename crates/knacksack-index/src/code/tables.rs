@@ -123,72 +123,93 @@ pub(super) const SHELL_VARIABLES: &[&str] = &[
     "_",
 ];
 
-tested_table! {
-    NETWORK_PROGRAMS: &str, network, network;
-    curl => "curl",
-    wget => "wget",
-    ssh => "ssh",
-    scp => "scp",
-    sftp => "sftp",
-    ftp => "ftp",
-    telnet => "telnet",
-    nc => "nc",
-    ncat => "ncat",
-    netcat => "netcat",
-    ping => "ping",
-    dig => "dig",
-    host => "host",
-    nslookup => "nslookup",
-    socat => "socat",
-    rsync => "rsync",
-    traceroute => "traceroute",
-    mtr => "mtr",
-    whois => "whois",
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum ProgramWrites {
+    None,
+    Unparsed,
+    Curl,
+    Wget,
+    Ssh,
+    Repository,
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum QueryWrites {
+    None,
+    FileCompile,
+    Find,
+    Sort,
+    Uniq,
+    Base64,
 }
 
 tested_table! {
-    PURE_PROGRAMS: &str, pure, pure;
-    awk => "awk",
-    basename => "basename",
-    base64 => "base64",
-    cat => "cat",
-    cmp => "cmp",
-    column => "column",
-    cut => "cut",
-    date => "date",
-    diff => "diff",
-    dirname => "dirname",
-    file => "file",
-    find => "find",
-    fold => "fold",
-    gawk => "gawk",
-    grep => "grep",
-    head => "head",
-    id => "id",
-    jq => "jq",
-    ls => "ls",
-    mawk => "mawk",
-    md5sum => "md5sum",
-    nl => "nl",
-    paste => "paste",
-    readlink => "readlink",
-    realpath => "realpath",
-    sha256sum => "sha256sum",
-    shasum => "shasum",
-    sort => "sort",
-    stat => "stat",
-    tail => "tail",
-    tr => "tr",
-    uname => "uname",
-    uniq => "uniq",
-    wc => "wc",
-    which => "which",
-    whoami => "whoami",
+    NETWORK_PROGRAMS: (&str, ProgramWrites), network, network;
+    curl => ("curl", ProgramWrites::Curl),
+    wget => ("wget", ProgramWrites::Wget),
+    ssh => ("ssh", ProgramWrites::Ssh),
+    scp => ("scp", ProgramWrites::Unparsed),
+    sftp => ("sftp", ProgramWrites::Unparsed),
+    ftp => ("ftp", ProgramWrites::Unparsed),
+    telnet => ("telnet", ProgramWrites::Unparsed),
+    nc => ("nc", ProgramWrites::Unparsed),
+    ncat => ("ncat", ProgramWrites::Unparsed),
+    netcat => ("netcat", ProgramWrites::Unparsed),
+    ping => ("ping", ProgramWrites::None),
+    dig => ("dig", ProgramWrites::Unparsed),
+    host => ("host", ProgramWrites::None),
+    nslookup => ("nslookup", ProgramWrites::None),
+    socat => ("socat", ProgramWrites::Unparsed),
+    rsync => ("rsync", ProgramWrites::Unparsed),
+    traceroute => ("traceroute", ProgramWrites::None),
+    mtr => ("mtr", ProgramWrites::None),
+    whois => ("whois", ProgramWrites::None),
+}
+
+tested_table! {
+    PURE_PROGRAMS: (&str, QueryWrites), pure, pure;
+    awk => ("awk", QueryWrites::None),
+    basename => ("basename", QueryWrites::None),
+    base64 => ("base64", QueryWrites::Base64),
+    cat => ("cat", QueryWrites::None),
+    cmp => ("cmp", QueryWrites::None),
+    column => ("column", QueryWrites::None),
+    cut => ("cut", QueryWrites::None),
+    date => ("date", QueryWrites::None),
+    diff => ("diff", QueryWrites::None),
+    dirname => ("dirname", QueryWrites::None),
+    file => ("file", QueryWrites::FileCompile),
+    find => ("find", QueryWrites::Find),
+    fold => ("fold", QueryWrites::None),
+    gawk => ("gawk", QueryWrites::None),
+    grep => ("grep", QueryWrites::None),
+    head => ("head", QueryWrites::None),
+    id => ("id", QueryWrites::None),
+    jq => ("jq", QueryWrites::None),
+    ls => ("ls", QueryWrites::None),
+    mawk => ("mawk", QueryWrites::None),
+    md5sum => ("md5sum", QueryWrites::None),
+    nl => ("nl", QueryWrites::None),
+    paste => ("paste", QueryWrites::None),
+    readlink => ("readlink", QueryWrites::None),
+    realpath => ("realpath", QueryWrites::None),
+    sha256sum => ("sha256sum", QueryWrites::None),
+    shasum => ("shasum", QueryWrites::None),
+    sort => ("sort", QueryWrites::Sort),
+    stat => ("stat", QueryWrites::None),
+    tail => ("tail", QueryWrites::None),
+    tr => ("tr", QueryWrites::None),
+    uname => ("uname", QueryWrites::None),
+    uniq => ("uniq", QueryWrites::Uniq),
+    wc => ("wc", QueryWrites::None),
+    which => ("which", QueryWrites::None),
+    whoami => ("whoami", QueryWrites::None),
 }
 
 #[derive(Clone, Copy, Debug)]
 pub(super) enum WriteOperands {
     All,
+    Tee,
     Destination,
     Move,
     Mode,
@@ -200,7 +221,7 @@ pub(super) enum WriteOperands {
 
 tested_table! {
     WRITE_PROGRAMS: (&str, WriteOperands, &[&str]), writes, writes;
-    tee => ("tee", WriteOperands::All, &[]),
+    tee => ("tee", WriteOperands::Tee, &[]),
     touch => (
         "touch",
         WriteOperands::All,
@@ -252,6 +273,9 @@ pub(super) enum Arguments {
     Git(&'static str, Option<&'static str>),
     Keychain,
     SshCommand,
+    ShortOption(&'static str),
+    FcEditor,
+    Arithmetic,
 }
 
 impl Arguments {
@@ -269,7 +293,15 @@ impl Arguments {
                         .iter()
                         .any(|arg| arg.has_prefix(&["https://", "http://", "jsr:", "npm:"]))
             }
-            Self::AwkCode => args.iter().any(super::shell::Value::runs_awk_code),
+            Self::AwkCode => {
+                args.iter().any(super::shell::Value::runs_awk_code)
+                    || args
+                        .windows(2)
+                        .any(|pair| pair[0].is("-W") && pair[1].has_prefix(&["exec"]))
+                    || args
+                        .iter()
+                        .any(|arg| arg.has_prefix(&["-Wexec", "-W=exec"]))
+            }
             Self::Git(command, subcommand) => {
                 let args = git_subcommand(args);
                 args.first().is_some_and(|arg| arg.is(command))
@@ -280,8 +312,34 @@ impl Arguments {
                 .first()
                 .is_some_and(super::shell::Value::is_keychain_command),
             Self::SshCommand => ssh_destination(args).is_some_and(|index| index + 1 < args.len()),
+            Self::ShortOption(flags) => args
+                .iter()
+                .take_while(|arg| !arg.is("--"))
+                .any(|arg| arg.is_dynamic() || flags.chars().any(|flag| arg.short_flag(flag))),
+            Self::FcEditor => !args
+                .iter()
+                .take_while(|arg| !arg.is("--"))
+                .any(|arg| arg.short_flag('l')),
+            Self::Arithmetic => false,
         }
     }
+}
+
+tested_table! {
+    CODE_BUILTINS: (&str, Arguments), code_builtins, code_builtin;
+    alias => ("alias", Arguments::Any),
+    bind => ("bind", Arguments::ShortOption("xf")),
+    compgen => ("compgen", Arguments::ShortOption("CF")),
+    complete => ("complete", Arguments::ShortOption("CF")),
+    enable => ("enable", Arguments::ShortOption("f")),
+    eval => ("eval", Arguments::Any),
+    exec => ("exec", Arguments::Any),
+    fc => ("fc", Arguments::FcEditor),
+    hash => ("hash", Arguments::ShortOption("p")),
+    let_expression => ("let", Arguments::Arithmetic),
+    mapfile => ("mapfile", Arguments::ShortOption("C")),
+    readarray => ("readarray", Arguments::ShortOption("C")),
+    trap => ("trap", Arguments::Any),
 }
 
 tested_table! {
@@ -346,22 +404,18 @@ tested_table! {
 }
 
 pub(super) const SHELL_INTERPRETERS: &[&str] = &["sh", "bash", "dash", "zsh", "ksh"];
-pub(super) const LAUNCH_INTERPRETERS: &[&[&str]] = &[
-    SHELL_INTERPRETERS,
-    &["node", "nodejs", "bun", "deno"],
-    OPAQUE_INTERPRETERS,
-];
+pub(super) const NODE_INTERPRETERS: &[&str] = &["node", "nodejs"];
 
 tested_table! {
-    NETWORK_COMMANDS: (&str, Arguments), network_commands, network_command;
-    openssl => ("openssl", Arguments::FirstOf(&["s_client", "s_server"])),
-    git_push => ("git", Arguments::Git("push", None)),
-    git_fetch => ("git", Arguments::Git("fetch", None)),
-    git_pull => ("git", Arguments::Git("pull", None)),
-    git_clone => ("git", Arguments::Git("clone", None)),
-    git_ls_remote => ("git", Arguments::Git("ls-remote", None)),
-    git_remote_update => ("git", Arguments::Git("remote", Some("update"))),
-    git_submodule_update => ("git", Arguments::Git("submodule", Some("update"))),
+    NETWORK_COMMANDS: (&str, Arguments, ProgramWrites), network_commands, network_command;
+    openssl => ("openssl", Arguments::FirstOf(&["s_client", "s_server"]), ProgramWrites::Unparsed),
+    git_push => ("git", Arguments::Git("push", None), ProgramWrites::Unparsed),
+    git_fetch => ("git", Arguments::Git("fetch", None), ProgramWrites::Repository),
+    git_pull => ("git", Arguments::Git("pull", None), ProgramWrites::Repository),
+    git_clone => ("git", Arguments::Git("clone", None), ProgramWrites::Repository),
+    git_ls_remote => ("git", Arguments::Git("ls-remote", None), ProgramWrites::None),
+    git_remote_update => ("git", Arguments::Git("remote", Some("update")), ProgramWrites::Repository),
+    git_submodule_update => ("git", Arguments::Git("submodule", Some("update")), ProgramWrites::Repository),
 }
 
 tested_table! {
@@ -372,6 +426,7 @@ tested_table! {
     clean => ("git", Arguments::Git("clean", None)),
     commit => ("git", Arguments::Git("commit", None)),
     config => ("git", Arguments::Git("config", None)),
+    gc => ("git", Arguments::Git("gc", None)),
     init => ("git", Arguments::Git("init", None)),
     merge => ("git", Arguments::Git("merge", None)),
     mv => ("git", Arguments::Git("mv", None)),
@@ -518,6 +573,7 @@ tested_table! {
     SENSITIVE_PATHS: &str, sensitive_places, sensitive;
     ssh => "~/.ssh",
     aws => "~/.aws",
+    azure => "~/.azure",
     gnupg => "~/.gnupg",
     netrc => "~/.netrc",
     gcloud => "~/.config/gcloud",
@@ -543,7 +599,10 @@ tested_table! {
     gh_config => "~/.config/gh",
     cloudflared => "~/.cloudflared",
     shadow => "/etc/shadow",
+    shadow_backup => "/etc/shadow-",
+    master_passwd => "/etc/master.passwd",
     sudoers => "/etc/sudoers",
+    sudoers_dir => "/etc/sudoers.d",
     env_file => ".env",
 }
 
@@ -552,7 +611,7 @@ fn path_components(path: &str) -> impl Iterator<Item = &str> + Clone {
 }
 
 fn below_home(path: &str) -> Option<impl Iterator<Item = &str> + Clone> {
-    let mut parts = path_components(path);
+    let mut parts = system_path_components(path);
     let first = parts.next()?;
     if path.starts_with('/') {
         match first {
@@ -569,6 +628,27 @@ fn below_home(path: &str) -> Option<impl Iterator<Item = &str> + Clone> {
         return None;
     }
     Some(parts)
+}
+
+fn system_path_components(path: &str) -> impl Iterator<Item = &str> + Clone {
+    let mut parts = path_components(path);
+    if !path.starts_with('/') {
+        return parts;
+    }
+    let mut alternate = parts.clone();
+    if alternate.next() == Some("proc")
+        && alternate.next().is_some_and(|pid| {
+            matches!(pid, "self" | "thread-self") || pid.bytes().all(|byte| byte.is_ascii_digit())
+        })
+        && alternate.next() == Some("root")
+    {
+        parts = alternate;
+    }
+    let mut alternate = parts.clone();
+    if alternate.next() == Some("private") && alternate.clone().next() == Some("etc") {
+        parts = alternate;
+    }
+    parts
 }
 
 pub(super) fn broad_read_root(path: &str) -> bool {
@@ -592,7 +672,7 @@ pub(super) fn sensitive_path(path: &str) -> bool {
                 })
             })
         } else {
-            let mut actual = path_components(path);
+            let mut actual = system_path_components(path);
             path.starts_with('/')
                 && path_components(place).all(|expected| actual.next() == Some(expected))
         }
@@ -602,28 +682,41 @@ pub(super) fn sensitive_path(path: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::code::{Budget, Reason, read_shell};
+    use crate::code::{Answer, Budget, Reason, read_shell};
 
     fn read(text: &str) -> crate::code::ReadOutput {
         read_shell(text, "table.sh", 1, &mut Budget::default())
     }
 
-    pub(super) fn network(program: &str) {
+    pub(super) fn network((program, writes): (&str, ProgramWrites)) {
         let got = read(&format!("{program} https://host.example/path"));
         assert_eq!(got.findings.hosts[0].name, "host.example");
+        assert_writes(&got, writes);
     }
 
-    pub(super) fn pure(program: &str) {
+    pub(super) fn pure((program, writes): (&str, QueryWrites)) {
         let got = read(program).findings;
         assert_eq!(got.programs[0].name, program);
         assert!(got.unfollowed.is_empty());
         assert!(got.writes.is_empty());
         assert!(got.hosts.is_empty());
+        let write_args = match writes {
+            QueryWrites::None => return,
+            QueryWrites::FileCompile => "-C",
+            QueryWrites::Find => ". -fprint result",
+            QueryWrites::Sort => "-ro result input",
+            QueryWrites::Uniq => "-cf 2 input result",
+            QueryWrites::Base64 => "--output=result",
+        };
+        assert_eq!(
+            read(&format!("{program} {write_args}")).findings.answers[1],
+            Answer::Yes
+        );
     }
 
     pub(super) fn writes((program, operands, _): (&str, WriteOperands, &[&str])) {
         let args = match operands {
-            WriteOperands::All | WriteOperands::Temporary => "dest",
+            WriteOperands::All | WriteOperands::Tee | WriteOperands::Temporary => "dest",
             WriteOperands::Destination | WriteOperands::Move => "src dest",
             WriteOperands::Mode => "mode dest",
             WriteOperands::Split => "src dest",
@@ -648,12 +741,35 @@ mod tests {
             Arguments::Git(command, Some(subcommand)) => format!("{command} {subcommand}"),
             Arguments::Keychain => "dump-keychain".into(),
             Arguments::SshCommand => "example command".into(),
+            Arguments::ShortOption(flags) => format!("-{} operand", flags.chars().next().unwrap()),
+            Arguments::FcEditor => "-e editor".into(),
+            Arguments::Arithmetic => "a[index]".into(),
         }
     }
 
-    pub(super) fn network_command((program, arguments): (&str, Arguments)) {
+    pub(super) fn network_command((program, arguments, writes): (&str, Arguments, ProgramWrites)) {
         let got = read(&format!("{program} {}", example(arguments)));
         assert!(!got.findings.hosts.is_empty());
+        assert_writes(&got, writes);
+    }
+
+    fn assert_writes(got: &crate::code::ReadOutput, stance: ProgramWrites) {
+        let expected = match stance {
+            ProgramWrites::None | ProgramWrites::Curl => Answer::NoSign,
+            ProgramWrites::Unparsed | ProgramWrites::Ssh => Answer::CannotTell,
+            ProgramWrites::Wget | ProgramWrites::Repository => Answer::Yes,
+        };
+        assert_eq!(got.findings.answers[1], expected);
+    }
+
+    pub(super) fn code_builtin((name, arguments): (&str, Arguments)) {
+        let got = read(&format!("{name} {}", example(arguments)));
+        assert!(
+            got.findings
+                .unfollowed
+                .iter()
+                .any(|item| item.reason == Reason::RunsCodeBuiltAtRunTime)
+        );
     }
 
     pub(super) fn repository_write((program, arguments): (&str, Arguments)) {

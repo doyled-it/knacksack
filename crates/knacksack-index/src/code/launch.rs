@@ -3,8 +3,8 @@ use serde_json::Value;
 use crate::executable::{ExecPart, PartKind};
 
 use super::{
-    Language, shell,
-    tables::{LAUNCH_INTERPRETERS, SHELL_INTERPRETERS},
+    shell,
+    tables::{OPAQUE_INTERPRETERS, SHELL_INTERPRETERS},
 };
 
 #[derive(Debug, Eq, PartialEq)]
@@ -46,10 +46,9 @@ pub(super) const ROOT_ENV: &[&str] = &["CLAUDE_PLUGIN_ROOT", "PLUGIN_ROOT", "CLA
 
 pub(super) fn interpreter(word: &str) -> bool {
     let word = word.rsplit('/').next().unwrap_or(word);
-    LAUNCH_INTERPRETERS
-        .iter()
-        .any(|names| names.contains(&word))
-        || shell::interpreter(word) == Some(Language::Python)
+    shell::interpreter(word).is_some()
+        || OPAQUE_INTERPRETERS.contains(&word)
+        || matches!(word, "bun" | "deno")
 }
 
 pub(super) fn shell_name(word: &str) -> bool {
