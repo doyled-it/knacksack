@@ -465,6 +465,51 @@ fn claude_inline_hooks_keep_the_approval_id_in_the_codex_copy() {
 }
 
 #[test]
+fn hook_file_limit_counts_a_second_loader_with_only_unsupported_events() {
+    let (_temp, env, _, _) = fixture();
+    let pkg = package(&env.home, "sample");
+    let manifest = pkg.tree.join(".claude-plugin/plugin.json");
+    fs::create_dir_all(manifest.parent().unwrap()).unwrap();
+    fs::write(&manifest, r#"{"name":"sample","hooks":"./other.json"}"#).unwrap();
+    fs::create_dir_all(pkg.tree.join("hooks")).unwrap();
+    fs::write(
+        pkg.tree.join("hooks/hooks.json"),
+        r#"{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"true"}]}]}}"#,
+    )
+    .unwrap();
+    fs::write(
+        pkg.tree.join("other.json"),
+        r#"{"hooks":{"postToolUse":[{"hooks":[{"type":"command","command":"true"}]}]}}"#,
+    )
+    .unwrap();
+    let parts = parts::parse(&pkg.tree).unwrap();
+    assert_eq!(parts.for_agent(Agent::Codex).count(), 1);
+    assert!(super::has_multiple_hook_files(&parts));
+}
+
+#[test]
+fn generated_manifest_keeps_a_loader_with_only_unsupported_events() {
+    let (_temp, env, _, _) = fixture();
+    let mut pkg = package(&env.home, "sample");
+    let manifest = pkg.tree.join(".claude-plugin/plugin.json");
+    fs::create_dir_all(manifest.parent().unwrap()).unwrap();
+    fs::write(&manifest, r#"{"name":"sample","hooks":"./other.json"}"#).unwrap();
+    fs::write(
+        pkg.tree.join("other.json"),
+        r#"{"hooks":{"postToolUse":[{"hooks":[{"type":"command","command":"true"}]}]}}"#,
+    )
+    .unwrap();
+    pkg.parts = parts::parse(&pkg.tree).unwrap();
+    assert_eq!(pkg.parts.for_agent(Agent::Codex).count(), 0);
+    pkg.checksum = checksum(Domain::Tree, &entries_from_dir(&pkg.tree).unwrap()).unwrap();
+    let dest = env.home.join("built");
+    super::generated::build(&pkg, &dest).unwrap();
+    let manifest: serde_json::Value =
+        serde_json::from_slice(&fs::read(dest.join(".codex-plugin/plugin.json")).unwrap()).unwrap();
+    assert_eq!(manifest["hooks"], "./other.json");
+}
+
+#[test]
 fn inspection_reports_unrecorded_entries_without_starting_codex() {
     let (_temp, env, runner, _) = fixture();
     let scope = ScopeId::global();

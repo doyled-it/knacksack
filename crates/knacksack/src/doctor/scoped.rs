@@ -308,7 +308,7 @@ fn verification(
         EnabledUnexpectedly => "enabled_unexpectedly",
         HookUntrusted => "hook_untrusted",
         CouldNotCheck => "could_not_check",
-        Other => "verify_other",
+        UntestedHookEvent | Other => "verify_other",
     };
     let severity = if issue.kind == Disabled {
         Severity::Warning
@@ -374,7 +374,7 @@ fn verification(
         CouldNotCheck | Other if diagnostic.help.is_empty() => {
             diagnostic.help.push(ks(scope, "doctor", " -v"))
         }
-        CouldNotCheck | Other => {}
+        CouldNotCheck | UntestedHookEvent | Other => {}
     }
     (
         Finding::new(id, severity, Some(agent), Some(scope), diagnostic),

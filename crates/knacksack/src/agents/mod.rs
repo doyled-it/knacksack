@@ -514,8 +514,8 @@ pub enum AdapterWarning {
     HookEventUnsupported {
         /// Package containing the hooks.
         package: String,
-        /// Lock-format IDs of the hooks.
-        hooks: Vec<String>,
+        /// Original event keys by lock-format hook ID.
+        hooks: BTreeMap<String, String>,
     },
     /// The detected version is outside the real-agent proof.
     UntestedAgentVersion {
@@ -598,7 +598,11 @@ impl AdapterWarning {
         }
     }
 
-    fn hook_event_diagnostic(package: &str, hooks: &[String], verbose: bool) -> Diagnostic {
+    fn hook_event_diagnostic(
+        package: &str,
+        hooks: &BTreeMap<String, String>,
+        verbose: bool,
+    ) -> Diagnostic {
         let count = hooks.len();
         let (subject, verb, hint) = if count == 1 {
             ("hook", "does", " (-v lists it)")
@@ -610,16 +614,21 @@ impl AdapterWarning {
             "{count} {subject} in {package} {verb} not run on Codex{hint}"
         ));
         let mut counts = BTreeMap::new();
-        for event in hooks.iter().filter_map(|id| crate::lock::hook_event(id)) {
-            *counts.entry(event).or_insert(0) += 1;
+        for event in hooks.values() {
+            *counts.entry(event.as_str()).or_insert(0) += 1;
         }
+        let tested = version::tested_versions(Agent::Codex);
         note.causes.extend(counts.into_iter().map(|(event, count)| {
-            let event = crate::output::sanitize::text(event).replace('_', " ");
+            let label = match event {
+                "PostToolUseFailure" => "post tool use failure".into(),
+                "UserPromptExpansion" => "user prompt expansion".into(),
+                _ => format!("`{}`", crate::output::sanitize::entry(event)),
+            };
             let noun = if count == 1 { "hook" } else { "hooks" };
-            format!("Codex has no {event} hook ({count} {noun})")
+            format!("Codex {tested} has no {label} hook ({count} {noun})")
         }));
         if verbose {
-            note.causes.extend(hooks.iter().cloned());
+            note.causes.extend(hooks.keys().cloned());
         }
         note
     }
@@ -773,6 +782,8 @@ pub enum VerifyKind {
     PartMissing,
     /// A check could not be completed.
     CouldNotCheck,
+    /// The agent reports a hook event newer than the supported list.
+    UntestedHookEvent,
     /// Another difference in observed state.
     Other,
 }
@@ -798,6 +809,9 @@ impl VerifyIssue {
     }
 
     pub(crate) fn into_detail(self) -> (String, Vec<String>) {
+        if self.kind == VerifyKind::UntestedHookEvent {
+            return (self.detail, vec![UPDATE_HOOK_EVENT_LIST.into()]);
+        }
         if self.kind == VerifyKind::Other
             && let Some((detail, help)) = self.detail.split_once("\nhelp: ")
         {
@@ -980,6 +994,8 @@ pub enum AdapterError {
         /// Operation requested by the caller.
         what: String,
     },
+    /// The agent reports an event outside the hook event list for this build.
+    UntestedHookEvent,
     /// State or input conflicts with the requested operation.
     Conflict {
         /// Reason the operation cannot proceed.
@@ -1002,6 +1018,9 @@ impl AdapterError {
         }
     }
 }
+
+const UPDATE_HOOK_EVENT_LIST: &str =
+    "update ks to use a hook event list tested with your Codex version";
 
 impl fmt::Display for AdapterError {
     fn fmt(&self, output: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -1044,6 +1063,9 @@ impl fmt::Display for AdapterError {
             }
             Self::Io { path, message } => write!(output, "{}: {message}", path.display()),
             Self::Unsupported { what } => write!(output, "unsupported agent operation: {what}"),
+            Self::UntestedHookEvent => output.write_str(
+                "Codex reported a hook event outside the list supported by this build of ks",
+            ),
             Self::Conflict { message } => output.write_str(message),
         }
     }
@@ -1160,6 +1182,11 @@ impl From<AdapterError> for Diagnostic {
                 "unsupported agent operation",
                 what,
                 "choose an agent that supports this operation".into(),
+            ),
+            AdapterError::UntestedHookEvent => (
+                "cannot verify a Codex hook event",
+                error.to_string(),
+                UPDATE_HOOK_EVENT_LIST.into(),
             ),
             AdapterError::Conflict { message } => {
                 let help = if message.starts_with("timed out waiting for ") {

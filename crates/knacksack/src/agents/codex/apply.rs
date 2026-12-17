@@ -228,12 +228,7 @@ pub(super) fn apply(
     for package in &desired.packages {
         let plugin = scope.plugin_key(&package.name)?;
         keys.insert(plugin.clone());
-        for part in package
-            .parts
-            .hooks
-            .iter()
-            .filter(|part| part.runs_on(Agent::Codex))
-        {
+        for part in package.parts.hooks_for_agent(Agent::Codex) {
             let key = format!("{plugin}:{}", part.id);
             user.check_table(&["hooks", "state", &key], &ownership)?;
         }

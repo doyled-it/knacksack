@@ -12,6 +12,7 @@ use crate::{
         marker::{OwnedPackage, Owner, Pending, TrustedRecord},
         parts,
         state::{self, ScopeLock},
+        types::codex_hook_event_supported,
     },
     checksum::{Checksum, Domain, Entry, EntryKind, checksum, entries_from_dir},
     manifest::normalize_plugin_path,
@@ -47,13 +48,34 @@ impl HookTrust for CodexAdapter {
         }
         let hooks = rpc::list(env, scope)?;
         let mut result = HookObservations::default();
+        let root = marketplace(env, scope, owner.generation);
         for package in &owner.packages {
+            let mut commands = None;
             for hook in owned_hooks(&hooks, package) {
                 if hook.handler_type != "command" {
                     continue;
                 }
                 let part = checked_id(hook, package)?;
-                if !part.runs_on(Agent::Codex) || !package.codex_hook_ids.contains(&part.id) {
+                if !package.codex_hook_ids.contains(&part.id) {
+                    continue;
+                }
+                let commands = match &commands {
+                    Some(commands) => commands,
+                    None => {
+                        let built = root.join("plugins").join(&package.name);
+                        commands.insert(
+                            parts::plugin_hook_commands(&built)
+                                .map_err(|error| AdapterError::io(&built, error))?,
+                        )
+                    }
+                };
+                if !commands.iter().any(|source| {
+                    source.part == part
+                        && source
+                            .event
+                            .as_deref()
+                            .is_some_and(codex_hook_event_supported)
+                }) {
                     continue;
                 }
                 if hook.trust_status == "trusted" {
@@ -376,9 +398,6 @@ pub(super) fn validate_hook(
         ));
     }
     let part = checked_id(hook, package)?;
-    if !part.runs_on(Agent::Codex) {
-        return Err(conflict("Codex reported a hook for an unsupported event"));
-    }
     let (file, _) = part
         .id
         .split_once(':')
@@ -399,12 +418,20 @@ pub(super) fn validate_hook(
         ));
     }
     check_cache(built, &cache, package)?;
-    let commands = parts::hook_commands(built).map_err(|error| AdapterError::io(built, error))?;
-    let command = commands
+    let commands =
+        parts::plugin_hook_commands(built).map_err(|error| AdapterError::io(built, error))?;
+    let source = commands
         .iter()
-        .find_map(|(id, command)| (id == &part).then_some(command))
+        .find(|source| source.part == part)
         .ok_or_else(|| conflict("Codex hook identity is absent from the generated plugin"))?;
-    if hook.command.as_deref() != Some(&expand_command(command, &cache)?)
+    if !source
+        .event
+        .as_deref()
+        .is_some_and(codex_hook_event_supported)
+    {
+        return Err(AdapterError::UntestedHookEvent);
+    }
+    if hook.command.as_deref() != Some(&expand_command(&source.command, &cache)?)
         || approved_command.is_some_and(|command| hook.command.as_deref() != Some(command))
     {
         return Err(conflict(
@@ -502,13 +529,19 @@ pub(super) fn supported_hook_ids(built: &Path) -> Result<Vec<String>, AdapterErr
 }
 
 pub(super) fn unsupported_hooks(built: &Path) -> Result<Vec<(String, String)>, AdapterError> {
-    let commands = parts::hook_commands(built).map_err(|error| AdapterError::io(built, error))?;
+    let commands =
+        parts::plugin_hook_commands(built).map_err(|error| AdapterError::io(built, error))?;
     Ok(commands
         .into_iter()
-        .filter(|(part, _)| part.runs_on(Agent::Codex))
-        .filter_map(|(hook, command)| {
-            let expression = unverified_expansion(&command, None)?;
-            Some((hook.id, braced_expression(expression).to_owned()))
+        .filter(|source| {
+            source
+                .event
+                .as_deref()
+                .is_some_and(codex_hook_event_supported)
+        })
+        .filter_map(|source| {
+            let expression = unverified_expansion(&source.command, None)?;
+            Some((source.part.id, braced_expression(expression).to_owned()))
         })
         .collect())
 }

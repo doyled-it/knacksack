@@ -150,6 +150,7 @@ fn unsupported_hook_events_keep_the_original_approvals_for_claude_only() {
         bytes: br#"{"hooks":{
             "PostToolUse":[{"hooks":[{"command":"true supported"}]}],
             "PostToolUseFailure":[{"hooks":[{"command":"true failure"}]}],
+            "preToolUse":[{"hooks":[{"command":"true alias"}]}],
             "UserPromptExpansion":[{"hooks":[{"command":"true expansion"}]}]
         }}"#
         .to_vec(),
@@ -175,7 +176,7 @@ fn unsupported_hook_events_keep_the_original_approvals_for_claude_only() {
     let original: Vec<_> = crate::executable::applicability::approval_parts(&executable)
         .map(|part| crate::lock::Approval::for_part(part, &manifest).0)
         .collect();
-    assert_eq!(original.len(), 3);
+    assert_eq!(original.len(), 4);
 
     let mut needed = Vec::new();
     for agent in [Agent::Claude, Agent::Codex] {

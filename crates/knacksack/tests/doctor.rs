@@ -1037,8 +1037,8 @@ esac
         agent(&root, "codex", CODEX);
         let note = concat!(
             "note: 3 hooks in demo do not run on Codex (-v lists them)\n",
-            "  cause: Codex has no post tool use failure hook (1 hook)\n",
-            "  cause: Codex has no user prompt expansion hook (2 hooks)\n",
+            "  cause: Codex 0.170.0 has no post tool use failure hook (1 hook)\n",
+            "  cause: Codex 0.170.0 has no user prompt expansion hook (2 hooks)\n",
         );
         for args in [&["sync"][..], &["doctor"][..]] {
             let result = command(&root)
@@ -1057,6 +1057,17 @@ esac
         let lock = knacksack::lock::Lock::parse(&fs::read_to_string(root.join("ks.lock")).unwrap())
             .unwrap();
         assert!(lock.packages[0].approvals.is_empty());
+        let result = command(&root).args(["doctor", "--json"]).assert().success();
+        let document: serde_json::Value =
+            serde_json::from_slice(&result.get_output().stdout).unwrap();
+        let notes: Vec<_> = document["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|finding| finding["id"] == "hook_event_unsupported")
+            .collect();
+        assert_eq!(notes.len(), 1);
+        assert_eq!(notes[0]["severity"], "note");
         command(&root)
             .args(["doctor", "-v"])
             .env("COLUMNS", "100")

@@ -48,21 +48,20 @@ pub(crate) fn has_multiple_hook_files(parts: &super::Parts) -> bool {
 }
 
 fn unsupported_event_warning(package: &str, parts: &super::Parts) -> Option<AdapterWarning> {
-    let hooks: Vec<_> = parts
-        .hooks
-        .iter()
-        .filter(|part| part.unsupported_codex_event().is_some())
-        .map(|part| part.id.clone())
-        .collect();
+    let hooks = &parts.unsupported_codex_hook_events;
     (!hooks.is_empty()).then(|| AdapterWarning::HookEventUnsupported {
         package: package.into(),
-        hooks,
+        hooks: hooks.clone(),
     })
 }
 
 pub(crate) fn supports_hook_command(source: &super::parts::ExecutableCommand) -> bool {
     source.part.kind == knacksack_index::ApprovalKind::Hook
         && source.part.runs_on(Agent::Codex)
+        && source
+            .event
+            .as_deref()
+            .is_some_and(super::types::codex_hook_event_supported)
         && source
             .handler
             .as_deref()
@@ -392,7 +391,12 @@ impl Adapter for CodexAdapter {
                 }
                 observed.insert(part);
                 if let Err(error) = trust::validate_hook(env, &built, package, hook, None) {
-                    report(VerifyKind::Other, error.to_string());
+                    let kind = if matches!(error, AdapterError::UntestedHookEvent) {
+                        VerifyKind::UntestedHookEvent
+                    } else {
+                        VerifyKind::Other
+                    };
+                    report(kind, error.to_string());
                 } else if hook.trust_status != "trusted" {
                     report(
                         VerifyKind::HookUntrusted,
@@ -617,11 +621,7 @@ fn verify_components(
 ) -> Result<(), AdapterError> {
     let mut report =
         |kind, detail| issues.push(VerifyIssue::new(kind, Some(&package.plugin_key), detail));
-    for hook in expected
-        .hooks
-        .iter()
-        .filter(|part| part.runs_on(Agent::Codex))
-    {
+    for hook in expected.hooks_for_agent(Agent::Codex) {
         if !observed_hooks.contains(hook) {
             report(
                 VerifyKind::PartMissing,
