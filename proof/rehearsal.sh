@@ -117,12 +117,16 @@ roots='development-loop roadmap nonfiction-superpowers skill-craft interface-cra
 [ "$mode" = full ] || roots=nonfiction-superpowers
 root_list=$(printf '%s' "$roots" | tr ' ' ',')
 ks_commit=${KS_COMMIT:-$(git -C "$PROOF_DIR" rev-parse HEAD)}
-printf 'Date: %s\n' "$(date -u +%F)"
+printf 'Date (UTC): %s\n' "$(date -u +%F)"
 printf 'ks commit: %s\n' "$ks_commit"
 printf 'The confirmation prompts in this transcript show the wording at %s. The trust-prompt sections are re-recorded after the trust work (#77 and #80) lands.\n' "$ks_commit"
 printf 'Each route starts in a new scratch HOME. Agent config hashes and plugin directory counts are checked against the real home.\n'
 
 # Record every invocation's exit status, including commands expected to fail.
+monotonic() {
+  perl -MTime::HiRes=clock_gettime,CLOCK_MONOTONIC -e 'print clock_gettime(CLOCK_MONOTONIC)'
+}
+
 record() {
   expected=$1 answer=$2
   shift 2
@@ -130,8 +134,10 @@ record() {
   output="$SCRATCH/command-$sequence.log"
   trace="$SCRATCH/command-$sequence.git.json"
   printf '\n$ %s\n' "$*"
-  started=$(date +%s)
-  [ "$mode" = smoke ] || uptime
+  if [ "$mode" = full ]; then
+    uptime
+    started=$(monotonic)
+  fi
   status=0
   if [ "$answer" = direct ]; then
     agent "$@" > "$output" 2>&1 || status=$?
@@ -143,16 +149,19 @@ record() {
       agent python3 "$PROOF_DIR/pty-answer.py" "$answer" "$@" > "$output" 2>&1 || status=$?
     fi
   fi
-  elapsed=$(($(date +%s) - started))
+  if [ "$mode" = full ]; then
+    elapsed=$(LC_ALL=C awk -v start="$started" -v end="$(monotonic)" 'BEGIN { printf "%.2f", end - start }')
+    uptime_after=$(uptime)
+  fi
   # Keep the redraws from the PTY as separate readable lines.
-  tr '\r' '\n' < "$output" | sed "s/$(printf '\033')\[[0-9;]*[Km]//g; /^$/d"
+  tr '\r' '\n' < "$output" | sed "s/$(printf '\033')\[[0-9;]*[Km]//g; /^$/d; /^\[exit [0-9][0-9]*\]$/d"
   if [ "$mode" = full ]; then
     printf '[exit %s, %s s]\n' "$status" "$elapsed"
-    uptime
+    printf '%s\n' "$uptime_after"
     if [ -f "$trace" ]; then
       python3 -I -c 'import json,sys; print("Git processes:", sum(e.get("event") == "start" and "/" not in e["sid"] for e in map(json.loads, open(sys.argv[1]))))' "$trace"
     fi
-    if [ "$answer" != direct ] && [ "$elapsed" -gt 2 ]; then
+    if [ "$answer" != direct ] && LC_ALL=C awk -v seconds="$elapsed" 'BEGIN { exit !(seconds > 2) }'; then
       python3 -I -c 'from pathlib import Path; import sys; data = Path(sys.argv[1]).read_bytes(); print("Progress redraws captured:", data.count(b"\r\x1b[2K\x1b[2m"))' "$output"
     fi
   else
@@ -164,6 +173,7 @@ record() {
     cat "$SCRATCH/audit-$sequence.log"
     exit 1
   }
+  [ "$mode" = smoke ] || tail -n 1 "$SCRATCH/audit-$sequence.log"
   case ",$expected," in *",$status,"*) ;; *) fail "expected exit $expected, got $status from $*" ;; esac
 }
 
@@ -326,7 +336,6 @@ step 'Install-then-remove route'
   cp "$SCRATCH/declarations/ks.toml" "$SCRATCH/config/ks.toml"
   cat "$SCRATCH/config/ks.toml"
   run_ks n lock -g
-  [ "$mode" = smoke ] || hook_audit "$SCRATCH/config/ks.lock"
   run_ks y sync -g
   if [ "$mode" = full ]; then
     run_ks n doctor -g
@@ -338,6 +347,8 @@ step 'Install-then-remove route'
       record 0 direct codex plugin remove "$native"
     done < "$SCRATCH/native-codex"
     run_ks y update -g
+    step 'Hook files at the final locked commits'
+    hook_audit "$SCRATCH/config/ks.lock"
     # Removing a managed root with a hook also exercises the restart message.
     run_ks y remove -g roadmap
     author_checks
