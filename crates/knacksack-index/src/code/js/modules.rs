@@ -49,7 +49,7 @@ classified_modules! {
     builtin_cluster => ("cluster", Unknown),
     builtin_console => ("console", Pure),
     builtin_constants => ("constants", Pure),
-    builtin_crypto => ("crypto", Pure),
+    builtin_crypto => ("crypto", Table),
     builtin_dgram => ("dgram", Table),
     builtin_diagnostics_channel => ("diagnostics_channel", Pure),
     builtin_dns => ("dns", Table),
@@ -115,12 +115,9 @@ classified_modules! {
     pure_mcp_6 => ("@modelcontextprotocol/sdk/types.js", Pure),
     pure_chalk => ("chalk", Pure),
     pure_clsx => ("clsx", Pure),
-    pure_commander => ("commander", Pure),
     pure_date_fns => ("date-fns", Pure),
     pure_deepmerge => ("deepmerge", Pure),
     pure_fast_deep_equal => ("fast-deep-equal", Pure),
-    pure_lodash => ("lodash", Pure),
-    pure_lodash_es => ("lodash-es", Pure),
     pure_minimist => ("minimist", Pure),
     pure_nanoid => ("nanoid", Pure),
     pure_picocolors => ("picocolors", Pure),
@@ -129,8 +126,6 @@ classified_modules! {
     pure_type_fest => ("type-fest", Pure),
     pure_uuid => ("uuid", Pure),
     pure_valibot => ("valibot", Pure),
-    pure_yargs => ("yargs", Pure),
-    pure_yargs_helpers => ("yargs/helpers", Pure),
     pure_zod => ("zod", Pure),
     pure_zod_v3 => ("zod/v3", Pure),
     pure_zod_v4 => ("zod/v4", Pure),
@@ -173,5 +168,14 @@ pub(super) fn opaque_calls(name: &str) -> bool {
 fn module_tables_are_sorted_and_unique() {
     for table in [BUILTINS, PURE_PACKAGES] {
         assert!(table.windows(2).all(|pair| pair[0].0 < pair[1].0));
+    }
+}
+
+#[test]
+fn pure_modules_have_no_call_table() {
+    for &(name, class) in BUILTINS.iter().chain(PURE_PACKAGES) {
+        if class == Pure {
+            assert!(!calls::has_module(name), "{name}");
+        }
     }
 }

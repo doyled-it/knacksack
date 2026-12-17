@@ -813,12 +813,18 @@ import "zod"; import "lodash"; import "uuid"; import "semver"; import "chalk";
 import "minimist"; import "yargs"; import "commander";
 import "@modelcontextprotocol/sdk/server/stdio.js"; import "@modelcontextprotocol/sdk/client/index.js";"#,
     ));
+    // Lodash, yargs and commander can run code and are no longer pure.
     assert!(
         Question::ALL
             .into_iter()
-            .all(|question| common::effective_answer(&result, question) == Answer::NoSign)
+            .all(|question| common::effective_answer(&result, question) == Answer::CannotTell)
     );
-    assert!(result.unfollowed.is_empty());
+    assert!(
+        result
+            .unfollowed
+            .iter()
+            .all(|item| item.reason == Reason::UnknownPackage)
+    );
 }
 
 fn reason(reason: Reason) -> Expect {

@@ -11,6 +11,7 @@ use super::{
 mod binding;
 #[path = "tables/js.rs"]
 mod calls;
+mod hoist;
 mod lexer;
 mod modules;
 mod observe;
@@ -85,6 +86,8 @@ pub(super) fn read_admitted_js(
         function_parameters: BTreeMap::new(),
         callback_parameters: BTreeMap::new(),
         callback_ends: BTreeMap::new(),
+        hoisted: BTreeMap::new(),
+        collecting_bindings: None,
         cwd: None,
     };
     if let Err((_, line)) = reader.scan() {
@@ -262,11 +265,14 @@ struct Reader<'a, 'b> {
     function_parameters: BTreeMap<usize, Vec<(&'a str, Binding<'a>)>>,
     callback_parameters: BTreeMap<usize, CallbackScope<'a>>,
     callback_ends: BTreeMap<usize, usize>,
+    hoisted: hoist::ScopeBindings<'a>,
+    collecting_bindings: Option<Vec<(&'a str, Binding<'a>)>>,
     cwd: Option<String>,
 }
 
 impl<'a> Reader<'a, '_> {
     fn scan(&mut self) -> Result<(), (LimitReached, usize)> {
+        self.collect_hoisted_bindings()?;
         let mut at = 0;
         while let Some(token) = self.syntax.0.get(at) {
             at = self.inspect(at).map_err(|limit| (limit, token.line))?;
@@ -308,6 +314,7 @@ impl<'a> Reader<'a, '_> {
         }
         if token.is("{") {
             self.bindings.enter();
+            self.enter_hoisted_scope(at)?;
             for (name, binding) in self.function_parameters.remove(&at).into_iter().flatten() {
                 self.bindings.put(name, binding, self.budget)?;
             }
@@ -456,6 +463,10 @@ impl<'a> Reader<'a, '_> {
                     }
                 }
                 self.uncertain(Reason::ComputedAccess, line);
+            } else if target.has_unresolved_members()
+                || syntax.close(syntax.call_open(end + 1), "(").is_some()
+            {
+                self.uncertain(Reason::ComputedAccess, line);
             }
         }
         if target.module == "@computed"
@@ -598,21 +609,9 @@ impl<'a> Reader<'a, '_> {
                     .insert(colon, syntax.type_end(colon + 1, param.end));
             }
         }
-        let mut body = close + 1;
-        if syntax.is(body, ":") {
-            // The return type ends at the function body. Its first brace can
-            // itself be an object type.
-            let start = close + 2;
-            let mut end = start;
-            while end < syntax.0.len()
-                && !syntax.is(end, ";")
-                && (!syntax.is(end, "{") || end == start)
-                && (!syntax.new_line(end) || end == start)
-            {
-                end = syntax.next(end);
-            }
-            self.parameter_types.insert(close + 1, end);
-            body = end;
+        let body = syntax.function_body_start(close, self.budget)?;
+        if syntax.is(close + 1, ":") {
+            self.parameter_types.insert(close + 1, body);
         }
         let Some(body_end) = syntax.close(body, "{") else {
             return Ok(());

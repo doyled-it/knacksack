@@ -50,6 +50,12 @@ impl<'a> Target<'a> {
             && calls::has_module(self.module)
     }
 
+    pub(super) fn has_unresolved_members(self) -> bool {
+        super::local_import(self.module)
+            || self.module.starts_with(['/', '\\'])
+            || matches!(self.module, "@bun" | "@deno" | "@deno.env")
+    }
+
     pub(super) fn member(self, name: &'a str) -> Self {
         match (self.module, self.name, name) {
             ("fs", "", "promises") => Self::module("fs/promises"),
@@ -58,8 +64,13 @@ impl<'a> Target<'a> {
             ("process" | "@bun", "", "env") | ("@import", "meta", "env") => Self::module("@env"),
             ("@deno", "", "env") => Self::module("@deno.env"),
             ("@import", "", "meta") => Self::new("@import", "meta"),
+            ("@import", "meta", "require") => Self::new("@import", "require"),
             ("@function", "", "constructor") => Self::new("", "Function"),
             ("process", "", "mainModule") => Self::module("@process.mainModule"),
+            ("process", "", "report") => Self::module("@process.report"),
+            ("@process.mainModule", "", "constructor") => {
+                Self::module("@process.mainModule.constructor")
+            }
             ("@module", "", "constructor") => Self::module("module"),
             ("module", "Module", "_load") => Self::new("module", "_load"),
             ("playwright", "", "chromium" | "firefox" | "webkit") => self,
@@ -75,6 +86,9 @@ impl<'a> Target<'a> {
                 Self::new("@computed", name)
             }
             ("@computed", _, name) => Self::new("@computed", name),
+            (_, member, _) if !member.is_empty() && self.has_unresolved_members() => {
+                Self::new("@computed", name)
+            }
             (module, "", name) => Self::new(module, name),
             _ => Self::module("@unknown"),
         }
@@ -95,12 +109,13 @@ fn global(name: &str) -> Target<'_> {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Eq, PartialEq)]
 pub(super) enum Binding<'a> {
     Target(Target<'a>),
     Literal(&'a str),
     Home,
     Other,
+    Ambiguous,
 }
 
 #[derive(Default)]
@@ -131,6 +146,9 @@ impl<'a> Bindings<'a> {
         budget: &mut Budget,
     ) -> Result<(), LimitReached> {
         budget.spend(1)?;
+        if self.visible.get(name) == Some(&Binding::Ambiguous) {
+            return Ok(());
+        }
         let previous = self.visible.insert(name, binding);
         if let Some(scope) = self.scopes.last_mut() {
             scope.push((name, previous));
@@ -140,6 +158,15 @@ impl<'a> Bindings<'a> {
 }
 
 impl<'a> Reader<'a, '_> {
+    fn bind(&mut self, name: &'a str, binding: Binding<'a>) -> Result<(), LimitReached> {
+        if let Some(candidates) = &mut self.collecting_bindings {
+            candidates.push((name, binding));
+            Ok(())
+        } else {
+            self.bindings.put(name, binding, self.budget)
+        }
+    }
+
     pub(super) fn lookup(&mut self, at: usize) -> Result<Option<Binding<'a>>, LimitReached> {
         if let Some(word) = self.syntax.word(at) {
             self.budget.spend(1)?;
@@ -183,6 +210,7 @@ impl<'a> Reader<'a, '_> {
         } else if let Some(name) = syntax.word(at) {
             match self.lookup(at)? {
                 Some(Binding::Target(target)) => target,
+                Some(Binding::Ambiguous) => Target::module("@computed"),
                 Some(_) => unknown,
                 None => global(name),
             }
@@ -205,7 +233,7 @@ impl<'a> Reader<'a, '_> {
                 self.budget.spend(1)?;
                 match target.action() {
                     Some(Action::Load) => {
-                        let dynamic = target.module == "@import";
+                        let dynamic = target == Target::module("@import");
                         self.load(syntax.arg(open, end, 0), syntax.0[at].line, &mut target);
                         if dynamic
                             && target.is_effectful_namespace()
@@ -214,8 +242,34 @@ impl<'a> Reader<'a, '_> {
                             return Ok((Target::new("@import.then", target.module), after, origin));
                         }
                     }
+                    Some(Action::BuiltinLoad) => {
+                        let name = syntax.single_string(syntax.arg(open, end, 0));
+                        target = match name {
+                            Some(name) if modules::builtin(name).is_some() => {
+                                self.record_import(name, syntax.0[at].line);
+                                Target::module(name)
+                            }
+                            _ => {
+                                self.uncertain(
+                                    super::Reason::LoadsCodeAtRunTime,
+                                    syntax.0[at].line,
+                                );
+                                unknown
+                            }
+                        };
+                    }
                     Some(Action::RequireFactory) => target = Target::new("", "require"),
                     Some(Action::SocketObject) => target = Target::module("@socket"),
+                    Some(Action::OpenHandle) => {
+                        if self.collecting_bindings.is_none() {
+                            self.open_file(
+                                syntax.arg(open, end, 0),
+                                syntax.arg(open, end, 1),
+                                syntax.0[at].line,
+                            )?;
+                        }
+                        target = Target::module("@filehandle");
+                    }
                     Some(Action::GitClient) => target = Target::module("@git"),
                     Some(Action::NetworkClient) => target = Target::module("@client"),
                     None if !target.name.is_empty() && modules::opaque_calls(target.module) => {
@@ -277,8 +331,13 @@ impl<'a> Reader<'a, '_> {
             if after == close || syntax.is(after, "as") || syntax.is(after, "satisfies") {
                 return Ok((target, origin));
             }
-            let arrow = syntax.next(last);
-            if syntax.is(last, "function") || syntax.is(arrow, "=>") {
+            if target.action().is_none()
+                && syntax.close(syntax.call_open(after), "(") == close.checked_sub(1)
+                && syntax.close(syntax.call_open(close + 1), "(").is_some()
+            {
+                return Ok((Target::module("@computed"), origin));
+            }
+            if syntax.function_expression(last) {
                 return Ok((Target::module("@function"), last));
             }
         }
@@ -360,7 +419,11 @@ impl<'a> Reader<'a, '_> {
         Ok((next > at).then_some(next))
     }
 
-    fn variable(&mut self, pattern: usize, constant: bool) -> Result<usize, LimitReached> {
+    pub(super) fn variable(
+        &mut self,
+        pattern: usize,
+        constant: bool,
+    ) -> Result<usize, LimitReached> {
         let syntax = self.syntax;
         let after_pattern = if let Some(close) = syntax.close(pattern, "{") {
             close + 1
@@ -407,9 +470,13 @@ impl<'a> Reader<'a, '_> {
             Binding::Literal(text)
         } else if syntax.is(rhs, "new") && syntax.is(rhs + 1, "XMLHttpRequest") {
             Binding::Target(Target::module("@xhr"))
+        } else if syntax.function_expression(rhs) {
+            Binding::Target(Target::module("@function"))
         } else if syntax.ends_expression(after)
             && target.module != "@unknown"
-            && (target.name.is_empty() && !target.module.is_empty() || target.action().is_some())
+            && (target.name.is_empty() && !target.module.is_empty()
+                || target.action().is_some()
+                || target.has_unresolved_members())
         {
             if target.is_effectful_namespace()
                 || (target.action().is_some()
@@ -431,7 +498,7 @@ impl<'a> Reader<'a, '_> {
             } else {
                 Binding::Other
             };
-            self.bindings.put(name, binding, self.budget)?;
+            self.bind(name, binding)?;
         } else if let Some(close) = syntax.close(pattern, "{") {
             self.destructure(pattern, close, binding, syntax.0[rhs].line)?;
             return Ok(pattern);
@@ -439,7 +506,7 @@ impl<'a> Reader<'a, '_> {
         Ok(start)
     }
 
-    fn static_import(&mut self, at: usize) -> Result<usize, LimitReached> {
+    pub(super) fn static_import(&mut self, at: usize) -> Result<usize, LimitReached> {
         let syntax = self.syntax;
         let line = syntax.0[at].line;
         let start = at + 1;
@@ -473,8 +540,7 @@ impl<'a> Reader<'a, '_> {
             self.record_import(module, line);
             let target = Target::module(module);
             for name in [default, namespace].into_iter().flatten() {
-                self.bindings
-                    .put(name, Binding::Target(target), self.budget)?;
+                self.bind(name, Binding::Target(target))?;
             }
             if let Some((open, close)) = named {
                 self.destructure(open, close, Binding::Target(target), line)?;
@@ -505,6 +571,9 @@ impl<'a> Reader<'a, '_> {
     }
 
     pub(super) fn record_import(&mut self, module: &str, line: usize) {
+        if self.collecting_bindings.is_some() {
+            return;
+        }
         if super::local_import(module) || module.starts_with(['/', '\\']) {
             self.import_edge(module, line);
         } else if module.starts_with("data:") {
@@ -575,7 +644,7 @@ impl<'a> Reader<'a, '_> {
             };
             if let Some(name) = syntax.word(local) {
                 self.handled_references.insert(local);
-                self.bindings.put(name, member, self.budget)?;
+                self.bind(name, member)?;
             }
         }
         Ok(())
@@ -583,6 +652,18 @@ impl<'a> Reader<'a, '_> {
 }
 
 impl Syntax<'_> {
+    fn function_expression(self, at: usize) -> bool {
+        if self.is(at + 1, "=>") {
+            return true;
+        }
+        let head = at + usize::from(self.is(at, "async"));
+        self.is(head, "function")
+            || self.is(head + 1, "=>")
+            || self
+                .close(head, "(")
+                .is_some_and(|end| self.is(end + 1, "=>"))
+    }
+
     fn interface_body(self, mut at: usize) -> Option<usize> {
         let mut angles = 0;
         while at < self.0.len() {
