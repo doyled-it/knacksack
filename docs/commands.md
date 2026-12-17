@@ -243,10 +243,9 @@ See [doctor and adopt](doctor-adopt.md) for scope, repair behavior, and JSON out
 
 ## ks adopt
 
-Bring native agent plugins under knacksack management. Preview the manifest edits and any version or revision changes with `ks adopt --dry-run`. The confirmation counts packages and native plugin copies. After confirmation, adopt syncs and verifies the managed copy before attempting to remove the native copy.
+Bring native agent plugins under knacksack management. Preview the manifest edits and any version or revision changes with `ks adopt --dry-run`. The confirmation counts packages and native plugin copies. After confirmation, adopt syncs and verifies the managed copy before attempting to remove the native copy. New declarations allow updates, and `ks.lock` records the selected revision.
 
-If sync skips an agent-only plugin because the agent cannot load its definitions, adopt leaves that native copy installed and explains why.
-New declarations allow updates, and `ks.lock` records the selected revision.
+Adopt keeps native copies that the agent cannot load and leaves them out of the confirmation count. If a package has no eligible copies, adopt adds no declaration or lock entry for that adoption. An unnamed scan reports the skipped copy as a note. A named request for it exits 1.
 
 ```sh
 ks adopt [options] [<plugin>...]

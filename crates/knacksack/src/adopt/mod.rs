@@ -12,7 +12,10 @@ use crate::{
     lock::{Lock, LockedPackage},
     output::diagnostic::Diagnostic,
     store::Store,
-    sync::{edit::AddSpec, session::Session},
+    sync::{
+        edit::AddSpec,
+        session::{Session, SkipReason},
+    },
 };
 
 pub(crate) use plan::Planner;
@@ -99,6 +102,32 @@ impl Skipped {
     pub fn help(mut self, help: String) -> Self {
         self.help = Some(help);
         self
+    }
+
+    fn unsupported(
+        candidate: &Candidate,
+        reason: SkipReason,
+        implicit_selection: bool,
+        has_other_copy: bool,
+    ) -> Self {
+        let agent = candidate.agent.display_name();
+        let reason = match reason {
+            SkipReason::AgentsOnly if !has_other_copy => format!(
+                "{agent} cannot load this plugin's agent definitions, so there is nothing to adopt for it."
+            ),
+            SkipReason::AgentsOnly => format!(
+                "{agent} cannot load this plugin's agent definitions. The native copy was kept."
+            ),
+            SkipReason::HookFiles => format!(
+                "This plugin has hooks in more than one file, which {agent} cannot load. The native copy was kept."
+            ),
+        };
+        let mut skip = Self::candidate(candidate, reason);
+        skip.problem = !implicit_selection;
+        if skip.problem {
+            skip.help = Some(format!("There is nothing to retry on {agent}."));
+        }
+        skip
     }
 }
 

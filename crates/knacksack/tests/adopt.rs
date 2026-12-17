@@ -1227,26 +1227,180 @@ exec "$FIXTURE_GIT" "$@"
             .stdout(contains(r#""status":"error""#));
     }
 
+    fn agent_only_plugin(repo: &Path) {
+        let agents = repo.join("demo/agents");
+        fs::create_dir(&agents).unwrap();
+        fs::write(agents.join("review.md"), "Review changes.\n").unwrap();
+    }
+
+    #[test]
+    fn unsupported_only_native_copy_leaves_the_manifest_and_lock_unchanged() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        fixture_with(&root, agent_only_plugin, &[]);
+        assert_unsupported_only(
+            &root,
+            "Codex cannot load this plugin's agent definitions, so there is nothing to adopt for it.",
+        );
+    }
+
+    #[test]
+    fn native_copy_with_hooks_in_two_files_is_skipped() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        fixture_with(
+            &root,
+            |repo| {
+                let plugin = repo.join("demo");
+                fs::write(
+                    plugin.join(".claude-plugin/plugin.json"),
+                    r#"{"name":"demo","version":"1.4.0","hooks":"./other.json"}"#,
+                )
+                .unwrap();
+                fs::create_dir(plugin.join("hooks")).unwrap();
+                let hooks = r#"{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"echo fixture"}]}]}}"#;
+                fs::write(plugin.join("hooks/hooks.json"), hooks).unwrap();
+                fs::write(plugin.join("other.json"), hooks).unwrap();
+            },
+            &[],
+        );
+        assert_unsupported_only(
+            &root,
+            "This plugin has hooks in more than one file, which Codex cannot load. The native copy was kept.",
+        );
+    }
+
+    fn assert_unsupported_only(root: &Path, expected: &str) {
+        codex(root, "https://example.test/team/market.git");
+        let result = command(root)
+            .args(["adopt", "-g", "--yes", "--agent", "codex"])
+            .assert()
+            .success()
+            .stdout(contains("    adds    ").not())
+            .stderr(contains("note: 1 plugin copy not adopted (reasons above)"));
+        let preview = String::from_utf8_lossy(&result.get_output().stdout);
+        assert!(
+            preview
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+                .contains(&format!("note not adopted: {expected}")),
+            "{preview}"
+        );
+        assert!(!root.join("config/ks.toml").exists());
+        assert!(!root.join("config/ks.lock").exists());
+
+        fs::create_dir_all(root.join("config")).unwrap();
+        let manifest = "# Keep this comment\n[dependencies]\n";
+        let lock = knacksack::lock::Lock::new(Vec::new()).write().unwrap();
+        fs::write(root.join("config/ks.toml"), manifest).unwrap();
+        fs::write(root.join("config/ks.lock"), &lock).unwrap();
+        command(root)
+            .args(["adopt", "-g", "--yes", "--agent", "codex", "demo@native"])
+            .assert()
+            .code(1)
+            .stderr(contains("note: adoption of demo@native"))
+            .stderr(contains("help: There is nothing to retry on Codex."))
+            .stderr(contains("to retry adoption of").not());
+        let result = command(root)
+            .env("COLUMNS", "160")
+            .args([
+                "adopt",
+                "-g",
+                "--yes",
+                "--agent",
+                "codex",
+                "demo@native",
+                "--json",
+            ])
+            .assert()
+            .code(1)
+            .stderr(contains("warning: demo@native"))
+            .stderr(contains("There is nothing to retry on Codex."))
+            .stderr(contains("note: 1 plugin copy not adopted (reasons above)"))
+            .stderr(contains("codex plugin list --json").not());
+        let message = String::from_utf8_lossy(&result.get_output().stderr);
+        assert!(
+            message
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+                .contains(&format!("cause: {expected}")),
+            "{message}"
+        );
+        let value: serde_json::Value = serde_json::from_slice(&result.get_output().stdout).unwrap();
+        assert_eq!(
+            value,
+            serde_json::json!({
+                "status":"problems","adopted":[],"removed":[],
+                "skipped":[{"plugin":"demo@native","reason":expected}]
+            })
+        );
+        assert_eq!(
+            fs::read_to_string(root.join("config/ks.toml")).unwrap(),
+            manifest
+        );
+        assert_eq!(
+            fs::read_to_string(root.join("config/ks.lock")).unwrap(),
+            lock
+        );
+        assert!(!root.join("state/adopt-journal.jsonl").exists());
+        assert!(!root.join("home/codex-removed").exists());
+    }
+
     #[test]
     fn agent_only_native_copy_stays_installed_when_the_other_copy_is_adopted() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().canonicalize().unwrap();
-        let commit = fixture_with(
-            &root,
-            |repo| {
-                let agents = repo.join("demo/agents");
-                fs::create_dir(&agents).unwrap();
-                fs::write(agents.join("review.md"), "Review changes.\n").unwrap();
-            },
-            &[],
-        );
+        let commit = fixture_with(&root, agent_only_plugin, &[]);
         claude_with(&root, &commit, true, "1.4.0", "user", None);
         codex(&root, "https://example.test/team/market.git");
+
+        let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../proof/pty-answer.py");
+        let declined = Command::new("python3")
+            .env_clear()
+            .env("HOME", root.join("home"))
+            .env("KNACKSACK_CONFIG_DIR", root.join("config"))
+            .env("KNACKSACK_CACHE_DIR", root.join("cache"))
+            .env("KNACKSACK_STATE_DIR", root.join("state"))
+            .env(
+                "PATH",
+                std::env::join_paths([root.join("bin"), "/usr/bin".into(), "/bin".into()]).unwrap(),
+            )
+            .current_dir(&root)
+            .arg(script)
+            .args([
+                "n",
+                env!("CARGO_BIN_EXE_ks"),
+                "--color",
+                "never",
+                "adopt",
+                "-g",
+            ])
+            .output()
+            .unwrap();
+        let preview = String::from_utf8_lossy(&declined.stdout);
+        assert!(declined.status.success(), "{preview}");
+        let preview = preview.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(
+            preview.contains("note not adopted: Codex cannot load this plugin's agent definitions. The native copy was kept."),
+            "{preview}"
+        );
+        assert!(
+            preview.contains("Adopt 1 package (1 plugin copy)?"),
+            "{preview}"
+        );
+        assert!(
+            preview.contains("note: 1 plugin copy not adopted (reasons above)"),
+            "{preview}"
+        );
 
         let result = command(&root)
             .args(["adopt", "-g", "--yes", "--json"])
             .assert()
-            .success();
+            .success()
+            .stderr(contains("note: demo@native"))
+            .stderr(contains("note: 1 plugin copy not adopted (reasons above)"));
         let value: serde_json::Value = serde_json::from_slice(&result.get_output().stdout).unwrap();
         assert_eq!(
             value,
@@ -1262,15 +1416,8 @@ exec "$FIXTURE_GIT" "$@"
         assert!(!root.join("home/managed").exists());
         assert!(!root.join("home/codex-removed").exists());
 
-        command(&root)
-            .args(["adopt", "-g", "--yes", "--agent", "codex", "demo@native"])
-            .assert()
-            .code(1)
-            .stderr(contains("warning: demo@native"))
-            .stderr(contains(
-                "Run `codex plugin list --json` to see the native copy.",
-            ))
-            .stderr(contains("the matching managed plugin was not installed").not());
+        let manifest = fs::read_to_string(root.join("config/ks.toml")).unwrap();
+        assert!(manifest.contains("agents = [\"claude\"]"), "{manifest}");
     }
 
     #[test]

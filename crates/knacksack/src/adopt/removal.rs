@@ -17,10 +17,7 @@ use crate::{
     checksum::{Domain, Entry, EntryKind, checksum, entries_from_dir},
     lock::{Lock, LockedPackage},
     output::diagnostic::Diagnostic,
-    sync::{
-        edit::quote_argument,
-        session::{SkipReason, Skips},
-    },
+    sync::{edit::quote_argument, session::Skips},
 };
 
 use super::{
@@ -60,24 +57,16 @@ pub(crate) fn remove(
                 ));
                 continue;
             };
-            if skips
+            if let Some(&reason) = skips
                 .get(row.agent.as_str())
                 .and_then(|packages| packages.get(&locked.name))
-                == Some(&SkipReason::AgentsOnly)
             {
-                let reason = format!(
-                    "{} cannot load this plugin's agent definitions. The native copy was kept.",
-                    row.agent.display_name()
-                );
-                let mut skip = Skipped::candidate(row, reason);
-                skip.problem = !plan.implicit_selection;
-                if skip.problem {
-                    skip.help = Some(format!(
-                        "Run `{} plugin list --json` to see the native copy.",
-                        row.agent.as_str()
-                    ));
-                }
-                report.skipped.push(skip);
+                report.skipped.push(Skipped::unsupported(
+                    row,
+                    reason,
+                    plan.implicit_selection,
+                    package.rows.iter().any(|copy| copy.agent != row.agent),
+                ));
                 continue;
             }
             crate::progress::note("Verifying managed copy");

@@ -132,6 +132,13 @@ counts packages and native plugin copies separately. The result counts adopted
 packages, including entries already in `ks.toml`, and reports native removals
 separately.
 
+Adopt skips copies on an agent that cannot load the package because it contains
+only agent definitions or uses hooks in more than one file. These copies stay
+installed and are left out of the confirmation count. If no eligible copies
+remain for a package, adopt leaves it out of the proposed manifest and lock
+edits. The skip is informational in an unnamed scan. A named request for the
+skipped copy exits 1.
+
 Adopt requires approval for every hook or MCP server in its trust prompt.
 Declining leaves the native copy and the project files intact. Per-part
 skipping is unavailable during adoption because it changes the managed copy.
@@ -146,9 +153,6 @@ marketplace and plugin files, and `claude plugin validate`. The managed
 plugin must be enabled. When the validator reports only that the plugin's
 exact name is reserved, adopt records a note and can remove the native copy.
 Other validation errors are reported and the native copy stays installed.
-If sync skips a plugin because the agent cannot load its agent definitions,
-adopt keeps that native copy. The skipped copy is informational in an unnamed
-scan and blocks an explicit request for that copy.
 If adoption was interrupted after the manifest was written, rerun the command to finish sync
 before the removal checks. If the matching managed copy is already installed,
 the rerun goes directly to those checks.

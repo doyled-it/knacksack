@@ -72,14 +72,7 @@ pub(super) fn skips(lock: &Lock, preview: &[DesiredPackage]) -> Skips {
         .zip(preview)
         .filter(|(locked, _)| targets(locked, agent))
         .filter_map(|(_, package)| {
-            let reason = if has_multiple_hook_files(&package.parts) {
-                SkipReason::HookFiles
-            } else if !loadable(agent, &package.tree, &package.parts) {
-                SkipReason::AgentsOnly
-            } else {
-                return None;
-            };
-            Some((package.name.clone(), reason))
+            skip_reason(agent, package).map(|reason| (package.name.clone(), reason))
         })
         .collect();
     let mut skips = Skips::new();
@@ -87,6 +80,16 @@ pub(super) fn skips(lock: &Lock, preview: &[DesiredPackage]) -> Skips {
         skips.insert(agent.as_str().into(), packages);
     }
     skips
+}
+
+pub(crate) fn skip_reason(agent: Agent, package: &DesiredPackage) -> Option<SkipReason> {
+    if agent == Agent::Codex && has_multiple_hook_files(&package.parts) {
+        Some(SkipReason::HookFiles)
+    } else if !loadable(agent, &package.tree, &package.parts) {
+        Some(SkipReason::AgentsOnly)
+    } else {
+        None
+    }
 }
 
 /// Select the requested, loadable targets from prepared packages in lock order.

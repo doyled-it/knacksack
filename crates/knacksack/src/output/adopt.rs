@@ -593,7 +593,7 @@ fn write_outcome(
             continue;
         }
         let mut error = Diagnostic::warning(if causes.is_empty() {
-            format!("to retry adoption of {plugin}")
+            format!("adoption of {plugin}")
         } else {
             plugin.clone()
         });

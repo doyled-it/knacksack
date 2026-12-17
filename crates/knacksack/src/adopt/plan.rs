@@ -26,7 +26,10 @@ use crate::{
         version::V,
     },
     source::SourceId,
-    sync::edit::{AddSpec, batch_document},
+    sync::{
+        desired,
+        edit::{AddSpec, batch_document},
+    },
 };
 
 use super::{Adoption, Candidate, Package, Plan, Skipped, locked_package};
@@ -183,24 +186,52 @@ impl Planner<'_> {
             .packages
             .sort_unstable_by(|left, right| left.locked.name.cmp(&right.locked.name));
 
-        if output.packages.iter().all(|package| package.ready) {
-            return Ok(());
+        // Resolve with the scope's exclusions before checking adapter support.
+        // Removing native rows can change the proposed roots or their targets.
+        loop {
+            let lock = if output.packages.iter().all(|package| package.ready) {
+                None
+            } else {
+                let joint = self.resolve_batch(&manifest, output)?;
+                for package in &mut output.packages {
+                    if let Some(resolved) = locked_package(&joint, &package.locked.name) {
+                        package.locked = resolved.clone();
+                    }
+                }
+                Some(joint)
+            };
+            if !self.exclude_unsupported(&manifest, output) {
+                output.lock = lock;
+                break;
+            }
         }
+        for package in &mut output.packages {
+            if !package.already_declared
+                && let Some(edit) = &mut package.edit
+            {
+                edit.dependency.rev = None;
+                edit.dependency.version = None;
+            }
+        }
+        Ok(())
+    }
+
+    fn resolve_batch(&self, manifest: &Manifest, output: &mut Plan) -> Result<Lock, Diagnostic> {
         let batch: Vec<_> = output
             .packages
             .iter()
-            .filter_map(|package| resolution_edit(&manifest, package))
+            .filter_map(|package| resolution_edit(manifest, package))
             .collect();
         let joint = self.resolve(self.text, &batch, self.prior);
-        let joint = match joint {
-            Ok(lock) if identities_match(&lock, &output.packages) => lock,
+        match joint {
+            Ok(lock) if identities_match(&lock, &output.packages) => Ok(lock),
             _ => {
                 let baseline = self.resolve(self.text, &[], self.prior)?;
                 let mut accepted = Vec::new();
                 let mut edits = Vec::new();
                 let mut lock = baseline;
                 for package in std::mem::take(&mut output.packages) {
-                    let edit = resolution_edit(&manifest, &package);
+                    let edit = resolution_edit(manifest, &package);
                     let had_edit = edit.is_some();
                     edits.extend(edit);
                     accepted.push(package);
@@ -225,22 +256,56 @@ impl Planner<'_> {
                     }
                 }
                 output.packages = accepted;
-                lock
-            }
-        };
-        for package in &mut output.packages {
-            if let Some(resolved) = locked_package(&joint, &package.locked.name) {
-                package.locked = resolved.clone();
-            }
-            if !package.already_declared
-                && let Some(edit) = &mut package.edit
-            {
-                edit.dependency.rev = None;
-                edit.dependency.version = None;
+                Ok(lock)
             }
         }
-        output.lock = Some(joint);
-        Ok(())
+    }
+
+    fn exclude_unsupported(&self, manifest: &Manifest, output: &mut Plan) -> bool {
+        let skipped_before = output.skipped.len();
+        output.packages.retain_mut(|package| {
+            if !package.rows.iter().any(|row| row.agent == Agent::Codex) {
+                return true;
+            }
+            let Ok(prepared) = desired::package(
+                &package.locked,
+                self.adoption.store,
+                &desired::Mode::Preview,
+            ) else {
+                return true;
+            };
+            let Some(reason) = desired::skip_reason(Agent::Codex, &prepared) else {
+                return true;
+            };
+            let has_other_copy = package.rows.iter().any(|row| row.agent != Agent::Codex);
+            package.rows.retain(|row| {
+                if row.agent != Agent::Codex {
+                    return true;
+                }
+                output.skipped.push(Skipped::unsupported(
+                    row,
+                    reason,
+                    output.implicit_selection,
+                    has_other_copy,
+                ));
+                false
+            });
+            if !has_other_copy {
+                return false;
+            }
+            if let Some(edit) = &mut package.edit {
+                set_targets(manifest, edit, &[Agent::Claude]);
+                if edit.marketplace.is_none()
+                    && matches!(manifest.dependencies.get(&edit.name),
+                        Some(Dependency::Table(spec)) if **spec == edit.dependency)
+                {
+                    package.edit = None;
+                }
+            }
+            package.unconfirmed_tags.remove(Agent::Codex.as_str());
+            true
+        });
+        output.skipped.len() != skipped_before
     }
 
     fn warm_git_sources(&self, eligible: &[Candidate]) {
@@ -562,36 +627,7 @@ impl Planner<'_> {
             .into_iter()
             .filter(|agent| drafts.iter().any(|(row, _)| row.agent == *agent))
             .collect();
-        let declared_targets = prior_spec
-            .filter(|spec| !spec.agents.is_empty())
-            .map(|spec| spec.agents.as_slice())
-            .or(manifest.agents.as_deref())
-            .unwrap_or_default();
-        if existing.is_none()
-            || prior_spec.is_some_and(|spec| !has_explicit_pin(spec))
-                && !declared_targets.is_empty()
-                && !native_targets
-                    .iter()
-                    .all(|agent| declared_targets.contains(agent))
-        {
-            let targets: Vec<_> = agents
-                .into_iter()
-                .filter(|agent| {
-                    native_targets.contains(agent)
-                        || existing.is_some() && declared_targets.contains(agent)
-                })
-                .collect();
-            edit.dependency.agents = if targets.len() == 2
-                && manifest
-                    .agents
-                    .as_ref()
-                    .is_none_or(|agents| agents.len() == 2)
-            {
-                Vec::new()
-            } else {
-                targets
-            };
-        }
+        set_targets(manifest, &mut edit, &native_targets);
         if edit.dependency.marketplace.as_deref() != Some(&first.native.marketplace)
             || manifest
                 .marketplaces
@@ -755,6 +791,47 @@ impl Planner<'_> {
 
 fn can_retain_revision(spec: &DependencySpec) -> bool {
     (spec.marketplace.is_some() || spec.git.is_some()) && !has_explicit_pin(spec)
+}
+
+fn set_targets(manifest: &Manifest, edit: &mut AddSpec, native_targets: &[Agent]) {
+    let existing = manifest.dependencies.get(&edit.name);
+    let prior_spec = match existing {
+        Some(Dependency::Table(spec)) => Some(spec.as_ref()),
+        _ => None,
+    };
+    if let Some(spec) = prior_spec {
+        edit.dependency.agents.clone_from(&spec.agents);
+    }
+    let declared_targets = prior_spec
+        .filter(|spec| !spec.agents.is_empty())
+        .map(|spec| spec.agents.as_slice())
+        .or(manifest.agents.as_deref())
+        .unwrap_or_default();
+    if existing.is_none()
+        || prior_spec.is_some_and(|spec| !has_explicit_pin(spec))
+            && !declared_targets.is_empty()
+            && !native_targets
+                .iter()
+                .all(|agent| declared_targets.contains(agent))
+    {
+        let targets: Vec<_> = [Agent::Claude, Agent::Codex]
+            .into_iter()
+            .filter(|agent| {
+                native_targets.contains(agent)
+                    || existing.is_some() && declared_targets.contains(agent)
+            })
+            .collect();
+        edit.dependency.agents = if targets.len() == 2
+            && manifest
+                .agents
+                .as_ref()
+                .is_none_or(|agents| agents.len() == 2)
+        {
+            Vec::new()
+        } else {
+            targets
+        };
+    }
 }
 
 fn has_explicit_pin(spec: &DependencySpec) -> bool {
