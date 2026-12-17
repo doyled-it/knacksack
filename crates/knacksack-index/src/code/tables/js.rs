@@ -4,6 +4,7 @@ pub(super) enum Action {
     Process,
     Fork,
     Url,
+    UrlSecond,
     Host,
     Socket,
     XhrOpen,
@@ -17,6 +18,12 @@ pub(super) enum Action {
     Eval,
     Timer,
     Env,
+    WholeEnv,
+    TaggedShell,
+    Dotenv,
+    Load,
+    RequireFactory,
+    SocketObject,
 }
 
 use Action::*;
@@ -44,8 +51,10 @@ call_rows! {
     global_xmlhttp_request => ("", "XMLHttpRequest", Url),
     global_eval => ("", "eval", Eval),
     global_fetch => ("", "fetch", Url),
+    global_require => ("", "require", Load),
     global_set_interval => ("", "setInterval", Timer),
     global_set_timeout => ("", "setTimeout", Timer),
+    bun_dollar => ("@bun", "$", TaggedShell),
     runtime_bun_file => ("@bun", "file", Read),
     runtime_bun_spawn => ("@bun", "spawn", Process),
     runtime_bun_spawn_sync => ("@bun", "spawnSync", Process),
@@ -61,11 +70,17 @@ call_rows! {
     runtime_deno_read_text_file_sync => ("@deno", "readTextFileSync", Read),
     runtime_deno_remove => ("@deno", "remove", Write),
     runtime_deno_remove_sync => ("@deno", "removeSync", Write),
+    deno_run => ("@deno", "run", Process),
     runtime_deno_write_file => ("@deno", "writeFile", Write),
     runtime_deno_write_file_sync => ("@deno", "writeFileSync", Write),
     runtime_deno_write_text_file => ("@deno", "writeTextFile", Write),
     runtime_deno_write_text_file_sync => ("@deno", "writeTextFileSync", Write),
     runtime_deno_env_get => ("@deno.env", "get", Env),
+    deno_env_toobject => ("@deno.env", "toObject", WholeEnv),
+    import_call => ("@import", "", Load),
+    runtime_module_require => ("@module", "require", Load),
+    process_mainmodule_require => ("@process.mainModule", "require", Load),
+    socket_connect => ("@socket", "connect", Socket),
     runtime_xhr_open => ("@xhr", "open", XhrOpen),
     axios_call => ("axios", "", Url),
     axios_delete => ("axios", "delete", Url),
@@ -116,6 +131,7 @@ call_rows! {
     dns_promises_resolve_srv => ("dns/promises", "resolveSrv", Host),
     dns_promises_resolve_txt => ("dns/promises", "resolveTxt", Host),
     dns_promises_reverse => ("dns/promises", "reverse", Host),
+    dotenv_config => ("dotenv", "config", Dotenv),
     execa_call => ("execa", "", Process),
     execa_execa => ("execa", "execa", Process),
     execa_execa_command => ("execa", "execaCommand", Shell),
@@ -173,6 +189,28 @@ call_rows! {
     fs_unlink_sync => ("fs", "unlinkSync", Write),
     fs_write_file => ("fs", "writeFile", Write),
     fs_write_file_sync => ("fs", "writeFileSync", Write),
+    fs_extra_copy => ("fs-extra", "copy", Copy),
+    fs_extra_copysync => ("fs-extra", "copySync", Copy),
+    fs_extra_ensuredir => ("fs-extra", "ensureDir", Write),
+    fs_extra_ensuredirsync => ("fs-extra", "ensureDirSync", Write),
+    fs_extra_move => ("fs-extra", "move", Move),
+    fs_extra_movesync => ("fs-extra", "moveSync", Move),
+    fs_extra_outputfile => ("fs-extra", "outputFile", Write),
+    fs_extra_outputfilesync => ("fs-extra", "outputFileSync", Write),
+    fs_extra_outputjson_uppercase => ("fs-extra", "outputJSON", Write),
+    fs_extra_outputjsonsync_uppercase => ("fs-extra", "outputJSONSync", Write),
+    fs_extra_outputjson => ("fs-extra", "outputJson", Write),
+    fs_extra_outputjsonsync => ("fs-extra", "outputJsonSync", Write),
+    fs_extra_readjson_uppercase => ("fs-extra", "readJSON", Read),
+    fs_extra_readjsonsync_uppercase => ("fs-extra", "readJSONSync", Read),
+    fs_extra_readjson => ("fs-extra", "readJson", Read),
+    fs_extra_readjsonsync => ("fs-extra", "readJsonSync", Read),
+    fs_extra_remove => ("fs-extra", "remove", Write),
+    fs_extra_removesync => ("fs-extra", "removeSync", Write),
+    fs_extra_writejson_uppercase => ("fs-extra", "writeJSON", Write),
+    fs_extra_writejsonsync_uppercase => ("fs-extra", "writeJSONSync", Write),
+    fs_extra_writejson => ("fs-extra", "writeJson", Write),
+    fs_extra_writejsonsync => ("fs-extra", "writeJsonSync", Write),
     fs_promises_access => ("fs/promises", "access", Read),
     fs_promises_append_file => ("fs/promises", "appendFile", Write),
     fs_promises_chmod => ("fs/promises", "chmod", Write),
@@ -201,6 +239,7 @@ call_rows! {
     fs_promises_unlink => ("fs/promises", "unlink", Write),
     fs_promises_write_file => ("fs/promises", "writeFile", Write),
     got_call => ("got", "", Url),
+    got_default => ("got", "default", Url),
     got_delete => ("got", "delete", Url),
     got_get => ("got", "get", Url),
     got_head => ("got", "head", Url),
@@ -209,6 +248,7 @@ call_rows! {
     got_post => ("got", "post", Url),
     got_put => ("got", "put", Url),
     got_request => ("got", "request", Url),
+    got_stream => ("got", "stream", Url),
     http_create_server => ("http", "createServer", Listen),
     http_get => ("http", "get", Url),
     http_request => ("http", "request", Url),
@@ -218,12 +258,55 @@ call_rows! {
     https_create_server => ("https", "createServer", Listen),
     https_get => ("https", "get", Url),
     https_request => ("https", "request", Url),
+    ky_call => ("ky", "", Url),
+    ky_default => ("ky", "default", Url),
+    ky_delete => ("ky", "delete", Url),
+    ky_get => ("ky", "get", Url),
+    ky_head => ("ky", "head", Url),
+    ky_patch => ("ky", "patch", Url),
+    ky_post => ("ky", "post", Url),
+    ky_put => ("ky", "put", Url),
+    module_createrequire => ("module", "createRequire", RequireFactory),
+    needle_call => ("needle", "", UrlSecond),
+    needle_delete => ("needle", "delete", Url),
+    needle_get => ("needle", "get", Url),
+    needle_head => ("needle", "head", Url),
+    needle_patch => ("needle", "patch", Url),
+    needle_post => ("needle", "post", Url),
+    needle_put => ("needle", "put", Url),
+    needle_request => ("needle", "request", UrlSecond),
+    net_socket => ("net", "Socket", SocketObject),
     net_connect => ("net", "connect", Socket),
     net_create_connection => ("net", "createConnection", Socket),
     net_create_server => ("net", "createServer", Listen),
     node_fetch_call => ("node-fetch", "", Url),
     node_fetch_default => ("node-fetch", "default", Url),
+    process_binding => ("process", "binding", Eval),
+    process_dlopen => ("process", "dlopen", Eval),
+    request_call => ("request", "", Url),
+    request_default => ("request", "default", Url),
+    request_del => ("request", "del", Url),
+    request_delete => ("request", "delete", Url),
+    request_get => ("request", "get", Url),
+    request_head => ("request", "head", Url),
+    request_options => ("request", "options", Url),
+    request_patch => ("request", "patch", Url),
+    request_post => ("request", "post", Url),
+    request_put => ("request", "put", Url),
     shelljs_exec => ("shelljs", "exec", Shell),
+    socket_io_client_call => ("socket.io-client", "", Url),
+    socket_io_client_connect => ("socket.io-client", "connect", Url),
+    socket_io_client_default => ("socket.io-client", "default", Url),
+    socket_io_client_io => ("socket.io-client", "io", Url),
+    superagent_call => ("superagent", "", Url),
+    superagent_del => ("superagent", "del", Url),
+    superagent_delete => ("superagent", "delete", Url),
+    superagent_get => ("superagent", "get", Url),
+    superagent_head => ("superagent", "head", Url),
+    superagent_options => ("superagent", "options", Url),
+    superagent_patch => ("superagent", "patch", Url),
+    superagent_post => ("superagent", "post", Url),
+    superagent_put => ("superagent", "put", Url),
     tls_connect => ("tls", "connect", Socket),
     tls_create_server => ("tls", "createServer", Listen),
     undici_web_socket => ("undici", "WebSocket", Url),
@@ -240,6 +323,8 @@ call_rows! {
     ws_server => ("ws", "Server", Listen),
     ws_web_socket => ("ws", "WebSocket", Url),
     ws_web_socket_server => ("ws", "WebSocketServer", Listen),
+    ws_default => ("ws", "default", Url),
+    zx_dollar => ("zx", "$", TaggedShell),
 }
 
 pub(super) fn action(module: &str, name: &str) -> Option<Action> {
@@ -260,7 +345,12 @@ mod tests {
             ("@bun", name) => format!("Bun.{name}"),
             ("@deno", name) => format!("Deno.{name}"),
             ("@deno.env", name) => format!("Deno.env.{name}"),
+            ("@process.mainModule", name) => format!("process.mainModule.{name}"),
+            ("@import", "") => "import".to_owned(),
+            ("@module", name) => format!("module.{name}"),
+            ("@socket", name) => format!("new (require('net').Socket)().{name}"),
             ("@xhr", name) => format!("xhr.{name}"),
+            ("process", name) => format!("process.{name}"),
             (module, "") => format!("require('{module}')"),
             (module, name) => format!("require('{module}').{name}"),
         };
@@ -268,6 +358,7 @@ mod tests {
             Action::Shell | Action::Process => "'echo-marker'",
             Action::Fork => "'./worker.js'",
             Action::Url | Action::Host | Action::Socket => "'https://contact.example/path'",
+            Action::UrlSecond => "'get', 'https://contact.example/path'",
             Action::XhrOpen => "'GET', 'https://contact.example/path'",
             Action::Listen | Action::Network => "",
             Action::Write => "'first'",
@@ -276,18 +367,28 @@ mod tests {
             Action::Read => "'~/.ssh/id'",
             Action::Eval | Action::Timer => "'text'",
             Action::Env => "'TOKEN'",
+            Action::WholeEnv | Action::Dotenv | Action::TaggedShell | Action::SocketObject => "",
+            Action::Load | Action::RequireFactory => "'./local.js'",
         };
-        let source = if matches!(action, Action::XhrOpen) {
-            format!("const xhr = new XMLHttpRequest(); {callee}({args})")
-        } else {
-            format!("{callee}({args})")
+        let source = match action {
+            Action::XhrOpen => format!("const xhr = new XMLHttpRequest(); {callee}({args})"),
+            Action::TaggedShell => format!("{callee}`echo-marker`"),
+            Action::RequireFactory => format!("{callee}(import.meta.url)({args})"),
+            Action::SocketObject => format!("new ({callee})().connect(80, 'contact.example')"),
+            _ => format!("{callee}({args})"),
         };
         let output = read_js(&source, "fixture.js", 7, &mut Budget::default());
         let values = &output.findings;
         let (facts, expected): (&[_], &[_]) = match action {
-            Action::Shell | Action::Process => (&values.programs, &["echo-marker"]),
+            Action::Shell | Action::Process | Action::TaggedShell => {
+                (&values.programs, &["echo-marker"])
+            }
             Action::Fork => (&values.programs, &["node"]),
-            Action::Url | Action::Host | Action::Socket => (&values.hosts, &["contact.example"]),
+            Action::Url
+            | Action::UrlSecond
+            | Action::Host
+            | Action::Socket
+            | Action::SocketObject => (&values.hosts, &["contact.example"]),
             Action::XhrOpen => (
                 &values.hosts,
                 &["(host given at run time)", "contact.example"],
@@ -299,6 +400,17 @@ mod tests {
             Action::Copy => (&values.writes, &["second"]),
             Action::Read => (&values.reads, &["~/.ssh/id"]),
             Action::Env => (&values.env, &["TOKEN"]),
+            Action::WholeEnv => (&values.env, &["(whole environment)"]),
+            Action::Dotenv => (&values.reads, &[".env"]),
+            Action::Load | Action::RequireFactory => {
+                assert_eq!(output.edges.len(), 1, "{source}");
+                let edge = &output.edges[0];
+                assert_eq!(
+                    (edge.path.as_str(), edge.file.as_str(), edge.line),
+                    ("./local.js", "fixture.js", 7)
+                );
+                return;
+            }
             Action::Eval | Action::Timer => {
                 assert_eq!(values.unfollowed.len(), 1, "{source}");
                 let event = &values.unfollowed[0];

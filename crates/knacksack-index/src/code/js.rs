@@ -14,7 +14,8 @@ mod calls;
 mod lexer;
 mod observe;
 
-use binding::{Bindings, Target};
+use binding::{Binding, Bindings, Target};
+use calls::Action;
 use lexer::{Kind, Token};
 
 #[cfg(test)]
@@ -63,9 +64,10 @@ pub(super) fn read_admitted_js(
         bindings: Bindings::default(),
         output: ReadOutput::default(),
         contacts: BTreeSet::new(),
-        declaration_env: BTreeSet::new(),
         declaration_commas: BTreeMap::new(),
         parameter_types: BTreeMap::new(),
+        handled_references: BTreeSet::new(),
+        function_parameters: BTreeMap::new(),
     };
     if let Err((_, line)) = reader.scan() {
         reader.uncertain(Reason::LimitReached, line);
@@ -174,14 +176,6 @@ impl<'a> Syntax<'a> {
         })
     }
 
-    fn module_call(self, at: usize) -> Option<(Range<usize>, usize)> {
-        if !self.is(at, "require") && !self.is(at, "import") {
-            return None;
-        }
-        let close = self.close(at + 1, "(")?;
-        Some((self.arg(at + 1, close, 0), close + 1))
-    }
-
     fn single_string(self, range: Range<usize>) -> Option<&'a str> {
         (range.len() == 1)
             .then(|| self.literal(range.start))
@@ -239,9 +233,10 @@ struct Reader<'a, 'b> {
     bindings: Bindings<'a>,
     output: ReadOutput,
     contacts: BTreeSet<usize>,
-    declaration_env: BTreeSet<usize>,
     declaration_commas: BTreeMap<usize, bool>,
     parameter_types: BTreeMap<usize, usize>,
+    handled_references: BTreeSet<usize>,
+    function_parameters: BTreeMap<usize, Vec<(&'a str, Binding<'a>)>>,
 }
 
 impl<'a> Reader<'a, '_> {
@@ -277,17 +272,17 @@ impl<'a> Reader<'a, '_> {
         }
         if token.is("{") {
             self.bindings.enter();
+            for (name, binding) in self.function_parameters.remove(&at).into_iter().flatten() {
+                self.bindings.put(name, binding, self.budget)?;
+            }
         } else if token.is("}") && !syntax.is(token.mate, "${") {
             self.bindings.leave();
-        }
-        if self.declaration_env.contains(&at) {
-            return Ok(at + 1);
         }
         if let Some(end) = self.parameter_types.remove(&at) {
             return Ok(end);
         }
         if token.is("function") {
-            self.function_signature(at);
+            self.function_signature(at)?;
         }
         if syntax.is(at, "constructor")
             && syntax
@@ -312,19 +307,17 @@ impl<'a> Reader<'a, '_> {
         if let Some(next) = self.declaration(at)? {
             return Ok(next);
         }
-        if let Some((arg, _)) = syntax.module_call(at) {
-            match syntax.single_string(arg) {
-                Some(name) if name.starts_with("data:") => {
-                    self.uncertain(Reason::ComputedAccess, token.line)
-                }
-                Some(name) if local_import(name) => self.import_edge(name, token.line),
-                Some(_) => {}
-                None => self.uncertain(Reason::LoadsCodeAtRunTime, token.line),
-            }
+        if let Some(name) = syntax.word(at).filter(|_| syntax.is(at + 1, "=")) {
+            self.forget_target(name)?;
         }
         // Process each expression from its receiver. Calls in argument or bracket
         // expressions remain in the token stream and are visited independently.
-        if syntax.word(at).is_some() || token.is("[") {
+        let handled = self.handled_references.remove(&at);
+        if !handled
+            && ((syntax.word(at).is_some() && !token.is("new"))
+                || token.is("[")
+                || self.group_receiver(at))
+        {
             self.expression(at, token.line)?;
         }
         Ok(at + 1)
@@ -332,32 +325,124 @@ impl<'a> Reader<'a, '_> {
 
     fn expression(&mut self, at: usize, line: usize) -> Result<(), LimitReached> {
         let syntax = self.syntax;
-        let (target, after) = self.target(at)?;
+        let (target, after, origin) = self.reference(at, 0)?;
+        if origin != at && target.module == "@socket" {
+            self.handled_references.insert(origin);
+        }
         if target.is_env() {
             self.environment(after, line);
+            if origin != at {
+                self.handled_references.insert(origin);
+            }
             return Ok(());
         }
         let bracket = after + usize::from(syntax.is(after, "?."));
         if let Some(close) = syntax.close(bracket, "[")
-            && (syntax.is(close + 1, "(")
+            && (target.computed_receiver()
+                || syntax.is(close + 1, "(")
                 || syntax.is(close + 1, "?.")
                 || syntax.is(at, "globalThis"))
         {
             self.uncertain(Reason::ComputedAccess, line);
         }
+        self.budget.spend(1)?;
+        let action = target.action();
+        if matches!(action, Some(Action::TaggedShell))
+            && syntax
+                .0
+                .get(after)
+                .is_some_and(|token| token.template_start)
+        {
+            if origin != at {
+                self.handled_references.insert(origin);
+            }
+            return self.tagged_shell(after);
+        }
+
+        if let Some((method @ ("call" | "apply"), next)) = syntax.member(after)
+            && let Some(action) = action
+            && let Some(end) = syntax.close(syntax.call_open(next), "(")
+        {
+            if origin != at {
+                self.handled_references.insert(origin);
+            }
+            let open = syntax.call_open(next);
+            if method == "apply" {
+                return self.apply(action, syntax.arg(open, end, 1), line);
+            }
+            return self.call(action, syntax.arg(open, end, 0).end, end, line);
+        }
         let open = syntax.call_open(after);
         if let Some(end) = syntax.close(open, "(") {
-            self.budget.spend(1)?;
-            if let Some(action) = calls::action(target.module, target.name) {
+            if let Some(action) = action {
+                if origin != at {
+                    self.handled_references.insert(origin);
+                }
                 self.call(action, open, end, line)?;
             } else if target == Target::new("@reflect", "get") {
+                let receiver = syntax.arg(open, end, 0);
                 let name = syntax.arg(open, end, 1);
-                if syntax.single_string(name).is_none() {
+                if syntax.single_string(name).is_none()
+                    || (!receiver.is_empty() && self.target(receiver.start)?.0.computed_receiver())
+                {
                     self.uncertain(Reason::ComputedAccess, line);
                 }
+            } else if target == Target::new("@reflect", "apply") {
+                let callee = syntax.arg(open, end, 0);
+                if !callee.is_empty() {
+                    let (target, after, origin) = self.reference(callee.start, 0)?;
+                    if let Some(action) = target.action().filter(|_| after == callee.end) {
+                        self.handled_references.insert(origin);
+                        return self.apply(action, syntax.arg(open, end, 2), line);
+                    }
+                }
+                self.uncertain(Reason::ComputedAccess, line);
             }
         }
+        if target.module == "@computed"
+            || (action.is_none() && target.has_global_member())
+            || (action.is_some() && syntax.close(open, "(").is_none() && !syntax.is(after, ":"))
+        {
+            self.uncertain(Reason::ComputedAccess, line);
+        }
         Ok(())
+    }
+
+    fn apply(
+        &mut self,
+        action: Action,
+        args: Range<usize>,
+        line: usize,
+    ) -> Result<(), LimitReached> {
+        if let Some(end) = self
+            .syntax
+            .close(args.start, "[")
+            .filter(|end| end + 1 == args.end)
+        {
+            self.call(action, args.start, end, line)?;
+        } else {
+            self.uncertain(Reason::ComputedAccess, line);
+        }
+        Ok(())
+    }
+
+    fn group_receiver(&self, at: usize) -> bool {
+        let syntax = self.syntax;
+        let Some(close) = syntax.close(at, "(") else {
+            return false;
+        };
+        if ![".", "?.", "(", "[", "!", "<"]
+            .iter()
+            .any(|suffix| syntax.is(close + 1, suffix))
+        {
+            return false;
+        }
+        at == 0
+            || matches!(
+                syntax.word(at - 1),
+                Some("new" | "await" | "return" | "yield" | "throw")
+            )
+            || (syntax.atom(at - 1).is_none() && !syntax.is(at - 1, ")") && !syntax.is(at - 1, "]"))
     }
 
     fn environment(&mut self, at: usize, line: usize) {
@@ -375,12 +460,12 @@ impl<'a> Reader<'a, '_> {
         }
     }
 
-    fn function_signature(&mut self, at: usize) {
+    fn function_signature(&mut self, at: usize) -> Result<(), LimitReached> {
         let syntax = self.syntax;
         let name = at + 1 + usize::from(syntax.is(at + 1, "*"));
         let open = syntax.call_open(name + usize::from(syntax.word(name).is_some()));
         let Some(close) = syntax.close(open, "(") else {
-            return;
+            return Ok(());
         };
         for param in syntax.range_arg(open, close) {
             let colon = syntax.next(param.start);
@@ -390,7 +475,8 @@ impl<'a> Reader<'a, '_> {
                     .insert(colon, syntax.type_end(colon + 1, param.end));
             }
         }
-        if syntax.is(close + 1, ":") {
+        let mut body = close + 1;
+        if syntax.is(body, ":") {
             // The return type ends at the function body. Its first brace can
             // itself be an object type.
             let start = close + 2;
@@ -403,7 +489,44 @@ impl<'a> Reader<'a, '_> {
                 end = syntax.next(end);
             }
             self.parameter_types.insert(close + 1, end);
+            body = end;
         }
+        let Some(body_end) = syntax.close(body, "{") else {
+            return Ok(());
+        };
+        let mut call = body_end + 1;
+        if syntax.is(call, ")") {
+            call += 1;
+        }
+        let immediate = syntax.word(name).is_none()
+            || (at > 0
+                && ["(", "!", "void", "+", "-", "~", "="]
+                    .iter()
+                    .any(|word| syntax.is(at - 1, word)));
+        let args = syntax
+            .close(call, "(")
+            .filter(|_| immediate)
+            .map(|end| syntax.range_arg(call, end));
+        let mut args = args.into_iter().flatten();
+        let mut parameters = Vec::new();
+        for param in syntax.range_arg(open, close) {
+            let argument = args.next();
+            if let Some(name) = syntax.word(param.start) {
+                let mut binding = Binding::Other;
+                if let Some(argument) = argument.filter(|arg| arg.len() == 1) {
+                    let (target, _) = self.target(argument.start)?;
+                    if target.is_global_object() {
+                        binding = Binding::Target(target);
+                    }
+                }
+                self.handled_references.insert(param.start);
+                parameters.push((name, binding));
+            }
+        }
+        if !parameters.is_empty() {
+            self.function_parameters.insert(body, parameters);
+        }
+        Ok(())
     }
 
     fn whole_env(&mut self, line: usize) {

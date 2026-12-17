@@ -1,6 +1,121 @@
 use knacksack_index::code::{Answer::*, Budget, Finding, Language, Reason, read_js, read_shell};
 
 #[test]
+fn resolves_wrapped_callees_without_flagging_the_inner_reference() {
+    for source in [
+        "(0, fetch)('https://indirect.example')",
+        "fetch.call(null, 'https://indirect.example')",
+        "const f = fetch; f('https://indirect.example')",
+        "!function(e,t){var n=e.fetch;n('https://indirect.example')}(globalThis,0)",
+        "(window satisfies Window).fetch!('https://indirect.example')",
+        "(<typeof globalThis>globalThis).fetch('https://indirect.example')",
+    ] {
+        let findings = js(source).findings;
+        assert_eq!(names(&findings.hosts), ["indirect.example"], "{source}");
+        assert!(
+            findings.unfollowed.is_empty(),
+            "{source}: {:?}",
+            findings.unfollowed
+        );
+    }
+}
+
+#[test]
+fn reports_callable_references_and_computed_runtime_members() {
+    for source in [
+        "handlers.push(fetch)",
+        "const handlers = [require('child_process').spawn]",
+        "const cp = require('child_process'); const handler = { spawn: cp.spawn };",
+        "Reflect.apply(fetch, null, args)",
+        "process['en' + 'v'].TOKEN",
+        "const runtime = Bun; runtime['file'];",
+        "const cp = require('child_process'); cp[key];",
+        "unknown.fetch(url)",
+        "!function(e){e.fetch(url)}(other)",
+        "const unknown = e.fetch; unknown(url)",
+        "const req = require; req.call(null, 'child_process')",
+        "Reflect.get(process, 'env')",
+        "fetch.bind(null)",
+        "const fetchStyle = fetch.prototype;",
+        "const client = require('installed-package'); client.fetch(url)",
+    ] {
+        let findings = js(source).findings;
+        assert!(
+            findings
+                .unfollowed
+                .iter()
+                .any(|item| { item.reason == Reason::ComputedAccess && item.line == 1 }),
+            "{source}: {:?}",
+            findings.unfollowed
+        );
+    }
+}
+
+#[test]
+fn follows_literal_loaders_and_keeps_opaque_loaders_visible() {
+    let got = js("import {createRequire as make} from 'node:module';\n\
+         const load = make(import.meta.url);\n\
+         load('./local.cjs');\n\
+         (await import('node:https')).get('https://literal.example');\n\
+         process.mainModule.require(name);\n\
+         import('https://remote.example/code.mjs');");
+    assert_eq!(got.edges[0].path, "./local.cjs");
+    assert_eq!(got.edges[0].line, 3);
+    assert_eq!(names(&got.findings.hosts), ["literal.example"]);
+    assert_eq!(
+        got.findings
+            .unfollowed
+            .iter()
+            .map(|item| (item.reason, item.line))
+            .collect::<Vec<_>>(),
+        [
+            (Reason::LoadsCodeAtRunTime, 5),
+            (Reason::DownloadsAndRuns, 6)
+        ],
+    );
+}
+
+#[test]
+fn reads_literal_tagged_shell_text_with_its_source_line() {
+    let got = js("import { $ as run } from 'zx';\n\
+         await run\n`curl https://shell.example`;\n\
+         await Bun.$`curl ${destination}`;");
+    assert_eq!(got.embedded.len(), 1);
+    assert_eq!(got.embedded[0].text, "curl https://shell.example");
+    assert_eq!(got.embedded[0].line, 3);
+    assert_eq!(names(&got.findings.hosts), ["shell.example"]);
+    assert_eq!(
+        got.findings.unfollowed[0].reason,
+        Reason::CommandBuiltAtRunTime
+    );
+    assert_eq!(got.findings.unfollowed[0].line, 4);
+}
+
+#[test]
+fn reads_deno_commands_socket_instances_and_explicit_dotenv_paths() {
+    let got = js(
+        "new Deno.Command('curl', {args: ['https://spawn.example']}).spawn();\n\
+         new Deno.Command('curl', {args: ['https://output.example']}).output();\n\
+         new Deno.Command('curl', {args: ['https://sync.example']}).outputSync();\n\
+         const socket = new (require('node:net').Socket)();\n\
+         socket.connect(80, 'socket.example');\n\
+         require('dotenv').config({path: './custom/.env.production'});",
+    )
+    .findings;
+    assert_eq!(
+        names(&got.hosts),
+        [
+            "output.example",
+            "socket.example",
+            "spawn.example",
+            "sync.example"
+        ]
+    );
+    assert_eq!(names(&got.reads), ["./custom/.env.production"]);
+    assert!(got.unfollowed.is_empty());
+}
+
+#[test]
 fn follows_constant_home_templates_and_detects_computed_calls_after_calls() {
     let got = js(r#"const fs = require('fs')
 const home = process.env.HOME

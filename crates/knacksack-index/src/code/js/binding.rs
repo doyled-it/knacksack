@@ -1,4 +1,7 @@
-use super::{BTreeMap, Budget, Finding, LimitReached, Reader, Syntax};
+use super::{
+    BTreeMap, Budget, Finding, LimitReached, Reader, Syntax,
+    calls::{self, Action},
+};
 
 #[derive(Clone, Copy, Eq, PartialEq)]
 pub(super) struct Target<'a> {
@@ -19,6 +22,23 @@ impl<'a> Target<'a> {
         self == Self::new("@env", "")
     }
 
+    pub(super) fn action(self) -> Option<Action> {
+        calls::action(self.module, self.name)
+    }
+
+    pub(super) fn is_global_object(self) -> bool {
+        self == Self::module("@global")
+    }
+
+    pub(super) fn computed_receiver(self) -> bool {
+        (self.name.is_empty() && !matches!(self.module, "" | "@unknown" | "@import" | "@reflect"))
+            || self.module == "@computed"
+    }
+
+    pub(super) fn has_global_member(self) -> bool {
+        !self.module.is_empty() && matches!(self.name, "fetch" | "eval" | "Function" | "process")
+    }
+
     fn member(self, name: &'a str) -> Self {
         match (self.module, self.name, name) {
             ("fs", "", "promises") => Self::module("fs/promises"),
@@ -27,7 +47,13 @@ impl<'a> Target<'a> {
             ("process" | "@bun", "", "env") | ("@import", "meta", "env") => Self::module("@env"),
             ("@deno", "", "env") => Self::module("@deno.env"),
             ("@import", "", "meta") => Self::new("@import", "meta"),
+            ("@function", "", "constructor") => Self::new("", "Function"),
+            ("process", "", "mainModule") => Self::module("@process.mainModule"),
             ("@global", "", name) => global(name),
+            ("" | "@unknown" | "@computed", _, "fetch" | "eval" | "Function" | "process") => {
+                Self::new("@computed", name)
+            }
+            ("@computed", _, name) => Self::new("@computed", name),
             (module, "", name) => Self::new(module, name),
             _ => Self::module("@unknown"),
         }
@@ -39,7 +65,8 @@ fn global(name: &str) -> Target<'_> {
         "Bun" => Target::module("@bun"),
         "Deno" => Target::module("@deno"),
         "Reflect" => Target::module("@reflect"),
-        "globalThis" => Target::module("@global"),
+        "globalThis" | "global" | "window" | "self" => Target::module("@global"),
+        "module" => Target::module("@module"),
         "import" => Target::module("@import"),
         "process" => Target::module("process"),
         _ => Target::new("", name),
@@ -75,7 +102,7 @@ impl<'a> Bindings<'a> {
         }
     }
 
-    fn put(
+    pub(super) fn put(
         &mut self,
         name: &'a str,
         binding: Binding<'a>,
@@ -101,12 +128,36 @@ impl<'a> Reader<'a, '_> {
     }
 
     pub(super) fn target(&mut self, at: usize) -> Result<(Target<'a>, usize), LimitReached> {
+        let (target, after, _) = self.reference(at, 0)?;
+        Ok((target, after))
+    }
+
+    pub(super) fn reference(
+        &mut self,
+        at: usize,
+        depth: usize,
+    ) -> Result<(Target<'a>, usize, usize), LimitReached> {
         let syntax = self.syntax;
         let unknown = Target::module("@unknown");
+        if at >= syntax.0.len() || depth == 8 {
+            return Ok((unknown, at, at));
+        }
         let mut cursor = at + 1;
-        let mut target = if let Some((args, next)) = syntax.module_call(at) {
-            cursor = next;
-            syntax.single_string(args).map_or(unknown, Target::module)
+        let mut origin = at;
+        let mut target = if let Some(close) = syntax.close(at, "(") {
+            cursor = close + 1;
+            let (target, inner) = self.grouped_target(at + 1, close, depth + 1)?;
+            origin = inner;
+            target
+        } else if syntax.is(at, "<") && syntax.call_open(at) > at {
+            return self.reference(syntax.call_open(at), depth + 1);
+        } else if syntax.is(at, "new") {
+            let (target, after, inner) = self.reference(at + 1, depth + 1)?;
+            // A constructed socket can already include its .connect member.
+            if target.module == "@socket" {
+                return Ok((target, after, inner));
+            }
+            unknown
         } else if let Some(name) = syntax.word(at) {
             match self.lookup(at)? {
                 Some(Binding::Target(target)) => target,
@@ -117,22 +168,103 @@ impl<'a> Reader<'a, '_> {
             cursor = syntax.next(at);
             unknown
         };
-        // Resolved members are shallow. A bounded walk still leaves computed
-        // access visible, without rescanning arbitrarily long member chains.
+        // Follow only shallow member and loader chains. Nested expressions
+        // are still inspected by the main scan.
         for _ in 0..8 {
             if target.is_env() {
                 break;
             }
+            if syntax.is(cursor, "!") && !syntax.new_line(cursor) {
+                cursor += 1;
+                continue;
+            }
+            let open = syntax.call_open(cursor);
+            if let Some(end) = syntax.close(open, "(") {
+                self.budget.spend(1)?;
+                match target.action() {
+                    Some(Action::Load) => {
+                        self.load(syntax.arg(open, end, 0), syntax.0[at].line, &mut target);
+                    }
+                    Some(Action::RequireFactory) => target = Target::new("", "require"),
+                    Some(Action::SocketObject) => target = Target::module("@socket"),
+                    _ => break,
+                }
+                cursor = end + 1;
+                continue;
+            }
             if syntax.is(cursor, "?.") && syntax.is(cursor + 1, "[") {
                 cursor += 1;
+            }
+            if target.computed_receiver() && syntax.is(cursor, "[") {
+                break;
             }
             let Some((name, next)) = syntax.member(cursor) else {
                 break;
             };
-            target = target.member(name);
+            if matches!(name, "call" | "apply" | "bind") && target.action().is_some() {
+                break;
+            }
+            let member = target.member(name);
+            if member.module == "@unknown" && !target.name.is_empty() {
+                self.budget.spend(1)?;
+                target = if target.action().is_some() {
+                    Target::new("@computed", name)
+                } else {
+                    member
+                };
+            } else {
+                target = member;
+            }
             cursor = next;
         }
-        Ok((target, cursor))
+        Ok((target, cursor, origin))
+    }
+
+    fn grouped_target(
+        &mut self,
+        start: usize,
+        close: usize,
+        depth: usize,
+    ) -> Result<(Target<'a>, usize), LimitReached> {
+        let syntax = self.syntax;
+        let mut last = start;
+        let mut cursor = start;
+        while cursor < close {
+            self.budget.spend(1)?;
+            if syntax.is(cursor, ",") {
+                last = cursor + 1;
+            }
+            cursor = syntax.next(cursor);
+        }
+        let last = last + usize::from(syntax.is(last, "await"));
+        if last < close {
+            let (target, after, origin) = self.reference(last, depth)?;
+            if after == close || syntax.is(after, "as") || syntax.is(after, "satisfies") {
+                return Ok((target, origin));
+            }
+            let arrow = syntax.next(last);
+            if syntax.is(last, "function") || syntax.is(arrow, "=>") {
+                return Ok((Target::module("@function"), last));
+            }
+        }
+        Ok((Target::module("@unknown"), start))
+    }
+
+    fn load(&mut self, args: std::ops::Range<usize>, line: usize, target: &mut Target<'a>) {
+        if let Some(module) = self.syntax.single_string(args) {
+            self.record_import(module, line);
+            *target = Target::module(module);
+        } else {
+            self.uncertain(super::Reason::LoadsCodeAtRunTime, line);
+            *target = Target::module("@unknown");
+        }
+    }
+
+    pub(super) fn forget_target(&mut self, name: &'a str) -> Result<(), LimitReached> {
+        if matches!(self.bindings.visible.get(name), Some(Binding::Target(_))) {
+            self.bindings.put(name, Binding::Other, self.budget)?;
+        }
+        Ok(())
     }
 
     pub(super) fn declaration(&mut self, at: usize) -> Result<Option<usize>, LimitReached> {
@@ -199,13 +331,13 @@ impl<'a> Reader<'a, '_> {
         if rhs >= syntax.0.len() {
             return Ok(start);
         }
-        let (target, after) = self.target(rhs)?;
+        let (target, after, origin) = self.reference(rhs, 0)?;
         if let Some(comma) = syntax.declaration_comma(start) {
             self.declaration_commas.insert(comma, constant);
         }
         let binding = if target.is_env() && syntax.ends_expression(after) {
             if constant || syntax.is(pattern, "{") {
-                self.declaration_env.insert(rhs);
+                self.handled_references.insert(origin);
             }
             Binding::Target(target)
         } else if target.is_env()
@@ -225,18 +357,25 @@ impl<'a> Reader<'a, '_> {
         } else if syntax.is(rhs, "new") && syntax.is(rhs + 1, "XMLHttpRequest") {
             Binding::Target(Target::module("@xhr"))
         } else if syntax.ends_expression(after)
-            && (syntax.module_call(rhs).is_some()
-                || matches!(self.lookup(rhs)?, Some(Binding::Target(_))))
+            && target.module != "@unknown"
+            && (target.name.is_empty() && !target.module.is_empty() || target.action().is_some())
         {
+            if target.action().is_some() && syntax.close(syntax.call_open(after), "(").is_none() {
+                self.handled_references.insert(origin);
+            }
             Binding::Target(target)
         } else {
             Binding::Other
         };
 
         if let Some(name) = syntax.word(pattern) {
-            // Only track a constant value, but let mutable declarations shadow
-            // earlier bindings with the same name.
-            let binding = if constant { binding } else { Binding::Other };
+            // Keep straightforward callable aliases until they are reassigned.
+            // Only propagate literal values from constant declarations.
+            let binding = if constant || matches!(binding, Binding::Target(_)) {
+                binding
+            } else {
+                Binding::Other
+            };
             self.bindings.put(name, binding, self.budget)?;
         } else if let Some(close) = syntax.close(pattern, "{") {
             self.destructure(pattern, close, binding, syntax.0[rhs].line)?;
@@ -294,6 +433,10 @@ impl<'a> Reader<'a, '_> {
             self.import_edge(module, line);
         } else if module.starts_with("data:") {
             self.uncertain(super::Reason::ComputedAccess, line);
+        } else if module.starts_with("https://") || module.starts_with("http://") {
+            self.uncertain(super::Reason::DownloadsAndRuns, line);
+        } else if module == "dotenv/config" {
+            self.read_default_env(line);
         }
     }
 
@@ -326,9 +469,9 @@ impl<'a> Reader<'a, '_> {
                 continue;
             };
             let local = if syntax.is(at + 1, "as") || syntax.is(at + 1, ":") {
-                syntax.word(at + 2)
+                at + 2
             } else {
-                syntax.word(at)
+                at
             };
             let member = match binding {
                 Binding::Target(target) if target.is_env() => {
@@ -341,8 +484,9 @@ impl<'a> Reader<'a, '_> {
                 Binding::Target(target) => Binding::Target(target.member(name)),
                 _ => Binding::Other,
             };
-            if let Some(local) = local {
-                self.bindings.put(local, member, self.budget)?;
+            if let Some(name) = syntax.word(local) {
+                self.handled_references.insert(local);
+                self.bindings.put(name, member, self.budget)?;
             }
         }
         Ok(())

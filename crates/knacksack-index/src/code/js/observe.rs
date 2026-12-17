@@ -29,6 +29,7 @@ impl<'a> Reader<'a, '_> {
                 self.process(action, open, end, line)?
             }
             Action::Url => self.destination(first, false, line)?,
+            Action::UrlSecond => self.destination(syntax.arg(open, end, 1), false, line)?,
             Action::Host => self.destination(first, true, line)?,
             Action::Socket => {
                 let second = syntax.arg(open, end, 1);
@@ -66,6 +67,15 @@ impl<'a> Reader<'a, '_> {
                 }
             }
             Action::Read => self.read(first, line)?,
+            Action::Dotenv => {
+                if let Some(path) = syntax.property(first, &["path"]) {
+                    self.read(path, line)?;
+                } else if syntax.arg(open, end, 0).is_empty() || syntax.is(open + 1, "{") {
+                    self.read_default_env(line);
+                } else {
+                    self.uncertain(Reason::ComputedAccess, line);
+                }
+            }
             Action::Eval => self.uncertain(Reason::RunsCodeBuiltAtRunTime, line),
             Action::Timer => {
                 if self.literal(first)?.is_some() {
@@ -81,6 +91,10 @@ impl<'a> Reader<'a, '_> {
                 } else {
                     self.uncertain(Reason::EnvNameAtRunTime, line);
                 }
+            }
+            Action::WholeEnv => self.whole_env(line),
+            Action::TaggedShell | Action::Load | Action::RequireFactory | Action::SocketObject => {
+                self.uncertain(Reason::ComputedAccess, line);
             }
         }
         Ok(())
@@ -171,6 +185,25 @@ impl<'a> Reader<'a, '_> {
             }
         } else {
             self.uncertain(Reason::ComputedAccess, line);
+        }
+        Ok(())
+    }
+
+    pub(super) fn read_default_env(&mut self, line: usize) {
+        self.output
+            .findings
+            .reads
+            .push(Finding::new(".env", self.file, line));
+    }
+
+    pub(super) fn tagged_shell(&mut self, at: usize) -> Result<(), LimitReached> {
+        let token = &self.syntax.0[at];
+        if let Kind::Literal(text) = &token.kind {
+            self.budget.spend(text.len().max(1))?;
+            self.contacts.insert(at);
+            self.shell_command(text, token.line);
+        } else {
+            self.uncertain(Reason::CommandBuiltAtRunTime, token.line);
         }
         Ok(())
     }
