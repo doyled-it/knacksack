@@ -61,7 +61,7 @@ record() {
 }
 
 ks_env() {
-  AGENT_ENV="NO_COLOR=1 COLUMNS=100 GIT_TERMINAL_PROMPT=0 KNACKSACK_CACHE_DIR=$SCRATCH/cache KNACKSACK_CONFIG_DIR=$SCRATCH/config KNACKSACK_STATE_DIR=$SCRATCH/state" agent "$@"
+  AGENT_ENV="TMPDIR=$SCRATCH NO_COLOR=1 COLUMNS=100 GIT_TERMINAL_PROMPT=0 KNACKSACK_CACHE_DIR=$SCRATCH/cache KNACKSACK_CONFIG_DIR=$SCRATCH/config KNACKSACK_STATE_DIR=$SCRATCH/state" agent "$@"
 }
 
 run() {
@@ -294,17 +294,33 @@ endblock
 heading '10. Show an HTTP header helper and hook command details'
 project command-details
 mkdir -p details/hooks
-printf '%s\n' '{"remote":{"type":"http","url":"https://example.test/mcp","headersHelper":"/usr/bin/true proof-headers"}}' > details/.mcp.json
-printf '%s\n' '{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"/usr/bin/true","args":["two words",""]},{"type":"command","command":"/usr/bin/true","shell":"bash"}]}]}}' > details/hooks/hooks.json
+printf '%s\n' '{"remote":{"type":"http","url":"https://example.test/mcp","headersHelper":"/usr/bin/true proof-headers"},"stdio":{"command":"/usr/bin/true","args":["two words",1,{"mode":"proof"},[2,3]]}}' > details/.mcp.json
+printf '%s\n' '{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"/usr/bin/true","args":["two words","",1]},{"type":"command","command":"/usr/bin/true","shell":"bash"},{"type":"http","url":"https://example.test/hook","cwd":"work","envFile":"hook.env"},{"type":"prompt","prompt":"Proof prompt"},{"type":"agent","prompt":"Proof agent"},{"type":"mcp_tool","server":"remote","tool":"check"}]}]}}' > details/hooks/hooks.json
+printf '%s\n' '{"statusLine":{"type":"command","command":"/usr/bin/true status"}}' > details/settings.json
+review_command_details() {
+  # shellcheck disable=SC2016
+  seen 'connects to `https://example.test/mcp` and runs `/usr/bin/true proof-headers` for its headers'
+  # shellcheck disable=SC2016
+  seen 'with arguments `["two words","",1]`'
+  # shellcheck disable=SC2016
+  seen 'with shell `bash`'
+  # shellcheck disable=SC2016
+  seen 'sends an HTTP request to `https://example.test/hook` with cwd `work` and envFile `hook.env`'
+  # shellcheck disable=SC2016
+  seen 'runs `/usr/bin/true "two words" 1 {"mode":"proof"} [2,3]`'
+  # shellcheck disable=SC2016
+  seen 'runs `/usr/bin/true status`'
+}
 block
 ask 1 n add details --path details --agent claude
 prompt_count 1
-# shellcheck disable=SC2016
-seen 'connects to `https://example.test/mcp` and runs `/usr/bin/true proof-headers` for its headers'
-# shellcheck disable=SC2016
-seen 'with arguments `["two words",""]`'
-# shellcheck disable=SC2016
-seen 'with shell `bash`'
+review_command_details
+printf '[dependencies]\ndetails = { path = "details", agents = ["claude"] }\n' > ks.toml
+run 0 lock
+run 0 why details
+review_command_details
+run 0 info --local details
+review_command_details
 endblock
 
 heading '11. Explain why an installation tree cannot be read'
@@ -313,7 +329,12 @@ mkdir -p linked/skills linked/code
 ln -s ../code linked/skills/linked
 printf '[dependencies]\nlinked = { path = "linked" }\n' > ks.toml
 block
-run 0 lock
+run 1 lock
+seen 'cannot copy plugin symlink'
+# Simulate a lock written before lock validated component loaders.
+digest=$(python3 -I -c 'import runpy, sys; print(runpy.run_path(sys.argv[1])["checksum"]("tree", [{"path": "skills/linked", "kind": "l", "text": "../code"}]))' "$REPO/docs/checksum-reference.py")
+printf 'version = 1\n\n[[package]]\nname = "linked"\nsource = "path+linked"\nchecksum = "%s"\n' "$digest" > ks.lock
+echo 'Seeded a matching lock entry to exercise a query of an older lock.'
 run 0 why linked
 seen 'cannot read loader "skills/linked"'
 seen 'cannot copy plugin symlink'
@@ -337,6 +358,47 @@ echo '$ cat ks.toml'
 record 0 cat ks.toml
 run 0 check --json
 seen '"warnings":[]'
+endblock
+
+heading '13. Refuse malformed README frontmatter across lock, check and preview'
+project malformed-skill
+mkdir -p malformed
+printf '[dependencies]\nmalformed = { path = "malformed" }\n' > ks.toml
+printf '%s\n' '[package]' 'name = "malformed"' 'version = "1.0.0"' > malformed/ks.toml
+printf '%s\n' '---' 'name: malformed' 'description: Proof skill.' '---' > malformed/Skill.md
+printf '%s\n' '---' 'description: Use when: setting up hooks' '---' > malformed/README.md
+# shellcheck disable=SC2016
+printf '\nThe bare skill starts with a mixed-case `Skill.md`. Run `ks check` inside\n`malformed/` and the other two commands from the consuming project. Quoting\nthe README description fixes its YAML. Moving the README outside the skill\nfolder also avoids parsing it as skill content.\n'
+block
+run 1 lock
+seen 'README.md'
+seen 'invalid frontmatter YAML: mapping values are not allowed in'
+seen 'this context at byte 21 line 1 column 22'
+(cd malformed && run 1 check)
+seen 'README.md'
+seen 'invalid frontmatter YAML: mapping values are not allowed in'
+seen 'this context at byte 21 line 1 column 22'
+run 1 sync --agent claude --dry-run
+seen 'README.md'
+seen 'invalid frontmatter YAML: mapping values are not allowed in'
+seen 'this context at byte 21 line 1 column 22'
+test ! -e ks.lock
+echo 'Workaround: description: "Use when: setting up hooks"'
+printf '%s\n' '---' 'description: "Use when: setting up hooks"' '---' > malformed/README.md
+run 0 lock
+(cd malformed && run 0 check)
+run 0 sync --agent claude --dry-run
+endblock
+
+heading '14. Refuse a stray event beside the hooks map'
+project stray-hook-key
+mkdir -p stray/hooks
+printf '%s\n' '{"hooks":{},"Stop":[{"hooks":[{"type":"command","command":"/usr/bin/true"}]}]}' > stray/hooks/hooks.json
+printf '[dependencies]\nstray = { path = "stray" }\n' > ks.toml
+block
+run 1 sync --agent claude --dry-run
+seen 'unexpected key "Stop" next to hooks'
+test ! -e ks.lock
 endblock
 
 heading 'Registry tests'
@@ -417,6 +479,10 @@ macOS. The Linux and Windows results come from CI.
 | `generated_canonical_manifest_collides_with_long_s_manifest` in `knacksack-index` | Generated manifests reject folded path collisions. | All six |
 | `proven_hook_forms_are_supported_at_stage_and_verify` and `sync_restages_the_previous_marker_and_grants_twelve_hooks_without_rewriting_lock` in `agents::codex::trust_tests` | The adapter accepts the supported hook forms and refreshes the old marker while keeping the lock. | All six |
 | `codex_scratch_home_reports_proven_hook_forms` in `agents::codex::trust_tests` | The real CLI reports the supported hook forms. | Ignored in CI. Needs the real CLI and a scratch home. |
+| `lock_check_and_sync_refuse_malformed_markdown_in_skill_scope` | Lock, author check and sync report the same YAML cause for both bare skills and plugins with a whole-package skill directory. | All six |
+| `prompt_and_queries_show_hook_kinds_settings_and_execution_fields` | The prompt and local queries share hook, setting and server descriptions, including JSON arguments and execution fields. | All six |
+| `lock_validates_loaders_without_recording_new_approvals` in `crates/knacksack/tests/lock.rs` | Lock rejects an invalid loader and records no new approvals for a valid one. | All six |
+| `hook_files_refuse_each_unknown_key` in `knacksack-index` | A stray wrapped-loader key gets a diagnostic naming the key. | All six |
 
 The unqualified test names are in `crates/knacksack/tests/sync.rs`.
 
@@ -460,6 +526,27 @@ The unqualified test names are in `crates/knacksack/tests/sync.rs`.
 - The mixed plugin now exercises a literal `${PLUGIN_ROOT}` command.
   Codex reports the expanded cache path and a trusted hook, with no loader
   warnings.
+
+### Final review round
+
+- The local queries now explain what every discovered part does. The
+  `statusLine` command is visible in scenario 2. Scenario 10 shows the
+  HTTP request target, working directory and environment file, plus labels
+  for prompt, agent and MCP tool hooks. Both queries show the same actions
+  as the prompt. The command lists keep the number, object and array
+  arguments in JSON.
+- Lock now rejects the same malformed README as author check and sync
+  preview. All three name `README.md` and report the mapping-value error
+  at byte 21, line 1, column 22. Quoting the description lets all three
+  succeed with the mixed-case `Skill.md` still in place.
+- A stray `Stop` key beside `hooks` now gets a diagnostic naming the key.
+  The failed preview leaves no lock.
+- The symlink scenario now seeds a matching older lock after recording the
+  fresh lock refusal. This keeps the query failure visible without implying
+  that the current lock command still accepts the tree.
+- The first preview capture exposed the machine's temporary directory in
+  its diagnostic. The proof now runs previews with `TMPDIR` under the
+  scratch home, so the existing path cleanup covers them.
 
 The rerun surfaced no additional CLI defect.
 

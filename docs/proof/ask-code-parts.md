@@ -51,8 +51,8 @@ HOME=<scratch>
   Checking the lock  0s
   Resolving dependencies  0 of 1  0s
   Solving dependency constraints  0s
-  Fetching packages  0 of 1  2s
-  Preparing packages  0 of 1  2s
+  Fetching packages  0 of 1  1s
+  Preparing packages  0 of 1  1s
 lsp-only 1.1.0, for Claude Code:
   1. language server: pyright-lsp (.lsp.json) runs `/usr/bin/true --stdio`
     new
@@ -81,7 +81,7 @@ lsp-only 1.1.0, for Claude Code:
 Enter s to skip selected parts.
 Install these? [y/N/s] y
   Applying agent changes  0 of 2  1s
-Installed 1 package in 2.46s
+Installed 1 package in 2.31s
 warning: restart Claude Code to load the changes
 note: created <scratch>/work/lsp/ks.toml
 [exit 0]
@@ -185,7 +185,7 @@ HOME=<scratch>
   Checking the lock  0s
   Resolving dependencies  0 of 1  0s
   Solving dependency constraints  0s
-  Fetching packages  0 of 1  1s
+  Fetching packages  0 of 1  0s
   Preparing packages  0 of 1  1s
 all-parts 1.1.0, for Claude Code:
   1. hook: session_start (hooks/hooks.json) runs `"${PLUGIN_ROOT}/code/start.sh"`
@@ -225,7 +225,7 @@ HOME=<scratch>
   Resolving dependencies  0 of 1  0s
   Solving dependency constraints  0s
   Fetching packages  0 of 1  0s
-  Preparing packages  0 of 1  1s
+  Preparing packages  0 of 1  0s
 all-parts 1.1.0, for Claude Code:
   1. hook: session_start (hooks/hooks.json) runs `"${PLUGIN_ROOT}/code/start.sh"`
     new
@@ -251,8 +251,8 @@ all-parts 1.1.0, for Claude Code:
     skipping this hook leaves out skill review-code
 Enter s to skip selected parts.
 Install these? [y/N/s] y
-  Applying agent changes  0 of 2  1s
-Installed 1 package in 2.85s
+  Applying agent changes  0 of 2  0s
+Installed 1 package in 1.69s
 warning: restart Claude Code to load the changes
 note: created <scratch>/work/all-claude/ks.toml
 [exit 0]
@@ -262,19 +262,25 @@ HOME=<scratch>
 all-parts 1.1.0
   Source: git+https://example.test/all-parts
   hook: session_start (hooks/hooks.json), Claude Code only
+    runs `"${PLUGIN_ROOT}/code/start.sh"`
     does not say what it may do: assume it can read and write anything and reach any server
   hook: pre_tool_use in skill review-code (skills/review-code/SKILL.md), Claude Code only
+    runs `/usr/bin/true initial`
     does not say what it may do: assume it can read and write anything and reach any server
   MCP server: demo-mcp, Claude Code only
+    runs `/usr/bin/true`
     does not say what it may do: assume it can read and write anything and reach any server
   language server: pyright-lsp (.lsp.json), Claude Code only
     runs `/usr/bin/true --stdio`
     does not say what it may do: assume it can read and write anything and reach any server
   monitor: demo-monitor (monitors/monitors.json), Claude Code only
+    runs `/usr/bin/true`
     does not say what it may do: assume it can read and write anything and reach any server
   module: code/mod.js, Claude Code only
+    loads code into Claude Code
     does not say what it may do: assume it can read and write anything and reach any server
   status line: statusLine (settings.json), Claude Code only
+    runs `/usr/bin/true`
     does not say what it may do: assume it can read and write anything and reach any server
 [exit 0]
 [real-home audit: agent config identical]
@@ -282,19 +288,25 @@ $ ks why all-parts
 HOME=<scratch>
 all-parts (direct requirement in ks.toml)
   hook: session_start (hooks/hooks.json)
+    runs `"${PLUGIN_ROOT}/code/start.sh"`
     does not say what it may do: assume it can read and write anything and reach any server
   hook: pre_tool_use in skill review-code (skills/review-code/SKILL.md)
+    runs `/usr/bin/true initial`
     does not say what it may do: assume it can read and write anything and reach any server
   MCP server: demo-mcp
+    runs `/usr/bin/true`
     does not say what it may do: assume it can read and write anything and reach any server
   language server: pyright-lsp (.lsp.json)
     runs `/usr/bin/true --stdio`
     does not say what it may do: assume it can read and write anything and reach any server
   monitor: demo-monitor (monitors/monitors.json)
+    runs `/usr/bin/true`
     does not say what it may do: assume it can read and write anything and reach any server
   module: code/mod.js
+    loads code into Claude Code
     does not say what it may do: assume it can read and write anything and reach any server
   status line: statusLine (settings.json)
+    runs `/usr/bin/true`
     does not say what it may do: assume it can read and write anything and reach any server
 [exit 0]
 [real-home audit: agent config identical]
@@ -312,7 +324,7 @@ HOME=<scratch>
   Checking the lock  0s
   Resolving dependencies  0 of 1  0s
   Solving dependency constraints  0s
-  Fetching packages  0 of 1  0s
+  Fetching packages  0 of 1  1s
   Preparing packages  0 of 1  1s
 all-parts 1.1.0, for Codex:
   1. hook: session_start (hooks/hooks.json) runs `"${PLUGIN_ROOT}/code/start.sh"`
@@ -324,7 +336,7 @@ all-parts 1.1.0, for Codex:
 Enter s to skip selected hooks or MCP servers.
 Install these? [y/N/s] y
   Applying agent changes  0 of 2  1s
-Installed 1 package in 2.47s
+Installed 1 package in 3.50s
 warning: restart Codex to load the changes
 warning: Codex does not start MCP servers from project plugins
   cause: demo-mcp from all-parts will not run in Codex
@@ -349,9 +361,11 @@ HOME=<scratch>
 all-parts 1.1.0
   Source: git+https://example.test/all-parts
   hook: session_start (hooks/hooks.json), Codex only
+    runs `"${PLUGIN_ROOT}/code/start.sh"`
     does not say what it may do: assume it can read and write anything and reach any server
   hook: pre_tool_use in skill review-code (skills/review-code/SKILL.md): not run; Codex does not load this
   MCP server: demo-mcp, Codex only
+    runs `/usr/bin/true`
     does not say what it may do: assume it can read and write anything and reach any server
   language server: pyright-lsp (.lsp.json): not run; Codex does not load this
   monitor: demo-monitor (monitors/monitors.json): not run; Codex does not load this
@@ -368,7 +382,7 @@ all-parts  1.1.0  git+https://example.test/all-parts  claude: -  codex: installe
 [real-home audit: agent config identical]
 $ python3 -I proof/codex_rpc.py <scratch>/work/all-codex '[["hooks/list",{"cwds":["$cwd"]}]]'
 HOME=<scratch>
-{"method": "hooks/list", "result": {"data": [{"cwd": "<scratch>/work/all-codex", "hooks": [{"key": "all-parts@ks-p-4bd5b058:hooks/hooks.json:session_start:0:0", "eventName": "sessionStart", "handlerType": "command", "command": "\"<scratch>/.codex/plugins/cache/ks-p-4bd5b058/all-parts/1.1.0/code/start.sh\"", "async": false, "matcher": null, "timeoutSec": 600, "statusMessage": null, "additionalContextLimit": null, "sourcePath": "<scratch>/.codex/plugins/cache/ks-p-4bd5b058/all-parts/1.1.0/hooks/hooks.json", "source": "plugin", "pluginId": "all-parts@ks-p-4bd5b058", "environmentId": null, "displayOrder": 0, "enabled": true, "isManaged": false, "currentHash": "sha256:f8550d51fffd3f505ca71fb47d29b722bd928aa2890543a667b9a7d9a5734e89/sha256:4ff4bb48b3244dde6ca3948248d1ff0344d5151b7e304d704d3dfed2974d9474", "trustStatus": "trusted"}], "warnings": [], "errors": []}]}}
+{"method": "hooks/list", "result": {"data": [{"cwd": "<scratch>/work/all-codex", "hooks": [{"key": "all-parts@ks-p-86f81d8c:hooks/hooks.json:session_start:0:0", "eventName": "sessionStart", "handlerType": "command", "command": "\"<scratch>/.codex/plugins/cache/ks-p-86f81d8c/all-parts/1.1.0/code/start.sh\"", "async": false, "matcher": null, "timeoutSec": 600, "statusMessage": null, "additionalContextLimit": null, "sourcePath": "<scratch>/.codex/plugins/cache/ks-p-86f81d8c/all-parts/1.1.0/hooks/hooks.json", "source": "plugin", "pluginId": "all-parts@ks-p-86f81d8c", "environmentId": null, "displayOrder": 0, "enabled": true, "isManaged": false, "currentHash": "sha256:f8550d51fffd3f505ca71fb47d29b722bd928aa2890543a667b9a7d9a5734e89/sha256:4ff4bb48b3244dde6ca3948248d1ff0344d5151b7e304d704d3dfed2974d9474", "trustStatus": "trusted"}], "warnings": [], "errors": []}]}}
 [exit 0]
 [real-home audit: agent config identical]
 ```
@@ -377,7 +391,7 @@ HOME=<scratch>
 HOME=<scratch>
 $ ks add lsp-only --git https://example.test/lsp-only.git --agent codex
 HOME=<scratch>
-Installed 1 package in 3.79s
+Installed 1 package in 1.45s
 warning: restart Codex to load the changes
 note: created <scratch>/work/lsp-codex/ks.toml
 [exit 0]
@@ -403,7 +417,7 @@ lsp-only  1.1.0  git+https://example.test/lsp-only  claude: -  codex: installed
 HOME=<scratch>
 $ ks add agent-hook --git https://example.test/agent-hook.git --agent claude
 HOME=<scratch>
-Installed 1 package in 9.36s
+Installed 1 package in 2.58s
 warning: restart Claude Code to load the changes
 note: created <scratch>/work/ignored/ks.toml
 [exit 0]
@@ -440,7 +454,7 @@ skill-hook 1.1.0, for Claude Code:
 Enter s to skip selected hooks or MCP servers.
 Install these? [y/N/s] y
   Applying agent changes  0 of 2  1s
-Installed 1 package in 3.47s
+Installed 1 package in 2.22s
 warning: restart Claude Code to load the changes
 note: created <scratch>/work/update/ks.toml
 [exit 0]
@@ -453,8 +467,8 @@ HOME=<scratch>
   Checking the lock  0s
   Resolving dependencies  0 of 1  0s
   Solving dependency constraints  0s
-  Fetching packages  0 of 1  1s
-  Preparing packages  0 of 1  2s
+  Fetching packages  0 of 1  0s
+  Preparing packages  0 of 1  1s
 skill-hook 1.1.0 -> 1.1.1
 skill-hook's hook: pre_tool_use in skill review-code (skills/review-code/SKILL.md) (code shipped with this package and the part's definition changed since you approved 1.1.0)
 skill-hook 1.1.1, for Claude Code:
@@ -464,8 +478,8 @@ skill-hook 1.1.1, for Claude Code:
     skipping this hook leaves out skill review-code
 Enter s to skip selected hooks or MCP servers.
 Install these? [y/N/s] y
-  Applying agent changes  0 of 2  2s
-Updated 1 package in 3.92s
+  Applying agent changes  0 of 2  1s
+Updated 1 package in 3.10s
 warning: restart Claude Code to load the changes
   cause: the previous version of a hook or MCP server may run once more
   help: two restarts may be needed to load the new version
@@ -474,7 +488,7 @@ warning: restart Claude Code to load the changes
 $ ks update
 HOME=<scratch>
 skill-hook 1.1.1 -> 1.1.2
-Updated 1 package in 5.82s
+Updated 1 package in 3.67s
 warning: restart Claude Code to load the changes
 [exit 0]
 [real-home audit: agent config identical]
@@ -494,7 +508,7 @@ HOME=<scratch>
   Resolving dependencies  0 of 1  0s
   Solving dependency constraints  0s
   Fetching packages  0 of 1  1s
-  Preparing packages  0 of 1  1s
+  Preparing packages  0 of 1  2s
 skip-skill 1.1.0, for Claude Code:
   1. hook: pre_tool_use in skill review-code (skills/review-code/SKILL.md) runs `/usr/bin/true skipped`
     new
@@ -505,9 +519,9 @@ Install these? [y/N/s] s
 
 Skipping removes a part for every agent.
 Skip which? (numbers, for example 1,3) 1
-  Preparing packages  0 of 1  1s
+  Preparing packages  0 of 1  2s
   Applying agent changes  0 of 2  2s
-Installed 1 package in 4.52s
+Installed 1 package in 4.89s
 warning: restart Claude Code to load the changes
 warning: restart Codex to load the changes
 note: created <scratch>/work/skip/ks.toml
@@ -519,13 +533,13 @@ HOME=<scratch>
 skip-skill  1.1.0  git+https://example.test/skip-skill  claude: installed  codex: installed
 [exit 0]
 [real-home audit: agent config identical]
-Installed fixture skill: <scratch>/state/agents/claude/p-95496b12/marketplace-1/plugins/skip-skill/skills/skip-skill/SKILL.md
-Absent after skip: <scratch>/state/agents/claude/p-95496b12/marketplace-1/plugins/skip-skill/skills/review-code
-Installed fixture skill: <scratch>/.codex/plugins/cache/ks-p-95496b12/skip-skill/1.1.0/skills/skip-skill/SKILL.md
-Absent after skip: <scratch>/.codex/plugins/cache/ks-p-95496b12/skip-skill/1.1.0/skills/review-code
+Installed fixture skill: <scratch>/state/agents/claude/p-acd27fe9/marketplace-1/plugins/skip-skill/skills/skip-skill/SKILL.md
+Absent after skip: <scratch>/state/agents/claude/p-acd27fe9/marketplace-1/plugins/skip-skill/skills/review-code
+Installed fixture skill: <scratch>/.codex/plugins/cache/ks-p-acd27fe9/skip-skill/1.1.0/skills/skip-skill/SKILL.md
+Absent after skip: <scratch>/.codex/plugins/cache/ks-p-acd27fe9/skip-skill/1.1.0/skills/review-code
 $ ks sync
 HOME=<scratch>
-Audited 1 package in 3ms
+Audited 1 package in 5ms
 [exit 0]
 [real-home audit: agent config identical]
 ```
@@ -559,7 +573,7 @@ HOME=<scratch>
 $ ks check --against HEAD
 HOME=<scratch>
 warning: lsp-only 1.1.0: approval for language server pyright-lsp added
-Checked 1 project in 798ms
+Checked 1 project in 610ms
   1 warning
 [exit 0]
 [real-home audit: agent config identical]
@@ -644,21 +658,109 @@ HOME=<scratch>
   Solving dependency constraints  0s
   Preparing packages  0 of 1  0s
 details (untagged), for Claude Code:
-  1. hook: stop (2 hooks)
-    hook: stop (hooks/hooks.json) runs `/usr/bin/true` with arguments `["two words",""]`
+  1. hook: stop (6 hooks)
+    hook: stop (hooks/hooks.json) runs `/usr/bin/true` with arguments `["two words","",1]`
       new
       does not say what it may do: assume it can read and write anything and reach any server
     hook: stop (hooks/hooks.json) runs `/usr/bin/true` with shell `bash`
       new
       does not say what it may do: assume it can read and write anything and reach any server
+    hook: stop (hooks/hooks.json) sends an HTTP request to `https://example.test/hook` with cwd `work` and envFile `hook.env`
+      new
+      does not say what it may do: assume it can read and write anything and reach any server
+    hook: stop (hooks/hooks.json) is a `prompt` hook that ks cannot show
+      new
+      does not say what it may do: assume it can read and write anything and reach any server
+    hook: stop (hooks/hooks.json) is an `agent` hook that ks cannot show
+      new
+      does not say what it may do: assume it can read and write anything and reach any server
+    hook: stop (hooks/hooks.json) is a `mcp_tool` hook that ks cannot show
+      new
+      does not say what it may do: assume it can read and write anything and reach any server
   2. MCP server: remote connects to `https://example.test/mcp` and runs `/usr/bin/true proof-headers` for its headers
     new
     does not say what it may do: assume it can read and write anything and reach any server
-Enter s to skip selected hooks or MCP servers.
+  3. MCP server: stdio runs `/usr/bin/true "two words" 1 {"mode":"proof"} [2,3]`
+    new
+    does not say what it may do: assume it can read and write anything and reach any server
+  4. status line: statusLine (settings.json) runs `/usr/bin/true status`
+    new
+    does not say what it may do: assume it can read and write anything and reach any server
+Enter s to skip selected parts.
 Install these? [y/N/s] n
 error: installation declined
   help: answer s at the prompt to skip a part, or pass `--without <part>`
 [exit 1]
+[real-home audit: agent config identical]
+$ ks lock
+HOME=<scratch>
+Locked 1 package in 13ms
+[exit 0]
+[real-home audit: agent config identical]
+$ ks why details
+HOME=<scratch>
+details (direct requirement in ks.toml)
+  hook: stop (hooks/hooks.json)
+    runs `/usr/bin/true` with arguments `["two words","",1]`
+    does not say what it may do: assume it can read and write anything and reach any server
+  hook: stop (hooks/hooks.json)
+    runs `/usr/bin/true` with shell `bash`
+    does not say what it may do: assume it can read and write anything and reach any server
+  hook: stop (hooks/hooks.json)
+    sends an HTTP request to `https://example.test/hook` with cwd `work` and envFile `hook.env`
+    does not say what it may do: assume it can read and write anything and reach any server
+  hook: stop (hooks/hooks.json)
+    is a `prompt` hook that ks cannot show
+    does not say what it may do: assume it can read and write anything and reach any server
+  hook: stop (hooks/hooks.json)
+    is an `agent` hook that ks cannot show
+    does not say what it may do: assume it can read and write anything and reach any server
+  hook: stop (hooks/hooks.json)
+    is a `mcp_tool` hook that ks cannot show
+    does not say what it may do: assume it can read and write anything and reach any server
+  MCP server: remote
+    connects to `https://example.test/mcp` and runs `/usr/bin/true proof-headers` for its headers
+    does not say what it may do: assume it can read and write anything and reach any server
+  MCP server: stdio
+    runs `/usr/bin/true "two words" 1 {"mode":"proof"} [2,3]`
+    does not say what it may do: assume it can read and write anything and reach any server
+  status line: statusLine (settings.json)
+    runs `/usr/bin/true status`
+    does not say what it may do: assume it can read and write anything and reach any server
+[exit 0]
+[real-home audit: agent config identical]
+$ ks info --local details
+HOME=<scratch>
+details path+details
+  Source: path+details
+  hook: stop (hooks/hooks.json), Claude Code only
+    runs `/usr/bin/true` with arguments `["two words","",1]`
+    does not say what it may do: assume it can read and write anything and reach any server
+  hook: stop (hooks/hooks.json), Claude Code only
+    runs `/usr/bin/true` with shell `bash`
+    does not say what it may do: assume it can read and write anything and reach any server
+  hook: stop (hooks/hooks.json), Claude Code only
+    sends an HTTP request to `https://example.test/hook` with cwd `work` and envFile `hook.env`
+    does not say what it may do: assume it can read and write anything and reach any server
+  hook: stop (hooks/hooks.json), Claude Code only
+    is a `prompt` hook that ks cannot show
+    does not say what it may do: assume it can read and write anything and reach any server
+  hook: stop (hooks/hooks.json), Claude Code only
+    is an `agent` hook that ks cannot show
+    does not say what it may do: assume it can read and write anything and reach any server
+  hook: stop (hooks/hooks.json), Claude Code only
+    is a `mcp_tool` hook that ks cannot show
+    does not say what it may do: assume it can read and write anything and reach any server
+  MCP server: remote, Claude Code only
+    connects to `https://example.test/mcp` and runs `/usr/bin/true proof-headers` for its headers
+    does not say what it may do: assume it can read and write anything and reach any server
+  MCP server: stdio, Claude Code only
+    runs `/usr/bin/true "two words" 1 {"mode":"proof"} [2,3]`
+    does not say what it may do: assume it can read and write anything and reach any server
+  status line: statusLine (settings.json), Claude Code only
+    runs `/usr/bin/true status`
+    does not say what it may do: assume it can read and write anything and reach any server
+[exit 0]
 [real-home audit: agent config identical]
 ```
 
@@ -668,9 +770,12 @@ error: installation declined
 HOME=<scratch>
 $ ks lock
 HOME=<scratch>
-Locked 1 package in 11ms
-[exit 0]
+error: cannot read executable parts for package "linked"
+  cause: cannot read loader "skills/linked": cannot copy plugin symlink
+  help: fix the reported component in the package source, then run `ks lock`
+[exit 1]
 [real-home audit: agent config identical]
+Seeded a matching lock entry to exercise a query of an older lock.
 $ ks why linked
 HOME=<scratch>
 linked (direct requirement in ks.toml)
@@ -708,6 +813,77 @@ $ ks check --json
 HOME=<scratch>
 {"status":"ok","problems":[],"warnings":[]}
 [exit 0]
+[real-home audit: agent config identical]
+```
+
+## 13. Refuse malformed README frontmatter across lock, check and preview
+
+The bare skill starts with a mixed-case `Skill.md`. Run `ks check` inside
+`malformed/` and the other two commands from the consuming project. Quoting
+the README description fixes its YAML. Moving the README outside the skill
+folder also avoids parsing it as skill content.
+
+```text
+HOME=<scratch>
+$ ks lock
+HOME=<scratch>
+error: cannot read executable parts for package "malformed"
+  cause: cannot read loader "README.md": invalid frontmatter YAML: mapping values are not allowed in
+         this context at byte 21 line 1 column 22
+  help: fix the reported component in the package source, then run `ks lock`
+[exit 1]
+[real-home audit: agent config identical]
+$ ks check
+HOME=<scratch>
+error: cannot inspect executable parts in `ks.toml`
+  cause: cannot read loader "README.md": invalid frontmatter YAML: mapping values are not allowed in
+         this context at byte 21 line 1 column 22
+  help: repair the indicated executable loader and run ks check again
+[exit 1]
+[real-home audit: agent config identical]
+$ ks sync --agent claude --dry-run
+HOME=<scratch>
+error: cannot read executable parts for package "malformed"
+  cause: cannot parse built plugin parts: cannot read plugin parts at
+         <scratch>/ks-sync-69uIOI/store/v1/trees/fc/fc85063f87716845c2759aeabb0bb7a9a7a57f3040a1823aa30f747bdf37e29c:
+         cannot read loader "README.md": invalid frontmatter YAML: mapping values are not allowed in
+         this context at byte 21 line 1 column 22
+  help: fix the reported component in the package source, then run `ks lock`
+[exit 1]
+[real-home audit: agent config identical]
+Workaround: description: "Use when: setting up hooks"
+$ ks lock
+HOME=<scratch>
+Locked 1 package in 6ms
+[exit 0]
+[real-home audit: agent config identical]
+$ ks check
+HOME=<scratch>
+Checked 1 skill in 1ms
+[exit 0]
+[real-home audit: agent config identical]
+$ ks sync --agent claude --dry-run
+HOME=<scratch>
+claude (project)
+  Build marketplace generation 1
+  Register marketplace generation 1
+  Enable plugin malformed@ks-p-51e79ac1
+[exit 0]
+[real-home audit: agent config identical]
+```
+
+## 14. Refuse a stray event beside the hooks map
+
+```text
+HOME=<scratch>
+$ ks sync --agent claude --dry-run
+HOME=<scratch>
+error: cannot read executable parts for package "stray"
+  cause: cannot parse built plugin parts: cannot read plugin parts at
+         <scratch>/ks-sync-umPLXB/store/v1/trees/69/69ab1cca9d490d9bae346380ae9c82f061d8c52e7133ece8970941cbf6cd7dd6:
+         cannot read loader "hooks/hooks.json": unexpected key "Stop" next to hooks
+  help: fix the reported component in the package source, then run `ks lock`
+[exit 1]
 [real-home audit: agent config identical]
 ```
 
@@ -788,6 +964,10 @@ macOS. The Linux and Windows results come from CI.
 | `generated_canonical_manifest_collides_with_long_s_manifest` in `knacksack-index` | Generated manifests reject folded path collisions. | All six |
 | `proven_hook_forms_are_supported_at_stage_and_verify` and `sync_restages_the_previous_marker_and_grants_twelve_hooks_without_rewriting_lock` in `agents::codex::trust_tests` | The adapter accepts the supported hook forms and refreshes the old marker while keeping the lock. | All six |
 | `codex_scratch_home_reports_proven_hook_forms` in `agents::codex::trust_tests` | The real CLI reports the supported hook forms. | Ignored in CI. Needs the real CLI and a scratch home. |
+| `lock_check_and_sync_refuse_malformed_markdown_in_skill_scope` | Lock, author check and sync report the same YAML cause for both bare skills and plugins with a whole-package skill directory. | All six |
+| `prompt_and_queries_show_hook_kinds_settings_and_execution_fields` | The prompt and local queries share hook, setting and server descriptions, including JSON arguments and execution fields. | All six |
+| `lock_validates_loaders_without_recording_new_approvals` in `crates/knacksack/tests/lock.rs` | Lock rejects an invalid loader and records no new approvals for a valid one. | All six |
+| `hook_files_refuse_each_unknown_key` in `knacksack-index` | A stray wrapped-loader key gets a diagnostic naming the key. | All six |
 
 The unqualified test names are in `crates/knacksack/tests/sync.rs`.
 
@@ -831,6 +1011,27 @@ The unqualified test names are in `crates/knacksack/tests/sync.rs`.
 - The mixed plugin now exercises a literal `${PLUGIN_ROOT}` command.
   Codex reports the expanded cache path and a trusted hook, with no loader
   warnings.
+
+### Final review round
+
+- The local queries now explain what every discovered part does. The
+  `statusLine` command is visible in scenario 2. Scenario 10 shows the
+  HTTP request target, working directory and environment file, plus labels
+  for prompt, agent and MCP tool hooks. Both queries show the same actions
+  as the prompt. The command lists keep the number, object and array
+  arguments in JSON.
+- Lock now rejects the same malformed README as author check and sync
+  preview. All three name `README.md` and report the mapping-value error
+  at byte 21, line 1, column 22. Quoting the description lets all three
+  succeed with the mixed-case `Skill.md` still in place.
+- A stray `Stop` key beside `hooks` now gets a diagnostic naming the key.
+  The failed preview leaves no lock.
+- The symlink scenario now seeds a matching older lock after recording the
+  fresh lock refusal. This keeps the query failure visible without implying
+  that the current lock command still accepts the tree.
+- The first preview capture exposed the machine's temporary directory in
+  its diagnostic. The proof now runs previews with `TMPDIR` under the
+  scratch home, so the existing path cleanup covers them.
 
 The rerun surfaced no additional CLI defect.
 
@@ -881,7 +1082,5 @@ pruned roots (relative to the home): Library,Documents,Downloads,Desktop,Movies,
 (~/Library is pruned above except its Keychains folder, where an agent sign-in would write. The OS touches login.keychain-db all day, so a bare mtime there proves nothing; no sign-in command is ever run:)
 <home>/Library/Keychains
 <home>/Library/Keychains/login.keychain-db
-<home>/Library/Keychains/<id>/keychain-2.db-wal
-<home>/Library/Keychains/<id>/keychain-2.db
 --- end of list ---
 ```
