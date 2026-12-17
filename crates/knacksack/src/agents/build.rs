@@ -383,6 +383,16 @@ pub(crate) fn root_skill_file(root: &Path) -> Result<Option<String>, PartsError>
     View::new(root).file_path("SKILL.md")
 }
 
+pub(crate) fn validate_root_skill_entry(entries: &[Entry]) -> Result<(), PartsError> {
+    if let Some(entry) = entries
+        .iter()
+        .find(|entry| fold_package_path(&entry.path) == "skill.md")
+    {
+        parts::reject_symlink(Path::new(&entry.path), entry.kind == EntryKind::Symlink)?;
+    }
+    Ok(())
+}
+
 pub(crate) fn package_kind_on_disk(root: &Path) -> Result<PackageKind, PartsError> {
     if root_skill_file(root)?.is_none() {
         return Ok(PackageKind::Plugin);

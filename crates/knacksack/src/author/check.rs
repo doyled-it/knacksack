@@ -13,7 +13,7 @@ use serde_json::Value;
 
 use crate::{
     ExitCode,
-    agents::build::inspect_exclusions,
+    agents::{AdapterError, build::inspect_exclusions, parts::PartsError},
     checksum::entries_from_dir,
     executable::{
         EntryFiles, ExecutableError, ExecutableParts, MANIFESTS, Runs, executable_parts, runs,
@@ -107,8 +107,21 @@ pub(crate) fn inspect(
             .cause(cause)
             .help("run ks new --skill, ks new --plugin, or ks new --marketplace to create one")
     };
-    let kind = find_kind(root, marketplace)
-        .map_err(|error| detection_error(relative_error(root, &error)))?;
+    let kind = find_kind(root, marketplace).map_err(|error| {
+        if let Some(link) = error
+            .get_ref()
+            .and_then(|cause| cause.downcast_ref::<PartsError>())
+        {
+            let folder = root.file_name().unwrap_or_default().to_string_lossy();
+            let name = manifest
+                .as_ref()
+                .and_then(|manifest| manifest.package.as_ref())
+                .map_or(folder.as_ref(), |package| package.name.as_str());
+            AdapterError::invalid_package(name, link.relative_to(root)).into()
+        } else {
+            detection_error(relative_error(root, &error))
+        }
+    })?;
     let Some(kind) = kind else {
         if allow_project
             || manifest

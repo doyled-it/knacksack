@@ -25,6 +25,7 @@ use crate::manifest::normalize_plugin_path;
 use crate::output::diagnostic::Diagnostic;
 
 const MAX_JSON_BYTES: u64 = executable::MAX_LOADER_BYTES as u64;
+const SYMLINK_CAUSE: &str = "plugin components cannot be symlinks";
 /// A component that could not be read or validated.
 #[derive(Debug)]
 pub struct PartsError {
@@ -38,6 +39,17 @@ impl PartsError {
             path: path.into(),
             cause: cause.to_string(),
         }
+    }
+
+    pub(crate) fn is_symlink(&self) -> bool {
+        self.cause == SYMLINK_CAUSE
+    }
+
+    pub(crate) fn relative_to(&self, root: &Path) -> Self {
+        Self::new(
+            self.path.strip_prefix(root).unwrap_or(&self.path),
+            &self.cause,
+        )
     }
 }
 
@@ -673,11 +685,12 @@ pub(super) fn is_link(meta: &Metadata) -> bool {
 }
 
 fn reject_link(path: &Path, meta: &Metadata) -> Result<(), PartsError> {
-    if is_link(meta) {
-        return Err(PartsError::new(
-            path,
-            "plugin components cannot be symlinks",
-        ));
+    reject_symlink(path, is_link(meta))
+}
+
+pub(super) fn reject_symlink(path: &Path, symlink: bool) -> Result<(), PartsError> {
+    if symlink {
+        return Err(PartsError::new(path, SYMLINK_CAUSE));
     }
     Ok(())
 }
