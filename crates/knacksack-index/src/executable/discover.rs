@@ -509,35 +509,46 @@ pub(super) fn component_path(path: &str, relative: &str) -> Result<String, Execu
 
 /// Resolve a module entry from its hooks file to a path relative to the plugin root.
 pub fn module_path(loader: &str, relative: &str) -> Result<String, ExecutableError> {
-    let invalid = || {
-        ExecutableError::loader(
-            loader,
-            format!(
-                "invalid module path {relative:?}. Expected a path relative to the hooks file that stays inside the plugin"
-            ),
-        )
-    };
+    let invalid =
+        |rule| ExecutableError::loader(loader, format!("invalid module path {relative:?}. {rule}"));
+    let outside =
+        || invalid("Expected a path relative to the hooks file that stays inside the plugin");
     if relative.is_empty()
         || relative.starts_with('/')
         || relative.contains([':', '?', '#', '\\'])
         || relative.chars().any(char::is_control)
     {
-        return Err(invalid());
+        return Err(outside());
+    }
+    if relative.contains(['$', '~', '%']) {
+        return Err(invalid("Module paths cannot contain '$', '~', or '%'"));
+    }
+    if relative.ends_with('/') {
+        return Err(invalid("Module paths cannot end with '/'"));
     }
     let mut segments: Vec<_> = loader
         .rsplit_once('/')
         .map_or_else(Vec::new, |(parent, _)| parent.split('/').collect());
+    let mut seen_name = false;
     for segment in relative.split('/') {
         match segment {
             "" | "." => (),
-            ".." => {
-                segments.pop().ok_or_else(invalid)?;
+            ".." if seen_name => {
+                return Err(invalid(
+                    "Parent segments ('..') must precede all named segments",
+                ));
             }
-            _ => segments.push(segment),
+            ".." => {
+                segments.pop().ok_or_else(outside)?;
+            }
+            name => {
+                segments.push(name);
+                seen_name = true;
+            }
         }
     }
     if segments.is_empty() {
-        return Err(invalid());
+        return Err(outside());
     }
     Ok(segments.join("/"))
 }

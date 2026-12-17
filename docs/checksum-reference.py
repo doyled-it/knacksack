@@ -638,14 +638,24 @@ def relative_path(path, *, allow_root=False):
 def module_path(loader, path):
     if not path or path.startswith("/") or re.search(r"[:?#\\\x00-\x1f\x7f-\x9f]", path):
         raise ValueError(f"invalid module path {path!r}")
+    if any(char in path for char in "$~%"):
+        raise ValueError(f"invalid module path {path!r}. Module paths cannot contain '$', '~', or '%'")
+    if path.endswith("/"):
+        raise ValueError(f"invalid module path {path!r}. Module paths cannot end with '/'")
     segments = loader.split("/")[:-1]
+    seen_name = False
     for segment in path.split("/"):
         if segment == "..":
+            if seen_name:
+                raise ValueError(
+                    f"invalid module path {path!r}. Parent segments ('..') must precede all named segments"
+                )
             if not segments:
                 raise ValueError(f"invalid module path {path!r}")
             segments.pop()
         elif segment not in {"", "."}:
             segments.append(segment)
+            seen_name = True
     if not segments:
         raise ValueError(f"invalid module path {path!r}")
     return "/".join(segments)

@@ -1000,6 +1000,27 @@ mod tests {
     }
 
     #[test]
+    fn module_paths_refuse_unverified_forms() {
+        let loader = "hooks/hooks.json";
+        for (entry, rule) in [
+            ("$root/m.js", "Module paths cannot contain '$', '~', or '%'"),
+            ("dir/~/m.js", "Module paths cannot contain '$', '~', or '%'"),
+            ("m%2ejs", "Module paths cannot contain '$', '~', or '%'"),
+            ("m.js/", "Module paths cannot end with '/'"),
+            (
+                "a/../m.js",
+                "Parent segments ('..') must precede all named segments",
+            ),
+        ] {
+            let error = module_path(loader, entry).unwrap_err();
+            assert_eq!(
+                error.to_string(),
+                format!("cannot read loader {loader:?}: invalid module path {entry:?}. {rule}")
+            );
+        }
+    }
+
+    #[test]
     fn module_paths_cannot_escape_the_package() {
         let entries = [file(
             "hooks/hooks.json",

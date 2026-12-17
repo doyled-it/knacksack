@@ -2210,6 +2210,66 @@ paths from the base. The Rust integration tests and the
 }
 ```
 
+### Dollar sign in a module path
+
+```executable-parts-vector
+{
+  "name": "Dollar sign in a module path",
+  "entries": [
+    {"path":"hooks/hooks.json","kind":"f","text":"{\"modules\":[\"./$root/m.js\"]}"}
+  ],
+  "expect_error": "Module paths cannot contain '$', '~', or '%'"
+}
+```
+
+### Tilde in a module path
+
+```executable-parts-vector
+{
+  "name": "Tilde in a module path",
+  "entries": [
+    {"path":"hooks/hooks.json","kind":"f","text":"{\"modules\":[\"~/m.js\"]}"}
+  ],
+  "expect_error": "Module paths cannot contain '$', '~', or '%'"
+}
+```
+
+### Percent sign in a module path
+
+```executable-parts-vector
+{
+  "name": "Percent sign in a module path",
+  "entries": [
+    {"path":"hooks/hooks.json","kind":"f","text":"{\"modules\":[\"m%2ejs\"]}"}
+  ],
+  "expect_error": "Module paths cannot contain '$', '~', or '%'"
+}
+```
+
+### Trailing slash in a module path
+
+```executable-parts-vector
+{
+  "name": "Trailing slash in a module path",
+  "entries": [
+    {"path":"hooks/hooks.json","kind":"f","text":"{\"modules\":[\"m.js/\"]}"}
+  ],
+  "expect_error": "Module paths cannot end with '/'"
+}
+```
+
+### Nonleading parent segment in a module path
+
+```executable-parts-vector
+{
+  "name": "Nonleading parent segment in a module path",
+  "entries": [
+    {"path":"hooks/hooks.json","kind":"f","text":"{\"modules\":[\"a/../m.js\"]}"}
+  ],
+  "expect_error": "Parent segments ('..') must precede all named segments"
+}
+```
+
 ### Modules in a referenced hooks file
 
 ```executable-parts-vector
