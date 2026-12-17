@@ -85,6 +85,11 @@ Each was made by root (or an epic lead, confirmed by root) without Michael. Newe
 - 2026-12-15, #26 (root): started as design and rehearsal only, in fresh clones and a scratch home. No push to doyled-it-skills or agentic-dev-setup before Michael approves.
 - 2026-12-16, PR 84 (root): `ks self update` on Windows retries for about 2.5 seconds when another program holds a binary. The shared test helper `exec_support` is a hidden public module of the library, accepted for now. One test run under heavy load kept a copied `ks` busy for 10 seconds, cause unknown.
 - 2026-12-16 (root): leads answer two prompts in their own workers' terminals, so work does not stop overnight: skip untrusted Codex hooks, and approve one local commit in the worker's own worktree. Everything else still goes to root.
+- 2026-12-16, #86 local folder marketplace: root approved the lead's one-page design with six additions: Windows path forms, a sync with nothing to do stays under 100 ms, one warning about Git-ignored files that get copied, the resolved folder shown in the prompt and in `ks why`, proof of switching back to the Git URL without carrying approvals, and clear errors for a missing folder.
+
+- 2026-12-16, #86 local folder marketplace, root: ks.lock records a folder package with its own `path+` form, used only for local marketplaces. The registry index parser, the publish service and `ks publish` refuse it, with tests. The install prompt line that shows the resolved folder waits for #77 and PR 95 does not merge without it. A no-op sync from a folder of 11 plugins takes 26.5 ms against 15.5 ms from Git, so no stat cache for now.
+- 2026-12-16, #77 (PR 92, merged), the lead's calls confirmed by root: `ks info --local` lists a locked package's ignored agent hooks; frontmatter hooks are read only from Markdown that Claude Code loads as a component (skills, commands, agents, a bare skill's folder, manifest paths), so a README elsewhere cannot block an install; keys beside `mcpServers` in .mcp.json are hashed but not listed; digests change for packages that ship settings.json, .lsp.json or monitors, with new vectors and no migration before release; a hooks file with an unknown top-level key (`$schema`, `version`, an event beside `hooks`) is refused, and a bare skill's README with malformed frontmatter blocks its install with a named error. The #86 rehearsal checks real plugins for these and, with a logged-in Claude Code, whether frontmatter hooks run.
+- 2026-12-16 (root): leads may approve the docs site build and its unit tests in their workers when scripts/docs_site.py is unchanged from main. Root answers plain local commit prompts in every knacksack worker with a watcher, because a waiting prompt shows in Orca as needing Michael. The watcher never chooses "don't ask again".
 
 ## Decided by Michael
 
@@ -106,6 +111,9 @@ Each was made by root (or an epic lead, confirmed by root) without Michael. Newe
 - 2026-12-15: roadmap Version 7. New issue "Fix what the rehearsal found", required for v1 and done before any real switch.
 - 2026-12-15: approved the #26 plan. One pull request in doyled-it-skills and one in agentic-dev-setup (a `--ks` mode, today's installer stays the default), opened after the fixes. Michael switches first, the other two developers after 0.1.0. The 9 re-exported upstream plugins keep following their latest code. The installer removes the old marketplace entry from both agents after a switch.
 - 2026-12-15: passed the #80 design with changes. Each prompt opens with "ks cannot verify this code", then says whether the code uses the network, writes files, starts programs or reads secrets, then names what ks found. Gate G needs those answers right for at least 95% of parts on a fresh sample, and a miss comes back to Michael before it ships.
+- 2026-12-16: passed the #86 design. ks accepts the Codex hook forms that real Codex runs proved and refuses the rest; adopt takes over Codex copies, works for claude-* names, writes no version pins, and shows any version change before the confirmation; slow commands show one progress line. The 17-plugin rehearsal repeats right after these fixes, without waiting for #80.
+- 2026-12-16: a marketplace in a local folder is part of 0.1.0 (in #86). Root had recommended leaving it for later.
+- 2026-12-16, #86 docs: Michael approved a new how-to guide, "Try your changes before you publish", plus the missing Git marketplace example. It ships in the same pull request as the local folder marketplace.
 
 ## Waiting for Michael's go (outward steps)
 
@@ -119,3 +127,5 @@ Each was made by root (or an epic lead, confirmed by root) without Michael. Newe
 ## Nits accepted without a fix
 
 - #9 (PR 28): help columns are ragged between the Install, Author and Housekeeping groups; two more cosmetic help nits from review.
+- #77 (PR 92): `ks lock` accepts a symlinked root SKILL.md that sync refuses (fixed in #80's first PR); a hook of an unknown type shows no command.
+- #86: cache-loss help says "run ks lock again" for outdated, why, tree, adopt and doctor; the failed Git-ignored file scan warning omits git's own message; doctor labels a missing folder lock_unreadable.
