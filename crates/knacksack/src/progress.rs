@@ -215,19 +215,6 @@ impl<W: Write> Display<W> {
 
     fn note(&mut self, activity: &str, now: Instant) {
         if let Some(phase) = &mut self.phase {
-            let activity = activity
-                .rsplit_once(' ')
-                .map_or(activity, |(command, key)| {
-                    if key
-                        .split_once('@')
-                        .is_some_and(|(plugin, _)| plugin == phase.item)
-                        || key == phase.item
-                    {
-                        command
-                    } else {
-                        activity
-                    }
-                });
             phase.activity = safe_label(activity);
             self.refresh(now);
         }
@@ -458,10 +445,15 @@ fn git_label(verb: Option<&str>) -> &'static str {
 }
 
 pub(crate) fn agent(program: &str, args: &[String]) {
-    with_display(|display, now| display.note(&agent_label(program, args), now));
+    with_display(|display, now| {
+        if let Some(phase) = &display.phase {
+            let label = agent_label(program, args, &phase.item);
+            display.note(&label, now);
+        }
+    });
 }
 
-fn agent_label(program: &str, args: &[String]) -> String {
+fn agent_label(program: &str, args: &[String], item: &str) -> String {
     let program = Path::new(program)
         .file_stem()
         .and_then(|name| name.to_str());
@@ -485,7 +477,10 @@ fn agent_label(program: &str, args: &[String]) -> String {
             let mut label = format!("{name} plugin {action}");
             if let Some(key) = args.get(2)
                 && key.split_once('@').is_some_and(|(plugin, market)| {
-                    validate_package_name(plugin) && validate_package_name(market)
+                    plugin != item
+                        && key != item
+                        && validate_package_name(plugin)
+                        && validate_package_name(market)
                 })
             {
                 label.push(' ');
