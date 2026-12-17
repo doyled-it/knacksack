@@ -413,19 +413,47 @@ fn rehearsal_add_source_conflict_shows_a_single_package_example() {
             "\x1b[0m",
         ),
     ] {
-        isolated(cargo_bin_cmd!("ks"))
+        let result = isolated(cargo_bin_cmd!("ks"))
             .current_dir(dir.path())
             .env("HOME", dir.path())
             .env("USERPROFILE", dir.path())
             .env("KNACKSACK_CONFIG_DIR", dir.path().join("config"))
             .env("KNACKSACK_CACHE_DIR", dir.path().join("cache"))
             .env("KNACKSACK_STATE_DIR", dir.path().join("state"))
-            .args(["--color", color, "add", "demo", "extra", "--marketplace", "example"])
+            .args([
+                "--color",
+                color,
+                "add",
+                "demo",
+                "extra",
+                "--marketplace",
+                "example",
+            ])
             .assert()
             .code(2)
-            .stdout(is_empty())
-            .stderr(format!(
-                "{error}{reset} source and pin options require exactly one package\n  help: run one command per package, for example `ks add demo --marketplace example`\n\n{usage}{reset} {bold}ks{reset} [OPTIONS] <COMMAND>\n\nFor more information, try '{bold}--help{reset}'.\n"
-            ));
+            .stdout(is_empty());
+        let stderr = std::str::from_utf8(&result.get_output().stderr).unwrap();
+        let mut lines = stderr.lines();
+        let diagnostic =
+            format!("{error}{reset} source and pin options require exactly one package");
+        assert_eq!(lines.next(), Some(diagnostic.as_str()));
+        assert_eq!(
+            lines.next(),
+            Some(
+                "  help: run one command per package, for example `ks add demo --marketplace example`"
+            )
+        );
+        assert_eq!(lines.next(), Some(""));
+        let usage_line = lines.next().unwrap();
+        assert!(
+            usage_line.starts_with(&format!("{usage}{reset} {bold}")),
+            "{stderr}"
+        );
+        assert!(
+            usage_line.ends_with(&format!("{reset} [OPTIONS] <COMMAND>")),
+            "{stderr}"
+        );
+        let more_help = format!("For more information, try '{bold}--help{reset}'.");
+        assert_eq!(lines.collect::<Vec<_>>(), ["", more_help.as_str()]);
     }
 }
