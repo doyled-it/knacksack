@@ -39,6 +39,13 @@ reason_cases! {
     variable_program, ProgramFromVariable, "program-from-variable", [true; 5], [CannotTell; 5];
     wrapper, RunsThroughAWrapper, "runs-through-a-wrapper", [true; 5], [CannotTell; 5];
     unknown_program, UnknownProgram, "unknown-program", [true; 5], [CannotTell; 5];
+    unknown_package, UnknownPackage, "unknown-package", [true; 5], [CannotTell; 5];
+    uncertain_write, WritesAtRunTime, "writes-at-run-time", [false, true, false, false, false],
+        [NoSign, CannotTell, NoSign, NoSign, NoSign];
+    external_cwd, WorkingDirectoryOutsidePackage, "working-directory-outside-package",
+        [false, false, false, false, true], [NoSign, NoSign, NoSign, NoSign, CannotTell];
+    unresolved_host, RemoteHostUnresolved, "remote-host-unresolved",
+        [true, false, false, false, false], [CannotTell, NoSign, NoSign, NoSign, NoSign];
     runtime_code, RunsCodeBuiltAtRunTime, "runs-code-built-at-run-time", [true; 5], [CannotTell; 5];
     runtime_load, LoadsCodeAtRunTime, "loads-code-at-run-time", [true; 5], [CannotTell; 5];
     download, DownloadsAndRuns, "downloads-and-runs", [true; 5], [CannotTell; 5];

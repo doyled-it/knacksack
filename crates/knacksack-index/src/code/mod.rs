@@ -28,7 +28,7 @@ pub(crate) use shell::{Edge, EmbeddedCode};
 pub use shell::{EdgeKind, Language, ReadOutput, read_shell};
 pub use types::{Answer, Answers, CodeFindings, FilesSeen, Finding, Question, Reason, Unfollowed};
 
-pub const READER_VERSION: u32 = 3;
+pub const READER_VERSION: u32 = 4;
 
 /// Read a part from its verified definitions and the files in its digest reach.
 pub fn read_part(entries: &[Entry], parts: &ExecutableParts, part: &ExecPart) -> CodeFindings {
@@ -40,7 +40,8 @@ pub fn read_part(entries: &[Entry], parts: &ExecutableParts, part: &ExecPart) ->
 /// Read the requested parts in order, sharing file readings and a package budget.
 ///
 /// After the package limit is reached, remaining parts report that limit and
-/// answer `CannotTell` to every question.
+/// answer `CannotTell` to every question. The part that reaches the limit
+/// keeps the observations it already made.
 pub fn read_parts(
     entries: &[Entry],
     parts: &ExecutableParts,

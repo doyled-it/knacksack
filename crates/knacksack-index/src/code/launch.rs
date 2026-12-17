@@ -2,11 +2,17 @@ use serde_json::Value;
 
 use crate::executable::{ExecPart, PartKind};
 
+use super::{
+    Language, shell,
+    tables::{LAUNCH_INTERPRETERS, SHELL_INTERPRETERS},
+};
+
 #[derive(Debug, Eq, PartialEq)]
 pub(super) enum Launch<'a> {
     Shell {
         command: &'a str,
         shell: Option<&'a str>,
+        header_helper: bool,
     },
     Argv {
         program: &'a str,
@@ -40,27 +46,14 @@ pub(super) const ROOT_ENV: &[&str] = &["CLAUDE_PLUGIN_ROOT", "PLUGIN_ROOT", "CLA
 
 pub(super) fn interpreter(word: &str) -> bool {
     let word = word.rsplit('/').next().unwrap_or(word);
-    matches!(
-        word,
-        "sh" | "bash"
-            | "dash"
-            | "zsh"
-            | "ksh"
-            | "node"
-            | "nodejs"
-            | "bun"
-            | "deno"
-            | "ruby"
-            | "perl"
-            | "php"
-            | "lua"
-            | "pwsh"
-            | "powershell"
-    ) || word.strip_prefix("python").is_some_and(|suffix| {
-        suffix
-            .bytes()
-            .all(|byte| byte.is_ascii_digit() || byte == b'.')
-    })
+    LAUNCH_INTERPRETERS
+        .iter()
+        .any(|names| names.contains(&word))
+        || shell::interpreter(word) == Some(Language::Python)
+}
+
+pub(super) fn shell_name(word: &str) -> bool {
+    SHELL_INTERPRETERS.contains(&word.rsplit('/').next().unwrap_or(word))
 }
 
 fn starting_word(mut command: &str) -> Option<(&str, usize)> {
@@ -167,7 +160,11 @@ fn shell(value: &Value) -> Option<Launch<'_>> {
         Some(shell) => Some(shell.as_str()?),
         None => None,
     };
-    Some(Launch::Shell { command, shell })
+    Some(Launch::Shell {
+        command,
+        shell,
+        header_helper: false,
+    })
 }
 
 fn argv(value: &Value) -> Option<Launch<'_>> {
@@ -190,48 +187,78 @@ fn command(value: &Value) -> Option<&str> {
         .filter(|command| !command.trim().is_empty())
 }
 
-/// Environment variables that make an interpreter or loader run other code before the program.
-pub const PRELOAD_ENV: &[&str] = &[
-    "BASH_ENV",
-    "ENV",
-    "PROMPT_COMMAND",
-    "NODE_OPTIONS",
-    "NODE_PATH",
-    "PYTHONSTARTUP",
-    "PYTHONPATH",
-    "PYTHONHOME",
-    "PYTHONINSPECT",
-    "PERL5OPT",
-    "PERL5LIB",
-    "RUBYOPT",
-    "RUBYLIB",
-    "JAVA_TOOL_OPTIONS",
-    "_JAVA_OPTIONS",
-    "JDK_JAVA_OPTIONS",
-    "LD_PRELOAD",
-    "LD_LIBRARY_PATH",
-    "LD_AUDIT",
-    "DYLD_INSERT_LIBRARIES",
-    "DYLD_LIBRARY_PATH",
-    "DYLD_FRAMEWORK_PATH",
-    "DYLD_FALLBACK_LIBRARY_PATH",
-    "PATH",
-    "HOME",
-    "GIT_CONFIG_GLOBAL",
-    "GIT_CONFIG_COUNT",
-    "GIT_SSH",
-    "GIT_PROXY_COMMAND",
-    "GIT_SSH_COMMAND",
-    "GIT_EXTERNAL_DIFF",
-    "GIT_ASKPASS",
-    "GIT_PAGER",
-    "PAGER",
-    "EDITOR",
-    "VISUAL",
-    "BUN_OPTIONS",
-    "DENO_DIR",
-    "XDG_CONFIG_HOME",
-];
+macro_rules! preload_rules {
+    (
+        names: [$($name:literal),+ $(,)?],
+        prefixes: [$($prefix:literal => $example:literal),+ $(,)?],
+        suffixes: [$($suffix:literal => $ending_example:literal),+ $(,)?],
+        contains: $pattern:literal => $pattern_example:literal $(,)?
+    ) => {
+        /// Exact loader names and representative names from each loader family.
+        pub const PRELOAD_ENV: &[&str] = &[
+            $($name,)+ $($example,)+ $($ending_example,)+ $pattern_example,
+        ];
+
+        fn matches_preload_rule(name: &str) -> bool {
+            matches!(name, $($name)|+)
+                || [$($prefix),+].iter().any(|prefix| name.starts_with(prefix))
+                || [$($suffix),+].iter().any(|suffix| name.ends_with(suffix))
+                || name.contains($pattern)
+        }
+    };
+}
+
+preload_rules! {
+    names: [
+        "BASH_ENV", "ENV", "SHELLOPTS", "BASHOPTS", "PS4", "PROMPT_COMMAND", "ZDOTDIR",
+        "PATH", "HOME", "PAGER", "EDITOR", "VISUAL", "DENO_DIR",
+    ],
+    prefixes: [
+        "BASH_FUNC_" => "BASH_FUNC_LS",
+        "PYTHON" => "PYTHONUSERBASE",
+        "NODE_" => "NODE_REPL_EXTERNAL_MODULE",
+        "RUBY" => "RUBYOPT",
+        "PERL" => "PERL5OPT",
+        "PHP" => "PHPRC",
+        "JAVA_" => "JAVA_HOME",
+        "_JAVA_" => "_JAVA_HOME",
+        "JDK_" => "JDK_HOME",
+        "LD_" => "LD_AUDIT",
+        "DYLD_" => "DYLD_INSERT_LIBRARIES",
+        "GIT_" => "GIT_SSH",
+        "XDG_" => "XDG_CONFIG_HOME",
+        "SSL" => "SSL_CERT_FILE",
+        "OPENSSL_" => "OPENSSL_CONF",
+        "MALLOC_" => "MALLOC_CHECK_",
+    ],
+    suffixes: ["_OPTIONS" => "BUN_OPTIONS", "PATH" => "EXAMPLEPATH"],
+    contains: "%%" => "EXPORTED_FUNCTION%%",
+}
+
+pub(super) enum EnvironmentEffect {
+    None,
+    Load,
+    Write,
+    LoadAndWrite,
+    Proxy,
+}
+
+pub(super) fn environment_effect(name: &str) -> EnvironmentEffect {
+    match name {
+        "NODE_ENV" => EnvironmentEffect::None,
+        "HTTP_PROXY" | "HTTPS_PROXY" | "ALL_PROXY" => EnvironmentEffect::Proxy,
+        "SSLKEYLOGFILE"
+        | "NODE_V8_COVERAGE"
+        | "PYTHONPYCACHEPREFIX"
+        | "NODE_COMPILE_CACHE"
+        | "LD_DEBUG_OUTPUT"
+        | "COVERAGE_FILE"
+        | "COVERAGE_PROCESS_START" => EnvironmentEffect::Write,
+        "MALLOC_CONF" => EnvironmentEffect::LoadAndWrite,
+        _ if matches_preload_rule(name) => EnvironmentEffect::Load,
+        _ => EnvironmentEffect::None,
+    }
+}
 
 pub(super) fn launch_env(definition: &Value) -> impl Iterator<Item = (&str, Option<&str>)> {
     [
@@ -248,12 +275,10 @@ pub(super) fn launch_env(definition: &Value) -> impl Iterator<Item = (&str, Opti
 }
 
 pub(super) fn preload_variable(name: &str) -> bool {
-    PRELOAD_ENV.contains(&name)
-        || ["DYLD_", "GIT_", "XDG_"]
-            .iter()
-            .any(|prefix| name.starts_with(prefix))
-        || name.ends_with("_OPTIONS")
-        || name.ends_with("PATH")
+    matches!(
+        environment_effect(name),
+        EnvironmentEffect::Load | EnvironmentEffect::Write | EnvironmentEffect::LoadAndWrite
+    )
 }
 
 pub(super) fn fixed_system_env(name: &str, value: &str) -> bool {
@@ -313,17 +338,113 @@ pub(super) fn package_root_path(word: &str) -> Option<&str> {
         .or_else(|| word.strip_prefix("$PLUGIN_ROOT/"))
 }
 
-pub(super) fn url_host(url: &str) -> Option<&str> {
-    let (_, rest) = url.split_once("://")?;
-    let authority = rest.split(['/', '?', '#']).next()?;
-    let authority = authority.rsplit('@').next()?;
-    let host = if authority.starts_with('[') {
-        let end = authority.find(']')?;
-        &authority[..=end]
+/// The textual authority of a URL. WHATWG special schemes accept backslashes
+/// as separators, including before the authority.
+fn url_authority(url: &str) -> Option<&str> {
+    let (scheme, rest) = url.trim_ascii().split_once(':')?;
+    if ["http", "https", "ftp", "ws", "wss"]
+        .iter()
+        .any(|name| scheme.eq_ignore_ascii_case(name))
+    {
+        rest.trim_start_matches(['/', '\\'])
+            .split(['/', '\\', '?', '#'])
+            .next()
     } else {
-        authority.split(':').next()?
+        rest.strip_prefix("//")?.split(['/', '?', '#']).next()
+    }
+}
+
+fn host_and_port(authority: &str) -> Option<(&str, &str)> {
+    let authority = authority.rsplit('@').next()?;
+    let (host, port) = if authority.starts_with('[') {
+        authority.split_at(authority.find(']')? + 1)
+    } else if let Some(colon) = authority.find(':') {
+        authority.split_at(colon)
+    } else {
+        (authority, "")
     };
-    (!host.is_empty()).then_some(host)
+    (!host.is_empty()).then_some((host, port))
+}
+
+pub(super) fn url_host(url: &str) -> Option<&str> {
+    host_and_port(url_authority(url)?).map(|(host, _)| host)
+}
+
+/// Keep an unresolved host's original spelling as evidence. Avoid treating
+/// raw percent escapes, interpolation or an unvalidated authority as a host.
+pub(super) fn remote_host(url: &str) -> Option<(&str, bool)> {
+    let authority = url_authority(url)?;
+    let (host, port) = host_and_port(authority)?;
+    let valid_host = if let Some(ip) = host.strip_prefix('[').and_then(|ip| ip.strip_suffix(']')) {
+        ip.parse::<std::net::Ipv6Addr>().is_ok()
+    } else {
+        host.bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-' | b'_'))
+    };
+    let valid_port = port.is_empty()
+        || port.strip_prefix(':').is_some_and(|port| {
+            port.is_empty()
+                || (port.bytes().all(|byte| byte.is_ascii_digit()) && port.parse::<u16>().is_ok())
+        });
+    let literal = valid_host
+        && valid_port
+        && !authority.contains("${")
+        && !authority.bytes().any(|byte| byte.is_ascii_control());
+    Some((host, literal))
+}
+
+const HEADER_HELPERS: &[&str] = &["headersHelper", "http_headers_helper"];
+
+pub(super) fn header_helpers(definition: &Value) -> impl Iterator<Item = &str> {
+    HEADER_HELPERS
+        .iter()
+        .filter_map(|key| definition.get(key).and_then(Value::as_str))
+}
+
+pub(super) fn remote_environment(definition: &Value) -> impl Iterator<Item = (&str, bool)> {
+    let url = definition
+        .get("url")
+        .and_then(Value::as_str)
+        .map(|url| (url, false));
+    let bearer = definition
+        .get("bearer_token_env_var")
+        .and_then(Value::as_str)
+        .map(|name| (name, true));
+    url.into_iter().chain(bearer).chain(
+        ["headers", "http_headers", "env_http_headers"]
+            .into_iter()
+            .flat_map(|key| {
+                definition
+                    .get(key)
+                    .and_then(Value::as_object)
+                    .into_iter()
+                    .flat_map(|headers| headers.values().filter_map(Value::as_str))
+                    .map(move |value| (value, key == "env_http_headers"))
+            }),
+    )
+}
+
+pub(super) fn remote_env_names(text: &str, explicit_name: bool) -> impl Iterator<Item = &str> {
+    fn identifier(name: &str) -> bool {
+        name.starts_with(|ch: char| ch.is_ascii_alphabetic() || ch == '_')
+            && name
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+    }
+
+    (explicit_name && identifier(text))
+        .then_some(text)
+        .into_iter()
+        .chain(text.split("${").skip(1).filter_map(|rest| {
+            let (name, _) = rest.split_once('}')?;
+            identifier(name).then_some(name)
+        }))
+}
+
+pub(super) fn launch_cwd(definition: &Value) -> Option<&Value> {
+    definition
+        .get("cwd")
+        .or_else(|| definition.get("hook").and_then(|hook| hook.get("cwd")))
 }
 
 #[cfg(test)]

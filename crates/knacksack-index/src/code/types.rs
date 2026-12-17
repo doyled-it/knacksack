@@ -44,6 +44,9 @@ pub enum Reason {
     ReadsWholeEnvironment,
     EnvNameAtRunTime,
     EnvironmentPassedIn,
+    WritesAtRunTime,
+    WorkingDirectoryOutsidePackage,
+    RemoteHostUnresolved,
     FileNotRead,
     LimitReached,
 }
@@ -63,6 +66,9 @@ impl Reason {
             Self::ReadsWholeEnvironment => "reads-whole-environment",
             Self::EnvNameAtRunTime => "env-name-at-run-time",
             Self::EnvironmentPassedIn => "environment-passed-in",
+            Self::WritesAtRunTime => "writes-at-run-time",
+            Self::WorkingDirectoryOutsidePackage => "working-directory-outside-package",
+            Self::RemoteHostUnresolved => "remote-host-unresolved",
             Self::FileNotRead => "file-not-read",
             Self::LimitReached => "limit-reached",
         }
@@ -73,6 +79,9 @@ impl Reason {
             Self::EnvNameAtRunTime | Self::EnvironmentPassedIn => {
                 matches!(question, Question::Secrets)
             }
+            Self::WritesAtRunTime => matches!(question, Question::Writes),
+            Self::WorkingDirectoryOutsidePackage => matches!(question, Question::Sensitive),
+            Self::RemoteHostUnresolved => matches!(question, Question::Network),
             Self::ReadsWholeEnvironment => false,
             Self::CommandBuiltAtRunTime
             | Self::ProgramFromVariable
@@ -86,25 +95,6 @@ impl Reason {
             | Self::FileNotRead
             | Self::LimitReached => true,
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn unknown_package_affects_all_questions() {
-        assert_eq!(Reason::UnknownPackage.as_str(), "unknown-package");
-        assert_eq!(
-            serde_json::to_value(Reason::UnknownPackage).unwrap(),
-            "unknown-package"
-        );
-        assert!(
-            Question::ALL
-                .into_iter()
-                .all(|q| Reason::UnknownPackage.affects(q))
-        );
     }
 }
 
@@ -210,10 +200,6 @@ impl CodeFindings {
         sort_unique(&mut self.files.skipped);
         sort_unique(&mut self.files.launch);
         sort_unique(&mut self.files.remote);
-        if self.files.package_limit_reached {
-            self.answers = [Answer::CannotTell; 5];
-            return;
-        }
         self.answers = Question::ALL.map(|question| {
             let observed = match question {
                 Question::Network => !self.hosts.is_empty(),
@@ -230,10 +216,11 @@ impl CodeFindings {
             };
             if observed {
                 Answer::Yes
-            } else if self
-                .unfollowed
-                .iter()
-                .any(|item| item.reason.affects(question))
+            } else if self.files.package_limit_reached
+                || self
+                    .unfollowed
+                    .iter()
+                    .any(|item| item.reason.affects(question))
             {
                 Answer::CannotTell
             } else {
@@ -258,5 +245,24 @@ impl CodeFindings {
     pub(super) fn package_limit(&mut self, file: &str) {
         self.files.package_limit_reached = true;
         self.uncertain(Reason::LimitReached, file, 1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unknown_package_affects_all_questions() {
+        assert_eq!(Reason::UnknownPackage.as_str(), "unknown-package");
+        assert_eq!(
+            serde_json::to_value(Reason::UnknownPackage).unwrap(),
+            "unknown-package"
+        );
+        assert!(
+            Question::ALL
+                .into_iter()
+                .all(|q| Reason::UnknownPackage.affects(q))
+        );
     }
 }
