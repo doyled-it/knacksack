@@ -1117,7 +1117,7 @@
       "title": "Fix what the rehearsal found",
       "detail": "Fix what moving a real 17-plugin setup onto ks showed: Codex hooks that ks refuses to approve, doctor failing on a healthy install, adopt skipping Codex copies, failing on claude-* names and pinning versions, marketplace build dropping fields, minutes of silence, and confusing messages. Then repeat the rehearsal. Also let ks read a marketplace from a local folder, so authors can try one before pushing it",
       "epic": "release",
-      "status": "in_progress",
+      "status": "done",
       "depends_on": [
         "adopt-doctor",
         "marketplace-reexport"
@@ -1132,7 +1132,8 @@
         },
         {
           "gate": "R",
-          "passed": false
+          "passed": true,
+          "evidence": "https://github.com/doyled-it/knacksack/pull/107"
         },
         {
           "gate": "G",
@@ -1141,7 +1142,8 @@
         },
         {
           "gate": "M",
-          "passed": false
+          "passed": true,
+          "evidence": "https://github.com/doyled-it/knacksack/pull/107"
         }
       ],
       "iteration": "Iteration 6",
@@ -1213,6 +1215,21 @@
           "ref": "doyled-it/knacksack#103",
           "url": "https://github.com/doyled-it/knacksack/pull/103",
           "state": "merged"
+        },
+        {
+          "ref": "doyled-it/knacksack#105",
+          "url": "https://github.com/doyled-it/knacksack/pull/105",
+          "state": "merged"
+        },
+        {
+          "ref": "doyled-it/knacksack#106",
+          "url": "https://github.com/doyled-it/knacksack/pull/106",
+          "state": "merged"
+        },
+        {
+          "ref": "doyled-it/knacksack#107",
+          "url": "https://github.com/doyled-it/knacksack/pull/107",
+          "state": "merged"
         }
       ]
     },
@@ -1221,7 +1238,7 @@
       "title": "Move doyled-it onto knacksack",
       "detail": "doyled-it marketplace authored with ks, agentic-dev-setup calls ks; the three developers switch",
       "epic": "release",
-      "status": "to_do",
+      "status": "in_progress",
       "depends_on": [
         "adopt-doctor",
         "release-commands",
@@ -1550,6 +1567,12 @@
       "author": "root",
       "title": "The repeated 17-plugin rehearsal passes",
       "text": "Both routes pass on main with the module path, adopt, Codex hook event and test fixes (PRs 99 to 102). Root read the recorded output in PR 103 and passed gate G for #86. The hook check that needs a login was not run, and the page says so. One wording PR for the remaining messages comes next, then #86 is Done and #26 can start."
+    },
+    {
+      "date": "2026-12-17",
+      "author": "root",
+      "title": "Rehearsal fixes are done; moving Michael's setup has started",
+      "text": "#86 is Done: the wording fixes (PR 105), two flaky test fixes (PRs 102, 106) and one lock guard for every advisory lock (PR 107) followed the passing rehearsal. #26 has started: Michael approved opening one PR in doyled-it-skills and one in agentic-dev-setup, and installing ks on his machines with Cargo from GitHub until the release. Root asks him again before either PR merges and before anything runs on his machines."
     }
   ],
   "agreed_by": "Michael Doyle",
