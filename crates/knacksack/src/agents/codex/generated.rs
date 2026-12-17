@@ -14,6 +14,7 @@ use crate::{
         parts::{DEFAULT_HOOKS, MANIFESTS, MCP_FILES, View, component_path},
     },
     checksum::{Checksum, Domain, checksum, entries_from_dir},
+    executable::PartSource,
 };
 
 pub(super) fn directory_checksum(path: &Path) -> Result<Checksum, AdapterError> {
@@ -66,7 +67,7 @@ fn finish(context: FinishCtx<'_>) -> Result<(), BuildError> {
         .parts
         .hooks
         .iter()
-        .find(|part| part.runs_on(Agent::Codex))
+        .find(|part| part.source == PartSource::PluginHook)
         .and_then(|part| part.id.split_once(':'))
         .map(|(path, _)| path);
     let mut loaders = BTreeSet::from([DEFAULT_HOOKS.to_owned()]);

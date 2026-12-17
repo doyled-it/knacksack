@@ -135,6 +135,88 @@ fn approval_review_includes_only_parts_that_the_agent_runs() {
 }
 
 #[test]
+fn unsupported_hook_events_keep_the_original_approvals_for_claude_only() {
+    use super::trust::{self, Evidence};
+    use crate::agents::{Desired, local_trust::LocalTrust};
+
+    let directory = tempfile::tempdir().unwrap();
+    let store = Store::open(directory.path()).unwrap();
+    let scope = ScopeId::global();
+    let local = LocalTrust::open(directory.path()).unwrap();
+    let evidence = Evidence::read(&directory.path().join("pending.json"), &scope).unwrap();
+    let entries = [Entry {
+        path: "hooks/hooks.json".into(),
+        kind: EntryKind::File,
+        bytes: br#"{"hooks":{
+            "PostToolUse":[{"hooks":[{"command":"true supported"}]}],
+            "PostToolUseFailure":[{"hooks":[{"command":"true failure"}]}],
+            "preToolUse":[{"hooks":[{"command":"true alias"}]}],
+            "UserPromptExpansion":[{"hooks":[{"command":"true expansion"}]}]
+        }}"#
+        .to_vec(),
+    }];
+    let mut locked = package("demo", SourceId::path("plugin").unwrap());
+    locked.checksum = checksum(Domain::Tree, &entries).unwrap();
+    store
+        .add_tree(
+            &entries,
+            &locked.checksum,
+            NamePolicy::Host,
+            Limits::default(),
+        )
+        .unwrap();
+    let lock = Lock::new(vec![locked]);
+    let preview = desired::prepare(&lock, &store, desired::Mode::Preview).unwrap();
+    let executable = crate::executable::executable_parts(
+        &entries,
+        &crate::executable::EntryFiles::new(&entries),
+    )
+    .unwrap();
+    let manifest = crate::lock::approval_manifest(&entries).unwrap();
+    let original: Vec<_> = crate::executable::applicability::approval_parts(&executable)
+        .map(|part| crate::lock::Approval::for_part(part, &manifest).0)
+        .collect();
+    assert_eq!(original.len(), 4);
+
+    let mut needed = Vec::new();
+    for agent in [Agent::Claude, Agent::Codex] {
+        let mut wanted = Desired::new(preview.clone()).unwrap();
+        trust::prepare(
+            &scope,
+            &mut wanted,
+            agent,
+            &lock,
+            &local,
+            &evidence,
+            &mut needed,
+        )
+        .unwrap();
+        let expected: Vec<_> = original
+            .iter()
+            .filter(|approval| {
+                agent == Agent::Claude || approval.id == "hooks/hooks.json:post_tool_use:0:0"
+            })
+            .cloned()
+            .collect();
+        assert_eq!(wanted.packages[0].approvals, expected);
+    }
+    let review = serde_json::to_value(&needed).unwrap();
+    for entry in review.as_array().unwrap() {
+        let agents = if entry["id"] == "hooks/hooks.json:post_tool_use:0:0" {
+            serde_json::json!(["claude", "codex"])
+        } else {
+            serde_json::json!(["claude"])
+        };
+        assert_eq!(entry["agents"], agents);
+    }
+    let mut accepted = lock.clone();
+    trust::add_lock_approvals(&mut accepted, &needed);
+    for approval in original {
+        assert!(accepted.packages[0].approvals.contains(&approval));
+    }
+}
+
+#[test]
 fn interrupted_batch_publishes_only_the_manifest_and_sync_resumes_it() {
     use super::edit::{AddSpec, Operation};
     use crate::resolve::{lockgen::catalog_for, registry::NoRegistry};

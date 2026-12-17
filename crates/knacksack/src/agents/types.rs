@@ -1,5 +1,7 @@
 //! Types shared by every adapter and by the shared build pipeline.
 
+use std::collections::BTreeMap;
+
 use knacksack_index::{
     Agent, ApprovalKind,
     checksum::fold_package_path,
@@ -77,6 +79,28 @@ impl PartId {
     }
 }
 
+// Keep this list in step with the live plugin loader proof for the tested version.
+pub(super) const CODEX_HOOK_EVENTS: [&str; 14] = [
+    "PreModelRequest",
+    "PostModelRequest",
+    "PreToolUse",
+    "PermissionRequest",
+    "PostToolUse",
+    "PreCompact",
+    "PostCompact",
+    "SessionStart",
+    "SessionEnd",
+    "UserPromptSubmit",
+    "SubagentStart",
+    "SubagentStop",
+    "Stop",
+    "Interrupt",
+];
+
+pub(super) fn codex_hook_event_supported(event: &str) -> bool {
+    CODEX_HOOK_EVENTS.contains(&event)
+}
+
 /// What a plugin directory carries, as found by `parts::parse`.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct Parts {
@@ -88,6 +112,8 @@ pub struct Parts {
     pub agents: Vec<String>,
     /// Hooks ordered by file, event, group and hook number.
     pub hooks: Vec<PartId>,
+    /// Original event keys for plugin hooks the tested Codex loader ignores, by approval ID.
+    pub unsupported_codex_hook_events: BTreeMap<String, String>,
     /// MCP servers in name order.
     pub mcp: Vec<PartId>,
     /// Language servers in name order.
@@ -112,7 +138,21 @@ impl Parts {
     }
 
     pub(crate) fn for_agent(&self, agent: Agent) -> impl Iterator<Item = &PartId> {
-        self.executable().filter(move |part| part.runs_on(agent))
+        self.executable()
+            .filter(move |part| self.runs_on(part, agent))
+    }
+
+    pub(crate) fn hooks_for_agent(&self, agent: Agent) -> impl Iterator<Item = &PartId> {
+        self.hooks
+            .iter()
+            .filter(move |part| self.runs_on(part, agent))
+    }
+
+    fn runs_on(&self, part: &PartId, agent: Agent) -> bool {
+        part.runs_on(agent)
+            && (agent != Agent::Codex
+                || part.source != PartSource::PluginHook
+                || !self.unsupported_codex_hook_events.contains_key(&part.id))
     }
 }
 

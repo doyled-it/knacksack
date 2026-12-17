@@ -901,29 +901,38 @@ struct TrustCase {
 
 impl TrustCase {
     fn new(command: &str, with_failure: bool) -> Self {
+        Self::new_for_event("SessionStart", command, with_failure)
+    }
+
+    fn new_for_event(event: &str, command: &str, with_failure: bool) -> Self {
+        let loader = json!({
+            "hooks": {(event): [{"hooks": [{"type":"command","command":command}]}]}
+        });
+        Self::new_with_loader(command, with_failure, loader)
+    }
+
+    fn new_with_loader(command: &str, with_failure: bool, loader: serde_json::Value) -> Self {
         let (scratch, env, runner, _) = super::tests::fixture();
         let scope = ScopeId::global();
         let mut package = package(&env.home, "demo");
         let file = "hooks/hooks.json";
         fs::create_dir_all(package.tree.join("hooks")).unwrap();
-        fs::write(
-            package.tree.join(file),
-            json!({
-                "hooks": {"SessionStart": [{"hooks": [{"type":"command","command":command}]}]}
-            })
-            .to_string(),
-        )
-        .unwrap();
+        fs::write(package.tree.join(file), loader.to_string()).unwrap();
         package.parts = parts::parse(&package.tree).unwrap();
         let entries = entries_from_dir(&package.tree).unwrap();
         package.checksum = checksum(Domain::Tree, &entries).unwrap();
         let id = &package.parts.hooks[0];
-        let approval = Approval {
-            kind: id.kind,
-            id: id.id.clone(),
-            digest: hook_digest(&entries),
-            powers: powers_digest(&Default::default()),
-        };
+        let executable = crate::executable::executable_parts(
+            &entries,
+            &crate::executable::EntryFiles::new(&entries),
+        )
+        .unwrap();
+        let definition = executable
+            .parts
+            .iter()
+            .find(|part| part.id == id.id)
+            .unwrap();
+        let approval = Approval::for_part(definition, &Default::default()).0;
         LocalTrust::open(&env.state_dir)
             .unwrap()
             .record(&package.name, &package.source, &approval)
@@ -1869,6 +1878,81 @@ fn verification_treats_unsupported_hook_substitution_as_a_note() {
     assert!(verification.issues.is_empty(), "{verification:?}");
     assert_eq!(verification.warnings.len(), 1);
     assert_eq!(verification.warnings[0], case.warnings[0]);
+}
+
+#[test]
+fn observe_ignores_an_unsupported_event_in_a_stale_marker() {
+    let case = TrustCase::new_for_event("postToolUse", "true", false);
+    let mut owner = CodexAdapter.owned(&case.env, &case.scope).unwrap().unwrap();
+    owner.packages[0].codex_hook_ids = vec!["hooks/hooks.json:post_tool_use:0:0".into()];
+    let marker = crate::agents::state::scope_dir(&case.env.state_dir, Agent::Codex, &case.scope)
+        .join("owner.json");
+    owner.write(&marker).unwrap();
+    for status in ["untrusted", "trusted"] {
+        let mut hook = case.hook.clone();
+        hook["trustStatus"] = json!(status);
+        case.queue(hook);
+        let observed = CodexAdapter.observe(&case.env, &case.scope).unwrap();
+        assert!(observed.pending.is_empty());
+        assert!(observed.trusted.is_empty());
+    }
+}
+
+#[test]
+fn verification_names_the_update_when_a_newer_agent_reports_an_unsupported_event() {
+    let case = TrustCase::new_for_event("postToolUse", "true", false);
+    let verification = case.verify_with(case.hook.clone());
+    let details: Vec<_> = verification
+        .issues
+        .into_iter()
+        .map(crate::agents::VerifyIssue::into_detail)
+        .collect();
+    assert_eq!(
+        details,
+        [(
+            "Codex reported a hook event outside the list supported by this build of ks".into(),
+            vec!["update ks to use a hook event list tested with your Codex version".into()],
+        )]
+    );
+}
+
+#[test]
+fn unsupported_events_do_not_add_a_variable_substitution_note() {
+    let case = TrustCase::new_for_event("postToolUse", "${CLAUDE_PLUGIN_DATA}/bin/x", false);
+    assert!(
+        !case.warnings.iter().any(|warning| matches!(
+            warning,
+            crate::agents::AdapterWarning::HookCommandUnsupported { .. }
+        )),
+        "{:?}",
+        case.warnings
+    );
+}
+
+#[test]
+fn verification_checks_supported_hook_trust_in_a_mixed_loader() {
+    let case = TrustCase::new_with_loader(
+        "true",
+        false,
+        json!({"hooks": {
+            "SessionStart": [{"hooks": [{"type":"command","command":"true"}]}],
+            "UserPromptExpansion": [{"hooks": [{"type":"command","command":"true"}]}]
+        }}),
+    );
+    let mut hook = case.hook.clone();
+    let verification = case.verify_with(hook.clone());
+    assert_eq!(verification.issues.len(), 1);
+    assert_eq!(
+        verification.issues[0].kind,
+        crate::agents::VerifyKind::HookUntrusted
+    );
+    hook["trustStatus"] = json!("trusted");
+    let verification = case.verify_with(hook);
+    assert!(verification.issues.is_empty(), "{verification:?}");
+    assert!(matches!(
+        verification.warnings.as_slice(),
+        [crate::agents::AdapterWarning::HookEventUnsupported { .. }]
+    ));
 }
 
 #[test]

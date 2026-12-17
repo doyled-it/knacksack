@@ -65,6 +65,75 @@ fn parses_the_proof_plugin_in_both_agent_layouts() {
 }
 
 #[test]
+fn hook_event_support_matches_exact_source_spelling() {
+    let dir = tempdir().unwrap();
+    let exact = [
+        "PreModelRequest",
+        "PostModelRequest",
+        "PreToolUse",
+        "PermissionRequest",
+        "PostToolUse",
+        "PreCompact",
+        "PostCompact",
+        "SessionStart",
+        "SessionEnd",
+        "UserPromptSubmit",
+        "SubagentStart",
+        "SubagentStop",
+        "Stop",
+        "Interrupt",
+    ];
+    assert_eq!(exact, crate::agents::types::CODEX_HOOK_EVENTS);
+    let ignored = [
+        "PostToolUseFailure",
+        "UserPromptExpansion",
+        "Notification",
+        "postToolUse",
+        "preToolUse",
+        "posttooluse",
+        "POSTTOOLUSE",
+        "post_tool_use",
+        "Pre_Tool_Use",
+        "Post_Tool_Use",
+        "post-tool-use",
+        " PostToolUse",
+        "PostToolUse ",
+        "PostTооlUse",
+        "stop",
+        "STOP",
+        "PreToolUSE",
+        "SubagentStop2",
+    ];
+    assert_eq!(
+        crate::agents::version::tested_versions(crate::agents::Agent::Codex),
+        "0.170.0"
+    );
+    for (event, supported) in exact
+        .into_iter()
+        .map(|event| (event, true))
+        .chain(ignored.into_iter().map(|event| (event, false)))
+    {
+        write(
+            dir.path(),
+            "hooks/hooks.json",
+            serde_json::json!({
+                "hooks": {(event): [{"hooks": [{"type": "command", "command": "true"}]}]}
+            })
+            .to_string(),
+        );
+        let parts = parse(dir.path()).unwrap();
+        let claude: Vec<_> = parts.for_agent(crate::agents::Agent::Claude).collect();
+        let codex: Vec<_> = parts.for_agent(crate::agents::Agent::Codex).collect();
+        assert_eq!(claude.len(), 1, "{event}");
+        assert_eq!(
+            claude[0].id,
+            format!("hooks/hooks.json:{}:0:0", executable::snake_case(event))
+        );
+        assert_eq!(codex.len(), usize::from(supported), "{event}");
+    }
+}
+
+#[test]
 fn empty_tree_has_no_parts() {
     let dir = tempdir().unwrap();
     assert_eq!(parse(dir.path()).unwrap(), Parts::default());
