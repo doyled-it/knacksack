@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::fmt;
-use std::fs::{self, File, OpenOptions, TryLockError};
+use std::fs::{self, OpenOptions, TryLockError};
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use std::thread;
@@ -14,7 +14,7 @@ use sha2::{Digest, Sha256};
 use super::process::{POLL, STDOUT_CAP};
 use super::reader::read_batch_blob;
 use super::{FetchUrl, Git, GitError};
-use crate::source::SourceId;
+use crate::{fs_lock::FileLock, source::SourceId};
 
 pub(crate) const DEFAULT_LOCK_TIMEOUT: Duration = Duration::from_secs(600);
 
@@ -641,7 +641,7 @@ impl CacheRepo {
         self.git.run_outside(&args, url.is_local())
     }
 
-    fn lock(&self) -> Result<File, GitError> {
+    fn lock(&self) -> Result<FileLock, GitError> {
         fs::create_dir_all(&self.path)?;
         let path = self.path.join("ks.lock");
         let file = OpenOptions::new()
@@ -653,7 +653,7 @@ impl CacheRepo {
         let start = Instant::now();
         loop {
             match file.try_lock() {
-                Ok(()) => return Ok(file),
+                Ok(()) => return Ok(FileLock::from_locked(file)),
                 Err(TryLockError::WouldBlock) => {}
                 Err(TryLockError::Error(error)) => return Err(error.into()),
             }
@@ -742,6 +742,21 @@ fn ref_rows(output: &[u8]) -> impl Iterator<Item = Result<Option<(&str, Commit)>
 mod tests {
     use super::*;
     use crate::git::testutil::Fixture;
+
+    #[cfg(unix)]
+    #[test]
+    fn dropping_repository_lock_releases_it_while_a_child_holds_the_descriptor() {
+        let root = tempfile::tempdir().unwrap();
+        let identity = SourceId::parse_git("https://example.org/repo", None).unwrap();
+        let repo = CacheRepo::new(root.path(), &identity, Git::default())
+            .with_lock_timeout(Duration::ZERO);
+        let lock = repo.lock().unwrap();
+        let mut child = crate::fs_lock::spawn_lock_holder(lock.file());
+        drop(lock);
+        let reacquired = repo.lock();
+        assert!(child.wait().unwrap().success());
+        assert!(reacquired.is_ok(), "{reacquired:?}");
+    }
 
     #[test]
     fn reports_a_missing_blob_with_its_tree_still_cached() {
