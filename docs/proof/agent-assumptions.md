@@ -9,7 +9,7 @@ Versions: Claude Code 2.1.345, Codex CLI 0.170.0, macOS 26.7.1 (arm64), Python 3
 | 1 | Claude loads a local directory marketplace through `extraKnownMarketplaces` and `enabledPlugins`, user and project scope, no prompts | PARTIAL (user scope PASS; project scope needs the marketplace registered another way) |
 | 2 | Codex has a project-scope equivalent | PARTIAL |
 | 3 | Both agents load a plugin from a managed folder replaced in place | PASS (Codex needs one `plugin add` after a swap) |
-| 4 | Hooks, agents, commands and MCP servers work on Codex from a generated marketplace | PARTIAL (agents are not loaded) |
+| 4 | Hooks, agents, commands and MCP servers work on Codex from a generated marketplace | PARTIAL (agents are not loaded). See the [hook event spelling probe](adapters-codex.md#hook-event-spelling). |
 | 5 | Hooks and stdio MCP servers work through `knacksack exec` in a sandbox, acceptable latency | PARTIAL (works; latency target not shown) |
 
 Michael decided on 2026-12-11 to record assumption 4 as PARTIAL and keep the design as is: knacksack installs the plugin on Codex and warns once that agents are ignored (design 8.7). No agent conversion and no agent roles written to `config.toml`.

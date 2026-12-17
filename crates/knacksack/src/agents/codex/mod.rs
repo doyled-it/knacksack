@@ -23,6 +23,7 @@ use super::{
     state,
 };
 use crate::author::codex::MARKETPLACE_FILE as MANIFEST;
+use crate::executable::PartSource;
 
 const TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -31,7 +32,10 @@ const TIMEOUT: Duration = Duration::from_secs(30);
 pub struct CodexAdapter;
 
 pub(crate) fn has_multiple_hook_files(parts: &super::Parts) -> bool {
-    let mut hooks = parts.hooks.iter().filter(|part| part.runs_on(Agent::Codex));
+    let mut hooks = parts
+        .hooks
+        .iter()
+        .filter(|part| part.source == PartSource::PluginHook);
     let Some(first) = hooks.next().and_then(|part| part.id.split_once(':')) else {
         return false;
     };
@@ -43,9 +47,21 @@ pub(crate) fn has_multiple_hook_files(parts: &super::Parts) -> bool {
     })
 }
 
+fn unsupported_event_warning(package: &str, parts: &super::Parts) -> Option<AdapterWarning> {
+    let hooks = &parts.unsupported_codex_hook_events;
+    (!hooks.is_empty()).then(|| AdapterWarning::HookEventUnsupported {
+        package: package.into(),
+        hooks: hooks.clone(),
+    })
+}
+
 pub(crate) fn supports_hook_command(source: &super::parts::ExecutableCommand) -> bool {
     source.part.kind == knacksack_index::ApprovalKind::Hook
         && source.part.runs_on(Agent::Codex)
+        && source
+            .event
+            .as_deref()
+            .is_some_and(super::types::codex_hook_event_supported)
         && source
             .handler
             .as_deref()
@@ -167,6 +183,8 @@ impl Adapter for CodexAdapter {
             .extend(detection.version_warning(Agent::Codex));
         for package in &desired.packages {
             scope.plugin_key(&package.name)?;
+            plan.warnings
+                .extend(unsupported_event_warning(&package.name, &package.parts));
             if !package.parts.agents.is_empty() {
                 plan.warnings.push(AdapterWarning::AgentsIgnored {
                     package: package.name.clone(),
@@ -373,7 +391,12 @@ impl Adapter for CodexAdapter {
                 }
                 observed.insert(part);
                 if let Err(error) = trust::validate_hook(env, &built, package, hook, None) {
-                    report(VerifyKind::Other, error.to_string());
+                    let kind = if matches!(error, AdapterError::UntestedHookEvent) {
+                        VerifyKind::UntestedHookEvent
+                    } else {
+                        VerifyKind::Other
+                    };
+                    report(kind, error.to_string());
                 } else if hook.trust_status != "trusted" {
                     report(
                         VerifyKind::HookUntrusted,
@@ -384,6 +407,7 @@ impl Adapter for CodexAdapter {
             if active {
                 match super::parts::parse(&built) {
                     Ok(mut expected) => {
+                        warnings.extend(unsupported_event_warning(&package.name, &expected));
                         expected.hooks.retain(|part| !ignored(part));
                         if !expected.mcp.is_empty()
                             && let Err(error) = trust::verify_mcp_cache(
@@ -597,11 +621,7 @@ fn verify_components(
 ) -> Result<(), AdapterError> {
     let mut report =
         |kind, detail| issues.push(VerifyIssue::new(kind, Some(&package.plugin_key), detail));
-    for hook in expected
-        .hooks
-        .iter()
-        .filter(|part| part.runs_on(Agent::Codex))
-    {
+    for hook in expected.hooks_for_agent(Agent::Codex) {
         if !observed_hooks.contains(hook) {
             report(
                 VerifyKind::PartMissing,

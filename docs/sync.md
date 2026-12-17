@@ -320,6 +320,13 @@ a malformed hook loader stops sync even when `without` contains `hooks`.
 
 ## Warnings after a change
 
+### Known re-ask or restart causes
+
+The hook event compatibility update bumps the marketplace generator from 4 to 5.
+The first sync for each affected scope and agent reapplies every managed
+package there and asks you to restart the agent. Existing lock approvals
+keep their digests.
+
 Sync asks you to restart each agent to load package changes. When an
 installed hook or MCP server in a retained package changed or was removed,
 the cause is `the previous version of a hook or MCP server may run once
@@ -336,6 +343,14 @@ Sync groups new hooks from plugin hook loaders into one count per package.
 Only hooks available to a selected agent count. Frontmatter hook notices
 identify the skill or command that contains the hook. Use `-v` to see
 individual hook IDs and names of agent definitions.
+
+The Codex approval review uses the exact event keys accepted by the tested
+version. Codex 0.170.0 skips PostToolUseFailure and UserPromptExpansion, as
+well as aliases such as `postToolUse`. Sync and doctor give one note per
+affected package with counts by event. Use `-v` for hook IDs. These notes do
+not affect the exit status. Hooks still go through normal review for any
+other target that runs them. If doctor reports an event outside the tested
+list, update ks. See the [loader probe](proof/adapters-codex.md#hook-event-spelling).
 
 Codex starts MCP servers only from plugins enabled in the user config, and a
 project install enables the plugin in the project. When a project-scope

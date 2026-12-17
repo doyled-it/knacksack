@@ -21,7 +21,7 @@ const MAX_MARKER_BYTES: u64 = 4 * 1024 * 1024;
 pub(super) const KS_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// Revision of the generated marketplace layout and staged hook IDs.
-pub const GENERATOR_VERSION: u32 = 4;
+pub const GENERATOR_VERSION: u32 = 5;
 
 /// Marker view used by an adapter. An absent marker means no recorded ownership.
 pub type Owned = Option<Owner>;

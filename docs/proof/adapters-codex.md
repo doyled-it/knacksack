@@ -103,6 +103,36 @@ only the initialization response and a notification. There was no
 `hooks/list` response. The runner must keep stdin open while awaiting the RPC
 response or exchange the requests interactively.
 
+## Hook event spelling
+
+Codex 0.170.0 installed a local fixture plugin with one inert command per
+event key in `hooks/hooks.json`. The command argument identified the exact
+input key. The probe queried `hooks/list` through `proof/codex_rpc.py` under
+the scratch-home guard in `proof/lib.sh`. It made no turns and ran no hooks.
+
+The plugin loader listed exactly these 14 keys:
+
+```text
+PreModelRequest PostModelRequest PreToolUse PermissionRequest PostToolUse
+PreCompact PostCompact SessionStart SessionEnd UserPromptSubmit
+SubagentStart SubagentStop Stop Interrupt
+```
+
+It returned no rows, loader warnings, or errors for these 18 inputs. Quoted
+keys show intentional leading or trailing spaces.
+
+```text
+PostToolUseFailure UserPromptExpansion Notification SubagentStop2
+postToolUse preToolUse posttooluse POSTTOOLUSE post_tool_use Pre_Tool_Use
+Post_Tool_Use post-tool-use " PostToolUse" "PostToolUse " PostTооlUse
+stop STOP PreToolUSE
+```
+
+Both `о` characters in `PostTооlUse` are Cyrillic U+043E. The 14 accepted
+spellings agree with the app-server schema after converting its camelCase
+names to the loader's PascalCase keys. The real-home config hashes and
+plugin directory counts matched after the run.
+
 ## Project scope and MCP
 
 `codex plugin add proofkit@ks-proof --json` created

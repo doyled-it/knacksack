@@ -229,7 +229,7 @@ the raw hook IDs. If the tree is unavailable, it lists the lock approvals.
 
 Check managed installations, find duplicate or stale agent state, and check locked registry packages for yanks and malware takedowns. Doctor starts agent processes for inventory and verification.
 
-Doctor groups unsupported Codex hook substitutions into one note per package. These notes leave the exit status at zero when the installation is healthy. Use `-v` or `--json` to see the hook IDs and expressions.
+Doctor groups unsupported Codex hook events and unsupported hook substitutions into notes by package. These notes leave the exit status at zero when the installation is healthy. Use `-v` or `--json` to see the hook IDs and any unsupported expressions.
 
 ```sh
 ks doctor [options]

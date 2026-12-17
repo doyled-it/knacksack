@@ -1061,9 +1061,8 @@ impl Evidence {
                         .is_ok_and(|key| key == entry.plugin)
                     && package
                         .parts
-                        .hooks
-                        .iter()
-                        .any(|hook| hook.runs_on(adapter.agent()) && hook.id == entry.hook)
+                        .hooks_for_agent(adapter.agent())
+                        .any(|hook| hook.id == entry.hook)
             }) && owned.as_ref().is_none_or(|owner| {
                 owner
                     .packages
@@ -1078,9 +1077,9 @@ impl Evidence {
         if !wanted.packages.iter().any(|package| {
             package
                 .parts
-                .hooks
-                .iter()
-                .any(|hook| hook.runs_on(adapter.agent()))
+                .hooks_for_agent(adapter.agent())
+                .next()
+                .is_some()
         }) {
             return Ok(false);
         }

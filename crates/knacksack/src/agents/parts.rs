@@ -19,7 +19,7 @@ pub use executable::{DEFAULT_HOOKS, MANIFESTS, MCP_FILES};
 pub(super) use executable::{JsonObject, valid_server_name};
 use serde_json::Value;
 
-use super::types::{PartId, Parts};
+use super::types::{PartId, Parts, codex_hook_event_supported};
 use crate::ExitCode;
 use crate::manifest::normalize_plugin_path;
 use crate::output::diagnostic::Diagnostic;
@@ -72,11 +72,24 @@ pub fn parse(dir: &Path) -> Result<Parts, PartsError> {
 
 /// Read hook IDs and command text in the same order as the parts list.
 pub fn hook_commands(dir: &Path) -> Result<Vec<(PartId, String)>, PartsError> {
-    let view = View::new(dir);
-    Ok(collect_hooks(&view, &view.manifests()?)?
+    Ok(plugin_hook_commands(dir)?
         .into_iter()
         .map(|hook| (hook.part, hook.command))
         .collect())
+}
+
+pub(super) fn plugin_hook_commands(dir: &Path) -> Result<Vec<ExecutableCommand>, PartsError> {
+    let view = View::new(dir);
+    collect_hooks(&view, &view.manifests()?)
+}
+
+pub(crate) fn unsupported_codex_hook_event(part: &executable::ExecPart) -> Option<&str> {
+    if part.source != PartSource::PluginHook {
+        return None;
+    }
+    part.definitions[0].1["event"]
+        .as_str()
+        .filter(|event| !codex_hook_event_supported(event))
 }
 
 /// Source spelling of an executable part shown for review.
@@ -265,6 +278,11 @@ impl<'a> View<'a> {
             ..Parts::default()
         };
         for definition in &discovered.parts {
+            if let Some(event) = unsupported_codex_hook_event(definition) {
+                parts
+                    .unsupported_codex_hook_events
+                    .insert(definition.id.clone(), event.into());
+            }
             let group = match definition.kind {
                 PartKind::Hook => &mut parts.hooks,
                 PartKind::Mcp => &mut parts.mcp,
