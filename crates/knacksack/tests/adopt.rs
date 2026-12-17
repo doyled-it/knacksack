@@ -152,7 +152,7 @@ case "$*" in
   "plugin list --json")
     if [ -f "$HOME/removed" ]; then printf '[]\n'; else printf '%s\n' '[{row}]'; fi ;;
   "plugin marketplace list --json")
-    if [ -f "$HOME/removed" ]; then printf 'after-removal\n'; else printf 'before-removal\n'; fi >> "$HOME/marketplace-inventory"
+    if test -f "$HOME/removed"; then printf 'after-removal\n'; else printf 'before-removal\n'; fi >> "$HOME/marketplace-inventory"
     printf '%s\n' '[{{"name":"native","source":"git","url":"https://example.test/team/market"}}]' ;;
   "plugin validate "*) exit {} ;;
   "plugin uninstall demo@native --scope {scope} --keep-data --json")
