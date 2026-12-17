@@ -388,9 +388,21 @@ fn is_hex(name: &str, length: usize) -> bool {
 
 enum Held {
     /// The lock is held, or there is no lock file to hold.
-    Yes(Option<File>),
+    Yes(Option<CleanLock>),
     Busy,
     Error(io::Error),
+}
+
+struct CleanLock {
+    file: File,
+}
+
+impl Drop for CleanLock {
+    fn drop(&mut self) {
+        // A forked child can inherit the descriptor until exec. Unlock before
+        // closing so that copy cannot make the next clean see a busy entry.
+        let _ = self.file.unlock();
+    }
 }
 
 /// Take an advisory lock on an existing file, waiting at most `wait`.
@@ -411,7 +423,7 @@ fn hold(path: &Path, wait: Duration, create: bool) -> Held {
     let start = Instant::now();
     loop {
         match file.try_lock() {
-            Ok(()) => return Held::Yes(Some(file)),
+            Ok(()) => return Held::Yes(Some(CleanLock { file })),
             Err(TryLockError::WouldBlock) => {
                 if start.elapsed() >= wait {
                     return Held::Busy;

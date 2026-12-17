@@ -114,6 +114,24 @@ fn a_dry_run_reports_the_same_numbers_and_changes_nothing() {
     assert_eq!(dry, real);
 }
 
+#[cfg(unix)]
+#[test]
+fn a_clean_can_relock_while_a_copy_of_the_previous_lock_handle_is_open() {
+    let (_temp, root) = cache();
+    let path = root.join("marketplaces/v1/tools/.lock");
+    let super::Held::Yes(Some(guard)) = super::hold(&path, Duration::ZERO, false) else {
+        panic!("could not lock the marketplace fixture");
+    };
+    // A fork before exec can leave the child with a copy of this descriptor.
+    let inherited = guard.file.try_clone().unwrap();
+    drop(guard);
+
+    let report = clean(&root, false);
+    assert_eq!(report.kept_in_use, 0, "{report:?}");
+    assert_eq!(report.marketplaces, 1, "{report:?}");
+    drop(inherited);
+}
+
 #[test]
 fn a_missing_cache_folder_is_empty() {
     let temp = tempfile::tempdir().unwrap();
