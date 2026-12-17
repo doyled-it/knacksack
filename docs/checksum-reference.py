@@ -626,11 +626,11 @@ class FrontmatterYaml:
         return result
 
 
-def relative_path(path):
-    if path.startswith("/") or re.search(r"[:?#\\\x00-\x1f\x7f-\x9f]", path):
+def relative_path(path, *, allow_root=False):
+    if not path or path.startswith("/") or re.search(r"[:?#\\\x00-\x1f\x7f-\x9f]", path):
         raise ValueError(f"invalid component path {path!r}")
     segments = [segment for segment in path.split("/") if segment not in {"", "."}]
-    if not segments or ".." in segments:
+    if (not segments and not allow_root) or ".." in segments:
         raise ValueError(f"invalid component path {path!r}")
     return "/".join(segments)
 
@@ -777,7 +777,8 @@ def executable_parts(entries, *, include_sources=False):
                 )
     component_roots = {}
     bare_skill = not manifests and any(
-        entry["path"] == "SKILL.md" and entry["kind"] != "l" for entry in entries
+        folded_path(entry["path"]) == "skill.md" and entry["kind"] != "l"
+        for entry in entries
     )
     source_order = ("skill", "command", "agent")
     for _, manifest in manifests:
@@ -789,9 +790,7 @@ def executable_parts(entries, *, include_sources=False):
             for item in listed:
                 path = item.get("source") if isinstance(item, dict) else item
                 if isinstance(path, str):
-                    key = (
-                        "" if path in {".", "./"} else folded_path(relative_path(path))
-                    )
+                    key = folded_path(relative_path(path, allow_root=True))
                     prior = component_roots.get(key, source)
                     component_roots[key] = min(prior, source, key=source_order.index)
     for entry in entries:
@@ -890,25 +889,12 @@ def executable_parts(entries, *, include_sources=False):
             if field == "mcpServers":
                 add_servers(path, layout.get(field, layout), "mcp")
                 continue
+            for key in layout:
+                if key not in {"hooks", "modules", "description"}:
+                    raise ValueError(f"unexpected key {json.dumps(key)} next to hooks")
             if "hooks" in layout:
-                if any(
-                    isinstance(value, list)
-                    and (
-                        not value
-                        or any(
-                            isinstance(group, dict) and "hooks" in group
-                            for group in value
-                        )
-                    )
-                    for key, value in layout.items()
-                    if key not in {"hooks", "modules", "description"}
-                ):
-                    raise ValueError("hook events must be inside the `hooks` object")
                 add_hooks(path, layout["hooks"])
-            elif "modules" not in layout or not layout.keys() <= {
-                "modules",
-                "description",
-            }:
+            elif "modules" not in layout:
                 raise ValueError("missing hooks object")
             if "modules" in layout:
                 for relative in array_field(layout["modules"], "modules"):

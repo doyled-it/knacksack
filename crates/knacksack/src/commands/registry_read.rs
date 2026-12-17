@@ -125,7 +125,7 @@ fn local_info(globals: &Globals, name: &str) -> Result<ExitCode, Diagnostic> {
             let (approval, declaration) = Approval::for_part(part, &manifest);
             LocalPart {
                 label: super::scope::local_part_label(kind, part, globals.verbose > 0),
-                review_detail: crate::agents::parts::execution_detail(part),
+                review_detail: Some(crate::agents::parts::execution_detail(part)),
                 approval,
                 source: part.source,
                 path: Some(&part.definition_path),

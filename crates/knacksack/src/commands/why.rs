@@ -113,9 +113,7 @@ fn write_explanation(
                 let (_, declaration) = Approval::for_part(part, &manifest);
                 let label = super::scope::local_part_label(kind, part, verbose);
                 writeln!(out, "  {}", sanitize::entry(&label))?;
-                if let Some(detail) = crate::agents::parts::execution_detail(part) {
-                    writeln!(out, "    {detail}")?;
-                }
+                writeln!(out, "    {}", crate::agents::parts::execution_detail(part))?;
                 let table = declaration.map(crate::manifest::Powers::table);
                 powers::write_review(out, theme, "    ", table.as_ref(), verbose)?;
             }

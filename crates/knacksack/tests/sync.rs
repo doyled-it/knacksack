@@ -241,7 +241,7 @@ fn sync_reports_a_duplicate_mcp_loader_key_with_package_diagnostic() {
     )
     .unwrap();
     fs::write(root.join("plugin/.mcp.json"), br#"{"demo":{},"demo":{}}"#).unwrap();
-    command(root).arg("lock").assert().success();
+    seed_demo_path_lock(root);
     let before = fs::read(root.join("ks.lock")).unwrap();
     command(root)
         .args(["sync", "--agent", "claude"])
@@ -2230,10 +2230,10 @@ fn why_shows_summary_and_reserves_detail_for_verbose() {
     fs::write(root.join("ks.toml"), "[dependencies]\ndemo={path='demo'}\n").unwrap();
     fs::write(root.join("ks.lock"), lock.write().unwrap()).unwrap();
 
-    let head = "demo (direct requirement in ks.toml)\n  MCP server: demo\n";
+    let head = "demo (direct requirement in ks.toml)\n  MCP server: demo\n    runs `git`\n";
     let declared = format!("    The publisher says it only runs `git`. {DECLARED_NOTE}\n");
     let detail = "    Declared entries:\n      runs `git`\n";
-    let undeclared = "  MCP server: other\n    does not say what it may do: assume it can read and write anything and reach any server\n";
+    let undeclared = "  MCP server: other\n    runs `git`\n    does not say what it may do: assume it can read and write anything and reach any server\n";
     command(root)
         .args(["why", "demo"])
         .assert()
@@ -2334,6 +2334,7 @@ fn why_reads_the_locked_path_package_without_a_cached_tree() {
             concat!(
                 "demo (direct requirement in ks.toml)\n",
                 "  MCP server: demo\n",
+                "    runs `git`\n",
                 "    The publisher says it only runs `git`. {}\n",
             ),
             DECLARED_NOTE
@@ -3137,7 +3138,7 @@ fn queries_report_component_symlinks() {
 }
 
 fn assert_query_discovery_error(root: &Path, path: &str, reason: &str) {
-    command(root).arg("lock").assert().success();
+    seed_demo_path_lock(root);
     let headline = "could not read this package to list the parts that run code";
     for args in [&["why", "demo"][..], &["list", "-v"][..]] {
         command(root)
@@ -3180,6 +3181,137 @@ fn assert_query_discovery_error(root: &Path, path: &str, reason: &str) {
         .stdout(contains(headline))
         .stdout(contains(reason))
         .stdout(contains("MCP server: previously-recorded"));
+}
+
+fn seed_demo_path_lock(root: &Path) {
+    use knacksack::{
+        checksum::{Domain, checksum, entries_from_dir},
+        lock::{Lock, LockedPackage},
+    };
+
+    let entries = entries_from_dir(&root.join("plugin")).unwrap();
+    let package = LockedPackage {
+        name: "demo".into(),
+        version: None,
+        source: "path+plugin".parse().unwrap(),
+        via: None,
+        commit: None,
+        checksum: checksum(Domain::Tree, &entries).unwrap(),
+        dependencies: Vec::new(),
+        without: Vec::new(),
+        agents: Vec::new(),
+        approvals: Vec::new(),
+        agent_trust: Default::default(),
+    };
+    fs::write(
+        root.join("ks.lock"),
+        Lock::new(vec![package]).write().unwrap(),
+    )
+    .unwrap();
+}
+
+#[test]
+fn lock_check_and_sync_refuse_malformed_markdown_in_skill_scope() {
+    for (marker, contents) in [
+        ("SKILL.md", "---\nname: plugin\ndescription: Fixture\n---\n"),
+        (
+            ".claude-plugin/plugin.json",
+            r#"{"name":"plugin","skills":"./"}"#,
+        ),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        review_fixture(
+            root,
+            &[
+                (marker, contents, "", ""),
+                (
+                    "docs/guide.md",
+                    "---\ntitle: {{ site.name }}\nhooks: here\n---\n",
+                    "",
+                    "",
+                ),
+            ],
+        );
+        fs::write(
+            root.join("plugin/ks.toml"),
+            "[package]\nname='plugin'\nversion='1.0.0'\n",
+        )
+        .unwrap();
+        for args in [
+            &["lock"][..],
+            &["sync", "--agent", "claude", "--dry-run"][..],
+            &["sync", "--agent", "claude", "--trust"][..],
+        ] {
+            command(root)
+                .args(args)
+                .assert()
+                .failure()
+                .stderr(contains("docs/guide.md"))
+                .stderr(contains("YAML mapping keys must be scalars"));
+        }
+        command(root)
+            .current_dir(root.join("plugin"))
+            .arg("check")
+            .assert()
+            .failure()
+            .stderr(contains("docs/guide.md"))
+            .stderr(contains("YAML mapping keys must be scalars"));
+        assert!(!root.join("ks.lock").exists());
+    }
+}
+
+#[test]
+fn prompt_and_queries_show_hook_kinds_settings_and_execution_fields() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    review_fixture(
+        root,
+        &[
+            (
+                "hooks/hooks.json",
+                r#"{"hooks":{"Stop":[{"hooks":[{"type":"http","url":"https://hook.test/x","headers":{"Authorization":"fixture-secret"}},{"type":"prompt","prompt":"fixture"},{"type":"agent","prompt":"fixture"},{"type":"mcp_tool","server":"server","tool":"check"},{"type":"command","command":"hook-cmd","cwd":"hook-dir","envFile":"hook.env","env":{"HOOK_SECRET":"fixture-secret"}}]}]}}"#,
+                "",
+                "",
+            ),
+            (
+                "settings.json",
+                r#"{"statusLine":{"type":"command","command":"sl-cmd"}}"#,
+                "",
+                "",
+            ),
+            (
+                ".mcp.json",
+                r#"{"stdio":{"command":"m-cmd","args":["x",1,{"a":"b"},[2,3],"y z"],"cwd":"work-dir","envFile":"run.env","env":{"MCP_SECRET":"fixture-secret"}}}"#,
+                "",
+                "",
+            ),
+        ],
+    );
+    command(root).arg("lock").assert().success();
+    for args in [
+        &["sync", "--agent", "claude", "--dry-run"][..],
+        &["why", "demo"][..],
+        &["info", "--local", "demo"][..],
+    ] {
+        let result = command(root).args(args).assert().success();
+        let stdout = std::str::from_utf8(&result.get_output().stdout).unwrap();
+        for action in [
+            "sends an HTTP request to `https://hook.test/x`",
+            "is a `prompt` hook that ks cannot show",
+            "is an `agent` hook that ks cannot show",
+            "is a `mcp_tool` hook that ks cannot show",
+            "runs `sl-cmd`",
+            "runs `hook-cmd` with cwd `hook-dir` and envFile `hook.env`",
+            "runs `m-cmd x 1 {\"a\":\"b\"} [2,3] \"y z\" (env keys: MCP_SECRET)` with cwd `work-dir` and envFile `run.env`",
+        ] {
+            assert!(
+                stdout.lines().any(|line| line.trim_end().ends_with(action)),
+                "{args:?}: missing {action:?}\n{stdout}"
+            );
+        }
+        assert!(!stdout.contains("fixture-secret"), "{args:?}: {stdout}");
+    }
 }
 
 #[test]

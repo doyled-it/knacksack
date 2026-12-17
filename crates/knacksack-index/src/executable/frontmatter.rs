@@ -9,7 +9,7 @@ use yaml_rust2::{
 
 use super::{
     ExecutableError, JsonObject, MAX_LOADER_BYTES, PartSource,
-    discover::{Definition, ManifestFiles, as_object, component_path, hook_events},
+    discover::{Definition, ManifestFiles, as_object, hook_events},
 };
 use crate::checksum::{Entry, EntryKind, fold_package_path};
 
@@ -158,10 +158,11 @@ fn component_roots(
                 else {
                     continue;
                 };
-                let relative = match relative {
-                    "." | "./" => String::new(),
-                    _ => fold_package_path(&component_path(path, relative)?),
-                };
+                let relative = crate::source::normalize_subdir_or_root(relative)
+                    .ok()
+                    .filter(|_| !relative.contains(':'))
+                    .ok_or_else(|| ExecutableError::loader(path, format!("invalid component path {relative:?}. Expected a relative path inside the plugin")))?;
+                let relative = fold_package_path(&relative);
                 roots
                     .entry(relative)
                     .and_modify(|prior: &mut PartSource| *prior = (*prior).min(source))

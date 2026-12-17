@@ -141,7 +141,8 @@ pub fn package(
             (kind, Default::default(), Vec::new())
         }
         Mode::Preview | Mode::Full => {
-            let kind = build::package_kind(|path| tree.join(path).is_file());
+            let kind = build::package_kind_on_disk(&tree)
+                .map_err(|error| AdapterError::invalid_package(&locked.name, error))?;
             let parts = build::BuildSpec {
                 name: &locked.name,
                 version: locked.version.as_ref(),

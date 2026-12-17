@@ -297,12 +297,16 @@ pub fn build_plugin(spec: &BuildSpec<'_>, dest: &Path) -> Result<BuildOutput, Bu
             write_json(&path, json)?;
         }
     }
-    if spec.kind == PackageKind::BareSkill {
-        if !dir.join("SKILL.md").is_file() {
-            return Err(BuildError::invalid(
-                spec.tree,
-                "a bare skill requires SKILL.md at its root",
-            ));
+    let original_skill = if spec.kind == PackageKind::BareSkill {
+        let original_skill = root_skill_file(&dir)?.ok_or_else(|| {
+            BuildError::invalid(spec.tree, "a bare skill requires SKILL.md at its root")
+        })?;
+        if original_skill != "SKILL.md" {
+            let temporary = stage.0.join("root-skill.md");
+            let canonical = dir.join("SKILL.md");
+            rename(&dir.join(&original_skill), &temporary)
+                .map_err(|error| BuildError::io(&temporary, error))?;
+            rename(&temporary, &canonical).map_err(|error| BuildError::io(&canonical, error))?;
         }
         let wrapped = stage.0.join("bare-skill");
         rename(&dir, &wrapped).map_err(|error| BuildError::io(&wrapped, error))?;
@@ -310,7 +314,10 @@ pub fn build_plugin(spec: &BuildSpec<'_>, dest: &Path) -> Result<BuildOutput, Bu
         fs::create_dir_all(&skills).map_err(|error| BuildError::io(&skills, error))?;
         let skill = skills.join(spec.name);
         rename(&wrapped, &skill).map_err(|error| BuildError::io(&skill, error))?;
-    }
+        Some(original_skill)
+    } else {
+        None
+    };
 
     ensure_manifest(spec, &dir)?;
     spec.rewrite.rewrite(&dir, &parts::parse(&dir)?)?;
@@ -324,11 +331,15 @@ pub fn build_plugin(spec: &BuildSpec<'_>, dest: &Path) -> Result<BuildOutput, Bu
     })?;
     let tree = TreePaths::read(&dir)?;
     let mut parts = parts::parse(&dir)?;
-    if spec.kind == PackageKind::BareSkill {
+    if let Some(original_skill) = original_skill {
         let prefix = format!("skills/{}/", spec.name);
         for hook in &mut parts.hooks {
             if let Some(original) = hook.id.strip_prefix(&prefix) {
-                hook.id = original.to_owned();
+                hook.id = if let Some(suffix) = original.strip_prefix("SKILL.md:") {
+                    format!("{original_skill}:{suffix}")
+                } else {
+                    original.to_owned()
+                };
             }
         }
     }
@@ -368,6 +379,23 @@ pub(crate) fn package_kind(is_file: impl Fn(&str) -> bool) -> PackageKind {
     }
 }
 
+pub(crate) fn root_skill_file(root: &Path) -> Result<Option<String>, PartsError> {
+    View::new(root).file_path("SKILL.md")
+}
+
+pub(crate) fn package_kind_on_disk(root: &Path) -> Result<PackageKind, PartsError> {
+    if root_skill_file(root)?.is_none() {
+        return Ok(PackageKind::Plugin);
+    }
+    let view = View::new(root);
+    for manifest in parts::MANIFESTS {
+        if view.file_path(manifest)?.is_some() {
+            return Ok(PackageKind::Plugin);
+        }
+    }
+    Ok(PackageKind::BareSkill)
+}
+
 pub(crate) fn part_survives_wrapping(kind: PackageKind, source: PartSource) -> bool {
     kind == PackageKind::Plugin || source == PartSource::SkillFrontmatterHook
 }
@@ -380,11 +408,7 @@ impl BuildSpec<'_> {
         }
         TreePaths::read(self.tree)?;
         let view = exclusions(self.tree, self.without)?;
-        if !validate_package_name(self.name)
-            || !view
-                .metadata(Path::new("SKILL.md"))?
-                .is_some_and(|meta| meta.is_file())
-        {
+        if !validate_package_name(self.name) || view.file_path("SKILL.md")?.is_none() {
             return Err(BuildError::invalid(
                 self.tree,
                 "a bare skill requires a valid package name and SKILL.md at its root",
@@ -766,11 +790,8 @@ pub(crate) fn inspect_exclusions<'a>(
         exclude(&mut view, selector, original.as_ref())?;
     }
     let mut markdown = BTreeSet::new();
-    if view
-        .metadata(Path::new("SKILL.md"))?
-        .is_some_and(|metadata| metadata.is_file())
-    {
-        markdown.insert(PathBuf::from("SKILL.md"));
+    if let Some(path) = view.file_path("SKILL.md")? {
+        markdown.insert(PathBuf::from(path));
     }
     for kind in ["skills", "commands", "agents"] {
         let skills = kind == "skills";

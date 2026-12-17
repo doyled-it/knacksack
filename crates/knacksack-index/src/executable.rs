@@ -391,11 +391,10 @@ fn discover(loaders: &mut LoaderView<'_>) -> Result<Vec<PartDefinitions>, Execut
     }
     frontmatter::check_inline_commands(&manifests)?;
     let bare_skill = manifests.is_empty()
-        && loaders.paths.get("skill.md").is_some_and(|entries| {
-            entries
-                .iter()
-                .any(|entry| entry.path == "SKILL.md" && entry.kind != EntryKind::Symlink)
-        });
+        && loaders
+            .paths
+            .get("skill.md")
+            .is_some_and(|entries| entries.iter().any(|entry| entry.kind != EntryKind::Symlink));
     let frontmatter = frontmatter::hooks(
         loaders.paths.values().flatten().copied(),
         &manifests,

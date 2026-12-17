@@ -63,8 +63,9 @@ pub(super) fn find_kind(root: &Path, marketplace: bool) -> io::Result<Option<Kin
         )),
         (true, false) => Ok(Some(Kind::Marketplace)),
         (false, true) => Ok(Some(Kind::Plugin)),
-        (false, false) if root.join("SKILL.md").is_file() => Ok(Some(Kind::Skill)),
-        (false, false) => Ok(None),
+        (false, false) => crate::agents::build::root_skill_file(root)
+            .map(|file| file.map(|_| Kind::Skill))
+            .map_err(|error| invalid(root, error)),
     }
 }
 
@@ -82,7 +83,7 @@ pub fn scan_components(root: &Path) -> io::Result<Components> {
     let hooks = match read_object(&hooks_path)? {
         Some(document) => crate::executable::hook_file_events(&document)
             .map_err(|error| {
-                let message = match error {
+                let message = match error.as_str() {
                     "missing hooks object" | "hooks must be a JSON object" => {
                         "expected an object at hooks"
                     }

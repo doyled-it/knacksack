@@ -128,90 +128,105 @@ impl From<&executable::ExecPart> for ExecutableCommand {
                 .and_then(Value::as_str)
                 .map(str::to_owned),
             command,
-            review_detail: execution_detail(part),
+            review_detail: Some(execution_detail(part)),
         }
     }
 }
 
-/// Describe execution fields that need more than the basic command or URL.
-pub(crate) fn execution_detail(part: &executable::ExecPart) -> Option<String> {
-    use crate::output::sync::review_field;
+/// Describe a verified part the same way in the prompt and local queries.
+pub(crate) fn execution_detail(part: &executable::ExecPart) -> String {
+    use crate::output::sanitize::entry;
+
+    if part.kind == PartKind::Module {
+        return "loads code into Claude Code".into();
+    }
 
     let definitions = part.definitions.iter().filter_map(|(_, definition)| {
         if part.kind == PartKind::Hook {
-            definition.get("hook")?.as_object().filter(|hook| {
-                hook.get("type")
-                    .and_then(Value::as_str)
-                    .is_none_or(|kind| kind == "command")
-            })
+            definition.get("hook")?.as_object()
         } else {
             definition.as_object()
         }
     });
-    if !definitions.clone().any(|definition| {
-        definition.get("args").is_some_and(Value::is_array)
-            || (part.kind == PartKind::Hook
-                && definition.get("shell").is_some_and(Value::is_string))
-            || (part.kind == PartKind::Mcp && header_helpers(definition).next().is_some())
-    }) {
-        return None;
-    }
     let details = definitions.map(|definition| {
-        if part.kind == PartKind::Hook {
-            let command = definition
-                .get("command")
-                .and_then(Value::as_str)
-                .unwrap_or_default();
-            let mut action = format!("runs `{}`", review_field(command));
-            let args = definition.get("args").filter(|args| args.is_array());
-            if let Some(args) = args {
-                action.push_str(&format!(
-                    " with arguments `{}`",
-                    review_field(&args.to_string())
-                ));
-            }
-            if let Some(shell) = definition.get("shell").and_then(Value::as_str) {
-                if args.is_some() {
-                    action.push_str(&format!(" (configured shell `{}`)", review_field(shell)));
-                } else {
-                    action.push_str(&format!(" with shell `{}`", review_field(shell)));
-                }
-            }
-            return action;
-        }
-
-        let display = mcp_description(definition);
-        let mut action = if part.kind == PartKind::Mcp
-            && !definition.get("command").is_some_and(Value::is_string)
-            && definition.get("url").is_some_and(Value::is_string)
-        {
-            format!("connects to `{}`", review_field(&display))
-        } else if display == "command or URL not declared" {
-            String::new()
+        let mut action = if part.kind == PartKind::Hook {
+            hook_action(definition)
         } else {
-            format!("runs `{}`", review_field(&display))
+            let display = mcp_description(definition);
+            if part.kind == PartKind::Mcp
+                && !definition.get("command").is_some_and(Value::is_string)
+                && definition.get("url").is_some_and(Value::is_string)
+            {
+                format!("connects to `{}`", entry(&display))
+            } else if display == "command or URL not declared" {
+                String::new()
+            } else {
+                format!("runs `{}`", entry(&display))
+            }
         };
         if part.kind == PartKind::Mcp {
             for helper in header_helpers(definition) {
                 if !action.is_empty() {
                     action.push_str(" and ");
                 }
-                action.push_str(&format!("runs `{}` for its headers", review_field(helper)));
+                action.push_str(&format!("runs `{}` for its headers", entry(helper)));
             }
         }
         if action.is_empty() {
-            "does not declare its command".into()
-        } else {
-            action
+            action.push_str("does not declare its command");
         }
+        let mut separator = " with ";
+        for key in ["cwd", "envFile"] {
+            if let Some(value) = definition.get(key) {
+                let display = value
+                    .as_str()
+                    .map_or_else(|| value.to_string(), str::to_owned);
+                action.push_str(&format!("{separator}{key} `{}`", entry(&display)));
+                separator = " and ";
+            }
+        }
+        action
     });
-    Some(
-        details
-            .collect::<BTreeSet<_>>()
-            .into_iter()
-            .collect::<Vec<_>>()
-            .join(" / "),
-    )
+    details
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect::<Vec<_>>()
+        .join(" / ")
+}
+
+fn hook_action(hook: &JsonObject) -> String {
+    use crate::output::sanitize::entry;
+
+    match hook.get("type").and_then(Value::as_str) {
+        None | Some("command") => {}
+        Some("http") if let Some(url) = hook.get("url").and_then(Value::as_str) => {
+            return format!("sends an HTTP request to `{}`", entry(url));
+        }
+        Some(handler) => {
+            let article = if handler == "agent" { "an" } else { "a" };
+            return format!("is {article} `{}` hook that ks cannot show", entry(handler));
+        }
+    }
+    let mut action = hook
+        .get("command")
+        .and_then(Value::as_str)
+        .filter(|command| !command.is_empty())
+        .map_or_else(
+            || "does not declare its command".into(),
+            |command| format!("runs `{}`", entry(command)),
+        );
+    let args = hook.get("args").filter(|args| args.is_array());
+    if let Some(args) = args {
+        action.push_str(&format!(" with arguments `{}`", entry(&args.to_string())));
+    }
+    if let Some(shell) = hook.get("shell").and_then(Value::as_str) {
+        if args.is_some() {
+            action.push_str(&format!(" (configured shell `{}`)", entry(shell)));
+        } else {
+            action.push_str(&format!(" with shell `{}`", entry(shell)));
+        }
+    }
+    action
 }
 
 fn header_helpers(definition: &JsonObject) -> impl Iterator<Item = &str> {
@@ -446,12 +461,15 @@ fn mcp_description(server: &JsonObject) -> String {
         .unwrap_or("command or URL not declared")
         .to_owned();
     if let Some(args) = server.get("args").and_then(Value::as_array) {
-        for arg in args.iter().filter_map(Value::as_str) {
+        for arg in args {
             display.push(' ');
-            if arg.is_empty() || arg.chars().any(char::is_whitespace) {
-                display.push_str(&serde_json::to_string(arg).expect("argument serializes"));
-            } else {
+            if let Some(arg) = arg
+                .as_str()
+                .filter(|text| !text.is_empty() && !text.chars().any(char::is_whitespace))
+            {
                 display.push_str(arg);
+            } else {
+                display.push_str(&arg.to_string());
             }
         }
     }
@@ -478,6 +496,17 @@ pub(super) fn component_path(manifest: &Path, relative: &str) -> Result<String, 
 }
 
 impl View<'_> {
+    pub(super) fn file_path(&self, requested: &str) -> Result<Option<String>, PartsError> {
+        if let Some(path) = self.loader_path(requested)?
+            && self
+                .metadata(Path::new(&path))?
+                .is_some_and(|meta| meta.is_file())
+        {
+            return Ok(Some(path));
+        }
+        Ok(None)
+    }
+
     /// Resolve a path using the actual spelling of each visible component.
     pub(super) fn loader_path(&self, requested: &str) -> Result<Option<String>, PartsError> {
         let mut relative = PathBuf::new();

@@ -174,28 +174,18 @@ pub(super) fn hooks(
 }
 
 /// Read a hook file's wrapped events. A module-only file has no event map.
-pub fn hook_file_events(object: &JsonObject) -> Result<Option<&JsonObject>, &'static str> {
+pub fn hook_file_events(object: &JsonObject) -> Result<Option<&JsonObject>, String> {
+    if let Some(key) = object
+        .keys()
+        .find(|key| !matches!(key.as_str(), "hooks" | "description" | "modules"))
+    {
+        return Err(format!("unexpected key {key:?} next to hooks"));
+    }
     match object.get("hooks") {
-        Some(Value::Object(events)) => {
-            if object.iter().any(|(key, value)| {
-                !matches!(key.as_str(), "hooks" | "modules" | "description")
-                    && value.as_array().is_some_and(|groups| {
-                        groups.is_empty() || groups.iter().any(|group| group.get("hooks").is_some())
-                    })
-            }) {
-                return Err("hook events must be inside the `hooks` object");
-            }
-            Ok(Some(events))
-        }
-        Some(_) => Err("hooks must be a JSON object"),
-        None if object.contains_key("modules")
-            && object
-                .keys()
-                .all(|key| matches!(key.as_str(), "modules" | "description")) =>
-        {
-            Ok(None)
-        }
-        None => Err("missing hooks object"),
+        Some(Value::Object(events)) => Ok(Some(events)),
+        Some(_) => Err("hooks must be a JSON object".into()),
+        None if object.contains_key("modules") => Ok(None),
+        None => Err("missing hooks object".into()),
     }
 }
 

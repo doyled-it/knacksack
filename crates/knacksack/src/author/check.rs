@@ -139,7 +139,14 @@ pub(crate) fn inspect(
     match kind {
         Kind::Skill => {
             let expected = root.file_name().unwrap_or_default().to_string_lossy();
-            check_skill(root, "SKILL.md", &expected, findings);
+            let skill = crate::agents::build::root_skill_file(root)
+                .map_err(|error| detection_error(error.to_string()))?;
+            check_skill(
+                root,
+                skill.as_deref().unwrap_or("SKILL.md"),
+                &expected,
+                findings,
+            );
             check_executable_powers(root, root, &manifest, findings);
         }
         Kind::Plugin => check_plugin(root, root, &manifest, true, findings),

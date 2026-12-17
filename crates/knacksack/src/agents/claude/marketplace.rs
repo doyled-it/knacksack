@@ -9,7 +9,9 @@ use crate::agents::{
     marker::{KS_VERSION, OwnedPackage},
     state,
 };
-use crate::checksum::{Checksum, Domain, Entry, EntryKind, checksum, entries_from_dir};
+use crate::checksum::{
+    Checksum, Domain, Entry, EntryKind, checksum, entries_from_dir, fold_package_path,
+};
 use crate::executable::{EntryFiles, executable_parts};
 
 use super::files;
@@ -216,7 +218,12 @@ fn verify_staged_files(
                 .map_err(|error| AdapterError::io(dest, error))?;
         }
         if spec.kind == crate::agents::PackageKind::BareSkill {
-            entry.path = format!("skills/{}/{}", spec.name, entry.path);
+            let path = if fold_package_path(&entry.path) == "skill.md" {
+                "SKILL.md"
+            } else {
+                &entry.path
+            };
+            entry.path = format!("skills/{}/{path}", spec.name);
         }
     }
     let mut actual = entries_from_dir(dest).map_err(|error| AdapterError::io(dest, error))?;

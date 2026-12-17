@@ -249,12 +249,18 @@ impl<'a> GitRemote<'a> {
 
 /// Normalize a package subdirectory relative to the repository root.
 pub fn normalize_subdir(subdir: &str) -> Result<String, SourceError> {
+    let path = normalize_subdir_or_root(subdir)?;
+    if path.is_empty() {
+        return Err(SourceError::InvalidSubdir);
+    }
+    Ok(path)
+}
+
+pub(crate) fn normalize_subdir_or_root(subdir: &str) -> Result<String, SourceError> {
     if subdir.contains(['?', '#']) {
         return Err(SourceError::InvalidSubdir);
     }
-    relative_path(subdir)
-        .filter(|path| !path.is_empty())
-        .ok_or(SourceError::InvalidSubdir)
+    relative_path(subdir).ok_or(SourceError::InvalidSubdir)
 }
 
 /// Remove credentials while preserving the URL shape and repository path.

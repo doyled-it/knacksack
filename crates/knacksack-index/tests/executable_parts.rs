@@ -264,20 +264,22 @@ fn markdown_in_a_bare_skill_keeps_its_path_and_runs_as_skill_frontmatter() {
     use knacksack_index::executable::PartSource;
 
     let hook = "---\nhooks: {Stop: [{hooks: [{command: c}]}]}\n---\n";
-    let entries = [
-        file("SKILL.md", "---\nname: demo\n---\n"),
-        file("ref.md", hook),
-        file("references/r.md", hook),
-        file("agents/nested/reviewer.md", hook),
-        file("docs/deep/guide.md", hook),
-    ];
-    let parts = discover(&entries);
-    assert_eq!(parts.parts.len(), 4);
-    for entry in &entries[1..] {
-        let id = format!("{}:stop:0:0", entry.path);
-        let part = parts.parts.iter().find(|part| part.id == id).unwrap();
-        assert_eq!(part.source, PartSource::SkillFrontmatterHook);
-        assert_eq!(part.definition_path, entry.path);
+    for root in ["SKILL.md", "Skill.md", "skill.md"] {
+        let entries = [
+            file(root, hook),
+            file("ref.md", hook),
+            file("references/r.md", hook),
+            file("agents/nested/reviewer.md", hook),
+            file("docs/deep/guide.md", hook),
+        ];
+        let parts = discover(&entries);
+        assert_eq!(parts.parts.len(), 5, "{root}");
+        for entry in &entries {
+            let id = format!("{}:stop:0:0", entry.path);
+            let part = parts.parts.iter().find(|part| part.id == id).unwrap();
+            assert_eq!(part.source, PartSource::SkillFrontmatterHook);
+            assert_eq!(part.definition_path, entry.path);
+        }
     }
 }
 
@@ -291,7 +293,7 @@ fn manifest_component_root_paths_cover_the_package() {
         ("commands", PartSource::CommandFrontmatterHook),
         ("agents", PartSource::AgentFrontmatterHook),
     ] {
-        for path in [".", "./"] {
+        for path in [".", "./", "./.", ".//", "././"] {
             let manifest = format!(r#"{{"{key}":"{path}"}}"#);
             let entries = [
                 file(".claude-plugin/plugin.json", &manifest),
@@ -362,6 +364,34 @@ fn hook_files_refuse_flat_events_next_to_wrapped_hooks_or_modules() {
         .parts
         .is_empty()
     );
+}
+
+#[test]
+fn hook_files_refuse_each_unknown_key() {
+    for (text, key) in [
+        (
+            r#"{"hooks":{},"Stop":[{"type":"command","command":"fixture"}]}"#,
+            "Stop",
+        ),
+        (
+            r#"{"hooks":{},"Stop":{"type":"command","command":"fixture"}}"#,
+            "Stop",
+        ),
+        (r#"{"modules":[],"unexpected":true}"#, "unexpected"),
+        (
+            r#"{"hooks":{},"$schema":"https://example.test/schema.json"}"#,
+            "$schema",
+        ),
+    ] {
+        let entries = [file("hooks/hooks.json", text)];
+        let error = executable_parts(&entries, &EntryFiles::new(&entries))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains(&format!("unexpected key {key:?} next to hooks")),
+            "{error}"
+        );
+    }
 }
 
 #[test]

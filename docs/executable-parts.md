@@ -27,14 +27,20 @@ mixing these forms. `experimental.monitors` and the legacy `monitors` key
 accept a relative path or an inline array. A monitor needs a string `name`
 and a string `command`. A command setting needs an object with a string
 `command`. A top-level `hooks` key in plugin settings is a loader error.
-A hooks file without an event map can contain `modules` and an optional
-`description`. Put event groups inside the `hooks` object. A sibling array
-shaped like hook groups, including an empty array, is a loader error. Each module entry must be a relative
-path to an existing file inside the package. An inline hooks object with
+A standalone hooks file accepts only `hooks`, `description`, and `modules`
+at the top level, including when it contains only modules. Put event groups
+inside the `hooks` object. Claude Code documents `$schema` for the plugin
+manifest and omits it from the standalone hooks file format, so `ks` rejects
+it in a hooks file. [Hooks reference](https://code.claude.com/docs/en/hooks),
+[plugin manifest reference](https://code.claude.com/docs/en/plugins/manifest-reference).
+Each module entry must be a relative path to an existing file inside the
+package. An inline hooks object with
 `modules` is a loader error. List modules in `hooks/hooks.json` or a
 hooks file referenced by the manifest. LSP and monitor file wrappers may
 contain only their `lspServers` or `monitors` key, respectively. Inline MCP and
-LSP entries use a server map directly under the manifest key.
+LSP entries use a server map directly under the manifest key. The wrapper
+names `mcpServers` and `lspServers` are reserved in their respective inline maps
+and cannot be used as server names there.
 
 The command settings `statusLine` and `subagentStatusLine` in the plugin's root
 `settings.json` have `setting` part IDs when they declare a command.
@@ -71,8 +77,12 @@ defines no hooks.
 `ks` parses component Markdown under a plugin's `skills/`, `commands/`, and
 `agents/` at any depth. It also parses files named by the manifest's `skills`,
 `commands`, or `agents` keys and all Markdown beneath directories named there.
-Use `.` or `./` to include the whole package for that component kind.
-A package with a root `SKILL.md` and no plugin manifest is a bare skill.
+Use `.` to include the whole package for that component kind. Empty segments
+and `.` segments are ignored, so `./`, `./.`, `.//`, and `././` mean the same
+thing. Parent segments (`..`) are refused.
+A package with a root `SKILL.md` and no plugin manifest is a bare skill. The
+root filename is matched using the same folding rule as loader paths and
+installed as `SKILL.md`.
 `ks` reads all its Markdown as skill content because installation copies the
 whole package under `skills/<name>/`. Hook IDs use the source package paths.
 This is the `ks` reader's scope. The issue design records the agent's loading
@@ -88,9 +98,13 @@ approval prompt for those hooks. A loose hook such as one in
 root `SKILL.md` hook has no individual skip selector because leaving out its
 container would leave out the whole skill.
 
-The review shows a command hook's explicit `shell` or `args`, server arguments,
-and any MCP `headersHelper` or `http_headers_helper` command. Each helper is
-shown alongside the endpoint it supplies headers for.
+Sync review, `ks why`, and `ks info --local` show the same action descriptions.
+They show command settings, a command hook's explicit `shell` or `args`, HTTP
+hook URLs, and `cwd` and `envFile` when present. Server argument lists include
+every argument, with non-string arguments rendered as JSON. Each MCP
+`headersHelper` or `http_headers_helper` command appears beside its endpoint.
+Environment variable values are never shown. An MCP server can list variable
+names from its `env` map.
 
 The loader parses a block as YAML when it contains a backslash or the
 substring `hooks` in any ASCII case. It accepts one document up to 1 MiB
@@ -102,8 +116,11 @@ and a byte order mark inside the block also cause loader errors.
 A manifest command's inline `content` is refused if its frontmatter would
 trigger parsing.
 
-Invalid YAML in a block that triggers parsing rejects the whole plugin at
-lock time. For example, change `description: Use when: setting up hooks` to
+Lock, check, sync preview, and installation reject invalid frontmatter when
+a Markdown file is in scope and its block triggers parsing. This includes
+README and reference files in bare skills or in a plugin's declared skill
+directory. Fix the YAML or move the file outside the component scope. For
+example, change `description: Use when: setting up hooks` to
 `description: "Use when: setting up hooks"`.
 
 ### YAML reader behaviour
@@ -533,16 +550,16 @@ paths from the base. The Rust integration tests and the
   "name": "manifest and loader remainders",
   "entries": [
     {"path": ".claude-plugin/plugin.json", "kind": "f", "text": "{\"name\":\"demo\",\"hooks\":\"./config/setup.json\",\"lspServers\":{\"ls\":{}}}"},
-    {"path": "config/setup.json", "kind": "f", "text": "{\"hooks\":{\"SessionStart\":[{\"hooks\":[{}]}]},\"extra\":true}"},
+    {"path": "config/setup.json", "kind": "f", "text": "{\"hooks\":{\"SessionStart\":[{\"hooks\":[{}]}]},\"description\":\"metadata\"}"},
     {"path": ".mcp.json", "kind": "f", "text": "{\"mcpServers\":{\"one\":{}},\"other\":[3,2,1]}"}
   ],
   "expected": {
     "shared": [],
     "code": "sha256:b18aef64fec6afd4ae19e37665b12d36f66169d813701e03bc3712cf1a4c3964",
     "parts": {
-      "hook:config/setup.json:session_start:0:0": {"path": "config/setup.json", "digest": "sha256:5ddc339a69aa15350afbc3a455747f336ece798de698e5892c83e31802383ec1"},
-      "mcp:one": {"path": ".mcp.json", "digest": "sha256:7987d60aee2e677dc5b52ad3734f03d67ad0dbd71124946a1a216977d16187ae"},
-      "lsp:ls": {"path": ".claude-plugin/plugin.json", "digest": "sha256:57fa925261fa1c58607163ea1878314c7a5ae17433c07688414640ffe1eacf9b"}
+      "hook:config/setup.json:session_start:0:0": {"path": "config/setup.json", "digest": "sha256:3f0d9a7b2f47b5d71dd2a8d0375aed641a917e6045d2738179aa776c4ba393bd"},
+      "mcp:one": {"path": ".mcp.json", "digest": "sha256:8eb291b204e316779b70864a06a1b8b71644a61e6562ca4563ef9a945b6d0212"},
+      "lsp:ls": {"path": ".claude-plugin/plugin.json", "digest": "sha256:d7dc03989c1c01882c638b6bf058b1fefa0e8a85da342d8265c257f36fa61f0b"}
     }
   }
 }
@@ -1043,7 +1060,7 @@ paths from the base. The Rust integration tests and the
     {
       "path": "hooks/hooks.json",
       "kind": "f",
-      "text": "{\"hooks\":{},\"x\":1.5}"
+      "text": "{\"hooks\":{},\"description\":1.5}"
     }
   ],
   "expect_error": "signed 64-bit JSON integer"

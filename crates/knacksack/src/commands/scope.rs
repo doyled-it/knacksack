@@ -5,7 +5,7 @@ use std::{env, fs, io, path::Path};
 use crate::{
     ExitCode, Globals,
     agents::{PackageKind, PartId, ScopeId, build},
-    checksum::{Entry, EntryKind},
+    checksum::{Entry, EntryKind, fold_package_path},
     executable::{EntryFiles, ExecPart, ExecutableError, ExecutableParts, executable_parts},
     lock::{Lock, LockedPackage},
     manifest,
@@ -248,9 +248,10 @@ pub(super) fn local_parts(
     package: &LockedPackage,
 ) -> Result<(PackageKind, ExecutableParts), ExecutableError> {
     let kind = build::package_kind(|path| {
+        let path = fold_package_path(path);
         entries
             .iter()
-            .any(|entry| entry.path == path && entry.kind != EntryKind::Symlink)
+            .any(|entry| fold_package_path(&entry.path) == path && entry.kind != EntryKind::Symlink)
     });
     let mut parts = executable_parts(entries, &EntryFiles::new(entries))?;
     parts.parts.retain(|part| {
