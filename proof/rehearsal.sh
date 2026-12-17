@@ -2,6 +2,7 @@
 # Build ks with cargo build --release --locked --bin ks before running.
 # Use --smoke for one root and only the opening commands of each route.
 # Use --hook-audit <ks.lock> to inspect the exact Git trees without agents.
+# Use --install-only to repeat the install route in a fresh scratch home.
 set -eu
 umask 077
 
@@ -12,15 +13,17 @@ PROOF_DIR=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 fail() { printf 'error: %s\n' "$*" >&2; exit 1; }
 
 mode=full
+install_only=false
 case "${1:-}" in
   '') [ "$#" -eq 0 ] || fail 'unexpected argument' ;;
   --smoke) [ "$#" -eq 1 ] || fail 'unexpected argument after --smoke'; mode=smoke ;;
+  --install-only) [ "$#" -eq 1 ] || fail 'unexpected argument after --install-only'; install_only=true ;;
   --hook-audit)
     [ "$#" -eq 2 ] && [ -f "$2" ] || fail 'usage: rehearsal.sh --hook-audit <ks.lock>'
     mode=hooks
     lock=$(realpath "$2")
     ;;
-  *) fail 'usage: rehearsal.sh [--smoke | --hook-audit <ks.lock>]' ;;
+  *) fail 'usage: rehearsal.sh [--smoke | --install-only | --hook-audit <ks.lock>]' ;;
 esac
 
 marketplace=doyled-it-skills
@@ -298,8 +301,8 @@ EOF
   record 0,1 n ks check
 )
 
-step 'Adopt route'
-(
+adopt_route() (
+  step 'Adopt route'
   setup_route adopt
   run_ks n adopt -g --dry-run
   if [ "$mode" = full ]; then
@@ -317,22 +320,31 @@ step 'Adopt route'
   fi
 )
 
+if [ "$install_only" = false ]; then
+  adopt_route
+fi
+
 step 'Install-then-remove route'
 (
   setup_route install
   # Add normally locks and installs. Use a separate config with no agent on PATH
   # to generate the manifest, leaving the route's lock and install for the next commands.
   mkdir "$SCRATCH/config"
+  # shellcheck disable=SC2086
+  set -- $roots
   (
     PATH="$SCRATCH/bin:/usr/bin:/bin"
     if command -v claude >/dev/null || command -v codex >/dev/null; then
       fail 'an agent executable is visible in the declaration-only scope'
     fi
     AGENT_ENV="$AGENT_ENV KNACKSACK_CONFIG_DIR=$SCRATCH/declarations KNACKSACK_STATE_DIR=$SCRATCH/declaration-state KNACKSACK_CACHE_DIR=$SCRATCH/declaration-cache"
-    # shellcheck disable=SC2086
-    run_ks n add -g --marketplace "$marketplace=$market_url" $roots
+    run_ks n add -g --marketplace "$marketplace=$market_url" "$1"
+    shift
+    for root do
+      run_ks n add -g --marketplace "$marketplace" "$root"
+    done
   )
-  sequence=$((sequence + 1))
+  sequence=$((sequence + $#))
   cp "$SCRATCH/declarations/ks.toml" "$SCRATCH/config/ks.toml"
   cat "$SCRATCH/config/ks.toml"
   run_ks n lock -g
