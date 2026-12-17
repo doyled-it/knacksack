@@ -77,6 +77,7 @@ pub(super) enum RedirectKind {
     HereTabs,
     HereString,
     Descriptor,
+    OutputDescriptor,
 }
 
 #[derive(Debug)]
@@ -97,6 +98,7 @@ pub(super) struct Redirect<'a> {
 pub(super) enum Token<'a> {
     Word(Word<'a>),
     Redirect(Redirect<'a>),
+    Arithmetic(Vec<Token<'a>>, usize),
     Op(Op),
 }
 
@@ -182,6 +184,15 @@ impl<'a, 'b> Lexer<'a, 'b> {
     }
 
     pub fn tokens(&mut self, depth: usize, end: Option<char>) -> LexResult<Vec<Token<'a>>> {
+        self.tokens_in(depth, end, false)
+    }
+
+    fn tokens_in(
+        &mut self,
+        depth: usize,
+        end: Option<char>,
+        arithmetic: bool,
+    ) -> LexResult<Vec<Token<'a>>> {
         if depth >= MAX_DEPTH {
             return Err(self.error(Reason::LimitReached));
         }
@@ -220,6 +231,15 @@ impl<'a, 'b> Lexer<'a, 'b> {
                     };
                     redirect.body = Some(self.heredoc(redirect)?);
                 }
+            } else if !arithmetic && self.take("((") {
+                let line = self.line;
+                let expression = self.tokens_in(depth + 1, Some(')'), true)?;
+                if !self.take(")") {
+                    return Err(self.error(Reason::FileNotRead));
+                }
+                tokens.push(Token::Arithmetic(expression, line));
+            } else if arithmetic && matches!(ch, '<' | '>') {
+                self.bump();
             } else if let Some(op) = self.operator() {
                 match op {
                     Op::Open => parens += 1,
@@ -227,7 +247,7 @@ impl<'a, 'b> Lexer<'a, 'b> {
                     _ => {}
                 }
                 tokens.push(Token::Op(op));
-            } else if let Some(redirect) = self.redirect(depth)? {
+            } else if !arithmetic && let Some(redirect) = self.redirect(depth)? {
                 if matches!(redirect.kind, RedirectKind::Here | RedirectKind::HereTabs) {
                     self.retain(size_of::<usize>())?;
                     pending.push(tokens.len());
@@ -278,13 +298,21 @@ impl<'a, 'b> Lexer<'a, 'b> {
         if !after_fd.starts_with(['<', '>']) && !self.rest.starts_with("&>") {
             return Ok(None);
         }
+        let had_fd = after_fd.len() != self.rest.len();
         self.rest = after_fd;
         let kind = [
             ("<<<", RedirectKind::HereString),
             ("<<-", RedirectKind::HereTabs),
             ("<<", RedirectKind::Here),
             ("<&", RedirectKind::Descriptor),
-            (">&", RedirectKind::Descriptor),
+            (
+                ">&",
+                if had_fd {
+                    RedirectKind::Descriptor
+                } else {
+                    RedirectKind::OutputDescriptor
+                },
+            ),
             ("&>>", RedirectKind::Write),
             ("&>", RedirectKind::Write),
             (">>", RedirectKind::Write),
@@ -366,6 +394,7 @@ impl<'a, 'b> Lexer<'a, 'b> {
                         | '`'
                         | '*'
                         | '?'
+                        | '['
                 )
             })
             .next()
@@ -391,6 +420,7 @@ impl<'a, 'b> Lexer<'a, 'b> {
         let mut literal = String::new();
         let mut quote = None;
         let mut unquoted_brace = false;
+        let mut class_open = false;
         while let Some(ch) = self.rest.chars().next() {
             let process_substitution =
                 quote.is_none() && (self.rest.starts_with("<(") || self.rest.starts_with(">("));
@@ -429,13 +459,14 @@ impl<'a, 'b> Lexer<'a, 'b> {
             } else if quote != Some('\'') && (matches!(ch, '$' | '`') || process_substitution) {
                 self.flush_literal(&mut pieces, &mut literal)?;
                 self.expansion(depth, quote.is_some(), &mut pieces)?;
-            } else if quote.is_none() && matches!(ch, '*' | '?') {
+            } else if quote.is_none() && (matches!(ch, '*' | '?') || ch == ']' && class_open) {
                 self.flush_literal(&mut pieces, &mut literal)?;
                 self.push_piece(&mut pieces, Piece::Glob(ch))?;
                 self.spend()?;
                 self.bump();
             } else {
                 unquoted_brace |= quote.is_none() && matches!(ch, '{' | '}');
+                class_open |= quote.is_none() && ch == '[' && !literal.ends_with('[');
                 literal.push(ch);
                 self.bump();
             }

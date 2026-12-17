@@ -9,6 +9,7 @@ use super::{
 };
 
 mod lexer;
+mod options;
 mod sed;
 
 use lexer::{Lexer, Op, Piece, Redirect, RedirectKind, Token, Word, identifier};
@@ -124,6 +125,10 @@ impl Value {
         self.texts.iter().any(|value| value == text)
     }
 
+    pub(super) fn is_dynamic(&self) -> bool {
+        self.dynamic
+    }
+
     fn fixed_env(&self, name: &str) -> bool {
         !self.dynamic && matches!(self.texts.as_slice(), [value] if fixed_system_env(name, value))
     }
@@ -150,9 +155,18 @@ impl Value {
                     || text.contains("getline")
                     || text.contains("@include")
                     || text.contains("@load")
-                    || ["-f", "-i", "-l", "--file", "--include", "--load"]
-                        .iter()
-                        .any(|flag| text.starts_with(flag))
+                    || [
+                        "-f",
+                        "-i",
+                        "-l",
+                        "-E",
+                        "--file",
+                        "--include",
+                        "--load",
+                        "--exec",
+                    ]
+                    .iter()
+                    .any(|flag| text.starts_with(flag))
             })
     }
 
@@ -170,6 +184,10 @@ impl Value {
         self.texts
             .iter()
             .any(|value| prefixes.iter().any(|prefix| value.starts_with(prefix)))
+    }
+
+    fn has_subscript(&self) -> bool {
+        self.texts.iter().any(|text| text.contains('['))
     }
 
     fn stripping(&self, prefix: &str) -> Self {
@@ -232,13 +250,19 @@ struct Scope {
     locals: BTreeMap<String, Value>,
     functions: BTreeMap<String, Function>,
     bin: Option<BinPath>,
+    directory: Option<Directory>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Directory {
+    Package(usize),
+    Unknown,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Function {
-    Defined,
+    Defined { changes_directory: bool },
     Maybe,
-    Unset,
 }
 
 #[derive(Default)]
@@ -417,8 +441,10 @@ impl<'a, 'b> Reader<'a, 'b> {
             bin: self.bin_path(),
             package_bin: self.package_bin,
         };
+        let directory = self.directory();
         let mut reader = Reader::new(self.file, self.budget, self.output);
         reader.set_path(path);
+        reader.scope().directory = Some(directory);
         reader
     }
 
@@ -433,6 +459,154 @@ impl<'a, 'b> Reader<'a, 'b> {
             .unwrap_or_default()
     }
 
+    fn directory(&self) -> Directory {
+        self.scopes
+            .iter()
+            .rev()
+            .find_map(|scope| scope.directory)
+            .unwrap_or(Directory::Package(0))
+    }
+
+    fn change_directory(&mut self, name: &str, args: &[Value], branch: usize) {
+        let position = args.iter().find(|arg| !arg.starts_with('-'));
+        let next = if let (
+            "cd",
+            Some(Value {
+                texts,
+                dynamic: false,
+                ..
+            }),
+        ) = (name, position)
+            && let [path] = texts.as_slice()
+        {
+            let (directory, path) = if let Some(path) = package_root_path(path) {
+                (Directory::Package(0), path)
+            } else if matches!(
+                path.as_str(),
+                "${CLAUDE_PLUGIN_ROOT}" | "${PLUGIN_ROOT}" | "$CLAUDE_PLUGIN_ROOT" | "$PLUGIN_ROOT"
+            ) {
+                (Directory::Package(0), "")
+            } else if relative_path(path) {
+                (self.directory(), path.as_str())
+            } else {
+                (Directory::Unknown, "")
+            };
+            path.split('/')
+                .fold(directory, |current, component| match (current, component) {
+                    (Directory::Package(depth), "..") => depth
+                        .checked_sub(1)
+                        .map_or(Directory::Unknown, Directory::Package),
+                    (_, "" | ".") | (Directory::Unknown, _) => current,
+                    (Directory::Package(depth), _) => Directory::Package(depth + 1),
+                })
+        } else {
+            Directory::Unknown
+        };
+        self.scope().directory = Some(if branch > 0 && next != self.directory() {
+            Directory::Unknown
+        } else {
+            next
+        });
+    }
+
+    fn assign_builtin_operands(&mut self, name: &str, args: &[Value], line: usize) {
+        let unset = name == "unset";
+        if unset && args.iter().any(|arg| arg.short_flag('f')) {
+            return;
+        }
+        if args.iter().any(|arg| arg.is("PATH")) || !unset && args.iter().any(|arg| arg.dynamic) {
+            if unset {
+                self.scope().bin = Some(BinPath::Absent);
+            } else {
+                self.uncertain(Reason::LoadsCodeAtRunTime, line);
+                self.scope().bin = Some(BinPath::Possible);
+            }
+        }
+        for arg in args {
+            for name in arg.texts.iter().filter(|name| identifier(name)) {
+                if !unset && matches!(name.as_str(), "PS4" | "PROMPT_COMMAND") {
+                    self.uncertain(Reason::RunsCodeBuiltAtRunTime, arg.line);
+                }
+                self.scope()
+                    .locals
+                    .insert(name.clone(), Value::unknown(arg.line));
+            }
+        }
+    }
+
+    fn arithmetic_command(
+        &mut self,
+        expression: &[Token<'_>],
+        line: usize,
+        depth: usize,
+    ) -> Result<(), LimitReached> {
+        for token in expression {
+            self.budget.spend(1)?;
+            if let Token::Word(word) = token {
+                let value = self.resolve(word, depth)?;
+                self.arithmetic_value(&value);
+            }
+        }
+        if expression.is_empty() {
+            self.uncertain(Reason::FileNotRead, line);
+        }
+        Ok(())
+    }
+
+    fn arithmetic_value(&mut self, arg: &Value) {
+        if arg.dynamic
+            || arg.texts.iter().any(|text| {
+                text.contains(['[', ']', '$', '`'])
+                    || text
+                        .split(|ch: char| !ch.is_ascii_alphanumeric() && ch != '_')
+                        .filter(|name| identifier(name))
+                        .any(|name| {
+                            !self
+                                .scopes
+                                .iter()
+                                .rev()
+                                .find_map(|scope| scope.locals.get(name))
+                                .is_some_and(|value| {
+                                    !value.dynamic
+                                        && !value.texts.is_empty()
+                                        && value.texts.iter().all(|text| plain_integer(text))
+                                })
+                        })
+            })
+        {
+            self.uncertain(Reason::RunsCodeBuiltAtRunTime, arg.line);
+        }
+    }
+
+    fn builtin_effects(&mut self, name: &str, args: &[Value], line: usize) {
+        if let Some((_, rule)) = tables::CODE_BUILTINS
+            .iter()
+            .find(|(builtin, _)| *builtin == name)
+        {
+            match rule {
+                Arguments::Arithmetic => {
+                    for arg in args {
+                        self.arithmetic_value(arg);
+                    }
+                }
+                rule if rule.matches(args) => self.uncertain(Reason::RunsCodeBuiltAtRunTime, line),
+                _ => {}
+            }
+        } else if name == "[[" {
+            for operands in args.windows(3) {
+                if operands[1].is_one_of(&["-eq", "-ne", "-lt", "-le", "-gt", "-ge"]) {
+                    self.arithmetic_value(&operands[0]);
+                    self.arithmetic_value(&operands[2]);
+                }
+            }
+            for pair in args.windows(2) {
+                if pair[0].is("-v") && (pair[1].dynamic || pair[1].has_subscript()) {
+                    self.uncertain(Reason::RunsCodeBuiltAtRunTime, pair[1].line);
+                }
+            }
+        }
+    }
+
     fn visit(&mut self, tokens: &[Token<'_>], depth: usize) -> Result<(), LimitReached> {
         if depth >= MAX_DEPTH {
             return Err(LimitReached);
@@ -445,6 +619,8 @@ impl<'a, 'b> Reader<'a, 'b> {
         let mut subshells = Vec::new();
         let mut test = false;
         let mut branch = 0usize;
+        self.budget.spend(tokens.len())?;
+        let shadow_changes = ShadowChanges::scan(tokens);
         while let Some(token) = tokens.get(index) {
             self.budget.spend(1)?;
             index += 1;
@@ -453,10 +629,13 @@ impl<'a, 'b> Reader<'a, 'b> {
                 && !test
                 && !cases.last().is_some_and(|pattern| *pattern)
             {
-                let function = if branch > 0 || command.conditional {
+                let function = if branch > 0 || command.conditional || shadow_changes.affects(name)
+                {
                     Function::Maybe
                 } else {
-                    Function::Defined
+                    Function::Defined {
+                        changes_directory: false,
+                    }
                 };
                 self.scope().functions.insert(name.into(), function);
                 function_body = Some(name);
@@ -531,8 +710,8 @@ impl<'a, 'b> Reader<'a, 'b> {
                     Some("}") if command.empty() => {
                         if let Some((function, conditional)) = braces.pop() {
                             if let Some(function) = function {
-                                self.scopes.pop();
-                                self.function_end(function, tokens.get(index));
+                                let directory = self.scopes.pop().and_then(|scope| scope.directory);
+                                self.function_end(function, tokens.get(index), directory);
                             }
                             branch = branch.saturating_sub(usize::from(conditional));
                         }
@@ -545,6 +724,10 @@ impl<'a, 'b> Reader<'a, 'b> {
                     _ => command.words.push(word),
                 },
                 Token::Redirect(redirect) => command.redirects.push(redirect),
+                Token::Arithmetic(expression, line) => {
+                    self.command(std::mem::take(&mut command), depth, branch)?;
+                    self.arithmetic_command(expression, *line, depth)?;
+                }
                 Token::Op(op) => {
                     let was_empty = command.empty();
                     let pipe_in = command.pipe_in;
@@ -565,7 +748,7 @@ impl<'a, 'b> Reader<'a, 'b> {
                             if let Some(function) = subshells.pop() {
                                 self.scopes.pop();
                                 if let Some(function) = function {
-                                    self.function_end(function, tokens.get(index));
+                                    self.function_end(function, tokens.get(index), None);
                                 }
                             }
                         }
@@ -590,9 +773,13 @@ impl<'a, 'b> Reader<'a, 'b> {
         Ok(())
     }
 
-    fn function_end(&mut self, name: &str, next: Option<&Token<'_>>) {
+    fn function_end(&mut self, name: &str, next: Option<&Token<'_>>, directory: Option<Directory>) {
         if matches!(next, Some(Token::Op(Op::Background | Op::Pipe))) {
             self.scope().functions.insert(name.into(), Function::Maybe);
+        } else if let Some(Function::Defined { changes_directory }) =
+            self.scope().functions.get_mut(name)
+        {
+            *changes_directory = directory.is_some();
         }
     }
 
@@ -698,6 +885,7 @@ impl<'a, 'b> Reader<'a, 'b> {
                     | RedirectKind::Write
                     | RedirectKind::ReadWrite
                     | RedirectKind::Descriptor
+                    | RedirectKind::OutputDescriptor
             ) && self.socket_redirect(&target)
             {
                 redirects.push(redirect);
@@ -708,6 +896,17 @@ impl<'a, 'b> Reader<'a, 'b> {
             }
             if matches!(kind, RedirectKind::Write | RedirectKind::ReadWrite) {
                 self.write(&target);
+            }
+            if kind == RedirectKind::OutputDescriptor {
+                if target.dynamic {
+                    self.uncertain(Reason::ComputedAccess, target.line);
+                } else {
+                    for text in target.texts.iter().filter(|text| {
+                        *text != "-" && !text.bytes().all(|byte| byte.is_ascii_digit())
+                    }) {
+                        self.write(&Value::literal(text, target.line));
+                    }
+                }
             }
             redirects.push(redirect);
         }
@@ -812,34 +1011,13 @@ impl<'a, 'b> Reader<'a, 'b> {
                 }
                 self.environment_reader(command_word.raw, args, program.line);
             }
-            Some("unset") if args.iter().any(|arg| arg.short_flag('f')) => {
-                for arg in args.iter().filter(|arg| !arg.starts_with('-')) {
-                    if arg.dynamic {
-                        self.uncertain(Reason::ComputedAccess, arg.line);
-                    }
-                    let function = if branch > 0 {
-                        Function::Maybe
-                    } else {
-                        Function::Unset
-                    };
-                    for name in &arg.texts {
-                        self.scope().functions.insert(name.clone(), function);
-                    }
-                }
-            }
             Some("unset" | "read" | "readarray" | "mapfile" | "getopts") => {
-                if command_word.raw == "unset" && args.iter().any(|arg| arg.is("PATH")) {
-                    self.scope().bin = Some(BinPath::Absent);
-                }
-                for arg in args {
-                    for name in &arg.texts {
-                        if identifier(name) {
-                            self.scope()
-                                .locals
-                                .insert(name.clone(), Value::unknown(arg.line));
-                        }
-                    }
-                }
+                self.builtin_effects(command_word.raw, args, program.line);
+                self.assign_builtin_operands(command_word.raw, args, program.line);
+            }
+            Some("cd" | "pushd" | "popd") => {
+                self.change_directory(command_word.raw, args, branch);
+                self.program_value(program, args, &redirects, command.pipe_in, depth, true)?;
             }
             _ => {
                 let previous = self.inline_bin;
@@ -860,7 +1038,20 @@ impl<'a, 'b> Reader<'a, 'b> {
         exported: bool,
     ) -> Option<(&'s str, Value)> {
         let name = assignment_name(word)?;
-        let value = value.stripping(&word.raw[..name.len() + 1]);
+        let (prefix, _) = word.raw.split_once('=')?;
+        let mut value = value.stripping(&word.raw[..prefix.len() + 1]);
+        if prefix.ends_with('+') {
+            value.dynamic = true;
+        }
+        if matches!(name, "PS4" | "PROMPT_COMMAND")
+            && (value.dynamic
+                || value.texts.iter().any(|text| match name {
+                    "PS4" => text.contains(['$', '`']),
+                    _ => !text.trim().is_empty(),
+                }))
+        {
+            self.uncertain(Reason::RunsCodeBuiltAtRunTime, word.line);
+        }
         if (exported || name == "PATH") && preload_variable(name) && !value.fixed_env(name) {
             self.uncertain(Reason::LoadsCodeAtRunTime, word.line);
         }
@@ -952,7 +1143,12 @@ impl<'a, 'b> Reader<'a, 'b> {
                 .rev()
                 .find_map(|scope| scope.functions.get(program))
             {
-                Some(Function::Defined) => return Ok(()),
+                Some(Function::Defined { changes_directory }) => {
+                    if *changes_directory {
+                        self.scope().directory = Some(Directory::Unknown);
+                    }
+                    return Ok(());
+                }
                 Some(Function::Maybe) => {
                     self.uncertain(Reason::RunsThroughAWrapper, line);
                     return Ok(());
@@ -1027,11 +1223,9 @@ impl<'a, 'b> Reader<'a, 'b> {
                     return Ok(());
                 }
                 "cd" | "pushd" if args.is_empty() => self.uncertain(Reason::ComputedAccess, line),
-                "eval" | "exec" | "trap" | "alias" => {
-                    self.uncertain(Reason::RunsCodeBuiltAtRunTime, line)
-                }
                 _ => {}
             }
+            self.builtin_effects(program, args, line);
         }
         self.environment_reader(name, args, line);
         let downloader = matches_table(tables::DOWNLOADERS, name, args);
@@ -1049,10 +1243,21 @@ impl<'a, 'b> Reader<'a, 'b> {
             }
             return self.program_value(callee, args, redirects, pipe_in, depth + 1, true);
         }
-        let network = downloader
-            || tables::NETWORK_PROGRAMS.contains(&name)
-            || matches_table(tables::NETWORK_COMMANDS, name, args);
+        let network_writes = tables::NETWORK_PROGRAMS
+            .iter()
+            .find_map(|(program, writes)| (*program == name).then_some(*writes))
+            .or_else(|| {
+                tables::NETWORK_COMMANDS
+                    .iter()
+                    .find_map(|(program, arguments, writes)| {
+                        (*program == name && arguments.matches(args)).then_some(*writes)
+                    })
+            });
+        let network = downloader || network_writes.is_some();
         self.urls(args, name, network, line)?;
+        if let Some(writes) = network_writes {
+            self.network_writes(writes, args, line);
+        }
         let keychain = matches_table(tables::KEYCHAIN_COMMANDS, name, args);
         if keychain {
             self.output
@@ -1064,13 +1269,33 @@ impl<'a, 'b> Reader<'a, 'b> {
         if git_write {
             self.git_write(args, line);
         }
-        self.option_writes(name, args, line);
+        let query_program = tables::PURE_PROGRAMS
+            .iter()
+            .find(|(program, _)| name == *program);
+        if let Some((_, writes)) = query_program {
+            self.query_writes(*writes, args, line);
+        }
+        self.other_option_writes(name, args, line);
         let write_program = tables::WRITE_PROGRAMS
             .iter()
             .find(|(program, _, _)| name == *program);
         if let Some((_, operands, options)) = write_program {
             self.write_program(*operands, options, args, line);
-        } else if !matches!(name, "echo" | "printf" | ":" | "test" | "[" | "[[") {
+        } else if !matches!(
+            name,
+            "echo"
+                | "printf"
+                | ":"
+                | "test"
+                | "["
+                | "[["
+                | "cd"
+                | "pushd"
+                | "popd"
+                | "curl"
+                | "wget"
+                | "ssh"
+        ) {
             for arg in args {
                 self.read_path(arg);
             }
@@ -1135,7 +1360,7 @@ impl<'a, 'b> Reader<'a, 'b> {
             || git_write
             || write_program.is_some()
             || tables::BUILTINS.contains(&program)
-            || tables::PURE_PROGRAMS.contains(&name)
+            || query_program.is_some()
             || tables::ENVIRONMENT_READERS
                 .iter()
                 .any(|(reader, _)| name == *reader)
@@ -1321,6 +1546,7 @@ impl<'a, 'b> Reader<'a, 'b> {
                     .reads
                     .push(Finding::new(text, self.file, arg.line));
             } else if tables::broad_read_root(text)
+                || (self.directory() == Directory::Unknown && relative_path(text))
                 || text.contains("/../")
                 || text.ends_with("/..")
             {
@@ -1383,6 +1609,10 @@ impl<'a, 'b> Reader<'a, 'b> {
         args: &[Value],
         line: usize,
     ) {
+        if matches!(kind, WriteOperands::Split | WriteOperands::Tee) {
+            self.clustered_write_operands(kind, args, line);
+            return;
+        }
         let mut positionals = Vec::new();
         let mut options = true;
         let mut next_value = false;
@@ -1521,16 +1751,7 @@ impl<'a, 'b> Reader<'a, 'b> {
                     self.write(&Value::literal(UNKNOWN_PATH, line));
                 }
             }
-            WriteOperands::Split => {
-                if let Some(input) = positionals.first() {
-                    self.read_path(input);
-                }
-                if let Some(prefix) = positionals.get(1) {
-                    self.write(prefix);
-                } else {
-                    self.write(&Value::literal(UNKNOWN_PATH, line));
-                }
-            }
+            WriteOperands::Split | WriteOperands::Tee => unreachable!("handled before scanning"),
         }
         if next_value {
             self.uncertain(Reason::ComputedAccess, line);
@@ -1574,93 +1795,6 @@ impl<'a, 'b> Reader<'a, 'b> {
             }
         }
         self.write(&Value::literal(location, line));
-    }
-
-    fn option_writes(&mut self, name: &str, args: &[Value], line: usize) {
-        match name {
-            "file"
-                if args
-                    .iter()
-                    .any(|arg| arg.short_flag('C') || arg.is("--compile")) =>
-            {
-                self.output
-                    .findings
-                    .writes
-                    .push(Finding::new(UNKNOWN_PATH, self.file, line));
-            }
-            "find" => {
-                if args.iter().any(|arg| arg.is("-delete")) {
-                    // The expression decides which paths are removed.
-                    self.output
-                        .findings
-                        .writes
-                        .push(Finding::new(UNKNOWN_PATH, self.file, line));
-                }
-                for pair in args.windows(2) {
-                    if pair[0].is_one_of(&["-fprint", "-fprint0", "-fprintf", "-fls"]) {
-                        self.write(&pair[1]);
-                    }
-                }
-            }
-            "sort" | "base64" | "git" => {
-                let output = match name {
-                    "git" => &["--output"][..],
-                    _ => &["--output", "-o"][..],
-                };
-                for (index, arg) in args.iter().enumerate() {
-                    if arg.is("--") {
-                        break;
-                    }
-                    if arg.is_one_of(output)
-                        && let Some(path) = args.get(index + 1)
-                    {
-                        self.write(path);
-                    }
-                    for text in &arg.texts {
-                        if let Some(path) = text
-                            .strip_prefix("--output=")
-                            .or_else(|| (name != "git").then(|| text.strip_prefix("-o")).flatten())
-                            .filter(|path| !path.is_empty())
-                        {
-                            self.write(&Value {
-                                dynamic: arg.dynamic,
-                                ..Value::literal(path, arg.line)
-                            });
-                        }
-                    }
-                }
-            }
-            "uniq" => {
-                let mut operands = args.iter();
-                let mut input = false;
-                let mut options = true;
-                while let Some(arg) = operands.next() {
-                    if options && arg.is("--") {
-                        options = false;
-                    } else if options
-                        && arg.is_one_of(&[
-                            "-f",
-                            "-s",
-                            "-w",
-                            "--skip-fields",
-                            "--skip-chars",
-                            "--check-chars",
-                        ])
-                    {
-                        operands.next();
-                    } else if !options || !arg.starts_with('-') || arg.is("-") {
-                        if input {
-                            self.write(arg);
-                            break;
-                        }
-                        input = true;
-                    } else if arg.dynamic {
-                        self.uncertain(Reason::ComputedAccess, arg.line);
-                    }
-                }
-            }
-            _ => {}
-        }
     }
 
     fn interpret(
@@ -1935,7 +2069,132 @@ fn function_name<'a>(token: &Token<'a>, rest: &[Token<'a>]) -> Option<&'a str> {
 
 fn assignment_name<'a>(word: &Word<'a>) -> Option<&'a str> {
     let (name, _) = word.raw.split_once('=')?;
+    let name = name.strip_suffix('+').unwrap_or(name);
     identifier(name).then_some(name)
+}
+
+fn plain_integer(text: &str) -> bool {
+    let digits = text.strip_prefix(['+', '-']).unwrap_or(text);
+    // Bound the work for repeated lookups of one untrusted assignment.
+    (1..=32).contains(&digits.len()) && digits.bytes().all(|byte| byte.is_ascii_digit())
+}
+
+fn relative_path(path: &str) -> bool {
+    !path.is_empty() && !path.starts_with(['/', '~', '-', '$']) && !path.contains("://")
+}
+
+#[derive(Default)]
+struct ShadowChanges<'a> {
+    all: bool,
+    names: BTreeSet<&'a str>,
+}
+
+impl<'a> ShadowChanges<'a> {
+    fn affects(&self, name: &str) -> bool {
+        self.all || self.names.contains(name)
+    }
+
+    // Look ahead so a body read at its definition sees later changes to its callees.
+    fn scan(tokens: &[Token<'a>]) -> Self {
+        let mut changes = Self::default();
+        let mut index = 0;
+        let mut braces = 0usize;
+        let mut parentheses = 0usize;
+        let mut function_depth = None;
+        let mut command_start = true;
+        while let Some(token) = tokens.get(index) {
+            index += 1;
+            let rest = &tokens[index..];
+            if command_start && function_name(token, rest).is_some() {
+                index += usize::from(bare(token) == Some("function"));
+                if matches!(
+                    tokens.get(index..),
+                    Some([Token::Op(Op::Open), Token::Op(Op::Close), ..])
+                ) {
+                    index += 2;
+                }
+                function_depth.get_or_insert((braces, parentheses));
+                continue;
+            }
+            let name = bare(token);
+            if command_start
+                && matches!(
+                    name,
+                    Some("unset" | "unalias" | "declare" | "typeset" | "eval" | "source" | ".")
+                )
+            {
+                let operands = rest
+                    .iter()
+                    .take_while(|token| matches!(token, Token::Word(_)));
+                let function_option = operands.clone().any(|token| {
+                    bare(token).is_some_and(|text| text.starts_with('-') && text.contains('f'))
+                });
+                match name {
+                    Some("unset") if function_depth.is_none() => {
+                        for operand in operands {
+                            match bare(operand) {
+                                Some(text) if text.starts_with('-') => {}
+                                Some(text) if identifier(text) => {
+                                    changes.names.insert(text);
+                                }
+                                _ => changes.all = true,
+                            }
+                        }
+                    }
+                    Some("declare" | "typeset") => {
+                        changes.all |= function_depth.is_some() && function_option
+                    }
+                    _ => changes.all = true,
+                }
+                if changes.all {
+                    break;
+                }
+            }
+            let mut closed_scope = false;
+            match token {
+                Token::Op(Op::Open) => {
+                    parentheses += 1;
+                    command_start = true;
+                }
+                Token::Op(Op::Close) => {
+                    closed_scope = parentheses > 0;
+                    parentheses = parentheses.saturating_sub(1);
+                    command_start = true;
+                }
+                Token::Op(_) => command_start = true,
+                _ if command_start && matches!(name, Some("{" | "}")) => {
+                    if name == Some("{") {
+                        braces += 1;
+                    } else {
+                        closed_scope = braces > 0;
+                        braces = braces.saturating_sub(1);
+                    }
+                }
+                Token::Word(word) if command_start => {
+                    command_start = assignment_name(word).is_some()
+                        || matches!(
+                            name,
+                            Some(
+                                "if" | "while"
+                                    | "until"
+                                    | "then"
+                                    | "else"
+                                    | "elif"
+                                    | "do"
+                                    | "!"
+                                    | "builtin"
+                                    | "command"
+                            )
+                        );
+                }
+                _ => {}
+            }
+            if closed_scope && function_depth == Some((braces, parentheses)) {
+                function_depth = None;
+            }
+        }
+        changes
+    }
 }
 
 fn jq_filter(args: &[Value]) -> Option<&Value> {
