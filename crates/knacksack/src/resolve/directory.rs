@@ -150,10 +150,7 @@ impl MarketplaceDirectory for StaticDirectory {
                     note: None,
                 });
             }
-            return Err(DirectoryError {
-                folder_alias: true,
-                ..DirectoryError::unknown(key)
-            });
+            return Err(DirectoryError::unknown(key));
         }
 
         if let Ok(url) = MarketplaceUrl::parse(key)
@@ -197,7 +194,10 @@ impl MarketplaceDirectory for StaticDirectory {
         }
         if let Some(kind) = self.root_kind(key) {
             if via.is_some() && matches!(kind, HitKind::Path { .. }) {
-                return Err(DirectoryError::unknown(key));
+                return Err(DirectoryError {
+                    folder_alias: true,
+                    ..DirectoryError::unknown(key)
+                });
             }
             return Ok(DirectoryHit {
                 kind,
