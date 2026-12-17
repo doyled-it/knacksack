@@ -360,7 +360,7 @@ step 'Install-then-remove route'
     done < "$SCRATCH/native-codex"
     run_ks y update -g
     step 'Hook files at the final locked commits'
-    hook_audit "$SCRATCH/config/ks.lock"
+    record 0 direct sh "$PROOF_DIR/rehearsal.sh" --hook-audit "$SCRATCH/config/ks.lock"
     # Removing a managed root with a hook also exercises the restart message.
     run_ks y remove -g roadmap
     author_checks
