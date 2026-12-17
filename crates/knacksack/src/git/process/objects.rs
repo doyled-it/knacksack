@@ -147,8 +147,12 @@ impl BatchProcess {
         });
         let stdout = Arc::clone(&self.stdout);
         let output = background(move || read(&mut stdout.lock().expect("batch stdout")));
-        let result = receive(output, until, timeout)
-            .and_then(|output| receive(written, until, timeout).map(|()| output));
+        let result = self
+            .receive(output, until, timeout)
+            .and_then(|output| self.receive(written, until, timeout).map(|()| output));
+        if matches!(result, Err(GitError::OutputLimit(_))) {
+            return result;
+        }
         if let Ok(Err(error)) = self.stderr.try_recv() {
             return Err(error);
         }
@@ -159,6 +163,26 @@ impl BatchProcess {
             return Err(argv.failure(status, &self.stderr_capture.take()?));
         }
         result
+    }
+
+    fn receive<T>(
+        &self,
+        receiver: mpsc::Receiver<Result<T, GitError>>,
+        until: Instant,
+        timeout: Duration,
+    ) -> Result<T, GitError> {
+        loop {
+            if let Ok(Err(error)) = self.stderr.try_recv() {
+                return Err(error);
+            }
+            match receiver.recv_timeout(remaining(until, timeout)?.min(POLL)) {
+                Ok(result) => return result,
+                Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    return Err(GitError::InvalidOutput("Git object reader was interrupted"));
+                }
+            }
+        }
     }
 }
 
@@ -188,19 +212,37 @@ fn remaining(until: Instant, timeout: Duration) -> Result<Duration, GitError> {
     }
 }
 
-fn receive<T>(
-    receiver: mpsc::Receiver<Result<T, GitError>>,
-    until: Instant,
-    timeout: Duration,
-) -> Result<T, GitError> {
-    match receiver.recv_timeout(remaining(until, timeout)?) {
-        Ok(result) => result,
-        Err(mpsc::RecvTimeoutError::Timeout) => Err(GitError::Timeout {
-            command: "git cat-file".into(),
-            duration: timeout,
-        }),
-        Err(mpsc::RecvTimeoutError::Disconnected) => {
-            Err(GitError::InvalidOutput("Git object reader was interrupted"))
-        }
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stderr_overflow_stops_an_idle_object_reader() {
+        let temp = tempfile::tempdir().unwrap();
+        let executable = temp.path().join("git");
+        crate::exec_support::write_executable(
+            &executable,
+            r#"#!/bin/sh
+case " $* " in
+  *" --version "*) printf 'git version 2.40.0\n' ;;
+  *" cat-file --batch "*)
+    head -c 140000 /dev/zero >&2
+    sleep 2
+    printf 'survived\n' > "$HOME/survived"
+    ;;
+esac
+"#,
+        );
+        let git = Git::default()
+            .with_env(GitEnv::isolated(temp.path(), temp.path().join("gitconfig")))
+            .with_executable(executable)
+            .memoize_objects();
+        let result = git.batch(temp.path(), b"oid\n".to_vec(), |reader| {
+            let mut byte = [0];
+            reader.read_exact(&mut byte)?;
+            Ok(())
+        });
+        assert!(matches!(result, Err(GitError::OutputLimit("stderr"))));
+        assert!(!temp.path().join("survived").exists());
     }
 }
