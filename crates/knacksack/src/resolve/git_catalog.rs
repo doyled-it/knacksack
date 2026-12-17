@@ -284,7 +284,7 @@ impl GitCatalog {
             return;
         }
         let repos = repos.into_iter().collect::<Vec<_>>();
-        let chunk_size = repos.len().div_ceil(8);
+        let chunk_size = repos.len().div_ceil(self.git.remote_probe_parallelism());
         let tags = &self.tags;
         let cache_dir = &self.cache_dir;
         let git = &self.git;

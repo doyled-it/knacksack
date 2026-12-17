@@ -1245,6 +1245,63 @@ exec "${0%/*}/real/git" "$@"
     }
 
     #[test]
+    fn dry_run_overlaps_ref_advertisements_for_independent_marketplaces() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        fixture(&root);
+        fixture_git(
+            &root,
+            &[
+                "config",
+                "--global",
+                "--add",
+                "url.ssh://fixture/market.insteadOf",
+                "https://example.test/team/second",
+            ],
+        );
+        knacksack::exec_support::write_executable(
+            &root.join("bin/claude"),
+            r#"#!/bin/sh
+case "$*" in
+  "plugin list --json")
+    printf '%s\n' '[{"id":"demo@native","scope":"user","version":"1.4.0","enabled":true},{"id":"alternate@second","scope":"user","version":"1.4.0","enabled":true}]' ;;
+  "plugin marketplace list --json")
+    printf '%s\n' '[{"name":"native","source":"git","url":"https://example.test/team/market"},{"name":"second","source":"git","url":"https://example.test/team/second"}]' ;;
+  *) exit 2 ;;
+esac
+"#,
+        );
+        let git = root.join("bin/git");
+        fs::create_dir(root.join("bin/real")).unwrap();
+        fs::rename(&git, root.join("bin/real/git")).unwrap();
+        knacksack::exec_support::write_executable(
+            &git,
+            r#"#!/bin/sh
+case " $* " in
+  *" ls-remote "*" https://example.test/team/market "*) own=first; other=second ;;
+  *" ls-remote "*" https://example.test/team/second "*) own=second; other=first ;;
+esac
+if [ -n "$own" ] && [ ! -f "$HOME/$own" ]; then
+  : > "$HOME/$own"
+  wait_count=0
+  while [ ! -f "$HOME/$other" ] && [ "$wait_count" -lt 60 ]; do
+    /bin/sleep 0.05
+    wait_count=$((wait_count + 1))
+  done
+  if [ -f "$HOME/$other" ]; then printf '%s\n' "$own" >> "$HOME/overlap"; fi
+fi
+exec "${0%/*}/real/git" "$@"
+"#,
+        );
+        command(&root)
+            .args(["adopt", "-g", "--dry-run"])
+            .assert()
+            .success();
+        let overlap = fs::read_to_string(root.join("home/overlap")).unwrap();
+        assert_eq!(overlap.lines().count(), 2, "{overlap}");
+    }
+
+    #[test]
     fn dry_run_groups_identical_blockers_and_prints_the_detail_once() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().canonicalize().unwrap();

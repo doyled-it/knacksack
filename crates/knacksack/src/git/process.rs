@@ -22,6 +22,7 @@ use super::FetchUrl;
 mod objects;
 
 pub(super) const POLL: Duration = Duration::from_millis(10);
+const REMOTE_PROBE_WORKERS: usize = 4;
 pub(super) const STDOUT_CAP: usize = 32 * 1024 * 1024;
 const STDERR_CAP: usize = 128 * 1024;
 const TREE_RECORD_LIMIT: &str = "ls-tree record count";
@@ -108,6 +109,37 @@ impl Default for Git {
 }
 
 impl Git {
+    pub(crate) fn remote_probe_parallelism(&self) -> usize {
+        if self.remote_refs.is_some() {
+            REMOTE_PROBE_WORKERS
+        } else {
+            8
+        }
+    }
+
+    pub(crate) fn warm_remote_refs(&self, urls: impl IntoIterator<Item = FetchUrl>) {
+        let urls: BTreeMap<_, _> = urls
+            .into_iter()
+            .map(|url| (url.as_arg().to_owned(), url))
+            .collect();
+        let workers = urls.len().min(REMOTE_PROBE_WORKERS);
+        let queue = Mutex::new(urls.into_values());
+        thread::scope(|scope| {
+            for _ in 0..workers {
+                scope.spawn(|| {
+                    loop {
+                        let url = queue.lock().expect("remote probe queue").next();
+                        let Some(url) = url else {
+                            break;
+                        };
+                        // The caller handles failures with its own budget and diagnostic.
+                        let _ = self.advertised_refs(&url);
+                    }
+                });
+            }
+        });
+    }
+
     pub(crate) fn memoize_objects(mut self) -> Self {
         self.objects = Some(Arc::default());
         self
