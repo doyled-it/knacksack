@@ -98,6 +98,9 @@ Each was made by root (or an epic lead, confirmed by root) without Michael. Newe
 
 - 2026-12-17, #86 gate G (root): passed on docs/proof/rehearsal.md (PR 103). Both routes pass, 76 of 76 real-home audits match. Not covered: the frontmatter hook check (needs a Claude Code login; root will not copy Michael's credentials into a scratch home), a real update (no newer commit existed) and a catalog change in the marketplace rebuild. Seven open wording items get one PR before #86 is Done, because Michael sees this output in #26. Codex 0.170 loads only 14 hook events; ks now leaves hooks on other events out of Codex and says so (PR 101).
 
+- 2026-12-17, #26 drafts (root): the ten skill descriptions whose YAML did not parse are quoted, not reworded. Powers are declared for the nonfiction-superpowers and printable-parts hooks; the two roadmap hooks stay undeclared because their forge host is chosen per project. --use-ks stays opt-in until the release, plugin roots stay in dependencies.env. Product gaps logged, not built: ks add has no dry run, ks doctor has no --agent. Michael's local doyled-it-skills checkout is not used (its 22 unpushed commits date from November 10 and their skill is already on main). Open PR 42 in doyled-it-skills conflicts with the draft; landing PR 42 first is simpler.
+- 2026-12-17, /var and /private/var ownership mismatch (root): stays a logged nit; the fix touches three path comparisons in agents/mod.rs.
+
 ## Decided by Michael
 
 - 2026-12-14: the registry index carries each hook's and MCP server's declared powers (covered by the signed powers digest), so ks info shows them in plain words before install. A v1 format change, made before release.
@@ -121,6 +124,8 @@ Each was made by root (or an epic lead, confirmed by root) without Michael. Newe
 - 2026-12-16: passed the #86 design. ks accepts the Codex hook forms that real Codex runs proved and refuses the rest; adopt takes over Codex copies, works for claude-* names, writes no version pins, and shows any version change before the confirmation; slow commands show one progress line. The 17-plugin rehearsal repeats right after these fixes, without waiting for #80.
 - 2026-12-16: a marketplace in a local folder is part of 0.1.0 (in #86). Root had recommended leaving it for later.
 - 2026-12-16, #86 docs: Michael approved a new how-to guide, "Try your changes before you publish", plus the missing Git marketplace example. It ships in the same pull request as the local folder marketplace.
+
+- 2026-12-17, #26: open both PRs (doyled-it-skills and agentic-dev-setup). ks goes onto the machines with `cargo install --git https://github.com/doyled-it/knacksack --locked knacksack` until 0.1.0.
 
 ## Waiting for Michael's go (outward steps)
 
