@@ -1305,7 +1305,7 @@ fn moving_an_undeclared_mcp_server_changes_its_content_digest_and_holds() {
 fn new_executable_kinds_produce_records_flags_and_holds() {
     let files = [
         (".lsp.json", r#"{"pyright":{"command":"pyright"}}"#),
-        ("hooks/hooks.json", r#"{"modules":["./code/mod.js"]}"#),
+        ("hooks/hooks.json", r#"{"modules":["../code/mod.js"]}"#),
         ("code/mod.js", "export {};"),
         (
             "monitors/monitors.json",

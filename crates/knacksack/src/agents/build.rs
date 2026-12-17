@@ -10,7 +10,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use knacksack_index::{
     Agent,
-    executable::{ExecutableParts, PartKind, PartSource},
+    executable::{ExecutableParts, PartKind, PartSource, module_path},
     names::validate_package_name,
 };
 use semver::Version;
@@ -1004,8 +1004,8 @@ fn exclude_executable(
             PartKind::Module => {
                 if let Some(modules) = json.get_mut("modules").and_then(Value::as_array_mut) {
                     modules.retain(|value| {
-                        value.as_str().is_none_or(|path| {
-                            crate::manifest::normalize_plugin_path(path).as_deref() != Ok(id)
+                        value.as_str().is_none_or(|relative| {
+                            !module_path(path, relative).is_ok_and(|resolved| resolved == id)
                         })
                     });
                 }
