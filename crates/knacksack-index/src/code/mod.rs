@@ -1,6 +1,7 @@
 //! Deterministic, offline readings of package code.
 
 mod budget;
+mod js;
 mod launch;
 mod python;
 mod shell;
@@ -17,6 +18,7 @@ use crate::{
 use launch::{Launch, launches, url_host};
 
 pub use budget::{Budget, LimitReached, MAX_INPUT_BYTES};
+pub use js::read_js;
 pub use python::read_python;
 pub use shell::{Edge, EmbeddedCode, Language, ReadOutput, read_shell};
 pub use types::{Answer, Answers, CodeFindings, FilesSeen, Finding, Question, Reason, Unfollowed};
@@ -142,6 +144,9 @@ fn shell_file(path: &str, text: &str) -> bool {
 fn read_file(findings: &mut CodeFindings, budget: &mut Budget, path: &str, content: &str) {
     if python::is_python_file(path, content) && !content.as_bytes().contains(&0) {
         return python::read_package_file(findings, budget, path, content);
+    }
+    if !content.as_bytes().contains(&0) && js::js_file(path, content) {
+        return js::read_js_file(findings, budget, path, content);
     }
     if content.as_bytes().contains(&0) || !shell_file(path, content) {
         findings.skip(path, "language not read");
