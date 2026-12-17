@@ -244,6 +244,26 @@ impl GitCatalog {
                 .as_deref()
                 .or(src.via_marketplace.as_deref())
                 .ok_or_else(|| {
+                    if src.id.as_str().starts_with("path+") {
+                        return super::CatalogError::Diagnostic(
+                            Diagnostic::problem(format!("dependency {name} has no source"))
+                                .cause(format!(
+                                    "the path package {} does not specify where to find it",
+                                    src.id.as_str().trim_start_matches("path+")
+                                ))
+                                .help(format!(
+                                    "declare the marketplace that lists {name} with {}",
+                                    crate::sync::edit::marketplace_add_help(
+                                        name,
+                                        None,
+                                        self.global_scope
+                                    )
+                                ))
+                                .help(format!(
+                                    "set `marketplace = \"<alias>\"` for {name} in the path package"
+                                )),
+                        );
+                    }
                     candidate_error(
                         &src.id,
                         format!("dependency {name} has no source; add git or marketplace to it"),
@@ -279,6 +299,9 @@ impl GitCatalog {
                     format!("ignoring {path}: manifest path is not a regular file"),
                 );
                 Ok(None)
+            }
+            Err(error @ GitError::CacheChanged { .. }) => {
+                Err(super::CatalogError::Diagnostic(error.into()))
             }
             Err(error) => {
                 let detail = diagnostic_text(&Diagnostic::from(error));

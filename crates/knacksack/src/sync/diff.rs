@@ -1,6 +1,6 @@
 //! Change descriptions for the prospective lock.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use knacksack_index::powers::PowerTable;
 
@@ -50,14 +50,27 @@ pub(crate) fn approvals(
     old: &Lock,
     new: &Lock,
     verbose: bool,
+    trees: Option<&mut Trees<'_>>,
+    reviewed: &[Needed],
+) -> Vec<String> {
+    approvals_for_agents(old, new, verbose, trees, reviewed, &BTreeMap::new())
+}
+
+pub(super) fn approvals_for_agents(
+    old: &Lock,
+    new: &Lock,
+    verbose: bool,
     mut trees: Option<&mut Trees<'_>>,
     reviewed: &[Needed],
+    unavailable_hooks: &BTreeMap<String, BTreeSet<String>>,
 ) -> Vec<String> {
     let mut lines = Vec::new();
     // Parts that keep their approval are noise unless something else asks, or with `-v`.
     let mut unchanged = Vec::new();
     let mut asks = false;
     for package in &new.packages {
+        let mut new_hook_count = 0;
+        let mut new_hook_details = Vec::new();
         let previous = previous_package(old, package);
         for approval in &package.approvals {
             if trees.is_some()
@@ -112,6 +125,24 @@ pub(crate) fn approvals(
                     {
                         continue;
                     }
+                    let source = trees.part(&package.checksum, approval).map_or_else(
+                        || PartSource::from_approval(approval.kind, &approval.id),
+                        |part| part.source,
+                    );
+                    if unavailable_hooks
+                        .get(&package.name)
+                        .is_some_and(|ids| ids.contains(&approval.id))
+                    {
+                        continue;
+                    }
+                    if source == PartSource::PluginHook {
+                        new_hook_count += 1;
+                        if verbose {
+                            let label = trees.label(&package.checksum, approval, verbose);
+                            new_hook_details.push(format!("  {label}"));
+                        }
+                        continue;
+                    }
                     "is new".to_owned()
                 }
                 History::Changed {
@@ -157,6 +188,12 @@ pub(crate) fn approvals(
                     (_, None) => lines.push("  updated powers are not available".to_owned()),
                 }
             }
+        }
+        if new_hook_count > 0 {
+            asks = true;
+            let noun = if new_hook_count == 1 { "hook" } else { "hooks" };
+            lines.push(format!("{new_hook_count} new {noun} in {}", package.name));
+            lines.extend(new_hook_details);
         }
         if let (Some(previous), Some(trees)) = (previous, trees.as_deref_mut()) {
             for approval in &previous.approvals {
@@ -731,12 +768,27 @@ mod tests {
             "hooky",
             "1.0.0",
             "a",
-            vec![approval(ApprovalKind::Hook, HOOK, "x")],
+            vec![
+                approval(ApprovalKind::Hook, HOOK, "x"),
+                approval(
+                    ApprovalKind::Hook,
+                    "hooks/hooks.json:session_start:0:1",
+                    "y",
+                ),
+            ],
         )]);
         let none = Lock::new(Vec::new());
         assert_eq!(
             approval_lines(&none, &with, false),
-            ["hooky's hook: session_start (hooks/hooks.json) is new"]
+            ["2 new hooks in hooky"]
+        );
+        assert_eq!(
+            approval_lines(&none, &with, true),
+            [
+                "2 new hooks in hooky",
+                "  hook: hooks/hooks.json:session_start:0:0",
+                "  hook: hooks/hooks.json:session_start:0:1",
+            ]
         );
         assert!(approval_lines(&with, &none, false).is_empty());
         assert!(approval_lines(&with, &with, false).is_empty());

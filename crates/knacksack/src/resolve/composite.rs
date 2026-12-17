@@ -16,6 +16,11 @@ pub struct CompositeCatalog {
 }
 
 impl CompositeCatalog {
+    pub(crate) fn with_global_scope(mut self, global: bool) -> Self {
+        self.git.global_scope = global;
+        self
+    }
+
     pub fn warm(&self, sources: &[SourceRef]) {
         self.git.warm(sources);
     }

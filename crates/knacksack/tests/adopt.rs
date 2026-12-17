@@ -191,6 +191,7 @@ esac
             .args(["adopt", "--yes"])
             .assert()
             .success()
+            .stderr(contains("restart Claude Code to stop the removed plugins"))
             .stderr(contains("Removed 1 native copy"));
         let manifest = fs::read_to_string(root.join("ks.toml")).unwrap();
         assert!(!manifest.contains("rev ="));
@@ -543,9 +544,28 @@ esac
             .stdout(contains(
                 "not adopted: the marketplace alias points to different sources",
             ))
-            .stderr(contains("warning: demo@native\n"))
+            .stderr("note: 1 plugin copy not adopted (reasons above)\n")
             .stderr(contains("alias points to different sources").not());
+        command(&root)
+            .args(["adopt", "--dry-run", "demo"])
+            .assert()
+            .code(1);
         assert!(!root.join("ks.lock").exists());
+    }
+
+    #[test]
+    fn an_unreachable_source_is_a_problem_during_an_unnamed_scan() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let commit = fixture(&root);
+        claude(&root, &commit, true, "1.4.0");
+        fs::rename(root.join("home/market.git"), root.join("home/unavailable")).unwrap();
+        command(&root)
+            .args(["adopt", "--dry-run"])
+            .assert()
+            .code(1)
+            .stdout(contains("cannot reach the marketplace"))
+            .stderr(contains("Once the marketplace is reachable"));
     }
 
     #[test]
@@ -575,6 +595,12 @@ esac
         );
         command(&root)
             .args(["adopt", "--dry-run"])
+            .assert()
+            .success()
+            .stderr(contains("1 plugin copy not adopted (reasons above)"))
+            .stderr(contains("claude plugin marketplace add"));
+        command(&root)
+            .args(["adopt", "demo", "--dry-run"])
             .assert()
             .code(1)
             .stderr(contains("claude plugin marketplace add"));
@@ -658,7 +684,10 @@ esac
         let output = command(&root)
             .args(["adopt", "-g", "--dry-run", "--json"])
             .assert()
-            .code(1);
+            .code(1)
+            .stderr(contains(
+                "note: 2 plugin copies not adopted (reasons above)",
+            ));
         let value: serde_json::Value = serde_json::from_slice(&output.get_output().stdout).unwrap();
         assert_eq!(value["skipped"].as_array().unwrap().len(), 2);
         assert!(!root.join("config/ks.toml").exists());
@@ -853,6 +882,13 @@ esac
             ssh.display(),
         )).unwrap();
         codex(&root, "https://example.test/team/market");
+        command(&root)
+            .args(["adopt", "-g", "--dry-run"])
+            .assert()
+            .success()
+            .stdout(contains(
+                "    from    example.test/team/upstream demo\n    via     native\n",
+            ));
         command(&root)
             .args(["adopt", "-g", "--yes"])
             .assert()
@@ -1116,7 +1152,7 @@ exec "$FIXTURE_GIT" "$@"
             .args(["adopt", "-g", "--yes", "--trust"])
             .assert()
             .code(1)
-            .stderr(contains("cannot run on Codex"));
+            .stderr(contains("ks did not approve 1 hook in demo for Codex"));
         assert!(root.join("home/managed").exists());
         assert!(!root.join("home/codex-removed").exists());
         assert!(!root.join("state/adopt-journal.jsonl").exists());
@@ -1271,7 +1307,7 @@ exec "$FIXTURE_GIT" "$@"
             .stdout(contains(
                 "not adopted: the marketplace is a local directory or file",
             ))
-            .stderr("");
+            .stderr("note: 1 plugin copy not adopted (reasons above)\n");
         command(&root)
             .args(["adopt", "--dry-run", "demo"])
             .assert()
@@ -1279,7 +1315,7 @@ exec "$FIXTURE_GIT" "$@"
             .stdout(contains(
                 "not adopted: the marketplace is a local directory or file",
             ))
-            .stderr("warning: demo@native\n");
+            .stderr("note: 1 plugin copy not adopted (reasons above)\n");
         assert!(!root.join("ks.toml").exists());
     }
 

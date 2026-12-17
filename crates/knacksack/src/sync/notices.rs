@@ -1,9 +1,12 @@
 //! Warnings a sync prints after it changes an agent, worded for people.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::{
-    agents::{Agent, Desired, DesiredPackage, RestartCode, marker::OwnedPackage},
+    agents::{
+        Agent, Desired, DesiredPackage, RestartCode, build::commands_after_without,
+        codex::supports_hook_command, marker::OwnedPackage,
+    },
     lock::{Approval, Lock, LockedPackage},
     output::diagnostic::Diagnostic,
 };
@@ -24,18 +27,72 @@ pub(super) fn restart(agent: Agent, executable_replaced: Option<RestartCode>) ->
     }
 }
 
+pub(crate) fn restart_after_removal(agent: Agent) -> Diagnostic {
+    Diagnostic::warning(format!(
+        "restart {} to stop the removed plugins",
+        agent.display_name()
+    ))
+}
+
+pub(super) fn hooks_in_multiple_files(package: &DesiredPackage, verbose: bool) -> Diagnostic {
+    let count = package.parts.hooks.len();
+    let mut warning = Diagnostic::warning(format!(
+        "{count} hooks in {} do not run on Codex",
+        package.name
+    ))
+    .cause("Codex skips the entire plugin because its hooks use multiple files")
+    .help("move the hooks to one file and run `ks lock`");
+    if verbose {
+        warning
+            .causes
+            .extend(package.parts.hooks.iter().map(|hook| hook.id.clone()));
+    }
+    warning
+}
+
+pub(super) fn unavailable_codex_hooks(
+    codex: &[DesiredPackage],
+    claude: &[DesiredPackage],
+) -> Result<BTreeMap<String, BTreeSet<String>>, Diagnostic> {
+    let mut unavailable = BTreeMap::new();
+    for package in codex.iter().filter(|package| {
+        !package.parts.hooks.is_empty() && !claude.iter().any(|other| other.name == package.name)
+    }) {
+        let commands = commands_after_without(&package.tree, &package.without)?;
+        let supported: BTreeSet<_> = commands
+            .into_iter()
+            .filter(supports_hook_command)
+            .map(|command| command.part.id)
+            .collect();
+        let ids: BTreeSet<_> = package
+            .parts
+            .hooks
+            .iter()
+            .filter(|hook| !supported.contains(&hook.id))
+            .map(|hook| hook.id.clone())
+            .collect();
+        if !ids.is_empty() {
+            unavailable.insert(package.name.clone(), ids);
+        }
+    }
+    Ok(unavailable)
+}
+
 /// Whether an installed executable part of this agent had its definition or code
 /// changed, or was removed. The part digests in the two locks decide, so a skills-only
 /// update leaves the previous executable part where it was. A first install has no previous version,
 /// and a changed powers declaration does not replace the program.
-pub(super) fn executable_replaced(
+pub(super) fn executable_replaced<'a>(
     previous: &Lock,
     current: &Lock,
-    before: &[OwnedPackage],
+    before: impl IntoIterator<Item = &'a OwnedPackage>,
     mut runs: impl FnMut(&LockedPackage, &Approval) -> bool,
 ) -> Option<RestartCode> {
     let mut code = None;
-    for owned in before.iter().filter(|owned| owned.has_executable_parts) {
+    for owned in before
+        .into_iter()
+        .filter(|owned| owned.has_executable_parts)
+    {
         let Some(old) = previous
             .packages
             .iter()

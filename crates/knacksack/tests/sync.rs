@@ -474,6 +474,7 @@ fn codex_skips_multi_file_hooks_without_prompting() {
         .args(["sync", "--agent", "codex"])
         .assert()
         .success()
+        .stderr(contains("warning: 2 hooks in demo do not run on Codex"))
         .stderr(contains("because its hooks use multiple files"));
     assert!(!root.join("state/trust").exists());
     let calls = fs::read(root.join("home/calls")).unwrap();
@@ -488,6 +489,41 @@ fn codex_skips_multi_file_hooks_without_prompting() {
         .success()
         .stdout(contains(r#""codex":"skipped""#));
     assert_eq!(fs::read(root.join("home/calls")).unwrap(), calls);
+}
+
+#[cfg(unix)]
+#[test]
+fn groups_a_new_hook_if_claude_can_use_it_even_when_codex_cannot() {
+    for (targets, requested, count) in [
+        ("['codex']", "codex", 0),
+        ("['claude','codex']", "claude,codex", 1),
+    ] {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        scripted_agents(root);
+        fs::create_dir_all(root.join("plugin/hooks")).unwrap();
+        fs::write(root.join("plugin/hooks/hooks.json"), br#"{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"${CLAUDE_PLUGIN_DATA}/script"},{"type":"command","command":"${CLAUDE_PLUGIN_DATA}/other"}]}]}}"#).unwrap();
+        fs::write(
+            root.join("ks.toml"),
+            format!("[dependencies]\ndemo = {{ path = 'plugin', agents = {targets} }}\n"),
+        )
+        .unwrap();
+        let result = command(root)
+            .args(["sync", "--dry-run", "--json", "--agent", requested])
+            .assert()
+            .success();
+        let output: serde_json::Value =
+            serde_json::from_slice(&result.get_output().stdout).unwrap();
+        let lines = output["notes"].as_array().unwrap();
+        assert_eq!(
+            lines
+                .iter()
+                .filter(|line| **line == "2 new hooks in demo")
+                .count(),
+            count,
+            "{output}"
+        );
+    }
 }
 
 #[cfg(unix)]
@@ -572,7 +608,7 @@ fn agent_definitions_install_for_claude_and_are_skipped_for_codex() {
     assert_eq!(
         first["notes"],
         serde_json::json!([
-            "hooky is not installed for Codex: it only has agent definitions, which Codex does not load"
+            "1 agent definition in hooky is Claude Code only. hooky is not installed for Codex"
         ])
     );
     assert_eq!(
@@ -1115,6 +1151,225 @@ impl<'a> GitProject<'a> {
 
 #[cfg(unix)]
 #[test]
+fn marketplace_add_declares_alias_and_dependency_together() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let git = GitProject::new(&root);
+    let repo = git.repo("team-skills");
+    fs::create_dir_all(repo.join(".claude-plugin")).unwrap();
+    fs::create_dir_all(repo.join("plugins/roadmap")).unwrap();
+    fs::write(
+        repo.join(".claude-plugin/marketplace.json"),
+        r#"{"name":"team-skills","owner":{"name":"Example"},"plugins":[{"name":"roadmap","source":"./plugins/roadmap"}]}"#,
+    )
+    .unwrap();
+    fs::write(repo.join("plugins/roadmap/SKILL.md"), "Roadmap\n").unwrap();
+    git.commit(&repo, "marketplace", None);
+    fs::write(
+        root.join("ks.toml"),
+        "# project\n[marketplaces]\n# leave this here\nother = 'https://example.org/team/other'\n\n[dependencies]\n# direct dependencies\n",
+    )
+    .unwrap();
+    git.command()
+        .args([
+            "add",
+            "roadmap",
+            "--marketplace",
+            "team-skills=https://example.test/team/team-skills",
+        ])
+        .assert()
+        .success();
+    let text = fs::read_to_string(root.join("ks.toml")).unwrap();
+    assert!(text.starts_with(
+        "# project\n[marketplaces]\n# leave this here\nother = 'https://example.org/team/other'\n"
+    ));
+    assert!(text.contains("team-skills = \"https://example.test/team/team-skills\""));
+    assert!(text.contains("# direct dependencies\n"), "{text}");
+    let doc: toml_edit::DocumentMut = text.parse().unwrap();
+    assert_eq!(
+        doc["dependencies"]["roadmap"]["marketplace"].as_str(),
+        Some("team-skills")
+    );
+    for (url, code) in [
+        ("https://example.test/team/team-skills", 0),
+        ("https://example.test/team/another", 1),
+    ] {
+        let result = git
+            .command()
+            .args([
+                "add",
+                "roadmap",
+                "--marketplace",
+                &format!("team-skills={url}"),
+            ])
+            .assert()
+            .code(code);
+        if code == 1 {
+            result.stderr(contains(
+                "team-skills is already declared with another address",
+            ));
+        }
+        assert_eq!(fs::read_to_string(root.join("ks.toml")).unwrap(), text);
+    }
+}
+
+#[test]
+fn undeclared_marketplace_names_the_alias_and_declaration_command() {
+    let temp = tempfile::tempdir().unwrap();
+    command(temp.path())
+        .args(["add", "-g", "roadmap", "--marketplace", "example-org-skills"])
+        .assert()
+        .code(1)
+        .stderr(predicates::str::contains("error: example-org-skills is not declared"))
+        .stderr(predicates::str::contains("help: `ks add -g roadmap --marketplace example-org-skills=https://github.com/example-org/example-org-skills`"));
+}
+
+#[test]
+fn global_lock_and_sync_keep_scope_in_marketplace_declaration_help() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    fs::create_dir(root.join("config")).unwrap();
+    fs::write(
+        root.join("config/ks.toml"),
+        "[dependencies]\nroadmap = { marketplace = 'example-org-skills' }\n",
+    )
+    .unwrap();
+    for subcommand in ["lock", "sync"] {
+        command(root).args([subcommand, "-g"]).assert().code(1)
+            .stderr(contains("`ks add -g roadmap --marketplace example-org-skills=https://github.com/example-org/example-org-skills`"));
+    }
+}
+
+#[test]
+fn local_marketplaces_and_path_dependencies_have_actionable_help() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    for url in ["./catalog", "file:///catalog"] {
+        command(root)
+            .args(["add", "roadmap", "--marketplace", &format!("tools={url}")])
+            .assert()
+            .code(1)
+            .stderr(contains("local paths and file:// repositories"))
+            .stderr(contains("push the branch and use its HTTPS Git URL"));
+        assert!(!root.join("ks.toml").exists());
+    }
+    command(root)
+        .args(["add", "roadmap", "--marketplace", "tools=github.com/o/r"])
+        .assert()
+        .code(1)
+        .stderr(contains("requires an HTTPS or"))
+        .stderr(predicates::prelude::PredicateBooleanExt::not(contains(
+            "local paths",
+        )));
+    fs::create_dir(root.join("plugin")).unwrap();
+    fs::write(
+        root.join("plugin/ks.toml"),
+        "[dependencies]\nroadmap = '*'\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("ks.toml"),
+        "[dependencies]\ndemo = { path = 'plugin' }\n",
+    )
+    .unwrap();
+    command(root)
+        .arg("lock")
+        .assert()
+        .code(1)
+        .stderr(contains("declare the marketplace that lists roadmap"))
+        .stderr(contains("`ks add roadmap --marketplace <alias>=<url>`"));
+
+    fs::write(
+        root.join("plugin/ks.toml"),
+        "[dependencies]\nroadmap = { marketplace = 'example-org-skills' }\n",
+    )
+    .unwrap();
+    command(root).arg("lock").assert().code(1)
+        .stderr(contains("example-org-skills is not declared"))
+        .stderr(contains("`ks add roadmap --marketplace example-org-skills=https://github.com/example-org/example-org-skills`"));
+}
+
+#[cfg(unix)]
+#[test]
+fn lock_reports_when_cache_clean_interrupts_a_manifest_read() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let git = GitProject::new(&root);
+    let repo = git.repo("demo");
+    fs::write(
+        repo.join("ks.toml"),
+        "[package]\nname = 'demo'\nversion = '1.0.0'\n",
+    )
+    .unwrap();
+    git.commit(&repo, "demo", Some("v1.0.0"));
+    git.command().arg("init").assert().success();
+    fs::write(
+        root.join("ks.toml"),
+        "[dependencies]\ndemo = { git = 'https://example.test/team/demo' }\n",
+    )
+    .unwrap();
+    git.command().arg("lock").assert().success();
+    let old_lock = fs::read(root.join("ks.lock")).unwrap();
+    git.commit(&repo, "updated demo", Some("v1.1.0"));
+
+    let shim = root.join("bin/git");
+    let real_git = fs::read_link(&shim).unwrap();
+    fs::remove_file(&shim).unwrap();
+    knacksack::exec_support::write_executable(
+        &shim,
+        r#"#!/bin/sh
+set -eu
+[ -n "${FIXTURE_GIT:-}" ] || exit 0
+case " $* " in
+  *" ls-tree "*":(top,literal)ks.toml "*)
+    printf '%s\n' "$PWD" > "$HOME/interrupted"
+    (cd "$HOME"; "$FIXTURE_KS" cache clean) >&2
+    ;;
+esac
+exec "$FIXTURE_GIT" "$@"
+"#,
+    );
+    fs::remove_file(root.join("ks.lock")).unwrap();
+    for (args, retry) in [
+        (&["lock"][..], "ks lock"),
+        (&["sync"], "ks sync"),
+        (
+            &["add", "demo", "--git", "https://example.test/team/demo"],
+            "ks add demo --git https://example.test/team/demo",
+        ),
+        (&["update", "demo"], "ks update demo"),
+    ] {
+        if args[0] == "update" {
+            fs::write(root.join("ks.lock"), &old_lock).unwrap();
+        }
+        let result = git
+            .command()
+            .env("FIXTURE_GIT", &real_git)
+            .env("FIXTURE_KS", env!("CARGO_BIN_EXE_ks"))
+            .args(args)
+            .assert()
+            .code(1);
+        let cached = fs::read_to_string(root.join("home/interrupted")).unwrap_or_else(|error| {
+            panic!(
+                "{error}: {}",
+                String::from_utf8_lossy(&result.get_output().stderr)
+            )
+        });
+        assert!(!Path::new(cached.trim()).join("objects").exists());
+        fs::remove_file(root.join("home/interrupted")).unwrap();
+        result
+            .stderr(contains(
+                "error: the package cache changed while ks was reading it",
+            ))
+            .stderr(contains(
+                "another ks command (for example ks cache clean) changed",
+            ))
+            .stderr(contains(format!("help: run `{retry}` again")));
+    }
+}
+
+#[cfg(unix)]
+#[test]
 fn git_add_merges_flags_and_named_update_and_outdated_use_local_refs() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().canonicalize().unwrap();
@@ -1388,9 +1643,7 @@ fn adds_requiring_trust_preserve_existing_files_and_update_previews_show_approva
         .arg("--trust")
         .assert()
         .success()
-        .stderr(contains(
-            "plugin's hook: session_start (hooks/hooks.json) is new",
-        ));
+        .stderr(contains("note: 1 new hook in plugin"));
     let lock = fs::read(root.join("ks.lock")).unwrap();
 
     project.commit(&plugin, "second", Some("v1.1.0"));
@@ -2114,8 +2367,10 @@ fn restart_and_codex_mcp_warnings_are_per_agent_and_only_when_they_apply() {
             .any(|name| name.starts_with("Codex does not start"))
     );
 
-    // Removing it does the same.
     let removed = warnings(&["remove", "skill"]);
+    assert!(
+        headlines(&removed).contains(&"restart Claude Code to stop the removed plugins".into())
+    );
     assert!(
         !removed
             .iter()
@@ -2136,6 +2391,39 @@ fn restart_and_codex_mcp_warnings_are_per_agent_and_only_when_they_apply() {
         .find(|warning| warning["headline"] == "restart Claude Code to load the changes")
         .unwrap_or_else(|| panic!("{changed:?}"));
     assert_eq!(claude["cause"], serde_json::json!([once_more]));
+    fs::write(
+        root.join("ks.toml"),
+        "[dependencies]\ndemo = { path = 'plugin' }\nskill = { path = 'skill' }\n",
+    )
+    .unwrap();
+    command(root)
+        .args(["sync", "--trust", "--agent", "claude"])
+        .assert()
+        .success();
+    fs::write(root.join("skill/SKILL.md"), "Updated skill\n").unwrap();
+    fs::write(
+        root.join("ks.toml"),
+        "[dependencies]\nskill = { path = 'skill' }\n",
+    )
+    .unwrap();
+    let removed = warnings(&["sync", "--agent", "claude"]);
+    let claude = removed
+        .iter()
+        .find(|warning| warning["headline"] == "restart Claude Code to stop the removed plugins")
+        .unwrap_or_else(|| panic!("{removed:?}"));
+    assert_eq!(claude["cause"], serde_json::json!([]));
+    let names = headlines(&removed);
+    for headline in [
+        "restart Claude Code to stop the removed plugins",
+        "restart Claude Code to load the changes",
+    ] {
+        assert_eq!(names.iter().filter(|name| *name == headline).count(), 1);
+    }
+    assert!(
+        !removed
+            .iter()
+            .any(|warning| warning["cause"] == serde_json::json!([once_more]))
+    );
 }
 
 #[cfg(unix)]

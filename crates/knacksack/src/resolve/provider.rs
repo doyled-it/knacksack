@@ -926,7 +926,12 @@ fn unavailable(
 }
 
 fn catalog_failure(state: &State, error: CatalogError, reference: &SourceRef) -> ProviderError {
-    let (CatalogError::Source { source, .. } | CatalogError::Candidate { source, .. }) = &error;
+    let source = match &error {
+        CatalogError::Diagnostic(_) => {
+            return ProviderError::Failed(SolveError::Catalog { error, fetch: None });
+        }
+        CatalogError::Source { source, .. } | CatalogError::Candidate { source, .. } => source,
+    };
     let fetch = if *source == reference.id {
         reference.fetch.clone()
     } else {

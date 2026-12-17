@@ -318,13 +318,22 @@ a malformed hook loader stops sync even when `without` contains `hooks`.
 
 ## Warnings after a change
 
-Sync prints one `restart <agent> to load the changes` warning for each agent
-it changed, naming Claude Code or Codex. When a hook or MCP server changed or
-was removed, the cause is `the previous version of a hook or MCP server may
-run once more`. When another kind of part changed or was removed, the cause
-is `the previous version of code this package runs may run once more`.
-Sync compares part digests in the two locks. Changes to skills, text or a
-publisher's declaration alone give no cause.
+Sync asks you to restart each agent to load package changes. When an
+installed hook or MCP server in a retained package changed or was removed,
+the cause is `the previous version of a hook or MCP server may run once
+more`. When another kind of executable part in a retained package changed
+or was removed, the cause is `the previous version of code this package runs
+may run once more`. Sync compares part digests in the two locks. Changes to
+skills, text or a publisher's declaration alone give no cause.
+
+When sync removes plugins, it asks you to restart the affected agent to stop
+them. A sync that also installs or updates packages prints both warnings for
+that agent.
+
+Sync groups new hooks from plugin hook loaders into one count per package.
+Only hooks available to a selected agent count. Frontmatter hook notices
+identify the skill or command that contains the hook. Use `-v` to see
+individual hook IDs and names of agent definitions.
 
 Codex starts MCP servers only from plugins enabled in the user config, and a
 project install enables the plugin in the project. When a project-scope

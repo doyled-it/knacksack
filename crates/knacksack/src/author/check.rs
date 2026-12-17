@@ -353,8 +353,19 @@ fn check_plugin(
         } else {
             format!("the plugin contains a `{}/` directory", relative("agents"))
         };
-        let mut diagnostic = Diagnostic::warning("agents are ignored on Codex").cause(cause);
-        if targets.contains(&Agent::Claude) {
+        use crate::agents::{parts, support::loadable};
+        let mut diagnostic = match parts::parse(root) {
+            Ok(parts) if parts.agents.is_empty() => {
+                Diagnostic::note("the plugin's agents/ directory has no agent definitions")
+            }
+            Ok(parts) if loadable(Agent::Codex, root, &parts) => Diagnostic::note(
+                "agent definitions are used by Claude Code only; the plugin still installs on Codex",
+            ),
+            Ok(_) => Diagnostic::warning("agents are ignored on Codex"),
+            Err(_) => Diagnostic::note("agents/ can only be used by Claude Code")
+                .cause("the plugin's components could not be read"),
+        }.cause(cause);
+        if !diagnostic.is_note && targets.contains(&Agent::Claude) {
             diagnostic = diagnostic.help(format!(
                 "set agents = [\"claude\"] under [package] in {manifest_path}"
             ));

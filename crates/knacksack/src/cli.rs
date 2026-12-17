@@ -147,8 +147,8 @@ pub(crate) struct AddArgs {
     /// Read the package from this repository subdirectory.
     #[arg(long)]
     pub subdir: Option<String>,
-    /// Read from this declared marketplace.
-    #[arg(long)]
+    /// Read from a marketplace, or declare one with ALIAS=URL.
+    #[arg(long, value_name = "ALIAS[=URL]")]
     pub marketplace: Option<String>,
     /// Read the full registry package name.
     #[arg(long, value_name = "OWNER/NAME")]
