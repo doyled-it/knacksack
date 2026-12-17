@@ -1,6 +1,6 @@
 use serde_json::Value;
 
-use crate::executable::{ExecPart, PartKind};
+use crate::executable::{ExecPart, PartKind, PartSource};
 
 use super::{
     shell,
@@ -134,9 +134,25 @@ pub(super) fn root_mentions(text: &str, name: &str) -> (bool, bool) {
 }
 
 pub(super) fn launches(part: &ExecPart) -> impl Iterator<Item = (&str, Launch<'_>, &Value)> {
-    part.definitions
-        .iter()
-        .map(|(file, definition)| (file.as_str(), launch(part.kind, definition), definition))
+    part.definitions.iter().flat_map(|(file, definition)| {
+        let launches = if let Some(hook) = definition.get("hook")
+            && part.kind == PartKind::Hook
+            && hook.get("args").is_some()
+        {
+            [
+                Some(argv(hook).unwrap_or(Launch::Unread)),
+                // Codex plugin hooks use the shell command without Claude's argv.
+                (part.source == PartSource::PluginHook)
+                    .then(|| shell(hook).unwrap_or(Launch::Unread)),
+            ]
+        } else {
+            [Some(launch(part.kind, definition)), None]
+        };
+        launches
+            .into_iter()
+            .flatten()
+            .map(move |launch| (file.as_str(), launch, definition))
+    })
 }
 
 fn launch(kind: PartKind, definition: &Value) -> Launch<'_> {

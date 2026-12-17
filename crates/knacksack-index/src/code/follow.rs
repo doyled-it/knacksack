@@ -16,7 +16,7 @@ use super::{
 };
 use crate::{
     checksum::{Entry, EntryKind, fold_package_path},
-    executable::{ExecPart, ExecutableParts},
+    executable::{ExecPart, ExecutableParts, PartKind},
 };
 
 mod javascript;
@@ -228,7 +228,10 @@ impl<'a> Reader<'a, '_, '_> {
                     // Preserve relative entry points for argv definitions without an
                     // explicit cwd. A hook command starts in the project by default.
                     let directory = package_cwd.as_deref().or_else(|| {
-                        (cwd.is_none() && matches!(launch, Launch::Argv { .. })).then_some("")
+                        (cwd.is_none()
+                            && part.kind != PartKind::Hook
+                            && matches!(launch, Launch::Argv { .. }))
+                        .then_some("")
                     });
                     self.launch(file, launch, bin, directory);
                 }
@@ -367,6 +370,15 @@ impl<'a> Reader<'a, '_, '_> {
             package_bin: Some(self.package.package_bin),
         };
         let mut output = match &launch {
+            Launch::Argv { program, args }
+                if std::iter::once(program)
+                    .chain(args)
+                    .any(|word| word.contains("${user_config.")) =>
+            {
+                return self
+                    .findings
+                    .uncertain(Reason::CommandBuiltAtRunTime, file, 1);
+            }
             Launch::Argv { program, args } => self.package.measure(bytes, |budget| {
                 shell::read_argv(program, args, file, budget, search_path)
             }),
@@ -748,6 +760,13 @@ impl<'a> Reader<'a, '_, '_> {
         };
         let script = content?;
         let language = language(script, kind)?;
+        if script.batch && !shell_operand(kind) {
+            self.findings
+                .files
+                .skipped
+                .push((path.into(), "Windows batch half not read".into()));
+            self.findings.uncertain(Reason::FileNotRead, path, 1);
+        }
         let bin = match (language, kind) {
             (
                 Language::Shell,
@@ -1002,6 +1021,19 @@ fn normalized_components<'a>(directory: &'a str, target: &'a str) -> Option<Vec<
 
 fn language(script: Script<'_>, kind: EdgeKind) -> Result<Language, ReadFailure> {
     if script.batch {
+        let header = script.text.split('\n').next().unwrap_or_default();
+        if matches!(header, ": << 'CMDBLOCK'" | ": << \"CMDBLOCK\"")
+            && (shell_operand(kind)
+                || matches!(
+                    kind,
+                    EdgeKind::Script { language: None, .. }
+                        | EdgeKind::ScriptWithPath { language: None, .. }
+                        | EdgeKind::Command
+                ))
+        {
+            // Let the shell lexer consume the quoted heredoc and check its terminator.
+            return Ok(Language::Shell);
+        }
         return Err(ReadFailure::unread("language not read"));
     }
     let inferred = match kind {
@@ -1035,6 +1067,19 @@ fn language(script: Script<'_>, kind: EdgeKind) -> Result<Language, ReadFailure>
         }
     };
     inferred.ok_or_else(|| ReadFailure::unread("language not read"))
+}
+
+fn shell_operand(kind: EdgeKind) -> bool {
+    matches!(
+        kind,
+        EdgeKind::Script {
+            language: Some(Language::Shell),
+            ..
+        } | EdgeKind::ScriptWithPath {
+            language: Some(Language::Shell),
+            ..
+        }
+    )
 }
 
 fn shebang_engine(shebang: &str, text: &str) -> Option<Language> {
