@@ -46,6 +46,34 @@ fn executable_selectors_remove_only_the_named_definition() {
 }
 
 #[test]
+fn module_selector_resolves_from_a_referenced_hooks_file() {
+    let scratch = tempfile::tempdir().unwrap();
+    let tree = scratch.path();
+    let loader = "config/nested/extra.json";
+    for (path, content) in [
+        (
+            ".claude-plugin/plugin.json",
+            r#"{"hooks":"./config/nested/extra.json"}"#,
+        ),
+        (loader, r#"{"modules":["../one.js","./two.js"]}"#),
+        ("config/one.js", ""),
+        ("config/nested/two.js", ""),
+    ] {
+        let file = tree.join(path);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(file, content).unwrap();
+    }
+    let view = exclusions(tree, &["module:config/one.js".into()]).unwrap();
+    assert_eq!(
+        view.json[Path::new(loader)]["modules"],
+        serde_json::json!(["./two.js"])
+    );
+    let parts = view.parse().unwrap();
+    assert_eq!(parts.modules.len(), 1);
+    assert_eq!(parts.modules[0].id, "config/nested/two.js");
+}
+
+#[test]
 fn hook_event_and_container_skips_are_independent() {
     let scratch = tempfile::tempdir().unwrap();
     let tree = scratch.path().join("source");

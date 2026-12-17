@@ -1022,12 +1022,28 @@ mod tests {
 
     #[test]
     fn module_paths_cannot_escape_the_package() {
-        let entries = [file(
-            "hooks/hooks.json",
-            r#"{"modules":["../../live/m.js"]}"#,
-        )];
-        let error = executable_parts(&entries, &EntryFiles::new(&entries)).unwrap_err();
-        assert!(error.to_string().contains("invalid module path"), "{error}");
+        for (loader, entry) in [
+            ("hooks/hooks.json", "../../live/m.js"),
+            ("extra.json", "../m.js"),
+            ("a/b/c/extra.json", "../../../../m.js"),
+        ] {
+            let entries = [
+                file(
+                    ".claude-plugin/plugin.json",
+                    &format!(r#"{{"hooks":"./{loader}"}}"#),
+                ),
+                file(loader, &format!(r#"{{"modules":["{entry}"]}}"#)),
+                file("m.js", ""),
+                file("live/m.js", ""),
+            ];
+            let error = executable_parts(&entries, &EntryFiles::new(&entries)).unwrap_err();
+            assert_eq!(
+                error.to_string(),
+                format!(
+                    "cannot read loader {loader:?}: invalid module path {entry:?}. Expected a path relative to the hooks file that stays inside the plugin"
+                )
+            );
+        }
     }
 
     #[test]

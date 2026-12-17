@@ -215,12 +215,13 @@ mod tests {
 
     #[test]
     fn generated_hook_loaders_omit_claude_modules() {
-        for (path, referenced, has_hook, inline) in [
-            ("hooks/hooks.json", false, true, false),
-            ("config/extra-hooks.json", true, true, false),
-            ("config/extra-hooks.json", true, false, false),
-            ("hooks/hooks.json", false, false, false),
-            ("hooks/hooks.json", false, false, true),
+        for (path, manifest, has_hook, inline) in [
+            ("hooks/hooks.json", None, true, false),
+            ("config/extra-hooks.json", Some(MANIFESTS[0]), true, false),
+            ("config/extra-hooks.json", Some(MANIFESTS[0]), false, false),
+            ("config/extra-hooks.json", Some(MANIFESTS[1]), true, false),
+            ("hooks/hooks.json", None, false, false),
+            ("hooks/hooks.json", Some(MANIFESTS[0]), false, true),
         ] {
             let scratch = tempfile::tempdir().unwrap();
             let tree = scratch.path().join("tree");
@@ -238,15 +239,16 @@ mod tests {
                 source["hooks"] = hooks.clone();
             }
             fs::write(&loader_path, pretty(&source).unwrap()).unwrap();
-            if referenced || inline {
+            if let Some(manifest) = manifest {
                 let hooks = if inline {
                     json!({"Stop": [{"hooks": [{"type": "command", "command": "fixture"}]}]})
                 } else {
                     json!(path)
                 };
-                fs::create_dir(tree.join(".claude-plugin")).unwrap();
+                let manifest_path = tree.join(manifest);
+                fs::create_dir(manifest_path.parent().unwrap()).unwrap();
                 fs::write(
-                    tree.join(MANIFESTS[0]),
+                    manifest_path,
                     pretty(&json!({"name": "demo", "hooks": hooks})).unwrap(),
                 )
                 .unwrap();
