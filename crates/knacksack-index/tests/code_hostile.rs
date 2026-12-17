@@ -4799,7 +4799,13 @@ fn file_and_package_caps_report_limit_reached_end_to_end() {
     assert_eq!(readings.len(), 7);
     for (part, got) in parts.iter().zip(readings) {
         if part.id == "a-oversized" || part.id == "g-over-package" {
-            assert_eq!(got.answers, [Answer::CannotTell; 5], "{}: {got:?}", part.id);
+            let mut expected = [Answer::CannotTell; 5];
+            if part.id == "g-over-package" {
+                // The inline curl was read before the package limit stopped the file read.
+                expected[common::index(Question::Network)] = Answer::Yes;
+                expected[common::index(Question::Programs)] = Answer::Yes;
+            }
+            assert_eq!(got.answers, expected, "{}: {got:?}", part.id);
             assert!(
                 got.unfollowed
                     .iter()

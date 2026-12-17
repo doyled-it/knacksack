@@ -345,6 +345,13 @@ tested_table! {
     tclsh => "tclsh",
 }
 
+pub(super) const SHELL_INTERPRETERS: &[&str] = &["sh", "bash", "dash", "zsh", "ksh"];
+pub(super) const LAUNCH_INTERPRETERS: &[&[&str]] = &[
+    SHELL_INTERPRETERS,
+    &["node", "nodejs", "bun", "deno"],
+    OPAQUE_INTERPRETERS,
+];
+
 tested_table! {
     NETWORK_COMMANDS: (&str, Arguments), network_commands, network_command;
     openssl => ("openssl", Arguments::FirstOf(&["s_client", "s_server"])),

@@ -41,7 +41,7 @@ fn skipped(got: &CodeFindings, path: &str, why: &str, caller: &str, line: usize)
 #[test]
 fn follows_shell_python_and_shell_without_reading_unrelated_shared_code() {
     let mut entries = [
-        hook("bash -c 'sh scripts/start.sh'"),
+        hook("bash -c 'sh ${CLAUDE_PLUGIN_ROOT}/scripts/start.sh'"),
         file(
             "scripts/start.sh",
             "curl https://start.test\npython3 ./worker.py",
@@ -77,7 +77,7 @@ fn finding(name: &str, file: &str, line: usize) -> Finding {
 #[test]
 fn cuts_a_cycle_and_distinguishes_the_package_root_from_the_callers_directory() {
     let got = read(&[
-        hook("./scripts/a.sh"),
+        hook("${CLAUDE_PLUGIN_ROOT}/scripts/a.sh"),
         file("scripts/a.sh", "source './b.sh'"),
         file(
             "scripts/b.sh",
@@ -104,7 +104,7 @@ fn cuts_a_cycle_and_distinguishes_the_package_root_from_the_callers_directory() 
 #[test]
 fn an_edge_can_name_a_package_file_outside_the_digest_reach() {
     let got = read(&[
-        hook("./run.sh"),
+        hook("${CLAUDE_PLUGIN_ROOT}/run.sh"),
         file("run.sh", "true\nsource './README.md'"),
         file("README.md", "curl https://unread.test"),
     ]);
@@ -120,7 +120,10 @@ fn an_edge_can_name_a_package_file_outside_the_digest_reach() {
 
 #[test]
 fn records_a_missing_callee_at_the_source_line() {
-    let got = read(&[hook("./run.sh"), file("run.sh", "\n\nsource './gone.sh'")]);
+    let got = read(&[
+        hook("${CLAUDE_PLUGIN_ROOT}/run.sh"),
+        file("run.sh", "\n\nsource './gone.sh'"),
+    ]);
     skipped(
         &got,
         "gone.sh",
@@ -132,7 +135,10 @@ fn records_a_missing_callee_at_the_source_line() {
 
 #[test]
 fn a_parent_reference_cannot_leave_the_package() {
-    let got = read(&[hook("./run.sh"), file("run.sh", "source '../other.sh'")]);
+    let got = read(&[
+        hook("${CLAUDE_PLUGIN_ROOT}/run.sh"),
+        file("run.sh", "source '../other.sh'"),
+    ]);
     skipped(
         &got,
         "../other.sh",
@@ -145,7 +151,7 @@ fn a_parent_reference_cannot_leave_the_package() {
 #[test]
 fn refuses_to_follow_a_symlink() {
     let got = read(&[
-        hook("./run.sh"),
+        hook("${CLAUDE_PLUGIN_ROOT}/run.sh"),
         file("run.sh", "source './link.sh'"),
         Entry {
             kind: EntryKind::Symlink,
@@ -160,7 +166,7 @@ fn refuses_to_follow_a_symlink() {
 #[test]
 fn refuses_an_ambiguous_folded_name_even_with_an_exact_match() {
     let mut entries = vec![
-        hook("./run.sh"),
+        hook("${CLAUDE_PLUGIN_ROOT}/run.sh"),
         file("run.sh", "source './Lib.sh'"),
         file("Lib.sh", "curl https://unread.test"),
     ];
@@ -174,17 +180,20 @@ fn refuses_an_ambiguous_folded_name_even_with_an_exact_match() {
 #[test]
 fn reports_batch_files_and_unsupported_interpreters() {
     for (launch, path) in [
-        ("./other.cmd", "other.cmd"),
-        ("other.bat", "other.bat"),
-        ("ruby other.rb", "other.rb"),
-        ("pwsh -File other.ps1", "other.ps1"),
-        ("powershell -File other.ps1", "other.ps1"),
-        ("perl other.pl", "other.pl"),
-        ("lua other.lua", "other.lua"),
-        ("php other.php", "other.php"),
-        ("Rscript other.R", "other.R"),
-        ("tclsh other.tcl", "other.tcl"),
-        ("ruby other.sh", "other.sh"),
+        ("${CLAUDE_PLUGIN_ROOT}/other.cmd", "other.cmd"),
+        ("${CLAUDE_PLUGIN_ROOT}/other.bat", "other.bat"),
+        ("ruby ${CLAUDE_PLUGIN_ROOT}/other.rb", "other.rb"),
+        ("pwsh -File ${CLAUDE_PLUGIN_ROOT}/other.ps1", "other.ps1"),
+        (
+            "powershell -File ${CLAUDE_PLUGIN_ROOT}/other.ps1",
+            "other.ps1",
+        ),
+        ("perl ${CLAUDE_PLUGIN_ROOT}/other.pl", "other.pl"),
+        ("lua ${CLAUDE_PLUGIN_ROOT}/other.lua", "other.lua"),
+        ("php ${CLAUDE_PLUGIN_ROOT}/other.php", "other.php"),
+        ("Rscript ${CLAUDE_PLUGIN_ROOT}/other.R", "other.R"),
+        ("tclsh ${CLAUDE_PLUGIN_ROOT}/other.tcl", "other.tcl"),
+        ("ruby ${CLAUDE_PLUGIN_ROOT}/other.sh", "other.sh"),
     ] {
         let got = read(&[hook(launch), file(path, "curl https://unread.test")]);
         skipped(&got, path, "language not read", "hooks/hooks.json", 1);
@@ -195,7 +204,10 @@ fn reports_batch_files_and_unsupported_interpreters() {
 
 #[test]
 fn a_native_binary_named_at_launch_is_unread() {
-    let got = read(&[hook("native"), file("native", "MZ\0\0")]);
+    let got = read(&[
+        hook("${CLAUDE_PLUGIN_ROOT}/native"),
+        file("native", "MZ\0\0"),
+    ]);
     skipped(&got, "native", "not a script", "hooks/hooks.json", 1);
 }
 
@@ -239,7 +251,7 @@ fn follows_an_mcp_launch_and_resolves_js_extensions_before_indexes() {
 #[test]
 fn follows_python_local_imports_at_the_importer_and_at_the_package_root() {
     let got = read(&[
-        hook("python3 scripts/main.py"),
+        hook("python3 ${CLAUDE_PLUGIN_ROOT}/scripts/main.py"),
         file(
             "scripts/main.py",
             "from . import sibling\nfrom .pkg import child\nimport root_helper\nimport os",
@@ -266,7 +278,7 @@ fn follows_python_local_imports_at_the_importer_and_at_the_package_root() {
 #[test]
 fn a_javascript_import_uses_the_package_root_when_named_explicitly() {
     let got = read(&[
-        hook("node src/main.js"),
+        hook("node ${CLAUDE_PLUGIN_ROOT}/src/main.js"),
         file("src/main.js", "import '${CLAUDE_PLUGIN_ROOT}/lib/helper'"),
         file("lib/helper.cts", "fetch('https://root.test')"),
         file("src/lib/helper.cts", "fetch('https://unread.test')"),
@@ -280,7 +292,7 @@ fn follows_a_bare_skills_frontmatter_hook() {
     let entries = [
         file(
             "SKILL.md",
-            "---\nhooks: {Stop: [{hooks: [{command: 'sh scripts/entry.sh'}]}]}\n---\n",
+            "---\nhooks: {Stop: [{hooks: [{command: 'sh ${CLAUDE_PLUGIN_ROOT}/scripts/entry.sh'}]}]}\n---\n",
         ),
         file("scripts/entry.sh", "touch note"),
     ];

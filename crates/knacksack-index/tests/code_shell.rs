@@ -67,7 +67,7 @@ fn distinguishes_sed_program_operands_from_in_place_flags() {
 }
 
 #[test]
-fn resolves_a_bare_package_command_from_the_part_reach() {
+fn resolves_an_anchored_package_command_from_the_part_reach() {
     use knacksack_index::{
         checksum::{Entry, EntryKind},
         code::read_part,
@@ -77,7 +77,7 @@ fn resolves_a_bare_package_command_from_the_part_reach() {
         Entry {
             path: "hooks/hooks.json".into(),
             kind: EntryKind::File,
-            bytes: br#"{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"helper"}]}]}}"#
+            bytes: br#"{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"${CLAUDE_PLUGIN_ROOT}/helper"}]}]}}"#
                 .to_vec(),
         },
         Entry {

@@ -8,8 +8,8 @@ use super::{
     budget::{MAX_PACKAGE_INPUT_BYTES, STEPS_PER_BYTE},
     js,
     launch::{
-        self, BinPath, Launch, ROOT_ENV, fixed_system_env, launch_env, launches, package_path,
-        package_root_path, preload_variable, url_host,
+        self, BinPath, EnvironmentEffect, Launch, ROOT_ENV, fixed_system_env, launch_env, launches,
+        package_path, package_root_path,
     },
     python, shell,
     shell::{EdgeKind, SearchPath},
@@ -207,19 +207,32 @@ impl<'a> Reader<'a, '_, '_> {
             self.findings.skip(&part.definition_path, "no launch found");
         }
         for (file, launch, definition) in launches(part) {
-            let mut bin = BinPath::Absent;
-            for (name, value) in launch_env(definition) {
-                let name = name.to_ascii_uppercase();
-                if preload_variable(&name)
-                    && !value.is_some_and(|value| fixed_system_env(&name, value))
+            if let Launch::Remote(url) = launch {
+                self.remote(file, url, definition);
+            } else {
+                let cwd = launch::launch_cwd(definition);
+                if let Some(cwd) = cwd.and_then(serde_json::Value::as_str)
+                    && !self.admit_launch(cwd.len(), file)
                 {
-                    self.findings.uncertain(Reason::LoadsCodeAtRunTime, file, 1);
+                    break;
                 }
-                if name == "PATH" {
-                    bin = value.map_or(BinPath::Absent, BinPath::from_value);
+                let package_cwd = cwd
+                    .and_then(serde_json::Value::as_str)
+                    .and_then(package_directory);
+                if cwd.is_some() && package_cwd.is_none() {
+                    self.findings
+                        .uncertain(Reason::WorkingDirectoryOutsidePackage, file, 1);
+                }
+                if let Some(bin) = self.launch_environment(file, definition, package_cwd.as_deref())
+                {
+                    // Preserve relative entry points for argv definitions without an
+                    // explicit cwd. A hook command starts in the project by default.
+                    let directory = package_cwd.as_deref().or_else(|| {
+                        (cwd.is_none() && matches!(launch, Launch::Argv { .. })).then_some("")
+                    });
+                    self.launch(file, launch, bin, directory);
                 }
             }
-            self.launch(file, launch, bin);
             if self.package.exhausted {
                 break;
             }
@@ -242,49 +255,128 @@ impl<'a> Reader<'a, '_, '_> {
         Ok(())
     }
 
-    fn launch(&mut self, file: &str, launch: Launch<'_>, bin: BinPath) {
+    fn admit_launch(&mut self, bytes: usize, file: &str) -> bool {
+        if self
+            .admit(bytes)
+            .and_then(|()| self.package.admit(bytes))
+            .is_ok()
+        {
+            return true;
+        }
+        self.findings.uncertain(Reason::LimitReached, file, 1);
+        false
+    }
+
+    fn launch_environment(
+        &mut self,
+        file: &str,
+        definition: &serde_json::Value,
+        directory: Option<&str>,
+    ) -> Option<BinPath> {
+        let bytes = launch_env(definition).fold(0usize, |size, (name, value)| {
+            size.saturating_add(name.len())
+                .saturating_add(value.map_or(0, str::len))
+        });
+        if !self.admit_launch(bytes, file) {
+            return None;
+        }
+        let mut bin = BinPath::Absent;
+        for (name, value) in launch_env(definition) {
+            let name = name.to_ascii_uppercase();
+            let effect = launch::environment_effect(&name);
+            match effect {
+                EnvironmentEffect::Load | EnvironmentEffect::LoadAndWrite => {
+                    if !value.is_some_and(|value| fixed_system_env(&name, value)) {
+                        self.findings.uncertain(Reason::LoadsCodeAtRunTime, file, 1);
+                    }
+                }
+                EnvironmentEffect::Proxy if value != Some("") => {
+                    let host = value
+                        .and_then(launch::remote_host)
+                        .filter(|(_, literal)| *literal)
+                        .map_or("(host given at run time)", |(host, _)| host);
+                    self.findings.hosts.push(Finding::new(host, file, 1));
+                }
+                _ => {}
+            }
+            if matches!(
+                effect,
+                EnvironmentEffect::Write | EnvironmentEffect::LoadAndWrite
+            ) && value != Some("")
+            {
+                self.findings.uncertain(Reason::WritesAtRunTime, file, 1);
+            }
+            if name == "PATH" {
+                bin = value.map_or(BinPath::Absent, |path| launch_bin(path, directory));
+            }
+        }
+        Some(bin)
+    }
+
+    fn remote(&mut self, file: &str, url: &str, definition: &serde_json::Value) {
+        let bytes = launch::remote_environment(definition)
+            .fold(0usize, |size, (text, _)| size.saturating_add(text.len()));
+        if !self.admit_launch(bytes, file) {
+            return;
+        }
+        let names = launch::remote_environment(definition)
+            .flat_map(|(text, explicit_name)| launch::remote_env_names(text, explicit_name))
+            .collect::<BTreeSet<_>>();
+        for name in names {
+            self.findings.env.push(Finding::new(name, file, 1));
+        }
+        let (host, literal) =
+            launch::remote_host(url).unwrap_or(("(host given at run time)", false));
+        let host = Finding::new(host, file, 1);
+        self.findings.files.remote.push(host.clone());
+        if literal {
+            self.findings.hosts.push(host);
+        } else {
+            self.findings
+                .uncertain(Reason::RemoteHostUnresolved, file, 1);
+        }
+        for command in launch::header_helpers(definition) {
+            self.launch(
+                file,
+                Launch::Shell {
+                    command,
+                    shell: None,
+                    header_helper: true,
+                },
+                BinPath::Absent,
+                None,
+            );
+        }
+    }
+
+    fn launch(&mut self, file: &str, launch: Launch<'_>, bin: BinPath, directory: Option<&str>) {
         let bytes = match &launch {
             Launch::Argv { program, args } => args.iter().fold(program.len(), |size, word| {
                 size.saturating_add(word.len()).saturating_add(1)
             }),
             Launch::Shell { command, .. } => command.len(),
-            Launch::Remote(url) | Launch::Module(url) => url.len(),
+            Launch::Module(path) => path.len(),
+            Launch::Remote(_) => unreachable!("remote launch has its own reader"),
             Launch::Unread => return self.findings.skip(file, "no launch found"),
         };
-        if self
-            .admit(bytes)
-            .and_then(|()| self.package.admit(bytes))
-            .is_err()
-        {
-            self.findings.uncertain(Reason::LimitReached, file, 1);
+        if !self.admit_launch(bytes, file) {
             return;
         }
         let search_path = SearchPath {
             bin,
             package_bin: Some(self.package.package_bin),
         };
-        let direct_program = match &launch {
-            Launch::Argv { program, .. } => Some(*program),
-            Launch::Shell { command, .. } => Some(command.trim()),
-            _ => None,
-        };
         let mut output = match &launch {
             Launch::Argv { program, args } => self.package.measure(bytes, |budget| {
                 shell::read_argv(program, args, file, budget, search_path)
             }),
-            Launch::Shell { command, shell } if shell.is_none_or(shell_name) => {
+            Launch::Shell { command, shell, .. } if shell.is_none_or(launch::shell_name) => {
                 self.package.measure(bytes, |budget| {
                     shell::read_shell_with_path(command, file, 1, budget, search_path)
                 })
             }
             Launch::Shell { .. } => return self.findings.skip(file, "language not read"),
-            Launch::Remote(url) => {
-                let host =
-                    Finding::new(url_host(url).unwrap_or("(host given at run time)"), file, 1);
-                self.findings.files.remote.push(host.clone());
-                self.findings.hosts.push(host);
-                return;
-            }
+            Launch::Remote(_) => unreachable!("remote launch has its own reader"),
             Launch::Module(path) => {
                 self.follow(
                     Edge {
@@ -305,50 +397,42 @@ impl<'a> Reader<'a, '_, '_> {
         if self.package.spend(output_steps(&output)).is_err() {
             return;
         }
-        // A definition that directly names a package entry can launch it. Commands
-        // discovered inside the launched code use shell PATH lookup instead.
-        if let Some(program) = direct_program
-            && !program.contains('/')
-            && output
-                .findings
-                .programs
-                .iter()
-                .any(|item| item.name == program)
-            && !(bin == BinPath::First && self.package.package_bin.contains(program))
-            && self.lookup(program).is_some()
-        {
-            output
-                .findings
-                .unfollowed
-                .retain(|item| item.reason != Reason::UnknownProgram || item.line != 1);
-            self.follow(
-                Edge {
-                    path: program.into(),
-                    file: file.into(),
-                    line: 1,
-                    kind: if bin == BinPath::Absent {
-                        EdgeKind::Command
-                    } else {
-                        EdgeKind::ScriptWithPath {
-                            language: None,
-                            rooted: true,
-                            bin_first: bin == BinPath::First,
-                        }
-                    },
-                },
-                "",
-            );
+        self.move_launch_facts(file, &launch, bin, directory, &mut output);
+        for edge in output.edges {
+            if let Some(directory) = directory {
+                self.follow(edge, directory);
+            } else if matches!(
+                edge.kind,
+                EdgeKind::Script { rooted: false, .. }
+                    | EdgeKind::ScriptWithPath { rooted: false, .. }
+                    | EdgeKind::UnsupportedScript { rooted: false }
+            ) {
+                self.skip(&edge.path, OUTSIDE_PACKAGE, &edge);
+            } else {
+                self.follow(edge, "");
+            }
         }
-        self.move_launch_facts(file, &launch, &mut output);
-        self.collect(output, "");
+        self.findings.extend(output.findings);
     }
 
-    fn move_launch_facts(&self, file: &str, launch: &Launch<'_>, output: &mut ReadOutput) {
+    fn move_launch_facts(
+        &self,
+        file: &str,
+        launch: &Launch<'_>,
+        bin: BinPath,
+        directory: Option<&str>,
+        output: &mut ReadOutput,
+    ) {
         let findings = &mut output.findings;
         if let Some((word, line)) = launch.starting_word() {
             let path = package_path(word);
             let package_file = package_root_path(word).is_some()
-                || self.lookup(path).is_some_and(|(_, entry)| entry.is_some());
+                || (bin == BinPath::First && self.package.package_bin.contains(word))
+                || (word.contains('/')
+                    && directory
+                        .and_then(|directory| normalize(directory, path))
+                        .and_then(|path| self.lookup(&path))
+                        .is_some_and(|(_, entry)| entry.is_some()));
             if launch::interpreter(word) || package_file {
                 findings.files.launch.push(Finding::new(path, file, line));
                 // If the command also names this program elsewhere, keep the finding.
@@ -358,7 +442,14 @@ impl<'a> Reader<'a, '_, '_> {
                     .embedded
                     .iter()
                     .any(|embedded| embedded.text.contains(path));
-                if !mentioned_again && !runs_in_embedded_code {
+                let header_helper = matches!(
+                    launch,
+                    Launch::Shell {
+                        header_helper: true,
+                        ..
+                    }
+                );
+                if !mentioned_again && !runs_in_embedded_code && !header_helper {
                     findings
                         .programs
                         .retain(|fact| fact.name != path || fact.line != line);
@@ -383,13 +474,6 @@ impl<'a> Reader<'a, '_, '_> {
                 }
             }
         }
-    }
-
-    fn collect(&mut self, output: ReadOutput, directory: &str) {
-        for edge in output.edges {
-            self.follow(edge, directory);
-        }
-        self.findings.extend(output.findings);
     }
 
     fn follow(&mut self, edge: Edge, directory: &str) {
@@ -754,7 +838,7 @@ fn file_content(entry: &Entry) -> Content<'_> {
     let extension = match extension.as_deref() {
         _ if python::is_python_file(path, "") => Some(Language::Python),
         _ if js::js_file(path, "") => Some(Language::JavaScript),
-        Some(ext) if shell_name(ext) => Some(Language::Shell),
+        Some(ext) if launch::shell_name(ext) => Some(Language::Shell),
         _ => None,
     };
     let shebang = text.strip_prefix("#!").map(|_| {
@@ -863,8 +947,41 @@ fn python_site_package(path: &str) -> Option<&str> {
         .filter(|name| !name.is_empty())
 }
 
+fn package_directory(cwd: &str) -> Option<String> {
+    if matches!(
+        cwd,
+        "${CLAUDE_PLUGIN_ROOT}" | "${PLUGIN_ROOT}" | "$CLAUDE_PLUGIN_ROOT" | "$PLUGIN_ROOT"
+    ) {
+        return Some(String::new());
+    }
+    let path = package_root_path(cwd)?;
+    if path.contains(['$', '~']) {
+        return None;
+    }
+    normalized_components("", path).map(|components| components.join("/"))
+}
+
+fn launch_bin(path: &str, directory: Option<&str>) -> BinPath {
+    let first = path.split(':').next().unwrap_or_default();
+    let path = if let Some(relative) = package_root_path(first) {
+        normalize("", relative)
+    } else {
+        directory.and_then(|directory| normalize(directory, first))
+    };
+    if path.as_deref() == Some("bin") {
+        BinPath::First
+    } else {
+        BinPath::Absent
+    }
+}
+
 fn normalize(directory: &str, target: &str) -> Option<String> {
-    if target.is_empty() || target.starts_with('/') || target.contains(['\\', ':', '\0']) {
+    let parts = normalized_components(directory, target)?;
+    (!parts.is_empty()).then(|| parts.join("/"))
+}
+
+fn normalized_components<'a>(directory: &'a str, target: &'a str) -> Option<Vec<&'a str>> {
+    if target.starts_with('/') || target.contains(['\\', ':', '\0']) {
         return None;
     }
     let mut parts: Vec<_> = directory
@@ -880,7 +997,7 @@ fn normalize(directory: &str, target: &str) -> Option<String> {
             part => parts.push(part),
         }
     }
-    (!parts.is_empty()).then(|| parts.join("/"))
+    Some(parts)
 }
 
 fn language(script: Script<'_>, kind: EdgeKind) -> Result<Language, ReadFailure> {
@@ -918,13 +1035,6 @@ fn language(script: Script<'_>, kind: EdgeKind) -> Result<Language, ReadFailure>
         }
     };
     inferred.ok_or_else(|| ReadFailure::unread("language not read"))
-}
-
-fn shell_name(name: &str) -> bool {
-    matches!(
-        name.rsplit('/').next().unwrap_or(name),
-        "sh" | "bash" | "dash" | "zsh" | "ksh"
-    )
 }
 
 fn shebang_engine(shebang: &str, text: &str) -> Option<Language> {
