@@ -1206,6 +1206,9 @@ exec "$FIXTURE_GIT" "$@"
 case " $* " in
   *" ls-remote "*) printf 'refs\n' ;;
   *" ls-tree "*":(top,literal).claude-plugin/marketplace.json "*) printf 'catalog\n' ;;
+  *" ls-tree -r "*":demo "*) printf 'package-tree\n' ;;
+  *" cat-file --batch "*) printf 'batch\n' ;;
+  *" cat-file blob "*|*" cat-file -s "*) printf 'single-blob\n' ;;
 esac >> "$HOME/git-trace"
 exec "${0%/*}/real/git" "$@"
 "#,
@@ -1232,6 +1235,13 @@ exec "${0%/*}/real/git" "$@"
             1,
             "{trace}"
         );
+        assert_eq!(trace.lines().filter(|line| *line == "batch").count(), 1);
+        assert_eq!(
+            trace.lines().filter(|line| *line == "package-tree").count(),
+            1,
+            "{trace}"
+        );
+        assert!(!trace.contains("single-blob"), "{trace}");
     }
 
     #[test]

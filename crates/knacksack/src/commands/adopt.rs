@@ -65,7 +65,7 @@ fn execute(
     let existing = lock_bytes.as_deref().map(Lock::parse).transpose()?;
     let defaults = FetchOptions::default();
     let fetch = FetchOptions {
-        git: defaults.git.memoize_remote_refs(),
+        git: defaults.git.memoize_remote_refs().memoize_objects(),
         ..defaults
     };
     let marketplaces = Arc::default();

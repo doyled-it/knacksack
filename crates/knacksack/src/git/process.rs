@@ -7,7 +7,7 @@
 use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
 use std::fmt;
-use std::io::{self, Read, Write};
+use std::io::{self, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdout, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -19,8 +19,10 @@ use crate::{ExitCode, output::diagnostic::Diagnostic};
 
 use super::FetchUrl;
 
+mod objects;
+
 pub(super) const POLL: Duration = Duration::from_millis(10);
-const STDOUT_CAP: usize = 32 * 1024 * 1024;
+pub(super) const STDOUT_CAP: usize = 32 * 1024 * 1024;
 const STDERR_CAP: usize = 128 * 1024;
 const TREE_RECORD_LIMIT: &str = "ls-tree record count";
 const PIPE_GRACE: Duration = Duration::from_secs(2);
@@ -85,6 +87,7 @@ pub struct Git {
     env: Option<GitEnv>,
     version: Option<Arc<Mutex<bool>>>,
     remote_refs: Option<Arc<RemoteRefs>>,
+    objects: Option<Arc<objects::ObjectCache>>,
     #[cfg(test)]
     executable: PathBuf,
 }
@@ -97,6 +100,7 @@ impl Default for Git {
             env: None,
             version: None,
             remote_refs: None,
+            objects: None,
             #[cfg(test)]
             executable: PathBuf::from("git"),
         }
@@ -104,6 +108,11 @@ impl Default for Git {
 }
 
 impl Git {
+    pub(crate) fn memoize_objects(mut self) -> Self {
+        self.objects = Some(Arc::default());
+        self
+    }
+
     pub(crate) fn memoize_remote_refs(mut self) -> Self {
         self.remote_refs = Some(Arc::default());
         self
@@ -237,6 +246,21 @@ impl Git {
         cap: usize,
         max_entries: usize,
     ) -> Result<Vec<u8>, GitError> {
+        match &self.objects {
+            Some(cache) => cache.tree(cwd, args, cap, max_entries, || {
+                self.capture_tree(cwd, args, cap, max_entries)
+            }),
+            None => self.capture_tree(cwd, args, cap, max_entries),
+        }
+    }
+
+    fn capture_tree(
+        &self,
+        cwd: &Path,
+        args: &[&str],
+        cap: usize,
+        max_entries: usize,
+    ) -> Result<Vec<u8>, GitError> {
         self.check_version()?;
         let capture = Capture::default();
         let reader = capture.clone();
@@ -362,15 +386,21 @@ impl Git {
         &self,
         cwd: &Path,
         input: Vec<u8>,
-        read: impl FnOnce(ChildStdout) -> Result<T, GitError> + Send + 'static,
+        read: impl FnOnce(&mut BufReader<ChildStdout>) -> Result<T, GitError> + Send + 'static,
     ) -> Result<T, GitError> {
         self.check_version()?;
+        if let Some(cache) = &self.objects
+            && let Some(entry) = cache.session(cwd)
+        {
+            crate::progress::git(Some("cat-file"));
+            return objects::request(self, cwd, &entry, input, read);
+        }
         self.execute(
             Location::Bare(cwd),
             &["cat-file", "--batch"],
             false,
             Some(input),
-            read,
+            move |stdout| read(&mut BufReader::new(stdout)),
             None,
         )
     }
@@ -392,6 +422,39 @@ impl Git {
                 duration: self.timeout,
             });
         }
+        let started = Instant::now();
+        let mut child = self.spawn(location, args, local, input.is_some())?;
+        let stdout = child.child.stdout.take().expect("stdout was piped");
+        let stderr = child.child.stderr.take().expect("stderr was piped");
+        let stderr_capture = Capture::default();
+        let stderr_reader = stderr_capture.clone();
+        let stdout = background(move || read(stdout));
+        let stderr = background(move || stderr_reader.read(stderr, STDERR_CAP, "stderr"));
+        let stdin = input.map(|bytes| {
+            let mut stdin = child.child.stdin.take().expect("stdin was piped");
+            background(move || stdin.write_all(&bytes).map_err(GitError::Io))
+        });
+        let pipes = Pipes {
+            stdout,
+            stderr,
+            stdin,
+            partial,
+            stderr_capture,
+        };
+        let result = self.wait(&mut child, started, argv, pipes);
+        if !child.cleaned {
+            child.terminate()?;
+        }
+        result
+    }
+
+    fn spawn<S: AsRef<OsStr>>(
+        &self,
+        location: Location<'_>,
+        args: &[S],
+        local: bool,
+        piped_stdin: bool,
+    ) -> Result<Running, GitError> {
         let mut command = system_command(self.executable());
 
         if let Some(env) = &self.env {
@@ -416,7 +479,6 @@ impl Git {
         } else {
             "https:ssh"
         };
-        let started = Instant::now();
         let child = command
             .env("LC_ALL", "C")
             .env("GIT_TERMINAL_PROMPT", "0")
@@ -435,7 +497,7 @@ impl Git {
                 "gc.auto=0",
             ])
             .args(args)
-            .stdin(if input.is_some() {
+            .stdin(if piped_stdin {
                 Stdio::piped()
             } else {
                 Stdio::null()
@@ -447,32 +509,10 @@ impl Git {
                 io::ErrorKind::NotFound => GitError::MissingGit,
                 _ => GitError::Io(error),
             })?;
-        let mut child = Running {
+        Ok(Running {
             child,
             cleaned: false,
-        };
-        let stdout = child.child.stdout.take().expect("stdout was piped");
-        let stderr = child.child.stderr.take().expect("stderr was piped");
-        let stderr_capture = Capture::default();
-        let stderr_reader = stderr_capture.clone();
-        let stdout = background(move || read(stdout));
-        let stderr = background(move || stderr_reader.read(stderr, STDERR_CAP, "stderr"));
-        let stdin = input.map(|bytes| {
-            let mut stdin = child.child.stdin.take().expect("stdin was piped");
-            background(move || stdin.write_all(&bytes).map_err(GitError::Io))
-        });
-        let pipes = Pipes {
-            stdout,
-            stderr,
-            stdin,
-            partial,
-            stderr_capture,
-        };
-        let result = self.wait(&mut child, started, argv, pipes);
-        if !child.cleaned {
-            child.terminate()?;
-        }
-        result
+        })
     }
 
     fn executable(&self) -> &OsStr {

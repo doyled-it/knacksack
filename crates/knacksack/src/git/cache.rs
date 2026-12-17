@@ -11,7 +11,8 @@ use std::time::{Duration, Instant};
 
 use sha2::{Digest, Sha256};
 
-use super::process::POLL;
+use super::process::{POLL, STDOUT_CAP};
+use super::reader::read_batch_blob;
 use super::{FetchUrl, Git, GitError};
 use crate::source::SourceId;
 
@@ -473,17 +474,19 @@ impl CacheRepo {
         }
 
         let pathspec = format!(":(top,literal){path}");
-        let entries = self.git.run(
+        let entries = self.git.run_tree(
             &self.path,
             &[
                 "ls-tree",
+                "-l",
                 "-z",
                 "--full-tree",
                 commit.as_str(),
                 "--",
                 &pathspec,
             ],
-            false,
+            STDOUT_CAP,
+            1,
         )?;
         if entries.is_empty() {
             return Ok(None);
@@ -495,33 +498,34 @@ impl CacheRepo {
         if entry_path != path {
             return Err(GitError::InvalidOutput("expected an exact Git tree path"));
         }
-        let oid = object
+        let metadata = object
             .strip_prefix("100644 blob ")
             .or_else(|| object.strip_prefix("100755 blob "))
             .ok_or(GitError::InvalidOutput(
                 "manifest path is not a regular file",
             ))?;
+        let (oid, size) = metadata
+            .split_once(' ')
+            .ok_or(GitError::InvalidOutput("expected a Git object size"))?;
         let oid = parse_output_oid(oid)?;
-        let size = self
-            .git
-            .run(&self.path, &["cat-file", "-s", "--", oid.as_str()], false)?;
-        let size = text(&size)?
+        let size = size
             .trim()
             .parse::<u64>()
             .map_err(|_| GitError::InvalidOutput("expected a Git object size"))?;
         if size > max_bytes {
             return Err(GitError::OutputLimit("blob"));
         }
-
-        let blob = self
-            .git
-            .run(&self.path, &["cat-file", "blob", "--", oid.as_str()], false)?;
-        if blob.len() as u64 != size {
-            return Err(GitError::InvalidOutput(
-                "Git blob did not match its reported size",
-            ));
+        if size > STDOUT_CAP as u64 {
+            return Err(GitError::OutputLimit("stdout"));
         }
-        Ok(Some(blob))
+
+        let size = usize::try_from(size).map_err(|_| GitError::OutputLimit("blob"))?;
+        let request = format!("{oid}\n").into_bytes();
+        self.git
+            .batch(&self.path, request, move |stream| {
+                read_batch_blob(stream, &oid, size, &mut Vec::with_capacity(80))
+            })
+            .map(Some)
     }
 
     fn mismatch(commit: &Commit, actual: Option<String>) -> GitError {
