@@ -169,13 +169,17 @@ impl BatchProcess {
         if matches!(result, Err(GitError::OutputLimit(_))) {
             return result;
         }
-        if let Ok(Err(error)) = self.stderr.try_recv() {
-            return Err(error);
+        if result.is_err() {
+            // A failed request cannot reuse this reader. Let Git finish on EOF.
+            self.stdin = None;
         }
-        let drain_until = until.min(Instant::now() + PIPE_DRAIN);
+        let exit_until = until.min(Instant::now() + PIPE_GRACE);
         let status = loop {
+            if let Ok(Err(error)) = self.stderr.try_recv() {
+                return Err(error);
+            }
             let status = self.child.child.try_wait()?;
-            let remaining = drain_until.saturating_duration_since(Instant::now());
+            let remaining = exit_until.saturating_duration_since(Instant::now());
             if status.is_some() || result.is_ok() || remaining.is_zero() {
                 break status;
             }
@@ -184,10 +188,10 @@ impl BatchProcess {
         if let Some(status) = status
             && !status.success()
         {
-            if let Ok(Err(error)) = self
-                .stderr
-                .recv_timeout(drain_until.saturating_duration_since(Instant::now()))
-            {
+            let drain = until
+                .saturating_duration_since(Instant::now())
+                .min(PIPE_GRACE);
+            if let Ok(Err(error)) = self.stderr.recv_timeout(drain) {
                 return Err(error);
             }
             let argv = Invocation::new(BATCH_ARGS, false);
@@ -296,9 +300,11 @@ case " $* " in
       read first
       printf 'ready\n'
       read second
-      printf 'reader died at https://name:secret@example.org/repo\n' >&2
       exec 1>&-
-      sleep 0.03
+      # Wait for the failed request to close stdin, then outlast the pipe drain window.
+      if read unexpected; then exit 8; fi
+      sleep 0.25
+      printf 'reader died at https://name:secret@example.org/repo\n' >&2
       exit 9
     fi
     while read request; do printf 'restarted\n'; done ;;
