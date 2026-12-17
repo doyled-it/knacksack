@@ -10,7 +10,7 @@ mod lexer;
 
 use lexer::{Lexer, Op, Piece, Redirect, RedirectKind, Token, Word, identifier};
 
-const MAX_DEPTH: usize = 32;
+pub(super) const MAX_DEPTH: usize = 32;
 const UNKNOWN_HOST: &str = "(host given at run time)";
 const UNKNOWN_PATH: &str = "(path built at run time)";
 
@@ -54,7 +54,7 @@ pub struct ReadOutput {
 }
 
 impl ReadOutput {
-    fn finish(&mut self) {
+    pub(super) fn finish(&mut self) {
         self.findings.finish();
         self.embedded.sort_unstable_by(|a, b| {
             (&a.file, a.line, a.language, &a.text).cmp(&(&b.file, b.line, b.language, &b.text))
@@ -1044,7 +1044,28 @@ impl<'a, 'b> Reader<'a, 'b> {
                 file: self.file.into(),
                 line,
             });
-            self.uncertain(Reason::RunsThroughAWrapper, line);
+            if language == Language::Python {
+                let read = super::python::read_admitted_python(
+                    text,
+                    self.file,
+                    line,
+                    self.budget,
+                    depth + 1,
+                );
+                if read
+                    .findings
+                    .unfollowed
+                    .iter()
+                    .any(|item| matches!(item.reason, Reason::FileNotRead | Reason::LimitReached))
+                {
+                    self.uncertain(Reason::RunsThroughAWrapper, line);
+                }
+                self.output.findings.extend(read.findings);
+                self.output.edges.extend(read.edges);
+                self.output.embedded.extend(read.embedded);
+            } else {
+                self.uncertain(Reason::RunsThroughAWrapper, line);
+            }
         }
     }
 
@@ -1079,6 +1100,43 @@ impl<'a, 'b> Reader<'a, 'b> {
             });
         }
     }
+}
+
+pub(super) enum PythonProcess<'a> {
+    Command(&'a str),
+    Argv(&'a [std::borrow::Cow<'a, str>]),
+}
+
+// The Python lexer already admitted these bytes. Carry the nesting limit
+// across the language boundary when an interpreter starts another interpreter.
+pub(super) fn read_python_process(
+    process: PythonProcess<'_>,
+    file: &str,
+    line: usize,
+    budget: &mut Budget,
+    depth: usize,
+) -> ReadOutput {
+    let mut output = ReadOutput::default();
+    let mut reader = Reader::new(file, budget, &mut output);
+    if depth >= MAX_DEPTH {
+        reader.uncertain(Reason::LimitReached, line);
+    } else {
+        match process {
+            PythonProcess::Command(text) => reader.shell(text, line, depth),
+            PythonProcess::Argv([program, args @ ..]) => {
+                let args: Vec<_> = args.iter().map(|word| Value::literal(word, line)).collect();
+                if reader
+                    .program(program, &args, &[], false, line, depth, false)
+                    .is_err()
+                {
+                    reader.uncertain(Reason::LimitReached, line);
+                }
+            }
+            PythonProcess::Argv([]) => {}
+        }
+    }
+    output.finish();
+    output
 }
 
 fn bare<'a>(token: &Token<'a>) -> Option<&'a str> {
@@ -1138,7 +1196,7 @@ fn matches_table(rows: &[(&str, Arguments)], name: &str, args: &[Value]) -> bool
         .any(|(program, matcher)| *program == name && matcher.matches(args))
 }
 
-fn urls(text: &str) -> impl Iterator<Item = &str> {
+pub(super) fn urls(text: &str) -> impl Iterator<Item = &str> {
     text.split(|ch: char| {
         ch.is_whitespace() || matches!(ch, '\'' | '"' | '<' | '>' | '(' | ')' | '=')
     })
