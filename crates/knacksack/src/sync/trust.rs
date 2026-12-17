@@ -351,7 +351,7 @@ fn write_header<'a>(
         writeln!(
             out,
             "  from the folder {} (declared as {})",
-            review_field(&resolved.to_string_lossy()),
+            crate::output::sanitize::entry(&resolved.to_string_lossy()),
             review_field(declared)
         )?;
     }
@@ -1493,6 +1493,22 @@ mod tests {
                 "  from the folder /work/team skills (declared as ../team skills)",
                 "hooky 1.0.0, for Codex:",
             ]
+        );
+    }
+
+    #[test]
+    fn review_shows_the_entire_sanitized_resolved_folder_path() {
+        let parent = format!("/work/{}", "a".repeat(250));
+        let mut part = hook(Case::New);
+        part.folder = Some((
+            format!("{parent}/team\u{202e} skills").into(),
+            "../skills".into(),
+        ));
+
+        let lines = review_lines(&[part], false);
+        assert_eq!(
+            lines[1],
+            format!("  from the folder {parent}/team skills (declared as ../skills)")
         );
     }
 
