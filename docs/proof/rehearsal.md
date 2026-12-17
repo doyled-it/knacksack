@@ -10,16 +10,29 @@
 | First rehearsal, real adopt | 712 s | 1,127 | About 30 |
 | Adopt-speed proof, dry run | 71.72 s | 556 | 42.15 to 34.34 |
 | Adopt-speed proof, real adopt (exit 1) | 161.05 s | 550 | 31.71 to 36.26 |
+| Earlier rehearsal (`af4a6bf`), adopt dry run | 78.25 s | 616 | 28.64 to 33.12 |
+| Earlier rehearsal (`af4a6bf`), real adopt | 165.93 s | 610 | 32.55 to 31.49 |
 
-These are single runs at different loads. This rehearsal counted top-level
-Git Trace2 starts, and the [adopt-speed proof](adopt-speed.md) used wrappers
-to count Git invocations.
+This run was at one-minute loads of about 50 to 70, against about 35 to 42
+in the [adopt-speed proof](adopt-speed.md) and about 20 to 30 in the first
+rehearsal. The wall times are not a like-for-like comparison. Git process
+counts are the fair comparison. This run's Git Trace2 starts and the
+adopt-speed proof's wrapper counts both cover Git processes started by `ks`.
+This run made 60 more in each adopt command, 616 against 556 and 610 against
+550. We did not find out why. On `af4a6bf`, before PR #101, the same adopt
+route made the same counts at roughly half the load and took less time. That is consistent
+with a load effect on wall time. The earlier rehearsal stopped at Doctor on
+the install route.
+
+The skill frontmatter hook run (b) did not run because scratch Claude Code
+had no login.
 
 Recorded on macOS on December 17, 2026 with Claude Code 2.1.349 and Codex
 0.170.0. The release build was `c320a29dd396cc38259a2c6ad24fc1538b789917`,
 which includes PRs #97, #99, #100, and #101. The confirmation prompts in this
-transcript show the wording at `c320a29`. This build includes the approval
-changes from #77. The prompt will be recorded again after #80 lands.
+transcript show the wording at `c320a29`. This build includes issue #77
+(landed as PR #92). The prompt will be recorded again after issue #80 (open)
+lands. The transcript uses the script as committed at `17c6877`.
 
 Each route started in a separate scratch `HOME` with its own config, state,
 and cache directories. The legacy installer populated both homes with 17
@@ -28,8 +41,12 @@ Claude Code and 16 Codex native copies. The local marketplace checkout was
 printed scratch `HOME` for each command and checked the real home's agent config
 hashes and plugin directory counts. It used the physical macOS path after an
 earlier smoke run hit an ownership mismatch between `/var` and `/private/var`.
-That mismatch did not recur. Transcript excerpts retain the command output
-with machine paths shortened and hostnames written as `example.org`.
+That mismatch did not recur. The script uses public repositories on GitHub.
+The abridged excerpts mark omitted lines with `...`, shorten machine paths,
+and show `example.org` in place of hostnames. The raw and sanitized full run
+transcripts are not committed. The scratch directory holds uncommitted
+per-command output (`command-N.log`), home audits (`audit-N.log`), and Git
+Trace2 events (`command-N.git.json`).
 
 ## Adopt route
 
@@ -40,39 +57,54 @@ Claude Code copy and kept the native Codex copy.
 
 ```text
 $ ks adopt -g --dry-run
+...
   Finding native plugins  0s
+...
 code-simplifier@doyled-it-skills   Codex, user scope, 1.0.0
     from    https://example.org/doyled-it/doyled-it-skills
     note    not adopted: Codex cannot load this plugin's agent definitions. The native copy was
             kept.
+...
 note: 1 plugin copy not adopted (reasons above)
 [exit 0, 103.15 s]
+...
 Git processes: 616
 Progress redraws captured: 247
+...
 
 $ ks adopt -g
+...
 Adopt 17 packages (32 plugin copies) with the version or revision changes shown above? [y/N] y
+...
   Removing native copies  32 of 32  workspace-skills  codex plugin marketplace  277s
+note: 1 agent definition in skill-craft is Claude Code only
 warning: restart Claude Code to stop the removed plugins
 warning: restart Codex to stop the removed plugins
+note: Claude Code rejects the name claude-md-management for a plugin outside its own marketplace; ks checked the rest of the manifest and the plugin files
+note: Claude Code rejects the name claude-security for a plugin outside its own marketplace; ks checked the rest of the manifest and the plugin files
+note: Reinstall journal: <scratch>/adopt/state/adopt-journal.jsonl
+note: Unused marketplace doyled-it-skills in Claude Code. To remove it, run `claude plugin marketplace remove doyled-it-skills`.
 note: 1 plugin copy not adopted (reasons above)
 Adopted 17 packages
 Removed 32 native copies
 [exit 0, 278.07 s]
+...
 Git processes: 610
 Progress redraws captured: 541
+...
 ```
 
 The adopted manifest declared `roadmap = { marketplace = "doyled-it-skills" }`.
 The lock recorded `90bd784f0d787ec2fa92c26b1cbfe450caa25622` for it. `ks doctor -g`
 reported `No problems found`. `ks outdated -g` listed the locked revisions,
-`ks update -g` reported `No package changes`, and `ks lock --locked` exited 0.
+and `ks lock --locked` exited 0. `ks update -g` found no newer commit and
+reported `No package changes`, so it did not exercise a real update.
 
 Claude Code's load probe reported `claude-security@ks-global` 0.13.1 and
 `claude-md-management@ks-global` 1.0.0. That confirmed the two managed plugins
 loaded even though the manifest validator reserves their names. The separate
 print-mode probe returned `Not logged in · Please run /login` and exit 1.
-The skill frontmatter-hook check (b) was skipped because there was no login
+The skill frontmatter hook run (b) was skipped because there was no login
 under scratch `HOME`. No credentials were copied.
 
 ## Install-then-remove route
@@ -85,26 +117,44 @@ still present.
 
 ```text
 $ ks lock -g
+...
 Locked 17 packages in 37.15s
 [exit 0, 37.34 s]
+...
 Progress redraws captured: 102
+...
 
 $ ks sync -g
+...
 Installed 17 packages in 53.70s
+warning: restart Claude Code to load the changes
 note: 3 hooks in claude-security do not run on Codex (-v lists them)
   cause: Codex 0.170.0 has no post tool use failure hook (1 hook)
   cause: Codex 0.170.0 has no user prompt expansion hook (2 hooks)
 note: 17 agent definitions in claude-security are Claude Code only
+note: 1 agent definition in skill-craft is Claude Code only
+warning: restart Codex to load the changes
+note: 1 agent definition in code-simplifier is Claude Code only. code-simplifier is not installed for Codex
 [exit 0, 54.24 s]
+...
 Progress redraws captured: 104
+...
 
 $ ks doctor -g
+...
 Global scope
 note: 3 hooks in claude-security do not run on Codex (-v lists them)
   cause: Codex 0.170.0 has no post tool use failure hook (1 hook)
   cause: Codex 0.170.0 has no user prompt expansion hook (2 hooks)
+note: code-simplifier is not installed for Codex: it only has agent definitions, which Codex does not load
+Machine-wide checks
+...
+... 32 warnings: in Codex or Claude, the same name is installed outside ks and in ks
+note: agent versions: Claude Code 2.1.349 (tested 2.1.345, 2.1.347), Codex 0.170.0 (tested 0.170.0)
 [exit 0, 31.89 s]
+...
 Progress redraws captured: 40
+...
 ```
 
 Before PR #101, Doctor exited 1 on these three hooks. The install review now
@@ -113,13 +163,14 @@ Code. Doctor explains the compatibility difference and exits 0.
 
 All 33 native removals exited 0. This route explicitly removed the native Codex
 `code-simplifier` copy even though Codex had no managed replacement. The
-subsequent update reported `No package changes`.
+subsequent `ks update -g` found no newer commit and reported `No package
+changes`, so it did not exercise a real update.
 
 ### Hook files at the final locked commits
 
-Check (a) scanned four hook files among the 17 locked packages, including
-files named in plugin manifests. This is the complete list of keys beyond
-`hooks` and `description`.
+The hook-file key scan (a) examined four hook files among the 17 locked
+packages, including files named in plugin manifests. This is the complete
+list of keys beyond `hooks` and `description`.
 
 | Plugin | File | Key |
 | --- | --- | --- |
@@ -138,16 +189,16 @@ PR #99 resolved its `./live/register.js` entry relative to the hook file, so
 | 2. Untagged Codex copies skipped | Fixed for eligible copies. Adopt exited 0 and removed 32 native copies across both agents. It kept the agent-only Codex copy by design. | #89, #100 |
 | 3. Reserved `claude-*` names blocked adoption | Fixed. The gate reported the reserved-name exceptions, and the load probe listed both managed plugins. | #89 |
 | 4. Adopt pinned future updates | Fixed in the manifest. `roadmap` had a marketplace declaration with no pin, its commit stayed in `ks.lock`, and `ks lock --locked` passed. No newer commit was available in this run. | #89 |
-| 5. Marketplace build dropped fields | The rebuild reported `Wrote 0 files, 24 unchanged` and the catalog diff exited 0. The rehearsal catalog had no entry `category`, `author`, or `dependencies` fields. The [marketplace regression tests](../../crates/knacksack/tests/marketplace.rs) cover preservation separately. | #88 |
-| 6. Long waits were silent | Fixed. The adopt PTY captured 247 dry-run and 541 real-run redraws. Both commands also ran faster than in the first rehearsal. | #93, #97 |
+| 5. Marketplace build dropped fields | Not exercised by this data. Covered by the [regression tests](../../crates/knacksack/tests/marketplace.rs). The rebuild reported `Wrote 0 files, 24 unchanged` and the catalog diff exited 0. The rehearsal catalog had no entry `category`, `author`, or `dependencies` fields. | #88 |
+| 6. Long waits were silent | Fixed. The adopt PTY captured 247 dry-run and 541 real-run redraws. Git counts fell from 953 to 616 for dry adopt and from 1,127 to 610 for real adopt. Different loads make the wall times unsuitable for a like-for-like comparison. | #93, #97 |
 | 7. Adopt summary mixed packages and copies | Fixed. `Adopted 17 packages` and `Removed 32 native copies` followed the summary of the one copy kept. | #94, #100 |
 | 8. An unpushed marketplace could not be used | Fixed. With `local = { path = "../marketplace" }`, `ks lock` reported `Locked 7 packages`. | #95 |
 | 9. Adding a marketplace required hand editing | Fixed. `ks add --marketplace alias=url` wrote the marketplace and first dependency. The remaining `add` calls used the alias. | #94 |
 | 10. Repeated install and Doctor warnings | Partly fixed. Agent-definition and unsupported-hook notices are grouped. Doctor still printed 32 same-name warnings while both installation sets were present. | #94, #101 |
 | 11. Advice dropped mixed-component plugins | Fixed. `ks check` said `the plugin still installs on Codex` for `skill-craft` and exited 0. | #94 |
-| 12. Trust wording repeated broad powers warnings | Open. `does not say what it may do` still repeats for parts with undeclared powers. | #77 landed, #80 pending |
+| 12. Trust wording repeated broad powers warnings | Open. `does not say what it may do` still repeats for parts with undeclared powers. | Issue #77 (landed as PR #92), issue #80 (open) |
 | 13. Removal warned about the previous version's hooks | Fixed. Both adopt and managed removal said `restart Claude Code to stop the removed plugins`, with an equivalent Codex warning. | #94 |
-| 14. Live session mtimes drowned out the home audit | Fixed. Both route summaries use the config hash and directory count result. | #94 |
+| 14. Live session mtimes drowned out the home audit | Fixed. The informational list still contained entries. Only the config hashes and directory counts determine pass or fail. | #94 |
 
 ## What read badly, and what changed
 
@@ -181,10 +232,18 @@ PR #99 resolved its `./live/register.js` entry relative to the hook file, so
 
 ## Command ledger and real-home audits
 
-Both route-level `home_check` runs printed
-`PASS: agent config hashes and plugin directory counts match`. Each command's
-audit also passed. The earlier stopped rehearsal attempts reported matching hashes
-and counts as well. The mtime scan remains informational.
+Both route summaries printed
+`PASS: agent config hashes and plugin directory counts match`. All 76
+per-command audits passed. The audit hashes the real home's agent settings,
+hook configuration, and the installed-plugin and marketplace records it checks.
+The Codex config hash excludes `[projects.*]` trust tables, which other live
+sessions update. The directory counts prune `.in_use`, `synced`, and `store`.
+
+The informational mtime list was not empty. It included live session files
+under `.claude/skills/synced`, `.claude/plugins/synced`, and
+`.claude/plugins/store`, as well as Codex SQLite `-shm` and `-wal` files and
+Keychains entries. The script explains that macOS touches the login keychain
+during normal use. The mtime list does not determine pass or fail.
 
 Load columns contain one-, five-, and fifteen-minute averages. Each `ks`
 command that took more than two seconds has its recorded terminal redraw

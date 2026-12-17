@@ -122,7 +122,7 @@ root_list=$(printf '%s' "$roots" | tr ' ' ',')
 ks_commit=${KS_COMMIT:-$(git -C "$PROOF_DIR" rev-parse HEAD)}
 printf 'Date (UTC): %s\n' "$(date -u +%F)"
 printf 'ks commit: %s\n' "$ks_commit"
-printf 'The confirmation prompts in this transcript show the wording at %s. The trust-prompt sections are re-recorded after the trust work (#77 and #80) lands.\n' "$ks_commit"
+printf 'The confirmation prompts in this transcript show the wording at %s. The transcript includes issue #77 (landed as PR #92). Re-record the trust-prompt sections after issue #80 (open) lands.\n' "$ks_commit"
 printf 'Each route starts in a new scratch HOME. Agent config hashes and plugin directory counts are checked against the real home.\n'
 
 # Record every invocation's exit status, including commands expected to fail.
