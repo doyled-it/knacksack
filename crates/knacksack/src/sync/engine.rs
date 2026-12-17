@@ -694,6 +694,11 @@ impl Engine<'_> {
             } else {
                 Default::default()
             };
+            trust::describe_folders(
+                &mut report.needed,
+                &report.lock,
+                self.session.manifest_dir(),
+            )?;
             trust::describe_history(&mut report.needed, previous, &report.lock, &mut trees);
             let mut prospective = report.lock.clone();
             trust::add_lock_approvals(&mut prospective, &report.needed);

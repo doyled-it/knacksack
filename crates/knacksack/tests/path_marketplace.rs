@@ -260,6 +260,70 @@ fn remote_entry_uses_its_folder_catalog_but_remote_manifest_cannot_use_a_folder_
 
 #[cfg(unix)]
 #[test]
+fn install_review_shows_one_resolved_folder_line_per_package_in_both_scopes() {
+    let fixture = Fixture::new();
+    let folder = fixture.root().join("team skills");
+    fs::rename(fixture.root().join("skills"), &folder).unwrap();
+    let resolved = folder.canonicalize().unwrap();
+    let bin = fixture.root().join("bin");
+    fs::create_dir(&bin).unwrap();
+    knacksack::exec_support::write_executable(&bin.join("claude"), b"#!/bin/sh\necho '2.1.347'\n");
+    for plugin in ["roadmap", "helper"] {
+        let hooks = folder.join("plugins").join(plugin).join("hooks");
+        fs::create_dir(&hooks).unwrap();
+        fs::write(
+            hooks.join("hooks.json"),
+            r#"{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"echo example"}]}]}}"#,
+        ).unwrap();
+    }
+    fs::create_dir(fixture.root().join("config")).unwrap();
+    fixture.write(
+        "project/ks.toml",
+        &MANIFEST.replace("../skills", "../team skills"),
+    );
+    fixture.write(
+        "config/ks.toml",
+        &MANIFEST.replace("../skills", resolved.to_str().unwrap()),
+    );
+    for (scope, declared) in [
+        (&[][..], "../team skills"),
+        (&["-g"][..], resolved.to_str().unwrap()),
+    ] {
+        let mut command = fixture.ks();
+        let result = command
+            .env("COLUMNS", "25")
+            .args(["sync", "--agent", "claude", "--dry-run"])
+            .args(scope)
+            .assert()
+            .success();
+        let stdout = String::from_utf8_lossy(&result.get_output().stdout);
+        let expected = format!(
+            "  from the folder {} (declared as {declared})",
+            resolved.display()
+        );
+        let lines: Vec<_> = stdout.lines().collect();
+        for plugin in ["roadmap", "helper"] {
+            let header = format!("{plugin} (untagged), for Claude Code:");
+            assert!(
+                lines
+                    .windows(2)
+                    .any(|pair| pair == [header.as_str(), expected.as_str()]),
+                "{stdout}"
+            );
+        }
+        assert_eq!(
+            lines
+                .iter()
+                .filter(|line| line.starts_with("  from the folder "))
+                .copied()
+                .collect::<Vec<_>>(),
+            [expected.as_str(), expected.as_str()]
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
 fn switching_to_git_requests_fresh_approval_for_the_same_hook_and_server() {
     let fixture = Fixture::new();
     let path = std::env::var_os("PATH").unwrap();
@@ -326,6 +390,18 @@ fn switching_to_git_requests_fresh_approval_for_the_same_hook_and_server() {
     for (local, git) in before.packages.iter().zip(&after.packages) {
         assert_eq!(local.name, git.name);
         assert_eq!(local.checksum, git.checksum);
+    }
+    {
+        use predicates::prelude::PredicateBooleanExt;
+
+        fixture
+            .ks()
+            .env("PATH", &path)
+            .args(["sync", "--agent", "claude", "--dry-run"])
+            .assert()
+            .success()
+            .stdout(contains("roadmap (untagged), for Claude Code:"))
+            .stdout(contains("from the folder").not());
     }
     let mut command = fixture.ks();
     let result = command

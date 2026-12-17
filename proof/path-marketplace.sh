@@ -25,8 +25,7 @@ finish() {
   printf '\n## Real-home audit\n\n'
   printf '%s\n\n' 'The before and after SHA-256 hashes cover Claude Code settings.json, settings.local.json, installed_plugins.json and known_marketplaces.json, Codex config.toml (excluding [projects.*] tables) and hooks.json, and .agents/plugins/marketplace.json. The guard also compares entry counts under .claude/plugins, .codex/plugins and .agents, pruning .in_use, synced and store. The file modification times below are informational.'
   printf '```text\n'
-  home_check | sed 's/minus other applications (expect none)/after pruning common shared application paths (informational)/'
-  cmp -s "$SCRATCH/guard.before" "$SCRATCH/guard.after" || status=1
+  home_check || status=1
   endblock
   exit "$status"
 }
@@ -88,6 +87,7 @@ cd "$SCRATCH/project"
 printf '[marketplaces]\nwork = { path = "../skills" }\n[dependencies]\n' > ks.toml
 cat ks.toml
 ask add roadmap --marketplace work
+test "$(grep -Fxc "  from the folder $SCRATCH/skills (declared as ../skills)" "$SCRATCH/command.out")" -eq 1
 grep -Fq '1 Git-ignored file will be installed' "$SCRATCH/command.out"
 run 0 why roadmap
 run 0 list
@@ -150,6 +150,7 @@ print("roadmap changed from {} to {}".format(a["source"], b["source"]))
 print("Same tree checksum, Git commit recorded, folder record removed, approvals cleared.")
 ' "$SCRATCH/local.lock"
 ask sync
+if grep -Fq "  from the folder " "$SCRATCH/command.out"; then exit 1; fi
 run 0 list
 test "$(grep -c 'claude: installed  codex: installed' "$SCRATCH/command.out")" -eq 11
 endblock

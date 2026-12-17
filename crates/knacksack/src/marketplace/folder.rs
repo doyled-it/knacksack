@@ -10,8 +10,11 @@ use sha2::{Digest, Sha256};
 
 use super::{MANIFESTS, MAX_BYTES};
 use crate::{
-    ExitCode, lock::LockedPathMarketplace, manifest::absolute_marketplace_path,
-    output::diagnostic::Diagnostic, source::SourceId,
+    ExitCode,
+    lock::{Lock, LockedPackage, LockedPathMarketplace},
+    manifest::absolute_marketplace_path,
+    output::diagnostic::Diagnostic,
+    source::SourceId,
 };
 
 pub(crate) struct FolderManifest {
@@ -57,10 +60,17 @@ pub(crate) fn directory(base: &Path, declared: &str) -> Result<PathBuf, Diagnost
     Ok(directory)
 }
 
-pub(crate) fn check_locked_directories(
-    base: &Path,
-    lock: &crate::lock::Lock,
-) -> Result<(), Diagnostic> {
+pub(crate) fn locked_record<'a>(
+    lock: &'a Lock,
+    package: &LockedPackage,
+) -> Option<&'a LockedPathMarketplace> {
+    let via = package.via.as_deref()?;
+    lock.path_marketplaces.iter().find(|record| {
+        SourceId::marketplace_path(&record.path).is_ok_and(|identity| identity.as_str() == via)
+    })
+}
+
+pub(crate) fn check_locked_directories(base: &Path, lock: &Lock) -> Result<(), Diagnostic> {
     for record in &lock.path_marketplaces {
         directory(base, &record.path)?;
     }

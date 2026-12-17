@@ -18,6 +18,7 @@ use crate::{
     checksum::Checksum,
     executable::PartSource,
     lock::{Approval, ApprovalKind, Lock},
+    marketplace::folder,
     output::{
         diagnostic::Diagnostic,
         powers::{POWERS_CHANGED, write_review},
@@ -117,6 +118,8 @@ impl ChangeReason {
 pub struct Needed {
     pub(crate) package: String,
     version: Option<String>,
+    #[serde(skip)]
+    folder: Option<(PathBuf, String)>,
     agents: Vec<&'static str>,
     kind: &'static str,
     id: String,
@@ -193,6 +196,7 @@ impl Needed {
         Self {
             package: package.into(),
             version: version.map(Into::into),
+            folder: None,
             agents: agents.to_vec(),
             kind: kind.as_str(),
             id: id.into(),
@@ -313,8 +317,9 @@ pub(crate) fn write_review_lines(
         if shown.contains(&header) {
             continue;
         }
+        let first_package = !shown.iter().any(|(name, _)| *name == header.0);
         shown.push(header);
-        write_header(out, part, part.agents.iter().copied())?;
+        write_header(out, part, part.agents.iter().copied(), first_package)?;
         for part in needed
             .iter()
             .filter(|other| (other.package.as_str(), other.agents.as_slice()) == header)
@@ -329,6 +334,7 @@ fn write_header<'a>(
     out: &mut impl Write,
     part: &Needed,
     agents: impl Iterator<Item = &'a str>,
+    show_folder: bool,
 ) -> io::Result<()> {
     let names: BTreeSet<_> = agents.map(agent_label).collect();
     let version = part
@@ -340,7 +346,16 @@ fn write_header<'a>(
         "{} {version}, for {}:",
         review_field(&part.package),
         names.into_iter().collect::<Vec<_>>().join(" and ")
-    )
+    )?;
+    if show_folder && let Some((resolved, declared)) = &part.folder {
+        writeln!(
+            out,
+            "  from the folder {} (declared as {})",
+            review_field(&resolved.to_string_lossy()),
+            review_field(declared)
+        )?;
+    }
+    Ok(())
 }
 
 fn agent_label(name: &str) -> &str {
@@ -433,7 +448,7 @@ pub(crate) fn write_prompt_lines(
             .iter()
             .flat_map(|part| part.agents.iter().copied())
             .collect();
-        write_header(out, parts[0], agents.iter().copied())?;
+        write_header(out, parts[0], agents.iter().copied(), true)?;
         for (index, key) in skippable
             .iter()
             .enumerate()
@@ -697,6 +712,7 @@ pub(super) fn prepare(
                 let entry = Needed {
                     package: package.name.clone(),
                     version: package.version.as_ref().map(ToString::to_string),
+                    folder: None,
                     agents: vec![agent.as_str()],
                     kind: approval.kind.as_str(),
                     id: approval.id.clone(),
@@ -728,6 +744,32 @@ pub(super) fn prepare(
                 }
             }
             package.approvals.push(approval);
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn describe_folders(
+    needed: &mut [Needed],
+    lock: &Lock,
+    manifest_dir: &Path,
+) -> Result<(), Diagnostic> {
+    for package in &lock.packages {
+        let Some(record) = folder::locked_record(lock, package) else {
+            continue;
+        };
+        let mut parts = needed
+            .iter_mut()
+            .filter(|part| part.package == package.name)
+            .peekable();
+        if parts.peek().is_none() {
+            continue;
+        }
+        let resolved = folder::directory(manifest_dir, &record.path)?;
+        #[cfg(windows)]
+        let resolved = crate::scope::canonical_path(&resolved);
+        for part in parts {
+            part.folder = Some((resolved.clone(), record.path.clone()));
         }
     }
     Ok(())

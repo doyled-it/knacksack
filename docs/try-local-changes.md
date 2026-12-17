@@ -13,15 +13,30 @@ marketplace checkout is in the sibling folder `../skills`.
    work = { path = "../skills" }
    ```
 
-2. Install the plugin and review any hooks or MCP servers it asks to run.
+2. Install from it and review any hooks or MCP servers it asks to run.
 
    ```sh
    ks add roadmap --marketplace work
-   ks why roadmap
    ```
 
-   `ks why` shows the declared and resolved folder paths when the checkout is
-   outside the project.
+   The prompt shows which folder you are trusting. In this recording,
+   `<scratch>` stands for the absolute path to the temporary directory.
+
+   ```text
+   roadmap (untagged), for Claude Code and Codex:
+     from the folder <scratch>/skills (declared as ../skills)
+     1. hook: session_start (hooks/hooks.json) runs `sh "${PLUGIN_ROOT}/demo.sh"`
+       new
+       does not say what it may do: assume it can read and write anything and reach any server
+     2. MCP server: demo-mcp runs `sh -c "exit 0"` / runs `sh -c "exit 0"` with cwd `.`
+       new
+       does not say what it may do: assume it can read and write anything and reach any server
+   Enter s to skip selected hooks or MCP servers.
+   Install these? [y/N/s] y
+   ```
+
+   Run `ks why roadmap` to see both paths again when the checkout is outside the
+   project.
 
 3. Edit the plugin in the checkout, then run `ks sync` and restart the agents.
    The checkout is never watched. Changed hooks and MCP servers ask for approval

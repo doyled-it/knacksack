@@ -42,33 +42,34 @@ HOME=<scratch>
   Solving dependency constraints  0s
   Preparing packages  0 of 2  0s
 roadmap (untagged), for Claude Code and Codex:
+  from the folder <scratch>/skills (declared as ../skills)
   1. hook: session_start (hooks/hooks.json) runs `sh "${PLUGIN_ROOT}/demo.sh"`
     new
     does not say what it may do: assume it can read and write anything and reach any server
-  2. MCP server: demo-mcp runs `sh -c "exit 0"`
+  2. MCP server: demo-mcp runs `sh -c "exit 0"` / runs `sh -c "exit 0"` with cwd `.`
     new
     does not say what it may do: assume it can read and write anything and reach any server
 Enter s to skip selected hooks or MCP servers.
 Install these? [y/N/s] y
   Applying agent changes  0 of 2  0s
   Applying agent changes  2 of 2  codex  codex app-server  5s
-Installed 2 packages in 6.08s
+Installed 2 packages in 8.20s
 warning: 1 Git-ignored file will be installed from marketplace `../skills`
 warning: restart Claude Code to load the changes
 warning: restart Codex to load the changes
 warning: Codex does not start MCP servers from project plugins
   cause: demo-mcp from roadmap will not run in Codex
   help: run `ks add -g roadmap --agent codex` with the same source to use it in Codex
-note: roadmap's hook: session_start (hooks/hooks.json) is new
-note: roadmap's MCP server: demo-mcp is new
 [exit 0]
 $ ks why roadmap
 HOME=<scratch>
 roadmap (direct requirement in ks.toml)
   marketplace folder: ../skills (<scratch>/skills)
   hook: session_start (hooks/hooks.json)
+    runs `sh "${PLUGIN_ROOT}/demo.sh"`
     does not say what it may do: assume it can read and write anything and reach any server
   MCP server: demo-mcp
+    runs `sh -c "exit 0"` / runs `sh -c "exit 0"` with cwd `.`
     does not say what it may do: assume it can read and write anything and reach any server
 [exit 0]
 $ ks list
@@ -97,16 +98,17 @@ HOME=<scratch>
   Solving dependency constraints  0s
   Preparing packages  0 of 2  0s
 roadmap (untagged), for Claude Code and Codex:
+  from the folder <scratch>/skills (declared as ../skills)
   1. hook: session_start (hooks/hooks.json) runs `sh "${PLUGIN_ROOT}/demo.sh"`
     code shipped with this package changed since you approved path+../skills/plugins/roadmap
     does not say what it may do: assume it can read and write anything and reach any server
-  2. MCP server: demo-mcp runs `sh -c "exit 0"`
+  2. MCP server: demo-mcp runs `sh -c "exit 0"` / runs `sh -c "exit 0"` with cwd `.`
     code shipped with this package changed since you approved path+../skills/plugins/roadmap
     does not say what it may do: assume it can read and write anything and reach any server
 Enter s to skip selected hooks or MCP servers.
 Install these? [y/N/s] y
   Applying agent changes  0 of 2  0s
-Installed 1 package in 4.63s
+Installed 1 package in 4.76s
 warning: 1 Git-ignored file will be installed from marketplace `../skills`
 warning: restart Claude Code to load the changes
   cause: the previous version of a hook or MCP server may run once more
@@ -127,7 +129,7 @@ warning: Powers for hook `hooks/hooks.json:session_start:0:0` are undeclared. It
         net, env, and exec permissions
 warning: Powers for MCP server `demo-mcp` are undeclared. It is treated as able to read and write anything. in `plugins/roadmap`
   help: add `[mcp.demo-mcp]` in `plugins/roadmap/ks.toml` with fs, net, env, and exec permissions
-Checked 1 marketplace and 11 plugins in 47ms
+Checked 1 marketplace and 11 plugins in 385ms
   2 warnings
 [exit 0]
 ```
@@ -137,13 +139,13 @@ Checked 1 marketplace and 11 plugins in 47ms
 ```text
 $ ks sync
 HOME=<scratch>
-Installed 9 packages in 7.28s
+Installed 9 packages in 13.89s
 warning: restart Claude Code to load the changes
 warning: restart Codex to load the changes
 [exit 0]
 $ ks sync
 HOME=<scratch>
-Audited 11 packages in 62ms
+Audited 11 packages in 48ms
 [exit 0]
 ```
 
@@ -164,7 +166,7 @@ error: cannot read the marketplace folder
 ```text
 $ ks sync --trust
 HOME=<scratch>
-Installed 1 package in 10.33s
+Installed 1 package in 11.24s
 warning: restart Claude Code to load the changes
   cause: the previous version of a hook or MCP server may run once more
   help: two restarts may be needed to load the new version
@@ -179,14 +181,14 @@ note: roadmap's MCP server: demo-mcp (code shipped with this package changed sin
 [exit 0]
 $ ks sync --trust
 HOME=<scratch>
-Installed 11 packages in 6.80s
+Installed 11 packages in 8.21s
 warning: restart Claude Code to load the changes
 warning: restart Codex to load the changes
 warning: Codex does not start MCP servers from project plugins
   cause: demo-mcp from roadmap will not run in Codex
   help: run `ks add -g roadmap --agent codex` with the same source to use it in Codex
-note: roadmap's hook: session_start (hooks/hooks.json) is new
 note: roadmap's MCP server: demo-mcp is new
+note: 1 new hook in roadmap
 [exit 0]
 HOME=<scratch>
 HOME=<scratch>
@@ -195,7 +197,7 @@ HOME=<scratch>
 work = "https://example.org/skills.git"
 $ ks lock
 HOME=<scratch>
-Locked 11 packages in 26.60s
+Locked 11 packages in 48.20s
 [exit 0]
 HOME=<scratch>
 roadmap changed from path+../skills/plugins/roadmap to git+https://example.org/skills?subdir=plugins/roadmap
@@ -207,24 +209,22 @@ HOME=<scratch>
   Checking agents  0s
   Checking the lock  0s
   Resolving dependencies  0 of 10  0s
-  Solving dependency constraints  2s
-  Solving dependency constraints  git cat-file  7s
-  Solving dependency constraints  git cat-file  12s
-  Solving dependency constraints  git ls-tree  17s
-  Solving dependency constraints  git cat-file  22s
-  Fetching packages  0 of 11  25s
-  Preparing packages  0 of 11  25s
+  Solving dependency constraints  0s
+  Solving dependency constraints  git cat-file  5s
+  Solving dependency constraints  git ls-tree  10s
+  Fetching packages  0 of 11  13s
+  Preparing packages  0 of 11  13s
 roadmap (untagged), for Claude Code and Codex:
   1. hook: session_start (hooks/hooks.json) runs `sh "${PLUGIN_ROOT}/demo.sh"`
     new
     does not say what it may do: assume it can read and write anything and reach any server
-  2. MCP server: demo-mcp runs `sh -c "exit 0"`
+  2. MCP server: demo-mcp runs `sh -c "exit 0"` / runs `sh -c "exit 0"` with cwd `.`
     new
     does not say what it may do: assume it can read and write anything and reach any server
 Enter s to skip selected hooks or MCP servers.
 Install these? [y/N/s] y
-  Applying agent changes  0 of 2  25s
-Installed 11 packages in 30.31s
+  Applying agent changes  0 of 2  13s
+Installed 11 packages in 15.69s
 warning: restart Claude Code to load the changes
 warning: restart Codex to load the changes
 warning: Codex does not start MCP servers from project plugins
@@ -232,8 +232,6 @@ warning: Codex does not start MCP servers from project plugins
   help: run
         `ks add -g roadmap --agent codex --git https://example.org/skills?subdir=plugins/roadmap` to
         use it in Codex
-note: roadmap's hook: session_start (hooks/hooks.json) is new
-note: roadmap's MCP server: demo-mcp is new
 [exit 0]
 $ ks list
 HOME=<scratch>
@@ -257,10 +255,10 @@ Folder sync rereads and hashes every file in the selected plugin trees on each n
 
 ```text
 HOME=<scratch>
-Folder median of 20 no-op runs: 26.5 ms wall, 14.9 ms CPU (user + sys)
+Folder median of 20 no-op runs: 22.5 ms wall, 15.1 ms CPU (user + sys)
 Folder wall median is under 100 ms
-Git median of 20 no-op runs: 15.5 ms wall, 6.8 ms CPU (user + sys)
-Load averages: 50.27 58.09 53.19
+Git median of 20 no-op runs: 11.6 ms wall, 6.6 ms CPU (user + sys)
+Load averages: 58.65 44.25 34.88
 ```
 
 ## Release refuses a local dependency
@@ -279,7 +277,7 @@ warning: Powers for hook `hooks/hooks.json:session_start:0:0` are undeclared. It
         net, env, and exec permissions
 warning: Powers for MCP server `demo-mcp` are undeclared. It is treated as able to read and write anything. in `plugins/roadmap`
   help: add `[mcp.demo-mcp]` in `plugins/roadmap/ks.toml` with fs, net, env, and exec permissions
-Checked 1 marketplace and 11 plugins in 21ms
+Checked 1 marketplace and 11 plugins in 16ms
   3 warnings
 [exit 0]
 HOME=<scratch>
@@ -297,14 +295,13 @@ error: release refused because it uses local dependencies
 The before and after SHA-256 hashes cover Claude Code settings.json, settings.local.json, installed_plugins.json and known_marketplaces.json, Codex config.toml (excluding [projects.*] tables) and hooks.json, and .agents/plugins/marketplace.json. The guard also compares entry counts under .claude/plugins, .codex/plugins and .agents, pruning .in_use, synced and store. The file modification times below are informational.
 
 ```text
---- agent config in the real home, before and after (expect identical) ---
-identical
---- files under <home> newer than the stamp, after pruning common shared application paths (informational) ---
-pruned roots (relative to the home): Library,Documents,Downloads,Desktop,Movies,Music,Public,Applications,.docker,.cargo,.rustup,.npm,.gradle,.m2,.local/share/uv,.config/gitlab-watch,.config/claude-handoff,.codex/sessions,.codex/.tmp,.codex/logs_*,.codex/state_*,.codex/thread_history_*,.codex/models_cache.json,.codex/tmp,.claude.json,.claude.json.lock,.codex/cloud-config-bundle-cache.json,.cache,.Trash,projects,Pictures,orca,.claude/projects,.claude/sessions,.claude/history.jsonl,.claude/file-history,.claude/backups,.claude/remote-settings.json,.claude/remote-settings.json.synced-at,.claude/remote-settings.json.signature.json,.claude/shell-snapshots,.claude/todos,.claude/session-env,.claude/paste-cache,.claude/plans,.claude/tasks,.claude/downloads,.claude/cache,.claude/debug,.claude/logs,
-<home>/.claude/policy-limits.json.signature.json
+--- files under <home> newer than the stamp (informational) ---
+pruned roots (relative to the home): Library,Documents,Downloads,Desktop,Movies,Music,Public,Applications,.docker,.cargo,.rustup,.npm,.gradle,.m2,.local/share/uv,.config/gitlab-watch,.config/claude-handoff,.codex/sessions,.codex/.tmp,.codex/logs_*,.codex/state_*,.codex/thread_history_*,.codex/models_cache.json,.codex/history.jsonl,.codex/tmp,.claude.json,.claude.json.lock,.codex/cloud-config-bundle-cache.json,.cache,.Trash,projects,Pictures,orca,.claude/projects,.claude/sessions,.claude/history.jsonl,.claude/file-history,.claude/backups,.claude/remote-settings.json,.claude/remote-settings.json.synced-at,.claude/remote-settings.json.signature.json,.claude/policy-limits*,.claude/shell-snapshots,.claude/todos,.claude/session-env,.claude/paste-cache,.claude/plans,.claude/tasks,.claude/downloads,.claude/cache,.claude/debug,.claude/logs,
+<home>/.claude/rm-guard/91f1287f1a6a6a0fefb73932af5bf17e/rm
 <home>/.claude/skills/synced/<id>_<id>/manifest.json
 <home>/.claude/skills/synced/<id>_<id>/.last-complete-round
-<home>/.claude/policy-limits.json.stamp.json
 (~/Library is pruned above except its Keychains folder, where an agent sign-in would write. The OS touches login.keychain-db all day, so a bare mtime there proves nothing; no sign-in command is ever run:)
 --- end of list ---
+--- agent config hashes and plugin directory counts in the real home ---
+PASS: agent config hashes and plugin directory counts match
 ```

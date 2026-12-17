@@ -86,11 +86,7 @@ fn folder_location<'a>(
     base: &Path,
     package: &LockedPackage,
 ) -> Option<(&'a str, String)> {
-    let via = package.via.as_deref()?;
-    let record = lock.path_marketplaces.iter().find(|record| {
-        crate::source::SourceId::marketplace_path(&record.path)
-            .is_ok_and(|source| source.as_str() == via)
-    })?;
+    let record = folder::locked_record(lock, package)?;
     let resolved = folder::directory(base, &record.path).ok()?;
     if resolved.starts_with(base.canonicalize().ok()?) {
         return None;
