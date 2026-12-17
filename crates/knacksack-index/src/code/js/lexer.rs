@@ -18,6 +18,7 @@ pub(super) struct Token<'a> {
     pub line: usize,
     /// Matching delimiter for opening and closing tokens, or this token's index.
     pub mate: usize,
+    pub template_start: bool,
 }
 
 impl<'a> Token<'a> {
@@ -109,6 +110,7 @@ impl<'a> Lexer<'a> {
             kind,
             line,
             mate: self.tokens.len(),
+            template_start: false,
         });
         Ok(())
     }
@@ -304,7 +306,12 @@ impl<'a> Lexer<'a> {
                         Kind::TemplateText(text)
                     };
                     self.regex = false;
-                    return self.push(kind, line, budget);
+                    self.push(kind, line, budget)?;
+                    self.tokens
+                        .last_mut()
+                        .expect("template token")
+                        .template_start = first;
+                    return Ok(());
                 }
                 b'\\' => self.skip_escape(),
                 b'$' if self.byte() == Some(b'{') => {
@@ -314,6 +321,10 @@ impl<'a> Lexer<'a> {
                         line,
                         budget,
                     )?;
+                    self.tokens
+                        .last_mut()
+                        .expect("template token")
+                        .template_start = first;
                     self.bump();
                     self.groups.push(Group {
                         index: self.tokens.len(),
