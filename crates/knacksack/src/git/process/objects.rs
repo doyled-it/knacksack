@@ -339,6 +339,7 @@ esac
     #[test]
     fn buffered_data_after_a_successful_read_invalidates_the_reader() {
         let temp = tempfile::tempdir().unwrap();
+        std::fs::write(temp.path().join("batch-response"), b"valid\nextra\n").unwrap();
         let git = fake_git(
             temp.path(),
             r#"#!/bin/sh
@@ -348,7 +349,8 @@ case " $* " in
     if [ ! -f "$HOME/started" ]; then
       : > "$HOME/started"
       read request
-      printf 'valid\nextra\n'
+      # Send both lines in one block so the buffer check sees the extra line.
+      dd if="$HOME/batch-response" bs=512 count=1 2>/dev/null || exit 1
     fi
     while read request; do printf 'restarted\n'; done ;;
 esac
