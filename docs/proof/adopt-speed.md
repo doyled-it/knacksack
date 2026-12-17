@@ -137,9 +137,18 @@ initializations, six ref writes, one history listing, and one version
 check. The other real-run calls comprised one fetch, one history listing,
 and one version check.
 
-The final dry run took 55% less wall time and made 62% fewer Git calls
-than the base. The real run took 28% less wall time and made 65% fewer
-Git calls. Every dry run exited 0. The real runs adopted 17 packages and
+Wall time depends on machine load. Git call count is the stable measure.
+The dry run made 62% fewer Git calls, from 1,479 to 556 in both pairs.
+Wall time fell from 158.49 s to 71.72 s in the first pair and from
+221.25 s to 73.33 s in the replay. The real run made 65% fewer Git calls
+and took 161.05 s, down from 222.53 s. Most of its time went to agent
+commands and Git work and waits. The final run spent 84.22 s in agent
+commands and 26.47 s in Git processes outside the batch readers.
+The remaining roughly 50 s includes batch requests, process and pipe
+waits, prompt handling, and other work inside the command. Agent time
+rose from 61.57 s to 84.22 s between the base and final builds.
+
+Every dry run exited 0. The real runs adopted 17 packages and
 removed 32 native copies. They exited 1 because one agent could not
 verify a managed copy of `code-simplifier`. The managed lockfiles matched
 byte for byte across all five builds. The base and final dry previews
