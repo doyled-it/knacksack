@@ -22,7 +22,14 @@ Because the lock holds a checksum of each package's files, `ks` can check that w
 
 ## Code that runs needs your say-so
 
-A skill is text. A hook or an MCP server is a program that an agent starts. So `ks` treats them differently: before the first install of a hook or MCP server on a machine it shows the program and what its publisher says it needs, and waits for you. The lock records what you approved. If a later version changes a hook, or a file that a hook could run, `ks update` asks again for the parts it affects, and does not ask when only skills or text changed. The publisher's declaration of powers is information for you, and `ks` does not enforce it.
+Before installing an executable part that needs approval on this machine,
+`ks` shows what the agent runs or loads and what the publisher says it needs. That includes plugin hooks, hooks in skill or command frontmatter,
+MCP servers, language servers, modules, monitors and command settings.
+The lock records which parts you approved. If a newer version changes
+a part's definition, its declared powers or code it could run, `ks update`
+asks for a new approval. The publisher's declaration tells you what it
+claims the part needs. `ks` does not enforce it. See the
+[confirmation guide](manage-packages.md#confirm-executable-parts).
 
 ## Commands and their steps
 

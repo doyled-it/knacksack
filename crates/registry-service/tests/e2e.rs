@@ -456,6 +456,49 @@ fn undeclared_hook_files_are_held_and_released_like_declared_ones() {
 }
 
 #[test]
+fn a_package_with_a_language_server_and_module_is_held_then_indexed() {
+    block_on(async {
+        let f = Fixture::new(ServiceConfig::default()).await;
+        f.package_files(
+            "1.0.0",
+            "[lsp.pyright]\nexec = ['pyright']\n",
+            &[
+                (".lsp.json", r#"{"pyright":{"command":"pyright"}}"#),
+                ("hooks/hooks.json", r#"{"modules":["./code/mod.js"]}"#),
+                ("code/mod.js", "export {};"),
+            ],
+        );
+        let held = status(f.publish("v1.0.0", None).await, 202);
+        let release = f.clock.now().checked_add_seconds(24 * 3600).unwrap();
+        assert_eq!(held["release_at"], release.to_string());
+        assert!(f.service.writer().store().get(PATH).await.is_none());
+
+        f.clock.set(release);
+        assert!(f.service.release_due_holds().await.unwrap()[0].1.is_ok());
+        let package = f.package().await;
+        let record = &package.versions.values().next().unwrap().record;
+        assert_eq!(record.executables.len(), 1);
+        let server = &record.executables[0];
+        assert_eq!(server.kind.as_str(), "lsp");
+        assert_eq!(server.id, "pyright");
+        assert_eq!(server.declared.exec, ["pyright"]);
+        assert!(
+            record
+                .checks
+                .flagged
+                .contains(&"undeclared modules: code/mod.js".into())
+        );
+        assert!(
+            record
+                .checks
+                .flagged
+                .iter()
+                .any(|flag| flag.starts_with("undeclared content: sha256:"))
+        );
+    });
+}
+
+#[test]
 fn owner_and_operator_actions_and_transfer_use_immutable_ids() {
     block_on(async {
         let f = Fixture::new(ServiceConfig::default()).await;

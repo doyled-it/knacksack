@@ -4,13 +4,14 @@ use std::collections::BTreeMap;
 
 use knacksack_index::powers::PowerTable;
 
-use super::trust::{ChangeReason, History};
+use super::trust::{ChangeReason, History, Needed};
 use crate::{
+    agents::Agent,
     checksum::Checksum,
-    executable::{EntryFiles, ExecPart, executable_parts},
-    lock::{Approval, ApprovalKind, Lock, LockedPackage, approval_manifest},
+    executable::{EntryFiles, ExecPart, PartSource, Runs, executable_parts, runs},
+    lock::{Approval, Lock, LockedPackage, approval_manifest},
     manifest::Manifest,
-    output::{powers, sync::executable_label},
+    output::{powers, sync::part_label},
     store::Store,
 };
 
@@ -50,36 +51,23 @@ pub(crate) fn approvals(
     new: &Lock,
     verbose: bool,
     mut trees: Option<&mut Trees<'_>>,
+    reviewed: &[Needed],
 ) -> Vec<String> {
-    let label = |approval: &Approval| {
-        if verbose {
-            let name = match approval.kind {
-                ApprovalKind::Hook => "hook",
-                ApprovalKind::Mcp => "MCP server",
-            };
-            format!("{name}: {}", approval.id)
-        } else {
-            executable_label(approval.kind, &approval.id)
-        }
-    };
     let mut lines = Vec::new();
     // Parts that keep their approval are noise unless something else asks, or with `-v`.
     let mut unchanged = Vec::new();
     let mut asks = false;
-    let lock_only = trees.is_none();
     for package in &new.packages {
         let previous = previous_package(old, package);
-        let skipped = |approval: &Approval| {
-            package
-                .without
-                .iter()
-                .any(|exclusion| approval.excluded_by(exclusion))
-        };
-        for approval in package
-            .approvals
-            .iter()
-            .filter(|approval| lock_only || !skipped(approval))
-        {
+        for approval in &package.approvals {
+            if trees.is_some()
+                && package
+                    .without
+                    .iter()
+                    .any(|selector| approval.excluded_by(selector))
+            {
+                continue;
+            }
             let Some(trees) = trees.as_deref_mut() else {
                 let (action, reason) =
                     match previous.and_then(|old| previous_approval(old, approval)) {
@@ -103,7 +91,7 @@ pub(crate) fn approvals(
                     "{} {}: approval for {} {action}{reason}",
                     package.name,
                     revision(package),
-                    label(approval).replacen(": ", " ", 1),
+                    part_label(approval.kind, &approval.id, None, verbose).replacen(": ", " ", 1),
                 );
                 if verbose {
                     line.push_str(&format!(
@@ -116,7 +104,16 @@ pub(crate) fn approvals(
             };
             let review = history(previous, package, approval, trees);
             let state = match &review {
-                History::New => "is new".to_owned(),
+                History::New => {
+                    if !verbose
+                        && reviewed
+                            .iter()
+                            .any(|part| part.matches_approval(&package.name, approval))
+                    {
+                        continue;
+                    }
+                    "is new".to_owned()
+                }
                 History::Changed {
                     approved,
                     reason,
@@ -139,7 +136,8 @@ pub(crate) fn approvals(
                 }
             };
             asks |= unchanged.last() != Some(&lines.len());
-            lines.push(format!("{}'s {} {state}", package.name, label(approval)));
+            let label = trees.label(&package.checksum, approval, verbose);
+            lines.push(format!("{}'s {label} {state}", package.name));
             if matches!(
                 review,
                 History::Changed {
@@ -160,18 +158,38 @@ pub(crate) fn approvals(
                 }
             }
         }
-        for approval in previous
-            .into_iter()
-            .filter(|_| trees.is_some())
-            .flat_map(|old| &old.approvals)
-            .filter(|approval| !skipped(approval))
-        {
-            if !package
-                .approvals
-                .iter()
-                .any(|kept| kept.kind == approval.kind && kept.id == approval.id)
-            {
-                lines.push(format!("{}'s {} is removed", package.name, label(approval)));
+        if let (Some(previous), Some(trees)) = (previous, trees.as_deref_mut()) {
+            for approval in &previous.approvals {
+                if !package
+                    .without
+                    .iter()
+                    .any(|selector| approval.excluded_by(selector))
+                    && !package
+                        .approvals
+                        .iter()
+                        .any(|kept| kept.kind == approval.kind && kept.id == approval.id)
+                {
+                    let label = trees.label(&previous.checksum, approval, verbose);
+                    lines.push(format!("{}'s {label} is removed", package.name));
+                }
+            }
+        }
+        if let Some(trees) = trees.as_deref() {
+            let current = trees.read_error(&package.checksum);
+            let earlier = previous
+                .filter(|previous| previous.checksum != package.checksum)
+                .and_then(|previous| trees.read_error(&previous.checksum));
+            if let Some(error) = earlier {
+                lines.push(format!(
+                    "could not read the previous executable parts for package {:?}: {error}",
+                    package.name
+                ));
+            }
+            if let Some(error) = current {
+                lines.push(format!(
+                    "could not read executable parts for package {:?}: {error}",
+                    package.name
+                ));
             }
         }
     }
@@ -251,13 +269,13 @@ pub(super) fn previous_package<'a>(
 pub(crate) struct Trees<'a> {
     store: &'a Store,
     preview: &'a Store,
-    cached: BTreeMap<Checksum, Option<TreeDigests>>,
+    cached: BTreeMap<Checksum, Result<Option<TreeDigests>, String>>,
 }
 
 struct TreeDigests {
     code: [u8; 32],
     parts: Vec<ExecPart>,
-    manifest: Option<Manifest>,
+    manifest: Result<Manifest, String>,
 }
 
 struct PartDigests {
@@ -283,15 +301,61 @@ impl<'a> Trees<'a> {
                 } else {
                     self.preview
                 };
-                let entries = store.verified_entries(checksum).ok()?;
-                let executable = executable_parts(&entries, &EntryFiles::new(&entries)).ok()?;
-                Some(TreeDigests {
+                if !store.contains(checksum) {
+                    return Ok(None);
+                }
+                let entries = store
+                    .verified_entries(checksum)
+                    .map_err(|error| error.to_string())?;
+                let executable = executable_parts(&entries, &EntryFiles::new(&entries))
+                    .map_err(|error| error.to_string())?;
+                Ok(Some(TreeDigests {
                     code: executable.code_digest,
                     parts: executable.parts,
-                    manifest: approval_manifest(&entries).ok(),
-                })
+                    manifest: approval_manifest(&entries),
+                }))
             })
             .as_ref()
+            .ok()?
+            .as_ref()
+    }
+
+    fn read_error(&self, checksum: &Checksum) -> Option<&str> {
+        match self.cached.get(checksum)? {
+            Err(error) => Some(error),
+            Ok(Some(tree)) => tree.manifest.as_ref().err().map(String::as_str),
+            Ok(None) => None,
+        }
+    }
+
+    fn part(&mut self, checksum: &Checksum, approval: &Approval) -> Option<&ExecPart> {
+        self.read(checksum)?
+            .parts
+            .iter()
+            .find(|part| approval.kind == part.kind.into() && approval.id == part.id)
+    }
+
+    fn label(&mut self, checksum: &Checksum, approval: &Approval, verbose: bool) -> String {
+        let definition = self
+            .part(checksum, approval)
+            .map(|part| (part.source, part.definition_path.as_str()));
+        part_label(approval.kind, &approval.id, definition, verbose)
+    }
+
+    pub(super) fn previous_part_runs(
+        &mut self,
+        checksum: &Checksum,
+        approval: &Approval,
+        agent: Agent,
+    ) -> bool {
+        let source = if let Some(part) = self.part(checksum, approval) {
+            part.source
+        } else if self.read(checksum).is_none() {
+            PartSource::from_approval(approval.kind, &approval.id)
+        } else {
+            return false;
+        };
+        runs(agent, source) == Runs::Yes
     }
 
     fn part_powers(
@@ -304,7 +368,7 @@ impl<'a> Trees<'a> {
             .parts
             .iter()
             .find(|part| approval.kind == part.kind.into() && approval.id == part.id)?;
-        let (current, declaration) = Approval::for_part(part, tree.manifest.as_ref()?);
+        let (current, declaration) = Approval::for_part(part, tree.manifest.as_ref().ok()?);
         (current.powers == approval.powers).then(|| declaration.map(crate::manifest::Powers::table))
     }
 
@@ -350,7 +414,13 @@ mod tests {
     fn approval_lines(old: &Lock, new: &Lock, verbose: bool) -> Vec<String> {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open(dir.path()).unwrap();
-        approvals(old, new, verbose, Some(&mut Trees::new(&store, &store)))
+        approvals(
+            old,
+            new,
+            verbose,
+            Some(&mut Trees::new(&store, &store)),
+            &[],
+        )
     }
 
     fn digest(text: &str) -> crate::checksum::Checksum {
@@ -388,6 +458,83 @@ mod tests {
     }
 
     const HOOK: &str = "hooks/hooks.json:session_start:0:0";
+
+    #[test]
+    fn diff_keeps_the_lock_approval_and_reports_a_loader_failure() {
+        use crate::{
+            checksum::{Entry, EntryKind},
+            store::{Limits, NamePolicy},
+        };
+
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        let entries = [Entry {
+            path: ".lsp.json".into(),
+            kind: EntryKind::File,
+            bytes: b"{".to_vec(),
+        }];
+        let checksum = checksum(Domain::Tree, &entries).unwrap();
+        store
+            .add_tree(&entries, &checksum, NamePolicy::Host, Limits::default())
+            .unwrap();
+        let mut broken = package(
+            "demo",
+            "1.0.0",
+            "old",
+            vec![approval(ApprovalKind::Hook, HOOK, "old")],
+        );
+        broken.checksum = checksum;
+        let current = package(
+            "demo",
+            "1.0.1",
+            "new",
+            vec![approval(ApprovalKind::Hook, HOOK, "new")],
+        );
+        let lines = approvals(
+            &Lock::new(vec![broken]),
+            &Lock::new(vec![current]),
+            false,
+            Some(&mut Trees::new(&store, &store)),
+            &[],
+        );
+        assert!(lines.iter().any(|line| line.contains("session_start")));
+        assert_eq!(
+            lines
+                .iter()
+                .filter(|line| line.contains("cannot read loader \".lsp.json\""))
+                .count(),
+            1,
+            "{lines:?}"
+        );
+    }
+
+    #[test]
+    fn lock_diff_names_frontmatter_containers() {
+        let lock = Lock::new(vec![package(
+            "sample",
+            "1.0.0",
+            "new",
+            vec![
+                approval(
+                    ApprovalKind::Hook,
+                    "commandſ/check.md:pre_tool_use:0:0",
+                    "new",
+                ),
+                approval(
+                    ApprovalKind::Hook,
+                    "skills/check/SKILL.md:pre_tool_use:0:0",
+                    "new",
+                ),
+            ],
+        )]);
+        assert_eq!(
+            approval_lines(&Lock::new(vec![]), &lock, false),
+            [
+                "sample's hook: pre_tool_use in command check (commandſ/check.md) is new",
+                "sample's hook: pre_tool_use in skill check (skills/check/SKILL.md) is new",
+            ]
+        );
+    }
 
     #[test]
     fn a_part_in_both_locks_prints_one_line_and_never_added_then_dropped() {
@@ -487,7 +634,13 @@ mod tests {
         let old = locked("1.0.0", "fs.write=['~/.cache/x']", &store);
         let new = locked("1.1.0", "net=['example.org']", &preview);
         assert_eq!(
-            approvals(&old, &new, false, Some(&mut Trees::new(&store, &preview))),
+            approvals(
+                &old,
+                &new,
+                false,
+                Some(&mut Trees::new(&store, &preview)),
+                &[]
+            ),
             [
                 "demo's MCP server: demo (the declared powers changed since you approved 1.0.0)",
                 "  the publisher no longer says it writes `~/.cache/x`",
@@ -497,7 +650,13 @@ mod tests {
         );
         std::fs::remove_dir_all(store.tree_path(&old.packages[0].checksum)).unwrap();
         assert_eq!(
-            approvals(&old, &new, false, Some(&mut Trees::new(&store, &preview))),
+            approvals(
+                &old,
+                &new,
+                false,
+                Some(&mut Trees::new(&store, &preview)),
+                &[]
+            ),
             [
                 "demo's MCP server: demo (the declared powers changed since you approved 1.0.0)",
                 "  earlier powers are not available",
@@ -528,7 +687,7 @@ mod tests {
         );
         updated.without.push("hook:session_start".into());
         let new = Lock::new(vec![updated]);
-        let warnings = approvals(&old, &new, false, None);
+        let warnings = approvals(&old, &new, false, None, &[]);
         assert_eq!(warnings.len(), 1);
         assert_eq!(
             warnings[0],

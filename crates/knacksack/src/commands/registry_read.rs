@@ -4,15 +4,19 @@ use serde_json::{Value, json};
 
 use crate::{
     ExitCode, Globals,
-    lock::ApprovalKind,
-    output::{diagnostic::Diagnostic, powers::write_review, sanitize::text, theme::Theme},
-    registry::{PackageFile, PackageKey, UNDECLARED_CONTENT_FLAG, YankKind, cooling_elapsed},
+    agents::Agent,
+    executable::{PartSource, Runs, runs, runs_on_any},
+    lock::{Approval, ApprovalKind, LockedPackage, approval_manifest},
+    output::{diagnostic::Diagnostic, powers::write_review, sanitize::text, sync, theme::Theme},
+    registry::{
+        PackageFile, PackageKey, UNDECLARED_CONTENT_FLAG, YankKind, cooling_elapsed,
+        undeclared_flag,
+    },
     registry_client::{RegistryClient, Transport},
+    store::{Store, StoreEnv, cache_dir},
 };
 
 const SEARCH_LIMIT: usize = 20;
-const UNDECLARED_HOOKS: &str = "undeclared hooks: ";
-const UNDECLARED_MCP: &str = "undeclared mcp: ";
 
 pub(super) fn run_search(globals: &Globals, query: &str) -> ExitCode {
     let result = RegistryClient::from_process().and_then(|client| search(&client, query));
@@ -45,7 +49,11 @@ pub(super) fn run_search(globals: &Globals, query: &str) -> ExitCode {
     ExitCode::Success
 }
 
-pub(super) fn run_info(globals: &Globals, name: &str) -> ExitCode {
+pub(super) fn run_info(globals: &Globals, name: &str, local: bool) -> ExitCode {
+    if local {
+        return local_info(globals, name)
+            .unwrap_or_else(|error| super::report_sanitized(globals, &error));
+    }
     let result = RegistryClient::from_process().and_then(|client| info(&client, name));
     let packages = match result {
         Ok(packages) => packages,
@@ -75,6 +83,188 @@ pub(super) fn run_info(globals: &Globals, name: &str) -> ExitCode {
         }
     }
     ExitCode::Success
+}
+
+struct LocalPart<'a> {
+    label: String,
+    review_detail: Option<String>,
+    approval: Approval,
+    source: PartSource,
+    path: Option<&'a str>,
+    declared: Option<knacksack_index::powers::PowerTable>,
+}
+
+fn local_info(globals: &Globals, name: &str) -> Result<ExitCode, Diagnostic> {
+    let paths = super::scope::require_paths(globals, "info")?;
+    let lock = super::scope::read_lock(&paths.lock)?
+        .ok_or_else(|| Diagnostic::new("no ks.lock found", ExitCode::Failure))?;
+    let package = lock
+        .packages
+        .iter()
+        .find(|package| package.name == name)
+        .ok_or_else(|| {
+            Diagnostic::new(
+                format!("package {name:?} is missing from ks.lock"),
+                ExitCode::Failure,
+            )
+        })?;
+    let store = cache_dir(&StoreEnv::from_process())
+        .and_then(Store::open)
+        .ok();
+    let manifest_dir = paths.manifest.parent().expect("scope has a parent");
+    let entries = super::scope::verified_package_entries(store.as_ref(), manifest_dir, package);
+    if let Some(entries) = entries {
+        let (kind, executable) = super::scope::local_parts(&entries, package).map_err(|error| {
+            Diagnostic::new(super::scope::PARTS_UNREADABLE, ExitCode::Failure)
+                .cause(error.to_string())
+        })?;
+        let manifest = approval_manifest(&entries).map_err(|error| {
+            Diagnostic::new("cannot read the package manifest", ExitCode::Failure).cause(error)
+        })?;
+        let parts = executable.parts.iter().map(|part| {
+            let (approval, declaration) = Approval::for_part(part, &manifest);
+            LocalPart {
+                label: super::scope::local_part_label(kind, part, globals.verbose > 0),
+                review_detail: Some(crate::agents::parts::execution_detail(part)),
+                approval,
+                source: part.source,
+                path: Some(&part.definition_path),
+                declared: declaration.map(crate::manifest::Powers::table),
+            }
+        });
+        return Ok(render_local_info(globals, package, parts));
+    }
+
+    let mut parts = package
+        .approvals
+        .iter()
+        .filter(|approval| {
+            !package
+                .without
+                .iter()
+                .any(|selector| approval.excluded_by(selector))
+        })
+        .map(|approval| LocalPart {
+            label: sync::part_label(approval.kind, &approval.id, None, globals.verbose > 0),
+            review_detail: None,
+            approval: approval.clone(),
+            source: PartSource::from_approval(approval.kind, &approval.id),
+            path: None,
+            declared: None,
+        })
+        .peekable();
+    let scope = if globals.global { " -g" } else { "" };
+    let listed = if parts.peek().is_some() {
+        "only recorded approvals are available"
+    } else {
+        "no executable parts can be listed"
+    };
+    sync::notices(
+        globals,
+        &[],
+        &[format!(
+            "{} package tree is unavailable or has changed, so {listed}. Run `ks sync{scope}` to refresh it",
+            package.name
+        )],
+    );
+    Ok(render_local_info(globals, package, parts))
+}
+
+fn part_agents(source: PartSource, targets: &[Agent]) -> Vec<Agent> {
+    [Agent::Claude, Agent::Codex]
+        .into_iter()
+        .filter(|&agent| {
+            (targets.is_empty() || targets.contains(&agent)) && runs(agent, source) == Runs::Yes
+        })
+        .collect()
+}
+
+fn ignored_reason(source: PartSource, targets: &[Agent], agents: &[Agent]) -> Option<&'static str> {
+    if !agents.is_empty() {
+        return None;
+    }
+    let agent = targets.first().copied().unwrap_or(Agent::Claude);
+    match runs(agent, source) {
+        Runs::No(reason) => Some(reason),
+        Runs::Yes => None,
+    }
+}
+
+fn render_local_info<'a>(
+    globals: &Globals,
+    package: &LockedPackage,
+    parts: impl Iterator<Item = LocalPart<'a>>,
+) -> ExitCode {
+    if globals.json {
+        let mut result = sync::package(package);
+        result["executables"] = json!(parts.map(|part| {
+            let agents = part_agents(part.source, &package.agents);
+            json!({
+                "kind": part.approval.kind.as_str(), "id": part.approval.id, "digest": part.approval.digest,
+                "powers": (!agents.is_empty()).then_some(part.approval.powers),
+                "declared": part.declared, "path": part.path,
+                "agents": agents.iter().map(|agent| agent.as_str()).collect::<Vec<_>>(),
+                "ignored_reason": ignored_reason(part.source, &package.agents, &agents),
+            })
+        }).collect::<Vec<_>>());
+        return sync::data(globals, json!({"package": result}));
+    }
+    let _ = write_local_info(
+        &mut io::stdout().lock(),
+        &Theme::for_stdout(globals),
+        package,
+        parts,
+        globals.verbose > 0,
+    );
+    ExitCode::Success
+}
+
+fn write_local_info<'a>(
+    out: &mut impl Write,
+    theme: &Theme,
+    package: &LockedPackage,
+    parts: impl Iterator<Item = LocalPart<'a>>,
+    verbose: bool,
+) -> io::Result<()> {
+    writeln!(
+        out,
+        "{} {}",
+        text(&package.name),
+        crate::sync::diff::revision(package)
+    )?;
+    writeln!(out, "  Source: {}", text(package.source.as_str()))?;
+    for part in parts {
+        let approval = &part.approval;
+        let agents = part_agents(part.source, &package.agents);
+        write!(out, "  {}", text(&part.label))?;
+        if let Some(reason) = ignored_reason(part.source, &package.agents, &agents) {
+            let status = if runs_on_any(part.source) {
+                "not run"
+            } else {
+                "not asked about"
+            };
+            writeln!(out, ": {status}; {reason}")?;
+            continue;
+        }
+        if let [agent] = agents.as_slice() {
+            write!(out, ", {} only", agent.display_name())?;
+        }
+        writeln!(out)?;
+        if let Some(detail) = &part.review_detail {
+            writeln!(out, "    {detail}")?;
+        }
+        if verbose {
+            writeln!(
+                out,
+                "    Digest: {}\n    Powers digest: {}",
+                approval.digest, approval.powers
+            )?;
+        }
+        if part.path.is_some() {
+            write_review(out, theme, "    ", part.declared.as_ref(), verbose)?;
+        }
+    }
+    Ok(())
 }
 
 struct Matches {
@@ -174,12 +364,11 @@ impl PackageView {
         Ok(())
     }
 
-    /// Whether any version a resolution could pick has hooks or MCP servers.
-    fn executable_markers(&self) -> [(bool, &'static str); 2] {
-        // A package whose hook or server files have no declared table has no
-        // executable record, so the service's flag stands in for it.
-        let has = |kind: ApprovalKind, flag: &str| {
-            self.file.resolvable_versions().any(|(_, state)| {
+    /// Whether any resolvable version contains a declared or undeclared part of each kind.
+    fn executable_markers(&self) -> [(bool, &'static str); ApprovalKind::ALL.len()] {
+        ApprovalKind::ALL.map(|kind| {
+            let flag = undeclared_flag(kind);
+            let present = self.file.resolvable_versions().any(|(_, state)| {
                 state
                     .record
                     .executables
@@ -191,12 +380,9 @@ impl PackageView {
                         .flagged
                         .iter()
                         .any(|text| text.starts_with(flag))
-            })
-        };
-        [
-            (has(ApprovalKind::Hook, UNDECLARED_HOOKS), "hook"),
-            (has(ApprovalKind::Mcp, UNDECLARED_MCP), "mcp"),
-        ]
+            });
+            (present, kind.as_str())
+        })
     }
 
     fn write_search(&self, out: &mut impl Write) -> io::Result<()> {
@@ -220,16 +406,19 @@ impl PackageView {
 
     fn search_json(&self) -> Value {
         let latest = self.file.resolvable_versions().next_back();
-        json!({
+        let mut row = json!({
             "package": self.file.key.to_string(),
             "version": latest.map(|(version, _)| version),
             "description": latest.and_then(|(_, state)| state.record.description.as_deref()),
             "in_cooling": self.cooling,
             "delisted": self.file.delisted,
             "malware": self.malware,
-            "hooks": self.executable_markers()[0].0,
-            "mcp": self.executable_markers()[1].0,
-        })
+        });
+        for (present, label) in self.executable_markers() {
+            let key = if label == "hook" { "hooks" } else { label };
+            row[key] = json!(present);
+        }
+        row
     }
 
     /// Plain summary by default; `verbose` adds the full commit, numeric IDs, raw
@@ -281,7 +470,12 @@ impl PackageView {
                     )?;
                     write_review(out, theme, "      ", Some(&part.declared), true)?;
                 } else {
-                    writeln!(out, "    {}", text(&executable_line(part.kind, &part.id)))?;
+                    let agents = part_agents(PartSource::from_approval(part.kind, &part.id), &[]);
+                    write!(out, "    {}", text(&executable_line(part.kind, &part.id)))?;
+                    if let [agent] = agents.as_slice() {
+                        write!(out, " ({})", agent.display_name())?;
+                    }
+                    writeln!(out)?;
                     if newest_resolvable == Some(version) {
                         write_review(out, theme, "      ", Some(&part.declared), false)?;
                     }
@@ -292,8 +486,10 @@ impl PackageView {
                 if !verbose && flag.starts_with(UNDECLARED_CONTENT_FLAG) {
                     continue;
                 }
-                writeln!(out, "    Flag: {}", text(flag))?;
-                if flag.starts_with(UNDECLARED_HOOKS) || flag.starts_with(UNDECLARED_MCP) {
+                let label = undeclared_flag_label(flag);
+                let line = if verbose { flag } else { label.unwrap_or(flag) };
+                writeln!(out, "    Flag: {}", text(line))?;
+                if label.is_some() {
                     write_review(out, theme, "      ", None, false)?;
                 }
             }
@@ -331,6 +527,20 @@ fn executable_line(kind: ApprovalKind, id: &str) -> String {
     crate::output::sync::executable_label(kind, id)
 }
 
+pub(super) fn undeclared_flag_label(flag: &str) -> Option<&'static str> {
+    let kind = ApprovalKind::ALL
+        .into_iter()
+        .find(|&kind| flag.starts_with(undeclared_flag(kind)))?;
+    Some(match kind {
+        ApprovalKind::Hook => "undeclared hooks",
+        ApprovalKind::Mcp => "undeclared MCP servers",
+        ApprovalKind::Lsp => "undeclared language servers",
+        ApprovalKind::Monitor => "undeclared monitors",
+        ApprovalKind::Module => "undeclared modules",
+        ApprovalKind::Setting => "undeclared status lines",
+    })
+}
+
 fn yank_name(kind: YankKind) -> &'static str {
     match kind {
         YankKind::Yank => "yank",
@@ -355,6 +565,18 @@ mod tests {
             "MCP server: files"
         );
         assert_eq!(executable_line(ApprovalKind::Hook, "setup"), "hook: setup");
+        for (kind, id, expected) in [
+            (ApprovalKind::Lsp, "pyright", "language server: pyright"),
+            (ApprovalKind::Monitor, "watch", "monitor: watch"),
+            (ApprovalKind::Module, "code/mod.js", "module: code/mod.js"),
+            (
+                ApprovalKind::Setting,
+                "statusLine",
+                "status line: statusLine",
+            ),
+        ] {
+            assert_eq!(executable_line(kind, id), expected);
+        }
     }
 
     #[test]
@@ -373,12 +595,48 @@ mod tests {
     }
 
     #[test]
-    fn info_hides_the_undeclared_content_digest_unless_verbose_and_json_keeps_it() {
+    fn search_marks_new_executable_kinds_from_records_and_flags() {
+        let temp = tempfile::tempdir().unwrap();
+        let original = include_str!("../../tests/fixtures/registry/good.jsonl")
+            .replace(r#""kind":"hook","id":"setup""#, r#""kind":"lsp","id":"pyright""#)
+            .replace(
+                r#""flagged":[]"#,
+                r#""flagged":["undeclared monitors: watch","undeclared modules: code/mod.js","undeclared settings: statusLine"]"#,
+            );
+        let client = signed_client(
+            &temp.path().join("state"),
+            vec![("v1/p/team/alpha.jsonl".into(), original.into_bytes())],
+        );
+        let found = info(&client, "team/alpha").unwrap();
+        let mut search = Vec::new();
+        found[0].write_search(&mut search).unwrap();
+        assert!(
+            String::from_utf8(search)
+                .unwrap()
+                .contains("[lsp] [monitor] [module] [setting]")
+        );
+        for key in ["lsp", "monitor", "module", "setting"] {
+            assert_eq!(found[0].search_json()[key], true);
+        }
+    }
+
+    #[test]
+    fn info_hides_undeclared_ids_and_content_digest_unless_verbose_and_json_keeps_them() {
         let temp = tempfile::tempdir().unwrap();
         let digest = format!("{UNDECLARED_CONTENT_FLAG}sha256:{}", "ab".repeat(32));
+        let flags = [
+            digest.as_str(),
+            "undeclared hooks: hooks/hooks.json:pre_tool_use:0:0",
+            "undeclared mcp: files",
+            "undeclared lsp: pyright",
+            "undeclared monitors: watch",
+            "undeclared modules: code/mod.js",
+            "undeclared settings: statusLine",
+            "network: example.sh:2",
+        ];
         let original = include_str!("../../tests/fixtures/registry/good.jsonl").replacen(
             r#""flagged":[]"#,
-            &format!(r#""flagged":["{digest}","undeclared mcp: .mcp.json"]"#),
+            &format!(r#""flagged":{}"#, json!(flags)),
             1,
         );
         let sparse = vec![("v1/p/team/alpha.jsonl".into(), original.into_bytes())];
@@ -401,20 +659,28 @@ mod tests {
             .write_info(&mut out, &Theme::coloured(80), false)
             .unwrap();
         assert!(String::from_utf8(out).unwrap().contains(concat!(
-            "    Flag: undeclared mcp: .mcp.json\n",
+            "    Flag: undeclared MCP servers\n",
             "      \x1b[1m\x1b[33mdoes not say what it may do: assume it can read and write anything and reach any server\x1b[0m\n",
         )));
-        assert_eq!(flag_lines(false), ["    Flag: undeclared mcp: .mcp.json"]);
         assert_eq!(
-            flag_lines(true),
+            flag_lines(false),
             [
-                format!("    Flag: {digest}"),
-                "    Flag: undeclared mcp: .mcp.json".to_owned()
+                "    Flag: undeclared hooks",
+                "    Flag: undeclared MCP servers",
+                "    Flag: undeclared language servers",
+                "    Flag: undeclared monitors",
+                "    Flag: undeclared modules",
+                "    Flag: undeclared status lines",
+                "    Flag: network: example.sh:2",
             ]
         );
         assert_eq!(
+            flag_lines(true),
+            flags.map(|flag| format!("    Flag: {flag}"))
+        );
+        assert_eq!(
             found[0].info_json()["versions"][0]["checks"]["flagged"],
-            json!([digest, "undeclared mcp: .mcp.json"])
+            json!(flags)
         );
     }
 

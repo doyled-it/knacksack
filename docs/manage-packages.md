@@ -24,9 +24,11 @@ To pin a Git source, add `--rev <commit>`, `--tag <tag>` or `--branch <branch>`.
 
 Success looks like `Installed 1 package in 2.4s`, followed by one warning for each agent you now need to restart.
 
-## Confirm hooks and MCP servers
+<a id="confirm-hooks-and-mcp-servers"></a>
 
-Hooks and MCP servers run programs on your machine, so `ks` asks before it installs them. The first time a machine would install a package's hooks or MCP servers it asks once, even when the lock already holds an approval. The prompt numbers each part and shows why it asks and what the publisher says the part needs. `-v` adds the full list of declared entries:
+## Confirm executable parts
+
+`ks` asks in one prompt before it installs executable parts that need confirmation on this machine, even when the lock already holds an approval. Along with hooks and MCP servers, the prompt can list language servers, monitors, modules and command settings for the agent that uses them. The prompt numbers each part and shows why it asks and what the publisher says the part needs. `-v` adds the full list of declared entries:
 
 ```text
 hooky 1.0.0, for Claude Code and Codex:
@@ -40,7 +42,7 @@ Enter s to skip selected hooks or MCP servers.
 Install these? [y/N/s]
 ```
 
-Answer `y` to install. Answer `s` to skip some parts: `ks` asks which numbers to leave out and installs the rest without a second prompt. A skip removes the part for every agent, and for a hook it removes every hook for that event. `ks` records it as a `without` entry on the dependency in `ks.toml`, so it holds on later updates. You can skip parts only of packages you added yourself; a package that another package pulls in is all or nothing, and the error names the `ks add` command that adds it directly with `--without`. Any other answer changes nothing: the manifest, lock, approvals and agent settings stay as they were, and the command exits 1.
+Answer `y` to install. Answer `s` to skip some parts: `ks` asks which numbers to leave out and installs the rest without a second prompt. A skip removes the part for every agent, and skips every loader hook for the chosen event. Skipping a skill or command frontmatter hook leaves out the whole skill or command. A frontmatter hook without a skippable container cannot be skipped on its own. `ks` records it as a `without` entry on the dependency in `ks.toml`, so it holds on later updates. You can skip parts only of packages you added yourself; a package that another package pulls in is all or nothing, and the error names the `ks add` command that adds it directly with `--without`. Any other answer changes nothing: the manifest, lock, approvals and agent settings stay as they were, and the command exits 1.
 
 Every sentence about powers starts with "The publisher says" because a declaration is a claim, and nothing checks it yet. A part whose publisher declared nothing reads as able to do anything. Treat it that way.
 
@@ -58,11 +60,11 @@ A declared power is a statement from the publisher. `ks` shows it and records it
 
 ### When an update asks again
 
-The lock records an approval for each hook and each MCP server. An update asks again only for the parts it affects:
+The lock records an approval for each executable part the installation uses. An update asks again only for the parts it affects:
 
-- A change that touches only skills, text or the version asks nothing.
-- A change to one hook's definition, for example its command, asks again for that hook only.
-- A change to a script or any other file the package ships asks again for every hook and MCP server in the package, because any of them could run it. The prompt says "code shipped with this package changed".
+- A change to a skill's Markdown body asks nothing when the package hashes only its frontmatter. A version bump alone asks nothing when it changes no shared code.
+- A change to one loader hook's definition, such as its command in `hooks/hooks.json`, asks again for that hook only. A change inside hashed Markdown frontmatter also changes the shared code, so all executable parts in the package need a new approval.
+- A change to a script or any other file the package ships asks again for every executable part in the package, because any of them could run it. The prompt says "code shipped with this package changed".
 - A change to the powers a part declares asks again for that part, and the update preview says what the part now also does or no longer does.
 
 [Executable part digests](executable-parts.md) lists exactly which files count.
@@ -96,7 +98,7 @@ plain 1.0.0 -> 1.1.0
 hooky's hook: session_start (hooks/hooks.json) (the definition changed since you approved 1.0.0)
 ```
 
-The preview also lists the hooks and MCP servers that need a new confirmation. When nothing asks, it prints no per-part lines (`-v` shows them). `ks update hooky` updates one package. After an update that changes the definition or code of a hook or MCP server, each agent may need two restarts, because the previous version can run once more on the first start. An update that changes only skills or text asks for one restart and gives no such cause.
+The preview also lists the executable parts that need a new confirmation. When nothing asks, it prints no per-part lines (`-v` shows them). `ks update hooky` updates one package. After an update that changes the definition or code of an installed executable part, each agent may need two restarts, because the previous version can run once more on the first start. An update that changes only skills or text asks for one restart and gives no such cause.
 
 ## Remove
 

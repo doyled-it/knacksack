@@ -87,7 +87,7 @@ excluded from native inventory.
 | --- | --- |
 | `--dry-run` | Show the plugin keys, agents, scopes, source, proposed dependency, and any version or revision changes. Source history checks can use the network. |
 | `--yes` | Confirm the listed adoptions and version changes, including without a terminal. |
-| `--trust` | Confirm hooks and MCP servers that require approval. |
+| `--trust` | Accept the executable parts that require approval. |
 | `--agent claude\|codex` | Consider native copies on one agent. |
 | `--remove-project-scope` | Allow removal from the shared Claude Code project settings. |
 | `--json` | Emit one JSON object for the outcome or command error. |

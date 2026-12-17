@@ -791,10 +791,7 @@ fn approval_upgrade(edit: &str, without: &[&str], expected: &[&str]) {
         .parts
         .into_iter()
         .map(|part| Approval {
-            kind: match part.kind {
-                crate::executable::PartKind::Hook => ApprovalKind::Hook,
-                crate::executable::PartKind::Mcp => ApprovalKind::Mcp,
-            },
+            kind: part.kind.into(),
             id: part.id,
             digest: Checksum::from_digest(part.digest),
             powers: crate::lock::powers_digest(&manifest::Powers::default()),
@@ -1239,13 +1236,21 @@ fn registry_fetch_verifies_the_record_and_keeps_locked_yanks() {
 #[test]
 fn verified_registry_tree_must_match_each_executable_and_powers_declaration() {
     let repo = Fixture::new();
-    let package_manifest = "[package]\nname = 'alpha'\nversion = '1.0.0'\n[hooks.\"hooks/hooks.json:session_start:0:0\"]\nenv = ['HOME']\n[mcp.example]\nnet = ['example.org']\n";
+    let package_manifest = concat!(
+        "[package]\nname = 'alpha'\nversion = '1.0.0'\n",
+        "[hooks.\"hooks/hooks.json:session_start:0:0\"]\nenv = ['HOME']\n",
+        "[mcp.example]\nnet = ['example.org']\n",
+        "[lsp.pyright]\nexec = ['pyright']\n",
+        "[monitor.watch]\nexec = ['watch']\n",
+        "[module.'code/mod.js']\nfs.read = ['./code']\n",
+        "[setting.statusLine]\nenv = ['TERM']\n",
+    );
     let commit = repo.commit_files(&[
         ("plugin/ks.toml", package_manifest.as_bytes(), false),
         ("plugin/hooks/setup.sh", b"fixture", false),
         (
             "plugin/hooks/hooks.json",
-            br#"{"hooks":{"SessionStart":[{"hooks":[{"command":"setup.sh"}]}]}}"#,
+            br#"{"hooks":{"SessionStart":[{"hooks":[{"command":"setup.sh"}]}]},"modules":["./code/mod.js"]}"#,
             false,
         ),
         (
@@ -1253,6 +1258,10 @@ fn verified_registry_tree_must_match_each_executable_and_powers_declaration() {
             br#"{"example":{"url":"https://example.org"}}"#,
             false,
         ),
+        ("plugin/.lsp.json", br#"{"pyright":{"command":"pyright"}}"#, false),
+        ("plugin/monitors/monitors.json", br#"[{"name":"watch","command":"watch"}]"#, false),
+        ("plugin/code/mod.js", b"export {};", false),
+        ("plugin/settings.json", br#"{"statusLine":{"command":"status"}}"#, false),
     ]);
     repo.tag("v1.0.0", false);
     repo.publish();
@@ -1269,25 +1278,24 @@ fn verified_registry_tree_must_match_each_executable_and_powers_declaration() {
     record.commit = commit.to_string();
     use crate::executable::{EntryFiles, executable_parts};
     let entries = entries_from_dir(&repo.work().join("plugin")).unwrap();
-    let actual: Vec<_> = executable_parts(&entries, &EntryFiles::new(&entries))
-        .unwrap()
-        .parts
-        .iter()
-        .map(|part| Approval::for_part(part, &package_manifest).0)
-        .collect();
+    let selection = executable_parts(&entries, &EntryFiles::new(&entries)).unwrap();
     let wrong = record.executables[0].digest.clone();
-    record.executables[0].id = actual[0].id.clone();
-    record.executables[0].digest = actual[0].digest.clone();
-    record.executables[0].declared = package_manifest.hooks[&actual[0].id].table();
-    record.executables[0].powers = record.executables[0].declared.digest();
-    let declared = package_manifest.mcp["example"].table();
-    record.executables.push(crate::registry::ExecutableRecord {
-        kind: ApprovalKind::Mcp,
-        id: "example".into(),
-        digest: actual[1].digest.clone(),
-        powers: declared.digest(),
-        declared,
-    });
+    record.executables = selection
+        .parts
+        .into_iter()
+        .map(|part| {
+            let kind = ApprovalKind::from(part.kind);
+            let declared = package_manifest.powers_table(kind)[&part.id].table();
+            crate::registry::ExecutableRecord {
+                kind,
+                id: part.id,
+                digest: Checksum::from_digest(part.digest),
+                powers: declared.digest(),
+                declared,
+            }
+        })
+        .collect();
+    assert_eq!(record.executables.len(), 6);
     let resolve = |file| {
         project.resolve(
             &root,
@@ -1298,16 +1306,13 @@ fn verified_registry_tree_must_match_each_executable_and_powers_declaration() {
         )
     };
     for (change, reason) in [
+        ("digest", "executable digest differs for lsp \"pyright\""),
+        ("powers", "powers digest differs for module \"code/mod.js\""),
         (
-            "digest",
-            "executable digest differs for hook \"hooks/hooks.json:session_start:0:0\"",
+            "missing",
+            "ks.toml declares unrecorded setting \"statusLine\"",
         ),
-        (
-            "powers",
-            "powers digest differs for hook \"hooks/hooks.json:session_start:0:0\"",
-        ),
-        ("missing", "ks.toml declares unrecorded mcp \"example\""),
-        ("extra", "ks.toml is missing recorded mcp \"extra\""),
+        ("extra", "ks.toml is missing recorded monitor \"extra\""),
     ] {
         let mut changed = file.clone();
         let executables = &mut changed
@@ -1317,12 +1322,28 @@ fn verified_registry_tree_must_match_each_executable_and_powers_declaration() {
             .record
             .executables;
         match change {
-            "digest" => executables[0].digest = wrong.clone(),
-            "powers" => executables[0].powers = wrong.clone(),
-            "missing" => {
-                executables.pop();
+            "digest" => {
+                executables
+                    .iter_mut()
+                    .find(|part| part.kind == ApprovalKind::Lsp)
+                    .unwrap()
+                    .digest = wrong.clone()
             }
-            "extra" => executables[1].id = "extra".into(),
+            "powers" => {
+                executables
+                    .iter_mut()
+                    .find(|part| part.kind == ApprovalKind::Module)
+                    .unwrap()
+                    .powers = wrong.clone()
+            }
+            "missing" => executables.retain(|part| part.kind != ApprovalKind::Setting),
+            "extra" => {
+                executables
+                    .iter_mut()
+                    .find(|part| part.kind == ApprovalKind::Monitor)
+                    .unwrap()
+                    .id = "extra".into()
+            }
             _ => unreachable!(),
         }
         let diagnostic = Diagnostic::from(resolve(changed).unwrap_err());

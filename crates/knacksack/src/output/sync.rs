@@ -11,8 +11,12 @@ use serde_json::{Map, Value, json};
 use super::{diagnostic::Diagnostic, powers::DECLARATION_REMOVED, sanitize, theme::Theme};
 use crate::{
     ExitCode, Globals,
+    executable::PartSource,
     lock::{ApprovalKind, Lock, LockedPackage},
-    sync::trust::{Answer, Needed, PartKey, Prompter, write_prompt_lines, write_review_lines},
+    sync::trust::{
+        Answer, Needed, PartKey, Prompter, hooks_or_mcp_only, write_prompt_lines,
+        write_review_lines,
+    },
 };
 
 /// Prompt on stderr only when the input and output are terminals.
@@ -58,8 +62,10 @@ fn confirm_from(
     }
     let question = if skippable.is_empty() {
         "Install these? [y/N] "
-    } else {
+    } else if hooks_or_mcp_only(needed) {
         "Enter s to skip selected hooks or MCP servers.\nInstall these? [y/N/s] "
+    } else {
+        "Enter s to skip selected parts.\nInstall these? [y/N/s] "
     };
     if write!(output, "{question}")
         .and_then(|()| output.flush())
@@ -137,23 +143,71 @@ pub(crate) fn review(globals: &Globals, needed: &[Needed]) {
     );
 }
 
-/// Name an executable part the way `ks info` does, without its raw id: `hook: <event>
-/// (<file>)` or `MCP server: <name>`. Anything that does not parse falls back to the id.
+/// Name a part from its lock or index record, which does not carry loader paths.
 pub(crate) fn executable_label(kind: ApprovalKind, id: &str) -> String {
-    match kind {
-        ApprovalKind::Mcp => format!("MCP server: {id}"),
+    part_label(kind, id, None, false)
+}
+
+/// Name a part with its discovered loader when available.
+pub(crate) fn part_label(
+    kind: ApprovalKind,
+    id: &str,
+    definition: Option<(PartSource, &str)>,
+    verbose: bool,
+) -> String {
+    let (name, path) = match kind {
         ApprovalKind::Hook => {
-            let parsed = id
-                .rsplitn(3, ':')
-                .nth(2)
-                .and_then(|rest| rest.rsplit_once(':'));
-            match parsed {
-                Some((file, event)) if !file.is_empty() && !event.is_empty() => {
-                    format!("hook: {event} ({file})")
+            let label = || {
+                let (file, event) = id.rsplitn(3, ':').nth(2)?.rsplit_once(':')?;
+                if file.is_empty() || event.is_empty() {
+                    return None;
                 }
-                _ => format!("hook: {id}"),
-            }
+                let container = match definition {
+                    Some((source, _)) => frontmatter_container(source, file),
+                    None => frontmatter_container(PartSource::from_approval(kind, id), file),
+                };
+                Some(match container {
+                    Some(container) => format!("hook: {event} in {container} ({file})"),
+                    None => format!("hook: {event} ({file})"),
+                })
+            };
+            return if verbose {
+                format!("hook: {id}")
+            } else {
+                label().unwrap_or_else(|| format!("hook: {id}"))
+            };
         }
+        ApprovalKind::Mcp => ("MCP server", None),
+        ApprovalKind::Lsp => ("language server", definition),
+        ApprovalKind::Monitor => ("monitor", definition),
+        ApprovalKind::Module => ("module", None),
+        ApprovalKind::Setting => ("status line", definition),
+    };
+    match path {
+        Some((_, path)) => format!("{name}: {id} ({path})"),
+        None => format!("{name}: {id}"),
+    }
+}
+
+/// The container label for a frontmatter hook, based on its package path.
+fn frontmatter_container(source: PartSource, path: &str) -> Option<String> {
+    let root = path.split_once('/').map(|(root, _)| root);
+    let (_, filename) = path.rsplit_once('/').unwrap_or(("", path));
+    let stem = filename.rsplit_once('.').map_or(filename, |(stem, _)| stem);
+    match source {
+        PartSource::SkillFrontmatterHook => {
+            let name = root
+                .filter(|root| knacksack_index::checksum::fold_package_path(root) == "skills")
+                .and_then(|_| path.split('/').nth(1))
+                .filter(|name| *name != filename);
+            Some(name.map_or_else(
+                || "skill frontmatter".into(),
+                |name| format!("skill {name}"),
+            ))
+        }
+        PartSource::CommandFrontmatterHook => Some(format!("command {stem}")),
+        PartSource::AgentFrontmatterHook => Some(format!("agent {stem}")),
+        _ => None,
     }
 }
 
@@ -256,6 +310,9 @@ pub fn package(package: &LockedPackage) -> Value {
         "name": package.name, "version": package.version.as_ref().map(ToString::to_string),
         "source": package.source.as_str(), "commit": package.commit,
         "checksum": package.checksum.to_string(),
+        "approvals": package.approvals.iter().map(|part| json!({
+            "kind": part.kind.as_str(), "id": part.id, "digest": part.digest, "powers": part.powers,
+        })).collect::<Vec<_>>(),
     })
 }
 
@@ -298,6 +355,18 @@ mod prompt_tests {
             ),
             Answer::Declined
         ));
+    }
+
+    #[test]
+    fn lock_only_labels_keep_folded_command_containers_and_omit_unknown_loader_paths() {
+        assert_eq!(
+            executable_label(ApprovalKind::Hook, "commandſ/check.md:pre_tool_use:0:0"),
+            "hook: pre_tool_use in command check (commandſ/check.md)",
+        );
+        assert_eq!(
+            executable_label(ApprovalKind::Lsp, "pyright-lsp"),
+            "language server: pyright-lsp"
+        );
     }
 
     #[test]
