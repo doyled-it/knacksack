@@ -5,22 +5,56 @@ pub(super) enum Call {
     Shell,
     Network,
     Open,
+    OpenDescriptor,
+    Database,
     PathOpen,
     ReadPath,
+    Read,
+    Dotenv,
     WritePath,
     MovePath,
     Write,
+    Link,
     Move,
     Copy,
     Temp,
     TempIfKept,
     Env,
     Dynamic,
+    Load,
     Import,
     Access,
 }
 
 use Call::*;
+
+pub(super) fn foreign_module(name: &str) -> bool {
+    matches!(name.split('.').next(), Some("ctypes" | "cffi"))
+}
+
+pub(super) fn rule(name: &str) -> Option<Call> {
+    CALLS.iter().find_map(|(key, rule)| {
+        (name == *key
+            || key
+                .strip_suffix('*')
+                .is_some_and(|prefix| name.starts_with(prefix)))
+        .then_some(*rule)
+    })
+}
+
+pub(super) fn has_callable_prefix(name: &str) -> bool {
+    CALLS.iter().any(|(key, _)| {
+        name.strip_prefix(*key)
+            .is_some_and(|tail| tail.starts_with('.'))
+    })
+}
+
+pub(super) fn exports(module: &str) -> impl Iterator<Item = (&'static str, &'static str)> {
+    CALLS.iter().filter_map(move |(key, _)| {
+        let member = key.strip_prefix(module)?.strip_prefix('.')?;
+        Some((member, *key))
+    })
+}
 
 macro_rules! calls {
     ($($test:ident => ($name:literal, $rule:ident)),* $(,)?) => {
@@ -46,19 +80,30 @@ macro_rules! calls {
                 let (argument, result) = match rule {
                     Program | Shell => ("'git'", "git"),
                     Spawn => ("0, 'git'", "git"),
+                    Network if name.starts_with("loop.create_unix_") =>
+                        ("factory, path='local.sock'", "(host given at run time)"),
+                    Network if name == "loop.create_datagram_endpoint" =>
+                        ("factory, remote_addr=('example.test', 80)", "(host given at run time)"),
+                    Network if name.starts_with("loop.") => ("factory, 'example.test'", "example.test"),
                     Network => ("'https://example.test/path'", "example.test"),
                     Open => ("'out', mode='w+'", "out"),
+                    OpenDescriptor => ("'out', os.O_RDWR | os.O_CREAT", "out"),
+                    Database if name == "sqlite3.connect" => ("'out'", "out"),
+                    Database => ("'out', flag='c'", "out"),
                     PathOpen => ("'a'", "out"),
                     ReadPath => ("", "~/.ssh/id"),
+                    Read => ("'~/.ssh/id'", "~/.ssh/id"),
+                    Dotenv => ("'.env'", ".env"),
                     WritePath => ("", "out"),
                     MovePath => ("'target'", "out"),
                     Write => ("'out'", "out"),
+                    Link => ("'source', 'out'", "out"),
                     Move => ("'out', 'target'", "out"),
                     Copy => ("'source', 'out'", "out"),
                     Temp => ("dir='out'", "out"),
                     TempIfKept => ("dir='out', delete=False", "out"),
                     Env => ("'lower_case'", "lower_case"),
-                    Dynamic | Import | Access => ("subject, computed", ""),
+                    Dynamic | Load | Import | Access => ("subject, computed", ""),
                 };
                 let expression = name.strip_prefix("@path.").map_or_else(
                     || name.clone(),
@@ -72,11 +117,12 @@ macro_rules! calls {
                 let items = match rule {
                     Program | Spawn | Shell => &findings.programs,
                     Network => &findings.hosts,
-                    ReadPath => &findings.reads,
+                    ReadPath | Read | Dotenv => &findings.reads,
                     Env => &findings.env,
-                    Dynamic | Import | Access => {
+                    Dynamic | Load | Import | Access => {
                         let expected = match rule {
                             Dynamic => Reason::RunsCodeBuiltAtRunTime,
+                            Load => Reason::LoadsCodeAtRunTime,
                             Import if name == "__import__" => Reason::LoadsCodeAtRunTime,
                             _ => Reason::ComputedAccess,
                         };
@@ -130,6 +176,7 @@ calls! {
     os_popen => ("os.popen", Shell),
     asyncio_create_subprocess_shell => ("asyncio.create_subprocess_shell", Shell),
     urllib_request_urlopen => ("urllib.request.urlopen", Network),
+    urllib_request_urlretrieve => ("urllib.request.urlretrieve", Network),
     urllib_request_request => ("urllib.request.Request", Network),
     urllib3 => ("urllib3.*", Network),
     http_client => ("http.client.*", Network),
@@ -138,13 +185,74 @@ calls! {
     aiohttp => ("aiohttp.*", Network),
     socket_socket => ("socket.socket", Network),
     socket_create_connection => ("socket.create_connection", Network),
+    socket_create_server => ("socket.create_server", Network),
+    socket_socketpair => ("socket.socketpair", Network),
+    socket_fromfd => ("socket.fromfd", Network),
+    socket_fromshare => ("socket.fromshare", Network),
+    socket_gethostbyname => ("socket.gethostbyname", Network),
+    socket_gethostbyname_ex => ("socket.gethostbyname_ex", Network),
+    socket_gethostbyaddr => ("socket.gethostbyaddr", Network),
+    socket_getaddrinfo => ("socket.getaddrinfo", Network),
+    socket_getnameinfo => ("socket.getnameinfo", Network),
+    asyncio_open_connection => ("asyncio.open_connection", Network),
+    asyncio_start_server => ("asyncio.start_server", Network),
+    asyncio_open_unix_connection => ("asyncio.open_unix_connection", Network),
+    asyncio_start_unix_server => ("asyncio.start_unix_server", Network),
+    loop_create_connection => ("loop.create_connection", Network),
+    loop_create_server => ("loop.create_server", Network),
+    loop_create_datagram_endpoint => ("loop.create_datagram_endpoint", Network),
+    loop_create_unix_connection => ("loop.create_unix_connection", Network),
+    loop_create_unix_server => ("loop.create_unix_server", Network),
     ftplib => ("ftplib.*", Network),
     smtplib => ("smtplib.*", Network),
     telnetlib => ("telnetlib.*", Network),
+    imaplib_imap4 => ("imaplib.IMAP4", Network),
+    imaplib_imap4_ssl => ("imaplib.IMAP4_SSL", Network),
+    poplib_pop3 => ("poplib.POP3", Network),
+    poplib_pop3_ssl => ("poplib.POP3_SSL", Network),
+    nntplib_nntp => ("nntplib.NNTP", Network),
+    nntplib_nntp_ssl => ("nntplib.NNTP_SSL", Network),
+    webbrowser_open => ("webbrowser.open", Network),
+    webbrowser_open_new => ("webbrowser.open_new", Network),
+    webbrowser_open_new_tab => ("webbrowser.open_new_tab", Network),
+    xmlrpc_client_server => ("xmlrpc.client.Server", Network),
+    xmlrpc_client_server_proxy => ("xmlrpc.client.ServerProxy", Network),
+    xmlrpc_server_simple => ("xmlrpc.server.SimpleXMLRPCServer", Network),
+    xmlrpc_server_multipath => ("xmlrpc.server.MultiPathXMLRPCServer", Network),
     websockets_connect => ("websockets.connect", Network),
     paramiko => ("paramiko.*", Network),
     open => ("open", Open),
     io_open => ("io.open", Open),
+    io_fileio => ("io.FileIO", Open),
+    codecs_open => ("codecs.open", Open),
+    gzip_open => ("gzip.open", Open),
+    bz2_open => ("bz2.open", Open),
+    lzma_open => ("lzma.open", Open),
+    zipfile_zipfile => ("zipfile.ZipFile", Open),
+    zipfile_pyzipfile => ("zipfile.PyZipFile", Open),
+    tarfile_open => ("tarfile.open", Open),
+    tarfile_tarfile => ("tarfile.TarFile", Open),
+    tarfile_tarfile_open => ("tarfile.TarFile.open", Open),
+    os_open => ("os.open", OpenDescriptor),
+    sqlite3_connect => ("sqlite3.connect", Database),
+    logging_file_handler => ("logging.FileHandler", Write),
+    logging_watched_file_handler => ("logging.handlers.WatchedFileHandler", Write),
+    logging_rotating_file_handler => ("logging.handlers.RotatingFileHandler", Write),
+    logging_timed_rotating_file_handler => ("logging.handlers.TimedRotatingFileHandler", Write),
+    shelve_open => ("shelve.open", Database),
+    dbm_open => ("dbm.open", Database),
+    dbm_dumb_open => ("dbm.dumb.open", Database),
+    dbm_gnu_open => ("dbm.gnu.open", Database),
+    dbm_ndbm_open => ("dbm.ndbm.open", Database),
+    dbm_sqlite3_open => ("dbm.sqlite3.open", Database),
+    glob_glob => ("glob.glob", Read),
+    glob_iglob => ("glob.iglob", Read),
+    os_listdir => ("os.listdir", Read),
+    os_scandir => ("os.scandir", Read),
+    os_walk => ("os.walk", Read),
+    dotenv_load => ("dotenv.load_dotenv", Dotenv),
+    dotenv_values => ("dotenv.dotenv_values", Dotenv),
+    dotenv_find => ("dotenv.find_dotenv", Dotenv),
     _path_open => ("@path.open", PathOpen),
     _path_read_text => ("@path.read_text", ReadPath),
     _path_read_bytes => ("@path.read_bytes", ReadPath),
@@ -162,6 +270,10 @@ calls! {
     os_mkdir => ("os.mkdir", Write),
     os_rmdir => ("os.rmdir", Write),
     os_chmod => ("os.chmod", Write),
+    os_symlink => ("os.symlink", Link),
+    os_link => ("os.link", Link),
+    os_mkfifo => ("os.mkfifo", Write),
+    os_truncate => ("os.truncate", Write),
     shutil_rmtree => ("shutil.rmtree", Write),
     os_rename => ("os.rename", Move),
     os_replace => ("os.replace", Move),
@@ -184,6 +296,10 @@ calls! {
     os_environ_get => ("os.environ.get", Env),
     os_environ_pop => ("os.environ.pop", Env),
     os_environ_setdefault => ("os.environ.setdefault", Env),
+    os_getenvb => ("os.getenvb", Env),
+    os_environb_get => ("os.environb.get", Env),
+    os_environb_pop => ("os.environb.pop", Env),
+    os_environb_setdefault => ("os.environb.setdefault", Env),
     eval => ("eval", Dynamic),
     exec => ("exec", Dynamic),
     compile => ("compile", Dynamic),
@@ -192,6 +308,8 @@ calls! {
     marshal_loads => ("marshal.loads", Dynamic),
     runpy_run_module => ("runpy.run_module", Dynamic),
     runpy_run_path => ("runpy.run_path", Dynamic),
+    ctypes => ("ctypes.*", Load),
+    cffi => ("cffi.*", Load),
     import => ("__import__", Import),
     importlib_import_module => ("importlib.import_module", Import),
     getattr => ("getattr", Access),

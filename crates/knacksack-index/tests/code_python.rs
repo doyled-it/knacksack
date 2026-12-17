@@ -442,3 +442,152 @@ fn streams_are_not_file_writes() {
     );
     assert!(got.findings.writes.is_empty());
 }
+
+#[test]
+fn callable_bindings_and_literal_imports_keep_call_site_evidence() {
+    let got = read_python(
+        "import subprocess, importlib\nlaunch = subprocess.run\nlaunch(['git', 'status'])\n\
+         __import__('os').system('git status')\n\
+         importlib.import_module('subprocess').run(['git', 'status'])\n",
+        "bindings.py",
+        10,
+        &mut Budget::default(),
+    );
+    assert_eq!(
+        got.findings.programs,
+        [12, 13, 14].map(|line| Finding {
+            name: "git".into(),
+            file: "bindings.py".into(),
+            line,
+        })
+    );
+    assert!(got.findings.unfollowed.is_empty());
+}
+
+#[test]
+fn marks_unfollowed_callable_references_and_module_namespaces() {
+    let got = read_python(
+        "import os, sys\ncallbacks = [os.system]\n(os.system)('git status')\n\
+         @os.system\ndef task(): pass\nvars(os)['system']\nsys.modules['os']\n\
+         os.__dict__['system']\nsys.argv[1:]\n",
+        "references.py",
+        1,
+        &mut Budget::default(),
+    );
+    assert_eq!(
+        got.findings
+            .unfollowed
+            .iter()
+            .map(|item| (item.reason, item.line))
+            .collect::<Vec<_>>(),
+        [2, 3, 4, 6, 7, 8].map(|line| (Reason::ComputedAccess, line))
+    );
+}
+
+#[test]
+fn star_import_marks_uncertainty_and_reads_known_calls() {
+    let got = read_python(
+        "from subprocess import *\ncheck_output(['git', 'status'])\n",
+        "star.py",
+        1,
+        &mut Budget::default(),
+    );
+    assert_eq!(names(&got.findings.programs), ["git"]);
+    assert_eq!(got.findings.unfollowed.len(), 1);
+    assert_eq!(got.findings.unfollowed[0].reason, Reason::ComputedAccess);
+    assert_eq!(got.findings.unfollowed[0].line, 1);
+}
+
+#[test]
+fn distinguishes_python_archive_and_descriptor_modes() {
+    let got = read_python(
+        "import os, zipfile, tarfile\nfrom os import O_RDONLY, O_WRONLY\n\
+         os.open('~/.ssh/id', O_RDONLY)\nos.open('out', (O_WRONLY | os.O_CREAT))\n\
+         os.open('out', flags)\nzipfile.ZipFile('~/.ssh/archive.zip')\n\
+         tarfile.open(name='out.tar', mode='w:gz')\n",
+        "modes.py",
+        1,
+        &mut Budget::default(),
+    );
+    assert_eq!(names(&got.findings.writes), ["out", "out.tar"]);
+    assert_eq!(
+        names(&got.findings.reads),
+        ["~/.ssh/archive.zip", "~/.ssh/id"]
+    );
+    assert_eq!(got.findings.unfollowed.len(), 1);
+    assert_eq!(got.findings.unfollowed[0].reason, Reason::ComputedAccess);
+    assert_eq!(got.findings.unfollowed[0].line, 5);
+}
+
+#[test]
+fn only_follows_one_callable_assignment_and_tracks_module_aliases() {
+    let got = read_python(
+        "import os\nsystem = os.system\nsecond = system\nsecond('git status')\n\
+         module = os\nmodule.system('git status')\nimport installed as foreign\nforeign[key]\n",
+        "references.py",
+        1,
+        &mut Budget::default(),
+    );
+    assert_eq!(names(&got.findings.programs), ["git"]);
+    assert_eq!(got.findings.programs[0].line, 6);
+    assert_eq!(
+        got.findings
+            .unfollowed
+            .iter()
+            .map(|item| (item.reason, item.line))
+            .collect::<Vec<_>>(),
+        [3, 8].map(|line| (Reason::ComputedAccess, line))
+    );
+}
+
+#[test]
+fn reports_foreign_code_and_whole_environment_with_evidence() {
+    let got = read_python(
+        "from ctypes import CDLL as load\nload(None)\nimport os\n\
+         os.environb\nopen('/proc/self/environ')\n",
+        "reads.py",
+        1,
+        &mut Budget::default(),
+    );
+    assert_eq!(
+        got.findings
+            .unfollowed
+            .iter()
+            .map(|item| (item.reason, item.line))
+            .collect::<Vec<_>>(),
+        [
+            (Reason::LoadsCodeAtRunTime, 1),
+            (Reason::LoadsCodeAtRunTime, 2),
+            (Reason::ReadsWholeEnvironment, 4),
+            (Reason::ReadsWholeEnvironment, 5),
+        ]
+    );
+}
+
+#[test]
+fn database_open_defaults_keep_read_only_and_memory_cases_clean() {
+    let got = read_python(
+        "import dbm, shelve, sqlite3\n\
+         dbm.open('~/.ssh/cache')\nshelve.open('shelf')\n\
+         sqlite3.connect(':memory:')\ndbm.open('new-cache', 'n')\n",
+        "databases.py",
+        1,
+        &mut Budget::default(),
+    );
+    assert_eq!(names(&got.findings.reads), ["~/.ssh/cache"]);
+    assert_eq!(names(&got.findings.writes), ["new-cache", "shelf"]);
+    assert!(got.findings.unfollowed.is_empty());
+}
+
+#[test]
+fn marks_attributes_of_callable_references_without_flagging_plain_object_reads() {
+    let got = read_python(
+        "import os\nrecord.__dict__\ncallback = os.system.__call__.__call__\n",
+        "references.py",
+        1,
+        &mut Budget::default(),
+    );
+    assert_eq!(got.findings.unfollowed.len(), 1);
+    assert_eq!(got.findings.unfollowed[0].reason, Reason::ComputedAccess);
+    assert_eq!(got.findings.unfollowed[0].line, 3);
+}

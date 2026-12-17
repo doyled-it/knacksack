@@ -1,10 +1,15 @@
-use std::{borrow::Cow, collections::BTreeSet, ops::Range};
+use std::{
+    borrow::Cow,
+    collections::{BTreeMap, BTreeSet},
+    ops::Range,
+};
 
 use super::{
     Budget, Edge, Finding, LimitReached, ReadOutput, Reason, launch::url_host, shell,
     tables::sensitive_path,
 };
 
+mod files;
 mod lexer;
 mod syntax;
 #[path = "tables/python.rs"]
@@ -81,6 +86,7 @@ pub(super) fn read_admitted_python(
                 depth,
                 scope: Vec::new(),
                 call_starts: Vec::new(),
+                imported_modules: BTreeMap::new(),
                 contacted: BTreeSet::new(),
                 output: &mut output,
             };
@@ -103,6 +109,7 @@ struct Reader<'a, 's, 'b> {
     depth: usize,
     scope: Vec<Scope<'s, 'a>>,
     call_starts: Vec<(usize, usize)>,
+    imported_modules: BTreeMap<usize, String>,
     contacted: BTreeSet<usize>,
     output: &'b mut ReadOutput,
 }
@@ -134,6 +141,12 @@ impl<'a, 's> Reader<'a, 's, '_> {
             }
             statement = false;
             if let Some(end) = self.bindings.import_end(at) {
+                if self.bindings.foreign_import(at) {
+                    self.uncertain(Reason::LoadsCodeAtRunTime, token.line);
+                }
+                if self.bindings.star_import(at) {
+                    self.uncertain(Reason::ComputedAccess, token.line);
+                }
                 at = end;
                 continue;
             }
@@ -172,36 +185,104 @@ impl<'a, 's> Reader<'a, 's, '_> {
         if matches!(self.tokens.0[at].kind, Kind::DynamicText) {
             self.uncertain(Reason::ComputedAccess, line);
         }
+        if self.tokens.mark(at, b']') && self.is_call(at + 1) {
+            self.uncertain(Reason::ComputedAccess, line);
+        }
         if self.tokens.mark(at, b'.')
             && self.tokens.name(at + 1).is_some()
-            && self.tokens.mark(at + 2, b'(')
-            && self.tokens.close(at + 2).is_some()
             && let Some(prev) = at.checked_sub(1)
             && self.tokens.mark(prev, b')')
         {
             let start = self
                 .call_start(prev)
                 .unwrap_or_else(|| self.tokens.0[prev].pair.unwrap_or(prev));
-            self.method(start..at, at + 1, at + 2, line)?;
-            self.remember_call(at + 2, start);
-            return Ok(at + 2);
+            if let Some(module) = self.imported_modules.remove(&prev) {
+                let end = self.tokens.chain(at + 1);
+                let name = self.tokens.dotted(at + 1, end);
+                self.budget.spend(module.len() + name.len())?;
+                let qualified = format!("{module}.{name}");
+                self.visit_name(start, end, &qualified, line)?;
+                if self.is_call(end) {
+                    self.remember_call(end, start);
+                }
+                return Ok(end);
+            }
+            if self.is_call(at + 2) {
+                self.method(start..at, at + 1, at + 2, line)?;
+                self.remember_call(at + 2, start);
+                return Ok(at + 2);
+            }
         }
         let Some(first) = self.tokens.name(at) else {
             return Ok(at + 1);
         };
         let end = self.tokens.chain(at);
-        let name = self.bindings.resolved(self.tokens, at, end, self.budget)?;
-        if self.tokens.mark(end, b'(') && self.tokens.close(end).is_some() {
-            // A dotted call through a parameter does not name an imported function.
-            if !self.is_parameter(first, at) && self.call(&name, end, line)? {
-                self.remember_call(end, at);
-            } else if end == at + 3 {
+        if at
+            .checked_sub(1)
+            .is_some_and(|prev| self.tokens.mark(prev, b'.'))
+        {
+            return Ok(end);
+        }
+        self.budget.spend(1)?;
+        let name = self.resolved_name(at, end, first)?;
+        // A dotted call through a parameter does not name an imported function.
+        let handled = !self.is_parameter(first, at) && self.visit_name(at, end, &name, line)?;
+        if self.is_call(end) {
+            if !handled && end == at + 3 {
                 self.method(at..at + 1, at + 2, end, line)?;
-                self.remember_call(end, at);
-            } else {
-                self.remember_call(end, at);
             }
-        } else if name == "os.environ" {
+            self.remember_call(end, at);
+        }
+        Ok(end)
+    }
+
+    fn is_call(&self, open: usize) -> bool {
+        self.tokens.mark(open, b'(') && self.tokens.close(open).is_some()
+    }
+
+    fn resolved_name(
+        &mut self,
+        at: usize,
+        end: usize,
+        first: &str,
+    ) -> Result<Cow<'s, str>, LimitReached> {
+        if let Some(rhs) = self.bindings.reference(first, at) {
+            let name = self
+                .bindings
+                .resolved(self.tokens, rhs.start, rhs.end, self.budget)?;
+            if table::rule(&name).is_some()
+                || table::exports(&name).next().is_some()
+                || self.tokens.name(rhs.start).is_some_and(|name| {
+                    rhs.len() == 1 && self.bindings.imported_module(name, rhs.start)
+                })
+            {
+                if end == at + 1 {
+                    return Ok(name);
+                }
+                let suffix = self.tokens.dotted(at + 2, end);
+                self.budget.spend(name.len() + suffix.len())?;
+                return Ok(Cow::Owned(format!("{name}.{suffix}")));
+            }
+        }
+        self.bindings.resolved(self.tokens, at, end, self.budget)
+    }
+
+    fn visit_name(
+        &mut self,
+        at: usize,
+        end: usize,
+        name: &str,
+        line: usize,
+    ) -> Result<bool, LimitReached> {
+        if self.tokens.mark(end, b'(') {
+            // The lexer already recorded FileNotRead for an unmatched opening bracket.
+            return if self.is_call(end) {
+                self.call(name, end, line)
+            } else {
+                Ok(false)
+            };
+        }
+        if matches!(name, "os.environ" | "os.environb") {
             if self.tokens.mark(end, b'[') {
                 if let Some(close) = self.tokens.close(end) {
                     self.environment(Some(end + 1..close), line)?;
@@ -209,10 +290,41 @@ impl<'a, 's> Reader<'a, 's, '_> {
             } else {
                 self.uncertain(Reason::ReadsWholeEnvironment, line);
             }
-        } else if name.starts_with("os.environ.") {
+        } else if environment_member(name) {
             self.uncertain(Reason::ReadsWholeEnvironment, line);
+        } else if table::foreign_module(name) {
+            self.uncertain(Reason::LoadsCodeAtRunTime, line);
+        } else if (self.tokens.mark(end, b'[')
+            && (name == "sys.modules"
+                || name.ends_with(".__dict__")
+                || (end == at + 1
+                    && self
+                        .tokens
+                        .name(at)
+                        .is_some_and(|name| self.bindings.imported_module(name, at)))
+                || table::exports(name).next().is_some()))
+            || self.unfollowed_reference(at, end, name)?
+        {
+            self.uncertain(Reason::ComputedAccess, line);
         }
-        Ok(end)
+        Ok(false)
+    }
+
+    fn unfollowed_reference(
+        &mut self,
+        at: usize,
+        end: usize,
+        name: &str,
+    ) -> Result<bool, LimitReached> {
+        if table::rule(name).is_none() {
+            return Ok(table::has_callable_prefix(name));
+        }
+        if end == at + 1 && self.tokens.mark(end, b'=') {
+            return Ok(false);
+        }
+        // Only the first assignment from a known name can produce a callable binding.
+        Ok(!self.bindings.assignment_value(at, end)
+            || self.bindings.resolved(self.tokens, at, end, self.budget)? != name)
     }
 
     fn remember_call(&mut self, open: usize, start: usize) {
@@ -280,8 +392,8 @@ impl<'a, 's> Reader<'a, 's, '_> {
     }
 
     fn call(&mut self, name: &str, open: usize, line: usize) -> Result<bool, LimitReached> {
-        // globals()[key] is access through a dynamic namespace, even with a literal key.
-        if name == "globals"
+        // These functions return namespaces whose contents the lexer cannot see.
+        if matches!(name, "globals" | "locals" | "vars")
             && self
                 .tokens
                 .close(open)
@@ -290,28 +402,51 @@ impl<'a, 's> Reader<'a, 's, '_> {
             self.uncertain(Reason::ComputedAccess, line);
         }
         self.budget.spend(1)?;
-        let Some(rule) = CALLS.iter().find_map(|(key, rule)| {
-            (name == *key
-                || key
-                    .strip_suffix('*')
-                    .is_some_and(|prefix| name.starts_with(prefix)))
-            .then_some(*rule)
-        }) else {
-            if name.starts_with("os.environ.") {
+        let Some(rule) = table::rule(name) else {
+            if table::foreign_module(name) {
+                self.uncertain(Reason::LoadsCodeAtRunTime, line);
+                return Ok(true);
+            }
+            if environment_member(name) {
                 self.uncertain(Reason::ReadsWholeEnvironment, line);
+                return Ok(true);
+            }
+            if table::has_callable_prefix(name) {
+                self.uncertain(Reason::ComputedAccess, line);
                 return Ok(true);
             }
             return Ok(false);
         };
         match rule {
             Call::Program | Call::Spawn | Call::Shell => self.process(name, rule, open, line)?,
-            Call::Network => self.network(name, open, line)?,
+            Call::Network => {
+                self.network(name, open, line)?;
+                if name == "urllib.request.urlretrieve" {
+                    self.write_argument(open, 1, &["filename"], line)?;
+                }
+            }
             Call::Open => {
-                let file = self.argument(open, 0, "file")?;
+                let file = self.argument_any(open, 0, &["file", "filename", "name"])?;
                 let path = self.operand(file)?.into_text();
                 self.open(path.as_deref(), open, 1, line)?;
             }
-            Call::Write => self.write_argument(open, 0, &["path"], line)?,
+            Call::OpenDescriptor => self.open_descriptor(open, line)?,
+            Call::Database => self.open_database(name, open, line)?,
+            Call::Read | Call::Dotenv => {
+                let path = self.argument_any(
+                    open,
+                    0,
+                    &["path", "pathname", "top", "dotenv_path", "filename"],
+                )?;
+                if path.is_none() && matches!(rule, Call::Read) {
+                    // The directory APIs default to the working directory.
+                    return Ok(true);
+                }
+                let path = self.operand(path)?.into_text();
+                self.read(path.as_deref(), line);
+            }
+            Call::Write => self.write_argument(open, 0, &["path", "filename"], line)?,
+            Call::Link => self.write_argument(open, 1, &["dst"], line)?,
             Call::Move | Call::Copy => {
                 if matches!(rule, Call::Move) {
                     self.write_argument(open, 0, &["src"], line)?;
@@ -331,9 +466,17 @@ impl<'a, 's> Reader<'a, 's, '_> {
                 self.environment(key, line)?;
             }
             Call::Dynamic => self.uncertain(Reason::RunsCodeBuiltAtRunTime, line),
+            Call::Load => self.uncertain(Reason::LoadsCodeAtRunTime, line),
             Call::Import => {
                 let name_argument = self.argument(open, 0, "name")?;
-                if !matches!(self.operand(name_argument)?, Value::Text(..)) {
+                if let Value::Text(module, _) = self.operand(name_argument)? {
+                    let close = self.tokens.close(open).expect("matched call");
+                    if self.tokens.mark(close + 1, b'[') {
+                        self.uncertain(Reason::ComputedAccess, line);
+                    } else if self.tokens.mark(close + 1, b'.') {
+                        self.imported_modules.insert(close, module.into_owned());
+                    }
+                } else {
                     let reason = if name == "importlib.import_module" {
                         Reason::ComputedAccess
                     } else {
@@ -344,7 +487,12 @@ impl<'a, 's> Reader<'a, 's, '_> {
             }
             Call::Access => {
                 let attribute = self.argument(open, 1, "name")?;
-                if !matches!(self.operand(attribute)?, Value::Text(..)) {
+                if !matches!(self.operand(attribute)?, Value::Text(..))
+                    || self
+                        .tokens
+                        .close(open)
+                        .is_some_and(|close| self.is_call(close + 1))
+                {
                     self.uncertain(Reason::ComputedAccess, line);
                 }
             }
@@ -562,10 +710,13 @@ impl<'a, 's> Reader<'a, 's, '_> {
     }
 
     fn network(&mut self, name: &str, open: usize, line: usize) -> Result<(), LimitReached> {
-        let position = usize::from(matches!(
-            name,
-            "requests.request" | "httpx.request" | "aiohttp.request" | "urllib3.request"
-        ));
+        let position = usize::from(
+            name.starts_with("loop.")
+                || matches!(
+                    name,
+                    "requests.request" | "httpx.request" | "aiohttp.request" | "urllib3.request"
+                ),
+        );
         let range = self.argument_any(
             open,
             position,
@@ -578,6 +729,15 @@ impl<'a, 's> Reader<'a, 's, '_> {
                     self.contacted.insert(*source);
                 }
                 url_host(url).unwrap_or(UNKNOWN_HOST)
+            }
+            Value::Text(host, _)
+                if is_host_argument(name)
+                    && !host.is_empty()
+                    && host
+                        .bytes()
+                        .all(|byte| byte.is_ascii_alphanumeric() || b".-:".contains(&byte)) =>
+            {
+                host
             }
             _ => UNKNOWN_HOST,
         };
@@ -604,80 +764,33 @@ impl<'a, 's> Reader<'a, 's, '_> {
         Ok(())
     }
 
-    fn open(
-        &mut self,
-        path: Option<&str>,
-        open: usize,
-        mode_pos: usize,
-        line: usize,
-    ) -> Result<(), LimitReached> {
-        let mode = self.argument(open, mode_pos, "mode")?;
-        if let Some(mode) = mode {
-            match self.value(mode, true, 0)? {
-                Value::Text(mode, _) if mode.contains(['w', 'a', 'x', '+']) => {
-                    self.write(path, line);
-                    if mode.contains('+') {
-                        self.read(path, line);
-                    }
-                }
-                Value::Text(..) => self.read(path, line),
-                _ => self.uncertain(Reason::ComputedAccess, line),
-            }
-        } else {
-            self.read(path, line);
-        }
-        Ok(())
-    }
-
-    fn write_argument(
-        &mut self,
-        open: usize,
-        index: usize,
-        names: &[&str],
-        line: usize,
-    ) -> Result<(), LimitReached> {
-        let argument = self.argument_any(open, index, names)?;
-        if let Some(range) = &argument
-            && self.tokens.name(range.start).is_some()
-            && self.tokens.chain(range.start) == range.end
-            && matches!(
-                self.bindings
-                    .resolved(self.tokens, range.start, range.end, self.budget)?
-                    .as_ref(),
-                "sys.stdout" | "sys.stderr" | "sys.stdout.buffer" | "sys.stderr.buffer"
-            )
-        {
-            return Ok(());
-        }
-        let path = self.operand(argument)?.into_text();
-        self.write(path.as_deref(), line);
-        Ok(())
-    }
-
-    fn write(&mut self, path: Option<&str>, line: usize) {
-        self.output.findings.writes.push(Finding::new(
-            path.unwrap_or(UNKNOWN_PATH),
-            self.file,
-            line,
-        ));
-    }
-
-    fn read(&mut self, path: Option<&str>, line: usize) {
-        if let Some(path) = path {
-            if sensitive_path(path) {
-                self.output
-                    .findings
-                    .reads
-                    .push(Finding::new(path, self.file, line));
-            }
-        } else {
-            self.uncertain(Reason::ComputedAccess, line);
-        }
-    }
-
     fn uncertain(&mut self, reason: Reason, line: usize) {
         self.output.findings.uncertain(reason, self.file, line);
     }
+}
+
+fn environment_member(name: &str) -> bool {
+    name.starts_with("os.environ.") || name.starts_with("os.environb.")
+}
+
+fn is_host_argument(name: &str) -> bool {
+    matches!(
+        name,
+        "asyncio.open_connection"
+            | "asyncio.start_server"
+            | "loop.create_connection"
+            | "loop.create_server"
+            | "socket.gethostbyname"
+            | "socket.gethostbyname_ex"
+            | "socket.gethostbyaddr"
+            | "socket.getaddrinfo"
+            | "imaplib.IMAP4"
+            | "imaplib.IMAP4_SSL"
+            | "poplib.POP3"
+            | "poplib.POP3_SSL"
+            | "nntplib.NNTP"
+            | "nntplib.NNTP_SSL"
+    )
 }
 
 #[cfg(test)]
