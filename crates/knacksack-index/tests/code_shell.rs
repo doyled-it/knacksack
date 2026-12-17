@@ -81,7 +81,7 @@ fn propagates_literal_commands_and_loop_lists_and_counts_only_prior_assignments(
 }
 
 #[test]
-fn emits_edges_and_leaves_python_and_js_for_their_readers() {
+fn emits_edges_and_records_embedded_python_and_js() {
     let script = "source \"${CLAUDE_PLUGIN_ROOT}/hooks/helper.sh\"\n./sibling.sh\nnode -e 'embedded js'\npython3 - <<'PY'\nembedded python\nPY\nsh <<-SH\n\ttouch nested\n\tSH\nsh -c 'curl https://shell.example'\n";
     let got = read_shell(script, "hooks/entry.sh", 1, &mut Budget::default());
     assert_eq!(
@@ -100,12 +100,6 @@ fn emits_edges_and_leaves_python_and_js_for_their_readers() {
             ("javascript", "embedded js", 3),
             ("python", "embedded python\n", 5),
         ]
-    );
-    assert!(
-        got.findings
-            .unfollowed
-            .iter()
-            .any(|item| item.reason == Reason::RunsThroughAWrapper)
     );
     assert_eq!(got.findings.hosts[0].name, "shell.example");
     assert_eq!(got.findings.writes[0].name, "nested");
