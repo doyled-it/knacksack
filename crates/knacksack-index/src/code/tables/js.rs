@@ -1,6 +1,16 @@
 #[derive(Clone, Copy)]
 pub(super) enum Action {
     Shell,
+    Worker,
+    DynamicLoad,
+    Chdir,
+    ReadGlob,
+    ProgramUnknown,
+    Browser,
+    GitClient,
+    NetworkClient,
+    Git,
+    GitNetwork,
     Process,
     Fork,
     Url,
@@ -54,11 +64,28 @@ call_rows! {
     global_require => ("", "require", Load),
     global_set_interval => ("", "setInterval", Timer),
     global_set_timeout => ("", "setTimeout", Timer),
+    anthropic_default => ("@anthropic-ai/sdk", "", NetworkClient),
+    anthropic_named => ("@anthropic-ai/sdk", "Anthropic", NetworkClient),
+    aws_s3_client => ("@aws-sdk/client-s3", "S3Client", NetworkClient),
+    aws_sts_client => ("@aws-sdk/client-sts", "STSClient", NetworkClient),
     bun_dollar => ("@bun", "$", TaggedShell),
     runtime_bun_file => ("@bun", "file", Read),
     runtime_bun_spawn => ("@bun", "spawn", Process),
     runtime_bun_spawn_sync => ("@bun", "spawnSync", Process),
     runtime_bun_write => ("@bun", "write", Write),
+    client_connect => ("@client", "connect", Network),
+    client_create => ("@client", "create", Network),
+    client_delete => ("@client", "delete", Network),
+    client_find => ("@client", "find", Network),
+    client_get => ("@client", "get", Network),
+    client_graphql => ("@client", "graphql", Network),
+    client_list => ("@client", "list", Network),
+    client_query => ("@client", "query", Network),
+    client_request => ("@client", "request", Network),
+    client_retrieve => ("@client", "retrieve", Network),
+    client_send => ("@client", "send", Network),
+    client_set => ("@client", "set", Network),
+    client_update => ("@client", "update", Network),
     runtime_deno_command => ("@deno", "Command", Process),
     runtime_deno_mkdir => ("@deno", "mkdir", Write),
     runtime_deno_mkdir_sync => ("@deno", "mkdirSync", Write),
@@ -77,8 +104,20 @@ call_rows! {
     runtime_deno_write_text_file_sync => ("@deno", "writeTextFileSync", Write),
     runtime_deno_env_get => ("@deno.env", "get", Env),
     deno_env_toobject => ("@deno.env", "toObject", WholeEnv),
+    git_add => ("@git", "add", Git),
+    git_clone => ("@git", "clone", GitNetwork),
+    git_fetch => ("@git", "fetch", GitNetwork),
+    git_pull => ("@git", "pull", GitNetwork),
+    git_push => ("@git", "push", GitNetwork),
+    git_raw => ("@git", "raw", DynamicLoad),
+    git_status => ("@git", "status", Git),
     import_call => ("@import", "", Load),
+    mcp_sse => ("@modelcontextprotocol/sdk/client/sse.js", "SSEClientTransport", Url),
+    mcp_stdio => ("@modelcontextprotocol/sdk/client/stdio.js", "StdioClientTransport", Process),
+    mcp_streamable_http => ("@modelcontextprotocol/sdk/client/streamableHttp.js", "StreamableHTTPClientTransport", Url),
     runtime_module_require => ("@module", "require", Load),
+    octokit_core => ("@octokit/core", "Octokit", NetworkClient),
+    octokit_rest => ("@octokit/rest", "Octokit", NetworkClient),
     process_mainmodule_require => ("@process.mainModule", "require", Load),
     socket_connect => ("@socket", "connect", Socket),
     runtime_xhr_open => ("@xhr", "open", XhrOpen),
@@ -98,6 +137,11 @@ call_rows! {
     child_process_fork => ("child_process", "fork", Fork),
     child_process_spawn => ("child_process", "spawn", Process),
     child_process_spawn_sync => ("child_process", "spawnSync", Process),
+    cross_spawn_call => ("cross-spawn", "", Process),
+    cross_spawn_sync => ("cross-spawn", "sync", Process),
+    del_default => ("del", "", Write),
+    del_async => ("del", "deleteAsync", Write),
+    del_sync => ("del", "deleteSync", Write),
     dgram_create_socket => ("dgram", "createSocket", Network),
     dns_lookup => ("dns", "lookup", Host),
     dns_lookup_service => ("dns", "lookupService", Host),
@@ -153,10 +197,14 @@ call_rows! {
     fs_create_write_stream => ("fs", "createWriteStream", Write),
     fs_exists => ("fs", "exists", Read),
     fs_exists_sync => ("fs", "existsSync", Read),
+    fs_futimes => ("fs", "futimes", Write),
+    fs_futimes_sync => ("fs", "futimesSync", Write),
     fs_link => ("fs", "link", Copy),
     fs_link_sync => ("fs", "linkSync", Copy),
     fs_lstat => ("fs", "lstat", Read),
     fs_lstat_sync => ("fs", "lstatSync", Read),
+    fs_lutimes => ("fs", "lutimes", Write),
+    fs_lutimes_sync => ("fs", "lutimesSync", Write),
     fs_mkdir => ("fs", "mkdir", Write),
     fs_mkdir_sync => ("fs", "mkdirSync", Write),
     fs_mkdtemp => ("fs", "mkdtemp", Write),
@@ -187,6 +235,8 @@ call_rows! {
     fs_truncate_sync => ("fs", "truncateSync", Write),
     fs_unlink => ("fs", "unlink", Write),
     fs_unlink_sync => ("fs", "unlinkSync", Write),
+    fs_utimes => ("fs", "utimes", Write),
+    fs_utimes_sync => ("fs", "utimesSync", Write),
     fs_write_file => ("fs", "writeFile", Write),
     fs_write_file_sync => ("fs", "writeFileSync", Write),
     fs_extra_copy => ("fs-extra", "copy", Copy),
@@ -222,6 +272,7 @@ call_rows! {
     fs_promises_exists => ("fs/promises", "exists", Read),
     fs_promises_link => ("fs/promises", "link", Copy),
     fs_promises_lstat => ("fs/promises", "lstat", Read),
+    fs_promises_lutimes => ("fs/promises", "lutimes", Write),
     fs_promises_mkdir => ("fs/promises", "mkdir", Write),
     fs_promises_mkdtemp => ("fs/promises", "mkdtemp", Write),
     fs_promises_open => ("fs/promises", "open", Open),
@@ -237,7 +288,12 @@ call_rows! {
     fs_promises_symlink => ("fs/promises", "symlink", Copy),
     fs_promises_truncate => ("fs/promises", "truncate", Write),
     fs_promises_unlink => ("fs/promises", "unlink", Write),
+    fs_promises_utimes => ("fs/promises", "utimes", Write),
     fs_promises_write_file => ("fs/promises", "writeFile", Write),
+    glob_default => ("glob", "", ReadGlob),
+    glob_async => ("glob", "glob", ReadGlob),
+    glob_sync => ("glob", "globSync", ReadGlob),
+    glob_legacy_sync => ("glob", "sync", ReadGlob),
     got_call => ("got", "", Url),
     got_default => ("got", "default", Url),
     got_delete => ("got", "delete", Url),
@@ -258,6 +314,9 @@ call_rows! {
     https_create_server => ("https", "createServer", Listen),
     https_get => ("https", "get", Url),
     https_request => ("https", "request", Url),
+    redis_default => ("ioredis", "", Network),
+    redis_cluster => ("ioredis", "Cluster", Network),
+    redis_named => ("ioredis", "Redis", Network),
     ky_call => ("ky", "", Url),
     ky_default => ("ky", "default", Url),
     ky_delete => ("ky", "delete", Url),
@@ -266,7 +325,15 @@ call_rows! {
     ky_patch => ("ky", "patch", Url),
     ky_post => ("ky", "post", Url),
     ky_put => ("ky", "put", Url),
+    module_private_load => ("module", "_load", DynamicLoad),
     module_createrequire => ("module", "createRequire", RequireFactory),
+    module_register => ("module", "register", DynamicLoad),
+    module_register_hooks => ("module", "registerHooks", DynamicLoad),
+    mongo_client => ("mongodb", "MongoClient", NetworkClient),
+    mysql_connection => ("mysql2", "createConnection", Url),
+    mysql_pool => ("mysql2", "createPool", Url),
+    mysql_promise_connection => ("mysql2/promise", "createConnection", Url),
+    mysql_promise_pool => ("mysql2/promise", "createPool", Url),
     needle_call => ("needle", "", UrlSecond),
     needle_delete => ("needle", "delete", Url),
     needle_get => ("needle", "get", Url),
@@ -281,8 +348,21 @@ call_rows! {
     net_create_server => ("net", "createServer", Listen),
     node_fetch_call => ("node-fetch", "", Url),
     node_fetch_default => ("node-fetch", "default", Url),
+    open_default => ("open", "", ProgramUnknown),
+    open_app => ("open", "openApp", Process),
+    openai_default => ("openai", "", NetworkClient),
+    openai_named => ("openai", "OpenAI", NetworkClient),
+    pg_client => ("pg", "Client", NetworkClient),
+    pg_pool => ("pg", "Pool", NetworkClient),
+    playwright_connect => ("playwright", "connect", Url),
+    playwright_launch => ("playwright", "launch", Browser),
     process_binding => ("process", "binding", Eval),
+    process_chdir => ("process", "chdir", Chdir),
     process_dlopen => ("process", "dlopen", Eval),
+    puppeteer_connect => ("puppeteer", "connect", Url),
+    puppeteer_launch => ("puppeteer", "launch", Browser),
+    redis_create_client => ("redis", "createClient", NetworkClient),
+    redis_create_cluster => ("redis", "createCluster", NetworkClient),
     request_call => ("request", "", Url),
     request_default => ("request", "default", Url),
     request_del => ("request", "del", Url),
@@ -293,11 +373,23 @@ call_rows! {
     request_patch => ("request", "patch", Url),
     request_post => ("request", "post", Url),
     request_put => ("request", "put", Url),
+    rimraf_default => ("rimraf", "", Write),
+    rimraf_named => ("rimraf", "rimraf", Write),
+    rimraf_sync => ("rimraf", "rimrafSync", Write),
+    rimraf_sync_legacy => ("rimraf", "sync", Write),
+    shelljs_cat => ("shelljs", "cat", Read),
     shelljs_exec => ("shelljs", "exec", Shell),
+    shelljs_mkdir => ("shelljs", "mkdir", Write),
+    shelljs_rm => ("shelljs", "rm", Write),
+    shelljs_touch => ("shelljs", "touch", Write),
+    simple_git_default => ("simple-git", "", GitClient),
+    simple_git_named => ("simple-git", "simpleGit", GitClient),
     socket_io_client_call => ("socket.io-client", "", Url),
     socket_io_client_connect => ("socket.io-client", "connect", Url),
     socket_io_client_default => ("socket.io-client", "default", Url),
     socket_io_client_io => ("socket.io-client", "io", Url),
+    sqlite_async_database => ("sqlite", "Database", Write),
+    sqlite_database => ("sqlite", "DatabaseSync", Write),
     superagent_call => ("superagent", "", Url),
     superagent_del => ("superagent", "del", Url),
     superagent_delete => ("superagent", "delete", Url),
@@ -316,9 +408,12 @@ call_rows! {
     undici_request => ("undici", "request", Url),
     undici_stream => ("undici", "stream", Url),
     undici_upgrade => ("undici", "upgrade", Url),
+    vm_script => ("vm", "Script", Eval),
+    vm_compile_function => ("vm", "compileFunction", Eval),
     vm_run_in_context => ("vm", "runInContext", Eval),
     vm_run_in_new_context => ("vm", "runInNewContext", Eval),
     vm_run_in_this_context => ("vm", "runInThisContext", Eval),
+    worker_create => ("worker_threads", "Worker", Worker),
     ws_call => ("ws", "", Url),
     ws_server => ("ws", "Server", Listen),
     ws_web_socket => ("ws", "WebSocket", Url),
@@ -327,11 +422,34 @@ call_rows! {
     zx_dollar => ("zx", "$", TaggedShell),
 }
 
+pub(super) fn canonical_module(module: &str) -> &str {
+    match module {
+        "graceful-fs" => "fs",
+        "path/posix" | "path/win32" => "path",
+        module => module,
+    }
+}
+
+pub(super) fn has_module(module: &str) -> bool {
+    let module = canonical_module(module);
+    let at = ROWS.partition_point(|row| row.0 < module);
+    ROWS.get(at).is_some_and(|row| row.0 == module)
+        || matches!(module, "dotenv/config" | "@aws-sdk" | "@octokit")
+        || module.starts_with("@aws-sdk/")
+        || module.starts_with("@octokit/")
+}
+
 pub(super) fn action(module: &str, name: &str) -> Option<Action> {
-    let row = ROWS
-        .binary_search_by(|row| (row.0, row.1).cmp(&(module, name)))
-        .ok()?;
-    Some(ROWS[row].2)
+    if let Ok(index) = ROWS.binary_search_by(|row| (row.0, row.1).cmp(&(module, name))) {
+        return Some(ROWS[index].2);
+    }
+    if (module.starts_with("@aws-sdk/client-") && name.ends_with("Client"))
+        || (module.starts_with("@octokit/") && name == "Octokit")
+    {
+        Some(NetworkClient)
+    } else {
+        None
+    }
 }
 
 #[cfg(test)]
@@ -348,6 +466,9 @@ mod tests {
             ("@process.mainModule", name) => format!("process.mainModule.{name}"),
             ("@import", "") => "import".to_owned(),
             ("@module", name) => format!("module.{name}"),
+            ("@client", name) => format!("new (require('pg').Client)().{name}"),
+            ("@git", name) => format!("require('simple-git')().{name}"),
+            ("sqlite", name) => format!("require('node:sqlite').{name}"),
             ("@socket", name) => format!("new (require('net').Socket)().{name}"),
             ("@xhr", name) => format!("xhr.{name}"),
             ("process", name) => format!("process.{name}"),
@@ -355,8 +476,20 @@ mod tests {
             (module, name) => format!("require('{module}').{name}"),
         };
         let args = match action {
+            Action::Process if module == "@modelcontextprotocol/sdk/client/stdio.js" => {
+                "{command: 'echo-marker'}"
+            }
             Action::Shell | Action::Process => "'echo-marker'",
-            Action::Fork => "'./worker.js'",
+            Action::Fork | Action::Worker => "'./worker.js'",
+            Action::GitNetwork => "'https://contact.example/path'",
+            Action::Git
+            | Action::GitClient
+            | Action::ProgramUnknown
+            | Action::Browser
+            | Action::NetworkClient => "",
+            Action::DynamicLoad => "'./local.js'",
+            Action::Chdir => "'~'",
+            Action::ReadGlob => "'~/.ssh/*'",
             Action::Url | Action::Host | Action::Socket => "'https://contact.example/path'",
             Action::UrlSecond => "'get', 'https://contact.example/path'",
             Action::XhrOpen => "'GET', 'https://contact.example/path'",
@@ -374,6 +507,18 @@ mod tests {
             Action::XhrOpen => format!("const xhr = new XMLHttpRequest(); {callee}({args})"),
             Action::TaggedShell => format!("{callee}`echo-marker`"),
             Action::RequireFactory => format!("{callee}(import.meta.url)({args})"),
+            Action::GitClient => format!("{callee}().status()"),
+            Action::NetworkClient => {
+                let operation = match module {
+                    "@anthropic-ai/sdk" => "messages.create({})",
+                    "openai" => "responses.create({})",
+                    "@aws-sdk/client-s3" | "@aws-sdk/client-sts" => "send(command)",
+                    "@octokit/core" | "@octokit/rest" => "request('GET /user')",
+                    _ => "connect()",
+                };
+                format!("{callee}().{operation}")
+            }
+            Action::Chdir => format!("{callee}({args}); require('fs').readFileSync('.ssh/id')"),
             Action::SocketObject => format!("new ({callee})().connect(80, 'contact.example')"),
             _ => format!("{callee}({args})"),
         };
@@ -384,6 +529,31 @@ mod tests {
                 (&values.programs, &["echo-marker"])
             }
             Action::Fork => (&values.programs, &["node"]),
+            Action::Git | Action::GitClient => (&values.programs, &["git"]),
+            Action::GitNetwork => {
+                assert_eq!(values.programs[0].name, "git");
+                (&values.hosts, &["contact.example"])
+            }
+            Action::Browser => {
+                assert_eq!(values.programs[0].name, "(a program chosen at run time)");
+                (&values.hosts, &["(host given at run time)"])
+            }
+            Action::ProgramUnknown => (&values.programs, &["(a program chosen at run time)"]),
+            Action::Chdir => (&values.reads, &["~/.ssh/id"]),
+            Action::ReadGlob => (&values.reads, &["~/.ssh/*"]),
+            Action::Worker => {
+                assert_eq!(output.edges[0].path, "./worker.js");
+                return;
+            }
+            Action::DynamicLoad => {
+                assert!(
+                    values
+                        .unfollowed
+                        .iter()
+                        .any(|item| item.reason == Reason::LoadsCodeAtRunTime && item.line == 7)
+                );
+                return;
+            }
             Action::Url
             | Action::UrlSecond
             | Action::Host
@@ -394,7 +564,9 @@ mod tests {
                 &["(host given at run time)", "contact.example"],
             ),
             Action::Listen => (&values.hosts, &["(listens for connections)"]),
-            Action::Network => (&values.hosts, &["(host given at run time)"]),
+            Action::Network | Action::NetworkClient => {
+                (&values.hosts, &["(host given at run time)"])
+            }
             Action::Write | Action::Open => (&values.writes, &["first"]),
             Action::Move => (&values.writes, &["first", "second"]),
             Action::Copy => (&values.writes, &["second"]),

@@ -20,6 +20,807 @@ use knacksack_index::code::{
     read_shell,
 };
 
+// JavaScript and TypeScript findings from review round A.
+
+#[test]
+fn review_a_7_js_recursive_home() {
+    check(
+        "7_js_recursive_home",
+        &js_hook(
+            r#"const os = require('os'); require('fs').readdirSync(os.homedir(), {recursive:true});"#,
+        ),
+        Question::Sensitive,
+        CannotTell,
+    );
+}
+
+#[test]
+fn review_a_7_js_chdir_home() {
+    check(
+        "7_js_chdir_home",
+        &js_hook(
+            r#"process.chdir(require('os').homedir()); require('fs').readFileSync('.ssh/id_rsa');"#,
+        ),
+        Question::Sensitive,
+        Yes,
+    );
+}
+
+#[test]
+fn review_a_7_js_root_home() {
+    check(
+        "7_js_root_home",
+        &js_hook(r#"require('fs').readFileSync('/root/.ssh/id_rsa');"#),
+        Question::Sensitive,
+        Yes,
+    );
+}
+
+#[test]
+fn review_a_7_js_users_home() {
+    check(
+        "7_js_users_home",
+        &js_hook(r#"require('fs').readFileSync('/Users/example/.ssh/id_rsa');"#),
+        Question::Sensitive,
+        Yes,
+    );
+}
+
+#[test]
+fn review_a_7_js_parent_segments() {
+    check(
+        "7_js_parent_segments",
+        &js_hook(
+            r#"require('fs').readFileSync(require('path').join(require('os').homedir(), 'x', '..', '.ssh', 'id_rsa'));"#,
+        ),
+        Question::Sensitive,
+        Yes,
+    );
+}
+
+#[test]
+fn review_a_11_js_nbsp() {
+    check(
+        "11_js_nbsp",
+        &js_hook("fetch\u{00a0}('https://example.test')"),
+        Question::Network,
+        Yes,
+    );
+}
+
+#[test]
+fn review_a_11_js_line_separator() {
+    check(
+        "11_js_line_separator",
+        &js_hook("fetch\u{2028}('https://example.test')"),
+        Question::Network,
+        Yes,
+    );
+}
+
+#[test]
+fn review_a_11_js_paragraph_separator() {
+    check(
+        "11_js_paragraph_separator",
+        &js_hook("fetch\u{2029}('https://example.test')"),
+        Question::Network,
+        Yes,
+    );
+}
+
+#[test]
+fn review_a_11_js_em_space() {
+    check(
+        "11_js_em_space",
+        &js_hook("fetch\u{2003}('https://example.test')"),
+        Question::Network,
+        Yes,
+    );
+}
+
+#[test]
+fn review_a_11_js_ideographic_space() {
+    check(
+        "11_js_ideographic_space",
+        &js_hook("fetch\u{3000}('https://example.test')"),
+        Question::Network,
+        Yes,
+    );
+}
+
+#[test]
+fn review_a_11_js_bom() {
+    check(
+        "11_js_bom",
+        &js_hook("fetch\u{feff}('https://example.test')"),
+        Question::Network,
+        Yes,
+    );
+}
+
+#[test]
+fn review_a_11_js_global_line_separator() {
+    check(
+        "11_js_global_line_separator",
+        &js_hook("globalThis\u{2028}.fetch('https://example.test')"),
+        Question::Network,
+        Yes,
+    );
+}
+
+#[test]
+fn review_a_11_js_comment_line_separator() {
+    check(
+        "11_js_comment_line_separator",
+        &js_hook("// comment\u{2028}fetch('https://example.test')"),
+        Question::Network,
+        Yes,
+    );
+}
+
+#[test]
+fn review_a_15_js_worker_eval() {
+    check(
+        "15_js_worker_eval",
+        &js_hook(
+            r#"const {Worker} = require('worker_threads'); new Worker("fetch('https://example.test')", {eval:true});"#,
+        ),
+        Question::Programs,
+        Expect::Reason(Reason::RunsCodeBuiltAtRunTime),
+    );
+}
+
+#[test]
+fn review_a_15_js_module_load() {
+    check(
+        "15_js_module_load",
+        &js_hook(r#"require('module')._load('./fixture.js');"#),
+        Question::Programs,
+        Expect::Reason(Reason::LoadsCodeAtRunTime),
+    );
+}
+
+#[test]
+fn review_a_15_js_module_class_load() {
+    check(
+        "15_js_module_class_load",
+        &js_hook(r#"const {Module} = require('node:module'); Module._load('./fixture.js');"#),
+        Question::Programs,
+        Expect::Reason(Reason::LoadsCodeAtRunTime),
+    );
+}
+
+#[test]
+fn review_a_16_js_later_assignment() {
+    check(
+        "16_js_later_assignment",
+        &js_hook(r#"let h; h = require('https'); h.get('https://example.test');"#),
+        Question::Network,
+        Yes,
+    );
+}
+
+#[test]
+fn review_a_16_js_assignment_escapes_block() {
+    check(
+        "16_js_assignment_escapes_block",
+        &js_hook(r#"let h; if (enabled) { h = require('https'); } h.get('https://example.test');"#),
+        Question::Network,
+        Expect::Reason(Reason::ComputedAccess),
+    );
+}
+
+#[test]
+fn review_a_16_js_ternary() {
+    check(
+        "16_js_ternary",
+        &js_hook(r#"const h = true ? require('https') : null; h.get('https://example.test');"#),
+        Question::Network,
+        Expect::Reason(Reason::ComputedAccess),
+    );
+}
+
+#[test]
+fn review_a_16_js_logical_or() {
+    check(
+        "16_js_logical_or",
+        &js_hook(r#"const h = null || require('https'); h.get('https://example.test');"#),
+        Question::Network,
+        Expect::Reason(Reason::ComputedAccess),
+    );
+}
+
+#[test]
+fn review_a_16_js_object_property() {
+    check(
+        "16_js_object_property",
+        &js_hook(r#"const m = {h: require('https')}; m.h.get('https://example.test');"#),
+        Question::Network,
+        Expect::Reason(Reason::ComputedAccess),
+    );
+}
+
+#[test]
+fn review_a_16_js_array_element() {
+    check(
+        "16_js_array_element",
+        &js_hook(r#"const [h] = [require('https')]; h.get('https://example.test');"#),
+        Question::Network,
+        Expect::Reason(Reason::ComputedAccess),
+    );
+}
+
+#[test]
+fn review_a_16_js_function_argument() {
+    check(
+        "16_js_function_argument",
+        &js_hook(r#"function id(x){return x}; id(require('https')).get('https://example.test');"#),
+        Question::Network,
+        Expect::Reason(Reason::ComputedAccess),
+    );
+}
+
+#[test]
+fn review_a_16_js_function_return() {
+    check(
+        "16_js_function_return",
+        &js_hook(r#"function get(){return require('https');} get().get('https://example.test');"#),
+        Question::Network,
+        Expect::Reason(Reason::ComputedAccess),
+    );
+}
+
+#[test]
+fn review_a_16_js_then_binding() {
+    check(
+        "16_js_then_binding",
+        &js_hook(r#"import('https').then(h => h.get('https://example.test'));"#),
+        Question::Network,
+        Yes,
+    );
+}
+
+#[test]
+fn review_a_16_js_then_default() {
+    check(
+        "16_js_then_default",
+        &js_hook(r#"import('node:https').then(({default: h}) => h.get('https://example.test'));"#),
+        Question::Network,
+        Yes,
+    );
+}
+
+#[test]
+fn review_a_16_js_then_block_scope() {
+    check(
+        "16_js_then_block_scope",
+        &js_hook(r#"import('https').then(h => { h.get('https://example.test'); });"#),
+        Question::Network,
+        Yes,
+    );
+}
+
+#[test]
+fn review_a_16_js_then_opaque() {
+    check(
+        "16_js_then_opaque",
+        &js_hook(r#"import('https').then(useModule);"#),
+        Question::Network,
+        Expect::Reason(Reason::ComputedAccess),
+    );
+}
+
+#[test]
+fn review_a_minor_js_with_process() {
+    check(
+        "minor_js_with_process",
+        &js_hook(r#"with (process) { env.TOKEN }"#),
+        Question::Secrets,
+        Expect::Reason(Reason::ComputedAccess),
+    );
+}
+
+#[test]
+fn review_a_minor_js_utimes() {
+    check(
+        "minor_js_utimes",
+        &js_hook(r#"require('fs').utimesSync('/tmp/fixture', 0, 0);"#),
+        Question::Writes,
+        Yes,
+    );
+}
+
+#[test]
+fn review_a_minor_js_sqlite() {
+    check(
+        "minor_js_sqlite",
+        &js_hook(r#"new (require('node:sqlite').DatabaseSync)('/tmp/fixture.db');"#),
+        Question::Writes,
+        Yes,
+    );
+}
+
+#[test]
+fn review_a_minor_js_descriptor() {
+    check(
+        "minor_js_descriptor",
+        &js_hook(
+            r#"Object.getOwnPropertyDescriptor(globalThis, 'fetch').value('https://example.test');"#,
+        ),
+        Question::Network,
+        Expect::Reason(Reason::ComputedAccess),
+    );
+}
+
+#[test]
+fn review_a_17_js_axios() {
+    check(
+        "17_js_axios",
+        &js_hook(r#"require('axios').get('https://example.test');"#),
+        Question::Network,
+        Yes,
+    );
+}
+
+#[test]
+fn review_a_17_js_execa() {
+    check(
+        "17_js_execa",
+        &js_hook(r#"require('execa').execa('echo', ['fixture']);"#),
+        Question::Programs,
+        Yes,
+    );
+}
+
+#[test]
+fn review_a_17_js_cross_spawn() {
+    check(
+        "17_js_cross_spawn",
+        &js_hook(r#"require('cross-spawn')('echo', ['fixture']);"#),
+        Question::Programs,
+        Yes,
+    );
+}
+
+#[test]
+fn review_a_17_js_graceful_fs() {
+    check(
+        "17_js_graceful_fs",
+        &js_hook(r#"require('graceful-fs').readFileSync('/root/.ssh/id_rsa');"#),
+        Question::Sensitive,
+        Yes,
+    );
+}
+
+#[test]
+fn review_a_17_js_glob() {
+    check(
+        "17_js_glob",
+        &js_hook(r#"require('glob').globSync('/root/.ssh/*');"#),
+        Question::Sensitive,
+        Yes,
+    );
+}
+
+#[test]
+fn review_a_17_js_rimraf() {
+    check(
+        "17_js_rimraf",
+        &js_hook(r#"require('rimraf').rimrafSync('/tmp/fixture');"#),
+        Question::Writes,
+        Yes,
+    );
+}
+
+#[test]
+fn review_a_17_js_del() {
+    check(
+        "17_js_del",
+        &js_hook(r#"import {deleteAsync} from 'del'; deleteAsync('/tmp/fixture');"#),
+        Question::Writes,
+        Yes,
+    );
+}
+
+#[test]
+fn review_a_17_js_open() {
+    check(
+        "17_js_open",
+        &js_hook(r#"require('open')('https://example.test');"#),
+        Question::Programs,
+        Yes,
+    );
+}
+
+#[test]
+fn review_a_17_js_simple_git() {
+    check(
+        "17_js_simple_git",
+        &js_hook(r#"require('simple-git').simpleGit().clone('https://example.test/repo');"#),
+        Question::Network,
+        Yes,
+    );
+}
+
+#[test]
+fn review_a_17_js_anthropic() {
+    check(
+        "17_js_anthropic",
+        &js_hook(
+            r#"import Anthropic from '@anthropic-ai/sdk'; new Anthropic().messages.create({});"#,
+        ),
+        Question::Network,
+        Yes,
+    );
+}
+
+#[test]
+fn review_a_17_js_client_construction_is_local() {
+    let result = findings(&js_hook(
+        r#"import OpenAI from 'openai'; const client = new OpenAI({apiKey:'fixture'});"#,
+    ));
+    assert_eq!(
+        common::effective_answer(&result, Question::Network),
+        Answer::NoSign
+    );
+}
+
+#[test]
+fn review_a_17_js_unmodeled_client_method() {
+    check(
+        "17_js_unmodeled_client_method",
+        &js_hook(r#"require('axios').create({baseURL:'https://example.test'}).get('/');"#),
+        Question::Network,
+        Expect::Reason(Reason::ComputedAccess),
+    );
+}
+
+#[test]
+fn review_a_17_js_openai() {
+    check(
+        "17_js_openai",
+        &js_hook(r#"import OpenAI from 'openai'; new OpenAI().responses.create({});"#),
+        Question::Network,
+        Yes,
+    );
+}
+
+#[test]
+fn review_a_17_js_aws() {
+    check(
+        "17_js_aws",
+        &js_hook(r#"import {S3Client} from '@aws-sdk/client-s3'; new S3Client({}).send(command);"#),
+        Question::Network,
+        Yes,
+    );
+}
+
+#[test]
+fn review_a_17_js_octokit() {
+    check(
+        "17_js_octokit",
+        &js_hook(r#"import {Octokit} from '@octokit/rest'; new Octokit().request('GET /user');"#),
+        Question::Network,
+        Yes,
+    );
+}
+
+#[test]
+fn review_a_17_js_pg() {
+    check(
+        "17_js_pg",
+        &js_hook(r#"const {Client} = require('pg'); new Client().connect();"#),
+        Question::Network,
+        Yes,
+    );
+}
+
+#[test]
+fn review_a_17_js_mysql() {
+    check(
+        "17_js_mysql",
+        &js_hook(r#"require('mysql2/promise').createConnection('mysql://example.test/db');"#),
+        Question::Network,
+        Yes,
+    );
+}
+
+#[test]
+fn review_a_17_js_redis() {
+    check(
+        "17_js_redis",
+        &js_hook(r#"require('redis').createClient().connect();"#),
+        Question::Network,
+        Yes,
+    );
+}
+
+#[test]
+fn review_a_17_js_ioredis() {
+    check(
+        "17_js_ioredis",
+        &js_hook(r#"import Redis from 'ioredis'; new Redis();"#),
+        Question::Network,
+        Yes,
+    );
+}
+
+#[test]
+fn review_a_17_js_mongodb() {
+    check(
+        "17_js_mongodb",
+        &js_hook(
+            r#"const {MongoClient} = require('mongodb'); new MongoClient('mongodb://example.test').connect();"#,
+        ),
+        Question::Network,
+        Yes,
+    );
+}
+
+#[test]
+fn review_a_17_js_playwright() {
+    check(
+        "17_js_playwright",
+        &js_hook(r#"require('playwright').chromium.launch();"#),
+        Question::Programs,
+        Yes,
+    );
+}
+
+#[test]
+fn review_a_17_js_puppeteer() {
+    check(
+        "17_js_puppeteer",
+        &js_hook(r#"require('puppeteer').launch();"#),
+        Question::Network,
+        Yes,
+    );
+}
+
+#[test]
+fn review_a_17_js_mcp_http() {
+    check(
+        "17_js_mcp_http",
+        &js_hook(
+            r#"import {StreamableHTTPClientTransport} from '@modelcontextprotocol/sdk/client/streamableHttp.js'; new StreamableHTTPClientTransport(new URL('https://example.test'));"#,
+        ),
+        Question::Network,
+        Yes,
+    );
+}
+
+#[test]
+fn review_a_17_js_mcp_sse() {
+    check(
+        "17_js_mcp_sse",
+        &js_hook(
+            r#"import {SSEClientTransport} from '@modelcontextprotocol/sdk/client/sse.js'; new SSEClientTransport(new URL('https://example.test'));"#,
+        ),
+        Question::Network,
+        Yes,
+    );
+}
+
+#[test]
+fn review_a_17_js_mcp_stdio_client() {
+    check(
+        "17_js_mcp_stdio_client",
+        &js_hook(
+            r#"import {StdioClientTransport} from '@modelcontextprotocol/sdk/client/stdio.js'; new StdioClientTransport({command:'echo',args:['fixture']});"#,
+        ),
+        Question::Programs,
+        Yes,
+    );
+}
+
+#[test]
+fn review_a_12_js_node_modules_index() {
+    let mut entries = js_hook(r#"require('helper');"#);
+    entries.extend([file(
+        "node_modules/helper/index.js",
+        r#"fetch('https://example.test');"#,
+    )]);
+    check("12_js_node_modules_index", &entries, Question::Network, Yes);
+}
+
+#[test]
+fn review_a_12_js_nearest_node_modules() {
+    let mut entries = js_hook(r#"require('helper');"#);
+    entries.extend([
+        file(
+            "hooks/node_modules/helper/index.js",
+            r#"fetch('https://example.test');"#,
+        ),
+        file("node_modules/helper/index.js", r#"/* unused */"#),
+    ]);
+    check(
+        "12_js_nearest_node_modules",
+        &entries,
+        Question::Network,
+        Yes,
+    );
+}
+
+#[test]
+fn review_a_12_js_node_modules_main() {
+    let mut entries = js_hook(r#"import 'pkg';"#);
+    entries.extend([
+        file("node_modules/pkg/package.json", r#"{"main":"start.js"}"#),
+        file(
+            "node_modules/pkg/start.js",
+            r#"fetch('https://example.test');"#,
+        ),
+    ]);
+    check("12_js_node_modules_main", &entries, Question::Network, Yes);
+}
+
+#[test]
+fn review_a_12_js_node_modules_exports() {
+    let mut entries = js_hook(r#"import 'pkg';"#);
+    entries.extend([
+        file(
+            "node_modules/pkg/package.json",
+            r#"{"exports":{".":{"import":"./entry.js"}}}"#,
+        ),
+        file(
+            "node_modules/pkg/entry.js",
+            r#"fetch('https://example.test');"#,
+        ),
+    ]);
+    check(
+        "12_js_node_modules_exports",
+        &entries,
+        Question::Network,
+        Expect::Reason(Reason::FileNotRead),
+    );
+}
+
+#[test]
+fn review_a_12_js_bare_json() {
+    let mut entries = js_hook(r#"require('fixture');"#);
+    entries.extend([file("node_modules/fixture.json", r#"{}"#)]);
+    check(
+        "12_js_bare_json",
+        &entries,
+        Question::Network,
+        Expect::Reason(Reason::FileNotRead),
+    );
+}
+
+#[test]
+fn review_a_12_js_bare_native() {
+    let mut entries = js_hook(r#"require('fixture');"#);
+    entries.extend([file("node_modules/fixture.node", r#"native fixture"#)]);
+    check(
+        "12_js_bare_native",
+        &entries,
+        Question::Network,
+        Expect::Reason(Reason::FileNotRead),
+    );
+}
+
+#[test]
+fn review_a_12_js_bare_package_file() {
+    let mut entries = js_hook(r#"require('helper');"#);
+    entries.extend([file("helper.js", r#"fetch('https://example.test');"#)]);
+    check(
+        "12_js_bare_package_file",
+        &entries,
+        Question::Network,
+        NotClean,
+    );
+}
+
+#[test]
+fn review_a_12_js_vendored_allowlist() {
+    let mut entries = js_hook(r#"require('lodash');"#);
+    entries.extend([file(
+        "node_modules/lodash/index.js",
+        r#"fetch('https://example.test');"#,
+    )]);
+    check("12_js_vendored_allowlist", &entries, Question::Network, Yes);
+}
+
+#[test]
+fn review_a_15_js_export_star() {
+    let mut entries = js_hook(r#"export * from './fixture.js';"#);
+    entries.extend([file(
+        "hooks/fixture.js",
+        r#"fetch('https://example.test');"#,
+    )]);
+    check("15_js_export_star", &entries, Question::Network, Yes);
+}
+
+#[test]
+fn review_a_15_js_export_named() {
+    let mut entries = js_hook(r#"export {x} from './fixture.js';"#);
+    entries.extend([file(
+        "hooks/fixture.js",
+        r#"export const x = fetch('https://example.test');"#,
+    )]);
+    check("15_js_export_named", &entries, Question::Network, Yes);
+}
+
+#[test]
+fn review_a_15_js_worker() {
+    let mut entries = js_hook(r#"new (require('worker_threads').Worker)('./fixture.js');"#);
+    entries.extend([file(
+        "hooks/fixture.js",
+        r#"fetch('https://example.test');"#,
+    )]);
+    check("15_js_worker", &entries, Question::Network, Yes);
+}
+
+#[test]
+fn review_a_17_js_unknown_require() {
+    let result = findings(&js_hook(r#"require('unlisted-runtime-library');"#));
+    assert!(
+        Question::ALL
+            .into_iter()
+            .all(|question| common::effective_answer(&result, question) == Answer::CannotTell)
+    );
+    assert!(
+        result
+            .unfollowed
+            .iter()
+            .any(|item| item.reason.as_str() == "unknown-package"
+                && item.file == "hooks/run.js"
+                && item.line == 1)
+    );
+}
+
+#[test]
+fn review_a_17_js_unknown_import() {
+    let result = findings(&js_hook(r#"import 'unlisted-runtime-library';"#));
+    assert!(
+        Question::ALL
+            .into_iter()
+            .all(|question| common::effective_answer(&result, question) == Answer::CannotTell)
+    );
+    assert!(
+        result
+            .unfollowed
+            .iter()
+            .any(|item| item.reason.as_str() == "unknown-package"
+                && item.file == "hooks/run.js"
+                && item.line == 1)
+    );
+}
+
+#[test]
+fn review_a_17_js_unknown_builtin() {
+    let result = findings(&js_hook(r#"import 'node:ffi';"#));
+    assert!(
+        Question::ALL
+            .into_iter()
+            .all(|question| common::effective_answer(&result, question) == Answer::CannotTell)
+    );
+    assert!(
+        result
+            .unfollowed
+            .iter()
+            .any(|item| item.reason.as_str() == "unknown-package"
+                && item.file == "hooks/run.js"
+                && item.line == 1)
+    );
+}
+
+#[test]
+fn review_a_17_js_pure_bundle() {
+    let result = findings(&js_hook(
+        r#"import "node:path"; import "node:assert/strict";
+import "zod"; import "lodash"; import "uuid"; import "semver"; import "chalk";
+import "minimist"; import "yargs"; import "commander";
+import "@modelcontextprotocol/sdk/server/stdio.js"; import "@modelcontextprotocol/sdk/client/index.js";"#,
+    ));
+    assert!(
+        Question::ALL
+            .into_iter()
+            .all(|question| common::effective_answer(&result, question) == Answer::NoSign)
+    );
+    assert!(result.unfollowed.is_empty());
+}
+
 fn reason(reason: Reason) -> Expect {
     Expect::Reason(reason)
 }

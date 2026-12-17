@@ -60,6 +60,9 @@ pub enum EdgeKind {
     Command,
     UnknownCommand,
     JavaScriptImport,
+    JavaScriptPackage {
+        known: bool,
+    },
     PythonImport {
         required: bool,
     },

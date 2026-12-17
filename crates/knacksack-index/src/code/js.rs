@@ -12,6 +12,7 @@ mod binding;
 #[path = "tables/js.rs"]
 mod calls;
 mod lexer;
+mod modules;
 mod observe;
 
 use binding::{Binding, Bindings, Target};
@@ -45,7 +46,21 @@ pub fn read_js(text: &str, file: &str, line: usize, budget: &mut Budget) -> Read
         output.findings.finish();
         return output;
     }
-    read_admitted_js(text, file, line, budget, 0)
+    let mut output = read_admitted_js(text, file, line, budget, 0);
+    // A one-file read has no package contents against which to resolve names.
+    output.edges.retain(|edge| {
+        if let EdgeKind::JavaScriptPackage { known } = edge.kind {
+            if !known {
+                output
+                    .findings
+                    .uncertain(Reason::UnknownPackage, &edge.file, edge.line);
+            }
+            return false;
+        }
+        true
+    });
+    output.findings.finish();
+    output
 }
 
 pub(super) fn read_admitted_js(
@@ -68,6 +83,9 @@ pub(super) fn read_admitted_js(
         parameter_types: BTreeMap::new(),
         handled_references: BTreeSet::new(),
         function_parameters: BTreeMap::new(),
+        callback_parameters: BTreeMap::new(),
+        callback_ends: BTreeMap::new(),
+        cwd: None,
     };
     if let Err((_, line)) = reader.scan() {
         reader.uncertain(Reason::LimitReached, line);
@@ -225,6 +243,11 @@ impl<'a> Syntax<'a> {
     }
 }
 
+struct CallbackScope<'a> {
+    end: usize,
+    parameters: Vec<(&'a str, Binding<'a>)>,
+}
+
 struct Reader<'a, 'b> {
     syntax: Syntax<'a>,
     file: &'b str,
@@ -237,6 +260,9 @@ struct Reader<'a, 'b> {
     parameter_types: BTreeMap<usize, usize>,
     handled_references: BTreeSet<usize>,
     function_parameters: BTreeMap<usize, Vec<(&'a str, Binding<'a>)>>,
+    callback_parameters: BTreeMap<usize, CallbackScope<'a>>,
+    callback_ends: BTreeMap<usize, usize>,
+    cwd: Option<String>,
 }
 
 impl<'a> Reader<'a, '_> {
@@ -267,6 +293,16 @@ impl<'a> Reader<'a, '_> {
     fn inspect(&mut self, at: usize) -> Result<usize, LimitReached> {
         let syntax = self.syntax;
         let token = &syntax.0[at];
+        for _ in 0..self.callback_ends.remove(&at).unwrap_or(0) {
+            self.bindings.leave();
+        }
+        if let Some(CallbackScope { end, parameters }) = self.callback_parameters.remove(&at) {
+            self.bindings.enter();
+            *self.callback_ends.entry(end).or_default() += 1;
+            for (name, binding) in parameters {
+                self.bindings.put(name, binding, self.budget)?;
+            }
+        }
         if matches!(token.kind, Kind::Invalid) {
             self.uncertain(Reason::ComputedAccess, token.line);
         }
@@ -308,7 +344,10 @@ impl<'a> Reader<'a, '_> {
             return Ok(next);
         }
         if let Some(name) = syntax.word(at).filter(|_| syntax.is(at + 1, "=")) {
-            self.forget_target(name)?;
+            self.assignment(at, name)?;
+        }
+        if token.is("with") && syntax.is(at + 1, "(") {
+            self.uncertain(Reason::ComputedAccess, token.line);
         }
         // Process each expression from its receiver. Calls in argument or bracket
         // expressions remain in the token stream and are visited independently.
@@ -326,6 +365,19 @@ impl<'a> Reader<'a, '_> {
     fn expression(&mut self, at: usize, line: usize) -> Result<(), LimitReached> {
         let syntax = self.syntax;
         let (target, after, origin) = self.reference(at, 0)?;
+        if target.module == "@import.then" {
+            let open = syntax.call_open(after);
+            if let Some(end) = syntax.close(open, "(")
+                && self.import_callback(syntax.arg(open, end, 0), target.name)
+            {
+                if origin != at {
+                    self.handled_references.insert(origin);
+                }
+            } else {
+                self.uncertain(Reason::ComputedAccess, line);
+            }
+            return Ok(());
+        }
         if origin != at && target.module == "@socket" {
             self.handled_references.insert(origin);
         }
@@ -379,7 +431,14 @@ impl<'a> Reader<'a, '_> {
                     self.handled_references.insert(origin);
                 }
                 self.call(action, open, end, line)?;
-            } else if target == Target::new("@reflect", "get") {
+            } else if matches!(
+                (target.module, target.name),
+                ("@reflect", "get")
+                    | (
+                        "@object",
+                        "getOwnPropertyDescriptor" | "getOwnPropertyDescriptors"
+                    )
+            ) {
                 let receiver = syntax.arg(open, end, 0);
                 let name = syntax.arg(open, end, 1);
                 if syntax.single_string(name).is_none()
@@ -402,6 +461,11 @@ impl<'a> Reader<'a, '_> {
         if target.module == "@computed"
             || (action.is_none() && target.has_global_member())
             || (action.is_some() && syntax.close(open, "(").is_none() && !syntax.is(after, ":"))
+            || (target.is_effectful_namespace()
+                && action.is_none()
+                && !((syntax.starts_statement(at)
+                    || (at > 0 && syntax.is(at - 1, "new") && syntax.starts_statement(at - 1)))
+                    && syntax.ends_expression(after)))
         {
             self.uncertain(Reason::ComputedAccess, line);
         }
@@ -424,6 +488,65 @@ impl<'a> Reader<'a, '_> {
             self.uncertain(Reason::ComputedAccess, line);
         }
         Ok(())
+    }
+
+    fn import_callback(&mut self, callback: Range<usize>, module: &'a str) -> bool {
+        let syntax = self.syntax;
+        let start = callback.start + usize::from(syntax.is(callback.start, "async"));
+        let (param, arrow) = syntax
+            .close(start, "(")
+            .map_or((start..start + 1, start + 1), |close| {
+                (start + 1..close, close + 1)
+            });
+        let body = arrow + 1;
+        if !syntax.is(arrow, "=>") || body >= callback.end {
+            return false;
+        }
+        let namespace = Target::module(module);
+        let mut parameters = Vec::new();
+        if let Some(close) = syntax
+            .close(param.start, "{")
+            .filter(|end| *end + 1 == param.end)
+        {
+            for field in syntax.range_arg(param.start, close) {
+                let Some(name) = syntax.atom(field.start) else {
+                    return false;
+                };
+                let local = field.start
+                    + if syntax.is(field.start + 1, ":") {
+                        2
+                    } else {
+                        0
+                    };
+                let Some(binding) = syntax.word(local).filter(|_| local + 1 == field.end) else {
+                    return false;
+                };
+                self.handled_references.insert(local);
+                let target = if name == "default" {
+                    namespace
+                } else {
+                    namespace.member(name)
+                };
+                parameters.push((binding, Binding::Target(target)));
+            }
+        } else if let Some(name) = syntax.word(param.start).filter(|_| param.len() == 1) {
+            self.handled_references.insert(param.start);
+            parameters.push((name, Binding::Target(namespace)));
+        } else {
+            return false;
+        }
+        if syntax.is(body, "{") {
+            self.function_parameters.insert(body, parameters);
+        } else {
+            self.callback_parameters.insert(
+                body,
+                CallbackScope {
+                    end: callback.end,
+                    parameters,
+                },
+            );
+        }
+        true
     }
 
     fn group_receiver(&self, at: usize) -> bool {
@@ -542,11 +665,15 @@ impl<'a> Reader<'a, '_> {
     }
 
     fn import_edge(&mut self, name: &str, line: usize) {
+        self.edge(name, line, EdgeKind::JavaScriptImport);
+    }
+
+    fn edge(&mut self, name: &str, line: usize, kind: EdgeKind) {
         self.output.edges.push(Edge {
             path: name.into(),
             file: self.file.into(),
             line,
-            kind: EdgeKind::JavaScriptImport,
+            kind,
         });
     }
 }
