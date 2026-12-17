@@ -239,6 +239,7 @@ noninteger numbers.
 
 ## Known re-ask causes
 
+- The first sync after upgrading to hooks-file-relative module paths asks again for each installed module whose resolved ID changed.
 - Other agents' manifests, such as `.cursor-plugin/plugin.json`, `gemini-extension.json` and `.hermes-plugin/plugin.yaml`, stay in the code set. A version bump in one of them alone re-asks every part of the package.
 
 ## Accepted gaps
