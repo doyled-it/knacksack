@@ -20,6 +20,8 @@ use crate::{ExitCode, output::diagnostic::Diagnostic};
 use super::FetchUrl;
 
 mod objects;
+#[cfg(all(test, unix))]
+mod ref_tests;
 
 pub(super) const POLL: Duration = Duration::from_millis(10);
 const REMOTE_PROBE_WORKERS: usize = 4;
@@ -184,7 +186,10 @@ impl Git {
             }
         };
         if let Some(snapshot) = &*snapshot {
-            return Ok(Some(Arc::clone(snapshot)));
+            return Ok(match snapshot {
+                RefAdvertisement::Refs(bytes) => Some(Arc::clone(bytes)),
+                RefAdvertisement::TooLarge => None,
+            });
         }
         let args = [
             OsStr::new("ls-remote"),
@@ -196,8 +201,16 @@ impl Git {
             OsStr::new("refs/tags/*"),
         ];
         match self.run_outside(&args, url.is_local()) {
-            Ok(bytes) => Ok(Some(Arc::clone(snapshot.insert(bytes.into())))),
+            Ok(bytes) => {
+                let bytes: Arc<[u8]> = bytes.into();
+                *snapshot = Some(RefAdvertisement::Refs(Arc::clone(&bytes)));
+                Ok(Some(bytes))
+            }
             // A large repository can still satisfy a narrow ref lookup.
+            Err(GitError::OutputLimit("stdout")) => {
+                *snapshot = Some(RefAdvertisement::TooLarge);
+                Ok(None)
+            }
             Err(GitError::OutputLimit(_)) => Ok(None),
             Err(error) => Err(error),
         }
@@ -648,7 +661,12 @@ impl Git {
     }
 }
 
-type RefSnapshot = Arc<Mutex<Option<Arc<[u8]>>>>;
+enum RefAdvertisement {
+    Refs(Arc<[u8]>),
+    TooLarge,
+}
+
+type RefSnapshot = Arc<Mutex<Option<RefAdvertisement>>>;
 
 #[derive(Default)]
 struct RemoteRefs(Mutex<BTreeMap<OsString, RefSnapshot>>);
@@ -1110,6 +1128,10 @@ pub enum GitError {
     OutputLimit(&'static str),
     Io(io::Error),
     Termination(io::Error),
+    BatchCleanup {
+        request: Box<GitError>,
+        cleanup: Box<GitError>,
+    },
     CommandFailed {
         command: String,
         status: ExitStatus,
@@ -1150,6 +1172,7 @@ impl fmt::Display for GitError {
             Self::OutputLimit(stream) => write!(f, "Git {stream} exceeded the output limit"),
             Self::Io(_) => f.write_str("Git I/O failed"),
             Self::Termination(_) => f.write_str("could not stop the Git process tree"),
+            Self::BatchCleanup { request, .. } => fmt::Display::fmt(request, f),
             Self::CommandFailed {
                 command, status, ..
             } => write!(f, "`{command}` failed ({status})"),
@@ -1181,6 +1204,7 @@ impl std::error::Error for GitError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Io(error) | Self::Termination(error) => Some(error),
+            Self::BatchCleanup { request, .. } => Some(request.as_ref()),
             _ => None,
         }
     }
@@ -1224,6 +1248,13 @@ impl From<GitError> for Diagnostic {
                 error.to_string(),
                 "check the system process tools and stop any leftover Git or SSH processes before retrying".into(),
             ),
+            GitError::BatchCleanup { request, cleanup } => {
+                let detail = match *cleanup {
+                    GitError::Termination(error) => format!("could not stop the Git process tree: {error}"),
+                    other => other.to_string(),
+                };
+                return Self::from(*request).cause(detail);
+            }
             GitError::CommandFailed { status, stderr, access_command, .. } => (
                 if stderr.is_empty() { format!("Git exited with {status} and no error message") } else { stderr },
                 access_command.map_or_else(

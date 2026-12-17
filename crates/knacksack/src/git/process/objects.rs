@@ -97,14 +97,21 @@ pub(super) fn request<T: Send + 'static>(
         *slot = Some(BatchProcess::start(git, cwd)?);
     }
     let process = slot.as_mut().expect("object reader");
-    let result = process.transact(input, read, until, git.timeout);
-    if result.is_err() {
-        // A failed request can leave the protocol out of sync.
-        let cleanup = process.child.terminate();
-        *slot = None;
-        cleanup?;
+    match process.transact(input, read, until, git.timeout) {
+        Ok(result) => Ok(result),
+        Err(request) => {
+            // A failed request can leave the protocol out of sync.
+            let cleanup = process.child.terminate();
+            *slot = None;
+            Err(match cleanup {
+                Ok(()) => request,
+                Err(cleanup) => GitError::BatchCleanup {
+                    request: Box::new(request),
+                    cleanup: Box::new(cleanup),
+                },
+            })
+        }
     }
-    result
 }
 
 pub(super) struct BatchProcess {
@@ -146,7 +153,16 @@ impl BatchProcess {
             Ok(())
         });
         let stdout = Arc::clone(&self.stdout);
-        let output = background(move || read(&mut stdout.lock().expect("batch stdout")));
+        let output = background(move || {
+            let mut stream = stdout.lock().expect("batch stdout");
+            let result = read(&mut stream)?;
+            if !stream.buffer().is_empty() {
+                return Err(GitError::InvalidOutput(
+                    "unexpected cat-file data after the requested objects",
+                ));
+            }
+            Ok(result)
+        });
         let result = self
             .receive(output, until, timeout)
             .and_then(|output| self.receive(written, until, timeout).map(|()| output));
@@ -156,9 +172,24 @@ impl BatchProcess {
         if let Ok(Err(error)) = self.stderr.try_recv() {
             return Err(error);
         }
-        if let Some(status) = self.child.child.try_wait()?
+        let drain_until = until.min(Instant::now() + PIPE_DRAIN);
+        let status = loop {
+            let status = self.child.child.try_wait()?;
+            let remaining = drain_until.saturating_duration_since(Instant::now());
+            if status.is_some() || result.is_ok() || remaining.is_zero() {
+                break status;
+            }
+            thread::sleep(POLL.min(remaining));
+        };
+        if let Some(status) = status
             && !status.success()
         {
+            if let Ok(Err(error)) = self
+                .stderr
+                .recv_timeout(drain_until.saturating_duration_since(Instant::now()))
+            {
+                return Err(error);
+            }
             let argv = Invocation::new(BATCH_ARGS, false);
             return Err(argv.failure(status, &self.stderr_capture.take()?));
         }
@@ -215,6 +246,147 @@ fn remaining(until: Instant, timeout: Duration) -> Result<Duration, GitError> {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+    use std::io::BufRead;
+
+    fn fake_git(root: &Path, script: &str) -> Git {
+        let executable = root.join("git");
+        crate::exec_support::write_executable(&executable, script);
+        Git::default()
+            .with_env(GitEnv::isolated(root, root.join("gitconfig")))
+            .with_executable(executable)
+            .memoize_objects()
+    }
+
+    fn line(reader: &mut BufReader<ChildStdout>) -> Result<String, GitError> {
+        let mut line = String::new();
+        reader.read_line(&mut line)?;
+        Ok(line)
+    }
+
+    #[test]
+    fn cleanup_failure_adds_a_cause_to_the_request_diagnostic() {
+        let request = GitError::InvalidOutput("fixture response");
+        let diagnostic = Diagnostic::from(GitError::BatchCleanup {
+            request: Box::new(request),
+            cleanup: Box::new(GitError::Termination(io::Error::other(
+                "fixture stop error",
+            ))),
+        });
+        assert_eq!(diagnostic.headline, "invalid Git output: fixture response");
+        assert_eq!(
+            diagnostic.causes,
+            [
+                "fixture response",
+                "could not stop the Git process tree: fixture stop error"
+            ]
+        );
+    }
+
+    #[test]
+    fn failed_reader_reports_redacted_stderr_then_restarts() {
+        let temp = tempfile::tempdir().unwrap();
+        let git = fake_git(
+            temp.path(),
+            r#"#!/bin/sh
+case " $* " in
+  *" --version "*) printf 'git version 2.40.0\n' ;;
+  *" cat-file --batch "*)
+    if [ ! -f "$HOME/started" ]; then
+      : > "$HOME/started"
+      read first
+      printf 'ready\n'
+      read second
+      printf 'reader died at https://name:secret@example.org/repo\n' >&2
+      exec 1>&-
+      sleep 0.03
+      exit 9
+    fi
+    while read request; do printf 'restarted\n'; done ;;
+esac
+"#,
+        );
+        assert_eq!(
+            git.batch(temp.path(), b"first\n".to_vec(), line).unwrap(),
+            "ready\n"
+        );
+        let error = git
+            .batch(temp.path(), b"second\n".to_vec(), |reader| {
+                let mut byte = [0];
+                reader.read_exact(&mut byte)?;
+                Ok(())
+            })
+            .unwrap_err();
+        assert!(
+            matches!(
+                error,
+                GitError::CommandFailed { status, ref stderr, .. }
+                    if status.code() == Some(9) && stderr == "reader died at https://example.org/repo"
+            ),
+            "{error:?}"
+        );
+        assert_eq!(
+            git.batch(temp.path(), b"third\n".to_vec(), line).unwrap(),
+            "restarted\n"
+        );
+    }
+
+    #[test]
+    fn buffered_data_after_a_successful_read_invalidates_the_reader() {
+        let temp = tempfile::tempdir().unwrap();
+        let git = fake_git(
+            temp.path(),
+            r#"#!/bin/sh
+case " $* " in
+  *" --version "*) printf 'git version 2.40.0\n' ;;
+  *" cat-file --batch "*)
+    if [ ! -f "$HOME/started" ]; then
+      : > "$HOME/started"
+      read request
+      printf 'valid\nextra\n'
+    fi
+    while read request; do printf 'restarted\n'; done ;;
+esac
+"#,
+        );
+        let result = git.batch(temp.path(), b"first\n".to_vec(), line);
+        assert!(
+            matches!(result, Err(GitError::InvalidOutput(_))),
+            "{result:?}"
+        );
+        assert_eq!(
+            git.batch(temp.path(), b"second\n".to_vec(), line).unwrap(),
+            "restarted\n"
+        );
+    }
+
+    #[test]
+    fn repositories_past_the_reader_limit_use_one_shot_batches() {
+        let temp = tempfile::tempdir().unwrap();
+        let git = fake_git(
+            temp.path(),
+            r#"#!/bin/sh
+case " $* " in
+  *" --version "*) printf 'git version 2.40.0\n' ;;
+  *" cat-file --batch "*)
+    printf '%s\n' "${PWD##*/}" >> "$HOME/readers"
+    while read request; do printf 'ok\n'; done ;;
+esac
+"#,
+        );
+        for index in 0..=MAX_OPEN_READERS {
+            let name = format!("repo-{index}");
+            let repo = temp.path().join(&name);
+            std::fs::create_dir(&repo).unwrap();
+            for _ in 0..2 {
+                assert_eq!(git.batch(&repo, b"oid\n".to_vec(), line).unwrap(), "ok\n");
+            }
+            let readers = std::fs::read_to_string(temp.path().join("readers")).unwrap();
+            assert_eq!(
+                readers.lines().filter(|entry| *entry == name).count(),
+                if index == MAX_OPEN_READERS { 2 } else { 1 }
+            );
+        }
+    }
 
     #[test]
     fn stderr_overflow_stops_an_idle_object_reader() {
