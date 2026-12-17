@@ -38,6 +38,22 @@ impl From<&ExecPart> for PartId {
 impl PartId {
     pub(crate) fn runs_on(&self, agent: Agent) -> bool {
         runs(agent, self.source) == Runs::Yes
+            && (agent != Agent::Codex || self.unsupported_codex_event().is_none())
+    }
+
+    pub(super) fn unsupported_codex_event(&self) -> Option<&str> {
+        if self.source != PartSource::PluginHook {
+            return None;
+        }
+        let event = crate::lock::hook_event(&self.id)?;
+        // Match the hook events in the tested loader's protocol schema.
+        match event {
+            "pre_model_request" | "post_model_request" | "pre_tool_use" | "permission_request"
+            | "post_tool_use" | "pre_compact" | "post_compact" | "session_start"
+            | "session_end" | "user_prompt_submit" | "subagent_start" | "subagent_stop"
+            | "stop" | "interrupt" => None,
+            _ => Some(event),
+        }
     }
 
     pub(crate) fn selector(&self) -> Option<String> {

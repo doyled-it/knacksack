@@ -53,7 +53,7 @@ impl HookTrust for CodexAdapter {
                     continue;
                 }
                 let part = checked_id(hook, package)?;
-                if !package.codex_hook_ids.contains(&part.id) {
+                if !part.runs_on(Agent::Codex) || !package.codex_hook_ids.contains(&part.id) {
                     continue;
                 }
                 if hook.trust_status == "trusted" {
@@ -376,6 +376,9 @@ pub(super) fn validate_hook(
         ));
     }
     let part = checked_id(hook, package)?;
+    if !part.runs_on(Agent::Codex) {
+        return Err(conflict("Codex reported a hook for an unsupported event"));
+    }
     let (file, _) = part
         .id
         .split_once(':')
@@ -502,6 +505,7 @@ pub(super) fn unsupported_hooks(built: &Path) -> Result<Vec<(String, String)>, A
     let commands = parts::hook_commands(built).map_err(|error| AdapterError::io(built, error))?;
     Ok(commands
         .into_iter()
+        .filter(|(part, _)| part.runs_on(Agent::Codex))
         .filter_map(|(hook, command)| {
             let expression = unverified_expansion(&command, None)?;
             Some((hook.id, braced_expression(expression).to_owned()))

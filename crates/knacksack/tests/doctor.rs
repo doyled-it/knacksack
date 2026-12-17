@@ -1003,6 +1003,73 @@ esac
     }
 
     #[test]
+    fn unsupported_hook_events_are_one_note_in_sync_and_doctor() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let hooks = root.join("plugin/hooks");
+        fs::create_dir_all(&hooks).unwrap();
+        fs::write(
+            hooks.join("hooks.json"),
+            r#"{"hooks":{
+                "PostToolUseFailure":[{"hooks":[{"type":"command","command":"true"}]}],
+                "UserPromptExpansion":[
+                    {"hooks":[{"type":"command","command":"true"}]},
+                    {"hooks":[{"type":"command","command":"true"}]}
+                ]
+            }}"#,
+        )
+        .unwrap();
+        fs::write(
+            root.join("ks.toml"),
+            "[dependencies]\ndemo = { path = 'plugin', agents = ['codex'] }\n",
+        )
+        .unwrap();
+        let config = root.join("home/.codex/config.toml");
+        fs::create_dir_all(config.parent().unwrap()).unwrap();
+        fs::write(
+            &config,
+            format!(
+                "[projects.{:?}]\ntrust_level = 'trusted'\n",
+                root.display().to_string()
+            ),
+        )
+        .unwrap();
+        agent(&root, "codex", CODEX);
+        let note = concat!(
+            "note: 3 hooks in demo do not run on Codex (-v lists them)\n",
+            "  cause: Codex has no post tool use failure hook (1 hook)\n",
+            "  cause: Codex has no user prompt expansion hook (2 hooks)\n",
+        );
+        for args in [&["sync"][..], &["doctor"][..]] {
+            let result = command(&root)
+                .args(args)
+                .env("COLUMNS", "100")
+                .assert()
+                .success();
+            let output = result.get_output();
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert_eq!(stderr.matches(note).count(), 1, "{stderr}");
+            assert!(!stderr.contains("is missing from Codex"), "{stderr}");
+            if args[0] == "doctor" {
+                assert_eq!(output.stdout, b"No problems found\n");
+            }
+        }
+        let lock = knacksack::lock::Lock::parse(&fs::read_to_string(root.join("ks.lock")).unwrap())
+            .unwrap();
+        assert!(lock.packages[0].approvals.is_empty());
+        command(&root)
+            .args(["doctor", "-v"])
+            .env("COLUMNS", "100")
+            .assert()
+            .success()
+            .stderr(contains(concat!(
+                "  cause: hooks/hooks.json:post_tool_use_failure:0:0\n",
+                "  cause: hooks/hooks.json:user_prompt_expansion:0:0\n",
+                "  cause: hooks/hooks.json:user_prompt_expansion:1:0\n",
+            )));
+    }
+
+    #[test]
     fn unsupported_hook_details_in_json_and_narrow_verbose_output() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().canonicalize().unwrap();

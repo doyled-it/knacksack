@@ -203,8 +203,12 @@ pub(super) fn agent(
         match adapter.verify(&bounded, scope, &owned) {
             Ok(verification) => {
                 for warning in verification.warnings {
+                    let id = match warning {
+                        AdapterWarning::HookEventUnsupported { .. } => "hook_event_unsupported",
+                        _ => "hook_command_unsupported",
+                    };
                     result.findings.push(Finding::new(
-                        "hook_command_unsupported",
+                        id,
                         Severity::Note,
                         Some(agent),
                         Some(scope),

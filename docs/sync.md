@@ -337,6 +337,12 @@ Only hooks available to a selected agent count. Frontmatter hook notices
 identify the skill or command that contains the hook. Use `-v` to see
 individual hook IDs and names of agent definitions.
 
+Hooks for events Codex does not support are outside its approval review. For
+example, Codex 0.170.0 skips PostToolUseFailure and UserPromptExpansion hooks.
+Sync and doctor give one note per affected package with counts by event. Use
+`-v` for hook IDs. These notes do not affect the exit status. Hooks still go
+through the normal review for any other target that runs them.
+
 Codex starts MCP servers only from plugins enabled in the user config, and a
 project install enables the plugin in the project. When a project-scope
 install or update includes an MCP server for Codex, sync warns once that

@@ -20,8 +20,8 @@ pub(crate) use native::same_project;
 pub use native::{Native, NativePlugin, NativeScope, NativeSource};
 pub use types::{PackageKind, PartId, Parts};
 
-use std::fmt;
 use std::path::{Path, PathBuf};
+use std::{collections::BTreeMap, fmt};
 
 use knacksack_index::names::validate_package_name;
 use semver::Version;
@@ -510,6 +510,13 @@ pub enum AdapterWarning {
         /// Each hook's lock-format ID and its first unsupported expression.
         hooks: Vec<(String, String)>,
     },
+    /// Hooks whose events are unavailable in the agent.
+    HookEventUnsupported {
+        /// Package containing the hooks.
+        package: String,
+        /// Lock-format IDs of the hooks.
+        hooks: Vec<String>,
+    },
     /// The detected version is outside the real-agent proof.
     UntestedAgentVersion {
         /// Agent reporting the version.
@@ -565,6 +572,9 @@ impl AdapterWarning {
             Self::HookCommandUnsupported { package, hooks } => {
                 Self::hook_command_diagnostic(package, hooks, verbose)
             }
+            Self::HookEventUnsupported { package, hooks } => {
+                Self::hook_event_diagnostic(package, hooks, verbose)
+            }
             Self::UntestedAgentVersion { agent, version } => {
                 Diagnostic::warning(format!("untested {} version", agent.as_str()))
                     .cause(version)
@@ -586,6 +596,32 @@ impl AdapterWarning {
             ))
             .cause(file.display().to_string()),
         }
+    }
+
+    fn hook_event_diagnostic(package: &str, hooks: &[String], verbose: bool) -> Diagnostic {
+        let count = hooks.len();
+        let (subject, verb, hint) = if count == 1 {
+            ("hook", "does", " (-v lists it)")
+        } else {
+            ("hooks", "do", " (-v lists them)")
+        };
+        let hint = if verbose { "" } else { hint };
+        let mut note = Diagnostic::note(format!(
+            "{count} {subject} in {package} {verb} not run on Codex{hint}"
+        ));
+        let mut counts = BTreeMap::new();
+        for event in hooks.iter().filter_map(|id| crate::lock::hook_event(id)) {
+            *counts.entry(event).or_insert(0) += 1;
+        }
+        note.causes.extend(counts.into_iter().map(|(event, count)| {
+            let event = crate::output::sanitize::text(event).replace('_', " ");
+            let noun = if count == 1 { "hook" } else { "hooks" };
+            format!("Codex has no {event} hook ({count} {noun})")
+        }));
+        if verbose {
+            note.causes.extend(hooks.iter().cloned());
+        }
+        note
     }
 
     fn hook_command_diagnostic(

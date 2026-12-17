@@ -23,6 +23,7 @@ use super::{
     state,
 };
 use crate::author::codex::MARKETPLACE_FILE as MANIFEST;
+use crate::executable::PartSource;
 
 const TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -31,7 +32,10 @@ const TIMEOUT: Duration = Duration::from_secs(30);
 pub struct CodexAdapter;
 
 pub(crate) fn has_multiple_hook_files(parts: &super::Parts) -> bool {
-    let mut hooks = parts.hooks.iter().filter(|part| part.runs_on(Agent::Codex));
+    let mut hooks = parts
+        .hooks
+        .iter()
+        .filter(|part| part.source == PartSource::PluginHook);
     let Some(first) = hooks.next().and_then(|part| part.id.split_once(':')) else {
         return false;
     };
@@ -40,6 +44,19 @@ pub(crate) fn has_multiple_hook_files(parts: &super::Parts) -> bool {
             .id
             .split_once(':')
             .is_some_and(|(file, _)| file == first.0)
+    })
+}
+
+fn unsupported_event_warning(package: &str, parts: &super::Parts) -> Option<AdapterWarning> {
+    let hooks: Vec<_> = parts
+        .hooks
+        .iter()
+        .filter(|part| part.unsupported_codex_event().is_some())
+        .map(|part| part.id.clone())
+        .collect();
+    (!hooks.is_empty()).then(|| AdapterWarning::HookEventUnsupported {
+        package: package.into(),
+        hooks,
     })
 }
 
@@ -167,6 +184,8 @@ impl Adapter for CodexAdapter {
             .extend(detection.version_warning(Agent::Codex));
         for package in &desired.packages {
             scope.plugin_key(&package.name)?;
+            plan.warnings
+                .extend(unsupported_event_warning(&package.name, &package.parts));
             if !package.parts.agents.is_empty() {
                 plan.warnings.push(AdapterWarning::AgentsIgnored {
                     package: package.name.clone(),
@@ -384,6 +403,7 @@ impl Adapter for CodexAdapter {
             if active {
                 match super::parts::parse(&built) {
                     Ok(mut expected) => {
+                        warnings.extend(unsupported_event_warning(&package.name, &expected));
                         expected.hooks.retain(|part| !ignored(part));
                         if !expected.mcp.is_empty()
                             && let Err(error) = trust::verify_mcp_cache(
