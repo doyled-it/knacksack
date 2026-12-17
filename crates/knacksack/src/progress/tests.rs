@@ -287,3 +287,33 @@ fn renderer_sanitizes_control_characters_and_paths() {
         "  Resolving  0s\n  Resolving  roadmap  5s\n  Resolving  10s\n"
     );
 }
+
+#[test]
+fn rehearsal_omits_a_subprocess_argument_when_it_repeats_the_item() {
+    for (theme, dim, reset) in [
+        (Theme::plain(80), "", ""),
+        (Theme::coloured(80), "\x1b[2m", "\x1b[0m"),
+    ] {
+        let mut display = display(theme, REWRITE);
+        let start = Instant::now();
+        display.phase("Removing native copies", Some(32), start);
+        display.item("workspace-skills", true, start + REDRAW);
+        display.note(
+            &agent_label(
+                Agent::Codex.as_str(),
+                &[
+                    "plugin".into(),
+                    "remove".into(),
+                    "workspace-skills@native".into(),
+                ],
+            ),
+            start + REDRAW * 2,
+        );
+        assert_eq!(
+            written(&display),
+            format!(
+                "\r\x1b[2K{dim}  Removing native copies  0 of 32  0s{reset}\r\x1b[2K{dim}  Removing native copies  1 of 32  workspace-skills  0s{reset}\r\x1b[2K{dim}  Removing native copies  1 of 32  workspace-skills  codex plugin remove  0s{reset}"
+            )
+        );
+    }
+}

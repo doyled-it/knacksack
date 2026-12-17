@@ -10,7 +10,7 @@ use std::{
 
 use anstream::{AutoStream, ColorChoice};
 use terminal_size::{Width, terminal_size_of};
-use unicode_width::UnicodeWidthChar;
+use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use crate::{
     Globals,
@@ -215,6 +215,19 @@ impl<W: Write> Display<W> {
 
     fn note(&mut self, activity: &str, now: Instant) {
         if let Some(phase) = &mut self.phase {
+            let activity = activity
+                .rsplit_once(' ')
+                .map_or(activity, |(command, key)| {
+                    if key
+                        .split_once('@')
+                        .is_some_and(|(plugin, _)| plugin == phase.item)
+                        || key == phase.item
+                    {
+                        command
+                    } else {
+                        activity
+                    }
+                });
             phase.activity = safe_label(activity);
             self.refresh(now);
         }
@@ -300,15 +313,18 @@ fn line(phase: &Phase, elapsed: Duration, width: usize) -> String {
     if let Some(total) = phase.total {
         body.push_str(&format!("  {} of {total}", phase.done));
     }
-    for label in [&phase.item, &phase.activity] {
-        if !label.is_empty() {
-            body.push_str("  ");
-            body.push_str(label);
-        }
+    if !phase.item.is_empty() {
+        body.push_str("  ");
+        body.push_str(&phase.item);
     }
     let time = format!("  {}s", elapsed.as_secs());
     if width <= time.len() {
         return time[time.len() - width..].into();
+    }
+    if !phase.activity.is_empty() && body.width() + 2 + phase.activity.width() + time.len() <= width
+    {
+        body.push_str("  ");
+        body.push_str(&phase.activity);
     }
     let mut remaining = width - time.len();
     let body: String = body
