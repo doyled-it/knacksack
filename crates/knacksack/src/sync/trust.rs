@@ -1438,6 +1438,33 @@ mod tests {
     }
 
     #[test]
+    fn skip_prompt_shows_one_folder_line_below_the_package_header() {
+        let folder = (PathBuf::from("/work/team skills"), "../team skills".into());
+        let mut hook = hook(Case::New);
+        hook.folder = Some(folder.clone());
+        let mut mcp = mcp(Case::New);
+        mcp.folder = Some(folder);
+        let skippable = [hook.key(), mcp.key()];
+        let mut out = Vec::new();
+
+        write_prompt_lines(&mut out, &Theme::plain(80), &[hook, mcp], &skippable, false).unwrap();
+
+        let output = String::from_utf8(out).unwrap();
+        let folder_lines: Vec<_> = output
+            .lines()
+            .filter(|line| line.starts_with("  from the folder "))
+            .collect();
+        assert_eq!(
+            folder_lines,
+            ["  from the folder /work/team skills (declared as ../team skills)"]
+        );
+        assert_eq!(
+            output.lines().take(2).collect::<Vec<_>>(),
+            ["hooky 1.0.0, for Claude Code and Codex:", folder_lines[0]]
+        );
+    }
+
+    #[test]
     fn raw_part_ids_appear_only_with_verbose() {
         let lines = review_lines(&[hook(Case::New)], true);
         assert_eq!(
