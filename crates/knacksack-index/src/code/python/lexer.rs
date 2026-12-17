@@ -210,7 +210,7 @@ impl<'a> Lexer<'a> {
             let prefix = name.to_ascii_lowercase();
             if matches!(
                 prefix.as_str(),
-                "r" | "b" | "f" | "u" | "rb" | "br" | "rf" | "fr"
+                "r" | "b" | "f" | "t" | "u" | "rb" | "br" | "rf" | "fr" | "rt" | "tr"
             ) {
                 return self.string(quote, &prefix);
             }
@@ -233,7 +233,7 @@ impl<'a> Lexer<'a> {
                 {
                     let raw = &self.source[start..self.at];
                     self.at += width;
-                    if prefix.contains('f') && raw.contains(['{', '}']) {
+                    if prefix.contains(['f', 't']) && raw.contains(['{', '}']) {
                         return Ok(Kind::DynamicText);
                     }
                     return Ok(if prefix.contains('r') {

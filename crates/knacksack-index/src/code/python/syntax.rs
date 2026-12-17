@@ -6,8 +6,10 @@ use std::{
 
 use super::{
     Budget, Edge, LimitReached,
+    imports::known_import,
     lexer::{Kind, Token},
     shell::EdgeKind,
+    shell::MAX_DEPTH,
     table,
 };
 
@@ -87,13 +89,32 @@ impl<'a> Iterator for Arguments<'_, 'a> {
     }
 }
 
+struct Alias {
+    at: usize,
+    name: String,
+    opaque: bool,
+}
+
+#[derive(Default)]
+struct AliasHistory {
+    entries: Vec<Alias>,
+    conflicting: bool,
+}
+
+#[derive(Default)]
+struct Locals<'a> {
+    aliases: BTreeMap<&'a str, AliasHistory>,
+    assignments: BTreeMap<&'a str, Option<Range<usize>>>,
+    reference_names: BTreeSet<&'a str>,
+    rebound: BTreeSet<&'a str>,
+}
+
 #[derive(Default)]
 pub(super) struct Bindings<'a> {
-    aliases: BTreeMap<&'a str, Vec<(usize, String)>>,
-    assignments: BTreeMap<&'a str, Option<Range<usize>>>,
+    scopes: Vec<(usize, Locals<'a>)>,
+    scope_at: BTreeMap<usize, usize>,
     assignment_values: BTreeMap<usize, &'a str>,
     imports: BTreeMap<usize, usize>,
-    modules: BTreeMap<&'a str, usize>,
     foreign_imports: BTreeSet<usize>,
     star_imports: BTreeSet<usize>,
     definitions: BTreeMap<usize, Definition<'a>>,
@@ -114,20 +135,52 @@ impl<'a> Bindings<'a> {
     ) -> Result<(), LimitReached> {
         let mut at = 0;
         let mut start = true;
+        self.scopes.push((0, Locals::default()));
+        let mut scope = 0;
+        let mut functions = Vec::new();
+        let mut pending: Option<(usize, usize)> = None;
         while at < tokens.0.len() {
             budget.spend(1)?;
+            let token = &tokens.0[at];
+            if let Some((body, header)) = pending
+                && at == body
+            {
+                if functions.len() >= MAX_DEPTH {
+                    return Err(LimitReached);
+                }
+                let child = self.scopes.len();
+                self.scopes.push((scope, Locals::default()));
+                functions.push((token.line, tokens.0[header].indent, !tokens.mark(at, b'\n')));
+                scope = child;
+                self.scope_at.insert(at, scope);
+                pending = None;
+                start = true;
+            }
+            if start && !tokens.mark(at, b'\n') {
+                let previous = scope;
+                while functions.last().is_some_and(|&(line, indent, inline)| {
+                    token.line != line && (inline || token.indent <= indent)
+                }) {
+                    functions.pop();
+                    scope = self.scopes[scope].0;
+                }
+                if scope != previous {
+                    self.scope_at.insert(at, scope);
+                }
+            }
             if start || (at > 0 && tokens.mark(at - 1, b':')) {
                 match tokens.name(at) {
                     Some("import" | "from") => {
                         let end = statement_end(tokens, at);
                         budget.spend(end - at)?;
                         self.imports.insert(at, end);
-                        self.import(tokens, at, end, file, edges, budget)?;
+                        self.import(tokens, at..end, scope, file, edges, budget)?;
                         at = end;
                         continue;
                     }
                     Some("def") => {
                         if let Some(definition) = definition(tokens, at) {
+                            pending = Some((definition.body, at));
                             self.definitions.insert(at, definition);
                         }
                     }
@@ -139,7 +192,7 @@ impl<'a> Bindings<'a> {
                     .checked_sub(1)
                     .is_some_and(|prev| tokens.mark(prev, b'.'))
             {
-                self.assignment(tokens, at, name, start);
+                self.assignment(tokens, at, name, start, scope);
             }
             start = tokens.mark(at, b'\n')
                 || tokens.mark(at, b';')
@@ -149,7 +202,14 @@ impl<'a> Bindings<'a> {
         Ok(())
     }
 
-    fn assignment(&mut self, tokens: &Tokens<'a>, at: usize, name: &'a str, start: bool) {
+    fn assignment(
+        &mut self,
+        tokens: &Tokens<'a>,
+        at: usize,
+        name: &'a str,
+        start: bool,
+        scope: usize,
+    ) {
         let next = at + 1;
         let equals = if start && tokens.mark(next, b':') {
             annotation_end(tokens, next + 1)
@@ -185,6 +245,9 @@ impl<'a> Bindings<'a> {
         let iteration = at
             .checked_sub(1)
             .is_some_and(|prev| matches!(tokens.name(prev), Some("for" | "as" | "del")));
+        if ordinary || augmented || iteration {
+            self.scopes[scope].1.rebound.insert(name);
+        }
         if ordinary {
             let end = statement_end(tokens, equals + 1);
             let rhs = equals + 1;
@@ -194,18 +257,22 @@ impl<'a> Bindings<'a> {
                     || (tokens.mark(chain, b'(') && tokens.close(chain) == end.checked_sub(1)))
             {
                 self.assignment_values.insert(rhs, name);
+                self.scopes[scope].1.reference_names.insert(name);
             }
-            self.assignments
+            self.scopes[scope]
+                .1
+                .assignments
                 .entry(name)
                 .and_modify(|value| *value = None)
                 .or_insert(Some(equals + 1..end));
         } else if augmented || subscript || mutation || iteration {
-            self.assignments.insert(name, None);
+            self.scopes[scope].1.assignments.insert(name, None);
         }
     }
 
     pub fn constant(&self, name: &str, at: usize) -> Option<Range<usize>> {
-        self.assignments
+        self.locals(name, self.scope(at))?
+            .assignments
             .get(name)?
             .as_ref()
             .filter(|range| range.end <= at)
@@ -225,17 +292,46 @@ impl<'a> Bindings<'a> {
     }
 
     pub fn imported_module(&self, name: &str, at: usize) -> bool {
-        self.modules.get(name).is_some_and(|start| *start < at)
+        self.imported_name(name, at)
+            .is_some_and(|alias| !alias.opaque)
+    }
+
+    pub fn opaque_import(&self, name: &str, at: usize) -> bool {
+        self.imported_name(name, at)
+            .is_some_and(|alias| alias.opaque)
+    }
+
+    pub fn conflicting(&self, name: &str, at: usize) -> bool {
+        let scope = self.scope(at);
+        let Some(locals) = self.locals(name, scope) else {
+            return false;
+        };
+        let aliases = locals.aliases.get(name);
+        let assigned = locals.assignments.get(name);
+        aliases.is_some_and(|history| {
+            (scope != 0 && history.conflicting) || locals.rebound.contains(name)
+        }) || matches!(assigned, Some(None)) && locals.reference_names.contains(name)
+    }
+
+    pub fn explicit_module_rebind(&self, name: &str, at: usize) -> Option<usize> {
+        // A straight-line module reassignment is visible at this call site.
+        // A function body may run while any of its outer bindings are active.
+        if self.scope(at) == 0 {
+            return self.reference(name, at).map(|rhs| rhs.end - 1);
+        }
+        None
     }
 
     pub fn reference(&self, name: &str, at: usize) -> Option<Range<usize>> {
-        let rhs = self.constant(name, at)?;
-        if self.assignment_values.contains_key(&rhs.start)
+        let scope = self.scope(at);
+        let rhs = self.locals(name, scope)?.assignments.get(name)?.as_ref()?;
+        if (scope != 0 || rhs.end <= at)
+            && self.assignment_values.contains_key(&rhs.start)
             && self
                 .imported_name(name, at)
-                .is_none_or(|(at, _)| at < rhs.start)
+                .is_none_or(|alias| alias.at < rhs.start)
         {
-            return Some(rhs);
+            return Some(rhs.clone());
         }
         None
     }
@@ -243,7 +339,7 @@ impl<'a> Bindings<'a> {
     pub fn assignment_value(&self, start: usize, end: usize) -> bool {
         self.assignment_values
             .get(&start)
-            .and_then(|name| self.assignments.get(name))
+            .and_then(|name| self.scopes[self.scope(start)].1.assignments.get(name))
             .is_some_and(|range| range.as_ref() == Some(&(start..end)))
     }
 
@@ -265,7 +361,7 @@ impl<'a> Bindings<'a> {
         let first = tokens.name(start).unwrap_or_default();
         let prefix = self
             .imported_name(first, start)
-            .map_or(first, |(_, prefix)| prefix);
+            .map_or(first, |alias| alias.name.as_str());
         if end == start + 1 {
             return Ok(Cow::Borrowed(prefix));
         }
@@ -280,22 +376,55 @@ impl<'a> Bindings<'a> {
         Ok(Cow::Owned(result))
     }
 
-    fn imported_name(&self, local: &str, at: usize) -> Option<(usize, &str)> {
-        let history = self.aliases.get(local)?;
-        let before = history.partition_point(|(position, _)| *position < at);
-        let (position, name) = history.get(before.checked_sub(1)?)?;
-        Some((*position, name.as_str()))
+    fn scope(&self, at: usize) -> usize {
+        self.scope_at
+            .range(..=at)
+            .next_back()
+            .map_or(0, |(_, &scope)| scope)
+    }
+
+    fn locals(&self, name: &str, mut scope: usize) -> Option<&Locals<'a>> {
+        loop {
+            let (parent, local) = &self.scopes[scope];
+            if local.aliases.contains_key(name) || local.assignments.contains_key(name) {
+                return Some(local);
+            }
+            if scope == 0 {
+                return None;
+            }
+            scope = *parent;
+        }
+    }
+
+    fn imported_name(&self, local: &str, at: usize) -> Option<&Alias> {
+        let scope = self.scope(at);
+        let history = &self.locals(local, scope)?.aliases.get(local)?.entries;
+        if scope != 0 {
+            return history.first();
+        }
+        let before = history.partition_point(|entry| entry.at < at);
+        history.get(before.checked_sub(1)?)
+    }
+
+    fn add_alias(&mut self, scope: usize, local: &'a str, alias: Alias) {
+        let history = self.scopes[scope].1.aliases.entry(local).or_default();
+        history.conflicting |= history
+            .entries
+            .first()
+            .is_some_and(|entry| entry.name != alias.name || entry.opaque != alias.opaque);
+        history.entries.push(alias);
     }
 
     fn import(
         &mut self,
         tokens: &Tokens<'a>,
-        start: usize,
-        end: usize,
+        range: Range<usize>,
+        scope: usize,
         file: &str,
         edges: &mut Vec<Edge>,
         budget: &mut Budget,
     ) -> Result<(), LimitReached> {
+        let Range { start, end } = range;
         let mut at = start + 1;
         let mut module = String::new();
         let mut relative = 0;
@@ -330,15 +459,22 @@ impl<'a> Bindings<'a> {
         if relative == 0 && table::foreign_module(&module) {
             self.foreign_imports.insert(start);
         }
-        if relative == 0 && !module.is_empty() && tokens.mark(at, b'*') {
+        if tokens.mark(at, b'*') {
             budget.spend(1)?;
-            for (member, resolved) in table::exports(&module) {
-                self.star_imports.insert(start);
-                if member != "*" && !member.contains('.') {
-                    self.aliases
-                        .entry(member)
-                        .or_default()
-                        .push((start, resolved.into()));
+            self.star_imports.insert(start);
+            if relative == 0 {
+                for (member, resolved) in table::exports(&module) {
+                    if member != "*" && !member.contains('.') {
+                        self.add_alias(
+                            scope,
+                            member,
+                            Alias {
+                                at: start,
+                                name: resolved.into(),
+                                opaque: false,
+                            },
+                        );
+                    }
                 }
             }
         }
@@ -376,7 +512,6 @@ impl<'a> Bindings<'a> {
                 if module.is_empty() {
                     budget.spend(name.len())?;
                     edges.push(import_edge(&name, 0, file, tokens.0[start].line, false));
-                    self.modules.entry(alias.unwrap_or(first)).or_insert(start);
                     if table::foreign_module(&name) {
                         self.foreign_imports.insert(start);
                     }
@@ -389,19 +524,32 @@ impl<'a> Bindings<'a> {
                         tokens.0[start].line,
                     ));
                 }
-                let resolved = if !module.is_empty() {
-                    budget.spend(module.len() + name.len())?;
-                    format!("{module}.{name}")
-                } else if alias.is_some() {
-                    name
-                } else {
-                    first.into()
-                };
-                self.aliases
-                    .entry(alias.unwrap_or(first))
-                    .or_default()
-                    .push((start, resolved));
             }
+            let opaque = relative > 0
+                || !known_import(&if module.is_empty() {
+                    name.replace('.', "/")
+                } else {
+                    module.replace('.', "/")
+                });
+            let resolved = if relative > 0 {
+                first.into()
+            } else if !module.is_empty() {
+                budget.spend(module.len() + name.len())?;
+                format!("{module}.{name}")
+            } else if alias.is_some() {
+                name
+            } else {
+                first.into()
+            };
+            self.add_alias(
+                scope,
+                alias.unwrap_or(first),
+                Alias {
+                    at: start,
+                    name: resolved,
+                    opaque,
+                },
+            );
             if !tokens.mark(at, b',') {
                 break;
             }

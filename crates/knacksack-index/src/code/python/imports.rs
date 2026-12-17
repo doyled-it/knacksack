@@ -54,7 +54,6 @@ const PURE_STDLIB: &[&str] = &[
     "_zstd",
     "abc",
     "annotationlib",
-    "argparse",
     "array",
     "ast",
     "base64",
@@ -64,7 +63,6 @@ const PURE_STDLIB: &[&str] = &[
     "cmath",
     "collections",
     "colorsys",
-    "contextlib",
     "contextvars",
     "copy",
     "copyreg",
@@ -80,7 +78,6 @@ const PURE_STDLIB: &[&str] = &[
     "errno",
     "fnmatch",
     "fractions",
-    "functools",
     "gc",
     "genericpath",
     "getopt",
@@ -121,13 +118,13 @@ const PURE_STDLIB: &[&str] = &[
     "tomllib",
     "traceback",
     "types",
-    "typing",
     "unicodedata",
     "weakref",
     "zlib",
     "zoneinfo",
 ];
 const TABLE_STDLIB: &[&str] = &[
+    "argparse",
     "asyncio",
     "builtins",
     "bz2",
@@ -136,10 +133,12 @@ const TABLE_STDLIB: &[&str] = &[
     "codecs",
     "codeop",
     "compileall",
+    "contextlib",
     "ctypes",
     "dbm",
     "fileinput",
     "ftplib",
+    "functools",
     "glob",
     "gzip",
     "http",
@@ -174,6 +173,7 @@ const TABLE_STDLIB: &[&str] = &[
     "telnetlib",
     "tempfile",
     "timeit",
+    "typing",
     "urllib",
     "webbrowser",
     "xmlrpc",
@@ -342,33 +342,27 @@ const UNKNOWN_STDLIB: &[&str] = &[
 ];
 const PURE_PACKAGES: &[&str] = &[
     "attrs",
-    "click",
     "colorama",
     "dataclasses_json",
     "dateutil",
-    "jinja2",
     "markdown_it",
     "packaging",
     "pydantic",
     "pytz",
-    "rich",
-    "six",
     "tomli",
     "tqdm",
-    "typing_extensions",
 ];
 const PURE_MODULES: &[&str] = &[
-    "fastmcp",
-    "fastmcp.server",
-    "mcp",
-    "mcp.server",
-    "mcp.server.fastmcp",
     "mcp.server.stdio",
     "mcp.types",
     "os.path",
     "urllib.error",
     "urllib.parse",
 ];
+
+pub(super) fn stdlib_module(name: &str) -> bool {
+    PURE_STDLIB.binary_search(&name).is_ok() || TABLE_STDLIB.binary_search(&name).is_ok()
+}
 
 pub(in crate::code) fn known_import(path: &str) -> bool {
     let (root, _) = path.split_once('/').unwrap_or((path, ""));
@@ -379,6 +373,13 @@ pub(in crate::code) fn known_import(path: &str) -> bool {
         return true;
     }
     if TABLE_STDLIB.binary_search(&path).is_ok() {
+        return true;
+    }
+    if matches!(
+        path,
+        "fastmcp" | "fastmcp/server" | "mcp/server/fastmcp" | "rich/console"
+    ) || root == "rich" && path == root
+    {
         return true;
     }
     let module = path.replace('/', ".");
@@ -403,6 +404,16 @@ mod tests {
                 assert!(seen.insert(name), "{name} has multiple classifications");
                 assert_eq!(known_import(name), known, "{name}");
             }
+        }
+    }
+
+    #[test]
+    fn pure_imports_have_no_effectful_call_rows() {
+        for module in PURE_STDLIB.iter().chain(PURE_PACKAGES).chain(PURE_MODULES) {
+            assert!(
+                super::super::table::exports(module).next().is_none(),
+                "{module}"
+            );
         }
     }
 
