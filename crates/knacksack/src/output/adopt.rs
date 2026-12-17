@@ -49,9 +49,9 @@ fn preview_to(
         return Ok(());
     }
     let shown = if globals.json || (confirming && (globals.quiet || !stdout_terminal)) {
-        write_preview(stderr, plan, remove_project_scope)
+        write_preview(stderr, plan, remove_project_scope, globals.verbose > 0)
     } else {
-        write_preview(stdout, plan, remove_project_scope)
+        write_preview(stdout, plan, remove_project_scope, globals.verbose > 0)
     }?;
     for index in shown {
         plan.skipped[index].previewed = true;
@@ -63,9 +63,11 @@ fn write_preview(
     out: &mut impl Write,
     plan: &Plan,
     remove_project_scope: bool,
+    verbose: bool,
 ) -> io::Result<BTreeSet<usize>> {
     let mut shown = BTreeSet::new();
     let mut blocks = Vec::<PreviewGroup>::new();
+    let mut unchecked = 0;
     for row in &plan.preview_rows {
         let package = plan.packages.iter().find(|package| {
             package
@@ -140,9 +142,19 @@ fn write_preview(
                     .or_default()
                     .insert(row.agent.display_name());
             }
-            if let Some(note) = plan.preview_notes.get(&row.note_key()) {
+            let note = match plan.preview_notes.get(&row.note_key()) {
+                Some(crate::adopt::PreviewEdit::Modified) => {
+                    Some("local edits require separate removal confirmation.".into())
+                }
+                Some(crate::adopt::PreviewEdit::Unchecked(reason)) => {
+                    unchecked += 1;
+                    verbose.then(|| format!("local edits could not be checked because {reason}."))
+                }
+                None => None,
+            };
+            if let Some(note) = note {
                 notes
-                    .entry(note.clone())
+                    .entry(note)
                     .or_default()
                     .insert(row.agent.display_name());
             }
@@ -231,12 +243,25 @@ fn write_preview(
         }
         writeln!(out)?;
     }
+    if unchecked > 0 {
+        let copies = if unchecked == 1 {
+            "plugin copy"
+        } else {
+            "plugin copies"
+        };
+        let summary = format!(
+            "Local edits could not be checked for {unchecked} {copies} because the installed files could not be compared with the source. The journal cannot restore edits to the native cache."
+        );
+        for line in super::width::wrap(&summary, 100, "", "  ") {
+            writeln!(out, "{line}")?;
+        }
+    }
     if plan
         .preview_rows
         .iter()
         .any(|row| row.agent == Agent::Claude)
     {
-        let note = "Claude Code checks settings and generated files and validates the plugin manifest. It has no loaded-plugin query.";
+        let note = "ks checks the files and settings and validates the manifest. It cannot confirm what Claude Code actually loads.";
         for line in super::width::wrap(note, 100, "", "  ") {
             writeln!(out, "{line}")?;
         }
@@ -776,7 +801,7 @@ mod tests {
     }
 
     #[test]
-    fn renders_a_blocked_preview_and_the_claude_gate_limit() {
+    fn rehearsal_renders_a_blocked_preview_and_the_gate_limit() {
         let plan = Plan {
             preview_rows: vec![Candidate {
                 agent: Agent::Claude,
@@ -807,7 +832,7 @@ mod tests {
             ..Plan::default()
         };
         let mut out = Vec::new();
-        write_preview(&mut out, &plan, false).unwrap();
+        write_preview(&mut out, &plan, false, false).unwrap();
         assert_eq!(
             String::from_utf8(out).unwrap(),
             concat!(
@@ -815,13 +840,13 @@ mod tests {
                 "    from    unknown\n",
                 "    note    not adopted: the marketplace is no longer registered\n",
                 "\n",
-                "Claude Code checks settings and generated files and validates the plugin manifest. It has no\n  loaded-plugin query.\n",
+                "ks checks the files and settings and validates the manifest. It cannot confirm what Claude Code\n  actually loads.\n",
             )
         );
     }
 
     #[test]
-    fn sends_changed_interactive_rows_to_stderr_and_reports_a_write_failure() {
+    fn rehearsal_sends_changed_interactive_rows_to_stderr_and_reports_a_write_failure() {
         let locked = crate::lock::Lock::parse(&format!(
             "version = 1\n[[package]]\nname = 'demo'\nsource = 'git+https://example.org/team/demo'\ncommit = '{}'\nchecksum = 'sha256:{}'\n",
             "a".repeat(40), "0".repeat(64)
@@ -870,6 +895,12 @@ mod tests {
             preview_rows: vec![row],
             ..Plan::default()
         };
+        plan.preview_notes.insert(
+            plan.preview_rows[0].note_key(),
+            crate::adopt::PreviewEdit::Unchecked(
+                "the native cache could not be matched to source files",
+            ),
+        );
         for (quiet, stdout_terminal) in [(true, true), (false, false)] {
             let globals = Globals {
                 global: true,
@@ -893,7 +924,7 @@ mod tests {
             assert!(stdout.is_empty());
             assert_eq!(
                 String::from_utf8(stderr).unwrap(),
-                "demo@native   Codex, user scope, 1.0.0 -> aaaaaaa\n    from    github.com/example-org/upstream plugins/demo\n    via     native\n    note    already in ks.toml\n\n"
+                "demo@native   Codex, user scope, 1.0.0 -> aaaaaaa\n    from    github.com/example-org/upstream plugins/demo\n    via     native\n    note    already in ks.toml\n\nLocal edits could not be checked for 1 plugin copy because the installed files could not be compared\n  with the source. The journal cannot restore edits to the native cache.\n"
             );
             let mut closed = &mut [][..];
             let error = preview_to(
@@ -940,14 +971,14 @@ mod tests {
         .unwrap();
         preview_line(
             &mut out,
-            "    from    ",
+            "    source  ",
             &format!("https://example.test/{first}/{last}/marketplace.json"),
         )
         .unwrap();
         assert_eq!(
             String::from_utf8(out).unwrap(),
             format!(
-                "{first}@\n    {last}   Claude Code, user scope, 1.0.0\n    from    https://example.test/{first}/\n            {last}/marketplace.json\n"
+                "{first}@\n    {last}   Claude Code, user scope, 1.0.0\n    source  https://example.test/{first}/\n            {last}/marketplace.json\n"
             )
         );
     }

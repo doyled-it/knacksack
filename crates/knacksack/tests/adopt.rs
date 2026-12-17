@@ -1653,11 +1653,15 @@ exec "${0%/*}/real/git" "$@"
             .success();
         let text = String::from_utf8_lossy(&output.get_output().stdout);
         assert!(text.contains("Claude Code and Codex"), "{text}");
-        assert!(text.contains("local edits could not be checked"), "{text}");
+        assert!(
+            text.contains("Local edits could not be checked for 1 plugin copy"),
+            "{text}"
+        );
         assert!(
             text.lines().all(|line| line.chars().count() <= 100),
             "{text}"
         );
+        assert!(!text.contains("the native install folder"), "{text}");
         let trace = fs::read_to_string(root.join("home/git-trace")).unwrap();
         assert_eq!(
             trace.lines().filter(|line| *line == "refs").count(),

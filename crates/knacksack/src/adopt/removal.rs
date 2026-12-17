@@ -279,19 +279,31 @@ enum EditState {
     Unknown(&'static str),
 }
 
+pub(crate) enum PreviewEdit {
+    Modified,
+    Unchecked(&'static str),
+}
+
+impl PreviewEdit {
+    pub(crate) fn removal_notice(&self) -> Option<String> {
+        match self {
+            Self::Unchecked(reason) => Some(edit_notice(reason)),
+            Self::Modified => None,
+        }
+    }
+}
+
 pub(super) fn preview_edits(
     adoption: &Adoption<'_>,
     packages: &[Package],
-) -> BTreeMap<(&'static str, String, NativeScope), String> {
+) -> BTreeMap<(&'static str, String, NativeScope), PreviewEdit> {
     packages
         .iter()
         .flat_map(|package| {
             package.rows.iter().filter_map(|row| {
                 let note = match edit_state(adoption, row, &package.locked) {
-                    EditState::Unknown(reason) => edit_notice(reason),
-                    EditState::Modified => {
-                        "local edits require separate removal confirmation.".into()
-                    }
+                    EditState::Unknown(reason) => PreviewEdit::Unchecked(reason),
+                    EditState::Modified => PreviewEdit::Modified,
                     EditState::Clean => return None,
                 };
                 Some((row.note_key(), note))
