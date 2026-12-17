@@ -358,6 +358,8 @@ A project check warns about absolute marketplace paths because they are machine 
 
 A plugin that contains agent definitions alongside other components gets a note when it targets Codex. A plugin with only agent definitions and packaging files gets a warning because Codex skips the plugin. In JSON, notes appear in the `warnings` array with `"level": "note"`. The status line counts warnings only.
 
+If a bare skill's root `SKILL.md` is a symlink, `ks check` reports that plugin components cannot be symlinks, as `ks lock` and `ks sync` do. Replace the symlink with a regular file.
+
 ## ks version
 
 Bump or set the package version.
