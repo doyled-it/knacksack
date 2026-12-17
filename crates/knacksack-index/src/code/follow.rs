@@ -8,10 +8,11 @@ use super::{
     budget::{MAX_PACKAGE_INPUT_BYTES, STEPS_PER_BYTE},
     js,
     launch::{
-        self, Launch, ROOT_ENV, launches, package_path, package_root_path, preload_env, url_host,
+        self, BinPath, Launch, ROOT_ENV, fixed_system_env, launch_env, launches, package_path,
+        package_root_path, preload_variable, url_host,
     },
-    python, read_shell, shell,
-    shell::EdgeKind,
+    python, shell,
+    shell::{EdgeKind, SearchPath},
 };
 use crate::{
     checksum::{Entry, EntryKind, fold_package_path},
@@ -30,14 +31,22 @@ pub(super) fn read_parts(
     requested: &[&ExecPart],
 ) -> Vec<CodeFindings> {
     let mut files = BTreeMap::new();
+    let mut package_bin = BTreeSet::new();
     for entry in entries {
         files
             .entry(fold_package_path(&entry.path))
             .and_modify(|entry| *entry = None)
             .or_insert(Some(entry));
+        if entry.kind != EntryKind::File
+            && let Some(program) = entry.path.strip_prefix("bin/")
+            && !program.contains('/')
+        {
+            package_bin.insert(program.to_owned());
+        }
     }
     let mut package = Package {
         files,
+        package_bin: &package_bin,
         contents: BTreeMap::new(),
         readings: BTreeMap::new(),
         reach: BTreeMap::new(),
@@ -52,7 +61,16 @@ pub(super) fn read_parts(
 }
 
 type Reach = Rc<BTreeSet<String>>;
-type Content<'a> = Result<(&'a str, Option<Language>), &'static str>;
+type ReadingKey<'a> = (&'a str, Language, BinPath);
+type Content<'a> = Result<Script<'a>, &'static str>;
+
+#[derive(Clone, Copy)]
+struct Script<'a> {
+    text: &'a str,
+    extension: Option<Language>,
+    shebang: Option<Option<Language>>,
+    batch: bool,
+}
 
 struct CachedReading {
     output: ReadOutput,
@@ -62,7 +80,8 @@ struct CachedReading {
 struct Package<'a, 'p> {
     files: BTreeMap<String, Option<&'a Entry>>,
     contents: BTreeMap<&'a str, Content<'a>>,
-    readings: BTreeMap<(&'a str, Language), Rc<CachedReading>>,
+    package_bin: &'a BTreeSet<String>,
+    readings: BTreeMap<ReadingKey<'a>, Rc<CachedReading>>,
     reach: BTreeMap<&'p [String], Reach>,
     bytes_left: usize,
     steps_left: usize,
@@ -156,7 +175,7 @@ struct Reader<'a, 'p, 'r> {
     package: &'r mut Package<'a, 'p>,
     reach: Reach,
     pending: BTreeMap<(&'a str, Edge), &'a Entry>,
-    seen: BTreeSet<(&'a str, Language)>,
+    seen: BTreeSet<ReadingKey<'a>>,
     seen_paths: BTreeSet<&'a str>,
     findings: CodeFindings,
     bytes_left: usize,
@@ -167,11 +186,20 @@ impl<'a> Reader<'a, '_, '_> {
         if part.definitions.is_empty() {
             self.findings.skip(&part.definition_path, "no launch found");
         }
-        for (file, _name) in preload_env(part) {
-            self.findings.uncertain(Reason::LoadsCodeAtRunTime, file, 1);
-        }
-        for (file, launch) in launches(part) {
-            self.launch(file, launch);
+        for (file, launch, definition) in launches(part) {
+            let mut bin = BinPath::Absent;
+            for (name, value) in launch_env(definition) {
+                let name = name.to_ascii_uppercase();
+                if preload_variable(&name)
+                    && !value.is_some_and(|value| fixed_system_env(&name, value))
+                {
+                    self.findings.uncertain(Reason::LoadsCodeAtRunTime, file, 1);
+                }
+                if name == "PATH" {
+                    bin = value.map_or(BinPath::Absent, BinPath::from_value);
+                }
+            }
+            self.launch(file, launch, bin);
             if self.package.exhausted {
                 break;
             }
@@ -194,7 +222,7 @@ impl<'a> Reader<'a, '_, '_> {
         Ok(())
     }
 
-    fn launch(&mut self, file: &str, launch: Launch<'_>) {
+    fn launch(&mut self, file: &str, launch: Launch<'_>, bin: BinPath) {
         let bytes = match &launch {
             Launch::Argv { program, args } => args.iter().fold(program.len(), |size, word| {
                 size.saturating_add(word.len()).saturating_add(1)
@@ -211,13 +239,24 @@ impl<'a> Reader<'a, '_, '_> {
             self.findings.uncertain(Reason::LimitReached, file, 1);
             return;
         }
+        let search_path = SearchPath {
+            bin,
+            package_bin: Some(self.package.package_bin),
+        };
+        let direct_program = match &launch {
+            Launch::Argv { program, .. } => Some(*program),
+            Launch::Shell { command, .. } => Some(command.trim()),
+            _ => None,
+        };
         let mut output = match &launch {
             Launch::Argv { program, args } => self.package.measure(bytes, |budget| {
-                shell::read_argv(program, args, file, budget)
+                shell::read_argv(program, args, file, budget, search_path)
             }),
-            Launch::Shell { command, shell } if shell.is_none_or(shell_name) => self
-                .package
-                .measure(bytes, |budget| read_shell(command, file, 1, budget)),
+            Launch::Shell { command, shell } if shell.is_none_or(shell_name) => {
+                self.package.measure(bytes, |budget| {
+                    shell::read_shell_with_path(command, file, 1, budget, search_path)
+                })
+            }
             Launch::Shell { .. } => return self.findings.skip(file, "language not read"),
             Launch::Remote(url) => {
                 let host =
@@ -246,18 +285,39 @@ impl<'a> Reader<'a, '_, '_> {
         if self.package.spend(output_steps(&output)).is_err() {
             return;
         }
-        for program in &output.findings.programs {
-            if !program.name.contains('/') {
-                self.follow(
-                    Edge {
-                        path: program.name.clone(),
-                        file: program.file.clone(),
-                        line: program.line,
-                        kind: EdgeKind::Command,
+        // A definition that directly names a package entry can launch it. Commands
+        // discovered inside the launched code use shell PATH lookup instead.
+        if let Some(program) = direct_program
+            && !program.contains('/')
+            && output
+                .findings
+                .programs
+                .iter()
+                .any(|item| item.name == program)
+            && !(bin == BinPath::First && self.package.package_bin.contains(program))
+            && self.lookup(program).is_some()
+        {
+            output
+                .findings
+                .unfollowed
+                .retain(|item| item.reason != Reason::UnknownProgram || item.line != 1);
+            self.follow(
+                Edge {
+                    path: program.into(),
+                    file: file.into(),
+                    line: 1,
+                    kind: if bin == BinPath::Absent {
+                        EdgeKind::Command
+                    } else {
+                        EdgeKind::ScriptWithPath {
+                            language: None,
+                            rooted: true,
+                            bin_first: bin == BinPath::First,
+                        }
                     },
-                    "",
-                );
-            }
+                },
+                "",
+            );
         }
         self.move_launch_facts(file, &launch, &mut output);
         self.collect(output, "");
@@ -305,12 +365,7 @@ impl<'a> Reader<'a, '_, '_> {
         }
     }
 
-    fn collect(&mut self, mut output: ReadOutput, directory: &str) {
-        // At this layer the package contents can resolve an otherwise unknown command.
-        output
-            .findings
-            .unfollowed
-            .retain(|item| item.reason != Reason::UnknownProgram);
+    fn collect(&mut self, output: ReadOutput, directory: &str) {
         for edge in output.edges {
             self.follow(edge, directory);
         }
@@ -318,20 +373,21 @@ impl<'a> Reader<'a, '_, '_> {
     }
 
     fn follow(&mut self, edge: Edge, directory: &str) {
+        if self.package.spend(1).is_err() {
+            self.findings
+                .uncertain(Reason::LimitReached, &edge.file, edge.line);
+            return;
+        }
         let (directory, target) = match edge.kind {
             EdgeKind::Script { rooted: true, .. }
+            | EdgeKind::ScriptWithPath { rooted: true, .. }
             | EdgeKind::UnsupportedScript { rooted: true } => ("", edge.path.as_str()),
             EdgeKind::JavaScriptImport => package_root_path(&edge.path)
                 .map_or((directory, edge.path.as_str()), |path| ("", path)),
             _ => (directory, edge.path.as_str()),
         };
         let Some(path) = normalize(directory, target) else {
-            if edge.kind == EdgeKind::UnknownCommand {
-                self.findings
-                    .uncertain(Reason::UnknownProgram, &edge.file, edge.line);
-            } else {
-                self.skip(&edge.path, OUTSIDE_PACKAGE, &edge);
-            }
+            self.skip(&edge.path, OUTSIDE_PACKAGE, &edge);
             return;
         };
         let candidate = match edge.kind {
@@ -352,14 +408,7 @@ impl<'a> Reader<'a, '_, '_> {
                     self.skip(&entry.path, "file is outside the part's reach", &edge);
                 }
             }
-            None if matches!(
-                edge.kind,
-                EdgeKind::Command | EdgeKind::PythonImport { required: false }
-            ) => {}
-            None if edge.kind == EdgeKind::UnknownCommand => {
-                self.findings
-                    .uncertain(Reason::UnknownProgram, &edge.file, edge.line);
-            }
+            None if matches!(edge.kind, EdgeKind::PythonImport { required: false }) => {}
             None => self.skip(&path, OUTSIDE_PACKAGE, &edge),
         }
     }
@@ -405,12 +454,12 @@ impl<'a> Reader<'a, '_, '_> {
                 self.findings.extend(reading.output.findings.clone());
             }
             Ok(None) => {}
-            Err(why) => {
-                if matches!(why, FILE_LIMIT | PART_LIMIT | PACKAGE_LIMIT) {
+            Err(error) => {
+                if matches!(error.why, FILE_LIMIT | PART_LIMIT | PACKAGE_LIMIT) {
                     self.findings
                         .uncertain(Reason::LimitReached, &entry.path, 1);
                 }
-                self.skip(&entry.path, why, edge);
+                self.skip_with_reason(&entry.path, error, edge);
             }
         }
     }
@@ -419,13 +468,17 @@ impl<'a> Reader<'a, '_, '_> {
         &mut self,
         entry: &'a Entry,
         kind: EdgeKind,
-    ) -> Result<Option<Rc<CachedReading>>, &'static str> {
+    ) -> Result<Option<Rc<CachedReading>>, ReadFailure> {
         if entry.kind == EntryKind::Symlink {
-            return Err("file is a symlink");
+            return Err(ReadFailure::unread("file is a symlink"));
         }
+        self.package.spend(1).map_err(|_| ReadFailure {
+            reason: Reason::LimitReached,
+            why: "step limit reached",
+        })?;
         let bytes = entry.bytes.len();
         if bytes > MAX_INPUT_BYTES {
-            return Err(FILE_LIMIT);
+            return Err(ReadFailure::unread(FILE_LIMIT));
         }
         let path = entry.path.as_str();
         if !self.seen_paths.contains(path) {
@@ -440,23 +493,37 @@ impl<'a> Reader<'a, '_, '_> {
             self.package.contents.insert(path, content);
             (content, true)
         };
-        let (text, detected) = content?;
-        let language = language(path, detected, kind).ok_or("language not read")?;
-        if !self.seen.insert((path, language)) {
+        let script = content?;
+        let language = language(script, kind)?;
+        let bin = match (language, kind) {
+            (
+                Language::Shell,
+                EdgeKind::ScriptWithPath {
+                    bin_first: true, ..
+                },
+            ) => BinPath::First,
+            (Language::Shell, EdgeKind::ScriptWithPath { .. }) => BinPath::Possible,
+            _ => BinPath::Absent,
+        };
+        let key = (path, language, bin);
+        if !self.seen.insert(key) {
             return Ok(None);
         }
-        let key = (path, language);
         let reading = if let Some(reading) = self.package.readings.get(&key) {
             Rc::clone(reading)
         } else {
             if !new_file {
                 self.package.admit(bytes)?;
             }
+            let search_path = SearchPath {
+                bin,
+                package_bin: Some(self.package.package_bin),
+            };
             let output = self.package.measure(bytes, |budget| {
                 budget
                     .add_input(bytes)
                     .expect("checked the file input limit");
-                read_script(language, text, path, budget)
+                read_script(language, script.text, path, budget, search_path)
             });
             let replay_steps = output_steps(&output);
             let reading = Rc::new(CachedReading {
@@ -470,10 +537,37 @@ impl<'a> Reader<'a, '_, '_> {
         Ok(Some(reading))
     }
 
-    fn skip(&mut self, path: &str, why: &str, edge: &Edge) {
-        self.findings.files.skipped.push((path.into(), why.into()));
+    fn skip(&mut self, path: &str, why: &'static str, edge: &Edge) {
+        self.skip_with_reason(path, ReadFailure::unread(why), edge);
+    }
+
+    fn skip_with_reason(&mut self, path: &str, error: ReadFailure, edge: &Edge) {
         self.findings
-            .uncertain(Reason::FileNotRead, &edge.file, edge.line);
+            .files
+            .skipped
+            .push((path.into(), error.why.into()));
+        self.findings.uncertain(error.reason, &edge.file, edge.line);
+    }
+}
+
+#[derive(Clone, Copy)]
+struct ReadFailure {
+    reason: Reason,
+    why: &'static str,
+}
+
+impl ReadFailure {
+    fn unread(why: &'static str) -> Self {
+        Self {
+            reason: Reason::FileNotRead,
+            why,
+        }
+    }
+}
+
+impl From<&'static str> for ReadFailure {
+    fn from(why: &'static str) -> Self {
+        Self::unread(why)
     }
 }
 
@@ -483,29 +577,43 @@ fn file_content(entry: &Entry) -> Content<'_> {
     }
     let text = std::str::from_utf8(&entry.bytes).map_err(|_| "file is not UTF-8")?;
     let path = &entry.path;
-    let detected = if python::is_python_file(path, text) {
-        Some(Language::Python)
-    } else if js::js_file(path, text) {
-        Some(Language::JavaScript)
-    } else if path
+    let extension = path
         .rsplit_once('.')
-        .is_some_and(|(_, ext)| shell_name(&ext.to_ascii_lowercase()))
-        || shell_shebang(text)
-    {
-        Some(Language::Shell)
-    } else {
-        None
+        .map(|(_, ext)| ext.to_ascii_lowercase());
+    let batch = matches!(extension.as_deref(), Some("bat" | "cmd"));
+    let extension = match extension.as_deref() {
+        _ if python::is_python_file(path, "") => Some(Language::Python),
+        _ if js::js_file(path, "") => Some(Language::JavaScript),
+        Some(ext) if shell_name(ext) => Some(Language::Shell),
+        _ => None,
     };
-    Ok((text, detected))
+    let shebang = text.strip_prefix("#!").map(|_| {
+        let line = text.lines().next().unwrap_or_default();
+        shebang_engine(&line[2..], text)
+    });
+    Ok(Script {
+        text,
+        extension,
+        shebang,
+        batch,
+    })
 }
 
-fn read_script(language: Language, text: &str, path: &str, budget: &mut Budget) -> ReadOutput {
+fn read_script(
+    language: Language,
+    text: &str,
+    path: &str,
+    budget: &mut Budget,
+    search_path: SearchPath<'_>,
+) -> ReadOutput {
     let mut output = match language {
-        Language::Shell => shell::read_admitted_shell(text, path, 1, budget),
+        Language::Shell => {
+            shell::read_admitted_shell_with_path(text, path, 1, budget, 0, search_path)
+        }
         Language::Python => python::read_admitted_python(text, path, 1, budget, 0),
         Language::JavaScript => js::read_admitted_js(text, path, 1, budget, 0),
     };
-    let unread = &mut output.findings.unfollowed;
+    let unread = &output.findings.unfollowed;
     let files = &mut output.findings.files;
     if unread
         .iter()
@@ -521,8 +629,6 @@ fn read_script(language: Language, text: &str, path: &str, budget: &mut Budget) 
     } else {
         files.read.push(path.into());
     }
-    // At this layer the package contents can resolve an otherwise unknown command.
-    unread.retain(|item| item.reason != Reason::UnknownProgram);
     // Nested code has already been read by the language readers.
     output.embedded = Vec::new();
     output
@@ -579,22 +685,39 @@ fn normalize(directory: &str, target: &str) -> Option<String> {
     (!parts.is_empty()).then(|| parts.join("/"))
 }
 
-fn language(path: &str, detected: Option<Language>, kind: EdgeKind) -> Option<Language> {
-    let extension = path
-        .rsplit_once('.')
-        .map(|(_, ext)| ext.to_ascii_lowercase());
-    if matches!(extension.as_deref(), Some("bat" | "cmd")) {
-        return None;
+fn language(script: Script<'_>, kind: EdgeKind) -> Result<Language, ReadFailure> {
+    if script.batch {
+        return Err(ReadFailure::unread("language not read"));
     }
-    match kind {
+    let inferred = match kind {
         EdgeKind::Script {
+            language: Some(language),
+            ..
+        }
+        | EdgeKind::ScriptWithPath {
             language: Some(language),
             ..
         } => Some(language),
         EdgeKind::UnsupportedScript { .. } => None,
         EdgeKind::PythonImport { .. } => Some(Language::Python),
-        _ => detected,
-    }
+        EdgeKind::Script { language: None, .. }
+        | EdgeKind::ScriptWithPath { language: None, .. }
+        | EdgeKind::Command => {
+            if let Some(engine) = script.shebang {
+                if script.extension.is_some() && script.extension != engine {
+                    return Err(ReadFailure {
+                        reason: Reason::RunsThroughAWrapper,
+                        why: "shebang disagrees with the file extension",
+                    });
+                }
+                engine
+            } else {
+                script.extension
+            }
+        }
+        _ => script.extension.or_else(|| script.shebang.flatten()),
+    };
+    inferred.ok_or_else(|| ReadFailure::unread("language not read"))
 }
 
 fn shell_name(name: &str) -> bool {
@@ -604,17 +727,71 @@ fn shell_name(name: &str) -> bool {
     )
 }
 
-fn shell_shebang(text: &str) -> bool {
-    let Some(shebang) = text.lines().next().and_then(|line| line.strip_prefix("#!")) else {
-        return false;
-    };
+fn shebang_engine(shebang: &str, text: &str) -> Option<Language> {
+    if js::js_file("", text) {
+        return Some(Language::JavaScript);
+    }
     let mut words = shebang.split_whitespace();
-    let Some(engine) = words.next() else {
-        return false;
+    let engine = words.next()?.rsplit('/').next()?;
+    let engine = if engine == "env" {
+        match words.next()? {
+            "-S" => words.next()?,
+            engine => engine,
+        }
+    } else {
+        engine
     };
-    shell_name(engine)
-        || (engine.rsplit('/').next() == Some("env")
-            && words
-                .find(|word| !word.starts_with('-'))
-                .is_some_and(shell_name))
+    shell::interpreter(engine)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn follow_and_open_each_spend_a_step() {
+        let entry = Entry {
+            path: "script.sh".into(),
+            kind: EntryKind::File,
+            bytes: vec![],
+        };
+        let package_bin = BTreeSet::new();
+        let mut package = Package {
+            files: BTreeMap::from([(entry.path.clone(), Some(&entry))]),
+            package_bin: &package_bin,
+            contents: BTreeMap::new(),
+            readings: BTreeMap::new(),
+            reach: BTreeMap::new(),
+            bytes_left: MAX_PACKAGE_INPUT_BYTES,
+            steps_left: 1,
+            exhausted: false,
+        };
+        let mut reader = Reader {
+            package: &mut package,
+            reach: Rc::new(BTreeSet::from([entry.path.clone()])),
+            pending: BTreeMap::new(),
+            seen: BTreeSet::new(),
+            seen_paths: BTreeSet::new(),
+            findings: CodeFindings::default(),
+            bytes_left: MAX_INPUT_BYTES,
+        };
+        let edge = Edge {
+            path: entry.path.clone(),
+            file: "caller.sh".into(),
+            line: 4,
+            kind: EdgeKind::Script {
+                language: Some(Language::Shell),
+                rooted: true,
+            },
+        };
+        reader.follow(edge, "");
+        let ((_, edge), entry) = reader.pending.pop_first().unwrap();
+        reader.read(entry, &edge);
+        assert!(reader.findings.files.read.is_empty());
+        assert!(reader.findings.unfollowed.iter().any(|finding| {
+            finding.reason == Reason::LimitReached
+                && finding.file == "caller.sh"
+                && finding.line == 4
+        }));
+    }
 }
