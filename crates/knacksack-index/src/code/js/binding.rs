@@ -290,7 +290,7 @@ impl<'a> Reader<'a, '_> {
     }
 
     fn record_import(&mut self, module: &str, line: usize) {
-        if module.starts_with("./") || module.starts_with("../") {
+        if super::local_import(module) {
             self.import_edge(module, line);
         } else if module.starts_with("data:") {
             self.uncertain(super::Reason::ComputedAccess, line);

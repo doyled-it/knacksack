@@ -1,7 +1,7 @@
 use knacksack_index::{
     checksum::{Entry, EntryKind},
     code::{
-        Answer, Budget, CodeFindings, Edge, Finding, Reason, read_part, read_python, read_shell,
+        Answer, Budget, CodeFindings, EdgeKind, Finding, Reason, read_part, read_python, read_shell,
     },
     executable::{EntryFiles, executable_parts},
 };
@@ -11,7 +11,10 @@ fn script(path: &str, text: &str) -> CodeFindings {
         Entry {
             path: ".mcp.json".into(),
             kind: EntryKind::File,
-            bytes: br#"{"fixture":{"command":"fixture"}}"#.to_vec(),
+            bytes: serde_json::to_vec(
+                &serde_json::json!({"fixture":{"command":format!("./{path}")}}),
+            )
+            .unwrap(),
         },
         Entry {
             path: path.into(),
@@ -72,7 +75,7 @@ sp.run(cmd)
     );
     assert_eq!(
         names(&got.programs),
-        ["(a program chosen at run time)", "fixture", "git"]
+        ["(a program chosen at run time)", "git", "hook.py"]
     );
     assert_eq!(got.unfollowed.len(), 1);
     assert_eq!(got.unfollowed[0].reason, Reason::CommandBuiltAtRunTime);
@@ -140,9 +143,9 @@ fn lexer_handles_shebang_continuations_comments_and_string_prefixes() {
     );
     assert_eq!(
         names(&got.programs),
-        ["(a program chosen at run time)", "fixture", "git"]
+        ["(a program chosen at run time)", "git", "hook"]
     );
-    assert_eq!(got.programs[2].line, 3);
+    assert_eq!(got.programs[1].line, 3);
     assert!(
         got.unfollowed
             .iter()
@@ -173,8 +176,8 @@ run(twice)
             "(a program chosen at run time)",
             "(a program chosen at run time)",
             "(a program chosen at run time)",
-            "fixture",
-            "git"
+            "git",
+            "hook.py"
         ]
     );
     assert_eq!(
@@ -312,7 +315,7 @@ fn literal_process_downloads_report_a_program_network_and_uncertainty() {
         "hook.py",
         "import subprocess, os\nsubprocess.run(['uv', 'run', '--with', 'package', 'runner'])\nos.system('pip install package')",
     );
-    assert_eq!(names(&got.programs), ["fixture", "pip", "uv"]);
+    assert_eq!(names(&got.programs), ["hook.py", "pip", "uv"]);
     assert_eq!(
         names(&got.hosts),
         ["(host given at run time)", "(host given at run time)"]
@@ -337,19 +340,19 @@ fn collects_relative_import_and_literal_script_edges() {
         &mut Budget::default(),
     );
     assert_eq!(
-        got.edges,
+        got.edges
+            .iter()
+            .filter(|edge| !matches!(edge.kind, EdgeKind::PythonImport { required: false }))
+            .map(|edge| (edge.path.as_str(), edge.file.as_str(), edge.line))
+            .collect::<Vec<_>>(),
         [
+            ("../common", 21),
+            ("./helper", 20),
             ("child.py", 24),
             ("exec_child.py", 26),
             ("hook.sh", 25),
-            ("pkg/common.py", 21),
-            ("pkg/sub/helper.py", 20),
         ]
-        .map(|(path, line)| Edge {
-            path: path.into(),
-            file: "pkg/sub/main.py".into(),
-            line
-        })
+        .map(|(path, line)| (path, "pkg/sub/main.py", line))
     );
     assert!(got.findings.unfollowed.is_empty());
 }
@@ -401,7 +404,14 @@ fn keeps_the_alias_at_each_call_and_recognizes_annotated_command_constants() {
         &mut Budget::default(),
     );
     assert_eq!(names(&got.findings.programs), ["git", "python3"]);
-    assert_eq!(got.edges[0].path, "second.py");
+    assert_eq!(
+        got.edges
+            .iter()
+            .filter(|edge| matches!(edge.kind, EdgeKind::Script { .. }))
+            .map(|edge| edge.path.as_str())
+            .collect::<Vec<_>>(),
+        ["second.py"]
+    );
     assert!(got.findings.unfollowed.is_empty());
 }
 

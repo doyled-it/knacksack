@@ -333,7 +333,7 @@ fn an_unread_language_still_counts_toward_the_part_input_cap() {
         Entry {
             path: ".mcp.json".into(),
             kind: EntryKind::File,
-            bytes: br#"{"server":{"command":"example"}}"#.to_vec(),
+            bytes: br#"{"server":{"command":"sh","args":["-c","./a.txt; ./z.sh"]}}"#.to_vec(),
         },
         Entry {
             path: "a.txt".into(),
@@ -358,4 +358,9 @@ fn an_unread_language_still_counts_toward_the_part_input_cap() {
         ]
     );
     assert!(got.hosts.is_empty());
+    assert!(
+        got.unfollowed
+            .iter()
+            .any(|item| item.reason == Reason::LimitReached && item.file == "z.sh")
+    );
 }

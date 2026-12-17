@@ -7,6 +7,7 @@ use std::{
 use super::{
     Budget, Edge, LimitReached,
     lexer::{Kind, Token},
+    shell::EdgeKind,
 };
 
 pub(super) struct Tokens<'a>(pub Vec<Token<'a>>);
@@ -258,8 +259,15 @@ impl<'a> Bindings<'a> {
                 return Ok(());
             }
             at += 1;
-            if relative > 0 && !module.is_empty() {
-                relative_edge(&module, relative, file, tokens.0[start].line, edges);
+            if !module.is_empty() {
+                budget.spend(module.len() + relative)?;
+                edges.push(import_edge(
+                    &module,
+                    relative,
+                    file,
+                    tokens.0[start].line,
+                    relative > 0,
+                ));
             }
         }
         if tokens.mark(at, b'(') {
@@ -277,10 +285,29 @@ impl<'a> Bindings<'a> {
                 None
             };
             if relative > 0 {
+                budget.spend(module.len() + name.len() + relative)?;
                 if module.is_empty() {
-                    relative_edge(&name, relative, file, tokens.0[start].line, edges);
+                    edges.push(import_edge(
+                        &name,
+                        relative,
+                        file,
+                        tokens.0[start].line,
+                        true,
+                    ));
+                } else {
+                    edges.push(import_edge(
+                        &format!("{module}.{name}"),
+                        relative,
+                        file,
+                        tokens.0[start].line,
+                        false,
+                    ));
                 }
             } else {
+                if module.is_empty() {
+                    budget.spend(name.len())?;
+                    edges.push(import_edge(&name, 0, file, tokens.0[start].line, false));
+                }
                 let resolved = if !module.is_empty() {
                     budget.spend(module.len() + name.len())?;
                     format!("{module}.{name}")
@@ -355,17 +382,16 @@ fn definition<'a>(tokens: &Tokens<'a>, at: usize) -> Option<Definition<'a>> {
     })
 }
 
-fn relative_edge(module: &str, levels: usize, file: &str, line: usize, edges: &mut Vec<Edge>) {
-    let mut directories: Vec<_> = file.split('/').collect();
-    if levels > directories.len() {
-        return;
-    }
-    directories.truncate(directories.len() - levels);
-    let module = format!("{}.py", module.replace('.', "/"));
-    directories.push(&module);
-    edges.push(Edge {
-        path: directories.join("/"),
+fn import_edge(module: &str, levels: usize, file: &str, line: usize, required: bool) -> Edge {
+    let prefix = match levels {
+        0 => String::new(),
+        1 => "./".into(),
+        _ => "../".repeat(levels - 1),
+    };
+    Edge {
+        path: prefix + &module.replace('.', "/"),
         file: file.into(),
         line,
-    });
+        kind: EdgeKind::PythonImport { required },
+    }
 }

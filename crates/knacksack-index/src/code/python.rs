@@ -1,7 +1,7 @@
 use std::{borrow::Cow, collections::BTreeSet, ops::Range};
 
 use super::{
-    Budget, CodeFindings, Edge, Finding, LimitReached, ReadOutput, Reason, launch::url_host, shell,
+    Budget, Edge, Finding, LimitReached, ReadOutput, Reason, launch::url_host, shell,
     tables::sensitive_path,
 };
 
@@ -50,31 +50,6 @@ pub(super) fn is_python_file(path: &str, text: &str) -> bool {
         Some(engine)
     };
     engine.is_some_and(|name| name.starts_with("python"))
-}
-
-pub(super) fn read_package_file(
-    findings: &mut CodeFindings,
-    budget: &mut Budget,
-    path: &str,
-    content: &str,
-) {
-    let read = read_admitted_python(content, path, 1, budget, 0).findings;
-    if read
-        .unfollowed
-        .iter()
-        .any(|item| item.reason == Reason::LimitReached)
-    {
-        findings.skip(path, "Python input or step limit reached");
-    } else if read
-        .unfollowed
-        .iter()
-        .any(|item| item.reason == Reason::FileNotRead)
-    {
-        findings.skip(path, "Python contains unread code");
-    } else {
-        findings.files.read.push(path.into());
-    }
-    findings.extend(read);
 }
 
 pub(super) fn read_admitted_python(

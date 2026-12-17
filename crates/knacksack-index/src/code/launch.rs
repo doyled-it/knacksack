@@ -67,11 +67,16 @@ fn command(value: &Value) -> Option<&str> {
 }
 
 pub(super) fn package_path(word: &str) -> &str {
+    package_root_path(word)
+        .or_else(|| word.strip_prefix("./"))
+        .unwrap_or(word)
+}
+
+pub(super) fn package_root_path(word: &str) -> Option<&str> {
     word.strip_prefix("${CLAUDE_PLUGIN_ROOT}/")
         .or_else(|| word.strip_prefix("${PLUGIN_ROOT}/"))
         .or_else(|| word.strip_prefix("$CLAUDE_PLUGIN_ROOT/"))
-        .or_else(|| word.strip_prefix("./"))
-        .unwrap_or(word)
+        .or_else(|| word.strip_prefix("$PLUGIN_ROOT/"))
 }
 
 pub(super) fn url_host(url: &str) -> Option<&str> {

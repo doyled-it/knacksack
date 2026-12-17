@@ -299,11 +299,11 @@ cp.exec("curl https://shell.example")"#);
             .map(|item| item.path.as_str())
             .collect::<Vec<_>>(),
         [
+            "../shared.mjs",
+            "./awaited.ts",
+            "./local.cjs",
+            "./side-effect",
             "next.mts",
-            "shared.mjs",
-            "src/awaited.ts",
-            "src/local.cjs",
-            "src/side-effect",
             "worker.js"
         ]
     );
@@ -402,7 +402,7 @@ fn reads_js_and_ts_extensions_and_first_line_shebangs() {
     let entries = [
         (
             ".mcp.json",
-            r#"{"server":{"command":"node","args":["entry.js"]}}"#,
+            r#"{"server":{"command":"sh","args":["-c","./entry.js; ./entry.mjs; ./entry.cjs; ./entry.ts; ./entry.mts; ./entry.cts; ./bin/node; ./bin/bun; ./bin/deno"]}}"#,
         ),
         ("entry.js", "fetch('https://js.example')"),
         ("entry.mjs", "fetch('https://mjs.example')"),

@@ -120,7 +120,10 @@ fn a_hook_without_a_launch_is_unread() {
 #[test]
 fn unread_files_are_reported_with_specific_details() {
     let mut entries = vec![
-        file(".mcp.json", r#"{"server":{"command":"example"}}"#),
+        file(
+            ".mcp.json",
+            r#"{"server":{"command":"sh","args":["-c","./bytes.sh\n./gone.sh\n./link.sh\n./other.bat\n./oversize.sh"]}}"#,
+        ),
         file("bytes.sh", [0xff]),
         file("gone.sh", ""),
         file("other.bat", "exit"),
@@ -137,7 +140,10 @@ fn unread_files_are_reported_with_specific_details() {
         got.files.skipped,
         [
             ("bytes.sh".into(), "file is not UTF-8".into()),
-            ("gone.sh".into(), "file is missing".into()),
+            (
+                "gone.sh".into(),
+                "runs a file that is not in the package".into()
+            ),
             ("link.sh".into(), "file is a symlink".into()),
             ("other.bat".into(), "language not read".into()),
             ("oversize.sh".into(), "input exceeds 32 MiB per part".into()),
@@ -147,7 +153,14 @@ fn unread_files_are_reported_with_specific_details() {
         got.answers,
         [CannotTell, CannotTell, Yes, CannotTell, CannotTell]
     );
-    assert_eq!(got.unfollowed.len(), 5);
+    assert_eq!(
+        got.unfollowed,
+        [1, 2, 3, 4, 5].map(|line| Unfollowed {
+            reason: Reason::FileNotRead,
+            file: ".mcp.json".into(),
+            line,
+        })
+    );
 }
 
 #[test]

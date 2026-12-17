@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use super::{
     Budget, CodeFindings, Finding, LimitReached, Reason,
-    launch::{package_path, url_host},
+    launch::{package_path, package_root_path, url_host},
     tables::{self, Arguments, Environment, WriteOperands},
 };
 
@@ -44,6 +44,23 @@ pub struct Edge {
     pub path: String,
     pub file: String,
     pub line: usize,
+    pub kind: EdgeKind,
+}
+
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub enum EdgeKind {
+    Script {
+        language: Option<Language>,
+        rooted: bool,
+    },
+    UnsupportedScript {
+        rooted: bool,
+    },
+    Command,
+    JavaScriptImport,
+    PythonImport {
+        required: bool,
+    },
 }
 
 #[derive(Debug, Default)]
@@ -457,7 +474,7 @@ impl<'a, 'b> Reader<'a, 'b> {
                                 .push(Finding::new(*name, self.file, word.line));
                         }
                         match *name {
-                            "CLAUDE_PLUGIN_ROOT" | "PLUGIN_ROOT" => Value::literal(".", word.line),
+                            "CLAUDE_PLUGIN_ROOT" | "PLUGIN_ROOT" => Value::literal(raw, word.line),
                             _ => Value {
                                 dynamic: true,
                                 ..Value::literal(raw, word.line)
@@ -668,12 +685,12 @@ impl<'a, 'b> Reader<'a, 'b> {
             ));
         }
         if is_script_path(program) {
-            self.edge(program, line);
+            self.script_edge(program, line, None);
         }
         if shell {
             match program {
                 "source" | "." => {
-                    self.source(args.first(), line);
+                    self.source(args.first(), line, Language::Shell);
                     return Ok(());
                 }
                 "eval" | "exec" | "trap" | "alias" => {
@@ -731,8 +748,31 @@ impl<'a, 'b> Reader<'a, 'b> {
         }
         if let Some(language) = interpreter(name) {
             self.interpret(language, args, redirects, pipe_in, line, depth);
-        } else if name == "perl" && args.iter().any(|arg| arg.is("-e") || arg.is("-E")) {
-            self.uncertain(Reason::RunsThroughAWrapper, line);
+        } else if matches!(
+            name,
+            "ruby" | "pwsh" | "powershell" | "perl" | "lua" | "php" | "Rscript" | "tclsh"
+        ) {
+            if args.iter().any(|arg| {
+                ["-e", "-E", "-c", "-Command"]
+                    .iter()
+                    .any(|flag| arg.is(flag))
+            }) {
+                self.uncertain(Reason::RunsThroughAWrapper, line);
+            } else if let Some(arg) = args.iter().find(|arg| !arg.starts_with('-')) {
+                if arg.dynamic {
+                    self.uncertain(Reason::LoadsCodeAtRunTime, arg.line);
+                } else {
+                    for path in &arg.texts {
+                        self.edge(
+                            package_path(path),
+                            arg.line,
+                            EdgeKind::UnsupportedScript {
+                                rooted: package_root_path(path).is_some(),
+                            },
+                        );
+                    }
+                }
+            }
         }
         Ok(())
     }
@@ -1029,7 +1069,7 @@ impl<'a, 'b> Reader<'a, 'b> {
             if !arg.starts_with('-') || arg.is("-") {
                 takes_stdin = arg.is("-");
                 if !takes_stdin {
-                    self.source(Some(arg), line);
+                    self.source(Some(arg), line, language);
                 }
                 break;
             }
@@ -1104,13 +1144,13 @@ impl<'a, 'b> Reader<'a, 'b> {
         }
     }
 
-    fn source(&mut self, value: Option<&Value>, line: usize) {
+    fn source(&mut self, value: Option<&Value>, line: usize, language: Language) {
         if let Some(value) = value {
             if value.dynamic {
                 self.uncertain(Reason::LoadsCodeAtRunTime, value.line);
             } else {
                 for text in &value.texts {
-                    self.edge(text, value.line);
+                    self.script_edge(text, value.line, Some(language));
                 }
             }
         } else {
@@ -1118,22 +1158,24 @@ impl<'a, 'b> Reader<'a, 'b> {
         }
     }
 
-    fn edge(&mut self, path: &str, line: usize) {
-        let relative = package_path(path);
-        if relative.starts_with('/')
-            || relative.contains('\\')
-            || relative.split('/').any(|part| part == "..")
-        {
-            self.output
-                .findings
-                .uncertain(Reason::FileNotRead, self.file, line);
-        } else {
-            self.output.edges.push(Edge {
-                path: relative.into(),
-                file: self.file.into(),
-                line,
-            });
-        }
+    fn script_edge(&mut self, path: &str, line: usize, language: Option<Language>) {
+        self.edge(
+            package_path(path),
+            line,
+            EdgeKind::Script {
+                language,
+                rooted: package_root_path(path).is_some(),
+            },
+        );
+    }
+
+    fn edge(&mut self, path: &str, line: usize, kind: EdgeKind) {
+        self.output.edges.push(Edge {
+            path: path.into(),
+            file: self.file.into(),
+            line,
+            kind,
+        });
     }
 }
 
@@ -1223,8 +1265,25 @@ fn is_script_path(word: &str) -> bool {
             && !word.starts_with("/sbin/"))
         || word.rsplit_once('.').is_some_and(|(_, ext)| {
             matches!(
-                ext,
-                "sh" | "bash" | "py" | "js" | "mjs" | "cjs" | "ts" | "mts" | "cts"
+                ext.to_ascii_lowercase().as_str(),
+                "sh" | "bash"
+                    | "py"
+                    | "js"
+                    | "mjs"
+                    | "cjs"
+                    | "ts"
+                    | "mts"
+                    | "cts"
+                    | "bat"
+                    | "cmd"
+                    | "ps1"
+                    | "rb"
+                    | "pl"
+                    | "exe"
+                    | "lua"
+                    | "php"
+                    | "r"
+                    | "tcl"
             )
         })
 }

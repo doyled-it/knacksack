@@ -4,8 +4,8 @@ use std::{
 };
 
 use super::{
-    Budget, CodeFindings, Edge, Finding, LimitReached, ReadOutput, Reason, launch::package_path,
-    shell,
+    Budget, Edge, Finding, LimitReached, ReadOutput, Reason, launch::package_root_path, shell,
+    shell::EdgeKind,
 };
 
 mod binding;
@@ -110,25 +110,8 @@ pub(super) fn js_file(path: &str, text: &str) -> bool {
         })
 }
 
-pub(super) fn read_js_file(
-    findings: &mut CodeFindings,
-    budget: &mut Budget,
-    file: &str,
-    text: &str,
-) {
-    let mut read = read_admitted_js(text, file, 1, budget, 0).findings;
-    if read
-        .unfollowed
-        .iter()
-        .any(|item| item.reason == Reason::LimitReached)
-    {
-        read.files
-            .skipped
-            .push((file.into(), "JavaScript step limit reached".into()));
-    } else {
-        read.files.read.push(file.into());
-    }
-    findings.extend(read);
+fn local_import(path: &str) -> bool {
+    path.starts_with("./") || path.starts_with("../") || package_root_path(path).is_some()
 }
 
 #[derive(Clone, Copy)]
@@ -334,9 +317,7 @@ impl<'a> Reader<'a, '_> {
                 Some(name) if name.starts_with("data:") => {
                     self.uncertain(Reason::ComputedAccess, token.line)
                 }
-                Some(name) if name.starts_with("./") || name.starts_with("../") => {
-                    self.import_edge(name, token.line)
-                }
+                Some(name) if local_import(name) => self.import_edge(name, token.line),
                 Some(_) => {}
                 None => self.uncertain(Reason::LoadsCodeAtRunTime, token.line),
             }
@@ -438,36 +419,11 @@ impl<'a> Reader<'a, '_> {
     }
 
     fn import_edge(&mut self, name: &str, line: usize) {
-        let (folder, _) = self.file.rsplit_once('/').unwrap_or(("", self.file));
-        let mut path: Vec<_> = folder.split('/').filter(|part| !part.is_empty()).collect();
-        for segment in name.split('/') {
-            match segment {
-                "" | "." => {}
-                ".." if path.pop().is_none() => {
-                    self.uncertain(Reason::FileNotRead, line);
-                    return;
-                }
-                ".." => {}
-                segment => path.push(segment),
-            }
-        }
-        self.edge(&path.join("/"), line);
-    }
-
-    fn edge(&mut self, path: &str, line: usize) {
-        let path = package_path(path);
-        if path.is_empty()
-            || path.starts_with('/')
-            || path.contains(['\\', ':', '\0'])
-            || path.split('/').any(|segment| segment == "..")
-        {
-            self.uncertain(Reason::FileNotRead, line);
-        } else {
-            self.output.edges.push(Edge {
-                path: path.into(),
-                file: self.file.into(),
-                line,
-            });
-        }
+        self.output.edges.push(Edge {
+            path: name.into(),
+            file: self.file.into(),
+            line,
+            kind: EdgeKind::JavaScriptImport,
+        });
     }
 }
