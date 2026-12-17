@@ -602,7 +602,7 @@ esac
                 "settings.json",
                 r#"{"statusLine":{"command":"show-status"}}"#,
             ),
-            ("hooks/hooks.json", r#"{"modules":["code/mod.js"]}"#),
+            ("hooks/hooks.json", r#"{"modules":["../code/mod.js"]}"#),
             ("code/mod.js", "export {};"),
             (
                 "skills/demo/SKILL.md",

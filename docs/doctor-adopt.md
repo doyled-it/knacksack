@@ -132,6 +132,14 @@ counts packages and native plugin copies separately. The result counts adopted
 packages, including entries already in `ks.toml`, and reports native removals
 separately.
 
+Adopt skips copies on an agent that cannot load the package because it contains
+only agent definitions or uses hooks in more than one file. These copies stay
+installed and are left out of the confirmation count. If no eligible copies
+remain for a package, adopt leaves it out of the proposed manifest and lock
+edits. When a new declaration loses its Codex copy and keeps its Claude Code
+copy, adopt writes `agents = ["claude"]`. The skip is informational in an
+unnamed scan. A named request for the skipped copy exits 1.
+
 Adopt requires approval for every hook or MCP server in its trust prompt.
 Declining leaves the native copy and the project files intact. Per-part
 skipping is unavailable during adoption because it changes the managed copy.

@@ -94,7 +94,9 @@ Source and pin options need exactly one spec. Adding a name that is already in t
 For example, `ks add roadmap --marketplace team-skills=https://example.org/team/skills` declares `team-skills` in `[marketplaces]` and uses it for `roadmap`. The repository URL must use HTTPS or SSH. To use an unpublished branch, push it first and use the repository's HTTPS URL.
 
 Pass `--without` with `hook:<event>`, `mcp:<name>`, `lsp:<name>`, `monitor:<name>`,
-`module:<path>`, or `setting:<name>` to exclude an executable part. Write hook events in snake_case,
+`module:<path>`, or `setting:<name>` to exclude an executable part. Use the
+resolved plugin-root-relative path for a module, such as
+`module:hooks/live/register.js`. Write hook events in snake_case,
 such as `hook:session_start`. The event selector removes hooks only from plugin
 hook files and manifests. To exclude a frontmatter hook, use `skills/<name>`,
 `commands/<name>`, or `agents/<name>` to remove its container. The bulk selectors
@@ -243,8 +245,9 @@ See [doctor and adopt](doctor-adopt.md) for scope, repair behavior, and JSON out
 
 ## ks adopt
 
-Bring native agent plugins under knacksack management. Preview the manifest edits and any version or revision changes with `ks adopt --dry-run`. The confirmation counts packages and native plugin copies. After confirmation, adopt syncs and verifies the managed copy before attempting to remove the native copy.
-New declarations allow updates, and `ks.lock` records the selected revision.
+Bring native agent plugins under knacksack management. Preview the manifest edits and any version or revision changes with `ks adopt --dry-run`. The confirmation counts packages and native plugin copies. After confirmation, adopt syncs and verifies the managed copy before attempting to remove the native copy. New declarations allow updates, and `ks.lock` records the selected revision.
+
+Adopt keeps native copies that the agent cannot load and leaves them out of the confirmation count. If a package has no eligible copies, adopt adds no declaration or lock entry for that adoption. When a new declaration loses its Codex copy and keeps its Claude Code copy, adopt writes `agents = ["claude"]`. An unnamed scan reports the skipped copy as a note. A named request for it exits 1.
 
 ```sh
 ks adopt [options] [<plugin>...]

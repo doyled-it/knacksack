@@ -33,9 +33,12 @@ inside the `hooks` object. Claude Code documents `$schema` for the plugin
 manifest and omits it from the standalone hooks file format, so `ks` rejects
 it in a hooks file. [Hooks reference](https://code.claude.com/docs/en/hooks),
 [plugin manifest reference](https://code.claude.com/docs/en/plugins/manifest-reference).
-Each module entry must be a relative path to an existing file inside the
-package. An inline hooks object with
-`modules` is a loader error. List modules in `hooks/hooks.json` or a
+Resolve each module entry relative to the directory containing its hooks file.
+For example, `./live/register.js` in `hooks/hooks.json` names
+`hooks/live/register.js` in the package. A `..` segment may move up a directory
+within the package. The resolved path must name an existing file inside the
+package. The [runtime proof](https://github.com/doyled-it/knacksack/blob/main/docs/proof/hook-module-paths.md) observed `./` entries in default and referenced hooks files and a leading `../` inside the package, and `ks` conservatively refuses `$`, `~`, `%`, trailing slashes, and `..` after a named segment.
+An inline hooks object with `modules` is a loader error. List modules in `hooks/hooks.json` or a
 hooks file referenced by the manifest. LSP and monitor file wrappers may
 contain only their `lspServers` or `monitors` key, respectively. Inline MCP and
 LSP entries use a server map directly under the manifest key. The wrapper
@@ -56,8 +59,10 @@ duplicate keys at every depth.
 Hook IDs use `<file>:<event in snake_case>:<group index>:<hook index>`. Both
 indices start at zero. A server or monitor uses its name as its ID. Names
 are 1 to 128 ASCII letters, digits, dots, underscores, or hyphens. A module's
-ID and definition are its normalized path. A command setting's ID is its
-top-level key. A server, monitor, or command setting uses its configuration
+ID and definition are its resolved path relative to the plugin root, with
+forward slashes. A root-level file with the same relative name does not become
+a module part. Both files remain subject to the shared-code rules below.
+A command setting's ID is its top-level key. A server, monitor, or command setting uses its configuration
 object as its definition. A hook's definition has three keys. The `event`
 key holds the original event spelling. The `group` key contains the
 group's fields except its `hooks` array. The value of `hook` is the handler
@@ -234,6 +239,7 @@ noninteger numbers.
 
 ## Known re-ask causes
 
+- The first sync after upgrading to hooks-file-relative module paths asks again for each installed module whose resolved ID changed.
 - Other agents' manifests, such as `.cursor-plugin/plugin.json`, `gemini-extension.json` and `.hermes-plugin/plugin.yaml`, stay in the code set. A version bump in one of them alone re-asks every part of the package.
 
 ## Accepted gaps
@@ -2168,13 +2174,14 @@ paths from the base. The Rust integration tests and the
   "name": "Module-only hooks loader",
   "entries": [
     {"path":"hooks/hooks.json","kind":"f","text":"{\"modules\":[\"./code/mod.js\"]}"},
-    {"path":"code/mod.js","kind":"f","text":"export {};"}
+    {"path":"hooks/code/mod.js","kind":"f","text":"export {};"},
+    {"path":"code/mod.js","kind":"f","text":"export const decoy = true;"}
   ],
   "expected": {
-    "shared": ["code/mod.js"],
-    "code": "sha256:51a6eb06cfd5eb42048581d5777e7a74a41840be9829ae70cced61e5a5620e82",
+    "shared": ["code/mod.js","hooks/code/mod.js"],
+    "code": "sha256:f7143bf9fe2e3cf71b2ca792d83da3eb28a0f98dae3ba526d0c2eba273e3e852",
     "parts": {
-      "module:code/mod.js": {"path": "hooks/hooks.json", "digest": "sha256:da4b439feacf413804db3b1118982fedd27f06fcef6d4205f378fe2885523008"}
+      "module:hooks/code/mod.js": {"path": "hooks/hooks.json", "digest": "sha256:1650c81ce70464f10fac12853bbcd7fbd070066b9c283d29528cf3b53e12d403"}
     }
   }
 }
@@ -2186,9 +2193,9 @@ paths from the base. The Rust integration tests and the
 {
   "name": "Missing module",
   "base": "Module-only hooks loader",
-  "remove": ["code/mod.js"],
+  "remove": ["hooks/code/mod.js"],
   "entries": [],
-  "expect_error": "module file"
+  "expect_error": "hooks/code/mod.js"
 }
 ```
 
@@ -2198,9 +2205,91 @@ paths from the base. The Rust integration tests and the
 {
   "name": "Escaping module",
   "entries": [
-    {"path":"hooks/hooks.json","kind":"f","text":"{\"modules\":[\"../mod.js\"]}"}
+    {"path":"hooks/hooks.json","kind":"f","text":"{\"modules\":[\"../../mod.js\"]}"}
   ],
-  "expect_error": "invalid component path"
+  "expect_error": "invalid module path"
+}
+```
+
+### Dollar sign in a module path
+
+```executable-parts-vector
+{
+  "name": "Dollar sign in a module path",
+  "entries": [
+    {"path":"hooks/hooks.json","kind":"f","text":"{\"modules\":[\"./$root/m.js\"]}"}
+  ],
+  "expect_error": "Module paths cannot contain '$', '~', or '%'"
+}
+```
+
+### Tilde in a module path
+
+```executable-parts-vector
+{
+  "name": "Tilde in a module path",
+  "entries": [
+    {"path":"hooks/hooks.json","kind":"f","text":"{\"modules\":[\"~/m.js\"]}"}
+  ],
+  "expect_error": "Module paths cannot contain '$', '~', or '%'"
+}
+```
+
+### Percent sign in a module path
+
+```executable-parts-vector
+{
+  "name": "Percent sign in a module path",
+  "entries": [
+    {"path":"hooks/hooks.json","kind":"f","text":"{\"modules\":[\"m%2ejs\"]}"}
+  ],
+  "expect_error": "Module paths cannot contain '$', '~', or '%'"
+}
+```
+
+### Trailing slash in a module path
+
+```executable-parts-vector
+{
+  "name": "Trailing slash in a module path",
+  "entries": [
+    {"path":"hooks/hooks.json","kind":"f","text":"{\"modules\":[\"m.js/\"]}"}
+  ],
+  "expect_error": "Module paths cannot end with '/'"
+}
+```
+
+### Nonleading parent segment in a module path
+
+```executable-parts-vector
+{
+  "name": "Nonleading parent segment in a module path",
+  "entries": [
+    {"path":"hooks/hooks.json","kind":"f","text":"{\"modules\":[\"a/../m.js\"]}"}
+  ],
+  "expect_error": "Parent segments ('..') must precede all named segments"
+}
+```
+
+### Modules in a referenced hooks file
+
+```executable-parts-vector
+{
+  "name": "Modules in a referenced hooks file",
+  "entries": [
+    {"path":".claude-plugin/plugin.json","kind":"f","text":"{\"hooks\":\"./config/hooks.json\"}"},
+    {"path":"config/hooks.json","kind":"f","text":"{\"modules\":[\"./a.js\",\"../b.js\"]}"},
+    {"path":"config/a.js","kind":"f","text":"export const a = true;"},
+    {"path":"b.js","kind":"f","text":"export const b = true;"}
+  ],
+  "expected": {
+    "shared": ["b.js", "config/a.js"],
+    "code": "sha256:cd04ecfcf0a6b40168167efef70f125fdd21a0366b6c19d26f49c526bf4ea961",
+    "parts": {
+      "module:b.js": {"path": "config/hooks.json", "digest": "sha256:476032d1c0e40d8b2ac1da798a0fe9b6fc61444286c825d38fc33136d9bab788"},
+      "module:config/a.js": {"path": "config/hooks.json", "digest": "sha256:aa99442a71fb93bdf1cf687ff3616eeca76520b55011881de0f5adfc15cf3345"}
+    }
+  }
 }
 ```
 

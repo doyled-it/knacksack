@@ -59,7 +59,7 @@ A source key (`git`, `marketplace`, `registry` or `path`) says where the package
 - `subdir` needs `git`.
 - `registry` cannot be combined with `subdir` or a pin. Use `version` to choose a release.
 - A pinned Git dependency can only use `version = "*"`.
-- Each `without` entry is `hooks`, `hook:<event>`, `mcp:<name>`, `lsp:<name>`, `monitor:<name>`, `module:<path>`, `setting:<key>`, `skills/<name>`, `commands/<name>`, `agents/<name>`, `commands` or `agents`. Use the normalized path for a module. `hook:<event>` masks hooks from plugin hook loaders. Use `skills/<name>` or `commands/<name>` to leave out a frontmatter hook together with its skill or command.
+- Each `without` entry is `hooks`, `hook:<event>`, `mcp:<name>`, `lsp:<name>`, `monitor:<name>`, `module:<path>`, `setting:<key>`, `skills/<name>`, `commands/<name>`, `agents/<name>`, `commands` or `agents`. Use the resolved plugin-root-relative path for a module. `hook:<event>` masks hooks from plugin hook loaders. Use `skills/<name>` or `commands/<name>` to leave out a frontmatter hook together with its skill or command.
 - A dependency name follows the package name rule: 1 to 64 characters of lowercase letters, digits, `.`, `_` and `-`, starting with a letter or digit.
 
 A bare name or a name with only `version` is a short name, resolved only in the root manifest: `ks` checks the registry, every marketplace you declare and the built-in one. The [resolution page](resolution.md) explains the order and the pins.

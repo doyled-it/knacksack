@@ -133,7 +133,7 @@ sets `installation` to `AVAILABLE` and `authentication` to `ON_INSTALL`.
 These defaults come from the local compatibility fixture. The build also
 derives `.codex-mcp.json` from a plugin's `.mcp.json`, using plugin-relative
 paths in place of `${CLAUDE_PLUGIN_ROOT}/` and setting `cwd` to `.` for
-servers with a command. The build leaves `hooks/hooks.json` alone. See the
+servers with a command. The generated hooks files omit the `modules` key. See the
 [compatibility proof](https://github.com/doyled-it/knacksack/blob/main/docs/proof/agent-assumptions.md#4-codex-plugin-parts-partial).
 
 Use `"${CLAUDE_PLUGIN_ROOT:-${PLUGIN_ROOT}}/bin/my-hook.sh"` for shared hook
@@ -167,7 +167,7 @@ To declare powers, add a table keyed by the part's ID.
 | MCP server | `[mcp.<server>]` |
 | Language server | `[lsp.<server>]` |
 | Monitor | `[monitor.<name>]` |
-| Module | `[module."<path>"]`. Use the normalized path relative to the plugin root, such as `code/mod.js`. |
+| Module | `[module."<path>"]`. Resolve the entry from its hooks file's directory, then use the path relative to the plugin root. For example, `./live/register.js` in `hooks/hooks.json` uses `[module."hooks/live/register.js"]`. |
 | Command setting | `[setting.<key>]`, such as `[setting.statusLine]`. |
 
 Each table accepts `fs.read`, `fs.write`, `net`, `env` and `exec` lists.

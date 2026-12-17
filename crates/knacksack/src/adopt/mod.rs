@@ -12,7 +12,10 @@ use crate::{
     lock::{Lock, LockedPackage},
     output::diagnostic::Diagnostic,
     store::Store,
-    sync::{edit::AddSpec, session::Session},
+    sync::{
+        edit::AddSpec,
+        session::{Session, SkipReason},
+    },
 };
 
 pub(crate) use plan::Planner;
@@ -100,6 +103,32 @@ impl Skipped {
         self.help = Some(help);
         self
     }
+
+    fn unsupported(
+        candidate: &Candidate,
+        reason: SkipReason,
+        implicit_selection: bool,
+        has_other_copy: bool,
+    ) -> Self {
+        let agent = candidate.agent.display_name();
+        let reason = match reason {
+            SkipReason::AgentsOnly if !has_other_copy => format!(
+                "{agent} cannot load this plugin's agent definitions, so there is nothing to adopt for it."
+            ),
+            SkipReason::AgentsOnly => format!(
+                "{agent} cannot load this plugin's agent definitions. The native copy was kept."
+            ),
+            SkipReason::HookFiles => format!(
+                "This plugin has hooks in more than one file, which {agent} cannot load. The native copy was kept."
+            ),
+        };
+        let mut skip = Self::candidate(candidate, reason);
+        skip.problem = !implicit_selection;
+        if skip.problem {
+            skip.help = Some(format!("There is nothing to retry on {agent}."));
+        }
+        skip
+    }
 }
 
 #[derive(Default)]
@@ -183,6 +212,7 @@ impl Adoption<'_> {
                 .map(|row| row.key.clone())
                 .collect();
             let mut noted = BTreeSet::new();
+            let mut selected_plugins = Vec::new();
             for native in inventory.plugins {
                 let eligible = match native.scope {
                     NativeScope::User => root.is_none(),
@@ -213,11 +243,10 @@ impl Adoption<'_> {
                         native.key
                     ));
                 }
-                let source = adapter
-                    .native_source(self.env, &native)
-                    .unwrap_or_else(|error| NativeSource::Unknown {
-                        why: error.to_string(),
-                    });
+                selected_plugins.push(native);
+            }
+            let sources = adapter.native_sources(self.env, &selected_plugins);
+            for (native, source) in selected_plugins.into_iter().zip(sources) {
                 plan.preview_rows.push(Candidate {
                     agent,
                     native,

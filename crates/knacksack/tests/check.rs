@@ -1080,7 +1080,7 @@ fn checks_module_only_hook_loaders_and_module_declarations() {
     put(
         &root,
         "hooks/hooks.json",
-        r#"{"modules":["./code/mod.js"]}"#,
+        r#"{"modules":["../code/mod.js"]}"#,
     );
     put(&root, "code/mod.js", "export {};");
     ks(&root, &["check", "--quiet"])
