@@ -8,6 +8,7 @@ use super::{
     Budget, Edge, LimitReached,
     lexer::{Kind, Token},
     shell::EdgeKind,
+    table,
 };
 
 pub(super) struct Tokens<'a>(pub Vec<Token<'a>>);
@@ -40,6 +41,14 @@ impl<'a> Tokens<'a> {
             end += 2;
         }
         end
+    }
+
+    pub fn dotted(&self, start: usize, end: usize) -> String {
+        (start..end)
+            .step_by(2)
+            .filter_map(|at| self.name(at))
+            .collect::<Vec<_>>()
+            .join(".")
     }
 
     pub fn arguments(&self, open: usize) -> Arguments<'_, 'a> {
@@ -82,7 +91,11 @@ impl<'a> Iterator for Arguments<'_, 'a> {
 pub(super) struct Bindings<'a> {
     aliases: BTreeMap<&'a str, Vec<(usize, String)>>,
     assignments: BTreeMap<&'a str, Option<Range<usize>>>,
+    assignment_values: BTreeMap<usize, &'a str>,
     imports: BTreeMap<usize, usize>,
+    modules: BTreeMap<&'a str, usize>,
+    foreign_imports: BTreeSet<usize>,
+    star_imports: BTreeSet<usize>,
     definitions: BTreeMap<usize, Definition<'a>>,
 }
 
@@ -174,6 +187,10 @@ impl<'a> Bindings<'a> {
             .is_some_and(|prev| matches!(tokens.name(prev), Some("for" | "as" | "del")));
         if ordinary {
             let end = statement_end(tokens, equals + 1);
+            let rhs = equals + 1;
+            if tokens.name(rhs).is_some() && tokens.chain(rhs) == end {
+                self.assignment_values.insert(rhs, name);
+            }
             self.assignments
                 .entry(name)
                 .and_modify(|value| *value = None)
@@ -195,6 +212,37 @@ impl<'a> Bindings<'a> {
         self.imports.get(&at).copied()
     }
 
+    pub fn star_import(&self, at: usize) -> bool {
+        self.star_imports.contains(&at)
+    }
+
+    pub fn foreign_import(&self, at: usize) -> bool {
+        self.foreign_imports.contains(&at)
+    }
+
+    pub fn imported_module(&self, name: &str, at: usize) -> bool {
+        self.modules.get(name).is_some_and(|start| *start < at)
+    }
+
+    pub fn reference(&self, name: &str, at: usize) -> Option<Range<usize>> {
+        let rhs = self.constant(name, at)?;
+        if self.assignment_values.contains_key(&rhs.start)
+            && self
+                .imported_name(name, at)
+                .is_none_or(|(at, _)| at < rhs.start)
+        {
+            return Some(rhs);
+        }
+        None
+    }
+
+    pub fn assignment_value(&self, start: usize, end: usize) -> bool {
+        self.assignment_values
+            .get(&start)
+            .and_then(|name| self.assignments.get(name))
+            .is_some_and(|range| range.as_ref() == Some(&(start..end)))
+    }
+
     pub fn definition(&self, at: usize) -> Option<&Definition<'a>> {
         self.definitions.get(&at)
     }
@@ -212,13 +260,8 @@ impl<'a> Bindings<'a> {
         budget.spend(1)?;
         let first = tokens.name(start).unwrap_or_default();
         let prefix = self
-            .aliases
-            .get(first)
-            .and_then(|history| {
-                let before = history.partition_point(|(position, _)| *position < start);
-                before.checked_sub(1).map(|index| history[index].1.as_str())
-            })
-            .unwrap_or(first);
+            .imported_name(first, start)
+            .map_or(first, |(_, prefix)| prefix);
         if end == start + 1 {
             return Ok(Cow::Borrowed(prefix));
         }
@@ -231,6 +274,13 @@ impl<'a> Bindings<'a> {
             result.push_str(name);
         }
         Ok(Cow::Owned(result))
+    }
+
+    fn imported_name(&self, local: &str, at: usize) -> Option<(usize, &str)> {
+        let history = self.aliases.get(local)?;
+        let before = history.partition_point(|(position, _)| *position < at);
+        let (position, name) = history.get(before.checked_sub(1)?)?;
+        Some((*position, name.as_str()))
     }
 
     fn import(
@@ -252,7 +302,7 @@ impl<'a> Bindings<'a> {
             }
             if tokens.name(at) != Some("import") && tokens.name(at).is_some() {
                 let end = tokens.chain(at);
-                module = dotted(tokens, at, end);
+                module = tokens.dotted(at, end);
                 at = end;
             }
             if tokens.name(at) != Some("import") {
@@ -273,10 +323,25 @@ impl<'a> Bindings<'a> {
         if tokens.mark(at, b'(') {
             at += 1;
         }
+        if relative == 0 && table::foreign_module(&module) {
+            self.foreign_imports.insert(start);
+        }
+        if relative == 0 && !module.is_empty() && tokens.mark(at, b'*') {
+            budget.spend(1)?;
+            for (member, resolved) in table::exports(&module) {
+                self.star_imports.insert(start);
+                if member != "*" && !member.contains('.') {
+                    self.aliases
+                        .entry(member)
+                        .or_default()
+                        .push((start, resolved.into()));
+                }
+            }
+        }
         while at < end {
             let Some(first) = tokens.name(at) else { break };
             let name_end = tokens.chain(at);
-            let name = dotted(tokens, at, name_end);
+            let name = tokens.dotted(at, name_end);
             at = name_end;
             let alias = if tokens.name(at) == Some("as") {
                 at += 2;
@@ -307,6 +372,10 @@ impl<'a> Bindings<'a> {
                 if module.is_empty() {
                     budget.spend(name.len())?;
                     edges.push(import_edge(&name, 0, file, tokens.0[start].line, false));
+                    self.modules.entry(alias.unwrap_or(first)).or_insert(start);
+                    if table::foreign_module(&name) {
+                        self.foreign_imports.insert(start);
+                    }
                 }
                 let resolved = if !module.is_empty() {
                     budget.spend(module.len() + name.len())?;
@@ -328,14 +397,6 @@ impl<'a> Bindings<'a> {
         }
         Ok(())
     }
-}
-
-fn dotted(tokens: &Tokens<'_>, start: usize, end: usize) -> String {
-    (start..end)
-        .step_by(2)
-        .filter_map(|at| tokens.name(at))
-        .collect::<Vec<_>>()
-        .join(".")
 }
 
 fn statement_end(tokens: &Tokens<'_>, mut at: usize) -> usize {
