@@ -100,18 +100,19 @@ fn render_group(
 ) -> io::Result<()> {
     let mut shown = std::collections::BTreeSet::new();
     for finding in findings {
-        let Some((agent, _)) = &finding.native_duplicate else {
+        let Some(duplicate) = &finding.native_duplicate else {
             render(out, theme, finding)?;
             continue;
         };
+        let agent = duplicate.agent;
         if !shown.insert(agent.as_str()) {
             continue;
         }
         let group = findings
             .iter()
             .filter_map(|finding| {
-                let (other, command) = finding.native_duplicate.as_ref()?;
-                (other == agent).then_some((finding, command))
+                let duplicate = finding.native_duplicate.as_ref()?;
+                (duplicate.agent == agent).then_some((finding, duplicate))
             })
             .collect::<Vec<_>>();
         let count = group.len();
@@ -124,13 +125,24 @@ fn render_group(
             "in {}, {count} {plugins} installed both outside ks and by ks",
             agent.display_name()
         ));
-        for (finding, command) in group {
+        for (finding, duplicate) in &group {
             if verbose {
                 diagnostic.causes.extend(finding.causes.iter().cloned());
             }
-            if !diagnostic.help.contains(command) {
-                diagnostic.help.push(command.clone());
+            if !diagnostic.help.contains(&duplicate.adopt) {
+                diagnostic.help.push(duplicate.adopt.clone());
             }
+        }
+        if verbose {
+            for (_, duplicate) in group {
+                if !diagnostic.help.contains(&duplicate.remove) {
+                    diagnostic.help.push(duplicate.remove.clone());
+                }
+            }
+        } else {
+            diagnostic.help.push(
+                "or `ks remove <name>` for the copy ks installed. Run with -v for names.".into(),
+            );
         }
         sanitize::diagnostic(&diagnostic).render(out, theme)?;
     }
@@ -217,14 +229,15 @@ mod tests {
             headline: format!("in {label}, the same name is installed outside ks and in ks"),
             causes: vec![format!("{name}@native and {name}@ks-global")],
             fix: vec![format!("`ks adopt -g --dry-run` or `ks remove -g {name}`")],
-            native_duplicate: Some((
-                if agent == "codex" {
+            native_duplicate: Some(crate::doctor::NativeDuplicate {
+                agent: if agent == "codex" {
                     Agent::Codex
                 } else {
                     Agent::Claude
                 },
-                "`ks adopt -g --dry-run`".into(),
-            )),
+                adopt: "`ks adopt -g --dry-run`".into(),
+                remove: format!("`ks remove -g {name}`"),
+            }),
         });
         for (theme, warning, help, reset) in [
             (Theme::plain(100), "warning", "help", ""),
@@ -240,7 +253,7 @@ mod tests {
             assert_eq!(
                 String::from_utf8(out).unwrap(),
                 format!(
-                    "Machine-wide checks\n{warning}{reset}: in Codex, 2 plugins are installed both outside ks and by ks\n  {help}{reset}: `ks adopt -g --dry-run`\n{warning}{reset}: in Claude Code, 1 plugin is installed both outside ks and by ks\n  {help}{reset}: `ks adopt -g --dry-run`\n"
+                    "Machine-wide checks\n{warning}{reset}: in Codex, 2 plugins are installed both outside ks and by ks\n  {help}{reset}: `ks adopt -g --dry-run`\n  {help}{reset}: or `ks remove <name>` for the copy ks installed. Run with -v for names.\n{warning}{reset}: in Claude Code, 1 plugin is installed both outside ks and by ks\n  {help}{reset}: `ks adopt -g --dry-run`\n  {help}{reset}: or `ks remove <name>` for the copy ks installed. Run with -v for names.\n"
                 )
             );
         }
@@ -263,9 +276,12 @@ mod tests {
                 "  cause: demo@native and demo@ks-global\n",
                 "  cause: extra@native and extra@ks-global\n",
                 "  help: `ks adopt -g --dry-run`\n",
+                "  help: `ks remove -g demo`\n",
+                "  help: `ks remove -g extra`\n",
                 "warning: in Claude Code, 1 plugin is installed both outside ks and by ks\n",
                 "  cause: demo@native and demo@ks-global\n",
                 "  help: `ks adopt -g --dry-run`\n",
+                "  help: `ks remove -g demo`\n",
             )
         );
         assert_eq!(json_document(&[], &machine)["findings"], json!(machine));

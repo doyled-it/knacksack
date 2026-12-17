@@ -40,7 +40,14 @@ pub(crate) struct Finding {
     pub causes: Vec<String>,
     pub fix: Vec<String>,
     #[serde(skip)]
-    pub native_duplicate: Option<(Agent, String)>,
+    pub native_duplicate: Option<NativeDuplicate>,
+}
+
+#[derive(Debug, Eq, PartialEq)]
+pub(crate) struct NativeDuplicate {
+    pub agent: Agent,
+    pub adopt: String,
+    pub remove: String,
 }
 
 impl Finding {

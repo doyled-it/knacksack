@@ -44,7 +44,8 @@ An absent agent is a problem when a locked package explicitly targets it.
 When plugins are installed both outside ks and by ks, doctor counts them for
 each agent. Use `-v` for the package names. Run the `ks adopt --dry-run`
 command shown in the warning to review how to bring the native copies under
-ks management. JSON includes each duplicate finding.
+ks management. For removal, use the individual remove commands shown with
+`-v`. JSON includes each duplicate finding.
 
 Without `--fix`, doctor leaves ks and agent state unchanged. With `--fix`, it
 prints each action before it runs unless `--quiet` is set. After a managed
@@ -131,7 +132,8 @@ For a re-export, the plugin block shows the upstream repository and package
 directory, followed by the marketplace it came through.
 A plugin excluded by a rule has a `not adopted` note with the reason. The
 result gives one count of skipped copies. All
-version or revision changes appear before the confirmation prompt. The prompt
+version or revision changes appear before the confirmation prompt. The preview
+shows both when the version and revision are known. The prompt
 counts packages and native plugin copies separately. The result counts adopted
 packages, including entries already in `ks.toml`, and reports native removals
 separately.

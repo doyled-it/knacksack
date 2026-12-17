@@ -13,7 +13,7 @@ use crate::{
     source::SourceId,
 };
 
-use super::{Doctor, Finding, Selected, Severity, ks, shell_arg};
+use super::{Doctor, Finding, NativeDuplicate, Selected, Severity, ks, shell_arg};
 
 pub(super) fn settings_paths(env: &AgentEnv, agent: Agent, project: Option<&Path>) -> Vec<PathBuf> {
     match agent {
@@ -426,7 +426,11 @@ fn native_duplicate(
         .cause(format!("{} and {}", native.key, package.plugin_key))
         .help(fix),
     );
-    finding.native_duplicate = adopt.map(|command| (agent, command));
+    finding.native_duplicate = adopt.map(|adopt| NativeDuplicate {
+        agent,
+        adopt,
+        remove,
+    });
     findings.push(finding);
 }
 
@@ -486,5 +490,63 @@ fn scoped_duplicates(
                 ks(&ScopeId::global(), "remove", &format!(" {}", package.name))
             )),
         ));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{agents::fixture_plugin, output::theme::Theme, store::Store};
+
+    #[test]
+    fn rehearsal_verbose_inventory_labels_git_and_folder_sources() {
+        let scratch = tempfile::tempdir().unwrap();
+        let env = AgentEnv::new(
+            scratch.path().join("home"),
+            scratch.path().join("state"),
+            std::sync::Arc::new(crate::agents::env::RealRunner),
+        );
+        let store = Store::open(scratch.path()).unwrap();
+        let doctor = Doctor {
+            env: &env,
+            adapters: &[],
+            store: &store,
+            global_lock: None,
+            global_root: None,
+            verbose: true,
+            json: false,
+        };
+        let git = NativePlugin {
+            marketplace_source: Some(NativeSource::Git {
+                url: "https://example.org/git".into(),
+                ref_: None,
+                subdir: None,
+            }),
+            ..fixture_plugin("git-demo")
+        };
+        let folder = NativePlugin {
+            marketplace_source: Some(NativeSource::Local {
+                path: "plugins".into(),
+            }),
+            ..fixture_plugin("folder-demo")
+        };
+        let mut findings = Vec::new();
+        native_plugins(Agent::Codex, &[git, folder], &doctor, &mut findings);
+        let mut out = Vec::new();
+        findings[0]
+            .diagnostic()
+            .render_labelled(&mut out, &Theme::plain(100), "note")
+            .unwrap();
+        assert_eq!(
+            String::from_utf8(out).unwrap(),
+            concat!(
+                "note: 2 Codex plugins installed outside ks\n",
+                "  cause: git-demo@native (user scope), installed from Git https://example.org/git, installed version\n",
+                "         unknown\n",
+                "  cause: folder-demo@native (user scope), installed from the local folder plugins, installed version\n",
+                "         unknown\n",
+                "  help: `ks adopt --dry-run` or `ks adopt -g --dry-run` for user installations\n",
+            )
+        );
     }
 }

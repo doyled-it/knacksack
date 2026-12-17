@@ -49,8 +49,17 @@ fn explicitly_requested_missing_plugin_is_reported() {
 #[cfg(unix)]
 mod unix {
     use super::*;
-    use predicates::{prelude::PredicateBooleanExt, str::contains};
+    use predicates::{
+        prelude::{Predicate, PredicateBooleanExt},
+        str::contains,
+    };
     use std::process::Command;
+
+    fn contains_preview_text(expected: String) -> impl Predicate<str> {
+        predicates::function::function(move |text: &str| {
+            text.replace("\n    ", " ").contains(&expected)
+        })
+    }
 
     fn fixture(root: &Path) -> String {
         fixture_with(root, |_| {}, &[])
@@ -177,10 +186,10 @@ esac
             .args(["adopt", "--dry-run"])
             .assert()
             .success()
-            .stdout(contains("installed version 1.0.0, selected version 1.4.0"))
-            .stdout(contains(
-                "demo@native   Claude Code, local scope, installed version 1.0.0, selected version 1.4.0\n",
-            ))
+            .stdout(contains_preview_text(format!(
+                "demo@native   Claude Code, local scope, installed version 1.0.0 (revision {revision}), selected version 1.4.0 (revision {revision})",
+                revision = &commit[..7],
+            )))
             .stdout(contains(
                 "    source  installed from Git https://example.test/team/market (demo)\n",
             ))
@@ -898,7 +907,10 @@ esac
             .args(["adopt", "-g", "--dry-run"])
             .assert()
             .success()
-            .stdout(contains("user scope, installed version 1.4.0\n"));
+            .stdout(contains(format!(
+                "user scope, installed version 1.4.0 (revision {})\n",
+                &old[..7]
+            )));
         command(&root)
             .args(["adopt", "-g", "--yes"])
             .assert()
@@ -1049,10 +1061,11 @@ esac
             .args(["adopt", "-g", "--dry-run"])
             .assert()
             .success()
-            .stdout(contains(
-                "Claude Code, user scope, installed version 1.4.0, selected version 1.5.0",
-            ))
-            .stdout(contains("Codex, user scope, installed version 1.5.0\n"));
+            .stdout(contains_preview_text(format!(
+                "Claude Code, user scope, installed version 1.4.0 (revision {}), selected version 1.5.0 (revision {})",
+                &old[..7], &tip[..7],
+            )))
+            .stdout(contains(format!("Codex, user scope, installed version 1.5.0 (revision {})\n", &tip[..7])));
         command(&root)
             .args(["adopt", "-g", "--yes"])
             .assert()
@@ -1123,13 +1136,13 @@ exec "$FIXTURE_GIT" "$@"
             .assert()
             .success()
             .stdout(contains("the native revision comparison timed out"))
-            .stdout(contains(format!(
-                "installed revision {}, selected revision {}",
+            .stdout(contains_preview_text(format!(
+                "installed version 1.4.0 (revision {}), selected revision {}",
                 &old[..7],
                 &tip[..7]
             )))
-            .stdout(contains(format!(
-                "installed revision {}, selected revision {}",
+            .stdout(contains_preview_text(format!(
+                "installed version 1.5.0 (revision {}), selected revision {}",
                 &middle[..7],
                 &tip[..7]
             )));
