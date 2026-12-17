@@ -1,0 +1,208 @@
+use serde::Serialize;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Answer {
+    Yes,
+    NoSign,
+    CannotTell,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Question {
+    Network,
+    Writes,
+    Programs,
+    Secrets,
+    Sensitive,
+}
+
+impl Question {
+    pub const ALL: [Self; 5] = [
+        Self::Network,
+        Self::Writes,
+        Self::Programs,
+        Self::Secrets,
+        Self::Sensitive,
+    ];
+}
+
+pub type Answers = [Answer; 5];
+
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Reason {
+    CommandBuiltAtRunTime,
+    ProgramFromVariable,
+    RunsCodeBuiltAtRunTime,
+    LoadsCodeAtRunTime,
+    DownloadsAndRuns,
+    RunsThroughAWrapper,
+    ComputedAccess,
+    ReadsWholeEnvironment,
+    EnvNameAtRunTime,
+    EnvironmentPassedIn,
+    FileNotRead,
+    LimitReached,
+}
+
+impl Reason {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::CommandBuiltAtRunTime => "command-built-at-run-time",
+            Self::ProgramFromVariable => "program-from-variable",
+            Self::RunsCodeBuiltAtRunTime => "runs-code-built-at-run-time",
+            Self::LoadsCodeAtRunTime => "loads-code-at-run-time",
+            Self::DownloadsAndRuns => "downloads-and-runs",
+            Self::RunsThroughAWrapper => "runs-through-a-wrapper",
+            Self::ComputedAccess => "computed-access",
+            Self::ReadsWholeEnvironment => "reads-whole-environment",
+            Self::EnvNameAtRunTime => "env-name-at-run-time",
+            Self::EnvironmentPassedIn => "environment-passed-in",
+            Self::FileNotRead => "file-not-read",
+            Self::LimitReached => "limit-reached",
+        }
+    }
+
+    pub const fn affects(self, question: Question) -> bool {
+        match self {
+            Self::EnvNameAtRunTime | Self::EnvironmentPassedIn => {
+                matches!(question, Question::Secrets)
+            }
+            Self::ReadsWholeEnvironment => false,
+            Self::CommandBuiltAtRunTime
+            | Self::ProgramFromVariable
+            | Self::RunsCodeBuiltAtRunTime
+            | Self::LoadsCodeAtRunTime
+            | Self::DownloadsAndRuns
+            | Self::RunsThroughAWrapper
+            | Self::ComputedAccess
+            | Self::FileNotRead
+            | Self::LimitReached => true,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd, Serialize)]
+pub struct Finding {
+    pub name: String,
+    pub file: String,
+    pub line: usize,
+}
+
+impl Finding {
+    pub(super) fn new(name: impl Into<String>, file: &str, line: usize) -> Self {
+        Self {
+            name: name.into(),
+            file: file.into(),
+            line,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd, Serialize)]
+pub struct Unfollowed {
+    pub reason: Reason,
+    pub file: String,
+    pub line: usize,
+}
+
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize)]
+pub struct FilesSeen {
+    pub read: Vec<String>,
+    pub skipped: Vec<(String, String)>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+pub struct CodeFindings {
+    pub answers: Answers,
+    pub hosts: Vec<Finding>,
+    pub programs: Vec<Finding>,
+    pub writes: Vec<Finding>,
+    pub env: Vec<Finding>,
+    pub reads: Vec<Finding>,
+    pub unfollowed: Vec<Unfollowed>,
+    pub mentions: Vec<Finding>,
+    pub files: FilesSeen,
+    pub reader_version: u32,
+}
+
+impl Default for CodeFindings {
+    fn default() -> Self {
+        Self {
+            answers: [Answer::NoSign; 5],
+            hosts: Vec::new(),
+            programs: Vec::new(),
+            writes: Vec::new(),
+            env: Vec::new(),
+            reads: Vec::new(),
+            unfollowed: Vec::new(),
+            mentions: Vec::new(),
+            files: FilesSeen::default(),
+            reader_version: super::READER_VERSION,
+        }
+    }
+}
+
+fn sort_unique<T: Ord>(items: &mut Vec<T>) {
+    items.sort_unstable();
+    items.dedup();
+}
+
+impl CodeFindings {
+    /// Sort and deduplicate the facts, then derive the five answers.
+    pub fn finish(&mut self) {
+        for facts in [
+            &mut self.hosts,
+            &mut self.programs,
+            &mut self.writes,
+            &mut self.env,
+            &mut self.reads,
+            &mut self.mentions,
+        ] {
+            sort_unique(facts);
+        }
+        sort_unique(&mut self.unfollowed);
+        sort_unique(&mut self.files.read);
+        sort_unique(&mut self.files.skipped);
+        self.answers = Question::ALL.map(|question| {
+            let observed = match question {
+                Question::Network => !self.hosts.is_empty(),
+                Question::Writes => !self.writes.is_empty(),
+                Question::Programs => !self.programs.is_empty(),
+                Question::Secrets => {
+                    !self.env.is_empty()
+                        || self
+                            .unfollowed
+                            .iter()
+                            .any(|item| item.reason == Reason::ReadsWholeEnvironment)
+                }
+                Question::Sensitive => !self.reads.is_empty(),
+            };
+            if observed {
+                Answer::Yes
+            } else if self
+                .unfollowed
+                .iter()
+                .any(|item| item.reason.affects(question))
+            {
+                Answer::CannotTell
+            } else {
+                Answer::NoSign
+            }
+        });
+    }
+
+    pub(super) fn uncertain(&mut self, reason: Reason, file: &str, line: usize) {
+        self.unfollowed.push(Unfollowed {
+            reason,
+            file: file.into(),
+            line,
+        });
+    }
+
+    pub(super) fn skip(&mut self, file: &str, why: &str) {
+        self.files.skipped.push((file.into(), why.into()));
+        self.uncertain(Reason::FileNotRead, file, 1);
+    }
+}

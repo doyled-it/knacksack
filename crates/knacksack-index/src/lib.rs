@@ -4,6 +4,7 @@ mod strict_json;
 mod types;
 
 pub mod checksum;
+pub mod code;
 pub mod executable;
 pub mod names;
 pub mod powers;
