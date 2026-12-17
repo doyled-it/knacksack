@@ -81,6 +81,12 @@ impl<'a> Reader<'a, '_> {
             Action::Listen => self.host("(listens for connections)", line),
             Action::Network => self.host(UNKNOWN_HOST, line),
             Action::Write => self.write(first, line)?,
+            Action::WriteUnknown => {
+                self.output
+                    .findings
+                    .writes
+                    .push(Finding::new(UNKNOWN_PATH, self.file, line))
+            }
             Action::Move => {
                 self.write(first, line)?;
                 self.write(syntax.arg(open, end, 1), line)?;
@@ -90,20 +96,16 @@ impl<'a> Reader<'a, '_> {
                 self.write(syntax.arg(open, end, 1), line)?;
             }
             Action::Open => {
-                let flags = syntax.arg(open, end, 1);
-                match self.open_flags(flags)? {
-                    Some((read, write)) => {
-                        if write {
-                            self.write(first.clone(), line)?;
-                        }
-                        if read {
-                            self.read(first, line)?;
-                        }
-                    }
-                    None => self.uncertain(Reason::ComputedAccess, line),
-                }
+                self.open_file(first, syntax.arg(open, end, 1), line)?;
             }
             Action::Read => self.read(first, line)?,
+            Action::EnvFile => {
+                if first.is_empty() {
+                    self.read_default_env(line);
+                } else {
+                    self.read(first, line)?;
+                }
+            }
             Action::ReadGlob => {
                 let cwd = syntax.property(syntax.arg(open, end, 1), &["cwd"]);
                 if let Some(cwd) = cwd {
@@ -146,9 +148,34 @@ impl<'a> Reader<'a, '_> {
                 }
             }
             Action::WholeEnv => self.whole_env(line),
-            Action::TaggedShell | Action::Load | Action::RequireFactory | Action::SocketObject => {
+            Action::TaggedShell
+            | Action::Load
+            | Action::BuiltinLoad
+            | Action::OpenHandle
+            | Action::RequireFactory
+            | Action::SocketObject => {
                 self.uncertain(Reason::ComputedAccess, line);
             }
+        }
+        Ok(())
+    }
+
+    pub(super) fn open_file(
+        &mut self,
+        path: Range<usize>,
+        flags: Range<usize>,
+        line: usize,
+    ) -> Result<(), LimitReached> {
+        match self.open_flags(flags)? {
+            Some((read, write)) => {
+                if write {
+                    self.write(path.clone(), line)?;
+                }
+                if read {
+                    self.read(path, line)?;
+                }
+            }
+            None => self.uncertain(Reason::ComputedAccess, line),
         }
         Ok(())
     }

@@ -2283,6 +2283,8 @@ fn interpreter_option(
             ("-r", NodePreload),
             ("--require", NodePreload),
             ("--import", NodePreload),
+            ("--experimental-loader", NodePreload),
+            ("--loader", NodePreload),
             ("--env-file", ExternalInput),
             ("--env-file-if-exists", ExternalInput),
             ("-C", Plain),
