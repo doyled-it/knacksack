@@ -380,7 +380,13 @@ pub(crate) fn package_kind(is_file: impl Fn(&str) -> bool) -> PackageKind {
 }
 
 pub(crate) fn root_skill_file(root: &Path) -> Result<Option<String>, PartsError> {
-    View::new(root).file_path("SKILL.md")
+    View::new(root).file_path("SKILL.md").map_err(|error| {
+        if error.is_symlink() {
+            error.relative_to(root)
+        } else {
+            error
+        }
+    })
 }
 
 pub(crate) fn validate_root_skill_entry(entries: &[Entry]) -> Result<(), PartsError> {

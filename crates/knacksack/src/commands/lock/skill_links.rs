@@ -1,6 +1,6 @@
 use std::{env, ffi::OsString, fs, path::Path, process::Command};
 
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use crate::{
     checksum::{Domain, checksum, entries_from_dir},
@@ -78,6 +78,19 @@ fn git_project(repo: &Fixture) -> std::path::PathBuf {
     project
 }
 
+fn assert_root_skill_refusal((status, document): (Option<i32>, Value)) {
+    assert_eq!(status, Some(1), "{document}");
+    assert_eq!(
+        document["error"],
+        json!({
+            "headline": "cannot read executable parts for package \"work\"",
+            "cause": ["cannot read plugin parts at SKILL.md: plugin components cannot be symlinks"],
+            "help": ["fix the reported component in the package source, then run `ks lock`"],
+            "code": 1
+        })
+    );
+}
+
 #[test]
 fn commands_reject_a_linked_root_skill_with_the_sync_diagnostic() {
     let repo = Fixture::new();
@@ -94,16 +107,6 @@ fn commands_reject_a_linked_root_skill_with_the_sync_diagnostic() {
     .unwrap();
 
     let sync = run(&repo, &project, "sync-cache", "sync");
-    assert_eq!(sync.0, Some(1), "{}", sync.1);
-    assert_eq!(
-        sync.1["error"]["headline"],
-        "cannot read executable parts for package \"work\""
-    );
-    let cause = sync.1["error"]["cause"][0].as_str().unwrap();
-    assert!(
-        cause.ends_with("SKILL.md: plugin components cannot be symlinks"),
-        "{cause}"
-    );
     let fresh_git_lock = run(&repo, &project, "git-lock-cache", "lock");
     let lock_path = project.join("ks.lock");
     assert!(!lock_path.exists());
@@ -129,31 +132,45 @@ fn commands_reject_a_linked_root_skill_with_the_sync_diagnostic() {
     fs::write(&lock_path, &old_lock).unwrap();
     fs::rename(repo.remote(), root.join("offline-remote.git")).unwrap();
 
-    let results = [
+    for result in [
+        sync,
         fresh_git_lock,
         run(&repo, &project, "git-lock-cache", "lock"),
         run(&repo, root, "path-lock-cache", "lock"),
         run(&repo, repo.work(), "check-cache", "check"),
-    ];
-    let normalize_cache_path = |result: &(Option<i32>, Value)| {
-        let mut diagnostic = result.1["error"].clone();
-        if let Some(cause) = diagnostic["cause"][0].as_str()
-            && let Some(path_and_reason) = cause.strip_prefix("cannot read plugin parts at ")
-            && let Some((_, reason)) = path_and_reason.rsplit_once("/SKILL.md: ")
-        {
-            diagnostic["cause"][0] =
-                format!("cannot read plugin parts at SKILL.md: {reason}").into();
-        }
-        (result.0, diagnostic)
-    };
-    let expected = normalize_cache_path(&sync);
-    assert_eq!(
-        results.each_ref().map(normalize_cache_path),
-        std::array::from_fn(|_| expected.clone())
-    );
+    ] {
+        assert_root_skill_refusal(result);
+    }
     assert_eq!(fs::read_to_string(lock_path).unwrap(), old_lock);
     assert!(!store.contains(&lock.packages[0].checksum));
     assert!(!root.join("ks.lock").exists());
+}
+
+#[test]
+fn commands_reject_a_linked_root_skill_file_in_a_plugin() {
+    let repo = Fixture::new();
+    repo.commit_files(&[
+        ("ks.toml", MANIFEST, false),
+        (
+            ".claude-plugin/plugin.json",
+            br#"{"name":"work","version":"0.1.0"}"#,
+            false,
+        ),
+        ("body.md", SKILL, false),
+    ]);
+    repo.add_symlink("SKILL.md", b"body.md");
+    repo.commit_index();
+    repo.run_at(repo.work(), ["checkout-index", "--force", "--all"]);
+    let project = git_project(&repo);
+
+    for result in [
+        run(&repo, repo.work(), "check-cache", "check"),
+        run(&repo, &project, "git-lock-cache", "lock"),
+        run(&repo, &project, "sync-cache", "sync"),
+    ] {
+        assert_root_skill_refusal(result);
+    }
+    assert!(!project.join("ks.lock").exists());
 }
 
 #[test]
