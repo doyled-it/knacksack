@@ -116,7 +116,7 @@ impl<'a> Bindings<'a> {
         let mut start = true;
         while at < tokens.0.len() {
             budget.spend(1)?;
-            if start {
+            if start || (at > 0 && tokens.mark(at - 1, b':')) {
                 match tokens.name(at) {
                     Some("import" | "from") => {
                         let end = statement_end(tokens, at);
@@ -188,7 +188,11 @@ impl<'a> Bindings<'a> {
         if ordinary {
             let end = statement_end(tokens, equals + 1);
             let rhs = equals + 1;
-            if tokens.name(rhs).is_some() && tokens.chain(rhs) == end {
+            let chain = tokens.chain(rhs);
+            if tokens.name(rhs).is_some()
+                && (chain == end
+                    || (tokens.mark(chain, b'(') && tokens.close(chain) == end.checked_sub(1)))
+            {
                 self.assignment_values.insert(rhs, name);
             }
             self.assignments
@@ -376,6 +380,14 @@ impl<'a> Bindings<'a> {
                     if table::foreign_module(&name) {
                         self.foreign_imports.insert(start);
                     }
+                } else {
+                    budget.spend(module.len() + name.len())?;
+                    edges.push(import_member_edge(
+                        &module,
+                        &name,
+                        file,
+                        tokens.0[start].line,
+                    ));
                 }
                 let resolved = if !module.is_empty() {
                     budget.spend(module.len() + name.len())?;
@@ -443,7 +455,13 @@ fn definition<'a>(tokens: &Tokens<'a>, at: usize) -> Option<Definition<'a>> {
     })
 }
 
-fn import_edge(module: &str, levels: usize, file: &str, line: usize, required: bool) -> Edge {
+pub(super) fn import_edge(
+    module: &str,
+    levels: usize,
+    file: &str,
+    line: usize,
+    required: bool,
+) -> Edge {
     let prefix = match levels {
         0 => String::new(),
         1 => "./".into(),
@@ -454,5 +472,14 @@ fn import_edge(module: &str, levels: usize, file: &str, line: usize, required: b
         file: file.into(),
         line,
         kind: EdgeKind::PythonImport { required },
+    }
+}
+
+pub(super) fn import_member_edge(module: &str, member: &str, file: &str, line: usize) -> Edge {
+    Edge {
+        path: format!("{module}.{member}").replace('.', "/"),
+        file: file.into(),
+        line,
+        kind: EdgeKind::PythonImportMember,
     }
 }

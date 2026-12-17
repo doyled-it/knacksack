@@ -39,6 +39,7 @@ pub enum Reason {
     DownloadsAndRuns,
     RunsThroughAWrapper,
     UnknownProgram,
+    UnknownPackage,
     ComputedAccess,
     ReadsWholeEnvironment,
     EnvNameAtRunTime,
@@ -57,6 +58,7 @@ impl Reason {
             Self::DownloadsAndRuns => "downloads-and-runs",
             Self::RunsThroughAWrapper => "runs-through-a-wrapper",
             Self::UnknownProgram => "unknown-program",
+            Self::UnknownPackage => "unknown-package",
             Self::ComputedAccess => "computed-access",
             Self::ReadsWholeEnvironment => "reads-whole-environment",
             Self::EnvNameAtRunTime => "env-name-at-run-time",
@@ -79,10 +81,30 @@ impl Reason {
             | Self::DownloadsAndRuns
             | Self::RunsThroughAWrapper
             | Self::UnknownProgram
+            | Self::UnknownPackage
             | Self::ComputedAccess
             | Self::FileNotRead
             | Self::LimitReached => true,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unknown_package_affects_all_questions() {
+        assert_eq!(Reason::UnknownPackage.as_str(), "unknown-package");
+        assert_eq!(
+            serde_json::to_value(Reason::UnknownPackage).unwrap(),
+            "unknown-package"
+        );
+        assert!(
+            Question::ALL
+                .into_iter()
+                .all(|q| Reason::UnknownPackage.affects(q))
+        );
     }
 }
 

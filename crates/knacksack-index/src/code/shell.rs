@@ -69,6 +69,7 @@ pub enum EdgeKind {
     PythonImport {
         required: bool,
     },
+    PythonImportMember,
 }
 
 #[derive(Debug, Default)]

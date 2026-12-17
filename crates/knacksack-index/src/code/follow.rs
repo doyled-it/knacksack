@@ -32,9 +32,18 @@ pub(super) fn read_parts(
 ) -> Vec<CodeFindings> {
     let mut files = BTreeMap::new();
     let mut package_bin = BTreeSet::new();
+    let mut python_native = BTreeSet::new();
+    let mut python_site_packages = BTreeSet::new();
     for entry in entries {
+        let path = fold_package_path(&entry.path);
+        if let Some(native) = python_native_module(&path) {
+            python_native.insert(native);
+        }
+        if let Some(module) = python_site_package(&path) {
+            python_site_packages.insert(module.into());
+        }
         files
-            .entry(fold_package_path(&entry.path))
+            .entry(path)
             .and_modify(|entry| *entry = None)
             .or_insert(Some(entry));
         if entry.kind != EntryKind::File
@@ -47,6 +56,8 @@ pub(super) fn read_parts(
     let mut package = Package {
         files,
         package_bin: &package_bin,
+        python_native,
+        python_site_packages,
         contents: BTreeMap::new(),
         readings: BTreeMap::new(),
         reach: BTreeMap::new(),
@@ -81,6 +92,8 @@ struct Package<'a, 'p> {
     files: BTreeMap<String, Option<&'a Entry>>,
     contents: BTreeMap<&'a str, Content<'a>>,
     package_bin: &'a BTreeSet<String>,
+    python_native: BTreeSet<String>,
+    python_site_packages: BTreeSet<String>,
     readings: BTreeMap<ReadingKey<'a>, Rc<CachedReading>>,
     reach: BTreeMap<&'p [String], Reach>,
     bytes_left: usize,
@@ -378,6 +391,17 @@ impl<'a> Reader<'a, '_, '_> {
                 .uncertain(Reason::LimitReached, &edge.file, edge.line);
             return;
         }
+        match edge.kind {
+            EdgeKind::PythonImport { required } => {
+                self.follow_python(edge, directory, required);
+                return;
+            }
+            EdgeKind::PythonImportMember => {
+                self.follow_python(edge, directory, false);
+                return;
+            }
+            _ => {}
+        }
         let (directory, target) = match edge.kind {
             EdgeKind::Script { rooted: true, .. }
             | EdgeKind::ScriptWithPath { rooted: true, .. }
@@ -392,11 +416,6 @@ impl<'a> Reader<'a, '_, '_> {
         };
         let candidate = match edge.kind {
             EdgeKind::JavaScriptImport => self.javascript(&path),
-            EdgeKind::PythonImport { .. } => self.python(&path).or_else(|| {
-                (!directory.is_empty() && !target.starts_with('.'))
-                    .then(|| self.python(target))
-                    .flatten()
-            }),
             _ => self.lookup(&path),
         };
         match candidate {
@@ -408,7 +427,6 @@ impl<'a> Reader<'a, '_, '_> {
                     self.skip(&entry.path, "file is outside the part's reach", &edge);
                 }
             }
-            None if matches!(edge.kind, EdgeKind::PythonImport { required: false }) => {}
             None => self.skip(&path, OUTSIDE_PACKAGE, &edge),
         }
     }
@@ -433,6 +451,136 @@ impl<'a> Reader<'a, '_, '_> {
     fn python(&self, path: &str) -> Option<(&str, Option<&'a Entry>)> {
         self.lookup(&format!("{path}/__init__.py"))
             .or_else(|| self.lookup(&format!("{path}.py")))
+    }
+
+    fn follow_python(&mut self, edge: Edge, directory: &str, required: bool) {
+        let target = edge.path.as_str();
+        let relative = target.starts_with('.');
+        let member = edge.kind == EdgeKind::PythonImportMember;
+        let Some(path) = normalize(directory, target) else {
+            self.skip(target, OUTSIDE_PACKAGE, &edge);
+            return;
+        };
+        for candidate in std::iter::once(path.as_str())
+            .chain((!relative && !directory.is_empty()).then_some(target))
+        {
+            if !member && !self.follow_python_parents(candidate, &edge) {
+                return;
+            }
+            if self
+                .package
+                .python_native
+                .contains(&fold_package_path(candidate))
+            {
+                self.skip(candidate, "Python extension module is not read", &edge);
+                return;
+            }
+            match self.python(candidate) {
+                Some((folded, Some(entry))) if self.reach.contains(folded) => {
+                    self.pending.insert((&entry.path, edge), entry);
+                    return;
+                }
+                Some((_, Some(entry))) => {
+                    self.skip(&entry.path, "file is outside the part's reach", &edge);
+                    return;
+                }
+                Some((_, None)) => {
+                    self.skip(candidate, "file name is ambiguous", &edge);
+                    return;
+                }
+                None if self.python_unread(candidate) => {
+                    self.skip(candidate, "Python module has no readable source", &edge);
+                    return;
+                }
+                None => {}
+            }
+        }
+        if required {
+            self.skip(&path, OUTSIDE_PACKAGE, &edge);
+        } else if !relative && !member {
+            let root = target.split('/').next().unwrap_or_default();
+            if self
+                .package
+                .python_site_packages
+                .contains(&fold_package_path(root))
+            {
+                self.skip(target, "bundled Python site package is not read", &edge);
+            } else if !python::known_import(target) {
+                self.findings
+                    .uncertain(Reason::UnknownPackage, &edge.file, edge.line);
+            }
+        }
+    }
+
+    fn follow_python_parents(&mut self, candidate: &str, edge: &Edge) -> bool {
+        let module = edge.path.trim_start_matches(['.', '/']);
+        // The normalized prefix is the importer's directory. Only the names
+        // in the import itself can execute their package initializers.
+        let Some(prefix) = candidate.strip_suffix(module) else {
+            return true;
+        };
+        let mut tail = module;
+        let mut end = prefix.len();
+        while let Some((part, rest)) = tail.split_once('/') {
+            end += part.len();
+            let path = &candidate[..end];
+            if self
+                .package
+                .spend(path.len() + edge.file.len() + 1)
+                .is_err()
+            {
+                self.findings
+                    .uncertain(Reason::LimitReached, &edge.file, edge.line);
+                return false;
+            }
+            if self
+                .package
+                .python_native
+                .contains(&fold_package_path(path))
+            {
+                self.skip(path, "Python extension module is not read", edge);
+                return false;
+            }
+            if let Some((folded, entry)) = self.lookup(&format!("{path}/__init__.py")) {
+                match entry {
+                    Some(entry) if self.reach.contains(folded) => {
+                        self.pending.insert(
+                            (
+                                &entry.path,
+                                Edge {
+                                    path: path.into(),
+                                    file: edge.file.clone(),
+                                    line: edge.line,
+                                    kind: edge.kind,
+                                },
+                            ),
+                            entry,
+                        );
+                    }
+                    Some(entry) => self.skip(&entry.path, "file is outside the part's reach", edge),
+                    None => self.skip(path, "file name is ambiguous", edge),
+                }
+            } else if self.lookup(&format!("{path}/__init__.pyc")).is_some() {
+                self.skip(path, "Python module has no readable source", edge);
+                return false;
+            }
+            end += 1;
+            tail = rest;
+        }
+        true
+    }
+
+    fn python_unread(&self, path: &str) -> bool {
+        let folded = fold_package_path(path);
+        let prefix = format!("{folded}/");
+        self.lookup(&format!("{path}.pyc")).is_some()
+            || self.lookup(&format!("{path}/__init__.pyc")).is_some()
+            || self
+                .package
+                .files
+                .range(prefix.clone()..)
+                .next()
+                .is_some_and(|(file, _)| file.starts_with(&prefix))
     }
 
     fn read(&mut self, entry: &'a Entry, edge: &Edge) {
@@ -665,6 +813,33 @@ fn output_steps(output: &ReadOutput) -> usize {
         })
 }
 
+fn python_native_module(path: &str) -> Option<String> {
+    if !path.ends_with(".so") && !path.ends_with(".pyd") {
+        return None;
+    }
+    let (directory, file) = path.rsplit_once('/').unwrap_or(("", path));
+    let (module, _) = file.split_once('.')?;
+    if module == "__init__" {
+        Some(directory.into())
+    } else if directory.is_empty() {
+        Some(module.into())
+    } else {
+        Some(format!("{directory}/{module}"))
+    }
+}
+
+fn python_site_package(path: &str) -> Option<&str> {
+    let (_, package) = path
+        .strip_prefix("site-packages/")
+        .map(|rest| ("", rest))
+        .or_else(|| path.split_once("/site-packages/"))
+        .or_else(|| path.split_once("/dist-packages/"))?;
+    package
+        .split(['/', '.'])
+        .next()
+        .filter(|name| !name.is_empty())
+}
+
 fn normalize(directory: &str, target: &str) -> Option<String> {
     if target.is_empty() || target.starts_with('/') || target.contains(['\\', ':', '\0']) {
         return None;
@@ -699,7 +874,7 @@ fn language(script: Script<'_>, kind: EdgeKind) -> Result<Language, ReadFailure>
             ..
         } => Some(language),
         EdgeKind::UnsupportedScript { .. } => None,
-        EdgeKind::PythonImport { .. } => Some(Language::Python),
+        EdgeKind::PythonImport { .. } | EdgeKind::PythonImportMember => Some(Language::Python),
         EdgeKind::Script { language: None, .. }
         | EdgeKind::ScriptWithPath { language: None, .. }
         | EdgeKind::Command => {
@@ -759,6 +934,8 @@ mod tests {
         let mut package = Package {
             files: BTreeMap::from([(entry.path.clone(), Some(&entry))]),
             package_bin: &package_bin,
+            python_native: BTreeSet::new(),
+            python_site_packages: BTreeSet::new(),
             contents: BTreeMap::new(),
             readings: BTreeMap::new(),
             reach: BTreeMap::new(),
@@ -793,5 +970,58 @@ mod tests {
                 && finding.file == "caller.sh"
                 && finding.line == 4
         }));
+    }
+
+    #[test]
+    fn following_an_edge_and_opening_a_file_each_spend_a_step() {
+        let entry = Entry {
+            path: "lib.py".into(),
+            kind: EntryKind::File,
+            bytes: Vec::new(),
+        };
+        let package_bin = BTreeSet::new();
+        let mut package = Package {
+            files: BTreeMap::from([(entry.path.clone(), Some(&entry))]),
+            package_bin: &package_bin,
+            python_native: BTreeSet::new(),
+            python_site_packages: BTreeSet::new(),
+            contents: BTreeMap::new(),
+            readings: BTreeMap::new(),
+            reach: BTreeMap::new(),
+            bytes_left: MAX_PACKAGE_INPUT_BYTES,
+            steps_left: 1,
+            exhausted: false,
+        };
+        let mut reader = Reader {
+            package: &mut package,
+            reach: Rc::new(BTreeSet::from([entry.path.clone()])),
+            pending: BTreeMap::new(),
+            seen: BTreeSet::new(),
+            seen_paths: BTreeSet::new(),
+            findings: CodeFindings::default(),
+            bytes_left: MAX_INPUT_BYTES,
+        };
+        reader.follow(
+            Edge {
+                path: "lib".into(),
+                file: "main.py".into(),
+                line: 1,
+                kind: EdgeKind::PythonImport { required: true },
+            },
+            "",
+        );
+        assert_eq!(
+            reader.package.steps_left, 0,
+            "following an edge must spend a step"
+        );
+
+        let ((_, edge), entry) = reader.pending.pop_first().unwrap();
+        let error = reader.read_file(entry, edge.kind).err().unwrap();
+        assert_eq!(
+            error.reason,
+            Reason::LimitReached,
+            "opening a file must spend a step"
+        );
+        assert!(reader.package.contents.is_empty());
     }
 }
