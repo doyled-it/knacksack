@@ -1176,7 +1176,7 @@
         {
           "ref": "doyled-it/knacksack#94",
           "url": "https://github.com/doyled-it/knacksack/pull/94",
-          "state": "opened"
+          "state": "merged"
         },
         {
           "ref": "doyled-it/knacksack#95",
@@ -1495,6 +1495,12 @@
           "text": "The re-review and attack review ran before the fixes for what they found, so root asked for one more review of those commits. It found no important issue and three minor ones, which root decided."
         }
       ]
+    },
+    {
+      "date": "2026-12-16",
+      "author": "root",
+      "title": "Clearer messages are merged; the code reader is under way",
+      "text": "PR 94 is on main, so six of the rehearsal fixes are in. PR 95 (local folder marketplace) is green and in its last review. The second half of the adopt speed work is in review, and the repeated rehearsal starts after PR 95. For #80, the first part of the code reader is built and in two independent reviews."
     }
   ],
   "agreed_by": "Michael Doyle",
