@@ -18,7 +18,8 @@ pub use applicability::{PartSource, Runs, approval_parts, runs, runs_on_any};
 use discover::Definition;
 pub use discover::{
     DEFAULT_HOOKS, HookDefinition, MANIFESTS, MCP_FILES, ManifestFiles, McpDefinition,
-    collect_hooks, collect_mcp, hook_events, hook_file_events, snake_case, valid_server_name,
+    collect_hooks, collect_mcp, hook_events, hook_file_events, module_path, snake_case,
+    valid_server_name,
 };
 pub use frontmatter::markdown_hook_path;
 pub use json::{canonical_json, read_json_strict, read_loader_json};
@@ -880,7 +881,7 @@ mod tests {
                 "monitors/monitors.json",
                 r#"[{"name":"watch","command":"watch"}]"#,
             ),
-            file("hooks/hooks.json", r#"{"modules":["./src/mod.js"]}"#),
+            file("hooks/hooks.json", r#"{"modules":["../src/mod.js"]}"#),
             file("src/mod.js", "export {};"),
             file(
                 "settings.json",
@@ -957,8 +958,60 @@ mod tests {
     }
 
     #[test]
+    fn module_paths_use_the_hooks_file_directory() {
+        for (loader, entry, resolved) in [
+            ("hooks/hooks.json", "./live/m.js", "hooks/live/m.js"),
+            ("config/extra.json", "./live/m.js", "config/live/m.js"),
+            ("hooks/hooks.json", "../live/m.js", "live/m.js"),
+        ] {
+            let decoy = if resolved == "live/m.js" {
+                "hooks/live/m.js"
+            } else {
+                "live/m.js"
+            };
+            let mut entries = vec![
+                file(
+                    ".claude-plugin/plugin.json",
+                    &format!(r#"{{"hooks":"./{loader}"}}"#),
+                ),
+                file(loader, &format!(r#"{{"modules":["{entry}"]}}"#)),
+                file(decoy, "export const location = 'decoy';"),
+            ];
+            let error = executable_parts(&entries, &EntryFiles::new(&entries)).unwrap_err();
+            assert!(
+                error
+                    .to_string()
+                    .contains(&format!("module file {resolved:?} is missing")),
+                "{error}"
+            );
+
+            entries.push(file(resolved, "export const location = 'loaded';"));
+            let result = executable_parts(&entries, &EntryFiles::new(&entries)).unwrap();
+            let [part] = result.parts.as_slice() else {
+                panic!("expected one module, got {:?}", result.parts);
+            };
+            assert_eq!((part.kind, part.id.as_str()), (PartKind::Module, resolved));
+            assert_eq!(part.definition_paths, [loader]);
+            assert!(result.reach(part).iter().any(|path| path == resolved));
+            entries.last_mut().unwrap().bytes.push(b'\n');
+            let changed = executable_parts(&entries, &EntryFiles::new(&entries)).unwrap();
+            assert_ne!(part.digest, changed.parts[0].digest);
+        }
+    }
+
+    #[test]
+    fn module_paths_cannot_escape_the_package() {
+        let entries = [file(
+            "hooks/hooks.json",
+            r#"{"modules":["../../live/m.js"]}"#,
+        )];
+        let error = executable_parts(&entries, &EntryFiles::new(&entries)).unwrap_err();
+        assert!(error.to_string().contains("invalid module path"), "{error}");
+    }
+
+    #[test]
     fn module_links_must_resolve_to_files_inside_the_package() {
-        let loader = file("hooks/hooks.json", r#"{"modules":["code/alias.js"]}"#);
+        let loader = file("hooks/hooks.json", r#"{"modules":["../code/alias.js"]}"#);
         let mut link = file("code/alias.js", "../../outside.js");
         link.kind = EntryKind::Symlink;
         let outside = [loader.clone(), link.clone()];

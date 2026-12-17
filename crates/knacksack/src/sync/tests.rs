@@ -59,7 +59,7 @@ fn approval_review_includes_only_parts_that_the_agent_runs() {
     let evidence = Evidence::read(&directory.path().join("pending.json"), &scope).unwrap();
     let hook = (
         "hooks/hooks.json",
-        r#"{"hooks":{"Stop":[{"hooks":[{"command":"fixture"}]}]},"modules":["fixture.js"]}"#,
+        r#"{"hooks":{"Stop":[{"hooks":[{"command":"fixture"}]}]},"modules":["../fixture.js"]}"#,
     );
     let mcp = (".mcp.json", r#"{"fixture":{"command":"fixture"}}"#);
     let lsp = (".lsp.json", r#"{"fixture":{"command":"fixture"}}"#);

@@ -635,6 +635,22 @@ def relative_path(path, *, allow_root=False):
     return "/".join(segments)
 
 
+def module_path(loader, path):
+    if not path or path.startswith("/") or re.search(r"[:?#\\\x00-\x1f\x7f-\x9f]", path):
+        raise ValueError(f"invalid module path {path!r}")
+    segments = loader.split("/")[:-1]
+    for segment in path.split("/"):
+        if segment == "..":
+            if not segments:
+                raise ValueError(f"invalid module path {path!r}")
+            segments.pop()
+        elif segment not in {"", "."}:
+            segments.append(segment)
+    if not segments:
+        raise ValueError(f"invalid module path {path!r}")
+    return "/".join(segments)
+
+
 def hook_event_id(event):
     event = re.sub(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])", "_", event)
     return event.translate(ASCII_LOWER)
@@ -900,7 +916,7 @@ def executable_parts(entries, *, include_sources=False):
                 for relative in array_field(layout["modules"], "modules"):
                     if not isinstance(relative, str):
                         raise TypeError("modules must contain string paths")
-                    part_id = relative_path(relative)
+                    part_id = module_path(path, relative)
                     matches = paths.get(folded_path(part_id), [])
                     if len(matches) != 1:
                         raise ValueError(f"expected one matching module file {part_id!r}")

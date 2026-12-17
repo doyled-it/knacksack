@@ -19,7 +19,7 @@ fn executable_selectors_remove_only_the_named_definition() {
         (
             "hooks/hooks.json",
             r#"{"modules":["./one.js","two.js"],"hooks":{"Stop":[{"hooks":[{"command":"fixture"}]}]}}"#,
-            "module:one.js",
+            "module:hooks/one.js",
             serde_json::json!({"modules":["two.js"],"hooks":{"Stop":[{"hooks":[{"command":"fixture"}]}]}}),
         ),
         (
@@ -33,7 +33,9 @@ fn executable_selectors_remove_only_the_named_definition() {
         fs::create_dir_all(file.parent().unwrap()).unwrap();
         fs::write(file, content).unwrap();
         fs::write(tree.path().join("one.js"), "").unwrap();
-        fs::write(tree.path().join("two.js"), "").unwrap();
+        fs::create_dir_all(tree.path().join("hooks")).unwrap();
+        fs::write(tree.path().join("hooks/one.js"), "").unwrap();
+        fs::write(tree.path().join("hooks/two.js"), "").unwrap();
         let view = exclusions(tree.path(), &[selector.into()]).unwrap();
         assert_eq!(
             serde_json::to_value(&view.json[Path::new(path)]).unwrap(),

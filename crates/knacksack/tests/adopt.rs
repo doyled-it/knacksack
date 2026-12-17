@@ -1589,7 +1589,7 @@ exec "${0%/*}/real/git" "$@"
             &root,
             |repo| {
                 fs::create_dir(repo.join("demo/hooks")).unwrap();
-                fs::write(repo.join("demo/hooks/hooks.json"), r#"{"modules":["code/mod.js"],"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"echo fixture"}]}]}}"#).unwrap();
+                fs::write(repo.join("demo/hooks/hooks.json"), r#"{"modules":["../code/mod.js"],"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"echo fixture"}]}]}}"#).unwrap();
                 fs::write(
                     repo.join("demo/.mcp.json"),
                     r#"{"mcpServers":{"fixture":{"command":"fixture"}}}"#,

@@ -3,7 +3,7 @@
 //! Command MCP servers always receive `cwd = "."` so relative arguments resolve
 //! inside the plugin. String values, including those inside arrays and objects,
 //! rewrite the literal `${CLAUDE_PLUGIN_ROOT}/` and `${PLUGIN_ROOT}/` prefixes to `./`.
-use std::{fs, path::Path};
+use std::{collections::BTreeSet, fs, path::Path};
 
 use serde_json::{Value, json};
 
@@ -11,7 +11,7 @@ use crate::{
     agents::{
         AdapterError, Agent, DesiredPackage,
         build::{self, BuildError, BuildSpec, FinishCtx, NoRewrite},
-        parts::{DEFAULT_HOOKS, MANIFESTS, MCP_FILES, View},
+        parts::{DEFAULT_HOOKS, MANIFESTS, MCP_FILES, View, component_path},
     },
     checksum::{Checksum, Domain, checksum, entries_from_dir},
 };
@@ -69,10 +69,16 @@ fn finish(context: FinishCtx<'_>) -> Result<(), BuildError> {
         .find(|part| part.runs_on(Agent::Codex))
         .and_then(|part| part.id.split_once(':'))
         .map(|(path, _)| path);
-    if let Some(path) = view.loader_path(DEFAULT_HOOKS)?
-        && Some(path.as_str()) != hook_source
-    {
-        omit_hook_modules(&view, &path)?;
+    let mut loaders = BTreeSet::from([DEFAULT_HOOKS.to_owned()]);
+    for (path, config) in MANIFESTS.into_iter().zip([&claude, &manifest]) {
+        if let Some(relative) = config.get("hooks").and_then(Value::as_str) {
+            loaders.insert(component_path(&dir.join(path), relative)?);
+        }
+    }
+    for requested in loaders {
+        if let Some(path) = view.loader_path(&requested)? {
+            omit_hook_modules(&view, &path)?;
+        }
     }
     if let Some(path) = hook_source {
         if super::has_multiple_hook_files(context.parts) {
@@ -88,8 +94,6 @@ fn finish(context: FinishCtx<'_>) -> Result<(), BuildError> {
             let bytes =
                 pretty(&json!({"hooks": events})).map_err(|error| invalid(error.to_string()))?;
             fs::write(dir.join(path), bytes).map_err(|error| invalid(error.to_string()))?;
-        } else if path != MANIFESTS[1] {
-            omit_hook_modules(&view, path)?;
         }
         if path != MANIFESTS[1] {
             manifest.insert("hooks".into(), json!(format!("./{path}")));
@@ -214,15 +218,16 @@ mod tests {
         for (path, referenced, has_hook, inline) in [
             ("hooks/hooks.json", false, true, false),
             ("config/extra-hooks.json", true, true, false),
+            ("config/extra-hooks.json", true, false, false),
             ("hooks/hooks.json", false, false, false),
             ("hooks/hooks.json", false, false, true),
         ] {
             let scratch = tempfile::tempdir().unwrap();
             let tree = scratch.path().join("tree");
             let loader_path = tree.join(path);
-            fs::create_dir_all(loader_path.parent().unwrap()).unwrap();
-            fs::create_dir_all(tree.join("code")).unwrap();
-            fs::write(tree.join("code/mod.js"), "export {};").unwrap();
+            let module_dir = loader_path.parent().unwrap().join("code");
+            fs::create_dir_all(&module_dir).unwrap();
+            fs::write(module_dir.join("mod.js"), "export {};").unwrap();
             let mut source = json!({"description": "proof", "modules": ["./code/mod.js"]});
             let hooks = if has_hook {
                 json!({"Stop": [{"hooks": [{"type": "command", "command": "fixture"}]}]})
@@ -260,6 +265,7 @@ mod tests {
             let dest = scratch.path().join("generated");
             build(&package, &dest).unwrap();
             let generated = View::new(&dest).read_json(path).unwrap().unwrap();
+            assert!(parts::parse(&dest).unwrap().modules.is_empty());
             assert_eq!(
                 Value::Object(generated),
                 json!({"description": "proof", "hooks": hooks})
@@ -280,7 +286,6 @@ mod tests {
                 );
                 let parts = parts::parse(&dest).unwrap();
                 assert_eq!(parts.hooks[0].id, ".claude-plugin/plugin.json:stop:0:0");
-                assert!(parts.modules.is_empty());
             }
         }
     }

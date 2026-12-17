@@ -334,7 +334,7 @@ fn disk_and_index_agree_on_documented_parts_and_exclusions() {
             );
         }
     }
-    assert_eq!(vectors.len(), 143);
+    assert_eq!(vectors.len(), 144);
     assert_eq!(
         checked_bulk,
         BTreeSet::from(["agents", "commands", "hooks"])

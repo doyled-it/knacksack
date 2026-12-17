@@ -464,7 +464,7 @@ fn a_package_with_a_language_server_and_module_is_held_then_indexed() {
             "[lsp.pyright]\nexec = ['pyright']\n",
             &[
                 (".lsp.json", r#"{"pyright":{"command":"pyright"}}"#),
-                ("hooks/hooks.json", r#"{"modules":["./code/mod.js"]}"#),
+                ("hooks/hooks.json", r#"{"modules":["../code/mod.js"]}"#),
                 ("code/mod.js", "export {};"),
             ],
         );
