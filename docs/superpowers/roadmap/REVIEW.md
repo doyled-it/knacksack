@@ -87,6 +87,10 @@ Each was made by root (or an epic lead, confirmed by root) without Michael. Newe
 - 2026-12-16 (root): leads answer two prompts in their own workers' terminals, so work does not stop overnight: skip untrusted Codex hooks, and approve one local commit in the worker's own worktree. Everything else still goes to root.
 - 2026-12-16, #86 local folder marketplace: root approved the lead's one-page design with six additions: Windows path forms, a sync with nothing to do stays under 100 ms, one warning about Git-ignored files that get copied, the resolved folder shown in the prompt and in `ks why`, proof of switching back to the Git URL without carrying approvals, and clear errors for a missing folder.
 
+- 2026-12-16, #86 local folder marketplace, root: ks.lock records a folder package with its own `path+` form, used only for local marketplaces. The registry index parser, the publish service and `ks publish` refuse it, with tests. The install prompt line that shows the resolved folder waits for #77 and PR 95 does not merge without it. A no-op sync from a folder of 11 plugins takes 26.5 ms against 15.5 ms from Git, so no stat cache for now.
+- 2026-12-16, #77 (PR 92, merged), the lead's calls confirmed by root: `ks info --local` lists a locked package's ignored agent hooks; frontmatter hooks are read only from Markdown that Claude Code loads as a component (skills, commands, agents, a bare skill's folder, manifest paths), so a README elsewhere cannot block an install; keys beside `mcpServers` in .mcp.json are hashed but not listed; digests change for packages that ship settings.json, .lsp.json or monitors, with new vectors and no migration before release; a hooks file with an unknown top-level key (`$schema`, `version`, an event beside `hooks`) is refused, and a bare skill's README with malformed frontmatter blocks its install with a named error. The #86 rehearsal checks real plugins for these and, with a logged-in Claude Code, whether frontmatter hooks run.
+- 2026-12-16 (root): leads may approve the docs site build and its unit tests in their workers when scripts/docs_site.py is unchanged from main. Root answers plain local commit prompts in every knacksack worker with a watcher, because a waiting prompt shows in Orca as needing Michael. The watcher never chooses "don't ask again".
+
 ## Decided by Michael
 
 - 2026-12-14: the registry index carries each hook's and MCP server's declared powers (covered by the signed powers digest), so ks info shows them in plain words before install. A v1 format change, made before release.
@@ -123,3 +127,5 @@ Each was made by root (or an epic lead, confirmed by root) without Michael. Newe
 ## Nits accepted without a fix
 
 - #9 (PR 28): help columns are ragged between the Install, Author and Housekeeping groups; two more cosmetic help nits from review.
+- #77 (PR 92): `ks lock` accepts a symlinked root SKILL.md that sync refuses (fixed in #80's first PR); a hook of an unknown type shows no command.
+- #86: cache-loss help says "run ks lock again" for outdated, why, tree, adopt and doctor; the failed Git-ignored file scan warning omits git's own message; doctor labels a missing folder lock_unreadable.

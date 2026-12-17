@@ -604,7 +604,7 @@
       "title": "Ask before every part that runs code",
       "detail": "Treat hooks in skill, agent and command frontmatter, LSP servers (.lsp.json, lspServers) and monitors like hooks and MCP servers: list them in the one trust prompt, ks info and the lock, key approvals to their digests, and flag them when undeclared in the registry",
       "epic": "trust",
-      "status": "in_progress",
+      "status": "done",
       "depends_on": [
         "powers"
       ],
@@ -618,28 +618,38 @@
         },
         {
           "gate": "R",
-          "passed": false
+          "passed": true,
+          "evidence": "https://github.com/doyled-it/knacksack/pull/92"
         },
         {
           "gate": "G",
-          "passed": false
+          "passed": true,
+          "evidence": "https://github.com/doyled-it/knacksack/pull/92"
         },
         {
           "gate": "M",
-          "passed": false
+          "passed": true,
+          "evidence": "https://github.com/doyled-it/knacksack/pull/92"
         }
       ],
       "iteration": "Iteration 6",
       "estimate_days": 5,
       "ref": "doyled-it/knacksack#77",
-      "url": "https://github.com/doyled-it/knacksack/issues/77"
+      "url": "https://github.com/doyled-it/knacksack/issues/77",
+      "merge_requests": [
+        {
+          "ref": "doyled-it/knacksack#92",
+          "url": "https://github.com/doyled-it/knacksack/pull/92",
+          "state": "merged"
+        }
+      ]
     },
     {
       "id": "read-code",
       "title": "Read the code and say what it does",
       "detail": "ks reads the code behind every part that runs on its own, declared or not, and says in plain words what it found (hosts, files, variables, programs) and what it could not follow, in the trust prompt, ks info and ks why; flags code that does more than it declares; never claims code is safe. ks info shows the same for scripts in skills. ks check suggests a powers table to authors. One reader shared by the client and the registry service",
       "epic": "trust",
-      "status": "to_do",
+      "status": "in_progress",
       "depends_on": [
         "ask-code-parts"
       ],
@@ -1136,7 +1146,44 @@
       "iteration": "Iteration 6",
       "estimate_days": 6,
       "ref": "doyled-it/knacksack#86",
-      "url": "https://github.com/doyled-it/knacksack/issues/86"
+      "url": "https://github.com/doyled-it/knacksack/issues/86",
+      "merge_requests": [
+        {
+          "ref": "doyled-it/knacksack#88",
+          "url": "https://github.com/doyled-it/knacksack/pull/88",
+          "state": "merged"
+        },
+        {
+          "ref": "doyled-it/knacksack#89",
+          "url": "https://github.com/doyled-it/knacksack/pull/89",
+          "state": "merged"
+        },
+        {
+          "ref": "doyled-it/knacksack#90",
+          "url": "https://github.com/doyled-it/knacksack/pull/90",
+          "state": "merged"
+        },
+        {
+          "ref": "doyled-it/knacksack#91",
+          "url": "https://github.com/doyled-it/knacksack/pull/91",
+          "state": "merged"
+        },
+        {
+          "ref": "doyled-it/knacksack#93",
+          "url": "https://github.com/doyled-it/knacksack/pull/93",
+          "state": "merged"
+        },
+        {
+          "ref": "doyled-it/knacksack#94",
+          "url": "https://github.com/doyled-it/knacksack/pull/94",
+          "state": "opened"
+        },
+        {
+          "ref": "doyled-it/knacksack#95",
+          "url": "https://github.com/doyled-it/knacksack/pull/95",
+          "state": "opened"
+        }
+      ]
     },
     {
       "id": "dogfood",
@@ -1428,6 +1475,26 @@
       "author": "root",
       "title": "The small commands are done",
       "text": "PR 85 finished #82: ks init, ks cache clean and ks completions work, so no command in the help is a stub any more. Root read the recorded run and passed G. A lock or sync that runs at the same moment as a cache clean can fail and works when run again. Its misleading error message is part of #86."
+    },
+    {
+      "date": "2026-12-16",
+      "author": "root",
+      "title": "Five rehearsal fixes are merged",
+      "text": "PRs 88, 89, 90, 91 and 93 are on main: marketplace build keeps its fields, adopt pins only in the lock, ks accepts the Codex hook forms real Codex runs, a flaky cache test is fixed, and slow commands show a progress line. PR 94 (messages) and draft PR 95 (local folder marketplace) are green. The repeated rehearsal and the second half of the adopt speed work remain, and gate G for #86 is open."
+    },
+    {
+      "date": "2026-12-16",
+      "author": "root",
+      "title": "ks asks before every part that runs code",
+      "text": "PR 92 finished #77. The one prompt now covers hooks in skill, command and agent files, LSP servers, monitors, hooks.json modules and commands in a plugin's settings.json. Root read the 14 recorded real-agent scenarios (49 real-home audits identical) and passed G. #80 (read the code) starts now.",
+      "children": [
+        {
+          "date": "2026-12-16",
+          "author": "root",
+          "title": "A narrow re-review covered the last fixes",
+          "text": "The re-review and attack review ran before the fixes for what they found, so root asked for one more review of those commits. It found no important issue and three minor ones, which root decided."
+        }
+      ]
     }
   ],
   "agreed_by": "Michael Doyle",
