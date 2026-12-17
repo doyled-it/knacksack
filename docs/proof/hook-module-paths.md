@@ -2,7 +2,7 @@
 
 <!-- diataxis: reference -->
 
-## Runtime probe
+## Observed runtime behavior
 
 The probe ran version 2.1.349 from a scratch working directory through
 `agent` in `proof/lib.sh`. The helper printed `HOME=<scratch>` before
@@ -33,6 +33,14 @@ All three print-mode runs exited 1 with `Not logged in · Please run /login`
 after the debug log recorded the marker. No credentials were supplied.
 `home_check` reported matching real-home agent configuration hashes and
 plugin directory counts.
+
+## Inferred cases
+
+Only the three rows above were observed in the runtime. For other forms,
+`ks` accepts plain relative names, repeated separators, and `.` segments
+using its path normalization and package lookup rules. It refuses any
+`$`, `~`, or `%` in a module entry, any trailing slash, and any `..`
+after a named segment. It also refuses paths that escape the plugin.
 
 ## Released plugin dry run
 

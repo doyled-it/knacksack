@@ -37,7 +37,7 @@ Resolve each module entry relative to the directory containing its hooks file.
 For example, `./live/register.js` in `hooks/hooks.json` names
 `hooks/live/register.js` in the package. A `..` segment may move up a directory
 within the package. The resolved path must name an existing file inside the
-package. See the [module path runtime proof](https://github.com/doyled-it/knacksack/blob/main/docs/proof/hook-module-paths.md).
+package. The [runtime proof](https://github.com/doyled-it/knacksack/blob/main/docs/proof/hook-module-paths.md) observed `./` entries in default and referenced hooks files and a leading `../` inside the package, and `ks` conservatively refuses `$`, `~`, `%`, trailing slashes, and `..` after a named segment.
 An inline hooks object with `modules` is a loader error. List modules in `hooks/hooks.json` or a
 hooks file referenced by the manifest. LSP and monitor file wrappers may
 contain only their `lspServers` or `monitors` key, respectively. Inline MCP and
