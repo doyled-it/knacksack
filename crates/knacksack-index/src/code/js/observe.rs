@@ -99,6 +99,13 @@ impl<'a> Reader<'a, '_> {
                 self.open_file(first, syntax.arg(open, end, 1), line)?;
             }
             Action::Read => self.read(first, line)?,
+            Action::ReadFile => {
+                // Node's file readers also accept an open descriptor. Descriptor 0
+                // is inherited stdin, whose launch redirection is read separately.
+                if first.len() != 1 || !syntax.is(first.start, "0") {
+                    self.read(first, line)?;
+                }
+            }
             Action::EnvFile => {
                 if first.is_empty() {
                     self.read_default_env(line);
@@ -425,6 +432,10 @@ impl<'a> Reader<'a, '_> {
             first.clone()
         } else {
             let Some(program) = self.literal(first.clone())? else {
+                let (target, after) = self.target(first.start)?;
+                if target == Target::new("process", "execPath") && after == first.end {
+                    self.program("process.execPath", line);
+                }
                 self.uncertain(Reason::CommandBuiltAtRunTime, line);
                 return Ok(());
             };
@@ -522,7 +533,7 @@ impl<'a> Reader<'a, '_> {
         }
     }
 
-    fn path(
+    pub(super) fn path(
         &mut self,
         expr: Range<usize>,
         depth: usize,
@@ -533,8 +544,16 @@ impl<'a> Reader<'a, '_> {
         if expr.is_empty() || depth == 8 {
             return Ok(None);
         }
-        if expr.len() == 1 && matches!(self.lookup(expr.start)?, Some(Binding::Home)) {
-            return Ok(Some(Cow::Borrowed("~")));
+        if expr.len() == 1 {
+            match self.lookup(expr.start)? {
+                Some(Binding::Home) => return Ok(Some(Cow::Borrowed("~"))),
+                Some(Binding::Path(index)) => {
+                    let path = &self.constant_paths[&index];
+                    self.budget.spend(path.len().max(1))?;
+                    return Ok(Some(Cow::Owned(path.clone())));
+                }
+                _ => {}
+            }
         }
         let syntax = self.syntax;
         if matches!(syntax.0[expr.start].kind, Kind::TemplateText(_)) {

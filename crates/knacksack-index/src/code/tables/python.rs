@@ -40,6 +40,7 @@ pub(super) enum Call {
     FileInput,
     YamlLoad,
     ProgramModule,
+    Coroutine,
 }
 
 use Call::*;
@@ -137,6 +138,7 @@ macro_rules! calls {
                     Pager => ("", ""),
                     FileInput => ("'out', inplace=True", "out"),
                     ProgramModule => ("", ""),
+                    Coroutine => ("unknown_coroutine", ""),
                     Dynamic | Load | Import | Access | Computed | YamlLoad => ("subject, computed", ""),
                 };
                 let expression = name.strip_prefix("@path.").map_or_else(
@@ -173,7 +175,7 @@ macro_rules! calls {
                         assert_eq!(findings.unfollowed[0].reason, Reason::ComputedAccess);
                         return;
                     }
-                    Dynamic | Load | Import | Access | Computed | YamlLoad | ArgParser | Pager => {
+                    Dynamic | Load | Import | Access | Computed | YamlLoad | ArgParser | Pager | Coroutine => {
                         let expected = match rule {
                             Dynamic => Reason::RunsCodeBuiltAtRunTime,
                             Pager => Reason::RunsThroughAWrapper,
@@ -207,6 +209,7 @@ calls! {
     subprocess_popen => ("subprocess.Popen", Program),
     pty_spawn => ("pty.spawn", Program),
     asyncio_create_subprocess_exec => ("asyncio.create_subprocess_exec", Program),
+    asyncio_run => ("asyncio.run", Coroutine),
     os_execl => ("os.execl", Program),
     os_execle => ("os.execle", Program),
     os_execlp => ("os.execlp", Program),

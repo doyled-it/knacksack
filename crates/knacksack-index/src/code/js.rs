@@ -11,6 +11,7 @@ use super::{
 mod binding;
 #[path = "tables/js.rs"]
 mod calls;
+mod environment;
 mod hoist;
 mod lexer;
 mod modules;
@@ -83,6 +84,7 @@ pub(super) fn read_admitted_js(
         declaration_commas: BTreeMap::new(),
         parameter_types: BTreeMap::new(),
         handled_references: BTreeSet::new(),
+        constant_paths: BTreeMap::new(),
         function_parameters: BTreeMap::new(),
         callback_parameters: BTreeMap::new(),
         callback_ends: BTreeMap::new(),
@@ -262,6 +264,7 @@ struct Reader<'a, 'b> {
     declaration_commas: BTreeMap<usize, bool>,
     parameter_types: BTreeMap<usize, usize>,
     handled_references: BTreeSet<usize>,
+    constant_paths: BTreeMap<usize, String>,
     function_parameters: BTreeMap<usize, Vec<(&'a str, Binding<'a>)>>,
     callback_parameters: BTreeMap<usize, CallbackScope<'a>>,
     callback_ends: BTreeMap<usize, usize>,
@@ -350,7 +353,9 @@ impl<'a> Reader<'a, '_> {
         if let Some(next) = self.declaration(at)? {
             return Ok(next);
         }
-        if let Some(name) = syntax.word(at).filter(|_| syntax.is(at + 1, "=")) {
+        if !self.handled_references.contains(&at)
+            && let Some(name) = syntax.word(at).filter(|_| syntax.is(at + 1, "="))
+        {
             self.assignment(at, name)?;
         }
         if token.is("with") && syntax.is(at + 1, "(") {
@@ -433,6 +438,12 @@ impl<'a> Reader<'a, '_> {
         }
         let open = syntax.call_open(after);
         if let Some(end) = syntax.close(open, "(") {
+            if after == at + 1
+                && origin == at
+                && let Some(Binding::Function(function)) = self.lookup(at)?
+            {
+                self.environment_call(function, open, end)?;
+            }
             if let Some(action) = action {
                 if origin != at {
                     self.handled_references.insert(origin);
@@ -582,7 +593,15 @@ impl<'a> Reader<'a, '_> {
     fn environment(&mut self, at: usize, line: usize) {
         let syntax = self.syntax;
         let at = at + usize::from(syntax.is(at, "?.") && syntax.is(at + 1, "["));
-        if let Some((name, _)) = syntax.member(at) {
+        let member = syntax.member(at);
+        if let Some(end) = member
+            .map(|(_, end)| end)
+            .or_else(|| syntax.close(at, "[").map(|close| close + 1))
+            && syntax.is(syntax.call_open(end), "(")
+        {
+            self.uncertain(Reason::ComputedAccess, line);
+        }
+        if let Some((name, _)) = member {
             self.output
                 .findings
                 .env
@@ -628,6 +647,11 @@ impl<'a> Reader<'a, '_> {
         let args = syntax
             .close(call, "(")
             .filter(|_| immediate)
+            .filter(|&end| {
+                !syntax
+                    .range_arg(call, end)
+                    .any(|arg| syntax.is(arg.start, "..."))
+            })
             .map(|end| syntax.range_arg(call, end));
         let mut args = args.into_iter().flatten();
         let mut parameters = Vec::new();
@@ -635,11 +659,25 @@ impl<'a> Reader<'a, '_> {
             let argument = args.next();
             if let Some(name) = syntax.word(param.start) {
                 let mut binding = Binding::Other;
-                if let Some(argument) = argument.filter(|arg| arg.len() == 1) {
-                    let (target, _) = self.target(argument.start)?;
-                    if target.is_global_object() {
+                if let Some(argument) = argument {
+                    let (target, end) = self.target(argument.start)?;
+                    if end == argument.end && (target.is_global_object() || target.is_env()) {
                         binding = Binding::Target(target);
                     }
+                    if end == argument.end
+                        && target.is_env()
+                        && body_end - body <= 128
+                        && self.environment_names(name, body + 1..body_end)?.is_some()
+                    {
+                        self.environment_argument(argument)?;
+                    }
+                }
+                let colon = param.start + 1 + usize::from(syntax.is(param.start + 1, "?"));
+                let equal = self.parameter_types.get(&colon).copied().unwrap_or(colon);
+                if syntax.is(equal, "=")
+                    && let Some(target) = self.environment_argument(equal + 1..param.end)?
+                {
+                    binding = Binding::Target(target);
                 }
                 self.handled_references.insert(param.start);
                 parameters.push((name, binding));
@@ -649,6 +687,20 @@ impl<'a> Reader<'a, '_> {
             self.function_parameters.insert(body, parameters);
         }
         Ok(())
+    }
+
+    fn environment_argument(
+        &mut self,
+        argument: Range<usize>,
+    ) -> Result<Option<Target<'a>>, LimitReached> {
+        let (target, end, origin) = self.reference(argument.start, 0)?;
+        if end == argument.end && target.is_env() {
+            self.handled_references.insert(argument.start);
+            self.handled_references.insert(origin);
+            Ok(Some(target))
+        } else {
+            Ok(None)
+        }
     }
 
     fn whole_env(&mut self, line: usize) {

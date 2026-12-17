@@ -353,6 +353,8 @@ const PURE_PACKAGES: &[&str] = &[
     "tqdm",
 ];
 const PURE_MODULES: &[&str] = &[
+    "mcp.server.lowlevel",
+    "mcp.server.lowlevel.server",
     "mcp.server.stdio",
     "mcp.types",
     "os.path",

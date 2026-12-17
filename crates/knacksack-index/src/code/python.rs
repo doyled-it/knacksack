@@ -528,6 +528,21 @@ impl<'a, 's> Reader<'a, 's, '_> {
             Call::Dynamic => self.uncertain(Reason::RunsCodeBuiltAtRunTime, line),
             Call::Load => self.uncertain(Reason::LoadsCodeAtRunTime, line),
             Call::Computed => self.uncertain(Reason::ComputedAccess, line),
+            Call::Coroutine => {
+                let mut arguments = self.tokens.arguments(open);
+                let local_call = arguments.next().is_some_and(|(keyword, range)| {
+                    keyword.is_none()
+                        && self
+                            .tokens
+                            .name(range.start)
+                            .is_some_and(|name| self.bindings.local_coroutine(name, range.start))
+                        && self.tokens.mark(range.start + 1, b'(')
+                        && self.tokens.close(range.start + 1) == range.end.checked_sub(1)
+                });
+                if !local_call || arguments.next().is_some() {
+                    self.uncertain(Reason::ComputedAccess, line);
+                }
+            }
             Call::YamlLoad => {
                 let loader = self.argument(open, 1, "Loader")?;
                 let safe = if let Some(loader) = loader
