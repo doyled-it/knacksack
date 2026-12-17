@@ -1,0 +1,418 @@
+use std::{borrow::Cow, ops::Range};
+
+use super::{
+    Reader,
+    binding::{Binding, Target},
+    calls::Action,
+    lexer::{self, Kind},
+};
+use crate::code::{
+    EmbeddedCode, Finding, Language, LimitReached, ReadOutput, Reason, launch::url_host, shell,
+    tables,
+};
+
+const UNKNOWN_HOST: &str = "(host given at run time)";
+const UNKNOWN_PATH: &str = "(path built at run time)";
+
+impl<'a> Reader<'a, '_> {
+    pub(super) fn call(
+        &mut self,
+        action: Action,
+        open: usize,
+        end: usize,
+        line: usize,
+    ) -> Result<(), LimitReached> {
+        let syntax = self.syntax;
+        let first = syntax.arg(open, end, 0);
+        match action {
+            Action::Shell | Action::Process | Action::Fork => {
+                self.process(action, open, end, line)?
+            }
+            Action::Url => self.destination(first, false, line)?,
+            Action::Host => self.destination(first, true, line)?,
+            Action::Socket => {
+                let second = syntax.arg(open, end, 1);
+                let host = syntax
+                    .property(first.clone(), &["host", "hostname"])
+                    .or_else(|| (!second.is_empty()).then_some(second))
+                    .unwrap_or(first);
+                self.destination(host, true, line)?;
+            }
+            Action::XhrOpen => self.destination(syntax.arg(open, end, 1), false, line)?,
+            // A listening server uses the network, with no outbound host to name.
+            Action::Listen => self.host("(listens for connections)", line),
+            Action::Network => self.host(UNKNOWN_HOST, line),
+            Action::Write => self.write(first, line)?,
+            Action::Move => {
+                self.write(first, line)?;
+                self.write(syntax.arg(open, end, 1), line)?;
+            }
+            Action::Copy => {
+                self.read(first, line)?;
+                self.write(syntax.arg(open, end, 1), line)?;
+            }
+            Action::Open => {
+                let flags = syntax.arg(open, end, 1);
+                match self.open_flags(flags)? {
+                    Some((read, write)) => {
+                        if write {
+                            self.write(first.clone(), line)?;
+                        }
+                        if read {
+                            self.read(first, line)?;
+                        }
+                    }
+                    None => self.uncertain(Reason::ComputedAccess, line),
+                }
+            }
+            Action::Read => self.read(first, line)?,
+            Action::Eval => self.uncertain(Reason::RunsCodeBuiltAtRunTime, line),
+            Action::Timer => {
+                if self.literal(first)?.is_some() {
+                    self.uncertain(Reason::RunsCodeBuiltAtRunTime, line);
+                }
+            }
+            Action::Env => {
+                if let Some(name) = self.literal(first)? {
+                    self.output
+                        .findings
+                        .env
+                        .push(Finding::new(name, self.file, line));
+                } else {
+                    self.uncertain(Reason::EnvNameAtRunTime, line);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn open_flags(&mut self, flags: Range<usize>) -> Result<Option<(bool, bool)>, LimitReached> {
+        if flags.is_empty() {
+            return Ok(Some((true, false)));
+        }
+        if let Some(flags) = self.literal(flags.clone())? {
+            return Ok(Some((
+                flags.starts_with('r'),
+                flags.starts_with(['w', 'a']) || flags.contains('+'),
+            )));
+        }
+        let syntax = self.syntax;
+        let mut cursor = flags.start;
+        let mut read = true;
+        let mut write = false;
+        while cursor < flags.end {
+            let (target, after) = self.target(cursor)?;
+            if target.module != "fs.constants" || after > flags.end {
+                return Ok(None);
+            }
+            match target.name {
+                "O_WRONLY" => (read, write) = (false, true),
+                "O_RDWR" => write = true,
+                "O_APPEND" | "O_CREAT" | "O_TRUNC" => write = true,
+                "O_RDONLY" | "O_EXCL" | "O_SYNC" | "O_NOFOLLOW" => {}
+                _ => return Ok(None),
+            }
+            if after == flags.end {
+                return Ok(Some((read, write)));
+            }
+            if !syntax.is(after, "|") {
+                return Ok(None);
+            }
+            cursor = after + 1;
+        }
+        Ok(None)
+    }
+
+    fn host(&mut self, host: &str, line: usize) {
+        self.output
+            .findings
+            .hosts
+            .push(Finding::new(host, self.file, line));
+    }
+
+    fn destination(
+        &mut self,
+        input: Range<usize>,
+        plain_host: bool,
+        line: usize,
+    ) -> Result<(), LimitReached> {
+        let syntax = self.syntax;
+        let option = syntax.property(input.clone(), &["hostname", "host", "url"]);
+        let at = option.as_ref().map_or(input.start, |range| range.start);
+        let host = self
+            .literal(option.clone().unwrap_or(input))?
+            .and_then(|text| {
+                url_host(text).or_else(|| (plain_host || option.is_some()).then_some(text))
+            });
+        if host.is_some() && syntax.literal(at).is_some() {
+            self.contacts.insert(at);
+        }
+        self.host(host.unwrap_or(UNKNOWN_HOST), line);
+        Ok(())
+    }
+
+    fn write(&mut self, path: Range<usize>, line: usize) -> Result<(), LimitReached> {
+        let path = self.path(path, 0)?.unwrap_or(Cow::Borrowed(UNKNOWN_PATH));
+        self.output
+            .findings
+            .writes
+            .push(Finding::new(path, self.file, line));
+        Ok(())
+    }
+
+    fn read(&mut self, path: Range<usize>, line: usize) -> Result<(), LimitReached> {
+        if let Some(path) = self.path(path, 0)? {
+            self.budget.spend(1)?;
+            if tables::sensitive_path(&path) {
+                self.output
+                    .findings
+                    .reads
+                    .push(Finding::new(path, self.file, line));
+            }
+        } else {
+            self.uncertain(Reason::ComputedAccess, line);
+        }
+        Ok(())
+    }
+
+    fn process(
+        &mut self,
+        action: Action,
+        open: usize,
+        end: usize,
+        line: usize,
+    ) -> Result<(), LimitReached> {
+        let syntax = self.syntax;
+        let first = syntax.arg(open, end, 0);
+        if matches!(action, Action::Shell) {
+            if let Some(command) = self.literal(first.clone())? {
+                self.contacts.insert(first.start);
+                self.shell_command(command, line);
+            } else {
+                self.uncertain(Reason::CommandBuiltAtRunTime, line);
+            }
+            return Ok(());
+        }
+
+        let mut argv = Vec::new();
+        let mut dynamic = false;
+        if matches!(action, Action::Fork) {
+            argv.push("node");
+        }
+        let second = syntax.arg(open, end, 1);
+        let third = syntax.arg(open, end, 2);
+        let args = if let Some(cmd) = syntax.property(first.clone(), &["cmd"]) {
+            cmd
+        } else if syntax.is(first.start, "[") {
+            first.clone()
+        } else {
+            let Some(program) = self.literal(first.clone())? else {
+                self.uncertain(Reason::CommandBuiltAtRunTime, line);
+                return Ok(());
+            };
+            argv.push(program);
+            syntax
+                .property(second.clone(), &["args"])
+                .unwrap_or(second.clone())
+        };
+        if let Some(close) = syntax
+            .close(args.start, "[")
+            .filter(|close| *close + 1 == args.end)
+        {
+            for arg in syntax.range_arg(args.start, close) {
+                if let Some(word) = self.literal(arg)? {
+                    argv.push(word);
+                } else {
+                    dynamic = true;
+                    // Later arguments cannot be interpreted at their original positions.
+                    break;
+                }
+            }
+        } else if !args.is_empty() && !syntax.is(args.start, "{") {
+            dynamic = true;
+        }
+        if dynamic || argv.is_empty() {
+            self.uncertain(Reason::CommandBuiltAtRunTime, line);
+        }
+        if let Some((&program, args)) = argv.split_first() {
+            let shell = [first, second, third]
+                .into_iter()
+                .find_map(|options| syntax.property(options, &["shell"]));
+            if let Some(flag) = shell.filter(|flag| syntax.word(flag.start) != Some("false")) {
+                if !dynamic
+                    && (syntax.word(flag.start) == Some("true") || self.literal(flag)?.is_some())
+                {
+                    self.shell_command(&argv.join(" "), line);
+                } else {
+                    self.output
+                        .findings
+                        .programs
+                        .push(Finding::new(program, self.file, line));
+                    self.uncertain(Reason::RunsThroughAWrapper, line);
+                }
+            } else {
+                let result = shell::read_nested_argv(
+                    program,
+                    args,
+                    self.file,
+                    line,
+                    self.budget,
+                    self.depth + 1,
+                );
+                self.merge(result);
+            }
+        }
+        Ok(())
+    }
+
+    fn shell_command(&mut self, text: &str, line: usize) {
+        self.output.embedded.push(EmbeddedCode {
+            language: Language::Shell,
+            text: text.into(),
+            file: self.file.into(),
+            line,
+        });
+        let result = shell::read_nested_shell(text, self.file, line, self.budget, self.depth + 1);
+        self.merge(result);
+    }
+
+    fn merge(&mut self, result: ReadOutput) {
+        self.output.findings.extend(result.findings);
+        self.output.edges.extend(result.edges);
+        self.output.embedded.extend(result.embedded);
+    }
+
+    fn literal(&mut self, expr: Range<usize>) -> Result<Option<&'a str>, LimitReached> {
+        let syntax = self.syntax;
+        let end = if syntax.is(expr.start + 1, "as") {
+            expr.start + 1
+        } else {
+            expr.end
+        };
+        if expr.start + 1 != end {
+            return Ok(None);
+        }
+        if let Some(text) = syntax.literal(expr.start) {
+            return Ok(Some(text));
+        }
+        let value = self.lookup(expr.start)?;
+        if let Some(Binding::Literal(text)) = value {
+            self.budget.spend(text.len().max(1))?;
+            Ok(Some(text))
+        } else {
+            Ok(None)
+        }
+    }
+
+    fn path(
+        &mut self,
+        expr: Range<usize>,
+        depth: usize,
+    ) -> Result<Option<Cow<'a, str>>, LimitReached> {
+        if let Some(text) = self.literal(expr.clone())? {
+            return Ok(Some(Cow::Borrowed(text)));
+        }
+        if expr.is_empty() || depth == 8 {
+            return Ok(None);
+        }
+        if expr.len() == 1 && matches!(self.lookup(expr.start)?, Some(Binding::Home)) {
+            return Ok(Some(Cow::Borrowed("~")));
+        }
+        let syntax = self.syntax;
+        if matches!(syntax.0[expr.start].kind, Kind::TemplateText(_)) {
+            return self.template_path(expr, depth);
+        }
+        let (target, cursor) = self.target(expr.start)?;
+        if target.is_env()
+            && syntax
+                .member(cursor)
+                .is_some_and(|(name, end)| name == "HOME" && end == expr.end)
+        {
+            return Ok(Some(Cow::Borrowed("~")));
+        }
+        if target == Target::new("os", "homedir")
+            && syntax
+                .close(cursor, "(")
+                .is_some_and(|close| close == cursor + 1 && close + 1 == expr.end)
+        {
+            return Ok(Some(Cow::Borrowed("~")));
+        }
+        if target == Target::new("path", "join")
+            && let Some(close) = syntax
+                .close(cursor, "(")
+                .filter(|close| *close + 1 == expr.end)
+        {
+            let mut path = String::new();
+            for arg in syntax.range_arg(cursor, close) {
+                let Some(segment) = self.path(arg, depth + 1)? else {
+                    return Ok(None);
+                };
+                self.budget.spend(segment.len().max(1))?;
+                if segment.is_empty() {
+                    continue;
+                }
+                if !path.is_empty() && !path.ends_with('/') {
+                    path.push('/');
+                }
+                path.push_str(if path.is_empty() {
+                    &segment
+                } else {
+                    segment.trim_start_matches('/')
+                });
+            }
+            return Ok(Some(Cow::Owned(path)));
+        }
+        // Only concatenate literal segments and recognized home expressions.
+        let mut at = expr.start;
+        while at < expr.end {
+            if syntax.is(at, "+") {
+                let prefix = self.path(expr.start..at, depth + 1)?;
+                let suffix = self.path(at + 1..expr.end, depth + 1)?;
+                return match (prefix, suffix) {
+                    (Some(prefix), Some(suffix)) => {
+                        self.budget
+                            .spend(prefix.len().saturating_add(suffix.len()).max(1))?;
+                        Ok(Some(Cow::Owned(format!("{prefix}{suffix}"))))
+                    }
+                    _ => Ok(None),
+                };
+            }
+            at = syntax.next(at);
+        }
+        Ok(None)
+    }
+
+    fn template_path(
+        &mut self,
+        expr: Range<usize>,
+        depth: usize,
+    ) -> Result<Option<Cow<'a, str>>, LimitReached> {
+        let syntax = self.syntax;
+        let mut value = String::new();
+        let mut cursor = expr.start;
+        while cursor < expr.end {
+            let Kind::TemplateText(text) = syntax.0[cursor].kind else {
+                return Ok(None);
+            };
+            let Some(text) = lexer::decoded(text) else {
+                return Ok(None);
+            };
+            self.budget.spend(text.len().max(1))?;
+            value.push_str(&text);
+            cursor += 1;
+            if cursor == expr.end {
+                return Ok(Some(Cow::Owned(value)));
+            }
+            let Some(close) = syntax.close(cursor, "${").filter(|close| *close < expr.end) else {
+                return Ok(None);
+            };
+            let Some(segment) = self.path(cursor + 1..close, depth + 1)? else {
+                return Ok(None);
+            };
+            self.budget.spend(segment.len().max(1))?;
+            value.push_str(&segment);
+            cursor = close + 1;
+        }
+        Ok(None)
+    }
+}

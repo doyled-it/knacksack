@@ -192,8 +192,18 @@ pub(super) fn read_admitted_shell(
     line: usize,
     budget: &mut Budget,
 ) -> ReadOutput {
+    read_nested_shell(text, file, line, budget, 0)
+}
+
+pub(super) fn read_nested_shell(
+    text: &str,
+    file: &str,
+    line: usize,
+    budget: &mut Budget,
+    depth: usize,
+) -> ReadOutput {
     let mut output = ReadOutput::default();
-    Reader::new(file, budget, &mut output).shell(text, line, 0);
+    Reader::new(file, budget, &mut output).shell(text, line, depth);
     output.finish();
     output
 }
@@ -204,20 +214,37 @@ pub(super) fn read_argv(
     file: &str,
     budget: &mut Budget,
 ) -> ReadOutput {
-    let mut output = ReadOutput::default();
     let size = args.iter().fold(program.len(), |size, word| {
         size.saturating_add(word.len()).saturating_add(1)
     });
     if budget.add_input(size).is_err() {
+        let mut output = ReadOutput::default();
         output.findings.uncertain(Reason::LimitReached, file, 1);
+        output.finish();
+        return output;
+    }
+    read_nested_argv(program, args, file, 1, budget, 0)
+}
+
+pub(super) fn read_nested_argv(
+    program: &str,
+    args: &[&str],
+    file: &str,
+    line: usize,
+    budget: &mut Budget,
+    depth: usize,
+) -> ReadOutput {
+    let mut output = ReadOutput::default();
+    if depth >= MAX_DEPTH {
+        output.findings.uncertain(Reason::LimitReached, file, line);
     } else {
-        let args: Vec<_> = args.iter().map(|word| Value::literal(word, 1)).collect();
+        let args: Vec<_> = args.iter().map(|word| Value::literal(word, line)).collect();
         let mut reader = Reader::new(file, budget, &mut output);
         if reader
-            .program(program, &args, &[], false, 1, 0, false)
+            .program(program, &args, &[], false, line, depth, false)
             .is_err()
         {
-            reader.uncertain(Reason::LimitReached, 1);
+            reader.uncertain(Reason::LimitReached, line);
         }
     }
     output.finish();
@@ -1044,7 +1071,17 @@ impl<'a, 'b> Reader<'a, 'b> {
                 file: self.file.into(),
                 line,
             });
-            self.uncertain(Reason::RunsThroughAWrapper, line);
+            if language == Language::JavaScript && depth + 1 < MAX_DEPTH {
+                let read =
+                    super::js::read_admitted_js(text, self.file, line, self.budget, depth + 1);
+                self.output.findings.extend(read.findings);
+                self.output.embedded.extend(read.embedded);
+                self.output.edges.extend(read.edges);
+            } else if language == Language::JavaScript {
+                self.uncertain(Reason::LimitReached, line);
+            } else {
+                self.uncertain(Reason::RunsThroughAWrapper, line);
+            }
         }
     }
 
@@ -1129,7 +1166,10 @@ fn is_script_path(word: &str) -> bool {
             && !word.starts_with("/bin/")
             && !word.starts_with("/sbin/"))
         || word.rsplit_once('.').is_some_and(|(_, ext)| {
-            matches!(ext, "sh" | "bash" | "py" | "js" | "mjs" | "cjs" | "ts")
+            matches!(
+                ext,
+                "sh" | "bash" | "py" | "js" | "mjs" | "cjs" | "ts" | "mts" | "cts"
+            )
         })
 }
 
@@ -1138,7 +1178,7 @@ fn matches_table(rows: &[(&str, Arguments)], name: &str, args: &[Value]) -> bool
         .any(|(program, matcher)| *program == name && matcher.matches(args))
 }
 
-fn urls(text: &str) -> impl Iterator<Item = &str> {
+pub(super) fn urls(text: &str) -> impl Iterator<Item = &str> {
     text.split(|ch: char| {
         ch.is_whitespace() || matches!(ch, '\'' | '"' | '<' | '>' | '(' | ')' | '=')
     })
