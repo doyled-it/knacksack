@@ -938,23 +938,45 @@ pub(crate) fn confirm(globals: &Globals, message: &str) -> Answer {
     if !can_confirm(globals) {
         return Answer::Unavailable;
     }
-    if confirm_from(&mut io::stdin().lock(), &mut io::stderr().lock(), message) {
+    let (theme, colour) = Theme::stderr_with_stream_colour(globals);
+    let mut stderr = anstream::AutoStream::new(io::stderr().lock(), colour);
+    if confirm_from(
+        &mut io::stdin().lock(),
+        &mut stderr,
+        &theme,
+        Symbols::from_process(),
+        message,
+    ) {
         Answer::Accepted
     } else {
         Answer::Declined
     }
 }
 
-fn confirm_from(input: &mut impl BufRead, output: &mut impl Write, message: &str) -> bool {
-    if write!(output, "{} [y/N] ", sanitize::text(message))
+fn confirm_from(
+    input: &mut impl BufRead,
+    output: &mut impl Write,
+    theme: &Theme,
+    symbols: Symbols,
+    message: &str,
+) -> bool {
+    let question = Question {
+        text: message,
+        yes: "yes, continue",
+        no: "no, change nothing",
+        choose: None,
+    };
+    if prompt::write_question(output, theme, &question)
         .and_then(|()| output.flush())
         .is_err()
     {
         return false;
     }
-    let mut answer = String::new();
-    crate::progress::wait_for_answer(|| input.read_line(&mut answer)).is_ok()
-        && matches!(answer.trim().to_ascii_lowercase().as_str(), "y" | "yes")
+    let accepted =
+        crate::progress::wait_for_answer(|| prompt::read_choice(input, false)) == Some(Choice::Yes);
+    let answer = if accepted { "yes" } else { "no" };
+    let _ = prompt::write_answered(output, theme, message, answer, symbols);
+    accepted
 }
 
 pub(crate) fn confirm_removal(globals: &Globals, request: Confirmation<'_>) -> bool {
@@ -1888,20 +1910,46 @@ mod tests {
     }
 
     #[test]
-    fn confirmation_defaults_to_no() {
-        let mut out = Vec::new();
-        assert!(!confirm_from(
-            &mut b"\n".as_slice(),
-            &mut out,
-            "Adopt 3 plugins?"
-        ));
-        assert_eq!(out, b"Adopt 3 plugins? [y/N] ");
-        out.clear();
-        assert!(confirm_from(
-            &mut b"y\n".as_slice(),
-            &mut out,
-            "Adopt 3 plugins?"
-        ));
+    fn confirmation_uses_the_shared_bounded_prompt() {
+        let overlong = format!("y{}\n", " ".repeat(63));
+        let theme = Theme::plain(80);
+        let symbols = Symbols::detect(&|_| None);
+        for (line, accepted) in [
+            ("y\n", true),
+            ("Y\r\n", true),
+            ("\n", false),
+            ("", false),
+            ("yes\n", false),
+            (overlong.as_str(), false),
+        ] {
+            let mut out = Vec::new();
+            assert_eq!(
+                confirm_from(
+                    &mut line.as_bytes(),
+                    &mut out,
+                    &theme,
+                    symbols,
+                    "Remove this native copy?"
+                ),
+                accepted,
+                "{line:?}"
+            );
+            let text = String::from_utf8(out).unwrap();
+            assert!(text.contains("? Remove this native copy?\n"), "{text}");
+            assert!(
+                text.contains("n  no, change nothing (default, same as Enter)"),
+                "{text}"
+            );
+            assert!(!text.contains("[y/N]"), "{text}");
+            assert!(
+                text.ends_with(if accepted {
+                    "Remove this native copy? yes\n"
+                } else {
+                    "Remove this native copy? no\n"
+                }),
+                "{text}"
+            );
+        }
     }
 
     #[test]
