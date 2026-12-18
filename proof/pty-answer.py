@@ -3,12 +3,10 @@
 
 usage: pty-answer.py <answer[;answer...]> <command> [args...]
 
-Each answer is `y`, `n`, or `s:numbers` (the numbers go to the "Skip which?"
-prompt that follows). The command sees a terminal on stdin, stdout and stderr,
-so a prompt that is shown only to people appears. Each [y/N] or [y/N/s] prompt
-gets the next answer once its text shows; the last answer repeats for any later
-prompt. Everything the command prints goes to stdout; the exit status is the
-command's.
+Answers are `y`, `n` or `c`. Each confirmation or picker prompt gets the
+next answer once its text appears. The last answer repeats for later prompts.
+The command sees a terminal on stdin, stdout and stderr. Everything the command
+prints goes to stdout, and the exit status is the command's.
 """
 import os
 import pty
@@ -24,7 +22,9 @@ if pid == 0:
 answered = 0
 numbers = ""
 buffer = b""
-prompt = re.compile(rb"\[y/N(?:/s)?\]")
+prompt = re.compile(
+    rb"\[y/N(?:/s)?\]|\(default, same as Enter\)"
+)
 while True:
     ready, _, _ = select.select([fd], [], [], 120)
     if not ready:

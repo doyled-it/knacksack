@@ -215,49 +215,44 @@ Sync asks once before installing executable parts that need confirmation.
 Installing a package for an agent that does not own it in this scope requires
 review of the parts the agent runs, even when the lock and machine already
 approve them. This includes installing from a lock written before sync.
-The prompt groups parts by package and agent and shows what each part runs or loads, what its
-publisher says it needs, and why it needs confirmation. For a package from a folder
-marketplace, one line beneath the package header shows the resolved folder and
-the path declared in the manifest. Each powers statement starts with
-`The publisher says` and ends with `Nothing enforces this yet.` The entries
-themselves come with `-v`. Each selectable number covers a loader hook event, a
-skill or command containing a frontmatter hook, or one MCP server, language
-server, monitor, module or command setting. A part with no powers table says `does not say what it
-may do` and tells you to assume unrestricted reads, writes and network access.
+The review shows each package once with its locked source, any marketplace
+it came through, the agents that need approval, and why it needs approval
+again. A source is known when this machine has confirmed executable parts
+from that exact source. A folder marketplace also shows the resolved folder
+and its declared path.
+
+Hook rows group commands that run the same script. Each row describes what the
+hooks can do on each agent and names the events an agent skips. Use `-v` for
+event names, arguments, shells and raw hook IDs. The IDs also appear in JSON.
+The review marks missing or empty powers declarations as `not declared`.
+For declared powers, each statement starts with `The publisher says` and
+ends with `Nothing enforces this yet.` Use `-v` to list the declared entries.
+The review also says `ks cannot verify this code.`
 
 | Situation | Example reason |
 | --- | --- |
-| New part | `new` |
-| Definition changed | `the definition changed since you approved 1.0.0` |
-| Shared code changed | `code shipped with this package changed since you approved 1.0.0` |
-| Definition and shared code changed | `code shipped with this package and the part's definition changed since you approved 1.0.0` |
-| Declared powers changed | `the declared powers changed since you approved 1.0.0` |
-| Earlier executable content unavailable | `changed since you approved 1.0.0` |
+| Definition changed | `Changed since you approved 1.0.0: the definition changed` |
+| Shared code changed | `Changed since you approved 1.0.0: code shipped with this package changed` |
+| Declared powers changed | `Changed since you approved 1.0.0: the declared powers changed` |
 | Same tree with an older approval digest | `approved under an older digest format` |
 | Local confirmation needed | `the lock approves this; confirm it on this machine` |
 | First confirmation for Codex | `this hook has not been confirmed for Codex on this machine` |
 | Codex confirmation for a new store checksum | `content changed since you confirmed it` |
 
-When content and powers both changed, the reason mentions both. Raw hook IDs
-appear only with `-v` and in `--json`. Enter `y` to accept the listed parts.
-At `Install these? [y/N/s]`, enter `s` and then the numbers to skip, such as
-`1,3`. Sync asks again for an invalid list and declines after three invalid
-attempts. A valid list accepts the remaining parts in the same review.
+At `Let <package> run this code?`, enter `y` to accept, or press Enter or
+enter `n` to decline. When `c` is offered, enter it to choose parts to leave
+out. Answer `y` at each `Leave out? [y/N]` prompt for a group you want to
+exclude. Review the `Left out` list and enter `y` to install the rest, or
+enter `c` to change your choices. Leaving out every part declines the
+installation.
 
 Only direct dependencies in the root `ks.toml` can be skipped at the prompt.
 To exclude part of a transitive dependency, add it directly with
-`ks add <pkg> --without <entry>`. A skip applies to every agent, even if you already approved the part for one agent.
-Skipping a frontmatter hook leaves out its container, including hooks in other
-files in the same skill folder. These are the group and hook lines from a
-sample prompt.
-
-```text
-  1. skill s1 (3 hooks)
-    skipping this leaves out the whole skill s1, including hooks in other files in its folder
-    hook: pre_tool_use in skill s1 (skills/s1/SKILL.md) runs `first-hook`
-    hook: pre_tool_use in skill s1 (skills/s1/SKILL.md) runs `second-hook`
-    hook: pre_tool_use in skill s1 (skills/s1/reference.md) runs `reference-hook` (cannot be skipped on its own; skipping skill s1 also leaves it out)
-```
+`ks add <pkg> --without <entry>`. An exclusion applies to every agent. Leaving
+out a loader hook event excludes that event from every script, including any
+hooks that already have approval. Leaving out a frontmatter hook excludes its
+skill, command or agent definition, including other hooks in the same
+container. The picker lists those effects before you confirm.
 
 Sync records skips as `without` entries in the manifest, writes the lock, then
 applies the installation. Declining leaves the manifest, lock, approval records,

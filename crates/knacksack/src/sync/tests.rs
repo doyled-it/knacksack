@@ -1837,7 +1837,7 @@ fn add_with_skip(selector: &'static str, file: &str, contents: &str) {
     let report = run(&decline, false).unwrap();
     assert_eq!(
         report.blocked.unwrap().help,
-        ["answer s at the prompt to skip a part, or pass `--without <part>`"]
+        ["choose parts to leave out at the prompt, or pass `--without <part>`"]
     );
     assert_eq!(decline.0.get(), 1);
     assert_eq!(crate::checksum::entries_from_dir(&scope).unwrap(), before);

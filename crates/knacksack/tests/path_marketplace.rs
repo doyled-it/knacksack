@@ -303,11 +303,15 @@ fn install_review_shows_one_resolved_folder_line_per_package_in_both_scopes() {
         );
         let lines: Vec<_> = stdout.lines().collect();
         for plugin in ["roadmap", "helper"] {
-            let header = format!("{plugin} (untagged), for Claude Code:");
+            let header = format!("{plugin} (untagged)   new source");
             assert!(
                 lines
-                    .windows(2)
-                    .any(|pair| pair == [header.as_str(), expected.as_str()]),
+                    .iter()
+                    .copied()
+                    .skip_while(|line| *line != header)
+                    .skip(1)
+                    .take_while(|line| line.starts_with(' '))
+                    .any(|line| line == expected),
                 "{stdout}"
             );
         }
@@ -400,7 +404,7 @@ fn switching_to_git_requests_fresh_approval_for_the_same_hook_and_server() {
             .args(["sync", "--agent", "claude", "--dry-run"])
             .assert()
             .success()
-            .stdout(contains("roadmap (untagged), for Claude Code:"))
+            .stdout(contains("roadmap (untagged)   new source"))
             .stdout(contains("from the folder").not());
     }
     let mut command = fixture.ks();

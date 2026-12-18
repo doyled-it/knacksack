@@ -162,6 +162,19 @@ pub(crate) fn changes(before: Option<&PowerTable>, after: Option<&PowerTable>) -
 
 /// Write the attributed statement on one line. With `detail`, list the declared entries
 /// under it. An absent declaration is drawn in the warning colour.
+pub(crate) fn write_prompt_declaration(
+    out: &mut impl Write,
+    theme: &Theme,
+    indent: &str,
+    table: &PowerTable,
+    detail: bool,
+) -> io::Result<()> {
+    for line in super::width::wrap(&statement(Some(table)), theme.width, indent, indent) {
+        writeln!(out, "{line}")?;
+    }
+    write_entries(out, theme, indent, table, detail)
+}
+
 pub(crate) fn write_review(
     out: &mut impl Write,
     theme: &Theme,
@@ -174,6 +187,16 @@ pub(crate) fn write_review(
         return writeln!(out, "{indent}{}", theme.paint(Theme::warning(), &text));
     };
     writeln!(out, "{indent}{text}")?;
+    write_entries(out, theme, indent, table, detail)
+}
+
+fn write_entries(
+    out: &mut impl Write,
+    theme: &Theme,
+    indent: &str,
+    table: &PowerTable,
+    detail: bool,
+) -> io::Result<()> {
     let lines = power_lines(table);
     if detail && !lines.is_empty() {
         writeln!(out, "{indent}Declared entries:")?;

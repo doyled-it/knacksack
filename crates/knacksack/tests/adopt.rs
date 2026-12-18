@@ -943,7 +943,7 @@ esac
             .code(1)
             .stderr(contains("--trust"));
         if !prewrite_lock {
-            unattended.stdout(contains("hook: session_start"));
+            unattended.stdout(contains("What the code does:"));
             let result = command(&root)
                 .args(["adopt", "-g", "--agent", "codex", "--dry-run", "--json"])
                 .assert()
@@ -963,7 +963,7 @@ esac
                 .args(["adopt", "-g", "--agent", "codex", "--dry-run"])
                 .assert()
                 .success()
-                .stdout(contains("hook: session_start"));
+                .stdout(contains("What the code does:"));
         }
         assert_unchanged();
 
@@ -990,14 +990,18 @@ esac
         let declined = adopt("n");
         let output = String::from_utf8_lossy(&declined.stdout);
         assert!(!declined.status.success(), "{output}");
-        assert!(output.contains("hook: session_start"), "{output}");
+        assert!(output.contains("What the code does:"), "{output}");
         assert_unchanged();
 
         if prewrite_lock {
             let accepted = adopt("y");
             let output = String::from_utf8_lossy(&accepted.stdout);
             assert!(accepted.status.success(), "{output}");
-            assert_eq!(output.matches("[y/N/s]").count(), 1, "{output}");
+            assert_eq!(
+                output.matches("? Let demo run this code?").count(),
+                1,
+                "{output}"
+            );
             assert!(!output.contains("has no pending approval"), "{output}");
             assert!(!output.contains("does not match"), "{output}");
         } else {
@@ -1009,7 +1013,7 @@ esac
                 .stderr(contains("has no pending approval").not())
                 .stderr(contains("does not match").not());
             let stderr = String::from_utf8_lossy(&accepted.get_output().stderr);
-            let review = stderr.find("hook: session_start").unwrap();
+            let review = stderr.find("What the code does:").unwrap();
             let applied = stderr.find("restart Codex").unwrap();
             assert!(review < applied, "{stderr}");
             let json: serde_json::Value =
@@ -2576,11 +2580,11 @@ exec "${0%/*}/real/git" "$@"
             "{output}"
         );
         for label in [
-            "language server: py",
-            "monitor: watch",
-            "module: code/mod.js",
-            "status line: statusLine",
-            "hook: pre_tool_use in skill demo",
+            "py  1 language server",
+            "watch  1 monitor",
+            "code/mod.js  1 module",
+            "statusLine  1 status line",
+            "skill demo  1 hook",
         ] {
             assert!(output.contains(label), "{output}");
         }

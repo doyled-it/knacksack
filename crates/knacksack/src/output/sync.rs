@@ -4,21 +4,26 @@ pub(crate) mod summary;
 
 use std::{
     borrow::Cow,
-    io::{self, BufRead, IsTerminal, Read, Write},
+    cell::RefCell,
+    collections::BTreeSet,
+    io::{self, BufRead, IsTerminal, Write},
 };
 
 use anstream::AutoStream;
 use serde_json::{Map, Value, json};
 
-use super::{diagnostic::Diagnostic, powers::DECLARATION_REMOVED, sanitize, theme::Theme};
+use super::{
+    diagnostic::Diagnostic,
+    powers::DECLARATION_REMOVED,
+    prompt::{self, Choice, Question, Symbols},
+    sanitize,
+    theme::Theme,
+};
 use crate::{
     ExitCode, Globals,
     executable::PartSource,
     lock::{ApprovalKind, Lock, LockedPackage},
-    sync::trust::{
-        Answer, Needed, PartKey, Prompter, hooks_or_mcp_only, write_prompt_lines,
-        write_review_lines,
-    },
+    sync::trust::{Answer, Needed, PartKey, Prompter, write_prompt_lines, write_review_lines},
 };
 
 /// Prompt on stderr only when the input and output are terminals.
@@ -40,7 +45,7 @@ impl Prompter for TerminalPrompter<'_> {
         }
         let _progress = crate::progress::pause();
         let (theme, colour) = Theme::stderr_with_stream_colour(self.globals);
-        confirm_from(
+        confirm_lines(
             &mut io::stdin().lock(),
             &mut AutoStream::new(io::stderr().lock(), colour),
             &theme,
@@ -51,88 +56,226 @@ impl Prompter for TerminalPrompter<'_> {
     }
 }
 
-fn confirm_from(
-    input: &mut impl BufRead,
-    output: &mut impl Write,
+/// One choice in the picker, corresponding to a single manifest exclusion.
+pub(crate) struct PickRow {
+    pub(crate) key: PartKey,
+    pub(crate) name: String,
+    pub(crate) description: String,
+    pub(crate) removes: String,
+}
+
+pub(crate) trait GroupPicker {
+    /// Checked rows stay installed. Returning None cancels the confirmation.
+    fn pick(&self, rows: &[PickRow], checked: &[bool]) -> Option<Vec<bool>>;
+}
+
+struct LinePicker<'a, I, O> {
+    io: &'a RefCell<(I, O)>,
+    theme: &'a Theme,
+}
+
+impl<I: BufRead, O: Write> GroupPicker for LinePicker<'_, I, O> {
+    fn pick(&self, rows: &[PickRow], checked: &[bool]) -> Option<Vec<bool>> {
+        let (input, output) = &mut *self.io.borrow_mut();
+        let multiple = rows
+            .iter()
+            .any(|row| row.key.package != rows[0].key.package);
+        writeln!(output).ok()?;
+        rows.iter()
+            .zip(checked)
+            .map(|(row, &checked)| {
+                let name = if multiple {
+                    format!("{}: {}", review_field(&row.key.package), row.name)
+                } else {
+                    row.name.clone()
+                };
+                let current = if checked { "" } else { " (currently left out)" };
+                let line = if row.description.is_empty() {
+                    format!("{name}{current}")
+                } else {
+                    format!("{name}{current}, {}", row.description)
+                };
+                write_wrapped_plain(output, self.theme, &line, "", "  ").ok()?;
+                write_wrapped_plain(output, self.theme, &row.removes, "  ", "  ").ok()?;
+                write!(output, "  Leave out? [y/N] ").ok()?;
+                output.flush().ok()?;
+                let choice = prompt::read_choice(input, false)?;
+                writeln!(output).ok()?;
+                Some(choice != Choice::Yes)
+            })
+            .collect()
+    }
+}
+
+fn write_wrapped_plain(
+    out: &mut impl Write,
+    theme: &Theme,
+    line: &str,
+    indent: &str,
+    hang: &str,
+) -> io::Result<()> {
+    for line in super::width::wrap(line, theme.width, indent, hang) {
+        writeln!(out, "{line}")?;
+    }
+    Ok(())
+}
+
+fn confirm_lines(
+    input: impl BufRead,
+    output: impl Write,
     theme: &Theme,
     needed: &[Needed],
     skippable: &[PartKey],
     verbose: bool,
 ) -> Answer {
-    if write_prompt_lines(output, theme, needed, skippable, verbose).is_err() {
-        return Answer::Declined;
-    }
-    let question = if skippable.is_empty() {
-        "Install these? [y/N] "
-    } else if hooks_or_mcp_only(needed) {
-        "Enter s to skip selected hooks or MCP servers.\nInstall these? [y/N/s] "
-    } else {
-        "Enter s to skip selected parts.\nInstall these? [y/N/s] "
-    };
-    if write!(output, "{question}")
-        .and_then(|()| output.flush())
-        .is_err()
-    {
-        return Answer::Declined;
-    }
-    let mut answer = String::new();
-    let limit = 64;
-    if !input
-        .take(limit + 1)
-        .read_line(&mut answer)
-        .is_ok_and(|size| size <= limit as usize)
-    {
-        return Answer::Declined;
-    }
-    match answer.trim() {
-        "y" => Answer::Accepted,
-        "s" if !skippable.is_empty() => read_skips(input, output, skippable),
-        _ => Answer::Declined,
-    }
+    let io = RefCell::new((input, output));
+    let picker = LinePicker { io: &io, theme };
+    confirm_from(&io, theme, needed, skippable, verbose, &picker)
 }
 
-fn read_skips(input: &mut impl BufRead, output: &mut impl Write, skippable: &[PartKey]) -> Answer {
-    let limit = 64.max(skippable.len() * (skippable.len().to_string().len() + 1) + 1);
-    if writeln!(output, "\nSkipping removes a part for every agent.").is_err() {
+fn confirm_from(
+    io: &RefCell<(impl BufRead, impl Write)>,
+    theme: &Theme,
+    needed: &[Needed],
+    skippable: &[PartKey],
+    verbose: bool,
+    picker: &dyn GroupPicker,
+) -> Answer {
+    if write_prompt_lines(&mut io.borrow_mut().1, theme, needed, skippable, verbose).is_err() {
         return Answer::Declined;
     }
-    for attempt in 0..3 {
-        let separator = if attempt == 0 { "" } else { "\n" };
-        if write!(output, "{separator}Skip which? (numbers, for example 1,3) ")
-            .and_then(|()| output.flush())
-            .is_err()
-        {
-            break;
-        }
-        let mut line = Vec::new();
-        match input.take((limit + 1) as u64).read_until(b'\n', &mut line) {
-            Ok(0) | Err(_) => break,
-            Ok(size) if size > limit => {
-                if !line.ends_with(b"\n") && input.skip_until(b'\n').is_err() {
-                    break;
-                }
-                continue;
-            }
-            Ok(_) => {}
-        }
-        if let Ok(text) = std::str::from_utf8(&line)
-            && let Some(choices) = text
-                .trim()
-                .split(',')
-                .map(|entry| {
-                    let entry = entry.trim();
-                    if !entry.bytes().all(|byte| byte.is_ascii_digit()) {
-                        return None;
+    let names: BTreeSet<_> = needed.iter().map(|part| part.package.as_str()).collect();
+    let subject = if names.len() == 1 {
+        review_field(names.first().expect("one package"))
+    } else {
+        format!("these {} packages", names.len())
+    };
+    let rows = crate::sync::trust::pick_rows(needed, skippable);
+    let can_choose = !rows.is_empty()
+        && (rows.len() > 1 || needed.iter().any(|part| !part.excluded_by(&rows[0].key)));
+    let mut checked = vec![true; rows.len()];
+    loop {
+        let excluded: Vec<_> = rows
+            .iter()
+            .zip(&checked)
+            .filter_map(|(row, &checked)| (!checked).then_some(row))
+            .collect();
+        let (text, yes, choose) = if excluded.is_empty() {
+            (
+                format!("Let {subject} run this code?"),
+                "yes, install everything",
+                "choose parts to leave out",
+            )
+        } else {
+            let noun = if excluded.len() == 1 {
+                crate::sync::trust::skip_noun(needed, &excluded[0].key)
+            } else {
+                "parts"
+            };
+            (
+                format!(
+                    "Let {subject} run this code, without {} {noun}?",
+                    excluded.len()
+                ),
+                "yes, install the rest",
+                "change what is left out",
+            )
+        };
+        let question = Question {
+            text: &text,
+            yes,
+            no: "no, install nothing",
+            choose: can_choose.then_some(choose),
+        };
+        let choice = {
+            let (input, out) = &mut *io.borrow_mut();
+            if writeln!(out)
+                .and_then(|()| {
+                    if excluded.is_empty() {
+                        prompt::write_question(out, theme, &question)?;
+                    } else {
+                        prompt::write_question_with_context(out, theme, &question, |out| {
+                            let labels = excluded
+                                .iter()
+                                .map(|row| {
+                                    if names.len() == 1 {
+                                        row.name.clone()
+                                    } else {
+                                        format!("{}: {}", review_field(&row.key.package), row.name)
+                                    }
+                                })
+                                .collect::<Vec<_>>();
+                            write_wrapped_plain(
+                                out,
+                                theme,
+                                &format!("Left out: {}", labels.join(", ")),
+                                "  ",
+                                "    ",
+                            )
+                        })?;
                     }
-                    let index = entry.parse::<usize>().ok()?.checked_sub(1)?;
-                    skippable.get(index).cloned()
+                    out.flush()
                 })
-                .collect::<Option<std::collections::BTreeSet<_>>>()
-        {
-            return Answer::Skip(choices.into_iter().collect());
+                .is_err()
+            {
+                return Answer::Declined;
+            }
+            prompt::read_choice(input, can_choose)
+        };
+        match choice {
+            Some(Choice::Choose) => {
+                let Some(next) = picker
+                    .pick(&rows, &checked)
+                    .filter(|next| next.len() == rows.len())
+                else {
+                    let _ = prompt::write_answered(
+                        &mut io.borrow_mut().1,
+                        theme,
+                        &text,
+                        "no",
+                        Symbols::from_process(),
+                    );
+                    return Answer::Declined;
+                };
+                if needed.iter().all(|part| {
+                    rows.iter()
+                        .zip(&next)
+                        .any(|(row, &checked)| !checked && part.excluded_by(&row.key))
+                }) {
+                    let mut io = io.borrow_mut();
+                    let out = &mut io.1;
+                    let _ = writeln!(out, "Nothing selected.").and_then(|()| {
+                        prompt::write_answered(out, theme, &text, "no", Symbols::from_process())
+                    });
+                    return Answer::Declined;
+                }
+                checked = next;
+            }
+            choice => {
+                let accepted = choice == Some(Choice::Yes);
+                let mut io = io.borrow_mut();
+                let out = &mut io.1;
+                if prompt::write_answered(
+                    out,
+                    theme,
+                    &text,
+                    if accepted { "yes" } else { "no" },
+                    Symbols::from_process(),
+                )
+                .and_then(|()| out.flush())
+                .is_err()
+                    || !accepted
+                {
+                    return Answer::Declined;
+                }
+                return if excluded.is_empty() {
+                    Answer::Accepted
+                } else {
+                    Answer::Skip(excluded.into_iter().map(|row| row.key.clone()).collect())
+                };
+            }
         }
     }
-    Answer::Declined
 }
 
 pub(crate) fn review(globals: &Globals, needed: &[Needed]) {
@@ -192,7 +335,7 @@ pub(crate) fn part_label(
 }
 
 /// The container label for a frontmatter hook, based on its package path.
-fn frontmatter_container(source: PartSource, path: &str) -> Option<String> {
+pub(crate) fn frontmatter_container(source: PartSource, path: &str) -> Option<String> {
     let root = path.split_once('/').map(|(root, _)| root);
     let (_, filename) = path.rsplit_once('/').unwrap_or(("", path));
     let stem = filename.rsplit_once('.').map_or(filename, |(stem, _)| stem);
@@ -371,32 +514,75 @@ mod prompt_tests {
     use crate::output::powers::DECLARED_NOTE;
 
     #[test]
+    fn choosing_parts_requires_confirmation_of_the_remaining_install() {
+        let parts = ["keep", "omit"].map(|id| {
+            Needed::fixture(
+                "demo",
+                None,
+                &["claude"],
+                ApprovalKind::Mcp,
+                id,
+                "serve",
+                crate::sync::trust::Case::New,
+            )
+        });
+        let keys = parts.each_ref().map(Needed::key);
+        let mut out = Vec::new();
+        let answer = confirm_lines(
+            &mut b"c\nn\ny\ny\n".as_slice(),
+            &mut out,
+            &Theme::plain(80),
+            &parts,
+            &keys,
+            false,
+        );
+        assert_eq!(answer, Answer::Skip(vec![keys[1].clone()]));
+        let out = String::from_utf8(out).unwrap();
+        assert!(out.contains("Let demo run this code, without 1 MCP server?"));
+        assert!(out.contains("  Left out: omit"));
+    }
+
+    #[test]
     fn prompt_accepts_only_a_bounded_yes_from_its_reader() {
+        let part = Needed::fixture(
+            "demo",
+            None,
+            &["claude"],
+            ApprovalKind::Mcp,
+            "a",
+            "serve",
+            crate::sync::trust::Case::New,
+        );
         for (raw, accepted) in [("y\n", true), ("N\n", false), ("\n", false), ("", false)] {
             let mut out = Vec::new();
-            let answer = confirm_from(
-                &mut raw.as_bytes(),
+            let answer = confirm_lines(
+                raw.as_bytes(),
                 &mut out,
                 &Theme::plain(80),
-                &[],
+                std::slice::from_ref(&part),
                 &[],
                 false,
             );
             assert_eq!(matches!(answer, Answer::Accepted), accepted);
-            assert_eq!(out, b"Install these? [y/N] ");
+            let out = String::from_utf8(out).unwrap();
+            assert!(out.contains("\n? Let demo run this code?\n  y  yes, install everything\n  n  no, install nothing (default, same as Enter)\n"), "{out}");
+            assert!(
+                out.ends_with(if accepted { "yes\n" } else { "no\n" }),
+                "{out}"
+            );
         }
         let long = format!("{}y\n", " ".repeat(1_000_000));
-        assert!(matches!(
-            confirm_from(
-                &mut long.as_bytes(),
+        assert_eq!(
+            confirm_lines(
+                long.as_bytes(),
                 &mut Vec::new(),
                 &Theme::plain(80),
-                &[],
+                &[part],
                 &[],
                 false
             ),
             Answer::Declined
-        ));
+        );
     }
 
     #[test]
@@ -412,48 +598,32 @@ mod prompt_tests {
     }
 
     #[test]
-    fn prompt_skips_numbered_groups_and_retries_invalid_numbers() {
-        use crate::sync::trust::Case;
+    fn picker_keeps_event_exclusions_together_and_declines_when_empty() {
         let needed = [
-            (ApprovalKind::Hook, "hooks/hooks.json:session_start:0:0"),
-            (ApprovalKind::Hook, "extra.json:session_start:0:0"),
-            (ApprovalKind::Mcp, "keep"),
-            (ApprovalKind::Mcp, "omit"),
+            (
+                ApprovalKind::Hook,
+                "hooks/hooks.json:session_start:0:0",
+                "first",
+            ),
+            (ApprovalKind::Hook, "extra.json:session_start:0:0", "second"),
+            (ApprovalKind::Mcp, "keep", "serve"),
         ]
-        .map(|(kind, id)| {
+        .map(|(kind, id, command)| {
             Needed::fixture(
                 "demo",
                 None,
                 &["claude"],
                 kind,
                 id,
-                "echo fixture",
-                Case::New,
+                command,
+                crate::sync::trust::Case::New,
             )
         });
-        let mut out = Vec::new();
-        let options = [needed[0].key(), needed[2].key(), needed[3].key()];
-        let answer = confirm_from(
-            &mut b"s\n4\n1,3\n".as_slice(),
-            &mut out,
-            &Theme::plain(80),
-            &needed,
-            &options,
-            false,
-        );
-        assert_eq!(
-            answer,
-            Answer::Skip(vec![options[0].clone(), options[2].clone()])
-        );
-        let output = String::from_utf8(out).unwrap();
-        assert!(output.ends_with(
-            "Enter s to skip selected hooks or MCP servers.\nInstall these? [y/N/s] \nSkipping removes a part for every agent.\nSkip which? (numbers, for example 1,3) \nSkip which? (numbers, for example 1,3) "
-        ));
-        assert_eq!(output.matches("1. hook: session_start").count(), 1);
-        let attempt = |raw: &[u8], options: &[PartKey]| {
+        let options = [needed[0].key(), needed[2].key()];
+        let attempt = |raw: &str, options: &[PartKey]| {
             let mut output = Vec::new();
-            let answer = confirm_from(
-                &mut &raw[..],
+            let answer = confirm_lines(
+                raw.as_bytes(),
                 &mut output,
                 &Theme::plain(80),
                 &needed,
@@ -462,20 +632,21 @@ mod prompt_tests {
             );
             (answer, String::from_utf8(output).unwrap())
         };
-        assert_eq!(attempt(b"y\n", &options).0, Answer::Accepted);
-        assert_eq!(attempt(b"N\n", &options).0, Answer::Declined);
-        let (answer, output) = attempt(b"s\n0\n1,\nwrong\n1\n", &options);
+        let (answer, output) = attempt("c\ny\nn\ny\n", &options);
+        assert_eq!(answer, Answer::Skip(vec![options[0].clone()]));
+        assert!(output.contains("also leaves out the session_start hook in second"));
+        assert_eq!(output.matches("Leave out? [y/N]").count(), 2);
+        assert_eq!(attempt("c\n", &options).0, Answer::Declined);
+        let (answer, output) = attempt("c\ny\ny\n", &options);
         assert_eq!(answer, Answer::Declined);
-        assert_eq!(
-            output
-                .matches("Skip which? (numbers, for example 1,3)")
-                .count(),
-            3
-        );
-        let (answer, output) = attempt(b"s\n1\n", &[]);
+        assert!(output.ends_with("no\n"));
+        assert!(output.contains("\nNothing selected.\n"));
+        let (answer, output) = attempt("c\n", &[]);
         assert_eq!(answer, Answer::Declined);
-        assert!(output.ends_with("Install these? [y/N] "));
-        assert!(!output.contains("Skip which?"));
+        assert!(!output.contains("choose parts to leave out"));
+        let (answer, output) = attempt("c\ny\nn\nc\nn\ny\ny\n", &options);
+        assert_eq!(answer, Answer::Skip(vec![options[1].clone()]));
+        assert!(output.contains("hook in first (currently left out)"));
     }
 
     #[test]
@@ -509,7 +680,7 @@ mod prompt_tests {
             ),
         ];
         let mut out = Vec::new();
-        confirm_from(
+        confirm_lines(
             &mut "n\n".as_bytes(),
             &mut out,
             &Theme::plain(80),
@@ -517,19 +688,19 @@ mod prompt_tests {
             &[],
             false,
         );
+        let out = String::from_utf8(out).unwrap();
+        assert_eq!(out.matches("Let hooky run this code?").count(), 2, "{out}");
         assert_eq!(
-            String::from_utf8(out).unwrap(),
-            format!(
-                "hooky 1.0.0, for Claude Code and Codex:\n\
-             \x20 hook: session_start (hooks/hooks.json) runs `${{PLUGIN_ROOT}}/bin/demo-hook.sh`\n\
-             \x20   new\n\
-             \x20   The publisher says it only reads `./` (broad) and `~/.claude/projects` and runs `git`. {DECLARED_NOTE}\n\
-             \x20 MCP server: demo-mcp runs `python3 server.py`\n\
-             \x20   new\n\
-             \x20   does not say what it may do: assume it can read and write anything and reach any server\n\
-             Install these? [y/N] "
-            )
+            out.matches("? Let hooky run this code?").count(),
+            1,
+            "{out}"
         );
+        assert!(out.contains(DECLARED_NOTE), "{out}");
+        assert!(
+            out.contains("What the code does: 1 of 2 parts is not declared (demo-mcp)."),
+            "{out}"
+        );
+        assert!(out.contains("  ks cannot verify this code.\n"), "{out}");
     }
 
     #[test]

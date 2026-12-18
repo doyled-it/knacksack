@@ -1,13 +1,17 @@
 //! Review executable parts and resume explicitly accepted Codex grants.
 
 use std::{
+    cmp::Reverse,
     collections::{BTreeMap, BTreeSet},
     fs,
     io::{self, Write},
     path::{Path, PathBuf},
+    sync::Arc,
 };
 
+use anstyle::{AnsiColor, Style};
 use serde::{Deserialize, Serialize};
+use unicode_width::UnicodeWidthStr;
 
 use crate::{
     ExitCode,
@@ -21,10 +25,13 @@ use crate::{
     lock::{Approval, ApprovalKind, Lock},
     marketplace::folder,
     output::{
+        capabilities::{self, Capability, Tier},
         diagnostic::Diagnostic,
-        powers::{POWERS_CHANGED, write_review},
-        sync::{part_label, review_field},
+        powers::{POWERS_CHANGED, write_prompt_declaration},
+        script::{self, Launch},
+        sync::{PickRow, part_label, review_field},
         theme::Theme,
+        width::wrap,
     },
     source::SourceId,
     store::Store,
@@ -96,7 +103,7 @@ pub enum ChangeReason {
 }
 
 impl ChangeReason {
-    pub(super) fn description(self, approved: &str, powers_changed: bool) -> String {
+    fn detail(self, powers_changed: bool) -> String {
         let change = match self {
             Self::Changed => "changed",
             Self::DefinitionChanged => "the definition changed",
@@ -107,11 +114,15 @@ impl ChangeReason {
             Self::OlderDigestFormat => "approved under an older digest format",
             Self::PowersChanged => POWERS_CHANGED,
         };
-        let change = if powers_changed && self != Self::PowersChanged {
+        if powers_changed && self != Self::PowersChanged {
             format!("{change}, and {POWERS_CHANGED}")
         } else {
             change.into()
-        };
+        }
+    }
+
+    pub(super) fn description(self, approved: &str, powers_changed: bool) -> String {
+        let change = self.detail(powers_changed);
         if self == Self::OlderDigestFormat {
             change
         } else {
@@ -127,6 +138,20 @@ pub struct Needed {
     version: Option<String>,
     #[serde(skip)]
     folder: Option<(PathBuf, String)>,
+    #[serde(skip)]
+    source: String,
+    #[serde(skip)]
+    via: Option<String>,
+    #[serde(skip)]
+    source_confirmed: bool,
+    #[serde(skip)]
+    runnable: Vec<Agent>,
+    #[serde(skip)]
+    review_context: Vec<Needed>,
+    #[serde(skip)]
+    other_reasons: BTreeSet<(bool, String)>,
+    #[serde(skip)]
+    same_event_scripts: Arc<BTreeSet<String>>,
     agents: Vec<&'static str>,
     kind: &'static str,
     id: String,
@@ -204,6 +229,16 @@ impl Needed {
             package: package.into(),
             version: version.map(Into::into),
             folder: None,
+            source: format!("path+{package}"),
+            via: None,
+            source_confirmed: false,
+            runnable: [Agent::Claude, Agent::Codex]
+                .into_iter()
+                .filter(|agent| agents.contains(&agent.as_str()))
+                .collect(),
+            review_context: Vec::new(),
+            other_reasons: BTreeSet::new(),
+            same_event_scripts: Arc::default(),
             agents: agents.to_vec(),
             kind: kind.as_str(),
             id: id.into(),
@@ -242,6 +277,113 @@ impl Needed {
 }
 
 impl Needed {
+    fn asks(&self, agent: Agent) -> bool {
+        self.agents.contains(&agent.as_str())
+    }
+
+    fn declared(&self) -> Option<&PowerTable> {
+        (self.powers_declared && !self.powers.is_empty()).then_some(&self.powers)
+    }
+
+    fn part_source(&self) -> PartSource {
+        self.definition.as_ref().map_or_else(
+            || PartSource::from_approval(self.part_kind, &self.id),
+            |(source, _)| *source,
+        )
+    }
+
+    fn event_key(&self) -> &str {
+        crate::lock::hook_event(&self.id).unwrap_or("unknown")
+    }
+
+    fn short_event(&self, agent: Agent) -> String {
+        capabilities::short_label(self.event_key(), agent)
+            .or_else(|| capabilities::short_label(self.event_key(), Agent::Claude))
+            .unwrap_or_else(|| review_field(self.event_key()))
+    }
+
+    fn handler(&self) -> Option<&str> {
+        self.command.strip_prefix("hook type not a command: ")
+    }
+
+    fn container(&self) -> Option<String> {
+        let path = self.id.rsplitn(4, ':').nth(3)?;
+        crate::output::sync::frontmatter_container(self.part_source(), path)
+            .map(|name| review_field(&name))
+            .or_else(|| self.selector.as_deref().and_then(container_name))
+    }
+
+    fn script_key(&self) -> Option<String> {
+        (self.part_source() == PartSource::PluginHook
+            && matches!(script::parse(&self.command), Launch::Script { .. }))
+        .then(|| script::group_key(&self.command))
+    }
+
+    fn display_name(&self) -> String {
+        if self.part_kind != ApprovalKind::Hook {
+            return review_field(&self.id);
+        }
+        if let Some(name) = self.container() {
+            return name;
+        }
+        if let Some(handler) = self.handler() {
+            return format!("{} hook", review_field(handler));
+        }
+        if self.command.is_empty() {
+            return "command not declared".into();
+        }
+        review_field(&script::group_key(&self.command))
+    }
+
+    fn noun(&self) -> &'static str {
+        match self.part_kind {
+            ApprovalKind::Hook => "hook",
+            ApprovalKind::Mcp => "MCP server",
+            ApprovalKind::Lsp => "language server",
+            ApprovalKind::Monitor => "monitor",
+            ApprovalKind::Module => "module",
+            ApprovalKind::Setting => "status line",
+        }
+    }
+
+    pub(crate) fn excluded_by(&self, key: &PartKey) -> bool {
+        self.package == key.package
+            && (self.selector.as_ref() == Some(&key.selector)
+                || self.covered_by.as_ref() == Some(&key.selector))
+    }
+
+    fn review_reason(&self) -> Option<(bool, String)> {
+        if self.earlier_checksum_confirmed {
+            return Some((true, self.reason()));
+        }
+        match (&self.case, &self.history) {
+            (
+                _,
+                History::Changed {
+                    reason: ChangeReason::OlderDigestFormat,
+                    ..
+                },
+            ) => Some((false, ChangeReason::OlderDigestFormat.detail(false))),
+            (
+                _,
+                History::Changed {
+                    approved,
+                    reason,
+                    powers_changed,
+                },
+            ) => Some((
+                *reason != ChangeReason::PowersChanged,
+                format!(
+                    "Changed since you approved {}: {}",
+                    review_field(approved),
+                    reason.detail(*powers_changed)
+                ),
+            )),
+            (Case::New, History::New) => None,
+            _ => Some((false, self.reason())),
+        }
+    }
+
     fn label(&self, verbose: bool) -> String {
         review_field(&part_label(
             self.part_kind,
@@ -309,60 +451,662 @@ impl Needed {
     }
 }
 
-/// The review shown before anything is installed: one header per package, then each part
-/// on a short line, the reason it asks, and what the publisher declared it may do.
-/// Raw part ids appear only with `verbose`.
+/// Show one decision-first review per package.
 pub(crate) fn write_review_lines(
     out: &mut impl Write,
     theme: &Theme,
     needed: &[Needed],
     verbose: bool,
 ) -> io::Result<()> {
-    let mut shown: Vec<(&str, &[&'static str])> = Vec::new();
+    write_reviews(out, theme, needed, verbose, false)
+}
+
+pub(crate) fn write_prompt_lines(
+    out: &mut impl Write,
+    theme: &Theme,
+    needed: &[Needed],
+    skippable: &[PartKey],
+    verbose: bool,
+) -> io::Result<()> {
+    write_reviews(out, theme, needed, verbose, !skippable.is_empty())
+}
+
+fn write_reviews(
+    out: &mut impl Write,
+    theme: &Theme,
+    needed: &[Needed],
+    verbose: bool,
+    sort_packages: bool,
+) -> io::Result<()> {
+    let mut packages = Vec::<Vec<&Needed>>::new();
     for part in needed {
-        let header = (part.package.as_str(), part.agents.as_slice());
-        if shown.contains(&header) {
-            continue;
-        }
-        let first_package = !shown.iter().any(|(name, _)| *name == header.0);
-        shown.push(header);
-        write_header(out, part, part.agents.iter().copied(), first_package)?;
-        for part in needed
-            .iter()
-            .filter(|other| (other.package.as_str(), other.agents.as_slice()) == header)
+        if let Some(parts) = packages
+            .iter_mut()
+            .find(|parts| parts[0].package == part.package)
         {
-            write_part(out, theme, part, verbose, "  ", "", 0)?;
+            parts.push(part);
+        } else {
+            packages.push(vec![part]);
+        }
+    }
+    if sort_packages {
+        packages.sort_by_key(|parts| &parts[0].package);
+    }
+    for (index, parts) in packages.into_iter().enumerate() {
+        if index != 0 {
+            writeln!(out)?;
+        }
+        write_package_review(out, theme, &parts, verbose)?;
+    }
+    Ok(())
+}
+
+fn write_package_review(
+    out: &mut impl Write,
+    theme: &Theme,
+    parts: &[&Needed],
+    verbose: bool,
+) -> io::Result<()> {
+    let first = parts[0];
+    let targets: Vec<_> = [Agent::Claude, Agent::Codex]
+        .into_iter()
+        .filter(|agent| parts.iter().any(|part| part.asks(*agent)))
+        .collect();
+    write_header(out, theme, first, &targets)?;
+    let mut reasons = BTreeSet::new();
+    for part in parts {
+        for reason in part
+            .review_reason()
+            .into_iter()
+            .chain(part.other_reasons.iter().cloned())
+        {
+            if !reasons.insert(reason.clone()) {
+                continue;
+            }
+            let style = if reason.0 {
+                Theme::strong()
+            } else {
+                Style::new()
+            };
+            write_wrapped(out, theme, style, &reason.1, "  ", "    ")?;
+        }
+    }
+    writeln!(out)?;
+    writeln!(
+        out,
+        "{}",
+        theme.paint(
+            Theme::bold(),
+            "Runs code on your computer, as you, every time, without asking."
+        )
+    )?;
+    write_wrapped(
+        out,
+        theme,
+        Style::new(),
+        "It can read your files, your conversation and your environment, and use your network. What each script can do to the agent:",
+        "",
+        "",
+    )?;
+
+    let mut display = parts.to_vec();
+    for extra in parts.iter().flat_map(|part| &part.review_context) {
+        if !targets.iter().any(|agent| extra.runnable.contains(agent))
+            && !display.iter().any(|part| part.approval == extra.approval)
+        {
+            display.push(extra);
+        }
+    }
+    // Keep plugin hooks together ahead of the components that contain their own hooks.
+    display.sort_by_key(|part| match part.part_source() {
+        PartSource::PluginHook => 0,
+        PartSource::SkillFrontmatterHook
+        | PartSource::CommandFrontmatterHook
+        | PartSource::AgentFrontmatterHook => 1,
+        _ => 2,
+    });
+    let mut rows = Vec::<Vec<&Needed>>::new();
+    let mut scripts = BTreeMap::new();
+    for part in display {
+        let index = part
+            .script_key()
+            .map_or(rows.len(), |key| *scripts.entry(key).or_insert(rows.len()));
+        if let Some(row) = rows.get_mut(index) {
+            row.push(part);
+        } else {
+            rows.push(vec![part]);
+        }
+    }
+    let undeclared: Vec<_> = parts
+        .iter()
+        .copied()
+        .filter(|part| part.declared().is_none())
+        .collect();
+    let mixed = !undeclared.is_empty() && undeclared.len() != parts.len();
+    for row in rows {
+        write_part(out, theme, &row, &targets, verbose)?;
+        if mixed {
+            write_declarations(out, theme, &row, verbose, "    ")?;
+        }
+    }
+
+    writeln!(out)?;
+    match undeclared.len() {
+        0 => {
+            writeln!(out, "{}", theme.paint(Theme::bold(), "What the code does:"))?;
+            write_declarations(out, theme, parts, verbose, "  ")?;
+        }
+        count => {
+            let names = if mixed {
+                let names = undeclared
+                    .iter()
+                    .map(|part| part.display_name())
+                    .collect::<Vec<_>>();
+                format!(" ({}).", names.join(", "))
+            } else {
+                ".".into()
+            };
+            let label = "What the code does:";
+            let tail = format!("{names} The publisher does not say, and nothing limits it yet.");
+            let count = format!("{count} of {} parts is", parts.len());
+            let mut words = vec![(label, Theme::bold())];
+            if mixed {
+                words.push((&count, Style::new()));
+            }
+            words.push(("not declared", Theme::undeclared()));
+            write_spans(out, theme, &words, &tail, "", "  ")?;
+        }
+    }
+    write_findings_slot(out, theme, parts, &FindingsSlot)?;
+    // The declared-versus-found statement belongs here once the findings are available.
+    if !verbose {
+        write_wrapped(
+            out,
+            theme,
+            Theme::dim(),
+            &format!(
+                "Every event, argument and shell: ks info {} -v",
+                review_field(&first.package)
+            ),
+            "  ",
+            "    ",
+        )?;
+    }
+    Ok(())
+}
+
+fn write_header(
+    out: &mut impl Write,
+    theme: &Theme,
+    part: &Needed,
+    agents: &[Agent],
+) -> io::Result<()> {
+    let name = theme.paint(Theme::bold(), &review_field(&part.package));
+    let version = part
+        .version
+        .as_deref()
+        .map_or_else(|| "(untagged)".into(), review_field);
+    let tag = if part.source_confirmed {
+        theme.paint(Theme::bold(), "known source")
+    } else {
+        theme.paint(Theme::strong(), "new source")
+    };
+    writeln!(out, "{name} {version}   {tag}")?;
+    let sentence = if part.source_confirmed {
+        "."
+    } else {
+        ". You have not installed anything from it before."
+    };
+    let source = review_field(&part.source);
+    let mut words = vec![("from", Style::new()), (source.as_str(), Theme::path())];
+    let via = part.via.as_deref().map(review_field);
+    if let Some(via) = &via {
+        words.push((",", Style::new()));
+        words.push(("through", Style::new()));
+        words.push((via, Theme::path()));
+    }
+    write_spans(out, theme, &words, sentence, "  ", "    ")?;
+    if let Some((resolved, declared)) = &part.folder {
+        writeln!(
+            out,
+            "  from the folder {} (declared as {})",
+            theme.paint(
+                Theme::path(),
+                &crate::output::sanitize::entry(&resolved.to_string_lossy())
+            ),
+            theme.paint(Theme::path(), &review_field(declared))
+        )?;
+    }
+    let names = agents
+        .iter()
+        .map(|agent| agent.display_name())
+        .collect::<Vec<_>>();
+    writeln!(out, "  for {}", names.join(" and "))
+}
+
+/// Wrap styled, indivisible spans, then a plain suffix. A leading punctuation
+/// mark attaches to the prior span.
+fn write_spans(
+    out: &mut impl Write,
+    theme: &Theme,
+    spans: &[(&str, Style)],
+    tail: &str,
+    indent: &str,
+    hang: &str,
+) -> io::Result<()> {
+    let mut columns = indent.width();
+    write!(out, "{indent}")?;
+    let mut first = true;
+    for (span, style) in spans
+        .iter()
+        .copied()
+        .chain(tail.split_whitespace().map(|word| (word, Style::new())))
+    {
+        let attaches = span.starts_with(['.', ',']);
+        let separator = usize::from(!first && !attaches);
+        if !first && !attaches && columns + separator + span.width() > theme.width {
+            write!(out, "\n{hang}")?;
+            columns = hang.width();
+        } else if separator != 0 {
+            write!(out, " ")?;
+            columns += 1;
+        }
+        write!(out, "{}", theme.paint(style, span))?;
+        columns += span.width();
+        first = false;
+    }
+    writeln!(out)
+}
+
+fn write_wrapped(
+    out: &mut impl Write,
+    theme: &Theme,
+    style: Style,
+    text: &str,
+    indent: &str,
+    hang: &str,
+) -> io::Result<()> {
+    for line in wrap(text, theme.width, indent, hang) {
+        let start = line.len() - line.trim_start().len();
+        writeln!(
+            out,
+            "{}{}",
+            &line[..start],
+            theme.paint(style, &line[start..])
+        )?;
+    }
+    Ok(())
+}
+
+fn write_part(
+    out: &mut impl Write,
+    theme: &Theme,
+    row: &[&Needed],
+    targets: &[Agent],
+    verbose: bool,
+) -> io::Result<()> {
+    let first = row[0];
+    let name = first.display_name();
+    let container = first.container();
+    let handler = first.handler();
+    let suffix = if handler.is_some() && container.is_none() {
+        String::new()
+    } else {
+        let noun = first.noun();
+        let plural = if row.len() == 1 { "" } else { "s" };
+        format!("{} {noun}{plural}", row.len())
+    };
+    let container_kind = container
+        .as_deref()
+        .and_then(|name| name.split_once(' '))
+        .map(|(kind, _)| kind);
+    let without = first.selector.as_deref().and_then(container_name);
+    let consequence = match container_kind {
+        Some(kind) if !first.cannot_skip() => {
+            let removed = without.as_deref().and_then(|name| name.split_once(' '));
+            format!(
+                ", leaving it out removes the {}",
+                removed.map_or(kind, |(kind, _)| kind)
+            )
+        }
+        Some(_) => match first.covered_by.as_deref().and_then(container_name) {
+            Some(container) => format!(
+                ", cannot be left out on its own (leaving out {container} also leaves it out)"
+            ),
+            None => ", cannot be left out on its own".into(),
+        },
+        None => String::new(),
+    };
+    let style = if container.is_some() {
+        Theme::bold()
+    } else {
+        Theme::path()
+    };
+    let header = theme.paint(style, &name);
+    let suffix_styled = theme.paint(Theme::bold(), &suffix);
+    if suffix.is_empty() {
+        writeln!(out, "  {header}")?;
+    } else if 4 + name.width() + suffix.width() + consequence.width() <= theme.width {
+        writeln!(out, "  {header}  {suffix_styled}{consequence}")?;
+    } else if first.part_kind == ApprovalKind::Hook
+        && matches!(script::parse(&first.command), Launch::Other)
+        && container.is_none()
+    {
+        write_wrapped(out, theme, style, &name, "  ", "    ")?;
+        write_wrapped(out, theme, Theme::bold(), &suffix, "    ", "      ")?;
+    } else {
+        writeln!(out, "  {header}")?;
+        write_spans(
+            out,
+            theme,
+            &[(&suffix, Theme::bold())],
+            &consequence,
+            "    ",
+            "      ",
+        )?;
+    }
+    if first.part_kind == ApprovalKind::Hook {
+        write_hook_capabilities(out, theme, row, targets)?;
+        if verbose {
+            write_hook_details(out, theme, row)?;
+        }
+    } else {
+        let mut lines = capabilities::Lines::default();
+        for &agent in targets {
+            if first.asks(agent)
+                && let Some(line) = capabilities::part(first.part_kind, agent)
+            {
+                lines.only.entry(agent).or_default().push(line);
+            }
+        }
+        write_capabilities(out, theme, lines, targets)?;
+        for &agent in targets
+            .iter()
+            .filter(|agent| !first.runnable.contains(agent))
+        {
+            write_not_run(out, theme, agent, &[], 0)?;
+        }
+        if verbose {
+            write_wrapped(out, theme, Style::new(), &first.action(), "    ", "      ")?;
         }
     }
     Ok(())
 }
 
-fn write_header<'a>(
+fn write_hook_capabilities(
     out: &mut impl Write,
-    part: &Needed,
-    agents: impl Iterator<Item = &'a str>,
-    show_folder: bool,
+    theme: &Theme,
+    row: &[&Needed],
+    targets: &[Agent],
 ) -> io::Result<()> {
-    let names: BTreeSet<_> = agents.map(agent_label).collect();
-    let version = part
-        .version
-        .as_deref()
-        .map_or_else(|| "(untagged)".to_owned(), review_field);
-    writeln!(
-        out,
-        "{} {version}, for {}:",
-        review_field(&part.package),
-        names.into_iter().collect::<Vec<_>>().join(" and ")
-    )?;
-    if show_folder && let Some((resolved, declared)) = &part.folder {
-        writeln!(
+    let mut by_targets = BTreeMap::<Vec<Agent>, Vec<&str>>::new();
+    for part in row {
+        let agents: Vec<_> = targets
+            .iter()
+            .copied()
+            .filter(|agent| part.asks(*agent))
+            .collect();
+        if !agents.is_empty() {
+            by_targets.entry(agents).or_default().push(part.event_key());
+        }
+    }
+    let mut lines = capabilities::Lines::default();
+    for (agents, events) in by_targets {
+        let mut scoped = capabilities::lines_for(&events, &agents);
+        if agents == targets {
+            lines.both.append(&mut scoped.both);
+        } else {
+            lines
+                .only
+                .entry(agents[0])
+                .or_default()
+                .append(&mut scoped.both);
+        }
+        for (agent, mut list) in scoped.only {
+            lines.only.entry(agent).or_default().append(&mut list);
+        }
+    }
+    let first = row[0];
+    if let Some(handler) = first.handler() {
+        let mut handler_lines = targets
+            .iter()
+            .copied()
+            .filter(|agent| first.asks(*agent))
+            .filter_map(|agent| capabilities::handler(handler, agent).map(|line| (agent, line)));
+        if let Some((agent, line)) = handler_lines.next() {
+            if let Some((other, other_line)) = handler_lines.next() {
+                if line == other_line {
+                    lines.both.insert(0, line);
+                } else {
+                    lines.only.entry(agent).or_default().insert(0, line);
+                    lines.only.entry(other).or_default().insert(0, other_line);
+                }
+            } else if targets.len() == 1 {
+                lines.both.insert(0, line);
+            } else {
+                lines.only.entry(agent).or_default().insert(0, line);
+            }
+        }
+    }
+    write_capabilities(out, theme, lines, targets)?;
+    for &agent in targets {
+        let missing: Vec<_> = row
+            .iter()
+            .filter(|part| !part.runnable.contains(&agent))
+            .collect();
+        if !missing.is_empty() {
+            let mut labels: Vec<_> = missing.iter().map(|part| part.short_event(agent)).collect();
+            labels.sort();
+            labels.dedup();
+            let count = if missing.len() == row.len() {
+                0
+            } else {
+                missing.len()
+            };
+            write_not_run(out, theme, agent, &labels, count)?;
+        }
+    }
+    Ok(())
+}
+
+fn write_capabilities(
+    out: &mut impl Write,
+    theme: &Theme,
+    mut lines: capabilities::Lines,
+    targets: &[Agent],
+) -> io::Result<()> {
+    write_capability_list(out, theme, &mut lines.both, "    ", "      ")?;
+    for (agent, mut only) in lines.only {
+        if targets.len() > 1 {
+            let heading = format!("On {}:", agent.display_name());
+            write_wrapped(out, theme, Theme::bold(), &heading, "    ", "      ")?;
+            write_capability_list(out, theme, &mut only, "      ", "        ")?;
+        } else {
+            write_capability_list(out, theme, &mut only, "    ", "      ")?;
+        }
+    }
+    Ok(())
+}
+
+fn write_capability_list(
+    out: &mut impl Write,
+    theme: &Theme,
+    lines: &mut [Capability],
+    indent: &str,
+    hang: &str,
+) -> io::Result<()> {
+    lines.sort_by_key(|line| Reverse(line.tier));
+    let mut seen = BTreeSet::new();
+    for line in lines.iter().filter(|line| seen.insert(&line.phrase)) {
+        let style = match line.tier {
+            Tier::Strong => Theme::strong(),
+            Tier::Plain => Style::new(),
+        };
+        write_wrapped(out, theme, style, &line.phrase, indent, hang)?;
+    }
+    Ok(())
+}
+
+fn write_not_run(
+    out: &mut impl Write,
+    theme: &Theme,
+    agent: Agent,
+    labels: &[String],
+    count: usize,
+) -> io::Result<()> {
+    let lead = format!("{} does not run", agent.display_name());
+    if count == 0 {
+        let sentence = format!("{lead} this.");
+        write_wrapped(out, theme, Theme::bold(), &sentence, "    ", "      ")
+    } else {
+        let tail = format!("{count} of these hooks ({}).", labels.join(", "));
+        write_spans(
             out,
-            "  from the folder {} (declared as {})",
-            crate::output::sanitize::entry(&resolved.to_string_lossy()),
-            review_field(declared)
+            theme,
+            &[(&lead, Theme::bold())],
+            &tail,
+            "    ",
+            "      ",
+        )
+    }
+}
+
+fn write_hook_details(out: &mut impl Write, theme: &Theme, row: &[&Needed]) -> io::Result<()> {
+    let mut shells = Vec::<(&str, Vec<(&str, String, bool)>)>::new();
+    for part in row {
+        if let Launch::Script {
+            args,
+            errors_ignored,
+            ..
+        } = script::parse(&part.command)
+        {
+            let shell = part.command.split_whitespace().next().unwrap_or("sh");
+            let detail = (part.event_key(), args.join(" "), errors_ignored);
+            if let Some((_, details)) = shells.iter_mut().find(|(name, _)| *name == shell) {
+                details.push(detail);
+            } else {
+                shells.push((shell, vec![detail]));
+            }
+        } else {
+            let heading = format!("Details (-v), {}:", part.event_key());
+            writeln!(out, "    {}", theme.paint(Theme::bold(), &heading))?;
+            let detail = if part.review_detail.is_some() || part.handler().is_some() {
+                part.action()
+            } else {
+                review_field(&part.command)
+            };
+            write_wrapped(
+                out,
+                theme,
+                AnsiColor::Green.on_default(),
+                &detail,
+                "      ",
+                "        ",
+            )?;
+        }
+    }
+    for (shell, details) in shells {
+        let heading = format!("Details (-v), run with {shell}:");
+        writeln!(out, "    {}", theme.paint(Theme::bold(), &heading))?;
+        let event_width = details
+            .iter()
+            .map(|(event, _, _)| event.width())
+            .max()
+            .unwrap_or(0);
+        let arg_width = details
+            .iter()
+            .map(|(_, args, _)| args.width())
+            .max()
+            .unwrap_or(0);
+        for (event, args, ignored) in details {
+            if 10 + event_width + arg_width + "errors ignored".len() > theme.width {
+                write_wrapped(
+                    out,
+                    theme,
+                    AnsiColor::Magenta.on_default(),
+                    event,
+                    "      ",
+                    "        ",
+                )?;
+                write_wrapped(
+                    out,
+                    theme,
+                    AnsiColor::Green.on_default(),
+                    &args,
+                    "        ",
+                    "        ",
+                )?;
+                if ignored {
+                    writeln!(out, "        errors ignored")?;
+                }
+                continue;
+            }
+            write!(
+                out,
+                "      {}",
+                theme.paint(AnsiColor::Magenta.on_default(), event)
+            )?;
+            if !args.is_empty() || ignored {
+                write!(
+                    out,
+                    "{:width$}{}",
+                    "",
+                    theme.paint(AnsiColor::Green.on_default(), &args),
+                    width = 2 + event_width - event.width()
+                )?;
+            }
+            if ignored {
+                write!(
+                    out,
+                    "{:width$}errors ignored",
+                    "",
+                    width = 2 + arg_width - args.width()
+                )?;
+            }
+            writeln!(out)?;
+        }
+    }
+    for part in row {
+        write_wrapped(
+            out,
+            theme,
+            Style::new(),
+            &part.label(true),
+            "      ",
+            "        ",
         )?;
     }
     Ok(())
+}
+
+fn write_declarations(
+    out: &mut impl Write,
+    theme: &Theme,
+    parts: &[&Needed],
+    verbose: bool,
+    indent: &str,
+) -> io::Result<()> {
+    let mut tables = Vec::new();
+    for part in parts.iter().filter(|part| !part.agents.is_empty()) {
+        if let Some(table) = part.declared()
+            && !tables.contains(&table)
+        {
+            tables.push(table);
+            write_prompt_declaration(out, theme, indent, table, verbose)?;
+        }
+    }
+    Ok(())
+}
+
+struct FindingsSlot;
+
+fn write_findings_slot(
+    out: &mut impl Write,
+    _theme: &Theme,
+    _parts: &[&Needed],
+    _findings: &FindingsSlot,
+) -> io::Result<()> {
+    writeln!(out, "  ks cannot verify this code.")
 }
 
 fn agent_label(name: &str) -> &str {
@@ -371,52 +1115,6 @@ fn agent_label(name: &str) -> &str {
         "codex" => Agent::Codex.display_name(),
         other => other,
     }
-}
-
-fn write_part(
-    out: &mut impl Write,
-    theme: &Theme,
-    part: &Needed,
-    verbose: bool,
-    indent: &str,
-    number: &str,
-    header_agent_count: usize,
-) -> io::Result<()> {
-    let agent = if part.agents.len() < header_agent_count {
-        format!(
-            " (for {})",
-            part.agents
-                .iter()
-                .map(|name| agent_label(name))
-                .collect::<Vec<_>>()
-                .join(" and ")
-        )
-    } else {
-        String::new()
-    };
-    write!(
-        out,
-        "{indent}{number}{} {}{agent}",
-        part.label(verbose),
-        part.action()
-    )?;
-    if part.cannot_skip() {
-        write!(out, " (cannot be skipped on its own")?;
-        if let Some(container) = part.covered_by.as_deref().and_then(container_name) {
-            write!(out, "; skipping {container} also leaves it out")?;
-        }
-        write!(out, ")")?;
-    }
-    writeln!(out)?;
-    let details = format!("{indent}  ");
-    writeln!(out, "{details}{}", part.reason())?;
-    write_review(
-        out,
-        theme,
-        &details,
-        part.powers_declared.then_some(&part.powers),
-        verbose,
-    )
 }
 
 fn container_name(selector: &str) -> Option<String> {
@@ -436,119 +1134,99 @@ pub(crate) fn hooks_or_mcp_only(needed: &[Needed]) -> bool {
         .all(|part| matches!(part.part_kind, ApprovalKind::Hook | ApprovalKind::Mcp))
 }
 
-pub(crate) fn write_prompt_lines(
-    out: &mut impl Write,
-    theme: &Theme,
-    needed: &[Needed],
-    skippable: &[PartKey],
-    verbose: bool,
-) -> io::Result<()> {
-    if skippable.is_empty() {
-        return write_review_lines(out, theme, needed, verbose);
-    }
-    let mut packages = BTreeMap::<_, Vec<_>>::new();
-    for part in needed {
-        packages.entry(&part.package).or_default().push(part);
-    }
-    for (package, parts) in packages {
-        let agents: BTreeSet<_> = parts
+pub(crate) fn skip_noun(needed: &[Needed], key: &PartKey) -> &'static str {
+    match key.selector.split_once('/') {
+        Some(("skills", _)) => "skill",
+        Some(("commands", _)) => "command",
+        Some(("agents", _)) => "agent",
+        _ => needed
             .iter()
-            .flat_map(|part| part.agents.iter().copied())
-            .collect();
-        write_header(out, parts[0], agents.iter().copied(), true)?;
-        for (index, key) in skippable
-            .iter()
-            .enumerate()
-            .filter(|(_, key)| key.package == *package)
-        {
-            let mut members: Vec<_> = parts
-                .iter()
-                .copied()
-                .filter(|part| {
-                    part.selector.as_ref() == Some(&key.selector)
-                        || part.covered_by.as_ref() == Some(&key.selector)
-                })
-                .collect();
-            members.sort_by_key(|part| part.covered_by.is_some());
-            let scope = members
-                .iter()
-                .find(|part| part.selector.as_ref() == Some(&key.selector))
-                .expect("a skip option has a reviewed part")
-                .skip_scope;
+            .find(|part| part.key() == *key)
+            .map_or("part", Needed::noun),
+    }
+}
+
+pub(crate) fn pick_rows(needed: &[Needed], keys: &[PartKey]) -> Vec<PickRow> {
+    keys.iter()
+        .filter_map(|key| {
+            let part = needed.iter().find(|part| part.key() == *key)?;
             let container = container_name(&key.selector);
-            if let [part] = members.as_slice()
-                && scope.hooks <= members.len()
-            {
-                let number = format!("{}. ", index + 1);
-                write_part(out, theme, part, verbose, "  ", &number, agents.len())?;
-                if let Some(container) = &container {
-                    writeln!(out, "    skipping this hook leaves out {container}")?;
-                }
-            } else if let Some(container) = &container {
-                writeln!(
-                    out,
-                    "  {}. {container} ({} hooks)",
-                    index + 1,
-                    members.len()
-                )?;
-                write!(out, "    skipping this leaves out the whole {container}")?;
-                if scope.has_loose_hooks {
-                    write!(out, ", including hooks in other files in its folder")?;
-                }
-                writeln!(out)?;
-                if scope.already_approved > 0 {
-                    let noun = if scope.already_approved == 1 {
-                        "hook"
-                    } else {
-                        "hooks"
-                    };
-                    writeln!(
-                        out,
-                        "    also removes {} {noun} you already approved",
-                        scope.already_approved
-                    )?;
-                }
-                for part in members {
-                    write_part(out, theme, part, verbose, "    ", "", agents.len())?;
-                }
+            let event = key.selector.strip_prefix("hook:");
+            let name = if let Some(container) = &container {
+                container.clone()
+            } else if let Some(event) = event {
+                format!("{} hook in {}", review_field(event), part.display_name())
             } else {
-                let event =
-                    review_field(key.selector.strip_prefix("hook:").unwrap_or(&key.selector));
-                if scope.hooks > members.len() {
-                    writeln!(out, "  {}. hook: {event} (every {event} hook)", index + 1)?;
-                    if scope.already_approved > 0 {
-                        let noun = if scope.already_approved == 1 {
-                            "hook"
-                        } else {
-                            "hooks"
-                        };
-                        writeln!(
-                            out,
-                            "    also removes {} {noun} you already approved",
-                            scope.already_approved
-                        )?;
-                    }
+                part.display_name()
+            };
+            let mut removes = Vec::new();
+            if let Some(container) = container {
+                let extra = if part.skip_scope.has_loose_hooks {
+                    ", including hooks in other files in its folder"
                 } else {
-                    writeln!(
-                        out,
-                        "  {}. hook: {event} ({} hooks)",
-                        index + 1,
-                        members.len()
-                    )?;
+                    ""
+                };
+                removes.push(format!("leaves out the whole {container}{extra}"));
+            }
+            let members: Vec<_> = needed.iter().filter(|part| part.excluded_by(key)).collect();
+            if let Some(event) = event {
+                let primary = part.display_name();
+                let other_scripts: BTreeSet<_> = part
+                    .same_event_scripts
+                    .iter()
+                    .cloned()
+                    .chain(members.iter().map(|member| member.display_name()))
+                    .filter(|script| *script != primary)
+                    .collect();
+                for script in other_scripts {
+                    removes.push(format!(
+                        "also leaves out the {} hook in {script}",
+                        review_field(event)
+                    ));
                 }
-                for part in members {
-                    write_part(out, theme, part, verbose, "    ", "", agents.len())?;
+                if part.skip_scope.hooks > 1 {
+                    removes.push(format!("leaves out every {} hook", review_field(event)));
                 }
             }
-        }
-        for part in parts
-            .into_iter()
-            .filter(|part| part.covered_by.is_none() && !skippable.contains(&part.key()))
-        {
-            write_part(out, theme, part, verbose, "  ", "", agents.len())?;
-        }
-    }
-    Ok(())
+            if part.skip_scope.already_approved > 0 {
+                let count = part.skip_scope.already_approved;
+                let noun = if count == 1 { "hook" } else { "hooks" };
+                removes.push(format!("also removes {count} {noun} you already approved"));
+            }
+            let mut labels = Vec::new();
+            for member in &members {
+                if member.part_kind == ApprovalKind::Hook {
+                    let agent = if member.asks(Agent::Claude) {
+                        Agent::Claude
+                    } else {
+                        Agent::Codex
+                    };
+                    let label = member.short_event(agent);
+                    if !labels.contains(&label) {
+                        labels.push(label);
+                    }
+                }
+            }
+            if labels.is_empty() {
+                labels.push(part.noun().into());
+            }
+            let mut description = labels
+                .iter()
+                .take(2)
+                .cloned()
+                .collect::<Vec<_>>()
+                .join(", ");
+            if labels.len() > 2 {
+                description.push_str(&format!(" and {} more", labels.len() - 2));
+            }
+            Some(PickRow {
+                key: key.clone(),
+                name,
+                description,
+                removes: removes.join(". "),
+            })
+        })
+        .collect()
 }
 
 /// Name the parts for the error shown when no prompt can run:
@@ -720,14 +1398,53 @@ pub(super) fn prepare(
         }
         let new_target = needs_installation_review(state.owned, &package.name, &package.source);
         let commands = build::commands_after_without(&package.tree, &package.without)?;
+        let mut event_scripts = BTreeMap::<_, BTreeSet<_>>::new();
+        for command in &commands {
+            if command.part.source == PartSource::PluginHook
+                && let Some(event) = crate::lock::hook_event(&command.part.id)
+            {
+                let name = command
+                    .handler
+                    .as_deref()
+                    .filter(|handler| *handler != "command")
+                    .map_or_else(
+                        || review_field(&script::group_key(&command.command)),
+                        |handler| format!("{} hook", review_field(handler)),
+                    );
+                event_scripts.entry(event).or_default().insert(name);
+            }
+        }
+        let event_scripts: BTreeMap<_, _> = event_scripts
+            .into_iter()
+            .map(|(event, scripts)| (event, Arc::new(scripts)))
+            .collect();
+        let source_confirmed = local.source_confirmed(&package.source);
+        let via = state
+            .lock
+            .packages
+            .iter()
+            .find(|locked| locked.name == package.name)
+            .and_then(|locked| locked.via.as_ref());
+        let eligible = [Agent::Claude, Agent::Codex].map(|agent| {
+            (
+                agent,
+                package.parts.for_agent(agent).collect::<BTreeSet<_>>(),
+            )
+        });
+        let mut review_context = Vec::new();
         for (approval, declaration) in approvals {
             let Some(part) = package
                 .parts
-                .for_agent(agent)
+                .executable()
                 .find(|part| part.kind == approval.kind && part.id == approval.id)
             else {
                 continue;
             };
+            let runnable: Vec<_> = eligible
+                .iter()
+                .filter_map(|(agent, parts)| parts.contains(part).then_some(*agent))
+                .collect();
+            let runs_here = runnable.contains(&agent);
             let powers_declared = declaration.is_some();
             let present = state.lock.is_approved(
                 &package.name,
@@ -743,7 +1460,10 @@ pub(super) fn prepare(
             let command = source.map_or("command or URL not declared", |source| {
                 source.command.as_str()
             });
-            let grant = if agent == Agent::Codex && source.is_some_and(supports_hook_command) {
+            let grant = if runs_here
+                && agent == Agent::Codex
+                && source.is_some_and(supports_hook_command)
+            {
                 Some(GrantEvidence {
                     scope: scope.key().into(),
                     plugin: scope.plugin_key(&package.name)?,
@@ -756,7 +1476,9 @@ pub(super) fn prepare(
             let pending_grant = grant
                 .as_ref()
                 .is_some_and(|grant| evidence.entries.contains(grant));
-            let case = if !present {
+            let case = if !runs_here {
+                None
+            } else if !present {
                 Some(Case::New)
             } else if local.local_approval_required(
                 &package.name,
@@ -781,7 +1503,8 @@ pub(super) fn prepare(
             } else {
                 None
             };
-            if let Some(case) = case {
+            if case.is_some() || !runs_here {
+                let case = case.unwrap_or(Case::New);
                 let earlier_checksum_confirmed = case == Case::Codex
                     && local.confirmed_earlier_hook(
                         &package.name,
@@ -795,11 +1518,26 @@ pub(super) fn prepare(
                     }
                     _ => command.into(),
                 };
+                let same_event_scripts = crate::lock::hook_event(&approval.id)
+                    .and_then(|event| event_scripts.get(event))
+                    .cloned()
+                    .unwrap_or_default();
                 let entry = Needed {
                     package: package.name.clone(),
                     version: package.version.as_ref().map(ToString::to_string),
                     folder: None,
-                    agents: vec![agent.as_str()],
+                    source: package.source.to_string(),
+                    via: via.cloned(),
+                    source_confirmed,
+                    runnable,
+                    review_context: Vec::new(),
+                    other_reasons: BTreeSet::new(),
+                    same_event_scripts,
+                    agents: if runs_here {
+                        vec![agent.as_str()]
+                    } else {
+                        Vec::new()
+                    },
                     kind: approval.kind.as_str(),
                     id: approval.id.clone(),
                     event: source.and_then(|source| source.event.clone()),
@@ -818,9 +1556,16 @@ pub(super) fn prepare(
                     skip_scope: SkipScope::default(),
                     covered_by: None,
                 };
+                if !runs_here {
+                    review_context.push(entry);
+                    continue;
+                }
                 if let Some(previous) = needed.iter_mut().find(|previous| {
                     previous.package == entry.package && previous.approval == entry.approval
                 }) {
+                    if let Some(reason) = entry.review_reason() {
+                        previous.other_reasons.insert(reason);
+                    }
                     previous.agents.extend(entry.agents);
                     if entry.grant.is_some() {
                         previous.grant = entry.grant;
@@ -829,7 +1574,12 @@ pub(super) fn prepare(
                     needed.push(entry);
                 }
             }
-            package.approvals.push(approval);
+            if runs_here {
+                package.approvals.push(approval);
+            }
+        }
+        if let Some(first) = needed.iter_mut().find(|part| part.package == package.name) {
+            first.review_context.extend(review_context);
         }
     }
     Ok(())
@@ -1252,7 +2002,7 @@ pub(super) fn blocked(
                 part.selector.is_some() && direct.dependencies.contains_key(&part.package)
             }) {
                 let help = if matches!(operation, Operation::Add(_)) {
-                    "answer s at the prompt to skip a part, or pass `--without <part>`"
+                    "choose parts to leave out at the prompt, or pass `--without <part>`"
                 } else {
                     "leave a part out with `without = [...]` in ks.toml"
                 };
@@ -1287,6 +2037,246 @@ mod tests {
     use super::*;
 
     const HOOK: &str = "hooks/hooks.json:session_start:0:0";
+
+    #[test]
+    fn review_leads_with_the_source_and_states_that_code_is_unverified() {
+        let lines = review_lines(&[hook(Case::New)], false);
+        assert_eq!(lines[0], "hooky 1.0.0   new source");
+        assert!(
+            lines
+                .iter()
+                .any(|line| line == "  ks cannot verify this code.")
+        );
+    }
+
+    fn security_review(targets: &[Agent]) -> Vec<Needed> {
+        let hooks = [
+            ("permission_request", "unanswered || true", true),
+            ("pre_tool_use", "guard || true", true),
+            ("post_tool_use", "metrics || true", true),
+            ("post_tool_use", "tip push || true", true),
+            ("post_tool_use", "tip pr || true", true),
+            ("post_tool_use_failure", "metrics || true", false),
+            ("user_prompt_expansion", "banner", false),
+            ("user_prompt_expansion", "turn || true", false),
+        ];
+        let mut parts = Vec::new();
+        let mut context = Vec::new();
+        let all = [Agent::Claude, Agent::Codex];
+        let mut fixture = |kind, id: &str, command: &str, runnable: &[Agent]| {
+            let agents: Vec<_> = targets
+                .iter()
+                .filter(|agent| runnable.contains(agent))
+                .map(|agent| agent.as_str())
+                .collect();
+            let mut part = Needed::fixture(
+                "claude-security",
+                Some("0.13.1"),
+                &agents,
+                kind,
+                id,
+                command,
+                Case::New,
+            );
+            part.source = "anthropics/claude-plugins-official".into();
+            part.via = Some("doyled-it-skills".into());
+            part.runnable = runnable.to_vec();
+            if agents.is_empty() {
+                context.push(part);
+            } else {
+                parts.push(part);
+            }
+        };
+        for (i, (event, args, codex)) in hooks.iter().enumerate() {
+            fixture(
+                ApprovalKind::Hook,
+                &format!("hooks/hooks.json:{event}:0:{i}"),
+                &format!(r#"sh "${{CLAUDE_PLUGIN_ROOT}}/hooks/hooks.sh" {args}"#),
+                if *codex { &all } else { &all[..1] },
+            );
+        }
+        fixture(
+            ApprovalKind::Hook,
+            "skills/threat-model/SKILL.md:pre_tool_use:0:0",
+            r#"sh "${CLAUDE_PLUGIN_ROOT}/hooks/hooks.sh" bound || true"#,
+            &all[..1],
+        );
+        fixture(
+            ApprovalKind::Module,
+            "hooks/live/register.js",
+            "",
+            &all[..1],
+        );
+        if let Some(skill) = parts.iter_mut().find(|part| part.id.starts_with("skills/")) {
+            skill.selector = Some("skills/threat-model".into());
+        }
+        if let Some(skill) = context
+            .iter_mut()
+            .find(|part| part.id.starts_with("skills/"))
+        {
+            skill.selector = Some("skills/threat-model".into());
+        }
+        parts[0].review_context = context;
+        parts
+    }
+
+    #[test]
+    fn security_review_groups_scripts_and_explains_each_targets_capabilities() {
+        for (targets, label, special) in [
+            (
+                &[Agent::Claude][..],
+                "Claude Code",
+                "    can answer permission prompts for you, and change your permission rules and",
+            ),
+            (
+                &[Agent::Claude, Agent::Codex][..],
+                "Claude Code and Codex",
+                "    On Claude Code:",
+            ),
+            (
+                &[Agent::Codex][..],
+                "Codex",
+                "    can answer approval prompts for you",
+            ),
+        ] {
+            let parts = security_review(targets);
+            for (width, colour) in [(80, false), (100, false), (80, true), (100, true)] {
+                let theme = Theme { width, colour };
+                let mut out = Vec::new();
+                write_review_lines(&mut out, &theme, &parts, false).unwrap();
+                let rendered = String::from_utf8(out).unwrap();
+                let plain = anstream::adapter::strip_str(&rendered).to_string();
+                assert_eq!(
+                    plain.lines().next(),
+                    Some("claude-security 0.13.1   new source")
+                );
+                assert_eq!(
+                    plain
+                        .lines()
+                        .filter(|line| line.starts_with("  for "))
+                        .collect::<Vec<_>>(),
+                    [format!("  for {label}")]
+                );
+                assert!(
+                    plain
+                        .lines()
+                        .any(|line| line == "  hooks/hooks.sh  8 hooks")
+                );
+                assert!(
+                    plain.lines().any(|line| line
+                        == "  skill threat-model  1 hook, leaving it out removes the skill")
+                );
+                assert!(
+                    plain
+                        .lines()
+                        .any(|line| line == "  hooks/live/register.js  1 module")
+                );
+                assert!(plain.contains(special), "{plain}");
+                assert!(plain.lines().all(|line| line.width() <= width), "{plain}");
+                if targets.contains(&Agent::Codex) {
+                    assert!(plain.contains("    Codex does not run 3 of these hooks (see failed actions, see your commands)."), "{plain}");
+                    assert_eq!(
+                        plain.matches("    Codex does not run this.").count(),
+                        2,
+                        "{plain}"
+                    );
+                }
+                if colour {
+                    assert!(
+                        rendered
+                            .contains("  \x1b[36mhooks/hooks.sh\x1b[0m  \x1b[1m8 hooks\x1b[0m\n")
+                    );
+                    assert!(rendered.contains("\x1b[1m\x1b[31mnot declared\x1b[0m."));
+                    assert!(rendered.contains("\x1b[1m\x1b[33mcan answer"));
+                } else {
+                    assert_eq!(rendered, plain);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn verbose_script_rows_align_events_arguments_and_ignored_errors() {
+        let parts = security_review(&[Agent::Claude]);
+        let lines = review_lines(&parts, true);
+        let start = lines
+            .iter()
+            .position(|line| line == "    Details (-v), run with sh:")
+            .unwrap();
+        assert_eq!(
+            &lines[start + 1..start + 4],
+            [
+                "      permission_request     unanswered  errors ignored",
+                "      pre_tool_use           guard       errors ignored",
+                "      post_tool_use          metrics     errors ignored",
+            ]
+        );
+        assert!(
+            lines
+                .iter()
+                .any(|line| line == "      hook: hooks/hooks.json:permission_request:0:0")
+        );
+        assert!(
+            !lines
+                .iter()
+                .any(|line| line.contains("Every event, argument and shell"))
+        );
+    }
+
+    #[test]
+    fn declared_powers_follow_the_rows_without_splitting_a_backticked_entry() {
+        let mut part = Needed::fixture(
+            "nonfiction-superpowers",
+            Some("1.2.0"),
+            &["claude", "codex"],
+            ApprovalKind::Hook,
+            HOOK,
+            r#"sh "${PLUGIN_ROOT}/hooks/run-hook.cmd""#,
+            Case::New,
+        )
+        .with_powers(PowerTable::canonical(
+            &["/Users".into()],
+            &[],
+            &[],
+            &[],
+            &["bash".into(), "dirname".into(), "where".into()],
+        ));
+        part.source = "doyled-it/doyled-it-skills".into();
+        part.via = Some("doyled-it-skills".into());
+        part.source_confirmed = true;
+        let mut coloured = Vec::new();
+        write_review_lines(
+            &mut coloured,
+            &Theme::coloured(80),
+            std::slice::from_ref(&part),
+            false,
+        )
+        .unwrap();
+        let coloured = String::from_utf8(coloured).unwrap();
+        assert!(coloured.lines().any(|line| line == "  from \x1b[36mdoyled-it/doyled-it-skills\x1b[0m, through \x1b[36mdoyled-it-skills\x1b[0m."));
+        let lines = review_lines(&[part], false);
+        assert_eq!(
+            &lines[..3],
+            [
+                "nonfiction-superpowers 1.2.0   known source",
+                "  from doyled-it/doyled-it-skills, through doyled-it-skills.",
+                "  for Claude Code and Codex",
+            ]
+        );
+        let powers = lines
+            .iter()
+            .position(|line| line == "What the code does:")
+            .unwrap();
+        let note = crate::output::powers::DECLARED_NOTE;
+        assert_eq!(
+            &lines[powers + 1..powers + 4],
+            [
+                "  The publisher says it only reads `/Users` and runs `bash`, `dirname` and",
+                &format!("  `where`. {note}"),
+                "  ks cannot verify this code.",
+            ]
+        );
+    }
 
     #[test]
     fn prompt_names_every_hook_in_the_event_when_one_was_already_approved() {
@@ -1337,15 +2327,12 @@ mod tests {
             agent_trust: Default::default(),
         }]);
         describe_skip_scope(&mut needed, &keys, &[package], &lock);
-        let mut text = Vec::new();
-        write_prompt_lines(&mut text, &Theme::plain(80), &needed, &keys, false).unwrap();
-        let output = String::from_utf8(text).unwrap();
+        let rows = pick_rows(&needed, &keys);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].description, "run at session start");
         assert_eq!(
-            output.lines().skip(1).take(2).collect::<Vec<_>>(),
-            [
-                "  1. hook: session_start (every session_start hook)",
-                "    also removes 1 hook you already approved",
-            ]
+            rows[0].removes,
+            "leaves out every session_start hook. also removes 1 hook you already approved"
         );
     }
 
@@ -1452,21 +2439,12 @@ mod tests {
             }
             if let Some(loose) = all_reviews.get(1) {
                 assert!(loose.key() != key);
-                let mut rendered = Vec::new();
-                write_prompt_lines(
-                    &mut rendered,
-                    &Theme::plain(80),
-                    &all_reviews,
-                    &[key],
-                    false,
-                )
-                .unwrap();
-                let output = String::from_utf8(rendered).unwrap();
-                assert!(
-                    output
-                        .lines()
-                        .any(|line| line == "  1. skill demo (2 hooks)"),
-                    "{output}"
+                let rows = pick_rows(&all_reviews, &[key]);
+                assert_eq!(rows[0].name, "skill demo");
+                assert_eq!(rows[0].description, "rewrite, block or approve actions");
+                assert_eq!(
+                    rows[0].removes,
+                    "leaves out the whole skill demo, including hooks in other files in its folder. also removes 1 hook you already approved"
                 );
             }
         }
@@ -1508,16 +2486,44 @@ mod tests {
 
     #[test]
     fn the_review_groups_parts_by_package_with_short_lines() {
+        let mut out = Vec::new();
+        write_review_lines(
+            &mut out,
+            &Theme::coloured(80),
+            &[hook(Case::New), mcp(Case::New)],
+            false,
+        )
+        .unwrap();
+        assert!(
+            String::from_utf8(out).unwrap().lines().any(|line| line
+                == "  \x1b[36m${PLUGIN_ROOT}/bin/demo-hook.sh\x1b[0m  \x1b[1m1 hook\x1b[0m")
+        );
         assert_eq!(
             review_lines(&[hook(Case::New), mcp(Case::New)], false),
             [
-                "hooky 1.0.0, for Claude Code and Codex:",
-                "  hook: session_start (hooks/hooks.json) runs `${PLUGIN_ROOT}/bin/demo-hook.sh`",
-                "    new",
-                "    does not say what it may do: assume it can read and write anything and reach any server",
-                "  MCP server: demo-mcp runs `python3 ${CLAUDE_PLUGIN_ROOT}/bin/mcp-server.py`",
-                "    new",
-                "    does not say what it may do: assume it can read and write anything and reach any server",
+                "hooky 1.0.0   new source",
+                "  from path+hooky. You have not installed anything from it before.",
+                "  for Claude Code and Codex",
+                "",
+                "Runs code on your computer, as you, every time, without asking.",
+                "It can read your files, your conversation and your environment, and use your",
+                "network. What each script can do to the agent:",
+                "  ${PLUGIN_ROOT}/bin/demo-hook.sh  1 hook",
+                "    On Claude Code:",
+                "      runs at session start, can add hidden text Claude reads, and make later",
+                "        shell commands start with code it chooses",
+                "    On Codex:",
+                "      runs when a session starts, and can add hidden text Codex reads",
+                "  demo-mcp  1 MCP server",
+                "    On Claude Code:",
+                "      is a program Claude can call as a tool",
+                "    On Codex:",
+                "      is a program Codex can call as a tool",
+                "",
+                "What the code does: not declared. The publisher does not say, and nothing limits",
+                "  it yet.",
+                "  ks cannot verify this code.",
+                "  Every event, argument and shell: ks info hooky -v",
             ]
         );
     }
@@ -1544,8 +2550,13 @@ mod tests {
             ["  from the folder /work/team skills (declared as ../team skills)"]
         );
         assert_eq!(
-            output.lines().take(2).collect::<Vec<_>>(),
-            ["hooky 1.0.0, for Claude Code and Codex:", folder_lines[0]]
+            output.lines().take(4).collect::<Vec<_>>(),
+            [
+                "hooky 1.0.0   new source",
+                "  from path+hooky. You have not installed anything from it before.",
+                folder_lines[0],
+                "  for Claude Code and Codex"
+            ]
         );
     }
 
@@ -1566,17 +2577,22 @@ mod tests {
         let lines = review_lines(&[claude, other, codex], false);
         let headers_and_folders: Vec<_> = lines
             .iter()
-            .filter(|line| !line.starts_with(' ') || line.starts_with("  from the folder "))
+            .filter(|line| {
+                line.ends_with("new source")
+                    || line.starts_with("  from the folder")
+                    || line.starts_with("  for ")
+            })
             .map(String::as_str)
             .collect();
         assert_eq!(
             headers_and_folders,
             [
-                "hooky 1.0.0, for Claude Code:",
+                "hooky 1.0.0   new source",
                 "  from the folder /work/team skills (declared as ../team skills)",
-                "other 1.0.0, for Claude Code:",
+                "  for Claude Code and Codex",
+                "other 1.0.0   new source",
                 "  from the folder /work/team skills (declared as ../team skills)",
-                "hooky 1.0.0, for Codex:",
+                "  for Claude Code",
             ]
         );
     }
@@ -1592,7 +2608,7 @@ mod tests {
 
         let lines = review_lines(&[part], false);
         assert_eq!(
-            lines[1],
+            lines[2],
             format!("  from the folder {parent}/team skills (declared as ../skills)")
         );
     }
@@ -1600,32 +2616,34 @@ mod tests {
     #[test]
     fn raw_part_ids_appear_only_with_verbose() {
         let lines = review_lines(&[hook(Case::New)], true);
-        assert_eq!(
-            lines[1],
-            "  hook: hooks/hooks.json:session_start:0:0 runs `${PLUGIN_ROOT}/bin/demo-hook.sh`"
+        assert!(
+            lines
+                .iter()
+                .any(|line| line == "      hook: hooks/hooks.json:session_start:0:0")
         );
-        assert!(!review_lines(&[hook(Case::New)], false)[1].contains(":0:0"));
+        assert!(
+            !review_lines(&[hook(Case::New)], false)
+                .join("\n")
+                .contains(":0:0")
+        );
     }
 
     #[test]
-    fn each_package_and_agent_set_gets_its_own_header() {
+    fn each_package_gets_one_header_with_its_review_targets() {
         let mut other = mcp(Case::Local);
         other.package = "other".into();
         other.version = None;
         other.agents = vec!["codex"];
         let lines = review_lines(&[hook(Case::New), other, mcp(Case::New)], false);
-        assert_eq!(lines[0], "hooky 1.0.0, for Claude Code and Codex:");
+        assert_eq!(lines[0], "hooky 1.0.0   new source");
         assert_eq!(
             lines
                 .iter()
-                .filter(|line| line.ends_with(':') && !line.starts_with(' '))
+                .filter(|line| line.starts_with("  for "))
                 .collect::<Vec<_>>(),
-            [
-                "hooky 1.0.0, for Claude Code and Codex:",
-                "other (untagged), for Codex:"
-            ]
+            ["  for Claude Code and Codex", "  for Codex"]
         );
-        assert!(lines.contains(&"    the lock approves this; confirm it on this machine".into()));
+        assert!(lines.contains(&"  the lock approves this; confirm it on this machine".into()));
     }
 
     #[test]
@@ -1640,43 +2658,50 @@ mod tests {
         unchanged.set_history(History::Unchanged {
             approved: "1.0.0".into(),
         });
-        let lines = review_lines(&[changed, unchanged, hook(Case::Codex)], false);
-        assert!(lines.contains(&"    changed since you approved 1.0.0".into()));
-        assert!(lines.contains(&format!("    {}", Case::Local.description())));
+        let parts = [changed, unchanged, hook(Case::Codex)];
+        let mut out = Vec::new();
+        write_review_lines(&mut out, &Theme::coloured(80), &parts, false).unwrap();
+        assert!(String::from_utf8(out).unwrap().lines().any(
+            |line| line == "  \x1b[1m\x1b[33mChanged since you approved 1.0.0: changed\x1b[0m"
+        ));
+        let lines = review_lines(&parts, false);
+        assert!(lines.contains(&"  Changed since you approved 1.0.0: changed".into()));
+        assert!(lines.contains(&format!("  {}", Case::Local.description())));
         assert!(
-            lines
-                .contains(&"    this hook has not been confirmed for Codex on this machine".into())
+            lines.contains(&"  this hook has not been confirmed for Codex on this machine".into())
         );
     }
 
     #[test]
-    fn a_hook_type_ks_cannot_show_and_an_http_mcp_server_read_in_words() {
+    fn an_http_hook_explains_what_it_sends_and_what_the_event_can_do() {
         let odd = Needed::fixture(
             "hooky",
             None,
-            &["codex"],
+            &["claude"],
             ApprovalKind::Hook,
             HOOK,
-            "hook type not a command: prompt",
+            "hook type not a command: http",
             Case::New,
         );
-        let remote = Needed::fixture(
-            "hooky",
-            None,
-            &["codex"],
-            ApprovalKind::Mcp,
-            "remote",
-            "https://example.test/mcp",
-            Case::New,
-        );
-        let lines = review_lines(&[odd, remote], false);
+        let mut out = Vec::new();
+        write_review_lines(
+            &mut out,
+            &Theme::coloured(80),
+            std::slice::from_ref(&odd),
+            false,
+        )
+        .unwrap();
+        assert!(String::from_utf8(out).unwrap().lines().any(|line| line
+            == "    \x1b[1m\x1b[33msends everything the event sees to a web address\x1b[0m"));
+        let lines = review_lines(&[odd], false);
         assert_eq!(
-            lines[1],
-            "  hook: session_start (hooks/hooks.json) is a `prompt` hook that ks cannot show"
-        );
-        assert_eq!(
-            lines[4],
-            "  MCP server: remote connects to `https://example.test/mcp`"
+            &lines[7..11],
+            [
+                "  http hook",
+                "    sends everything the event sees to a web address",
+                "    runs at session start, can add hidden text Claude reads, and make later",
+                "      shell commands start with code it chooses",
+            ]
         );
     }
 

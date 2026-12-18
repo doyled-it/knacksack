@@ -1226,7 +1226,7 @@ fn skipping_a_hook_cannot_authorize_a_newly_eligible_agent() {
         )
     };
     let first = Prompt {
-        header: "demo (untagged), for Claude Code:",
+        header: "demo (untagged)   new source",
         calls: Cell::new(0),
         skip: true,
     };
@@ -1303,7 +1303,7 @@ fn skipping_a_hook_cannot_authorize_a_newly_eligible_agent() {
         r#"{"installed":[{"pluginId":"demo@ks-global","name":"demo","marketplaceName":"ks-global","enabled":true,"version":"1.0.0"}]}"#,
     );
     let retry = Prompt {
-        header: "demo (untagged), for Claude Code and Codex:",
+        header: "demo (untagged)   new source",
         calls: Cell::new(0),
         skip: false,
     };

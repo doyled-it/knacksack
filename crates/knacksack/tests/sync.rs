@@ -344,7 +344,7 @@ fn executable_package_requires_approval_and_trust_records_it_in_locked_order() {
     command(root).arg("lock").assert().success();
     let before = fs::read(root.join("ks.lock")).unwrap();
     command(root)
-        .args(["sync", "--dry-run", "--agent", "claude"])
+        .args(["sync", "--dry-run", "--agent", "claude", "-v"])
         .assert()
         .success()
         .stdout(
@@ -547,8 +547,12 @@ fn widening_agent_targets_reviews_an_already_approved_mcp_server() {
     let accepted = review_prompt_for(&root, "y", &["sync", "-g"]);
     let output = String::from_utf8_lossy(&accepted.stdout);
     assert!(accepted.status.success(), "{output}");
-    assert!(output.contains("MCP server: fixture"), "{output}");
-    assert_eq!(output.matches("[y/N/s]").count(), 1, "{output}");
+    assert!(output.contains("fixture  1 MCP server"), "{output}");
+    assert_eq!(
+        output.matches("? Let demo run this code?").count(),
+        1,
+        "{output}"
+    );
     assert!(root.join("home/.codex/config.toml").is_file());
     command(&root)
         .args(["sync", "-g"])
@@ -1372,10 +1376,16 @@ fn marketplace_add_installs_multiple_plugins_in_one_review_and_sync() {
     .unwrap();
     let output = String::from_utf8_lossy(&result.stdout);
     assert!(result.status.success(), "{output}");
-    assert_eq!(output.matches("Install these?").count(), 1, "{output}");
+    assert_eq!(
+        output
+            .matches("? Let these 2 packages run this code?")
+            .count(),
+        1,
+        "{output}"
+    );
     for name in ["a", "b"] {
         assert!(
-            output.contains(&format!("{name} (untagged), for")),
+            output.contains(&format!("{name} (untagged)   new source")),
             "{output}"
         );
     }
@@ -2080,7 +2090,7 @@ fn adds_requiring_trust_preserve_existing_files_and_update_previews_show_approva
             "plugin's hook: session_start (hooks/hooks.json) (the definition changed since you approved 1.1.0)",
         ))
         .stdout(contains("Hooks and MCP servers that need your confirmation"))
-        .stdout(contains("plugin 1.2.0, for Claude Code:"))
+        .stdout(contains("plugin 1.2.0   known source"))
         .stdout(contains("added approval").not())
         .stdout(contains("dropped approval").not());
 
@@ -3128,37 +3138,37 @@ const REVIEW_FIXTURES: &[(&str, &str, &str, &str)] = &[
         ".lsp.json",
         r#"{"pyright-lsp":{"command":"pyright","args":["--stdio"]}}"#,
         "lsp",
-        "language server: pyright-lsp (.lsp.json) runs `pyright --stdio`",
+        "pyright-lsp  1 language server",
     ),
     (
         "monitors/monitors.json",
         r#"[{"name":"proof-monitor","command":"watch-project"}]"#,
         "monitor",
-        "monitor: proof-monitor (monitors/monitors.json) runs `watch-project`",
+        "proof-monitor  1 monitor",
     ),
     (
         "hooks/hooks.json",
         r#"{"modules":["../code/mod.js"],"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"loader-hook"}]}]}}"#,
         "module",
-        "module: code/mod.js loads code into Claude Code",
+        "code/mod.js  1 module",
     ),
     (
         "settings.json",
         r#"{"statusLine":{"type":"command","command":"show-status"}}"#,
         "setting",
-        "status line: statusLine (settings.json) runs `show-status`",
+        "statusLine  1 status line",
     ),
     (
         "skills/fm-skill/SKILL.md",
         "---\nhooks: {PreToolUse: [{hooks: [{type: command, command: skill-hook}]}]}\n---\nReview changes.\n",
         "hook",
-        "hook: pre_tool_use in skill fm-skill (skills/fm-skill/SKILL.md) runs `skill-hook`",
+        "skill fm-skill  1 hook, leaving it out removes the skill",
     ),
     (
         ".mcp.json",
         r#"{"example":{"command":"mcp-server"}}"#,
         "mcp",
-        "MCP server: example runs `mcp-server`",
+        "example  1 MCP server",
     ),
 ];
 
@@ -3203,7 +3213,7 @@ fn every_executable_kind_appears_in_one_review_and_in_json() {
     assert_eq!(
         output
             .lines()
-            .filter(|line| *line == "demo (untagged), for Claude Code:")
+            .filter(|line| *line == "demo (untagged)   new source")
             .count(),
         1
     );
@@ -3383,7 +3393,7 @@ fn loose_frontmatter_hook_explains_it_cannot_be_skipped() {
         .args(["sync", "--dry-run", "--agent", "claude"])
         .assert()
         .success()
-        .stdout(contains("cannot be skipped on its own"));
+        .stdout(contains("cannot be left out on its own"));
 }
 
 #[cfg(unix)]
@@ -3425,11 +3435,17 @@ fn interactive_frontmatter_skip_labels_are_exact() {
     let loose = ("skills/fm-skill/reference.md", skill.1, "hook", "");
     let cmd = ("commands/check.md", skill.1, "hook", "");
     for (fixture, line) in [
-        (skill, "    skipping this hook leaves out skill fm-skill"),
-        (cmd, "    skipping this hook leaves out command check"),
+        (
+            skill,
+            "  skill fm-skill  1 hook, leaving it out removes the skill",
+        ),
+        (
+            cmd,
+            "  command check  1 hook, leaving it out removes the command",
+        ),
         (
             loose,
-            "  hook: pre_tool_use in skill fm-skill (skills/fm-skill/reference.md) runs `skill-hook` (cannot be skipped on its own)",
+            "  skill fm-skill  1 hook, cannot be left out on its own",
         ),
     ] {
         let dir = tempfile::tempdir().unwrap();
@@ -3458,27 +3474,21 @@ fn interactive_skill_skip_lists_every_hook_it_leaves_out() {
         "hook",
         "",
     );
-    review_fixture(root, &[entry, loose]);
-    let result = review_prompt(root, "s:1");
+    review_fixture(root, &[entry, loose, REVIEW_FIXTURES[5]]);
+    let result = review_prompt(root, "c;n;y;y");
     let output = String::from_utf8_lossy(&result.stdout);
-    println!("{output}");
-    let lines: Vec<_> = output
-        .lines()
-        .filter(|line| {
-            line.contains("hook:") || line.contains("(3 hooks)") || line.contains("whole skill")
-        })
-        .collect();
     assert_eq!(
-        lines,
-        [
-            "  1. skill s1 (3 hooks)",
-            "    skipping this leaves out the whole skill s1, including hooks in other files in its folder",
-            "    hook: pre_tool_use in skill s1 (skills/s1/SKILL.md) runs `first-hook`",
-            "    hook: pre_tool_use in skill s1 (skills/s1/SKILL.md) runs `second-hook`",
-            "    hook: pre_tool_use in skill s1 (skills/s1/reference.md) runs `reference-hook` (cannot be skipped on its own; skipping skill s1 also leaves it out)",
-        ],
+        output
+            .matches("  skill s1  1 hook, leaving it out removes the skill")
+            .count(),
+        2,
         "{output}"
     );
+    assert!(
+        output.contains("including hooks in other files in its"),
+        "{output}"
+    );
+    assert!(output.contains("Left out: skill s1"), "{output}");
     assert!(result.status.success(), "{output}");
     assert!(
         fs::read_to_string(root.join("ks.toml"))
@@ -3505,15 +3515,10 @@ fn interactive_review_shows_monitor_module_and_setting_commands() {
         assert!(
             output
                 .lines()
-                .any(|line| line == format!("  1. {}", fixture.3)),
+                .any(|line| line == format!("  {}", fixture.3)),
             "{output}"
         );
-        assert!(
-            output
-                .lines()
-                .any(|line| line == "Enter s to skip selected parts."),
-            "{output}"
-        );
+        assert!(!output.contains("choose parts to leave out"), "{output}");
     }
 }
 
@@ -3526,9 +3531,7 @@ fn accepted_review_does_not_repeat_new_part_notes() {
     let output = String::from_utf8_lossy(&result.stdout);
     assert!(result.status.success(), "{output}");
     assert_eq!(
-        output
-            .matches("language server: pyright-lsp (.lsp.json)")
-            .count(),
+        output.matches("pyright-lsp  1 language server").count(),
         1,
         "{output}"
     );
@@ -3548,7 +3551,7 @@ fn executable_part_prompt_transcript() {
                 "skills/fm-skill/reference.md",
                 REVIEW_FIXTURES[4].1,
                 "hook",
-                "cannot be skipped on its own",
+                "cannot be left out on its own",
             )][..],
         ),
     ] {
@@ -3558,21 +3561,19 @@ fn executable_part_prompt_transcript() {
         let output = String::from_utf8_lossy(&result.stdout);
         println!("{name}\n{output}");
         assert_eq!(result.status.code(), Some(1), "{output}");
-        assert_eq!(output.matches("Install these?").count(), 1, "{output}");
+        assert_eq!(
+            output.matches("? Let demo run this code?").count(),
+            1,
+            "{output}"
+        );
         for (_, _, _, line) in fixtures {
             assert!(output.contains(line), "{output}");
         }
-        if name == "Skill hook only" {
-            assert!(
-                output.contains("skipping this hook leaves out skill fm-skill"),
-                "{output}"
-            );
-        }
-        if name == "Hook outside a container entry point" {
-            assert!(output.contains("[y/N]"), "{output}");
-        } else {
-            assert!(output.contains("[y/N/s]"), "{output}");
-        }
+        assert_eq!(
+            output.contains("choose parts to leave out"),
+            name == "Every part kind",
+            "{output}"
+        );
     }
 }
 
@@ -3607,11 +3608,14 @@ fn lock_listings_name_every_kind() {
     for args in [["why", "demo"].as_slice(), &["list", "-v"]] {
         let result = command(root).args(args).assert().success();
         let output = String::from_utf8_lossy(&result.get_output().stdout);
-        for (_, _, _, line) in REVIEW_FIXTURES {
-            let label = line.split_once(" runs ").map_or(*line, |(label, _)| label);
-            let label = label
-                .strip_suffix(" loads code into Claude Code")
-                .unwrap_or(label);
+        for label in [
+            "language server: pyright-lsp (.lsp.json)",
+            "monitor: proof-monitor (monitors/monitors.json)",
+            "module: code/mod.js",
+            "status line: statusLine (settings.json)",
+            "hook: pre_tool_use in skill fm-skill (skills/fm-skill/SKILL.md)",
+            "MCP server: example",
+        ] {
             if args[0] == "list" && label.starts_with("hook:") {
                 assert!(
                     output.contains("hook: skills/fm-skill/SKILL.md:pre_tool_use:0:0"),
@@ -3691,9 +3695,11 @@ fn bare_skill_queries_follow_the_install_view() {
         .args(["sync", "--agent", "claude", "--dry-run"])
         .assert()
         .success()
-        .stdout(contains("cannot be skipped on its own"))
-        .stdout(contains("language server:").not());
-    assert!(String::from_utf8_lossy(&dry_run.get_output().stdout).contains("references/r.md"));
+        .stdout(contains("cannot be left out on its own"))
+        .stdout(contains("1 language server").not());
+    assert!(
+        String::from_utf8_lossy(&dry_run.get_output().stdout).contains("skill frontmatter  1 hook")
+    );
     command(root)
         .args(["sync", "--agent", "claude", "--trust"])
         .assert()
@@ -3757,13 +3763,12 @@ fn bare_skill_hooks_agree_between_preview_and_install() {
             .assert()
             .success();
         let stdout = std::str::from_utf8(&preview.get_output().stdout).unwrap();
-        let line = stdout
-            .lines()
-            .find(|line| line.contains(&label))
-            .unwrap_or_else(|| panic!("{path}: {stdout}"));
-        assert!(line.contains("runs `fixture`"), "{line}");
+        assert!(
+            stdout.contains("skill frontmatter  1 hook"),
+            "{path}: {stdout}"
+        );
         if path == "SKILL.md" {
-            assert!(line.contains("cannot be skipped on its own"), "{line}");
+            assert!(stdout.contains("cannot be left out on its own"), "{stdout}");
         }
         command(root)
             .args(["sync", "--agent", "claude", "--trust"])
@@ -3830,7 +3835,7 @@ fn review_and_queries_show_additional_command_fields() {
         "runs `monitor \"monitor option\"`",
     ];
     for args in [
-        &["sync", "--agent", "claude", "--dry-run"][..],
+        &["sync", "--agent", "claude", "--dry-run", "-v"][..],
         &["info", "--local", "demo"][..],
         &["why", "demo"][..],
     ] {
@@ -4019,12 +4024,13 @@ fn prompt_and_queries_show_hook_kinds_settings_and_execution_fields() {
     );
     command(root).arg("lock").assert().success();
     for args in [
-        &["sync", "--agent", "claude", "--dry-run"][..],
+        &["sync", "--agent", "claude", "--dry-run", "-v"][..],
         &["why", "demo"][..],
         &["info", "--local", "demo"][..],
     ] {
         let result = command(root).args(args).assert().success();
         let stdout = std::str::from_utf8(&result.get_output().stdout).unwrap();
+        let words = stdout.split_whitespace().collect::<Vec<_>>().join(" ");
         for action in [
             "sends an HTTP request to `https://hook.test/x`",
             "is a `prompt` hook that ks cannot show",
@@ -4035,7 +4041,7 @@ fn prompt_and_queries_show_hook_kinds_settings_and_execution_fields() {
             "runs `m-cmd x 1 {\"a\":\"b\"} [2,3] \"y z\" (env keys: MCP_SECRET)` with cwd `work-dir` and envFile `run.env`",
         ] {
             assert!(
-                stdout.lines().any(|line| line.trim_end().ends_with(action)),
+                words.contains(action),
                 "{args:?}: missing {action:?}\n{stdout}"
             );
         }
@@ -4074,7 +4080,7 @@ fn skipping_another_part_still_reviews_frontmatter_under_an_event_exclusion() {
     fs::rename(root.join("ks.toml"), root.join("fixture.toml")).unwrap();
     let result = review_prompt_for(
         root,
-        "s:1",
+        "c;y;n;y",
         &[
             "add",
             "demo",
@@ -4088,7 +4094,7 @@ fn skipping_another_part_still_reviews_frontmatter_under_an_event_exclusion() {
     );
     let output = String::from_utf8_lossy(&result.stdout);
     assert!(result.status.success(), "{output}");
-    assert!(output.contains("runs `skill-hook`"), "{output}");
+    assert!(output.contains("skill fm-skill  1 hook"), "{output}");
     assert!(!output.contains("loader-hook"), "{output}");
     let lock =
         knacksack::lock::Lock::parse(&fs::read_to_string(root.join("ks.lock")).unwrap()).unwrap();

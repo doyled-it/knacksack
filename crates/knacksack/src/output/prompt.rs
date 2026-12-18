@@ -14,6 +14,15 @@ pub fn write_question(
     theme: &Theme,
     question: &Question<'_>,
 ) -> io::Result<()> {
+    write_question_with_context(out, theme, question, |_| Ok(()))
+}
+
+pub(crate) fn write_question_with_context<W: Write>(
+    out: &mut W,
+    theme: &Theme,
+    question: &Question<'_>,
+    context: impl FnOnce(&mut W) -> io::Result<()>,
+) -> io::Result<()> {
     let text = sanitize::text(question.text);
     let mut lines = wrap(&text, theme.width.saturating_sub(2), "", "").into_iter();
     let marker = theme.paint(Theme::strong(), "?");
@@ -25,6 +34,7 @@ pub fn write_question(
     for line in lines {
         writeln!(out, "  {}", theme.paint(Theme::bold(), &line))?;
     }
+    context(out)?;
     writeln!(
         out,
         "  {}  {}",
