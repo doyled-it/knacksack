@@ -51,11 +51,11 @@ impl Prompter for TerminalPrompter<'_> {
         let _progress = crate::progress::pause();
         let (theme, colour) = Theme::stderr_with_stream_colour(self.globals);
         let io = RefCell::new((stdin.lock(), AutoStream::new(stderr.lock(), colour)));
-        let checkbox = CheckboxPicker(theme);
         let line = LinePicker {
             io: &io,
             theme: &theme,
         };
+        let checkbox = CheckboxPicker { theme, line: &line };
         let picker: &dyn GroupPicker = if use_checkbox(stdin_terminal, stderr_terminal, &|name| {
             std::env::var(name).ok()
         }) {

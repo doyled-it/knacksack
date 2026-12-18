@@ -262,10 +262,13 @@ the rest, or enter `c` to change your choices.
 
 The checkbox picker needs terminals on both standard input and standard error
 and a nonempty `TERM` other than `dumb`. Set `TERM=dumb` for a line-by-line
-picker when using a screen reader. An unset `TERM` also uses the line picker.
+picker when using a screen reader. The line picker also opens when `TERM`
+is unset, the frame cannot fit on screen, or raw mode is unavailable.
 Answer `y` at each `Leave out? [y/N]` prompt for a group you want to exclude.
 `NO_COLOR` works with the checkbox picker. JSON and unattended runs do not open
 either picker.
+If SIGTERM or SIGHUP ends the process during the checkbox picker, the terminal
+may remain in raw mode with the cursor hidden.
 
 The compact lock prompt asks for local confirmation and offers no picker.
 

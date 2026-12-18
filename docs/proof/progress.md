@@ -1,5 +1,7 @@
 # Progress on terminal stderr
 
+This historical transcript records earlier prompt wording. See [the sync reference](../sync.md#executable-part-approvals) for the current trust review and picker.
+
 The macOS release binary ran `ks lock` and `ks sync` with one local dependency under a scratch home. The fixture held the scope lock for 2.8 seconds after the first progress frame so both commands had time to show the elapsed counter. Stderr used a pseudo-terminal and stdout used a separate pipe.
 
 ```sh

@@ -140,7 +140,7 @@ if not version_probe.exists():
     version_probe.symlink_to(shutil.which("true"))
 os.environ["PATH"] = str(bin_dir) + os.pathsep + os.environ["PATH"]
 print("Decline a trust prompt")
-prompt = b"Install these?"
+prompt = b"Let roadmap run this code?"
 stderr, stdout = run("sync", "-g", hold_for=0.4, expected_code=1, reply=(prompt, b"n\n"))
 before_prompt, shown, _ = stderr.partition(prompt)
 assert not stdout and shown and erase in before_prompt, stderr

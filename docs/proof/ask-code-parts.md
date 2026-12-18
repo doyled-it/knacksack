@@ -1,5 +1,7 @@
 # Ask before executable parts
 
+This historical transcript records earlier prompt wording. See [the sync reference](../sync.md#executable-part-approvals) for the current trust review and picker.
+
 <!-- diataxis: reference -->
 
 Build with `cargo build --release --locked`. From the repository root, run

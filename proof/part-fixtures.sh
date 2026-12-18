@@ -26,7 +26,7 @@ part_frontmatter() {
   mkdir -p "$(dirname "$1")"
   cat > "$1" <<EOF
 ---
-name: review-code
+name: ${3:-review-code}
 description: Review code for the proof.
 hooks:
   PreToolUse:
@@ -67,6 +67,7 @@ part_fixtures() {
 
   part_repo skip-skill
   part_frontmatter "$PART_REPO/skills/review-code/SKILL.md" skipped
+  part_frontmatter "$PART_REPO/skills/skip-skill/SKILL.md" kept skip-skill
   release_parts "$PART_REPO" 1.1.0
 
   part_repo loose-hook

@@ -57,7 +57,7 @@ run() {
   return 0
 }
 
-# ask <answers> <args...>: ks on a terminal; comma separated answers go to each [y/N] prompt.
+# ask <answers> <args...>: ks on a terminal; semicolon separated answers go to each confirmation prompt.
 ask() {
   answers=$1
   shift
