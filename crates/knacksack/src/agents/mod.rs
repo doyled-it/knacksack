@@ -1277,11 +1277,22 @@ pub trait Adapter {
         Ok(current)
     }
 
+    /// Check whether the installation itself needs to change before applying.
+    /// A review for an already installed hook does not require another install.
+    fn current_installation(
+        &self,
+        env: &AgentEnv,
+        scope: &ScopeId,
+        desired: &Desired,
+    ) -> Result<Current, AdapterError> {
+        self.current(env, scope, desired)
+    }
+
     /// Compare the supplied scope, desired packages, marker and detection.
     ///
     /// Planning reads only these inputs. It performs no filesystem I/O and
     /// launches no processes. The steps describe changes against the marker.
-    /// Call `current` before skipping apply because drift repair is outside the plan.
+    /// Call `current_installation` before skipping apply because drift repair is outside the plan.
     /// Version warnings come from `detection`.
     fn plan(
         &self,

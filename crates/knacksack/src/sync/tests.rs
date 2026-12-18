@@ -2477,6 +2477,10 @@ fn recovering_hook_shares_one_prompt_with_a_new_package() {
     let blocked = result.blocked.unwrap();
     assert_eq!(blocked.headline, "installation declined");
     assert_eq!(blocked.code, crate::ExitCode::Failure);
+    assert_eq!(
+        blocked.help,
+        ["leave a part out with `without = [...]` in ks.toml"]
+    );
     let result = fixture.sync(&RecoveryPrompt(|_: &[Needed], _: &[PartKey]| {
         Answer::Unavailable
     }));

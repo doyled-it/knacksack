@@ -1287,6 +1287,10 @@ impl Evidence {
     }
 }
 
+pub(crate) fn recovery_only(needed: &[Needed]) -> bool {
+    !needed.is_empty() && needed.iter().all(|part| part.recovering_grant)
+}
+
 pub(super) fn recovery_warnings(
     needed: &[Needed],
     global: bool,
@@ -1320,13 +1324,14 @@ pub(super) fn blocked(
 ) -> Diagnostic {
     match case {
         Answer::Declined => {
-            let headline = if needed.iter().all(|part| part.recovering_grant) {
+            let recovery = recovery_only(needed);
+            let headline = if recovery {
                 "review declined"
             } else {
                 "installation declined"
             };
             let mut diagnostic = Diagnostic::new(headline, ExitCode::Failure);
-            if needed.iter().any(|part| part.recovering_grant) {
+            if recovery {
                 let command = Operation::Sync.invocation(global);
                 diagnostic = diagnostic.help(format!("run `{command}` to review the hook"));
             }

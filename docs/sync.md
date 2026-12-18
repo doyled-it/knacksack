@@ -237,12 +237,12 @@ may do` and tells you to assume unrestricted reads, writes and network access.
 | Earlier executable content unavailable | `changed since you approved 1.0.0` |
 | Same tree with an older approval digest | `approved under an older digest format` |
 | Local confirmation needed | `the lock approves this; confirm it on this machine` |
-| First confirmation for Codex | `this hook has not been confirmed for Codex on this machine` |
+| Codex hook grant needed | `this hook needs a Codex trust grant` |
 | Codex confirmation for a new store checksum | `content changed since you confirmed it` |
 
 When content and powers both changed, the reason mentions both. Raw hook IDs
 appear only with `-v` and in `--json`. Enter `y` to accept the listed parts.
-At `Install these? [y/N/s]`, enter `s` and then the numbers to skip, such as
+When the prompt offers `s`, enter it and then the numbers to skip, such as
 `1,3`. Sync asks again for an invalid list and declines after three invalid
 attempts. A valid list accepts the remaining parts in the same review.
 
@@ -305,10 +305,13 @@ confirmation. If an installed hook has no trust entry, no recorded revocation,
 and no unfinished grant, sync includes it in the same prompt as other parts
 that need approval. When the hooks already installed are the only parts that
 need approval and sync has no other changes to apply, declining or running
-unattended exits 0 with a warning and leaves the scope unchanged. The warning
-names the package and hooks, appears with `--quiet`, and is included in the
-`--json` warnings array. Run `ks sync` (`ks sync -g` for global installs) in a
-terminal to review the hooks. Add `--trust` to approve in an unattended run.
+unattended exits 0 with a warning and leaves the scope unchanged. The status
+line says hook trust is pending. The warning names the package and hooks,
+appears with `--quiet`, and is included in the `--json` warnings array.
+In a successful JSON report, `hook_trust_pending` is true when sync deferred
+this review, and `needed` lists the hooks. Run `ks sync` (`ks sync -g` for
+global installs) in a terminal to review the hooks. Add `--trust` to approve
+in an unattended run.
 
 A revoked hook without an unfinished grant stays untrusted. Once sync records
 that revocation, later no-op runs leave the hook alone. Use `ks sync --trust`

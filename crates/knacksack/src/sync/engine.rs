@@ -91,6 +91,8 @@ pub struct Report {
     pub(crate) lock_written: bool,
     /// This invocation committed at least one Codex hook grant.
     pub hook_trust_updated: bool,
+    /// Sync finished without applying changes because review of missing grants was deferred.
+    pub(crate) hook_trust_pending: bool,
     /// Diagnostics for individual failed operations.
     pub failed: Vec<Diagnostic>,
     /// Deduplicated warnings from resolution and the adapters.
@@ -614,11 +616,11 @@ impl Engine<'_> {
                 }
                 match adapter.plan(&self.session.scope, &wanted, &owned, &detection) {
                     Ok(plan) => {
-                        let current = (plan.is_empty() && !request.dry_run)
-                            .then(|| adapter.current(self.env, &self.session.scope, &wanted));
+                        let current = (plan.is_empty() && !request.dry_run).then(|| {
+                            adapter.current_installation(self.env, &self.session.scope, &wanted)
+                        });
                         let repairing = matches!(current, Some(Ok(Current::No(_))));
-                        installations_current &=
-                            matches!(current, Some(Ok(Current::Yes | Current::HookGrantMissing)));
+                        installations_current &= matches!(current, Some(Ok(Current::Yes)));
                         if repairing || !plan.is_empty() {
                             // Building a generation can reuse trees of packages that
                             // do not need another registry check.
@@ -810,8 +812,9 @@ impl Engine<'_> {
                                 && !changed
                                 && installations_current
                                 && report.failed.is_empty()
-                                && report.needed.iter().all(|part| part.recovering_grant) =>
+                                && trust::recovery_only(&report.needed) =>
                         {
+                            report.hook_trust_pending = true;
                             report.warnings.extend(trust::recovery_warnings(
                                 &report.needed,
                                 self.session.scope.root().is_none(),
@@ -847,7 +850,7 @@ impl Engine<'_> {
                                 format!(
                                     "run `ks sync{scope}` first to review or skip the unrelated parts"
                                 )
-                            } else if report.needed.iter().all(|part| part.recovering_grant) {
+                            } else if trust::recovery_only(&report.needed) {
                                 format!("run `ks sync{scope}` to review the hook, then adopt again")
                             } else {
                                 format!(
@@ -1270,7 +1273,7 @@ impl Engine<'_> {
         let apply = || -> Result<_, AdapterError> {
             if (!desired.repair || desired.packages.is_empty())
                 && plan.is_empty()
-                && !matches!(adapter.current(self.env, scope, desired)?, Current::No(_))
+                && adapter.current_installation(self.env, scope, desired)? == Current::Yes
             {
                 return Ok(None);
             }
@@ -1409,6 +1412,7 @@ impl Report {
             manifest_written: false,
             lock_written: false,
             hook_trust_updated: false,
+            hook_trust_pending: false,
             failed: Vec::new(),
             warnings: Vec::new(),
             notes,

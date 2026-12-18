@@ -14,7 +14,7 @@ use crate::{
     executable::PartSource,
     lock::{ApprovalKind, Lock, LockedPackage},
     sync::trust::{
-        Answer, Needed, PartKey, Prompter, hooks_or_mcp_only, write_prompt_lines,
+        Answer, Needed, PartKey, Prompter, hooks_or_mcp_only, recovery_only, write_prompt_lines,
         write_review_lines,
     },
 };
@@ -64,7 +64,13 @@ fn confirm_from(
     if write_prompt_lines(output, theme, needed, skippable, verbose).is_err() {
         return Answer::Declined;
     }
-    let question = if skippable.is_empty() {
+    let question = if recovery_only(needed) {
+        if skippable.is_empty() {
+            "Trust these installed hooks? [y/N] "
+        } else {
+            "Enter s to skip selected hooks.\nTrust these installed hooks? [y/N/s] "
+        }
+    } else if skippable.is_empty() {
         "Install these? [y/N] "
     } else if hooks_or_mcp_only(needed) {
         "Enter s to skip selected hooks or MCP servers.\nInstall these? [y/N/s] "

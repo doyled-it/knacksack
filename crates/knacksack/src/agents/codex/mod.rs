@@ -124,7 +124,7 @@ impl CodexAdapter {
                 .next()
                 .is_some()
         {
-            Current::HookGrantMissing
+            Current::No("installed hooks need Codex trust".into())
         } else {
             Current::Yes
         })
@@ -150,6 +150,15 @@ impl Adapter for CodexAdapter {
         desired: &Desired,
     ) -> Result<Current, AdapterError> {
         self.installation_current(env, scope, desired, &self.owned(env, scope)?, true)
+    }
+
+    fn current_installation(
+        &self,
+        env: &AgentEnv,
+        scope: &ScopeId,
+        desired: &Desired,
+    ) -> Result<Current, AdapterError> {
+        self.installation_current(env, scope, desired, &self.owned(env, scope)?, false)
     }
 
     /// Predict installation from recorded input fingerprints. Apply checks generated

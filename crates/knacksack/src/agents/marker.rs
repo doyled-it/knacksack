@@ -231,13 +231,22 @@ pub struct FingerprintInputs<'a> {
 }
 
 /// Result of comparing the recorded generation to the desired package inputs.
+///
+/// ```
+/// use knacksack::agents::Current;
+///
+/// fn describe(current: Current) -> String {
+///     match current {
+///         Current::Yes => "current".into(),
+///         Current::No(reason) => reason,
+///     }
+/// }
+/// ```
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Current {
     /// The package sets and fingerprints match.
     Yes,
-    /// The installation matches, but an owned hook has no grant in settings.
-    HookGrantMissing,
-    /// The marker differs from the desired inputs.
+    /// The installation needs reconciliation or a hook trust review.
     No(String),
 }
 
