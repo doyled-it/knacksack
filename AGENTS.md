@@ -116,7 +116,7 @@ cargo test --workspace --locked
 ## Output and error style
 
 - Data goes to stdout, messages to stderr. `--json` prints one JSON document to stdout and no status lines; a failure prints `{"status":"error","error":{...}}` on stdout and the human diagnostic on stderr.
-- Show progress only on terminal stderr, with no progress under `--quiet` or `--json`. Clear it before writing to either stream or prompting for input.
+- Show progress only on terminal stderr, with no progress under `--quiet` or `--json`. Clear it before writing to either stream or prompting for input. Record prompt waits on the shared progress display before resuming redraws.
 - Clap usage errors (exit 2) write only to stderr, even with `--json`.
 - Status line: bold green verb, count and noun, dim time ("Resolved 14 packages in 38ms"). Hidden by `--quiet` and `--json`. Use the progress stopwatch for timed commands that can prompt so the final duration excludes time spent waiting for confirmation.
 - Diagnostic: `error: <headline>`, indented `cause:` lines, `help:` lines last with the exact command that fixes it. Warnings use a yellow `warning:` label with the same layout. Diagnostics are shown even with `--quiet`.

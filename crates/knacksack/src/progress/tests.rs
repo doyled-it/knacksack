@@ -35,6 +35,39 @@ fn stopwatch_without_a_prompt_counts_all_work() {
     assert_eq!(output, b"Resolved 1 package in 75ms\n");
 }
 
+#[test]
+fn progress_excludes_a_three_hour_prompt_wait() {
+    let start = Instant::now();
+    let now = std::cell::Cell::new(start + Duration::from_millis(250));
+    let mut display = Display::new(
+        Box::new(io::sink()) as TerminalWriter,
+        Theme::plain(80),
+        REWRITE,
+    );
+    display.phase("Installing", None, start);
+    display.pause();
+    let progress = Arc::new(Progress {
+        display: Arc::new(Mutex::new(display)),
+        ticker: Mutex::new(None),
+    });
+    assert!(TEST_SINK.replace(Some(Arc::clone(&progress))).is_none());
+    wait_for_answer_with_clock(
+        || now.get(),
+        || now.set(now.get() + Duration::from_secs(3 * 60 * 60)),
+    );
+    TEST_SINK.take();
+    let answered_at = now.get();
+    std::thread::spawn(move || {
+        let mut display = progress.display.lock().unwrap();
+        display.resume(answered_at);
+        assert_eq!(display.last_frame.as_ref().unwrap().1, "  Installing  0s");
+        display.refresh(answered_at + Duration::from_secs(1));
+        assert_eq!(display.last_frame.as_ref().unwrap().1, "  Installing  1s");
+    })
+    .join()
+    .unwrap();
+}
+
 pub(crate) fn assert_paused(action: impl FnOnce()) {
     #[derive(Clone, Default)]
     struct Capture(Arc<Mutex<Vec<u8>>>);

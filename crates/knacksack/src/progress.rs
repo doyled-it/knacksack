@@ -36,7 +36,8 @@ type TerminalProgress = Arc<Progress<TerminalWriter>>;
 static SINK: OnceLock<Option<TerminalProgress>> = OnceLock::new();
 
 thread_local! {
-    // Commands and their prompts run on the calling thread.
+    /// Commands and their prompts run on the calling thread.
+    /// Read a `Stopwatch` on the thread that created it.
     static PROMPT_WAIT: Cell<Duration> = const { Cell::new(Duration::ZERO) };
 }
 
@@ -67,8 +68,10 @@ impl Stopwatch {
     }
 }
 
-/// Exclude an interactive confirmation from any running stopwatch.
+/// Exclude an interactive confirmation from the command and progress timers.
 pub(crate) fn wait_for_answer<T>(answer: impl FnOnce() -> T) -> T {
+    // Keep drawing paused until the wait has been recorded.
+    let _pause = pause();
     wait_for_answer_with_clock(Instant::now, answer)
 }
 
@@ -77,6 +80,11 @@ fn wait_for_answer_with_clock<T>(now: impl Fn() -> Instant, answer: impl FnOnce(
     let result = answer();
     let wait = prompt.elapsed_at(now());
     PROMPT_WAIT.set(PROMPT_WAIT.get() + wait);
+    with_display(|display, _| {
+        if display.started.is_some() {
+            display.prompt_wait += wait;
+        }
+    });
     result
 }
 
@@ -211,6 +219,7 @@ struct Display<W> {
     width: Option<Box<dyn Fn() -> usize + Send>>,
     phase: Option<Phase>,
     started: Option<Instant>,
+    prompt_wait: Duration,
     last_frame: Option<(Instant, String)>,
     visible: bool,
     pauses: usize,
@@ -226,6 +235,7 @@ impl<W: Write> Display<W> {
             width: None,
             phase: None,
             started: None,
+            prompt_wait: Duration::ZERO,
             last_frame: None,
             visible: false,
             pauses: 0,
@@ -285,7 +295,8 @@ impl<W: Write> Display<W> {
             return;
         }
         let width = self.width.as_ref().map_or(self.theme.width, |read| read());
-        let line = line(phase, now.duration_since(start), width.saturating_sub(1));
+        let elapsed = now.duration_since(start).saturating_sub(self.prompt_wait);
+        let line = line(phase, elapsed, width.saturating_sub(1));
         if self.visible
             && self
                 .last_frame
