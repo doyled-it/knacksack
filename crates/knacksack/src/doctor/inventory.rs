@@ -589,7 +589,7 @@ mod tests {
     #[test]
     fn doctor_reports_remote_catalogs_as_one_note() {
         let findings = codex_machine_inventory(
-            r#"{"marketplaces":[{"name":"catalog-remote"},{"name":"local"}]}"#,
+            r#"{"marketplaces":[{"name":"hosted-catalog","marketplaceSource":{"sourceType":"api"}},{"name":"local"}]}"#,
             false,
         );
         let notes: Vec<_> = findings
@@ -600,7 +600,7 @@ mod tests {
         assert_eq!(notes[0].severity, Severity::Note);
         assert_eq!(
             notes[0].headline,
-            "Codex remote catalog plugins are not checked: catalog-remote."
+            "Codex remote catalog plugins are not checked: hosted-catalog."
         );
     }
 

@@ -175,6 +175,9 @@ argument expansion probe.
 
 Use the source from the user config to distinguish an existing registration
 from an absent or conflicting one before trying the marketplace CLI.
+For inventory, ks reads `marketplaceSource.sourceType` from
+`codex plugin marketplace list --json`. It skips catalogs with a reported
+type other than `local` or `git`, ignoring case.
 
 A follow-up sent the same three RPC messages as one batch and kept stdin open.
 It received response IDs 1 and 2, with a notification between them. Closing

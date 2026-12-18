@@ -27,9 +27,9 @@ coverage. Coverage includes newer stable patches on a tested major and minor
 version. If detection fails, doctor reports the command failure.
 
 Doctor and adopt read the Codex inventory one marketplace at a time. They skip
-remote catalogs and name them in one note if a registration ends in `-remote`
-or declares a source type other than `local` or `git`, regardless of source-type
-case. Verification checks only the marketplace recorded for the managed scope.
+registrations that report a source type other than `local` or `git`, ignoring
+case, and name the skipped catalogs in one note. Verification checks only the
+marketplace recorded for the managed scope.
 A stale or broken registration or a failed marketplace read makes the entire
 Codex inventory fail in both commands.
 

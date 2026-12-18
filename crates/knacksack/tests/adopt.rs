@@ -749,7 +749,7 @@ case "$*" in
     printf '\n[marketplaces.ks-global]\nsource = "%s"\nsource_type = "local"\n' "$4" >> "$config" ;;
   "plugin marketplace list --json")
     if [ -f "$HOME/remote-catalog" ]; then
-      printf '{"marketplaces":[{"name":"native"},{"name":"catalog-remote"}]}\n'
+      printf '{"marketplaces":[{"name":"native"},{"name":"hosted-catalog","marketplaceSource":{"sourceType":"api"}}]}\n'
     else printf '{"marketplaces":[{"name":"native"}]}\n'; fi ;;
   "plugin add demo@ks-global --json")
     printf '\n[plugins."demo@ks-global"]\nenabled = true\n' >> "$config"
@@ -767,7 +767,6 @@ case "$*" in
       printf '%s' '{"pluginId":"demo@ks-global","name":"demo","marketplaceName":"ks-global","version":"1.4.0","enabled":true}'
     fi
     printf ']}\n' ;;
-  "plugin list --json --marketplace=catalog-remote") printf '{"installed":[]}\n' ;;
   "app-server --stdio")
     IFS= read -r init
     IFS= read -r initialized
@@ -821,7 +820,7 @@ esac
             .assert()
             .success()
             .stderr(
-                contains("Codex remote catalog plugins are not checked: catalog-remote.").count(1),
+                contains("Codex remote catalog plugins are not checked: hosted-catalog.").count(1),
             )
             .stderr(contains("Unused marketplace native in Codex.").count(1));
         let calls = fs::read_to_string(root.join("home/codex-calls")).unwrap();
@@ -829,7 +828,7 @@ esac
         assert!(
             !calls
                 .lines()
-                .any(|call| call.starts_with("plugin list") && call.ends_with("catalog-remote"))
+                .any(|call| call.starts_with("plugin list") && call.ends_with("hosted-catalog"))
         );
     }
 

@@ -231,6 +231,25 @@ fn fake_runner_rejects_an_unscoped_plugin_list() {
 }
 
 #[test]
+fn native_inventory_lists_local_marketplace_with_remote_suffix() {
+    let (_temp, env, runner, _) = fixture();
+    marketplace_reply(
+        &runner,
+        r#"{"marketplaces":[{"name":"team-remote","marketplaceSource":{"sourceType":"LOCAL"}}]}"#,
+    );
+    reply(
+        &runner,
+        &["plugin", "list", "--json", "--marketplace=team-remote"],
+        r#"{"installed":[{"pluginId":"demo@team-remote","name":"demo","marketplaceName":"team-remote","enabled":true}]}"#,
+    );
+    let native = CodexAdapter.list_native(&env).unwrap();
+    assert_eq!(native.plugins.len(), 1);
+    assert_eq!(native.plugins[0].key, "demo@team-remote");
+    assert_eq!(native.remote_catalog_note(), None);
+    assert_eq!(runner.calls().len(), 2);
+}
+
+#[test]
 fn native_inventory_skips_remote_catalogs_without_warnings() {
     let (_temp, env, runner, _) = fixture();
     for (catalogs, expected) in [
@@ -239,8 +258,8 @@ fn native_inventory_skips_remote_catalogs_without_warnings() {
             None,
         ),
         (
-            r#"{"marketplaces":[{"name":"folder","marketplaceSource":{"sourceType":"local"}},{"name":"git","marketplaceSource":{"sourceType":"git"}},{"name":"hosted","marketplaceSource":{"sourceType":"api"}},{"name":"catalog-remote","marketplaceSource":{"sourceType":"git"}}]}"#,
-            Some("Codex remote catalog plugins are not checked: catalog-remote, hosted."),
+            r#"{"marketplaces":[{"name":"folder","marketplaceSource":{"sourceType":"local"}},{"name":"git","marketplaceSource":{"sourceType":"git"}},{"name":"hosted","marketplaceSource":{"sourceType":"api"}}]}"#,
+            Some("Codex remote catalog plugins are not checked: hosted."),
         ),
     ] {
         marketplace_reply(&runner, catalogs);

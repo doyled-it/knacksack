@@ -92,7 +92,7 @@ import json, sys
 for market in json.load(sys.stdin)["marketplaces"]:
     name = market["name"]
     kind = (market.get("marketplaceSource") or {}).get("sourceType")
-    if not name.endswith("-remote") and (kind is None or kind.lower() in ("local", "git")):
+    if not isinstance(kind, str) or kind.lower() in ("local", "git"):
         print(name)
 ' | while IFS= read -r name; do
     agent codex plugin list --json --marketplace="$name" 2>&1 </dev/null | grep -v -e '^HOME=' -e 'PATH aliases' | python3 -I -c '

@@ -170,14 +170,12 @@ struct Marketplace {
 
 impl Marketplace {
     fn is_remote_catalog(&self) -> bool {
-        self.name.ends_with("-remote")
-            || self
-                .marketplace_source
-                .as_ref()
-                .and_then(|source| source["sourceType"].as_str())
-                .is_some_and(|kind| {
-                    !kind.eq_ignore_ascii_case("local") && !kind.eq_ignore_ascii_case("git")
-                })
+        self.marketplace_source
+            .as_ref()
+            .and_then(|source| source["sourceType"].as_str())
+            .is_some_and(|kind| {
+                !kind.eq_ignore_ascii_case("local") && !kind.eq_ignore_ascii_case("git")
+            })
     }
 }
 
