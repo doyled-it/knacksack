@@ -29,6 +29,8 @@ pub(crate) enum Severity {
     Note,
 }
 
+pub(crate) const SKIPPED_BYTECODE: &str = "skipped_python_bytecode";
+
 /// A diagnosis with context and a way to address it when available.
 #[derive(Debug, Eq, PartialEq, Serialize)]
 pub(crate) struct Finding {
@@ -41,6 +43,14 @@ pub(crate) struct Finding {
     pub fix: Vec<String>,
     #[serde(skip)]
     pub native_duplicate: Option<NativeDuplicate>,
+    #[serde(flatten)]
+    pub bytecode: Option<BytecodeNote>,
+}
+
+#[derive(Debug, Eq, PartialEq, Serialize)]
+pub(crate) struct BytecodeNote {
+    pub package: String,
+    pub folder: String,
 }
 
 #[derive(Debug, Eq, PartialEq)]
@@ -71,6 +81,7 @@ impl Finding {
             causes: diagnostic.causes,
             fix: diagnostic.help,
             native_duplicate: None,
+            bytecode: None,
         }
     }
 

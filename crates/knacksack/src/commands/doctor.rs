@@ -87,9 +87,10 @@ impl Inputs {
 }
 
 fn execute(globals: &Globals, options: Options) -> Result<ResultSet, Diagnostic> {
-    let env = AgentEnv::from_process_with_real_runner()?;
+    let mut env = AgentEnv::from_process_with_real_runner()?;
     let cache = cache_dir(&StoreEnv::from_process())?;
     let store = Store::open(&cache)?;
+    env.store = Some(store.clone());
     let paths = scope::find_paths(globals, "doctor")?;
     let global = scope::find_paths(
         &Globals {

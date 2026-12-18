@@ -1641,6 +1641,102 @@ fn grant_refuses_a_foreign_marketplace_source() {
     case.refusal(case.approved(true), "marketplaces.ks-global");
 }
 
+fn add_runtime_bytecode(case: &mut TrustCase) {
+    let store = crate::store::Store::open(case.env.home.join("ks-cache")).unwrap();
+    store
+        .add_tree(
+            &entries_from_dir(&case.package.tree).unwrap(),
+            &case.package.checksum,
+            crate::store::NamePolicy::Host,
+            crate::store::Limits::default(),
+        )
+        .unwrap();
+    case.env.store = Some(store);
+    let cache = case.cache.join("scripts/__pycache__");
+    fs::create_dir_all(&cache).unwrap();
+    fs::write(cache.join("sample.pyc"), "runtime").unwrap();
+}
+
+#[test]
+fn grant_refuses_unshipped_bytecode_in_the_cache() {
+    let mut case = TrustCase::new("true", false);
+    add_runtime_bytecode(&mut case);
+    // A grant that accepts the cache can complete its second observation.
+    case.queue(case.hook.clone());
+    case.refusal(case.approved(true), "cache differs");
+}
+
+#[test]
+fn verify_and_inspect_ignore_unshipped_bytecode() {
+    let mut case = TrustCase::new("true", false);
+    case.grant();
+    add_runtime_bytecode(&mut case);
+    let mut hook = case.hook.clone();
+    hook["trustStatus"] = json!("trusted");
+    let verification = case.verify_with(hook.clone());
+    assert!(verification.issues.is_empty(), "{:?}", verification.issues);
+    assert!(
+        verification
+            .skipped_bytecode
+            .contains(&("demo".into(), "scripts/__pycache__".into()))
+    );
+
+    let owner = CodexAdapter.owned(&case.env, &case.scope).unwrap().unwrap();
+    let built = super::marketplace(&case.env, &case.scope, owner.generation).join("plugins/demo");
+    let built_cache = built.join("scripts/__pycache__");
+    fs::create_dir_all(&built_cache).unwrap();
+    fs::write(built_cache.join("sample.pyc"), "runtime").unwrap();
+    let inspection = CodexAdapter.inspect(&case.env, &case.scope).unwrap();
+    assert!(inspection.drift.is_empty(), "{:?}", inspection.drift);
+    assert_eq!(inspection.skipped_bytecode, verification.skipped_bytecode);
+
+    fs::write(case.cache.join("scripts/sample.pyc"), "unexpected").unwrap();
+    let verification = case.verify_with(hook);
+    assert!(
+        verification
+            .findings
+            .iter()
+            .any(|detail| detail.contains("cache differs"))
+    );
+}
+
+#[test]
+fn verification_reuses_package_cache_evidence() {
+    let mut case = TrustCase::new("true", false);
+    let store = crate::store::Store::open(case.env.home.join("ks-cache")).unwrap();
+    store
+        .add_tree(
+            &entries_from_dir(&case.package.tree).unwrap(),
+            &case.package.checksum,
+            crate::store::NamePolicy::Host,
+            crate::store::Limits::default(),
+        )
+        .unwrap();
+    case.env.store = Some(store.clone());
+    let owner = CodexAdapter.owned(&case.env, &case.scope).unwrap().unwrap();
+    let built = super::marketplace(&case.env, &case.scope, owner.generation).join("plugins/demo");
+    let another_cache = case.cache.with_file_name("2.0.0");
+    super::generated::build(&case.package, &another_cache).unwrap();
+    for cache in [&case.cache, &another_cache] {
+        fs::create_dir(cache.join("__pycache__")).unwrap();
+        fs::write(cache.join("__pycache__/runtime.pyc"), "runtime").unwrap();
+    }
+    let mut checks = trust::CacheChecks::new(&case.env, &built, &owner.packages[0]);
+    assert!(checks.check(&case.cache).unwrap().contains("__pycache__"));
+    fs::remove_dir_all(store.tree_path(&case.package.checksum)).unwrap();
+    fs::write(case.cache.join("real.txt"), "changed").unwrap();
+    assert!(checks.check(&case.cache).unwrap().contains("__pycache__"));
+    assert!(
+        checks
+            .check(&another_cache)
+            .unwrap()
+            .contains("__pycache__")
+    );
+    let mut fresh = trust::CacheChecks::new(&case.env, &built, &owner.packages[0]);
+    assert!(fresh.check(&case.cache).is_err());
+    assert!(fresh.check(&another_cache).is_err());
+}
+
 #[test]
 fn grant_refuses_a_modified_cache_file() {
     let case = TrustCase::new("true", false);

@@ -1493,7 +1493,7 @@ esac
     }
 
     #[test]
-    fn adopts_an_untagged_cache_copy_from_the_source_history() {
+    fn adopts_an_untagged_cache_copy_with_runtime_bytecode_from_the_source_history() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().canonicalize().unwrap();
         let old = fixture(&root);
@@ -1502,6 +1502,9 @@ esac
         fs::create_dir_all(&cache).unwrap();
         let source = root.join("home/market.git/demo/.claude-plugin/plugin.json");
         fs::copy(&source, cache.join("plugin.json")).unwrap();
+        let bytecode = cache.with_file_name("__pycache__");
+        fs::create_dir(&bytecode).unwrap();
+        fs::write(bytecode.join("sample.pyc"), "runtime").unwrap();
         fs::write(&source, r#"{"name":"demo","version":"1.5.0"}"#).unwrap();
         fixture_git(&root, &["commit", "-am", "Update"]);
         codex(&root, "https://example.test/team/market");

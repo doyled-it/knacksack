@@ -1,13 +1,14 @@
 use std::{
+    collections::BTreeSet,
     fs, io,
     path::{Path, PathBuf},
 };
 
 use crate::agents::{
-    AdapterError, Agent, Desired, PackageOutcome, RestartCode, ScopeId,
+    AdapterError, Agent, AgentEnv, Desired, PackageOutcome, RestartCode, ScopeId,
     build::{self, BuildError, BuildSpec, FinishCtx, MarketplaceEntry, NoRewrite},
     marker::{KS_VERSION, OwnedPackage},
-    state,
+    state, tree_compare,
 };
 use crate::checksum::{
     Checksum, Domain, Entry, EntryKind, checksum, entries_from_dir, fold_package_path,
@@ -45,6 +46,7 @@ impl Stage {
 
     pub fn build(
         &self,
+        env: &AgentEnv,
         scope: &ScopeId,
         desired: &Desired,
         previous: &[OwnedPackage],
@@ -119,7 +121,7 @@ impl Stage {
                         previous.iter().find(|record| record.name == package.name)
                     {
                         let tree = previous_dir.join("plugins").join(&previous.name);
-                        if retain(previous, &tree, &dest)? {
+                        if retain(env, previous, &tree, &dest)? {
                             packages.push(previous.clone());
                         }
                     }
@@ -275,14 +277,19 @@ fn validate_manifest(ctx: FinishCtx<'_>) -> Result<(), BuildError> {
     Ok(())
 }
 
-fn retain(previous: &OwnedPackage, tree: &Path, dest: &Path) -> Result<bool, AdapterError> {
+fn retain(
+    env: &AgentEnv,
+    previous: &OwnedPackage,
+    tree: &Path,
+    dest: &Path,
+) -> Result<bool, AdapterError> {
     let Some(expected) = &previous.generated_checksum else {
         return Ok(false);
     };
-    if tree_checksum(tree).as_ref() != Ok(expected) {
+    let Ok((true, skipped)) = check_generated(env, tree, previous) else {
         return Ok(false);
-    }
-    let built = build::build_plugin(
+    };
+    let built = build::build_retained(
         &BuildSpec {
             name: &previous.name,
             version: previous.version.as_ref(),
@@ -294,6 +301,7 @@ fn retain(previous: &OwnedPackage, tree: &Path, dest: &Path) -> Result<bool, Ada
             finish: &validate_manifest,
         },
         dest,
+        &skipped,
     )
     .map_err(|error| AdapterError::io(dest, error))?;
     if built.generated_checksum != *expected {
@@ -307,7 +315,7 @@ fn retain(previous: &OwnedPackage, tree: &Path, dest: &Path) -> Result<bool, Ada
     Ok(true)
 }
 
-pub(super) fn tree_checksum(path: &Path) -> Result<Checksum, AdapterError> {
+fn check_generated_directory(path: &Path) -> Result<(), AdapterError> {
     for directory in path.ancestors().take(3) {
         let metadata = directory
             .symlink_metadata()
@@ -319,8 +327,20 @@ pub(super) fn tree_checksum(path: &Path) -> Result<Checksum, AdapterError> {
             ));
         }
     }
-    let entries = entries_from_dir(path).map_err(|error| AdapterError::io(path, error))?;
-    checksum(Domain::Tree, &entries).map_err(|error| AdapterError::io(path, error))
+    Ok(())
+}
+
+pub(super) fn check_generated(
+    env: &AgentEnv,
+    path: &Path,
+    package: &OwnedPackage,
+) -> Result<(bool, BTreeSet<String>), AdapterError> {
+    check_generated_directory(path)?;
+    let (actual, skipped) = tree_compare::generated_checksum(env, path, package)?;
+    Ok((
+        actual.is_some() && actual == package.generated_checksum,
+        skipped,
+    ))
 }
 
 pub(super) fn prune(parent: &Path, committed: u64, attempted: u64) -> Result<(), AdapterError> {

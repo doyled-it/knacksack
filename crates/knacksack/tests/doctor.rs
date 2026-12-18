@@ -186,7 +186,7 @@ esac
     }
 
     fn install_claude(root: &Path, dependency: &str) -> std::path::PathBuf {
-        fs::create_dir(root.join("skill")).unwrap();
+        fs::create_dir_all(root.join("skill")).unwrap();
         fs::write(root.join("skill/SKILL.md"), "---\nname: demo\n---\n").unwrap();
         fs::write(
             root.join("ks.toml"),
@@ -889,6 +889,127 @@ esac
             .assert()
             .code(1)
             .stderr(contains("No such file or directory (os error 2)"));
+    }
+
+    #[test]
+    fn doctor_reports_runtime_bytecode_only_in_verbose_text_and_json() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let shipped = "shipped/__pycache__/source.pyc";
+        fs::create_dir_all(root.join("skill/shipped/__pycache__")).unwrap();
+        fs::write(root.join("skill").join(shipped), "shipped").unwrap();
+        let plugin = install(root);
+        let relative = "skills/demo/__pycache__";
+        fs::create_dir(plugin.join(relative)).unwrap();
+        fs::write(plugin.join(relative).join("sample.pyc"), "runtime").unwrap();
+
+        for (args, expected) in [(&["doctor", "-v"][..], true), (&["doctor"][..], false)] {
+            let result = command(root).args(args).assert().success();
+            let stderr = String::from_utf8_lossy(&result.get_output().stderr);
+            assert_eq!(stderr.contains(relative), expected, "{stderr}");
+            assert!(
+                !stderr.contains("managed files or settings have changed"),
+                "{stderr}"
+            );
+        }
+        let result = command(root).args(["doctor", "--json"]).assert().success();
+        let value: serde_json::Value = serde_json::from_slice(&result.get_output().stdout).unwrap();
+        assert_eq!(value["status"], "ok");
+        assert!(value["findings"].as_array().unwrap().iter().any(|finding| {
+            finding["severity"] == "note"
+                && finding["package"] == "demo"
+                && finding["folder"] == relative
+        }));
+        assert!(!value.to_string().contains(shipped));
+
+        let shipped = plugin.join("skills/demo").join(shipped);
+        fs::write(&shipped, "changed").unwrap();
+        command(root)
+            .arg("doctor")
+            .assert()
+            .code(1)
+            .stderr(contains("generated plugin").and(contains("has changed")));
+        fs::write(&shipped, "shipped").unwrap();
+
+        let empty = "empty/__pycache__";
+        fs::create_dir_all(plugin.join(empty)).unwrap();
+        command(root)
+            .args(["doctor", "-v"])
+            .assert()
+            .success()
+            .stderr(contains(empty).not());
+        fs::write(plugin.join(empty).join("unexpected.txt"), "unexpected").unwrap();
+        command(root)
+            .args(["doctor", "-v"])
+            .assert()
+            .code(1)
+            .stderr(contains(relative).not());
+        fs::remove_file(plugin.join(empty).join("unexpected.txt")).unwrap();
+
+        for name in ["sample.pyc", "unrelated.txt"] {
+            let added = plugin.join(name);
+            fs::write(&added, "unexpected").unwrap();
+            command(root)
+                .arg("doctor")
+                .assert()
+                .code(1)
+                .stderr(contains("generated plugin").and(contains("has changed")));
+            fs::remove_file(added).unwrap();
+        }
+        fs::remove_dir_all(root.join("cache/store")).unwrap();
+        command(root)
+            .arg("doctor")
+            .assert()
+            .code(1)
+            .stderr(contains("generated plugin").and(contains("has changed")));
+    }
+
+    #[test]
+    fn doctor_checks_original_cache_paths_for_plugins_with_exclusions() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        agent(root, "claude", CLAUDE);
+        let source = root.join("plugin");
+        fs::create_dir_all(source.join(".claude-plugin")).unwrap();
+        fs::write(
+            source.join(".claude-plugin/plugin.json"),
+            r#"{"name":"demo"}"#,
+        )
+        .unwrap();
+        fs::create_dir_all(source.join("skills/excluded/__pycache__")).unwrap();
+        fs::write(
+            source.join("skills/excluded/SKILL.md"),
+            "---\nname: excluded\n---\n",
+        )
+        .unwrap();
+        fs::write(
+            source.join("skills/excluded/__pycache__/shipped.pyc"),
+            "shipped",
+        )
+        .unwrap();
+        fs::create_dir_all(source.join("scripts/__pycache__")).unwrap();
+        fs::write(source.join("scripts/__pycache__/shipped.pyc"), "shipped").unwrap();
+        fs::write(root.join("ks.toml"), "[dependencies]\ndemo = { path = 'plugin', agents = ['claude'], without = ['skills/excluded'] }\n").unwrap();
+        command(root).arg("sync").assert().success();
+        let scope = ScopeId::project(root).unwrap();
+        let installed = state::marketplace_dir(&root.join("state"), Agent::Claude, &scope, 1)
+            .join("plugins/demo");
+        let excluded = installed.join("skills/excluded/__pycache__");
+        assert!(!excluded.exists());
+        let unshipped = installed.join("other/__pycache__");
+        fs::create_dir_all(&unshipped).unwrap();
+        fs::write(unshipped.join("runtime.pyc"), "runtime").unwrap();
+        command(root)
+            .args(["doctor", "-v"])
+            .assert()
+            .success()
+            .stderr(contains("other/__pycache__"));
+        fs::create_dir_all(&excluded).unwrap();
+        fs::write(excluded.join("shipped.pyc"), "reintroduced").unwrap();
+        command(root).arg("doctor").assert().code(1);
+        fs::remove_dir_all(excluded.parent().unwrap()).unwrap();
+        fs::write(installed.join("scripts/__pycache__/shipped.pyc"), "changed").unwrap();
+        command(root).arg("doctor").assert().code(1);
     }
 
     #[test]

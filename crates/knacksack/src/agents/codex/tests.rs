@@ -575,14 +575,25 @@ fn refuses_foreign_plugin_entries_and_malformed_config_before_calling_cli() {
 }
 
 #[test]
-fn a_failed_plugin_add_preserves_other_package_results_and_recovery() {
-    let (_temp, env, runner, _) = fixture();
+fn a_failed_plugin_add_preserves_other_results_and_reuses_a_generation_with_bytecode() {
+    let (_temp, mut env, runner, _) = fixture();
     let scope = ScopeId::global();
     let desired = Desired::new(vec![
         package(&env.home, "unavailable"),
         package(&env.home, "working"),
     ])
     .unwrap();
+    let store = crate::store::Store::open(env.home.join("ks-cache")).unwrap();
+    let package = &desired.packages[0];
+    store
+        .add_tree(
+            &entries_from_dir(&package.tree).unwrap(),
+            &package.checksum,
+            crate::store::NamePolicy::Host,
+            crate::store::Limits::default(),
+        )
+        .unwrap();
+    env.store = Some(store);
     let applied = CodexAdapter
         .apply(&env, &scope, &desired, &plan(&env, &scope, &desired))
         .unwrap();
@@ -593,6 +604,10 @@ fn a_failed_plugin_add_preserves_other_package_results_and_recovery() {
     assert!(applied.outcomes[1].result.is_ok());
     let owner = CodexAdapter.owned(&env, &scope).unwrap().unwrap();
     assert!(owner.pending.is_none());
+    let cache =
+        super::marketplace(&env, &scope, owner.generation).join("plugins/unavailable/__pycache__");
+    fs::create_dir(&cache).unwrap();
+    fs::write(cache.join("sample.pyc"), "runtime").unwrap();
     assert_eq!(
         owner
             .packages
@@ -610,6 +625,8 @@ fn a_failed_plugin_add_preserves_other_package_results_and_recovery() {
     let repeated = CodexAdapter
         .apply(&env, &scope, &desired, &repeat_plan)
         .unwrap();
+    let after = CodexAdapter.owned(&env, &scope).unwrap().unwrap();
+    assert_eq!(after.generation, owner.generation);
     assert!(!repeated.needs_restart);
     assert!(!repeated.warnings.contains(&AdapterWarning::NeedsRestart));
     assert!(

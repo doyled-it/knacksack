@@ -11,6 +11,7 @@ use crate::agents::{
     build::{self, BuildSpec, MarketplaceEntry, NoRewrite},
     marker::{ExternalEntry, FileStamp, OwnedPackage, Owner, PackageFailure, Pending},
     state::{self, ScopeLock},
+    tree_compare,
 };
 
 use super::{
@@ -266,11 +267,12 @@ pub(super) fn apply(
                 .generated_checksum
                 .as_ref()
                 .is_none_or(|hash| {
-                    generated::directory_checksum(
+                    tree_compare::generated_checksum(
+                        env,
                         &active.join("plugins").join(&failure.package.name),
+                        &failure.package,
                     )
-                    .as_ref()
-                        == Ok(hash)
+                    .is_ok_and(|(actual, _)| actual.as_ref() == Some(hash))
                 })
         });
     let generation = if reuse {
@@ -714,7 +716,12 @@ fn stage(
                         let tree = marketplace(env, scope, owner.generation)
                             .join("plugins")
                             .join(&previous.name);
-                        let output = build::build_plugin(
+                        let (actual, skipped) =
+                            tree_compare::generated_checksum(env, &tree, previous)?;
+                        if actual.is_none() || actual != previous.generated_checksum {
+                            return Err(AdapterError::io(&tree, "previous generation has changed"));
+                        }
+                        let output = build::build_retained(
                             &BuildSpec {
                                 name: &previous.name,
                                 version: previous.version.as_ref(),
@@ -726,6 +733,7 @@ fn stage(
                                 finish: &|_| Ok(()),
                             },
                             &dest,
+                            &skipped,
                         )
                         .map_err(|error| AdapterError::io(&dest, error))?;
                         if Some(output.generated_checksum) != previous.generated_checksum {

@@ -15,6 +15,12 @@ It checks the selected lock for yanked versions and malware takedowns.
 Terminal output groups findings under `This project` or `Global scope` and
 `Machine-wide checks` when those groups have findings.
 
+Doctor and adopt skip only regular `.pyc` files directly inside a
+`__pycache__` folder the package does not ship. Python can load a planted or
+edited bytecode file in such a folder without doctor or adopt detecting it.
+Run `ks doctor -v` to list the skipped folders.
+Codex hook trust grants still compare the full cache contents.
+
 Doctor starts agent processes to list installed plugins and to read marketplace
 details for duplicate checks and verbose output. For
 each agent with ks-owned packages in the selected scope, it also runs the
@@ -82,6 +88,8 @@ JSON `status` is `ok` or `problems`. Each finding has an `id`, `severity`
 (`problem`, `warning`, or `note`), `agent`, `scope`, `headline`, `causes`,
 and `fix`. `agent` and `scope` are null when the finding does not identify a
 specific agent or scope. `causes` and `fix` are arrays.
+Notes with the ID `skipped_python_bytecode` also include `package` (the package
+name) and `folder` (the cache folder path relative to the plugin root).
 
 ## `ks adopt`
 

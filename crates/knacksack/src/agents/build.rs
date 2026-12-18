@@ -259,6 +259,15 @@ impl From<&BuildError> for Diagnostic {
 ///
 /// The caller serializes installation into the destination's scope.
 pub fn build_plugin(spec: &BuildSpec<'_>, dest: &Path) -> Result<BuildOutput, BuildError> {
+    build_retained(spec, dest, &BTreeSet::new())
+}
+
+/// Copy a previously checked generation without carrying its runtime caches forward.
+pub(super) fn build_retained(
+    spec: &BuildSpec<'_>,
+    dest: &Path,
+    skipped: &BTreeSet<String>,
+) -> Result<BuildOutput, BuildError> {
     require_absent(dest)?;
     let parent = dest
         .parent()
@@ -277,7 +286,7 @@ pub fn build_plugin(spec: &BuildSpec<'_>, dest: &Path) -> Result<BuildOutput, Bu
 
     fs::create_dir_all(parent).map_err(|error| BuildError::io(parent, error))?;
     sweep_stages(parent)?;
-    let source = TreePaths::read(spec.tree)?;
+    let source = TreePaths::read_ignoring(spec.tree, skipped)?;
     let excluded = exclusions(spec.tree, spec.without)?;
     let stage = Stage::create(parent)?;
     let dir = stage.0.join("plugin");
@@ -636,6 +645,10 @@ struct TreePaths {
 
 impl TreePaths {
     fn read(root: &Path) -> Result<Self, BuildError> {
+        Self::read_ignoring(root, &BTreeSet::new())
+    }
+
+    fn read_ignoring(root: &Path, skipped: &BTreeSet<String>) -> Result<Self, BuildError> {
         let mut tree = Self::default();
         let mut leaves = Vec::new();
         let mut total = 0;
@@ -653,6 +666,9 @@ impl TreePaths {
                 return Err(BuildError::Symlink { path });
             }
             if meta.is_dir() {
+                if skipped.contains(&entry_name) {
+                    continue;
+                }
                 let children = fs::read_dir(&path).map_err(|error| BuildError::io(&path, error))?;
                 let before = pending.len();
                 for child in children {
