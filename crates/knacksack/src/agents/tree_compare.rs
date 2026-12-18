@@ -20,13 +20,17 @@ pub(crate) struct SourceCaches(BTreeSet<String>);
 
 impl SourceCaches {
     pub(crate) fn from_entries(entries: &[Entry]) -> Self {
+        Self::from_paths(entries.iter().map(|entry| entry.path.as_str()))
+    }
+
+    pub(crate) fn from_paths<'a>(entries: impl IntoIterator<Item = &'a str>) -> Self {
         let mut paths = BTreeSet::new();
-        for entry in entries {
+        for path in entries {
             let mut end = 0;
-            for segment in entry.path.split('/') {
+            for segment in path.split('/') {
                 end += segment.len();
                 if segment == PYCACHE {
-                    paths.insert(entry.path[..end].to_owned());
+                    paths.insert(path[..end].to_owned());
                     break;
                 }
                 end += 1;
@@ -151,8 +155,12 @@ fn cache_folders(root: &Path) -> io::Result<BTreeMap<String, bool>> {
                 format!("{parent}/{name}")
             };
             if name == PYCACHE {
+                let mut children = fs::read_dir(child.path())?.peekable();
+                if children.peek().is_none() {
+                    continue;
+                }
                 let mut only_bytecode = true;
-                for part in fs::read_dir(child.path())? {
+                for part in children {
                     let part = part?;
                     if !part.file_type()?.is_file()
                         || !part.file_name().as_encoded_bytes().ends_with(b".pyc")
@@ -198,7 +206,7 @@ pub(crate) fn generated_checksum(
     let mut tree = Tree::read(path).map_err(|error| AdapterError::io(path, error))?;
     let filter = tree.generated_filter(env, package);
     if filter.unexpected_children {
-        return Ok((None, filter.skipped));
+        return Ok((None, BTreeSet::new()));
     }
     tree.entries.retain(|entry| filter.retains(entry));
     let actual =
@@ -209,6 +217,70 @@ pub(crate) fn generated_checksum(
 #[cfg(test)]
 mod tests {
     use crate::checksum::{Entry, EntryKind};
+
+    #[test]
+    fn source_cache_paths_cover_the_outermost_cache_directory() {
+        use super::SourceCaches;
+        let entries = [Entry {
+            path: "a/__pycache__/b/__pycache__/x".into(),
+            kind: EntryKind::File,
+            bytes: b"source".to_vec(),
+        }];
+        assert_eq!(
+            SourceCaches::from_entries(&entries).0,
+            ["a/__pycache__".into()].into()
+        );
+    }
+
+    #[test]
+    fn generated_source_maps_shipped_caches_into_the_bare_skill_wrapper() {
+        use super::*;
+        use crate::agents::{DesiredPackage, Parts, ScopeId, env::FakeRunner};
+        let scratch = tempfile::tempdir().unwrap();
+        let root = scratch.path().canonicalize().unwrap();
+        let mut env = AgentEnv::new(
+            root.clone(),
+            root.join("state"),
+            std::sync::Arc::new(FakeRunner::new()),
+        );
+        let entries: Vec<_> = ["SKILL.md", "a/__pycache__/x.pyc"]
+            .into_iter()
+            .map(|path| Entry {
+                path: path.into(),
+                kind: EntryKind::File,
+                bytes: Vec::new(),
+            })
+            .collect();
+        let checksum = checksum(Domain::Tree, &entries).unwrap();
+        let store = crate::store::Store::open(root.join("cache")).unwrap();
+        let tree = store
+            .add_tree(
+                &entries,
+                &checksum,
+                crate::store::NamePolicy::Host,
+                crate::store::Limits::default(),
+            )
+            .unwrap();
+        env.store = Some(store);
+        let package = DesiredPackage {
+            name: "demo".into(),
+            version: None,
+            source: crate::source::SourceId::path("demo").unwrap(),
+            checksum,
+            tree,
+            without: Vec::new(),
+            kind: PackageKind::BareSkill,
+            parts: Parts::default(),
+            approvals: Vec::new(),
+        };
+        let scope = ScopeId::global();
+        let record =
+            OwnedPackage::from_desired(&scope, &package, super::super::marker::KS_VERSION).unwrap();
+        assert_eq!(
+            generated_source(&env, &record).unwrap().0,
+            ["skills/demo/a/__pycache__".into()].into()
+        );
+    }
 
     #[test]
     fn runtime_file_rules() {
@@ -321,10 +393,6 @@ mod tests {
         let source = Default::default();
         assert!(!tree.filter(Some(&source), true).unexpected_children);
         assert!(tree.filter(Some(&source), false).unexpected_children);
-        assert!(
-            tree.filter(Some(&source), true)
-                .skipped
-                .contains("__pycache__")
-        );
+        assert!(tree.filter(Some(&source), true).skipped.is_empty());
     }
 }

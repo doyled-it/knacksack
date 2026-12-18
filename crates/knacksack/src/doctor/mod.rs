@@ -43,6 +43,14 @@ pub(crate) struct Finding {
     pub fix: Vec<String>,
     #[serde(skip)]
     pub native_duplicate: Option<NativeDuplicate>,
+    #[serde(flatten)]
+    pub bytecode: Option<BytecodeNote>,
+}
+
+#[derive(Debug, Eq, PartialEq, Serialize)]
+pub(crate) struct BytecodeNote {
+    pub package: String,
+    pub folder: String,
 }
 
 #[derive(Debug, Eq, PartialEq)]
@@ -73,6 +81,7 @@ impl Finding {
             causes: diagnostic.causes,
             fix: diagnostic.help,
             native_duplicate: None,
+            bytecode: None,
         }
     }
 

@@ -5,6 +5,7 @@ use std::{
 };
 
 use semver::VersionReq;
+use sha2::{Digest, Sha256};
 
 use crate::{
     ExitCode,
@@ -15,7 +16,7 @@ use crate::{
     },
     checksum::{Domain, checksum},
     fetch::FetchOptions,
-    git::{CacheRepo, Commit, FetchUrl, GitError, RefSpec, read_entries},
+    git::{CacheRepo, Commit, FetchUrl, GitError, RefSpec, blob_fingerprints, list_blobs},
     https_marketplace::MarketplaceUrl,
     lock::{Lock, LockedPackage},
     manifest::{self, Dependency, DependencySpec, Manifest, MarketplaceLocation},
@@ -509,21 +510,40 @@ impl Planner<'_> {
         installed
             .entries
             .sort_unstable_by(|a, b| a.path.cmp(&b.path));
+        let fingerprints = installed
+            .entries
+            .iter()
+            .map(|entry| <[u8; 32]>::from(Sha256::digest(&entry.bytes)))
+            .collect::<Vec<_>>();
         let subdir = edge.source.id.subdir();
         let matches = |commit: &Commit| {
-            let mut entries = read_entries(&repo, commit, subdir, &self.fetch.limits).ok()?;
-            entries.sort_unstable_by(|a, b| a.path.cmp(&b.path));
-            let source_caches = SourceCaches::from_entries(&entries);
+            let mut blobs = list_blobs(&repo, commit, subdir, &self.fetch.limits).ok()?;
+            blobs.sort_unstable_by(|a, b| a.path.cmp(&b.path));
+            let source_caches =
+                SourceCaches::from_paths(blobs.iter().map(|blob| blob.path.as_str()));
             let filter = installed.filter(Some(&source_caches), false);
-            if filter.unexpected_children
-                || !installed
+            let filtered = || {
+                installed
                     .entries
                     .iter()
-                    .filter(|entry| filter.retains(entry))
-                    .eq(&entries)
+                    .zip(&fingerprints)
+                    .filter(|(entry, _)| filter.retains(entry))
+            };
+            if filter.unexpected_children
+                || !filtered()
+                    .map(|(entry, _)| (entry.path.as_str(), entry.kind, entry.bytes.len()))
+                    .eq(blobs
+                        .iter()
+                        .map(|blob| (blob.path.as_str(), blob.kind, blob.size)))
+                || !filtered()
+                    .map(|(_, fingerprint)| *fingerprint)
+                    .eq(blob_fingerprints(&repo, blobs).ok()?)
             {
                 return None;
             }
+            let entries = filtered()
+                .map(|(entry, _)| entry.clone())
+                .collect::<Vec<_>>();
             Some((
                 commit.clone(),
                 NativeMatch {

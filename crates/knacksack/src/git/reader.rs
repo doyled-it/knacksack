@@ -3,6 +3,8 @@
 use std::fmt;
 use std::io::{BufRead, BufReader, Read, Write};
 
+use sha2::{Digest, Sha256};
+
 use super::{CacheRepo, Commit, GitError};
 use crate::checksum::{Entry, EntryKind};
 use crate::source::{SourceError, normalize_subdir};
@@ -139,11 +141,11 @@ impl From<ReadError> for Diagnostic {
     }
 }
 
-struct Blob {
-    path: String,
+pub(crate) struct Blob {
+    pub(crate) path: String,
     oid: Commit,
-    kind: EntryKind,
-    size: usize,
+    pub(crate) kind: EntryKind,
+    pub(crate) size: usize,
 }
 
 /// The Git index and working tree play no part in reading a commit.
@@ -153,6 +155,20 @@ pub fn read_entries(
     subdir: Option<&str>,
     limits: &Limits,
 ) -> Result<Vec<Entry>, ReadError> {
+    let blobs = list_blobs(repo, commit, subdir, limits)?;
+    read_blobs(repo, blobs, |blob, bytes| Entry {
+        path: blob.path,
+        kind: blob.kind,
+        bytes,
+    })
+}
+
+pub(crate) fn list_blobs(
+    repo: &CacheRepo,
+    commit: &Commit,
+    subdir: Option<&str>,
+    limits: &Limits,
+) -> Result<Vec<Blob>, ReadError> {
     let subdir = subdir
         .map(normalize_subdir)
         .transpose()
@@ -178,10 +194,24 @@ pub fn read_entries(
         }
         result => result?,
     };
-    let blobs = select_blobs(&tree, limits).map_err(|error| match error {
+    select_blobs(&tree, limits).map_err(|error| match error {
         ReadError::Git(error) => repo.classify_read_error(error, true).into(),
         other => other,
-    })?;
+    })
+}
+
+pub(crate) fn blob_fingerprints(
+    repo: &CacheRepo,
+    blobs: Vec<Blob>,
+) -> Result<Vec<[u8; 32]>, ReadError> {
+    read_blobs(repo, blobs, |_, bytes| Sha256::digest(bytes).into())
+}
+
+fn read_blobs<T: Send + 'static>(
+    repo: &CacheRepo,
+    blobs: Vec<Blob>,
+    map: impl Fn(Blob, Vec<u8>) -> T + Send + 'static,
+) -> Result<Vec<T>, ReadError> {
     if blobs.is_empty() {
         return Ok(Vec::new());
     }
@@ -192,7 +222,7 @@ pub fn read_entries(
     Ok(repo
         .git
         .batch(repo.path(), requests, move |stdout| {
-            read_blobs(stdout, blobs)
+            read_batch(stdout, blobs, map)
         })
         .map_err(|error| repo.classify_read_error(error, true))?)
 }
@@ -352,16 +382,16 @@ fn check_limit(path: &str, name: &'static str, value: usize, max: usize) -> Resu
     Ok(())
 }
 
-fn read_blobs(stream: &mut BufReader<impl Read>, blobs: Vec<Blob>) -> Result<Vec<Entry>, GitError> {
+fn read_batch<T>(
+    stream: &mut BufReader<impl Read>,
+    blobs: Vec<Blob>,
+    map: impl Fn(Blob, Vec<u8>) -> T,
+) -> Result<Vec<T>, GitError> {
     let mut entries = Vec::with_capacity(blobs.len());
     let mut header = Vec::with_capacity(80);
     for blob in blobs {
         let bytes = read_batch_blob(stream, &blob.oid, blob.size, &mut header)?;
-        entries.push(Entry {
-            path: blob.path,
-            kind: blob.kind,
-            bytes,
-        });
+        entries.push(map(blob, bytes));
     }
     if !stream.buffer().is_empty() {
         return Err(GitError::InvalidOutput(

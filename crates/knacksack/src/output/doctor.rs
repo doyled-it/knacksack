@@ -232,6 +232,7 @@ mod tests {
             headline: format!("in {label}, the same name is installed outside ks and in ks"),
             causes: vec![format!("{name}@native and {name}@ks-global")],
             fix: vec![format!("`ks adopt -g --dry-run` or `ks remove -g {name}`")],
+            bytecode: None,
             native_duplicate: Some(crate::doctor::NativeDuplicate {
                 agent: if agent == "codex" {
                     Agent::Codex
@@ -374,6 +375,7 @@ mod tests {
             causes: diagnostic.causes,
             fix: diagnostic.help,
             native_duplicate: None,
+            bytecode: None,
         };
         let mut verbose = Vec::new();
         render(&mut verbose, &Theme::plain(100), &finding).unwrap();

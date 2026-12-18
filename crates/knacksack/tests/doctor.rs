@@ -916,7 +916,9 @@ esac
         let value: serde_json::Value = serde_json::from_slice(&result.get_output().stdout).unwrap();
         assert_eq!(value["status"], "ok");
         assert!(value["findings"].as_array().unwrap().iter().any(|finding| {
-            finding["severity"] == "note" && finding.to_string().contains(relative)
+            finding["severity"] == "note"
+                && finding["package"] == "demo"
+                && finding["folder"] == relative
         }));
         assert!(!value.to_string().contains(shipped));
 
@@ -928,6 +930,21 @@ esac
             .code(1)
             .stderr(contains("generated plugin").and(contains("has changed")));
         fs::write(&shipped, "shipped").unwrap();
+
+        let empty = "empty/__pycache__";
+        fs::create_dir_all(plugin.join(empty)).unwrap();
+        command(root)
+            .args(["doctor", "-v"])
+            .assert()
+            .success()
+            .stderr(contains(empty).not());
+        fs::write(plugin.join(empty).join("unexpected.txt"), "unexpected").unwrap();
+        command(root)
+            .args(["doctor", "-v"])
+            .assert()
+            .code(1)
+            .stderr(contains(relative).not());
+        fs::remove_file(plugin.join(empty).join("unexpected.txt")).unwrap();
 
         for name in ["sample.pyc", "unrelated.txt"] {
             let added = plugin.join(name);
@@ -945,6 +962,54 @@ esac
             .assert()
             .code(1)
             .stderr(contains("generated plugin").and(contains("has changed")));
+    }
+
+    #[test]
+    fn doctor_checks_original_cache_paths_for_plugins_with_exclusions() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        agent(root, "claude", CLAUDE);
+        let source = root.join("plugin");
+        fs::create_dir_all(source.join(".claude-plugin")).unwrap();
+        fs::write(
+            source.join(".claude-plugin/plugin.json"),
+            r#"{"name":"demo"}"#,
+        )
+        .unwrap();
+        fs::create_dir_all(source.join("skills/excluded/__pycache__")).unwrap();
+        fs::write(
+            source.join("skills/excluded/SKILL.md"),
+            "---\nname: excluded\n---\n",
+        )
+        .unwrap();
+        fs::write(
+            source.join("skills/excluded/__pycache__/shipped.pyc"),
+            "shipped",
+        )
+        .unwrap();
+        fs::create_dir_all(source.join("scripts/__pycache__")).unwrap();
+        fs::write(source.join("scripts/__pycache__/shipped.pyc"), "shipped").unwrap();
+        fs::write(root.join("ks.toml"), "[dependencies]\ndemo = { path = 'plugin', agents = ['claude'], without = ['skills/excluded'] }\n").unwrap();
+        command(root).arg("sync").assert().success();
+        let scope = ScopeId::project(root).unwrap();
+        let installed = state::marketplace_dir(&root.join("state"), Agent::Claude, &scope, 1)
+            .join("plugins/demo");
+        let excluded = installed.join("skills/excluded/__pycache__");
+        assert!(!excluded.exists());
+        let unshipped = installed.join("other/__pycache__");
+        fs::create_dir_all(&unshipped).unwrap();
+        fs::write(unshipped.join("runtime.pyc"), "runtime").unwrap();
+        command(root)
+            .args(["doctor", "-v"])
+            .assert()
+            .success()
+            .stderr(contains("other/__pycache__"));
+        fs::create_dir_all(&excluded).unwrap();
+        fs::write(excluded.join("shipped.pyc"), "reintroduced").unwrap();
+        command(root).arg("doctor").assert().code(1);
+        fs::remove_dir_all(excluded.parent().unwrap()).unwrap();
+        fs::write(installed.join("scripts/__pycache__/shipped.pyc"), "changed").unwrap();
+        command(root).arg("doctor").assert().code(1);
     }
 
     #[test]

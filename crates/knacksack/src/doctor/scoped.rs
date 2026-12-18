@@ -17,7 +17,9 @@ use crate::{
     sync::{desired, notices::codex_project_mcp_notices, session::SkipReason},
 };
 
-use super::{Doctor, Finding, SKIPPED_BYTECODE, Scoped, Selected, Severity, inventory, ks};
+use super::{
+    BytecodeNote, Doctor, Finding, SKIPPED_BYTECODE, Scoped, Selected, Severity, inventory, ks,
+};
 
 struct VerifyRunner {
     inner: Arc<dyn CommandRunner>,
@@ -246,7 +248,7 @@ fn bytecode_notes(
     skipped: BTreeSet<(String, String)>,
 ) {
     for (package, path) in skipped {
-        let note = Finding::new(
+        let mut note = Finding::new(
             SKIPPED_BYTECODE,
             Severity::Note,
             Some(agent),
@@ -255,6 +257,10 @@ fn bytecode_notes(
                 "ignored Python bytecode cache `{path}` in {package}"
             )),
         );
+        note.bytecode = Some(BytecodeNote {
+            package,
+            folder: path,
+        });
         if !result.findings.contains(&note) {
             result.findings.push(note);
         }

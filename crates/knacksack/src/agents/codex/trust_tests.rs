@@ -1689,6 +1689,43 @@ fn grant_accepts_unshipped_bytecode_in_the_cache() {
 }
 
 #[test]
+fn verification_reuses_package_cache_evidence() {
+    let mut case = TrustCase::new("true", false);
+    let store = crate::store::Store::open(case.env.home.join("ks-cache")).unwrap();
+    store
+        .add_tree(
+            &entries_from_dir(&case.package.tree).unwrap(),
+            &case.package.checksum,
+            crate::store::NamePolicy::Host,
+            crate::store::Limits::default(),
+        )
+        .unwrap();
+    case.env.store = Some(store.clone());
+    let owner = CodexAdapter.owned(&case.env, &case.scope).unwrap().unwrap();
+    let built = super::marketplace(&case.env, &case.scope, owner.generation).join("plugins/demo");
+    let another_cache = case.cache.with_file_name("2.0.0");
+    super::generated::build(&case.package, &another_cache).unwrap();
+    for cache in [&case.cache, &another_cache] {
+        fs::create_dir(cache.join("__pycache__")).unwrap();
+        fs::write(cache.join("__pycache__/runtime.pyc"), "runtime").unwrap();
+    }
+    let mut checks = trust::CacheChecks::new(&case.env, &built, &owner.packages[0]);
+    assert!(checks.check(&case.cache).unwrap().contains("__pycache__"));
+    fs::remove_dir_all(store.tree_path(&case.package.checksum)).unwrap();
+    fs::write(case.cache.join("real.txt"), "changed").unwrap();
+    assert!(checks.check(&case.cache).unwrap().contains("__pycache__"));
+    assert!(
+        checks
+            .check(&another_cache)
+            .unwrap()
+            .contains("__pycache__")
+    );
+    let mut fresh = trust::CacheChecks::new(&case.env, &built, &owner.packages[0]);
+    assert!(fresh.check(&case.cache).is_err());
+    assert!(fresh.check(&another_cache).is_err());
+}
+
+#[test]
 fn grant_refuses_a_modified_cache_file() {
     let case = TrustCase::new("true", false);
     fs::write(case.cache.join("skills/skill/SKILL.md"), "changed").unwrap();

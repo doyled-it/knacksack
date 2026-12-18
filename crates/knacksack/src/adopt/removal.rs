@@ -713,6 +713,58 @@ mod tests {
     }
 
     #[test]
+    fn native_bytecode_stays_modified_when_the_store_tree_is_missing() {
+        let mut f = Fixture::new();
+        let installed = f.row.native.install_path.as_ref().unwrap();
+        let snapshot = installed.with_file_name("snapshot");
+        fs::create_dir_all(snapshot.join(".claude-plugin")).unwrap();
+        for name in ["README.md", ".claude-plugin/plugin.json"] {
+            fs::copy(installed.join(name), snapshot.join(name)).unwrap();
+        }
+        f.row.native.read_from_folder = Some(snapshot);
+        let cache = installed.join("__pycache__");
+        fs::create_dir(&cache).unwrap();
+        fs::write(cache.join("sample.pyc"), "runtime").unwrap();
+        assert!(matches!(
+            edit_state(&f.adoption(), &f.row, &f.locked),
+            EditState::Clean
+        ));
+        fs::remove_dir_all(f.store.tree_path(&f.locked.checksum)).unwrap();
+        assert!(matches!(
+            edit_state(&f.adoption(), &f.row, &f.locked),
+            EditState::Modified
+        ));
+    }
+
+    #[test]
+    fn codex_native_edit_check_ignores_bytecode_and_reports_real_edits() {
+        let mut f = Fixture::new();
+        f.row.agent = Agent::Codex;
+        let cache = CodexAdapter::native_cache(&f.env, &f.row.native).unwrap();
+        let source = f.store.tree_path(&f.locked.checksum);
+        fs::create_dir_all(cache.join(".claude-plugin")).unwrap();
+        for name in ["README.md", ".claude-plugin/plugin.json"] {
+            fs::copy(source.join(name), cache.join(name)).unwrap();
+        }
+        f.row.native_match = Some(crate::adopt::NativeMatch {
+            revision: "a".repeat(40),
+            checksum: f.locked.checksum.clone(),
+            source_caches: Default::default(),
+        });
+        fs::create_dir(cache.join("__pycache__")).unwrap();
+        fs::write(cache.join("__pycache__/sample.pyc"), "runtime").unwrap();
+        assert!(matches!(
+            edit_state(&f.adoption(), &f.row, &f.locked),
+            EditState::Clean
+        ));
+        fs::write(cache.join("README.md"), "edited").unwrap();
+        assert!(matches!(
+            edit_state(&f.adoption(), &f.row, &f.locked),
+            EditState::Modified
+        ));
+    }
+
+    #[test]
     fn adoption_removes_native_copy_with_marker_without_edit_confirmation() {
         let f = Fixture::new();
         let adoption = f.adoption();

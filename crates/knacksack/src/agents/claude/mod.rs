@@ -360,16 +360,6 @@ impl Adapter for ClaudeAdapter {
             .into_iter()
             .map(|detail| VerifyIssue::new(VerifyKind::Drift, None, detail))
             .collect();
-        let mut generated = Inspection::default();
-        if let Some(owner) = owned {
-            inspect_generated(env, scope, owner, &mut generated);
-            issues.extend(
-                generated
-                    .drift
-                    .into_iter()
-                    .map(|detail| VerifyIssue::new(VerifyKind::Drift, None, detail)),
-            );
-        }
         let cwd = scope
             .root()
             .filter(|root| root.is_dir())
@@ -407,9 +397,7 @@ impl Adapter for ClaudeAdapter {
                 "Could not read the Claude Code inventory ({error}). Run claude plugin list --json."
             ))),
         }
-        let mut verification = Verification::from_issues(issues);
-        verification.skipped_bytecode = generated.skipped_bytecode;
-        Ok(verification)
+        Ok(Verification::from_issues(issues))
     }
 
     fn inspect(&self, env: &AgentEnv, scope: &ScopeId) -> Result<Inspection, AdapterError> {

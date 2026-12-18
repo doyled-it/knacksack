@@ -378,6 +378,7 @@ impl Adapter for CodexAdapter {
                 Vec::new()
             };
             let ignored = |part: &super::PartId| unsupported.iter().any(|(id, _)| id == &part.id);
+            let mut cache_checks = trust::CacheChecks::new(env, &built, package);
             let mut observed = BTreeSet::new();
             for hook in trust::owned_hooks(&hooks, package) {
                 if hook.handler_type != "command" {
@@ -398,7 +399,7 @@ impl Adapter for CodexAdapter {
                     continue;
                 }
                 observed.insert(part);
-                match trust::validate_hook(env, &built, package, hook, None) {
+                match cache_checks.validate_hook(hook, None) {
                     Ok(skipped) => {
                         skipped_bytecode
                             .extend(skipped.into_iter().map(|path| (package.name.clone(), path)));
@@ -425,12 +426,9 @@ impl Adapter for CodexAdapter {
                         warnings.extend(unsupported_event_warning(&package.name, &expected));
                         expected.hooks.retain(|part| !ignored(part));
                         if !expected.mcp.is_empty() {
-                            match trust::verify_mcp_cache(
-                                env,
-                                &built,
-                                package,
-                                installed.and_then(|row| row.version.as_deref()),
-                            ) {
+                            match cache_checks
+                                .verify_mcp_cache(installed.and_then(|row| row.version.as_deref()))
+                            {
                                 Ok(skipped) => skipped_bytecode.extend(
                                     skipped.into_iter().map(|path| (package.name.clone(), path)),
                                 ),
