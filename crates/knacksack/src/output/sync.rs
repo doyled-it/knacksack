@@ -17,6 +17,7 @@ use super::{
     powers::DECLARATION_REMOVED,
     prompt::{self, Choice, Question, Symbols},
     sanitize,
+    selector::{CheckboxPicker, use_checkbox},
     theme::Theme,
 };
 use crate::{
@@ -42,18 +43,33 @@ impl<'a> TerminalPrompter<'a> {
 
 impl Prompter for TerminalPrompter<'_> {
     fn confirm(&self, needed: &[Needed], skippable: &[PartKey]) -> Answer {
-        if self.globals.json || !io::stdin().is_terminal() || !io::stderr().is_terminal() {
+        let (stdin, stderr) = (io::stdin(), io::stderr());
+        let (stdin_terminal, stderr_terminal) = (stdin.is_terminal(), stderr.is_terminal());
+        if self.globals.json || !stdin_terminal || !stderr_terminal {
             return Answer::Unavailable;
         }
         let _progress = crate::progress::pause();
         let (theme, colour) = Theme::stderr_with_stream_colour(self.globals);
-        confirm_lines(
-            &mut io::stdin().lock(),
-            &mut AutoStream::new(io::stderr().lock(), colour),
+        let io = RefCell::new((stdin.lock(), AutoStream::new(stderr.lock(), colour)));
+        let checkbox = CheckboxPicker(theme);
+        let line = LinePicker {
+            io: &io,
+            theme: &theme,
+        };
+        let picker: &dyn GroupPicker = if use_checkbox(stdin_terminal, stderr_terminal, &|name| {
+            std::env::var(name).ok()
+        }) {
+            &checkbox
+        } else {
+            &line
+        };
+        confirm_from(
+            &io,
             &theme,
             needed,
             skippable,
             self.globals.verbose > 0,
+            picker,
         )
     }
 }
@@ -62,13 +78,18 @@ impl Prompter for TerminalPrompter<'_> {
 pub(crate) struct PickRow {
     pub(crate) key: PartKey,
     pub(crate) name: String,
+    pub(crate) is_path: bool,
     pub(crate) description: String,
     pub(crate) removes: String,
 }
 
 pub(crate) trait GroupPicker {
-    /// Checked rows stay installed. Returning None cancels the confirmation.
+    /// Checked rows stay installed. Returning None cancels the selection.
     fn pick(&self, rows: &[PickRow], checked: &[bool]) -> Option<Vec<bool>>;
+
+    fn returns_to_question_on_cancel(&self) -> bool {
+        false
+    }
 }
 
 pub(crate) struct LinePicker<'a, I, O> {
@@ -124,6 +145,7 @@ fn write_wrapped_plain(
     Ok(())
 }
 
+#[cfg(test)]
 fn confirm_lines(
     input: impl BufRead,
     output: impl Write,
@@ -247,6 +269,9 @@ fn confirm_from(
                     .pick(&rows, &checked)
                     .filter(|next| next.len() == rows.len())
                 else {
+                    if picker.returns_to_question_on_cancel() {
+                        continue;
+                    }
                     let _ = prompt::write_answered(
                         &mut io.borrow_mut().1,
                         theme,
@@ -256,11 +281,13 @@ fn confirm_from(
                     );
                     return Answer::Declined;
                 };
-                if needed.iter().all(|part| {
-                    rows.iter()
-                        .zip(&next)
-                        .any(|(row, &checked)| !checked && part.excluded_by(&row.key))
-                }) {
+                if next.iter().all(|checked| !checked)
+                    || needed.iter().all(|part| {
+                        rows.iter()
+                            .zip(&next)
+                            .any(|(row, &checked)| !checked && part.excluded_by(&row.key))
+                    })
+                {
                     let mut io = io.borrow_mut();
                     let out = &mut io.1;
                     let _ = writeln!(out, "Nothing selected.").and_then(|()| {
@@ -531,6 +558,73 @@ pub fn packages(lock: &Lock) -> Vec<Value> {
 mod prompt_tests {
     use super::*;
     use crate::output::powers::DECLARED_NOTE;
+    use std::cell::Cell;
+
+    #[test]
+    fn backing_out_of_the_checkbox_picker_keeps_the_previous_choices() {
+        struct ScriptedPicker(Cell<usize>);
+        impl GroupPicker for ScriptedPicker {
+            fn pick(&self, _: &[PickRow], checked: &[bool]) -> Option<Vec<bool>> {
+                let call = self.0.get();
+                self.0.set(call + 1);
+                if call == 0 {
+                    assert_eq!(checked, [true, true]);
+                    Some(vec![true, false])
+                } else {
+                    assert_eq!(checked, [true, false]);
+                    None
+                }
+            }
+
+            fn returns_to_question_on_cancel(&self) -> bool {
+                true
+            }
+        }
+        let parts = [mcp_part("keep"), mcp_part("omit")];
+        let keys = parts.each_ref().map(Needed::key);
+        let io = RefCell::new((b"c\nc\ny\n".as_slice(), Vec::new()));
+        let answer = confirm_from(
+            &io,
+            &Theme::plain(80),
+            &parts,
+            &keys,
+            false,
+            &ScriptedPicker(Cell::new(0)),
+        );
+        assert_eq!(answer, Answer::Skip(vec![keys[1].clone()]));
+    }
+
+    #[test]
+    fn a_single_group_does_not_offer_selection() {
+        let parts = [mcp_part("keep"), mcp_part("omit")];
+        let mut out = Vec::new();
+        let answer = confirm_lines(
+            b"c\ny\n".as_slice(),
+            &mut out,
+            &Theme::plain(80),
+            &parts,
+            &[parts[1].key()],
+            false,
+        );
+        assert_eq!(answer, Answer::Declined);
+        assert!(
+            !String::from_utf8(out)
+                .unwrap()
+                .contains("choose parts to leave out")
+        );
+    }
+
+    fn mcp_part(id: &str) -> Needed {
+        Needed::fixture(
+            "demo",
+            None,
+            &["claude"],
+            ApprovalKind::Mcp,
+            id,
+            "serve",
+            crate::sync::trust::Case::New,
+        )
+    }
 
     fn locked_mcp(name: &str) -> Needed {
         use crate::sync::trust::Case;

@@ -723,6 +723,7 @@ fn select_from(
                     .map(ToString::to_string)
                     .unwrap_or_default(),
                 removes: String::new(),
+                is_path: false,
             }
         })
         .collect();

@@ -149,7 +149,7 @@ ks sync [options]
 
 An agent counts as present when its program is on `PATH`, its config folder exists, or knacksack already installed something for it in this scope. Naming an agent that is not present with `--agent` is an error.
 
-Before installing executable parts that need confirmation, `ks sync` shows the source, what can run on each agent, and the powers the publisher declares. Enter `y` to install, or `n` or Enter to decline. When the review offers `c`, choose parts to leave out and confirm the remaining installation. See [the sync reference](sync.md#executable-part-approvals).
+Before installing executable parts that need confirmation, `ks sync` shows the source, what can run on each agent, and the powers the publisher declares. Enter `y` to install, or `n` or Enter to decline. When the review offers `c`, use the arrow keys or `j` and `k` to move, Space to select or clear a group, and Enter to return to confirmation. Esc or Ctrl-C returns to confirmation with your previous choices. Set `TERM=dumb` to answer one line per group instead. See [the sync reference](sync.md#executable-part-approvals).
 
 With `--json`, each object in `packages` includes `approvals`, an array of
 objects with `kind`, `id`, `digest` and `powers` from the lock.

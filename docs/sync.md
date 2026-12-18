@@ -247,13 +247,24 @@ even if the current lock already contains them.
 | First confirmation for Codex | `this hook has not been confirmed for Codex on this machine` |
 | Codex confirmation for a new store checksum | `content changed since you confirmed it` |
 
-Enter `y` to accept a trust prompt, or press Enter or enter `n` to decline.
-The compact lock prompt asks for confirmation on this machine. When `c` is
-offered in a full review, enter it to choose parts to leave out. Answer `y`
-at each `Leave out? [y/N]` prompt for a group you want to
-exclude. Review the `Left out` list and enter `y` to install the rest, or
-enter `c` to change your choices. Leaving out every part declines the
-installation.
+At `Let <package> run this code?`, enter `y` to accept, or press Enter or
+enter `n` to decline. When `c` is offered, enter it to choose parts to leave
+out. In the checkbox picker, move with Up and Down or `k` and `j`. Press
+Space to select or clear the current group. The text below that group shows
+what clearing it removes. Press Enter to continue, or Esc or Ctrl-C to return
+to the confirmation with your previous choices. Enter with every box cleared
+declines the installation. Review the `Left out` list and enter `y` to install
+the rest, or enter `c` to change your choices.
+
+The checkbox picker needs terminals on both standard input and standard error
+and a nonempty `TERM` other than `dumb`. Set `TERM=dumb` for a line-by-line
+picker when using a screen reader. An unset `TERM` also uses the line picker.
+Answer `y` at each `Leave out? [y/N]` prompt for a group you want to exclude.
+`NO_COLOR` works with the checkbox picker. JSON and unattended runs do not open
+either picker.
+
+The compact lock prompt, shown when only the lock approves the package on
+another machine, asks for confirmation on this machine and offers no picker.
 
 Only direct dependencies in the root `ks.toml` can be skipped at the prompt.
 To exclude part of a transitive dependency, add it directly with
