@@ -10,7 +10,7 @@ use serde::Serialize;
 
 use crate::{
     agents::{
-        AdapterError, AdapterWarning, Agent, NativeScope,
+        AdapterError, AdapterWarning, Agent, NativeScope, VerifyKind,
         claude::ClaudeAdapter,
         codex::CodexAdapter,
         state::{ScopeLock, atomic_write},
@@ -60,8 +60,22 @@ pub(crate) fn remove(
             };
             crate::progress::note("Verifying managed copy");
             match gate(adoption, row, locked) {
-                Ok(Some(note)) => report.notes.push(note),
-                Ok(None) => {}
+                Ok(Gate::Ready(Some(note))) => report.notes.push(note),
+                Ok(Gate::Ready(None)) => {}
+                Ok(Gate::UntrustedHook(detail)) => {
+                    let scope = if adoption.session.scope.root().is_none() {
+                        " -g"
+                    } else {
+                        ""
+                    };
+                    let mut skip = Skipped::candidate(row, detail);
+                    skip.hook_blocker = Some(format!(
+                        "{} was not adopted because its Codex hook is not trusted yet. Run `ks sync{scope}`, then adopt again.",
+                        row.native.name
+                    ));
+                    report.skipped.push(skip);
+                    continue;
+                }
                 Err(mut error) => {
                     let global = if adoption.session.scope.root().is_none() {
                         " -g"
@@ -224,11 +238,16 @@ fn unused_marketplaces(
     }
 }
 
+enum Gate {
+    Ready(Option<String>),
+    UntrustedHook(String),
+}
+
 fn gate(
     adoption: &Adoption<'_>,
     row: &Candidate,
     locked: &LockedPackage,
-) -> Result<Option<String>, Diagnostic> {
+) -> Result<Gate, Diagnostic> {
     let adapter = adoption.adapter(row.agent);
     let scope = &adoption.session.scope;
     let owner = adapter
@@ -245,17 +264,19 @@ fn gate(
         })
         .ok_or_else(|| failure("the matching managed plugin was not installed"))?;
     if row.agent == Agent::Claude {
-        ClaudeAdapter::adoption_gate(adoption.env, scope, &owner, installed).map_err(|error| {
-            let validator = matches!(
-                error,
-                AdapterError::PluginValidation { .. } | AdapterError::Command { .. }
-            );
-            let mut diagnostic = Diagnostic::from(error);
-            if !validator {
-                diagnostic.help.clear();
-            }
-            diagnostic
-        })
+        ClaudeAdapter::adoption_gate(adoption.env, scope, &owner, installed)
+            .map(Gate::Ready)
+            .map_err(|error| {
+                let validator = matches!(
+                    error,
+                    AdapterError::PluginValidation { .. } | AdapterError::Command { .. }
+                );
+                let mut diagnostic = Diagnostic::from(error);
+                if !validator {
+                    diagnostic.help.clear();
+                }
+                diagnostic
+            })
     } else {
         let key = installed.plugin_key.clone();
         let verification = adapter.verify(adoption.env, scope, &Some(owner))?;
@@ -264,6 +285,9 @@ fn gate(
             .into_iter()
             .find(|issue| issue.plugin.as_ref().is_none_or(|plugin| *plugin == key))
         {
+            if issue.kind == VerifyKind::HookUntrusted {
+                return Ok(Gate::UntrustedHook(issue.detail));
+            }
             let (detail, help) = issue.into_detail();
             let mut diagnostic = failure(detail);
             diagnostic.help = help;
@@ -274,7 +298,7 @@ fn gate(
         }) {
             return Err(failure(warning.diagnostic().headline));
         }
-        Ok(None)
+        Ok(Gate::Ready(None))
     }
 }
 

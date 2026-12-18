@@ -107,7 +107,15 @@ fn installation_reviews_follow_scoped_ownership_and_runnable_parts() {
             scope,
             &env.state_dir,
         );
-        preview_new_targets(&session, &env, &store, &[&CodexAdapter], previous, &lock).unwrap()
+        preview_new_targets(
+            &session,
+            &env,
+            &store,
+            &[&CodexAdapter],
+            previous,
+            Some(&lock),
+        )
+        .unwrap()
     };
     let global = ScopeId::global();
     let project = ScopeId::project(root).unwrap();
@@ -206,6 +214,7 @@ fn approval_review_includes_only_parts_that_the_agent_runs() {
                 trust::ReviewState {
                     lock: &lock,
                     owned: &None,
+                    missing_grants: &Default::default(),
                 },
                 &local,
                 &evidence,
@@ -278,6 +287,7 @@ fn unsupported_hook_events_keep_the_original_approvals_for_claude_only() {
             trust::ReviewState {
                 lock: &lock,
                 owned: &None,
+                missing_grants: &Default::default(),
             },
             &local,
             &evidence,
@@ -1503,6 +1513,7 @@ fn approval_prompt_for_a_hook_definition_edit_leaves_mcp_unchanged() {
             trust::ReviewState {
                 lock: &lock,
                 owned: &owned,
+                missing_grants: &Default::default(),
             },
             &local,
             &evidence,
@@ -1633,6 +1644,7 @@ fn existing_claude_approval_does_not_confirm_codex_or_a_changed_store_tree() {
             trust::ReviewState {
                 lock: &lock,
                 owned: &None,
+                missing_grants: &Default::default(),
             },
             local,
             evidence,

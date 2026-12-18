@@ -305,7 +305,9 @@ impl Engine<'_> {
             preview.or(pruned.as_ref()).or(existing.as_ref())
         };
         let valid = !is_update
-            && ((preview.is_none() && !edited && stamped.is_some())
+            && (((preview.is_none() || preview == existing.as_ref())
+                && !edited
+                && stamped.is_some())
                 || (manifest.marketplaces.is_empty()
                     && base.is_some_and(|lock| {
                         lock.marketplaces.is_empty()
@@ -612,7 +614,7 @@ impl Engine<'_> {
                             && !request.dry_run
                             && adapter
                                 .current(self.env, &self.session.scope, &wanted)
-                                .is_ok_and(|value| value != Current::Yes);
+                                .is_ok_and(|value| matches!(value, Current::No(_)));
                         if repairing || !plan.is_empty() {
                             // Building a generation can reuse trees of packages that
                             // do not need another registry check.
@@ -638,6 +640,18 @@ impl Engine<'_> {
                                 materialising.insert(package.name.clone());
                             }
                         }
+                        let missing_grants = trust::missing_grants(adapter, self.env, &owned)?;
+                        trees_to_verify.extend(
+                            missing_grants
+                                .iter()
+                                .filter(|(_, checksum)| {
+                                    wanted
+                                        .packages
+                                        .iter()
+                                        .any(|package| &package.checksum == checksum)
+                                })
+                                .map(|(_, checksum)| checksum.clone()),
+                        );
                         trust::prepare(
                             &self.session.scope,
                             &mut wanted,
@@ -645,6 +659,7 @@ impl Engine<'_> {
                             trust::ReviewState {
                                 lock: &report.lock,
                                 owned: &owned,
+                                missing_grants: &missing_grants,
                             },
                             &local,
                             &evidence,
@@ -808,6 +823,10 @@ impl Engine<'_> {
                             }) {
                                 diagnostic = diagnostic.help(format!(
                                     "run `ks sync{scope}` first to review or skip the unrelated parts"
+                                ));
+                            } else if report.needed.iter().any(|part| part.recovering_grant) {
+                                diagnostic = diagnostic.help(format!(
+                                    "run `ks sync{scope}` to review the hook, then adopt again"
                                 ));
                             }
                             report.blocked = Some(diagnostic);
@@ -1202,7 +1221,7 @@ impl Engine<'_> {
         let apply = || -> Result<_, AdapterError> {
             if (!desired.repair || desired.packages.is_empty())
                 && plan.is_empty()
-                && adapter.current(self.env, scope, desired)? == Current::Yes
+                && !matches!(adapter.current(self.env, scope, desired)?, Current::No(_))
             {
                 return Ok(None);
             }

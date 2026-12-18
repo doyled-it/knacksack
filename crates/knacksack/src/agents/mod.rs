@@ -1374,6 +1374,13 @@ pub trait Adapter {
 /// store checksum and is checked by [HookTrust::grant]. Sync records both
 /// confirmations from the same acceptance.
 pub trait HookTrust {
+    /// Read the missing settings keys for the current marker's hooks without starting the agent.
+    fn missing_grants(
+        &self,
+        env: &AgentEnv,
+        owner: &marker::Owner,
+    ) -> Result<BTreeSet<(String, Checksum)>, AdapterError>;
+
     /// Identify owned hooks that the agent still refuses to run.
     fn pending(&self, env: &AgentEnv, scope: &ScopeId) -> Result<Vec<TrustItem>, AdapterError>;
 

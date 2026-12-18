@@ -33,7 +33,7 @@ impl<'a> TerminalPrompter<'a> {
 
 impl Prompter for TerminalPrompter<'_> {
     fn confirm(&self, needed: &[Needed], skippable: &[PartKey]) -> Answer {
-        if self.globals.json || !io::stdin().is_terminal() || !io::stderr().is_terminal() {
+        if !can_confirm(self.globals) {
             return Answer::Unavailable;
         }
         let _progress = crate::progress::pause();
@@ -47,6 +47,10 @@ impl Prompter for TerminalPrompter<'_> {
             self.globals.verbose > 0,
         )
     }
+}
+
+pub(crate) fn can_confirm(globals: &Globals) -> bool {
+    !globals.json && io::stdin().is_terminal() && io::stderr().is_terminal()
 }
 
 fn confirm_from(

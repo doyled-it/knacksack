@@ -154,6 +154,7 @@ pub(crate) struct Doctor<'a> {
     pub global_root: Option<&'a Path>,
     pub verbose: bool,
     pub json: bool,
+    pub interactive: bool,
 }
 
 impl Doctor<'_> {

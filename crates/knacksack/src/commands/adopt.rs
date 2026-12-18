@@ -124,14 +124,14 @@ fn execute(
     if options.dry_run || (complete_inventory && !globals.quiet && !globals.json) {
         adoption.preview_edits(&mut plan);
     }
-    if complete_inventory && let Some(proposed) = &plan.lock {
+    if complete_inventory && !plan.packages.is_empty() {
         match trust::preview_new_targets(
             &session,
             &env,
             &store,
             &ADAPTERS,
             existing.as_ref(),
-            proposed,
+            plan.lock.as_ref(),
         ) {
             Ok(review) => plan.target_reviews = review,
             Err(error) => {
@@ -195,7 +195,10 @@ fn execute(
     {
         return Ok(false);
     }
-    let lock = if plan.packages.iter().all(|package| package.ready) {
+    let ready = plan.packages.iter().all(|package| package.ready);
+    let needs_trust_review =
+        !report.target_reviews.is_empty() || session.grant_evidence_path().exists();
+    let lock = if ready && !needs_trust_review {
         existing.expect("a ready package has a lock")
     } else {
         let edits: Vec<_> = plan
@@ -240,7 +243,10 @@ fn execute(
             },
             guard.as_ref().expect("live adoption holds a command lock"),
             &reviewed,
-            plan.lock.as_ref().expect("planned adoption has a lock"),
+            plan.lock
+                .as_ref()
+                .or(existing.as_ref())
+                .expect("planned adoption has a lock"),
             || Ok((text, lock_bytes)),
             |manifest, cache, prior| {
                 catalog_for(

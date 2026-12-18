@@ -68,7 +68,9 @@ folder by plugin and shows other missing generated files relative to the state
 directory. Use `-v` to see the underlying filesystem error. Repair uses cached
 trees and can fetch missing trees when online.
 If repair requires trust approval, doctor gives the sync command that can ask
-for it. Doctor preserves user enablement choices and previous marketplace
+for it. For an untrusted Codex hook, doctor suggests `ks sync` for a project
+install or `ks sync -g` for a global install. It includes `--trust` when
+the session is unattended. Doctor preserves user enablement choices and previous marketplace
 generations during repair. It leaves native installations and unowned settings
 for the user to manage.
 
@@ -168,8 +170,9 @@ edits. When a new declaration loses its Codex copy and keeps its Claude Code
 copy, adopt writes `agents = ["claude"]`. The skip is informational in an
 unnamed scan. A named request for the skipped copy exits 1.
 
-For a package the agent has yet to install in this scope, adopt lists the parts
-that need approval in the executable review. Use `--dry-run --json` to get
+Adopt lists parts that need approval in the executable review. This includes
+hooks in an already installed managed copy when its Codex trust entry is
+missing. Use `--dry-run --json` to get
 them in the `target_reviews` field. `--yes` confirms adoption and does not
 approve executable parts. Approve the parts at the separate trust prompt or
 pass `--trust` to accept them in an unattended run.
@@ -190,7 +193,9 @@ exact name is reserved, adopt records a note and can remove the native copy.
 Other validation errors are reported and the native copy stays installed.
 If adoption was interrupted after the manifest was written, rerun the command to finish sync
 before the removal checks. If the matching managed copy is already installed,
-the rerun goes directly to those checks.
+the rerun goes directly to those checks once any missing hook grants are
+resolved. If Codex still reports an untrusted hook at the removal check,
+adopt names the blocked package and keeps the native copy.
 
 Removing a Claude Code project-scope plugin edits `.claude/settings.json`.
 Approve that removal for each plugin at the terminal or pass

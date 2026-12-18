@@ -73,6 +73,17 @@ pub(super) fn drift(
     owner: &Owner,
     allow_enablement_override: bool,
 ) -> Result<Vec<String>, AdapterError> {
+    let user = Settings::read(settings::user_path(env))?;
+    drift_with_user(env, scope, owner, allow_enablement_override, &user)
+}
+
+pub(super) fn drift_with_user(
+    env: &AgentEnv,
+    scope: &ScopeId,
+    owner: &Owner,
+    allow_enablement_override: bool,
+    user: &Settings,
+) -> Result<Vec<String>, AdapterError> {
     let mut findings = Vec::new();
     if owner.pending.is_some() {
         findings.push("Codex update is pending".into());
@@ -91,13 +102,12 @@ pub(super) fn drift(
             findings.push(format!("{} changed or is missing", manifest.display()));
         }
     }
-    let user = Settings::read(settings::user_path(env))?;
     let project = settings::project_path(scope)
         .map(Settings::read_project)
         .transpose()?;
     for entry in &owner.external {
         let override_exists = allow_enablement_override
-            && [&user]
+            && [user]
                 .into_iter()
                 .chain(project.as_ref())
                 .any(|doc| observed_enablement(doc, entry, owner).is_some());
@@ -149,6 +159,7 @@ pub(super) fn apply(
             scope,
             desired,
             &CodexAdapter.owned(env, scope)?,
+            false,
         )? == Current::Yes
     {
         return Ok(Applied {
@@ -253,6 +264,7 @@ pub(super) fn apply(
             scope,
             desired,
             &CodexAdapter.owned(env, scope)?,
+            false,
         )? == Current::Yes
     {
         return Ok(applied);

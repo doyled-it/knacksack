@@ -37,6 +37,20 @@ const ROOT_TOKENS: [(&str, &str); 2] = [
 ];
 
 impl HookTrust for CodexAdapter {
+    fn missing_grants(
+        &self,
+        env: &AgentEnv,
+        owner: &Owner,
+    ) -> Result<BTreeSet<(String, Checksum)>, AdapterError> {
+        if owner.packages.iter().all(|p| p.codex_hook_ids.is_empty()) {
+            return Ok(BTreeSet::new());
+        }
+        let user = Settings::read(settings::user_path(env))?;
+        Ok(missing_grants(owner, &user)
+            .map(|(key, package)| (key, package.store_checksum.clone()))
+            .collect())
+    }
+
     fn pending(&self, env: &AgentEnv, scope: &ScopeId) -> Result<Vec<TrustItem>, AdapterError> {
         Ok(self.observe(env, scope)?.pending)
     }
@@ -297,6 +311,23 @@ impl HookTrust for CodexAdapter {
         owner.last_files = stamps(env, scope, owner.generation, &owner.external)?;
         owner.write(&marker)
     }
+}
+
+pub(super) fn missing_grants<'a>(
+    owner: &'a Owner,
+    user: &'a Settings,
+) -> impl Iterator<Item = (String, &'a OwnedPackage)> {
+    owner.packages.iter().flat_map(move |package| {
+        package.codex_hook_ids.iter().filter_map(move |id| {
+            let key = format!("{}:{id}", package.plugin_key);
+            let has_grant = ["trusted_hash", "trusted_content_hash"].iter().all(|leaf| {
+                user.get(&["hooks", "state", &key, leaf])
+                    .and_then(toml_edit::Item::as_str)
+                    .is_some()
+            });
+            (!has_grant).then_some((key, package))
+        })
+    })
 }
 
 pub(super) fn owned_hooks<'a>(

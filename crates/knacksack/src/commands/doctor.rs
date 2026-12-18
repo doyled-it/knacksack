@@ -116,6 +116,7 @@ fn execute(globals: &Globals, options: Options) -> Result<ResultSet, Diagnostic>
         global_root: global.as_ref().and_then(|paths| paths.manifest.parent()),
         verbose: globals.verbose > 0,
         json: globals.json,
+        interactive: crate::output::sync::can_confirm(globals),
     };
     let session = paths
         .map(|paths| {
@@ -419,6 +420,7 @@ mod tests {
             global_root: Some(root),
             verbose: false,
             json: true,
+            interactive: false,
         };
         let manifest = root.join("ks.toml");
         let lock = root.join("ks.lock");

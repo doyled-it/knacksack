@@ -235,6 +235,8 @@ pub struct FingerprintInputs<'a> {
 pub enum Current {
     /// The package sets and fingerprints match.
     Yes,
+    /// The installation matches, but an owned hook has no grant in settings.
+    HookGrantMissing,
     /// The marker differs from the desired inputs.
     No(String),
 }
