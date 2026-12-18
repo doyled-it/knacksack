@@ -747,23 +747,27 @@ case "$*" in
   "plugin marketplace add "*)
     printf '%s\n' "$4" > "$HOME/market"
     printf '\n[marketplaces.ks-global]\nsource = "%s"\nsource_type = "local"\n' "$4" >> "$config" ;;
-  "plugin marketplace list --json") printf '{"marketplaces":[{"name":"native"}]}\n' ;;
+  "plugin marketplace list --json")
+    if [ -f "$HOME/remote-catalog" ]; then
+      printf '{"marketplaces":[{"name":"native"},{"name":"catalog-remote"}]}\n'
+    else printf '{"marketplaces":[{"name":"native"}]}\n'; fi ;;
   "plugin add demo@ks-global --json")
     printf '\n[plugins."demo@ks-global"]\nenabled = true\n' >> "$config"
     printf installed > "$HOME/managed"
     printf '{}\n' ;;
-  "plugin list --json -m native")
+  "plugin list --json --marketplace=native")
     printf '{"installed":['
     if [ ! -f "$HOME/codex-removed" ]; then
       printf '%s' '{"pluginId":"demo@native","name":"demo","marketplaceName":"native","version":"1.4.0","enabled":true,"marketplaceSource":{"sourceType":"git","source":"@SOURCE@"}}'
     fi
     printf ']}\n' ;;
-  "plugin list --json -m ks-global")
+  "plugin list --json --marketplace=ks-global")
     printf '{"installed":['
     if [ -f "$HOME/managed" ]; then
       printf '%s' '{"pluginId":"demo@ks-global","name":"demo","marketplaceName":"ks-global","version":"1.4.0","enabled":true}'
     fi
     printf ']}\n' ;;
+  "plugin list --json --marketplace=catalog-remote") printf '{"installed":[]}\n' ;;
   "app-server --stdio")
     IFS= read -r init
     IFS= read -r initialized
@@ -801,6 +805,31 @@ esac
             fs::read_to_string(root.join("state/adopt-journal.jsonl"))
                 .unwrap()
                 .contains("codex plugin add demo@native")
+        );
+    }
+
+    #[test]
+    fn codex_remote_note_does_not_hide_the_emptied_marketplace() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        fixture(&root);
+        codex(&root, "https://example.test/team/market");
+        fs::write(root.join("home/remote-catalog"), "").unwrap();
+        command(&root)
+            .env("COLUMNS", "160")
+            .args(["adopt", "-g", "--yes", "--agent", "codex"])
+            .assert()
+            .success()
+            .stderr(
+                contains("Codex remote catalog plugins are not checked: catalog-remote.").count(1),
+            )
+            .stderr(contains("Unused marketplace native in Codex.").count(1));
+        let calls = fs::read_to_string(root.join("home/codex-calls")).unwrap();
+        assert!(calls.contains("plugin remove demo@native --json"));
+        assert!(
+            !calls
+                .lines()
+                .any(|call| call.starts_with("plugin list") && call.ends_with("catalog-remote"))
         );
     }
 
@@ -1557,7 +1586,7 @@ exec "$FIXTURE_GIT" "$@"
             .assert()
             .code(1)
             .stderr(contains("ks doctor -g --fix").not())
-            .stderr(contains("codex plugin list --json -m ks-global"));
+            .stderr(contains("codex plugin list --json --marketplace=ks-global"));
         assert!(root.join("home/managed").is_file());
         assert!(!root.join("home/codex-removed").exists());
         assert!(!root.join("state/adopt-journal.jsonl").exists());

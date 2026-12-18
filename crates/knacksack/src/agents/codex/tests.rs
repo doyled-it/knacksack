@@ -38,16 +38,92 @@ fn marketplace_reply(runner: &FakeRunner, listing: &str) {
 }
 
 #[test]
+fn inventory_passes_dash_leading_and_help_names_as_values() {
+    let (_temp, env, runner, _) = fixture();
+    marketplace_reply(
+        &runner,
+        r#"{"marketplaces":[{"name":"-local"},{"name":"--help"}]}"#,
+    );
+    for option in ["--marketplace=-local", "--marketplace=--help"] {
+        reply(
+            &runner,
+            &["plugin", "list", "--json", option],
+            r#"{"installed":[]}"#,
+        );
+    }
+    assert!(cli::list(&env).is_ok());
+    let calls = runner.calls();
+    assert_eq!(calls.len(), 3);
+    assert_eq!(
+        calls[1].args,
+        ["plugin", "list", "--json", "--marketplace=-local"]
+    );
+    assert_eq!(
+        calls[2].args,
+        ["plugin", "list", "--json", "--marketplace=--help"]
+    );
+}
+
+#[test]
+fn inventory_shares_its_budget_across_marketplace_calls() {
+    use std::{
+        cell::Cell,
+        time::{Duration, Instant},
+    };
+    let temp = tempfile::tempdir().unwrap();
+    let runner = Arc::new(FakeRunner::with_handler(|spec| {
+        let args: Vec<_> = spec.args.iter().map(String::as_str).collect();
+        let stdout = match args.as_slice() {
+            ["plugin", "marketplace", "list", "--json"] => {
+                r#"{"marketplaces":[{"name":"market-a"},{"name":"market-b"},{"name":"market-c"},{"name":"market-d"}]}"#
+            }
+            ["plugin", "list", "--json", ..] => {
+                if args.last().unwrap().ends_with("market-c") {
+                    assert_eq!(spec.timeout, Duration::from_secs(5));
+                    return Err(RunError::TimedOut { secs: 5 });
+                }
+                r#"{"installed":[]}"#
+            }
+            _ => panic!("unexpected command {args:?}"),
+        };
+        Ok(CommandOutput {
+            stdout: stdout.into(),
+            ..success()
+        })
+    }));
+    let env = AgentEnv::new(
+        temp.path().into(),
+        temp.path().join("state"),
+        runner.clone(),
+    );
+    let start = Instant::now();
+    let ticks = Cell::new(0);
+    let Err(error) = cli::list_with_clock(&env, None, || {
+        let tick = ticks.get();
+        ticks.set(tick + 1);
+        start + Duration::from_secs([0, 0, 15, 30, 55][tick])
+    }) else {
+        panic!("expected timeout");
+    };
+    assert!(
+        error
+            .to_string()
+            .contains("market-c: command timed out after 5 seconds")
+    );
+    assert_eq!(runner.calls().len(), 4);
+}
+
+#[test]
 fn inventory_lists_each_marketplace_with_one_argument() {
     let (_temp, env, runner, _) = fixture();
     marketplace_reply(
         &runner,
-        r#"{"marketplaces":[{"name":"first"},{"name":"two words"},{"name":"last"}]}"#,
+        r#"{"marketplaces":[{"name":"first"},{"name":"two words"},{"name":"first"},{"name":"last"}]}"#,
     );
     for name in ["first", "two words", "last"] {
         reply(
             &runner,
-            &["plugin", "list", "--json", "-m", name],
+            &["plugin", "list", "--json", &format!("--marketplace={name}")],
             &serde_json::json!({"installed":[{
                 "pluginId":format!("demo@{name}"),"name":"demo","marketplaceName":name,"enabled":true
             }]}).to_string(),
@@ -66,7 +142,10 @@ fn inventory_lists_each_marketplace_with_one_argument() {
     assert_eq!(calls[0].args, ["plugin", "marketplace", "list", "--json"]);
     assert_eq!(calls.len(), 4);
     for (call, name) in calls[1..].iter().zip(["first", "two words", "last"]) {
-        assert_eq!(call.args, ["plugin", "list", "--json", "-m", name]);
+        assert_eq!(
+            call.args,
+            ["plugin", "list", "--json", &format!("--marketplace={name}")]
+        );
         assert_eq!(call.timeout, std::time::Duration::from_secs(30));
     }
 }
@@ -93,12 +172,12 @@ fn inventory_fails_as_a_whole_on_marketplace_timeout_or_invalid_json() {
         );
         reply(
             &runner,
-            &["plugin", "list", "--json", "-m", "first"],
+            &["plugin", "list", "--json", "--marketplace=first"],
             r#"{"installed":[{"pluginId":"demo@first","name":"demo","marketplaceName":"first","enabled":true}]}"#,
         );
         runner.push(
             "codex",
-            &["plugin", "list", "--json", "-m", "broken"],
+            &["plugin", "list", "--json", "--marketplace=broken"],
             response,
         );
         let Err(error) = cli::list(&env) else {
@@ -152,7 +231,7 @@ fn fake_runner_rejects_an_unscoped_plugin_list() {
 }
 
 #[test]
-fn native_inventory_reports_remote_catalogs_once() {
+fn native_inventory_skips_remote_catalogs_without_warnings() {
     let (_temp, env, runner, _) = fixture();
     for (catalogs, expected) in [
         (
@@ -165,26 +244,17 @@ fn native_inventory_reports_remote_catalogs_once() {
         ),
     ] {
         marketplace_reply(&runner, catalogs);
-        let markets: serde_json::Value = serde_json::from_str(catalogs).unwrap();
-        for market in markets["marketplaces"].as_array().unwrap() {
+        for option in ["--marketplace=folder", "--marketplace=git"] {
             reply(
                 &runner,
-                &[
-                    "plugin",
-                    "list",
-                    "--json",
-                    "-m",
-                    market["name"].as_str().unwrap(),
-                ],
+                &["plugin", "list", "--json", option],
                 r#"{"installed":[]}"#,
             );
         }
         let native = CodexAdapter.list_native(&env).unwrap();
-        assert_eq!(native.warnings.len(), usize::from(expected.is_some()));
-        if let Some(expected) = expected {
-            assert!(native.warnings[0].is_note);
-            assert_eq!(native.warnings[0].headline, expected);
-        }
+        assert!(native.warnings.is_empty());
+        assert_eq!(native.remote_catalog_note().as_deref(), expected);
+        assert_eq!(runner.calls().len(), if expected.is_some() { 6 } else { 3 });
     }
 }
 
@@ -202,10 +272,10 @@ fn verification_skips_listing_without_a_recorded_registration() {
 #[test]
 fn command_failure_uses_bounded_redacted_stdout_when_stderr_is_empty() {
     let (_temp, env, runner, _) = fixture();
-    let spec = cli::spec(&env, ["plugin", "list", "--json", "-m", "native"]);
+    let spec = cli::spec(&env, ["plugin", "list", "--json", "--marketplace=native"]);
     runner.push(
         "codex",
-        &["plugin", "list", "--json", "-m", "native"],
+        &["plugin", "list", "--json", "--marketplace=native"],
         Ok(CommandOutput {
             status: 7,
             stdout: format!(
@@ -881,7 +951,7 @@ fn native_git_source_is_canonical_and_retains_the_install_directory() {
     marketplace_reply(&runner, r#"{"marketplaces":[{"name":"native"}]}"#);
     runner.push(
         "codex",
-        &["plugin", "list", "--json", "-m", "native"],
+        &["plugin", "list", "--json", "--marketplace=native"],
         Ok(inventory),
     );
     let native = CodexAdapter.list_native(&env).unwrap().plugins.remove(0);
@@ -912,7 +982,7 @@ fn malformed_codex_source_metadata_keeps_inventory_usable() {
         marketplace_reply(&runner, r#"{"marketplaces":[{"name":"native"}]}"#);
         runner.push(
             "codex",
-            &["plugin", "list", "--json", "-m", "native"],
+            &["plugin", "list", "--json", "--marketplace=native"],
             Ok(CommandOutput {
                 stdout: serde_json::json!({"installed":[{
                     "pluginId":"sample@native","name":"sample","marketplaceName":"native",
@@ -946,7 +1016,7 @@ fn codex_native_sources_include_local_marketplaces_and_hide_git_credentials() {
         ("builtin", "local", "/market"),
         ("private", "git", "https://user:secret@example.org/repo"),
     ] {
-        reply(&runner, &["plugin", "list", "--json", "-m", name], &json!({"installed":[
+        reply(&runner, &["plugin", "list", "--json", &format!("--marketplace={name}")], &json!({"installed":[
             {"pluginId":format!("sample@{name}"),"name":"sample","marketplaceName":name,"enabled":true,
              "marketplaceSource":{"sourceType":kind,"source":source}}
         ]}).to_string());
@@ -1070,7 +1140,7 @@ fn repair_reinstalls_once_and_restores_the_generated_plugin() {
         );
         assert!(CodexAdapter.inspect(&env, &scope).unwrap().drift.is_empty());
 
-        runner.push("codex", &["plugin", "list", "--json", "-m", "ks-global"], Ok(CommandOutput {
+        runner.push("codex", &["plugin", "list", "--json", "--marketplace=ks-global"], Ok(CommandOutput {
             stdout: r#"{"installed":[{"pluginId":"sample@ks-global","name":"sample","marketplaceName":"ks-global","version":"1.0.0","enabled":true}]}"#.into(),
             ..success()
         }));
@@ -1100,7 +1170,7 @@ fn repair_reinstalls_once_and_restores_the_generated_plugin() {
         let calls = runner.calls();
         assert_eq!(
             calls[before_verify].args,
-            ["plugin", "list", "--json", "-m", "ks-global"]
+            ["plugin", "list", "--json", "--marketplace=ks-global"]
         );
         assert!(
             calls[before_verify + 1..]
@@ -1151,10 +1221,10 @@ fn native_removal_holds_the_settings_lock_and_rejects_a_stale_scope() {
         assert!(ScopeLock::wait(&lock, Duration::ZERO).unwrap().is_none());
         match spec.args.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
             ["plugin", "marketplace", "list", "--json"] => Ok(CommandOutput {
-                stdout: r#"{"marketplaces":[{"name":"native"}]}"#.into(),
+                stdout: r#"{"marketplaces":[{"name":"native"},{"name":"unrelated"}]}"#.into(),
                 ..success()
             }),
-            ["plugin", "list", "--json", "-m", "native"] => Ok(CommandOutput {
+            ["plugin", "list", "--json", "--marketplace=native"] => Ok(CommandOutput {
                 stdout: r#"{"installed":[{"pluginId":"sample@native","name":"sample","marketplaceName":"native","version":"1.0.0","enabled":true}]}"#.into(),
                 ..success()
             }),
@@ -1165,7 +1235,7 @@ fn native_removal_holds_the_settings_lock_and_rejects_a_stale_scope() {
     let env = AgentEnv::new(home.path().into(), state, runner.clone());
     let initial = FakeRunner::new();
     marketplace_reply(&initial, r#"{"marketplaces":[{"name":"native"}]}"#);
-    initial.push("codex", &["plugin", "list", "--json", "-m", "native"], Ok(CommandOutput {
+    initial.push("codex", &["plugin", "list", "--json", "--marketplace=native"], Ok(CommandOutput {
         stdout: r#"{"installed":[{"pluginId":"sample@native","name":"sample","marketplaceName":"native","version":"1.0.0","enabled":true}]}"#.into(),
         ..success()
     }));

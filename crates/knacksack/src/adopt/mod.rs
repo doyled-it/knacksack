@@ -61,6 +61,7 @@ pub(crate) struct Plan {
     pub skipped: Vec<Skipped>,
     pub warnings: Vec<Diagnostic>,
     pub notes: Vec<String>,
+    pub inventory_note: Option<String>,
     pub preview_rows: Vec<Candidate>,
     pub preview_notes: BTreeMap<(&'static str, String, NativeScope), PreviewEdit>,
     pub implicit_selection: bool,
@@ -207,6 +208,9 @@ impl Adoption<'_> {
                     continue;
                 }
             };
+            if let Some(note) = inventory.remote_catalog_note() {
+                plan.inventory_note = Some(note);
+            }
             plan.warnings.extend(inventory.warnings);
             let user_keys: BTreeSet<_> = inventory
                 .plugins

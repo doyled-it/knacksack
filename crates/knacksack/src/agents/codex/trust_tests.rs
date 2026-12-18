@@ -438,7 +438,7 @@ fn sync_restages_the_previous_marker_and_grants_twelve_hooks_without_rewriting_l
         );
     };
     queue(&["--version"], 0, "codex-cli 0.170.0".into());
-    queue(&["plugin", "list", "--json", "-m", "ks-global"], 0,
+    queue(&["plugin", "list", "--json", "--marketplace=ks-global"], 0,
         json!({"installed":[{"pluginId":"demo@ks-global","name":"demo","marketplaceName":"ks-global","enabled":true,"version":"1.0.0"}]}).to_string());
     let mut hooks: Vec<_> = package.parts.hooks.iter().map(|hook| json!({
         "key": format!("demo@ks-global:{}", hook.id),
@@ -1000,7 +1000,7 @@ impl TrustCase {
     fn verify_with(&self, hook: serde_json::Value) -> crate::agents::Verification {
         self.runner.push(
             "codex",
-            &["plugin", "list", "--json", "-m", "ks-global"],
+            &["plugin", "list", "--json", "--marketplace=ks-global"],
             Ok(crate::agents::env::CommandOutput {
                 status: 0,
                 stdout: json!({"installed":[{"pluginId":"demo@ks-global","name":"demo","marketplaceName":"ks-global","enabled":true,"version":"1.0.0"}]}).to_string(),
@@ -1299,7 +1299,7 @@ fn skipping_a_hook_cannot_authorize_a_newly_eligible_agent() {
     }
     reply(
         "codex",
-        &["plugin", "list", "--json", "-m", "ks-global"],
+        &["plugin", "list", "--json", "--marketplace=ks-global"],
         r#"{"installed":[{"pluginId":"demo@ks-global","name":"demo","marketplaceName":"ks-global","enabled":true,"version":"1.0.0"}]}"#,
     );
     let retry = Prompt {
@@ -1427,7 +1427,7 @@ fn sync_resumes_failed_and_interrupted_grants_without_retrusting_a_revocation() 
         );
         case.runner.push(
             "codex",
-            &["plugin", "list", "--json", "-m", "ks-global"],
+            &["plugin", "list", "--json", "--marketplace=ks-global"],
             Err(RunError::Io("fixture omits verification".into())),
         );
     };
@@ -1722,7 +1722,7 @@ fn non_command_hooks_are_skipped_for_pending_and_reported_by_verify() {
             .is_empty()
     );
     case.refusal(case.approved(true), "handler");
-    case.runner.push("codex",&["plugin","list","--json","-m","ks-global"],Ok(crate::agents::env::CommandOutput {status:0,stdout:json!({"installed":[{"pluginId":"demo@ks-global","name":"demo","marketplaceName":"ks-global","enabled":true,"version":"1.0.0"}]}).to_string(),stderr:String::new()}));
+    case.runner.push("codex",&["plugin","list","--json","--marketplace=ks-global"],Ok(crate::agents::env::CommandOutput {status:0,stdout:json!({"installed":[{"pluginId":"demo@ks-global","name":"demo","marketplaceName":"ks-global","enabled":true,"version":"1.0.0"}]}).to_string(),stderr:String::new()}));
     case.queue(case.hook.clone());
     case.runner.push(
         "codex",

@@ -1,4 +1,7 @@
-use std::path::{Path, PathBuf};
+use std::{
+    collections::BTreeSet,
+    path::{Path, PathBuf},
+};
 
 use crate::{git::FetchUrl, https_marketplace::MarketplaceUrl, source::SourceId};
 
@@ -11,9 +14,23 @@ pub struct Native {
     pub plugins: Vec<NativePlugin>,
     /// Inventory and ownership marker warnings for the caller to render.
     pub warnings: Vec<Diagnostic>,
+    /// Remote catalogs excluded from this inventory.
+    pub remote_catalogs: BTreeSet<String>,
 }
 
 impl Native {
+    pub(crate) fn remote_catalog_note(&self) -> Option<String> {
+        (!self.remote_catalogs.is_empty()).then(|| {
+            let names = self
+                .remote_catalogs
+                .iter()
+                .map(String::as_str)
+                .collect::<Vec<_>>()
+                .join(", ");
+            format!("Codex remote catalog plugins are not checked: {names}.")
+        })
+    }
+
     pub(super) fn warn_marker(&mut self, agent: Agent, error: AdapterError) {
         self.warnings.push(
             Diagnostic::warning(format!(

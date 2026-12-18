@@ -800,9 +800,9 @@ mod fake {
                     .is_some_and(|args| args == ["plugin", "list"])
             {
                 assert!(
-                    spec.args
-                        .windows(2)
-                        .any(|pair| pair[0] == "-m" && !pair[1].is_empty()),
+                    spec.args.iter().any(|arg| arg
+                        .strip_prefix("--marketplace=")
+                        .is_some_and(|name| !name.is_empty())),
                     "unscoped plugin list: {:?}",
                     spec.args
                 );

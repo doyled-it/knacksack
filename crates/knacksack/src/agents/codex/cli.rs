@@ -1,4 +1,7 @@
-use std::collections::BTreeSet;
+use std::{
+    collections::BTreeSet,
+    time::{Duration, Instant},
+};
 
 use serde::Deserialize;
 
@@ -69,21 +72,52 @@ pub(super) struct Inventory {
 }
 
 pub(super) fn list(env: &AgentEnv) -> Result<Inventory, AdapterError> {
+    list_with_clock(env, None, Instant::now)
+}
+
+pub(super) fn list_selected(env: &AgentEnv, name: &str) -> Result<Inventory, AdapterError> {
+    list_with_clock(env, Some(name), Instant::now)
+}
+
+pub(super) fn list_with_clock(
+    env: &AgentEnv,
+    selected: Option<&str>,
+    now: impl Fn() -> Instant,
+) -> Result<Inventory, AdapterError> {
+    let deadline = now() + Duration::from_secs(60);
+    let remaining = || deadline.saturating_duration_since(now());
+    let markets = marketplace_details(env, remaining())?;
+    let remote: BTreeSet<_> = markets
+        .iter()
+        .filter(|market| market.is_remote_catalog())
+        .map(|market| market.name.as_str())
+        .collect();
     let mut plugins = Vec::new();
-    let mut remote_catalogs = BTreeSet::new();
-    for market in marketplace_details(env)? {
-        plugins.extend(list_marketplace(env, &market.name)?);
-        if market.is_remote_catalog() {
-            remote_catalogs.insert(display_marketplace(&market.name));
+    let mut seen = BTreeSet::new();
+    for market in &markets {
+        let name = market.name.as_str();
+        if selected.is_none_or(|selected| selected == name)
+            && !remote.contains(name)
+            && seen.insert(name)
+        {
+            plugins.extend(list_marketplace_with_budget(env, name, remaining())?);
         }
     }
     Ok(Inventory {
         plugins,
-        remote_catalogs,
+        remote_catalogs: remote.into_iter().map(display_marketplace).collect(),
     })
 }
 
 pub(super) fn list_marketplace(env: &AgentEnv, name: &str) -> Result<Vec<Plugin>, AdapterError> {
+    list_marketplace_with_budget(env, name, Duration::MAX)
+}
+
+fn list_marketplace_with_budget(
+    env: &AgentEnv,
+    name: &str,
+    remaining: Duration,
+) -> Result<Vec<Plugin>, AdapterError> {
     #[derive(Deserialize)]
     struct PluginList {
         installed: Vec<Plugin>,
@@ -95,7 +129,12 @@ pub(super) fn list_marketplace(env: &AgentEnv, name: &str) -> Result<Vec<Plugin>
             crate::git::process::redact_stderr(&message)
         ),
     };
-    let spec = spec(env, ["plugin", "list", "--json", "-m", name]);
+    if remaining.is_zero() {
+        return Err(failed("the 60-second inventory deadline elapsed".into()));
+    }
+    let option = format!("--marketplace={name}");
+    let mut spec = spec(env, ["plugin", "list", "--json", &option]);
+    spec.timeout = spec.timeout.min(remaining);
     let output = run_command(env, &spec).map_err(failed)?;
     let response: PluginList = serde_json::from_str(&output.stdout).map_err(|source| {
         failed(format!(
@@ -114,9 +153,11 @@ fn display_marketplace(name: &str) -> String {
 }
 
 pub(super) fn marketplaces(env: &AgentEnv) -> Result<Vec<String>, AdapterError> {
-    Ok(marketplace_details(env)?
+    Ok(marketplace_details(env, Duration::MAX)?
         .into_iter()
         .map(|market| market.name)
+        .collect::<BTreeSet<_>>()
+        .into_iter()
         .collect())
 }
 
@@ -140,12 +181,19 @@ impl Marketplace {
     }
 }
 
-fn marketplace_details(env: &AgentEnv) -> Result<Vec<Marketplace>, AdapterError> {
+fn marketplace_details(
+    env: &AgentEnv,
+    remaining: Duration,
+) -> Result<Vec<Marketplace>, AdapterError> {
     #[derive(Deserialize)]
     struct Listing {
         marketplaces: Vec<Marketplace>,
     }
-    let spec = spec(env, ["plugin", "marketplace", "list", "--json"]);
+    let mut spec = spec(env, ["plugin", "marketplace", "list", "--json"]);
+    if remaining.is_zero() {
+        return Err(error(&spec, "the 60-second inventory deadline elapsed"));
+    }
+    spec.timeout = spec.timeout.min(remaining);
     let listing: Listing = serde_json::from_str(&run(env, &spec)?.stdout).map_err(|source| {
         error(
             &spec,

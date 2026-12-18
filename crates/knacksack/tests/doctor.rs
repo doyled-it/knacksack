@@ -349,11 +349,11 @@ set -eu
 config="$HOME/.codex/config.toml"
 case "$*" in
   --version) printf 'codex-cli 0.170.0\n' ;;
-  "plugin list --json -m "*)
+  "plugin list --json --marketplace="*)
     if [ -f "$HOME/key" ]; then
       IFS= read -r key < "$HOME/key"
     fi
-    if [ "${key-}" != "" ] && [ "${key#*@}" = "$5" ]; then
+    if [ "${key-}" != "" ] && [ "${key#*@}" = "${4#*=}" ]; then
       printf '{"installed":[{"pluginId":"%s","name":"demo","marketplaceName":"%s","enabled":false}]}\n' "$key" "${key#*@}"
     else printf '{"installed":[]}\n'; fi ;;
   "plugin marketplace list --json")

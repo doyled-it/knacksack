@@ -139,13 +139,23 @@ pub(super) fn collect(
             return;
         }
     };
+    if let Some(note) = native.remote_catalog_note() {
+        findings.push(Finding::new(
+            "native_inventory_note",
+            Severity::Note,
+            Some(agent),
+            None,
+            Diagnostic::note(note),
+        ));
+    }
     findings.extend(native.warnings.into_iter().map(|diagnostic| {
-        let (id, severity) = if diagnostic.is_note {
-            ("native_inventory_note", Severity::Note)
-        } else {
-            ("native_inventory_warning", Severity::Warning)
-        };
-        Finding::new(id, severity, Some(agent), None, diagnostic)
+        Finding::new(
+            "native_inventory_warning",
+            Severity::Warning,
+            Some(agent),
+            None,
+            diagnostic,
+        )
     }));
     native_plugins(agent, &native.plugins, doctor, findings);
     let mut checked_other_projects = BTreeMap::new();
@@ -530,16 +540,14 @@ mod tests {
         if fail {
             runner.push(
                 "codex",
-                &["plugin", "list", "--json", "-m", "broken"],
+                &["plugin", "list", "--json", "--marketplace=broken"],
                 Err(RunError::TimedOut { secs: 30 }),
             );
         } else {
-            for name in ["catalog-remote", "local"] {
-                queue(
-                    &["plugin", "list", "--json", "-m", name],
-                    r#"{"installed":[]}"#,
-                );
-            }
+            queue(
+                &["plugin", "list", "--json", "--marketplace=local"],
+                r#"{"installed":[]}"#,
+            );
         }
         Doctor {
             env: &env,
@@ -563,6 +571,12 @@ mod tests {
             .filter(|finding| finding.id == "native_inventory_failed")
             .collect();
         assert_eq!(failures.len(), 1);
+        assert!(
+            failures[0]
+                .fix
+                .iter()
+                .any(|help| help.contains("codex plugin marketplace list --json"))
+        );
         let output = serde_json::to_string(&failures[0]).unwrap();
         assert_eq!(output.matches("broken").count(), 1, "{output}");
         assert!(

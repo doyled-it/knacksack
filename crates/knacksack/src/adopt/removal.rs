@@ -70,7 +70,7 @@ pub(crate) fn remove(
                         std::mem::take(&mut error.help).join(" ")
                     } else if row.agent == Agent::Codex {
                         format!(
-                            "Run `codex plugin list --json -m {}` to inspect the managed copy.",
+                            "Run `codex plugin list --json --marketplace={}` to inspect the managed copy.",
                             adoption.session.scope.marketplace_name()
                         )
                     } else {

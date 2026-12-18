@@ -45,6 +45,9 @@ fn preview_to(
     stdout_terminal: bool,
     (stdout, stderr): (&mut impl Write, &mut impl Write),
 ) -> io::Result<()> {
+    if let Some(note) = &plan.inventory_note {
+        writeln!(stderr, "note: {}", sanitize::text(note))?;
+    }
     if (globals.json || globals.quiet) && !dry_run && !(confirming && has_changes(plan)) {
         return Ok(());
     }

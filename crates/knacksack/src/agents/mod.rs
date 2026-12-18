@@ -1148,7 +1148,8 @@ impl From<AdapterError> for Diagnostic {
                 format!("run {command} to diagnose the failure"),
             ),
             AdapterError::MarketplaceInventory { message } => {
-                return Self::problem(message);
+                return Self::problem(message)
+                    .help("check the registrations with `codex plugin marketplace list --json`");
             }
             AdapterError::PluginValidation { message } => (
                 "plugin validation failed",
