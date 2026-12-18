@@ -17,7 +17,9 @@ use crate::{
     sync::{desired, notices::codex_project_mcp_notices, session::SkipReason},
 };
 
-use super::{Doctor, Finding, Scoped, Selected, Severity, inventory, ks};
+use super::{
+    BytecodeNote, Doctor, Finding, SKIPPED_BYTECODE, Scoped, Selected, Severity, inventory, ks,
+};
 
 struct VerifyRunner {
     inner: Arc<dyn CommandRunner>,
@@ -99,6 +101,7 @@ pub(super) fn agent(
     if present || owned.is_some() || relevant {
         match adapter.inspect(env, scope) {
             Ok(inspection) => {
+                bytecode_notes(result, agent, scope, inspection.skipped_bytecode);
                 if settings_valid && !inspection.drift.is_empty() {
                     inspected_drift = inspection.drift;
                     let can_repair = repairable(selected, &owned);
@@ -202,6 +205,7 @@ pub(super) fn agent(
     } else {
         match adapter.verify(&bounded, scope, &owned) {
             Ok(verification) => {
+                bytecode_notes(result, agent, scope, verification.skipped_bytecode);
                 for warning in verification.warnings {
                     let id = match warning {
                         AdapterWarning::HookEventUnsupported { .. } => "hook_event_unsupported",
@@ -234,6 +238,32 @@ pub(super) fn agent(
             result.offer_repair(agent);
         }
         result.findings.push(finding);
+    }
+}
+
+fn bytecode_notes(
+    result: &mut Scoped,
+    agent: Agent,
+    scope: &ScopeId,
+    skipped: BTreeSet<(String, String)>,
+) {
+    for (package, path) in skipped {
+        let mut note = Finding::new(
+            SKIPPED_BYTECODE,
+            Severity::Note,
+            Some(agent),
+            Some(scope),
+            Diagnostic::warning(format!(
+                "ignored Python bytecode cache `{path}` in {package}"
+            )),
+        );
+        note.bytecode = Some(BytecodeNote {
+            package,
+            folder: path,
+        });
+        if !result.findings.contains(&note) {
+            result.findings.push(note);
+        }
     }
 }
 

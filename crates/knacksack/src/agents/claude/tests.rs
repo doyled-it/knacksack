@@ -1308,11 +1308,63 @@ fn detection_and_inventory_use_bounded_commands_and_file_state_is_authoritative(
 }
 
 #[test]
-fn a_failed_update_keeps_the_previous_plugin_and_applies_the_other_package() {
+fn verify_leaves_generated_tree_inspection_to_doctor() {
     let f = Fixture::new();
     let scope = ScopeId::global();
+    f.sync(&scope, &f.desired("1.0.0")).unwrap();
+    let owned = ClaudeAdapter.owned(&f.env, &scope).unwrap();
+    fs::write(
+        f.marketplace(&scope, 1).join("plugins/demo/extra.txt"),
+        "changed",
+    )
+    .unwrap();
+    f.runner.push(
+        "claude",
+        &["plugin", "list", "--json"],
+        Ok(CommandOutput {
+            status: 0,
+            stdout: "[]".into(),
+            stderr: String::new(),
+        }),
+    );
+    assert!(
+        ClaudeAdapter
+            .verify(&f.env, &scope, &owned)
+            .unwrap()
+            .issues
+            .is_empty()
+    );
+    assert!(
+        !ClaudeAdapter
+            .inspect(&f.env, &scope)
+            .unwrap()
+            .drift
+            .is_empty()
+    );
+}
+
+#[test]
+fn a_failed_update_retains_the_previous_plugin_without_runtime_bytecode() {
+    let mut f = Fixture::new();
+    let scope = ScopeId::global();
     let original = f.desired("1.0.0");
+    let store = crate::store::Store::open(f.env.home.join("cache")).unwrap();
+    let package = &original.packages[0];
+    store
+        .add_tree(
+            &entries_from_dir(&package.tree).unwrap(),
+            &package.checksum,
+            crate::store::NamePolicy::Host,
+            crate::store::Limits::default(),
+        )
+        .unwrap();
+    f.env.store = Some(store);
     f.sync(&scope, &original).unwrap();
+    let before = ClaudeAdapter.owned(&f.env, &scope).unwrap().unwrap();
+    let runtime = "skills/demo/__pycache__";
+    let cache = f.marketplace(&scope, 1).join("plugins/demo").join(runtime);
+    fs::create_dir_all(&cache).unwrap();
+    fs::write(cache.join("sample.pyc"), "runtime").unwrap();
     let mut failed = f.desired("1.1.0").packages.remove(0);
     failed.tree = f.scratch.path().join("missing-tree");
     let mut other = original.packages[0].clone();
@@ -1324,6 +1376,16 @@ fn a_failed_update_keeps_the_previous_plugin_and_applies_the_other_package() {
     assert!(applied.outcomes[1].result.is_ok());
     let owner = ClaudeAdapter.owned(&f.env, &scope).unwrap().unwrap();
     assert_eq!(owner.packages[0].version, original.packages[0].version);
+    let retained = f.marketplace(&scope, 2).join("plugins/demo");
+    assert!(!retained.join(runtime).exists());
+    assert_eq!(
+        owner.packages[0].generated_checksum,
+        before.packages[0].generated_checksum
+    );
+    assert_eq!(
+        Some(checksum(Domain::Tree, &entries_from_dir(&retained).unwrap()).unwrap()),
+        owner.packages[0].generated_checksum
+    );
     assert!(
         f.marketplace(&scope, 2)
             .join("plugins/demo/skills/demo/SKILL.md")

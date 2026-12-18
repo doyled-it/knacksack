@@ -8,7 +8,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::Serialize;
 
 use crate::{
-    agents::{Adapter, Agent, AgentEnv, NativePlugin, NativeScope, NativeSource, same_project},
+    agents::{
+        Adapter, Agent, AgentEnv, NativePlugin, NativeScope, NativeSource, same_project,
+        tree_compare::SourceCaches,
+    },
+    checksum::Checksum,
     lock::{Lock, LockedPackage},
     output::diagnostic::Diagnostic,
     store::Store,
@@ -26,8 +30,15 @@ pub(crate) struct Candidate {
     pub agent: Agent,
     pub native: NativePlugin,
     pub source: NativeSource,
-    pub native_match: Option<(String, crate::checksum::Checksum)>,
+    pub native_match: Option<NativeMatch>,
     pub history_timed_out: bool,
+}
+
+#[derive(Clone)]
+pub(crate) struct NativeMatch {
+    pub revision: String,
+    pub checksum: Checksum,
+    pub source_caches: SourceCaches,
 }
 
 impl Candidate {

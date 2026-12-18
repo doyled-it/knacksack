@@ -467,7 +467,7 @@ fn installed_revision<'a>(row: &'a Candidate, package: &'a Package) -> Option<&'
             .iter()
             .find(|candidate| candidate.note_key() == row.note_key())
             .and_then(|candidate| candidate.native_match.as_ref())
-            .map(|(commit, _)| commit.as_str())
+            .map(|matched| matched.revision.as_str())
     } else {
         row.native.reported_revision()
     }
@@ -937,7 +937,11 @@ mod tests {
             },
             Some("1.4.0"),
         );
-        row.native_match = Some(("b".repeat(40), locked.checksum.clone()));
+        row.native_match = Some(crate::adopt::NativeMatch {
+            revision: "b".repeat(40),
+            checksum: locked.checksum.clone(),
+            source_caches: Default::default(),
+        });
         let package = Package {
             already_declared: true,
             edit: None,

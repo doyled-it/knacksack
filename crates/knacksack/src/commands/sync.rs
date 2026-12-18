@@ -239,10 +239,11 @@ fn execute(
         scope::require_paths(globals, command)?
     };
     let id = scope::scope_id(globals, &paths)?;
-    let env = AgentEnv::from_process_with_real_runner()?;
+    let mut env = AgentEnv::from_process_with_real_runner()?;
     let session = Session::new(paths, id, &env.state_dir);
     let fetch = FetchOptions::default();
     let cache = cache_dir(&StoreEnv::from_process())?;
+    env.store = Some(crate::store::Store::open(&cache)?);
     let show_diff = |lines: &[String]| render_diff(globals, lines);
     let preview = dry_run
         .then(tempfile::tempdir)

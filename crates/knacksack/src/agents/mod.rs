@@ -13,6 +13,7 @@ mod native;
 pub mod parts;
 pub mod state;
 pub mod support;
+pub(crate) mod tree_compare;
 pub mod types;
 pub(crate) mod version;
 
@@ -24,7 +25,10 @@ pub(crate) use native::{short_revision, version_label};
 pub use types::{PackageKind, PartId, Parts};
 
 use std::path::{Path, PathBuf};
-use std::{collections::BTreeMap, fmt};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fmt,
+};
 
 use knacksack_index::names::validate_package_name;
 use semver::Version;
@@ -753,6 +757,8 @@ pub struct Verification {
     pub issues: Vec<VerifyIssue>,
     /// Diagnostic notes about intentionally unsupported components.
     pub warnings: Vec<AdapterWarning>,
+    /// Package names and relative cache paths ignored during the comparison.
+    pub skipped_bytecode: BTreeSet<(String, String)>,
 }
 
 impl Verification {
@@ -762,6 +768,7 @@ impl Verification {
             findings: issues.iter().map(|issue| issue.detail.clone()).collect(),
             issues,
             warnings: Vec::new(),
+            skipped_bytecode: BTreeSet::new(),
         }
     }
 }
@@ -838,6 +845,8 @@ pub struct Inspection {
     pub orphaned_scopes: Vec<String>,
     /// Conditions discovered without running the agent.
     pub warnings: Vec<AdapterWarning>,
+    /// Package names and relative cache paths ignored during the comparison.
+    pub skipped_bytecode: BTreeSet<(String, String)>,
 }
 
 /// An owned hook still awaiting agent-side trust.

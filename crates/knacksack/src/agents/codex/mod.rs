@@ -20,7 +20,7 @@ use super::{
     HookTrust, Inspection, Native, NativePlugin, NativeScope, NativeSource, Owned, OwnerIdentity,
     Plan, ScopeId, Step, Verification, VerifyIssue, VerifyKind,
     marker::{FileStamp, OwnedPackage},
-    state,
+    state, tree_compare,
 };
 use crate::author::codex::MARKETPLACE_FILE as MANIFEST;
 use crate::executable::PartSource;
@@ -312,6 +312,7 @@ impl Adapter for CodexAdapter {
         };
         let mut skills = None;
         let mut warnings = Vec::new();
+        let mut skipped_bytecode = BTreeSet::new();
         for package in &owner.packages {
             let mut report = |kind, detail| {
                 issues.push(VerifyIssue::new(kind, Some(&package.plugin_key), detail))
@@ -377,6 +378,7 @@ impl Adapter for CodexAdapter {
                 Vec::new()
             };
             let ignored = |part: &super::PartId| unsupported.iter().any(|(id, _)| id == &part.id);
+            let mut cache_checks = trust::CacheChecks::new(env, &built, package);
             let mut observed = BTreeSet::new();
             for hook in trust::owned_hooks(&hooks, package) {
                 if hook.handler_type != "command" {
@@ -397,18 +399,25 @@ impl Adapter for CodexAdapter {
                     continue;
                 }
                 observed.insert(part);
-                if let Err(error) = trust::validate_hook(env, &built, package, hook, None) {
-                    let kind = if matches!(error, AdapterError::UntestedHookEvent) {
-                        VerifyKind::UntestedHookEvent
-                    } else {
-                        VerifyKind::Other
-                    };
-                    report(kind, error.to_string());
-                } else if hook.trust_status != "trusted" {
-                    report(
-                        VerifyKind::HookUntrusted,
-                        format!("{} is {}", hook.key, hook.trust_status),
-                    );
+                match cache_checks.validate_hook(hook, None) {
+                    Ok(skipped) => {
+                        skipped_bytecode
+                            .extend(skipped.into_iter().map(|path| (package.name.clone(), path)));
+                        if hook.trust_status != "trusted" {
+                            report(
+                                VerifyKind::HookUntrusted,
+                                format!("{} is {}", hook.key, hook.trust_status),
+                            );
+                        }
+                    }
+                    Err(error) => {
+                        let kind = if matches!(error, AdapterError::UntestedHookEvent) {
+                            VerifyKind::UntestedHookEvent
+                        } else {
+                            VerifyKind::Other
+                        };
+                        report(kind, error.to_string());
+                    }
                 }
             }
             if active {
@@ -416,19 +425,21 @@ impl Adapter for CodexAdapter {
                     Ok(mut expected) => {
                         warnings.extend(unsupported_event_warning(&package.name, &expected));
                         expected.hooks.retain(|part| !ignored(part));
-                        if !expected.mcp.is_empty()
-                            && let Err(error) = trust::verify_mcp_cache(
-                                env,
-                                &built,
-                                package,
-                                installed.and_then(|row| row.version.as_deref()),
-                            )
-                        {
-                            report(
-                                VerifyKind::CouldNotCheck,
-                                format!("{}: {error}", package.plugin_key),
-                            );
-                            expected.mcp.clear();
+                        if !expected.mcp.is_empty() {
+                            match cache_checks
+                                .verify_mcp_cache(installed.and_then(|row| row.version.as_deref()))
+                            {
+                                Ok(skipped) => skipped_bytecode.extend(
+                                    skipped.into_iter().map(|path| (package.name.clone(), path)),
+                                ),
+                                Err(error) => {
+                                    report(
+                                        VerifyKind::CouldNotCheck,
+                                        format!("{}: {error}", package.plugin_key),
+                                    );
+                                    expected.mcp.clear();
+                                }
+                            }
                         }
                         verify_components(
                             env,
@@ -447,6 +458,7 @@ impl Adapter for CodexAdapter {
         }
         let mut verification = Verification::from_issues(issues);
         verification.warnings = warnings;
+        verification.skipped_bytecode = skipped_bytecode;
         Ok(verification)
     }
 
@@ -506,9 +518,15 @@ impl Adapter for CodexAdapter {
         let root = marketplace(env, scope, owner.generation);
         for package in owner.packages {
             let path = root.join("plugins").join(&package.name);
-            if generated::directory_checksum(&path).ok().as_ref()
-                != package.generated_checksum.as_ref()
-            {
+            let actual = tree_compare::generated_checksum(env, &path, &package)
+                .ok()
+                .and_then(|(actual, skipped)| {
+                    inspection
+                        .skipped_bytecode
+                        .extend(skipped.into_iter().map(|path| (package.name.clone(), path)));
+                    actual
+                });
+            if actual != package.generated_checksum {
                 inspection.drift.push(format!(
                     "{} differs from the generated checksum",
                     path.display()
