@@ -154,6 +154,8 @@ fn help_section(name: &str) -> &'static str {
           group(ArgGroup::new("pin").args(["rev", "branch", "tag"])))]
 pub(crate) struct AddArgs {
     /// Package names with optional semver requirements.
+    ///
+    /// Several packages can share one marketplace.
     #[arg(required = true, value_name = "SPEC", value_parser = crate::sync::edit::parse_spec)]
     pub pkg: Vec<(String, Option<semver::VersionReq>)>,
     /// Read from this Git repository.
@@ -180,14 +182,14 @@ pub(crate) struct AddArgs {
     /// Pin this tag.
     #[arg(long)]
     pub tag: Option<String>,
-    /// Exclude a package part. Use hook:<event> (snake_case), mcp:<name>,
+    /// Exclude a part from every package. Use hook:<event> (snake_case), mcp:<name>,
     /// lsp:<name>, monitor:<name>, module:<path>, or setting:<name>.
     /// For containers, use skills/<name>, commands/<name>, agents/<name>,
     /// hooks, commands, or agents.
     /// Repeat to exclude more parts.
     #[arg(long, value_name = "PART")]
     pub without: Vec<String>,
-    /// Record the agents targeted by the dependency.
+    /// Record the target agents for every package.
     #[arg(long, value_delimiter = ',', value_parser = parse_agent)]
     pub agent: Vec<crate::agents::Agent>,
     /// Confirm the listed executable parts without a prompt.

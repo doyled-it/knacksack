@@ -69,7 +69,7 @@ A bare name or a name with only `version` is a short name, resolved only in the 
 Declares marketplaces beyond the built-in `claude-plugins-official`. A string
 identifies a Git repository. An inline table with `url` identifies an HTTPS
 marketplace manifest. An inline table with `path` identifies a working-tree folder.
-Use `ks add <package> --marketplace <alias>=<url>` to add a Git marketplace and a dependency in the same edit.
+Use `ks add <package>... --marketplace <alias>=<url>` to add a Git marketplace and its dependencies in the same edit.
 
 ```toml
 [marketplaces]

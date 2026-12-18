@@ -59,6 +59,18 @@ fn add_help_lists_exclusion_selectors() {
 }
 
 #[test]
+fn add_help_describes_shared_marketplace_and_package_options() {
+    isolated(cargo_bin_cmd!("ks"))
+        .args(["add", "--help"])
+        .assert()
+        .success()
+        .stdout(contains("Package names with optional semver requirements"))
+        .stdout(contains("Several packages can share one marketplace"))
+        .stdout(contains("Exclude a part from every package"))
+        .stdout(contains("Record the target agents for every package"));
+}
+
+#[test]
 fn declaration_note_has_one_source() {
     use knacksack::output::powers::DECLARED_NOTE;
     use std::{fs, path::Path};
