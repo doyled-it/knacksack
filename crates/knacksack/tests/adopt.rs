@@ -802,6 +802,197 @@ esac
         );
     }
 
+    fn inventory_failure_fixture(root: &Path) {
+        let commit = fixture_with(
+            root,
+            |repo| {
+                fs::create_dir_all(repo.join("alternate/.claude-plugin")).unwrap();
+                fs::write(
+                    repo.join("alternate/.claude-plugin/plugin.json"),
+                    r#"{"name":"alternate","version":"1.4.0"}"#,
+                )
+                .unwrap();
+                let catalog = repo.join(".claude-plugin/marketplace.json");
+                let data = fs::read_to_string(&catalog).unwrap();
+                fs::write(
+                    &catalog,
+                    data.replace(
+                        r#""alternate","source":"./demo""#,
+                        r#""alternate","source":"./alternate""#,
+                    ),
+                )
+                .unwrap();
+            },
+            &[],
+        );
+        claude_with(root, &commit, true, "1.4.0", "user", None);
+        knacksack::exec_support::write_executable(
+            &root.join("bin/claude"),
+            r#"#!/bin/sh
+case "$*" in
+  --version) printf "2.1.347\n" ;;
+  "plugin list --json")
+    printf "["
+    if [ ! -f "$HOME/alternate-removed" ]; then
+      printf "%s" '{"id":"alternate@native","scope":"user","version":"1.4.0","enabled":true}'
+      if [ ! -f "$HOME/removed" ]; then printf ","; fi
+    fi
+    if [ ! -f "$HOME/removed" ]; then
+      printf "%s" '{"id":"demo@native","scope":"user","version":"1.4.0","enabled":true}'
+    fi
+    printf "]\n" ;;
+  "plugin marketplace list --json")
+    printf "%s\n" '[{"name":"native","source":"git","url":"https://example.test/team/market"}]' ;;
+  "plugin validate "*) ;;
+  "plugin uninstall "*)
+    printf "%s\n" "$2 $3" >> "$HOME/uninstall-calls"
+    case "$3" in
+      alternate@native) printf "removed" > "$HOME/alternate-removed" ;;
+      demo@native) printf "removed" > "$HOME/removed" ;;
+      *) exit 2 ;;
+    esac
+    printf "{}\n" ;;
+  *) exit 2 ;;
+esac
+"#,
+        );
+        knacksack::exec_support::write_executable(
+            &root.join("bin/codex"),
+            r#"#!/bin/sh
+printf '%s\n' "$*" >> "$HOME/codex-calls"
+case "$*" in
+  --version) printf 'codex-cli 0.170.0\n' ;;
+  "plugin list --json") printf 'command timed out after 30 seconds\n' >&2; exit 1 ;;
+  *) exit 2 ;;
+esac
+"#,
+        );
+        fs::create_dir(root.join("config")).unwrap();
+        fs::write(root.join("config/ks.toml"), "[dependencies]\n").unwrap();
+        fs::write(
+            root.join("config/ks.lock"),
+            knacksack::lock::Lock::new(Vec::new()).write().unwrap(),
+        )
+        .unwrap();
+    }
+
+    fn assert_inventory_failure_preserves_files(
+        root: &Path,
+        args: &[&str],
+    ) -> std::process::Output {
+        let paths = [
+            "config/ks.toml",
+            "config/ks.lock",
+            "home/.claude/plugins/installed_plugins.json",
+        ];
+        let before = paths.map(|path| fs::read(root.join(path)).unwrap());
+        let result = command(root).args(args).assert().code(1);
+        assert_eq!(paths.map(|path| fs::read(root.join(path)).unwrap()), before);
+        assert!(!root.join("home/removed").exists());
+        assert!(!root.join("home/alternate-removed").exists());
+        assert!(!root.join("home/uninstall-calls").exists());
+        assert!(!root.join("state/adopt-journal.jsonl").exists());
+        assert_eq!(
+            fs::read_to_string(root.join("home/codex-calls")).unwrap(),
+            "plugin list --json\n"
+        );
+        result.get_output().clone()
+    }
+
+    #[test]
+    fn failed_native_inventory_leaves_the_scope_and_native_copies_intact() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        inventory_failure_fixture(&root);
+        let output = assert_inventory_failure_preserves_files(&root, &["adopt", "-g", "--yes"]);
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        for message in [
+            "Codex",
+            "native plugin list could not be read",
+            "Adoption wrote nothing",
+            "command timed out after 30 seconds",
+            "`ks adopt -g`",
+            "`ks adopt -g --agent claude`",
+        ] {
+            assert!(stderr.contains(message), "{stderr}");
+        }
+    }
+
+    #[test]
+    fn selected_agent_can_adopt_despite_the_other_inventory_failure() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        inventory_failure_fixture(&root);
+        command(&root)
+            .args(["adopt", "-g", "--yes", "--agent", "claude"])
+            .assert()
+            .success();
+        let manifest = fs::read_to_string(root.join("config/ks.toml")).unwrap();
+        for name in ["alternate", "demo"] {
+            assert!(
+                manifest
+                    .lines()
+                    .any(|line| line.starts_with(&format!("{name} = "))
+                        && line.contains(r#"agents = ["claude"]"#)),
+                "{manifest}"
+            );
+        }
+        let calls = fs::read_to_string(root.join("home/codex-calls")).unwrap_or_default();
+        assert!(!calls.contains("plugin list --json"), "{calls}");
+        assert!(root.join("home/removed").exists());
+        assert!(root.join("home/alternate-removed").exists());
+    }
+
+    #[test]
+    fn dry_run_previews_healthy_copies_and_reports_that_inventory_would_stop_adoption() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        inventory_failure_fixture(&root);
+        let output = assert_inventory_failure_preserves_files(&root, &["adopt", "-g", "--dry-run"]);
+        let stdout = String::from_utf8(output.stdout).unwrap();
+        assert!(stdout.contains("demo@native"), "{stdout}");
+        assert!(stdout.contains("alternate@native"), "{stdout}");
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        assert!(
+            stderr.contains("A real run would stop before writing"),
+            "{stderr}"
+        );
+        assert!(
+            stderr.contains("command timed out after 30 seconds"),
+            "{stderr}"
+        );
+    }
+
+    #[test]
+    fn failed_native_inventory_json_keeps_the_error_and_problem_skip() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        inventory_failure_fixture(&root);
+        let output =
+            assert_inventory_failure_preserves_files(&root, &["adopt", "-g", "--yes", "--json"]);
+        let document: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(document["status"], "error");
+        assert_eq!(document["error"]["code"], 1);
+        assert!(
+            document["error"]["headline"]
+                .as_str()
+                .unwrap()
+                .contains("Codex")
+        );
+        assert!(
+            document["error"]["help"]
+                .to_string()
+                .contains("ks adopt -g --agent claude")
+        );
+        assert_eq!(document["skipped"][0]["plugin"], "codex");
+        assert!(
+            document["skipped"][0]["reason"]
+                .as_str()
+                .unwrap()
+                .contains("command timed out after 30 seconds")
+        );
+    }
+
     #[test]
     fn two_agents_with_different_urls_for_the_alias_are_both_blocked() {
         let dir = tempfile::tempdir().unwrap();

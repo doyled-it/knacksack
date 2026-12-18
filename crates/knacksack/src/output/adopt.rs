@@ -583,12 +583,18 @@ pub(crate) fn finish(globals: &Globals, report: &ResultSet, outcome: Finish) -> 
     )
     .unwrap_or_else(|_| outcome.code(report));
     if globals.json {
-        let document = json!({
-            "status": if code == ExitCode::Failure { "problems" } else { "ok" },
-            "adopted": report.adopted,
-            "removed": report.removed,
-            "skipped": report.skipped,
-        });
+        let document = if let Some(error) = &report.inventory_error {
+            let mut document = super::json::error_document(error);
+            document["skipped"] = json!(report.skipped);
+            document
+        } else {
+            json!({
+                "status": if code == ExitCode::Failure { "problems" } else { "ok" },
+                "adopted": report.adopted,
+                "removed": report.removed,
+                "skipped": report.skipped,
+            })
+        };
         let _ = writeln!(io::stdout().lock(), "{document}");
     }
     code
@@ -603,6 +609,9 @@ fn write_outcome(
 ) -> io::Result<ExitCode> {
     let code = outcome.code(report);
     sync::write_notices(out, theme, &report.warnings, &report.notes)?;
+    if let Some(error) = &report.inventory_error {
+        sanitize::diagnostic(error).render(out, theme)?;
+    }
     let mut by_plugin = BTreeMap::<_, (bool, BTreeSet<_>, BTreeSet<_>)>::new();
     for skip in &report.skipped {
         let (problem, causes, helps) = by_plugin.entry(&skip.plugin).or_default();
@@ -656,7 +665,7 @@ fn write_outcome(
         }
     }
 
-    if !quiet {
+    if !quiet && report.inventory_error.is_none() {
         match outcome {
             Finish::Declined { .. } => writeln!(out, "Nothing changed.")?,
             Finish::Completed { dry_run: false } => {

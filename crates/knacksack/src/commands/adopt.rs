@@ -4,8 +4,8 @@ use std::sync::Arc;
 
 use crate::{
     ExitCode, Globals,
-    adopt::{self, Adoption, Planner, ResultSet},
-    agents::AgentEnv,
+    adopt::{self, Adoption, Planner, ResultSet, Skipped},
+    agents::{Agent, AgentEnv},
     cli::AdoptArgs,
     fetch::FetchOptions,
     lock::Lock,
@@ -77,7 +77,7 @@ fn execute(
         .cause(error.to_string())
         .help(invocation(globals))
     })?;
-    Planner {
+    let prepared = Planner {
         adoption: &adoption,
         text: &text,
         prior: existing.as_ref(),
@@ -98,12 +98,20 @@ fn execute(
             catalog
         },
     }
-    .prepare(&mut plan)?;
+    .prepare(&mut plan);
+    if plan.inventory_failed.is_empty() {
+        prepared?;
+    } else if let Err(error) = prepared {
+        plan.warnings.push(error);
+    }
     if options.dry_run || (!globals.quiet && !globals.json) {
         adoption.preview_edits(&mut plan);
     }
     crate::progress::end();
-    let confirming = !options.dry_run && !options.yes && render::can_confirm(globals);
+    let confirming = plan.inventory_failed.is_empty()
+        && !options.dry_run
+        && !options.yes
+        && render::can_confirm(globals);
     if let Err(error) = render::preview(
         globals,
         &mut plan,
@@ -120,6 +128,10 @@ fn execute(
     report.skipped.append(&mut plan.skipped);
     report.warnings.append(&mut plan.warnings);
     report.notes.append(&mut plan.notes);
+    if !plan.inventory_failed.is_empty() {
+        report_inventory_failure(globals, options, plan.inventory_failed, report);
+        return Ok(true);
+    }
     if options.dry_run || plan.packages.is_empty() {
         return Ok(true);
     }
@@ -242,6 +254,63 @@ fn invocation(globals: &Globals) -> &'static str {
         "ks adopt -g"
     } else {
         "ks adopt"
+    }
+}
+
+fn report_inventory_failure(
+    globals: &Globals,
+    options: &AdoptArgs,
+    failures: Vec<(Agent, Skipped)>,
+    report: &mut ResultSet,
+) {
+    let agents = failures
+        .iter()
+        .map(|(agent, _)| agent.display_name())
+        .collect::<Vec<_>>()
+        .join(" and ");
+    let headline = format!("The native plugin list could not be read for {agents}.");
+    let consequence = if options.dry_run {
+        "A real run would stop before writing."
+    } else {
+        "Adoption wrote nothing."
+    };
+    let headline = format!("{headline} {consequence}");
+    let mut diagnostic = if options.dry_run {
+        Diagnostic::note(headline)
+    } else {
+        Diagnostic::problem(headline)
+    }
+    .cause(format!(
+        "Adoption could not tell whether there are native copies on {agents}."
+    ));
+    let retry = invocation(globals);
+    diagnostic = diagnostic.help(format!("Re-run `{retry}` after the agent's list works."));
+    if let [(agent, _)] = failures.as_slice()
+        && globals.global
+        && options.agent.is_none()
+    {
+        let other = match agent {
+            Agent::Claude => Agent::Codex,
+            Agent::Codex => Agent::Claude,
+        };
+        diagnostic = diagnostic.help(format!(
+            "Adopt only {} with `{retry} --agent {}`.",
+            other.display_name(),
+            other.as_str()
+        ));
+    }
+    for (agent, mut skip) in failures {
+        if !options.dry_run {
+            diagnostic = diagnostic.cause(format!("{}: {}", agent.display_name(), skip.reason));
+            skip.previewed = true;
+            skip.help = None;
+        }
+        report.skipped.push(skip);
+    }
+    if options.dry_run {
+        report.warnings.push(diagnostic);
+    } else {
+        report.inventory_error = Some(diagnostic);
     }
 }
 
