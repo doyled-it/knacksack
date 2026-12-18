@@ -6,6 +6,35 @@ use crate::{
 
 const REWRITE: Mode = Mode::Rewrite;
 
+#[test]
+fn stopwatch_excludes_only_the_prompt_interval() {
+    let start = Instant::now();
+    let stopwatch = Stopwatch::at(start);
+    let now = std::cell::Cell::new(start + Duration::from_millis(20));
+    assert_eq!(stopwatch.elapsed_at(now.get()), Duration::from_millis(20));
+    wait_for_answer_with_clock(
+        || now.get(),
+        || now.set(now.get() + Duration::from_secs(60)),
+    );
+    assert_eq!(stopwatch.elapsed_at(now.get()), Duration::from_millis(20));
+    now.set(now.get() + Duration::from_millis(30));
+    assert_eq!(stopwatch.elapsed_at(now.get()), Duration::from_millis(50));
+}
+
+#[test]
+fn stopwatch_without_a_prompt_counts_all_work() {
+    let start = Instant::now();
+    let stopwatch = Stopwatch::at(start);
+    let now = start + Duration::from_millis(75);
+    let mut output = Vec::new();
+    Status::new("Resolved")
+        .count(1, "package")
+        .elapsed(stopwatch.elapsed_at(now))
+        .render(&mut output, &Theme::plain(80))
+        .unwrap();
+    assert_eq!(output, b"Resolved 1 package in 75ms\n");
+}
+
 pub(crate) fn assert_paused(action: impl FnOnce()) {
     #[derive(Clone, Default)]
     struct Capture(Arc<Mutex<Vec<u8>>>);

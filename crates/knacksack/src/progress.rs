@@ -1,6 +1,7 @@
 //! Terminal progress for command-line runs.
 
 use std::{
+    cell::Cell,
     io::{self, IsTerminal, Write},
     path::Path,
     sync::{Arc, Mutex, OnceLock, mpsc},
@@ -33,6 +34,51 @@ type Terminal = Display<TerminalWriter>;
 type TerminalProgress = Arc<Progress<TerminalWriter>>;
 
 static SINK: OnceLock<Option<TerminalProgress>> = OnceLock::new();
+
+thread_local! {
+    // Commands and their prompts run on the calling thread.
+    static PROMPT_WAIT: Cell<Duration> = const { Cell::new(Duration::ZERO) };
+}
+
+/// Time spent working, independent of whether progress output is enabled.
+pub(crate) struct Stopwatch {
+    start: Instant,
+    prior_wait: Duration,
+}
+
+impl Stopwatch {
+    pub(crate) fn start() -> Self {
+        Self::at(Instant::now())
+    }
+
+    fn at(start: Instant) -> Self {
+        Self {
+            start,
+            prior_wait: PROMPT_WAIT.get(),
+        }
+    }
+
+    pub(crate) fn elapsed(&self) -> Duration {
+        self.elapsed_at(Instant::now())
+    }
+
+    fn elapsed_at(&self, now: Instant) -> Duration {
+        (now - self.start).saturating_sub(PROMPT_WAIT.get() - self.prior_wait)
+    }
+}
+
+/// Exclude an interactive confirmation from any running stopwatch.
+pub(crate) fn wait_for_answer<T>(answer: impl FnOnce() -> T) -> T {
+    wait_for_answer_with_clock(Instant::now, answer)
+}
+
+fn wait_for_answer_with_clock<T>(now: impl Fn() -> Instant, answer: impl FnOnce() -> T) -> T {
+    let prompt = Stopwatch::at(now());
+    let result = answer();
+    let wait = prompt.elapsed_at(now());
+    PROMPT_WAIT.set(PROMPT_WAIT.get() + wait);
+    result
+}
 
 #[cfg(test)]
 thread_local! {

@@ -1,7 +1,5 @@
 //! Reconcile installed packages with the selected scope.
 
-use std::time::Instant;
-
 use serde_json::{Map, json};
 
 use crate::{
@@ -9,6 +7,7 @@ use crate::{
     agents::{Adapter, Agent, AgentEnv, claude::ClaudeAdapter, codex::CodexAdapter},
     fetch::FetchOptions,
     output::{self, diagnostic::Diagnostic, status::Status},
+    progress::Stopwatch,
     resolve::{lockgen::catalog_for, recheck::RegistryCheck},
     store::{StoreEnv, cache_dir},
     sync::{
@@ -50,7 +49,7 @@ pub(super) fn run_operation(
     skip_registry_check: bool,
 ) -> ExitCode {
     crate::progress::phase("Checking scope", None);
-    let start = Instant::now();
+    let timer = Stopwatch::start();
     let removed_roots = match &operation {
         Operation::Remove(names) => names
             .iter()
@@ -200,7 +199,7 @@ pub(super) fn run_operation(
             Status::new("Installed").summary(format!("{installed}, removed {removed}"))
         }
     };
-    let result = super::success(globals, &status.elapsed(start.elapsed()), fields);
+    let result = super::success(globals, &status.elapsed(timer.elapsed()), fields);
     output::sync::notices(globals, &report.warnings, &report.notes);
     result
 }
