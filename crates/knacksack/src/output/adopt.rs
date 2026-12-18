@@ -13,7 +13,7 @@ use crate::{
     adopt::{Candidate, Confirmation, Package, Plan, ResultSet},
     agents::{Agent, NativeSource},
     manifest::MarketplaceLocation,
-    sync::trust::Answer,
+    sync::trust::{Answer, write_review_lines},
 };
 
 use super::{diagnostic::Diagnostic, sanitize, sync, theme::Theme};
@@ -49,14 +49,14 @@ fn preview_to(
         writeln!(stderr, "note: {}", sanitize::text(note))?;
     }
     if (globals.json || globals.quiet) && !dry_run && !(confirming && has_changes(plan)) {
-        return Ok(());
+        return write_target_reviews(stderr, plan, globals.verbose > 0);
     }
-    let out: &mut dyn Write = if globals.json || (confirming && (globals.quiet || !stdout_terminal))
-    {
-        stderr
-    } else {
-        stdout
-    };
+    let mut out: &mut dyn Write =
+        if globals.json || (confirming && (globals.quiet || !stdout_terminal)) {
+            stderr
+        } else {
+            stdout
+        };
     let shown = write_preview(
         out,
         plan,
@@ -64,8 +64,20 @@ fn preview_to(
         globals.verbose > 0,
         dry_run,
     )?;
+    write_target_reviews(&mut out, plan, globals.verbose > 0)?;
     for index in shown {
         plan.skipped[index].previewed = true;
+    }
+    Ok(())
+}
+
+fn write_target_reviews(out: &mut impl Write, plan: &Plan, verbose: bool) -> io::Result<()> {
+    if !plan.target_reviews.is_empty() {
+        writeln!(
+            out,
+            "\nExecutable parts to approve for newly targeted agents"
+        )?;
+        write_review_lines(out, &Theme::plain(100), &plan.target_reviews, verbose)?;
     }
     Ok(())
 }

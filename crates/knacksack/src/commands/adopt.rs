@@ -16,7 +16,7 @@ use crate::{
         edit::{Operation, quote_argument},
         engine::{Engine, Request},
         session::Session,
-        trust::Answer,
+        trust::{self, Answer},
     },
 };
 
@@ -109,6 +109,10 @@ fn execute(
     if options.dry_run || (complete_inventory && !globals.quiet && !globals.json) {
         adoption.preview_edits(&mut plan);
     }
+    if complete_inventory && let (Some(previous), Some(proposed)) = (&existing, &plan.lock) {
+        plan.target_reviews =
+            trust::preview_new_targets(&session, &env, &store, previous, proposed)?;
+    }
     crate::progress::end();
     let confirming =
         complete_inventory && !options.dry_run && !options.yes && render::can_confirm(globals);
@@ -118,7 +122,7 @@ fn execute(
         options.dry_run,
         options.remove_project_scope,
         confirming,
-    ) && confirming
+    ) && (confirming || options.trust && !plan.target_reviews.is_empty())
     {
         return Err(
             Diagnostic::new("could not show the adoption preview", ExitCode::Failure)

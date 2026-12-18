@@ -17,7 +17,7 @@ use crate::{
     },
     checksum::Checksum,
     executable::PartSource,
-    lock::{Approval, ApprovalKind, Lock},
+    lock::{Approval, ApprovalKind, Lock, LockedPackage},
     marketplace::folder,
     output::{
         diagnostic::Diagnostic,
@@ -25,10 +25,11 @@ use crate::{
         sync::{part_label, review_field},
         theme::Theme,
     },
+    store::Store,
 };
 use knacksack_index::powers::PowerTable;
 
-use super::{desired, diff, edit::Operation, engine::Report};
+use super::{desired, diff, edit::Operation, engine, engine::Report, session::Session};
 
 /// The reason an executable part needs confirmation.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
@@ -40,6 +41,8 @@ pub enum Case {
     Local,
     /// The exact Codex hook and store checksum need confirmation.
     Codex,
+    /// The package did not previously target this agent in this scope.
+    NewTarget,
 }
 
 impl Case {
@@ -49,6 +52,7 @@ impl Case {
             Self::New => "new",
             Self::Local => "the lock approves this; confirm it on this machine",
             Self::Codex => "this hook has not been confirmed for Codex on this machine",
+            Self::NewTarget => "the package now targets this agent",
         }
     }
 }
@@ -618,11 +622,89 @@ pub trait Prompter {
     fn confirm(&self, needed: &[Needed], skippable: &[PartKey]) -> Answer;
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct ReviewLocks<'a> {
+    pub previous: &'a Lock,
+    pub proposed: &'a Lock,
+}
+
+impl ReviewLocks<'_> {
+    fn adds_target(self, name: &str, agent: Agent) -> bool {
+        self.previous
+            .packages
+            .iter()
+            .find(|package| package.name == name)
+            .is_some_and(|package| !desired::targets(package, agent))
+    }
+}
+
+/// Show the same executable review for newly targeted agents before adoption.
+pub(crate) fn preview_new_targets(
+    session: &Session,
+    env: &AgentEnv,
+    store: &Store,
+    previous: &Lock,
+    proposed: &Lock,
+) -> Result<Vec<Needed>, Diagnostic> {
+    let locks = ReviewLocks { previous, proposed };
+    let widened = |agent| -> Vec<&LockedPackage> {
+        if !engine::present(env, &session.scope, agent) {
+            return Vec::new();
+        }
+        proposed
+            .packages
+            .iter()
+            .filter(|package| {
+                desired::targets(package, agent) && locks.adds_target(&package.name, agent)
+            })
+            .collect()
+    };
+    let targets = [
+        (Agent::Claude, widened(Agent::Claude)),
+        (Agent::Codex, widened(Agent::Codex)),
+    ];
+    let mut needed = Vec::new();
+    if targets.iter().all(|(_, packages)| packages.is_empty()) {
+        return Ok(needed);
+    }
+    let local = LocalTrust::open(&env.state_dir)?;
+    let evidence = Evidence::read(&session.grant_evidence_path(), &session.scope)?;
+    for (agent, packages) in targets {
+        let packages = packages
+            .into_iter()
+            .map(|package| desired::package(package, store, &desired::Mode::Preview))
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut wanted = Desired::new(
+            packages
+                .into_iter()
+                .filter(|package| desired::skip_reason(agent, package).is_none())
+                .collect(),
+        )?;
+        prepare(
+            &session.scope,
+            &mut wanted,
+            agent,
+            locks,
+            &local,
+            &evidence,
+            &mut needed,
+        )?;
+    }
+    describe_folders(&mut needed, proposed, session.manifest_dir())?;
+    describe_history(
+        &mut needed,
+        previous,
+        proposed,
+        &mut diff::Trees::new(store, store),
+    );
+    Ok(needed)
+}
+
 pub(super) fn prepare(
     scope: &ScopeId,
     wanted: &mut Desired,
     agent: Agent,
-    lock: &Lock,
+    locks: ReviewLocks<'_>,
     local: &LocalTrust,
     evidence: &Evidence,
     needed: &mut Vec<Needed>,
@@ -637,6 +719,7 @@ pub(super) fn prepare(
         if approvals.is_empty() {
             continue;
         }
+        let new_target = locks.adds_target(&package.name, agent);
         let commands = build::commands_after_without(&package.tree, &package.without)?;
         for (approval, declaration) in approvals {
             let Some(part) = package
@@ -647,7 +730,7 @@ pub(super) fn prepare(
                 continue;
             };
             let powers_declared = declaration.is_some();
-            let present = lock.is_approved(
+            let present = locks.proposed.is_approved(
                 &package.name,
                 &package.source,
                 approval.kind,
@@ -671,6 +754,9 @@ pub(super) fn prepare(
             } else {
                 None
             };
+            let pending_grant = grant
+                .as_ref()
+                .is_some_and(|grant| evidence.entries.contains(grant));
             let case = if !present {
                 Some(Case::New)
             } else if local.local_approval_required(
@@ -681,9 +767,8 @@ pub(super) fn prepare(
                 part.source,
             ) {
                 Some(Case::Local)
-            } else if grant
-                .as_ref()
-                .is_some_and(|grant| !evidence.entries.contains(grant))
+            } else if grant.is_some()
+                && !pending_grant
                 && local.hook_confirmation_required(
                     &package.name,
                     &package.source,
@@ -692,6 +777,8 @@ pub(super) fn prepare(
                 )
             {
                 Some(Case::Codex)
+            } else if new_target && !pending_grant {
+                Some(Case::NewTarget)
             } else {
                 None
             };

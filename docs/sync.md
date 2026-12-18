@@ -212,6 +212,8 @@ all rows.
 ## Executable part approvals
 
 Sync asks once before installing executable parts that need confirmation.
+Adding an agent to an existing dependency requires review of the parts that
+run on that agent, even when the lock already approves them.
 The prompt groups parts by package and agent and shows what each part runs or loads, what its
 publisher says it needs, and why it needs confirmation. For a package from a folder
 marketplace, one line beneath the package header shows the resolved folder and

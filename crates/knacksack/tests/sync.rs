@@ -450,6 +450,63 @@ esac
 
 #[cfg(unix)]
 #[test]
+fn widening_agent_targets_reviews_an_already_approved_mcp_server() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    scripted_agents(&root);
+    fs::create_dir_all(root.join("config/plugin")).unwrap();
+    fs::write(
+        root.join("config/plugin/.mcp.json"),
+        r#"{"mcpServers":{"fixture":{"command":"echo"}}}"#,
+    )
+    .unwrap();
+    command(&root)
+        .args([
+            "add", "demo", "-g", "--path", "plugin", "--agent", "claude", "--trust",
+        ])
+        .assert()
+        .success();
+    let manifest = fs::read(root.join("config/ks.toml")).unwrap();
+    let lock = fs::read(root.join("config/ks.lock")).unwrap();
+    let approvals = fs::read(root.join("state/trust/local-approvals.json")).unwrap();
+    command(&root)
+        .args(["add", "demo", "-g", "--agent", "claude,codex"])
+        .assert()
+        .code(1)
+        .stderr(contains("MCP server needs confirmation"))
+        .stderr(contains("--trust"));
+    assert_eq!(fs::read(root.join("config/ks.toml")).unwrap(), manifest);
+    assert_eq!(fs::read(root.join("config/ks.lock")).unwrap(), lock);
+    assert_eq!(
+        fs::read(root.join("state/trust/local-approvals.json")).unwrap(),
+        approvals
+    );
+    assert!(!root.join("home/.codex/config.toml").exists());
+
+    let widened = String::from_utf8(manifest)
+        .unwrap()
+        .replace("[\"claude\"]", "[\"claude\", \"codex\"]");
+    assert!(widened.contains("\"codex\""), "{widened}");
+    fs::write(root.join("config/ks.toml"), &widened).unwrap();
+    command(&root)
+        .args(["sync", "-g"])
+        .assert()
+        .code(1)
+        .stderr(contains("MCP server needs confirmation"));
+    assert_eq!(
+        fs::read_to_string(root.join("config/ks.toml")).unwrap(),
+        widened
+    );
+    assert_eq!(fs::read(root.join("config/ks.lock")).unwrap(), lock);
+    assert_eq!(
+        fs::read(root.join("state/trust/local-approvals.json")).unwrap(),
+        approvals
+    );
+    assert!(!root.join("home/.codex/config.toml").exists());
+}
+
+#[cfg(unix)]
+#[test]
 fn codex_skips_multi_file_hooks_without_prompting() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path();

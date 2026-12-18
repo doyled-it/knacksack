@@ -15,6 +15,7 @@ use crate::{
     sync::{
         edit::AddSpec,
         session::{Session, SkipReason},
+        trust::Needed,
     },
 };
 
@@ -65,6 +66,7 @@ pub(crate) struct Plan {
     pub inventory_note: Option<String>,
     pub preview_rows: Vec<Candidate>,
     pub preview_notes: BTreeMap<(&'static str, String, NativeScope), PreviewEdit>,
+    pub target_reviews: Vec<Needed>,
     pub implicit_selection: bool,
 }
 

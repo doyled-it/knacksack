@@ -783,6 +783,177 @@ esac
     }
 
     #[test]
+    fn adoption_reviews_and_grants_a_hook_for_a_new_target() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let commit = fixture_with(
+            &root,
+            |repo| {
+                let hooks = repo.join("demo/hooks");
+                fs::create_dir(&hooks).unwrap();
+                fs::write(hooks.join("hooks.json"), r#"{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"echo fixture"}]}]}}"#).unwrap();
+            },
+            &[],
+        );
+        claude_with(&root, &commit, true, "1.4.0", "user", None);
+        fs::write(root.join("home/removed"), "").unwrap();
+        codex(&root, "https://example.test/team/market");
+        let script = root.join("bin/codex");
+        knacksack::exec_support::write_executable(
+            &script,
+            fs::read_to_string(&script)
+                .unwrap()
+                .replace(
+                    "config=",
+                    "cache=\"$HOME/.codex/plugins/cache/ks-global/demo/1.4.0\"\nconfig=",
+                )
+                .replace(
+                    "    printf installed",
+                    r#"    IFS= read -r market < "$HOME/market"
+    /bin/mkdir -p "$cache"
+    /bin/cp -R "$market/plugins/demo/." "$cache/"
+    /bin/cp "$HOME/../state/commands/global/pending-hook-grants.json" "$HOME/grant-at-install"
+    printf installed"#,
+                )
+                .replace(
+                    r#"    printf '{"id":2,"result":{"data":[]}}\n'"#,
+                    r#"    status=untrusted
+    if /usr/bin/grep -q trusted_content_hash "$config"; then status=trusted; fi
+    printf '{"id":2,"result":{"data":[{"hooks":[{"key":"demo@ks-global:hooks/hooks.json:session_start:0:0","pluginId":"demo@ks-global","source":"plugin","sourcePath":"%s/hooks/hooks.json","handlerType":"command","command":"echo fixture","trustStatus":"%s","currentHash":"sha256:%064d/sha256:%064d"}]}]}}\n' "$cache" "$status" 1 2"#,
+                ),
+        );
+        fs::create_dir_all(root.join("config")).unwrap();
+        fs::write(
+            root.join("config/ks.toml"),
+            "[dependencies]\ndemo = { marketplace = 'native', agents = ['claude'] }\n[marketplaces]\nnative = 'https://example.test/team/market'\n",
+        )
+        .unwrap();
+        command(&root)
+            .args(["sync", "-g", "--trust"])
+            .assert()
+            .success();
+        // A confirmation for the same hook in another scope is machine-wide.
+        use knacksack::{
+            agents::{ApprovedTrust, ScopeId, TrustItem, local_trust::LocalTrust},
+            lock::Lock,
+            store::Store,
+            sync::desired::{self, Mode},
+        };
+        let lock = Lock::parse(&fs::read_to_string(root.join("config/ks.lock")).unwrap()).unwrap();
+        assert_eq!(lock.packages[0].agents, [knacksack::agents::Agent::Claude]);
+        let store = Store::open(root.join("cache")).unwrap();
+        let package = desired::package(&lock.packages[0], &store, &Mode::Full).unwrap();
+        let scope = ScopeId::project(&root).unwrap();
+        let approval = ApprovedTrust::new(
+            &scope,
+            &package,
+            TrustItem {
+                plugin_key: scope.plugin_key(&package.name).unwrap(),
+                hook: package.parts.hooks[0].clone(),
+                command: "echo fixture".into(),
+                store_checksum: package.checksum.clone(),
+                needs_reprompt: false,
+            },
+        )
+        .unwrap();
+        LocalTrust::open(&root.join("state"))
+            .unwrap()
+            .confirm_hook(&approval)
+            .unwrap();
+        let paths = [
+            "config/ks.toml",
+            "config/ks.lock",
+            "state/trust/local-approvals.json",
+        ];
+        let before = paths.map(|path| fs::read(root.join(path)).unwrap());
+        let assert_unchanged = || {
+            assert_eq!(paths.map(|path| fs::read(root.join(path)).unwrap()), before);
+            for path in [
+                "home/managed",
+                "home/codex-removed",
+                "home/.codex/config.toml",
+                "state/adopt-journal.jsonl",
+                "state/commands/global/pending-hook-grants.json",
+            ] {
+                assert!(!root.join(path).exists(), "{path}");
+            }
+        };
+        command(&root)
+            .args(["adopt", "-g", "--agent", "codex", "--yes"])
+            .assert()
+            .code(1)
+            .stderr(contains("needs confirmation on this machine"))
+            .stderr(contains("--trust"))
+            .stdout(contains("hook: session_start"));
+        assert_unchanged();
+
+        let pty = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../proof/pty-answer.py");
+        let adopt = |answer: &str| {
+            Command::new("python3")
+                .env_clear()
+                .env("HOME", root.join("home"))
+                .env("KNACKSACK_CONFIG_DIR", root.join("config"))
+                .env("KNACKSACK_CACHE_DIR", root.join("cache"))
+                .env("KNACKSACK_STATE_DIR", root.join("state"))
+                .env(
+                    "PATH",
+                    std::env::join_paths([root.join("bin"), "/usr/bin".into(), "/bin".into()])
+                        .unwrap(),
+                )
+                .current_dir(&root)
+                .arg(&pty)
+                .args([
+                    answer,
+                    env!("CARGO_BIN_EXE_ks"),
+                    "--color",
+                    "never",
+                    "adopt",
+                    "-g",
+                    "--agent",
+                    "codex",
+                    "--yes",
+                ])
+                .output()
+                .unwrap()
+        };
+        let declined = adopt("n");
+        let output = String::from_utf8_lossy(&declined.stdout);
+        assert!(!declined.status.success(), "{output}");
+        assert!(
+            output.contains("adoption requires approval for all executable parts"),
+            "{output}"
+        );
+        assert_unchanged();
+
+        let accepted = adopt("y");
+        let output = String::from_utf8_lossy(&accepted.stdout);
+        assert!(accepted.status.success(), "{output}");
+        assert_eq!(output.matches("[y/N]").count(), 1, "{output}");
+        assert!(!output.contains("has no pending approval"), "{output}");
+        assert!(!output.contains("does not match"), "{output}");
+        assert!(output.contains("Removed 1 native copy"), "{output}");
+        let evidence: serde_json::Value =
+            serde_json::from_slice(&fs::read(root.join("home/grant-at-install")).unwrap()).unwrap();
+        assert_eq!(
+            evidence,
+            serde_json::json!([{"scope":"global","plugin":"demo@ks-global","hook":"hooks/hooks.json:session_start:0:0","checksum":package.checksum}])
+        );
+        assert!(
+            !root
+                .join("state/commands/global/pending-hook-grants.json")
+                .exists()
+        );
+        let config = fs::read_to_string(root.join("home/.codex/config.toml")).unwrap();
+        assert_eq!(config.matches("trusted_content_hash").count(), 1);
+        assert!(root.join("home/codex-removed").is_file());
+        command(&root)
+            .args(["doctor", "-g"])
+            .assert()
+            .success()
+            .stdout("No problems found\n");
+    }
+
+    #[test]
     fn codex_uses_verified_global_install_and_keeps_the_marketplace() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().canonicalize().unwrap();
