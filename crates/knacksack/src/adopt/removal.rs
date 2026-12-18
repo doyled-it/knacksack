@@ -10,7 +10,7 @@ use serde::Serialize;
 
 use crate::{
     agents::{
-        AdapterError, AdapterWarning, Agent, NativeScope, VerifyKind,
+        AdapterError, AdapterWarning, Agent, NativeScope,
         claude::ClaudeAdapter,
         codex::CodexAdapter,
         state::{ScopeLock, atomic_write},
@@ -70,7 +70,7 @@ pub(crate) fn remove(
                     };
                     let mut skip = Skipped::candidate(row, detail);
                     skip.hook_blocker = Some(format!(
-                        "{} was not adopted because its Codex hook is not trusted yet. Run `ks sync{scope}`, then adopt again.",
+                        "{} was not adopted: its Codex hook is not trusted yet. Run `ks sync{scope}`, then adopt again.",
                         row.native.name
                     ));
                     report.skipped.push(skip);
@@ -279,13 +279,24 @@ fn gate(
             })
     } else {
         let key = installed.plugin_key.clone();
-        let verification = adapter.verify(adoption.env, scope, &Some(owner))?;
+        let owned = Some(owner);
+        let verification = adapter.verify(adoption.env, scope, &owned)?;
         if let Some(issue) = verification
             .issues
             .into_iter()
             .find(|issue| issue.plugin.as_ref().is_none_or(|plugin| *plugin == key))
         {
-            if issue.kind == VerifyKind::HookUntrusted {
+            if let Some(hook) = issue.untrusted_hook_key()
+                && let Some(trust) = adapter.hook_trust()
+                && trust
+                    .missing_grants(
+                        adoption.env,
+                        scope,
+                        owned.as_ref().expect("owned plugin"),
+                        false,
+                    )
+                    .is_ok_and(|missing| missing.iter().any(|(key, _)| key == hook))
+            {
                 return Ok(Gate::UntrustedHook(issue.detail));
             }
             let (detail, help) = issue.into_detail();

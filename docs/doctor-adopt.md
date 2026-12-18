@@ -68,11 +68,14 @@ folder by plugin and shows other missing generated files relative to the state
 directory. Use `-v` to see the underlying filesystem error. Repair uses cached
 trees and can fetch missing trees when online.
 If repair requires trust approval, doctor gives the sync command that can ask
-for it. For an untrusted Codex hook, doctor suggests `ks sync` for a project
-install or `ks sync -g` for a global install. It includes `--trust` when
-the session is unattended. Doctor preserves user enablement choices and previous marketplace
-generations during repair. It leaves native installations and unowned settings
-for the user to manage.
+for it. For a missing Codex hook grant, doctor suggests `ks sync` for a
+project install or `ks sync -g` for a global install. It includes `--trust`
+for revoked grants and unattended sessions. When Codex rejects a hash in
+settings, doctor directs you to review the hook in Codex.
+
+Doctor preserves user enablement choices and previous marketplace generations
+during repair. It leaves native installations and unowned settings for the
+user to manage.
 
 Stale-project cleanup removes the project's ks-owned settings before discarding
 its ownership record. If cleanup fails, doctor keeps the record and reports the
@@ -171,9 +174,9 @@ copy, adopt writes `agents = ["claude"]`. The skip is informational in an
 unnamed scan. A named request for the skipped copy exits 1.
 
 Adopt lists parts that need approval in the executable review. This includes
-hooks in an already installed managed copy when its Codex trust entry is
-missing. Use `--dry-run --json` to get
-them in the `target_reviews` field. `--yes` confirms adoption and does not
+installed hooks that sync can review for a missing grant. Use
+`--dry-run --json` to get them in the `target_reviews` field.
+`--yes` confirms adoption and does not
 approve executable parts. Approve the parts at the separate trust prompt or
 pass `--trust` to accept them in an unattended run.
 
@@ -191,11 +194,11 @@ The managed plugin must be enabled. These checks cannot confirm what the
 agent actually loaded. When the validator reports only that the plugin's
 exact name is reserved, adopt records a note and can remove the native copy.
 Other validation errors are reported and the native copy stays installed.
-If adoption was interrupted after the manifest was written, rerun the command to finish sync
-before the removal checks. If the matching managed copy is already installed,
-the rerun goes directly to those checks once any missing hook grants are
-resolved. If Codex still reports an untrusted hook at the removal check,
-adopt names the blocked package and keeps the native copy.
+If adoption was interrupted after writing the manifest, rerun the command to
+finish sync before the removal checks. Once the managed copy is installed and
+eligible missing hook grants are resolved, the rerun goes directly to those
+checks. If Codex reports an untrusted hook there, adopt keeps the native copy.
+It suggests sync when a missing grant can be reviewed through sync.
 
 Removing a Claude Code project-scope plugin edits `.claude/settings.json`.
 Approve that removal for each plugin at the terminal or pass

@@ -132,6 +132,7 @@ fn execute(
             &ADAPTERS,
             existing.as_ref(),
             plan.lock.as_ref(),
+            options.trust,
         ) {
             Ok(review) => plan.target_reviews = review,
             Err(error) => {

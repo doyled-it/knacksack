@@ -6,7 +6,7 @@ mod generated;
 mod rpc;
 mod settings;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 mod trust;
 
 use std::{
@@ -113,10 +113,17 @@ impl CodexAdapter {
             return Ok(current);
         }
         let user = settings::Settings::read(settings::user_path(env))?;
-        let drift = apply::drift_with_user(env, scope, owner, false, &user)?;
+        let project = settings::project_path(scope)
+            .map(settings::Settings::read_project)
+            .transpose()?;
+        let drift = apply::drift_with_settings(env, scope, owner, false, &user, project.as_ref())?;
         Ok(if !drift.is_empty() {
             Current::No(drift.join(", "))
-        } else if check_hook_grants && trust::missing_grants(owner, &user).next().is_some() {
+        } else if check_hook_grants
+            && trust::owned_hooks_without_grants(owner, &user, project.as_ref(), false)
+                .next()
+                .is_some()
+        {
             Current::HookGrantMissing
         } else {
             Current::Yes
@@ -297,9 +304,7 @@ impl Adapter for CodexAdapter {
             if project
                 .as_ref()
                 .unwrap_or(&user)
-                .get(&["plugins", &package.plugin_key, "enabled"])
-                .and_then(toml_edit::Item::as_bool)
-                == Some(false)
+                .plugin_disabled(&package.plugin_key)
             {
                 report(
                     VerifyKind::Disabled,

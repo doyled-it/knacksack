@@ -123,11 +123,11 @@ When the stamp matches and the agents' owned installations are current,
 connection. The audit uses the recorded package layouts and skips. Removing
 cached trees leaves installed plugins available and preserves this fast path.
 A changed input file, changed path package, or unusable stamp causes a full
-check. The audit also checks whether the installed Codex hook IDs have trust
-entries in the user configuration. A missing entry sends sync to the normal
-executable review. Schema 4 rejects older stamps independently of the knacksack version.
+check. Schema 4 rejects older stamps independently of the knacksack version.
 A successful full check replaces the old stamp. The audit skips agent version
-checks and reads no version warning history.
+checks and version warning history. It checks the installed hook IDs of enabled
+Codex plugins against the user settings and sends missing grants to the
+executable review.
 
 A full sync checks installed agent versions. Coverage includes the exact
 versions tested by ks and newer stable patches on the same major and minor
@@ -301,11 +301,15 @@ Before granting a confirmed hook in Codex, sync writes
 entry binds the scope, plugin, hook ID, and store checksum. A later sync
 resumes an unfinished grant for the same contents and clears the entry
 once the Codex marker records the grant. A changed checksum requires new
-confirmation. If an installed hook has no trust entry and no unfinished grant,
+confirmation. If an installed hook has no trust entry, no recorded revocation,
+and no unfinished grant,
 `ks sync` (`ks sync -g` for global installs) includes it in the same prompt as
 other parts that need approval. Declining or running without a terminal leaves
 the hook untrusted and keeps the installation unchanged. In an unattended run,
 pass `--trust` to accept the listed parts.
+A revoked hook without an unfinished grant stays untrusted. Once sync records
+that revocation, later no-op runs leave the hook alone. Use `ks sync --trust`
+(`ks sync -g --trust` for global installs) to restore a revoked grant.
 
 See the [lock format](lock.md), [dependency resolution](resolution.md), and
 [recorded powers scenarios](proof/powers.md).

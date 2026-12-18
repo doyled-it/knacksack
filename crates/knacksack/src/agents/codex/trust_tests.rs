@@ -1551,17 +1551,22 @@ fn sync_resumes_failed_and_interrupted_grants_without_retrusting_a_revocation() 
     // A crash after the marker commit could leave an evidence file behind.
     fs::write(&pending, &evidence).unwrap();
     queue_cli();
+    case.queue(case.hook.clone());
     let refused = run_with(false, &Decline);
     assert!(!refused.audited);
-    assert!(refused.blocked.is_some());
+    assert!(refused.blocked.is_none());
     assert!(refused.failed.is_empty(), "{:?}", refused.failed);
-    assert_eq!(fs::read(&pending).unwrap(), evidence);
+    assert!(!pending.exists());
+    let calls = case.runner.calls().len();
+    assert!(run_with(false, &Decline).audited);
+    assert_eq!(case.runner.calls().len(), calls);
     assert!(
         !fs::read_to_string(&case.config)
             .unwrap()
             .contains("trusted_content_hash")
     );
     // A later exclusion invalidates old evidence even when the source checksum is unchanged.
+    fs::write(&pending, &evidence).unwrap();
     excluded.set(true);
     queue_cli();
     let excluded_hook = run();

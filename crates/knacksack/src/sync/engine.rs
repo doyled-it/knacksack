@@ -250,6 +250,7 @@ impl Engine<'_> {
             if current
                 && !(agents.iter().any(|adapter| adapter.agent() == Agent::Codex)
                     && self.session.grant_evidence_path().exists())
+                && !(request.trust && self.has_revoked_grants(&agents)?)
             {
                 let mut report = Report::new(lock.clone(), Vec::new());
                 report.audited = true;
@@ -640,7 +641,13 @@ impl Engine<'_> {
                                 materialising.insert(package.name.clone());
                             }
                         }
-                        let missing_grants = trust::missing_grants(adapter, self.env, &owned)?;
+                        let missing_grants = trust::reviewable_missing_grants(
+                            adapter,
+                            self.env,
+                            &self.session.scope,
+                            &owned,
+                            request.trust,
+                        )?;
                         trees_to_verify.extend(
                             missing_grants
                                 .iter()
@@ -799,14 +806,11 @@ impl Engine<'_> {
                             } else {
                                 ""
                             };
-                            let mut diagnostic = Diagnostic::new(
+                            let diagnostic = Diagnostic::new(
                                     "adoption requires approval for all executable parts",
                                     ExitCode::Failure,
                                 )
-                                .cause("adoption keeps the native plugin's hooks, MCP servers and other parts that run code")
-                                .help(format!(
-                                    "run `ks adopt{scope}` to review the parts or `ks adopt{scope} --trust` to approve them"
-                                ));
+                                .cause("adoption keeps the native plugin's hooks, MCP servers and other parts that run code");
                             let mut adopted = direct.clone();
                             adopted.dependencies.retain(|name, _| {
                                 reviewed.iter().any(|package| package.name == *name)
@@ -814,22 +818,24 @@ impl Engine<'_> {
                                         if specs.iter().any(|spec| spec.name == *name))
                             });
                             let related = lockgen::prune(&adopted, &prospective);
-                            if report.needed.iter().any(|part| {
+                            let help = if report.needed.iter().any(|part| {
                                 direct.dependencies.contains_key(&part.package)
                                     && !related
                                         .packages
                                         .iter()
                                         .any(|package| package.name == part.package)
                             }) {
-                                diagnostic = diagnostic.help(format!(
+                                format!(
                                     "run `ks sync{scope}` first to review or skip the unrelated parts"
-                                ));
-                            } else if report.needed.iter().any(|part| part.recovering_grant) {
-                                diagnostic = diagnostic.help(format!(
-                                    "run `ks sync{scope}` to review the hook, then adopt again"
-                                ));
-                            }
-                            report.blocked = Some(diagnostic);
+                                )
+                            } else if report.needed.iter().all(|part| part.recovering_grant) {
+                                format!("run `ks sync{scope}` to review the hook, then adopt again")
+                            } else {
+                                format!(
+                                    "run `ks adopt{scope}` to review the parts or `ks adopt{scope} --trust` to approve them"
+                                )
+                            };
+                            report.blocked = Some(diagnostic.help(help));
                             return Ok(report);
                         }
                         Answer::Skip(keys)
@@ -1007,6 +1013,30 @@ impl Engine<'_> {
             }
         }
         Ok(report)
+    }
+
+    fn has_revoked_grants(&self, agents: &[&dyn Adapter]) -> Result<bool, Diagnostic> {
+        for &adapter in agents
+            .iter()
+            .filter(|adapter| adapter.hook_trust().is_some())
+        {
+            let owned = adapter.owned(self.env, &self.session.scope)?;
+            if owned
+                .as_ref()
+                .is_some_and(|owner| !owner.revoked.is_empty() || !owner.user_trusted.is_empty())
+                && !trust::reviewable_missing_grants(
+                    adapter,
+                    self.env,
+                    &self.session.scope,
+                    &owned,
+                    true,
+                )?
+                .is_empty()
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     fn current_registry_packages(

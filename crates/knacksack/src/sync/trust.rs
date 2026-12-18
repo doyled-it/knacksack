@@ -54,7 +54,7 @@ impl Case {
         match self {
             Self::New => "new",
             Self::Local => "the lock approves this; confirm it on this machine",
-            Self::Codex => "this hook has not been confirmed for Codex on this machine",
+            Self::Codex => "this hook needs a Codex trust grant",
             Self::NewTarget => "installing the package for this agent needs approval in this scope",
         }
     }
@@ -635,13 +635,15 @@ pub(super) struct ReviewState<'a> {
     pub missing_grants: &'a BTreeSet<(String, Checksum)>,
 }
 
-pub(super) fn missing_grants(
+pub(super) fn reviewable_missing_grants(
     adapter: &dyn Adapter,
     env: &AgentEnv,
+    scope: &ScopeId,
     owned: &Owned,
+    include_revoked: bool,
 ) -> Result<BTreeSet<(String, Checksum)>, AdapterError> {
     match (adapter.hook_trust(), owned.as_ref()) {
-        (Some(hooks), Some(owner)) => hooks.missing_grants(env, owner),
+        (Some(hooks), Some(owner)) => hooks.missing_grants(env, scope, owner, include_revoked),
         _ => Ok(BTreeSet::new()),
     }
 }
@@ -663,6 +665,7 @@ pub(crate) fn preview_new_targets(
     adapters: &[&dyn Adapter],
     previous: Option<&Lock>,
     proposed: Option<&Lock>,
+    explicit_trust: bool,
 ) -> Result<Vec<Needed>, Diagnostic> {
     let Some(lock) = proposed.or(previous) else {
         return Ok(Vec::new());
@@ -676,7 +679,8 @@ pub(crate) fn preview_new_targets(
             continue;
         }
         let owned = adapter.owned(env, &session.scope)?;
-        let missing_grants = missing_grants(adapter, env, &owned)?;
+        let missing_grants =
+            reviewable_missing_grants(adapter, env, &session.scope, &owned, explicit_trust)?;
         let packages = lock
             .packages
             .iter()
@@ -1292,7 +1296,12 @@ pub(super) fn blocked(
 ) -> Diagnostic {
     match case {
         Answer::Declined => {
-            let mut diagnostic = Diagnostic::new("installation declined", ExitCode::Failure);
+            let headline = if needed.iter().all(|part| part.recovering_grant) {
+                "review declined"
+            } else {
+                "installation declined"
+            };
+            let mut diagnostic = Diagnostic::new(headline, ExitCode::Failure);
             if needed.iter().any(|part| part.recovering_grant) {
                 let command = Operation::Sync.invocation(global);
                 diagnostic = diagnostic.help(format!("run `{command}` to review the hook"));
@@ -1692,10 +1701,7 @@ mod tests {
         let lines = review_lines(&[changed, unchanged, hook(Case::Codex)], false);
         assert!(lines.contains(&"    changed since you approved 1.0.0".into()));
         assert!(lines.contains(&format!("    {}", Case::Local.description())));
-        assert!(
-            lines
-                .contains(&"    this hook has not been confirmed for Codex on this machine".into())
-        );
+        assert!(lines.contains(&"    this hook needs a Codex trust grant".into()));
     }
 
     #[test]

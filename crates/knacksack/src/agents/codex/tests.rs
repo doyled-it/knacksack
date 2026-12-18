@@ -344,7 +344,7 @@ fn success() -> CommandOutput {
     }
 }
 
-pub(super) fn fixture() -> (
+pub(crate) fn fixture() -> (
     tempfile::TempDir,
     AgentEnv,
     Arc<FakeRunner>,
@@ -364,6 +364,12 @@ pub(super) fn fixture() -> (
             .unwrap();
         let args: Vec<_> = spec.args.iter().map(String::as_str).collect();
         match args.as_slice() {
+            ["--version"] => {
+                return Ok(CommandOutput {
+                    stdout: "0.170.0".into(),
+                    ..success()
+                });
+            }
             ["plugin", "marketplace", "add", path] => {
                 if fail.swap(false, Ordering::SeqCst) {
                     return Err(RunError::TimedOut { secs: 30 });

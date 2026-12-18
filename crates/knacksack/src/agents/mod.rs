@@ -832,6 +832,14 @@ impl VerifyIssue {
         }
         (self.detail, Vec::new())
     }
+
+    pub(crate) fn untrusted_hook_key(&self) -> Option<&str> {
+        if self.kind != VerifyKind::HookUntrusted {
+            return None;
+        }
+        let (key, _) = self.detail.rsplit_once(" is ")?;
+        Some(key)
+    }
 }
 
 /// Findings from inspecting installed state without an agent process.
@@ -1377,9 +1385,13 @@ pub trait HookTrust {
     /// Read the missing settings keys for the current marker's hooks without starting the agent.
     fn missing_grants(
         &self,
-        env: &AgentEnv,
-        owner: &marker::Owner,
-    ) -> Result<BTreeSet<(String, Checksum)>, AdapterError>;
+        _env: &AgentEnv,
+        _scope: &ScopeId,
+        _owner: &marker::Owner,
+        _include_revoked: bool,
+    ) -> Result<BTreeSet<(String, Checksum)>, AdapterError> {
+        Ok(BTreeSet::new())
+    }
 
     /// Identify owned hooks that the agent still refuses to run.
     fn pending(&self, env: &AgentEnv, scope: &ScopeId) -> Result<Vec<TrustItem>, AdapterError>;
