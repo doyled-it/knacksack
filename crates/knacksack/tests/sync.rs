@@ -1150,6 +1150,160 @@ impl<'a> GitProject<'a> {
 }
 
 #[cfg(unix)]
+const BATCH_MARKETPLACE: &str = "batch=https://example.test/team/batch";
+
+#[cfg(unix)]
+fn batch_marketplace(git: &GitProject<'_>, with_hooks: bool) {
+    let repo = git.repo("batch");
+    fs::create_dir_all(repo.join(".claude-plugin")).unwrap();
+    fs::write(
+        repo.join(".claude-plugin/marketplace.json"),
+        r#"{"name":"batch","owner":{"name":"Example"},"plugins":[{"name":"a","source":"./a"},{"name":"b","source":"./b"}]}"#,
+    )
+    .unwrap();
+    for name in ["a", "b"] {
+        let plugin = repo.join(name);
+        fs::create_dir_all(plugin.join("skills/demo")).unwrap();
+        fs::write(plugin.join("skills/demo/SKILL.md"), "Example skill.\n").unwrap();
+        fs::create_dir(plugin.join("commands")).unwrap();
+        fs::write(plugin.join("commands/demo.md"), "Example command.\n").unwrap();
+        if with_hooks {
+            fs::create_dir(plugin.join("hooks")).unwrap();
+            fs::write(
+                plugin.join("hooks/hooks.json"),
+                r#"{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"echo fixture"}]}]}}"#,
+            )
+            .unwrap();
+        }
+    }
+    git.commit(&repo, "batch marketplace", None);
+}
+
+#[cfg(unix)]
+#[test]
+fn marketplace_add_installs_multiple_plugins_in_one_review_and_sync() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let git = GitProject::new(&root);
+    batch_marketplace(&git, true);
+    scripted_agents(&root);
+
+    let result = review_command(
+        &root,
+        "y",
+        &[
+            "add",
+            "-g",
+            "--marketplace",
+            BATCH_MARKETPLACE,
+            "a",
+            "b",
+            "--agent",
+            "claude",
+        ],
+    )
+    .env("GIT_CONFIG_NOSYSTEM", "1")
+    .env("GIT_CONFIG_GLOBAL", &git.env)
+    .output()
+    .unwrap();
+    let output = String::from_utf8_lossy(&result.stdout);
+    assert!(result.status.success(), "{output}");
+    assert_eq!(output.matches("Install these?").count(), 1, "{output}");
+    for name in ["a", "b"] {
+        assert!(
+            output.contains(&format!("{name} (untagged), for")),
+            "{output}"
+        );
+    }
+
+    let lock = fs::read_to_string(root.join("config/ks.lock")).unwrap();
+    let lock = knacksack::lock::Lock::parse(&lock).unwrap();
+    assert_eq!(lock.packages.len(), 2);
+    for (package, name) in lock.packages.iter().zip(["a", "b"]) {
+        assert_eq!(package.name, name);
+        assert_eq!(package.approvals.len(), 1);
+    }
+    let calls = fs::read_to_string(root.join("home/calls")).unwrap();
+    assert_eq!(calls.matches("plugin list --json").count(), 1, "{calls}");
+    git.command()
+        .args(["list", "-g", "--json"])
+        .assert()
+        .success()
+        .stdout(contains(r#""claude":"installed""#).count(2));
+}
+
+#[cfg(unix)]
+#[test]
+fn marketplace_add_with_an_unresolved_spec_leaves_both_scope_files_unchanged() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let git = GitProject::new(&root);
+    batch_marketplace(&git, false);
+
+    let manifest = root.join("config/ks.toml");
+    let lock = root.join("config/ks.lock");
+    git.command()
+        .args([
+            "add",
+            "-g",
+            "--marketplace",
+            BATCH_MARKETPLACE,
+            "a",
+            "missing-package",
+        ])
+        .assert()
+        .code(1)
+        .stderr(contains("missing-package"));
+    assert!(!manifest.exists());
+    assert!(!lock.exists());
+
+    git.command()
+        .args(["add", "-g", "--marketplace", BATCH_MARKETPLACE, "a"])
+        .assert()
+        .success();
+    let before = (fs::read(&manifest).unwrap(), fs::read(&lock).unwrap());
+    git.command()
+        .args([
+            "add",
+            "-g",
+            "--marketplace",
+            "batch",
+            "b",
+            "missing-package",
+        ])
+        .assert()
+        .code(1)
+        .stderr(contains("missing-package"));
+    assert_eq!(fs::read(&manifest).unwrap(), before.0);
+    assert_eq!(fs::read(&lock).unwrap(), before.1);
+
+    git.command()
+        .args([
+            "add",
+            "-g",
+            "--marketplace",
+            "batch",
+            "a",
+            "b",
+            "--without",
+            "commands",
+        ])
+        .assert()
+        .success()
+        .stderr(contains("updated dependency \"a\""));
+    let text = fs::read_to_string(&manifest).unwrap();
+    let doc: toml_edit::DocumentMut = text.parse().unwrap();
+    for name in ["a", "b"] {
+        let spec = &doc["dependencies"][name];
+        assert_eq!(spec["marketplace"].as_str(), Some("batch"));
+        assert_eq!(
+            spec["without"].as_array().unwrap().get(0).unwrap().as_str(),
+            Some("commands")
+        );
+    }
+}
+
+#[cfg(unix)]
 #[test]
 fn marketplace_add_declares_alias_and_dependency_together() {
     let temp = tempfile::tempdir().unwrap();
@@ -3004,8 +3158,14 @@ fn review_prompt(root: &Path, answer: &str) -> std::process::Output {
 
 #[cfg(unix)]
 fn review_prompt_for(root: &Path, answer: &str, args: &[&str]) -> std::process::Output {
+    review_command(root, answer, args).output().unwrap()
+}
+
+#[cfg(unix)]
+fn review_command(root: &Path, answer: &str, args: &[&str]) -> std::process::Command {
     let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../proof/pty-answer.py");
-    std::process::Command::new("python3")
+    let mut command = std::process::Command::new("python3");
+    command
         .env_clear()
         .env("HOME", root.join("home"))
         .env("KNACKSACK_CONFIG_DIR", root.join("config"))
@@ -3019,9 +3179,8 @@ fn review_prompt_for(root: &Path, answer: &str, args: &[&str]) -> std::process::
         .env(
             "PATH",
             std::env::join_paths([root.join("bin"), "/usr/bin".into(), "/bin".into()]).unwrap(),
-        )
-        .output()
-        .unwrap()
+        );
+    command
 }
 
 #[cfg(unix)]

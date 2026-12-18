@@ -474,6 +474,63 @@ mod option_tests {
     use super::*;
 
     #[test]
+    fn marketplace_add_edits_every_spec_in_one_document() {
+        let input = "# Project settings
+[marketplaces]
+other = 'https://example.org/other/catalog' # Existing catalog
+
+[dependencies]
+first = '*' # Keep this dependency
+a = { version = '1', without = ['skills/old'] }
+last = '*'
+";
+        let specs = [parse_spec("a@2").unwrap(), parse_spec("b@3").unwrap()];
+        let overrides = DependencySpec {
+            marketplace: Some("team=https://example.org/team/skills".into()),
+            without: vec!["commands".into()],
+            agents: vec![manifest::Agent::Claude],
+            ..Default::default()
+        };
+        let edited = add(
+            input,
+            &Add {
+                specs: &specs,
+                overrides: &overrides,
+            },
+            std::path::Path::new("."),
+            false,
+        )
+        .unwrap();
+        let text = edited.document.to_string();
+        assert!(text.starts_with(
+            "# Project settings\n[marketplaces]\nother = 'https://example.org/other/catalog' # Existing catalog\n"
+        ));
+        assert!(text.contains("first = '*' # Keep this dependency\n"));
+        assert_eq!(text.matches("team = ").count(), 1);
+        let doc: toml_edit::DocumentMut = text.parse().unwrap();
+        let keys = |table: &str| {
+            doc[table]
+                .as_table()
+                .unwrap()
+                .iter()
+                .map(|(key, _)| key)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(keys("marketplaces"), ["other", "team"]);
+        assert_eq!(keys("dependencies"), ["first", "a", "last", "b"]);
+        let manifest = manifest::parse(&text).unwrap();
+        for (name, requirement) in specs {
+            let spec = spec_of(&manifest, &name);
+            assert_eq!(spec.marketplace.as_deref(), Some("team"));
+            assert_eq!(spec.version, requirement);
+            assert_eq!(spec.agents, [manifest::Agent::Claude]);
+        }
+        assert_eq!(spec_of(&manifest, "a").without, ["skills/old", "commands"]);
+        assert_eq!(spec_of(&manifest, "b").without, ["commands"]);
+        assert_eq!(edited.notes, ["updated dependency \"a\""]);
+    }
+
+    #[test]
     fn add_unions_component_and_agent_options() {
         let specs = [("demo".into(), None)];
         let overrides = DependencySpec {

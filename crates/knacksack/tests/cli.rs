@@ -406,8 +406,24 @@ fn rehearsal_add_source_conflict_shows_a_single_package_example() {
     for (args, example) in [
         (&["add", "a", "b", "--rev", "abc"][..], "ks add a --rev abc"),
         (
-            &["-g", "add", "a", "b", "--marketplace", "m"][..],
-            "ks -g add a --marketplace m",
+            &["-g", "add", "a", "b", "--marketplace", "m", "--rev", "abc"][..],
+            "ks -g add a --marketplace m --rev abc",
+        ),
+        (
+            &[
+                "add",
+                "a",
+                "b",
+                "--marketplace",
+                "m",
+                "--subdir",
+                "plugins/a",
+            ][..],
+            "ks add a --subdir plugins/a --marketplace m",
+        ),
+        (
+            &["add", "a", "b", "--marketplace", "m", "--tag", "v1.0.0"][..],
+            "ks add a --marketplace m --tag v1.0.0",
         ),
         (
             &[

@@ -84,7 +84,6 @@ impl Cli {
             && args.pkg.len() != 1
             && (args.git.is_some()
                 || args.subdir.is_some()
-                || args.marketplace.is_some()
                 || args.registry.is_some()
                 || args.path.is_some()
                 || args.rev.is_some()
@@ -163,7 +162,7 @@ pub(crate) struct AddArgs {
     /// Read the package from this repository subdirectory.
     #[arg(long)]
     pub subdir: Option<String>,
-    /// Read from a marketplace, or declare one with ALIAS=URL.
+    /// Read all packages from one marketplace, or declare it with ALIAS=URL.
     #[arg(long, value_name = "ALIAS[=URL]")]
     pub marketplace: Option<String>,
     /// Read the full registry package name.
@@ -545,5 +544,47 @@ mod tests {
         assert!(!globals.locked);
         assert!(!globals.global);
         assert_eq!(globals.color, ColorChoice::Auto);
+    }
+
+    #[test]
+    fn marketplace_alias_and_declaration_accept_several_specs() {
+        for marketplace in ["team", "team=https://example.org/team/skills"] {
+            Cli::try_parse_from(["ks", "add", "--marketplace", marketplace, "a@^1", "b"])
+                .unwrap()
+                .validate(&mut Cli::command())
+                .unwrap();
+        }
+    }
+
+    #[test]
+    fn other_source_and_pin_options_require_one_spec() {
+        use clap::error::ErrorKind;
+
+        for (flag, value) in [
+            ("--git", "https://example.org/team/skills"),
+            ("--subdir", "plugins/a"),
+            ("--registry", "team/a"),
+            ("--path", "./plugins/a"),
+            ("--rev", "abc"),
+            ("--branch", "main"),
+            ("--tag", "v1.0.0"),
+        ] {
+            for marketplace in [
+                None,
+                Some("team"),
+                Some("team=https://example.org/team/skills"),
+            ] {
+                let mut args = vec!["ks", "add", "a", "b", flag, value];
+                if let Some(marketplace) = marketplace {
+                    args.extend(["--marketplace", marketplace]);
+                }
+                let Err(error) =
+                    Cli::try_parse_from(&args).and_then(|cli| cli.validate(&mut Cli::command()))
+                else {
+                    panic!("accepted {args:?}");
+                };
+                assert_eq!(error.kind(), ErrorKind::ArgumentConflict, "{args:?}");
+            }
+        }
     }
 }
