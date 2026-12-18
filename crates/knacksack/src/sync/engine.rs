@@ -65,6 +65,8 @@ pub struct Request<'a> {
     pub locked: bool,
     /// Include the solver derivation in diagnostics.
     pub verbose: bool,
+    /// Include raw hook IDs in structured recovery warnings.
+    pub raw_hook_ids: bool,
 }
 
 /// The result of planning or syncing a single agent.
@@ -519,6 +521,7 @@ impl Engine<'_> {
             let mut planned = Vec::new();
             let mut trees_to_verify = BTreeSet::new();
             let mut installing = BTreeSet::new();
+            let mut installations_current = true;
             let skipped = desired::skips(&report.lock, &prepared);
             for &adapter in &agents {
                 let agent = adapter.agent();
@@ -611,11 +614,11 @@ impl Engine<'_> {
                 }
                 match adapter.plan(&self.session.scope, &wanted, &owned, &detection) {
                     Ok(plan) => {
-                        let repairing = plan.is_empty()
-                            && !request.dry_run
-                            && adapter
-                                .current(self.env, &self.session.scope, &wanted)
-                                .is_ok_and(|value| matches!(value, Current::No(_)));
+                        let current = (plan.is_empty() && !request.dry_run)
+                            .then(|| adapter.current(self.env, &self.session.scope, &wanted));
+                        let repairing = matches!(current, Some(Ok(Current::No(_))));
+                        installations_current &=
+                            matches!(current, Some(Ok(Current::Yes | Current::HookGrantMissing)));
                         if repairing || !plan.is_empty() {
                             // Building a generation can reuse trees of packages that
                             // do not need another registry check.
@@ -800,6 +803,22 @@ impl Engine<'_> {
                     });
                     match answer {
                         Answer::Accepted => {}
+                        Answer::Declined | Answer::Unavailable
+                            if matches!(request.operation, Operation::Sync)
+                                && !request.repair
+                                && !edited
+                                && !changed
+                                && installations_current
+                                && report.failed.is_empty()
+                                && report.needed.iter().all(|part| part.recovering_grant) =>
+                        {
+                            report.warnings.extend(trust::recovery_warnings(
+                                &report.needed,
+                                self.session.scope.root().is_none(),
+                                request.verbose || request.raw_hook_ids,
+                            ));
+                            return Ok(report);
+                        }
                         Answer::Declined | Answer::Skip(_) if adopting => {
                             let scope = if self.session.scope.root().is_none() {
                                 " -g"

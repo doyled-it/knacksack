@@ -2454,7 +2454,9 @@ fn recovering_hook_shares_one_prompt_with_a_new_package() {
     let manifest = &fixture.session.paths.manifest;
     let text =
         fs::read_to_string(manifest).unwrap() + "new = { path = 'new', agents = ['codex'] }\n";
-    fs::write(manifest, text).unwrap();
+    fs::write(manifest, &text).unwrap();
+    let lock = &fixture.session.paths.lock;
+    let lock_before = fs::read(lock).unwrap();
     let prompts = std::cell::Cell::new(0);
     let result = fixture.sync(&RecoveryPrompt(|parts: &[Needed], _: &[PartKey]| {
         prompts.set(prompts.get() + 1);
@@ -2472,7 +2474,16 @@ fn recovering_hook_shares_one_prompt_with_a_new_package() {
         Answer::Declined
     }));
     assert_eq!(prompts.get(), 1);
-    assert_eq!(result.blocked.unwrap().headline, "installation declined");
+    let blocked = result.blocked.unwrap();
+    assert_eq!(blocked.headline, "installation declined");
+    assert_eq!(blocked.code, crate::ExitCode::Failure);
+    let result = fixture.sync(&RecoveryPrompt(|_: &[Needed], _: &[PartKey]| {
+        Answer::Unavailable
+    }));
+    assert_eq!(result.blocked.unwrap().code, crate::ExitCode::Failure);
+    assert_eq!(fs::read_to_string(manifest).unwrap(), text);
+    assert_eq!(fs::read(lock).unwrap(), lock_before);
+    assert!(!fixture.session.grant_evidence_path().exists());
 }
 
 #[test]
@@ -2487,7 +2498,12 @@ fn two_recovering_hooks_share_one_prompt() {
         Answer::Declined
     }));
     assert_eq!(prompts.get(), 1);
-    assert_eq!(result.blocked.unwrap().headline, "review declined");
+    assert!(result.blocked.is_none());
+    assert_eq!(result.warnings.len(), 1);
+    assert_eq!(
+        result.warnings[0].causes,
+        ["hook: session_start (hooks/hooks.json) (2 hooks)"]
+    );
 }
 
 #[test]
@@ -2526,9 +2542,13 @@ fn project_scope_reviews_a_recovering_hook() {
         assert!(matches!(parts, [part] if part.recovering_grant));
         Answer::Declined
     }));
-    let blocked = result.blocked.unwrap();
-    assert_eq!(blocked.headline, "review declined");
-    assert!(blocked.help.iter().any(|help| help.contains("`ks sync`")));
+    assert!(result.blocked.is_none());
+    assert!(
+        result.warnings[0]
+            .help
+            .iter()
+            .any(|help| help.contains("`ks sync`"))
+    );
 }
 
 #[test]

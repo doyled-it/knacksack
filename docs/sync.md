@@ -263,9 +263,9 @@ sample prompt.
 
 Sync records skips as `without` entries in the manifest, writes the lock, then
 applies the installation. Declining leaves the manifest, lock, approval records,
-and agent settings unchanged.
-Without a terminal the error names the parts, for example `hooky's hook and
-MCP server need confirmation on this machine`.
+and agent settings unchanged. When new or changed executable parts need
+approval, declining or running unattended without `--trust` exits 1. The
+unattended error names the parts that need approval.
 
 In `--json` output, each `needed` entry includes `history`. The string `"new"`
 means the earlier lock had no approval for that part. An `unchanged` object
@@ -302,11 +302,14 @@ entry binds the scope, plugin, hook ID, and store checksum. A later sync
 resumes an unfinished grant for the same contents and clears the entry
 once the Codex marker records the grant. A changed checksum requires new
 confirmation. If an installed hook has no trust entry, no recorded revocation,
-and no unfinished grant,
-`ks sync` (`ks sync -g` for global installs) includes it in the same prompt as
-other parts that need approval. Declining or running without a terminal leaves
-the hook untrusted and keeps the installation unchanged. In an unattended run,
-pass `--trust` to accept the listed parts.
+and no unfinished grant, sync includes it in the same prompt as other parts
+that need approval. When the hooks already installed are the only parts that
+need approval and sync has no other changes to apply, declining or running
+unattended exits 0 with a warning and leaves the scope unchanged. The warning
+names the package and hooks, appears with `--quiet`, and is included in the
+`--json` warnings array. Run `ks sync` (`ks sync -g` for global installs) in a
+terminal to review the hooks. Add `--trust` to approve in an unattended run.
+
 A revoked hook without an unfinished grant stays untrusted. Once sync records
 that revocation, later no-op runs leave the hook alone. Use `ks sync --trust`
 (`ks sync -g --trust` for global installs) to restore a revoked grant.

@@ -858,7 +858,7 @@ pub(super) fn prepare(
                     powers: declaration.map_or_else(PowerTable::default, |powers| powers.table()),
                     approval: approval.clone(),
                     grant,
-                    recovering_grant: missing_grant,
+                    recovering_grant: missing_grant && case == Case::Codex && !new_target,
                     skip_scope: SkipScope::default(),
                     covered_by: None,
                 };
@@ -869,7 +869,7 @@ pub(super) fn prepare(
                     if entry.grant.is_some() {
                         previous.grant = entry.grant;
                     }
-                    previous.recovering_grant |= entry.recovering_grant;
+                    previous.recovering_grant &= entry.recovering_grant;
                 } else {
                     needed.push(entry);
                 }
@@ -1285,6 +1285,30 @@ impl Evidence {
         }
         Ok(changed)
     }
+}
+
+pub(super) fn recovery_warnings(
+    needed: &[Needed],
+    global: bool,
+    raw_hook_ids: bool,
+) -> Vec<Diagnostic> {
+    let mut packages = BTreeMap::<_, BTreeMap<_, usize>>::new();
+    for part in needed {
+        *packages
+            .entry(&part.package)
+            .or_default()
+            .entry(part.label(raw_hook_ids))
+            .or_default() += 1;
+    }
+    let sync = Operation::Sync.invocation(global);
+    packages.into_iter().map(|(package, hooks)| {
+        let labels = hooks.into_iter().map(|(label, count)| {
+            if count == 1 { label } else { format!("{label} ({count} hooks)") }
+        }).collect::<Vec<_>>().join(", ");
+        Diagnostic::warning(format!("{package} still needs Codex hook trust"))
+            .cause(labels)
+            .help(format!("run `{sync}` in a terminal, or run `{sync} --trust` to approve without a terminal"))
+    }).collect()
 }
 
 pub(super) fn blocked(

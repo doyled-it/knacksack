@@ -1438,7 +1438,10 @@ fn sync_resumes_failed_and_interrupted_grants_without_retrusting_a_revocation() 
     assert_eq!(run_with(true, &Decline).needed.len(), 1);
     assert!(!pending.exists());
     queue_cli();
-    assert!(run_with(false, &Decline).blocked.is_some());
+    let declined = run_with(false, &Decline);
+    assert!(declined.blocked.is_none() && declined.failed.is_empty());
+    assert_eq!(declined.warnings.len(), 1);
+    assert!(declined.warnings[0].headline.contains("demo"));
     assert!(!pending.exists());
 
     queue_cli();

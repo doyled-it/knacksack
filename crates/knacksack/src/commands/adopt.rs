@@ -240,6 +240,7 @@ fn execute(
                 prompter: Some(&TerminalPrompter::new(globals)),
                 locked: globals.locked,
                 verbose: globals.verbose > 0,
+                raw_hook_ids: globals.json,
                 ..Request::default()
             },
             guard.as_ref().expect("live adoption holds a command lock"),

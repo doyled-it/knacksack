@@ -1001,7 +1001,7 @@ esac
     }
 
     #[test]
-    fn stuck_hook_declines_without_writes_and_requires_explicit_unattended_consent() {
+    fn stuck_hook_warns_without_writes_when_declined_or_unattended() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().canonicalize().unwrap();
         let marker = stuck_hook_fixture(&root);
@@ -1011,28 +1011,66 @@ esac
             root.join("config/ks.toml"),
             root.join("config/ks.lock"),
             root.join("state/trust/local-approvals.json"),
+            root.join("state/commands/global/synced.json"),
         ];
         let before = paths.each_ref().map(|path| fs::read(path).unwrap());
         let declined = in_terminal(&root, "n", SYNC_GLOBAL);
         let output = String::from_utf8_lossy(&declined.stdout);
-        assert_eq!(declined.status.code(), Some(1), "{output}");
-        assert!(output.contains("hook: session_start"), "{output}");
-        assert!(output.contains("review declined"), "{output}");
+        assert!(declined.status.success(), "{output}");
+        assert!(
+            output.contains("hook: session_start (hooks/hooks.json)"),
+            "{output}"
+        );
+        assert!(output.contains("warning: demo"), "{output}");
         assert!(output.contains("run `ks sync -g`"), "{output}");
-        assert!(!output.contains("--trust"), "{output}");
+        assert!(output.contains("`ks sync -g --trust`"), "{output}");
 
+        for flags in [&[][..], &["--quiet"][..]] {
+            command(&root)
+                .args(SYNC_GLOBAL)
+                .args(flags)
+                .assert()
+                .success()
+                .stderr(contains("warning: demo"))
+                .stderr(contains("hook: session_start (hooks/hooks.json)"))
+                .stderr(contains("run `ks sync -g` in a terminal"))
+                .stderr(contains("`ks sync -g --trust`"))
+                .stderr(contains("session_start:0:0").not());
+        }
         command(&root)
             .args(SYNC_GLOBAL)
+            .arg("-v")
             .assert()
-            .code(1)
-            .stderr(contains("run `ks sync -g` in a terminal"))
-            .stderr(contains("`ks sync -g --trust`"));
+            .success()
+            .stderr(contains("hooks/hooks.json:session_start:0:0"));
+        let json = command(&root)
+            .args(SYNC_GLOBAL)
+            .arg("--json")
+            .assert()
+            .success();
+        let report: serde_json::Value = serde_json::from_slice(&json.get_output().stdout).unwrap();
+        assert_eq!(report["status"], "ok");
+        let warnings = report["warnings"].as_array().unwrap();
+        assert_eq!(warnings.len(), 1);
+        assert!(warnings[0]["headline"].as_str().unwrap().contains("demo"));
+        assert!(
+            warnings[0]["cause"]
+                .to_string()
+                .contains("hooks/hooks.json:session_start:0:0")
+        );
+        assert!(
+            warnings[0]["help"]
+                .to_string()
+                .contains("`ks sync -g --trust`")
+        );
         command(&root)
             .args(ADOPT_CODEX)
             .arg("--yes")
             .assert()
             .code(1)
-            .stderr(contains("needs confirmation on this machine"));
+            .stderr(contains(
+                "demo was not adopted: its Codex hook is not trusted yet.",
+            ));
         assert_eq!(paths.each_ref().map(|path| fs::read(path).unwrap()), before);
         assert!(!root.join(PENDING_GRANTS).exists());
         assert!(!root.join("home/codex-removed").exists());
@@ -1083,6 +1121,10 @@ esac
         assert_eq!(declined.status.code(), Some(1), "{output}");
         assert!(output.contains("Install these? [y/N]"), "{output}");
         assert!(output.contains("`ks sync -g`"), "{output}");
+        assert!(
+            output.contains("demo was not adopted: its Codex hook is not trusted yet."),
+            "{output}"
+        );
         assert_eq!(output.matches("help:").count(), 1, "{output}");
         assert!(!output.contains("Adopted 0 packages"), "{output}");
         assert!(!root.join(PENDING_GRANTS).exists());

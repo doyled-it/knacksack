@@ -180,9 +180,13 @@ installed hooks that sync can review for a missing grant. Use
 approve executable parts. Approve the parts at the separate trust prompt or
 pass `--trust` to accept them in an unattended run.
 
-Adopt requires approval for every hook or MCP server in its trust prompt.
-Declining leaves the native copy and the project files intact. Per-part
-skipping is unavailable during adoption because it changes the managed copy.
+Adopt requires approval before installing or changing a hook or MCP server.
+Declining those changes leaves the native copy and the project files intact
+and exits 1. If the prompt only covers missing grants for installed hooks
+and sync has no other changes to apply, declining or running unattended
+continues to the removal checks. An untrusted hook there keeps the native
+copy installed and adoption exits 1. Per-part skipping is unavailable during
+adoption because it changes the managed copy.
 If the prompt includes an unrelated dependency already in `ks.toml`, run
 `ks sync` first to review or skip its parts.
 

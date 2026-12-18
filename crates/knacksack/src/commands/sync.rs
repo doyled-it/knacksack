@@ -310,6 +310,7 @@ fn execute(
             prompter: Some(&output::sync::TerminalPrompter::new(globals)),
             locked: globals.locked,
             verbose: globals.verbose > 0,
+            raw_hook_ids: globals.json,
             recheck: Some(&recheck),
         },
         || {
