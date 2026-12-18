@@ -26,6 +26,10 @@ installed version and exact tested versions. The note marks versions outside
 coverage. Coverage includes newer stable patches on a tested major and minor
 version. If detection fails, doctor reports the command failure.
 
+Doctor and adopt read the Codex inventory one marketplace at a time. This avoids
+contacting the remote catalog, whose plugins are outside the check. If any
+marketplace read fails, the whole inventory fails.
+
 | Option | Effect |
 | --- | --- |
 | `-g`, `--global` | Check the global scope. By default the scope is the project that contains the current directory. Outside a project, only the machine-wide checks run. |

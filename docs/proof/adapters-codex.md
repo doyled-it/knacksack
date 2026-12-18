@@ -164,6 +164,10 @@ argument expansion probe.
 
 ## Marketplace and plugin commands
 
+In a follow-up test with codex-cli 0.170.0, `plugin marketplace list --json`
+and `plugin list --json -m <marketplace>` both returned promptly with the
+network blocked. The scoped list returned the same installed fields.
+
 | Command | Observed result |
 | --- | --- |
 | `codex plugin marketplace add <scratch>/marketplace-1` | Exit 0. Writes `[marketplaces.ks-proof]` with `source_type = "local"` and `source = "<scratch>/marketplace-1"`. |
