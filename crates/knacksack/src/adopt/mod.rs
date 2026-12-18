@@ -142,6 +142,7 @@ pub(crate) struct ResultSet {
     pub skipped: Vec<Skipped>,
     pub inventory_error: Option<Diagnostic>,
     pub inventory_failed: bool,
+    pub target_reviews: Vec<Needed>,
     pub notes: Vec<String>,
     pub warnings: Vec<Diagnostic>,
 }

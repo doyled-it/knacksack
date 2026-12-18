@@ -24,13 +24,14 @@ pub(crate) fn preview(
     dry_run: bool,
     remove_project_scope: bool,
     confirming: bool,
+    show_target_reviews: bool,
 ) -> io::Result<()> {
     preview_to(
         globals,
         plan,
         dry_run,
         remove_project_scope,
-        confirming,
+        (confirming, show_target_reviews),
         io::stdout().is_terminal(),
         (&mut io::stdout().lock(), &mut io::stderr().lock()),
     )
@@ -41,7 +42,7 @@ fn preview_to(
     plan: &mut Plan,
     dry_run: bool,
     remove_project_scope: bool,
-    confirming: bool,
+    (confirming, show_target_reviews): (bool, bool),
     stdout_terminal: bool,
     (stdout, stderr): (&mut impl Write, &mut impl Write),
 ) -> io::Result<()> {
@@ -49,13 +50,21 @@ fn preview_to(
         writeln!(stderr, "note: {}", sanitize::text(note))?;
     }
     if (globals.json || globals.quiet) && !dry_run && !(confirming && has_changes(plan)) {
-        return write_target_reviews(stderr, plan, globals.verbose > 0);
+        if show_target_reviews {
+            write_target_reviews(
+                stderr,
+                &Theme::for_stderr(globals),
+                plan,
+                globals.verbose > 0,
+            )?;
+        }
+        return Ok(());
     }
-    let mut out: &mut dyn Write =
+    let (mut out, theme): (&mut dyn Write, _) =
         if globals.json || (confirming && (globals.quiet || !stdout_terminal)) {
-            stderr
+            (stderr, Theme::for_stderr(globals))
         } else {
-            stdout
+            (stdout, Theme::for_stdout(globals))
         };
     let shown = write_preview(
         out,
@@ -64,20 +73,25 @@ fn preview_to(
         globals.verbose > 0,
         dry_run,
     )?;
-    write_target_reviews(&mut out, plan, globals.verbose > 0)?;
+    if show_target_reviews {
+        write_target_reviews(&mut out, &theme, plan, globals.verbose > 0)?;
+    }
     for index in shown {
         plan.skipped[index].previewed = true;
     }
     Ok(())
 }
 
-fn write_target_reviews(out: &mut impl Write, plan: &Plan, verbose: bool) -> io::Result<()> {
+fn write_target_reviews(
+    out: &mut impl Write,
+    theme: &Theme,
+    plan: &Plan,
+    verbose: bool,
+) -> io::Result<()> {
     if !plan.target_reviews.is_empty() {
-        writeln!(
-            out,
-            "\nExecutable parts to approve for newly targeted agents"
-        )?;
-        write_review_lines(out, &Theme::plain(100), &plan.target_reviews, verbose)?;
+        writeln!(out, "\nExecutable parts to approve before installation")?;
+        write_review_lines(out, theme, &plan.target_reviews, verbose)?;
+        out.flush()?;
     }
     Ok(())
 }
@@ -622,7 +636,7 @@ pub(crate) fn finish(globals: &Globals, report: &ResultSet, outcome: Finish) -> 
     )
     .unwrap_or_else(|_| outcome.code(report));
     if globals.json {
-        let document = if let Some(error) = &report.inventory_error {
+        let mut document = if let Some(error) = &report.inventory_error {
             let mut document = super::json::error_document(error);
             document["skipped"] = json!(report.skipped);
             document
@@ -634,6 +648,9 @@ pub(crate) fn finish(globals: &Globals, report: &ResultSet, outcome: Finish) -> 
                 "skipped": report.skipped,
             })
         };
+        if !report.target_reviews.is_empty() {
+            document["target_reviews"] = json!(report.target_reviews);
+        }
         let _ = writeln!(io::stdout().lock(), "{document}");
     }
     code
@@ -1013,6 +1030,44 @@ mod tests {
     }
 
     #[test]
+    fn quiet_adoption_reports_a_failed_executable_review_write() {
+        let globals = Globals {
+            global: true,
+            json: false,
+            quiet: true,
+            locked: false,
+            verbose: 0,
+            color: crate::output::colour::ColorChoice::Never,
+        };
+        let mut plan = Plan {
+            target_reviews: vec![crate::sync::trust::Needed::fixture(
+                "demo",
+                None,
+                &["codex"],
+                crate::lock::ApprovalKind::Mcp,
+                "fixture",
+                "fixture",
+                crate::sync::trust::Case::NewTarget,
+            )],
+            ..Plan::default()
+        };
+        let mut stdout = Vec::new();
+        let mut closed = &mut [][..];
+        let error = preview_to(
+            &globals,
+            &mut plan,
+            false,
+            false,
+            (false, true),
+            false,
+            (&mut stdout, &mut closed),
+        )
+        .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::WriteZero);
+        assert!(stdout.is_empty());
+    }
+
+    #[test]
     fn rehearsal_sends_changed_interactive_rows_to_stderr_and_reports_a_write_failure() {
         let locked = crate::lock::Lock::parse(&format!(
             "version = 1\n[[package]]\nname = 'demo'\nsource = 'git+https://example.org/team/demo'\ncommit = '{}'\nchecksum = 'sha256:{}'\n",
@@ -1083,7 +1138,7 @@ mod tests {
                 &mut plan,
                 false,
                 false,
-                true,
+                (true, false),
                 stdout_terminal,
                 (&mut stdout, &mut stderr),
             )
@@ -1099,7 +1154,7 @@ mod tests {
                 &mut plan,
                 false,
                 false,
-                true,
+                (true, false),
                 stdout_terminal,
                 (&mut stdout, &mut closed),
             )

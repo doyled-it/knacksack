@@ -642,9 +642,9 @@ impl Engine<'_> {
                             &self.session.scope,
                             &mut wanted,
                             agent,
-                            trust::ReviewLocks {
-                                previous,
-                                proposed: &report.lock,
+                            trust::ReviewState {
+                                lock: &report.lock,
+                                owned: &owned,
                             },
                             &local,
                             &evidence,

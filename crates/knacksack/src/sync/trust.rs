@@ -13,11 +13,12 @@ use crate::{
     ExitCode,
     agents::{
         Adapter, AdapterError, Agent, AgentEnv, ApprovedTrust, Desired, DesiredPackage, ScopeId,
-        build, codex::supports_hook_command, local_trust::LocalTrust, state::atomic_write,
+        build, codex::supports_hook_command, local_trust::LocalTrust, marker::Owned,
+        state::atomic_write,
     },
     checksum::Checksum,
     executable::PartSource,
-    lock::{Approval, ApprovalKind, Lock, LockedPackage},
+    lock::{Approval, ApprovalKind, Lock},
     marketplace::folder,
     output::{
         diagnostic::Diagnostic,
@@ -25,6 +26,7 @@ use crate::{
         sync::{part_label, review_field},
         theme::Theme,
     },
+    source::SourceId,
     store::Store,
 };
 use knacksack_index::powers::PowerTable;
@@ -41,7 +43,7 @@ pub enum Case {
     Local,
     /// The exact Codex hook and store checksum need confirmation.
     Codex,
-    /// The package did not previously target this agent in this scope.
+    /// An otherwise approved part belongs to a package this agent does not own in this scope.
     NewTarget,
 }
 
@@ -52,7 +54,7 @@ impl Case {
             Self::New => "new",
             Self::Local => "the lock approves this; confirm it on this machine",
             Self::Codex => "this hook has not been confirmed for Codex on this machine",
-            Self::NewTarget => "the package now targets this agent",
+            Self::NewTarget => "installing the package for this agent needs approval in this scope",
         }
     }
 }
@@ -623,19 +625,18 @@ pub trait Prompter {
 }
 
 #[derive(Clone, Copy)]
-pub(super) struct ReviewLocks<'a> {
-    pub previous: &'a Lock,
-    pub proposed: &'a Lock,
+pub(super) struct ReviewState<'a> {
+    pub lock: &'a Lock,
+    pub owned: &'a Owned,
 }
 
-impl ReviewLocks<'_> {
-    fn adds_target(self, name: &str, agent: Agent) -> bool {
-        self.previous
+fn needs_installation_review(owned: &Owned, name: &str, source: &SourceId) -> bool {
+    owned.as_ref().is_none_or(|owner| {
+        !owner
             .packages
             .iter()
-            .find(|package| package.name == name)
-            .is_some_and(|package| !desired::targets(package, agent))
-    }
+            .any(|package| package.name == name && &package.source == source)
+    })
 }
 
 /// Show the same executable review for newly targeted agents before adoption.
@@ -643,35 +644,26 @@ pub(crate) fn preview_new_targets(
     session: &Session,
     env: &AgentEnv,
     store: &Store,
-    previous: &Lock,
+    adapters: &[&dyn Adapter],
+    previous: Option<&Lock>,
     proposed: &Lock,
 ) -> Result<Vec<Needed>, Diagnostic> {
-    let locks = ReviewLocks { previous, proposed };
-    let widened = |agent| -> Vec<&LockedPackage> {
+    let local = LocalTrust::open(&env.state_dir)?;
+    let evidence = Evidence::read(&session.grant_evidence_path(), &session.scope)?;
+    let mut needed = Vec::new();
+    for &adapter in adapters {
+        let agent = adapter.agent();
         if !engine::present(env, &session.scope, agent) {
-            return Vec::new();
+            continue;
         }
-        proposed
+        let owned = adapter.owned(env, &session.scope)?;
+        let packages = proposed
             .packages
             .iter()
             .filter(|package| {
-                desired::targets(package, agent) && locks.adds_target(&package.name, agent)
+                desired::targets(package, agent)
+                    && needs_installation_review(&owned, &package.name, &package.source)
             })
-            .collect()
-    };
-    let targets = [
-        (Agent::Claude, widened(Agent::Claude)),
-        (Agent::Codex, widened(Agent::Codex)),
-    ];
-    let mut needed = Vec::new();
-    if targets.iter().all(|(_, packages)| packages.is_empty()) {
-        return Ok(needed);
-    }
-    let local = LocalTrust::open(&env.state_dir)?;
-    let evidence = Evidence::read(&session.grant_evidence_path(), &session.scope)?;
-    for (agent, packages) in targets {
-        let packages = packages
-            .into_iter()
             .map(|package| desired::package(package, store, &desired::Mode::Preview))
             .collect::<Result<Vec<_>, _>>()?;
         let mut wanted = Desired::new(
@@ -684,19 +676,24 @@ pub(crate) fn preview_new_targets(
             &session.scope,
             &mut wanted,
             agent,
-            locks,
+            ReviewState {
+                lock: proposed,
+                owned: &owned,
+            },
             &local,
             &evidence,
             &mut needed,
         )?;
     }
     describe_folders(&mut needed, proposed, session.manifest_dir())?;
-    describe_history(
-        &mut needed,
-        previous,
-        proposed,
-        &mut diff::Trees::new(store, store),
-    );
+    if let Some(previous) = previous {
+        describe_history(
+            &mut needed,
+            previous,
+            proposed,
+            &mut diff::Trees::new(store, store),
+        );
+    }
     Ok(needed)
 }
 
@@ -704,7 +701,7 @@ pub(super) fn prepare(
     scope: &ScopeId,
     wanted: &mut Desired,
     agent: Agent,
-    locks: ReviewLocks<'_>,
+    state: ReviewState<'_>,
     local: &LocalTrust,
     evidence: &Evidence,
     needed: &mut Vec<Needed>,
@@ -719,7 +716,7 @@ pub(super) fn prepare(
         if approvals.is_empty() {
             continue;
         }
-        let new_target = locks.adds_target(&package.name, agent);
+        let new_target = needs_installation_review(state.owned, &package.name, &package.source);
         let commands = build::commands_after_without(&package.tree, &package.without)?;
         for (approval, declaration) in approvals {
             let Some(part) = package
@@ -730,7 +727,7 @@ pub(super) fn prepare(
                 continue;
             };
             let powers_declared = declaration.is_some();
-            let present = locks.proposed.is_approved(
+            let present = state.lock.is_approved(
                 &package.name,
                 &package.source,
                 approval.kind,

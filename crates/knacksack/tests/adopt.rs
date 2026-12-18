@@ -784,6 +784,15 @@ esac
 
     #[test]
     fn adoption_reviews_and_grants_a_hook_for_a_new_target() {
+        review_hook_for_a_new_installation(false);
+    }
+
+    #[test]
+    fn sync_reviews_and_grants_a_hook_after_lock_already_targets_the_agent() {
+        review_hook_for_a_new_installation(true);
+    }
+
+    fn review_hook_for_a_new_installation(prewrite_lock: bool) {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().canonicalize().unwrap();
         let commit = fixture_with(
@@ -812,7 +821,8 @@ esac
                     r#"    IFS= read -r market < "$HOME/market"
     /bin/mkdir -p "$cache"
     /bin/cp -R "$market/plugins/demo/." "$cache/"
-    /bin/cp "$HOME/../state/commands/global/pending-hook-grants.json" "$HOME/grant-at-install"
+    pending="$HOME/../state/commands/global/pending-hook-grants.json"
+    if [ -f "$pending" ]; then /bin/cp "$pending" "$HOME/grant-at-install"; fi
     printf installed"#,
                 )
                 .replace(
@@ -860,6 +870,15 @@ esac
             .unwrap()
             .confirm_hook(&approval)
             .unwrap();
+        let args: &[&str] = if prewrite_lock {
+            let path = root.join("config/ks.toml");
+            let manifest = fs::read_to_string(&path).unwrap();
+            fs::write(path, manifest.replace("['claude']", "['claude', 'codex']")).unwrap();
+            command(&root).args(["lock", "-g"]).assert().success();
+            &["sync", "-g"]
+        } else {
+            &["adopt", "-g", "--agent", "codex", "--yes"]
+        };
         let paths = [
             "config/ks.toml",
             "config/ks.lock",
@@ -878,13 +897,35 @@ esac
                 assert!(!root.join(path).exists(), "{path}");
             }
         };
-        command(&root)
-            .args(["adopt", "-g", "--agent", "codex", "--yes"])
+        let unattended = command(&root)
+            .args(args)
             .assert()
-            .code(1)
             .stderr(contains("needs confirmation on this machine"))
-            .stderr(contains("--trust"))
-            .stdout(contains("hook: session_start"));
+            .code(1)
+            .stderr(contains("--trust"));
+        if !prewrite_lock {
+            unattended.stdout(contains("hook: session_start"));
+            let result = command(&root)
+                .args(["adopt", "-g", "--agent", "codex", "--dry-run", "--json"])
+                .assert()
+                .success();
+            let json: serde_json::Value =
+                serde_json::from_slice(&result.get_output().stdout).unwrap();
+            assert_eq!(
+                json["target_reviews"][0]["agents"],
+                serde_json::json!(["codex"])
+            );
+            assert_eq!(
+                json["target_reviews"][0]["id"],
+                "hooks/hooks.json:session_start:0:0"
+            );
+            result.stderr(contains("Executable parts to approve").not());
+            command(&root)
+                .args(["adopt", "-g", "--agent", "codex", "--dry-run"])
+                .assert()
+                .success()
+                .stdout(contains("hook: session_start"));
+        }
         assert_unchanged();
 
         let pty = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../proof/pty-answer.py");
@@ -902,36 +943,41 @@ esac
                 )
                 .current_dir(&root)
                 .arg(&pty)
-                .args([
-                    answer,
-                    env!("CARGO_BIN_EXE_ks"),
-                    "--color",
-                    "never",
-                    "adopt",
-                    "-g",
-                    "--agent",
-                    "codex",
-                    "--yes",
-                ])
+                .args([answer, env!("CARGO_BIN_EXE_ks"), "--color", "never"])
+                .args(args)
                 .output()
                 .unwrap()
         };
         let declined = adopt("n");
         let output = String::from_utf8_lossy(&declined.stdout);
         assert!(!declined.status.success(), "{output}");
-        assert!(
-            output.contains("adoption requires approval for all executable parts"),
-            "{output}"
-        );
+        assert!(output.contains("hook: session_start"), "{output}");
         assert_unchanged();
 
-        let accepted = adopt("y");
-        let output = String::from_utf8_lossy(&accepted.stdout);
-        assert!(accepted.status.success(), "{output}");
-        assert_eq!(output.matches("[y/N]").count(), 1, "{output}");
-        assert!(!output.contains("has no pending approval"), "{output}");
-        assert!(!output.contains("does not match"), "{output}");
-        assert!(output.contains("Removed 1 native copy"), "{output}");
+        if prewrite_lock {
+            let accepted = adopt("y");
+            let output = String::from_utf8_lossy(&accepted.stdout);
+            assert!(accepted.status.success(), "{output}");
+            assert_eq!(output.matches("[y/N/s]").count(), 1, "{output}");
+            assert!(!output.contains("has no pending approval"), "{output}");
+            assert!(!output.contains("does not match"), "{output}");
+        } else {
+            let accepted = command(&root)
+                .args(args)
+                .args(["--trust", "--quiet", "--json"])
+                .assert()
+                .success()
+                .stderr(contains("has no pending approval").not())
+                .stderr(contains("does not match").not());
+            let stderr = String::from_utf8_lossy(&accepted.get_output().stderr);
+            let review = stderr.find("hook: session_start").unwrap();
+            let applied = stderr.find("restart Codex").unwrap();
+            assert!(review < applied, "{stderr}");
+            let json: serde_json::Value =
+                serde_json::from_slice(&accepted.get_output().stdout).unwrap();
+            assert_eq!(json["target_reviews"][0]["case"], "new_target");
+            assert_eq!(json["removed"][0]["plugin"], "demo@native");
+        }
         let evidence: serde_json::Value =
             serde_json::from_slice(&fs::read(root.join("home/grant-at-install")).unwrap()).unwrap();
         assert_eq!(
@@ -945,12 +991,21 @@ esac
         );
         let config = fs::read_to_string(root.join("home/.codex/config.toml")).unwrap();
         assert_eq!(config.matches("trusted_content_hash").count(), 1);
-        assert!(root.join("home/codex-removed").is_file());
+        if !prewrite_lock {
+            assert!(root.join("home/codex-removed").is_file());
+            command(&root)
+                .args(["doctor", "-g"])
+                .assert()
+                .success()
+                .stdout("No problems found\n");
+        }
+        let calls = fs::read(root.join("home/codex-calls")).unwrap();
         command(&root)
-            .args(["doctor", "-g"])
+            .args(["sync", "-g"])
             .assert()
             .success()
-            .stdout("No problems found\n");
+            .stderr(contains("Audited 1 package"));
+        assert_eq!(fs::read(root.join("home/codex-calls")).unwrap(), calls);
     }
 
     #[test]

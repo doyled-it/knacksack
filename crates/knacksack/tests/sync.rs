@@ -488,6 +488,8 @@ fn widening_agent_targets_reviews_an_already_approved_mcp_server() {
         .replace("[\"claude\"]", "[\"claude\", \"codex\"]");
     assert!(widened.contains("\"codex\""), "{widened}");
     fs::write(root.join("config/ks.toml"), &widened).unwrap();
+    command(&root).args(["lock", "-g"]).assert().success();
+    let lock = fs::read(root.join("config/ks.lock")).unwrap();
     command(&root)
         .args(["sync", "-g"])
         .assert()
@@ -503,6 +505,18 @@ fn widening_agent_targets_reviews_an_already_approved_mcp_server() {
         approvals
     );
     assert!(!root.join("home/.codex/config.toml").exists());
+
+    let accepted = review_prompt_for(&root, "y", &["sync", "-g"]);
+    let output = String::from_utf8_lossy(&accepted.stdout);
+    assert!(accepted.status.success(), "{output}");
+    assert!(output.contains("MCP server: fixture"), "{output}");
+    assert_eq!(output.matches("[y/N/s]").count(), 1, "{output}");
+    assert!(root.join("home/.codex/config.toml").is_file());
+    command(&root)
+        .args(["sync", "-g"])
+        .assert()
+        .success()
+        .stderr(contains("Audited 1 package"));
 }
 
 #[cfg(unix)]
