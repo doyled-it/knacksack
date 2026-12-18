@@ -90,6 +90,38 @@ impl Theme {
         AnsiColor::Green.on_default().bold()
     }
 
+    pub fn bold() -> Style {
+        Style::new().bold()
+    }
+
+    pub fn path() -> Style {
+        AnsiColor::Cyan.on_default()
+    }
+
+    pub fn strong() -> Style {
+        Self::warning()
+    }
+
+    pub fn undeclared() -> Style {
+        Self::error_label()
+    }
+
+    pub fn key_yes() -> Style {
+        Self::verb()
+    }
+
+    pub fn key_no() -> Style {
+        Self::error_label()
+    }
+
+    pub fn key_choose() -> Style {
+        Self::help_label()
+    }
+
+    pub fn check() -> Style {
+        AnsiColor::Green.on_default()
+    }
+
     pub fn error_label() -> Style {
         AnsiColor::Red.on_default().bold()
     }
@@ -128,6 +160,14 @@ mod tests {
 
         for (style, escape) in [
             (Theme::verb(), "\x1b[1m\x1b[32m"),
+            (Theme::bold(), "\x1b[1m"),
+            (Theme::path(), "\x1b[36m"),
+            (Theme::strong(), "\x1b[1m\x1b[33m"),
+            (Theme::undeclared(), "\x1b[1m\x1b[31m"),
+            (Theme::key_yes(), "\x1b[1m\x1b[32m"),
+            (Theme::key_no(), "\x1b[1m\x1b[31m"),
+            (Theme::key_choose(), "\x1b[1m\x1b[36m"),
+            (Theme::check(), "\x1b[32m"),
             (Theme::error_label(), "\x1b[1m\x1b[31m"),
             (Theme::help_label(), "\x1b[1m\x1b[36m"),
             (Theme::dim(), "\x1b[2m"),
