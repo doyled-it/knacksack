@@ -261,7 +261,7 @@ impl GitCatalog {
                                 .help(format!(
                                     "declare the marketplace that lists {name} with {}",
                                     crate::sync::edit::marketplace_add_help(
-                                        name,
+                                        [name],
                                         None,
                                         self.global_scope
                                     )

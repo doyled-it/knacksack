@@ -1239,9 +1239,11 @@ fn marketplace_add_with_an_unresolved_spec_leaves_both_scope_files_unchanged() {
     let root = temp.path().canonicalize().unwrap();
     let git = GitProject::new(&root);
     batch_marketplace(&git, false);
+    scripted_agents(&root);
 
     let manifest = root.join("config/ks.toml");
     let lock = root.join("config/ks.lock");
+    let calls = root.join("home/calls");
     git.command()
         .args([
             "add",
@@ -1256,12 +1258,22 @@ fn marketplace_add_with_an_unresolved_spec_leaves_both_scope_files_unchanged() {
         .stderr(contains("missing-package"));
     assert!(!manifest.exists());
     assert!(!lock.exists());
+    assert!(!calls.exists());
 
     git.command()
-        .args(["add", "-g", "--marketplace", BATCH_MARKETPLACE, "a"])
+        .args([
+            "add",
+            "-g",
+            "--marketplace",
+            BATCH_MARKETPLACE,
+            "a",
+            "--agent",
+            "claude",
+        ])
         .assert()
         .success();
     let before = (fs::read(&manifest).unwrap(), fs::read(&lock).unwrap());
+    fs::write(&calls, "").unwrap();
     git.command()
         .args([
             "add",
@@ -1276,6 +1288,7 @@ fn marketplace_add_with_an_unresolved_spec_leaves_both_scope_files_unchanged() {
         .stderr(contains("missing-package"));
     assert_eq!(fs::read(&manifest).unwrap(), before.0);
     assert_eq!(fs::read(&lock).unwrap(), before.1);
+    assert!(fs::read(&calls).unwrap().is_empty());
 
     git.command()
         .args([
@@ -1287,6 +1300,8 @@ fn marketplace_add_with_an_unresolved_spec_leaves_both_scope_files_unchanged() {
             "b",
             "--without",
             "commands",
+            "--agent",
+            "claude",
         ])
         .assert()
         .success()
@@ -1301,6 +1316,49 @@ fn marketplace_add_with_an_unresolved_spec_leaves_both_scope_files_unchanged() {
             Some("commands")
         );
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn marketplace_add_creates_project_files_and_rejects_a_conflicting_alias_address() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let git = GitProject::new(&root);
+    batch_marketplace(&git, false);
+
+    git.command()
+        .args(["add", "--marketplace", BATCH_MARKETPLACE, "a", "b"])
+        .assert()
+        .success();
+    let manifest_path = root.join("ks.toml");
+    let lock_path = root.join("ks.lock");
+    let manifest = fs::read_to_string(&manifest_path).unwrap();
+    let lock = fs::read_to_string(&lock_path).unwrap();
+    let parsed_manifest = knacksack::manifest::parse(&manifest).unwrap();
+    assert_eq!(parsed_manifest.dependencies.len(), 2);
+    assert!(parsed_manifest.dependencies.contains_key("a"));
+    assert!(parsed_manifest.dependencies.contains_key("b"));
+    let parsed_lock = knacksack::lock::Lock::parse(&lock).unwrap();
+    let packages: Vec<_> = parsed_lock
+        .packages
+        .iter()
+        .map(|package| package.name.as_str())
+        .collect();
+    assert_eq!(packages, ["a", "b"]);
+
+    git.command()
+        .args([
+            "add",
+            "--marketplace",
+            "batch=https://example.org/another",
+            "a",
+            "b",
+        ])
+        .assert()
+        .code(1)
+        .stderr(contains("batch is already declared with another address"));
+    assert_eq!(fs::read(&manifest_path).unwrap(), manifest.as_bytes());
+    assert_eq!(fs::read(&lock_path).unwrap(), lock.as_bytes());
 }
 
 #[cfg(unix)]
@@ -1376,6 +1434,19 @@ fn undeclared_marketplace_names_the_alias_and_declaration_command() {
         .code(1)
         .stderr(predicates::str::contains("error: example-org-skills is not declared"))
         .stderr(predicates::str::contains("help: `ks add -g roadmap --marketplace example-org-skills=https://github.com/example-org/example-org-skills`"));
+}
+
+#[test]
+fn undeclared_marketplace_help_keeps_every_requested_spec() {
+    let temp = tempfile::tempdir().unwrap();
+    command(temp.path())
+        .args(["add", "-g", "--marketplace", "nodecl", "b@1", "a"])
+        .assert()
+        .code(1)
+        .stderr(contains("error: nodecl is not declared"))
+        .stderr(contains(
+            "help: `ks add -g b@^1 a --marketplace nodecl=https://github.com/example-org/nodecl`",
+        ));
 }
 
 #[test]

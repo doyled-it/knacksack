@@ -54,10 +54,7 @@ impl Operation<'_> {
             Self::Sync => vec!["sync".to_owned()],
             Self::Add(add) => {
                 let mut args = vec!["add".to_owned()];
-                args.extend(add.specs.iter().map(|(name, req)| match req {
-                    Some(req) => format!("{name}@{req}"),
-                    None => name.clone(),
-                }));
+                args.extend(add.specs.iter().map(spec_argument));
                 let spec = add.overrides;
                 for (flag, value) in [
                     ("--git", &spec.git),
@@ -134,6 +131,13 @@ pub(crate) fn quote_argument(arg: &str) -> String {
         format!(r#""{}""#, arg.replace('"', r#"\""#))
     } else {
         format!("'{}'", arg.replace(char::from(39), "'\\''"))
+    }
+}
+
+fn spec_argument((name, requirement): &(String, Option<VersionReq>)) -> String {
+    match requirement {
+        Some(requirement) => format!("{name}@{requirement}"),
+        None => name.clone(),
     }
 }
 
@@ -216,14 +220,12 @@ pub(super) fn add(
             && validate_package_name(alias)
             && alias != BUILT_IN_NAME
             && !manifest.marketplaces.contains_key(alias)
-            && let Some((name, requirement)) = add.specs.first()
+            && !add.specs.is_empty()
         {
-            let name = requirement
-                .as_ref()
-                .map_or_else(|| name.clone(), |req| format!("{name}@{req}"));
             return Err(
-                Diagnostic::new(format!("{alias} is not declared"), ExitCode::Failure)
-                    .help(marketplace_add_help(&name, Some(alias), global)),
+                Diagnostic::new(format!("{alias} is not declared"), ExitCode::Failure).help(
+                    marketplace_add_help(add.specs.iter().map(spec_argument), Some(alias), global),
+                ),
             );
         }
         marketplace
@@ -294,14 +296,22 @@ fn marketplace_declaration(value: &str) -> Option<(&str, &str)> {
         .filter(|(alias, _)| validate_package_name(alias))
 }
 
-pub(crate) fn marketplace_add_help(name: &str, alias: Option<&str>, global: bool) -> String {
+pub(crate) fn marketplace_add_help(
+    specs: impl IntoIterator<Item = impl AsRef<str>>,
+    alias: Option<&str>,
+    global: bool,
+) -> String {
     let scope = if global { " -g" } else { "" };
-    let name = quote_argument(name);
+    let specs = specs
+        .into_iter()
+        .map(|spec| quote_argument(spec.as_ref()))
+        .collect::<Vec<_>>()
+        .join(" ");
     let marketplace = match alias {
         Some(alias) => format!("{alias}=https://github.com/example-org/{alias}"),
         None => "<alias>=<url>".to_owned(),
     };
-    format!("`ks add{scope} {name} --marketplace {marketplace}`")
+    format!("`ks add{scope} {specs} --marketplace {marketplace}`")
 }
 
 fn invalid_add(name: &str, spec: &DependencySpec, error: impl std::fmt::Display) -> Diagnostic {
