@@ -1222,6 +1222,7 @@ pub(crate) fn pick_rows(needed: &[Needed], keys: &[PartKey]) -> Vec<PickRow> {
             Some(PickRow {
                 key: key.clone(),
                 name,
+                is_path: part.part_kind == ApprovalKind::Module,
                 description,
                 removes: removes.join(". "),
             })

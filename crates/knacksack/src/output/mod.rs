@@ -8,6 +8,7 @@ pub mod powers;
 pub mod prompt;
 pub mod sanitize;
 pub mod script;
+mod selector;
 pub mod status;
 pub mod sync;
 pub mod theme;
