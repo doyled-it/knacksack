@@ -61,14 +61,14 @@ event_tests! {
 }
 
 fn check_event(event: &str, agent: Agent, tier: Option<Tier>) {
-    let result = hook(event, agent);
+    let lines = lines_for(&[event], &[agent]);
     let Some(tier) = tier else {
-        assert_eq!(result, HookRuns::NotRun, "{event} {agent:?}");
+        assert_eq!(lines, Lines::default(), "{event} {agent:?}");
         assert_eq!(short_label(event, agent), None);
         return;
     };
-    let HookRuns::Runs(capability) = result else {
-        panic!("{event} {agent:?}: {result:?}");
+    let [capability] = lines.both.as_slice() else {
+        panic!("{event} {agent:?}: {lines:?}");
     };
     assert_eq!(capability.tier, tier, "{event} {agent:?}");
     check_text(&capability.phrase);
@@ -85,10 +85,9 @@ fn check_text(phrase: &str) {
 }
 
 fn running(event: &str, agent: Agent) -> Capability {
-    let HookRuns::Runs(capability) = hook(event, agent) else {
-        panic!("{event} {agent:?} should run");
-    };
-    capability
+    let lines = lines_for(&[event], &[agent]);
+    assert_eq!(lines.both.len(), 1, "{event} {agent:?}");
+    lines.both.into_iter().next().unwrap()
 }
 
 #[test]
@@ -98,7 +97,7 @@ fn event_tests_cover_the_table_and_codex_loader() {
     assert_eq!(table, TESTED_EVENTS.iter().copied().collect());
     let table_codex: BTreeSet<_> = table
         .iter()
-        .filter(|&&event| matches!(hook(event, Agent::Codex), HookRuns::Runs(_)))
+        .filter(|&&event| !lines_for(&[event], &[Agent::Codex]).both.is_empty())
         .map(|event| (*event).to_owned())
         .collect();
     assert_eq!(
@@ -273,9 +272,7 @@ fn high_impact_powers_and_agent_differences_are_explicit() {
 #[test]
 fn unknown_event_uses_the_strong_fallback() {
     for (agent, name) in [(Agent::Claude, "Claude"), (Agent::Codex, "Codex")] {
-        let HookRuns::Unknown(capability) = hook("future_event", agent) else {
-            panic!("unknown event must have a fallback");
-        };
+        let capability = running("future_event", agent);
         assert_eq!(capability.tier, Tier::Strong);
         assert_eq!(
             capability.phrase,
@@ -352,7 +349,7 @@ fn non_command_handlers_describe_what_they_do() {
             ),
             (
                 "mcp_tool",
-                Tier::Plain,
+                Tier::Strong,
                 "calls a tool on an MCP server with what the event sees",
             ),
             (
@@ -377,7 +374,13 @@ fn non_command_handlers_describe_what_they_do() {
             check_text(phrase);
         }
         assert_eq!(handler("command", agent), None);
-        assert_eq!(handler("unknown_handler", agent), None);
+        assert_eq!(
+            handler("unknown_handler", agent),
+            Some(Capability {
+                phrase: "a handler type ks does not know, so it cannot say what this does".into(),
+                tier: Tier::Strong,
+            })
+        );
     }
 }
 
@@ -424,10 +427,6 @@ fn lines_merge_identical_templates_and_report_agent_specific_lines() {
         lines.only[&Agent::Codex],
         [running("pre_tool_use", Agent::Codex)]
     );
-    assert_eq!(
-        lines.not_run,
-        BTreeMap::from([(Agent::Codex, vec!["see failed actions".into()])])
-    );
 }
 
 #[test]
@@ -447,6 +446,6 @@ fn one_target_gets_deduplicated_lines_in_tier_order() {
             running("post_tool_use", Agent::Claude),
         ]
     );
-    assert!(lines.only.is_empty() && lines.not_run.is_empty());
+    assert!(lines.only.is_empty());
     assert_eq!(lines_for(&events, &[]), Lines::default());
 }

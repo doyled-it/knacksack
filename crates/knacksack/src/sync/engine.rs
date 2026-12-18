@@ -778,14 +778,25 @@ impl Engine<'_> {
                     let direct = manifest::parse(&manifest_bytes)?;
                     let adopting =
                         !reviewed.is_empty() || matches!(request.operation, Operation::AddMany(_));
-                    if !adopting && matches!(request.operation, Operation::Sync | Operation::Add(_))
+                    if !adopting
+                        && matches!(request.operation, Operation::Sync | Operation::Add(_))
+                        && let Some(stamp) = Stamp::read(self.stamp, &self.session.scope)
                     {
-                        let prior = Stamp::read(self.stamp, &self.session.scope).filter(|stamp| {
-                            !lock_bytes
-                                .as_deref()
-                                .is_some_and(|bytes| stamp.matches_lock(bytes))
-                        });
-                        trust::describe_lock_review(&mut report.needed, previous, prior.as_ref());
+                        let unowned = planned
+                            .iter()
+                            .flat_map(|(_, wanted, owned, _)| {
+                                wanted.packages.iter().filter_map(|package| {
+                                    (!package.approvals.is_empty()
+                                        && trust::needs_installation_review(
+                                            owned,
+                                            &package.name,
+                                            &package.source,
+                                        ))
+                                    .then_some(package.name.as_str())
+                                })
+                            })
+                            .collect();
+                        trust::describe_lock_review(&mut report.needed, previous, &stamp, &unowned);
                     }
                     let compact = trust::compact_packages(&report.needed);
                     let skippable: Vec<_> = if adopting || request.locked {

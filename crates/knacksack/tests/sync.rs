@@ -3250,6 +3250,15 @@ fn every_executable_kind_appears_in_one_review_and_in_json() {
             "{output}"
         );
     }
+    for action in [
+        "runs `pyright --stdio`",
+        "runs `watch-project`",
+        "loads `code/mod.js` into Claude Code",
+        "runs `show-status`",
+        "runs `mcp-server`",
+    ] {
+        assert!(output.contains(action), "{output}");
+    }
     let result = command(root)
         .args(["sync", "--dry-run", "--agent", "claude", "--json"])
         .assert()
@@ -3274,6 +3283,60 @@ fn every_executable_kind_appears_in_one_review_and_in_json() {
             "{document}"
         );
     }
+}
+
+#[test]
+fn review_flags_unpinned_launchers_and_remote_mcp_servers() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    review_fixture(root, &[]);
+    for (command, args, warned) in [
+        ("npx", &["-y", "pkg"][..], true),
+        ("npx", &["-y", "pkg@1.2.3"][..], false),
+        ("npx", &["-y", "pkg@^1.2.3"][..], true),
+        ("npx", &["@scope/pkg@1.2.3"][..], false),
+        ("npx", &["pkg", "other@1.2.3"][..], true),
+        ("uvx", &["pkg"][..], true),
+        ("uvx", &["pkg==1.2.3"][..], false),
+        ("bunx", &["pkg"][..], true),
+        ("pnpm", &["dlx", "pkg"][..], true),
+        ("pnpm", &["exec", "pkg"][..], false),
+        ("pipx", &["run", "pkg"][..], true),
+        ("server", &["--from=pkg@latest"][..], true),
+    ] {
+        let mcp = serde_json::json!({"demo": {"command": command, "args": args}});
+        fs::write(root.join("plugin/.mcp.json"), mcp.to_string()).unwrap();
+        let result = command_for_launch_review(root, "always");
+        let output = String::from_utf8_lossy(&result.stdout);
+        assert_eq!(
+            output.contains(
+                "\x1b[1m\x1b[33mfetches and runs code that is not pinned to a version\x1b[0m"
+            ),
+            warned,
+            "{command} {args:?}\n{output}"
+        );
+    }
+    for url in ["https://example.org/mcp", "http://example.org/mcp"] {
+        let mcp = serde_json::json!({"demo": {"url": url}});
+        fs::write(root.join("plugin/.mcp.json"), mcp.to_string()).unwrap();
+        let result = command_for_launch_review(root, "never");
+        let output = String::from_utf8_lossy(&result.stdout);
+        assert!(output.contains(&format!("connects to `{url}`")), "{output}");
+        assert_eq!(
+            output.contains(&format!("talks to a server it does not control: {url}")),
+            url.starts_with("https://"),
+            "{output}"
+        );
+    }
+}
+
+fn command_for_launch_review(root: &Path, colour: &str) -> std::process::Output {
+    command(root)
+        .args(["sync", "--dry-run", "--agent", "claude", "--color", colour])
+        .assert()
+        .success()
+        .get_output()
+        .clone()
 }
 
 #[test]

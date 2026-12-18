@@ -222,20 +222,24 @@ from that exact source. A folder marketplace also shows the resolved folder
 and its declared path.
 
 Hook rows group commands that run the same script. Each row describes what the
-hooks can do on each agent and names the events an agent skips. Use `-v` for
-event names, arguments, shells and raw hook IDs. The IDs also appear in JSON.
+hooks can do on each agent and names the events an agent skips. The row lists
+distinct arguments containing punctuation such as `/` or `@`, or containing
+whitespace. Use `-v` for event names, all arguments, shells and raw hook IDs.
+The IDs also appear in JSON. The review shows how other executable parts
+launch, including command arguments and server URLs. It calls out unpinned
+package runners and HTTPS MCP servers.
 The review marks missing or empty powers declarations as `not declared`.
 For declared powers, each statement starts with `The publisher says` and
 ends with `Nothing enforces this yet.` Use `-v` to list the declared entries.
 The review also says `ks cannot verify this code.`
 
-When sync or add needs only local confirmation for a package whose executable
-approvals match `ks.lock`, it shows a compact review. Each row lists its
-strongest capabilities and counts the weaker ones. Run `ks info <name> -v`
-for every capability, event and argument. The lock confirms that the files
-match. It cannot tell you who reviewed them or whether the code is safe.
-Approvals added or changed since the last successful sync get the full review,
-even if the current lock already contains them.
+When sync or add needs only local confirmation, it shows a compact review if
+every agent that will run the package owns it in this scope and the approvals
+match both `ks.lock` and the last successful sync. Each row lists its strongest
+capabilities and counts the weaker ones. Run the same command again with `-v`
+for the full review. A first installation for an agent, a missing sync record,
+or an approval added or changed since the last successful sync gets the full
+review.
 
 | Situation | Example reason |
 | --- | --- |
@@ -263,8 +267,7 @@ Answer `y` at each `Leave out? [y/N]` prompt for a group you want to exclude.
 `NO_COLOR` works with the checkbox picker. JSON and unattended runs do not open
 either picker.
 
-The compact lock prompt, shown when only the lock approves the package on
-another machine, asks for confirmation on this machine and offers no picker.
+The compact lock prompt asks for local confirmation and offers no picker.
 
 Only direct dependencies in the root `ks.toml` can be skipped at the prompt.
 To exclude part of a transitive dependency, add it directly with

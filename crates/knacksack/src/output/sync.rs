@@ -596,14 +596,14 @@ mod prompt_tests {
 
     #[test]
     fn a_single_group_does_not_offer_selection() {
-        let parts = [mcp_part("keep"), mcp_part("omit")];
+        let parts = [mcp_part("omit")];
         let mut out = Vec::new();
         let answer = confirm_lines(
             b"c\ny\n".as_slice(),
             &mut out,
             &Theme::plain(80),
             &parts,
-            &[parts[1].key()],
+            &[parts[0].key()],
             false,
         );
         assert_eq!(answer, Answer::Declined);
@@ -612,6 +612,207 @@ mod prompt_tests {
                 .unwrap()
                 .contains("choose parts to leave out")
         );
+    }
+
+    #[test]
+    fn two_groups_offer_selection() {
+        let parts = [mcp_part("keep"), mcp_part("omit")];
+        let mut out = Vec::new();
+        let keys = parts.each_ref().map(Needed::key);
+        let answer = confirm_lines(
+            b"c\nn\ny\ny\n".as_slice(),
+            &mut out,
+            &Theme::plain(80),
+            &parts,
+            &keys,
+            false,
+        );
+        assert_eq!(answer, Answer::Skip(vec![keys[1].clone()]));
+        assert!(
+            String::from_utf8(out)
+                .unwrap()
+                .contains("choose parts to leave out")
+        );
+    }
+
+    fn transcript(parts: &[Needed], verbose: bool, theme: &Theme) -> String {
+        let mut out = Vec::new();
+        assert_eq!(
+            confirm_lines(b"n\n".as_slice(), &mut out, theme, parts, &[], verbose),
+            Answer::Declined
+        );
+        String::from_utf8(out).unwrap()
+    }
+
+    #[test]
+    fn verbose_expands_a_lock_review_and_recovers_weaker_capabilities() {
+        let parts = [locked_mcp("demo")];
+        let theme = Theme::plain(80);
+        let compact = transcript(&parts, false, &theme);
+        assert!(compact.contains("run again with -v"), "{compact}");
+        assert!(!compact.contains("ks info"), "{compact}");
+        let verbose = transcript(&parts, true, &theme);
+        assert!(
+            verbose.contains("is a program Claude can call as a tool"),
+            "{verbose}"
+        );
+        assert!(verbose.contains("What the code does:"), "{verbose}");
+        assert!(!verbose.contains("weaker"), "{verbose}");
+    }
+
+    #[test]
+    fn lock_and_full_reviews_keep_the_launch_span_on_one_line() {
+        for compact in [false, true] {
+            let part = Needed::fixture(
+                "demo",
+                None,
+                &["claude"],
+                ApprovalKind::Mcp,
+                "serve",
+                "server --a-very-long-option relative/path",
+                crate::sync::trust::Case::Local,
+            );
+            let part = if compact {
+                part.with_lock_match()
+            } else {
+                part
+            };
+            let text = transcript(&[part], false, &Theme::plain(32));
+            assert!(
+                text.lines()
+                    .any(|line| line.contains("`server --a-very-long-option relative/path`")),
+                "{text}"
+            );
+        }
+    }
+
+    #[test]
+    fn script_groups_show_distinct_non_plain_arguments_by_default() {
+        let parts = [
+            (
+                "session_start",
+                r#"sh "${PLUGIN_ROOT}/a.sh" https://example.org/p.sh 'two words'"#,
+            ),
+            (
+                "pre_tool_use",
+                r#"sh "${PLUGIN_ROOT}/a.sh" https://example.org/p.sh tip push"#,
+            ),
+        ]
+        .map(|(event, command)| {
+            Needed::fixture(
+                "demo",
+                None,
+                &["claude"],
+                ApprovalKind::Hook,
+                &format!("hooks/hooks.json:{event}:0:0"),
+                command,
+                crate::sync::trust::Case::Local,
+            )
+        });
+        let theme = Theme::plain(80);
+        for compact in [false, true] {
+            let parts = parts.clone().map(|part| {
+                if compact {
+                    part.with_lock_match()
+                } else {
+                    part
+                }
+            });
+            let text = transcript(&parts, false, &theme);
+            assert!(
+                text.contains("arguments: https://example.org/p.sh `two words`"),
+                "{text}"
+            );
+            assert_eq!(
+                text.matches("https://example.org/p.sh").count(),
+                1,
+                "{text}"
+            );
+            assert!(!text.contains("tip push"), "{text}");
+            let verbose = transcript(&parts, true, &theme);
+            assert!(verbose.contains("tip push"), "{verbose}");
+        }
+    }
+
+    #[test]
+    fn mixed_powers_counts_scripts_once_and_keeps_leading_dot_names_separate() {
+        for compact in [false, true] {
+            for missing in [1, 2] {
+                let parts = ["a.sh", ".claude/hooks/x.sh", "declared.sh", "a.sh"]
+                    .into_iter()
+                    .enumerate()
+                    .map(|(index, script)| {
+                        let part = Needed::fixture(
+                            "demo",
+                            None,
+                            &["claude"],
+                            ApprovalKind::Hook,
+                            &format!("hooks/hooks.json:pre_tool_use:0:{index}"),
+                            &format!(r#"sh "${{PLUGIN_ROOT}}/{script}""#),
+                            crate::sync::trust::Case::Local,
+                        );
+                        let part = if index >= missing && index < 3 {
+                            part.with_powers(knacksack_index::powers::PowerTable::canonical(
+                                &["./".into()],
+                                &[],
+                                &[],
+                                &[],
+                                &[],
+                            ))
+                        } else {
+                            part
+                        };
+                        if compact {
+                            part.with_lock_match()
+                        } else {
+                            part
+                        }
+                    })
+                    .collect::<Vec<_>>();
+                let text = transcript(&parts, false, &Theme::plain(45));
+                let words = text.split_whitespace().collect::<Vec<_>>().join(" ");
+                let expected = if missing == 1 {
+                    "1 of 3 scripts declares nothing: a.sh"
+                } else {
+                    "2 of 3 scripts declare nothing: a.sh, .claude/hooks/x.sh"
+                };
+                assert!(words.contains(expected), "{text}");
+            }
+        }
+    }
+
+    #[test]
+    fn findings_close_the_code_block_above_the_confirmation() {
+        for part in [mcp_part("serve"), locked_mcp("demo")] {
+            let text = transcript(&[part], false, &Theme::plain(80));
+            let (_, block) = text.split_once("What the code does:").unwrap();
+            let (findings, _) = block.split_once("\n? ").unwrap();
+            assert!(
+                findings.trim_end().ends_with("ks cannot verify this code."),
+                "{text}"
+            );
+        }
+    }
+
+    #[test]
+    fn unknown_handlers_warn_by_default_in_bold_yellow() {
+        let part = Needed::fixture(
+            "demo",
+            None,
+            &["claude"],
+            ApprovalKind::Hook,
+            "hooks/hooks.json:pre_tool_use:0:0",
+            "hook type not a command: unknown_handler",
+            crate::sync::trust::Case::New,
+        );
+        let warning = "a handler type ks does not know, so it cannot say what this does";
+        for theme in [Theme::plain(80), Theme::coloured(80)] {
+            let text = transcript(std::slice::from_ref(&part), false, &theme);
+            assert!(
+                text.contains(&*theme.paint(Theme::strong(), warning)),
+                "{text}"
+            );
+        }
     }
 
     fn mcp_part(id: &str) -> Needed {
@@ -683,13 +884,16 @@ mod prompt_tests {
                         let name = &part.package;
                         let path = format!("path+{name}");
                         expected.push_str(&format!(
-                            "\n{} 1.0.0   matches ks.lock\n  from {}\n  {}  {}\n    {}: ks info {name} -v\n  {} The publisher does not say, and nothing limits it yet.\n",
+                            "\n{} 1.0.0   matches ks.lock\n  from {}\n  {}  {}\n    {}: run again with -v\n    runs `server`\n  {}\n\n{} {}. The publisher does not say, and nothing limits{}\n  ks cannot verify this code.\n",
                             bold(name),
                             theme.paint(Theme::path(), &path),
                             theme.paint(Theme::path(), "serve"),
                             bold("1 MCP server"),
                             bold("and 1 weaker"),
-                            theme.paint(Theme::undeclared(), "Not declared."),
+                            theme.paint(Theme::dim(), "For all capabilities, events and arguments, run again with -v."),
+                            bold("What the code does:"),
+                            theme.paint(Theme::undeclared(), "not declared"),
+                            if width == 80 { "\n  it yet." } else { " it yet." },
                         ));
                     }
                     let name = if count == 1 {
@@ -699,8 +903,7 @@ mod prompt_tests {
                     };
                     let question = format!("Let {name} run this code on this machine?");
                     expected.push_str(&format!(
-                        "\n  {}\n\n{} {}\n  {}  yes, trust this lock here\n  {}  no, trust none of them {}\n",
-                        theme.paint(Theme::dim(), "All capabilities, events and arguments: ks info <name> -v"),
+                        "\n{} {}\n  {}  yes, trust this lock here\n  {}  no, trust none of them {}\n",
                         theme.paint(Theme::strong(), "?"),
                         bold(&question),
                         theme.paint(Theme::key_yes(), "y"),
@@ -757,7 +960,7 @@ mod prompt_tests {
         let flattened = text.split_whitespace().collect::<Vec<_>>().join(" ");
         assert!(flattened.contains("script.sh 4 hooks"), "{text}");
         assert!(
-            flattened.contains("and 2 weaker: ks info demo -v"),
+            flattened.contains("and 2 weaker: run again with -v"),
             "{text}"
         );
         for phrase in [
@@ -984,7 +1187,7 @@ mod prompt_tests {
         );
         assert!(out.contains(DECLARED_NOTE), "{out}");
         assert!(
-            out.contains("What the code does: 1 of 2 parts is not declared (demo-mcp)."),
+            out.contains("What the code does:\n  1 of 2 parts declares nothing: demo-mcp."),
             "{out}"
         );
         assert!(out.contains("  ks cannot verify this code.\n"), "{out}");
