@@ -5,6 +5,7 @@ pub(crate) mod doctor;
 pub mod json;
 pub mod powers;
 pub mod sanitize;
+pub mod script;
 pub mod status;
 pub mod sync;
 pub mod theme;
