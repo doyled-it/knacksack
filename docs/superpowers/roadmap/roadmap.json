@@ -1,7 +1,7 @@
 {
   "title": "knacksack v1",
-  "version": "Version 7",
-  "date": "2026-12-11",
+  "version": "Version 8",
+  "date": "2026-12-18",
   "agreed": true,
   "goal": "Anyone can install, update and publish agent skills and plugins for Claude Code and Codex with one fast, boring, trustworthy command, and the doyled-it skills run on it.",
   "rule": "We work only from this roadmap. Any change needs Michael's approval, or a genuinely good reason stated in the next update. Nothing that depends on approach C starts before the agent proof reports. The registry may slip to v1.1 behind a fixed index format.",
@@ -1275,7 +1275,8 @@
         "ask-code-parts",
         "read-code",
         "small-commands",
-        "rehearsal-fixes"
+        "rehearsal-fixes",
+        "prompt-redesign"
       ],
       "gates": [
         {
@@ -1295,6 +1296,38 @@
       "estimate_days": 3,
       "ref": "doyled-it/knacksack#27",
       "url": "https://github.com/doyled-it/knacksack/issues/27"
+    },
+    {
+      "id": "prompt-redesign",
+      "title": "Make reviews and adopt easy to read",
+      "detail": "Redo the trust review, adopt preview and status output in the style of uv: aligned rows, one line per package, the same script on several events shown once, colour on verbs and dim paths. Prompts weighted by risk: nothing new can run, no prompt; adopting plugins that already run, one short confirmation; a lock the project approved, a compact list asked once per machine; new code from a new source, the only full review, default No, with what #80 found. Mockups agreed before any build",
+      "epic": "trust",
+      "status": "in_progress",
+      "depends_on": [],
+      "gates": [
+        {
+          "gate": "D",
+          "passed": false
+        },
+        {
+          "gate": "R",
+          "passed": false
+        },
+        {
+          "gate": "G",
+          "passed": false
+        },
+        {
+          "gate": "S",
+          "passed": false
+        },
+        {
+          "gate": "M",
+          "passed": false
+        }
+      ],
+      "iteration": "Iteration 6",
+      "estimate_days": 6
     }
   ],
   "timeline": [
@@ -1573,6 +1606,32 @@
       "author": "root",
       "title": "Rehearsal fixes are done; moving Michael's setup has started",
       "text": "#86 is Done: the wording fixes (PR 105), two flaky test fixes (PRs 102, 106) and one lock guard for every advisory lock (PR 107) followed the passing rehearsal. #26 has started: Michael approved opening one PR in doyled-it-skills and one in agentic-dev-setup, and installing ks on his machines with Cargo from GitHub until the release. Root asks him again before either PR merges and before anything runs on his machines."
+    },
+    {
+      "date": "2026-12-18",
+      "author": "root",
+      "title": "Claude Code runs on ks on Michael's Mac; a prompt redesign is added",
+      "text": "#26: Michael's Claude Code plugins now come from ks (17 packages). Codex moved 14 of 15 copies after four fixes found on the real run (PRs 109 to 113); one Codex hook grant bug keeps superpowers on its native copy until its fix lands. Michael found the review and adopt output too long and too uniform to read, so a new v1 issue redesigns it with prompts weighted by risk. Its D gate is open.",
+      "children": [
+        {
+          "date": "2026-12-18",
+          "author": "root",
+          "title": "Single prompt for several plugins",
+          "text": "PR 109 lets ks add take several plugins from one marketplace; agentic-dev-setup PR 16 uses it and falls back on older builds."
+        },
+        {
+          "date": "2026-12-18",
+          "author": "root",
+          "title": "Codex inventory without the network",
+          "text": "codex plugin list waited on Codex's remote catalog (157 s on Michael's Mac against a 30 s limit). PR 113 reads one marketplace at a time; PR 110 stops adopt when an inventory fails instead of narrowing declarations."
+        },
+        {
+          "date": "2026-12-18",
+          "author": "root",
+          "title": "False edit and timer fixes",
+          "text": "PR 111 ignores Claude Code's .in_use folder; PR 112 leaves prompt waits out of the status time."
+        }
+      ]
     }
   ],
   "agreed_by": "Michael Doyle",
