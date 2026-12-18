@@ -7,7 +7,7 @@ use crossterm::{
     event::{self, Event, KeyCode, KeyEventKind, KeyModifiers},
     terminal::{disable_raw_mode, enable_raw_mode},
 };
-use terminal_size::{Width, terminal_size_of};
+use terminal_size::{Height, Width, terminal_size_of};
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use super::{
@@ -75,34 +75,68 @@ impl KeySource for TerminalKeys {
     }
 }
 
-pub struct CheckboxPicker(pub Theme);
+pub(super) struct CheckboxPicker<'a> {
+    pub(super) theme: Theme,
+    pub(super) line: &'a dyn GroupPicker,
+}
 
-impl GroupPicker for CheckboxPicker {
+impl GroupPicker for CheckboxPicker<'_> {
     fn pick(&self, rows: &[PickRow], checked: &[bool]) -> Option<Vec<bool>> {
         #[cfg(windows)]
         crossterm::ansi_support::supports_ansi();
-        let mut stderr = io::stderr().lock();
-        enable_raw_mode().ok()?;
-        let mut terminal = TerminalSession::new(&mut stderr, || {
-            let _ = disable_raw_mode();
-        });
-        select(
-            &mut terminal,
-            &mut TerminalKeys,
-            &|| {
-                let columns = std::env::var("COLUMNS").ok();
-                let terminal =
-                    terminal_size_of(io::stderr()).map(|(Width(width), _)| usize::from(width));
-                selector_width(columns.as_deref(), terminal, self.0.width)
-            },
-            self.0,
-            rows,
-            checked,
-        )
+        let attempt = {
+            let mut stderr = io::stderr().lock();
+            TerminalSession::start(&mut stderr, enable_raw_mode, || {
+                let _ = disable_raw_mode();
+            })
+            .map(|mut terminal| {
+                select(
+                    &mut terminal,
+                    &mut TerminalKeys,
+                    &|| {
+                        let columns = std::env::var("COLUMNS").ok();
+                        let (width, height) = terminal_size_of(io::stderr()).map_or(
+                            (None, 0),
+                            |(Width(width), Height(height))| {
+                                (Some(usize::from(width)), usize::from(height))
+                            },
+                        );
+                        (
+                            selector_width(columns.as_deref(), width, self.theme.width),
+                            height,
+                        )
+                    },
+                    self.theme,
+                    rows,
+                    checked,
+                )
+            })
+        };
+        finish_pick(attempt, self.line, rows, checked)
     }
 
     fn returns_to_question_on_cancel(&self) -> bool {
         true
+    }
+}
+
+#[derive(Debug, PartialEq)]
+enum Selection {
+    Checked(Vec<bool>),
+    UseLinePicker(Vec<bool>),
+}
+
+fn finish_pick(
+    attempt: io::Result<Option<Selection>>,
+    line: &dyn GroupPicker,
+    rows: &[PickRow],
+    checked: &[bool],
+) -> Option<Vec<bool>> {
+    match attempt {
+        Ok(Some(Selection::Checked(checked))) => Some(checked),
+        Ok(Some(Selection::UseLinePicker(checked))) => line.pick(rows, &checked),
+        Err(_) => line.pick(rows, checked),
+        Ok(None) => None,
     }
 }
 
@@ -116,6 +150,7 @@ struct TerminalSession<'a, W: Write, F: Fn()> {
     out: &'a mut W,
     restore_raw_mode: F,
     lines: usize,
+    cursor_hidden: bool,
 }
 
 impl<'a, W: Write, F: Fn()> TerminalSession<'a, W, F> {
@@ -124,10 +159,21 @@ impl<'a, W: Write, F: Fn()> TerminalSession<'a, W, F> {
             out,
             restore_raw_mode,
             lines: 0,
+            cursor_hidden: false,
         }
     }
 
+    fn start(
+        out: &'a mut W,
+        enable: impl FnOnce() -> io::Result<()>,
+        restore_raw_mode: F,
+    ) -> io::Result<Self> {
+        enable()?;
+        Ok(Self::new(out, restore_raw_mode))
+    }
+
     fn redraw(&mut self, frame: &str) -> io::Result<()> {
+        self.cursor_hidden = true;
         self.out.write_all(b"\x1b[?25l")?;
         self.clear()?;
         for line in frame.lines() {
@@ -150,19 +196,21 @@ impl<W: Write, F: Fn()> Drop for TerminalSession<'_, W, F> {
     fn drop(&mut self) {
         (self.restore_raw_mode)();
         let _ = self.clear();
-        let _ = self.out.write_all(b"\x1b[?25h");
-        let _ = self.out.flush();
+        if self.cursor_hidden {
+            let _ = self.out.write_all(b"\x1b[?25h");
+            let _ = self.out.flush();
+        }
     }
 }
 
 fn select(
     terminal: &mut TerminalSession<'_, impl Write, impl Fn()>,
     keys: &mut impl KeySource,
-    width: &impl Fn() -> usize,
+    dimensions: &impl Fn() -> (usize, usize),
     mut theme: Theme,
     rows: &[PickRow],
     checked: &[bool],
-) -> Option<Vec<bool>> {
+) -> Option<Selection> {
     if rows.len() != checked.len() || rows.is_empty() {
         return None;
     }
@@ -170,15 +218,25 @@ fn select(
     let mut focus = 0;
     let mut frame = Vec::new();
     loop {
-        theme.width = width().max(1);
+        let (width, height) = dimensions();
+        theme.width = width.max(1);
         frame.clear();
         write_frame(&mut frame, theme, rows, &checked, focus).ok()?;
-        terminal.redraw(std::str::from_utf8(&frame).ok()?).ok()?;
+        let frame_text = std::str::from_utf8(&frame).ok()?;
+        // Leave a row for the cursor after the final newline.
+        if frame_text.lines().count() >= height || terminal.lines >= height {
+            if terminal.lines >= height {
+                // The old frame may already have scrolled out of view.
+                terminal.lines = 0;
+            }
+            return Some(Selection::UseLinePicker(checked));
+        }
+        terminal.redraw(frame_text).ok()?;
         match keys.next()? {
             Key::Up | Key::Char('k') => focus = focus.saturating_sub(1),
             Key::Down | Key::Char('j') => focus = (focus + 1).min(rows.len() - 1),
             Key::Space => checked[focus] = !checked[focus],
-            Key::Enter => return Some(checked),
+            Key::Enter => return Some(Selection::Checked(checked)),
             Key::Escape | Key::CtrlC => return None,
             Key::Char(_) | Key::Other => {}
         }

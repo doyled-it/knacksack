@@ -1,5 +1,7 @@
 # Adopt and doctor transcript
 
+This historical transcript records earlier prompt wording. See [the sync reference](../sync.md#executable-part-approvals) for the current trust review and picker.
+
 <!-- diataxis: reference -->
 
 Recorded output of the built `ks` binary driving the real Claude Code and Codex CLIs on macOS. Windows is covered by CI only. Every command ran from one `env -i HOME=<scratch>` environment, so no agent could reach the real home, and the real home's agent config was hashed before and after each command. Paths below show `<scratch>` for the scratch HOME.

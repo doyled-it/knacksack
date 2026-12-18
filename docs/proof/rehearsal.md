@@ -1,5 +1,7 @@
 # Repeated migration rehearsal
 
+This historical transcript records earlier prompt wording. See [the sync reference](../sync.md#executable-part-approvals) for the current trust review and picker.
+
 <!-- diataxis: reference -->
 
 | Run | Wall time | Git processes | One-minute load, start to end |

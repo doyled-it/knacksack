@@ -1,5 +1,7 @@
 # Sync commands transcript
 
+This historical transcript records earlier prompt wording. See [the sync reference](../sync.md#executable-part-approvals) for the current trust review and picker.
+
 <!-- diataxis: reference -->
 
 Recorded output of the built `ks` binary driving the real Claude Code and Codex CLIs on macOS. Every agent command ran under `env -i HOME=<scratch>`. Paths below show `<scratch>` for the scratch HOME.

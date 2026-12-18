@@ -3455,6 +3455,25 @@ fn review_command(root: &Path, answer: &str, args: &[&str]) -> std::process::Com
 
 #[cfg(unix)]
 #[test]
+fn a_short_terminal_uses_the_line_picker() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    review_fixture(root, &REVIEW_FIXTURES[4..]);
+    let mut pty = review_command(root, "c;y;n;n", &["sync", "--agent", "claude"]);
+    pty.env("KNACKSACK_TEST_PTY_ROWS", "5");
+    assert_cmd::Command::from_std(pty)
+        .timeout(std::time::Duration::from_secs(15))
+        .assert()
+        .code(1)
+        .stdout(contains("Leave out? [y/N]").count(2))
+        .stdout(contains("Left out: example"))
+        .stdout(contains("installation declined"))
+        .stdout(contains("\x1b[?25l").not());
+    assert!(!root.join("ks.lock").exists());
+}
+
+#[cfg(unix)]
+#[test]
 fn interactive_frontmatter_skip_labels_are_exact() {
     let skill = REVIEW_FIXTURES[4];
     let loose = ("skills/fm-skill/reference.md", skill.1, "hook", "");

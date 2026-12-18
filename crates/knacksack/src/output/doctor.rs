@@ -1,6 +1,6 @@
 //! Render doctor findings and repairs.
 
-use std::io::{self, IsTerminal, Write};
+use std::io::{self, BufRead, IsTerminal, Write};
 
 use anstream::AutoStream;
 use serde_json::json;
@@ -11,7 +11,11 @@ use crate::{
     output::diagnostic::Diagnostic,
 };
 
-use super::{sanitize, theme::Theme};
+use super::{
+    prompt::{self, Choice, Question, Symbols},
+    sanitize,
+    theme::Theme,
+};
 
 pub(crate) fn print(
     globals: &Globals,
@@ -204,18 +208,74 @@ pub(crate) fn confirm_removal(yes: bool, quiet: bool, project: &std::path::Path)
         repair("Run `ks doctor --fix --yes` to confirm removal without a terminal.");
         return false;
     }
-    let mut stderr = io::stderr().lock();
-    let _ = write!(stderr, "Remove this state? [y/N] ");
-    let _ = stderr.flush();
-    let mut answer = String::new();
-    crate::progress::wait_for_answer(|| io::stdin().read_line(&mut answer)).is_ok()
-        && matches!(answer.trim(), "y" | "Y" | "yes" | "Yes" | "YES")
+    confirm_removal_from(
+        &mut io::stdin().lock(),
+        &mut io::stderr().lock(),
+        &Theme::plain(80),
+        Symbols::from_process(),
+    )
+}
+
+fn confirm_removal_from(
+    input: &mut impl BufRead,
+    output: &mut impl Write,
+    theme: &Theme,
+    symbols: Symbols,
+) -> bool {
+    let question = Question {
+        text: "Remove this state?",
+        yes: "yes, remove it",
+        no: "no, keep it",
+        choose: None,
+    };
+    if prompt::write_question(output, theme, &question)
+        .and_then(|()| output.flush())
+        .is_err()
+    {
+        return false;
+    }
+    let accepted =
+        crate::progress::wait_for_answer(|| prompt::read_choice(input, false)) == Some(Choice::Yes);
+    let answer = if accepted { "yes" } else { "no" };
+    let _ = prompt::write_answered(output, theme, question.text, answer, symbols);
+    accepted
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::agents::Agent;
+
+    #[test]
+    fn stale_removal_uses_the_shared_bounded_prompt() {
+        let overlong = format!("y{}\n", " ".repeat(63));
+        for (line, accepted, answer) in [
+            ("Y\r\n", true, "yes"),
+            ("n\n", false, "no"),
+            ("\n", false, "no"),
+            ("", false, "no"),
+            ("yes\n", false, "no"),
+            (overlong.as_str(), false, "no"),
+        ] {
+            let mut out = Vec::new();
+            assert_eq!(
+                confirm_removal_from(
+                    &mut line.as_bytes(),
+                    &mut out,
+                    &Theme::plain(80),
+                    Symbols::detect(&|_| None),
+                ),
+                accepted,
+                "{line:?}",
+            );
+            assert_eq!(
+                String::from_utf8(out).unwrap(),
+                format!(
+                    "? Remove this state?\n  y  yes, remove it\n  n  no, keep it (default, same as Enter)\nRemove this state? {answer}\n"
+                ),
+            );
+        }
+    }
 
     #[test]
     fn rehearsal_groups_duplicate_native_plugins_by_agent() {

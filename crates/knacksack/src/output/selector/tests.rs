@@ -1,9 +1,14 @@
-use std::{cell::Cell, collections::VecDeque, io, panic::AssertUnwindSafe};
+use std::{
+    cell::{Cell, RefCell},
+    collections::VecDeque,
+    io,
+    panic::AssertUnwindSafe,
+};
 
 use anstream::adapter::strip_str;
 
 use super::*;
-use crate::sync::trust::PartKey;
+use crate::{output::sync::LinePicker, sync::trust::PartKey};
 
 fn rows() -> [PickRow; 2] {
     [
@@ -100,12 +105,12 @@ impl KeySource for Keys {
 fn drive(keys: &[Key], checked: &[bool]) -> (Option<Vec<bool>>, String) {
     let mut out = Vec::new();
     let restored = Cell::new(false);
-    let result = {
+    let selection = {
         let mut terminal = TerminalSession::new(&mut out, || restored.set(true));
         select(
             &mut terminal,
             &mut Keys(keys.iter().copied().collect()),
-            &|| 80,
+            &|| (80, 24),
             Theme::plain(80),
             &rows(),
             checked,
@@ -114,7 +119,11 @@ fn drive(keys: &[Key], checked: &[bool]) -> (Option<Vec<bool>>, String) {
     assert!(restored.get());
     let out = String::from_utf8(out).unwrap();
     assert!(out.ends_with("\x1b[?25h"));
-    (result, out)
+    let selected = selection.map(|selection| match selection {
+        Selection::Checked(checked) => checked,
+        Selection::UseLinePicker(_) => panic!("the frame fits"),
+    });
+    (selected, out)
 }
 
 #[test]
@@ -182,7 +191,7 @@ fn output_errors_and_panics_restore_raw_mode() {
             select(
                 &mut terminal,
                 &mut Keys(VecDeque::new()),
-                &|| 80,
+                &|| (80, 24),
                 Theme::plain(80),
                 &rows(),
                 &[true; 2],
@@ -207,7 +216,7 @@ fn width_is_read_again_for_the_next_frame() {
     let width = || {
         let call = widths.get();
         widths.set(call + 1);
-        [80, 31][call]
+        ([80, 31][call], 24)
     };
     {
         let mut terminal = TerminalSession::new(&mut out, || {});
@@ -225,6 +234,100 @@ fn width_is_read_again_for_the_next_frame() {
         String::from_utf8(out)
             .unwrap()
             .contains("  > [x] skill check\r\n        when a skill loads")
+    );
+}
+
+#[test]
+fn a_frame_needs_room_for_its_lines_and_the_cursor() {
+    for (height, expected, has_frame) in [
+        (10, Selection::UseLinePicker(vec![true; 2]), false),
+        (11, Selection::Checked(vec![true; 2]), true),
+    ] {
+        let mut out = Vec::new();
+        let mut keys = Keys(VecDeque::from([Key::Enter]));
+        {
+            let mut terminal = TerminalSession::new(&mut out, || {});
+            assert_eq!(
+                select(
+                    &mut terminal,
+                    &mut keys,
+                    &|| (80, height),
+                    Theme::plain(80),
+                    &rows(),
+                    &[true; 2],
+                ),
+                Some(expected),
+            );
+        }
+        assert_eq!(keys.0.is_empty(), has_frame);
+        assert_eq!(out.starts_with(b"\x1b[?25l"), has_frame);
+    }
+}
+
+#[test]
+fn a_shrinking_terminal_falls_back_with_the_current_selection() {
+    let mut out = Vec::new();
+    let mut keys = Keys(VecDeque::from([Key::Space, Key::Enter]));
+    let heights = Cell::new(24);
+    let restored = Cell::new(false);
+    let selection = {
+        let mut terminal = TerminalSession::new(&mut out, || restored.set(true));
+        select(
+            &mut terminal,
+            &mut keys,
+            &|| (80, heights.replace(5)),
+            Theme::plain(80),
+            &rows(),
+            &[true; 2],
+        )
+    };
+    assert!(restored.get());
+    assert_eq!(selection, Some(Selection::UseLinePicker(vec![false, true])));
+    assert!(matches!(keys.next(), Some(Key::Enter)));
+    let out = String::from_utf8(out).unwrap();
+    assert!(!out.contains("\x1b[10A"));
+    assert!(out.ends_with("\x1b[?25h"));
+}
+
+#[test]
+fn a_raw_mode_error_uses_the_line_picker() {
+    let theme = Theme::plain(80);
+    let io = RefCell::new((&b"y\nn\n"[..], Vec::new()));
+    let line = LinePicker {
+        io: &io,
+        theme: &theme,
+    };
+    let mut out = Vec::new();
+    let mut keys = Keys(VecDeque::from([Key::Enter]));
+    let rows = rows();
+    let checked = [true; 2];
+    let attempt = TerminalSession::start(
+        &mut out,
+        || Err(io::Error::other("no raw mode")),
+        || panic!("raw mode was never enabled"),
+    )
+    .map(|mut terminal| {
+        select(
+            &mut terminal,
+            &mut keys,
+            &|| (80, 24),
+            theme,
+            &rows,
+            &checked,
+        )
+    });
+    assert_eq!(
+        finish_pick(attempt, &line, &rows, &checked),
+        Some(vec![false, true]),
+    );
+    assert!(out.is_empty());
+    assert!(matches!(keys.next(), Some(Key::Enter)));
+    assert_eq!(
+        String::from_utf8(io.into_inner().1)
+            .unwrap()
+            .matches("Leave out? [y/N]")
+            .count(),
+        2,
     );
 }
 
