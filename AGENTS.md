@@ -123,7 +123,8 @@ cargo test --workspace --locked
 - Clap usage errors (exit 2) write only to stderr, even with `--json`.
 - Status line: bold green verb, count and noun, dim time ("Resolved 14 packages in 38ms"). Hidden by `--quiet` and `--json`. Use the progress stopwatch for timed commands that can prompt so the final duration excludes time spent waiting for confirmation.
 - Diagnostic: `error: <headline>`, indented `cause:` lines, `help:` lines last with the exact command that fixes it. Warnings use a yellow `warning:` label with the same layout. Diagnostics are shown even with `--quiet`.
-- Colour is decided once per stream: `--color`, then non-empty `NO_COLOR` (off), then `FORCE_COLOR` or `CLICOLOR_FORCE` (on), then terminal and `TERM` not `dumb`. 16 ANSI colours only, always paired with a word. No emoji, no unicode symbols.
+- Colour is decided once per stream: `--color`, then non-empty `NO_COLOR` (off), then `FORCE_COLOR` or `CLICOLOR_FORCE` (on), then terminal and `TERM` not `dumb`. 16 ANSI colours only, always paired with a word. No emoji. Use ASCII symbols throughout output except for the answered prompt line on a UTF-8 terminal. Keep the answer word in both forms.
+- Render confirmation questions and answered lines through `output::prompt`. Enter declines. Treat EOF and overlong answers as a decline and keep terminal input handling in the caller.
 - Width: `COLUMNS`, else the terminal size, else 80; wrapping is capped at 100 columns.
 - Never split a path or a backticked command across lines in a `cause:` or `help:` line. A backticked span is one word, and a word longer than the width sits alone on its line, unbroken.
 - Keep `ks info --local` offline. List parts from the verified tree using the build layout shared by `ks why` and `ks list -v`. Explain ignored plugin parts and use surviving lock approvals when the tree is unavailable. Point to `ks sync` in the note.
