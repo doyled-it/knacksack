@@ -80,7 +80,7 @@ Each `<spec>` is a package name, or `name@<requirement>` with a [SemVer](https:/
 | --- | --- |
 | `--git <url>` | Read the package from this Git repository. |
 | `--subdir <directory>` | Read it from this folder inside the repository. |
-| `--marketplace <alias>[=<url>]` | Use a declared or built-in marketplace. With `alias=url`, declare its Git repository and the dependency in the same manifest edit. |
+| `--marketplace <alias>[=<url>]` | Use a declared or built-in marketplace for every package. With `alias=url`, declare its Git repository and add the dependencies in the same manifest edit. |
 | `--registry <owner/name>` | Select an exact registry package. |
 | `--path <directory>` | Read it from a folder inside the project. The path is relative, uses `/`, and has no `..` parts. |
 | `--rev <commit>`, `--branch <branch>`, `--tag <tag>` | Pin a Git source. |
@@ -89,9 +89,11 @@ Each `<spec>` is a package name, or `name@<requirement>` with a [SemVer](https:/
 | `--trust` | Accept the executable parts listed for confirmation, without a prompt. |
 | `--skip-registry-check` | Skip the online registry check and print one warning naming the unchecked packages. |
 
-When using a source or pin option, run one `ks add` command per package. If you supply several packages, the error shows how to run the command for the first package with your options. Adding a name that is already in the manifest updates its entry and keeps the options you leave out. Repeated `--without` and `--agent` options add to the existing lists.
+With `--marketplace`, you can add several packages from the same marketplace in one command. The `--without` and `--agent` options apply to every package. If any package fails to resolve, `ks.toml` and `ks.lock` stay as they were.
 
-For example, `ks add roadmap --marketplace team-skills=https://example.org/team/skills` declares `team-skills` in `[marketplaces]` and uses it for `roadmap`. The repository URL must use HTTPS or SSH. To use an unpublished branch, push it first and use the repository's HTTPS URL.
+Every other source or pin option requires exactly one package, including when used with `--marketplace`. If you supply several packages with one of those options, the error shows how to run the command for the first package with your options. Adding a name that is already in the manifest updates its entry and keeps the options you leave out. Repeated `--without` and `--agent` options add to the existing lists.
+
+For example, `ks add --marketplace team-skills=https://example.org/team/skills roadmap helper` declares `team-skills` in `[marketplaces]` and uses it for both packages. The repository URL must use HTTPS or SSH. To use an unpublished branch, push it first and use the repository's HTTPS URL.
 
 Pass `--without` with `hook:<event>`, `mcp:<name>`, `lsp:<name>`, `monitor:<name>`,
 `module:<path>`, or `setting:<name>` to exclude an executable part. Use the

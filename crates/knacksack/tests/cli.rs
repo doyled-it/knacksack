@@ -59,6 +59,18 @@ fn add_help_lists_exclusion_selectors() {
 }
 
 #[test]
+fn add_help_describes_shared_marketplace_and_package_options() {
+    isolated(cargo_bin_cmd!("ks"))
+        .args(["add", "--help"])
+        .assert()
+        .success()
+        .stdout(contains("Package names with optional semver requirements"))
+        .stdout(contains("Several packages can share one marketplace"))
+        .stdout(contains("Exclude a part from every package"))
+        .stdout(contains("Record the target agents for every package"));
+}
+
+#[test]
 fn declaration_note_has_one_source() {
     use knacksack::output::powers::DECLARED_NOTE;
     use std::{fs, path::Path};
@@ -406,8 +418,24 @@ fn rehearsal_add_source_conflict_shows_a_single_package_example() {
     for (args, example) in [
         (&["add", "a", "b", "--rev", "abc"][..], "ks add a --rev abc"),
         (
-            &["-g", "add", "a", "b", "--marketplace", "m"][..],
-            "ks -g add a --marketplace m",
+            &["-g", "add", "a", "b", "--marketplace", "m", "--rev", "abc"][..],
+            "ks -g add a --marketplace m --rev abc",
+        ),
+        (
+            &[
+                "add",
+                "a",
+                "b",
+                "--marketplace",
+                "m",
+                "--subdir",
+                "plugins/a",
+            ][..],
+            "ks add a --subdir plugins/a --marketplace m",
+        ),
+        (
+            &["add", "a", "b", "--marketplace", "m", "--tag", "v1.0.0"][..],
+            "ks add a --marketplace m --tag v1.0.0",
         ),
         (
             &[
