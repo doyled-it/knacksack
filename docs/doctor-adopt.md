@@ -158,13 +158,19 @@ details behind the interactive counts, including the installed and selected
 versions and revisions when known. The result counts adopted packages,
 including entries already in `ks.toml`, and reports native removals separately.
 
-In an interactive run, the first question covers packages whose executable
-parts match the native copies. Press `c` to choose packages to leave out.
-Each plugin that may run different code gets a separate review and a question
-that defaults to No. Changed parts, an unknown or different revision for a
+In an interactive run, the first question names the packages whose executable
+parts match the enabled native copies. Press `c` to choose packages to leave
+out. A disabled native copy gets a separate review and a question that defaults
+to No. Codex's native inventory omits hook trust status, so adoption also
+reviews each Codex plugin with native hooks separately, even if the files
+match.
+
+Each review shows the selected source, its marketplace when applicable, and
+the target agents. Changed parts, an unknown or different revision for a
 plugin with executable parts, unreadable native files, and a timeout that
-selects the source tip can trigger this review. A verified pair of copies
-with no runnable parts needs no separate code question.
+selects the source tip can also trigger a separate review. An abbreviated
+revision needs at least seven hexadecimal digits to match the start of the
+selected revision.
 
 Adopt skips copies on an agent that cannot load the package because it contains
 only agent definitions or uses hooks in more than one file. These copies stay

@@ -11,6 +11,8 @@ use super::{Adoption, Candidate, Package, plan::failure};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum CodeChange {
+    DisabledNative,
+    UnknownNativeHookTrust,
     UnknownRevision,
     DifferentRevision,
     DifferentParts,
@@ -38,15 +40,22 @@ pub(super) fn compare(
         build::executable_after_without(&tree, &locked.without)?
     };
     let changes = package.rows.iter().filter_map(|row| {
+        if !row.native.enabled {
+            return Some(CodeChange::DisabledNative);
+        }
+        let native = native_parts(adoption, row);
+        // The Codex native inventory contains enablement but no hook trust evidence.
+        if row.agent == Agent::Codex && native.as_ref().is_some_and(|parts| parts.has_hooks) {
+            return Some(CodeChange::UnknownNativeHookTrust);
+        }
         let selected = fingerprints(parts.parts.iter().filter(|part| {
             build::part_survives_wrapping(kind, part.source) && runs_for(row.agent, part)
         }));
         if kind == PackageKind::BareSkill && !selected.is_empty() {
             return Some(CodeChange::DifferentParts);
         }
-        let native = native_parts(adoption, row);
         change(
-            native.as_ref(),
+            native.as_ref().map(|parts| &parts.runnable),
             &selected,
             row.installed_revision(),
             locked.commit.as_deref(),
@@ -54,11 +63,13 @@ pub(super) fn compare(
         )
     });
     Ok(changes.min_by_key(|change| match change {
-        CodeChange::TimedOut => 0,
-        CodeChange::UncheckedParts => 1,
-        CodeChange::DifferentParts => 2,
-        CodeChange::UnknownRevision => 3,
-        CodeChange::DifferentRevision => 4,
+        CodeChange::DisabledNative => 0,
+        CodeChange::UnknownNativeHookTrust => 1,
+        CodeChange::TimedOut => 2,
+        CodeChange::UncheckedParts => 3,
+        CodeChange::DifferentParts => 4,
+        CodeChange::UnknownRevision => 5,
+        CodeChange::DifferentRevision => 6,
     }))
 }
 
@@ -70,7 +81,12 @@ fn fingerprints<'a>(parts: impl Iterator<Item = &'a ExecPart>) -> Fingerprints {
         .collect()
 }
 
-fn native_parts(adoption: &Adoption<'_>, row: &Candidate) -> Option<Fingerprints> {
+struct NativeParts {
+    runnable: Fingerprints,
+    has_hooks: bool,
+}
+
+fn native_parts(adoption: &Adoption<'_>, row: &Candidate) -> Option<NativeParts> {
     let path = match row.agent {
         Agent::Codex => CodexAdapter::native_cache(adoption.env, &row.native),
         Agent::Claude => row
@@ -81,14 +97,25 @@ fn native_parts(adoption: &Adoption<'_>, row: &Candidate) -> Option<Fingerprints
     }?;
     let entries = entries_from_dir(&path).ok()?;
     let parts = executable_parts(&entries, &EntryFiles::new(&entries)).ok()?;
-    Some(fingerprints(
-        parts.parts.iter().filter(|part| runs_for(row.agent, part)),
-    ))
+    Some(NativeParts {
+        has_hooks: parts.parts.iter().any(|part| part.kind == PartKind::Hook),
+        runnable: fingerprints(parts.parts.iter().filter(|part| runs_for(row.agent, part))),
+    })
 }
 
 fn runs_for(agent: Agent, part: &ExecPart) -> bool {
     runs(agent, part.source) == Runs::Yes
         && (agent != Agent::Codex || unsupported_codex_hook_event(part).is_none())
+}
+
+pub(crate) fn revisions_match(installed: &str, selected: &str) -> bool {
+    !installed.is_empty()
+        && (installed.eq_ignore_ascii_case(selected)
+            || (installed.len() >= 7
+                && installed.bytes().all(|byte| byte.is_ascii_hexdigit())
+                && selected
+                    .get(..installed.len())
+                    .is_some_and(|prefix| prefix.eq_ignore_ascii_case(installed))))
 }
 
 fn change(
@@ -112,10 +139,7 @@ fn change(
     let Some(installed) = installed_revision.filter(|rev| !rev.is_empty()) else {
         return Some(CodeChange::UnknownRevision);
     };
-    if !selected_revision
-        .and_then(|revision| revision.get(..installed.len()))
-        .is_some_and(|prefix| prefix.eq_ignore_ascii_case(installed))
-    {
+    if !selected_revision.is_some_and(|selected| revisions_match(installed, selected)) {
         return Some(CodeChange::DifferentRevision);
     }
     None
@@ -170,6 +194,24 @@ mod tests {
                 );
                 assert_eq!(result.is_none(), native == selected);
             }
+        }
+    }
+
+    #[test]
+    fn revision_abbreviations_must_have_at_least_seven_hex_digits() {
+        let parts = digests(1, 0);
+        for (installed, selected, matches) in [
+            ("a", "aaaaaaaa", false),
+            ("aaaaaa", "aaaaaaaa", false),
+            ("AaAaAaA", "aaaaaaaa", true),
+            ("abcdefg", "abcdefgh", false),
+            ("aaaaaaaa", "aaaaaaaa", true),
+        ] {
+            assert_eq!(
+                change(Some(&parts), &parts, Some(installed), Some(selected), false),
+                (!matches).then_some(CodeChange::DifferentRevision),
+                "{installed} against {selected}"
+            );
         }
     }
 

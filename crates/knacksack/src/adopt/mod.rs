@@ -24,7 +24,7 @@ use crate::{
     },
 };
 
-pub(crate) use code::CodeChange;
+pub(crate) use code::{CodeChange, revisions_match};
 pub(crate) use plan::Planner;
 pub(crate) use removal::{Confirmation, PreviewEdit, remove};
 

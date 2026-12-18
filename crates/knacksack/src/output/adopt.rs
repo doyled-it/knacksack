@@ -11,7 +11,7 @@ use serde_json::json;
 
 use crate::{
     ExitCode, Globals,
-    adopt::{Candidate, CodeChange, Confirmation, Package, Plan, ResultSet},
+    adopt::{Candidate, CodeChange, Confirmation, Package, Plan, ResultSet, revisions_match},
     agents::{Agent, NativeSource},
     manifest::MarketplaceLocation,
     sync::trust::{Answer, Needed, PartKey, write_adoption_review, write_review_lines},
@@ -52,6 +52,9 @@ fn preview_to(
     (confirming, show_target_reviews): (bool, bool),
     (stdout, stderr): (&mut impl Write, &mut impl Write),
 ) -> io::Result<()> {
+    if globals.quiet && confirming && plan.packages.is_empty() {
+        return Ok(());
+    }
     if let Some(note) = &plan.inventory_note {
         writeln!(stderr, "note: {}", sanitize::text(note))?;
     }
@@ -646,19 +649,16 @@ fn version_change(row: &Candidate, package: &Package) -> Option<String> {
 
     let selected_revision = package.locked.commit.as_deref();
     let installed_revision = installed_revision(row, package);
-    let revisions_match = installed_revision
+    let same_revision = installed_revision
         .zip(selected_revision)
-        .is_some_and(|(from, to)| {
-            to.get(..from.len())
-                .is_some_and(|prefix| from.eq_ignore_ascii_case(prefix))
-        });
+        .is_some_and(|(from, to)| revisions_match(from, to));
     let installed_version = row.native.reported_version();
     let selected_version = package.locked.version.as_ref().map(ToString::to_string);
     let version_changed = row.agent != Agent::Codex
         && !package.comparison_timed_out
         && selected_version.is_some()
         && installed_version != selected_version.as_deref();
-    if !version_changed && (selected_revision.is_none() || revisions_match) {
+    if !version_changed && (selected_revision.is_none() || same_revision) {
         return None;
     }
     let installed = version_label(
@@ -734,18 +734,26 @@ fn select_from(
         if count == 0 {
             break;
         }
-        let text = if count == rows.len() {
-            format!("Adopt the {count} that match?")
+        let names = rows
+            .iter()
+            .zip(&checked)
+            .filter_map(|(row, &checked)| checked.then_some(row.name.as_str()))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let subject = if count == 1 {
+            "this package".into()
         } else {
-            format!("Adopt the {count} you kept?")
+            format!("these {count} packages")
         };
+        let text = format!("Adopt {subject}: {names}, whose code matches what runs now?");
         let question = Question {
             text: &text,
             yes: "yes, adopt them",
             no: "no, adopt nothing",
             choose: Some("choose plugins to leave out"),
         };
-        match ask(io, theme, &question, symbols)? {
+        let summary = format!("Adopt {subject}?");
+        match ask(io, theme, &question, &summary, symbols)? {
             Some(Choice::Yes) => {
                 accepted.extend(
                     rows.iter()
@@ -786,7 +794,7 @@ fn select_from(
             no: "no, leave it as it is",
             choose: None,
         };
-        match ask(io, theme, &question, symbols)? {
+        match ask(io, theme, &question, &text, symbols)? {
             Some(Choice::Yes) => {
                 accepted.insert(name.clone());
             }
@@ -801,6 +809,7 @@ fn ask(
     io: &RefCell<(impl BufRead, impl Write)>,
     theme: &Theme,
     question: &Question<'_>,
+    summary: &str,
     symbols: Symbols,
 ) -> io::Result<Option<Choice>> {
     let (input, out) = &mut *io.borrow_mut();
@@ -815,7 +824,12 @@ fn ask(
             Choice::No => question.no,
             Choice::Choose => question.choose.expect("choose is enabled"),
         };
-        prompt::write_answered(out, theme, question.text, answer, symbols)?;
+        let text = if question.text.width() + answer.width() < theme.width {
+            question.text
+        } else {
+            summary
+        };
+        prompt::write_answered(out, theme, text, answer, symbols)?;
     }
     Ok(choice)
 }
@@ -836,7 +850,27 @@ fn write_changed_review(
         .map_or(String::new(), |version| format!(" {version}"));
     let label = theme.paint(Theme::warning(), "may run different code");
     writeln!(out, "\n{name}{version}   {label}")?;
+    let source = sync::review_field(package.locked.source.as_str());
+    let marketplace = package.locked.via.as_deref().map(sync::review_field);
+    let styled_source = theme.paint(Theme::path(), &source);
+    if let Some(via) = &marketplace {
+        let separator = if "  from , through ".len() + source.width() + via.width() <= theme.width {
+            ", through "
+        } else {
+            ",\n    through "
+        };
+        let styled_via = theme.paint(Theme::path(), via);
+        writeln!(out, "  from {styled_source}{separator}{styled_via}")?;
+    } else {
+        writeln!(out, "  from {styled_source}")?;
+    }
+    let agents = review_agents(package, parts);
+    writeln!(out, "  for {}", agent_names(&agents))?;
     let reason = match change {
+        CodeChange::DisabledNative => "A native copy is disabled.",
+        CodeChange::UnknownNativeHookTrust => {
+            "The Codex native inventory does not report hook trust."
+        }
         CodeChange::UnknownRevision => "Installed revision unknown.",
         CodeChange::DifferentRevision => {
             "The installed revision differs from the selected revision."
@@ -854,10 +888,10 @@ fn write_changed_review(
         .commit
         .as_deref()
         .map(crate::agents::short_revision);
-    let detail = if let Some(rev) = selected {
-        format!("{reason} ks takes {rev} from the marketplace.")
-    } else {
-        reason.into()
+    let detail = match (selected, marketplace.as_deref()) {
+        (Some(rev), Some(via)) => format!("{reason} ks takes {rev} from {via}."),
+        (Some(rev), None) => format!("{reason} ks selects {rev}."),
+        (None, _) => reason.into(),
     };
     for line in wrap(&sanitize::text(&detail), theme.width, "  ", "  ") {
         writeln!(out, "{line}")?;
@@ -871,6 +905,29 @@ fn write_changed_review(
         writeln!(out)?;
         write_adoption_review(out, theme, parts, verbose)
     }
+}
+
+fn review_agents(package: &Package, parts: &[Needed]) -> BTreeSet<&'static str> {
+    if parts.is_empty() {
+        return package
+            .rows
+            .iter()
+            .map(|row| row.agent.display_name())
+            .collect();
+    }
+    let mut agents = BTreeSet::new();
+    for mut part in parts.iter().cloned() {
+        part.retain_agents(|agent| {
+            if let Some(agent) = [Agent::Claude, Agent::Codex]
+                .into_iter()
+                .find(|target| target.as_str() == agent)
+            {
+                agents.insert(agent.display_name());
+            }
+            true
+        });
+    }
+    agents
 }
 
 pub(crate) fn can_confirm(globals: &Globals) -> bool {
@@ -1212,7 +1269,9 @@ mod tests {
         assert!(transcript.contains("keep, 7.1.0\n  Leave out? [y/N] "));
         assert!(transcript.contains("omit, 7.1.0\n  Leave out? [y/N] "));
         assert!(!transcript.contains("changed, 7.1.0\n  Leave out? [y/N] "));
-        assert!(transcript.contains("? Adopt the 1 you kept?"));
+        assert!(
+            transcript.contains("? Adopt this package: keep, whose code matches what runs now?")
+        );
         assert!(transcript.contains("? Let changed run this code?"));
     }
 
@@ -1269,27 +1328,31 @@ mod tests {
             let (_, output) = io.into_inner();
             let transcript = String::from_utf8(output).unwrap();
             let second_reason = if width == 80 {
-                "  The executable parts in the native copy differ from the selected files. ks\n  takes aaaaaaa from the marketplace.\n"
+                "  The executable parts in the native copy differ from the selected files. ks\n  selects aaaaaaa.\n"
             } else {
-                "  The executable parts in the native copy differ from the selected files. ks takes aaaaaaa from the\n  marketplace.\n"
+                "  The executable parts in the native copy differ from the selected files. ks selects aaaaaaa.\n"
             };
             assert_eq!(
                 transcript,
                 format!(
                     concat!(
-                        "\n? Adopt the 1 that match?\n",
+                        "\n? Adopt this package: matching, whose code matches what runs now?\n",
                         "  y  yes, adopt them\n",
                         "  n  no, adopt nothing (default, same as Enter)\n",
                         "  c  choose plugins to leave out\n",
-                        "Adopt the 1 that match? yes, adopt them\n",
+                        "Adopt this package: matching, whose code matches what runs now? yes, adopt them\n",
                         "\nfirst 7.1.0   may run different code\n",
-                        "  Installed revision unknown. ks takes aaaaaaa from the marketplace.\n",
+                        "  from git+https://example.org/team/first\n",
+                        "  for Codex\n",
+                        "  Installed revision unknown. ks selects aaaaaaa.\n",
                         "\nThe selected plugin adds no executable parts for these agents.\n",
                         "\n? Let first run this code?\n",
                         "  y  yes, adopt it\n",
                         "  n  no, leave it as it is (default, same as Enter)\n",
                         "Let first run this code? yes, adopt it\n",
                         "\nsecond 7.1.0   may run different code\n",
+                        "  from git+https://example.org/team/second\n",
+                        "  for Codex\n",
                         "{}",
                         "\nThe selected plugin adds no executable parts for these agents.\n",
                         "\n? Let second run this code?\n",
@@ -1301,6 +1364,108 @@ mod tests {
                 )
             );
         }
+    }
+
+    #[test]
+    fn matching_question_names_each_package_and_wraps_whole_names() {
+        let plan = Plan {
+            packages: ["alpha-package", "bravo-package", "charlie-package"]
+                .map(package_fixture)
+                .into(),
+            ..Plan::default()
+        };
+        let theme = Theme::plain(40);
+        let io = RefCell::new((b"y\n".as_slice(), Vec::new()));
+        let picker = LinePicker {
+            io: &io,
+            theme: &theme,
+        };
+        let selected = select_from(
+            &io,
+            &theme,
+            &plan,
+            &BTreeMap::new(),
+            &picker,
+            false,
+            Symbols::detect(&|_| None),
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(selected.len(), 3);
+        let (_, output) = io.into_inner();
+        let transcript = String::from_utf8(output).unwrap();
+        assert!(transcript.starts_with(concat!(
+            "\n? Adopt these 3 packages: alpha-package,\n",
+            "  bravo-package, charlie-package, whose\n",
+            "  code matches what runs now?\n",
+        )));
+        assert!(transcript.ends_with("Adopt these 3 packages? yes, adopt them\n"));
+    }
+
+    #[test]
+    fn changed_review_shows_source_marketplace_and_targets() {
+        let mut package = package_fixture("demo");
+        package.locked.via = Some("marketplace-name".into());
+        let mut out = Vec::new();
+        write_changed_review(
+            &mut out,
+            &Theme::plain(100),
+            &package,
+            CodeChange::UnknownRevision,
+            &[],
+            false,
+        )
+        .unwrap();
+        assert_eq!(
+            String::from_utf8(out).unwrap(),
+            concat!(
+                "\ndemo 7.1.0   may run different code\n",
+                "  from git+https://example.org/team/demo, through marketplace-name\n",
+                "  for Codex\n",
+                "  Installed revision unknown. ks takes aaaaaaa from marketplace-name.\n",
+                "\nThe selected plugin adds no executable parts for these agents.\n",
+            )
+        );
+    }
+
+    #[test]
+    fn version_change_shows_a_one_digit_native_revision() {
+        let mut package = package_fixture("demo");
+        package.rows[0].agent = Agent::Claude;
+        package.rows[0].native.commit = Some("a".into());
+        let row = &package.rows[0];
+        assert_eq!(
+            version_change(row, &package).as_deref(),
+            Some("installed version 7.1.0 (revision a), selected version 7.1.0 (revision aaaaaaa)")
+        );
+    }
+
+    #[test]
+    fn quiet_interactive_adoption_shows_no_preview_without_packages() {
+        let globals = Globals {
+            global: true,
+            json: false,
+            quiet: true,
+            locked: false,
+            verbose: 1,
+            color: crate::output::colour::ColorChoice::Never,
+        };
+        let mut out = Vec::new();
+        let mut err = Vec::new();
+        preview_to(
+            &globals,
+            &mut Plan {
+                inventory_note: Some("Skipped a remote catalog.".into()),
+                ..Plan::default()
+            },
+            false,
+            false,
+            (true, true),
+            (&mut out, &mut err),
+        )
+        .unwrap();
+        assert!(out.is_empty());
+        assert!(err.is_empty(), "{}", String::from_utf8_lossy(&err));
     }
 
     #[test]

@@ -2075,9 +2075,10 @@ exec "$FIXTURE_GIT" "$@"
 
     #[test]
     fn changed_native_hook_requires_its_own_adoption_decision() {
+        let matching_question = "? Adopt this package: demo, whose code matches what runs now?";
         for (command, question) in [
             ("echo native", "? Let demo run this code?"),
-            ("echo selected", "? Adopt the 1 that match?"),
+            ("echo selected", matching_question),
         ] {
             let dir = tempfile::tempdir().unwrap();
             let root = dir.path().canonicalize().unwrap();
@@ -2127,7 +2128,7 @@ exec "$FIXTURE_GIT" "$@"
             assert!(output.status.success(), "{transcript}");
             assert!(transcript.contains(question), "{transcript}");
             assert_eq!(
-                transcript.contains("? Adopt the 1 that match?"),
+                transcript.contains(matching_question),
                 command == "echo selected",
                 "{transcript}"
             );
@@ -2193,7 +2194,10 @@ exec "$FIXTURE_GIT" "$@"
             preview.contains("leave 1 not adoptable, left as they are"),
             "{preview}"
         );
-        assert!(preview.contains("? Adopt the 1 that match?"), "{preview}");
+        assert!(
+            preview.contains("? Adopt this package: demo, whose code matches what runs now?"),
+            "{preview}"
+        );
         assert!(
             preview.contains("note: 1 plugin copy not adopted (reasons above)"),
             "{preview}"
