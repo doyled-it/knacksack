@@ -31,6 +31,8 @@ While a command resolves dependencies, fetches packages or checks an installatio
 
 Progress appears only on terminal stderr. Use `--quiet` or `--json` to turn it off. Redirecting stderr to a file or pipe also turns it off.
 
+The progress counter and final status duration both exclude time spent waiting for an answer at a prompt.
+
 ## ks init
 
 Create an empty `ks.toml`.

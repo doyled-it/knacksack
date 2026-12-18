@@ -95,6 +95,13 @@ Adopt selects Claude Code project and local installations in the current project
 or `name@marketplace` to limit the selection. Built-in and managed copies are
 excluded from native inventory.
 
+If `ks adopt` cannot read a selected agent's native plugin list, it stops
+before changing `ks.toml`, `ks.lock`, or any installations. A dry run marks
+proposed entries as unwritten and leaves out their agent targets. The retry
+command keeps your scope, agent selection, and plugin names. If only one list
+fails while checking both installed agents in user scope, the error also gives
+the `--agent` command to adopt from the other agent alone.
+
 | Option | Effect |
 | --- | --- |
 | `--dry-run` | Show the plugin keys, agents, scopes, source, proposed dependency, and any version or revision changes. Source history checks can use the network. |
@@ -179,8 +186,11 @@ A user-scope copy of the same plugin stays installed alongside the project copy.
 If you leave the project-scope copy in place, adopt gives the command to
 remove it later.
 When matching source files are available, adopt checks for local edits and
-asks separately before removing a modified copy. The preview counts copies
-whose local edits could not be checked. Use `-v` for the reason for each copy.
+asks separately before removing a modified copy. In native Claude Code installs,
+this check ignores the top-level `.in_use` folder that holds one small file per
+running session.
+The preview counts copies whose local edits could not be checked. Use `-v` for
+the reason for each copy.
 The reinstall journal cannot restore edits made to the native cached files.
 
 Before each removal, adopt records the reinstall command in

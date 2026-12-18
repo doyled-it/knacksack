@@ -769,7 +769,9 @@ impl Engine<'_> {
                         &report.lock,
                     );
                     let answer = request.prompter.map_or(Answer::Unavailable, |prompter| {
-                        prompter.confirm(&report.needed, &skippable)
+                        crate::progress::wait_for_answer(|| {
+                            prompter.confirm(&report.needed, &skippable)
+                        })
                     });
                     match answer {
                         Answer::Accepted => {}

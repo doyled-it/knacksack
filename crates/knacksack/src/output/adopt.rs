@@ -51,11 +51,19 @@ fn preview_to(
     if (globals.json || globals.quiet) && !dry_run && !(confirming && has_changes(plan)) {
         return Ok(());
     }
-    let shown = if globals.json || (confirming && (globals.quiet || !stdout_terminal)) {
-        write_preview(stderr, plan, remove_project_scope, globals.verbose > 0)
+    let out: &mut dyn Write = if globals.json || (confirming && (globals.quiet || !stdout_terminal))
+    {
+        stderr
     } else {
-        write_preview(stdout, plan, remove_project_scope, globals.verbose > 0)
-    }?;
+        stdout
+    };
+    let shown = write_preview(
+        out,
+        plan,
+        remove_project_scope,
+        globals.verbose > 0,
+        dry_run,
+    )?;
     for index in shown {
         plan.skipped[index].previewed = true;
     }
@@ -63,16 +71,27 @@ fn preview_to(
 }
 
 fn write_preview(
-    out: &mut impl Write,
+    out: &mut dyn Write,
     plan: &Plan,
     remove_project_scope: bool,
     verbose: bool,
+    dry_run: bool,
 ) -> io::Result<BTreeSet<usize>> {
+    let complete_inventory = plan.inventory_failed.is_empty();
+    let show_plan = complete_inventory || dry_run;
     let mut shown = BTreeSet::new();
     let mut blocks = Vec::<PreviewGroup>::new();
     let mut unchecked = 0;
+    if dry_run && !complete_inventory && plan.packages.iter().any(|package| package.edit.is_some())
+    {
+        writeln!(
+            out,
+            "Proposed entries will not be written because a native inventory failed."
+        )?;
+        writeln!(out)?;
+    }
     for row in &plan.preview_rows {
-        let package = plan.packages.iter().find(|package| {
+        let package = plan.packages.iter().filter(|_| show_plan).find(|package| {
             package
                 .rows
                 .iter()
@@ -91,7 +110,7 @@ fn write_preview(
             selected_source: selected_source(row, package),
             edit: package
                 .and_then(|package| package.edit.as_ref())
-                .map(manifest_entry),
+                .map(|edit| manifest_entry(edit, complete_inventory)),
             version: package
                 .and_then(|package| version_change(row, package))
                 .unwrap_or_else(|| {
@@ -129,7 +148,7 @@ fn write_preview(
             });
         let PreviewGroup { agents, notes, .. } = &mut blocks[index];
         agents.insert(row.agent.display_name());
-        if skip.is_none() {
+        if show_plan && skip.is_none() {
             if package.is_some_and(|package| package.edit.is_none()) {
                 notes
                     .entry("already in ks.toml".into())
@@ -222,6 +241,7 @@ fn write_preview(
     let marketplaces: BTreeMap<_, _> = plan
         .packages
         .iter()
+        .filter(|_| show_plan)
         .filter_map(|package| package.edit.as_ref())
         .filter_map(|edit| {
             edit.marketplace
@@ -266,10 +286,11 @@ fn write_preview(
             writeln!(out, "Run with -v to see which copies and why.")?;
         }
     }
-    if plan
-        .preview_rows
-        .iter()
-        .any(|row| row.agent == Agent::Claude)
+    if show_plan
+        && plan
+            .preview_rows
+            .iter()
+            .any(|row| row.agent == Agent::Claude)
     {
         let note = "ks checks the files and settings and validates the manifest. It cannot confirm what Claude Code actually loads.";
         for line in super::width::wrap(note, 100, "", "  ") {
@@ -357,7 +378,7 @@ fn reexport_marketplace<'a>(row: &'a Candidate, package: Option<&Package>) -> Op
     reexported.then_some(row.native.marketplace.as_str())
 }
 
-fn manifest_entry(edit: &crate::sync::edit::AddSpec) -> String {
+fn manifest_entry(edit: &crate::sync::edit::AddSpec, show_agents: bool) -> String {
     let spec = &edit.dependency;
     let git = spec.git.as_deref().map(crate::git::remote::retry_argument);
     let mut fields: Vec<_> = [
@@ -384,7 +405,7 @@ fn manifest_entry(edit: &crate::sync::edit::AddSpec) -> String {
     {
         fields.push(pin);
     }
-    if !spec.agents.is_empty() {
+    if show_agents && !spec.agents.is_empty() {
         let agents = spec
             .agents
             .iter()
@@ -400,7 +421,7 @@ fn manifest_entry(edit: &crate::sync::edit::AddSpec) -> String {
     )
 }
 
-fn preview_line(out: &mut impl Write, prefix: &str, text: &str) -> io::Result<()> {
+fn preview_line(out: &mut dyn Write, prefix: &str, text: &str) -> io::Result<()> {
     let text = sanitize::text(text);
     let indent = " ".repeat(prefix.len().max(4));
     let mut prefix = prefix;
@@ -530,7 +551,7 @@ fn confirm_from(input: &mut impl BufRead, output: &mut impl Write, message: &str
         return false;
     }
     let mut answer = String::new();
-    input.read_line(&mut answer).is_ok()
+    crate::progress::wait_for_answer(|| input.read_line(&mut answer)).is_ok()
         && matches!(answer.trim().to_ascii_lowercase().as_str(), "y" | "yes")
 }
 
@@ -562,6 +583,9 @@ impl Finish {
     }
 
     fn code(self, report: &ResultSet) -> ExitCode {
+        if report.inventory_failed || report.inventory_error.is_some() {
+            return ExitCode::Failure;
+        }
         let problems = match self {
             Self::Completed { .. } => report.skipped.iter().any(|skip| skip.problem),
             Self::Declined { named } => named && report.skipped.iter().any(|skip| skip.problem),
@@ -586,12 +610,18 @@ pub(crate) fn finish(globals: &Globals, report: &ResultSet, outcome: Finish) -> 
     )
     .unwrap_or_else(|_| outcome.code(report));
     if globals.json {
-        let document = json!({
-            "status": if code == ExitCode::Failure { "problems" } else { "ok" },
-            "adopted": report.adopted,
-            "removed": report.removed,
-            "skipped": report.skipped,
-        });
+        let document = if let Some(error) = &report.inventory_error {
+            let mut document = super::json::error_document(error);
+            document["skipped"] = json!(report.skipped);
+            document
+        } else {
+            json!({
+                "status": if code == ExitCode::Failure { "problems" } else { "ok" },
+                "adopted": report.adopted,
+                "removed": report.removed,
+                "skipped": report.skipped,
+            })
+        };
         let _ = writeln!(io::stdout().lock(), "{document}");
     }
     code
@@ -606,6 +636,9 @@ fn write_outcome(
 ) -> io::Result<ExitCode> {
     let code = outcome.code(report);
     sync::write_notices(out, theme, &report.warnings, &report.notes)?;
+    if let Some(error) = &report.inventory_error {
+        sanitize::diagnostic(error).render(out, theme)?;
+    }
     let mut by_plugin = BTreeMap::<_, (bool, BTreeSet<_>, BTreeSet<_>)>::new();
     for skip in &report.skipped {
         let (problem, causes, helps) = by_plugin.entry(&skip.plugin).or_default();
@@ -659,7 +692,7 @@ fn write_outcome(
         }
     }
 
-    if !quiet {
+    if !quiet && report.inventory_error.is_none() {
         match outcome {
             Finish::Declined { .. } => writeln!(out, "Nothing changed.")?,
             Finish::Completed { dry_run: false } => {
@@ -691,6 +724,27 @@ mod tests {
     };
 
     use super::*;
+
+    #[test]
+    fn inventory_failure_exits_one_even_without_a_problem_skip() {
+        let mut skip = crate::adopt::Skipped::new("agent", "inventory unavailable");
+        skip.problem = false;
+        let mut report = ResultSet {
+            skipped: vec![skip],
+            inventory_error: Some(Diagnostic::problem("inventory unavailable")),
+            ..ResultSet::default()
+        };
+        assert_eq!(
+            Finish::Completed { dry_run: false }.code(&report),
+            ExitCode::Failure
+        );
+        report.inventory_error = None;
+        report.inventory_failed = true;
+        assert_eq!(
+            Finish::Completed { dry_run: true }.code(&report),
+            ExitCode::Failure
+        );
+    }
 
     #[test]
     fn skipped_preview_rows_are_counted_without_repeating_their_keys() {
@@ -842,7 +896,7 @@ mod tests {
         ];
         let render = |plan: &Plan, verbose| {
             let mut out = Vec::new();
-            write_preview(&mut out, plan, false, verbose).unwrap();
+            write_preview(&mut out, plan, false, verbose, false).unwrap();
             String::from_utf8(out).unwrap()
         };
         assert_eq!(render(&plan, false), format!("{}\n{}\n", rows[0], rows[1]));
@@ -933,7 +987,7 @@ mod tests {
             ..Plan::default()
         };
         let mut out = Vec::new();
-        write_preview(&mut out, &plan, false, false).unwrap();
+        write_preview(&mut out, &plan, false, false, false).unwrap();
         assert_eq!(
             String::from_utf8(out).unwrap(),
             concat!(

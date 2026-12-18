@@ -59,6 +59,7 @@ pub(crate) struct Plan {
     pub packages: Vec<Package>,
     pub lock: Option<Lock>,
     pub skipped: Vec<Skipped>,
+    pub inventory_failed: Vec<(Agent, Skipped)>,
     pub warnings: Vec<Diagnostic>,
     pub notes: Vec<String>,
     pub inventory_note: Option<String>,
@@ -137,6 +138,8 @@ pub(crate) struct ResultSet {
     pub adopted: BTreeSet<String>,
     pub removed: Vec<Removed>,
     pub skipped: Vec<Skipped>,
+    pub inventory_error: Option<Diagnostic>,
+    pub inventory_failed: bool,
     pub notes: Vec<String>,
     pub warnings: Vec<Diagnostic>,
 }
@@ -203,8 +206,10 @@ impl Adoption<'_> {
                     } else {
                         format!("`{} plugin list --json`", agent.as_str())
                     };
-                    plan.skipped
-                        .push(Skipped::new(agent.as_str(), error.to_string()).help(help));
+                    plan.inventory_failed.push((
+                        agent,
+                        Skipped::new(agent.as_str(), error.to_string()).help(help),
+                    ));
                     continue;
                 }
             };
