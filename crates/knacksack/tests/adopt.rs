@@ -783,6 +783,45 @@ esac
     }
 
     #[test]
+    fn preview_failure_points_to_doctor_in_the_adoption_scope() {
+        for (scope, doctor) in [(&[][..], "ks doctor"), (&["-g"][..], "ks doctor -g")] {
+            let dir = tempfile::tempdir().unwrap();
+            let root = dir.path().canonicalize().unwrap();
+            let commit = fixture(&root);
+            let (agent, manifest_dir) = if scope.is_empty() {
+                claude(&root, &commit, true, "1.4.0");
+                ("claude", root.clone())
+            } else {
+                codex(&root, "https://example.test/team/market");
+                ("codex", root.join("config"))
+            };
+            let state = root.join("state/trust");
+            fs::create_dir_all(&state).unwrap();
+            fs::write(state.join("local-approvals.json"), "{").unwrap();
+            let help = format!("run `{doctor}` before retrying adoption");
+
+            command(&root)
+                .args(["adopt", "--agent", agent, "--dry-run"])
+                .args(scope)
+                .assert()
+                .success()
+                .stdout(contains("demo@native"))
+                .stderr(contains("warning: could not preview the executable parts"))
+                .stderr(contains(&help));
+            command(&root)
+                .args(["adopt", "--agent", agent, "--yes", "--trust"])
+                .args(scope)
+                .assert()
+                .code(1)
+                .stderr(contains("error: cannot parse agent state or settings"))
+                .stderr(contains(&help));
+            assert!(!manifest_dir.join("ks.toml").exists());
+            assert!(!manifest_dir.join("ks.lock").exists());
+            assert!(!root.join("state/adopt-journal.jsonl").exists());
+        }
+    }
+
+    #[test]
     fn adoption_reviews_and_grants_a_hook_for_a_new_target() {
         review_hook_for_a_new_installation(false);
     }

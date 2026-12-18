@@ -506,6 +506,21 @@ fn widening_agent_targets_reviews_an_already_approved_mcp_server() {
     );
     assert!(!root.join("home/.codex/config.toml").exists());
 
+    let interrupt = root.join("home/interrupt");
+    fs::write(&interrupt, "").unwrap();
+    command(&root)
+        .args(["sync", "-g", "--trust"])
+        .assert()
+        .code(1)
+        .stderr(contains("sync could not complete"));
+    fs::remove_file(interrupt).unwrap();
+    assert_eq!(fs::read(root.join("config/ks.lock")).unwrap(), lock);
+    command(&root)
+        .args(["sync", "-g"])
+        .assert()
+        .code(1)
+        .stderr(contains("MCP server needs confirmation"));
+
     let accepted = review_prompt_for(&root, "y", &["sync", "-g"]);
     let output = String::from_utf8_lossy(&accepted.stdout);
     assert!(accepted.status.success(), "{output}");
@@ -517,6 +532,60 @@ fn widening_agent_targets_reviews_an_already_approved_mcp_server() {
         .assert()
         .success()
         .stderr(contains("Audited 1 package"));
+}
+
+#[cfg(unix)]
+#[test]
+fn sync_with_trust_installs_an_approved_mcp_server_for_the_new_agent() {
+    use knacksack::agents::{Agent, ScopeId, state::owner_path};
+
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    scripted_agents(&root);
+    fs::create_dir_all(root.join("config/plugin")).unwrap();
+    fs::write(
+        root.join("config/plugin/.mcp.json"),
+        r#"{"mcpServers":{"fixture":{"command":"echo"}}}"#,
+    )
+    .unwrap();
+    let manifest = root.join("config/ks.toml");
+    let write_targets = |agents| {
+        fs::write(
+            &manifest,
+            format!("[dependencies]\ndemo = {{ path = 'plugin', agents = {agents} }}\n"),
+        )
+        .unwrap();
+    };
+    write_targets("['codex']");
+    command(&root)
+        .args(["sync", "-g", "--trust"])
+        .assert()
+        .success();
+    let state = root.join("state");
+    let scope = ScopeId::global();
+    let codex_marker = fs::read(owner_path(&state, Agent::Codex, &scope)).unwrap();
+    let claude_marker = owner_path(&state, Agent::Claude, &scope);
+    assert!(!claude_marker.exists());
+
+    write_targets("['codex', 'claude']");
+    command(&root).args(["lock", "-g"]).assert().success();
+    command(&root)
+        .args(["sync", "-g"])
+        .assert()
+        .code(1)
+        .stderr(contains("MCP server needs confirmation"));
+    assert!(!claude_marker.exists());
+    command(&root)
+        .args(["sync", "-g", "--trust"])
+        .assert()
+        .success();
+    let owner: serde_json::Value =
+        serde_json::from_slice(&fs::read(claude_marker).unwrap()).unwrap();
+    assert_eq!(owner["packages"][0]["plugin_key"], "demo@ks-global");
+    assert_eq!(
+        fs::read(owner_path(&state, Agent::Codex, &scope)).unwrap(),
+        codex_marker
+    );
 }
 
 #[cfg(unix)]

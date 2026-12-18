@@ -291,6 +291,8 @@ resolution. Codex still requires confirmation for a hook when the package's
 store checksum changes. A machine-wide hook confirmation alone cannot grant
 trust to a new installation. Sync needs matching pending grant evidence or
 fresh consent for that scope.
+If an install fails before the agent records ownership, a retry reviews its
+executable parts again unless matching pending hook grant evidence covers them.
 
 Before granting a confirmed hook in Codex, sync writes
 `pending-hook-grants.json` in the scope's command state directory. Each

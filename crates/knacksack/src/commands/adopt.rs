@@ -133,14 +133,18 @@ fn execute(
             proposed,
         ) {
             Ok(review) => plan.target_reviews = review,
-            Err(error) if options.dry_run => {
+            Err(error) => {
+                let scope = if globals.global { " -g" } else { "" };
+                let help = format!("run `ks doctor{scope}` before retrying adoption");
+                if !options.dry_run {
+                    return Err(error.help(help));
+                }
                 plan.warnings.push(
                     Diagnostic::warning("could not preview the executable parts")
                         .cause(error.headline)
-                        .help("check the package cache and trust records before adopting"),
+                        .help(help),
                 );
             }
-            Err(error) => return Err(error.help("run `ks doctor` before retrying adoption")),
         }
     }
     crate::progress::end();

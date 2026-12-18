@@ -44,6 +44,7 @@ pub enum Case {
     /// The exact Codex hook and store checksum need confirmation.
     Codex,
     /// An otherwise approved part belongs to a package this agent does not own in this scope.
+    /// Local and Codex reasons take precedence when they apply to the same part.
     NewTarget,
 }
 
@@ -640,6 +641,7 @@ fn needs_installation_review(owned: &Owned, name: &str, source: &SourceId) -> bo
 }
 
 /// Show the same executable review for newly targeted agents before adoption.
+/// The previous lock is used only to describe approval history.
 pub(crate) fn preview_new_targets(
     session: &Session,
     env: &AgentEnv,
