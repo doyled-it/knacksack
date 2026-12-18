@@ -15,8 +15,9 @@ It checks the selected lock for yanked versions and malware takedowns.
 Terminal output groups findings under `This project` or `Global scope` and
 `Machine-wide checks` when those groups have findings.
 
-Doctor and adopt ignore changes to regular `.pyc` files directly inside a
-`__pycache__` folder the package does not ship.
+Doctor and adopt cannot detect a planted or edited `.pyc` file directly inside
+a `__pycache__` folder the package does not ship, and Python can load that file.
+Run `ks doctor -v` to list the skipped folders.
 
 Doctor starts agent processes to list installed plugins and to read marketplace
 details for duplicate checks and verbose output. For
