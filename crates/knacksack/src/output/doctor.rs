@@ -205,7 +205,7 @@ pub(crate) fn confirm_removal(yes: bool, quiet: bool, project: &std::path::Path)
     let _ = write!(stderr, "Remove this state? [y/N] ");
     let _ = stderr.flush();
     let mut answer = String::new();
-    io::stdin().read_line(&mut answer).is_ok()
+    crate::progress::wait_for_answer(|| io::stdin().read_line(&mut answer)).is_ok()
         && matches!(answer.trim(), "y" | "Y" | "yes" | "Yes" | "YES")
 }
 

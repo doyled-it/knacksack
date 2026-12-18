@@ -6,6 +6,68 @@ use crate::{
 
 const REWRITE: Mode = Mode::Rewrite;
 
+#[test]
+fn stopwatch_excludes_only_the_prompt_interval() {
+    let start = Instant::now();
+    let stopwatch = Stopwatch::at(start);
+    let now = std::cell::Cell::new(start + Duration::from_millis(20));
+    assert_eq!(stopwatch.elapsed_at(now.get()), Duration::from_millis(20));
+    wait_for_answer_with_clock(
+        || now.get(),
+        || now.set(now.get() + Duration::from_secs(60)),
+    );
+    assert_eq!(stopwatch.elapsed_at(now.get()), Duration::from_millis(20));
+    now.set(now.get() + Duration::from_millis(30));
+    assert_eq!(stopwatch.elapsed_at(now.get()), Duration::from_millis(50));
+}
+
+#[test]
+fn stopwatch_without_a_prompt_counts_all_work() {
+    let start = Instant::now();
+    let stopwatch = Stopwatch::at(start);
+    let now = start + Duration::from_millis(75);
+    let mut output = Vec::new();
+    Status::new("Resolved")
+        .count(1, "package")
+        .elapsed(stopwatch.elapsed_at(now))
+        .render(&mut output, &Theme::plain(80))
+        .unwrap();
+    assert_eq!(output, b"Resolved 1 package in 75ms\n");
+}
+
+#[test]
+fn progress_excludes_a_three_hour_prompt_wait() {
+    let start = Instant::now();
+    let now = std::cell::Cell::new(start + Duration::from_millis(250));
+    let mut display = Display::new(
+        Box::new(io::sink()) as TerminalWriter,
+        Theme::plain(80),
+        REWRITE,
+    );
+    display.phase("Installing", None, start);
+    display.pause();
+    let progress = Arc::new(Progress {
+        display: Arc::new(Mutex::new(display)),
+        ticker: Mutex::new(None),
+    });
+    assert!(TEST_SINK.replace(Some(Arc::clone(&progress))).is_none());
+    wait_for_answer_with_clock(
+        || now.get(),
+        || now.set(now.get() + Duration::from_secs(3 * 60 * 60)),
+    );
+    TEST_SINK.take();
+    let answered_at = now.get();
+    std::thread::spawn(move || {
+        let mut display = progress.display.lock().unwrap();
+        display.resume(answered_at);
+        assert_eq!(display.last_frame.as_ref().unwrap().1, "  Installing  0s");
+        display.refresh(answered_at + Duration::from_secs(1));
+        assert_eq!(display.last_frame.as_ref().unwrap().1, "  Installing  1s");
+    })
+    .join()
+    .unwrap();
+}
+
 pub(crate) fn assert_paused(action: impl FnOnce()) {
     #[derive(Clone, Default)]
     struct Capture(Arc<Mutex<Vec<u8>>>);

@@ -1015,6 +1015,114 @@ fn preview_reads_hook_parts_without_validating_lock_approvals() {
 }
 
 #[test]
+fn sync_status_excludes_waiting_for_confirmation() {
+    use std::time::{Duration, Instant};
+
+    use super::trust::{Answer, Needed, PartKey, Prompter};
+    use crate::{
+        agents::env::CommandOutput,
+        output::{status::Status, theme::Theme},
+        progress::Stopwatch,
+        resolve::{lockgen::catalog_for, registry::NoRegistry},
+    };
+
+    const WAIT: Duration = Duration::from_millis(300);
+    struct SlowAnswer;
+    impl Prompter for SlowAnswer {
+        fn confirm(&self, needed: &[Needed], _: &[PartKey]) -> Answer {
+            assert_eq!(needed.len(), 1);
+            std::thread::sleep(WAIT);
+            Answer::Accepted
+        }
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let project = root.join("project");
+    fs::create_dir_all(project.join("plugin")).unwrap();
+    fs::write(
+        project.join("plugin/.mcp.json"),
+        br#"{"fixture":{"command":"fixture"}}"#,
+    )
+    .unwrap();
+    let env = AgentEnv::new(
+        root.join("home"),
+        root.join("state"),
+        Arc::new(FakeRunner::with_handler(|spec| {
+            let stdout = match spec.args.as_slice() {
+                [arg] if arg == "--version" => "2.1.347",
+                [plugin, list, json]
+                    if plugin == "plugin" && list == "list" && json == "--json" =>
+                {
+                    "[]"
+                }
+                args => panic!("unexpected arguments {args:?}"),
+            };
+            Ok(CommandOutput {
+                status: 0,
+                stdout: stdout.into(),
+                stderr: String::new(),
+            })
+        })),
+    );
+    fs::create_dir_all(env.claude_dir()).unwrap();
+    let session = Session::new(
+        ScopePaths {
+            manifest: project.join("ks.toml"),
+            lock: project.join("ks.lock"),
+        },
+        ScopeId::project(&project).unwrap(),
+        &env.state_dir,
+    );
+    let manifest = "[dependencies]\ndemo = { path = 'plugin' }\n";
+    fs::write(&session.paths.manifest, manifest).unwrap();
+    let fetch = FetchOptions::default();
+    let wall_clock = Instant::now();
+    let timer = Stopwatch::start();
+    let report = Engine {
+        session: &session,
+        env: &env,
+        adapters: &[&ClaudeAdapter],
+        cache_dir: &root.join("cache"),
+        stamp: &session.stamp_path(),
+        fetch: &fetch,
+    }
+    .sync(
+        &Request {
+            prompter: Some(&SlowAnswer),
+            ..Request::default()
+        },
+        || Ok((manifest.into(), None)),
+        |manifest, cache, lock| {
+            catalog_for(
+                manifest,
+                cache,
+                fetch.git.clone(),
+                &project,
+                Box::new(NoRegistry),
+                lock,
+            )
+        },
+    )
+    .unwrap();
+    let elapsed = timer.elapsed();
+    let wall_time = wall_clock.elapsed();
+    let mut output = Vec::new();
+    assert!(report.blocked.is_none() && report.failed.is_empty());
+    assert_eq!(report.installed.len(), 1);
+    Status::new("Installed")
+        .count(report.installed.len(), "package")
+        .elapsed(elapsed)
+        .render(&mut output, &Theme::plain(80))
+        .unwrap();
+    assert!(
+        wall_time.saturating_sub(elapsed) >= WAIT,
+        "{} for {wall_time:?} of wall time",
+        String::from_utf8_lossy(&output),
+    );
+}
+
+#[test]
 fn committed_lock_prompts_once_before_writes_and_acceptance_preserves_lock_bytes() {
     committed_lock_prompts_once(false, false);
 }

@@ -548,7 +548,7 @@ fn confirm_from(input: &mut impl BufRead, output: &mut impl Write, message: &str
         return false;
     }
     let mut answer = String::new();
-    input.read_line(&mut answer).is_ok()
+    crate::progress::wait_for_answer(|| input.read_line(&mut answer)).is_ok()
         && matches!(answer.trim().to_ascii_lowercase().as_str(), "y" | "yes")
 }
 
