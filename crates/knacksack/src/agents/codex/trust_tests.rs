@@ -1641,9 +1641,7 @@ fn grant_refuses_a_foreign_marketplace_source() {
     case.refusal(case.approved(true), "marketplaces.ks-global");
 }
 
-#[test]
-fn grant_accepts_unshipped_bytecode_in_the_cache() {
-    let mut case = TrustCase::new("true", false);
+fn add_runtime_bytecode(case: &mut TrustCase) {
     let store = crate::store::Store::open(case.env.home.join("ks-cache")).unwrap();
     store
         .add_tree(
@@ -1657,8 +1655,22 @@ fn grant_accepts_unshipped_bytecode_in_the_cache() {
     let cache = case.cache.join("scripts/__pycache__");
     fs::create_dir_all(&cache).unwrap();
     fs::write(cache.join("sample.pyc"), "runtime").unwrap();
-    case.grant();
+}
 
+#[test]
+fn grant_refuses_unshipped_bytecode_in_the_cache() {
+    let mut case = TrustCase::new("true", false);
+    add_runtime_bytecode(&mut case);
+    // A grant that accepts the cache can complete its second observation.
+    case.queue(case.hook.clone());
+    case.refusal(case.approved(true), "cache differs");
+}
+
+#[test]
+fn verify_and_inspect_ignore_unshipped_bytecode() {
+    let mut case = TrustCase::new("true", false);
+    case.grant();
+    add_runtime_bytecode(&mut case);
     let mut hook = case.hook.clone();
     hook["trustStatus"] = json!("trusted");
     let verification = case.verify_with(hook.clone());

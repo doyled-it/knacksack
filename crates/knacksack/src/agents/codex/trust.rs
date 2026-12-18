@@ -206,7 +206,7 @@ impl HookTrust for CodexAdapter {
                 ));
             }
             let built = root.join("plugins").join(&package.name);
-            CacheChecks::new(env, &built, package)
+            CacheChecks::for_grant(env, &built, package)
                 .validate_hook(hook, Some(&approved.item.command))?;
             settings.check_table(&["hooks", "state", &key], &ownership)?;
             let (hash, content) = hash_pair(&hook.current_hash)
@@ -390,10 +390,13 @@ fn hash_pair(hash: &str) -> Option<(&str, &str)> {
 
 type CacheResult = Result<BTreeSet<String>, AdapterError>;
 
+/// Checks one package in one verification call without refreshing results.
+/// Each hook trust grant uses a fresh, strict instance.
 pub(super) struct CacheChecks<'a> {
     env: &'a AgentEnv,
     built: &'a Path,
     package: &'a OwnedPackage,
+    strict: bool,
     source: OnceCell<Option<SourceCaches>>,
     expected: OnceCell<Result<ExpectedCache, AdapterError>>,
     hooks: OnceCell<Result<Vec<parts::ExecutableCommand>, AdapterError>>,
@@ -412,10 +415,18 @@ impl<'a> CacheChecks<'a> {
             env,
             built,
             package,
+            strict: false,
             source: OnceCell::new(),
             expected: OnceCell::new(),
             hooks: OnceCell::new(),
             versions: BTreeMap::new(),
+        }
+    }
+
+    fn for_grant(env: &'a AgentEnv, built: &'a Path, package: &'a OwnedPackage) -> Self {
+        Self {
+            strict: true,
+            ..Self::new(env, built, package)
         }
     }
 
@@ -503,8 +514,12 @@ impl<'a> CacheChecks<'a> {
     }
 
     fn read_filtered(&self, root: &Path) -> Result<(Vec<Entry>, BTreeSet<String>), AdapterError> {
-        let mut tree = Tree::with_entries(root, checked_entries(root)?)
-            .map_err(|error| AdapterError::io(root, error))?;
+        let entries = checked_entries(root)?;
+        if self.strict {
+            return Ok((entries, BTreeSet::new()));
+        }
+        let mut tree =
+            Tree::with_entries(root, entries).map_err(|error| AdapterError::io(root, error))?;
         let source = if tree.has_cache() {
             self.source
                 .get_or_init(|| generated_source(self.env, self.package))

@@ -154,6 +154,7 @@ fn cache_folders(root: &Path) -> io::Result<BTreeMap<String, bool>> {
             } else {
                 format!("{parent}/{name}")
             };
+            // Other spellings such as __PYCACHE__ and .PYC count as real content.
             if name == PYCACHE {
                 let mut children = fs::read_dir(child.path())?.peekable();
                 if children.peek().is_none() {
@@ -232,8 +233,7 @@ mod tests {
         );
     }
 
-    #[test]
-    fn generated_source_maps_shipped_caches_into_the_bare_skill_wrapper() {
+    fn bare_skill_source() -> (tempfile::TempDir, super::AgentEnv, super::OwnedPackage) {
         use super::*;
         use crate::agents::{DesiredPackage, Parts, ScopeId, env::FakeRunner};
         let scratch = tempfile::tempdir().unwrap();
@@ -276,10 +276,43 @@ mod tests {
         let scope = ScopeId::global();
         let record =
             OwnedPackage::from_desired(&scope, &package, super::super::marker::KS_VERSION).unwrap();
+        (scratch, env, record)
+    }
+
+    #[test]
+    fn generated_source_maps_shipped_caches_into_the_bare_skill_wrapper() {
+        use super::generated_source;
+        let (_scratch, env, record) = bare_skill_source();
         assert_eq!(
             generated_source(&env, &record).unwrap().0,
             ["skills/demo/a/__pycache__".into()].into()
         );
+    }
+
+    #[test]
+    fn generated_source_requires_a_verified_store_tree() {
+        use super::generated_source;
+        use std::fs;
+        let (_scratch, mut env, record) = bare_skill_source();
+        assert!(generated_source(&env, &record).is_some());
+        let store = env.store.take().unwrap();
+        assert!(generated_source(&env, &record).is_none());
+        let tree = store.tree_path(&record.store_checksum);
+        env.store = Some(store);
+        let skill = tree.join("SKILL.md");
+        fs::write(&skill, "altered").unwrap();
+        assert!(generated_source(&env, &record).is_none());
+        fs::write(&skill, []).unwrap();
+        assert!(generated_source(&env, &record).is_some());
+
+        let moved = env.home.join("moved-tree");
+        fs::rename(&tree, &moved).unwrap();
+        assert!(generated_source(&env, &record).is_none());
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(moved, tree).unwrap();
+            assert!(generated_source(&env, &record).is_none());
+        }
     }
 
     #[test]
