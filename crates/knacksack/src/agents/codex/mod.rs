@@ -282,12 +282,19 @@ impl Adapter for CodexAdapter {
         let Some(owner) = owned else {
             return Ok(Verification::default());
         };
-        let installed = cli::list(env)?;
+        let user_path = settings::user_path(env);
+        let installed = if owner.external.iter().any(|entry| {
+            entry.file == user_path && entry.path == ["marketplaces", &owner.marketplace, "source"]
+        }) {
+            cli::list_marketplace(env, &owner.marketplace)?
+        } else {
+            Vec::new()
+        };
         let mut issues: Vec<_> = apply::drift(env, scope, owner, true)?
             .into_iter()
             .map(|detail| VerifyIssue::new(VerifyKind::Drift, None, detail))
             .collect();
-        let user = settings::Settings::read(settings::user_path(env))?;
+        let user = settings::Settings::read(user_path)?;
         let project = settings::project_path(scope)
             .map(settings::Settings::read_project)
             .transpose()?;
@@ -538,8 +545,19 @@ impl Adapter for CodexAdapter {
             }
         }
         let mut seen = BTreeSet::new();
-        native.plugins = cli::list(env)
-            .map_err(super::native::redact_command_error)?
+        let listing = cli::list(env).map_err(super::native::redact_command_error)?;
+        if !listing.remote_catalogs.is_empty() {
+            let names = listing
+                .remote_catalogs
+                .into_iter()
+                .collect::<Vec<_>>()
+                .join(", ");
+            native.warnings.push(super::Diagnostic::note(format!(
+                "Codex remote catalog plugins are not checked: {names}."
+            )));
+        }
+        native.plugins = listing
+            .plugins
             .into_iter()
             .filter(|row| !managed.contains(&row.plugin_id) && seen.insert(row.plugin_id.clone()))
             .map(|row| NativePlugin {

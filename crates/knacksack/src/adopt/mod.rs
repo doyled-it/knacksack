@@ -197,10 +197,13 @@ impl Adoption<'_> {
             let inventory = match adapter.list_native(self.env) {
                 Ok(inventory) => inventory,
                 Err(error) => {
-                    plan.skipped.push(
-                        Skipped::new(agent.as_str(), error.to_string())
-                            .help(format!("`{} plugin list --json`", agent.as_str())),
-                    );
+                    let help = if agent == Agent::Codex {
+                        "Check the registered marketplaces with `codex plugin marketplace list --json`.".into()
+                    } else {
+                        format!("`{} plugin list --json`", agent.as_str())
+                    };
+                    plan.skipped
+                        .push(Skipped::new(agent.as_str(), error.to_string()).help(help));
                     continue;
                 }
             };

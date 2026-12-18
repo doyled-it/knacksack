@@ -752,12 +752,14 @@ case "$*" in
     printf '\n[plugins."demo@ks-global"]\nenabled = true\n' >> "$config"
     printf installed > "$HOME/managed"
     printf '{}\n' ;;
-  "plugin list --json")
+  "plugin list --json -m native")
     printf '{"installed":['
     if [ ! -f "$HOME/codex-removed" ]; then
       printf '%s' '{"pluginId":"demo@native","name":"demo","marketplaceName":"native","version":"1.4.0","enabled":true,"marketplaceSource":{"sourceType":"git","source":"@SOURCE@"}}'
-      if [ -f "$HOME/managed" ]; then printf ','; fi
     fi
+    printf ']}\n' ;;
+  "plugin list --json -m ks-global")
+    printf '{"installed":['
     if [ -f "$HOME/managed" ]; then
       printf '%s' '{"pluginId":"demo@ks-global","name":"demo","marketplaceName":"ks-global","version":"1.4.0","enabled":true}'
     fi
@@ -1555,7 +1557,7 @@ exec "$FIXTURE_GIT" "$@"
             .assert()
             .code(1)
             .stderr(contains("ks doctor -g --fix").not())
-            .stderr(contains("codex plugin list --json"));
+            .stderr(contains("codex plugin list --json -m ks-global"));
         assert!(root.join("home/managed").is_file());
         assert!(!root.join("home/codex-removed").exists());
         assert!(!root.join("state/adopt-journal.jsonl").exists());

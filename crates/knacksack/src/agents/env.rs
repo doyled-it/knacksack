@@ -793,6 +793,20 @@ mod fake {
 
     impl CommandRunner for FakeRunner {
         fn run(&self, spec: &CommandSpec) -> Reply {
+            if spec.program == "codex"
+                && spec
+                    .args
+                    .get(..2)
+                    .is_some_and(|args| args == ["plugin", "list"])
+            {
+                assert!(
+                    spec.args
+                        .windows(2)
+                        .any(|pair| pair[0] == "-m" && !pair[1].is_empty()),
+                    "unscoped plugin list: {:?}",
+                    spec.args
+                );
+            }
             let mut state = self.state.lock().unwrap();
             state.calls.push(spec.clone());
             if let Some(index) = state

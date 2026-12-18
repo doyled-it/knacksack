@@ -69,7 +69,10 @@ pub(crate) fn remove(
                     let help = if !error.help.is_empty() {
                         std::mem::take(&mut error.help).join(" ")
                     } else if row.agent == Agent::Codex {
-                        "Run `codex plugin list --json` to inspect the managed copy.".into()
+                        format!(
+                            "Run `codex plugin list --json -m {}` to inspect the managed copy.",
+                            adoption.session.scope.marketplace_name()
+                        )
                     } else {
                         format!(
                             "Verify or repair the managed copy with `ks doctor{global} --fix`, then run `ks adopt{global} {key}`."

@@ -22,6 +22,7 @@ const MAX_HISTORY_BYTES: u64 = 16 * 1024;
 
 fn tested(agent: Agent) -> &'static [Version] {
     static CLAUDE: [Version; 2] = [Version::new(2, 1, 345), Version::new(2, 1, 347)];
+    // The 0.170.0 proof covers hook events, marketplace listing, and scoped plugin listing.
     static CODEX: [Version; 1] = [Version::new(0, 170, 0)];
     match agent {
         Agent::Claude => &CLAUDE,
