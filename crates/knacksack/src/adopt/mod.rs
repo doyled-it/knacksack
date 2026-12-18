@@ -62,6 +62,7 @@ pub(crate) struct Plan {
     pub inventory_failed: Vec<(Agent, Skipped)>,
     pub warnings: Vec<Diagnostic>,
     pub notes: Vec<String>,
+    pub inventory_note: Option<String>,
     pub preview_rows: Vec<Candidate>,
     pub preview_notes: BTreeMap<(&'static str, String, NativeScope), PreviewEdit>,
     pub implicit_selection: bool,
@@ -200,14 +201,21 @@ impl Adoption<'_> {
             let inventory = match adapter.list_native(self.env) {
                 Ok(inventory) => inventory,
                 Err(error) => {
+                    let help = if agent == Agent::Codex {
+                        "Check the registered marketplaces with `codex plugin marketplace list --json`.".into()
+                    } else {
+                        format!("`{} plugin list --json`", agent.as_str())
+                    };
                     plan.inventory_failed.push((
                         agent,
-                        Skipped::new(agent.as_str(), error.to_string())
-                            .help(format!("`{} plugin list --json`", agent.as_str())),
+                        Skipped::new(agent.as_str(), error.to_string()).help(help),
                     ));
                     continue;
                 }
             };
+            if let Some(note) = inventory.remote_catalog_note() {
+                plan.inventory_note = Some(note);
+            }
             plan.warnings.extend(inventory.warnings);
             let user_keys: BTreeSet<_> = inventory
                 .plugins

@@ -80,6 +80,7 @@ impl PartId {
 }
 
 // Keep this list in step with the live plugin loader proof for the tested version.
+// Version 0.170.0 also supports marketplace listing and scoped plugin listing.
 pub(super) const CODEX_HOOK_EVENTS: [&str; 14] = [
     "PreModelRequest",
     "PostModelRequest",

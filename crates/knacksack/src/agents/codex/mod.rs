@@ -282,12 +282,19 @@ impl Adapter for CodexAdapter {
         let Some(owner) = owned else {
             return Ok(Verification::default());
         };
-        let installed = cli::list(env)?;
+        let user_path = settings::user_path(env);
+        let installed = if owner.external.iter().any(|entry| {
+            entry.file == user_path && entry.path == ["marketplaces", &owner.marketplace, "source"]
+        }) {
+            cli::list_marketplace(env, &owner.marketplace)?
+        } else {
+            Vec::new()
+        };
         let mut issues: Vec<_> = apply::drift(env, scope, owner, true)?
             .into_iter()
             .map(|detail| VerifyIssue::new(VerifyKind::Drift, None, detail))
             .collect();
-        let user = settings::Settings::read(settings::user_path(env))?;
+        let user = settings::Settings::read(user_path)?;
         let project = settings::project_path(scope)
             .map(settings::Settings::read_project)
             .transpose()?;
@@ -512,70 +519,7 @@ impl Adapter for CodexAdapter {
     }
 
     fn list_native(&self, env: &AgentEnv) -> Result<Native, AdapterError> {
-        let mut native = Native::default();
-        let mut managed = BTreeSet::new();
-        for scope in self.scopes(env)? {
-            let owner = match self.owned(env, &scope) {
-                Ok(Some(owner)) => owner,
-                Ok(None) => continue,
-                Err(error) => {
-                    native.warn_marker(Agent::Codex, error);
-                    continue;
-                }
-            };
-            managed.extend(owner.packages.into_iter().map(|package| package.plugin_key));
-            for entry in owner
-                .pending
-                .into_iter()
-                .flat_map(|pending| pending.external)
-            {
-                if let [group, plugin, leaf] = entry.path.as_slice()
-                    && group == "plugins"
-                    && leaf == "enabled"
-                {
-                    managed.insert(plugin.clone());
-                }
-            }
-        }
-        let mut seen = BTreeSet::new();
-        native.plugins = cli::list(env)
-            .map_err(super::native::redact_command_error)?
-            .into_iter()
-            .filter(|row| !managed.contains(&row.plugin_id) && seen.insert(row.plugin_id.clone()))
-            .map(|row| NativePlugin {
-                key: row.plugin_id,
-                name: row.name,
-                marketplace: row.marketplace_name,
-                scope: NativeScope::User,
-                project: None,
-                version: row.version,
-                enabled: row.enabled,
-                install_path: row
-                    .source
-                    .as_ref()
-                    .and_then(|source| source["path"].as_str())
-                    .map(PathBuf::from),
-                read_from_folder: None,
-                commit: None,
-                subdir: None,
-                marketplace_source: row.marketplace_source.map(|source| {
-                    let kind = source["sourceType"].as_str();
-                    let address = source["source"].as_str().filter(|value| !value.is_empty());
-                    match (kind, address) {
-                        (Some(kind), Some(address)) if kind.eq_ignore_ascii_case("git") => {
-                            NativeSource::git(address, None, None)
-                        }
-                        (Some(kind), Some(address)) if kind.eq_ignore_ascii_case("local") => {
-                            NativeSource::Local {
-                                path: address.into(),
-                            }
-                        }
-                        _ => NativeSource::unknown("the marketplace has an unsupported source"),
-                    }
-                }),
-            })
-            .collect();
-        Ok(native)
+        native_inventory(env, None)
     }
 
     fn registered_marketplaces(&self, env: &AgentEnv) -> Result<Vec<String>, AdapterError> {
@@ -595,7 +539,18 @@ impl Adapter for CodexAdapter {
 
     fn remove_native(&self, env: &AgentEnv, plugin: &NativePlugin) -> Result<(), AdapterError> {
         let _settings_lock = apply::lock_user_settings(env)?;
-        let inventory = self.list_native(env)?;
+        let suffix = format!("@{}", plugin.marketplace);
+        if plugin.marketplace.is_empty()
+            || plugin.key.strip_suffix(&suffix).is_none_or(str::is_empty)
+        {
+            return Err(AdapterError::Conflict {
+                message: format!(
+                    "{} is no longer a native plugin in the selected scope",
+                    plugin.key
+                ),
+            });
+        }
+        let inventory = native_inventory(env, Some(&plugin.marketplace))?;
         if inventory.require(plugin)?.marketplace_source != plugin.marketplace_source {
             return Err(AdapterError::Conflict {
                 message: format!("the native marketplace changed for {}", plugin.key),
@@ -608,6 +563,79 @@ impl Adapter for CodexAdapter {
         .map_err(super::native::redact_command_error)?;
         Ok(())
     }
+}
+
+fn native_inventory(env: &AgentEnv, marketplace: Option<&str>) -> Result<Native, AdapterError> {
+    let mut native = Native::default();
+    let mut managed = BTreeSet::new();
+    for scope in CodexAdapter.scopes(env)? {
+        let owner = match CodexAdapter.owned(env, &scope) {
+            Ok(Some(owner)) => owner,
+            Ok(None) => continue,
+            Err(error) => {
+                native.warn_marker(Agent::Codex, error);
+                continue;
+            }
+        };
+        managed.extend(owner.packages.into_iter().map(|package| package.plugin_key));
+        for entry in owner
+            .pending
+            .into_iter()
+            .flat_map(|pending| pending.external)
+        {
+            if let [group, plugin, leaf] = entry.path.as_slice()
+                && group == "plugins"
+                && leaf == "enabled"
+            {
+                managed.insert(plugin.clone());
+            }
+        }
+    }
+    let mut seen = BTreeSet::new();
+    let listing = match marketplace {
+        Some(name) => cli::list_selected(env, name),
+        None => cli::list(env),
+    }
+    .map_err(super::native::redact_command_error)?;
+    native.remote_catalogs = listing.remote_catalogs;
+    native.plugins = listing
+        .plugins
+        .into_iter()
+        .filter(|row| !managed.contains(&row.plugin_id) && seen.insert(row.plugin_id.clone()))
+        .map(|row| NativePlugin {
+            key: row.plugin_id,
+            name: row.name,
+            marketplace: row.marketplace_name,
+            scope: NativeScope::User,
+            project: None,
+            version: row.version,
+            enabled: row.enabled,
+            install_path: row
+                .source
+                .as_ref()
+                .and_then(|source| source["path"].as_str())
+                .map(PathBuf::from),
+            read_from_folder: None,
+            commit: None,
+            subdir: None,
+            marketplace_source: row.marketplace_source.map(|source| {
+                let kind = source["sourceType"].as_str();
+                let address = source["source"].as_str().filter(|value| !value.is_empty());
+                match (kind, address) {
+                    (Some(kind), Some(address)) if kind.eq_ignore_ascii_case("git") => {
+                        NativeSource::git(address, None, None)
+                    }
+                    (Some(kind), Some(address)) if kind.eq_ignore_ascii_case("local") => {
+                        NativeSource::Local {
+                            path: address.into(),
+                        }
+                    }
+                    _ => NativeSource::unknown("the marketplace has an unsupported source"),
+                }
+            }),
+        })
+        .collect();
+    Ok(native)
 }
 
 fn verify_components(

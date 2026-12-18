@@ -188,7 +188,11 @@ run_ks() {
 
 legacy_inventory() {
   inventory_agent=$1
-  record 0 direct "$inventory_agent" plugin list --json
+  if [ "$inventory_agent" = codex ]; then
+    record 0 direct codex plugin list --json --marketplace="$marketplace"
+  else
+    record 0 direct "$inventory_agent" plugin list --json
+  fi
   python3 -I - "$output" "$inventory_agent" "$marketplace" > "$SCRATCH/native-$inventory_agent" <<'PY'
 import json
 from pathlib import Path

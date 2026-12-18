@@ -349,12 +349,18 @@ set -eu
 config="$HOME/.codex/config.toml"
 case "$*" in
   --version) printf 'codex-cli 0.170.0\n' ;;
-  "plugin list --json")
+  "plugin list --json --marketplace="*)
     if [ -f "$HOME/key" ]; then
       IFS= read -r key < "$HOME/key"
+    fi
+    if [ "${key-}" != "" ] && [ "${key#*@}" = "${4#*=}" ]; then
       printf '{"installed":[{"pluginId":"%s","name":"demo","marketplaceName":"%s","enabled":false}]}\n' "$key" "${key#*@}"
     else printf '{"installed":[]}\n'; fi ;;
-  "plugin marketplace list --json") printf '{"marketplaces":[]}\n' ;;
+  "plugin marketplace list --json")
+    if [ -f "$HOME/key" ]; then
+      IFS= read -r key < "$HOME/key"
+      printf '{"marketplaces":[{"name":"%s"}]}\n' "${key#*@}"
+    else printf '{"marketplaces":[]}\n'; fi ;;
   "app-server --stdio") printf '{"id":2,"result":{"data":[]}}\n' ;;
   "plugin marketplace add "*)
     key=${4%/*}
@@ -974,7 +980,6 @@ esac
             r#"#!/bin/sh
 case "$*" in
   --version) printf 'codex-cli 0.170.0\n' ;;
-  "plugin list --json") printf '{"installed":[]}\n' ;;
   "plugin marketplace list --json") printf '{"marketplaces":[]}\n' ;;
   *) exit 2 ;;
 esac

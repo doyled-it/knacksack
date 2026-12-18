@@ -139,6 +139,15 @@ pub(super) fn collect(
             return;
         }
     };
+    if let Some(note) = native.remote_catalog_note() {
+        findings.push(Finding::new(
+            "native_inventory_note",
+            Severity::Note,
+            Some(agent),
+            None,
+            Diagnostic::note(note),
+        ));
+    }
     findings.extend(native.warnings.into_iter().map(|diagnostic| {
         Finding::new(
             "native_inventory_warning",
@@ -497,6 +506,103 @@ fn scoped_duplicates(
 mod tests {
     use super::*;
     use crate::{agents::fixture_plugin, output::theme::Theme, store::Store};
+
+    #[cfg(unix)]
+    fn codex_machine_inventory(catalogs: &str, fail: bool) -> Vec<Finding> {
+        use crate::agents::{
+            codex::CodexAdapter,
+            env::{CommandOutput, FakeRunner, RunError},
+        };
+        use std::sync::Arc;
+
+        let scratch = tempfile::tempdir().unwrap();
+        let runner = Arc::new(FakeRunner::new());
+        let mut env = AgentEnv::new(
+            scratch.path().join("home"),
+            scratch.path().join("state"),
+            runner.clone(),
+        );
+        crate::exec_support::write_executable(&scratch.path().join("codex"), "#!/bin/sh\nexit 0\n");
+        env.path = Some(scratch.path().as_os_str().to_owned());
+        let queue = |args: &[&str], stdout: &str| {
+            runner.push(
+                "codex",
+                args,
+                Ok(CommandOutput {
+                    status: 0,
+                    stdout: stdout.into(),
+                    stderr: String::new(),
+                }),
+            );
+        };
+        queue(&["--version"], "0.170.0");
+        queue(&["plugin", "marketplace", "list", "--json"], catalogs);
+        if fail {
+            runner.push(
+                "codex",
+                &["plugin", "list", "--json", "--marketplace=broken"],
+                Err(RunError::TimedOut { secs: 30 }),
+            );
+        } else {
+            queue(
+                &["plugin", "list", "--json", "--marketplace=local"],
+                r#"{"installed":[]}"#,
+            );
+        }
+        Doctor {
+            env: &env,
+            adapters: &[&CodexAdapter],
+            store: &Store::open(scratch.path()).unwrap(),
+            global_lock: None,
+            global_root: None,
+            verbose: false,
+            json: false,
+        }
+        .machine(None)
+        .findings
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn doctor_reports_a_marketplace_inventory_failure_once() {
+        let findings = codex_machine_inventory(r#"{"marketplaces":[{"name":"broken"}]}"#, true);
+        let failures: Vec<_> = findings
+            .iter()
+            .filter(|finding| finding.id == "native_inventory_failed")
+            .collect();
+        assert_eq!(failures.len(), 1);
+        assert!(
+            failures[0]
+                .fix
+                .iter()
+                .any(|help| help.contains("codex plugin marketplace list --json"))
+        );
+        let output = serde_json::to_string(&failures[0]).unwrap();
+        assert_eq!(output.matches("broken").count(), 1, "{output}");
+        assert!(
+            output.contains("command timed out after 30 seconds"),
+            "{output}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn doctor_reports_remote_catalogs_as_one_note() {
+        let findings = codex_machine_inventory(
+            r#"{"marketplaces":[{"name":"hosted-catalog","marketplaceSource":{"sourceType":"api"}},{"name":"local"}]}"#,
+            false,
+        );
+        let notes: Vec<_> = findings
+            .iter()
+            .filter(|finding| finding.headline.contains("remote catalog"))
+            .collect();
+        assert_eq!(notes.len(), 1);
+        assert_eq!(notes[0].severity, Severity::Note);
+        assert_eq!(
+            notes[0].headline,
+            "Codex remote catalog plugins are not checked: hosted-catalog."
+        );
+    }
 
     #[test]
     fn rehearsal_verbose_inventory_labels_git_and_folder_sources() {

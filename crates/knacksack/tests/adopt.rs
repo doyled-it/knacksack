@@ -747,17 +747,22 @@ case "$*" in
   "plugin marketplace add "*)
     printf '%s\n' "$4" > "$HOME/market"
     printf '\n[marketplaces.ks-global]\nsource = "%s"\nsource_type = "local"\n' "$4" >> "$config" ;;
-  "plugin marketplace list --json") printf '{"marketplaces":[{"name":"native"}]}\n' ;;
+  "plugin marketplace list --json")
+    if [ -f "$HOME/remote-catalog" ]; then
+      printf '{"marketplaces":[{"name":"native"},{"name":"hosted-catalog","marketplaceSource":{"sourceType":"api"}}]}\n'
+    else printf '{"marketplaces":[{"name":"native"}]}\n'; fi ;;
   "plugin add demo@ks-global --json")
     printf '\n[plugins."demo@ks-global"]\nenabled = true\n' >> "$config"
     printf installed > "$HOME/managed"
     printf '{}\n' ;;
-  "plugin list --json")
+  "plugin list --json --marketplace=native")
     printf '{"installed":['
     if [ ! -f "$HOME/codex-removed" ]; then
       printf '%s' '{"pluginId":"demo@native","name":"demo","marketplaceName":"native","version":"1.4.0","enabled":true,"marketplaceSource":{"sourceType":"git","source":"@SOURCE@"}}'
-      if [ -f "$HOME/managed" ]; then printf ','; fi
     fi
+    printf ']}\n' ;;
+  "plugin list --json --marketplace=ks-global")
+    printf '{"installed":['
     if [ -f "$HOME/managed" ]; then
       printf '%s' '{"pluginId":"demo@ks-global","name":"demo","marketplaceName":"ks-global","version":"1.4.0","enabled":true}'
     fi
@@ -862,7 +867,8 @@ esac
 printf '%s\n' "$*" >> "$HOME/codex-calls"
 case "$*" in
   --version) printf 'codex-cli 0.170.0\n' ;;
-  "plugin list --json") printf 'command timed out after 30 seconds\n' >&2; exit 1 ;;
+  "plugin marketplace list --json") printf '{"marketplaces":[{"name":"native"}]}\n' ;;
+  "plugin list --json --marketplace=native") printf 'command timed out after 30 seconds\n' >&2; exit 1 ;;
   *) exit 2 ;;
 esac
 "#,
@@ -894,7 +900,7 @@ esac
         assert!(!root.join("state/adopt-journal.jsonl").exists());
         assert_eq!(
             fs::read_to_string(root.join("home/codex-calls")).unwrap(),
-            "plugin list --json\n"
+            "plugin marketplace list --json\nplugin list --json --marketplace=native\n"
         );
         result.get_output().clone()
     }
@@ -968,10 +974,8 @@ esac
             stderr.contains("A real run would stop before writing"),
             "{stderr}"
         );
-        assert!(
-            stderr.contains("command timed out after 30 seconds"),
-            "{stderr}"
-        );
+        assert!(stderr.contains("timed out after 30 seconds"), "{stderr}");
+        assert!(stderr.contains("marketplace native"), "{stderr}");
     }
 
     #[test]
@@ -1107,6 +1111,31 @@ esac
                 .as_str()
                 .is_some_and(|text| text.contains("unclosed table"))),
             "{document}"
+        );
+    }
+
+    #[test]
+    fn codex_remote_note_does_not_hide_the_emptied_marketplace() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        fixture(&root);
+        codex(&root, "https://example.test/team/market");
+        fs::write(root.join("home/remote-catalog"), "").unwrap();
+        command(&root)
+            .env("COLUMNS", "160")
+            .args(["adopt", "-g", "--yes", "--agent", "codex"])
+            .assert()
+            .success()
+            .stderr(
+                contains("Codex remote catalog plugins are not checked: hosted-catalog.").count(1),
+            )
+            .stderr(contains("Unused marketplace native in Codex.").count(1));
+        let calls = fs::read_to_string(root.join("home/codex-calls")).unwrap();
+        assert!(calls.contains("plugin remove demo@native --json"));
+        assert!(
+            !calls
+                .lines()
+                .any(|call| call.starts_with("plugin list") && call.ends_with("hosted-catalog"))
         );
     }
 
@@ -1863,7 +1892,7 @@ exec "$FIXTURE_GIT" "$@"
             .assert()
             .code(1)
             .stderr(contains("ks doctor -g --fix").not())
-            .stderr(contains("codex plugin list --json"));
+            .stderr(contains("codex plugin list --json --marketplace=ks-global"));
         assert!(root.join("home/managed").is_file());
         assert!(!root.join("home/codex-removed").exists());
         assert!(!root.join("state/adopt-journal.jsonl").exists());

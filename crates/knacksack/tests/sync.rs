@@ -214,7 +214,7 @@ case "$*" in
     case "$3" in bad@*) if [ -f "$HOME/fail-bad" ]; then exit 3; fi ;; esac
     printf '\n[plugins."%s"]\nenabled = true\n' "$3" >> "$HOME/.codex/config.toml"
     ;;
-  "plugin list --json") printf '{"installed":[]}\n' ;;
+  "plugin list --json --marketplace="*) printf '{"installed":[]}\n' ;;
   *) exit 2 ;;
 esac
 "#,
@@ -412,7 +412,7 @@ case "$*" in
     /bin/cp -R "$market/plugins/demo/." "$cache/"
     printf '\n[plugins."demo@ks-global"]\nenabled = true\n' >> "$config"
     ;;
-  "plugin list --json")
+  "plugin list --json --marketplace=ks-global")
     printf '{"installed":[{"pluginId":"demo@ks-global","name":"demo","marketplaceName":"ks-global","enabled":true}]}\n'
     ;;
   "app-server --stdio")

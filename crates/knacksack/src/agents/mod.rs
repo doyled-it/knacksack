@@ -971,6 +971,11 @@ pub enum AdapterError {
         /// Reason for the failure.
         message: String,
     },
+    /// The installed plugins for one marketplace could not be read.
+    MarketplaceInventory {
+        /// Marketplace name and failure detail.
+        message: String,
+    },
     /// The agent rejected a generated plugin during adoption.
     PluginValidation {
         /// Diagnostics from the validator.
@@ -1069,7 +1074,9 @@ impl fmt::Display for AdapterError {
             Self::UntestedHookEvent => output.write_str(
                 "Codex reported a hook event outside the list supported by this build of ks",
             ),
-            Self::Conflict { message } => output.write_str(message),
+            Self::Conflict { message } | Self::MarketplaceInventory { message } => {
+                output.write_str(message)
+            }
         }
     }
 }
@@ -1140,6 +1147,10 @@ impl From<AdapterError> for Diagnostic {
                 message,
                 format!("run {command} to diagnose the failure"),
             ),
+            AdapterError::MarketplaceInventory { message } => {
+                return Self::problem(message)
+                    .help("check the registrations with `codex plugin marketplace list --json`");
+            }
             AdapterError::PluginValidation { message } => (
                 "plugin validation failed",
                 message,

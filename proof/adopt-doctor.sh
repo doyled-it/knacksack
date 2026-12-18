@@ -87,11 +87,20 @@ for p in json.load(sys.stdin):
         print("  %-22s %-8s %s" % (p["id"], p.get("scope"), "enabled" if p.get("enabled") else "disabled"))
 '
   echo "--- codex plugin list"
-  agent codex plugin list --json 2>&1 </dev/null | grep -v -e '^HOME=' -e 'PATH aliases' | python3 -I -c '
+  agent codex plugin marketplace list --json 2>&1 </dev/null | grep -v -e '^HOME=' -e 'PATH aliases' | python3 -I -c '
+import json, sys
+for market in json.load(sys.stdin)["marketplaces"]:
+    name = market["name"]
+    kind = (market.get("marketplaceSource") or {}).get("sourceType")
+    if not isinstance(kind, str) or kind.lower() in ("local", "git"):
+        print(name)
+' | while IFS= read -r name; do
+    agent codex plugin list --json --marketplace="$name" 2>&1 </dev/null | grep -v -e '^HOME=' -e 'PATH aliases' | python3 -I -c '
 import json, sys
 for p in json.load(sys.stdin).get("installed", []):
     print("  %-22s %s" % (p["pluginId"], "enabled" if p.get("enabled") else "disabled"))
 '
+  done
 }
 
 block() { printf '\n```text\n'; }

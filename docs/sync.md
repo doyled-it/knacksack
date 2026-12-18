@@ -138,6 +138,9 @@ all tested versions warns on every full sync.
 Dry runs can show an unseen warning and leave the history unchanged.
 Use `ks doctor` to check the installed version and its coverage at any time.
 
+Per-marketplace inventory was tested with codex-cli 0.170.0 using
+`plugin marketplace list --json` and `plugin list --json --marketplace=<name>`.
+
 Codex skips plugins that contain only agent definitions and accompanying
 manifest or documentation files. It also skips plugins whose hooks use more
 than one file. A full sync reports each skip for Codex.
