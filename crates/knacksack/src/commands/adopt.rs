@@ -1,6 +1,9 @@
 //! Move native plugins into one managed scope.
 
-use std::sync::Arc;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
 
 use crate::{
     ExitCode, Globals,
@@ -10,13 +13,16 @@ use crate::{
     fetch::FetchOptions,
     lock::Lock,
     output::{adopt as render, diagnostic::Diagnostic, sync::TerminalPrompter},
-    resolve::{lockgen::catalog_for, recheck::RegistryCheck},
+    resolve::{
+        lockgen::{catalog_for, prune},
+        recheck::RegistryCheck,
+    },
     store::{Store, StoreEnv, cache_dir},
     sync::{
-        edit::{Operation, quote_argument},
-        engine::{Engine, Request},
+        edit::{Operation, batch_document, quote_argument},
+        engine::{AdoptionLock, Engine, Request},
         session::Session,
-        trust::{self, Answer},
+        trust::{self, Answer, Needed, PartKey, Prompter},
     },
 };
 
@@ -121,7 +127,9 @@ fn execute(
     } else {
         prepared.err()
     };
-    if options.dry_run || (complete_inventory && !globals.quiet && !globals.json) {
+    let can_confirm = render::can_confirm(globals);
+    let confirming = complete_inventory && !options.dry_run && !options.yes && can_confirm;
+    if confirming || options.dry_run || (complete_inventory && !globals.quiet && !globals.json) {
         adoption.preview_edits(&mut plan);
     }
     if complete_inventory && let Some(proposed) = &plan.lock {
@@ -149,8 +157,22 @@ fn execute(
         }
     }
     crate::progress::end();
-    let can_confirm = render::can_confirm(globals);
-    let confirming = complete_inventory && !options.dry_run && !options.yes && can_confirm;
+    let mut reviewed_code = BTreeMap::<String, Vec<Needed>>::new();
+    if confirming {
+        adoption.compare_code(&mut plan)?;
+        let reviewed_lock = Lock::new(
+            plan.packages
+                .iter()
+                .map(|package| package.locked.clone())
+                .collect(),
+        );
+        for part in trust::preview_adoption(&session, &env, &store, &ADAPTERS, &reviewed_lock)? {
+            reviewed_code
+                .entry(part.package.clone())
+                .or_default()
+                .push(part);
+        }
+    }
     let show_target_reviews =
         options.trust || (!globals.quiet && !globals.json && (options.dry_run || !can_confirm));
     // With explicit trust, the preview is the only review before installation.
@@ -187,13 +209,45 @@ fn execute(
     if options.dry_run || plan.packages.is_empty() {
         return Ok(true);
     }
-    if !options.yes
-        && !adoption_confirmed(
-            render::confirm(globals, &render::adoption_prompt(&plan)),
-            globals,
-        )?
-    {
-        return Ok(false);
+    let mut accepted_code = Vec::new();
+    let mut declined = BTreeSet::new();
+    let mut declined_ready = Vec::new();
+    if !options.yes {
+        if !can_confirm {
+            adoption_confirmed(Answer::Unavailable, globals)?;
+        }
+        let Some(selected) =
+            render::confirm_selection(globals, &plan, &reviewed_code).map_err(|error| {
+                Diagnostic::new("could not show the adoption questions", ExitCode::Failure)
+                    .cause(error.to_string())
+            })?
+        else {
+            return Ok(false);
+        };
+        if selected.is_empty() {
+            return Ok(false);
+        }
+        plan.packages.retain(|package| {
+            let name = &package.locked.name;
+            if !selected.contains(name) {
+                if package.ready {
+                    declined_ready.push(package.locked.clone());
+                } else {
+                    declined.insert(name.clone());
+                }
+                return false;
+            }
+            let mut parts = reviewed_code.remove(name).unwrap_or_default();
+            if !plan.code_changes.contains_key(name) {
+                for part in &mut parts {
+                    part.retain_agents(|agent| {
+                        package.rows.iter().any(|row| row.agent.as_str() == agent)
+                    });
+                }
+            }
+            accepted_code.extend(parts);
+            true
+        });
     }
     let lock = if plan.packages.iter().all(|package| package.ready) {
         existing.expect("a ready package has a lock")
@@ -207,7 +261,23 @@ fn execute(
             .packages
             .iter()
             .map(|package| package.locked.clone())
+            .chain(declined_ready)
             .collect();
+        let preview = plan.lock.as_ref().expect("planned adoption has a lock");
+        let reduced;
+        let preview = if declined.is_empty() {
+            preview
+        } else {
+            let manifest = batch_document(&text, &edits)?.to_string();
+            reduced = prune(&crate::manifest::parse(&manifest)?, preview);
+            &reduced
+        };
+        let terminal = TerminalPrompter::new(globals);
+        let prompter = AdoptionPrompter {
+            terminal,
+            accepted: &accepted_code,
+            declined: &declined,
+        };
         let registry = ProcessRegistry::installation(None);
         let recheck = RegistryCheck {
             provider: &registry,
@@ -233,14 +303,17 @@ fn execute(
                 },
                 recheck: Some(&recheck),
                 trust: options.trust,
-                prompter: Some(&TerminalPrompter::new(globals)),
+                prompter: Some(&prompter),
                 locked: globals.locked,
                 verbose: globals.verbose > 0,
                 ..Request::default()
             },
             guard.as_ref().expect("live adoption holds a command lock"),
-            &reviewed,
-            plan.lock.as_ref().expect("planned adoption has a lock"),
+            AdoptionLock {
+                reviewed: &reviewed,
+                excluded: &declined,
+                preview,
+            },
             || Ok((text, lock_bytes)),
             |manifest, cache, prior| {
                 catalog_for(
@@ -283,6 +356,35 @@ fn execute(
         }
     }
     Ok(true)
+}
+
+struct AdoptionPrompter<'a> {
+    terminal: TerminalPrompter<'a>,
+    accepted: &'a [Needed],
+    declined: &'a BTreeSet<String>,
+}
+
+impl Prompter for AdoptionPrompter<'_> {
+    fn confirm(&self, needed: &[Needed], skippable: &[PartKey]) -> Answer {
+        if self.accepted.is_empty() && self.declined.is_empty() {
+            return self.terminal.confirm(needed, skippable);
+        }
+        if needed
+            .iter()
+            .any(|part| self.declined.contains(&part.package))
+        {
+            return Answer::Declined;
+        }
+        let remaining: Vec<_> = needed
+            .iter()
+            .filter_map(|part| part.after_adoption_review(self.accepted))
+            .collect();
+        if remaining.is_empty() {
+            Answer::Accepted
+        } else {
+            self.terminal.confirm(&remaining, skippable)
+        }
+    }
 }
 
 fn confirm_removal(globals: &Globals, request: adopt::Confirmation<'_>) -> bool {
