@@ -350,7 +350,7 @@ fn edit_state(adoption: &Adoption<'_>, row: &Candidate, locked: &LockedPackage) 
     let Some(mut installed) = contents(&install_path) else {
         return EditState::Unknown("the native install folder could not be read");
     };
-    installed.retain(|entry| !ClaudeAdapter::is_native_cache_marker(entry));
+    installed.retain(|entry| !is_root_in_use_marker(entry));
     let comparison = native
         .read_from_folder
         .as_deref()
@@ -371,6 +371,14 @@ fn edit_state(adoption: &Adoption<'_>, row: &Candidate, locked: &LockedPackage) 
         Some(comparison) if comparison == installed => EditState::Clean,
         Some(_) => EditState::Modified,
         None => EditState::Unknown("no comparison files were available"),
+    }
+}
+
+fn is_root_in_use_marker(entry: &Entry) -> bool {
+    match entry.path.strip_prefix(".in_use") {
+        Some("") => entry.kind != EntryKind::Symlink,
+        Some(suffix) => suffix.starts_with('/'),
+        None => false,
     }
 }
 
@@ -547,7 +555,8 @@ mod tests {
             store
                 .add_tree(&entries, &checksum, NamePolicy::Host, Limits::default())
                 .unwrap();
-            fs::write(installed.join(".in_use"), "session marker").unwrap();
+            fs::create_dir(installed.join(".in_use")).unwrap();
+            fs::write(installed.join(".in_use/20735"), "session marker").unwrap();
             let mut native = fixture_plugin("demo");
             native.version = Some("1.4.0".into());
             native.install_path = Some(installed);
@@ -609,11 +618,13 @@ mod tests {
     }
 
     #[test]
-    fn native_local_edits_ignore_only_the_root_marker_file() {
+    fn native_local_edits_ignore_only_the_root_marker() {
         let f = Fixture::new();
         let installed = f.row.native.install_path.as_deref().unwrap();
         let readme = installed.join("README.md");
         let state = || edit_state(&f.adoption(), &f.row, &f.locked);
+
+        assert!(matches!(state(), EditState::Clean), "marker directory");
 
         fs::write(&readme, "edited").unwrap();
         assert!(matches!(state(), EditState::Modified), "changed file");
@@ -621,30 +632,32 @@ mod tests {
         assert!(matches!(state(), EditState::Modified), "removed file");
         fs::write(&readme, "original").unwrap();
 
-        let other = installed.join(".other");
-        fs::write(&other, "extra").unwrap();
-        assert!(matches!(state(), EditState::Modified), "added dotfile");
-        fs::remove_file(&other).unwrap();
+        for name in [".other", ".in_use2", ".in_use.bak"] {
+            let other = installed.join(name);
+            fs::write(&other, "extra").unwrap();
+            assert!(matches!(state(), EditState::Modified), "added {name}");
+            fs::remove_file(other).unwrap();
+        }
 
         let sub = installed.join("sub");
-        fs::create_dir(&sub).unwrap();
-        fs::write(sub.join(".in_use"), "nested").unwrap();
+        fs::create_dir_all(sub.join(".in_use")).unwrap();
+        fs::write(sub.join(".in_use/x"), "nested").unwrap();
         assert!(matches!(state(), EditState::Modified), "nested marker");
-        fs::remove_file(sub.join(".in_use")).unwrap();
-        fs::remove_dir(sub).unwrap();
-
-        assert!(matches!(state(), EditState::Clean), "only the root marker");
+        fs::remove_dir_all(sub).unwrap();
 
         let marker = installed.join(".in_use");
-        fs::remove_file(&marker).unwrap();
-        fs::create_dir(&marker).unwrap();
-        fs::write(marker.join("extra"), "directory contents").unwrap();
-        assert!(matches!(state(), EditState::Modified), "marker directory");
+        fs::remove_file(marker.join("20735")).unwrap();
+        assert!(
+            matches!(state(), EditState::Clean),
+            "empty marker directory"
+        );
+        fs::remove_dir(&marker).unwrap();
+        fs::write(&marker, "session marker").unwrap();
+        assert!(matches!(state(), EditState::Clean), "marker file");
 
         #[cfg(unix)]
         {
-            fs::remove_file(marker.join("extra")).unwrap();
-            fs::remove_dir(&marker).unwrap();
+            fs::remove_file(&marker).unwrap();
             std::os::unix::fs::symlink("README.md", marker).unwrap();
             assert!(matches!(state(), EditState::Modified), "marker symlink");
         }
