@@ -115,6 +115,30 @@ fn written(display: &Display<Vec<u8>>) -> &str {
 }
 
 #[test]
+fn compact_progress_shows_the_item_and_hides_subprocesses_by_default() {
+    let start = Instant::now();
+    for (theme, dim, reset) in [
+        (Theme::plain(80), "", ""),
+        (Theme::coloured(80), "\x1b[2m", "\x1b[0m"),
+    ] {
+        let mut display = display(theme, REWRITE);
+        display.summary_verbose = Some(false);
+        display.phase("Applying", Some(2), start);
+        let now = start + Duration::from_millis(1100);
+        display.item("claude", true, now);
+        display.note("claude --version", now + REDRAW);
+        assert!(written(&display).ends_with(&format!(
+            "\r\x1b[2K{dim}Applying claude (1 of 2)  1.1s{reset}"
+        )));
+        display.summary_verbose = Some(true);
+        display.note("claude plugin list", now + REDRAW);
+        assert!(written(&display).ends_with(&format!(
+            "\r\x1b[2K{dim}Applying claude (1 of 2)  claude plugin list  1.3s{reset}"
+        )));
+    }
+}
+
+#[test]
 fn redraws_at_four_hertz_and_ticks_the_elapsed_time() {
     let mut display = display(Theme::coloured(80), REWRITE);
     let start = Instant::now();

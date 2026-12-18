@@ -338,17 +338,22 @@ The first sync for each affected scope and agent reapplies every managed
 package there and asks you to restart the agent. Existing lock approvals
 keep their digests.
 
-Sync asks you to restart each agent to load package changes. When an
+One `Next` line lists the agents to restart to load package changes. When an
 installed hook or MCP server in a retained package changed or was removed,
 the cause is `the previous version of a hook or MCP server may run once
 more`. When another kind of executable part in a retained package changed
 or was removed, the cause is `the previous version of code this package runs
-may run once more`. Sync compares part digests in the two locks. Changes to
+may run once more`. These details appear on `help:` lines under the restart
+instruction. Sync compares part digests in the two locks. Changes to
 skills, text or a publisher's declaration alone give no cause.
 
-When sync removes plugins, it asks you to restart the affected agent to stop
-them. A sync that also installs or updates packages prints both warnings for
-that agent.
+When sync removes plugins, a separate `Next` line lists the agents to restart
+to stop them. A sync that also installs or updates packages prints both
+instructions.
+
+Incomplete checks and other warnings appear as `Problem` entries. Short notes
+about agent definitions and hook events that Codex cannot use appear as one
+count. Use `-v` to see the notes in full.
 
 Sync groups new hooks from plugin hook loaders into one count per package.
 Only hooks available to a selected agent count. Frontmatter hook notices

@@ -1,5 +1,7 @@
 //! Shared rendering for sync and offline package queries.
 
+pub(crate) mod summary;
+
 use std::{
     borrow::Cow,
     io::{self, BufRead, IsTerminal, Read, Write},
@@ -279,6 +281,46 @@ pub(super) fn write_notices(
         writeln!(out, "note: {}", diff_line(theme, note))?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn summary_notices_keep_restart_causes_and_unfinished_checks() {
+    let warnings = [
+        Diagnostic::warning("restart Claude Code to load the changes")
+            .cause("the previous version of a hook or MCP server may run once more")
+            .help("two restarts may be needed to load the new version"),
+        Diagnostic::note("3 hooks in demo do not run on Codex (-v lists them)"),
+        Diagnostic::warning("cannot check Codex")
+            .cause("codex plugin list --json: command timed out after 30 seconds"),
+        Diagnostic::warning("restart Codex to load the changes"),
+        Diagnostic::warning("restart Codex to stop the removed plugins"),
+    ];
+    let notes = ["1 agent definition in demo is Claude Code only".into()];
+    for theme in [Theme::plain(80), Theme::coloured(80)] {
+        let mut out = Vec::new();
+        summary::write_notices(&mut out, &theme, &warnings, &notes, false).unwrap();
+        assert_eq!(
+            String::from_utf8(out).unwrap(),
+            format!(
+                "\n{next}  restart Claude Code and Codex to load the changes\n\
+                   {indent}{help}: the previous version of a hook or MCP server may run once more\n\
+                   {indent}{help}: two restarts may be needed to load the new version\n\
+                 {next}  restart Codex to stop the removed plugins\n\n\
+                 {problem}  Codex was not checked: `codex plugin list` timed out (30s)\n\
+                 {indent}{help}: `ks doctor -v`\n\n\
+                 {}\n",
+                theme.paint(
+                    Theme::dim(),
+                    "2 notes (agent definitions and hooks Codex cannot use). -v shows them."
+                ),
+                next = theme.paint(Theme::warning(), "Next"),
+                problem = theme.paint(Theme::error_label(), "Problem"),
+                help = theme.paint(Theme::help_label(), "help"),
+                indent = "         ",
+            )
+        );
+    }
 }
 
 /// Print an error and its optional JSON result details.

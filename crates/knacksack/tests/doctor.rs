@@ -431,8 +431,8 @@ esac
             };
             let manifest = project.join("ks.toml");
             let text = fs::read_to_string(&manifest).unwrap();
-            let headline = format!("warning: untested {name} version");
-            let tested_cause = format!("  cause: tested versions: {tested_list}\n");
+            let headline = format!("Problem  untested {name} version");
+            let tested_cause = format!("         cause: tested versions: {tested_list}\n");
             agent(root, name, &script.replace(tested, minor));
             fs::write(
                 &manifest,
@@ -1166,17 +1166,18 @@ esac
             "  cause: Codex 0.170.0 has no post tool use failure hook (1 hook)\n",
             "  cause: Codex 0.170.0 has no user prompt expansion hook (2 hooks)\n",
         );
-        for args in [&["sync"][..], &["doctor"][..]] {
+        let summary = "1 note (agent definitions and hooks Codex cannot use). -v shows them.\n";
+        for (command_name, expected) in [("sync", summary), ("doctor", note)] {
             let result = command(&root)
-                .args(args)
+                .arg(command_name)
                 .env("COLUMNS", "100")
                 .assert()
                 .success();
             let output = result.get_output();
             let stderr = String::from_utf8_lossy(&output.stderr);
-            assert_eq!(stderr.matches(note).count(), 1, "{stderr}");
+            assert_eq!(stderr.matches(expected).count(), 1, "{stderr}");
             assert!(!stderr.contains("is missing from Codex"), "{stderr}");
-            if args[0] == "doctor" {
+            if command_name == "doctor" {
                 assert_eq!(output.stdout, b"No problems found\n");
             }
         }

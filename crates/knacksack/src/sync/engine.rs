@@ -1,6 +1,12 @@
 //! Coordinate scope inputs, locked trees, and agent adapters.
 
-use std::{cell::RefCell, collections::BTreeSet, fs, path::Path};
+use std::{
+    cell::RefCell,
+    collections::BTreeSet,
+    fs,
+    path::Path,
+    time::{Duration, Instant},
+};
 
 use crate::{
     ExitCode,
@@ -109,6 +115,8 @@ pub struct Report {
     pub installed: BTreeSet<String>,
     /// Removed packages counted from ownership markers.
     pub removed: usize,
+    pub(crate) resolution_elapsed: Duration,
+    pub(crate) package_changes: notices::PackageChanges,
 }
 
 /// Inject the adapter and network-facing dependencies so the fast path can be tested in isolation.
@@ -321,6 +329,7 @@ impl Engine<'_> {
             installed,
             checked: RefCell::new(BTreeSet::new()),
         };
+        let resolution_start = Instant::now();
         let lock = if request.repair {
             existing.clone().ok_or_else(no_lock)?
         } else if valid {
@@ -376,6 +385,7 @@ impl Engine<'_> {
             );
             result.lock
         };
+        let resolution_elapsed = resolution_start.elapsed();
 
         let mut changed = existing
             .as_ref()
@@ -511,6 +521,7 @@ impl Engine<'_> {
                 .collect::<Result<Vec<_>, _>>()
                 .map_err(adapter_error)?;
             let mut report = Report::new(lock.clone(), notes.clone());
+            report.resolution_elapsed = resolution_elapsed;
             report.absent_agents = absent.clone();
             report.warnings.clone_from(&warnings);
             let mut planned = Vec::new();
@@ -903,7 +914,7 @@ impl Engine<'_> {
         }
         let mut versions = Vec::new();
         if !request.dry_run && !planned.is_empty() {
-            crate::progress::phase("Applying agent changes", Some(planned.len()));
+            crate::progress::phase("Applying", Some(planned.len()));
         }
         for (adapter, wanted, owned, plan) in planned {
             if !request.dry_run {
@@ -1234,10 +1245,41 @@ impl Engine<'_> {
             .map(|p| p.name.clone())
             .collect();
         report.installed.extend(changed_here.iter().cloned());
-        let removed = before
+        for package in packages
             .iter()
-            .filter(|p| !packages.iter().any(|next| next.name == p.name))
-            .count();
+            .filter(|package| changed_here.contains(&package.name))
+        {
+            let kind = if before.iter().any(|old| old.name == package.name) {
+                notices::ChangeKind::Updated
+            } else {
+                notices::ChangeKind::Added
+            };
+            report
+                .package_changes
+                .entry(notices::PackageChange {
+                    name: package.name.clone(),
+                    kind,
+                    version: package.version.clone(),
+                })
+                .or_default()
+                .push(adapter.agent());
+        }
+        let removed_packages = before
+            .iter()
+            .filter(|p| !packages.iter().any(|next| next.name == p.name));
+        let mut removed = 0;
+        for package in removed_packages {
+            removed += 1;
+            report
+                .package_changes
+                .entry(notices::PackageChange {
+                    name: package.name.clone(),
+                    kind: notices::ChangeKind::Removed,
+                    version: package.version.clone(),
+                })
+                .or_default()
+                .push(adapter.agent());
+        }
         report.removed += removed;
         let mut restart = applied.needs_restart;
         for warning in applied.warnings {
@@ -1351,6 +1393,8 @@ impl Report {
             updated: 0,
             installed: BTreeSet::new(),
             removed: 0,
+            resolution_elapsed: Duration::ZERO,
+            package_changes: notices::PackageChanges::new(),
         }
     }
 }
