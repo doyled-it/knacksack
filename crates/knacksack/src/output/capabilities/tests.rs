@@ -1,0 +1,452 @@
+use super::*;
+use crate::agents::types::CODEX_HOOK_EVENTS;
+use crate::executable::snake_case;
+
+macro_rules! event_tests {
+    ($($event:ident: $claude:ident, $codex:ident;)*) => {
+        const TESTED_EVENTS: &[&str] = &[$(stringify!($event)),*];
+
+        $(
+            #[test]
+            fn $event() {
+                check_event(stringify!($event), Agent::Claude, $claude);
+                check_event(stringify!($event), Agent::Codex, $codex);
+            }
+        )*
+    };
+}
+
+const STRONG: Option<Tier> = Some(Tier::Strong);
+const PLAIN: Option<Tier> = Some(Tier::Plain);
+const SKIP: Option<Tier> = None;
+
+event_tests! {
+    session_start: STRONG, PLAIN;
+    session_end: PLAIN, PLAIN;
+    setup: STRONG, SKIP;
+    user_prompt_submit: PLAIN, PLAIN;
+    user_prompt_expansion: PLAIN, SKIP;
+    pre_skill_shell_command: PLAIN, SKIP;
+    pre_tool_use: STRONG, STRONG;
+    permission_request: STRONG, STRONG;
+    permission_denied: PLAIN, SKIP;
+    post_tool_use: PLAIN, PLAIN;
+    post_tool_use_failure: PLAIN, SKIP;
+    post_tool_batch: PLAIN, SKIP;
+    notification: PLAIN, SKIP;
+    message_display: PLAIN, SKIP;
+    subagent_start: PLAIN, PLAIN;
+    subagent_stop: PLAIN, PLAIN;
+    task_created: PLAIN, SKIP;
+    task_completed: PLAIN, SKIP;
+    stop: PLAIN, PLAIN;
+    stop_failure: PLAIN, SKIP;
+    interrupt: PLAIN, PLAIN;
+    teammate_idle: PLAIN, SKIP;
+    instructions_loaded: PLAIN, SKIP;
+    config_change: PLAIN, SKIP;
+    cwd_changed: STRONG, SKIP;
+    directory_added: PLAIN, SKIP;
+    file_changed: STRONG, SKIP;
+    worktree_create: STRONG, SKIP;
+    worktree_remove: PLAIN, SKIP;
+    pre_compact: PLAIN, PLAIN;
+    post_compact: PLAIN, PLAIN;
+    pre_model_switch: PLAIN, SKIP;
+    post_model_switch: PLAIN, SKIP;
+    elicitation: STRONG, SKIP;
+    elicitation_result: STRONG, SKIP;
+    pre_model_request: SKIP, PLAIN;
+    post_model_request: SKIP, PLAIN;
+}
+
+fn check_event(event: &str, agent: Agent, tier: Option<Tier>) {
+    let result = hook(event, agent);
+    let Some(tier) = tier else {
+        assert_eq!(result, HookRuns::NotRun, "{event} {agent:?}");
+        assert_eq!(short_label(event, agent), None);
+        return;
+    };
+    let HookRuns::Runs(capability) = result else {
+        panic!("{event} {agent:?}: {result:?}");
+    };
+    assert_eq!(capability.tier, tier, "{event} {agent:?}");
+    check_text(&capability.phrase);
+    let label = short_label(event, agent).expect("supported event has a label");
+    assert!(label.is_ascii() && !label.is_empty() && label.len() <= 34);
+}
+
+fn check_text(phrase: &str) {
+    assert!(
+        phrase.is_ascii() && !phrase.is_empty() && phrase.len() < 120,
+        "{phrase}"
+    );
+    assert!(!phrase.contains(['{', '}']), "{phrase}");
+}
+
+fn running(event: &str, agent: Agent) -> Capability {
+    let HookRuns::Runs(capability) = hook(event, agent) else {
+        panic!("{event} {agent:?} should run");
+    };
+    capability
+}
+
+#[test]
+fn event_tests_cover_the_table_and_codex_loader() {
+    let table: BTreeSet<_> = EVENTS.iter().map(|(event, _)| *event).collect();
+    assert_eq!(table.len(), EVENTS.len());
+    assert_eq!(table, TESTED_EVENTS.iter().copied().collect());
+    let table_codex: BTreeSet<_> = table
+        .iter()
+        .filter(|&&event| matches!(hook(event, Agent::Codex), HookRuns::Runs(_)))
+        .map(|event| (*event).to_owned())
+        .collect();
+    assert_eq!(
+        table_codex,
+        CODEX_HOOK_EVENTS.into_iter().map(snake_case).collect()
+    );
+}
+
+fn has_words(text: &str, words: &str) -> bool {
+    let tokens: Vec<_> = text
+        .split(|c: char| !c.is_ascii_alphabetic())
+        .filter(|token| !token.is_empty())
+        .collect();
+    let words: Vec<_> = words.split_ascii_whitespace().collect();
+    tokens.windows(words.len()).any(|window| window == words)
+}
+
+#[test]
+fn capability_verbs_match_the_documented_abilities() {
+    use Ability::*;
+
+    let words: &[(&str, &[Ability])] = &[
+        ("block", &[Block]),
+        ("answer", &[AnswerMcp, AnswerPermission]),
+        ("approve", &[ApproveAction]),
+        ("cancel", &[Block]),
+        ("stop", &[Block, Stop]),
+        ("rewrite", &[ChangeAction]),
+        (
+            "change",
+            &[
+                ChangeAction,
+                ChangeRules,
+                ChangeMcpAnswer,
+                ChangeView,
+                ChangeDisplay,
+                Unknown,
+            ],
+        ),
+        ("hidden text", &[AddContext]),
+        ("add to what", &[AddContext]),
+        ("steer", &[AddContext]),
+        ("keep going", &[Continue]),
+        ("keep it working", &[Continue]),
+        ("start with code", &[StartShellWithCode]),
+        ("retry", &[Retry]),
+    ];
+    for &(event, definition) in EVENTS {
+        for agent in [Agent::Claude, Agent::Codex] {
+            if let Some(description) = definition.for_agent(agent) {
+                let phrase = running(event, agent).phrase;
+                // Action clauses avoid reading nouns like "changes" as claims.
+                let actions = phrase
+                    .split_once(" can ")
+                    .map_or("", |(_, actions)| actions);
+                for (word, allowed) in words {
+                    if has_words(actions, word) {
+                        assert!(
+                            allowed
+                                .iter()
+                                .any(|ability| description.abilities.contains(ability)),
+                            "{event} {agent:?} claims {word}: {phrase}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn observe_only_and_nonblocking_events_do_not_claim_control() {
+    for event in [
+        "post_tool_use",
+        "post_tool_use_failure",
+        "permission_denied",
+        "notification",
+        "subagent_start",
+        "session_start",
+        "setup",
+        "session_end",
+        "cwd_changed",
+        "directory_added",
+        "file_changed",
+        "post_compact",
+        "post_model_switch",
+        "stop_failure",
+        "interrupt",
+        "instructions_loaded",
+        "message_display",
+    ] {
+        let phrase = running(event, Agent::Claude).phrase;
+        for word in ["block", "answer", "approve", "rewrite", "cancel", "stop"] {
+            assert!(!has_words(&phrase, word), "{event}: {phrase}");
+        }
+    }
+    for event in [
+        "session_end",
+        "pre_model_request",
+        "post_model_request",
+        "interrupt",
+    ] {
+        let capability = running(event, Agent::Codex);
+        assert_eq!(capability.tier, Tier::Plain);
+        for word in [
+            "block", "answer", "approve", "rewrite", "cancel", "stop", "change",
+        ] {
+            assert!(
+                !has_words(&capability.phrase, word),
+                "{event}: {}",
+                capability.phrase
+            );
+        }
+    }
+}
+
+#[test]
+fn high_impact_powers_and_agent_differences_are_explicit() {
+    assert!(
+        running("permission_request", Agent::Claude)
+            .phrase
+            .contains("permission rules")
+    );
+    let claude_pre_tool = running("pre_tool_use", Agent::Claude);
+    assert!(claude_pre_tool.phrase.contains("rewrite, block or approve"));
+    let codex_pre_tool = running("pre_tool_use", Agent::Codex);
+    assert_eq!(
+        codex_pre_tool.phrase,
+        "can rewrite or block Codex's actions before they run"
+    );
+    assert_eq!(
+        short_label("pre_tool_use", Agent::Codex).as_deref(),
+        Some("rewrite or block actions")
+    );
+    assert_eq!(
+        short_label("permission_request", Agent::Claude).as_deref(),
+        Some("answer permission prompts")
+    );
+    assert_eq!(
+        short_label("permission_request", Agent::Codex).as_deref(),
+        Some("answer approval prompts")
+    );
+    assert!(
+        running("user_prompt_submit", Agent::Claude)
+            .phrase
+            .contains("with attachments")
+    );
+    assert!(
+        !running("user_prompt_submit", Agent::Codex)
+            .phrase
+            .contains("attachments")
+    );
+    assert!(
+        running("elicitation_result", Agent::Claude)
+            .phrase
+            .contains("change or block")
+    );
+    assert!(
+        running("session_start", Agent::Codex)
+            .phrase
+            .contains("hidden text")
+    );
+    for event in ["session_start", "setup", "cwd_changed", "file_changed"] {
+        assert!(
+            running(event, Agent::Claude)
+                .phrase
+                .contains("start with code")
+        );
+    }
+}
+
+#[test]
+fn unknown_event_uses_the_strong_fallback() {
+    for (agent, name) in [(Agent::Claude, "Claude"), (Agent::Codex, "Codex")] {
+        let HookRuns::Unknown(capability) = hook("future_event", agent) else {
+            panic!("unknown event must have a fallback");
+        };
+        assert_eq!(capability.tier, Tier::Strong);
+        assert_eq!(
+            capability.phrase,
+            format!(
+                "runs on an event ks does not know: assume it can see and change anything {name} does"
+            )
+        );
+        check_text(&capability.phrase);
+        assert_eq!(
+            short_label("future_event", agent).as_deref(),
+            Some("run on an unknown event")
+        );
+    }
+}
+
+#[test]
+fn non_hook_parts_have_agent_specific_applicability() {
+    for (kind, tier, phrase) in [
+        (
+            ApprovalKind::Module,
+            Tier::Strong,
+            "runs inside Claude Code itself, unsandboxed: sees every prompt and action, and can change or approve them",
+        ),
+        (
+            ApprovalKind::Mcp,
+            Tier::Plain,
+            "is a program Claude can call as a tool",
+        ),
+        (
+            ApprovalKind::Lsp,
+            Tier::Plain,
+            "reads your code and feeds Claude messages about it after each edit",
+        ),
+        (
+            ApprovalKind::Monitor,
+            Tier::Plain,
+            "starts by itself and feeds Claude text it reacts to",
+        ),
+        (
+            ApprovalKind::Setting,
+            Tier::Plain,
+            "runs a command every few seconds with your session details, to draw Claude's status line",
+        ),
+    ] {
+        let capability = part(kind, Agent::Claude).expect("part runs on Claude Code");
+        assert_eq!(
+            capability,
+            Capability {
+                phrase: phrase.into(),
+                tier
+            }
+        );
+        check_text(&capability.phrase);
+        assert_eq!(
+            part(kind, Agent::Codex),
+            (kind == ApprovalKind::Mcp).then(|| Capability {
+                phrase: "is a program Codex can call as a tool".into(),
+                tier: Tier::Plain,
+            })
+        );
+    }
+    assert_eq!(part(ApprovalKind::Hook, Agent::Claude), None);
+    assert_eq!(part(ApprovalKind::Hook, Agent::Codex), None);
+}
+
+#[test]
+fn non_command_handlers_describe_what_they_do() {
+    for agent in [Agent::Claude, Agent::Codex] {
+        for (kind, tier, phrase) in [
+            (
+                "http",
+                Tier::Strong,
+                "sends everything the event sees to a web address",
+            ),
+            (
+                "mcp_tool",
+                Tier::Plain,
+                "calls a tool on an MCP server with what the event sees",
+            ),
+            (
+                "prompt",
+                Tier::Plain,
+                "asks a model about what the event sees, and acts on its answer",
+            ),
+            (
+                "agent",
+                Tier::Plain,
+                "asks a model about what the event sees, and acts on its answer",
+            ),
+        ] {
+            let runs = agent == Agent::Claude || matches!(kind, "http" | "mcp_tool");
+            assert_eq!(
+                handler(kind, agent),
+                runs.then(|| Capability {
+                    phrase: phrase.into(),
+                    tier
+                })
+            );
+            check_text(phrase);
+        }
+        assert_eq!(handler("command", agent), None);
+        assert_eq!(handler("unknown_handler", agent), None);
+    }
+}
+
+#[test]
+fn scope_supplies_both_placeholders() {
+    assert_eq!(say("{A} {P}", None), "the agent permission or approval");
+    assert_eq!(say("{A} {P}", Some(Agent::Claude)), "Claude permission");
+    assert_eq!(say("{A} {P}", Some(Agent::Codex)), "Codex approval");
+}
+
+#[test]
+fn lines_merge_identical_templates_and_report_agent_specific_lines() {
+    let lines = lines_for(
+        &[
+            "post_tool_use_failure",
+            "session_end",
+            "post_tool_use",
+            "pre_tool_use",
+            "post_tool_use_failure",
+            "first_future_event",
+            "second_future_event",
+        ],
+        &[Agent::Codex, Agent::Claude],
+    );
+    assert_eq!(lines.both, [
+        Capability {
+            tier: Tier::Strong,
+            phrase: "runs on an event ks does not know: assume it can see and change anything the agent does".into(),
+        },
+        running("session_end", Agent::Claude),
+        Capability {
+            tier: Tier::Plain,
+            phrase: "sees what the agent ran and got back, and can change or add to what the agent reads".into(),
+        },
+    ]);
+    assert_eq!(
+        lines.only[&Agent::Claude],
+        [
+            running("pre_tool_use", Agent::Claude),
+            running("post_tool_use_failure", Agent::Claude),
+        ]
+    );
+    assert_eq!(
+        lines.only[&Agent::Codex],
+        [running("pre_tool_use", Agent::Codex)]
+    );
+    assert_eq!(
+        lines.not_run,
+        BTreeMap::from([(Agent::Codex, vec!["see failed actions".into()])])
+    );
+}
+
+#[test]
+fn one_target_gets_deduplicated_lines_in_tier_order() {
+    let events = [
+        "post_tool_use",
+        "post_tool_use",
+        "pre_tool_use",
+        "permission_request",
+    ];
+    let lines = lines_for(&events, &[Agent::Claude, Agent::Claude]);
+    assert_eq!(
+        lines.both,
+        [
+            running("pre_tool_use", Agent::Claude),
+            running("permission_request", Agent::Claude),
+            running("post_tool_use", Agent::Claude),
+        ]
+    );
+    assert!(lines.only.is_empty() && lines.not_run.is_empty());
+    assert_eq!(lines_for(&events, &[]), Lines::default());
+}
