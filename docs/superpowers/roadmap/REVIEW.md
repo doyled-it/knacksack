@@ -101,6 +101,10 @@ Each was made by root (or an epic lead, confirmed by root) without Michael. Newe
 - 2026-12-17, #26 drafts (root): the ten skill descriptions whose YAML did not parse are quoted, not reworded. Powers are declared for the nonfiction-superpowers and printable-parts hooks; the two roadmap hooks stay undeclared because their forge host is chosen per project. --use-ks stays opt-in until the release, plugin roots stay in dependencies.env. Product gaps logged, not built: ks add has no dry run, ks doctor has no --agent. Michael's local doyled-it-skills checkout is not used (its 22 unpushed commits date from November 10 and their skill is already on main). Open PR 42 in doyled-it-skills conflicts with the draft; landing PR 42 first is simpler.
 - 2026-12-17, /var and /private/var ownership mismatch (root): stays a logged nit; the fix touches three path comparisons in agents/mod.rs.
 
+- 2026-12-18, #26 one prompt (root): PR 109 lets `ks add` take several plugins with one `--marketplace`; the other source and pin options keep the one-package rule. agentic-dev-setup PR 16 detects an older ks by the usage error (exit 2) of the combined call, not by version or help text, and does not retry plugin by plugin after a declined prompt.
+- 2026-12-18, #26 Codex inventory (root): `codex plugin list --json` also asks Codex's remote catalog over the network. ks now reads each marketplace with `--marketplace=<name>` (PR 113), with no fallback to the full list; remote-catalog plugins are not checked, which ks cannot manage anyway. PR 110 makes adopt stop before writing when an agent's inventory fails. PR 111 ignores the `.in_use` folder, PR 112 leaves prompt time out of status lines.
+- 2026-12-18, #26 open bug (root): adopt widened superpowers to Codex without recording the Codex hook grant, so the native Codex copy stays until the fix lands.
+
 ## Decided by Michael
 
 - 2026-12-14: the registry index carries each hook's and MCP server's declared powers (covered by the signed powers digest), so ks info shows them in plain words before install. A v1 format change, made before release.
@@ -126,6 +130,10 @@ Each was made by root (or an epic lead, confirmed by root) without Michael. Newe
 - 2026-12-16, #86 docs: Michael approved a new how-to guide, "Try your changes before you publish", plus the missing Git marketplace example. It ships in the same pull request as the local folder marketplace.
 
 - 2026-12-17, #26: open both PRs (doyled-it-skills and agentic-dev-setup). ks goes onto the machines with `cargo install --git https://github.com/doyled-it/knacksack --locked knacksack` until 0.1.0.
+
+- 2026-12-18, #26: merge agentic-dev-setup PR 16 and rebuild ks on his Mac from main after the switch.
+- 2026-12-18: doctor, verify and adopt skip `__pycache__` folders the package source does not ship (Python writes them when a hook runs); `-v` lists them. A tampered .pyc there goes unreported.
+- 2026-12-18: roadmap Version 8. New v1 issue "Make reviews and adopt easy to read": uv-style output and prompts weighted by risk, with mockups agreed before any build. Michael: people will press y without reading output this long and uniform.
 
 ## Waiting for Michael's go (outward steps)
 
