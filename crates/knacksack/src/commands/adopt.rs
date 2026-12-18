@@ -13,7 +13,7 @@ use crate::{
     resolve::{lockgen::catalog_for, recheck::RegistryCheck},
     store::{Store, StoreEnv, cache_dir},
     sync::{
-        edit::Operation,
+        edit::{Operation, quote_argument},
         engine::{Engine, Request},
         session::Session,
         trust::Answer,
@@ -99,19 +99,19 @@ fn execute(
         },
     }
     .prepare(&mut plan);
-    if plan.inventory_failed.is_empty() {
+    let complete_inventory = plan.inventory_failed.is_empty();
+    let preparation_error = if complete_inventory {
         prepared?;
-    } else if let Err(error) = prepared {
-        plan.warnings.push(error);
-    }
-    if options.dry_run || (!globals.quiet && !globals.json) {
+        None
+    } else {
+        prepared.err()
+    };
+    if options.dry_run || (complete_inventory && !globals.quiet && !globals.json) {
         adoption.preview_edits(&mut plan);
     }
     crate::progress::end();
-    let confirming = plan.inventory_failed.is_empty()
-        && !options.dry_run
-        && !options.yes
-        && render::can_confirm(globals);
+    let confirming =
+        complete_inventory && !options.dry_run && !options.yes && render::can_confirm(globals);
     if let Err(error) = render::preview(
         globals,
         &mut plan,
@@ -128,8 +128,15 @@ fn execute(
     report.skipped.append(&mut plan.skipped);
     report.warnings.append(&mut plan.warnings);
     report.notes.append(&mut plan.notes);
-    if !plan.inventory_failed.is_empty() {
-        report_inventory_failure(globals, options, plan.inventory_failed, report);
+    if !complete_inventory {
+        report_inventory_failure(
+            globals,
+            options,
+            &env,
+            plan.inventory_failed,
+            preparation_error,
+            report,
+        );
         return Ok(true);
     }
     if options.dry_run || plan.packages.is_empty() {
@@ -257,12 +264,31 @@ fn invocation(globals: &Globals) -> &'static str {
     }
 }
 
+fn inventory_retry(globals: &Globals, options: &AdoptArgs, agent: Option<Agent>) -> String {
+    let mut command = invocation(globals).to_owned();
+    if let Some(agent) = agent.or(options.agent) {
+        command.push_str(" --agent ");
+        command.push_str(agent.as_str());
+    }
+    if options.plugins.iter().any(|name| name.starts_with('-')) {
+        command.push_str(" --");
+    }
+    for plugin in &options.plugins {
+        command.push(' ');
+        command.push_str(&quote_argument(plugin));
+    }
+    command
+}
+
 fn report_inventory_failure(
     globals: &Globals,
     options: &AdoptArgs,
+    env: &AgentEnv,
     failures: Vec<(Agent, Skipped)>,
+    preparation_error: Option<Diagnostic>,
     report: &mut ResultSet,
 ) {
+    report.inventory_failed = true;
     let agents = failures
         .iter()
         .map(|(agent, _)| agent.display_name())
@@ -283,7 +309,7 @@ fn report_inventory_failure(
     .cause(format!(
         "Adoption could not tell whether there are native copies on {agents}."
     ));
-    let retry = invocation(globals);
+    let retry = inventory_retry(globals, options, None);
     diagnostic = diagnostic.help(format!("Re-run `{retry}` after the agent's list works."));
     if let [(agent, _)] = failures.as_slice()
         && globals.global
@@ -293,11 +319,13 @@ fn report_inventory_failure(
             Agent::Claude => Agent::Codex,
             Agent::Codex => Agent::Claude,
         };
-        diagnostic = diagnostic.help(format!(
-            "Adopt only {} with `{retry} --agent {}`.",
-            other.display_name(),
-            other.as_str()
-        ));
+        if env.has_executable(other.as_str()) {
+            let alternative = inventory_retry(globals, options, Some(other));
+            diagnostic = diagnostic.help(format!(
+                "Adopt only {} with `{alternative}`.",
+                other.display_name()
+            ));
+        }
     }
     for (agent, mut skip) in failures {
         if !options.dry_run {
@@ -306,6 +334,11 @@ fn report_inventory_failure(
             skip.help = None;
         }
         report.skipped.push(skip);
+    }
+    if let Some(error) = preparation_error {
+        diagnostic.causes.push(error.headline);
+        diagnostic.causes.extend(error.causes);
+        diagnostic.help.extend(error.help);
     }
     if options.dry_run {
         report.warnings.push(diagnostic);

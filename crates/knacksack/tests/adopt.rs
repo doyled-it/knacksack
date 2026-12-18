@@ -905,6 +905,11 @@ esac
         let root = dir.path().canonicalize().unwrap();
         inventory_failure_fixture(&root);
         let output = assert_inventory_failure_preserves_files(&root, &["adopt", "-g", "--yes"]);
+        let stdout = String::from_utf8(output.stdout).unwrap();
+        assert!(stdout.contains("demo@native"), "{stdout}");
+        for text in ["    adds", "[marketplaces]", r#"agents = ["claude"]"#] {
+            assert!(!stdout.contains(text), "{stdout}");
+        }
         let stderr = String::from_utf8(output.stderr).unwrap();
         for message in [
             "Codex",
@@ -952,6 +957,12 @@ esac
         let stdout = String::from_utf8(output.stdout).unwrap();
         assert!(stdout.contains("demo@native"), "{stdout}");
         assert!(stdout.contains("alternate@native"), "{stdout}");
+        assert!(stdout.contains("demo = {"), "{stdout}");
+        assert!(!stdout.contains(r#"agents = ["claude"]"#), "{stdout}");
+        assert!(
+            stdout.contains("Proposed entries will not be written"),
+            "{stdout}"
+        );
         let stderr = String::from_utf8(output.stderr).unwrap();
         assert!(
             stderr.contains("A real run would stop before writing"),
@@ -990,6 +1001,112 @@ esac
                 .as_str()
                 .unwrap()
                 .contains("command timed out after 30 seconds")
+        );
+    }
+
+    #[test]
+    fn failed_inventory_stops_an_unattended_quiet_adoption_with_the_named_retry() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        inventory_failure_fixture(&root);
+        let output = assert_inventory_failure_preserves_files(
+            &root,
+            &["adopt", "-g", "--quiet", "demo", "alternate"],
+        );
+        assert!(output.stdout.is_empty());
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        assert!(stderr.contains("Adoption wrote nothing"), "{stderr}");
+        assert!(
+            !stderr.contains("adoption requires confirmation"),
+            "{stderr}"
+        );
+        assert!(stderr.contains("`ks adopt -g demo alternate`"), "{stderr}");
+        assert!(
+            stderr.contains("`ks adopt -g --agent claude demo alternate`"),
+            "{stderr}"
+        );
+    }
+
+    #[test]
+    fn failed_inventory_preserves_agent_and_quotes_names_in_retry_help() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        inventory_failure_fixture(&root);
+        command(&root)
+            .args(["adopt", "-g", "--agent", "codex", "two words"])
+            .assert()
+            .code(1)
+            .stderr(contains("`ks adopt -g --agent codex 'two words'`"));
+    }
+
+    fn fail_claude_inventory(root: &Path) {
+        knacksack::exec_support::write_executable(
+            &root.join("bin/claude"),
+            "#!/bin/sh\nprintf 'fixture list failed\\n' >&2\nexit 1\n",
+        );
+    }
+
+    #[test]
+    fn failed_inventory_offers_no_alternative_when_other_agent_is_missing() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        fs::create_dir(root.join("bin")).unwrap();
+        fail_claude_inventory(root);
+        command(root)
+            .args(["adopt", "-g"])
+            .assert()
+            .code(1)
+            .stderr(contains(
+                "native plugin list could not be read for Claude Code",
+            ))
+            .stderr(contains("--agent codex").not());
+        assert!(!root.join("config/ks.toml").exists());
+    }
+
+    #[test]
+    fn failed_inventory_reports_two_agents_without_an_alternative() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        inventory_failure_fixture(&root);
+        fail_claude_inventory(&root);
+        let output = assert_inventory_failure_preserves_files(&root, &["adopt", "-g", "--json"]);
+        let document: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        let error = &document["error"];
+        let headline = error["headline"].as_str().unwrap();
+        assert!(
+            headline.contains("Claude Code") && headline.contains("Codex"),
+            "{error}"
+        );
+        assert_eq!(document["skipped"].as_array().unwrap().len(), 2);
+        let causes = error["cause"].to_string();
+        assert!(causes.contains("fixture list failed"), "{error}");
+        assert!(
+            causes.contains("command timed out after 30 seconds"),
+            "{error}"
+        );
+        assert!(!error["help"].to_string().contains("--agent"), "{error}");
+    }
+
+    #[test]
+    fn failed_inventory_json_includes_the_planning_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        inventory_failure_fixture(&root);
+        fs::write(root.join("config/ks.toml"), "[dependencies\n").unwrap();
+        let output = assert_inventory_failure_preserves_files(&root, &["adopt", "-g", "--json"]);
+        let document: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        let causes = document["error"]["cause"].as_array().unwrap();
+        assert!(
+            causes
+                .iter()
+                .any(|cause| cause == "invalid ks.toml manifest"),
+            "{document}"
+        );
+        assert!(
+            causes.iter().any(|cause| cause
+                .as_str()
+                .is_some_and(|text| text.contains("unclosed table"))),
+            "{document}"
         );
     }
 

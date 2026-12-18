@@ -89,9 +89,11 @@ or `name@marketplace` to limit the selection. Built-in and managed copies are
 excluded from native inventory.
 
 If `ks adopt` cannot read a selected agent's native plugin list, it stops
-before changing `ks.toml`, `ks.lock`, or any installations. Retry once the
-list works. If only one list fails while checking both agents in user scope,
-the error gives the `--agent` command to adopt from the other agent alone.
+before changing `ks.toml`, `ks.lock`, or any installations. A dry run marks
+proposed entries as unwritten and leaves out their agent targets. The retry
+command keeps your scope, agent selection, and plugin names. If only one list
+fails while checking both installed agents in user scope, the error also gives
+the `--agent` command to adopt from the other agent alone.
 
 | Option | Effect |
 | --- | --- |
