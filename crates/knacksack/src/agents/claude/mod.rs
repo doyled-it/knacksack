@@ -53,9 +53,7 @@ impl ClaudeAdapter {
                 package.name
             ));
         }
-        if !market.is_dir()
-            || package.generated_checksum.as_ref() != Some(&marketplace::tree_checksum(&dir)?)
-        {
+        if !market.is_dir() || !marketplace::check_generated(env, &dir, package)?.0 {
             findings.push(format!(
                 "the generated plugin {} has changed",
                 dir.display()
@@ -223,6 +221,7 @@ impl Adapter for ClaudeAdapter {
             next.generation = next_generation(Some(&previous))?;
             let marketplace = marketplace::Stage::new(&dir, next.generation)?;
             let built = marketplace.build(
+                env,
                 scope,
                 desired,
                 &previous.packages,
@@ -361,6 +360,16 @@ impl Adapter for ClaudeAdapter {
             .into_iter()
             .map(|detail| VerifyIssue::new(VerifyKind::Drift, None, detail))
             .collect();
+        let mut generated = Inspection::default();
+        if let Some(owner) = owned {
+            inspect_generated(env, scope, owner, &mut generated);
+            issues.extend(
+                generated
+                    .drift
+                    .into_iter()
+                    .map(|detail| VerifyIssue::new(VerifyKind::Drift, None, detail)),
+            );
+        }
         let cwd = scope
             .root()
             .filter(|root| root.is_dir())
@@ -398,7 +407,9 @@ impl Adapter for ClaudeAdapter {
                 "Could not read the Claude Code inventory ({error}). Run claude plugin list --json."
             ))),
         }
-        Ok(Verification::from_issues(issues))
+        let mut verification = Verification::from_issues(issues);
+        verification.skipped_bytecode = generated.skipped_bytecode;
+        Ok(verification)
     }
 
     fn inspect(&self, env: &AgentEnv, scope: &ScopeId) -> Result<Inspection, AdapterError> {
@@ -416,17 +427,7 @@ impl Adapter for ClaudeAdapter {
         };
         if let Some(owner) = &owned {
             inspection.drift.extend(file_findings(env, scope, owner));
-            let root = market(env, scope, owner.generation).join("plugins");
-            for package in &owner.packages {
-                let dir = root.join(&package.name);
-                match marketplace::tree_checksum(&dir) {
-                    Ok(checksum) if package.generated_checksum.as_ref() == Some(&checksum) => (),
-                    Ok(_) => inspection
-                        .drift
-                        .push(format!("generated plugin {} has changed", dir.display())),
-                    Err(error) => inspection.drift.push(error.to_string()),
-                }
-            }
+            inspect_generated(env, scope, owner, &mut inspection);
         } else {
             inspection.drift.extend(
                 marketplace::stray_stages(&state::scope_dir(&env.state_dir, AGENT, scope))?
@@ -717,6 +718,26 @@ fn current(env: &AgentEnv, scope: &ScopeId, desired: &Desired, owned: &Owned) ->
         Current::Yes
     } else {
         Current::No(drift.join(", "))
+    }
+}
+
+fn inspect_generated(env: &AgentEnv, scope: &ScopeId, owner: &Owner, inspection: &mut Inspection) {
+    let root = market(env, scope, owner.generation).join("plugins");
+    for package in &owner.packages {
+        let dir = root.join(&package.name);
+        match marketplace::check_generated(env, &dir, package) {
+            Ok((matches, skipped)) => {
+                inspection
+                    .skipped_bytecode
+                    .extend(skipped.into_iter().map(|path| (package.name.clone(), path)));
+                if !matches {
+                    inspection
+                        .drift
+                        .push(format!("generated plugin {} has changed", dir.display()));
+                }
+            }
+            Err(error) => inspection.drift.push(error.to_string()),
+        }
     }
 }
 

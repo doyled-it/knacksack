@@ -186,7 +186,7 @@ esac
     }
 
     fn install_claude(root: &Path, dependency: &str) -> std::path::PathBuf {
-        fs::create_dir(root.join("skill")).unwrap();
+        fs::create_dir_all(root.join("skill")).unwrap();
         fs::write(root.join("skill/SKILL.md"), "---\nname: demo\n---\n").unwrap();
         fs::write(
             root.join("ks.toml"),
@@ -889,6 +889,62 @@ esac
             .assert()
             .code(1)
             .stderr(contains("No such file or directory (os error 2)"));
+    }
+
+    #[test]
+    fn doctor_reports_runtime_bytecode_only_in_verbose_text_and_json() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let shipped = "shipped/__pycache__/source.pyc";
+        fs::create_dir_all(root.join("skill/shipped/__pycache__")).unwrap();
+        fs::write(root.join("skill").join(shipped), "shipped").unwrap();
+        let plugin = install(root);
+        let relative = "skills/demo/__pycache__";
+        fs::create_dir(plugin.join(relative)).unwrap();
+        fs::write(plugin.join(relative).join("sample.pyc"), "runtime").unwrap();
+
+        for (args, expected) in [(&["doctor", "-v"][..], true), (&["doctor"][..], false)] {
+            let result = command(root).args(args).assert().success();
+            let stderr = String::from_utf8_lossy(&result.get_output().stderr);
+            assert_eq!(stderr.contains(relative), expected, "{stderr}");
+            assert!(
+                !stderr.contains("managed files or settings have changed"),
+                "{stderr}"
+            );
+        }
+        let result = command(root).args(["doctor", "--json"]).assert().success();
+        let value: serde_json::Value = serde_json::from_slice(&result.get_output().stdout).unwrap();
+        assert_eq!(value["status"], "ok");
+        assert!(value["findings"].as_array().unwrap().iter().any(|finding| {
+            finding["severity"] == "note" && finding.to_string().contains(relative)
+        }));
+        assert!(!value.to_string().contains(shipped));
+
+        let shipped = plugin.join("skills/demo").join(shipped);
+        fs::write(&shipped, "changed").unwrap();
+        command(root)
+            .arg("doctor")
+            .assert()
+            .code(1)
+            .stderr(contains("generated plugin").and(contains("has changed")));
+        fs::write(&shipped, "shipped").unwrap();
+
+        for name in ["sample.pyc", "unrelated.txt"] {
+            let added = plugin.join(name);
+            fs::write(&added, "unexpected").unwrap();
+            command(root)
+                .arg("doctor")
+                .assert()
+                .code(1)
+                .stderr(contains("generated plugin").and(contains("has changed")));
+            fs::remove_file(added).unwrap();
+        }
+        fs::remove_dir_all(root.join("cache/store")).unwrap();
+        command(root)
+            .arg("doctor")
+            .assert()
+            .code(1)
+            .stderr(contains("generated plugin").and(contains("has changed")));
     }
 
     #[test]

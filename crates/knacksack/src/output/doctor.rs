@@ -7,7 +7,7 @@ use serde_json::json;
 
 use crate::{
     ExitCode, Globals,
-    doctor::{Finding, Severity},
+    doctor::{Finding, SKIPPED_BYTECODE, Severity},
     output::diagnostic::Diagnostic,
 };
 
@@ -66,7 +66,10 @@ fn write_findings(
     scoped: &[Finding],
     machine: &[Finding],
 ) -> io::Result<()> {
-    let visible = |finding: &&Finding| !quiet || finding.severity != Severity::Note;
+    let visible = |finding: &&Finding| {
+        (verbose || finding.id != SKIPPED_BYTECODE)
+            && (!quiet || finding.severity != Severity::Note)
+    };
     let title = if global {
         "Global scope"
     } else {

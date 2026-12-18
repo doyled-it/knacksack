@@ -1,4 +1,5 @@
 use std::{
+    cell::OnceCell,
     collections::{BTreeMap, BTreeSet},
     fs, io,
     path::Path,
@@ -13,6 +14,7 @@ use crate::{
         claude::ClaudeAdapter,
         codex::CodexAdapter,
         state::{ScopeLock, atomic_write},
+        tree_compare::{SourceCaches, Tree},
     },
     checksum::{Domain, Entry, EntryKind, checksum, entries_from_dir},
     lock::{Lock, LockedPackage},
@@ -323,14 +325,21 @@ fn edit_notice(reason: &str) -> String {
 
 fn edit_state(adoption: &Adoption<'_>, row: &Candidate, locked: &LockedPackage) -> EditState {
     if row.agent == Agent::Codex {
-        let Some((_, expected)) = &row.native_match else {
+        let Some(expected) = &row.native_match else {
             return EditState::Unknown("the native cache could not be matched to source files");
         };
-        return match CodexAdapter::native_cache(adoption.env, &row.native)
-            .and_then(|path| entries_from_dir(&path).ok())
-            .and_then(|entries| checksum(Domain::Tree, &entries).ok())
-        {
-            Some(found) if &found == expected => EditState::Clean,
+        let Some(mut installed) = CodexAdapter::native_cache(adoption.env, &row.native)
+            .and_then(|path| Tree::read(&path).ok())
+        else {
+            return EditState::Unknown("the native install folder could not be read");
+        };
+        let filter = installed.filter(Some(&expected.source_caches), false);
+        if filter.unexpected_children {
+            return EditState::Modified;
+        }
+        installed.entries.retain(|entry| filter.retains(entry));
+        return match checksum(Domain::Tree, &installed.entries).ok() {
+            Some(found) if found == expected.checksum => EditState::Clean,
             Some(_) => EditState::Modified,
             None => EditState::Unknown("the native install folder could not be read"),
         };
@@ -350,38 +359,54 @@ fn edit_state(adoption: &Adoption<'_>, row: &Candidate, locked: &LockedPackage) 
     else {
         return EditState::Unknown("the native install folder is unavailable");
     };
-    let Some(mut installed) = contents(&install_path) else {
+    let Ok(mut installed) = Tree::read(&install_path) else {
         return EditState::Unknown("the native install folder could not be read");
     };
-    installed.retain(|entry| !is_root_in_use_marker(entry));
-    let comparison = native
+    let verified = OnceCell::new();
+    let store_entries = || {
+        verified
+            .get_or_init(|| adoption.store.verified_entries(&locked.checksum).ok())
+            .as_deref()
+    };
+    let Some(comparison) = native
         .read_from_folder
         .as_deref()
         .and_then(|path| comparison_contents(path, &install_path))
         .or_else(|| {
-            (row.agent == Agent::Claude)
-                .then(|| ClaudeAdapter::native_snapshot(adoption.env, native))
-                .flatten()
+            ClaudeAdapter::native_snapshot(adoption.env, native)
                 .as_deref()
                 .and_then(|path| comparison_contents(path, &install_path))
         })
         .or_else(|| {
             // A verified store tree is a snapshot of the resolved marketplace package.
-            adoption.store.verify(&locked.checksum).ok()?;
-            contents(&adoption.store.tree_path(&locked.checksum))
-        });
-    match comparison {
-        Some(comparison) if comparison == installed => EditState::Clean,
-        Some(_) => EditState::Modified,
-        None => EditState::Unknown("no comparison files were available"),
-    }
-}
-
-fn is_root_in_use_marker(entry: &Entry) -> bool {
-    match entry.path.strip_prefix(".in_use") {
-        Some("") => entry.kind != EntryKind::Symlink,
-        Some(suffix) => suffix.starts_with('/'),
-        None => false,
+            let mut entries = store_entries()?.to_vec();
+            normalize_contents(&mut entries);
+            Some(entries)
+        })
+    else {
+        return EditState::Unknown("no comparison files were available");
+    };
+    let source = if installed.has_cache() {
+        store_entries().map(|entries| {
+            let mut source = SourceCaches::from_entries(entries);
+            source.extend(SourceCaches::from_entries(&comparison));
+            source
+        })
+    } else {
+        None
+    };
+    let filter = installed.filter(source.as_ref(), true);
+    normalize_contents(&mut installed.entries);
+    if !filter.unexpected_children
+        && installed
+            .entries
+            .iter()
+            .filter(|entry| filter.retains(entry))
+            .eq(&comparison)
+    {
+        EditState::Clean
+    } else {
+        EditState::Modified
     }
 }
 
@@ -390,13 +415,17 @@ fn contents(path: &Path) -> Option<Vec<Entry>> {
         return None;
     }
     let mut entries = entries_from_dir(path).ok()?;
-    for entry in &mut entries {
+    normalize_contents(&mut entries);
+    Some(entries)
+}
+
+fn normalize_contents(entries: &mut [Entry]) {
+    for entry in &mut *entries {
         if entry.kind == EntryKind::Executable {
             entry.kind = EntryKind::File;
         }
     }
     entries.sort_unstable_by(|left, right| left.path.cmp(&right.path));
-    Some(entries)
 }
 
 fn comparison_contents(path: &Path, installed: &Path) -> Option<Vec<Entry>> {
@@ -664,6 +693,23 @@ mod tests {
             std::os::unix::fs::symlink("README.md", marker).unwrap();
             assert!(matches!(state(), EditState::Modified), "marker symlink");
         }
+    }
+
+    #[test]
+    fn native_local_edits_ignore_unshipped_bytecode_but_keep_real_edits() {
+        let f = Fixture::new();
+        let installed = f.row.native.install_path.as_deref().unwrap();
+        let cache = installed.join("scripts/__pycache__");
+        fs::create_dir_all(&cache).unwrap();
+        fs::write(cache.join("sample.pyc"), "runtime").unwrap();
+        let state = || edit_state(&f.adoption(), &f.row, &f.locked);
+
+        assert!(matches!(state(), EditState::Clean));
+        fs::write(installed.join("README.md"), "edited").unwrap();
+        assert!(matches!(state(), EditState::Modified));
+        fs::write(installed.join("README.md"), "original").unwrap();
+        fs::create_dir(cache.join("empty")).unwrap();
+        assert!(matches!(state(), EditState::Modified));
     }
 
     #[test]

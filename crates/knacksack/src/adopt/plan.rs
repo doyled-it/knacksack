@@ -8,8 +8,12 @@ use semver::VersionReq;
 
 use crate::{
     ExitCode,
-    agents::{Agent, NativeSource, codex::CodexAdapter},
-    checksum::{Checksum, Domain, checksum, entries_from_dir},
+    agents::{
+        Agent, NativeSource,
+        codex::CodexAdapter,
+        tree_compare::{SourceCaches, Tree},
+    },
+    checksum::{Domain, checksum},
     fetch::FetchOptions,
     git::{CacheRepo, Commit, FetchUrl, GitError, RefSpec, read_entries},
     https_marketplace::MarketplaceUrl,
@@ -32,7 +36,7 @@ use crate::{
     },
 };
 
-use super::{Adoption, Candidate, Package, Plan, Skipped, locked_package};
+use super::{Adoption, Candidate, NativeMatch, Package, Plan, Skipped, locked_package};
 
 const HISTORY_BUDGET: Duration = Duration::from_secs(20);
 
@@ -51,7 +55,7 @@ struct Draft {
     edit: AddSpec,
     locked: LockedPackage,
     tag_confirmed: bool,
-    native_match: Option<(String, crate::checksum::Checksum)>,
+    native_match: Option<NativeMatch>,
     history_timed_out: bool,
     fetch: Option<FetchUrl>,
     source_tip: Option<Commit>,
@@ -60,7 +64,7 @@ struct Draft {
 struct CacheRevision {
     commit: Commit,
     tip: Commit,
-    checksum: Option<Checksum>,
+    matched: Option<NativeMatch>,
     timed_out: bool,
 }
 
@@ -408,12 +412,12 @@ impl Planner<'_> {
             let CacheRevision {
                 commit,
                 tip,
-                checksum,
+                matched,
                 timed_out,
             } = self.cache_revision(row, &edge)?;
             edit.dependency.rev = Some(commit.to_string());
             edit.dependency.version = None;
-            native_match = checksum.map(|checksum| (commit.to_string(), checksum));
+            native_match = matched;
             history_timed_out = timed_out;
             source_tip = Some(tip);
             let text = batch_document("[dependencies]\n", std::slice::from_ref(&edit))
@@ -492,42 +496,64 @@ impl Planner<'_> {
         let head = repo
             .head_of(fetch, reference)
             .map_err(|error| error.to_string())?;
-        let Some(installed) = CodexAdapter::native_cache(self.adoption.env, &row.native)
-            .and_then(|path| entries_from_dir(&path).ok())
-            .and_then(|entries| checksum(Domain::Tree, &entries).ok())
+        let Some(mut installed) = CodexAdapter::native_cache(self.adoption.env, &row.native)
+            .and_then(|path| Tree::read(&path).ok())
         else {
             return Ok(CacheRevision {
                 commit: head.clone(),
                 tip: head,
-                checksum: None,
+                matched: None,
                 timed_out: Instant::now() >= deadline,
             });
         };
+        installed
+            .entries
+            .sort_unstable_by(|a, b| a.path.cmp(&b.path));
         let subdir = edge.source.id.subdir();
         let matches = |commit: &Commit| {
-            read_entries(&repo, commit, subdir, &self.fetch.limits)
-                .ok()
-                .and_then(|entries| checksum(Domain::Tree, &entries).ok())
-                .as_ref()
-                == Some(&installed)
+            let mut entries = read_entries(&repo, commit, subdir, &self.fetch.limits).ok()?;
+            entries.sort_unstable_by(|a, b| a.path.cmp(&b.path));
+            let source_caches = SourceCaches::from_entries(&entries);
+            let filter = installed.filter(Some(&source_caches), false);
+            if filter.unexpected_children
+                || !installed
+                    .entries
+                    .iter()
+                    .filter(|entry| filter.retains(entry))
+                    .eq(&entries)
+            {
+                return None;
+            }
+            Some((
+                commit.clone(),
+                NativeMatch {
+                    revision: commit.to_string(),
+                    checksum: checksum(Domain::Tree, &entries).ok()?,
+                    source_caches,
+                },
+            ))
         };
         let matched = if repo.ensure_shallow_commit(fetch, &head).is_err() {
             None
-        } else if matches(&head) {
-            Some(head.clone())
         } else {
-            repo.package_history(fetch, &head, subdir)
-                .ok()
-                .into_iter()
-                .flatten()
-                .take_while(|_| Instant::now() < deadline)
-                .find(matches)
+            matches(&head).or_else(|| {
+                repo.package_history(fetch, &head, subdir)
+                    .ok()
+                    .into_iter()
+                    .flatten()
+                    .take_while(|_| Instant::now() < deadline)
+                    .find_map(|commit| matches(&commit))
+            })
         };
         let timed_out = Instant::now() >= deadline;
         let matched = matched.filter(|_| !timed_out);
+        let (commit, matched) = matched.map_or_else(
+            || (head.clone(), None),
+            |(commit, matched)| (commit, Some(matched)),
+        );
         Ok(CacheRevision {
-            checksum: matched.as_ref().map(|_| installed),
-            commit: matched.unwrap_or_else(|| head.clone()),
+            matched,
+            commit,
             tip: head,
             timed_out,
         })

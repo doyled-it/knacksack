@@ -38,6 +38,8 @@ pub struct AgentEnv {
     pub baseline: Vec<(String, String)>,
     /// Runner used for agent invocations.
     pub runner: Arc<dyn CommandRunner>,
+    /// Source snapshots for comparing installed trees, when available.
+    pub store: Option<crate::store::Store>,
 }
 
 impl AgentEnv {
@@ -51,6 +53,7 @@ impl AgentEnv {
             path: None,
             baseline: Vec::new(),
             runner,
+            store: None,
         }
     }
 
@@ -86,6 +89,7 @@ impl AgentEnv {
             path: std::env::var_os("PATH"),
             baseline,
             runner,
+            store: None,
         })
     }
 

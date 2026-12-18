@@ -391,7 +391,7 @@ pub(super) fn validate_hook(
     package: &OwnedPackage,
     hook: &Hook,
     approved_command: Option<&str>,
-) -> Result<(), AdapterError> {
+) -> Result<BTreeSet<String>, AdapterError> {
     if hook.handler_type != "command" {
         return Err(conflict(
             "Codex returned an unsupported handler for the hook",
@@ -417,7 +417,7 @@ pub(super) fn validate_hook(
             "Codex hook source path differs from the approved hook file",
         ));
     }
-    check_cache(built, &cache, package)?;
+    let skipped = check_cache(env, built, &cache, package)?;
     let commands =
         parts::plugin_hook_commands(built).map_err(|error| AdapterError::io(built, error))?;
     let source = commands
@@ -438,7 +438,7 @@ pub(super) fn validate_hook(
             "Codex hook command differs from the approved command",
         ));
     }
-    Ok(())
+    Ok(skipped)
 }
 
 pub(super) fn verify_mcp_cache(
@@ -446,14 +446,14 @@ pub(super) fn verify_mcp_cache(
     built: &Path,
     package: &OwnedPackage,
     version: Option<&str>,
-) -> Result<(), AdapterError> {
+) -> Result<BTreeSet<String>, AdapterError> {
     let mut components = Path::new(version.unwrap_or_default()).components();
     let (Some(Component::Normal(version)), None) = (components.next(), components.next()) else {
         return Err(conflict(
             "Codex did not report a cache version for MCP verification",
         ));
     };
-    check_cache(built, &cache_base(env, package).join(version), package)
+    check_cache(env, built, &cache_base(env, package).join(version), package)
 }
 
 fn cache_base(env: &AgentEnv, package: &OwnedPackage) -> PathBuf {
@@ -467,17 +467,51 @@ fn cache_base(env: &AgentEnv, package: &OwnedPackage) -> PathBuf {
         .join(&package.name)
 }
 
-fn check_cache(built: &Path, cache: &Path, package: &OwnedPackage) -> Result<(), AdapterError> {
-    let expected = checked_entries(built)?;
-    let installed = checked_entries(cache)?;
-    let digest =
-        checksum(Domain::Tree, &expected).map_err(|error| AdapterError::io(built, error))?;
-    if Some(&digest) != package.generated_checksum.as_ref()
-        || !matches_cache(&expected, &installed, &command_paths(built)?)
+fn check_cache(
+    env: &AgentEnv,
+    built: &Path,
+    cache: &Path,
+    package: &OwnedPackage,
+) -> Result<BTreeSet<String>, AdapterError> {
+    use crate::agents::tree_compare::{Tree, generated_source};
+
+    let read = |root| {
+        Tree::with_entries(root, checked_entries(root)?)
+            .map_err(|error| AdapterError::io(root, error))
+    };
+    let mut expected = read(built)?;
+    let mut installed = read(cache)?;
+    let source = if expected.has_cache() || installed.has_cache() {
+        generated_source(env, package)
+    } else {
+        None
+    };
+    let expected_filter = expected.filter(source.as_ref(), false);
+    let installed_filter = installed.filter(source.as_ref(), false);
+    expected
+        .entries
+        .retain(|entry| expected_filter.retains(entry));
+    installed
+        .entries
+        .retain(|entry| installed_filter.retains(entry));
+    let digest = checksum(Domain::Tree, &expected.entries)
+        .map_err(|error| AdapterError::io(built, error))?;
+    if expected_filter.unexpected_children
+        || installed_filter.unexpected_children
+        || Some(&digest) != package.generated_checksum.as_ref()
+        || !matches_cache(
+            &expected.entries,
+            &installed.entries,
+            &command_paths(built)?,
+        )
     {
         return Err(conflict("Codex cache differs from the generated plugin"));
     }
-    Ok(())
+    Ok(expected_filter
+        .skipped
+        .into_iter()
+        .chain(installed_filter.skipped)
+        .collect())
 }
 
 pub(super) fn hook_command_supported(command: &str) -> bool {

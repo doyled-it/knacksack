@@ -46,13 +46,14 @@ fn execute(
     options: &AdoptArgs,
     report: &mut ResultSet,
 ) -> Result<bool, Diagnostic> {
-    let env = AgentEnv::from_process_with_real_runner()?;
+    let mut env = AgentEnv::from_process_with_real_runner()?;
     let paths = scope::adopt_paths(globals)?;
     let id = scope::scope_id(globals, &paths)?;
     let session = Session::new(paths, id, &env.state_dir);
     let guard = (!options.dry_run).then(|| session.acquire()).transpose()?;
     let cache = cache_dir(&StoreEnv::from_process())?;
     let store = Store::open(&cache)?;
+    env.store = Some(store.clone());
     let adoption = Adoption {
         env: &env,
         session: &session,

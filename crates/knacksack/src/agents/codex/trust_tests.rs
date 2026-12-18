@@ -1642,6 +1642,53 @@ fn grant_refuses_a_foreign_marketplace_source() {
 }
 
 #[test]
+fn grant_accepts_unshipped_bytecode_in_the_cache() {
+    let mut case = TrustCase::new("true", false);
+    let store = crate::store::Store::open(case.env.home.join("ks-cache")).unwrap();
+    store
+        .add_tree(
+            &entries_from_dir(&case.package.tree).unwrap(),
+            &case.package.checksum,
+            crate::store::NamePolicy::Host,
+            crate::store::Limits::default(),
+        )
+        .unwrap();
+    case.env.store = Some(store);
+    let cache = case.cache.join("scripts/__pycache__");
+    fs::create_dir_all(&cache).unwrap();
+    fs::write(cache.join("sample.pyc"), "runtime").unwrap();
+    case.grant();
+
+    let mut hook = case.hook.clone();
+    hook["trustStatus"] = json!("trusted");
+    let verification = case.verify_with(hook.clone());
+    assert!(verification.issues.is_empty(), "{:?}", verification.issues);
+    assert!(
+        verification
+            .skipped_bytecode
+            .contains(&("demo".into(), "scripts/__pycache__".into()))
+    );
+
+    let owner = CodexAdapter.owned(&case.env, &case.scope).unwrap().unwrap();
+    let built = super::marketplace(&case.env, &case.scope, owner.generation).join("plugins/demo");
+    let built_cache = built.join("scripts/__pycache__");
+    fs::create_dir_all(&built_cache).unwrap();
+    fs::write(built_cache.join("sample.pyc"), "runtime").unwrap();
+    let inspection = CodexAdapter.inspect(&case.env, &case.scope).unwrap();
+    assert!(inspection.drift.is_empty(), "{:?}", inspection.drift);
+    assert_eq!(inspection.skipped_bytecode, verification.skipped_bytecode);
+
+    fs::write(case.cache.join("scripts/sample.pyc"), "unexpected").unwrap();
+    let verification = case.verify_with(hook);
+    assert!(
+        verification
+            .findings
+            .iter()
+            .any(|detail| detail.contains("cache differs"))
+    );
+}
+
+#[test]
 fn grant_refuses_a_modified_cache_file() {
     let case = TrustCase::new("true", false);
     fs::write(case.cache.join("skills/skill/SKILL.md"), "changed").unwrap();

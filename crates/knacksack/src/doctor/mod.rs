@@ -29,6 +29,8 @@ pub(crate) enum Severity {
     Note,
 }
 
+pub(crate) const SKIPPED_BYTECODE: &str = "skipped_python_bytecode";
+
 /// A diagnosis with context and a way to address it when available.
 #[derive(Debug, Eq, PartialEq, Serialize)]
 pub(crate) struct Finding {
