@@ -138,7 +138,7 @@ impl ChangeReason {
 }
 
 /// An executable part shown to the user before any installation.
-#[derive(Debug, Serialize)]
+#[derive(Clone, Debug, Serialize)]
 pub struct Needed {
     pub(crate) package: String,
     version: Option<String>,
@@ -205,6 +205,22 @@ struct SkipScope {
 }
 
 impl Needed {
+    pub(crate) fn retain_agents(&mut self, mut retain: impl FnMut(&str) -> bool) {
+        self.agents.retain(|agent| retain(agent));
+    }
+
+    pub(crate) fn after_adoption_review(&self, accepted: &[Needed]) -> Option<Self> {
+        let mut part = self.clone();
+        part.agents.retain(|agent| {
+            !accepted.iter().any(|review| {
+                review.source == self.source
+                    && review.matches_approval(&self.package, &self.approval)
+                    && review.agents.contains(agent)
+            })
+        });
+        (!part.agents.is_empty()).then_some(part)
+    }
+
     pub(super) fn matches_approval(&self, package: &str, approval: &Approval) -> bool {
         self.package == package && self.approval == *approval
     }
@@ -655,6 +671,30 @@ fn write_package_review(
         }
     }
     writeln!(out)?;
+    write_decision_review(out, theme, parts, &targets, verbose)
+}
+
+pub(crate) fn write_adoption_review(
+    out: &mut impl Write,
+    theme: &Theme,
+    parts: &[Needed],
+    verbose: bool,
+) -> io::Result<()> {
+    let targets: Vec<_> = [Agent::Claude, Agent::Codex]
+        .into_iter()
+        .filter(|agent| parts.iter().any(|part| part.asks(*agent)))
+        .collect();
+    let parts: Vec<_> = parts.iter().collect();
+    write_decision_review(out, theme, &parts, &targets, verbose)
+}
+
+fn write_decision_review(
+    out: &mut impl Write,
+    theme: &Theme,
+    parts: &[&Needed],
+    targets: &[Agent],
+    verbose: bool,
+) -> io::Result<()> {
     writeln!(
         out,
         "{}",
@@ -692,7 +732,7 @@ fn write_package_review(
         ReviewDetail::Full
     };
     for row in review_rows(display) {
-        write_part(out, theme, &row, &targets, detail)?;
+        write_part(out, theme, &row, targets, detail)?;
         if mixed {
             write_declarations(out, theme, &row, verbose, "    ")?;
         }
@@ -734,7 +774,7 @@ fn write_package_review(
             Theme::dim(),
             &format!(
                 "Every event, argument and shell: ks info {} -v",
-                review_field(&first.package)
+                review_field(&parts[0].package)
             ),
             "  ",
             "    ",
@@ -1525,15 +1565,51 @@ pub(crate) fn preview_new_targets(
     previous: Option<&Lock>,
     proposed: &Lock,
 ) -> Result<Vec<Needed>, Diagnostic> {
+    preview_targets(session, env, store, adapters, previous, proposed, false)
+}
+
+/// Prepare every runnable part of a directly selected adoption, even when it already has approval.
+pub(crate) fn preview_adoption(
+    session: &Session,
+    env: &AgentEnv,
+    store: &Store,
+    adapters: &[&dyn Adapter],
+    proposed: &Lock,
+) -> Result<Vec<Needed>, Diagnostic> {
+    preview_targets(session, env, store, adapters, None, proposed, true)
+}
+
+fn preview_targets(
+    session: &Session,
+    env: &AgentEnv,
+    store: &Store,
+    adapters: &[&dyn Adapter],
+    previous: Option<&Lock>,
+    proposed: &Lock,
+    adoption: bool,
+) -> Result<Vec<Needed>, Diagnostic> {
     let local = LocalTrust::open(&env.state_dir)?;
-    let evidence = Evidence::read(&session.grant_evidence_path(), &session.scope)?;
+    let evidence_path = session.grant_evidence_path();
+    let evidence = if adoption {
+        Evidence {
+            path: evidence_path,
+            entries: Vec::new(),
+            foreign: false,
+        }
+    } else {
+        Evidence::read(&evidence_path, &session.scope)?
+    };
     let mut needed = Vec::new();
     for &adapter in adapters {
         let agent = adapter.agent();
         if !engine::present(env, &session.scope, agent) {
             continue;
         }
-        let owned = adapter.owned(env, &session.scope)?;
+        let owned = if adoption {
+            None
+        } else {
+            adapter.owned(env, &session.scope)?
+        };
         let packages = proposed
             .packages
             .iter()

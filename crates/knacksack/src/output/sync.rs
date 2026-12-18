@@ -71,9 +71,9 @@ pub(crate) trait GroupPicker {
     fn pick(&self, rows: &[PickRow], checked: &[bool]) -> Option<Vec<bool>>;
 }
 
-struct LinePicker<'a, I, O> {
-    io: &'a RefCell<(I, O)>,
-    theme: &'a Theme,
+pub(crate) struct LinePicker<'a, I, O> {
+    pub(crate) io: &'a RefCell<(I, O)>,
+    pub(crate) theme: &'a Theme,
 }
 
 impl<I: BufRead, O: Write> GroupPicker for LinePicker<'_, I, O> {
@@ -86,7 +86,7 @@ impl<I: BufRead, O: Write> GroupPicker for LinePicker<'_, I, O> {
         rows.iter()
             .zip(checked)
             .map(|(row, &checked)| {
-                let name = if multiple {
+                let name = if multiple && row.key.package != row.name {
                     format!("{}: {}", review_field(&row.key.package), row.name)
                 } else {
                     row.name.clone()
@@ -98,7 +98,9 @@ impl<I: BufRead, O: Write> GroupPicker for LinePicker<'_, I, O> {
                     format!("{name}{current}, {}", row.description)
                 };
                 write_wrapped_plain(output, self.theme, &line, "", "  ").ok()?;
-                write_wrapped_plain(output, self.theme, &row.removes, "  ", "  ").ok()?;
+                if !row.removes.is_empty() {
+                    write_wrapped_plain(output, self.theme, &row.removes, "  ", "  ").ok()?;
+                }
                 write!(output, "  Leave out? [y/N] ").ok()?;
                 output.flush().ok()?;
                 let choice = prompt::read_choice(input, false)?;

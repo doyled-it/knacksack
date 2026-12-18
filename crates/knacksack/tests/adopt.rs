@@ -2074,11 +2074,93 @@ exec "$FIXTURE_GIT" "$@"
     }
 
     #[test]
+    fn changed_native_hook_requires_its_own_adoption_decision() {
+        for (command, question) in [
+            ("echo native", "? Let demo run this code?"),
+            ("echo selected", "? Adopt the 1 that match?"),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let root = dir.path().canonicalize().unwrap();
+            let hook = |command: &str| {
+                format!(
+                    r#"{{"hooks":{{"SessionStart":[{{"hooks":[{{"type":"command","command":"{command}"}}]}}]}}}}"#
+                )
+            };
+            let commit = fixture_with(
+                &root,
+                |repo| {
+                    fs::create_dir(repo.join("demo/hooks")).unwrap();
+                    fs::write(repo.join("demo/hooks/hooks.json"), hook("echo selected")).unwrap();
+                },
+                &[],
+            );
+            let native = root.join("home/market.git/demo");
+            fs::write(native.join("hooks/hooks.json"), hook(command)).unwrap();
+            claude_with(&root, &commit, true, "1.4.0", "local", Some(&native));
+            let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../proof/pty-answer.py");
+            let run = |answer| {
+                Command::new("python3")
+                    .env_clear()
+                    .env("HOME", root.join("home"))
+                    .env("KNACKSACK_CONFIG_DIR", root.join("config"))
+                    .env("KNACKSACK_CACHE_DIR", root.join("cache"))
+                    .env("KNACKSACK_STATE_DIR", root.join("state"))
+                    .env(
+                        "PATH",
+                        std::env::join_paths([root.join("bin"), "/usr/bin".into(), "/bin".into()])
+                            .unwrap(),
+                    )
+                    .current_dir(&root)
+                    .arg(&script)
+                    .args([
+                        answer,
+                        env!("CARGO_BIN_EXE_ks"),
+                        "--color",
+                        "never",
+                        "adopt",
+                    ])
+                    .output()
+                    .unwrap()
+            };
+            let output = run("n");
+            let transcript = String::from_utf8_lossy(&output.stdout);
+            assert!(output.status.success(), "{transcript}");
+            assert!(transcript.contains(question), "{transcript}");
+            assert_eq!(
+                transcript.contains("? Adopt the 1 that match?"),
+                command == "echo selected",
+                "{transcript}"
+            );
+            assert!(!root.join("ks.toml").exists());
+            assert!(!root.join("home/removed").exists());
+
+            let output = run("y");
+            let transcript = String::from_utf8_lossy(&output.stdout);
+            assert!(output.status.success(), "{transcript}");
+            assert_eq!(transcript.matches(question).count(), 1, "{transcript}");
+            assert_eq!(
+                transcript.matches("What the code does:").count(),
+                usize::from(command == "echo native"),
+                "{transcript}"
+            );
+            assert!(root.join("ks.lock").exists());
+            assert!(root.join("home/removed").exists());
+        }
+    }
+
+    #[test]
     fn agent_only_native_copy_stays_installed_when_the_other_copy_is_adopted() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().canonicalize().unwrap();
         let commit = fixture_with(&root, agent_only_plugin, &[]);
-        claude_with(&root, &commit, true, "1.4.0", "user", None);
+        claude_with(
+            &root,
+            &commit,
+            true,
+            "1.4.0",
+            "user",
+            Some(&root.join("home/market.git/demo")),
+        );
         codex(&root, "https://example.test/team/market.git");
 
         let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../proof/pty-answer.py");
@@ -2108,13 +2190,10 @@ exec "$FIXTURE_GIT" "$@"
         assert!(declined.status.success(), "{preview}");
         let preview = preview.split_whitespace().collect::<Vec<_>>().join(" ");
         assert!(
-            preview.contains("note not adopted: Codex cannot load this plugin's agent definitions. The native copy was kept."),
+            preview.contains("leave 1 not adoptable, left as they are"),
             "{preview}"
         );
-        assert!(
-            preview.contains("Adopt 1 package (1 plugin copy)?"),
-            "{preview}"
-        );
+        assert!(preview.contains("? Adopt the 1 that match?"), "{preview}");
         assert!(
             preview.contains("note: 1 plugin copy not adopted (reasons above)"),
             "{preview}"

@@ -135,6 +135,12 @@ pub struct Engine<'a> {
     pub fetch: &'a FetchOptions,
 }
 
+pub(crate) struct AdoptionLock<'a> {
+    pub reviewed: &'a [LockedPackage],
+    pub excluded: &'a BTreeSet<String>,
+    pub preview: &'a Lock,
+}
+
 /// What one adapter applies, and the lock the scope had before this run.
 struct ApplyInput<'a> {
     adapter: &'a dyn Adapter,
@@ -162,7 +168,7 @@ impl Engine<'_> {
         } else {
             Ok(guard?)
         };
-        self.sync_inner(request, guard, &[], None, load, make_catalog)
+        self.sync_inner(request, guard, None, load, make_catalog)
     }
 
     /// Reconcile an adoption using its reviewed lock while the caller holds the command lock.
@@ -170,30 +176,25 @@ impl Engine<'_> {
         &self,
         request: &Request<'_>,
         guard: &ScopeLock,
-        reviewed: &[LockedPackage],
-        preview: &Lock,
+        adoption: AdoptionLock<'_>,
         load: impl FnOnce() -> Result<(String, Option<String>), Diagnostic>,
         make_catalog: impl FnOnce(&Manifest, &Path, Option<&Lock>) -> CompositeCatalog,
     ) -> Result<Report, Diagnostic> {
-        self.sync_inner(
-            request,
-            Ok(Some(guard)),
-            reviewed,
-            Some(preview),
-            load,
-            make_catalog,
-        )
+        self.sync_inner(request, Ok(Some(guard)), Some(adoption), load, make_catalog)
     }
 
     fn sync_inner(
         &self,
         request: &Request<'_>,
         guard: Result<Option<impl Sized>, Diagnostic>,
-        reviewed: &[LockedPackage],
-        preview: Option<&Lock>,
+        adoption: Option<AdoptionLock<'_>>,
         load: impl FnOnce() -> Result<(String, Option<String>), Diagnostic>,
         make_catalog: impl FnOnce(&Manifest, &Path, Option<&Lock>) -> CompositeCatalog,
     ) -> Result<Report, Diagnostic> {
+        let reviewed = adoption
+            .as_ref()
+            .map_or(&[][..], |adoption| adoption.reviewed);
+        let preview = adoption.as_ref().map(|adoption| adoption.preview);
         let (original_manifest, lock_bytes) = load()?;
         let existing = lock_bytes.as_deref().map(Lock::parse).transpose()?;
         let is_remove = matches!(request.operation, Operation::Remove(_));
@@ -386,6 +387,20 @@ impl Engine<'_> {
             result.lock
         };
         let resolution_elapsed = resolution_start.elapsed();
+        if let Some(adoption) = adoption
+            && let Some(package) = lock
+                .packages
+                .iter()
+                .find(|package| adoption.excluded.contains(&package.name))
+        {
+            return Err(Diagnostic::new(
+                format!(
+                    "the selected adoptions require {}, which was left out",
+                    package.name
+                ),
+                ExitCode::Failure,
+            ));
+        }
 
         let mut changed = existing
             .as_ref()
@@ -1077,6 +1092,8 @@ impl Engine<'_> {
                     && selected.commit == reviewed.commit
                     && selected.version == reviewed.version
                     && selected.checksum == reviewed.checksum
+                    && selected.without == reviewed.without
+                    && selected.agents == reviewed.agents
             }) {
                 return Err(Diagnostic::new(
                     format!(

@@ -149,16 +149,22 @@ the revision comparison a separate 20-second budget. It selects the newer
 revision for both when it can finish the comparison. If it times out, the
 preview shows the known native revisions and adoption locks the source tip.
 
-The preview lists proposed `[marketplaces]` entries after the plugin blocks.
+The dry-run preview lists proposed `[marketplaces]` entries after the plugin blocks.
 For a re-export, the plugin block shows the upstream repository and package
 directory, followed by the marketplace it came through.
 A plugin excluded by a rule has a `not adopted` note with the reason. The
-result gives one count of skipped copies. All
-version or revision changes appear before the confirmation prompt. The preview
-shows both when the version and revision are known. The prompt
-counts packages and native plugin copies separately. The result counts adopted
-packages, including entries already in `ks.toml`, and reports native removals
-separately.
+result gives one count of skipped copies. Use `--dry-run -v` for the names and
+details behind the interactive counts, including the installed and selected
+versions and revisions when known. The result counts adopted packages,
+including entries already in `ks.toml`, and reports native removals separately.
+
+In an interactive run, the first question covers packages whose executable
+parts match the native copies. Press `c` to choose packages to leave out.
+Each plugin that may run different code gets a separate review and a question
+that defaults to No. Changed parts, an unknown or different revision for a
+plugin with executable parts, unreadable native files, and a timeout that
+selects the source tip can trigger this review. A verified pair of copies
+with no runnable parts needs no separate code question.
 
 Adopt skips copies on an agent that cannot load the package because it contains
 only agent definitions or uses hooks in more than one file. These copies stay
@@ -174,9 +180,10 @@ them in the `target_reviews` field. `--yes` confirms adoption and does not
 approve executable parts. Approve the parts at the separate trust prompt or
 pass `--trust` to accept them in an unattended run.
 
-Adopt requires approval for every hook or MCP server in its trust prompt.
-Declining leaves the native copy and the project files intact. Per-part
-skipping is unavailable during adoption because it changes the managed copy.
+Adopt requires approval for every executable part in its trust prompt.
+Declining a plugin's individual review leaves its native copies in place.
+Declining the matching group cancels adoption. Per-part skipping is
+unavailable during adoption because it changes the managed copy.
 If the prompt includes an unrelated dependency already in `ks.toml`, run
 `ks sync` first to review or skip its parts.
 
