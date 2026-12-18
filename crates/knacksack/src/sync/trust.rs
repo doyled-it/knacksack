@@ -167,6 +167,8 @@ pub struct Needed {
     command: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     review_detail: Option<String>,
+    #[serde(skip)]
+    launch_warnings: Vec<Capability>,
     powers_declared: bool,
     pub(crate) case: Case,
     earlier_checksum_confirmed: bool,
@@ -278,6 +280,7 @@ impl Needed {
             event: None,
             command: command.into(),
             review_detail: None,
+            launch_warnings: Vec::new(),
             powers_declared: false,
             case,
             earlier_checksum_confirmed: false,
@@ -594,46 +597,14 @@ fn write_lock_review(
         writeln!(out)?;
         let targets = review_targets(parts);
         write_header(out, theme, parts[0], &targets, true)?;
-        for row in review_rows(parts.to_vec()) {
-            write_part(out, theme, &row, &targets, ReviewDetail::Lock)?;
-        }
-        write_declarations(out, theme, parts, verbose, "  ")?;
-        let missing: Vec<_> = parts
-            .iter()
-            .filter(|part| part.declared().is_none())
-            .collect();
-        if !missing.is_empty() {
-            let label = if missing.len() == parts.len() {
-                "Not declared.".into()
-            } else {
-                format!(
-                    "Not declared for {}.",
-                    missing
-                        .iter()
-                        .map(|part| part.display_name())
-                        .collect::<Vec<_>>()
-                        .join(", ")
-                )
-            };
-            write_spans(
-                out,
-                theme,
-                &[(&label, Theme::undeclared())],
-                "The publisher does not say, and nothing limits it yet.",
-                "  ",
-                "    ",
-            )?;
-        }
+        let detail = if verbose {
+            ReviewDetail::Verbose
+        } else {
+            ReviewDetail::Lock
+        };
+        write_review_body(out, theme, parts, &targets, detail)?;
     }
-    writeln!(out)?;
-    write_wrapped(
-        out,
-        theme,
-        Theme::dim(),
-        "All capabilities, events and arguments: ks info <name> -v",
-        "  ",
-        "    ",
-    )
+    Ok(())
 }
 
 fn review_targets(parts: &[&Needed]) -> Vec<Agent> {
@@ -712,74 +683,117 @@ fn write_decision_review(
         "",
     )?;
 
-    let mut display = parts.to_vec();
-    for extra in parts.iter().flat_map(|part| &part.review_context) {
-        if !targets.iter().any(|agent| extra.runnable.contains(agent))
-            && !display.iter().any(|part| part.approval == extra.approval)
-        {
-            display.push(extra);
-        }
-    }
-    let undeclared: Vec<_> = parts
-        .iter()
-        .copied()
-        .filter(|part| part.declared().is_none())
-        .collect();
-    let mixed = !undeclared.is_empty() && undeclared.len() != parts.len();
     let detail = if verbose {
         ReviewDetail::Verbose
     } else {
         ReviewDetail::Full
     };
+    write_review_body(out, theme, parts, targets, detail)
+}
+
+fn write_review_body(
+    out: &mut impl Write,
+    theme: &Theme,
+    parts: &[&Needed],
+    targets: &[Agent],
+    detail: ReviewDetail,
+) -> io::Result<()> {
+    let mut display = parts.to_vec();
+    if detail != ReviewDetail::Lock {
+        for extra in parts.iter().flat_map(|part| &part.review_context) {
+            if !targets.iter().any(|agent| extra.runnable.contains(agent))
+                && !display.iter().any(|part| part.approval == extra.approval)
+            {
+                display.push(extra);
+            }
+        }
+    }
+    let verbose = detail == ReviewDetail::Verbose;
+    let any_declared = parts.iter().any(|part| part.declared().is_some());
+    let any_undeclared = parts.iter().any(|part| part.declared().is_none());
+    let mixed = any_declared && any_undeclared;
     for row in review_rows(display) {
         write_part(out, theme, &row, targets, detail)?;
         if mixed {
             write_declarations(out, theme, &row, verbose, "    ")?;
         }
     }
-
-    writeln!(out)?;
-    match undeclared.len() {
-        0 => {
-            writeln!(out, "{}", theme.paint(Theme::bold(), "What the code does:"))?;
-            write_declarations(out, theme, parts, verbose, "  ")?;
-        }
-        count => {
-            let names = if mixed {
-                let names = undeclared
-                    .iter()
-                    .map(|part| part.display_name())
-                    .collect::<Vec<_>>();
-                format!(" ({}).", names.join(", "))
-            } else {
-                ".".into()
-            };
-            let label = "What the code does:";
-            let tail = format!("{names} The publisher does not say, and nothing limits it yet.");
-            let count = format!("{count} of {} parts is", parts.len());
-            let mut words = vec![(label, Theme::bold())];
-            if mixed {
-                words.push((&count, Style::new()));
-            }
-            words.push(("not declared", Theme::undeclared()));
-            write_spans(out, theme, &words, &tail, "", "  ")?;
-        }
-    }
-    write_findings_slot(out, theme, parts, &FindingsSlot)?;
-    // The declared-versus-found statement belongs here once the findings are available.
     if !verbose {
         write_wrapped(
             out,
             theme,
             Theme::dim(),
-            &format!(
-                "Every event, argument and shell: ks info {} -v",
-                review_field(&parts[0].package)
-            ),
+            "For all capabilities, events and arguments, run again with -v.",
             "  ",
             "    ",
         )?;
     }
+    writeln!(out)?;
+    let label = "What the code does:";
+    let undeclared = ". The publisher does not say, and nothing limits it yet.";
+    if mixed {
+        write_mixed_declarations(out, theme, &review_rows(parts.to_vec()))?;
+    } else if any_declared {
+        writeln!(out, "{}", theme.paint(Theme::bold(), label))?;
+        write_declarations(out, theme, parts, verbose, "  ")?;
+    } else {
+        write_spans(
+            out,
+            theme,
+            &[
+                (label, Theme::bold()),
+                ("not declared", Theme::undeclared()),
+            ],
+            undeclared,
+            "",
+            "  ",
+        )?;
+    }
+    write_findings_slot(out, &FindingsSlot)
+}
+
+fn write_mixed_declarations(
+    out: &mut impl Write,
+    theme: &Theme,
+    rows: &[Vec<&Needed>],
+) -> io::Result<()> {
+    let missing: Vec<_> = rows
+        .iter()
+        .filter(|row| row.iter().any(|part| part.declared().is_none()))
+        .collect();
+    let noun = if rows.iter().all(|row| row[0].script_key().is_some()) {
+        "scripts"
+    } else {
+        "parts"
+    };
+    let partially_declared = missing
+        .iter()
+        .any(|row| row.iter().any(|part| part.declared().is_some()));
+    let verb = match (missing.len(), partially_declared) {
+        (1, false) => "declares nothing:",
+        (_, false) => "declare nothing:",
+        (1, true) => "has undeclared parts:",
+        (_, true) => "have undeclared parts:",
+    };
+    let count = format!("{} of {} {noun}", missing.len(), rows.len());
+    let mut spans = vec![(&*count, Style::new()), (verb, Theme::undeclared())];
+    let names: Vec<_> = missing.iter().map(|row| row[0].display_name()).collect();
+    for (index, name) in names.iter().enumerate() {
+        if index != 0 {
+            spans.push((",", Style::new()));
+        }
+        spans.push((name, Theme::path()));
+    }
+    writeln!(out, "{}", theme.paint(Theme::bold(), "What the code does:"))?;
+    write_spans(out, theme, &spans, ".", "  ", "    ")?;
+    write_wrapped(
+        out,
+        theme,
+        Style::new(),
+        "The publisher does not say, and nothing limits it yet.",
+        "  ",
+        "    ",
+    )?;
     Ok(())
 }
 
@@ -864,8 +878,8 @@ fn write_header(
     writeln!(out, "  for {}", names.join(" and "))
 }
 
-/// Wrap styled, indivisible spans, then a plain suffix. A leading punctuation
-/// mark attaches to the prior span.
+/// Wrap styled, indivisible spans, then a plain suffix. Closing punctuation
+/// attaches to the prior span.
 fn write_spans(
     out: &mut impl Write,
     theme: &Theme,
@@ -882,7 +896,7 @@ fn write_spans(
         .copied()
         .chain(tail.split_whitespace().map(|word| (word, Style::new())))
     {
-        let attaches = span.starts_with(['.', ',', ':']);
+        let attaches = matches!(span, "." | "," | ":");
         let separator = usize::from(!first && !attaches);
         if !first && !attaches && columns + separator + span.width() > theme.width {
             write!(out, "\n{hang}")?;
@@ -994,11 +1008,15 @@ fn write_part(
     }
     if first.part_kind == ApprovalKind::Hook {
         write_hook_capabilities(out, theme, row, targets, detail)?;
+        write_script_arguments(out, theme, row)?;
         if detail == ReviewDetail::Verbose {
             write_hook_details(out, theme, row)?;
         }
     } else {
-        let mut lines = capabilities::Lines::default();
+        let mut lines = capabilities::Lines {
+            both: first.launch_warnings.clone(),
+            ..Default::default()
+        };
         for &agent in targets {
             if first.asks(agent)
                 && let Some(line) = capabilities::part(first.part_kind, agent)
@@ -1007,18 +1025,22 @@ fn write_part(
             }
         }
         if detail == ReviewDetail::Lock {
-            return write_strong_capabilities(out, theme, lines, targets, &first.package);
+            write_strong_capabilities(out, theme, lines, targets)?;
+        } else {
+            write_capabilities(out, theme, lines, targets)?;
+            for &agent in targets
+                .iter()
+                .filter(|agent| !first.runnable.contains(agent))
+            {
+                write_not_run(out, theme, agent, &[], 0)?;
+            }
         }
-        write_capabilities(out, theme, lines, targets)?;
-        for &agent in targets
-            .iter()
-            .filter(|agent| !first.runnable.contains(agent))
-        {
-            write_not_run(out, theme, agent, &[], 0)?;
-        }
-        if detail == ReviewDetail::Verbose {
-            write_wrapped(out, theme, Style::new(), &first.action(), "    ", "      ")?;
-        }
+        let action = if first.part_kind == ApprovalKind::Module {
+            format!("loads `{name}` into Claude Code")
+        } else {
+            first.action()
+        };
+        write_wrapped(out, theme, Style::new(), &action, "    ", "      ")?;
     }
     Ok(())
 }
@@ -1080,7 +1102,7 @@ fn write_hook_capabilities(
         }
     }
     if detail == ReviewDetail::Lock {
-        return write_strong_capabilities(out, theme, lines, targets, &first.package);
+        return write_strong_capabilities(out, theme, lines, targets);
     }
     write_capabilities(out, theme, lines, targets)?;
     for &agent in targets {
@@ -1108,7 +1130,6 @@ fn write_strong_capabilities(
     theme: &Theme,
     lines: capabilities::Lines,
     targets: &[Agent],
-    package: &str,
 ) -> io::Result<()> {
     let groups = std::iter::once((None, lines.both)).chain(
         lines
@@ -1138,7 +1159,7 @@ fn write_strong_capabilities(
             out,
             theme,
             &[(&format!("and {weaker} weaker"), Theme::bold())],
-            &format!(": ks info {} -v", review_field(package)),
+            ": run again with -v",
             "    ",
             "      ",
         )?;
@@ -1206,6 +1227,36 @@ fn write_not_run(
             "      ",
         )
     }
+}
+
+fn write_script_arguments(out: &mut impl Write, theme: &Theme, row: &[&Needed]) -> io::Result<()> {
+    let mut arguments = BTreeSet::new();
+    for part in row {
+        if let Launch::Script { args, .. } = script::parse(&part.command) {
+            for arg in args {
+                if arg.contains(|ch: char| ":/=@%+".contains(ch) || ch.is_whitespace()) {
+                    arguments.insert(arg);
+                }
+            }
+        }
+    }
+    if !arguments.is_empty() {
+        let arguments: Vec<_> = arguments
+            .into_iter()
+            .map(|arg| {
+                if arg.contains(char::is_whitespace) {
+                    format!("`{arg}`")
+                } else {
+                    arg
+                }
+            })
+            .collect();
+        let spans: Vec<_> = std::iter::once(("arguments:", Style::new()))
+            .chain(arguments.iter().map(|arg| (arg.as_str(), Style::new())))
+            .collect();
+        write_spans(out, theme, &spans, "", "    ", "      ")?;
+    }
+    Ok(())
 }
 
 fn write_hook_details(out: &mut impl Write, theme: &Theme, row: &[&Needed]) -> io::Result<()> {
@@ -1337,12 +1388,7 @@ fn write_declarations(
 
 struct FindingsSlot;
 
-fn write_findings_slot(
-    out: &mut impl Write,
-    _theme: &Theme,
-    _parts: &[&Needed],
-    _findings: &FindingsSlot,
-) -> io::Result<()> {
+fn write_findings_slot(out: &mut impl Write, FindingsSlot: &FindingsSlot) -> io::Result<()> {
     writeln!(out, "  ks cannot verify this code.")
 }
 
@@ -1547,7 +1593,7 @@ pub(super) struct ReviewState<'a> {
     pub owned: &'a Owned,
 }
 
-fn needs_installation_review(owned: &Owned, name: &str, source: &SourceId) -> bool {
+pub(super) fn needs_installation_review(owned: &Owned, name: &str, source: &SourceId) -> bool {
     owned.as_ref().is_none_or(|owner| {
         !owner
             .packages
@@ -1818,6 +1864,8 @@ pub(super) fn prepare(
                     event: source.and_then(|source| source.event.clone()),
                     command,
                     review_detail: source.and_then(|source| source.review_detail.clone()),
+                    launch_warnings: source
+                        .map_or_else(Vec::new, |source| source.launch_warnings.clone()),
                     powers_declared,
                     case,
                     earlier_checksum_confirmed,
@@ -1968,7 +2016,12 @@ pub(super) fn describe_history(
 }
 
 /// Classify a lock match for display only. Authorization still uses the usual checks.
-pub(super) fn describe_lock_review(needed: &mut [Needed], previous: &Lock, stamp: Option<&Stamp>) {
+pub(super) fn describe_lock_review(
+    needed: &mut [Needed],
+    previous: &Lock,
+    stamp: &Stamp,
+    unowned: &BTreeSet<&str>,
+) {
     for part in needed {
         if part.case != Case::Local
             || part
@@ -1984,13 +2037,14 @@ pub(super) fn describe_lock_review(needed: &mut [Needed], previous: &Lock, stamp
                 && package.approvals.contains(&part.approval)
         });
         if existed {
-            part.lock_review = if stamp.is_none_or(|stamp| {
-                stamp.recorded_approval(&part.package, &part.source, &part.approval)
-            }) {
-                LockReview::Matches
-            } else {
-                LockReview::Unrecorded
-            };
+            part.lock_review =
+                if !stamp.recorded_approval(&part.package, &part.source, &part.approval) {
+                    LockReview::Unrecorded
+                } else if unowned.contains(part.package.as_str()) {
+                    LockReview::Full
+                } else {
+                    LockReview::Matches
+                };
         }
     }
 }
@@ -2843,11 +2897,12 @@ mod tests {
                 "      is a program Claude can call as a tool",
                 "    On Codex:",
                 "      is a program Codex can call as a tool",
+                "    runs `python3 ${CLAUDE_PLUGIN_ROOT}/bin/mcp-server.py`",
+                "  For all capabilities, events and arguments, run again with -v.",
                 "",
                 "What the code does: not declared. The publisher does not say, and nothing limits",
                 "  it yet.",
                 "  ks cannot verify this code.",
-                "  Every event, argument and shell: ks info hooky -v",
             ]
         );
     }

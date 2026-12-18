@@ -22,7 +22,7 @@ use serde_json::Value;
 use super::types::{PartId, Parts, codex_hook_event_supported};
 use crate::ExitCode;
 use crate::manifest::normalize_plugin_path;
-use crate::output::diagnostic::Diagnostic;
+use crate::output::{capabilities, diagnostic::Diagnostic};
 
 const MAX_JSON_BYTES: u64 = executable::MAX_LOADER_BYTES as u64;
 /// A component that could not be read or validated.
@@ -100,6 +100,7 @@ pub(crate) struct ExecutableCommand {
     pub(crate) handler: Option<String>,
     pub(crate) command: String,
     pub(crate) review_detail: Option<String>,
+    pub(crate) launch_warnings: Vec<capabilities::Capability>,
 }
 
 impl From<&executable::ExecPart> for ExecutableCommand {
@@ -142,8 +143,40 @@ impl From<&executable::ExecPart> for ExecutableCommand {
                 .map(str::to_owned),
             command,
             review_detail: Some(execution_detail(part)),
+            launch_warnings: launch_warnings(part),
         }
     }
+}
+
+fn launch_warnings(part: &executable::ExecPart) -> Vec<capabilities::Capability> {
+    if matches!(part.kind, PartKind::Hook | PartKind::Module) {
+        return Vec::new();
+    }
+    let mut warnings = Vec::new();
+    for (_, definition) in &part.definitions {
+        let Some(fields) = definition.as_object() else {
+            continue;
+        };
+        let args: Vec<_> = fields
+            .get("args")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .collect();
+        let command = fields.get("command").and_then(Value::as_str);
+        let url = (part.kind == PartKind::Mcp)
+            .then(|| fields.get("url").and_then(Value::as_str))
+            .flatten();
+        warnings.extend(capabilities::launch_warnings(command, &args, url));
+        if part.kind == PartKind::Mcp {
+            warnings.extend(
+                header_helpers(fields)
+                    .filter_map(|helper| capabilities::launch_warnings(Some(helper), &[], None)),
+            );
+        }
+    }
+    warnings
 }
 
 /// Describe a verified part the same way in the prompt and local queries.
@@ -459,6 +492,7 @@ fn collect_hooks(
             handler,
             command,
             review_detail: None,
+            launch_warnings: Vec::new(),
         });
     }
     Ok(commands)

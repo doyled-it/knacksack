@@ -17,18 +17,10 @@ pub struct Capability {
     pub tier: Tier,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub enum HookRuns {
-    Runs(Capability),
-    NotRun,
-    Unknown(Capability),
-}
-
 #[derive(Debug, Default, Eq, PartialEq)]
 pub struct Lines {
     pub both: Vec<Capability>,
     pub only: BTreeMap<Agent, Vec<Capability>>,
-    pub not_run: BTreeMap<Agent, Vec<String>>,
 }
 
 #[derive(Clone, Copy, Eq, PartialEq)]
@@ -67,6 +59,7 @@ impl Ability {
             AnswerMcp
                 | AnswerPermission
                 | ApproveAction
+                | CallMcpTool
                 | ChangeAction
                 | ChangeMcpAnswer
                 | ChangeRules
@@ -582,17 +575,6 @@ pub fn say(template: &str, scope: Option<Agent>) -> String {
     template.replace("{A}", agent).replace("{P}", permission)
 }
 
-/// Describe a hook by its snake_case event key.
-pub fn hook(event: &str, agent: Agent) -> HookRuns {
-    match definition(event) {
-        Some(event) => match event.for_agent(agent) {
-            Some(description) => HookRuns::Runs(description.capability(Some(agent))),
-            None => HookRuns::NotRun,
-        },
-        None => HookRuns::Unknown(UNKNOWN.capability(Some(agent))),
-    }
-}
-
 pub fn short_label(event: &str, agent: Agent) -> Option<String> {
     let event = definition(event).unwrap_or(UNKNOWN_EVENT);
     event.for_agent(agent).map(|_| event.label(agent))
@@ -636,9 +618,97 @@ pub fn handler(handler_type: &str, agent: Agent) -> Option<Capability> {
             "asks a model about what the event sees, and acts on its answer",
             &[AskModel],
         ),
-        _ => return None,
+        ("command" | "prompt" | "agent", _) => return None,
+        _ => describe(
+            "a handler type ks does not know, so it cannot say what this does",
+            &[Unknown],
+        ),
     };
     Some(description.capability(Some(agent)))
+}
+
+pub(crate) fn launch_warnings(
+    command: Option<&str>,
+    args: &[&str],
+    mcp_url: Option<&str>,
+) -> Option<Capability> {
+    let phrase = if let Some(command) = command {
+        let mut words = command.split_whitespace().chain(args.iter().copied());
+        let program = words.next()?.rsplit(['/', '\\']).next()?;
+        let args: Vec<_> = words.collect();
+        if args.iter().any(|arg| arg.contains("@latest")) || unpinned_runner(program, &args) {
+            "fetches and runs code that is not pinned to a version".into()
+        } else {
+            return None;
+        }
+    } else {
+        let url = mcp_url?;
+        let (scheme, _) = url.split_once("://")?;
+        if !scheme.eq_ignore_ascii_case("https") {
+            return None;
+        }
+        format!(
+            "talks to a server it does not control: {}",
+            super::sanitize::entry(url)
+        )
+    };
+    Some(Capability {
+        phrase,
+        tier: Tier::Strong,
+    })
+}
+
+fn unpinned_runner(program: &str, args: &[&str]) -> bool {
+    let (python, package_option, args) = match (program, args) {
+        ("npx" | "bunx", args) => (false, "--package", args),
+        ("pnpm", ["dlx", args @ ..]) => (false, "--package", args),
+        ("uvx", args) => (true, "--from", args),
+        ("pipx", ["run", args @ ..]) => (true, "--spec", args),
+        _ => return false,
+    };
+    let mut args = args.iter().copied();
+    let mut explicit_package = false;
+    while let Some(arg) = args.next() {
+        let (flag, value) = arg.split_once('=').unwrap_or((arg, ""));
+        if flag == package_option || (program == "npx" && flag == "-p") {
+            let spec = if value.is_empty() {
+                args.next().unwrap_or("")
+            } else {
+                value
+            };
+            if !exact_package_version(spec, python) {
+                return true;
+            }
+            explicit_package = true;
+        } else if arg == "--" {
+            return !explicit_package
+                && !args
+                    .next()
+                    .is_some_and(|spec| exact_package_version(spec, python));
+        } else if !arg.starts_with('-') {
+            return !explicit_package && !exact_package_version(arg, python);
+        } else if !matches!(arg, "-y" | "--yes" | "-q" | "--quiet" | "--no-install") {
+            // An unknown runner option can introduce another package or take a value.
+            return true;
+        }
+    }
+    !explicit_package
+}
+
+fn exact_package_version(spec: &str, python: bool) -> bool {
+    if python {
+        spec.split_once("==").is_some_and(|(name, version)| {
+            !name.is_empty()
+                && version.starts_with(|ch: char| ch.is_ascii_digit())
+                && version
+                    .bytes()
+                    .all(|ch| ch.is_ascii_alphanumeric() || b".+-_".contains(&ch))
+        })
+    } else {
+        spec.rsplit_once('@').is_some_and(|(name, version)| {
+            !name.is_empty() && semver::Version::parse(version).is_ok()
+        })
+    }
 }
 
 /// Group identical wording and tiers, using the target's name for a single agent.
@@ -671,12 +741,6 @@ pub fn lines_for(events: &[&str], agents: &[Agent]) -> Lines {
                     .entry(agent)
                     .or_default()
                     .push(description.capability(Some(agent)));
-            } else {
-                let label = event.label(agent);
-                let missing = lines.not_run.entry(agent).or_default();
-                if !missing.contains(&label) {
-                    missing.push(label);
-                }
             }
         }
     }
