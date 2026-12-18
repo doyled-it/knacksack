@@ -227,6 +227,29 @@ esac
 
 #[cfg(unix)]
 #[test]
+fn piped_add_prints_summary_and_package_without_live_progress() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    scripted_agents(root);
+    fs::create_dir(root.join("demo")).unwrap();
+    fs::write(root.join("demo/SKILL.md"), "Fixture skill.\n").unwrap();
+    let command = command(root)
+        .args(["add", "demo", "--path", "demo", "--agent", "claude"])
+        .assert()
+        .success();
+    let output = std::str::from_utf8(&command.get_output().stderr).unwrap();
+    let lines: Vec<_> = output.lines().collect();
+    assert!(lines[0].starts_with("Resolved 1 package in "), "{output}");
+    assert!(lines[1].starts_with("Installed 1 package in "), "{output}");
+    assert_eq!(lines[2], " + demo (Claude Code)");
+    assert_eq!(lines[3], "");
+    assert_eq!(lines[4], "Next  restart Claude Code to load the changes");
+    assert!(!output.contains("Applying"), "{output}");
+    assert!(!output.contains('\r'), "{output}");
+}
+
+#[cfg(unix)]
+#[test]
 fn sync_reports_a_duplicate_mcp_loader_key_with_package_diagnostic() {
     use predicates::prelude::PredicateBooleanExt;
 
@@ -612,9 +635,10 @@ fn codex_skips_multi_file_hooks_without_prompting() {
     .unwrap();
     command(root)
         .args(["sync", "--agent", "codex"])
+        .env("COLUMNS", "100")
         .assert()
         .success()
-        .stderr(contains("warning: 2 hooks in demo do not run on Codex"))
+        .stderr(contains("Problem  2 hooks in demo do not run on Codex"))
         .stderr(contains("because its hooks use multiple files"));
     assert!(!root.join("state/trust").exists());
     let calls = fs::read(root.join("home/calls")).unwrap();

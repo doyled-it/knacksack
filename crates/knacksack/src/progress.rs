@@ -224,6 +224,7 @@ struct Display<W> {
     visible: bool,
     pauses: usize,
     counting: bool,
+    summary_verbose: Option<bool>,
 }
 
 impl<W: Write> Display<W> {
@@ -240,6 +241,7 @@ impl<W: Write> Display<W> {
             visible: false,
             pauses: 0,
             counting: false,
+            summary_verbose: None,
         }
     }
 
@@ -270,6 +272,9 @@ impl<W: Write> Display<W> {
     }
 
     fn note(&mut self, activity: &str, now: Instant) {
+        if self.summary_verbose == Some(false) {
+            return;
+        }
         if let Some(phase) = &mut self.phase {
             phase.activity = safe_label(activity);
             self.refresh(now);
@@ -296,7 +301,12 @@ impl<W: Write> Display<W> {
         }
         let width = self.width.as_ref().map_or(self.theme.width, |read| read());
         let elapsed = now.duration_since(start).saturating_sub(self.prompt_wait);
-        let line = line(phase, elapsed, width.saturating_sub(1));
+        let line = line(
+            phase,
+            elapsed,
+            width.saturating_sub(1),
+            self.summary_verbose.is_some(),
+        );
         if self.visible
             && self
                 .last_frame
@@ -352,16 +362,31 @@ fn safe_label(label: &str) -> String {
     }
 }
 
-fn line(phase: &Phase, elapsed: Duration, width: usize) -> String {
-    let mut body = format!("  {}", phase.label);
-    if let Some(total) = phase.total {
-        body.push_str(&format!("  {} of {total}", phase.done));
-    }
-    if !phase.item.is_empty() {
-        body.push_str("  ");
-        body.push_str(&phase.item);
-    }
-    let time = format!("  {}s", elapsed.as_secs());
+fn line(phase: &Phase, elapsed: Duration, width: usize, summary_layout: bool) -> String {
+    let (mut body, time) = if summary_layout {
+        let mut body = phase.label.to_owned();
+        if !phase.item.is_empty() {
+            body.push(' ');
+            body.push_str(&phase.item);
+        }
+        if let Some(total) = phase.total.filter(|_| phase.done > 0) {
+            body.push_str(&format!(" ({} of {total})", phase.done));
+        }
+        (
+            body,
+            format!("  {}.{}s", elapsed.as_secs(), elapsed.subsec_millis() / 100),
+        )
+    } else {
+        let mut body = format!("  {}", phase.label);
+        if let Some(total) = phase.total {
+            body.push_str(&format!("  {} of {total}", phase.done));
+        }
+        if !phase.item.is_empty() {
+            body.push_str("  ");
+            body.push_str(&phase.item);
+        }
+        (body, format!("  {}s", elapsed.as_secs()))
+    };
     if width <= time.len() {
         return time[time.len() - width..].into();
     }
@@ -408,6 +433,10 @@ pub(crate) fn phase(label: &'static str, total: Option<usize>) {
             display.phase(label, total, now);
         }
     });
+}
+
+pub(crate) fn summary_layout(verbose: bool) {
+    with_display(|display, _| display.summary_verbose = Some(verbose));
 }
 
 pub(crate) fn step(item: &str) {

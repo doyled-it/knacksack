@@ -27,11 +27,13 @@ Data goes to stdout and messages to stderr.
 
 ### Progress
 
-While a command resolves dependencies, fetches packages or checks an installation, the terminal shows the current phase, elapsed time and, when available, a count, the current item and the operation in progress. The line refreshes every second, fits the current terminal width, and clears before a prompt or command output. Ctrl-C leaves the last progress line on screen. If the terminal cannot rewrite the line or colour is disabled, the command prints a line at each phase change and every five seconds while work continues.
+While `ks lock`, `ks update`, `ks remove`, `ks add` or `ks sync` runs, the terminal shows one progress line with the phase, current agent or package, count and elapsed time as available. For example, `Applying claude (1 of 2)  1.1s` shows the first of two agents. Use `-v` for subprocess details. The line fits the terminal and clears before a prompt or command output. Ctrl-C leaves the last progress line on screen. If the terminal cannot rewrite the line or colour is disabled, the command prints a line at each phase change and every five seconds while work continues.
 
 Progress appears only on terminal stderr. Use `--quiet` or `--json` to turn it off. Redirecting stderr to a file or pipe also turns it off.
 
 The progress counter and final status duration both exclude time spent waiting for an answer at a prompt.
+
+The final summary shows the resolution and command result, then lists packages that changed. A `+` marks an addition, `~` an update and `-` a removal. Installation rows name the affected agents. The same summary is available on redirected stderr. See [warnings after a change](sync.md#warnings-after-a-change) for restart instructions and incomplete checks.
 
 ## ks init
 

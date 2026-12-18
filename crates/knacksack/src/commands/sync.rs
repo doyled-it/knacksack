@@ -6,7 +6,7 @@ use crate::{
     ExitCode, Globals,
     agents::{Adapter, Agent, AgentEnv, claude::ClaudeAdapter, codex::CodexAdapter},
     fetch::FetchOptions,
-    output::{self, diagnostic::Diagnostic, status::Status},
+    output::{self, diagnostic::Diagnostic, status::Status, sync::summary},
     progress::Stopwatch,
     resolve::{lockgen::catalog_for, recheck::RegistryCheck},
     store::{StoreEnv, cache_dir},
@@ -48,6 +48,7 @@ pub(super) fn run_operation(
     trust: bool,
     skip_registry_check: bool,
 ) -> ExitCode {
+    crate::progress::summary_layout(globals.verbose > 0);
     crate::progress::phase("Checking scope", None);
     let timer = Stopwatch::start();
     let removed_roots = match &operation {
@@ -100,7 +101,7 @@ pub(super) fn run_operation(
     }
     let fields = report_fields(&report);
     if !report.failed.is_empty() {
-        output::sync::notices(globals, &report.warnings, &report.notes);
+        summary::notices(globals, &report.warnings, &report.notes);
         let mut fields = fields.as_object().cloned().unwrap_or_default();
         fields.insert(
             "failed".into(),
@@ -130,7 +131,7 @@ pub(super) fn run_operation(
         return output::sync::failure(globals, &error, fields);
     }
     if dry_run {
-        output::sync::notices(globals, &report.warnings, &report.notes);
+        summary::notices(globals, &report.warnings, &report.notes);
         if !globals.json {
             let scope = if globals.global { "global" } else { "project" };
             let lines = report.agents.iter().flat_map(|result| {
@@ -175,7 +176,7 @@ pub(super) fn run_operation(
             "run `ks sync` once an agent is available"
         });
         let result = super::success(globals, &status, fields);
-        output::sync::notices(globals, &report.warnings, &report.notes);
+        summary::notices(globals, &report.warnings, &report.notes);
         return result;
     }
     let status = match (installed, report.removed) {
@@ -192,15 +193,35 @@ pub(super) fn run_operation(
         (0, 0) if report.audited => {
             Status::new("Audited").count(report.lock.packages.len(), "package")
         }
-        (0, 0) => Status::new("Resolved").count(report.lock.packages.len(), "package"),
+        (0, 0) => Status::resolution(report.lock.packages.len(), report.resolution_elapsed),
         (0, removed) => Status::new("Removed").count(removed, "package"),
         (installed, 0) => Status::new("Installed").count(installed, "package"),
         (installed, removed) => {
             Status::new("Installed").summary(format!("{installed}, removed {removed}"))
         }
     };
-    let result = super::success(globals, &status.elapsed(timer.elapsed()), fields);
-    output::sync::notices(globals, &report.warnings, &report.notes);
+    let resolution = Status::resolution(report.lock.packages.len(), report.resolution_elapsed);
+    let resolved_only = command == "sync"
+        && installed == 0
+        && report.removed == 0
+        && !report.audited
+        && !report.hook_trust_updated;
+    let status = if resolved_only {
+        status
+    } else {
+        status.elapsed(timer.elapsed())
+    };
+    let show_resolution = !report.audited
+        && !resolved_only
+        && (report.manifest_written || report.lock_written || !report.package_changes.is_empty());
+    summary::status(
+        globals,
+        show_resolution.then_some(&resolution),
+        &status,
+        &report.package_changes,
+    );
+    let result = output::sync::data(globals, fields);
+    summary::notices(globals, &report.warnings, &report.notes);
     result
 }
 
