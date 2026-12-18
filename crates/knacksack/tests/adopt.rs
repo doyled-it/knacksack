@@ -867,7 +867,8 @@ esac
 printf '%s\n' "$*" >> "$HOME/codex-calls"
 case "$*" in
   --version) printf 'codex-cli 0.170.0\n' ;;
-  "plugin list --json") printf 'command timed out after 30 seconds\n' >&2; exit 1 ;;
+  "plugin marketplace list --json") printf '{"marketplaces":[{"name":"native"}]}\n' ;;
+  "plugin list --json --marketplace=native") printf 'command timed out after 30 seconds\n' >&2; exit 1 ;;
   *) exit 2 ;;
 esac
 "#,
@@ -899,7 +900,7 @@ esac
         assert!(!root.join("state/adopt-journal.jsonl").exists());
         assert_eq!(
             fs::read_to_string(root.join("home/codex-calls")).unwrap(),
-            "plugin list --json\n"
+            "plugin marketplace list --json\nplugin list --json --marketplace=native\n"
         );
         result.get_output().clone()
     }
@@ -973,10 +974,8 @@ esac
             stderr.contains("A real run would stop before writing"),
             "{stderr}"
         );
-        assert!(
-            stderr.contains("command timed out after 30 seconds"),
-            "{stderr}"
-        );
+        assert!(stderr.contains("timed out after 30 seconds"), "{stderr}");
+        assert!(stderr.contains("marketplace native"), "{stderr}");
     }
 
     #[test]
