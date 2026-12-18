@@ -1217,22 +1217,27 @@ fn sync_status_excludes_waiting_for_confirmation() {
 
 #[test]
 fn committed_lock_prompts_once_before_writes_and_acceptance_preserves_lock_bytes() {
-    committed_lock_prompts_once(false, false);
+    committed_lock_prompts_once(false, false, false);
+}
+
+#[test]
+fn approval_added_since_the_last_sync_gets_the_full_review() {
+    committed_lock_prompts_once(false, false, true);
 }
 
 #[test]
 fn committed_old_format_approval_asks_once_and_rewrites_the_digest() {
-    committed_lock_prompts_once(true, false);
+    committed_lock_prompts_once(true, false, false);
 }
 
 #[test]
 fn locked_lsp_only_install_declines_before_writes_then_audits_offline() {
-    committed_lock_prompts_once(false, true);
+    committed_lock_prompts_once(false, true, false);
 }
 
-fn committed_lock_prompts_once(old_format: bool, lsp_only: bool) {
-    use super::trust::{Answer, Case, Needed, Prompter};
-    use crate::agents::env::CommandOutput;
+fn committed_lock_prompts_once(old_format: bool, lsp_only: bool, pulled: bool) {
+    use super::trust::{Answer, Case, Needed, Prompter, write_prompt_lines};
+    use crate::{agents::env::CommandOutput, output::theme::Theme};
     use std::cell::Cell;
 
     struct FakePrompt {
@@ -1240,6 +1245,7 @@ fn committed_lock_prompts_once(old_format: bool, lsp_only: bool) {
         accept: bool,
         old_format: bool,
         lsp_only: bool,
+        compact: bool,
     }
     impl Prompter for FakePrompt {
         fn confirm(&self, needed: &[Needed], _: &[crate::sync::trust::PartKey]) -> Answer {
@@ -1264,6 +1270,16 @@ fn committed_lock_prompts_once(old_format: bool, lsp_only: bool) {
                     part.description()
                         .contains("connects to `https://example.test/mcp`")
                 }));
+            }
+            let mut output = Vec::new();
+            write_prompt_lines(&mut output, &Theme::plain(80), needed, &[], false).unwrap();
+            let output = String::from_utf8(output).unwrap();
+            assert_eq!(output.contains("matches ks.lock"), self.compact, "{output}");
+            if !self.old_format && !self.compact {
+                assert!(
+                    output.contains("This approval was not recorded at the last sync."),
+                    "{output}"
+                );
             }
             if self.accept {
                 Answer::Accepted
@@ -1351,6 +1367,21 @@ fn committed_lock_prompts_once(old_format: bool, lsp_only: bool) {
     );
     fs::write(&session.paths.manifest, manifest).unwrap();
     fs::write(&session.paths.lock, &lock).unwrap();
+    if pulled {
+        let mut previous = Lock::parse(&lock).unwrap();
+        previous.packages[0].approvals.pop();
+        let bytes = previous.write().unwrap();
+        fs::create_dir_all(session.stamp_path().parent().unwrap()).unwrap();
+        Stamp::new(
+            &session.scope,
+            manifest,
+            &bytes,
+            &previous,
+            Default::default(),
+        )
+        .write(&session.stamp_path())
+        .unwrap();
+    }
     let snapshot = || crate::checksum::entries_from_dir(&scope_dir).unwrap();
     let before = snapshot();
     let engine = Engine {
@@ -1385,6 +1416,7 @@ fn committed_lock_prompts_once(old_format: bool, lsp_only: bool) {
         accept: false,
         old_format,
         lsp_only,
+        compact: !old_format && !pulled,
     };
     let declined = run(&no, false);
     assert_eq!(no.calls.get(), 1);
@@ -1392,12 +1424,13 @@ fn committed_lock_prompts_once(old_format: bool, lsp_only: bool) {
     assert_eq!(before, snapshot());
     assert!(!env.state_dir.join("trust").exists());
     assert!(!env.state_dir.join("agents").exists());
-    assert!(!session.stamp_path().exists());
+    assert_eq!(session.stamp_path().exists(), pulled);
     let yes = FakePrompt {
         calls: Cell::new(0),
         accept: true,
         old_format,
         lsp_only,
+        compact: !old_format && !pulled,
     };
     let installed = run(&yes, false);
     assert_eq!(yes.calls.get(), 1);

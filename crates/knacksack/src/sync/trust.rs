@@ -38,7 +38,13 @@ use crate::{
 };
 use knacksack_index::powers::PowerTable;
 
-use super::{desired, diff, edit::Operation, engine, engine::Report, session::Session};
+use super::{
+    desired, diff,
+    edit::Operation,
+    engine,
+    engine::Report,
+    session::{Session, Stamp},
+};
 
 /// The reason an executable part needs confirmation.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
@@ -151,6 +157,8 @@ pub struct Needed {
     #[serde(skip)]
     other_reasons: BTreeSet<(bool, String)>,
     #[serde(skip)]
+    lock_review: LockReview,
+    #[serde(skip)]
     same_event_scripts: Arc<BTreeSet<String>>,
     agents: Vec<&'static str>,
     kind: &'static str,
@@ -179,6 +187,14 @@ pub struct Needed {
     skip_scope: SkipScope,
     #[serde(skip)]
     covered_by: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+enum LockReview {
+    #[default]
+    Full,
+    Matches,
+    Unrecorded,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -238,6 +254,7 @@ impl Needed {
                 .collect(),
             review_context: Vec::new(),
             other_reasons: BTreeSet::new(),
+            lock_review: LockReview::Full,
             same_event_scripts: Arc::default(),
             agents: agents.to_vec(),
             kind: kind.as_str(),
@@ -272,6 +289,12 @@ impl Needed {
     pub(crate) fn with_powers(mut self, powers: PowerTable) -> Self {
         self.powers_declared = true;
         self.powers = powers;
+        self
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_lock_match(mut self) -> Self {
+        self.lock_review = LockReview::Matches;
         self
     }
 }
@@ -355,6 +378,12 @@ impl Needed {
     fn review_reason(&self) -> Option<(bool, String)> {
         if self.earlier_checksum_confirmed {
             return Some((true, self.reason()));
+        }
+        if self.lock_review == LockReview::Unrecorded {
+            return Some((
+                true,
+                "This approval was not recorded at the last sync.".into(),
+            ));
         }
         match (&self.case, &self.history) {
             (
@@ -492,13 +521,110 @@ fn write_reviews(
     if sort_packages {
         packages.sort_by_key(|parts| &parts[0].package);
     }
-    for (index, parts) in packages.into_iter().enumerate() {
-        if index != 0 {
+    let compact = compact_packages(needed);
+    if !compact.is_empty() {
+        write_lock_review(out, theme, &packages, &compact, verbose)?;
+    }
+    for (index, parts) in packages
+        .iter()
+        .filter(|parts| !compact.contains(parts[0].package.as_str()))
+        .enumerate()
+    {
+        if index != 0 || !compact.is_empty() {
             writeln!(out)?;
         }
-        write_package_review(out, theme, &parts, verbose)?;
+        write_package_review(out, theme, parts, verbose)?;
     }
     Ok(())
+}
+
+fn write_lock_review(
+    out: &mut impl Write,
+    theme: &Theme,
+    packages: &[Vec<&Needed>],
+    compact: &BTreeSet<&str>,
+    verbose: bool,
+) -> io::Result<()> {
+    let subject = if compact.len() == 1 {
+        format!(
+            "{}, which runs",
+            review_field(compact.first().expect("one package"))
+        )
+    } else {
+        format!("{} packages that run", compact.len())
+    };
+    write_wrapped(
+        out,
+        theme,
+        Theme::bold(),
+        &format!(
+            "ks.lock lists {subject} code on your computer, as you, every time, without asking."
+        ),
+        "",
+        "  ",
+    )?;
+    write_wrapped(
+        out,
+        theme,
+        Style::new(),
+        "The files match the lock. That does not mean anyone you know reviewed the code, or that it is safe.",
+        "",
+        "  ",
+    )?;
+    for parts in packages
+        .iter()
+        .filter(|parts| compact.contains(parts[0].package.as_str()))
+    {
+        writeln!(out)?;
+        let targets = review_targets(parts);
+        write_header(out, theme, parts[0], &targets, true)?;
+        for row in review_rows(parts.to_vec()) {
+            write_part(out, theme, &row, &targets, ReviewDetail::Lock)?;
+        }
+        write_declarations(out, theme, parts, verbose, "  ")?;
+        let missing: Vec<_> = parts
+            .iter()
+            .filter(|part| part.declared().is_none())
+            .collect();
+        if !missing.is_empty() {
+            let label = if missing.len() == parts.len() {
+                "Not declared.".into()
+            } else {
+                format!(
+                    "Not declared for {}.",
+                    missing
+                        .iter()
+                        .map(|part| part.display_name())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                )
+            };
+            write_spans(
+                out,
+                theme,
+                &[(&label, Theme::undeclared())],
+                "The publisher does not say, and nothing limits it yet.",
+                "  ",
+                "    ",
+            )?;
+        }
+    }
+    writeln!(out)?;
+    write_wrapped(
+        out,
+        theme,
+        Theme::dim(),
+        "All capabilities, events and arguments: ks info <name> -v",
+        "  ",
+        "    ",
+    )
+}
+
+fn review_targets(parts: &[&Needed]) -> Vec<Agent> {
+    [Agent::Claude, Agent::Codex]
+        .into_iter()
+        .filter(|agent| parts.iter().any(|part| part.asks(*agent)))
+        .collect()
 }
 
 fn write_package_review(
@@ -508,11 +634,8 @@ fn write_package_review(
     verbose: bool,
 ) -> io::Result<()> {
     let first = parts[0];
-    let targets: Vec<_> = [Agent::Claude, Agent::Codex]
-        .into_iter()
-        .filter(|agent| parts.iter().any(|part| part.asks(*agent)))
-        .collect();
-    write_header(out, theme, first, &targets)?;
+    let targets = review_targets(parts);
+    write_header(out, theme, first, &targets, false)?;
     let mut reasons = BTreeSet::new();
     for part in parts {
         for reason in part
@@ -557,34 +680,19 @@ fn write_package_review(
             display.push(extra);
         }
     }
-    // Keep plugin hooks together ahead of the components that contain their own hooks.
-    display.sort_by_key(|part| match part.part_source() {
-        PartSource::PluginHook => 0,
-        PartSource::SkillFrontmatterHook
-        | PartSource::CommandFrontmatterHook
-        | PartSource::AgentFrontmatterHook => 1,
-        _ => 2,
-    });
-    let mut rows = Vec::<Vec<&Needed>>::new();
-    let mut scripts = BTreeMap::new();
-    for part in display {
-        let index = part
-            .script_key()
-            .map_or(rows.len(), |key| *scripts.entry(key).or_insert(rows.len()));
-        if let Some(row) = rows.get_mut(index) {
-            row.push(part);
-        } else {
-            rows.push(vec![part]);
-        }
-    }
     let undeclared: Vec<_> = parts
         .iter()
         .copied()
         .filter(|part| part.declared().is_none())
         .collect();
     let mixed = !undeclared.is_empty() && undeclared.len() != parts.len();
-    for row in rows {
-        write_part(out, theme, &row, &targets, verbose)?;
+    let detail = if verbose {
+        ReviewDetail::Verbose
+    } else {
+        ReviewDetail::Full
+    };
+    for row in review_rows(display) {
+        write_part(out, theme, &row, &targets, detail)?;
         if mixed {
             write_declarations(out, theme, &row, verbose, "    ")?;
         }
@@ -635,24 +743,53 @@ fn write_package_review(
     Ok(())
 }
 
+fn review_rows(mut display: Vec<&Needed>) -> Vec<Vec<&Needed>> {
+    // Keep plugin hooks together ahead of the components that contain their own hooks.
+    display.sort_by_key(|part| match part.part_source() {
+        PartSource::PluginHook => 0,
+        PartSource::SkillFrontmatterHook
+        | PartSource::CommandFrontmatterHook
+        | PartSource::AgentFrontmatterHook => 1,
+        _ => 2,
+    });
+    let mut rows = Vec::<Vec<&Needed>>::new();
+    let mut scripts = BTreeMap::new();
+    for part in display {
+        let index = part
+            .script_key()
+            .map_or(rows.len(), |key| *scripts.entry(key).or_insert(rows.len()));
+        if let Some(row) = rows.get_mut(index) {
+            row.push(part);
+        } else {
+            rows.push(vec![part]);
+        }
+    }
+    rows
+}
+
 fn write_header(
     out: &mut impl Write,
     theme: &Theme,
     part: &Needed,
     agents: &[Agent],
+    lock: bool,
 ) -> io::Result<()> {
     let name = theme.paint(Theme::bold(), &review_field(&part.package));
     let version = part
         .version
         .as_deref()
         .map_or_else(|| "(untagged)".into(), review_field);
-    let tag = if part.source_confirmed {
+    let tag = if lock {
+        "matches ks.lock".into()
+    } else if part.source_confirmed {
         theme.paint(Theme::bold(), "known source")
     } else {
         theme.paint(Theme::strong(), "new source")
     };
     writeln!(out, "{name} {version}   {tag}")?;
-    let sentence = if part.source_confirmed {
+    let sentence = if lock {
+        ""
+    } else if part.source_confirmed {
         "."
     } else {
         ". You have not installed anything from it before."
@@ -676,6 +813,9 @@ fn write_header(
             ),
             theme.paint(Theme::path(), &review_field(declared))
         )?;
+    }
+    if lock {
+        return Ok(());
     }
     let names = agents
         .iter()
@@ -702,7 +842,7 @@ fn write_spans(
         .copied()
         .chain(tail.split_whitespace().map(|word| (word, Style::new())))
     {
-        let attaches = span.starts_with(['.', ',']);
+        let attaches = span.starts_with(['.', ',', ':']);
         let separator = usize::from(!first && !attaches);
         if !first && !attaches && columns + separator + span.width() > theme.width {
             write!(out, "\n{hang}")?;
@@ -738,12 +878,19 @@ fn write_wrapped(
     Ok(())
 }
 
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum ReviewDetail {
+    Lock,
+    Full,
+    Verbose,
+}
+
 fn write_part(
     out: &mut impl Write,
     theme: &Theme,
     row: &[&Needed],
     targets: &[Agent],
-    verbose: bool,
+    detail: ReviewDetail,
 ) -> io::Result<()> {
     let first = row[0];
     let name = first.display_name();
@@ -761,7 +908,7 @@ fn write_part(
         .and_then(|name| name.split_once(' '))
         .map(|(kind, _)| kind);
     let without = first.selector.as_deref().and_then(container_name);
-    let consequence = match container_kind {
+    let consequence = match container_kind.filter(|_| detail != ReviewDetail::Lock) {
         Some(kind) if !first.cannot_skip() => {
             let removed = without.as_deref().and_then(|name| name.split_once(' '));
             format!(
@@ -806,8 +953,8 @@ fn write_part(
         )?;
     }
     if first.part_kind == ApprovalKind::Hook {
-        write_hook_capabilities(out, theme, row, targets)?;
-        if verbose {
+        write_hook_capabilities(out, theme, row, targets, detail)?;
+        if detail == ReviewDetail::Verbose {
             write_hook_details(out, theme, row)?;
         }
     } else {
@@ -819,6 +966,9 @@ fn write_part(
                 lines.only.entry(agent).or_default().push(line);
             }
         }
+        if detail == ReviewDetail::Lock {
+            return write_strong_capabilities(out, theme, lines, targets, &first.package);
+        }
         write_capabilities(out, theme, lines, targets)?;
         for &agent in targets
             .iter()
@@ -826,7 +976,7 @@ fn write_part(
         {
             write_not_run(out, theme, agent, &[], 0)?;
         }
-        if verbose {
+        if detail == ReviewDetail::Verbose {
             write_wrapped(out, theme, Style::new(), &first.action(), "    ", "      ")?;
         }
     }
@@ -838,6 +988,7 @@ fn write_hook_capabilities(
     theme: &Theme,
     row: &[&Needed],
     targets: &[Agent],
+    detail: ReviewDetail,
 ) -> io::Result<()> {
     let mut by_targets = BTreeMap::<Vec<Agent>, Vec<&str>>::new();
     for part in row {
@@ -888,6 +1039,9 @@ fn write_hook_capabilities(
             }
         }
     }
+    if detail == ReviewDetail::Lock {
+        return write_strong_capabilities(out, theme, lines, targets, &first.package);
+    }
     write_capabilities(out, theme, lines, targets)?;
     for &agent in targets {
         let missing: Vec<_> = row
@@ -905,6 +1059,49 @@ fn write_hook_capabilities(
             };
             write_not_run(out, theme, agent, &labels, count)?;
         }
+    }
+    Ok(())
+}
+
+fn write_strong_capabilities(
+    out: &mut impl Write,
+    theme: &Theme,
+    lines: capabilities::Lines,
+    targets: &[Agent],
+    package: &str,
+) -> io::Result<()> {
+    let groups = std::iter::once((None, lines.both)).chain(
+        lines
+            .only
+            .into_iter()
+            .map(|(agent, lines)| (Some(agent), lines)),
+    );
+    let mut weaker = 0;
+    for (agent, lines) in groups {
+        let mut seen = BTreeSet::new();
+        for line in lines.iter().filter(|line| seen.insert(&line.phrase)) {
+            if line.tier != Tier::Strong {
+                weaker += 1;
+                continue;
+            }
+            let phrase = match agent {
+                Some(agent) if targets.len() > 1 => {
+                    format!("{}: {}", agent.display_name(), line.phrase)
+                }
+                _ => line.phrase.clone(),
+            };
+            write_wrapped(out, theme, Theme::strong(), &phrase, "    ", "      ")?;
+        }
+    }
+    if weaker != 0 {
+        write_spans(
+            out,
+            theme,
+            &[(&format!("and {weaker} weaker"), Theme::bold())],
+            &format!(": ks info {} -v", review_field(package)),
+            "    ",
+            "      ",
+        )?;
     }
     Ok(())
 }
@@ -1532,6 +1729,7 @@ pub(super) fn prepare(
                     runnable,
                     review_context: Vec::new(),
                     other_reasons: BTreeSet::new(),
+                    lock_review: LockReview::Full,
                     same_event_scripts,
                     agents: if runs_here {
                         vec![agent.as_str()]
@@ -1690,6 +1888,47 @@ pub(super) fn describe_history(
             trees,
         ));
     }
+}
+
+/// Classify a lock match for display only. Authorization still uses the usual checks.
+pub(super) fn describe_lock_review(needed: &mut [Needed], previous: &Lock, stamp: Option<&Stamp>) {
+    for part in needed {
+        if part.case != Case::Local
+            || part
+                .other_reasons
+                .iter()
+                .any(|(_, reason)| reason != Case::Local.description())
+        {
+            continue;
+        }
+        let existed = previous.packages.iter().any(|package| {
+            package.name == part.package
+                && package.source.as_str() == part.source
+                && package.approvals.contains(&part.approval)
+        });
+        if existed {
+            part.lock_review = if stamp.is_none_or(|stamp| {
+                stamp.recorded_approval(&part.package, &part.source, &part.approval)
+            }) {
+                LockReview::Matches
+            } else {
+                LockReview::Unrecorded
+            };
+        }
+    }
+}
+
+pub(crate) fn compact_packages(needed: &[Needed]) -> BTreeSet<&str> {
+    let full: BTreeSet<_> = needed
+        .iter()
+        .filter(|part| part.lock_review != LockReview::Matches)
+        .map(|part| part.package.as_str())
+        .collect();
+    needed
+        .iter()
+        .map(|part| part.package.as_str())
+        .filter(|name| !full.contains(name))
+        .collect()
 }
 
 pub(super) fn add_lock_approvals(lock: &mut Lock, needed: &[Needed]) {
@@ -2002,7 +2241,15 @@ pub(super) fn blocked(
                 part.selector.is_some() && direct.dependencies.contains_key(&part.package)
             }) {
                 let help = if matches!(operation, Operation::Add(_)) {
-                    "choose parts to leave out at the prompt, or pass `--without <part>`"
+                    let compact = compact_packages(needed);
+                    if needed
+                        .iter()
+                        .all(|part| compact.contains(part.package.as_str()))
+                    {
+                        "pass `--without <part>` to exclude an executable part"
+                    } else {
+                        "choose parts to leave out at the prompt, or pass `--without <part>`"
+                    }
                 } else {
                     "leave a part out with `without = [...]` in ks.toml"
                 };

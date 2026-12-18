@@ -229,6 +229,14 @@ For declared powers, each statement starts with `The publisher says` and
 ends with `Nothing enforces this yet.` Use `-v` to list the declared entries.
 The review also says `ks cannot verify this code.`
 
+When sync or add needs only local confirmation for a package whose executable
+approvals match `ks.lock`, it shows a compact review. Each row lists its
+strongest capabilities and counts the weaker ones. Run `ks info <name> -v`
+for every capability, event and argument. The lock confirms that the files
+match. It cannot tell you who reviewed them or whether the code is safe.
+Approvals added or changed since the last successful sync get the full review,
+even if the current lock already contains them.
+
 | Situation | Example reason |
 | --- | --- |
 | Definition changed | `Changed since you approved 1.0.0: the definition changed` |
@@ -239,9 +247,10 @@ The review also says `ks cannot verify this code.`
 | First confirmation for Codex | `this hook has not been confirmed for Codex on this machine` |
 | Codex confirmation for a new store checksum | `content changed since you confirmed it` |
 
-At `Let <package> run this code?`, enter `y` to accept, or press Enter or
-enter `n` to decline. When `c` is offered, enter it to choose parts to leave
-out. Answer `y` at each `Leave out? [y/N]` prompt for a group you want to
+Enter `y` to accept a trust prompt, or press Enter or enter `n` to decline.
+The compact lock prompt asks for confirmation on this machine. When `c` is
+offered in a full review, enter it to choose parts to leave out. Answer `y`
+at each `Leave out? [y/N]` prompt for a group you want to
 exclude. Review the `Left out` list and enter `y` to install the rest, or
 enter `c` to change your choices. Leaving out every part declines the
 installation.

@@ -393,6 +393,31 @@ fn executable_package_requires_approval_and_trust_records_it_in_locked_order() {
     let lock =
         knacksack::lock::Lock::parse(&fs::read_to_string(root.join("ks.lock")).unwrap()).unwrap();
     assert_eq!(lock.packages[0].approvals.len(), 3);
+    let approved_lock = fs::read(root.join("ks.lock")).unwrap();
+    let other_state = root.join("other-state");
+    command(root)
+        .env("KNACKSACK_STATE_DIR", &other_state)
+        .args(["sync", "--locked", "--agent", "claude"])
+        .assert()
+        .code(1)
+        .stderr(contains("need confirmation on this machine"))
+        .stderr(contains("matches ks.lock").not());
+    let unconfirmed = command(root)
+        .env("KNACKSACK_STATE_DIR", &other_state)
+        .args(["sync", "--locked", "--agent", "claude", "--json"])
+        .assert()
+        .code(1)
+        .stderr(contains("matches ks.lock").not());
+    let json: serde_json::Value = serde_json::from_slice(&unconfirmed.get_output().stdout).unwrap();
+    let needed = json["needed"].as_array().unwrap();
+    assert_eq!(needed.len(), 3);
+    assert!(
+        needed
+            .iter()
+            .all(|part| part["case"] == "local" && part["history"] == "new")
+    );
+    assert!(!other_state.join("trust/local-approvals.json").exists());
+    assert_eq!(fs::read(root.join("ks.lock")).unwrap(), approved_lock);
     let calls = fs::read(root.join("home/calls")).unwrap();
     command(root)
         .args(["sync", "--locked", "--agent", "claude"])

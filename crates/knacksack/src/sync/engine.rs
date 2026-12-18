@@ -763,6 +763,16 @@ impl Engine<'_> {
                     let direct = manifest::parse(&manifest_bytes)?;
                     let adopting =
                         !reviewed.is_empty() || matches!(request.operation, Operation::AddMany(_));
+                    if !adopting && matches!(request.operation, Operation::Sync | Operation::Add(_))
+                    {
+                        let prior = Stamp::read(self.stamp, &self.session.scope).filter(|stamp| {
+                            !lock_bytes
+                                .as_deref()
+                                .is_some_and(|bytes| stamp.matches_lock(bytes))
+                        });
+                        trust::describe_lock_review(&mut report.needed, previous, prior.as_ref());
+                    }
+                    let compact = trust::compact_packages(&report.needed);
                     let skippable: Vec<_> = if adopting || request.locked {
                         Vec::new()
                     } else {
@@ -770,6 +780,7 @@ impl Engine<'_> {
                             .needed
                             .iter()
                             .filter(|part| direct.dependencies.contains_key(&part.package))
+                            .filter(|part| !compact.contains(part.package.as_str()))
                             .map(Needed::key)
                             .filter(|key| manifest::valid_without(&key.selector))
                             .collect::<BTreeSet<_>>()

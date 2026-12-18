@@ -23,7 +23,9 @@ use crate::{
     ExitCode, Globals,
     executable::PartSource,
     lock::{ApprovalKind, Lock, LockedPackage},
-    sync::trust::{Answer, Needed, PartKey, Prompter, write_prompt_lines, write_review_lines},
+    sync::trust::{
+        Answer, Needed, PartKey, Prompter, compact_packages, write_prompt_lines, write_review_lines,
+    },
 };
 
 /// Prompt on stderr only when the input and output are terminals.
@@ -145,12 +147,17 @@ fn confirm_from(
         return Answer::Declined;
     }
     let names: BTreeSet<_> = needed.iter().map(|part| part.package.as_str()).collect();
+    let compact = compact_packages(needed);
+    let lock_only = !compact.is_empty() && compact == names;
     let subject = if names.len() == 1 {
         review_field(names.first().expect("one package"))
     } else {
         format!("these {} packages", names.len())
     };
-    let rows = crate::sync::trust::pick_rows(needed, skippable);
+    let rows: Vec<_> = crate::sync::trust::pick_rows(needed, skippable)
+        .into_iter()
+        .filter(|row| !compact.contains(row.key.package.as_str()))
+        .collect();
     let can_choose = !rows.is_empty()
         && (rows.len() > 1 || needed.iter().any(|part| !part.excluded_by(&rows[0].key)));
     let mut checked = vec![true; rows.len()];
@@ -160,11 +167,17 @@ fn confirm_from(
             .zip(&checked)
             .filter_map(|(row, &checked)| (!checked).then_some(row))
             .collect();
-        let (text, yes, choose) = if excluded.is_empty() {
+        let (text, yes, choose) = if lock_only {
+            (
+                format!("Let {subject} run this code on this machine?"),
+                "yes, trust this lock here",
+                None,
+            )
+        } else if excluded.is_empty() {
             (
                 format!("Let {subject} run this code?"),
                 "yes, install everything",
-                "choose parts to leave out",
+                Some("choose parts to leave out"),
             )
         } else {
             let noun = if excluded.len() == 1 {
@@ -178,14 +191,18 @@ fn confirm_from(
                     excluded.len()
                 ),
                 "yes, install the rest",
-                "change what is left out",
+                Some("change what is left out"),
             )
         };
         let question = Question {
             text: &text,
             yes,
-            no: "no, install nothing",
-            choose: can_choose.then_some(choose),
+            no: if lock_only {
+                "no, trust none of them"
+            } else {
+                "no, install nothing"
+            },
+            choose: choose.filter(|_| can_choose),
         };
         let choice = {
             let (input, out) = &mut *io.borrow_mut();
@@ -512,6 +529,180 @@ pub fn packages(lock: &Lock) -> Vec<Value> {
 mod prompt_tests {
     use super::*;
     use crate::output::powers::DECLARED_NOTE;
+
+    fn locked_mcp(name: &str) -> Needed {
+        use crate::sync::trust::Case;
+        Needed::fixture(
+            name,
+            Some("1.0.0"),
+            &["claude"],
+            ApprovalKind::Mcp,
+            "serve",
+            "server",
+            Case::Local,
+        )
+        .with_lock_match()
+    }
+
+    #[test]
+    fn lock_review_uses_one_compact_question_for_local_approval() {
+        let parts = [locked_mcp("demo"), locked_mcp("second")];
+        for width in [80, 100] {
+            for theme in [Theme::plain(width), Theme::coloured(width)] {
+                for count in 1..=2 {
+                    let mut out = Vec::new();
+                    let keys = parts[..count].iter().map(Needed::key).collect::<Vec<_>>();
+                    let answer = confirm_lines(
+                        b"n\n".as_slice(),
+                        &mut out,
+                        &theme,
+                        &parts[..count],
+                        &keys,
+                        false,
+                    );
+                    assert_eq!(answer, Answer::Declined);
+                    let text = String::from_utf8(out).unwrap();
+                    let list = if count == 1 {
+                        "demo, which runs"
+                    } else {
+                        "2 packages that run"
+                    };
+                    let intro =
+                        format!("ks.lock lists {list} code on your computer, as you, every time,");
+                    let bold = |text: &str| theme.paint(Theme::bold(), text);
+                    let verification = "The files match the lock. That does not mean anyone you know reviewed the code,";
+                    let mut expected = if width == 80 {
+                        format!(
+                            "{}\n  {}\n{verification}\n  or that it is safe.\n",
+                            bold(&intro),
+                            bold("without asking.")
+                        )
+                    } else {
+                        format!(
+                            "{}\n{verification} or that it is safe.\n",
+                            bold(&format!("{intro} without asking."))
+                        )
+                    };
+                    for part in &parts[..count] {
+                        let name = &part.package;
+                        let path = format!("path+{name}");
+                        expected.push_str(&format!(
+                            "\n{} 1.0.0   matches ks.lock\n  from {}\n  {}  {}\n    {}: ks info {name} -v\n  {} The publisher does not say, and nothing limits it yet.\n",
+                            bold(name),
+                            theme.paint(Theme::path(), &path),
+                            theme.paint(Theme::path(), "serve"),
+                            bold("1 MCP server"),
+                            bold("and 1 weaker"),
+                            theme.paint(Theme::undeclared(), "Not declared."),
+                        ));
+                    }
+                    let name = if count == 1 {
+                        "demo"
+                    } else {
+                        "these 2 packages"
+                    };
+                    let question = format!("Let {name} run this code on this machine?");
+                    expected.push_str(&format!(
+                        "\n  {}\n\n{} {}\n  {}  yes, trust this lock here\n  {}  no, trust none of them {}\n",
+                        theme.paint(Theme::dim(), "All capabilities, events and arguments: ks info <name> -v"),
+                        theme.paint(Theme::strong(), "?"),
+                        bold(&question),
+                        theme.paint(Theme::key_yes(), "y"),
+                        theme.paint(Theme::key_no(), "n"),
+                        bold("(default, same as Enter)"),
+                    ));
+                    let (screen, answered) =
+                        text.rsplit_once('\n').unwrap().0.rsplit_once('\n').unwrap();
+                    assert_eq!(format!("{screen}\n"), expected);
+                    assert!(answered.ends_with(&*theme.paint(Theme::path(), "no")));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn lock_review_shows_all_strong_capabilities_on_a_row_with_weaker_ones() {
+        use crate::sync::trust::Case;
+        let parts = [
+            "session_start",
+            "pre_tool_use",
+            "permission_request",
+            "notification",
+        ]
+        .map(|event| {
+            Needed::fixture(
+                "demo",
+                Some("1.0.0"),
+                if event == "notification" {
+                    &["claude"]
+                } else {
+                    &["claude", "codex"]
+                },
+                ApprovalKind::Hook,
+                &format!("hooks/hooks.json:{event}:0:0"),
+                r#"sh "${CLAUDE_PLUGIN_ROOT}/script.sh""#,
+                Case::Local,
+            )
+            .with_lock_match()
+        });
+        let mut output = Vec::new();
+        assert_eq!(
+            confirm_lines(
+                b"y\n".as_slice(),
+                &mut output,
+                &Theme::plain(100),
+                &parts,
+                &[],
+                false
+            ),
+            Answer::Accepted
+        );
+        let text = String::from_utf8(output).unwrap();
+        let flattened = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(flattened.contains("script.sh 4 hooks"), "{text}");
+        assert!(
+            flattened.contains("and 2 weaker: ks info demo -v"),
+            "{text}"
+        );
+        for phrase in [
+            "Claude Code: runs at session start, can add hidden text Claude reads, and make later shell commands start with code it chooses",
+            "Claude Code: can rewrite, block or approve Claude's actions before they run, without asking you",
+            "Claude Code: can answer permission prompts for you, and change your permission rules and mode",
+            "Codex: can rewrite or block Codex's actions before they run",
+            "Codex: can answer approval prompts for you",
+        ] {
+            assert!(flattened.contains(phrase), "{text}");
+        }
+        assert!(!text.contains("sees notifications"));
+    }
+
+    #[test]
+    fn mixed_review_answers_once_and_keeps_the_full_review_for_new_code() {
+        let locked = locked_mcp("demo");
+        let fresh = Needed::fixture(
+            "new",
+            None,
+            &["claude"],
+            ApprovalKind::Mcp,
+            "serve",
+            "server",
+            crate::sync::trust::Case::New,
+        );
+        let mut out = Vec::new();
+        let answer = confirm_lines(
+            b"y\n".as_slice(),
+            &mut out,
+            &Theme::plain(80),
+            &[locked, fresh],
+            &[],
+            false,
+        );
+        assert_eq!(answer, Answer::Accepted);
+        let text = String::from_utf8(out).unwrap();
+        assert!(text.contains("demo 1.0.0   matches ks.lock\n"), "{text}");
+        assert!(text.contains("new (untagged)   new source\n"), "{text}");
+        assert_eq!(text.matches("\n? ").count(), 1, "{text}");
+    }
 
     #[test]
     fn choosing_parts_requires_confirmation_of_the_remaining_install() {
