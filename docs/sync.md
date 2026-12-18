@@ -212,6 +212,9 @@ all rows.
 ## Executable part approvals
 
 Sync asks once before installing executable parts that need confirmation.
+Installing a package for an agent that does not own it in this scope requires
+review of the parts the agent runs, even when the lock and machine already
+approve them. This includes installing from a lock written before sync.
 The prompt groups parts by package and agent and shows what each part runs or loads, what its
 publisher says it needs, and why it needs confirmation. For a package from a folder
 marketplace, one line beneath the package header shows the resolved folder and
@@ -285,7 +288,11 @@ keeps existing approvals. A definition-only edit affects that part's approval.
 A change to shared code requires approval for every executable part in the
 package. A part excluded by `without` loses its carried approval during
 resolution. Codex still requires confirmation for a hook when the package's
-store checksum changes.
+store checksum changes. A machine-wide hook confirmation alone cannot grant
+trust to a new installation. Sync needs matching pending grant evidence or
+fresh consent for that scope.
+If an install fails before the agent records ownership, a retry reviews its
+executable parts again unless matching pending hook grant evidence covers them.
 
 Before granting a confirmed hook in Codex, sync writes
 `pending-hook-grants.json` in the scope's command state directory. Each

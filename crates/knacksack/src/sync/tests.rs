@@ -48,6 +48,93 @@ fn bare_skill() -> Entry {
 }
 
 #[test]
+fn installation_reviews_follow_scoped_ownership_and_runnable_parts() {
+    use super::trust::{Case, preview_new_targets};
+    use crate::agents::{
+        local_trust::LocalTrust,
+        marker::{OwnedPackage, Owner},
+        state::owner_path,
+    };
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let store = Store::open(root.join("cache")).unwrap();
+    let runner = Arc::new(FakeRunner::with_handler(|_| {
+        panic!("preview started an agent")
+    }));
+    let env = AgentEnv::new(root.join("home"), root.join("state"), runner.clone());
+    let mut locked = package("demo", SourceId::path("demo").unwrap());
+    let entries = [
+        (".mcp.json", r#"{"fixture":{"command":"fixture"}}"#),
+        (
+            "hooks/hooks.json",
+            r#"{"hooks":{"SessionStart":[{"hooks":[{"command":"fixture"}]}],"session_end":[{"hooks":[{"command":"fixture"}]}]}}"#,
+        ),
+    ]
+    .map(|(path, bytes)| Entry { path: path.into(), kind: EntryKind::File, bytes: bytes.as_bytes().to_vec() });
+    locked.checksum = checksum(Domain::Tree, &entries).unwrap();
+    store
+        .add_tree(
+            &entries,
+            &locked.checksum,
+            NamePolicy::Host,
+            Limits::default(),
+        )
+        .unwrap();
+    locked.without.push("hook:session_start".into());
+    let desired = desired::package(&locked, &store, &desired::Mode::Preview).unwrap();
+    let mut local = LocalTrust::open(&env.state_dir).unwrap();
+    for (approval, _) in desired::computed_approvals(
+        &locked.name,
+        &locked.checksum,
+        &desired.parts,
+        &desired.tree,
+    )
+    .unwrap()
+    {
+        local
+            .record(&locked.name, &locked.source, &approval)
+            .unwrap();
+        locked.approvals.push(approval);
+    }
+    let lock = Lock::new(vec![locked]);
+    let preview = |scope, previous| {
+        let session = Session::new(
+            ScopePaths {
+                manifest: root.join("ks.toml"),
+                lock: root.join("ks.lock"),
+            },
+            scope,
+            &env.state_dir,
+        );
+        preview_new_targets(&session, &env, &store, &[&CodexAdapter], previous, &lock).unwrap()
+    };
+    let global = ScopeId::global();
+    let project = ScopeId::project(root).unwrap();
+    assert!(preview(global.clone(), Some(&lock)).is_empty());
+    fs::create_dir_all(env.codex_dir()).unwrap();
+    for previous in [None, Some(&lock)] {
+        let review = preview(global.clone(), previous);
+        assert_eq!(review.len(), 1, "{review:?}");
+        assert_eq!(review[0].case, Case::NewTarget);
+        assert!(review[0].description().starts_with("MCP server: fixture"));
+    }
+    let mut owner = Owner::new(Agent::Codex, &global);
+    owner
+        .packages
+        .push(OwnedPackage::from_desired(&global, &desired, env!("CARGO_PKG_VERSION")).unwrap());
+    let marker = owner_path(&env.state_dir, Agent::Codex, &global);
+    fs::create_dir_all(marker.parent().unwrap()).unwrap();
+    owner.write(&marker).unwrap();
+    assert!(preview(global.clone(), Some(&lock)).is_empty());
+    assert_eq!(preview(project, Some(&lock)).len(), 1);
+    owner.packages.clear();
+    owner.write(&marker).unwrap();
+    assert_eq!(preview(global, Some(&lock)).len(), 1);
+    assert!(runner.calls().is_empty());
+}
+
+#[test]
 fn approval_review_includes_only_parts_that_the_agent_runs() {
     use super::trust::{self, Evidence};
     use crate::agents::{Desired, local_trust::LocalTrust};
@@ -116,7 +203,10 @@ fn approval_review_includes_only_parts_that_the_agent_runs() {
                 &scope,
                 &mut wanted,
                 agent,
-                &lock,
+                trust::ReviewState {
+                    lock: &lock,
+                    owned: &None,
+                },
                 &local,
                 &evidence,
                 &mut needed,
@@ -185,7 +275,10 @@ fn unsupported_hook_events_keep_the_original_approvals_for_claude_only() {
             &scope,
             &mut wanted,
             agent,
-            &lock,
+            trust::ReviewState {
+                lock: &lock,
+                owned: &None,
+            },
             &local,
             &evidence,
             &mut needed,
@@ -1333,7 +1426,10 @@ fn committed_lock_prompts_once(old_format: bool, lsp_only: bool) {
 #[test]
 fn approval_prompt_for_a_hook_definition_edit_leaves_mcp_unchanged() {
     use super::trust::{self, Evidence};
-    use crate::agents::local_trust::LocalTrust;
+    use crate::agents::{
+        local_trust::LocalTrust,
+        marker::{OwnedPackage, Owner},
+    };
 
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open(dir.path().join("cache")).unwrap();
@@ -1383,6 +1479,13 @@ fn approval_prompt_for_a_hook_definition_edit_leaves_mcp_unchanged() {
             .unwrap();
     }
     let previous = Lock::new(vec![original.clone()]);
+    let scope = ScopeId::global();
+    let installed = desired::package(&original, &store, &desired::Mode::Preview).unwrap();
+    let mut owner = Owner::new(Agent::Claude, &scope);
+    owner
+        .packages
+        .push(OwnedPackage::from_desired(&scope, &installed, env!("CARGO_PKG_VERSION")).unwrap());
+    let owned = Some(owner);
     let review = |mut changed: LockedPackage| {
         changed
             .approvals
@@ -1391,14 +1494,16 @@ fn approval_prompt_for_a_hook_definition_edit_leaves_mcp_unchanged() {
         let prepared = desired::prepare(&lock, &store, desired::Mode::Preview).unwrap();
         let mut wanted =
             desired::for_agent(&lock, &prepared, Agent::Claude, &Default::default()).unwrap();
-        let scope = ScopeId::global();
         let evidence = Evidence::read(&dir.path().join("pending"), &scope).unwrap();
         let mut needed = Vec::new();
         trust::prepare(
             &scope,
             &mut wanted,
             Agent::Claude,
-            &lock,
+            trust::ReviewState {
+                lock: &lock,
+                owned: &owned,
+            },
             &local,
             &evidence,
             &mut needed,
@@ -1525,7 +1630,10 @@ fn existing_claude_approval_does_not_confirm_codex_or_a_changed_store_tree() {
             &scope,
             &mut wanted,
             agent,
-            &lock,
+            trust::ReviewState {
+                lock: &lock,
+                owned: &None,
+            },
             local,
             evidence,
             &mut needed,
@@ -1533,10 +1641,9 @@ fn existing_claude_approval_does_not_confirm_codex_or_a_changed_store_tree() {
         .unwrap();
         (wanted, needed)
     };
-    assert!(
-        check(Agent::Claude, &original, &local, &evidence)
-            .1
-            .is_empty()
+    assert_eq!(
+        check(Agent::Claude, &original, &local, &evidence).1[0].case,
+        Case::NewTarget
     );
     let (want, first_codex) = check(Agent::Codex, &original, &local, &evidence);
     assert_eq!(first_codex[0].case, Case::Codex);

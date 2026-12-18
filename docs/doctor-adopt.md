@@ -168,6 +168,12 @@ edits. When a new declaration loses its Codex copy and keeps its Claude Code
 copy, adopt writes `agents = ["claude"]`. The skip is informational in an
 unnamed scan. A named request for the skipped copy exits 1.
 
+For a package the agent has yet to install in this scope, adopt lists the parts
+that need approval in the executable review. Use `--dry-run --json` to get
+them in the `target_reviews` field. `--yes` confirms adoption and does not
+approve executable parts. Approve the parts at the separate trust prompt or
+pass `--trust` to accept them in an unattended run.
+
 Adopt requires approval for every hook or MCP server in its trust prompt.
 Declining leaves the native copy and the project files intact. Per-part
 skipping is unavailable during adoption because it changes the managed copy.

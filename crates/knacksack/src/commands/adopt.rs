@@ -16,7 +16,7 @@ use crate::{
         edit::{Operation, quote_argument},
         engine::{Engine, Request},
         session::Session,
-        trust::Answer,
+        trust::{self, Answer},
     },
 };
 
@@ -28,6 +28,20 @@ pub(super) fn run(globals: &Globals, options: &AdoptArgs) -> ExitCode {
     let result = execute(globals, options, &mut report);
     crate::progress::end();
     match result {
+        Err(error) if globals.json && !report.target_reviews.is_empty() => {
+            super::report_diagnostics(
+                globals,
+                &error,
+                &crate::output::sanitize::diagnostic(&error),
+                None,
+                [(
+                    "target_reviews".into(),
+                    serde_json::json!(report.target_reviews),
+                )]
+                .into_iter()
+                .collect(),
+            )
+        }
         Err(error) => super::report_sanitized(globals, &error),
         Ok(completed) => render::finish(
             globals,
@@ -110,22 +124,52 @@ fn execute(
     if options.dry_run || (complete_inventory && !globals.quiet && !globals.json) {
         adoption.preview_edits(&mut plan);
     }
+    if complete_inventory && let Some(proposed) = &plan.lock {
+        match trust::preview_new_targets(
+            &session,
+            &env,
+            &store,
+            &ADAPTERS,
+            existing.as_ref(),
+            proposed,
+        ) {
+            Ok(review) => plan.target_reviews = review,
+            Err(error) => {
+                let scope = if globals.global { " -g" } else { "" };
+                let help = format!("run `ks doctor{scope}` before retrying adoption");
+                if !options.dry_run {
+                    return Err(error.help(help));
+                }
+                plan.warnings.push(
+                    Diagnostic::warning("could not preview the executable parts")
+                        .cause(error.headline)
+                        .help(help),
+                );
+            }
+        }
+    }
     crate::progress::end();
-    let confirming =
-        complete_inventory && !options.dry_run && !options.yes && render::can_confirm(globals);
+    let can_confirm = render::can_confirm(globals);
+    let confirming = complete_inventory && !options.dry_run && !options.yes && can_confirm;
+    let show_target_reviews =
+        options.trust || (!globals.quiet && !globals.json && (options.dry_run || !can_confirm));
+    // With explicit trust, the preview is the only review before installation.
+    let preview_required = confirming || (options.trust && !plan.target_reviews.is_empty());
     if let Err(error) = render::preview(
         globals,
         &mut plan,
         options.dry_run,
         options.remove_project_scope,
         confirming,
-    ) && confirming
+        show_target_reviews,
+    ) && preview_required
     {
         return Err(
             Diagnostic::new("could not show the adoption preview", ExitCode::Failure)
                 .cause(error.to_string()),
         );
     }
+    report.target_reviews = std::mem::take(&mut plan.target_reviews);
     report.skipped.append(&mut plan.skipped);
     report.warnings.append(&mut plan.warnings);
     report.notes.append(&mut plan.notes);
