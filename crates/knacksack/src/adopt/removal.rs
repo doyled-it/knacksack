@@ -347,9 +347,10 @@ fn edit_state(adoption: &Adoption<'_>, row: &Candidate, locked: &LockedPackage) 
     else {
         return EditState::Unknown("the native install folder is unavailable");
     };
-    let Some(installed) = contents(&install_path) else {
+    let Some(mut installed) = contents(&install_path) else {
         return EditState::Unknown("the native install folder could not be read");
     };
+    installed.retain(|entry| !ClaudeAdapter::is_native_cache_marker(entry));
     let comparison = native
         .read_from_folder
         .as_deref()
@@ -489,4 +490,258 @@ fn retry(adoption: &Adoption<'_>) -> String {
         "`ks adopt`"
     }
     .into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        agents::{
+            Adapter, AgentEnv, Desired, Detection, NativeSource, ScopeId,
+            env::{CommandOutput, FakeRunner},
+            fixture_plugin,
+        },
+        scope::ScopePaths,
+        source::SourceId,
+        store::{Limits, NamePolicy, Store},
+        sync::{desired, session::Session},
+    };
+    use std::sync::Arc;
+
+    struct Fixture {
+        _scratch: tempfile::TempDir,
+        env: AgentEnv,
+        runner: Arc<FakeRunner>,
+        session: Session,
+        store: Store,
+        locked: LockedPackage,
+        row: Candidate,
+    }
+
+    impl Fixture {
+        fn new() -> Self {
+            let scratch = tempfile::tempdir().unwrap();
+            let root = scratch.path().canonicalize().unwrap();
+            let runner = Arc::new(FakeRunner::new());
+            let env = AgentEnv::new(root.join("home"), root.join("state"), runner.clone());
+            fs::create_dir(&env.home).unwrap();
+            let session = Session::new(
+                ScopePaths {
+                    manifest: root.join("ks.toml"),
+                    lock: root.join("ks.lock"),
+                },
+                ScopeId::global(),
+                &env.state_dir,
+            );
+            let installed = root.join("installed");
+            fs::create_dir_all(installed.join(".claude-plugin")).unwrap();
+            fs::write(
+                installed.join(".claude-plugin/plugin.json"),
+                r#"{"name":"demo","version":"1.4.0"}"#,
+            )
+            .unwrap();
+            fs::write(installed.join("README.md"), "original").unwrap();
+            let entries = entries_from_dir(&installed).unwrap();
+            let checksum = checksum(Domain::Tree, &entries).unwrap();
+            let store = Store::open(root.join("cache")).unwrap();
+            store
+                .add_tree(&entries, &checksum, NamePolicy::Host, Limits::default())
+                .unwrap();
+            fs::write(installed.join(".in_use"), "session marker").unwrap();
+            let mut native = fixture_plugin("demo");
+            native.version = Some("1.4.0".into());
+            native.install_path = Some(installed);
+            let url = "https://example.org/team/market";
+            let locked = LockedPackage {
+                name: native.name.clone(),
+                version: Some("1.4.0".parse().unwrap()),
+                source: SourceId::parse_git(url, None).unwrap(),
+                via: None,
+                commit: Some("a".repeat(40)),
+                checksum,
+                dependencies: Vec::new(),
+                without: Vec::new(),
+                agents: vec![Agent::Claude],
+                approvals: Vec::new(),
+                agent_trust: BTreeMap::new(),
+            };
+            Self {
+                _scratch: scratch,
+                env,
+                runner,
+                session,
+                store,
+                locked,
+                row: Candidate {
+                    agent: Agent::Claude,
+                    native,
+                    source: NativeSource::Git {
+                        url: url.into(),
+                        ref_: None,
+                        subdir: None,
+                    },
+                    native_match: None,
+                    history_timed_out: false,
+                },
+            }
+        }
+
+        fn adoption(&self) -> Adoption<'_> {
+            Adoption {
+                env: &self.env,
+                session: &self.session,
+                adapters: &[&ClaudeAdapter],
+                store: &self.store,
+            }
+        }
+
+        fn reply(&self, args: &[&str], stdout: &str) {
+            self.runner.push(
+                Agent::Claude.as_str(),
+                args,
+                Ok(CommandOutput {
+                    status: 0,
+                    stdout: stdout.into(),
+                    stderr: String::new(),
+                }),
+            );
+        }
+    }
+
+    #[test]
+    fn native_local_edits_ignore_only_the_root_marker_file() {
+        let f = Fixture::new();
+        let installed = f.row.native.install_path.as_deref().unwrap();
+        let readme = installed.join("README.md");
+        let state = || edit_state(&f.adoption(), &f.row, &f.locked);
+
+        fs::write(&readme, "edited").unwrap();
+        assert!(matches!(state(), EditState::Modified), "changed file");
+        fs::remove_file(&readme).unwrap();
+        assert!(matches!(state(), EditState::Modified), "removed file");
+        fs::write(&readme, "original").unwrap();
+
+        let other = installed.join(".other");
+        fs::write(&other, "extra").unwrap();
+        assert!(matches!(state(), EditState::Modified), "added dotfile");
+        fs::remove_file(&other).unwrap();
+
+        let sub = installed.join("sub");
+        fs::create_dir(&sub).unwrap();
+        fs::write(sub.join(".in_use"), "nested").unwrap();
+        assert!(matches!(state(), EditState::Modified), "nested marker");
+        fs::remove_file(sub.join(".in_use")).unwrap();
+        fs::remove_dir(sub).unwrap();
+
+        assert!(matches!(state(), EditState::Clean), "only the root marker");
+
+        let marker = installed.join(".in_use");
+        fs::remove_file(&marker).unwrap();
+        fs::create_dir(&marker).unwrap();
+        fs::write(marker.join("extra"), "directory contents").unwrap();
+        assert!(matches!(state(), EditState::Modified), "marker directory");
+
+        #[cfg(unix)]
+        {
+            fs::remove_file(marker.join("extra")).unwrap();
+            fs::remove_dir(&marker).unwrap();
+            std::os::unix::fs::symlink("README.md", marker).unwrap();
+            assert!(matches!(state(), EditState::Modified), "marker symlink");
+        }
+    }
+
+    #[test]
+    fn adoption_removes_native_copy_with_marker_without_edit_confirmation() {
+        let f = Fixture::new();
+        let adoption = f.adoption();
+        let lock = Lock::new(vec![f.locked.clone()]);
+        let desired =
+            Desired::new(desired::prepare(&lock, &f.store, desired::Mode::Full).unwrap()).unwrap();
+        let scope = &f.session.scope;
+        let detection = Detection::classify(Agent::Claude, "2.1.347");
+        let plan = ClaudeAdapter
+            .plan(scope, &desired, &None, &detection)
+            .unwrap();
+        ClaudeAdapter.apply(&f.env, scope, &desired, &plan).unwrap();
+        let owner = ClaudeAdapter.owned(&f.env, scope).unwrap().unwrap();
+        let generated = crate::agents::state::marketplace_dir(
+            &f.env.state_dir,
+            Agent::Claude,
+            scope,
+            owner.generation,
+        )
+        .join("plugins/demo");
+        f.reply(
+            &["plugin", "validate", generated.to_str().unwrap(), "--json"],
+            "{}",
+        );
+        let list = ["plugin", "list", "--json"];
+        f.reply(
+            &list,
+            &serde_json::json!([{
+                "id": "demo@native",
+                "scope": "user",
+                "version": "1.4.0",
+                "enabled": true,
+                "installPath": f.row.native.install_path,
+            }])
+            .to_string(),
+        );
+        f.reply(&list, "[]");
+        let marketplace = ["plugin", "marketplace", "list", "--json"];
+        for _ in 0..2 {
+            f.reply(
+                &marketplace,
+                r#"[{"name":"native","source":"git","url":"https://example.org/team/market"}]"#,
+            );
+        }
+        let uninstall = [
+            "plugin",
+            "uninstall",
+            "demo@native",
+            "--scope",
+            "user",
+            "--keep-data",
+            "--json",
+        ];
+        f.reply(&uninstall, "{}");
+
+        let package = Package {
+            already_declared: true,
+            edit: None,
+            locked: f.locked.clone(),
+            rows: vec![f.row.clone()],
+            unconfirmed_tags: BTreeSet::new(),
+            comparison_timed_out: false,
+            ready: true,
+        };
+        let mut report = ResultSet::default();
+        remove(
+            &adoption,
+            &[package],
+            &lock,
+            false,
+            |confirmation| match confirmation {
+                Confirmation::Modified(key) => {
+                    panic!("unexpected local edits confirmation for {key}")
+                }
+                Confirmation::SharedSettings(key) => {
+                    panic!("unexpected shared settings confirmation for {key}")
+                }
+            },
+            &mut report,
+        );
+        assert!(
+            report.skipped.is_empty(),
+            "{:?}",
+            report
+                .skipped
+                .iter()
+                .map(|row| &row.reason)
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(report.removed.len(), 1);
+        assert_eq!(report.removed[0].plugin, "demo@native");
+        assert!(f.runner.calls().iter().any(|call| call.args == uninstall));
+    }
 }

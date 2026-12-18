@@ -172,8 +172,10 @@ A user-scope copy of the same plugin stays installed alongside the project copy.
 If you leave the project-scope copy in place, adopt gives the command to
 remove it later.
 When matching source files are available, adopt checks for local edits and
-asks separately before removing a modified copy. The preview counts copies
-whose local edits could not be checked. Use `-v` for the reason for each copy.
+asks separately before removing a modified copy. This check ignores the
+top-level `.in_use` file that Claude Code writes in its native install folder.
+The preview counts copies whose local edits could not be checked. Use `-v` for
+the reason for each copy.
 The reinstall journal cannot restore edits made to the native cached files.
 
 Before each removal, adopt records the reinstall command in
