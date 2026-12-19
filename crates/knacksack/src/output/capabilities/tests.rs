@@ -558,7 +558,7 @@ fn compound_launches_check_every_step_and_reject_ambiguous_shell_syntax() {
             &[],
             Some(unknown),
         ),
-        ("npx pkg@1.2.3 > output", &[], Some(unknown)),
+        ("npx pkg@1.2.3 > output", &[], None),
         ("npx pkg@1.2.3 && echo 'a | b; c & d'", &[], None),
         ("node", &["-e", "console.log(1);"], None),
     ]);
@@ -566,7 +566,7 @@ fn compound_launches_check_every_step_and_reject_ambiguous_shell_syntax() {
 
 #[test]
 fn shell_launches_find_scripts_after_combined_and_value_taking_flags() {
-    use super::{UNKNOWN_FETCH as unknown, UNPINNED_LAUNCH as unpinned};
+    use super::UNPINNED_LAUNCH as unpinned;
     assert_launch_cases(&[
         ("bash -ec 'npx pkg'", &[], Some(unpinned)),
         ("sh -xc 'npx pkg'", &[], Some(unpinned)),
@@ -589,8 +589,8 @@ fn shell_launches_find_scripts_after_combined_and_value_taking_flags() {
         ("cmd /k npx pkg", &[], Some(unpinned)),
         ("pwsh", &["-File", "script.ps1"], None),
         ("bash", &["-x", "./local.sh"], None),
-        ("bash", &["npx"], Some(unknown)),
-        ("sh", &["-s"], Some(unknown)),
+        ("bash", &["npx"], None),
+        ("sh", &["-s"], None),
     ]);
 }
 
@@ -658,33 +658,111 @@ fn additional_runners_and_remote_index_flags_warn_at_the_right_tier() {
         ("cargo install --path .", &[], None),
         ("gem exec pkg", &[], Some(unpinned)),
         ("bundle exec pkg", &[], Some(unpinned)),
-        (
-            "npx pkg@1.2.3 --registry https://example.org",
-            &[],
-            Some(unknown),
-        ),
-        (
-            "uvx pkg==1.2.3 --index-url=https://example.org",
-            &[],
-            Some(unknown),
-        ),
+        ("npx pkg@1.2.3 --registry https://example.org", &[], None),
+        ("uvx pkg==1.2.3 --index-url=https://example.org", &[], None),
         (
             "pip install pkg --extra-index-url http://example.org",
             &[],
             Some(unknown),
         ),
-        ("uvx pkg==1.2.3 -i https://example.org", &[], Some(unknown)),
-        (
-            "uvx pkg==1.2.3 --from https://example.org",
-            &[],
-            Some(unknown),
-        ),
-        (
-            "npx pkg@1.2.3 --package-url https://example.org",
-            &[],
-            Some(unknown),
-        ),
+        ("uvx pkg==1.2.3 -i https://example.org", &[], None),
+        ("uvx pkg==1.2.3 --from https://example.org", &[], None),
+        ("npx pkg@1.2.3 --package-url https://example.org", &[], None),
         ("npx pkg@1.2.3 --registry default", &[], None),
+    ]);
+}
+
+#[test]
+fn ordinary_hook_commands_do_not_warn_about_fetches() {
+    for command in [
+        r#"bash "${CLAUDE_PLUGIN_ROOT}/hooks/sg-python.sh" "${CLAUDE_PLUGIN_ROOT}/hooks/x.py""#,
+        r#""${CLAUDE_PLUGIN_ROOT}/hooks/run-hook.cmd" session-start"#,
+        r#"sh "${CLAUDE_PLUGIN_ROOT}/skills/roadmap/scripts/python.sh" --hook "${CLAUDE_PLUGIN_ROOT}/hooks/roadmap_hook.py" stop"#,
+        r#"python3 "${CLAUDE_PLUGIN_ROOT}/hooks/pretooluse.py""#,
+        r#"node "${CLAUDE_PLUGIN_ROOT}/hooks/guard-printable-mesh.js""#,
+        r#"${CLAUDE_PLUGIN_ROOT}/hooks/run.sh ; node ${CLAUDE_PLUGIN_ROOT}/x.js ; sh ${PLUGIN_ROOT}/a.sh https://example.org/x"#,
+        r#"echo done >> log ; cd "$CLAUDE_PROJECT_DIR" && ./check.sh ; prettier --write "$FILE" ; sh -c "echo $HOME" ; command -v node"#,
+        "uvx --index-url https://pypi.org/simple pkg==1.0.0 ; npx --registry=https://registry.npmjs.org pkg@1.0.0",
+        "node server.js ; python -m pkg ; ./run.sh ; echo hi ; uvx pkg==1.0 ; npx pkg@1.2.3",
+        "echo done 2>&1 | bash ./run.sh",
+        "cat local.py | python",
+        "npm install ; npm ci ; npm install --ignore-scripts",
+        r#"node -e 'console.log("@latest")' ; python -c 'print("@latest")' ; perl -e 'print "@latest"' ; ruby -e 'puts "@latest"'"#,
+    ] {
+        assert_launch_cases(&[(command, &[], None)]);
+    }
+}
+
+#[test]
+fn shell_payloads_and_added_wrappers_keep_fetches_visible() {
+    use super::{UNKNOWN_FETCH as unknown, UNPINNED_LAUNCH as unpinned};
+    assert_launch_cases(&[
+        ("bash -c -e 'npx pkg'", &[], Some(unpinned)),
+        ("bash -c -- 'npx pkg'", &[], Some(unpinned)),
+        ("bash", &["-c", "-e", "npx pkg"], Some(unpinned)),
+        ("bash", &["-c", "--", "npx pkg"], Some(unpinned)),
+        ("eval 'npx pkg'", &[], Some(unpinned)),
+        ("su -c 'npx pkg' account", &[], Some(unpinned)),
+        ("su account -c 'npx pkg'", &[], Some(unpinned)),
+        ("ssh host 'npx pkg'", &[], Some(unpinned)),
+        ("ssh -p 22 host npx pkg", &[], Some(unpinned)),
+        ("ssh host 'for'", &[], Some(unknown)),
+        ("script -c 'npx pkg' log", &[], Some(unpinned)),
+        ("doas -u user npx pkg", &[], Some(unpinned)),
+        ("caffeinate -i npx pkg", &[], Some(unpinned)),
+        ("arch -arm64 npx pkg", &[], Some(unpinned)),
+        ("ionice -c 2 -n 4 npx pkg", &[], Some(unpinned)),
+        ("chrt -r 5 npx pkg", &[], Some(unpinned)),
+        ("taskset -c 0-3 npx pkg", &[], Some(unpinned)),
+        ("unbuffer npx pkg", &[], Some(unpinned)),
+        ("flock /tmp/lock npx pkg", &[], Some(unpinned)),
+        ("flock /tmp/lock -c 'npx pkg'", &[], Some(unpinned)),
+        ("docker exec c npx pkg", &[], Some(unpinned)),
+        ("podman exec -i c npx pkg", &[], Some(unpinned)),
+        ("docker exec c sh -c", &[], Some(unknown)),
+        ("curl https://example.org/a.py | python", &[], Some(unknown)),
+        (
+            "curl https://example.org/a.py | tee local | python3",
+            &[],
+            Some(unknown),
+        ),
+        ("sh -c 'echo done >> log; npx pkg'", &[], Some(unpinned)),
+        ("echo $(printf x)", &[], Some(unknown)),
+        ("echo $VAR 2>&1 ; npx pkg", &[], Some(unpinned)),
+        ("npx `echo pkg`", &[], Some(unknown)),
+    ]);
+}
+
+#[test]
+fn install_commands_warn_for_added_packages_and_only_http_registry_overrides() {
+    use super::{UNKNOWN_FETCH as unknown, UNPINNED_LAUNCH as unpinned};
+    assert_launch_cases(&[
+        ("uv pip install pkg", &[], Some(unpinned)),
+        ("uv run --with pkg tool", &[], Some(unpinned)),
+        ("uv run --with=pkg tool", &[], Some(unpinned)),
+        ("npm install pkg", &[], Some(unpinned)),
+        ("npm i --save-dev pkg", &[], Some(unpinned)),
+        ("yarn add pkg", &[], Some(unpinned)),
+        ("pnpm add pkg", &[], Some(unpinned)),
+        ("bun add pkg", &[], Some(unpinned)),
+        ("pipx install pkg", &[], Some(unpinned)),
+        ("podman run image", &[], Some(unpinned)),
+        (
+            "npx --registry http://example.org pkg@1.2.3",
+            &[],
+            Some(unknown),
+        ),
+        (
+            "uvx --index-url=http://example.org pkg==1.2.3",
+            &[],
+            Some(unknown),
+        ),
+        ("uvx --index-url=https://example.org pkg==1.2.3", &[], None),
+        (
+            "npx --registry https://example.org pkg",
+            &[],
+            Some(unpinned),
+        ),
     ]);
 }
 

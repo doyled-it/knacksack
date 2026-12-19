@@ -234,13 +234,26 @@ and URLs in total. Use `-v` for the full text, all event names, shells and raw
 hook IDs. The IDs also appear in JSON.
 
 The review shows how other executable parts launch, including command
-arguments and server URLs. It flags package runners without exact versions,
-remote Deno scripts, pip installs, Docker images without a digest, registry
-crate launches by Cargo, and Ruby gem and bundle execution. It checks simple
-shell commands and known wrappers. A launch it cannot classify prints
-`ks cannot tell what this fetches`, including when a package runner uses an
-HTTP or HTTPS registry override. The review also flags remote MCP servers and
-calls out unencrypted HTTP connections for MCP servers and HTTP hooks.
+arguments and server URLs. It flags unpinned package runs, explicit package
+installs and adds, remote Deno scripts, Docker and Podman images without a
+digest, Cargo registry crate launches, and Ruby gem and bundle execution.
+`npm install` and `npm ci` without a package argument stay quiet.
+
+The review prints `ks cannot tell what this fetches` in three cases.
+
+- It cannot classify the arguments to a known runner or wrapper, a shell
+  command payload such as `sh -c`, `eval`, `su -c`, `ssh`, or
+  `docker exec` or `podman exec`. An HTTP registry or index override also
+  triggers this warning. HTTPS overrides do not trigger it.
+- The command uses shell command substitution with `$(...)` or backticks.
+- A pipeline feeds a download into a shell or interpreter.
+
+Ordinary quotes, `$VAR` and `${VAR}` references, and plain redirections such as
+`>`, `>>` and `2>&1` are accepted without a warning of their own. The review
+does not inspect inline interpreter code such as `node -e`, `python -c`,
+`perl -e` or `ruby -e`, or follow commands through unlisted wrappers. It also
+flags remote MCP servers and unencrypted HTTP connections for MCP servers and
+HTTP hooks.
 The review marks missing or empty powers declarations as `not declared`.
 For declared powers, each statement starts with `The publisher says` and
 ends with `Nothing enforces this yet.` Use `-v` to list the declared entries.
