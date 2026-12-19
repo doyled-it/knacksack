@@ -449,3 +449,110 @@ fn one_target_gets_deduplicated_lines_in_tier_order() {
     assert!(lines.only.is_empty());
     assert_eq!(lines_for(&events, &[]), Lines::default());
 }
+
+#[test]
+fn launcher_warnings_follow_wrappers_and_require_exact_package_pins() {
+    use super::launch_warnings;
+
+    let unpinned = "fetches and runs code that is not pinned to a version";
+    let unknown = "ks cannot tell what this fetches";
+    let cases: &[(&str, &[&str], Option<&str>)] = &[
+        ("env FOO=1 npx pkg", &[], Some(unpinned)),
+        ("env -i FOO=1 npx pkg@1.2.3", &[], None),
+        (
+            "nice -n 5 time -p command -- exec npx pkg",
+            &[],
+            Some(unpinned),
+        ),
+        ("nice -n 5 time -p command -- exec npx pkg@1.2.3", &[], None),
+        (r#"sh -c "npx pkg""#, &[], Some(unpinned)),
+        ("bash", &["-c", "npx pkg"], Some(unpinned)),
+        ("zsh", &["-c", "npx '@scope/pkg@1.2.3'"], None),
+        ("bash", &["-c", "npx pkg | cat"], Some(unknown)),
+        ("sh", &["-c", "npx ${PACKAGE}"], Some(unknown)),
+        (r#"bash -c "npx pkg; echo done""#, &[], Some(unknown)),
+        ("cmd /c npx -y pkg", &[], Some(unpinned)),
+        ("cmd.exe", &["/C", "npx -y pkg@1.2.3"], None),
+        ("cmd", &["/c", "npx pkg & echo done"], Some(unknown)),
+        ("npm exec pkg", &[], Some(unpinned)),
+        ("npm --package pkg exec demo@1.2.3", &[], Some(unpinned)),
+        ("npm --package=pkg@1.2.3 exec demo", &[], None),
+        ("npm --loglevel silent exec pkg", &[], Some(unpinned)),
+        ("npm", &["--silent", "exec", "--", "pkg@1.2.3"], None),
+        ("pnpm --silent dlx pkg", &[], Some(unpinned)),
+        ("pnpm exec", &[], Some(unpinned)),
+        ("pnpm --silent exec @scope/pkg@1.2.3", &[], None),
+        ("yarn dlx pkg", &[], Some(unpinned)),
+        ("yarn --silent dlx @scope/pkg@1.2.3", &[], None),
+        ("bun x pkg", &[], Some(unpinned)),
+        ("bun --silent x pkg@1.2.3", &[], None),
+        ("bunx pkg", &[], Some(unpinned)),
+        ("bunx pkg@1.2.3", &[], None),
+        ("uv tool run pkg", &[], Some(unpinned)),
+        ("uv --quiet tool --quiet run pkg==1.2.3", &[], None),
+        ("uvx --from pkg==1.2.3 command", &[], None),
+        ("pipx run --spec pkg==1.2.3 command", &[], None),
+        ("npx.cmd -y pkg", &[], Some(unpinned)),
+        (r"C:\Tools\NPX.EXE", &["pkg@1.2.3"], None),
+        ("NPX.BAT -y pkg@1.2.3", &[], None),
+        ("npx https://example.org/x.tgz@1.0.0", &[], Some(unpinned)),
+        ("npx git+https://example.org/x@1.0.0", &[], Some(unpinned)),
+        ("npx github:example/pkg@1.0.0", &[], Some(unpinned)),
+        ("npx example/pkg@1.0.0", &[], Some(unpinned)),
+        ("npx ./pkg@1.0.0", &[], Some(unpinned)),
+        ("npx pkg.tgz@1.0.0", &[], Some(unpinned)),
+        ("uvx ./pkg==1.2.3", &[], Some(unpinned)),
+        ("npx -y pkg@latest", &[], Some(unpinned)),
+        ("npx pkg@^1.2.3", &[], Some(unpinned)),
+        ("npx pkg@beta", &[], Some(unpinned)),
+        ("uvx pkg==1.*", &[], Some(unpinned)),
+        ("npx -p @scope/pkg@1.2.3 cmd", &[], None),
+        (
+            "npx --package=pkg@1.2.3 --package=other cmd",
+            &[],
+            Some(unpinned),
+        ),
+        ("node local.js", &[], None),
+    ];
+    for &(command, args, phrase) in cases {
+        assert_eq!(
+            launch_warnings(Some(command), args, None),
+            phrase.map(|phrase| Capability {
+                phrase: phrase.into(),
+                tier: Tier::Strong
+            }),
+            "{command} {args:?}"
+        );
+    }
+}
+
+#[test]
+fn remote_mcp_warnings_identify_plain_http_and_exclude_loopback() {
+    use super::launch_warnings;
+
+    for (url, remote, unencrypted) in [
+        ("https://example.org/mcp", true, false),
+        ("http://example.org/mcp", true, true),
+        ("http://localhost.example.org/mcp", true, true),
+        ("http://127.0.0.1:8080/mcp", false, false),
+        ("http://[::1]:8080/mcp", false, false),
+        ("https://LOCALHOST/mcp", false, false),
+    ] {
+        let warning = launch_warnings(None, &[], Some(url));
+        assert_eq!(warning.is_some(), remote, "{url}");
+        if let Some(warning) = warning {
+            assert_eq!(warning.tier, Tier::Strong, "{url}");
+            assert!(
+                warning
+                    .phrase
+                    .contains("talks to a server it does not control"),
+                "{url}"
+            );
+            assert_eq!(
+                warning.phrase.contains("not encrypted"),
+                unencrypted,
+                "{url}"
+            );
+        }
+    }
+}

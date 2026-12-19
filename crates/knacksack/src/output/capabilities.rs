@@ -633,46 +633,259 @@ pub(crate) fn launch_warnings(
     mcp_url: Option<&str>,
 ) -> Option<Capability> {
     let phrase = if let Some(command) = command {
-        let mut words = command.split_whitespace().chain(args.iter().copied());
-        let program = words.next()?.rsplit(['/', '\\']).next()?;
-        let args: Vec<_> = words.collect();
-        if args.iter().any(|arg| arg.contains("@latest")) || unpinned_runner(program, &args) {
-            "fetches and runs code that is not pinned to a version".into()
+        let mut words = if args.is_empty() {
+            launch_words(command, false).unwrap_or_else(|| command.split_whitespace().collect())
         } else {
-            return None;
-        }
+            vec![command]
+        };
+        words.extend_from_slice(args);
+        command_warning(words)?
     } else {
         let url = mcp_url?;
-        let (scheme, _) = url.split_once("://")?;
-        if !scheme.eq_ignore_ascii_case("https") {
+        let uri = url.parse::<ureq::http::Uri>().ok();
+        if uri
+            .as_ref()
+            .and_then(ureq::http::Uri::host)
+            .is_some_and(|host| {
+                matches!(host, "127.0.0.1" | "[::1]") || host.eq_ignore_ascii_case("localhost")
+            })
+        {
             return None;
         }
-        "talks to a server it does not control".to_owned()
+        if url
+            .split_once("://")
+            .is_some_and(|(scheme, _)| scheme.eq_ignore_ascii_case("http"))
+        {
+            "talks to a server it does not control over HTTP, which is not encrypted"
+        } else {
+            "talks to a server it does not control"
+        }
     };
     Some(Capability {
-        phrase,
+        phrase: phrase.into(),
         tier: Tier::Strong,
     })
 }
 
-fn unpinned_runner(program: &str, args: &[&str]) -> bool {
-    let (python, package_option, args) = match (program, args) {
-        ("npx" | "bunx", args) => (false, "--package", args),
-        ("pnpm", ["dlx", args @ ..]) => (false, "--package", args),
-        ("uvx", args) => (true, "--from", args),
-        ("pipx", ["run", args @ ..]) => (true, "--spec", args),
-        _ => return false,
-    };
-    let mut args = args.iter().copied();
-    let mut explicit_package = false;
-    while let Some(arg) = args.next() {
-        let (flag, value) = arg.split_once('=').unwrap_or((arg, ""));
-        if flag == package_option || (program == "npx" && flag == "-p") {
-            let spec = if value.is_empty() {
-                args.next().unwrap_or("")
-            } else {
-                value
+const UNPINNED_LAUNCH: &str = "fetches and runs code that is not pinned to a version";
+const UNKNOWN_FETCH: &str = "ks cannot tell what this fetches";
+
+fn command_warning(mut words: Vec<&str>) -> Option<&'static str> {
+    loop {
+        let mut remaining = words.as_slice();
+        words = loop {
+            let (program, args) = remaining.split_first()?;
+            if variable_assignment(program) {
+                remaining = args;
+                continue;
+            }
+            let program = program.rsplit(['/', '\\']).next()?.to_ascii_lowercase();
+            let program = match program.rsplit_once('.') {
+                Some((stem, "cmd" | "exe" | "bat")) => stem,
+                _ => &program,
             };
+            match program {
+                "env"
+                    if args.iter().any(|arg| {
+                        matches!(*arg, "-S" | "--split-string")
+                            || arg.starts_with("--split-string=")
+                    }) =>
+                {
+                    return Some(UNKNOWN_FETCH);
+                }
+                "env" | "nice" | "time" | "command" | "exec" => {
+                    remaining = skip_launch_options(args, program);
+                }
+                "sh" | "bash" | "zsh" | "cmd" => {
+                    let windows = program == "cmd";
+                    let flag = args
+                        .iter()
+                        .take_while(|arg| arg.starts_with(if windows { '/' } else { '-' }))
+                        .position(|arg| {
+                            if windows {
+                                arg.eq_ignore_ascii_case("/c")
+                            } else {
+                                matches!(*arg, "-c" | "-lc" | "-cl")
+                            }
+                        })?;
+                    match &args[flag + 1..] {
+                        [payload] => {
+                            let Some(words) =
+                                launch_words(payload, true).filter(|words| !words.is_empty())
+                            else {
+                                return Some(UNKNOWN_FETCH);
+                            };
+                            break words;
+                        }
+                        args if windows
+                            && !args.is_empty()
+                            && args
+                                .iter()
+                                .all(|arg| simple_shell_word(arg) && !arg.contains(' ')) =>
+                        {
+                            break args.to_vec();
+                        }
+                        _ => return Some(UNKNOWN_FETCH),
+                    }
+                }
+                _ => {
+                    let unpinned = runner_options(program, args).map_or_else(
+                        || args.iter().any(|arg| arg.contains("@latest")),
+                        |(python, option, runner_args)| {
+                            let prefix = &args[..args.len() - runner_args.len()];
+                            unpinned_runner(program, prefix, runner_args, python, option)
+                        },
+                    );
+                    return unpinned.then_some(UNPINNED_LAUNCH);
+                }
+            }
+        };
+    }
+}
+
+fn variable_assignment(word: &str) -> bool {
+    word.split_once('=').is_some_and(|(name, _)| {
+        let mut bytes = name.bytes();
+        bytes
+            .next()
+            .is_some_and(|byte| byte.is_ascii_alphabetic() || byte == b'_')
+            && bytes.all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+    })
+}
+
+fn skip_launch_options<'a, 'word>(mut args: &'a [&'word str], program: &str) -> &'a [&'word str] {
+    while let Some((arg, rest)) = args.split_first() {
+        if *arg == "--" {
+            return rest;
+        }
+        if !arg.starts_with('-') && !(program == "env" && variable_assignment(arg)) {
+            break;
+        }
+        let takes_value = match program {
+            "env" => matches!(*arg, "-u" | "--unset" | "-C" | "--chdir"),
+            "nice" => matches!(*arg, "-n" | "--adjustment"),
+            "time" => matches!(*arg, "-f" | "--format" | "-o" | "--output"),
+            "exec" => *arg == "-a",
+            "command" => false,
+            _ => matches!(
+                *arg,
+                "-C" | "--dir"
+                    | "--cwd"
+                    | "--directory"
+                    | "--prefix"
+                    | "--project"
+                    | "--package"
+                    | "--from"
+                    | "--loglevel"
+                    | "--workspace"
+                    | "-w"
+                    | "--filter"
+                    | "-F"
+            ),
+        };
+        args = if takes_value {
+            rest.get(1..).unwrap_or_default()
+        } else {
+            rest
+        };
+    }
+    args
+}
+
+fn runner_options<'a>(
+    program: &str,
+    args: &'a [&'a str],
+) -> Option<(bool, &'static str, &'a [&'a str])> {
+    match program {
+        "npx" | "bunx" => return Some((false, "--package", args)),
+        "uvx" => return Some((true, "--from", args)),
+        _ => {}
+    }
+    match (program, skip_launch_options(args, program)) {
+        ("npm", ["exec", args @ ..])
+        | ("pnpm", ["exec" | "dlx", args @ ..])
+        | ("yarn", ["dlx", args @ ..])
+        | ("bun", ["x", args @ ..]) => Some((false, "--package", args)),
+        ("uv", ["tool", args @ ..]) => match skip_launch_options(args, program) {
+            ["run", args @ ..] => Some((true, "--from", args)),
+            _ => None,
+        },
+        ("pipx", ["run", args @ ..]) => Some((true, "--spec", args)),
+        _ => None,
+    }
+}
+
+fn simple_shell_word(word: &str) -> bool {
+    word.bytes()
+        .all(|byte| byte.is_ascii_alphanumeric() || b" _-./:\\@=+,".contains(&byte))
+}
+
+/// Accept a simple command with optional whole-word quotes. Shell payloads
+/// reject substitutions, operators, escapes and other shell syntax.
+fn launch_words(mut input: &str, strict: bool) -> Option<Vec<&str>> {
+    let mut words = Vec::new();
+    loop {
+        input = input.trim_start_matches([' ', '\t']);
+        if input.is_empty() {
+            return Some(words);
+        }
+        let (word, rest) = if let Some(quote @ ('"' | '\'')) = input.chars().next() {
+            let (word, rest) = input[1..].split_once(quote)?;
+            if !rest.is_empty() && !rest.starts_with([' ', '\t']) {
+                return None;
+            }
+            (word, rest)
+        } else {
+            input.split_once([' ', '\t']).unwrap_or((input, ""))
+        };
+        if word.contains(|ch: char| ch.is_control())
+            || (strict && (!simple_shell_word(word) || word.contains('\\')))
+        {
+            return None;
+        }
+        words.push(word);
+        input = rest;
+    }
+}
+
+fn package_option_value<'a>(
+    arg: &'a str,
+    rest: &mut impl Iterator<Item = &'a str>,
+    program: &str,
+    option: &str,
+) -> Option<&'a str> {
+    let (flag, value) = arg.split_once('=').unwrap_or((arg, ""));
+    if flag == option || (program == "npx" && flag == "-p") {
+        Some(if value.is_empty() {
+            rest.next().unwrap_or("")
+        } else {
+            value
+        })
+    } else {
+        None
+    }
+}
+
+fn unpinned_runner(
+    program: &str,
+    prefix: &[&str],
+    args: &[&str],
+    python: bool,
+    package_option: &str,
+) -> bool {
+    let mut explicit_package = false;
+    let mut prefix = prefix.iter().copied();
+    while let Some(arg) = prefix.next() {
+        if let Some(spec) = package_option_value(arg, &mut prefix, program, package_option) {
+            if !exact_package_version(spec, python) {
+                return true;
+            }
+            explicit_package = true;
+        }
+    }
+    let mut args = args.iter().copied();
+    while let Some(arg) = args.next() {
+        if let Some(spec) = package_option_value(arg, &mut args, program, package_option) {
             if !exact_package_version(spec, python) {
                 return true;
             }
@@ -684,7 +897,10 @@ fn unpinned_runner(program: &str, args: &[&str]) -> bool {
                     .is_some_and(|spec| exact_package_version(spec, python));
         } else if !arg.starts_with('-') {
             return !explicit_package && !exact_package_version(arg, python);
-        } else if !matches!(arg, "-y" | "--yes" | "-q" | "--quiet" | "--no-install") {
+        } else if !matches!(
+            arg,
+            "-y" | "--yes" | "-q" | "--quiet" | "--silent" | "--no-install"
+        ) {
             // An unknown runner option can introduce another package or take a value.
             return true;
         }
@@ -693,9 +909,20 @@ fn unpinned_runner(program: &str, args: &[&str]) -> bool {
 }
 
 fn exact_package_version(spec: &str, python: bool) -> bool {
+    let name_segment = |name: &str| {
+        name.starts_with(|ch: char| ch.is_ascii_alphanumeric() || ch == '_')
+            && name
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || b"._-".contains(&byte))
+            && ![
+                ".tgz", ".tar", ".tar.gz", ".tar.bz2", ".tar.xz", ".zip", ".whl",
+            ]
+            .iter()
+            .any(|suffix| name.to_ascii_lowercase().ends_with(suffix))
+    };
     if python {
         spec.split_once("==").is_some_and(|(name, version)| {
-            !name.is_empty()
+            name_segment(name)
                 && version.starts_with(|ch: char| ch.is_ascii_digit())
                 && version
                     .bytes()
@@ -703,7 +930,14 @@ fn exact_package_version(spec: &str, python: bool) -> bool {
         })
     } else {
         spec.rsplit_once('@').is_some_and(|(name, version)| {
-            !name.is_empty() && semver::Version::parse(version).is_ok()
+            let valid_name = if let Some(scoped) = name.strip_prefix('@') {
+                scoped
+                    .split_once('/')
+                    .is_some_and(|(scope, package)| name_segment(scope) && name_segment(package))
+            } else {
+                name_segment(name)
+            };
+            valid_name && semver::Version::parse(version).is_ok()
         })
     }
 }

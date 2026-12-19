@@ -224,12 +224,17 @@ from that exact source. A folder marketplace also shows the resolved folder
 and its declared path.
 
 Hook rows group commands that run the same script. Each row describes what the
-hooks can do on each agent and names the events an agent skips. The row lists
-distinct arguments containing punctuation such as `/` or `@`, or containing
-whitespace. Use `-v` for event names, all arguments, shells and raw hook IDs.
-The IDs also appear in JSON. The review shows how other executable parts
-launch, including command arguments and server URLs. It calls out unpinned
-package runners and HTTPS MCP servers.
+hooks can do on each agent and names the events an agent skips. If a script or
+exec-form hook has any argument containing whitespace or `:/=@%+`, the review
+shows its full argument list. When grouped hooks use different argument lists,
+the review labels each displayed list with its event. HTTP hooks always show
+their destination URL. Use `-v` for all event names, arguments, shells and raw
+hook IDs. The IDs also appear in JSON.
+
+The review shows how other executable parts launch, including command
+arguments and server URLs. It flags package runners that fetch code without
+an exact version, including when they run through a wrapper. It flags remote
+MCP servers and calls out unencrypted HTTP connections.
 The review marks missing or empty powers declarations as `not declared`.
 For declared powers, each statement starts with `The publisher says` and
 ends with `Nothing enforces this yet.` Use `-v` to list the declared entries.

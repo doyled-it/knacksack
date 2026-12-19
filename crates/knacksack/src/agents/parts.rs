@@ -100,7 +100,30 @@ pub(crate) struct ExecutableCommand {
     pub(crate) handler: Option<String>,
     pub(crate) command: String,
     pub(crate) review_detail: Option<String>,
+    pub(crate) hook_launch: Option<HookLaunch>,
     pub(crate) launch_warnings: Vec<capabilities::Capability>,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) enum HookLaunch {
+    Exec(Vec<String>),
+    Http(String),
+}
+
+impl HookLaunch {
+    fn from_definition(hook: &Value) -> Option<Self> {
+        match hook.get("type").and_then(Value::as_str) {
+            Some("http") => Some(Self::Http(hook.get("url")?.as_str()?.to_owned())),
+            None | Some("command") => Some(Self::Exec(
+                hook.get("args")?
+                    .as_array()?
+                    .iter()
+                    .map(|arg| arg.as_str().map_or_else(|| arg.to_string(), str::to_owned))
+                    .collect(),
+            )),
+            _ => None,
+        }
+    }
 }
 
 impl From<&executable::ExecPart> for ExecutableCommand {
@@ -143,18 +166,24 @@ impl From<&executable::ExecPart> for ExecutableCommand {
                 .map(str::to_owned),
             command,
             review_detail: Some(execution_detail(part)),
+            hook_launch: hook.and_then(HookLaunch::from_definition),
             launch_warnings: launch_warnings(part),
         }
     }
 }
 
 fn launch_warnings(part: &executable::ExecPart) -> Vec<capabilities::Capability> {
-    if matches!(part.kind, PartKind::Hook | PartKind::Module) {
+    if part.kind == PartKind::Module {
         return Vec::new();
     }
     let mut warnings = Vec::new();
     for (_, definition) in &part.definitions {
-        let Some(fields) = definition.as_object() else {
+        let fields = if part.kind == PartKind::Hook {
+            definition.get("hook").and_then(Value::as_object)
+        } else {
+            definition.as_object()
+        };
+        let Some(fields) = fields else {
             continue;
         };
         let args: Vec<_> = fields
@@ -165,11 +194,10 @@ fn launch_warnings(part: &executable::ExecPart) -> Vec<capabilities::Capability>
             .filter_map(Value::as_str)
             .collect();
         let command = fields.get("command").and_then(Value::as_str);
-        let url = (part.kind == PartKind::Mcp)
-            .then(|| fields.get("url").and_then(Value::as_str))
-            .flatten();
-        warnings.extend(capabilities::launch_warnings(command, &args, url));
+        warnings.extend(capabilities::launch_warnings(command, &args, None));
         if part.kind == PartKind::Mcp {
+            let url = fields.get("url").and_then(Value::as_str);
+            warnings.extend(capabilities::launch_warnings(None, &[], url));
             warnings.extend(
                 header_helpers(fields)
                     .filter_map(|helper| capabilities::launch_warnings(Some(helper), &[], None)),
@@ -492,6 +520,7 @@ fn collect_hooks(
             handler,
             command,
             review_detail: None,
+            hook_launch: None,
             launch_warnings: Vec::new(),
         });
     }

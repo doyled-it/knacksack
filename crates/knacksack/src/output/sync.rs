@@ -705,7 +705,7 @@ mod prompt_tests {
     }
 
     #[test]
-    fn script_groups_show_distinct_non_plain_arguments_by_default() {
+    fn script_groups_show_non_plain_argument_lists_by_event() {
         let parts = [
             (
                 "session_start",
@@ -713,8 +713,9 @@ mod prompt_tests {
             ),
             (
                 "pre_tool_use",
-                r#"sh "${PLUGIN_ROOT}/a.sh" https://example.org/p.sh tip push"#,
+                r#"sh "${PLUGIN_ROOT}/a.sh" https://example.org/p.sh tip https://example.org/q.sh"#,
             ),
+            ("stop", r#"sh "${PLUGIN_ROOT}/a.sh" local check"#),
         ]
         .map(|(event, command)| {
             Needed::fixture(
@@ -738,18 +739,41 @@ mod prompt_tests {
             });
             let text = transcript(&parts, false, &theme);
             assert!(
-                text.contains("arguments: https://example.org/p.sh `two words`"),
+                text.contains("session_start arguments: https://example.org/p.sh `two words`"),
                 "{text}"
             );
             assert_eq!(
                 text.matches("https://example.org/p.sh").count(),
-                1,
+                2,
                 "{text}"
             );
-            assert!(!text.contains("tip push"), "{text}");
+            assert!(
+                text.contains("pre_tool_use arguments: https://example.org/p.sh tip"),
+                "{text}"
+            );
+            assert!(text.contains("https://example.org/q.sh"), "{text}");
+            assert!(!text.contains("local check"), "{text}");
             let verbose = transcript(&parts, true, &theme);
-            assert!(verbose.contains("tip push"), "{verbose}");
+            assert!(verbose.contains("local check"), "{verbose}");
         }
+    }
+
+    #[test]
+    fn full_review_wraps_the_bold_banner_at_sixty_columns() {
+        let part = Needed::fixture(
+            "demo",
+            None,
+            &["claude"],
+            ApprovalKind::Hook,
+            "hooks/hooks.json:stop:0:0",
+            "echo fixture",
+            crate::sync::trust::Case::New,
+        );
+        let text = transcript(&[part], false, &Theme::plain(60));
+        assert!(
+            text.contains("Runs code on your computer, as you, every time, without\nasking."),
+            "{text}"
+        );
     }
 
     #[test]

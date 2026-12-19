@@ -3300,7 +3300,7 @@ fn review_flags_unpinned_launchers_and_remote_mcp_servers() {
         ("uvx", &["pkg==1.2.3"][..], false),
         ("bunx", &["pkg"][..], true),
         ("pnpm", &["dlx", "pkg"][..], true),
-        ("pnpm", &["exec", "pkg"][..], false),
+        ("pnpm", &["exec", "pkg"][..], true),
         ("pipx", &["run", "pkg"][..], true),
         ("server", &["--from=pkg@latest"][..], true),
     ] {
@@ -3316,7 +3316,11 @@ fn review_flags_unpinned_launchers_and_remote_mcp_servers() {
             "{command} {args:?}\n{output}"
         );
     }
-    for url in ["https://example.org/mcp", "http://example.org/mcp"] {
+    for (url, remote, unencrypted) in [
+        ("https://example.org/mcp", true, false),
+        ("http://example.org/mcp", true, true),
+        ("http://127.0.0.1/mcp", false, false),
+    ] {
         let mcp = serde_json::json!({"demo": {"url": url}});
         fs::write(root.join("plugin/.mcp.json"), mcp.to_string()).unwrap();
         let result = command_for_launch_review(root, "never");
@@ -3324,9 +3328,10 @@ fn review_flags_unpinned_launchers_and_remote_mcp_servers() {
         assert!(output.contains(&format!("connects to `{url}`")), "{output}");
         assert_eq!(
             output.contains("talks to a server it does not control"),
-            url.starts_with("https://"),
+            remote,
             "{output}"
         );
+        assert_eq!(output.contains("not encrypted"), unencrypted, "{output}");
     }
 }
 
