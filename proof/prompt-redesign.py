@@ -262,36 +262,38 @@ def run(name, root, cols, args, steps, rows=40, extra=None, cwd="proj"):
     return proc.returncode
 
 
+# On a UTF-8 terminal a question takes one keypress, so a person types `y`, `n` or `c` with no
+# Enter. The TERM=dumb and LANG=C runs below read a line and still send Enter.
 UP, DOWN, ENTER, ESC, SPACE = "\x1b[A", "\x1b[B", "\r", "\x1b", " "
 
 for cols in (80, 100):
     m = machine(f"review{cols}")
     run(f"review-claude-security-{cols}", m, cols, ["add", "claude-security", "--path", "pk/claude-security", "--agent", "claude"],
-        [("choose parts to leave out", "n\r", "prompt")])
+        [("choose parts to leave out", "n", "prompt")])
     m = machine(f"declared{cols}")
     run(f"review-nonfiction-{cols}", m, cols, ["add", "nonfiction-superpowers", "--path", "pk/nonfiction-superpowers", "--agent", "claude"],
-        [("no, install nothing", "n\r", "prompt")])
+        [("no, install nothing", "n", "prompt")])
     m = machine(f"fetch{cols}")
     run(f"review-fetcher-{cols}", m, cols, ["add", "fetcher", "--path", "pk/fetcher", "--agent", "claude"],
-        [("choose parts to leave out", "n\r", "prompt")])
+        [("choose parts to leave out", "n", "prompt")])
 
 # The checkbox picker, step by step.
 m = machine("picker")
 run("picker-80", m, 80, ["add", "claude-security", "--path", "pk/claude-security", "--agent", "claude"],
-    [("choose parts to leave out", "c\r", "1-question"),
+    [("choose parts to leave out", "c", "1-question"),
      ("Space", DOWN, "2-picker"),
      (None, SPACE, "3-moved"),
      (None, SPACE + DOWN + SPACE, "4-one-cleared"),
      (None, ESC, "5-escaped"),
-     (None, "n\r", "6-answered")],
+     (None, "n", "6-answered")],
     rows=40)
 # Leave out parts, confirm the Left out list, then install the rest.
 m = machine("picker-apply")
 run("picker-apply-80", m, 80, ["add", "claude-security", "--path", "pk/claude-security", "--agent", "claude"],
-    [("choose parts to leave out", "c\r", None),
+    [("choose parts to leave out", "c", None),
      ("Space", SPACE, "1-one-cleared"),
      (None, ENTER, "2-left-out"),
-     (None, "y\r", "3-installed")],
+     (None, "y", "3-installed")],
     rows=40)
 # A narrow terminal and a screen reader (TERM=dumb) use the line picker.
 m = machine("dumb")
@@ -303,10 +305,10 @@ run("picker-dumb-80", m, 80, ["add", "claude-security", "--path", "pk/claude-sec
     extra={"TERM": "dumb"}, rows=60)
 m = machine("narrow")
 run("review-claude-security-60", m, 60, ["add", "claude-security", "--path", "pk/claude-security", "--agent", "claude"],
-    [("choose parts to leave out", "n\r", "prompt")])
+    [("choose parts to leave out", "n", "prompt")])
 m = machine("nocolor")
 run("review-nonfiction-nocolor-80", m, 80, ["add", "nonfiction-superpowers", "--path", "pk/nonfiction-superpowers", "--agent", "claude"],
-    [("no, install nothing", "n\r", "prompt")], extra={"NO_COLOR": "1"})
+    [("no, install nothing", "n", "prompt")], extra={"NO_COLOR": "1"})
 m = machine("ascii")
 run("review-nonfiction-ascii-80", m, 80, ["add", "nonfiction-superpowers", "--path", "pk/nonfiction-superpowers", "--agent", "claude"],
     [("no, install nothing", "y\r", "prompt")], extra={"LANG": "C", "TERM": "xterm"})
@@ -314,9 +316,9 @@ run("review-nonfiction-ascii-80", m, 80, ["add", "nonfiction-superpowers", "--pa
 # Install, then the status screens of a no-op sync and lock, and the lock-elsewhere screen.
 m = machine("install")
 run("add-install-80", m, 80, ["add", "claude-security", "--path", "pk/claude-security", "--agent", "claude"],
-    [("choose parts to leave out", "y\r", None)])
+    [("choose parts to leave out", "y", None)])
 run("add-two-80", m, 80, ["add", "nonfiction-superpowers", "--path", "pk/nonfiction-superpowers", "--agent", "claude"],
-    [("no, install nothing", "y\r", None)])
+    [("no, install nothing", "y", None)])
 run("sync-noop-80", m, 80, ["sync"], [])
 run("lock-80", m, 80, ["lock"], [])
 other = os.path.join(WORK, "other")
@@ -325,8 +327,8 @@ shutil.rmtree(os.path.join(other, "proj", ".claude"), ignore_errors=True)
 for sub in ("home", "state", "cache"):
     shutil.rmtree(os.path.join(other, sub))
     os.makedirs(os.path.join(other, sub))
-run("lock-elsewhere-80", other, 80, ["sync"], [("no, install nothing", "n\r", "prompt")])
-run("lock-elsewhere-verbose-80", other, 80, ["sync", "-v"], [("no, install nothing", "n\r", "prompt")])
+run("lock-elsewhere-80", other, 80, ["sync"], [("no, install nothing", "n", "prompt")])
+run("lock-elsewhere-verbose-80", other, 80, ["sync", "-v"], [("no, install nothing", "n", "prompt")])
 
 # Same machine, installed and locked, but its local approvals record is gone: the compact screen.
 compact = m
@@ -334,7 +336,7 @@ for dirpath, _, files in os.walk(os.path.join(compact, "state")):
     for f in files:
         if f == "local-approvals.json":
             os.remove(os.path.join(dirpath, f))
-run("lock-compact-80", compact, 80, ["add", "plain-skill", "--path", "pk/plain-skill", "--agent", "claude"], [("no, install nothing", "n\r", "prompt")])
+run("lock-compact-80", compact, 80, ["add", "plain-skill", "--path", "pk/plain-skill", "--agent", "claude"], [("no, install nothing", "n", "prompt")])
 
 # Unattended: no terminal and no --yes. Compare with an older ks when one is given.
 UNATTENDED = {}
@@ -446,6 +448,20 @@ add(
     "  default No question, and the group question names the packages.\n"
     "- The capture harness needed a window size. A pseudo terminal with no size correctly falls back to\n"
     "  the line picker, because a frame cannot be drawn.\n"
+    "- Screen check of the screenshots: the key a person pressed was echoed on its own line before the\n"
+    "  answered line. On a UTF-8 terminal a question now takes one keypress with no echo and the\n"
+    "  question is replaced by the answered line. `TERM=dumb`, a non-UTF-8 locale and a terminal\n"
+    "  without raw mode still read a line.\n"
+    "- A module was described twice, once as what it can do and once as `loads <file> into Claude\n"
+    "  Code`. The second line now shows only with `-v`.\n"
+    "- Picker rows named the event and script first, which did not read like the review above them.\n"
+    "  Each row now leads with what the part can do and puts the event and script after it, dimmed.\n"
+    "  One row still stands for one event, because leaving out `hook:<event>` removes it from every\n"
+    "  script. All rows use the same one-line or two-line layout.\n"
+    "- An empty powers declaration read `not declared` in the review and `needs no powers` in\n"
+    "  `ks info`. Both now say `The publisher declares nothing.`\n"
+    "- Declining the compact lock screen pointed at a picker it does not have. It now names\n"
+    "  `ks add <package> --without <part>` and `without = [...]` in `ks.toml`.\n"
 )
 add("## A plugin with many hooks\n")
 add("80 columns, colour as on a terminal; the colours are in the screenshots.\n")

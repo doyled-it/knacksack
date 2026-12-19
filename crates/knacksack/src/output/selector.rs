@@ -347,6 +347,13 @@ fn write_frame(
         })
         .collect();
     let lead_width = leads.iter().map(|lead| lead.width()).max().unwrap_or(0);
+    // One layout for every row, so the list never mixes one-line and two-line
+    // rows and clearing a box does not reflow it: measure each row as if it
+    // were left out.
+    let one_line = tails.iter().all(|tail| {
+        let tail = if tail.is_empty() { 0 } else { 2 + tail.width() };
+        8 + lead_width + tail + 2 + "left out".width() <= theme.width
+    });
     let mut excluded = Vec::new();
     for (i, (((row, lead), tail), &checked)) in
         rows.iter().zip(&leads).zip(&tails).zip(checked).enumerate()
@@ -376,9 +383,7 @@ fn write_frame(
             theme.paint(if checked { Theme::bold() } else { plain }, checkbox),
         );
         let suffix = if checked { "" } else { "left out" };
-        let after_lead = if tail.is_empty() { 0 } else { 2 + tail.width() }
-            + if checked { 0 } else { 2 + suffix.width() };
-        if 8 + lead_width + after_lead <= theme.width {
+        if one_line {
             write!(out, "{prefix} {}", theme.paint(lead_style, lead))?;
             if !tail.is_empty() {
                 write!(

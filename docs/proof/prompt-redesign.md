@@ -14,7 +14,7 @@ long lines and the terminal wrapped them):
 
 | Plugin | Before | Now |
 |---|---|---|
-| claude-security (9 hooks, 1 module) | 55 | 31 |
+| claude-security (9 hooks, 1 module) | 55 | 30 |
 | nonfiction-superpowers (1 hook) | 8 | 18 |
 
 The many-hook plugin is shorter and no two blocks repeat. The one-hook plugin is longer, because
@@ -53,6 +53,20 @@ Found while reading the real output of the finished build:
   default No question, and the group question names the packages.
 - The capture harness needed a window size. A pseudo terminal with no size correctly falls back to
   the line picker, because a frame cannot be drawn.
+- Screen check of the screenshots: the key a person pressed was echoed on its own line before the
+  answered line. On a UTF-8 terminal a question now takes one keypress with no echo and the
+  question is replaced by the answered line. `TERM=dumb`, a non-UTF-8 locale and a terminal
+  without raw mode still read a line.
+- A module was described twice, once as what it can do and once as `loads <file> into Claude
+  Code`. The second line now shows only with `-v`.
+- Picker rows named the event and script first, which did not read like the review above them.
+  Each row now leads with what the part can do and puts the event and script after it, dimmed.
+  One row still stands for one event, because leaving out `hook:<event>` removes it from every
+  script. All rows use the same one-line or two-line layout.
+- An empty powers declaration read `not declared` in the review and `needs no powers` in
+  `ks info`. Both now say `The publisher declares nothing.`
+- Declining the compact lock screen pointed at a picker it does not have. It now names
+  `ks add <package> --without <part>` and `without = [...]` in `ks.toml`.
 
 ## A plugin with many hooks
 
@@ -82,7 +96,6 @@ network. What each script can do to the agent:
   hooks/live/register.js  1 module
     runs inside Claude Code itself, unsandboxed: sees every prompt and action,
       and can change or approve them
-    loads `hooks/live/register.js` into Claude Code
   For all capabilities, events and arguments, run again with -v.
 
 What the code does: not declared. The publisher does not say, and nothing limits
@@ -117,7 +130,6 @@ script can do to the agent:
   hooks/live/register.js  1 module
     runs inside Claude Code itself, unsandboxed: sees every prompt and action, and can change or
       approve them
-    loads `hooks/live/register.js` into Claude Code
   For all capabilities, events and arguments, run again with -v.
 
 What the code does: not declared. The publisher does not say, and nothing limits it yet.
@@ -132,6 +144,7 @@ What the code does: not declared. The publisher does not say, and nothing limits
 60 columns:
 
 ```text
+claude-security (untagged)   new source
   from path+pk/claude-security. You have not installed
     anything from it before.
   for Claude Code
@@ -159,7 +172,6 @@ to the agent:
   hooks/live/register.js  1 module
     runs inside Claude Code itself, unsandboxed: sees every
       prompt and action, and can change or approve them
-    loads `hooks/live/register.js` into Claude Code
   For all capabilities, events and arguments, run again with
     -v.
 
@@ -237,7 +249,7 @@ On a non UTF-8 locale the answered line has no check mark:
 ```text
 Let nonfiction-superpowers run this code? yes
 Resolved 1 package in 1ms
-Installed 1 package in 619ms
+Installed 1 package in 573ms
  + nonfiction-superpowers (Claude Code)
 
 Next  restart Claude Code to load the changes
@@ -282,45 +294,45 @@ What the code does: not declared. The publisher does not say, and nothing limits
 After `c`, with `Space` on the second row:
 
 ```text
+  n  no, install nothing (default, same as Enter)
+  c  choose parts to leave out
+? Choose what to install from claude-security
+  Everything is selected. Clear the parts to leave out.
+
+    [x] answer permission prompts
+        permission_request hook in hooks/hooks.sh
+  > [ ] see results
+        post_tool_use hook in hooks/hooks.sh  left out
+        leaves out every post_tool_use hook
+    [x] see failed actions
+        post_tool_use_failure hook in hooks/hooks.sh
+    [x] rewrite, block or approve actions
+        pre_tool_use hook in hooks/hooks.sh
+    [x] see your commands
+        user_prompt_expansion hook in hooks/hooks.sh
+    [x] runs inside Claude Code
+        hooks/live/register.js
+    [x] rewrite, block or approve actions
+        skill threat-model
+
+  Up and down arrows, or j and k, move. Space selects or clears. Enter
+  continues. Esc goes back and changes nothing.
+  Leaving out: see results (post_tool_use hook in hooks/hooks.sh)
+```
+
+Leaving out one hook and confirming the rest:
+
+```text
   ks cannot verify this code.
 
 ? Let claude-security run this code?
   y  yes, install everything
   n  no, install nothing (default, same as Enter)
   c  choose parts to leave out
-c
-? Choose what to install from claude-security
-  Everything is selected. Clear the parts to leave out.
 
-    [x] permission_request hook in hooks/hooks.sh     answer permission prompts
-  > [ ] post_tool_use hook in hooks/hooks.sh          see results  left out
-        leaves out every post_tool_use hook
-    [x] post_tool_use_failure hook in hooks/hooks.sh  see failed actions
-    [x] pre_tool_use hook in hooks/hooks.sh
-        rewrite, block or approve actions
-    [x] user_prompt_expansion hook in hooks/hooks.sh  see your commands
-    [x] hooks/live/register.js                        module
-    [x] skill threat-model
-        rewrite, block or approve actions
-
-  Up and down arrows, or j and k, move. Space selects or clears. Enter
-  continues. Esc goes back and changes nothing.
-  Leaving out: post_tool_use hook in hooks/hooks.sh
-```
-
-Leaving out one hook and confirming the rest:
-
-```text
-
-? Let claude-security run this code, without 1 hook?
-  Left out: permission_request hook in hooks/hooks.sh
-  y  yes, install the rest
-  n  no, install nothing (default, same as Enter)
-  c  change what is left out
-y
 ✔ Let claude-security run this code, without 1 hook? · yes
-Resolved 1 package in 1ms
-Installed 1 package in 874ms
+Resolved 1 package in 8ms
+Installed 1 package in 807ms
  + claude-security (Claude Code)
 
 Next  restart Claude Code to load the changes
@@ -339,7 +351,7 @@ What the code does: not declared. The publisher does not say, and nothing limits
   c  choose parts to leave out
 c
 
-permission_request hook in hooks/hooks.sh, answer permission prompts
+answer permission prompts (permission_request hook in hooks/hooks.sh)
   Leave out? [y/N]
 ```
 
@@ -348,7 +360,7 @@ permission_request hook in hooks/hooks.sh, answer permission prompts
 ```text
 ✔ Let claude-security run this code? · yes
 Resolved 1 package in 1ms
-Installed 1 package in 691ms
+Installed 1 package in 625ms
  + claude-security (Claude Code)
 
 Next  restart Claude Code to load the changes
@@ -356,8 +368,8 @@ Next  restart Claude Code to load the changes
 
 ```text
 ✔ Let nonfiction-superpowers run this code? · yes
-Resolved 2 packages in 5ms
-Installed 1 package in 636ms
+Resolved 2 packages in 3ms
+Installed 1 package in 574ms
  + nonfiction-superpowers (Claude Code)
 
 Next  restart Claude Code to load the changes
@@ -368,7 +380,7 @@ Audited 2 packages in 3ms
 ```
 
 ```text
-Resolved 2 packages in 5ms
+Resolved 2 packages in 6ms
 ```
 
 ## The lock approves, this machine has not
@@ -376,6 +388,7 @@ Resolved 2 packages in 5ms
 A teammate's machine that has never installed the package gets the full review:
 
 ```text
+      reads
     sees actions that failed, and can add hidden text Claude reads
     sees each command you type that becomes a prompt, and can block it or add
       hidden text Claude reads
@@ -385,7 +398,6 @@ A teammate's machine that has never installed the package gets the full review:
   hooks/live/register.js  1 module
     runs inside Claude Code itself, unsandboxed: sees every prompt and action,
       and can change or approve them
-    loads `hooks/live/register.js` into Claude Code
   For all capabilities, events and arguments, run again with -v.
 
 What the code does: not declared. The publisher does not say, and nothing limits
@@ -397,6 +409,7 @@ A machine that already owns the packages but lost its approval record gets one c
 Every bold line of the strongest tier stays; weaker lines fold into `and N weaker`, and `-v` expands them:
 
 ```text
+  without asking.
 The files match the lock. That does not mean anyone you know reviewed the code,
   or that it is safe.
 
@@ -414,7 +427,6 @@ claude-security (untagged)   matches ks.lock
   hooks/live/register.js  1 module
     runs inside Claude Code itself, unsandboxed: sees every prompt and action,
       and can change or approve them
-    loads `hooks/live/register.js` into Claude Code
   For all capabilities, events and arguments, run again with -v.
 
 What the code does: not declared. The publisher does not say, and nothing limits
@@ -462,7 +474,7 @@ Occurrences of the scratch path or the fixture plugin names in the real `~/.clau
 and `~/.codex/config.toml`: 0.
 
 - `~/.claude/settings.json` hash unchanged during the run (40f7c39dfdf7 then 40f7c39dfdf7).
-- `~/.codex/config.toml` hash changed during the run (d038aefdabf2 then 4b32272d6e23).
+- `~/.codex/config.toml` hash unchanged during the run (cd2226b74751 then cd2226b74751).
 
 A changed hash means another process wrote the file while this ran, for example a running agent
 session. Check the count above to rule out this script.

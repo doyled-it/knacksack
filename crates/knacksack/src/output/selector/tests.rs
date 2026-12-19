@@ -407,3 +407,26 @@ fn a_closed_key_source_reports_no_answer() {
     assert_eq!(answer(&[], true), None);
     assert_eq!(answer(&[Key::Char('x')], true), None);
 }
+
+#[test]
+fn every_row_uses_two_lines_when_one_would_not_fit_and_clearing_does_not_reflow() {
+    let wide = render(Theme::plain(80), &[true, true], 0);
+    assert!(
+        wide.contains("[x] before commands     hooks/check.js\n"),
+        "{wide}"
+    );
+    for checked in [[true, true], [false, true], [true, false]] {
+        let text = render(Theme::plain(50), &checked, 0);
+        // Capability first, the event or script on the line below it.
+        assert!(
+            text.contains("[x] before commands\n        hooks/check.js\n")
+                || text.contains("[ ] before commands\n        hooks/check.js  left out\n"),
+            "{text}"
+        );
+        assert!(
+            text.contains("[x] when a skill loads\n        skill check\n")
+                || text.contains("[ ] when a skill loads\n        skill check  left out\n"),
+            "{text}"
+        );
+    }
+}
