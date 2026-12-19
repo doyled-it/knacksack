@@ -234,26 +234,35 @@ and URLs in total. Use `-v` for the full text, all event names, shells and raw
 hook IDs. The IDs also appear in JSON.
 
 The review shows how other executable parts launch, including command
-arguments and server URLs. It flags unpinned package runs, explicit package
-installs and adds, remote Deno scripts, Docker and Podman images without a
-digest, Cargo registry crate launches, and Ruby gem and bundle execution.
-`npm install` and `npm ci` without a package argument stay quiet.
+arguments and server URLs. It flags unpinned package runs, installs and adds,
+remote Deno scripts, Cargo registry crate launches, and Ruby gem and bundle
+execution. Exact package versions, local pip installs, and pip requirements
+files stay quiet. `npm install` and `npm ci` without a package argument also
+stay quiet. For Docker and Podman, the review flags an image without a tag
+or digest, or with the `:latest` tag. Other image tags are mutable and stay
+quiet.
 
 The review prints `ks cannot tell what this fetches` in three cases.
 
 - It cannot classify the arguments to a known runner or wrapper, a shell
   command payload such as `sh -c`, `eval`, `su -c`, `ssh`, or
-  `docker exec` or `podman exec`. An HTTP registry or index override also
-  triggers this warning. HTTPS overrides do not trigger it.
-- The command uses shell command substitution with `$(...)` or backticks.
+  `docker exec` or `podman exec`. It follows commands inside subshells,
+  traps, `find -exec` and `find -execdir`, and `parallel`. It warns when it
+  encounters a shell function definition or `case` statement it cannot
+  classify, or when a variable or escape makes the program name uncertain.
+  An HTTP registry or index override also triggers this warning. HTTPS
+  overrides do not trigger it.
+- The command uses shell command substitution with `$(...)` or backticks,
+  or process substitution with `<(...)` or `>(...)`.
 - A pipeline feeds a download into a shell or interpreter.
 
 Ordinary quotes, `$VAR` and `${VAR}` references, and plain redirections such as
 `>`, `>>` and `2>&1` are accepted without a warning of their own. The review
 does not inspect inline interpreter code such as `node -e`, `python -c`,
-`perl -e` or `ruby -e`, or follow commands through unlisted wrappers. It also
-flags remote MCP servers and unencrypted HTTP connections for MCP servers and
-HTTP hooks.
+`perl -e` or `ruby -e`, follow unlisted wrappers, or connect a download to a
+separate command that runs the downloaded file. It does not flag `node URL`,
+`bun run URL`, `deno run npm:pkg` or `python -m pipx run`. It also flags remote
+MCP servers and unencrypted HTTP connections for MCP servers and HTTP hooks.
 The review marks missing or empty powers declarations as `not declared`.
 For declared powers, each statement starts with `The publisher says` and
 ends with `Nothing enforces this yet.` Use `-v` to list the declared entries.

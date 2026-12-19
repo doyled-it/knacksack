@@ -742,11 +742,16 @@ fn shell_warning(input: &str, depth: usize, payload: bool) -> Option<Risk> {
         .iter()
         .filter_map(|command| {
             let mut words = command.words.iter().map(String::as_str).peekable();
+            if words
+                .peek()
+                .is_some_and(|word| matches!(*word, "function" | "case") || word.ends_with("()"))
+            {
+                return Some(Risk::Unknown);
+            }
             while words.peek().is_some_and(|word| {
                 matches!(
                     *word,
-                    "!" | "{"
-                        | "}"
+                    "{" | "}"
                         | "if"
                         | "then"
                         | "elif"
@@ -755,11 +760,9 @@ fn shell_warning(input: &str, depth: usize, payload: bool) -> Option<Risk> {
                         | "for"
                         | "while"
                         | "until"
-                        | "case"
                         | "esac"
                         | "do"
                         | "done"
-                        | "function"
                         | "select"
                         | "coproc"
                 )
@@ -768,9 +771,6 @@ fn shell_warning(input: &str, depth: usize, payload: bool) -> Option<Risk> {
                 words.next();
             }
             let program = words.next()?;
-            if payload && program.starts_with('$') && !program.contains('/') {
-                return Some(Risk::Unknown);
-            }
             command_warning(
                 program,
                 &words.collect::<Vec<_>>(),
@@ -804,6 +804,7 @@ fn shell_commands(input: &str) -> Result<Vec<ShellCommand>, ShellSyntax> {
     let mut words = Vec::new();
     let mut download_input = false;
     let mut redirection = false;
+    let mut braces = 0usize;
     while let Some(&ch) = chars.peek() {
         match ch {
             ' ' | '\t' | '\r' => {
@@ -831,6 +832,9 @@ fn shell_commands(input: &str) -> Result<Vec<ShellCommand>, ShellSyntax> {
             }
             '<' | '>' => {
                 chars.next();
+                if chars.peek() == Some(&'(') {
+                    return Err(ShellSyntax::Substitution);
+                }
                 if ch == '<' && chars.peek() == Some(&'<') {
                     return Err(ShellSyntax::Unsupported);
                 }
@@ -838,8 +842,40 @@ fn shell_commands(input: &str) -> Result<Vec<ShellCommand>, ShellSyntax> {
                 chars.next_if_eq(&'&');
                 redirection = true;
             }
+            '(' => {
+                chars.next();
+                if chars.next_if_eq(&')').is_some() && words.len() == 1 && function_name(&words[0])
+                {
+                    words[0].push_str("()");
+                } else if !words.is_empty() {
+                    commands.push(ShellCommand {
+                        words: std::mem::take(&mut words),
+                        download_input,
+                    });
+                    download_input = false;
+                }
+            }
+            ')' => {
+                chars.next();
+            }
+            '{' if words.is_empty()
+                || (words.len() <= 2
+                    && words
+                        .first()
+                        .is_some_and(|word| word == "function" || word.ends_with("()"))) =>
+            {
+                chars.next();
+                braces += 1;
+            }
+            '}' if braces != 0 => {
+                chars.next();
+                braces -= 1;
+            }
+            '!' if words.is_empty() => {
+                chars.next();
+            }
             _ => {
-                let word = shell_word(&mut chars)?;
+                let word = shell_word(&mut chars, braces != 0)?;
                 let fd = matches!(chars.peek(), Some('<' | '>'))
                     && !word.is_empty()
                     && word.bytes().all(|byte| byte.is_ascii_digit());
@@ -859,11 +895,27 @@ fn shell_commands(input: &str) -> Result<Vec<ShellCommand>, ShellSyntax> {
     Ok(commands)
 }
 
-fn shell_word(chars: &mut std::iter::Peekable<std::str::Chars<'_>>) -> Result<String, ShellSyntax> {
+fn function_name(name: &str) -> bool {
+    name.starts_with(|ch: char| ch.is_ascii_alphabetic() || ch == '_')
+        && name
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+}
+
+fn shell_word(
+    chars: &mut std::iter::Peekable<std::str::Chars<'_>>,
+    brace_group: bool,
+) -> Result<String, ShellSyntax> {
     let mut word = String::new();
     let mut quote = None;
+    let mut parameter_braces = 0usize;
     while let Some(&ch) = chars.peek() {
-        if quote.is_none() && matches!(ch, ' ' | '\t' | '\r' | '\n' | '&' | '|' | ';' | '<' | '>') {
+        if quote.is_none()
+            && (matches!(
+                ch,
+                ' ' | '\t' | '\r' | '\n' | '&' | '|' | ';' | '<' | '>' | '(' | ')'
+            ) || (brace_group && ch == '}' && parameter_braces == 0 && !word.ends_with('{')))
+        {
             break;
         }
         chars.next();
@@ -873,6 +925,15 @@ fn shell_word(chars: &mut std::iter::Peekable<std::str::Chars<'_>>) -> Result<St
             '`' if quote != Some('\'') => return Err(ShellSyntax::Substitution),
             '$' if quote != Some('\'') && chars.peek() == Some(&'(') => {
                 return Err(ShellSyntax::Substitution);
+            }
+            '$' if quote != Some('\'') && chars.next_if_eq(&'{').is_some() => {
+                parameter_braces += 1;
+                word.push('$');
+                word.push('{');
+            }
+            '}' if parameter_braces != 0 => {
+                parameter_braces -= 1;
+                word.push(ch);
             }
             '\\' if quote != Some('\'') => {
                 let windows_path =
@@ -885,6 +946,9 @@ fn shell_word(chars: &mut std::iter::Peekable<std::str::Chars<'_>>) -> Result<St
                     }
                 }) {
                     if escaped != '\n' {
+                        if quote.is_none() {
+                            word.push('\\');
+                        }
                         word.push(escaped);
                     }
                 } else {
@@ -935,6 +999,9 @@ fn command_warning<'a>(
     depth: usize,
 ) -> Option<Risk> {
     loop {
+        if unresolved_program(program) {
+            return Some(Risk::Unknown);
+        }
         let name = program_name(program);
         let name = name.as_str();
         if download_input && is_interpreter(name) {
@@ -944,6 +1011,9 @@ fn command_warning<'a>(
             return shell_invocation(name, args, depth);
         }
         if !variable_assignment(program) {
+            if matches!(name, "trap" | "find" | "parallel") {
+                return hidden_command_warning(name, args, depth);
+            }
             if matches!(name, "eval" | "su" | "ssh" | "script")
                 || (matches!(name, "docker" | "podman") && args.first() == Some(&"exec"))
             {
@@ -996,6 +1066,81 @@ fn command_warning<'a>(
     }
 }
 
+fn unresolved_program(program: &str) -> bool {
+    let known_root = [
+        "$PLUGIN_ROOT/",
+        "$CLAUDE_PLUGIN_ROOT/",
+        "$CLAUDE_PROJECT_DIR/",
+        "$PROJECT_DIR/",
+        "${PLUGIN_ROOT}/",
+        "${CLAUDE_PLUGIN_ROOT}/",
+        "${CLAUDE_PROJECT_DIR}/",
+        "${PROJECT_DIR}/",
+    ]
+    .iter()
+    .any(|root| program.starts_with(root));
+    let windows_path = matches!(program.as_bytes(), [drive, b':', b'\\', ..] if drive.is_ascii_alphabetic())
+        || program.starts_with(r"\\");
+    (program.starts_with('$') && !known_root) || (program.contains('\\') && !windows_path)
+}
+
+fn hidden_command_warning(program: &str, args: &[&str], depth: usize) -> Option<Risk> {
+    if depth >= 32 {
+        return Some(Risk::Unknown);
+    }
+    match program {
+        "trap" => {
+            let args = args.strip_prefix(&["--"]).unwrap_or(args);
+            let action = args.first()?;
+            if matches!(*action, "-" | "-l" | "-p") {
+                return None;
+            }
+            shell_warning(action, depth + 1, true)
+        }
+        "parallel" => {
+            let options = Options {
+                switches: "--dry-run --keep-order -k --ungroup -u",
+                values: "-j --jobs -a --arg-file -S --sshlogin",
+                attached: "jaS",
+            };
+            let Ok(args) = skip_options(args, options, false) else {
+                return Some(Risk::Unknown);
+            };
+            let end = args
+                .iter()
+                .position(|arg| arg.starts_with(":::"))
+                .unwrap_or(args.len());
+            if end == 0 {
+                return Some(Risk::Unknown);
+            }
+            shell_warning(&args[..end].join(" "), depth + 1, true)
+        }
+        "find" => {
+            let mut remaining = args;
+            let mut warning = None;
+            while let Some(start) = remaining
+                .iter()
+                .position(|arg| matches!(*arg, "-exec" | "-execdir"))
+            {
+                remaining = &remaining[start + 1..];
+                let Some(end) = remaining
+                    .iter()
+                    .position(|arg| matches!(*arg, ";" | r"\;" | "+"))
+                else {
+                    return Some(Risk::Unknown);
+                };
+                let Some((command, args)) = remaining[..end].split_first() else {
+                    return Some(Risk::Unknown);
+                };
+                warning = warning.max(command_warning(command, args, false, depth + 1));
+                remaining = &remaining[end + 1..];
+            }
+            warning
+        }
+        _ => None,
+    }
+}
+
 fn command_payload_warning(program: &str, args: &[&str], depth: usize) -> Option<Risk> {
     if depth >= 32 {
         return Some(Risk::Unknown);
@@ -1036,13 +1181,8 @@ fn command_payload_warning(program: &str, args: &[&str], depth: usize) -> Option
 }
 
 fn variable_assignment(word: &str) -> bool {
-    word.split_once('=').is_some_and(|(name, _)| {
-        let mut bytes = name.bytes();
-        bytes
-            .next()
-            .is_some_and(|byte| byte.is_ascii_alphabetic() || byte == b'_')
-            && bytes.all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
-    })
+    word.split_once('=')
+        .is_some_and(|(name, _)| function_name(name))
 }
 
 fn shell_invocation(name: &str, mut args: &[&str], depth: usize) -> Option<Risk> {
@@ -1221,28 +1361,37 @@ fn skip_options<'a, 'word>(
         if !arg.starts_with('-') || *arg == "-" {
             break;
         }
-        let (flag, inline) = arg.split_once('=').unwrap_or((arg, ""));
-        if options.values.split_whitespace().any(|value| value == flag) {
-            args = if inline.is_empty() {
-                rest.get(1..).ok_or(())?
-            } else {
-                rest
-            };
-        } else if options
-            .switches
-            .split_whitespace()
-            .any(|switch| switch == flag)
-            || flag
-                .strip_prefix('-')
-                .and_then(|flag| flag.chars().next())
-                .is_some_and(|short| flag.len() > 2 && options.attached.contains(short))
-        {
-            args = rest;
-        } else {
-            return Err(());
-        }
+        args = option_tail(arg, rest, options)?;
     }
     Ok(args)
+}
+
+fn option_tail<'a, 'word>(
+    arg: &str,
+    rest: &'a [&'word str],
+    options: Options,
+) -> Result<&'a [&'word str], ()> {
+    let (flag, inline) = arg.split_once('=').unwrap_or((arg, ""));
+    if options.values.split_whitespace().any(|value| value == flag) {
+        return if inline.is_empty() {
+            rest.get(1..).ok_or(())
+        } else {
+            Ok(rest)
+        };
+    }
+    if options
+        .switches
+        .split_whitespace()
+        .any(|switch| switch == flag)
+        || flag
+            .strip_prefix('-')
+            .and_then(|flag| flag.chars().next())
+            .is_some_and(|short| flag.len() > 2 && options.attached.contains(short))
+    {
+        Ok(rest)
+    } else {
+        Err(())
+    }
 }
 
 struct PackageRunner<'a> {
@@ -1264,6 +1413,52 @@ fn runner_cli_options(program: &str) -> Options {
             "-C --dir --cwd --directory --prefix --project --package --from --loglevel --workspace --filter -F --reporter --registry --index-url --extra-index-url -i --package-url"
         },
         attached: "",
+    }
+}
+
+fn runner_invocation<'a, 'word>(
+    program: &str,
+    mut args: &'a [&'word str],
+) -> Result<&'a [&'word str], ()> {
+    let options = runner_cli_options(program);
+    if let Ok(invocation) = skip_options(args, options, false) {
+        return Ok(invocation);
+    }
+    let subcommand = |word: &str| match program {
+        "npm" => matches!(word, "exec" | "x" | "install" | "i" | "ci"),
+        "pnpm" => matches!(word, "exec" | "dlx" | "add"),
+        "yarn" => matches!(word, "dlx" | "add"),
+        "bun" => matches!(word, "x" | "add"),
+        "uv" => matches!(word, "tool" | "x" | "pip" | "run"),
+        "pipx" => matches!(word, "run" | "install"),
+        _ => false,
+    };
+    // An unfamiliar leading option may be a switch or take one value. Only
+    // proceed when a recognized subcommand follows the option prefix.
+    while let Some((arg, rest)) = args.split_first() {
+        if *arg == "--" {
+            args = rest;
+            break;
+        }
+        if !arg.starts_with('-') {
+            break;
+        }
+        args = option_tail(arg, rest, options).unwrap_or_else(|()| {
+            if !arg.contains('=')
+                && rest
+                    .first()
+                    .is_some_and(|word| !word.starts_with('-') && !subcommand(word))
+            {
+                &rest[1..]
+            } else {
+                rest
+            }
+        });
+    }
+    if args.first().is_some_and(|word| subcommand(word)) {
+        Ok(args)
+    } else {
+        Err(())
     }
 }
 
@@ -1315,7 +1510,7 @@ fn is_package_source_flag(flag: &str) -> bool {
 
 fn runner_warning(program: &str, args: &[&str]) -> Option<Risk> {
     let invocation = if matches!(program, "pnpm" | "npm" | "yarn" | "bun" | "uv" | "pipx") {
-        match skip_options(args, runner_cli_options(program), false) {
+        match runner_invocation(program, args) {
             Ok(args) => args,
             Err(()) => return Some(Risk::Unknown),
         }
@@ -1326,16 +1521,28 @@ fn runner_warning(program: &str, args: &[&str]) -> Option<Risk> {
         Ok(options) => options,
         Err(()) => return Some(Risk::Unknown),
     };
+    let install = match (program, invocation) {
+        ("pip" | "pip3" | "pipx", ["install", args @ ..])
+        | ("python" | "python3", ["-m", "pip", "install", args @ ..])
+        | ("uv", ["pip", "install", args @ ..]) => Some((true, args)),
+        ("npm", ["install" | "i", args @ ..]) | ("pnpm" | "yarn" | "bun", ["add", args @ ..]) => {
+            Some((false, args))
+        }
+        _ => None,
+    };
+    if let Some((python, requirements)) = install {
+        return if remote_package_option(args) {
+            Some(Risk::Unknown)
+        } else {
+            install_risk(requirements, python)
+        };
+    }
     let other = match (program, invocation) {
         ("deno", ["run", args @ ..]) => args
             .iter()
             .any(|arg| web_url(arg))
             .then_some(Risk::Unpinned),
-        ("pip" | "pip3", ["install", ..])
-        | ("python" | "python3", ["-m", "pip", "install", ..])
-        | ("uv", ["pip", "install", ..])
-        | ("pipx", ["install", ..])
-        | ("gem" | "bundle", ["exec", ..]) => Some(Risk::Unpinned),
+        ("gem" | "bundle", ["exec", ..]) => Some(Risk::Unpinned),
         ("node" | "python" | "python3" | "perl" | "ruby", _) => return None,
         ("uv", ["run", args @ ..])
             if args
@@ -1344,9 +1551,6 @@ fn runner_warning(program: &str, args: &[&str]) -> Option<Risk> {
                 .any(|arg| *arg == "--with" || arg.starts_with("--with=")) =>
         {
             Some(Risk::Unpinned)
-        }
-        ("npm", ["install" | "i", args @ ..]) | ("pnpm" | "yarn" | "bun", ["add", args @ ..]) => {
-            install_risk(args)
         }
         ("docker" | "podman", ["run", args @ ..]) => docker_run_risk(args),
         ("cargo", ["install", args @ ..])
@@ -1382,16 +1586,57 @@ fn runner_warning(program: &str, args: &[&str]) -> Option<Risk> {
     })
 }
 
-fn install_risk(args: &[&str]) -> Option<Risk> {
+fn install_risk(mut args: &[&str], python: bool) -> Option<Risk> {
     let options = Options {
         switches: "-D -E -O -P -S -g -w --global --save --save-dev --save-exact --save-optional --save-peer --save-prod --no-save --ignore-scripts --no-audit --no-fund --package-lock-only --production --silent --quiet --dry-run --force --legacy-peer-deps",
         values: "--registry --workspace --prefix --omit --include --index-url --extra-index-url -i --from --package-url",
         attached: "",
     };
-    match skip_options(args, options, false) {
-        Ok([]) => None,
-        Ok(_) => Some(Risk::Unpinned),
-        Err(()) => Some(Risk::Unknown),
+    let mut positional = false;
+    let mut risk = None;
+    while let Some((arg, rest)) = args.split_first() {
+        if !positional && *arg == "--" {
+            positional = true;
+            args = rest;
+        } else if !positional && arg.starts_with('-') {
+            let (flag, value) = arg.split_once('=').unwrap_or((arg, ""));
+            if python && matches!(flag, "-r" | "--requirement" | "-e" | "--editable") {
+                let (spec, tail) = if value.is_empty() {
+                    let Some((spec, tail)) = rest.split_first() else {
+                        return Some(Risk::Unknown);
+                    };
+                    (*spec, tail)
+                } else {
+                    (value, rest)
+                };
+                if matches!(flag, "-e" | "--editable") {
+                    risk = risk.max(install_spec_risk(spec, python));
+                }
+                args = tail;
+            } else {
+                let Ok(tail) = option_tail(arg, rest, options) else {
+                    return Some(Risk::Unknown);
+                };
+                args = tail;
+            }
+        } else {
+            risk = risk.max(install_spec_risk(arg, python));
+            args = rest;
+        }
+    }
+    risk
+}
+
+fn install_spec_risk(spec: &str, python: bool) -> Option<Risk> {
+    if python
+        && (matches!(spec, "." | "..")
+            || ["./", "../", "/", "file:"]
+                .iter()
+                .any(|prefix| spec.starts_with(prefix)))
+    {
+        None
+    } else {
+        package_spec_risk(spec, python)
     }
 }
 
@@ -1407,12 +1652,17 @@ fn docker_run_risk(args: &[&str]) -> Option<Risk> {
     else {
         return Some(Risk::Unknown);
     };
-    let pinned = image.rsplit_once("@sha256:").is_some_and(|(name, digest)| {
+    let digest = image.rsplit_once("@sha256:").is_some_and(|(name, digest)| {
         !name.is_empty()
             && digest.len() == 64
             && digest.bytes().all(|byte| byte.is_ascii_hexdigit())
     });
-    (!pinned).then_some(Risk::Unpinned)
+    let tag = !image.contains('@')
+        && image.rsplit('/').next().is_some_and(|name| {
+            name.rsplit_once(':')
+                .is_some_and(|(repo, tag)| !repo.is_empty() && !tag.is_empty() && tag != "latest")
+        });
+    (!(digest || tag)).then_some(Risk::Unpinned)
 }
 
 fn cargo_registry_run(mut args: &[&str]) -> bool {

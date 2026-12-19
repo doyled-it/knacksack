@@ -610,7 +610,8 @@ fn subcommands_and_launch_wrappers_keep_the_package_visible() {
             &[],
             Some(unknown),
         ),
-        ("npm --unrecognized value exec pkg", &[], Some(unknown)),
+        ("npm --unrecognized value exec pkg", &[], Some(unpinned)),
+        ("npm --unrecognized value", &[], Some(unknown)),
         ("npm x pkg", &[], Some(unpinned)),
         ("uv x pkg", &[], Some(unpinned)),
         ("pnpx pkg", &[], Some(unpinned)),
@@ -763,6 +764,89 @@ fn install_commands_warn_for_added_packages_and_only_http_registry_overrides() {
             &[],
             Some(unpinned),
         ),
+    ]);
+}
+
+#[test]
+fn subshells_and_hidden_commands_reveal_unpinned_runners() {
+    use super::{UNKNOWN_FETCH as unknown, UNPINNED_LAUNCH as unpinned};
+    assert_launch_cases(&[
+        ("(npx pkg)", &[], Some(unpinned)),
+        ("( npx pkg )", &[], Some(unpinned)),
+        ("cd x; (npx pkg)", &[], Some(unpinned)),
+        ("echo hi && (npx pkg)", &[], Some(unpinned)),
+        ("time (npx pkg)", &[], Some(unpinned)),
+        (r#"sh -c "(npx pkg)""#, &[], Some(unpinned)),
+        ("(cd x && npx pkg)", &[], Some(unpinned)),
+        ("{ npx pkg; }", &[], Some(unpinned)),
+        ("! (npx pkg)", &[], Some(unpinned)),
+        ("((npx pkg))", &[], Some(unpinned)),
+        ("(echo hi; npx pkg@1.0.0)", &[], None),
+        ("function f { npx pkg; }; f", &[], Some(unknown)),
+        ("f() { npx pkg; }; f", &[], Some(unknown)),
+        ("case value in value) npx pkg ;; esac", &[], Some(unknown)),
+        ("trap 'npx pkg' EXIT", &[], Some(unpinned)),
+        ("trap 'npx pkg@1.0.0' EXIT", &[], None),
+        (r"find . -exec npx pkg {} \;", &[], Some(unpinned)),
+        (r"find . -execdir npx pkg {} +", &[], Some(unpinned)),
+        ("parallel npx pkg ::: a", &[], Some(unpinned)),
+        ("parallel 'npx pkg' ::: a", &[], Some(unpinned)),
+        ("find . -name '*.md'", &[], None),
+    ]);
+}
+
+#[test]
+fn process_substitution_and_unresolved_programs_warn() {
+    use super::UNKNOWN_FETCH as unknown;
+    assert_launch_cases(&[
+        ("bash <(curl http://example.org/x)", &[], Some(unknown)),
+        ("source <(curl http://example.org/x)", &[], Some(unknown)),
+        (". <(curl http://example.org/x)", &[], Some(unknown)),
+        ("sh < <(curl http://example.org/x)", &[], Some(unknown)),
+        ("echo data > >(npx pkg)", &[], Some(unknown)),
+        ("$RUNNER pkg", &[], Some(unknown)),
+        ("X=npx; $X pkg", &[], Some(unknown)),
+        ("$'npx' pkg", &[], Some(unknown)),
+        (r"npx\ pkg", &[], Some(unknown)),
+        (r"n\px pkg", &[], Some(unknown)),
+        ("env $RUNNER pkg", &[], Some(unknown)),
+        ("$OTHER_ROOT/npx pkg", &[], Some(unknown)),
+        ("$CLAUDE_PROJECT_DIR/bin/local.sh", &[], None),
+        ("$PLUGIN_ROOT/bin/local.sh", &[], None),
+        ("echo '<(curl x)'", &[], None),
+    ]);
+}
+
+#[test]
+fn pinned_installs_and_tagged_images_are_quiet_without_masking_unpinned_packages() {
+    use super::{UNKNOWN_FETCH as unknown, UNPINNED_LAUNCH as unpinned};
+    assert_launch_cases(&[
+        ("npm install pkg@1.0.0", &[], None),
+        ("npm install -g pkg@1.0.0", &[], None),
+        ("npm install pkg@1.0.0 other", &[], Some(unpinned)),
+        ("pip install pkg==1.0.0", &[], None),
+        ("pip install .", &[], None),
+        ("pip install -e .", &[], None),
+        ("pip install -r requirements.txt", &[], None),
+        ("pip install -r requirements.txt other", &[], Some(unpinned)),
+        (
+            "pip install pkg==1.0.0 --index-url http://example.org",
+            &[],
+            Some(unknown),
+        ),
+        ("docker run image:1.0", &[], None),
+        ("podman run registry.example.org:5000/image:tag", &[], None),
+        (
+            "docker run registry.example.org:5000/image",
+            &[],
+            Some(unpinned),
+        ),
+        ("docker run image:latest", &[], Some(unpinned)),
+        ("pnpm --color dlx pkg", &[], Some(unpinned)),
+        ("npm -ws exec pkg", &[], Some(unpinned)),
+        ("bun --foo bar x pkg", &[], Some(unpinned)),
+        ("bun --foo bar x pkg@1.0.0", &[], None),
+        ("bun --foo bar unknown pkg", &[], Some(unknown)),
     ]);
 }
 
