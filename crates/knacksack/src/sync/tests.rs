@@ -1283,9 +1283,7 @@ fn committed_lock_prompts_once(old_format: bool, lsp_only: bool, stamped: bool, 
             assert_eq!(output.contains("matches ks.lock"), self.compact, "{output}");
             if self.compact && !self.lsp_only {
                 assert!(
-                    output.contains(
-                        "talks to a server it does not control: https://example.test/mcp"
-                    ),
+                    output.contains("talks to a server it does not control"),
                     "{output}"
                 );
                 assert!(

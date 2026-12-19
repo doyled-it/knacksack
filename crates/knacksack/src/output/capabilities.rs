@@ -647,10 +647,7 @@ pub(crate) fn launch_warnings(
         if !scheme.eq_ignore_ascii_case("https") {
             return None;
         }
-        format!(
-            "talks to a server it does not control: {}",
-            super::sanitize::entry(url)
-        )
+        "talks to a server it does not control".to_owned()
     };
     Some(Capability {
         phrase,

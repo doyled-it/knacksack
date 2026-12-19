@@ -3323,7 +3323,7 @@ fn review_flags_unpinned_launchers_and_remote_mcp_servers() {
         let output = String::from_utf8_lossy(&result.stdout);
         assert!(output.contains(&format!("connects to `{url}`")), "{output}");
         assert_eq!(
-            output.contains(&format!("talks to a server it does not control: {url}")),
+            output.contains("talks to a server it does not control"),
             url.starts_with("https://"),
             "{output}"
         );
