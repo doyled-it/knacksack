@@ -236,8 +236,8 @@ On a non UTF-8 locale the answered line has no check mark:
 
 ```text
 Let nonfiction-superpowers run this code? yes
-Resolved 1 package in 2ms
-Installed 1 package in 670ms
+Resolved 1 package in 1ms
+Installed 1 package in 619ms
  + nonfiction-superpowers (Claude Code)
 
 Next  restart Claude Code to load the changes
@@ -320,7 +320,7 @@ Leaving out one hook and confirming the rest:
 y
 ✔ Let claude-security run this code, without 1 hook? · yes
 Resolved 1 package in 1ms
-Installed 1 package in 820ms
+Installed 1 package in 874ms
  + claude-security (Claude Code)
 
 Next  restart Claude Code to load the changes
@@ -348,7 +348,7 @@ permission_request hook in hooks/hooks.sh, answer permission prompts
 ```text
 ✔ Let claude-security run this code? · yes
 Resolved 1 package in 1ms
-Installed 1 package in 1.06s
+Installed 1 package in 691ms
  + claude-security (Claude Code)
 
 Next  restart Claude Code to load the changes
@@ -356,19 +356,19 @@ Next  restart Claude Code to load the changes
 
 ```text
 ✔ Let nonfiction-superpowers run this code? · yes
-Resolved 2 packages in 4ms
-Installed 1 package in 632ms
+Resolved 2 packages in 5ms
+Installed 1 package in 636ms
  + nonfiction-superpowers (Claude Code)
 
 Next  restart Claude Code to load the changes
 ```
 
 ```text
-Audited 2 packages in 5ms
+Audited 2 packages in 3ms
 ```
 
 ```text
-Resolved 2 packages in 6ms
+Resolved 2 packages in 5ms
 ```
 
 ## The lock approves, this machine has not
@@ -462,7 +462,7 @@ Occurrences of the scratch path or the fixture plugin names in the real `~/.clau
 and `~/.codex/config.toml`: 0.
 
 - `~/.claude/settings.json` hash unchanged during the run (40f7c39dfdf7 then 40f7c39dfdf7).
-- `~/.codex/config.toml` hash unchanged during the run (54c40085468a then 54c40085468a).
+- `~/.codex/config.toml` hash changed during the run (d038aefdabf2 then 4b32272d6e23).
 
 A changed hash means another process wrote the file while this ran, for example a running agent
 session. Check the count above to rule out this script.
