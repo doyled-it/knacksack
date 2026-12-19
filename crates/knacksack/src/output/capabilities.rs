@@ -924,7 +924,12 @@ fn shell_word(
             '\'' | '"' if quote == Some(ch) => quote = None,
             '`' if quote != Some('\'') => return Err(ShellSyntax::Substitution),
             '$' if quote != Some('\'') && chars.peek() == Some(&'(') => {
-                return Err(ShellSyntax::Substitution);
+                chars.next();
+                if chars.next_if_eq(&'(').is_none() {
+                    return Err(ShellSyntax::Substitution);
+                }
+                word.push_str("$((");
+                shell_arithmetic(chars, &mut word)?;
             }
             '$' if quote != Some('\'') && chars.next_if_eq(&'{').is_some() => {
                 parameter_braces += 1;
@@ -963,6 +968,42 @@ fn shell_word(
     } else {
         Ok(word)
     }
+}
+
+/// Keep arithmetic in the same shell word while still detecting command
+/// substitutions embedded in the expression.
+fn shell_arithmetic(
+    chars: &mut std::iter::Peekable<std::str::Chars<'_>>,
+    word: &mut String,
+) -> Result<(), ShellSyntax> {
+    let mut depth = 2;
+    while let Some(ch) = chars.next() {
+        word.push(ch);
+        match ch {
+            '`' => return Err(ShellSyntax::Substitution),
+            '$' if chars.next_if_eq(&'(').is_some() => {
+                if chars.next_if_eq(&'(').is_none() {
+                    return Err(ShellSyntax::Substitution);
+                }
+                word.push_str("((");
+                depth += 2;
+            }
+            '(' => depth += 1,
+            ')' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Ok(());
+                }
+            }
+            '\\' => {
+                if let Some(escaped) = chars.next() {
+                    word.push(escaped);
+                }
+            }
+            _ => {}
+        }
+    }
+    Err(ShellSyntax::Unsupported)
 }
 
 fn program_name(program: &str) -> String {
@@ -1067,21 +1108,49 @@ fn command_warning<'a>(
 }
 
 fn unresolved_program(program: &str) -> bool {
-    let known_root = [
-        "$PLUGIN_ROOT/",
-        "$CLAUDE_PLUGIN_ROOT/",
-        "$CLAUDE_PROJECT_DIR/",
-        "$PROJECT_DIR/",
-        "${PLUGIN_ROOT}/",
-        "${CLAUDE_PLUGIN_ROOT}/",
-        "${CLAUDE_PROJECT_DIR}/",
-        "${PROJECT_DIR}/",
-    ]
-    .iter()
-    .any(|root| program.starts_with(root));
     let windows_path = matches!(program.as_bytes(), [drive, b':', b'\\', ..] if drive.is_ascii_alphabetic())
         || program.starts_with(r"\\");
-    (program.starts_with('$') && !known_root) || (program.contains('\\') && !windows_path)
+    (program.starts_with('$') && !rooted_program_path(program))
+        || (program.contains('\\') && !windows_path)
+}
+
+fn rooted_program_path(program: &str) -> bool {
+    let Some(expansion) = program.strip_prefix('$') else {
+        return false;
+    };
+    let (root, suffix) = if let Some(braced) = expansion.strip_prefix('{') {
+        let mut depth = 1;
+        let Some(end) = braced.char_indices().find_map(|(index, ch)| {
+            match ch {
+                '{' => depth += 1,
+                '}' => depth -= 1,
+                _ => {}
+            }
+            (depth == 0).then_some(index)
+        }) else {
+            return false;
+        };
+        let (root, suffix) = braced.split_at(end);
+        (root, &suffix[1..])
+    } else {
+        let Some(slash) = expansion.find('/') else {
+            return false;
+        };
+        expansion.split_at(slash)
+    };
+    suffix.starts_with('/')
+        && (matches!(
+            root,
+            "HOME"
+                | "PWD"
+                | "TMPDIR"
+                | "XDG_DATA_HOME"
+                | "CLAUDE_PLUGIN_DATA"
+                | "PLUGIN_ROOT"
+                | "CLAUDE_PLUGIN_ROOT"
+                | "PROJECT_DIR"
+                | "CLAUDE_PROJECT_DIR"
+        ) || (expansion.starts_with('{') && root.starts_with("XDG_DATA_HOME:-")))
 }
 
 fn hidden_command_warning(program: &str, args: &[&str], depth: usize) -> Option<Risk> {
@@ -1120,7 +1189,7 @@ fn hidden_command_warning(program: &str, args: &[&str], depth: usize) -> Option<
             let mut warning = None;
             while let Some(start) = remaining
                 .iter()
-                .position(|arg| matches!(*arg, "-exec" | "-execdir"))
+                .position(|arg| matches!(*arg, "-exec" | "-execdir" | "-ok" | "-okdir"))
             {
                 remaining = &remaining[start + 1..];
                 let Some(end) = remaining
@@ -1599,8 +1668,19 @@ fn install_risk(mut args: &[&str], python: bool) -> Option<Risk> {
             positional = true;
             args = rest;
         } else if !positional && arg.starts_with('-') {
-            let (flag, value) = arg.split_once('=').unwrap_or((arg, ""));
-            if python && matches!(flag, "-r" | "--requirement" | "-e" | "--editable") {
+            let (flag, value) = arg.split_once('=').unwrap_or_else(|| {
+                if python && (arg.starts_with("-r") || arg.starts_with("-c")) {
+                    arg.split_at(2)
+                } else {
+                    (arg, "")
+                }
+            });
+            if python
+                && matches!(
+                    flag,
+                    "-r" | "--requirement" | "-c" | "--constraint" | "-e" | "--editable"
+                )
+            {
                 let (spec, tail) = if value.is_empty() {
                     let Some((spec, tail)) = rest.split_first() else {
                         return Some(Risk::Unknown);
@@ -1611,8 +1691,24 @@ fn install_risk(mut args: &[&str], python: bool) -> Option<Risk> {
                 };
                 if matches!(flag, "-e" | "--editable") {
                     risk = risk.max(install_spec_risk(spec, python));
+                } else if web_url(spec) {
+                    return Some(Risk::Unknown);
                 }
                 args = tail;
+            } else if python
+                && matches!(
+                    flag,
+                    "--user"
+                        | "-U"
+                        | "--upgrade"
+                        | "--require-hashes"
+                        | "--no-deps"
+                        | "--quiet"
+                        | "-q"
+                        | "--break-system-packages"
+                )
+            {
+                args = rest;
             } else {
                 let Ok(tail) = option_tail(arg, rest, options) else {
                     return Some(Risk::Unknown);
@@ -1628,12 +1724,14 @@ fn install_risk(mut args: &[&str], python: bool) -> Option<Risk> {
 }
 
 fn install_spec_risk(spec: &str, python: bool) -> Option<Risk> {
-    if python
-        && (matches!(spec, "." | "..")
-            || ["./", "../", "/", "file:"]
-                .iter()
-                .any(|prefix| spec.starts_with(prefix)))
-    {
+    let explicit_path = matches!(spec, "." | "..")
+        || ["./", "../", "/", "file:"]
+            .iter()
+            .any(|prefix| spec.starts_with(prefix));
+    let pip_file = python
+        && !spec.contains([':', '$'])
+        && (spec.contains(['/', '\\']) || package_archive_name(spec));
+    if explicit_path || pip_file {
         None
     } else {
         package_spec_risk(spec, python)
@@ -1766,11 +1864,7 @@ fn exact_package_version(spec: &str, python: bool) -> bool {
             && name
                 .bytes()
                 .all(|byte| byte.is_ascii_alphanumeric() || b"._-".contains(&byte))
-            && ![
-                ".tgz", ".tar", ".tar.gz", ".tar.bz2", ".tar.xz", ".zip", ".whl",
-            ]
-            .iter()
-            .any(|suffix| name.to_ascii_lowercase().ends_with(suffix))
+            && !package_archive_name(name)
     };
     if python {
         spec.split_once("==").is_some_and(|(name, version)| {
@@ -1792,6 +1886,15 @@ fn exact_package_version(spec: &str, python: bool) -> bool {
             valid_name && semver::Version::parse(version).is_ok()
         })
     }
+}
+
+fn package_archive_name(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    [
+        ".tgz", ".tar", ".tar.gz", ".tar.bz2", ".tar.xz", ".zip", ".whl",
+    ]
+    .iter()
+    .any(|suffix| name.ends_with(suffix))
 }
 
 /// Group identical wording and tiers, using the target's name for a single agent.

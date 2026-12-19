@@ -236,31 +236,42 @@ hook IDs. The IDs also appear in JSON.
 The review shows how other executable parts launch, including command
 arguments and server URLs. It flags unpinned package runs, installs and adds,
 remote Deno scripts, Cargo registry crate launches, and Ruby gem and bundle
-execution. Exact package versions, local pip installs, and pip requirements
-files stay quiet. `npm install` and `npm ci` without a package argument also
-stay quiet. For Docker and Podman, the review flags an image without a tag
-or digest, or with the `:latest` tag. Other image tags are mutable and stay
-quiet.
+execution. Exact package versions and local installs stay quiet. Use `./`,
+`../`, or `file:` to identify a relative local npm install. Pip also accepts
+relative filesystem paths, local wheels and source archives, and local
+requirements and constraint files without a warning. `npm install` and
+`npm ci` without a package argument also stay quiet. For Docker and Podman,
+the review flags an image without a tag or digest, or with the `:latest` tag.
+Other image tags are mutable and stay quiet.
 
 The review prints `ks cannot tell what this fetches` in three cases.
 
 - It cannot classify the arguments to a known runner or wrapper, a shell
   command payload such as `sh -c`, `eval`, `su -c`, `ssh`, or
   `docker exec` or `podman exec`. It follows commands inside subshells,
-  traps, `find -exec` and `find -execdir`, and `parallel`. It warns when it
+  traps, `find -exec`, `find -execdir`, `find -ok`, `find -okdir`, and
+  `parallel`. It warns when it
   encounters a shell function definition or `case` statement it cannot
   classify, or when a variable or escape makes the program name uncertain.
   An HTTP registry or index override also triggers this warning. HTTPS
-  overrides do not trigger it.
+  overrides do not trigger it. Pip requirements or constraints supplied by
+  an HTTP or HTTPS URL also trigger this warning.
 - The command uses shell command substitution with `$(...)` or backticks,
   or process substitution with `<(...)` or `>(...)`.
 - A pipeline feeds a download into a shell or interpreter.
 
-Ordinary quotes, `$VAR` and `${VAR}` references, and plain redirections such as
-`>`, `>>` and `2>&1` are accepted without a warning of their own. The review
+Ordinary quotes, argument variables, arithmetic expansions such as
+`$((1 + 2))`, and plain redirections such as `>`, `>>` and `2>&1` stay quiet
+on their own. An executable path may start with `~/` or with a variable
+followed by `/`. The recognized variables are `HOME`, `PWD`, `TMPDIR`,
+`XDG_DATA_HOME`, `CLAUDE_PLUGIN_DATA`, `PLUGIN_ROOT`,
+`CLAUDE_PLUGIN_ROOT`, `PROJECT_DIR`, and `CLAUDE_PROJECT_DIR`. Braced forms
+and the `${XDG_DATA_HOME:-...}/` fallback form also work. A bare variable
+used as the program still triggers the unknown-fetch warning. The review
 does not inspect inline interpreter code such as `node -e`, `python -c`,
 `perl -e` or `ruby -e`, follow unlisted wrappers, or connect a download to a
-separate command that runs the downloaded file. It does not flag `node URL`,
+separate command that runs the downloaded file. It does not resolve shell
+aliases such as `alias a='npx pkg'; a`. It does not flag `node URL`,
 `bun run URL`, `deno run npm:pkg` or `python -m pipx run`. It also flags remote
 MCP servers and unencrypted HTTP connections for MCP servers and HTTP hooks.
 The review marks missing or empty powers declarations as `not declared`.

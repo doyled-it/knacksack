@@ -851,6 +851,112 @@ fn pinned_installs_and_tagged_images_are_quiet_without_masking_unpinned_packages
 }
 
 #[test]
+fn local_program_paths_and_arithmetic_do_not_warn_about_fetches() {
+    use super::{UNKNOWN_FETCH as unknown, UNPINNED_LAUNCH as unpinned};
+    assert_launch_cases(&[
+        ("$HOME/bin/check", &[], None),
+        ("${HOME}/bin/check", &[], None),
+        (r#""$HOME/bin/check" start"#, &[], None),
+        ("~/bin/check", &[], None),
+        ("$PWD/bin/check", &[], None),
+        ("$TMPDIR/bin/check", &[], None),
+        ("$CLAUDE_PLUGIN_DATA/bin/check", &[], None),
+        ("${XDG_DATA_HOME:-/tmp/data}/bin/check", &[], None),
+        (
+            r#""${XDG_DATA_HOME:-${HOME}/.local/share}/bin/check" start"#,
+            &[],
+            None,
+        ),
+        ("$VAR start", &[], Some(unknown)),
+        ("$1 start", &[], Some(unknown)),
+        ("$@ start", &[], Some(unknown)),
+        ("echo $((1 + (2 * 3)))", &[], None),
+        (r#"echo "$((1 + 2))"; npx pkg"#, &[], Some(unpinned)),
+        ("echo $((1 + $(printf 2)))", &[], Some(unknown)),
+    ]);
+}
+
+#[test]
+fn local_installs_and_pip_switches_stay_quiet() {
+    use super::UNPINNED_LAUNCH as unpinned;
+    assert_launch_cases(&[
+        ("npm install ./local", &[], None),
+        ("npm install .", &[], None),
+        ("npm install ../x", &[], None),
+        ("npm install file:../x", &[], None),
+        ("pip install x.whl", &[], None),
+        ("pip install x.tar.gz", &[], None),
+        ("pip install x.zip", &[], None),
+        ("pip install x.tar.bz2", &[], None),
+        ("pip install dist/project", &[], None),
+        ("pip install -e dist/project", &[], None),
+        (
+            "pip install --user -U --upgrade --require-hashes --no-deps -q --quiet --break-system-packages x.whl",
+            &[],
+            None,
+        ),
+        ("pip install --upgrade --quiet pkg", &[], Some(unpinned)),
+        ("pip install https://example.org/x.whl", &[], Some(unpinned)),
+        (
+            "pip install git+https://example.org/x.tar.gz",
+            &[],
+            Some(unpinned),
+        ),
+        ("npm install ./local pkg", &[], Some(unpinned)),
+    ]);
+}
+
+#[test]
+fn remote_pip_inputs_and_interactive_find_commands_warn() {
+    use super::{UNKNOWN_FETCH as unknown, UNPINNED_LAUNCH as unpinned};
+    assert_launch_cases(&[
+        (
+            "pip install -r https://example.org/requirements.txt",
+            &[],
+            Some(unknown),
+        ),
+        (
+            "pip install --requirement http://example.org/requirements.txt",
+            &[],
+            Some(unknown),
+        ),
+        (
+            "pip install --requirement=https://example.org/requirements.txt",
+            &[],
+            Some(unknown),
+        ),
+        (
+            "pip install -c https://example.org/constraints.txt pkg==1.0",
+            &[],
+            Some(unknown),
+        ),
+        (
+            "pip install --constraint http://example.org/constraints.txt pkg==1.0",
+            &[],
+            Some(unknown),
+        ),
+        (
+            "pip install --constraint=https://example.org/constraints.txt pkg==1.0",
+            &[],
+            Some(unknown),
+        ),
+        (
+            "pip install --constraint=constraints.txt pkg==1.0",
+            &[],
+            None,
+        ),
+        (
+            "pip install -rhttps://example.org/requirements.txt",
+            &[],
+            Some(unknown),
+        ),
+        (r"find . -ok npx pkg {} \;", &[], Some(unpinned)),
+        (r"find . -okdir npx pkg {} \;", &[], Some(unpinned)),
+        (r"find . -okdir npx pkg@1.0.0 {} \;", &[], None),
+    ]);
+}
+
+#[test]
 fn remote_mcp_warnings_identify_plain_http_and_exclude_loopback() {
     use super::launch_warnings;
 
