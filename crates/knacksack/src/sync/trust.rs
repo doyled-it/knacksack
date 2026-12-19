@@ -330,7 +330,7 @@ impl Needed {
     }
 
     fn declared(&self) -> Option<&PowerTable> {
-        (self.powers_declared && !self.powers.is_empty()).then_some(&self.powers)
+        self.powers_declared.then_some(&self.powers)
     }
 
     fn part_source(&self) -> PartSource {
@@ -1075,12 +1075,14 @@ fn write_part(
                 write_not_run(out, theme, agent, &[], 0)?;
             }
         }
-        let action = if first.part_kind == ApprovalKind::Module {
-            format!("loads `{name}` into Claude Code")
-        } else {
-            first.action()
-        };
-        write_wrapped(out, theme, Style::new(), &action, "    ", "      ")?;
+        // The capability line already says a module runs inside the agent, and
+        // the header names the file, so the plain restatement is for -v only.
+        if first.part_kind != ApprovalKind::Module {
+            write_wrapped(out, theme, Style::new(), &first.action(), "    ", "      ")?;
+        } else if detail == ReviewDetail::Verbose {
+            let action = format!("loads `{name}` into Claude Code");
+            write_wrapped(out, theme, Style::new(), &action, "    ", "      ")?;
+        }
     }
     Ok(())
 }
@@ -1643,7 +1645,11 @@ pub(crate) fn pick_rows(needed: &[Needed], keys: &[PartKey]) -> Vec<PickRow> {
                 }
             }
             if labels.is_empty() {
-                labels.push(part.noun().into());
+                labels.push(if part.part_kind == ApprovalKind::Module {
+                    "runs inside Claude Code".into()
+                } else {
+                    part.noun().into()
+                });
             }
             let mut description = labels
                 .iter()
@@ -1658,6 +1664,7 @@ pub(crate) fn pick_rows(needed: &[Needed], keys: &[PartKey]) -> Vec<PickRow> {
                 key: key.clone(),
                 name,
                 is_path: part.part_kind == ApprovalKind::Module,
+                capability_first: true,
                 description,
                 removes: match removes.as_slice() {
                     [] => String::new(),
@@ -2631,18 +2638,26 @@ pub(super) fn blocked(
             if needed.iter().any(|part| {
                 part.selector.is_some() && direct.dependencies.contains_key(&part.package)
             }) {
-                let help = if matches!(operation, Operation::Add(_)) {
-                    let compact = compact_packages(needed);
-                    if needed
-                        .iter()
-                        .all(|part| compact.contains(part.package.as_str()))
-                    {
-                        "pass `--without <part>` to exclude an executable part"
-                    } else {
-                        "choose parts to leave out at the prompt, or pass `--without <part>`"
-                    }
+                let compact = compact_packages(needed);
+                let only_compact = needed
+                    .iter()
+                    .all(|part| compact.contains(part.package.as_str()));
+                let help = if only_compact {
+                    // The compact lock review has no picker, so say how else to leave a part out.
+                    let scope = if global { " -g" } else { "" };
+                    let packages: BTreeSet<_> =
+                        needed.iter().map(|part| part.package.as_str()).collect();
+                    let package = match packages.iter().next() {
+                        Some(name) if packages.len() == 1 => super::edit::quote_argument(name),
+                        _ => "<package>".into(),
+                    };
+                    format!(
+                        "to leave a part out, run `ks add {package} --without <part>{scope}` or add `without = [...]` to its entry in ks.toml"
+                    )
+                } else if matches!(operation, Operation::Add(_)) {
+                    "choose parts to leave out at the prompt, or pass `--without <part>`".into()
                 } else {
-                    "leave a part out with `without = [...]` in ks.toml"
+                    "leave a part out with `without = [...]` in ks.toml".into()
                 };
                 diagnostic = diagnostic.help(help);
             }
@@ -3621,6 +3636,54 @@ mod tests {
             assert_eq!(
                 result.help,
                 ["leave a part out with `without = [...]` in ks.toml"]
+            );
+        }
+    }
+
+    #[test]
+    fn an_empty_declaration_reads_the_same_in_the_review_and_in_info() {
+        let part = hook(Case::New).with_powers(PowerTable::default());
+        let lines = review_lines(std::slice::from_ref(&part), false);
+        let said = crate::output::powers::statement(Some(&PowerTable::default()));
+        assert_eq!(
+            said,
+            format!(
+                "The publisher declares nothing. {}",
+                crate::output::powers::DECLARED_NOTE
+            )
+        );
+        assert!(lines.contains(&format!("  {said}")), "{lines:?}");
+        assert!(
+            !lines.iter().any(|line| line.contains("not declared")),
+            "{lines:?}"
+        );
+    }
+
+    #[test]
+    fn declining_the_compact_lock_review_says_how_else_to_leave_a_part_out() {
+        let manifest =
+            crate::manifest::parse("[dependencies]\nhooky = { path = 'hooky' }\n").unwrap();
+        let part = hook(Case::Local).with_lock_match();
+        assert_eq!(
+            compact_packages(std::slice::from_ref(&part)).len(),
+            1,
+            "the fixture is a compact review"
+        );
+        for (operation, global, scope) in
+            [(Operation::Sync, false, ""), (Operation::Sync, true, " -g")]
+        {
+            let result = blocked(
+                Answer::Declined,
+                &operation,
+                std::slice::from_ref(&part),
+                &manifest,
+                global,
+            );
+            assert_eq!(
+                result.help,
+                [format!(
+                    "to leave a part out, run `ks add hooky --without <part>{scope}` or add `without = [...]` to its entry in ks.toml"
+                )]
             );
         }
     }

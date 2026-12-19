@@ -37,7 +37,7 @@ Success looks like `Installed 1 package in 2.4s`. Restart instructions appear un
   c  choose parts to leave out
 ```
 
-Enter `y` to install, or press Enter or enter `n` to decline. When offered, enter `c` to open the picker. In the checkbox picker, move with the arrow keys, press Space to clear groups, then press Enter to review your choices. Enter `y` at the next confirmation to install the rest. See [the sync reference](https://github.com/doyled-it/knacksack/blob/main/docs/sync.md#executable-part-approvals) for keyboard controls and the line picker.
+Press `y` to install, or press Enter or `n` to decline. When offered, press `c` to open the picker. In the checkbox picker, move with the arrow keys, press Space to clear groups, then press Enter to review your choices. Enter `y` at the next confirmation to install the rest. See [the sync reference](https://github.com/doyled-it/knacksack/blob/main/docs/sync.md#executable-part-approvals) for keyboard controls and the line picker.
 
 An exclusion applies to every agent. Leaving out a loader hook event excludes every hook for that event. Leaving out a frontmatter hook removes its whole skill, command or agent definition. A frontmatter hook without a skippable container stays with its package. You can choose exclusions only for direct dependencies. To exclude part of a transitive dependency, add it directly with `ks add <package> --without <part>`. The exclusions remain in the dependency's `without` list in `ks.toml` on later updates. Declining exits 1 and leaves the manifest, lock, approvals and agent settings unchanged.
 

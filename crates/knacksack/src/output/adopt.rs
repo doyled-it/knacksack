@@ -691,7 +691,7 @@ pub(crate) fn confirm_selection(
         reviews,
         &picker,
         globals.verbose > 0,
-        Symbols::from_process(),
+        Symbols::from_process().with_keypress(prompt::keypress_available(true, true)),
     )
 }
 
@@ -724,6 +724,7 @@ fn select_from(
                     .unwrap_or_default(),
                 removes: String::new(),
                 is_path: false,
+                capability_first: false,
             }
         })
         .collect();
@@ -814,10 +815,13 @@ fn ask(
 ) -> io::Result<Option<Choice>> {
     let (input, out) = &mut *io.borrow_mut();
     writeln!(out)?;
-    prompt::write_question(out, theme, question)?;
-    out.flush()?;
-    let choice =
-        crate::progress::wait_for_answer(|| prompt::read_choice(input, question.choose.is_some()));
+    let choice = prompt::ask_choice(
+        input,
+        out,
+        symbols.keypress,
+        question.choose.is_some(),
+        |block| prompt::write_question(block, theme, question),
+    )?;
     if let Some(choice) = choice {
         let answer = match choice {
             Choice::Yes => question.yes,
@@ -944,7 +948,7 @@ pub(crate) fn confirm(globals: &Globals, message: &str) -> Answer {
         &mut io::stdin().lock(),
         &mut stderr,
         &theme,
-        Symbols::from_process(),
+        Symbols::from_process().with_keypress(prompt::keypress_available(true, true)),
         message,
     ) {
         Answer::Accepted
@@ -966,14 +970,12 @@ fn confirm_from(
         no: "no, change nothing",
         choose: None,
     };
-    if prompt::write_question(output, theme, &question)
-        .and_then(|()| output.flush())
-        .is_err()
-    {
+    let Ok(choice) = prompt::ask_choice(input, output, symbols.keypress, false, |block| {
+        prompt::write_question(block, theme, &question)
+    }) else {
         return false;
-    }
-    let accepted =
-        crate::progress::wait_for_answer(|| prompt::read_choice(input, false)) == Some(Choice::Yes);
+    };
+    let accepted = choice == Some(Choice::Yes);
     let answer = if accepted { "yes" } else { "no" };
     let _ = prompt::write_answered(output, theme, message, answer, symbols);
     accepted

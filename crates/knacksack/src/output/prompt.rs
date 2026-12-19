@@ -66,6 +66,56 @@ pub enum Choice {
     Choose,
 }
 
+/// Whether a question can take one keypress without echo. Needs terminals on
+/// both streams, a `TERM` other than `dumb` and a UTF-8 locale; anything else
+/// reads a line.
+pub(crate) fn keypress_available(stdin_terminal: bool, stderr_terminal: bool) -> bool {
+    stdin_terminal && stderr_terminal && Symbols::from_process().utf8
+}
+
+/// Write a question and read the answer.
+///
+/// With `keypress`, read one key in raw mode so nothing is echoed, then erase
+/// the question lines for a yes or no so the caller's answered line replaces
+/// them. A choose answer leaves the question in place. When raw mode is
+/// unavailable, or `keypress` is off, read a line as `read_choice` does.
+pub(crate) fn ask_choice<I: BufRead, W: Write>(
+    input: &mut I,
+    out: &mut W,
+    keypress: bool,
+    can_choose: bool,
+    render: impl FnOnce(&mut Vec<u8>) -> io::Result<()>,
+) -> io::Result<Option<Choice>> {
+    let keys = keypress.then_some(super::selector::read_key_choice);
+    ask_with(input, out, keys, can_choose, render)
+}
+
+fn ask_with<I: BufRead, W: Write>(
+    input: &mut I,
+    out: &mut W,
+    keys: Option<impl FnOnce(bool) -> io::Result<Choice>>,
+    can_choose: bool,
+    render: impl FnOnce(&mut Vec<u8>) -> io::Result<()>,
+) -> io::Result<Option<Choice>> {
+    let mut block = Vec::new();
+    render(&mut block)?;
+    let lines = block.iter().filter(|&&byte| byte == b'\n').count();
+    out.write_all(&block)?;
+    out.flush()?;
+    if let Some(keys) = keys
+        && let Ok(choice) = crate::progress::wait_for_answer(|| keys(can_choose))
+    {
+        if choice != Choice::Choose && lines > 0 {
+            write!(out, "\x1b[{lines}A\x1b[J")?;
+            out.flush()?;
+        }
+        return Ok(Some(choice));
+    }
+    Ok(crate::progress::wait_for_answer(|| {
+        read_choice(input, can_choose)
+    }))
+}
+
 pub fn read_choice(input: &mut impl BufRead, can_choose: bool) -> Option<Choice> {
     const LIMIT: usize = 64;
     let mut line = Vec::new();
@@ -90,6 +140,7 @@ pub fn read_choice(input: &mut impl BufRead, can_choose: bool) -> Option<Choice>
 #[derive(Clone, Copy, Debug)]
 pub struct Symbols {
     utf8: bool,
+    pub(crate) keypress: bool,
 }
 
 impl Symbols {
@@ -103,7 +154,20 @@ impl Symbols {
                     let locale = locale.to_ascii_lowercase();
                     locale.contains("utf-8") || locale.contains("utf8")
                 });
-        Self { utf8 }
+        Self {
+            utf8,
+            keypress: false,
+        }
+    }
+
+    /// Answer questions with one keypress when `available`, as decided by
+    /// `keypress_available` for the real terminals.
+    #[must_use]
+    pub(crate) fn with_keypress(self, available: bool) -> Self {
+        Self {
+            keypress: available && self.utf8,
+            ..self
+        }
     }
 
     pub fn from_process() -> Self {
@@ -322,11 +386,78 @@ mod tests {
                 &theme,
                 "Let this\nrun?",
                 "skipped \u{202e}2",
-                Symbols { utf8 },
+                Symbols {
+                    utf8,
+                    keypress: false,
+                },
             )
             .unwrap();
             assert_eq!(out, expected.as_bytes());
             assert_eq!(out.is_ascii(), !utf8);
         }
+    }
+
+    fn render(block: &mut Vec<u8>) -> io::Result<()> {
+        block.extend_from_slice(b"? Question?\n  y  yes\n  n  no\n");
+        Ok(())
+    }
+
+    fn asked(
+        keys: Option<io::Result<Choice>>,
+        line: &str,
+        can_choose: bool,
+    ) -> (Option<Choice>, String) {
+        let mut out = Vec::new();
+        let choice = ask_with(
+            &mut line.as_bytes(),
+            &mut out,
+            keys.map(|key| move |_| key),
+            can_choose,
+            render,
+        )
+        .unwrap();
+        (choice, String::from_utf8(out).unwrap())
+    }
+
+    #[test]
+    fn a_keypress_answer_erases_the_question_for_the_answered_line() {
+        let (choice, out) = asked(Some(Ok(Choice::Yes)), "", false);
+        assert_eq!(choice, Some(Choice::Yes));
+        assert_eq!(out, "? Question?\n  y  yes\n  n  no\n\x1b[3A\x1b[J");
+        let (choice, out) = asked(Some(Ok(Choice::No)), "", false);
+        assert_eq!(choice, Some(Choice::No));
+        assert!(out.ends_with("\x1b[3A\x1b[J"), "{out:?}");
+    }
+
+    #[test]
+    fn choosing_leaves_the_question_in_place_for_the_picker() {
+        let (choice, out) = asked(Some(Ok(Choice::Choose)), "", true);
+        assert_eq!(choice, Some(Choice::Choose));
+        assert_eq!(out, "? Question?\n  y  yes\n  n  no\n");
+    }
+
+    #[test]
+    fn without_a_keypress_the_answer_is_read_as_a_line() {
+        let (choice, out) = asked(None::<io::Result<Choice>>, "y\n", false);
+        assert_eq!(choice, Some(Choice::Yes));
+        assert!(!out.contains('\x1b'), "{out:?}");
+        let (choice, out) = asked(Some(Err(io::Error::other("no raw mode"))), "c\n", true);
+        assert_eq!(choice, Some(Choice::Choose));
+        assert!(!out.contains('\x1b'), "{out:?}");
+    }
+
+    #[test]
+    fn keypresses_need_utf8_terminals_on_both_streams() {
+        assert!(!keypress_available(false, true));
+        assert!(!keypress_available(true, false));
+        let utf8 = Symbols::detect(&|name| match name {
+            "TERM" => Some("xterm".into()),
+            "LANG" => Some("en_US.UTF-8".into()),
+            _ => None,
+        });
+        assert!(utf8.with_keypress(true).keypress);
+        assert!(!utf8.with_keypress(false).keypress);
+        let dumb = Symbols::detect(&|name| (name == "TERM").then(|| "dumb".into()));
+        assert!(!dumb.with_keypress(true).keypress);
     }
 }

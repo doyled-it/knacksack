@@ -71,6 +71,7 @@ impl Prompter for TerminalPrompter<'_> {
             skippable,
             self.globals.verbose > 0,
             picker,
+            prompt::keypress_available(stdin_terminal, stderr_terminal),
         )
     }
 }
@@ -84,8 +85,32 @@ pub(crate) struct PickRow {
     pub(crate) key: PartKey,
     pub(crate) name: String,
     pub(crate) is_path: bool,
+    /// The description says what the part can do and leads the row, with the
+    /// name after it. Other rows lead with the name.
+    pub(crate) capability_first: bool,
     pub(crate) description: String,
     pub(crate) removes: String,
+}
+
+impl PickRow {
+    /// What the part can do, then which hook or file it is: `see results
+    /// (post_tool_use hook in hooks/hooks.sh)`.
+    fn label(&self) -> String {
+        match (self.description.is_empty(), self.capability_first) {
+            (true, _) => self.name.clone(),
+            (false, true) => format!("{} ({})", self.description, self.name),
+            (false, false) => format!("{}, {}", self.name, self.description),
+        }
+    }
+
+    /// The label with the package named first when several packages are listed.
+    pub(crate) fn label_in(&self, multiple: bool) -> String {
+        if multiple && self.key.package != self.name {
+            format!("{}: {}", review_field(&self.key.package), self.label())
+        } else {
+            self.label()
+        }
+    }
 }
 
 pub(crate) trait GroupPicker {
@@ -112,17 +137,8 @@ impl<I: BufRead, O: Write> GroupPicker for LinePicker<'_, I, O> {
         rows.iter()
             .zip(checked)
             .map(|(row, &checked)| {
-                let name = if multiple && row.key.package != row.name {
-                    format!("{}: {}", review_field(&row.key.package), row.name)
-                } else {
-                    row.name.clone()
-                };
                 let current = if checked { "" } else { " (currently left out)" };
-                let line = if row.description.is_empty() {
-                    format!("{name}{current}")
-                } else {
-                    format!("{name}{current}, {}", row.description)
-                };
+                let line = format!("{}{current}", row.label_in(multiple));
                 write_wrapped_plain(output, self.theme, &line, "", "  ").ok()?;
                 if !row.removes.is_empty() {
                     write_wrapped_plain(output, self.theme, &row.removes, "  ", "  ").ok()?;
@@ -161,7 +177,7 @@ fn confirm_lines(
 ) -> Answer {
     let io = RefCell::new((input, output));
     let picker = LinePicker { io: &io, theme };
-    confirm_from(&io, theme, needed, skippable, verbose, &picker)
+    confirm_from(&io, theme, needed, skippable, verbose, &picker, false)
 }
 
 fn confirm_from(
@@ -171,6 +187,7 @@ fn confirm_from(
     skippable: &[PartKey],
     verbose: bool,
     picker: &dyn GroupPicker,
+    keypress: bool,
 ) -> Answer {
     if write_prompt_lines(&mut io.borrow_mut().1, theme, needed, skippable, verbose).is_err() {
         return Answer::Declined;
@@ -248,38 +265,31 @@ fn confirm_from(
         };
         let choice = {
             let (input, out) = &mut *io.borrow_mut();
-            if writeln!(out)
-                .and_then(|()| {
-                    if excluded.is_empty() {
-                        prompt::write_question(out, theme, &question)?;
-                    } else {
-                        prompt::write_question_with_context(out, theme, &question, |out| {
-                            let labels = excluded
-                                .iter()
-                                .map(|row| {
-                                    if names.len() == 1 {
-                                        row.name.clone()
-                                    } else {
-                                        format!("{}: {}", review_field(&row.key.package), row.name)
-                                    }
-                                })
-                                .collect::<Vec<_>>();
-                            write_wrapped_plain(
-                                out,
-                                theme,
-                                &format!("Left out: {}", labels.join(", ")),
-                                "  ",
-                                "    ",
-                            )
-                        })?;
-                    }
-                    out.flush()
-                })
-                .is_err()
-            {
+            if writeln!(out).is_err() {
                 return Answer::Declined;
             }
-            prompt::read_choice(input, can_choose)
+            let asked = prompt::ask_choice(input, out, keypress, can_choose, |block| {
+                if excluded.is_empty() {
+                    return prompt::write_question(block, theme, &question);
+                }
+                prompt::write_question_with_context(block, theme, &question, |block| {
+                    let labels = excluded
+                        .iter()
+                        .map(|row| row.label_in(names.len() > 1))
+                        .collect::<Vec<_>>();
+                    write_wrapped_plain(
+                        block,
+                        theme,
+                        &format!("Left out: {}", labels.join(", ")),
+                        "  ",
+                        "    ",
+                    )
+                })
+            });
+            match asked {
+                Ok(choice) => choice,
+                Err(_) => return Answer::Declined,
+            }
         };
         match choice {
             Some(Choice::Choose) => {
@@ -608,6 +618,7 @@ mod prompt_tests {
             &keys,
             false,
             &ScriptedPicker(Cell::new(0)),
+            false,
         );
         assert_eq!(answer, Answer::Skip(vec![keys[1].clone()]));
     }
@@ -1071,7 +1082,7 @@ mod prompt_tests {
         assert_eq!(answer, Answer::Skip(vec![keys[1].clone()]));
         let out = String::from_utf8(out).unwrap();
         assert!(out.contains("Let demo run this code, without 1 MCP server?"));
-        assert!(out.contains("  Left out: omit"));
+        assert!(out.contains("  Left out: MCP server (omit)"));
     }
 
     #[test]
@@ -1179,7 +1190,7 @@ mod prompt_tests {
         assert!(!output.contains("choose parts to leave out"));
         let (answer, output) = attempt("c\ny\nn\nc\nn\ny\ny\n", &options);
         assert_eq!(answer, Answer::Skip(vec![options[1].clone()]));
-        assert!(output.contains("hook in first (currently left out)"));
+        assert!(output.contains("hook in first) (currently left out)"));
     }
 
     #[test]

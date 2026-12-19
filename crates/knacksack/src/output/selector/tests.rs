@@ -19,6 +19,7 @@ fn rows() -> [PickRow; 2] {
             },
             name: "hooks/check.js".into(),
             is_path: true,
+            capability_first: true,
             description: "before commands".into(),
             removes: "also removes 1 hook you already approved".into(),
         },
@@ -29,6 +30,7 @@ fn rows() -> [PickRow; 2] {
             },
             name: "skill check".into(),
             is_path: false,
+            capability_first: true,
             description: "when a skill loads".into(),
             removes: "leaves out the whole skill check".into(),
         },
@@ -39,9 +41,9 @@ const FIRST_FRAME: &str = concat!(
     "? Choose what to install from demo\n",
     "  Everything is selected. Clear the parts to leave out.\n",
     "\n",
-    "  > [x] hooks/check.js  before commands\n",
+    "  > [x] before commands     hooks/check.js\n",
     "        also removes 1 hook you already approved\n",
-    "    [x] skill check     when a skill loads\n",
+    "    [x] when a skill loads  skill check\n",
     "\n",
     "  Up and down arrows, or j and k, move. Space selects or clears. Enter\n",
     "  continues. Esc goes back and changes nothing.\n",
@@ -52,9 +54,9 @@ const COLOURED_FRAME: &str = concat!(
     "\x1b[1m\x1b[33m?\x1b[0m \x1b[1mChoose what to install from demo\x1b[0m\n",
     "  Everything is selected. Clear the parts to leave out.\n",
     "\n",
-    "  \x1b[1m>\x1b[0m \x1b[1m[x]\x1b[0m \x1b[36mhooks/check.js\x1b[0m  before commands\n",
+    "  \x1b[1m>\x1b[0m \x1b[1m[x]\x1b[0m before commands     \x1b[36mhooks/check.js\x1b[0m\n",
     "        also removes 1 hook you already approved\n",
-    "    \x1b[1m[x]\x1b[0m skill check     when a skill loads\n",
+    "    \x1b[1m[x]\x1b[0m when a skill loads  \x1b[2mskill check\x1b[0m\n",
     "\n",
     "  Up and down arrows, or j and k, move. Space selects or clears. Enter\n",
     "  continues. Esc goes back and changes nothing.\n",
@@ -76,9 +78,9 @@ fn first_frame_has_exact_plain_and_coloured_text() {
 #[test]
 fn narrower_frames_wrap_descriptions_and_bound_every_line() {
     let text = render(Theme::plain(31), &[true, false], 1);
-    assert!(text.contains("  > [ ] skill check\n        when a skill loads\n        left out\n"));
+    assert!(text.contains("  > [ ] when a skill loads\n        skill check  left out\n"));
     assert!(text.contains("        leaves out the whole\n        skill check\n"));
-    assert!(text.ends_with("  Leaving out: skill check\n"));
+    assert!(text.ends_with("  Leaving out: when a skill\n    loads (skill check)\n"));
     let mut rows = rows();
     rows[0].name = "directory/".repeat(20);
     for width in [31, 12, 1] {
@@ -146,8 +148,8 @@ fn arrows_and_j_k_move_without_wrapping_and_space_toggles() {
     );
     assert_eq!(selected, Some(vec![true, false]));
     assert!(out.contains("\x1b[?25l\x1b[10A\x1b[J"));
-    assert!(out.contains("  > [ ] skill check     when a skill loads  left out"));
-    assert!(out.contains("  Leaving out: skill check\r\n"));
+    assert!(out.contains("  > [ ] when a skill loads  skill check  left out"));
+    assert!(out.contains("  Leaving out: when a skill loads (skill check)\r\n"));
     assert!(out.ends_with("\x1b[10A\x1b[J\x1b[?25h"));
 }
 
@@ -156,10 +158,12 @@ fn all_unchecked_and_reopened_selections_are_visible() {
     let (selected, out) = drive(&[Key::Space, Key::Enter], &[true, false]);
     assert_eq!(selected, Some(vec![false, false]));
     assert!(out.contains("  Nothing selected. Enter declines the install.\r\n"));
-    assert!(out.contains("  Leaving out: skill check\r\n"));
+    assert!(out.contains("  Leaving out: when a skill loads (skill check)\r\n"));
     let text = render(Theme::coloured(80), &[false, true], 0);
     assert!(text.contains("\x1b[1m\x1b[33mleft out\x1b[0m"));
-    assert!(text.ends_with("  \x1b[1m\x1b[33mLeaving out:\x1b[0m hooks/check.js\n"));
+    assert!(
+        text.ends_with("  \x1b[1m\x1b[33mLeaving out:\x1b[0m before commands (hooks/check.js)\n")
+    );
     let mut out = Vec::new();
     write_frame(&mut out, Theme::plain(80), &[], &[], 0).unwrap();
 }
@@ -233,7 +237,7 @@ fn width_is_read_again_for_the_next_frame() {
     assert!(
         String::from_utf8(out)
             .unwrap()
-            .contains("  > [x] skill check\r\n        when a skill loads")
+            .contains("  > [x] when a skill loads\r\n        skill check")
     );
 }
 
@@ -359,4 +363,47 @@ fn terminal_selection_depends_on_term_and_ttys_only() {
             assert_eq!(use_checkbox(stdin, stderr, &env), expected);
         }
     }
+}
+
+fn answer(keys: &[Key], can_choose: bool) -> Option<Choice> {
+    choice_from_keys(&mut Keys(keys.iter().copied().collect()), can_choose)
+}
+
+#[test]
+fn one_keypress_answers_a_question_without_a_line() {
+    assert_eq!(answer(&[Key::Char('y')], false), Some(Choice::Yes));
+    assert_eq!(answer(&[Key::Char('Y')], false), Some(Choice::Yes));
+    assert_eq!(answer(&[Key::Char('n')], false), Some(Choice::No));
+    assert_eq!(answer(&[Key::Enter], true), Some(Choice::No));
+    assert_eq!(answer(&[Key::Escape], true), Some(Choice::No));
+    assert_eq!(answer(&[Key::CtrlC], true), Some(Choice::No));
+    assert_eq!(answer(&[Key::Char('c')], true), Some(Choice::Choose));
+}
+
+#[test]
+fn keys_that_are_not_an_answer_are_ignored() {
+    assert_eq!(
+        answer(
+            &[
+                Key::Up,
+                Key::Space,
+                Key::Char('x'),
+                Key::Other,
+                Key::Char('y')
+            ],
+            false
+        ),
+        Some(Choice::Yes)
+    );
+    // c is not offered, so it waits for a real answer.
+    assert_eq!(
+        answer(&[Key::Char('c'), Key::Char('n')], false),
+        Some(Choice::No)
+    );
+}
+
+#[test]
+fn a_closed_key_source_reports_no_answer() {
+    assert_eq!(answer(&[], true), None);
+    assert_eq!(answer(&[Key::Char('x')], true), None);
 }

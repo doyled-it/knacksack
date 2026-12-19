@@ -11,6 +11,7 @@ use terminal_size::{Height, Width, terminal_size_of};
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use super::{
+    prompt::Choice,
     sync::{GroupPicker, PickRow, review_field},
     theme::Theme,
     width::{decide_width, wrap},
@@ -72,6 +73,33 @@ impl KeySource for TerminalKeys {
             KeyCode::Char(ch) => Key::Char(ch),
             _ => Key::Other,
         })
+    }
+}
+
+/// Read one answer key in raw mode so the terminal echoes nothing. Escape and
+/// Ctrl-C decline, and keys that are not an answer are ignored. An error means
+/// raw mode or the key reader is unavailable and the caller reads a line.
+pub(super) fn read_key_choice(can_choose: bool) -> io::Result<Choice> {
+    #[cfg(windows)]
+    crossterm::ansi_support::supports_ansi();
+    let mut stderr = io::stderr().lock();
+    let _terminal = TerminalSession::start(&mut stderr, enable_raw_mode, || {
+        let _ = disable_raw_mode();
+    })?;
+    choice_from_keys(&mut TerminalKeys, can_choose)
+        .ok_or_else(|| io::Error::other("the terminal gave no key"))
+}
+
+fn choice_from_keys(keys: &mut impl KeySource, can_choose: bool) -> Option<Choice> {
+    loop {
+        match keys.next()? {
+            Key::Char('y' | 'Y') => return Some(Choice::Yes),
+            Key::Char('c' | 'C') if can_choose => return Some(Choice::Choose),
+            Key::Char('n' | 'N') | Key::Enter | Key::Escape | Key::CtrlC => {
+                return Some(Choice::No);
+            }
+            _ => {}
+        }
     }
 }
 
@@ -285,52 +313,80 @@ fn write_frame(
     )?;
     writeln!(out)?;
 
-    let names: Vec<_> = rows
+    // Lead each row with what the part can do, as the review above it does, and
+    // put the event and script after it, dimmed.
+    let qualified = |row: &PickRow| {
+        if multiple {
+            format!("{}: {}", review_field(&row.key.package), row.name)
+        } else {
+            row.name.clone()
+        }
+    };
+    let leads: Vec<String> = rows
         .iter()
         .map(|row| {
-            if multiple {
-                format!("{}: {}", review_field(&row.key.package), row.name)
+            if row.description.is_empty() {
+                qualified(row)
+            } else if row.capability_first {
+                row.description.clone()
             } else {
-                row.name.clone()
+                qualified(row)
             }
         })
         .collect();
-    let name_width = names.iter().map(|name| name.width()).max().unwrap_or(0);
+    let tails: Vec<String> = rows
+        .iter()
+        .map(|row| {
+            if row.description.is_empty() {
+                String::new()
+            } else if row.capability_first {
+                qualified(row)
+            } else {
+                row.description.clone()
+            }
+        })
+        .collect();
+    let lead_width = leads.iter().map(|lead| lead.width()).max().unwrap_or(0);
     let mut excluded = Vec::new();
-    for (i, ((row, name), &checked)) in rows.iter().zip(&names).zip(checked).enumerate() {
+    for (i, (((row, lead), tail), &checked)) in
+        rows.iter().zip(&leads).zip(&tails).zip(checked).enumerate()
+    {
         let plain = Style::new();
-        let name_style = if row.is_path { Theme::path() } else { plain };
+        let names_lead = row.description.is_empty() || !row.capability_first;
+        let lead_style = if names_lead && row.is_path {
+            Theme::path()
+        } else {
+            plain
+        };
+        let tail_style = if row.capability_first && row.is_path {
+            Theme::path()
+        } else if row.capability_first {
+            Theme::dim()
+        } else {
+            plain
+        };
         let pointer = if i == focus { ">" } else { " " };
         let checkbox = if checked { "[x]" } else { "[ ]" };
         if !checked {
-            excluded.push(name.as_str());
+            excluded.push(row.label_in(multiple));
         }
         let prefix = format!(
             "  {} {}",
             theme.paint(if i == focus { Theme::bold() } else { plain }, pointer),
             theme.paint(if checked { Theme::bold() } else { plain }, checkbox),
         );
-        let name_display = if multiple && row.is_path {
-            format!(
-                "{}: {}",
-                review_field(&row.key.package),
-                theme.paint(name_style, &row.name)
-            )
-        } else {
-            theme.paint(name_style, name)
-        };
-        let desc = &row.description;
         let suffix = if checked { "" } else { "left out" };
-        let after_name = if desc.is_empty() { 0 } else { 2 + desc.width() }
+        let after_lead = if tail.is_empty() { 0 } else { 2 + tail.width() }
             + if checked { 0 } else { 2 + suffix.width() };
-        if 8 + name_width + after_name <= theme.width {
-            write!(out, "{prefix} {name_display}")?;
-            if !desc.is_empty() {
+        if 8 + lead_width + after_lead <= theme.width {
+            write!(out, "{prefix} {}", theme.paint(lead_style, lead))?;
+            if !tail.is_empty() {
                 write!(
                     out,
-                    "{:padding$}{desc}",
+                    "{:padding$}{}",
                     "",
-                    padding = name_width - name.width() + 2
+                    theme.paint(tail_style, tail),
+                    padding = lead_width - lead.width() + 2
                 )?;
             }
             if !checked {
@@ -338,8 +394,8 @@ fn write_frame(
             }
             writeln!(out)?;
         } else {
-            if 8 + name.width() <= theme.width {
-                writeln!(out, "{prefix} {name_display}")?;
+            if 8 + lead.width() <= theme.width {
+                writeln!(out, "{prefix} {}", theme.paint(lead_style, lead))?;
             } else {
                 write_text(
                     out,
@@ -348,21 +404,22 @@ fn write_frame(
                     2,
                     Theme::bold(),
                 )?;
-                write_text(out, theme, name, 8, name_style)?;
+                write_text(out, theme, lead, 8, lead_style)?;
             }
             let indent = 8.min(theme.width / 2);
-            if !desc.is_empty()
+            if !tail.is_empty()
                 && !checked
-                && indent + desc.width() + 2 + suffix.width() <= theme.width
+                && indent + tail.width() + 2 + suffix.width() <= theme.width
             {
                 writeln!(
                     out,
-                    "{:indent$}{desc}  {}",
+                    "{:indent$}{}  {}",
                     "",
+                    theme.paint(tail_style, tail),
                     theme.paint(Theme::strong(), suffix)
                 )?;
             } else {
-                write_text(out, theme, desc, 8, Style::new())?;
+                write_text(out, theme, tail, 8, tail_style)?;
                 write_text(out, theme, suffix, 8, Theme::strong())?;
             }
         }

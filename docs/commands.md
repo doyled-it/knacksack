@@ -149,13 +149,15 @@ ks sync [options]
 
 An agent counts as present when its program is on `PATH`, its config folder exists, or knacksack already installed something for it in this scope. Naming an agent that is not present with `--agent` is an error.
 
-Before installing executable parts that need confirmation, `ks sync` shows the source, what can run on each agent, and the powers the publisher declares. Enter `y` to install, or `n` or Enter to decline. When the review offers `c`, use the arrow keys or `j` and `k` to move, Space to select or clear a group, and Enter to return to confirmation. Esc or Ctrl-C returns to confirmation with your previous choices. Set `TERM=dumb` to answer one line per group instead. See [the sync reference](https://github.com/doyled-it/knacksack/blob/main/docs/sync.md#executable-part-approvals).
+Before installing executable parts that need confirmation, `ks sync` shows the source, what can run on each agent, and the powers the publisher declares. Press `y` to install, or `n` or Enter to decline. When the review offers `c`, use the arrow keys or `j` and `k` to move, Space to select or clear a group, and Enter to return to confirmation. Esc or Ctrl-C returns to confirmation with your previous choices. Set `TERM=dumb` to answer one line per group instead. See [the sync reference](https://github.com/doyled-it/knacksack/blob/main/docs/sync.md#executable-part-approvals).
 
 With `--json`, each object in `packages` includes `approvals`, an array of
 objects with `kind`, `id`, `digest` and `powers` from the lock.
 Each entry in `needed` has a `command` for review. It contains the command
 or URL where supplied by the part, or describes what loads for a module or
-why a command cannot be shown.
+why a command cannot be shown. The default review leaves out the plain "loads ... into Claude Code"
+line for a module, because its capability line already says it runs inside
+the agent; `-v` shows it.
 
 ## ks lock
 

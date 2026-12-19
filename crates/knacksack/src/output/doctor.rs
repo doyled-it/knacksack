@@ -212,7 +212,7 @@ pub(crate) fn confirm_removal(yes: bool, quiet: bool, project: &std::path::Path)
         &mut io::stdin().lock(),
         &mut io::stderr().lock(),
         &Theme::plain(80),
-        Symbols::from_process(),
+        Symbols::from_process().with_keypress(prompt::keypress_available(true, true)),
     )
 }
 
@@ -228,14 +228,12 @@ fn confirm_removal_from(
         no: "no, keep it",
         choose: None,
     };
-    if prompt::write_question(output, theme, &question)
-        .and_then(|()| output.flush())
-        .is_err()
-    {
+    let Ok(choice) = prompt::ask_choice(input, output, symbols.keypress, false, |block| {
+        prompt::write_question(block, theme, &question)
+    }) else {
         return false;
-    }
-    let accepted =
-        crate::progress::wait_for_answer(|| prompt::read_choice(input, false)) == Some(Choice::Yes);
+    };
+    let accepted = choice == Some(Choice::Yes);
     let answer = if accepted { "yes" } else { "no" };
     let _ = prompt::write_answered(output, theme, question.text, answer, symbols);
     accepted

@@ -118,7 +118,7 @@ pub fn statement(table: Option<&PowerTable>) -> String {
         })
         .collect();
     if clauses.is_empty() {
-        format!("The publisher says it needs no powers. {DECLARED_NOTE}")
+        format!("The publisher declares nothing. {DECLARED_NOTE}")
     } else {
         format!(
             "The publisher says it only {}. {DECLARED_NOTE}",
@@ -258,7 +258,7 @@ mod tests {
         );
         assert_eq!(
             statement(Some(&PowerTable::default())),
-            format!("The publisher says it needs no powers. {DECLARED_NOTE}")
+            format!("The publisher declares nothing. {DECLARED_NOTE}")
         );
         assert_eq!(statement(None), UNDECLARED);
     }
@@ -272,7 +272,7 @@ mod tests {
         ];
         for table in &tables {
             let text = statement(Some(table));
-            assert!(text.starts_with("The publisher says it "), "{text}");
+            assert!(text.starts_with("The publisher "), "{text}");
             assert!(text.ends_with(DECLARED_NOTE), "{text}");
             for fact in ["reads nothing", "writes nothing", "reaches no servers"] {
                 assert!(!text.contains(fact), "{text}");
@@ -343,7 +343,7 @@ mod tests {
                     "  {line}\n  Declared entries:\n    reads `./` {broad}\n    reads `~/.claude/projects`\n    runs `git`\n"
                 )
             );
-            let empty = format!("  The publisher says it needs no powers. {DECLARED_NOTE}\n");
+            let empty = format!("  The publisher declares nothing. {DECLARED_NOTE}\n");
             let none = PowerTable::default();
             assert_eq!(render(Some(&none), false), empty);
             assert_eq!(render(Some(&none), true), empty);

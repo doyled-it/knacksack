@@ -3253,12 +3253,22 @@ fn every_executable_kind_appears_in_one_review_and_in_json() {
     for action in [
         "runs `pyright --stdio`",
         "runs `watch-project`",
-        "loads `code/mod.js` into Claude Code",
         "runs `show-status`",
         "runs `mcp-server`",
     ] {
         assert!(output.contains(action), "{output}");
     }
+    // The module's capability line already says it runs inside the agent.
+    assert!(!output.contains("loads `code/mod.js`"), "{output}");
+    let verbose = command(root)
+        .args(["sync", "--dry-run", "--agent", "claude", "-v"])
+        .assert()
+        .success();
+    let verbose = String::from_utf8_lossy(&verbose.get_output().stdout);
+    assert!(
+        verbose.contains("loads `code/mod.js` into Claude Code"),
+        "{verbose}"
+    );
     let result = command(root)
         .args(["sync", "--dry-run", "--agent", "claude", "--json"])
         .assert()
@@ -3534,7 +3544,7 @@ fn a_short_terminal_uses_the_line_picker() {
         .assert()
         .code(1)
         .stdout(contains("Leave out? [y/N]").count(2))
-        .stdout(contains("Left out: example"))
+        .stdout(contains("Left out: MCP server (example)"))
         .stdout(contains("installation declined"))
         .stdout(contains("\x1b[?25l").not());
     assert!(!root.join("ks.lock").exists());
@@ -3600,7 +3610,10 @@ fn interactive_skill_skip_lists_every_hook_it_leaves_out() {
         output.contains("including hooks in other files in its"),
         "{output}"
     );
-    assert!(output.contains("Left out: skill s1"), "{output}");
+    assert!(
+        output.contains("Left out: rewrite, block or approve actions (skill s1)"),
+        "{output}"
+    );
     assert!(result.status.success(), "{output}");
     assert!(
         fs::read_to_string(root.join("ks.toml"))

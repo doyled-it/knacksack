@@ -274,7 +274,7 @@ separate command that runs the downloaded file. It does not resolve shell
 aliases such as `alias a='npx pkg'; a`. It does not flag `node URL`,
 `bun run URL`, `deno run npm:pkg` or `python -m pipx run`. It also flags remote
 MCP servers and unencrypted HTTP connections for MCP servers and HTTP hooks.
-The review marks missing or empty powers declarations as `not declared`.
+The review marks a missing powers declaration as `not declared` and an empty one as `declares nothing`; `ks info` and `ks why` use the same `declares nothing` line for an empty declaration.
 For declared powers, each statement starts with `The publisher says` and
 ends with `Nothing enforces this yet.` Use `-v` to list the declared entries.
 The review also says `ks cannot verify this code.`
@@ -297,14 +297,20 @@ review.
 | Codex hook grant needed | `this hook needs a Codex trust grant` |
 | Codex confirmation for a new store checksum | `content changed since you confirmed it` |
 
-At `Let <package> run this code?`, enter `y` to accept, or press Enter or
-enter `n` to decline. When `c` is offered, enter it to choose parts to leave
-out. In the checkbox picker, move with Up and Down or `k` and `j`. Press
-Space to select or clear the current group. The text below that group shows
-what clearing it removes. Press Enter to continue, or Esc or Ctrl-C to return
-to the confirmation with your previous choices. Enter with every box cleared
-declines the installation. Review the `Left out` list and enter `y` to install
-the rest, or enter `c` to change your choices.
+At `Let <package> run this code?`, press `y` to accept, or press Enter or `n`
+to decline. When `c` is offered, press it to choose parts to leave out. On a
+terminal with a UTF-8 locale the question takes one keypress, shows nothing you
+typed, and is replaced by one answered line. With `TERM=dumb`, a non-UTF-8
+locale or no raw mode, type the letter and press Enter. In the checkbox picker,
+move with Up and Down or `k` and `j`. Each row leads with what the part can do,
+as the review above it does, followed by the hook event and script in dimmed
+text. One row stands for one event, because leaving out `hook:<event>` removes
+that event from every script. Press Space to select or clear the current group.
+The text below that group shows what clearing it removes. Press Enter to
+continue, or Esc or Ctrl-C to return to the confirmation with your previous
+choices. Enter with every box cleared declines the installation. Review the
+`Left out` list and answer `y` to install the rest, or `c` to change your
+choices.
 
 The checkbox picker needs terminals on both standard input and standard error
 and a nonempty `TERM` other than `dumb`. Set `TERM=dumb` for a line-by-line
@@ -316,7 +322,7 @@ either picker.
 If SIGTERM or SIGHUP ends the process during the checkbox picker, the terminal
 may remain in raw mode with the cursor hidden.
 
-The compact lock prompt asks for local confirmation and offers no picker.
+The compact lock prompt asks for local confirmation and offers no picker. Declining it names the other ways to leave a part out: `ks add <package> --without <part>`, or `without = [...]` in the entry in `ks.toml`.
 
 When the prompt covers only hooks that are already installed and lack a Codex
 trust grant, it asks `Trust the installed hooks of <package>?`, with `no, leave
