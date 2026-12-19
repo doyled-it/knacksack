@@ -557,6 +557,7 @@ mod tests {
             global_root: None,
             verbose: false,
             json: false,
+            interactive: false,
         }
         .machine(None)
         .findings
@@ -621,6 +622,7 @@ mod tests {
             global_root: None,
             verbose: true,
             json: false,
+            interactive: false,
         };
         let git = NativePlugin {
             marketplace_source: Some(NativeSource::Git {

@@ -189,6 +189,9 @@ pub(super) fn run_operation(
         _ if command == "remove" => Status::new("Removed").count(removed_roots, "dependency"),
         _ if command == "add" => Status::new("Installed").count(installed, "package"),
         (0, 0) if report.hook_trust_updated => Status::new("Updated").summary("Codex hook trust"),
+        (0, 0) if report.hook_trust_pending => {
+            Status::new("Kept").summary("installed plugins with hook trust pending")
+        }
         (0, 0) if report.audited => {
             Status::new("Audited").count(report.lock.packages.len(), "package")
         }
@@ -219,6 +222,7 @@ fn report_fields(report: &crate::sync::engine::Report) -> serde_json::Value {
         "warnings": report.warnings.iter().map(output::sync::diagnostic).collect::<Vec<_>>(),
         "notes": report.notes,
         "needed": report.needed,
+        "hook_trust_pending": report.hook_trust_pending,
         "diff": report.diff,
     })
 }
@@ -310,6 +314,7 @@ fn execute(
             prompter: Some(&output::sync::TerminalPrompter::new(globals)),
             locked: globals.locked,
             verbose: globals.verbose > 0,
+            raw_hook_ids: globals.json,
             recheck: Some(&recheck),
         },
         || {
