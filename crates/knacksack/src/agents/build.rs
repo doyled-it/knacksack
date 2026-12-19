@@ -380,6 +380,14 @@ pub(crate) fn commands_after_without(
     Ok(exclusions(tree, without)?.executable_commands()?)
 }
 
+/// Read the executable digests of the file view left after exclusions.
+pub(crate) fn executable_after_without(
+    tree: &Path,
+    without: &[String],
+) -> Result<ExecutableParts, BuildError> {
+    Ok(exclusions(tree, without)?.executable()?)
+}
+
 pub(crate) fn package_kind(is_file: impl Fn(&str) -> bool) -> PackageKind {
     if !parts::MANIFESTS.into_iter().any(&is_file) && is_file("SKILL.md") {
         PackageKind::BareSkill

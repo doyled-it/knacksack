@@ -685,6 +685,76 @@ mod tests {
     }
 
     #[test]
+    fn disabled_native_copy_needs_individual_review_even_without_code() {
+        let f = Fixture::new();
+        let mut row = f.row.clone();
+        row.native.enabled = false;
+        let package = crate::adopt::Package {
+            locked: f.locked.clone(),
+            rows: vec![row],
+            already_declared: false,
+            edit: None,
+            unconfirmed_tags: Default::default(),
+            comparison_timed_out: false,
+            ready: false,
+        };
+        assert_eq!(
+            crate::adopt::code::compare(&f.adoption(), &package).unwrap(),
+            Some(crate::adopt::CodeChange::DisabledNative)
+        );
+    }
+
+    #[test]
+    fn codex_native_hooks_need_individual_review_even_when_the_copy_matches() {
+        let f = Fixture::new();
+        let mut row = f.row.clone();
+        row.agent = Agent::Codex;
+        let native_dir = CodexAdapter::native_cache(&f.env, &row.native).unwrap();
+        fs::create_dir_all(native_dir.join(".codex-plugin")).unwrap();
+        fs::write(
+            native_dir.join(".codex-plugin/plugin.json"),
+            r#"{"name":"demo"}"#,
+        )
+        .unwrap();
+        fs::create_dir(native_dir.join("hooks")).unwrap();
+        fs::write(
+            native_dir.join("hooks/hooks.json"),
+            r#"{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"echo ready"}]}]}}"#,
+        )
+        .unwrap();
+        let entries = entries_from_dir(&native_dir).unwrap();
+        let mut locked = f.locked.clone();
+        locked.agents = vec![Agent::Codex];
+        locked.checksum = checksum(Domain::Tree, &entries).unwrap();
+        f.store
+            .add_tree(
+                &entries,
+                &locked.checksum,
+                NamePolicy::Host,
+                Limits::default(),
+            )
+            .unwrap();
+        row.native_match = Some(crate::adopt::NativeMatch {
+            revision: locked.commit.clone().unwrap(),
+            checksum: locked.checksum.clone(),
+            source_caches: Default::default(),
+        });
+        let package = crate::adopt::Package {
+            locked,
+            rows: vec![row],
+            already_declared: false,
+            edit: None,
+            unconfirmed_tags: Default::default(),
+            comparison_timed_out: false,
+            ready: false,
+        };
+        assert_eq!(
+            crate::adopt::code::compare(&f.adoption(), &package).unwrap(),
+            Some(crate::adopt::CodeChange::UnknownNativeHookTrust)
+        );
+    }
+
+    #[test]
     fn native_local_edits_ignore_only_the_root_marker() {
         let f = Fixture::new();
         let installed = f.row.native.install_path.as_deref().unwrap();

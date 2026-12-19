@@ -107,9 +107,10 @@ heading '1. Decline and accept the first install'
 para 'These update scenarios target Claude Code. Codex also tracks trust for the whole installed plugin, so its own confirmation can change on a skills-only update.'
 block
 ask 1 n add hooky --git "$URL" --agent claude
-seen 'answer s at the prompt to skip a part'
-seen 'does not say what it may do'
-seen 'The publisher says it only connects to `example.test` and runs `git`. Nothing enforces this yet.'
+seen 'c  choose parts to leave out'
+seen 'not declared'
+seen 'The publisher says it only connects to `example.test` and runs `git`.'
+seen 'Nothing enforces this yet.'
 if seen 'reads nothing'; then exit 1; fi
 if seen 'Declared entries'; then exit 1; fi
 seen 'new'
@@ -154,7 +155,7 @@ rm "$HOOKY/hooks/hooks.json.bak"
 release 1.0.3
 ask 0 y update
 seen 'the definition changed'
-if seen 'demo-mcp runs'; then exit 1; fi
+if seen 'demo-mcp  1 MCP server'; then exit 1; fi
 endblock
 
 # Compare the real update's lock with its committed parent.
@@ -185,7 +186,7 @@ cp "$FIXTURES/.gitconfig" "$SCRATCH/.gitconfig"
 printf '[projects."%s"]\ntrust_level = "trusted"\n' "$SKIP" > "$SCRATCH/.codex/config.toml"
 cd "$SKIP"
 block
-ask 0 s:1 add hooky --git "$URL"
+ask 0 'c;y;n;y' add hooky --git "$URL"
 cat ks.toml
 grep -Fq 'version = "^1.0.4", without = ["hook:session_start"]' ks.toml
 approvals
@@ -245,7 +246,7 @@ endblock
 heading 'What read badly, and what changed'
 cat <<'MD'
 
-- The prompt offered `s` without saying what it did. It now says `Enter s to skip selected hooks or MCP servers.` before asking for an answer.
+- The prompt offers `c` to choose parts to leave out, then asks for confirmation before installing the remaining parts.
 
 - The lock review printed two long digests and left readers to infer what changed. It now names the kind of change. Add `-v` to see the digests.
 - After a hook script edit, the MCP server said the code it runs changed. Both parts now say code shipped with the package changed. A shared code change affects every executable part in the package.

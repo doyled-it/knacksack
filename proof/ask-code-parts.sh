@@ -80,7 +80,7 @@ ask() {
 
 seen() { grep -Fq "$1" "$SCRATCH/command.out"; }
 absent() { if seen "$1"; then echo "Unexpected output: $1" >&2; exit 1; fi; }
-prompt_count() { test "$(grep -c 'Install these?' "$SCRATCH/command.out")" -eq "$1"; }
+prompt_count() { test "$(grep -c '^? Let ' "$SCRATCH/command.out")" -eq "$1"; }
 approvals() { sed -n '/^\[\[package.approval\]\]/,+4p' ks.lock; }
 
 project() {
@@ -124,7 +124,7 @@ project lsp
 block
 ask 1 n add lsp-only --git https://example.test/lsp-only.git --agent claude
 prompt_count 1
-seen 'language server: pyright-lsp (.lsp.json)'
+seen 'pyright-lsp  1 language server'
 for path in ks.toml ks.lock .claude "$SCRATCH/state/agents" "$SCRATCH/.claude/settings.json"; do
   test ! -e "$path"
 done
@@ -151,7 +151,7 @@ prompt_count 1
 for path in ks.toml ks.lock .claude; do test ! -e "$path"; done
 ask 0 y add all-parts --git https://example.test/all-parts.git --agent claude
 prompt_count 1
-for label in 'hook: session_start' 'hook: pre_tool_use in skill review-code' 'MCP server: demo-mcp' 'language server: pyright-lsp' 'module: code/mod.js' 'monitor: demo-monitor' 'status line: statusLine'; do
+for label in 'runs at session start' 'skill review-code' 'demo-mcp  1 MCP server' 'pyright-lsp  1 language server' 'code/mod.js  1 module' 'demo-monitor  1 monitor' 'statusLine  1 status line'; do
   seen "$label"
 done
 test "$(approvals | grep -c '^kind =')" -eq 7
@@ -165,10 +165,10 @@ trust_project
 block
 ask 0 y add all-parts --git https://example.test/all-parts.git --agent codex
 prompt_count 1
-seen 'hook: session_start'
-seen 'MCP server: demo-mcp'
+seen 'demo-mcp  1 MCP server'
+seen 'runs when a session starts'
+seen 'Codex does not run this.'
 absent 'Codex does not match what ks installed'
-for label in 'language server:' 'module:' 'monitor:' 'status line:' 'in skill review-code'; do absent "$label"; done
 echo 'Recorded lock approvals:'
 approvals
 test "$(approvals | grep -c '^kind =')" -eq 2
@@ -188,7 +188,7 @@ project lsp-codex
 trust_project
 block
 run 0 add lsp-only --git https://example.test/lsp-only.git --agent codex
-absent 'Install these?'
+absent '? Let '
 test -z "$(approvals)"
 echo 'No lock approval recorded.'
 run 0 info --local lsp-only
@@ -200,7 +200,7 @@ heading '4. Hooks in plugin agent files'
 project ignored
 block
 run 0 add agent-hook --git https://example.test/agent-hook.git --agent claude
-absent 'Install these?'
+absent '? Let '
 test -z "$(approvals)"
 echo 'No lock approval recorded.'
 run 0 info --local agent-hook
@@ -216,12 +216,13 @@ part_frontmatter "$skill_repo/skills/review-code/SKILL.md" changed
 release_parts "$skill_repo" 1.1.1
 ask 0 y update
 prompt_count 1
-seen "code shipped with this package and the part's definition changed since you approved 1.1.0"
+seen 'Changed since you approved 1.1.0:'
+seen "the part's definition changed"
 approvals > "$SCRATCH/approval.before"
 printf '\nNew instructions in the body.\n' >> "$skill_repo/skills/review-code/SKILL.md"
 release_parts "$skill_repo" 1.1.2
 run 0 update
-absent 'Install these?'
+absent '? Let '
 approvals > "$SCRATCH/approval.after"
 cmp "$SCRATCH/approval.before" "$SCRATCH/approval.after"
 echo 'The lock approval is identical after the body-only edit.'
@@ -231,8 +232,9 @@ heading '6. Skip the skill for both agents'
 project skip
 trust_project
 block
-ask 0 s:1 add skip-skill --git https://example.test/skip-skill.git
-seen 'skipping this hook leaves out skill review-code'
+ask 0 'c;y;n;y' add skip-skill --git https://example.test/skip-skill.git
+seen 'leaves out the whole skill review-code'
+seen 'yes, install the rest'
 grep -F 'without = ["skills/review-code"]' ks.toml
 run 0 list -v
 for agent_tree in "$SCRATCH/state/agents/claude" "$SCRATCH/.codex/plugins/cache"; do
@@ -244,14 +246,15 @@ for agent_tree in "$SCRATCH/state/agents/claude" "$SCRATCH/.codex/plugins/cache"
   printf 'Absent after skip: %s/review-code\n' "$skills"
 done
 run 0 sync
-absent 'Install these?'
+absent '? Let '
 endblock
 
 project loose
 block
 ask 1 n add loose-hook --git https://example.test/loose-hook.git --agent claude
-seen 'cannot be skipped on its own'
-seen '[y/N]'
+seen 'cannot be left out on its own'
+seen 'no, install nothing (default, same as Enter)'
+absent 'c  choose parts to leave out'
 endblock
 
 heading '7. Review the LSP approval in a Git diff'
@@ -267,7 +270,7 @@ for fixture in bad-lsp bad-yaml bad-settings; do
   block
   printf '[dependencies]\n%s = { git = "https://example.test/%s.git" }\n' "$fixture" "$fixture" > ks.toml
   run 1 sync --agent claude
-  absent 'Install these?'
+  absent '? Let '
   case "$fixture" in
     bad-lsp) seen '.lsp.json' ;;
     bad-yaml) seen 'skills/bad-yaml/SKILL.md' ;;
@@ -284,11 +287,12 @@ mkdir -p bare
 printf '%s\n' '---' 'name: bare' 'description: Bare skill for the proof.' '---' > bare/SKILL.md
 part_frontmatter bare/references/review.md support
 block
-ask 1 n add bare --path bare --agent claude
+ask 1 n add bare --path bare --agent claude -v
 prompt_count 1
-seen 'hook: pre_tool_use in skill frontmatter (references/review.md)'
-seen 'cannot be skipped on its own'
-seen '[y/N]'
+seen 'references/review.md'
+seen 'cannot be left out on its own'
+seen 'no, install nothing (default, same as Enter)'
+absent 'c  choose parts to leave out'
 endblock
 
 heading '10. Show an HTTP header helper and hook command details'
@@ -312,7 +316,7 @@ review_command_details() {
   seen 'runs `/usr/bin/true status`'
 }
 block
-ask 1 n add details --path details --agent claude
+ask 1 n add details --path details --agent claude -v
 prompt_count 1
 review_command_details
 printf '[dependencies]\ndetails = { path = "details", agents = ["claude"] }\n' > ks.toml
@@ -423,9 +427,9 @@ macOS. The Linux and Windows results come from CI.
 
 | Test | Fields or lines checked | CI eligibility |
 | --- | --- | --- |
-| `output::sync::tests::prompt_accepts_only_a_bounded_yes_from_its_reader` | Exact `Install these? [y/N]` text and answers. | All six |
-| `output::sync::tests::prompt_skips_numbered_groups_and_retries_invalid_numbers` | Exact skip instructions and choices. | All six |
-| `output::sync::tests::the_prompt_shows_the_grouped_review_then_asks_once` | Whole grouped hook and MCP prompt. | All six |
+| `output::sync::prompt_tests::prompt_accepts_only_a_bounded_yes_from_its_reader` | Exact `Let demo run this code?` text and bounded answers. | All six |
+| `output::sync::prompt_tests::choosing_parts_requires_confirmation_of_the_remaining_install` | Exact follow-up question and explicit confirmation of the remaining install. | All six |
+| `output::sync::prompt_tests::the_prompt_shows_the_grouped_review_then_asks_once` | Whole grouped hook and MCP prompt. | All six |
 | `sync::trust::tests::the_unattended_error_names_the_parts_that_need_confirmation` | Exact error and terminal or `--trust` help. | All six |
 | `sync::trust::tests::prompt_names_every_hook_in_the_event_when_one_was_already_approved` | Exact whole-event skip group and count of already approved hooks. | All six |
 | `sync::trust::tests::describe_skip_scope_counts_skill_and_command_hooks` | Exact skip scope lines for skills and commands. | All six |
@@ -517,7 +521,7 @@ The unqualified test names are in `crates/knacksack/tests/sync.rs`.
   11 now gives `cannot read loader "skills/linked": cannot copy plugin symlink`
   under the headline in all three queries.
 - The bare skill's hook now appears under its actual support-file path.
-  The same line tells readers it cannot be skipped on its own, and the prompt
+  The same line tells readers it cannot be left out on its own, and the prompt
   offers only yes or no.
 - A URL alone did not show that the MCP server also starts a header helper.
   Scenario 10 names the helper and shows the hook arguments and shell.

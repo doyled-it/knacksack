@@ -975,7 +975,9 @@ esac
         let output = String::from_utf8_lossy(&accepted.stdout);
         assert!(accepted.status.success(), "{output}");
         assert_eq!(
-            output.matches("Trust these installed hooks? [y/N").count(),
+            output
+                .matches("? Trust the installed hooks of demo?")
+                .count(),
             1,
             "{output}"
         );
@@ -1022,7 +1024,7 @@ esac
         let output = String::from_utf8_lossy(&declined.stdout);
         assert!(declined.status.success(), "{output}");
         assert!(
-            output.contains("Trust these installed hooks? [y/N/s]"),
+            output.contains("Trust the installed hooks of demo?"),
             "{output}"
         );
         assert!(
@@ -1033,7 +1035,7 @@ esac
             output.contains("hook: session_start (hooks/hooks.json)"),
             "{output}"
         );
-        assert!(output.contains("warning: demo"), "{output}");
+        assert!(output.contains("Problem  demo"), "{output}");
         assert!(output.contains("run `ks sync -g`"), "{output}");
         assert!(output.contains("`ks sync -g --trust`"), "{output}");
 
@@ -1043,7 +1045,7 @@ esac
                 .args(flags)
                 .assert()
                 .success()
-                .stderr(contains("warning: demo"))
+                .stderr(contains("Problem  demo"))
                 .stderr(contains("hook: session_start (hooks/hooks.json)"))
                 .stderr(contains("run `ks sync -g` in a terminal"))
                 .stderr(contains("`ks sync -g --trust`"))
@@ -1127,7 +1129,10 @@ esac
         let output = String::from_utf8_lossy(&declined.stdout);
         assert_eq!(declined.status.code(), Some(1), "{output}");
         assert!(output.contains("review declined"), "{output}");
-        assert!(output.contains("hook: session_start"), "{output}");
+        assert!(
+            output.contains("can add hidden text Codex reads"),
+            "{output}"
+        );
         assert_eq!(paths.each_ref().map(|path| fs::read(path).unwrap()), before);
         assert!(!root.join(PENDING_GRANTS).exists());
     }
@@ -1158,7 +1163,7 @@ esac
                 .args(flags)
                 .assert()
                 .success()
-                .stderr(contains("warning: demo still needs Codex hook trust"))
+                .stderr(contains("Problem  demo still needs Codex hook trust"))
                 .stderr(contains("hook: session_start (hooks/hooks.json)"));
             assert_eq!(paths.each_ref().map(|path| fs::read(path).unwrap()), before);
             assert_eq!(
@@ -1209,31 +1214,24 @@ esac
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().canonicalize().unwrap();
         stuck_hook_fixture(&root);
-        let declined = in_terminal(&root, "y;n", ADOPT_CODEX);
+        let declined = in_terminal(&root, "n", ADOPT_CODEX);
         let output = String::from_utf8_lossy(&declined.stdout);
-        assert_eq!(declined.status.code(), Some(1), "{output}");
-        assert!(
-            output.contains("Trust these installed hooks? [y/N]"),
-            "{output}"
-        );
-        assert!(output.contains("`ks sync -g`"), "{output}");
-        assert!(
-            output.contains("demo was not adopted: its Codex hook is not trusted yet."),
-            "{output}"
-        );
-        assert_eq!(output.matches("help:").count(), 1, "{output}");
-        assert!(!output.contains("Adopted 0 packages"), "{output}");
+        assert!(declined.status.success(), "{output}");
+        assert!(output.contains("Let demo run this code?"), "{output}");
+        assert!(output.contains("Nothing changed."), "{output}");
+        assert!(!output.contains("Adopted"), "{output}");
         assert!(!root.join(PENDING_GRANTS).exists());
         assert!(!root.join("home/codex-removed").exists());
 
-        let accepted = in_terminal(&root, "y;y", ADOPT_CODEX);
+        let accepted = in_terminal(&root, "y", ADOPT_CODEX);
         let output = String::from_utf8_lossy(&accepted.stdout);
         assert!(accepted.status.success(), "{output}");
         assert_eq!(
-            output.matches("Trust these installed hooks? [y/N]").count(),
+            output.matches("? Let demo run this code?").count(),
             1,
             "{output}"
         );
+        assert!(!output.contains("Trust the installed hooks"), "{output}");
         assert!(output.contains("Removed 1 native copy"), "{output}");
         assert_eq!(output.matches("warning:").count(), 1, "{output}");
         assert!(
@@ -1480,7 +1478,7 @@ esac
             .code(1)
             .stderr(contains("--trust"));
         if !prewrite_lock {
-            unattended.stdout(contains("hook: session_start"));
+            unattended.stdout(contains("What the code does:"));
             let result = command(&root)
                 .args(["adopt", "-g", "--agent", "codex", "--dry-run", "--json"])
                 .assert()
@@ -1500,7 +1498,7 @@ esac
                 .args(["adopt", "-g", "--agent", "codex", "--dry-run"])
                 .assert()
                 .success()
-                .stdout(contains("hook: session_start"));
+                .stdout(contains("What the code does:"));
         }
         assert_unchanged();
 
@@ -1508,14 +1506,18 @@ esac
         let declined = adopt("n");
         let output = String::from_utf8_lossy(&declined.stdout);
         assert!(!declined.status.success(), "{output}");
-        assert!(output.contains("hook: session_start"), "{output}");
+        assert!(output.contains("What the code does:"), "{output}");
         assert_unchanged();
 
         if prewrite_lock {
             let accepted = adopt("y");
             let output = String::from_utf8_lossy(&accepted.stdout);
             assert!(accepted.status.success(), "{output}");
-            assert_eq!(output.matches("[y/N/s]").count(), 1, "{output}");
+            assert_eq!(
+                output.matches("? Let demo run this code?").count(),
+                1,
+                "{output}"
+            );
             assert!(!output.contains("has no pending approval"), "{output}");
             assert!(!output.contains("does not match"), "{output}");
         } else {
@@ -1527,7 +1529,7 @@ esac
                 .stderr(contains("has no pending approval").not())
                 .stderr(contains("does not match").not());
             let stderr = String::from_utf8_lossy(&accepted.get_output().stderr);
-            let review = stderr.find("hook: session_start").unwrap();
+            let review = stderr.find("What the code does:").unwrap();
             let applied = stderr.find("restart Codex").unwrap();
             assert!(review < applied, "{stderr}");
             let json: serde_json::Value =
@@ -2588,11 +2590,94 @@ exec "$FIXTURE_GIT" "$@"
     }
 
     #[test]
+    fn changed_native_hook_requires_its_own_adoption_decision() {
+        let matching_question = "? Adopt this package: demo, whose code matches what runs now?";
+        for (command, question) in [
+            ("echo native", "? Let demo run this code?"),
+            ("echo selected", matching_question),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let root = dir.path().canonicalize().unwrap();
+            let hook = |command: &str| {
+                format!(
+                    r#"{{"hooks":{{"SessionStart":[{{"hooks":[{{"type":"command","command":"{command}"}}]}}]}}}}"#
+                )
+            };
+            let commit = fixture_with(
+                &root,
+                |repo| {
+                    fs::create_dir(repo.join("demo/hooks")).unwrap();
+                    fs::write(repo.join("demo/hooks/hooks.json"), hook("echo selected")).unwrap();
+                },
+                &[],
+            );
+            let native = root.join("home/market.git/demo");
+            fs::write(native.join("hooks/hooks.json"), hook(command)).unwrap();
+            claude_with(&root, &commit, true, "1.4.0", "local", Some(&native));
+            let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../proof/pty-answer.py");
+            let run = |answer| {
+                Command::new("python3")
+                    .env_clear()
+                    .env("HOME", root.join("home"))
+                    .env("KNACKSACK_CONFIG_DIR", root.join("config"))
+                    .env("KNACKSACK_CACHE_DIR", root.join("cache"))
+                    .env("KNACKSACK_STATE_DIR", root.join("state"))
+                    .env(
+                        "PATH",
+                        std::env::join_paths([root.join("bin"), "/usr/bin".into(), "/bin".into()])
+                            .unwrap(),
+                    )
+                    .current_dir(&root)
+                    .arg(&script)
+                    .args([
+                        answer,
+                        env!("CARGO_BIN_EXE_ks"),
+                        "--color",
+                        "never",
+                        "adopt",
+                    ])
+                    .output()
+                    .unwrap()
+            };
+            let output = run("n");
+            let transcript = String::from_utf8_lossy(&output.stdout);
+            assert!(output.status.success(), "{transcript}");
+            assert!(transcript.contains(question), "{transcript}");
+            assert_eq!(
+                transcript.contains(matching_question),
+                command == "echo selected",
+                "{transcript}"
+            );
+            assert!(!root.join("ks.toml").exists());
+            assert!(!root.join("home/removed").exists());
+
+            let output = run("y");
+            let transcript = String::from_utf8_lossy(&output.stdout);
+            assert!(output.status.success(), "{transcript}");
+            assert_eq!(transcript.matches(question).count(), 1, "{transcript}");
+            assert_eq!(
+                transcript.matches("What the code does:").count(),
+                usize::from(command == "echo native"),
+                "{transcript}"
+            );
+            assert!(root.join("ks.lock").exists());
+            assert!(root.join("home/removed").exists());
+        }
+    }
+
+    #[test]
     fn agent_only_native_copy_stays_installed_when_the_other_copy_is_adopted() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().canonicalize().unwrap();
         let commit = fixture_with(&root, agent_only_plugin, &[]);
-        claude_with(&root, &commit, true, "1.4.0", "user", None);
+        claude_with(
+            &root,
+            &commit,
+            true,
+            "1.4.0",
+            "user",
+            Some(&root.join("home/market.git/demo")),
+        );
         codex(&root, "https://example.test/team/market.git");
 
         let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../proof/pty-answer.py");
@@ -2622,11 +2707,11 @@ exec "$FIXTURE_GIT" "$@"
         assert!(declined.status.success(), "{preview}");
         let preview = preview.split_whitespace().collect::<Vec<_>>().join(" ");
         assert!(
-            preview.contains("note not adopted: Codex cannot load this plugin's agent definitions. The native copy was kept."),
+            preview.contains("leave 1 not adoptable, left as they are"),
             "{preview}"
         );
         assert!(
-            preview.contains("Adopt 1 package (1 plugin copy)?"),
+            preview.contains("? Adopt this package: demo, whose code matches what runs now?"),
             "{preview}"
         );
         assert!(
@@ -3094,11 +3179,11 @@ exec "${0%/*}/real/git" "$@"
             "{output}"
         );
         for label in [
-            "language server: py",
-            "monitor: watch",
-            "module: code/mod.js",
-            "status line: statusLine",
-            "hook: pre_tool_use in skill demo",
+            "py  1 language server",
+            "watch  1 monitor",
+            "code/mod.js  1 module",
+            "statusLine  1 status line",
+            "skill demo  1 hook",
         ] {
             assert!(output.contains(label), "{output}");
         }

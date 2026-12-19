@@ -1,5 +1,7 @@
 # Folder marketplace transcript
 
+This historical transcript records earlier prompt wording. See [the sync reference](../sync.md#executable-part-approvals) for the current trust review and picker.
+
 <!-- diataxis: reference -->
 
 Recorded with both agent CLIs installed and a scratch home. The Git URL resolves through a local fixture, with no external connection.

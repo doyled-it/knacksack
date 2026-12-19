@@ -22,7 +22,7 @@ use serde_json::Value;
 use super::types::{PartId, Parts, codex_hook_event_supported};
 use crate::ExitCode;
 use crate::manifest::normalize_plugin_path;
-use crate::output::diagnostic::Diagnostic;
+use crate::output::{capabilities, diagnostic::Diagnostic};
 
 const MAX_JSON_BYTES: u64 = executable::MAX_LOADER_BYTES as u64;
 /// A component that could not be read or validated.
@@ -100,6 +100,37 @@ pub(crate) struct ExecutableCommand {
     pub(crate) handler: Option<String>,
     pub(crate) command: String,
     pub(crate) review_detail: Option<String>,
+    pub(crate) hook_launch: Vec<HookLaunch>,
+    pub(crate) launch_warnings: Vec<capabilities::Capability>,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) enum HookLaunch {
+    Exec(Vec<String>),
+    Script(Vec<String>),
+    Http(String),
+}
+
+impl HookLaunch {
+    fn from_definition(hook: &Value) -> Option<Self> {
+        match hook.get("type").and_then(Value::as_str) {
+            Some("http") => Some(Self::Http(hook.get("url")?.as_str()?.to_owned())),
+            None | Some("command") => {
+                if let Some(args) = hook.get("args").and_then(Value::as_array) {
+                    return Some(Self::Exec(
+                        args.iter()
+                            .map(|arg| arg.as_str().map_or_else(|| arg.to_string(), str::to_owned))
+                            .collect(),
+                    ));
+                }
+                match crate::output::script::parse(hook.get("command")?.as_str()?) {
+                    crate::output::script::Launch::Script { args, .. } => Some(Self::Script(args)),
+                    crate::output::script::Launch::Other => None,
+                }
+            }
+            _ => None,
+        }
+    }
 }
 
 impl From<&executable::ExecPart> for ExecutableCommand {
@@ -142,8 +173,60 @@ impl From<&executable::ExecPart> for ExecutableCommand {
                 .map(str::to_owned),
             command,
             review_detail: Some(execution_detail(part)),
+            hook_launch: if part.kind == PartKind::Hook {
+                part.definitions
+                    .iter()
+                    .filter_map(|(_, definition)| {
+                        HookLaunch::from_definition(definition.get("hook")?)
+                    })
+                    .collect()
+            } else {
+                Vec::new()
+            },
+            launch_warnings: launch_warnings(part),
         }
     }
+}
+
+fn launch_warnings(part: &executable::ExecPart) -> Vec<capabilities::Capability> {
+    if part.kind == PartKind::Module {
+        return Vec::new();
+    }
+    let mut warnings = Vec::new();
+    for (_, definition) in &part.definitions {
+        let fields = if part.kind == PartKind::Hook {
+            definition.get("hook").and_then(Value::as_object)
+        } else {
+            definition.as_object()
+        };
+        let Some(fields) = fields else {
+            continue;
+        };
+        let args: Vec<_> = fields
+            .get("args")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .collect();
+        let command = fields.get("command").and_then(Value::as_str);
+        warnings.extend(capabilities::launch_warnings(command, &args, None));
+        if part.kind == PartKind::Hook
+            && fields.get("type").and_then(Value::as_str) == Some("http")
+            && let Some(url) = fields.get("url").and_then(Value::as_str)
+        {
+            warnings.extend(capabilities::hook_http_warning(url));
+        }
+        if part.kind == PartKind::Mcp {
+            let url = fields.get("url").and_then(Value::as_str);
+            warnings.extend(capabilities::launch_warnings(None, &[], url));
+            warnings.extend(
+                header_helpers(fields)
+                    .filter_map(|helper| capabilities::launch_warnings(Some(helper), &[], None)),
+            );
+        }
+    }
+    warnings
 }
 
 /// Describe a verified part the same way in the prompt and local queries.
@@ -459,6 +542,8 @@ fn collect_hooks(
             handler,
             command,
             review_detail: None,
+            hook_launch: Vec::new(),
+            launch_warnings: Vec::new(),
         });
     }
     Ok(commands)

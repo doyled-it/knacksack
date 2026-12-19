@@ -22,27 +22,24 @@ A name with no source is looked up in the registry and in every marketplace you 
 
 To pin a Git source, add `--rev <commit>`, `--tag <tag>` or `--branch <branch>`. To leave part of a package out, add `--without <part>`. To install for one agent only, add `--agent claude` or `--agent codex`.
 
-Success looks like `Installed 1 package in 2.4s`, followed by one warning for each agent you now need to restart.
+Success looks like `Installed 1 package in 2.4s`. Restart instructions appear under `Next` when needed.
 
 <a id="confirm-hooks-and-mcp-servers"></a>
 
 ## Confirm executable parts
 
-`ks` asks in one prompt before it installs executable parts that need confirmation on this machine, even when the lock already holds an approval. Along with hooks and MCP servers, the prompt can list language servers, monitors, modules and command settings for the agent that uses them. The prompt numbers each part and shows why it asks and what the publisher says the part needs. `-v` adds the full list of declared entries:
+`ks` asks in one prompt before it installs executable parts that need confirmation on this machine, even when the lock already holds an approval. Along with hooks and MCP servers, the prompt can list language servers, monitors, modules and command settings for the agent that uses them. The review shows why each part needs confirmation and what the publisher says it needs. Use `-v` to see the full list of declared entries. A full review ends with a question like this:
 
 ```text
-hooky 1.0.0, for Claude Code and Codex:
-  1. hook: session_start (hooks/hooks.json) runs `"${PLUGIN_ROOT}/bin/demo-hook.sh"`
-    new
-    The publisher says it only connects to `example.org` and runs `git`. Nothing enforces this yet.
-  2. MCP server: demo-mcp runs `python3 ${CLAUDE_PLUGIN_ROOT}/bin/mcp-server.py`
-    new
-    does not say what it may do: assume it can read and write anything and reach any server
-Enter s to skip selected hooks or MCP servers.
-Install these? [y/N/s]
+? Let hooky run this code?
+  y  yes, install everything
+  n  no, install nothing (default, same as Enter)
+  c  choose parts to leave out
 ```
 
-Answer `y` to install. Answer `s` to skip some parts: `ks` asks which numbers to leave out and installs the rest without a second prompt. A skip removes the part for every agent, and skips every loader hook for the chosen event. Skipping a skill or command frontmatter hook leaves out the whole skill or command. A frontmatter hook without a skippable container cannot be skipped on its own. `ks` records it as a `without` entry on the dependency in `ks.toml`, so it holds on later updates. You can skip parts only of packages you added yourself; a package that another package pulls in is all or nothing, and the error names the `ks add` command that adds it directly with `--without`. Any other answer changes nothing: the manifest, lock, approvals and agent settings stay as they were, and the command exits 1.
+Press `y` to install, or press Enter or `n` to decline. When offered, press `c` to open the picker. In the checkbox picker, move with the arrow keys, press Space to clear groups, then press Enter to review your choices. Enter `y` at the next confirmation to install the rest. See [the sync reference](https://github.com/doyled-it/knacksack/blob/main/docs/sync.md#executable-part-approvals) for keyboard controls and the line picker.
+
+An exclusion applies to every agent. Leaving out a loader hook event excludes every hook for that event. Leaving out a frontmatter hook removes its whole skill, command or agent definition. A frontmatter hook without a skippable container stays with its package. You can choose exclusions only for direct dependencies. To exclude part of a transitive dependency, add it directly with `ks add <package> --without <part>`. The exclusions remain in the dependency's `without` list in `ks.toml` on later updates. Declining exits 1 and leaves the manifest, lock, approvals and agent settings unchanged.
 
 Every sentence about powers starts with "The publisher says" because a declaration is a claim, and nothing checks it yet. A part whose publisher declared nothing reads as able to do anything. Treat it that way.
 

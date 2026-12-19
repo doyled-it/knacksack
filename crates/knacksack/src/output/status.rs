@@ -1,6 +1,8 @@
 use std::io::{self, Write};
 use std::time::Duration;
 
+use anstyle::Style;
+
 use super::diagnostic::render_entry;
 use super::theme::Theme;
 
@@ -13,6 +15,7 @@ pub struct Status {
     elapsed: Option<Duration>,
     detail: Option<String>,
     next: Option<String>,
+    dimmed: bool,
 }
 
 impl Status {
@@ -26,7 +29,16 @@ impl Status {
             elapsed: None,
             detail: None,
             next: None,
+            dimmed: false,
         }
+    }
+
+    pub(crate) fn resolution(count: usize, elapsed: Duration) -> Self {
+        let mut status = Self::new("Resolved")
+            .count(count, "package")
+            .elapsed(elapsed);
+        status.dimmed = true;
+        status
     }
 
     pub fn summary(mut self, summary: impl Into<String>) -> Self {
@@ -65,15 +77,38 @@ impl Status {
     }
 
     pub fn render(&self, out: &mut impl Write, theme: &Theme) -> io::Result<()> {
-        write!(out, "{}", theme.paint(Theme::verb(), &self.verb))?;
+        let dim = if self.dimmed {
+            Theme::dim()
+        } else {
+            Style::new()
+        };
+        let verb = if self.dimmed { dim } else { Theme::verb() };
+        let label = if self.dimmed {
+            format!("{} ", self.verb)
+        } else {
+            self.verb.clone()
+        };
+        write!(out, "{}", theme.paint(verb, &label))?;
         if let Some(summary) = &self.summary {
             write!(out, " {summary}")?;
         }
         if let Some((count, noun)) = &self.count {
-            match (*count, &self.plural) {
-                (1, _) => write!(out, " {count} {noun}")?,
-                (_, Some(plural)) => write!(out, " {count} {plural}")?,
-                _ => write!(out, " {count} {noun}s")?,
+            let count = match (*count, &self.plural) {
+                (1, _) => format!("{count} {noun}"),
+                (_, Some(plural)) => format!("{count} {plural}"),
+                _ => format!("{count} {noun}s"),
+            };
+            if self.dimmed && theme.colour {
+                write!(
+                    out,
+                    "{dim}{}{count}{}",
+                    Style::new().bold(),
+                    dim.render_reset()
+                )?;
+            } else if self.dimmed {
+                write!(out, "{count}")?;
+            } else {
+                write!(out, " {count}")?;
             }
         }
         if let Some(suffix) = &self.suffix {
@@ -82,7 +117,8 @@ impl Status {
         if let Some(elapsed) = self.elapsed {
             write!(
                 out,
-                " in {}",
+                "{}{}",
+                theme.paint(dim, " in "),
                 theme.paint(Theme::dim(), &format_duration(elapsed))
             )?;
         }
@@ -119,6 +155,19 @@ mod tests {
     use super::{Status, format_duration};
     use crate::output::theme::Theme;
     use std::time::Duration;
+
+    #[test]
+    fn resolution_status_matches_the_summary_layout() {
+        let status = Status::resolution(1, Duration::from_millis(12));
+        assert_eq!(
+            rendered(&status, &Theme::plain(80)),
+            "Resolved 1 package in 12ms\n"
+        );
+        assert_eq!(
+            rendered(&status, &Theme::coloured(80)),
+            "\x1b[2mResolved \x1b[0m\x1b[2m\x1b[1m1 package\x1b[0m\x1b[2m in \x1b[0m\x1b[2m12ms\x1b[0m\n"
+        );
+    }
 
     #[test]
     fn status_rendering_is_independent_of_width() {
