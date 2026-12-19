@@ -25,7 +25,8 @@ use crate::{
     executable::PartSource,
     lock::{ApprovalKind, Lock, LockedPackage},
     sync::trust::{
-        Answer, Needed, PartKey, Prompter, compact_packages, write_prompt_lines, write_review_lines,
+        Answer, Needed, PartKey, Prompter, compact_packages, recovery_only, write_prompt_lines,
+        write_review_lines,
     },
 };
 
@@ -45,7 +46,7 @@ impl Prompter for TerminalPrompter<'_> {
     fn confirm(&self, needed: &[Needed], skippable: &[PartKey]) -> Answer {
         let (stdin, stderr) = (io::stdin(), io::stderr());
         let (stdin_terminal, stderr_terminal) = (stdin.is_terminal(), stderr.is_terminal());
-        if self.globals.json || !stdin_terminal || !stderr_terminal {
+        if !can_confirm(self.globals) {
             return Answer::Unavailable;
         }
         let _progress = crate::progress::pause();
@@ -72,6 +73,10 @@ impl Prompter for TerminalPrompter<'_> {
             picker,
         )
     }
+}
+
+pub(crate) fn can_confirm(globals: &Globals) -> bool {
+    !globals.json && io::stdin().is_terminal() && io::stderr().is_terminal()
 }
 
 /// One choice in the picker, corresponding to a single manifest exclusion.
@@ -191,7 +196,18 @@ fn confirm_from(
             .zip(&checked)
             .filter_map(|(row, &checked)| (!checked).then_some(row))
             .collect();
-        let (text, yes, choose) = if lock_only {
+        let (text, yes, choose) = if recovery_only(needed) {
+            let (yes, choose) = if excluded.is_empty() {
+                ("yes, trust them", Some("choose hooks to leave out"))
+            } else {
+                ("yes, trust the rest", Some("change what is left out"))
+            };
+            (
+                format!("Trust the installed hooks of {subject}?"),
+                yes,
+                choose,
+            )
+        } else if lock_only {
             (
                 format!("Let {subject} run this code on this machine?"),
                 "yes, trust this lock here",
@@ -221,7 +237,9 @@ fn confirm_from(
         let question = Question {
             text: &text,
             yes,
-            no: if lock_only {
+            no: if recovery_only(needed) {
+                "no, leave them untrusted"
+            } else if lock_only {
                 "no, trust none of them"
             } else {
                 "no, install nothing"

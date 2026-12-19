@@ -73,6 +73,28 @@ pub(super) fn drift(
     owner: &Owner,
     allow_enablement_override: bool,
 ) -> Result<Vec<String>, AdapterError> {
+    let user = Settings::read(settings::user_path(env))?;
+    let project = settings::project_path(scope)
+        .map(Settings::read_project)
+        .transpose()?;
+    drift_with_settings(
+        env,
+        scope,
+        owner,
+        allow_enablement_override,
+        &user,
+        project.as_ref(),
+    )
+}
+
+pub(super) fn drift_with_settings(
+    env: &AgentEnv,
+    scope: &ScopeId,
+    owner: &Owner,
+    allow_enablement_override: bool,
+    user: &Settings,
+    project: Option<&Settings>,
+) -> Result<Vec<String>, AdapterError> {
     let mut findings = Vec::new();
     if owner.pending.is_some() {
         findings.push("Codex update is pending".into());
@@ -91,19 +113,14 @@ pub(super) fn drift(
             findings.push(format!("{} changed or is missing", manifest.display()));
         }
     }
-    let user = Settings::read(settings::user_path(env))?;
-    let project = settings::project_path(scope)
-        .map(Settings::read_project)
-        .transpose()?;
     for entry in &owner.external {
-        let override_exists = allow_enablement_override
-            && [&user]
-                .into_iter()
-                .chain(project.as_ref())
-                .any(|doc| observed_enablement(doc, entry, owner).is_some());
+        let override_exists = [user].into_iter().chain(project).any(|doc| {
+            observed_enablement(doc, entry, owner)
+                .is_some_and(|enabled| allow_enablement_override || !enabled)
+        });
         if !override_exists
             && !user.matches(entry)
-            && !project.as_ref().is_some_and(|doc| doc.matches(entry))
+            && !project.is_some_and(|doc| doc.matches(entry))
         {
             findings.push(format!(
                 "{} in {} changed or is missing",
@@ -149,6 +166,7 @@ pub(super) fn apply(
             scope,
             desired,
             &CodexAdapter.owned(env, scope)?,
+            false,
         )? == Current::Yes
     {
         return Ok(Applied {
@@ -192,22 +210,21 @@ pub(super) fn apply(
         });
     }
     let mut ownership = owned_settings(&owner, &user_file, project_file.as_deref());
-    let preserved: Vec<_> = if desired.repair {
-        ownership
-            .iter()
-            .filter(|entry| owner.external.contains(entry))
-            .filter_map(|entry| {
-                let value = [&user]
-                    .into_iter()
-                    .chain(project.as_ref())
-                    .find_map(|doc| observed_enablement(doc, entry, &owner))?;
-                let keys = entry.path.iter().map(String::as_str).collect::<Vec<_>>();
-                Some(settings::entry(&entry.file, &keys, value))
-            })
-            .collect()
-    } else {
-        Vec::new()
-    };
+    let preserved: Vec<_> = ownership
+        .iter()
+        .filter(|entry| owner.external.contains(entry))
+        .filter_map(|entry| {
+            let value = [&user]
+                .into_iter()
+                .chain(project.as_ref())
+                .find_map(|doc| observed_enablement(doc, entry, &owner))?;
+            if value && !desired.repair {
+                return None;
+            }
+            let keys = entry.path.iter().map(String::as_str).collect::<Vec<_>>();
+            Some(settings::entry(&entry.file, &keys, value))
+        })
+        .collect();
     ownership.extend(preserved.iter().cloned());
     let mut owned_keys: BTreeSet<_> = owner
         .packages
@@ -253,6 +270,7 @@ pub(super) fn apply(
             scope,
             desired,
             &CodexAdapter.owned(env, scope)?,
+            false,
         )? == Current::Yes
     {
         return Ok(applied);

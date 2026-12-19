@@ -125,7 +125,9 @@ cached trees leaves installed plugins available and preserves this fast path.
 A changed input file, changed path package, or unusable stamp causes a full
 check. Schema 4 rejects older stamps independently of the knacksack version.
 A successful full check replaces the old stamp. The audit skips agent version
-checks and reads no version warning history.
+checks and version warning history. It checks the installed hook IDs of enabled
+Codex plugins against the user settings and sends missing grants to the
+executable review.
 
 A full sync checks installed agent versions. Coverage includes the exact
 versions tested by ks and newer stable patches on the same major and minor
@@ -248,7 +250,7 @@ review.
 | Declared powers changed | `Changed since you approved 1.0.0: the declared powers changed` |
 | Same tree with an older approval digest | `approved under an older digest format` |
 | Local confirmation needed | `the lock approves this; confirm it on this machine` |
-| First confirmation for Codex | `this hook has not been confirmed for Codex on this machine` |
+| Codex hook grant needed | `this hook needs a Codex trust grant` |
 | Codex confirmation for a new store checksum | `content changed since you confirmed it` |
 
 At `Let <package> run this code?`, enter `y` to accept, or press Enter or
@@ -272,6 +274,10 @@ may remain in raw mode with the cursor hidden.
 
 The compact lock prompt asks for local confirmation and offers no picker.
 
+When the prompt covers only hooks that are already installed and lack a Codex
+trust grant, it asks `Trust the installed hooks of <package>?`, with `no, leave
+them untrusted` as the default.
+
 Only direct dependencies in the root `ks.toml` can be skipped at the prompt.
 To exclude part of a transitive dependency, add it directly with
 `ks add <pkg> --without <entry>`. An exclusion applies to every agent. Leaving
@@ -282,9 +288,9 @@ container. The picker lists those effects before you confirm.
 
 Sync records skips as `without` entries in the manifest, writes the lock, then
 applies the installation. Declining leaves the manifest, lock, approval records,
-and agent settings unchanged.
-Without a terminal the error names the parts, for example `hooky's hook and
-MCP server need confirmation on this machine`.
+and agent settings unchanged. When new or changed executable parts need
+approval, declining or running unattended without `--trust` exits 1. The
+unattended error names the parts that need approval.
 
 In `--json` output, each `needed` entry includes `history`. The string `"new"`
 means the earlier lock had no approval for that part. An `unchanged` object
@@ -320,8 +326,21 @@ Before granting a confirmed hook in Codex, sync writes
 entry binds the scope, plugin, hook ID, and store checksum. A later sync
 resumes an unfinished grant for the same contents and clears the entry
 once the Codex marker records the grant. A changed checksum requires new
-confirmation. A revoked hook without an unfinished grant stays untrusted.
-Once sync records that revocation, later no-op runs leave the hook alone.
+confirmation. If an installed hook has no trust entry, no recorded revocation,
+and no unfinished grant, sync includes it in the same prompt as other parts
+that need approval. When the hooks already installed are the only parts that
+need approval and sync has no other changes to apply, declining or running
+unattended exits 0 with a warning and leaves the scope unchanged. The status
+line says hook trust is pending. The warning names the package and hooks,
+appears with `--quiet`, and is included in the `--json` warnings array.
+In a successful JSON report, `hook_trust_pending` is true when sync deferred
+this review, and `needed` lists the hooks. Run `ks sync` (`ks sync -g` for
+global installs) in a terminal to review the hooks. Add `--trust` to approve
+in an unattended run.
+
+A revoked hook without an unfinished grant stays untrusted. Once sync records
+that revocation, later no-op runs leave the hook alone. Use `ks sync --trust`
+(`ks sync -g --trust` for global installs) to restore a revoked grant.
 
 See the [lock format](lock.md), [dependency resolution](resolution.md), and
 [recorded powers scenarios](proof/powers.md).

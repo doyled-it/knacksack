@@ -3,7 +3,7 @@
 use std::{
     cell::RefCell,
     collections::{BTreeMap, BTreeSet},
-    io::{self, BufRead, IsTerminal, Write},
+    io::{self, BufRead, Write},
 };
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
@@ -931,7 +931,7 @@ fn review_agents(package: &Package, parts: &[Needed]) -> BTreeSet<&'static str> 
 }
 
 pub(crate) fn can_confirm(globals: &Globals) -> bool {
-    !globals.json && io::stdin().is_terminal() && io::stderr().is_terminal()
+    sync::can_confirm(globals)
 }
 
 pub(crate) fn confirm(globals: &Globals, message: &str) -> Answer {
@@ -1066,8 +1066,20 @@ fn write_outcome(
     if let Some(error) = &report.inventory_error {
         sanitize::diagnostic(error).render(out, theme)?;
     }
+    let hook_blockers: BTreeSet<_> = report
+        .skipped
+        .iter()
+        .filter_map(|skip| skip.hook_blocker.as_ref())
+        .collect();
+    for blocker in &hook_blockers {
+        sanitize::diagnostic(&Diagnostic::warning(*blocker)).render(out, theme)?;
+    }
     let mut by_plugin = BTreeMap::<_, (bool, BTreeSet<_>, BTreeSet<_>)>::new();
-    for skip in &report.skipped {
+    for skip in report
+        .skipped
+        .iter()
+        .filter(|skip| skip.hook_blocker.is_none())
+    {
         let (problem, causes, helps) = by_plugin.entry(&skip.plugin).or_default();
         *problem |= skip.problem;
         if !skip.previewed {
@@ -1102,7 +1114,11 @@ fn write_outcome(
         .iter()
         .filter(|skip| skip.row.is_some())
         .count();
-    if copies > 0 {
+    let zero = matches!(outcome, Finish::Completed { dry_run: false })
+        && report.adopted.is_empty()
+        && report.removed.is_empty();
+    let show_skipped_count = copies > 0 && (!zero || hook_blockers.is_empty());
+    if show_skipped_count {
         let noun = if copies == 1 {
             "plugin copy"
         } else {
@@ -1122,6 +1138,16 @@ fn write_outcome(
     if !quiet && report.inventory_error.is_none() {
         match outcome {
             Finish::Declined { .. } => writeln!(out, "Nothing changed.")?,
+            Finish::Completed { dry_run: false } if zero => {
+                if hook_blockers.is_empty() && !show_skipped_count {
+                    let summary = if report.skipped.is_empty() {
+                        "No packages adopted. No eligible native copies were found."
+                    } else {
+                        "No packages adopted. See the reasons above."
+                    };
+                    writeln!(out, "{summary}")?;
+                }
+            }
             Finish::Completed { dry_run: false } => {
                 let adopted = report.adopted.len();
                 let removed = report.removed.len();

@@ -67,7 +67,7 @@ impl Case {
         match self {
             Self::New => "new",
             Self::Local => "the lock approves this; confirm it on this machine",
-            Self::Codex => "this hook has not been confirmed for Codex on this machine",
+            Self::Codex => "this hook needs a Codex trust grant",
             Self::NewTarget => "installing the package for this agent needs approval in this scope",
         }
     }
@@ -186,6 +186,8 @@ pub struct Needed {
     #[serde(skip)]
     grant: Option<GrantEvidence>,
     #[serde(skip)]
+    pub(super) recovering_grant: bool,
+    #[serde(skip)]
     skip_scope: SkipScope,
     #[serde(skip)]
     covered_by: Option<String>,
@@ -300,6 +302,7 @@ impl Needed {
                 powers: digest,
             },
             grant: None,
+            recovering_grant: false,
             skip_scope: SkipScope::default(),
             covered_by: None,
         }
@@ -1591,6 +1594,20 @@ pub trait Prompter {
 pub(super) struct ReviewState<'a> {
     pub lock: &'a Lock,
     pub owned: &'a Owned,
+    pub missing_grants: &'a BTreeSet<(String, Checksum)>,
+}
+
+pub(super) fn reviewable_missing_grants(
+    adapter: &dyn Adapter,
+    env: &AgentEnv,
+    scope: &ScopeId,
+    owned: &Owned,
+    include_revoked: bool,
+) -> Result<BTreeSet<(String, Checksum)>, AdapterError> {
+    match (adapter.hook_trust(), owned.as_ref()) {
+        (Some(hooks), Some(owner)) => hooks.missing_grants(env, scope, owner, include_revoked),
+        _ => Ok(BTreeSet::new()),
+    }
 }
 
 pub(super) fn needs_installation_review(owned: &Owned, name: &str, source: &SourceId) -> bool {
@@ -1602,17 +1619,25 @@ pub(super) fn needs_installation_review(owned: &Owned, name: &str, source: &Sour
     })
 }
 
-/// Show the same executable review for newly targeted agents before adoption.
-/// The previous lock is used only to describe approval history.
+/// Preview executable reviews for new targets and missing grants before adoption.
 pub(crate) fn preview_new_targets(
     session: &Session,
     env: &AgentEnv,
     store: &Store,
     adapters: &[&dyn Adapter],
     previous: Option<&Lock>,
-    proposed: &Lock,
+    proposed: Option<&Lock>,
+    explicit_trust: bool,
 ) -> Result<Vec<Needed>, Diagnostic> {
-    preview_targets(session, env, store, adapters, previous, proposed, false)
+    preview_targets(
+        session,
+        env,
+        store,
+        adapters,
+        (previous, proposed),
+        explicit_trust,
+        false,
+    )
 }
 
 /// Prepare every runnable part of a directly selected adoption, even when it already has approval.
@@ -1623,7 +1648,15 @@ pub(crate) fn preview_adoption(
     adapters: &[&dyn Adapter],
     proposed: &Lock,
 ) -> Result<Vec<Needed>, Diagnostic> {
-    preview_targets(session, env, store, adapters, None, proposed, true)
+    preview_targets(
+        session,
+        env,
+        store,
+        adapters,
+        (None, Some(proposed)),
+        false,
+        true,
+    )
 }
 
 fn preview_targets(
@@ -1631,10 +1664,13 @@ fn preview_targets(
     env: &AgentEnv,
     store: &Store,
     adapters: &[&dyn Adapter],
-    previous: Option<&Lock>,
-    proposed: &Lock,
+    (previous, proposed): (Option<&Lock>, Option<&Lock>),
+    explicit_trust: bool,
     adoption: bool,
 ) -> Result<Vec<Needed>, Diagnostic> {
+    let Some(lock) = proposed.or(previous) else {
+        return Ok(Vec::new());
+    };
     let local = LocalTrust::open(&env.state_dir)?;
     let evidence_path = session.grant_evidence_path();
     let evidence = if adoption {
@@ -1657,12 +1693,26 @@ fn preview_targets(
         } else {
             adapter.owned(env, &session.scope)?
         };
-        let packages = proposed
+        let missing_grants = if adoption {
+            BTreeSet::new()
+        } else {
+            reviewable_missing_grants(adapter, env, &session.scope, &owned, explicit_trust)?
+        };
+        let packages = lock
             .packages
             .iter()
             .filter(|package| {
                 desired::targets(package, agent)
-                    && needs_installation_review(&owned, &package.name, &package.source)
+                    && ((proposed.is_some()
+                        && needs_installation_review(&owned, &package.name, &package.source))
+                        || session.scope.plugin_key(&package.name).is_ok_and(|key| {
+                            missing_grants.iter().any(|(hook, checksum)| {
+                                &package.checksum == checksum
+                                    && hook
+                                        .split_once(':')
+                                        .is_some_and(|(plugin, _)| plugin == key)
+                            })
+                        }))
             })
             .map(|package| desired::package(package, store, &desired::Mode::Preview))
             .collect::<Result<Vec<_>, _>>()?;
@@ -1677,20 +1727,21 @@ fn preview_targets(
             &mut wanted,
             agent,
             ReviewState {
-                lock: proposed,
+                lock,
                 owned: &owned,
+                missing_grants: &missing_grants,
             },
             &local,
             &evidence,
             &mut needed,
         )?;
     }
-    describe_folders(&mut needed, proposed, session.manifest_dir())?;
+    describe_folders(&mut needed, lock, session.manifest_dir())?;
     if let Some(previous) = previous {
         describe_history(
             &mut needed,
             previous,
-            proposed,
+            lock,
             &mut diff::Trees::new(store, store),
         );
     }
@@ -1793,9 +1844,19 @@ pub(super) fn prepare(
             } else {
                 None
             };
-            let pending_grant = grant
-                .as_ref()
-                .is_some_and(|grant| evidence.entries.contains(grant));
+            let pending_grant = grant.as_ref().is_some_and(|grant| {
+                evidence.entries.contains(grant)
+                    && !state
+                        .owned
+                        .as_ref()
+                        .is_some_and(|owner| grant.committed(owner))
+            });
+            let missing_grant = grant.as_ref().is_some_and(|grant| {
+                state.missing_grants.contains(&(
+                    format!("{}:{}", grant.plugin, grant.hook),
+                    grant.checksum.clone(),
+                ))
+            });
             let case = if !runs_here {
                 None
             } else if !present {
@@ -1810,12 +1871,13 @@ pub(super) fn prepare(
                 Some(Case::Local)
             } else if grant.is_some()
                 && !pending_grant
-                && local.hook_confirmation_required(
-                    &package.name,
-                    &package.source,
-                    &approval,
-                    &package.checksum,
-                )
+                && (missing_grant
+                    || local.hook_confirmation_required(
+                        &package.name,
+                        &package.source,
+                        &approval,
+                        &package.checksum,
+                    ))
             {
                 Some(Case::Codex)
             } else if new_target && !pending_grant {
@@ -1876,6 +1938,7 @@ pub(super) fn prepare(
                     powers: declaration.map_or_else(PowerTable::default, |powers| powers.table()),
                     approval: approval.clone(),
                     grant,
+                    recovering_grant: missing_grant && case == Case::Codex && !new_target,
                     skip_scope: SkipScope::default(),
                     covered_by: None,
                 };
@@ -1893,6 +1956,7 @@ pub(super) fn prepare(
                     if entry.grant.is_some() {
                         previous.grant = entry.grant;
                     }
+                    previous.recovering_grant &= entry.recovering_grant;
                 } else {
                     needed.push(entry);
                 }
@@ -2151,6 +2215,21 @@ struct GrantEvidence {
     checksum: Checksum,
 }
 
+impl GrantEvidence {
+    fn committed(&self, owner: &crate::agents::marker::Owner) -> bool {
+        let key = format!("{}:{}", self.plugin, self.hook);
+        owner
+            .trusted
+            .iter()
+            .chain(&owner.user_trusted)
+            .any(|record| {
+                record.plugin_key == self.plugin
+                    && record.store_checksum == self.checksum
+                    && record.keys.contains(&key)
+            })
+    }
+}
+
 /// Scope-local evidence of exact grants accepted but not yet committed by Codex.
 pub(super) struct Evidence {
     path: PathBuf,
@@ -2197,18 +2276,7 @@ impl Evidence {
         owner: &crate::agents::marker::Owner,
     ) -> Result<(), AdapterError> {
         let count = self.entries.len();
-        self.entries.retain(|entry| {
-            let key = format!("{}:{}", entry.plugin, entry.hook);
-            !owner
-                .trusted
-                .iter()
-                .chain(&owner.user_trusted)
-                .any(|record| {
-                    record.plugin_key == entry.plugin
-                        && record.store_checksum == entry.checksum
-                        && record.keys.contains(&key)
-                })
-        });
+        self.entries.retain(|entry| !entry.committed(owner));
         if self.entries.len() != count {
             self.write()?;
         }
@@ -2358,6 +2426,34 @@ impl Evidence {
     }
 }
 
+pub(crate) fn recovery_only(needed: &[Needed]) -> bool {
+    !needed.is_empty() && needed.iter().all(|part| part.recovering_grant)
+}
+
+pub(super) fn recovery_warnings(
+    needed: &[Needed],
+    global: bool,
+    raw_hook_ids: bool,
+) -> Vec<Diagnostic> {
+    let mut packages = BTreeMap::<_, BTreeMap<_, usize>>::new();
+    for part in needed {
+        *packages
+            .entry(&part.package)
+            .or_default()
+            .entry(part.label(raw_hook_ids))
+            .or_default() += 1;
+    }
+    let sync = Operation::Sync.invocation(global);
+    packages.into_iter().map(|(package, hooks)| {
+        let labels = hooks.into_iter().map(|(label, count)| {
+            if count == 1 { label } else { format!("{label} ({count} hooks)") }
+        }).collect::<Vec<_>>().join(", ");
+        Diagnostic::warning(format!("{package} still needs Codex hook trust"))
+            .cause(labels)
+            .help(format!("run `{sync}` in a terminal, or run `{sync} --trust` to approve without a terminal"))
+    }).collect()
+}
+
 pub(super) fn blocked(
     case: Answer,
     operation: &Operation<'_>,
@@ -2367,7 +2463,17 @@ pub(super) fn blocked(
 ) -> Diagnostic {
     match case {
         Answer::Declined => {
-            let mut diagnostic = Diagnostic::new("installation declined", ExitCode::Failure);
+            let recovery = recovery_only(needed);
+            let headline = if recovery {
+                "review declined"
+            } else {
+                "installation declined"
+            };
+            let mut diagnostic = Diagnostic::new(headline, ExitCode::Failure);
+            if recovery {
+                let command = Operation::Sync.invocation(global);
+                diagnostic = diagnostic.help(format!("run `{command}` to review the hook"));
+            }
             if needed.iter().any(|part| {
                 part.selector.is_some() && direct.dependencies.contains_key(&part.package)
             }) {
@@ -3046,9 +3152,7 @@ mod tests {
         let lines = review_lines(&parts, false);
         assert!(lines.contains(&"  Changed since you approved 1.0.0: changed".into()));
         assert!(lines.contains(&format!("  {}", Case::Local.description())));
-        assert!(
-            lines.contains(&"  this hook has not been confirmed for Codex on this machine".into())
-        );
+        assert!(lines.contains(&"  this hook needs a Codex trust grant".into()));
     }
 
     #[test]

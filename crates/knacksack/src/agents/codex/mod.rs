@@ -6,7 +6,7 @@ mod generated;
 mod rpc;
 mod settings;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 mod trust;
 
 use std::{
@@ -96,6 +96,7 @@ impl CodexAdapter {
         scope: &ScopeId,
         desired: &Desired,
         owned: &Owned,
+        check_hook_grants: bool,
     ) -> Result<Current, AdapterError> {
         let Some(owner) = owned else {
             return Ok(if desired.packages.is_empty() {
@@ -111,11 +112,21 @@ impl CodexAdapter {
         if current != Current::Yes {
             return Ok(current);
         }
-        let drift = apply::drift(env, scope, owner, false)?;
-        Ok(if drift.is_empty() {
-            Current::Yes
-        } else {
+        let user = settings::Settings::read(settings::user_path(env))?;
+        let project = settings::project_path(scope)
+            .map(settings::Settings::read_project)
+            .transpose()?;
+        let drift = apply::drift_with_settings(env, scope, owner, false, &user, project.as_ref())?;
+        Ok(if !drift.is_empty() {
             Current::No(drift.join(", "))
+        } else if check_hook_grants
+            && trust::owned_hooks_without_grants(owner, &user, project.as_ref(), false)
+                .next()
+                .is_some()
+        {
+            Current::No("installed hooks need Codex trust".into())
+        } else {
+            Current::Yes
         })
     }
 }
@@ -138,34 +149,16 @@ impl Adapter for CodexAdapter {
         scope: &ScopeId,
         desired: &Desired,
     ) -> Result<Current, AdapterError> {
-        let owned = self.owned(env, scope)?;
-        let installed = self.installation_current(env, scope, desired, &owned)?;
-        if installed != Current::Yes {
-            return Ok(installed);
-        }
-        let Some(owner) = owned else {
-            return Ok(Current::Yes);
-        };
-        if owner.packages.iter().any(|package| {
-            package.codex_hook_ids.iter().any(|id| {
-                let key = format!("{}:{id}", package.plugin_key);
-                !owner
-                    .trusted
-                    .iter()
-                    .chain(&owner.revoked)
-                    .chain(&owner.user_trusted)
-                    .any(|record| {
-                        record.plugin_key == package.plugin_key
-                            && record.store_checksum == package.store_checksum
-                            && record.keys.contains(&key)
-                    })
-            })
-        }) {
-            return Ok(Current::No(
-                "Codex hook trust has not been committed".into(),
-            ));
-        }
-        Ok(Current::Yes)
+        self.installation_current(env, scope, desired, &self.owned(env, scope)?, true)
+    }
+
+    fn current_installation(
+        &self,
+        env: &AgentEnv,
+        scope: &ScopeId,
+        desired: &Desired,
+    ) -> Result<Current, AdapterError> {
+        self.installation_current(env, scope, desired, &self.owned(env, scope)?, false)
     }
 
     /// Predict installation from recorded input fingerprints. Apply checks generated
@@ -320,9 +313,7 @@ impl Adapter for CodexAdapter {
             if project
                 .as_ref()
                 .unwrap_or(&user)
-                .get(&["plugins", &package.plugin_key, "enabled"])
-                .and_then(toml_edit::Item::as_bool)
-                == Some(false)
+                .plugin_disabled(&package.plugin_key)
             {
                 report(
                     VerifyKind::Disabled,

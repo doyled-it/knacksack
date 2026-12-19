@@ -106,6 +106,8 @@ pub(crate) struct Skipped {
     pub problem: bool,
     #[serde(skip)]
     pub previewed: bool,
+    #[serde(skip)]
+    pub hook_blocker: Option<String>,
 }
 
 impl Skipped {
@@ -117,6 +119,7 @@ impl Skipped {
             row: None,
             problem: true,
             previewed: false,
+            hook_blocker: None,
         }
     }
 

@@ -832,6 +832,14 @@ impl VerifyIssue {
         }
         (self.detail, Vec::new())
     }
+
+    pub(crate) fn untrusted_hook_key(&self) -> Option<&str> {
+        if self.kind != VerifyKind::HookUntrusted {
+            return None;
+        }
+        let (key, _) = self.detail.rsplit_once(" is ")?;
+        Some(key)
+    }
 }
 
 /// Findings from inspecting installed state without an agent process.
@@ -1269,11 +1277,22 @@ pub trait Adapter {
         Ok(current)
     }
 
+    /// Check whether the installation itself needs to change before applying.
+    /// A review for an already installed hook does not require another install.
+    fn current_installation(
+        &self,
+        env: &AgentEnv,
+        scope: &ScopeId,
+        desired: &Desired,
+    ) -> Result<Current, AdapterError> {
+        self.current(env, scope, desired)
+    }
+
     /// Compare the supplied scope, desired packages, marker and detection.
     ///
     /// Planning reads only these inputs. It performs no filesystem I/O and
     /// launches no processes. The steps describe changes against the marker.
-    /// Call `current` before skipping apply because drift repair is outside the plan.
+    /// Call `current_installation` before skipping apply because drift repair is outside the plan.
     /// Version warnings come from `detection`.
     fn plan(
         &self,
@@ -1374,6 +1393,17 @@ pub trait Adapter {
 /// store checksum and is checked by [HookTrust::grant]. Sync records both
 /// confirmations from the same acceptance.
 pub trait HookTrust {
+    /// Read the missing settings keys for the current marker's hooks without starting the agent.
+    fn missing_grants(
+        &self,
+        _env: &AgentEnv,
+        _scope: &ScopeId,
+        _owner: &marker::Owner,
+        _include_revoked: bool,
+    ) -> Result<BTreeSet<(String, Checksum)>, AdapterError> {
+        Ok(BTreeSet::new())
+    }
+
     /// Identify owned hooks that the agent still refuses to run.
     fn pending(&self, env: &AgentEnv, scope: &ScopeId) -> Result<Vec<TrustItem>, AdapterError>;
 

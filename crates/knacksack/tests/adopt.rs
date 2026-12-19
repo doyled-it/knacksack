@@ -744,6 +744,9 @@ printf '%s\n' "$*" >> "$HOME/codex-calls"
 config="$HOME/.codex/config.toml"
 case "$*" in
   --version) printf 'codex-cli 0.170.0\n' ;;
+  "plugin marketplace remove ks-global")
+    /usr/bin/awk '/^\[/ { skip = ($0 == "[marketplaces.ks-global]") } !skip' "$config" > "$config.next"
+    /bin/mv "$config.next" "$config" ;;
   "plugin marketplace add "*)
     printf '%s\n' "$4" > "$HOME/market"
     printf '\n[marketplaces.ks-global]\nsource = "%s"\nsource_type = "local"\n' "$4" >> "$config" ;;
@@ -752,7 +755,9 @@ case "$*" in
       printf '{"marketplaces":[{"name":"native"},{"name":"hosted-catalog","marketplaceSource":{"sourceType":"api"}}]}\n'
     else printf '{"marketplaces":[{"name":"native"}]}\n'; fi ;;
   "plugin add demo@ks-global --json")
-    printf '\n[plugins."demo@ks-global"]\nenabled = true\n' >> "$config"
+    if ! /usr/bin/grep -Fq '[plugins."demo@ks-global"]' "$config"; then
+      printf '\n[plugins."demo@ks-global"]\nenabled = true\n' >> "$config"
+    fi
     printf installed > "$HOME/managed"
     printf '{}\n' ;;
   "plugin list --json --marketplace=native")
@@ -831,11 +836,29 @@ esac
         review_hook_for_a_new_installation(true);
     }
 
-    fn review_hook_for_a_new_installation(prewrite_lock: bool) {
-        let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().canonicalize().unwrap();
+    fn in_terminal(root: &Path, answer: &str, args: &[&str]) -> std::process::Output {
+        let pty = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../proof/pty-answer.py");
+        Command::new("python3")
+            .env_clear()
+            .env("HOME", root.join("home"))
+            .env("KNACKSACK_CONFIG_DIR", root.join("config"))
+            .env("KNACKSACK_CACHE_DIR", root.join("cache"))
+            .env("KNACKSACK_STATE_DIR", root.join("state"))
+            .env(
+                "PATH",
+                std::env::join_paths([root.join("bin"), "/usr/bin".into(), "/bin".into()]).unwrap(),
+            )
+            .current_dir(root)
+            .arg(&pty)
+            .args([answer, env!("CARGO_BIN_EXE_ks"), "--color", "never"])
+            .args(args)
+            .output()
+            .unwrap()
+    }
+
+    fn codex_hook_fixture(root: &Path) {
         let commit = fixture_with(
-            &root,
+            root,
             |repo| {
                 let hooks = repo.join("demo/hooks");
                 fs::create_dir(&hooks).unwrap();
@@ -843,9 +866,9 @@ esac
             },
             &[],
         );
-        claude_with(&root, &commit, true, "1.4.0", "user", None);
+        claude_with(root, &commit, true, "1.4.0", "user", None);
         fs::write(root.join("home/removed"), "").unwrap();
-        codex(&root, "https://example.test/team/market");
+        codex(root, "https://example.test/team/market");
         let script = root.join("bin/codex");
         knacksack::exec_support::write_executable(
             &script,
@@ -866,11 +889,523 @@ esac
                 )
                 .replace(
                     r#"    printf '{"id":2,"result":{"data":[]}}\n'"#,
-                    r#"    status=untrusted
-    if /usr/bin/grep -q trusted_content_hash "$config"; then status=trusted; fi
+                    r#"    if [ -f "$HOME/defer-hook-observation" ]; then
+      /bin/rm "$HOME/defer-hook-observation"
+      printf '{"id":2,"result":{"data":[]}}\n'
+      exit 0
+    fi
+    status=untrusted
+    if [ ! -f "$HOME/report-untrusted" ] && /usr/bin/grep -q trusted_content_hash "$config"; then status=trusted; fi
+    pending="$HOME/../state/commands/global/pending-hook-grants.json"
+    if [ -f "$pending" ]; then /bin/cp "$pending" "$HOME/grant-at-observation"; fi
     printf '{"id":2,"result":{"data":[{"hooks":[{"key":"demo@ks-global:hooks/hooks.json:session_start:0:0","pluginId":"demo@ks-global","source":"plugin","sourcePath":"%s/hooks/hooks.json","handlerType":"command","command":"echo fixture","trustStatus":"%s","currentHash":"sha256:%064d/sha256:%064d"}]}]}}\n' "$cache" "$status" 1 2"#,
                 ),
         );
+    }
+
+    const HOOK_SETTINGS: &str = "home/.codex/config.toml";
+    const PENDING_GRANTS: &str = "state/commands/global/pending-hook-grants.json";
+    const SYNC_GLOBAL: &[&str] = &["sync", "-g"];
+    const ADOPT_CODEX: &[&str] = &["adopt", "-g", "--agent", "codex"];
+
+    fn installed_hook_fixture(root: &Path) -> std::path::PathBuf {
+        use knacksack::agents::{Agent, ScopeId, state::owner_path};
+
+        codex_hook_fixture(root);
+        fs::create_dir_all(root.join("config")).unwrap();
+        fs::write(
+            root.join("config/ks.toml"),
+            "[dependencies]\ndemo = { marketplace = 'native', agents = ['codex'] }\n[marketplaces]\nnative = 'https://example.test/team/market'\n",
+        )
+        .unwrap();
+        command(root)
+            .args(SYNC_GLOBAL)
+            .arg("--trust")
+            .assert()
+            .success();
+        owner_path(&root.join("state"), Agent::Codex, &ScopeId::global())
+    }
+
+    fn stuck_hook_fixture(root: &Path) -> std::path::PathBuf {
+        use knacksack::agents::marker::Owner;
+
+        let marker = installed_hook_fixture(root);
+        let mut owner: Owner = serde_json::from_slice(&fs::read(&marker).unwrap()).unwrap();
+        assert_eq!(owner.trusted.len(), 1);
+        owner.trusted.clear();
+        owner.external.retain(|entry| entry.path[0] != "hooks");
+        fs::write(&marker, serde_json::to_vec(&owner).unwrap()).unwrap();
+        let config = root.join(HOOK_SETTINGS);
+        let mut settings: toml_edit::DocumentMut =
+            fs::read_to_string(&config).unwrap().parse().unwrap();
+        settings.remove("hooks").unwrap();
+        fs::write(config, settings.to_string()).unwrap();
+        fs::remove_file(root.join("home/grant-at-observation")).unwrap();
+        assert!(!root.join(PENDING_GRANTS).exists());
+        marker
+    }
+
+    fn assert_granted(root: &Path) {
+        let config = fs::read_to_string(root.join(HOOK_SETTINGS)).unwrap();
+        assert_eq!(config.matches("trusted_content_hash").count(), 1);
+        let grant: serde_json::Value =
+            serde_json::from_slice(&fs::read(root.join("home/grant-at-observation")).unwrap())
+                .unwrap();
+        let lock =
+            knacksack::lock::Lock::parse(&fs::read_to_string(root.join("config/ks.lock")).unwrap())
+                .unwrap();
+        assert_eq!(
+            grant,
+            serde_json::json!([{
+                "scope": "global",
+                "plugin": "demo@ks-global",
+                "hook": "hooks/hooks.json:session_start:0:0",
+                "checksum": lock.packages[0].checksum,
+            }])
+        );
+        assert!(!root.join(PENDING_GRANTS).exists());
+    }
+
+    #[test]
+    fn sync_reviews_stuck_hook_then_audits_without_agent_calls_and_adopt_removes_copy() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        stuck_hook_fixture(&root);
+        let accepted = in_terminal(&root, "y", SYNC_GLOBAL);
+        let output = String::from_utf8_lossy(&accepted.stdout);
+        assert!(accepted.status.success(), "{output}");
+        assert_eq!(
+            output
+                .matches("? Trust the installed hooks of demo?")
+                .count(),
+            1,
+            "{output}"
+        );
+        assert!(!output.contains("warning:"), "{output}");
+        assert_granted(&root);
+
+        let calls = fs::read(root.join("home/codex-calls")).unwrap();
+        fs::rename(root.join("bin/git"), root.join("bin/git-disabled")).unwrap();
+        command(&root)
+            .args(SYNC_GLOBAL)
+            .assert()
+            .success()
+            .stderr(contains("Audited 1 package").and(contains("warning:").not()));
+        fs::rename(root.join("bin/git-disabled"), root.join("bin/git")).unwrap();
+        assert_eq!(fs::read(root.join("home/codex-calls")).unwrap(), calls);
+
+        let adopted = in_terminal(&root, "y", ADOPT_CODEX);
+        let output = String::from_utf8_lossy(&adopted.stdout);
+        assert!(adopted.status.success(), "{output}");
+        assert_eq!(output.matches("warning:").count(), 1, "{output}");
+        assert!(
+            output.contains("restart Codex to stop the removed plugins"),
+            "{output}"
+        );
+        assert!(output.contains("Removed 1 native copy"), "{output}");
+        assert!(root.join("home/codex-removed").exists());
+    }
+
+    #[test]
+    fn stuck_hook_warns_without_writes_when_declined_or_unattended() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let marker = stuck_hook_fixture(&root);
+        let paths = [
+            marker,
+            root.join(HOOK_SETTINGS),
+            root.join("config/ks.toml"),
+            root.join("config/ks.lock"),
+            root.join("state/trust/local-approvals.json"),
+            root.join("state/commands/global/synced.json"),
+        ];
+        let before = paths.each_ref().map(|path| fs::read(path).unwrap());
+        let declined = in_terminal(&root, "n", SYNC_GLOBAL);
+        let output = String::from_utf8_lossy(&declined.stdout);
+        assert!(declined.status.success(), "{output}");
+        assert!(
+            output.contains("Trust the installed hooks of demo?"),
+            "{output}"
+        );
+        assert!(
+            output.contains("Kept installed plugins with hook trust pending"),
+            "{output}"
+        );
+        assert!(
+            output.contains("hook: session_start (hooks/hooks.json)"),
+            "{output}"
+        );
+        assert!(output.contains("Problem  demo"), "{output}");
+        assert!(output.contains("run `ks sync -g`"), "{output}");
+        assert!(output.contains("`ks sync -g --trust`"), "{output}");
+
+        for flags in [&[][..], &["--quiet"][..]] {
+            let result = command(&root)
+                .args(SYNC_GLOBAL)
+                .args(flags)
+                .assert()
+                .success()
+                .stderr(contains("Problem  demo"))
+                .stderr(contains("hook: session_start (hooks/hooks.json)"))
+                .stderr(contains("run `ks sync -g` in a terminal"))
+                .stderr(contains("`ks sync -g --trust`"))
+                .stderr(contains("session_start:0:0").not());
+            let stderr = String::from_utf8_lossy(&result.get_output().stderr);
+            assert_eq!(
+                stderr.contains("Kept installed plugins with hook trust pending"),
+                flags.is_empty(),
+                "{stderr}"
+            );
+        }
+        command(&root)
+            .args(SYNC_GLOBAL)
+            .arg("-v")
+            .assert()
+            .success()
+            .stderr(contains("hooks/hooks.json:session_start:0:0"));
+        let json = command(&root)
+            .args(SYNC_GLOBAL)
+            .arg("--json")
+            .assert()
+            .success();
+        let report: serde_json::Value = serde_json::from_slice(&json.get_output().stdout).unwrap();
+        assert_eq!(report["status"], "ok");
+        assert_eq!(report["hook_trust_pending"], true);
+        assert_eq!(report["needed"][0]["package"], "demo");
+        let warnings = report["warnings"].as_array().unwrap();
+        assert_eq!(warnings.len(), 1);
+        assert!(warnings[0]["headline"].as_str().unwrap().contains("demo"));
+        assert!(
+            warnings[0]["cause"]
+                .to_string()
+                .contains("hooks/hooks.json:session_start:0:0")
+        );
+        assert!(
+            warnings[0]["help"]
+                .to_string()
+                .contains("`ks sync -g --trust`")
+        );
+        command(&root)
+            .args(ADOPT_CODEX)
+            .arg("--yes")
+            .assert()
+            .code(1)
+            .stderr(contains(
+                "demo was not adopted: its Codex hook is not trusted yet.",
+            ));
+        assert_eq!(paths.each_ref().map(|path| fs::read(path).unwrap()), before);
+        assert!(!root.join(PENDING_GRANTS).exists());
+        assert!(!root.join("home/codex-removed").exists());
+    }
+
+    #[test]
+    fn add_declining_only_installed_hooks_exits_one() {
+        assert_non_sync_recovery_decline(&["add", "-g", "demo"]);
+    }
+
+    #[test]
+    fn update_declining_only_installed_hooks_exits_one() {
+        assert_non_sync_recovery_decline(&["update", "-g", "demo"]);
+    }
+
+    fn assert_non_sync_recovery_decline(args: &[&str]) {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let marker = stuck_hook_fixture(&root);
+        let manifest = root.join("config/ks.toml");
+        let text = fs::read_to_string(&manifest).unwrap().replace(
+            "marketplace = 'native'",
+            "marketplace = 'native', version = \"^1.4.0\"",
+        );
+        fs::write(&manifest, text).unwrap();
+        let paths = [
+            manifest,
+            root.join("config/ks.lock"),
+            marker,
+            root.join(HOOK_SETTINGS),
+        ];
+        let before = paths.each_ref().map(|path| fs::read(path).unwrap());
+        let declined = in_terminal(&root, "n", args);
+        let output = String::from_utf8_lossy(&declined.stdout);
+        assert_eq!(declined.status.code(), Some(1), "{output}");
+        assert!(output.contains("review declined"), "{output}");
+        assert!(
+            output.contains("can add hidden text Codex reads"),
+            "{output}"
+        );
+        assert_eq!(paths.each_ref().map(|path| fs::read(path).unwrap()), before);
+        assert!(!root.join(PENDING_GRANTS).exists());
+    }
+
+    #[test]
+    fn unattended_recovery_with_lock_and_registry_flags_writes_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let marker = stuck_hook_fixture(&root);
+        let lock = root.join("config/ks.lock");
+        let lock_modified = fs::metadata(&lock).unwrap().modified().unwrap();
+        let paths = [
+            marker,
+            root.join(HOOK_SETTINGS),
+            root.join("config/ks.toml"),
+            lock.clone(),
+            root.join("state/trust/local-approvals.json"),
+            root.join("state/commands/global/synced.json"),
+        ];
+        let before = paths.each_ref().map(|path| fs::read(path).unwrap());
+        for flags in [
+            &["--locked"][..],
+            &["--skip-registry-check"][..],
+            &["--locked", "--skip-registry-check"][..],
+        ] {
+            command(&root)
+                .args(SYNC_GLOBAL)
+                .args(flags)
+                .assert()
+                .success()
+                .stderr(contains("Problem  demo still needs Codex hook trust"))
+                .stderr(contains("hook: session_start (hooks/hooks.json)"));
+            assert_eq!(paths.each_ref().map(|path| fs::read(path).unwrap()), before);
+            assert_eq!(
+                fs::metadata(&lock).unwrap().modified().unwrap(),
+                lock_modified
+            );
+            assert!(!root.join(PENDING_GRANTS).exists());
+        }
+    }
+
+    #[test]
+    fn sync_trust_explicitly_grants_a_stuck_hook() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        stuck_hook_fixture(&root);
+        command(&root)
+            .args(SYNC_GLOBAL)
+            .arg("--trust")
+            .assert()
+            .success()
+            .stderr(contains("has no pending approval").not());
+        assert_granted(&root);
+    }
+
+    #[test]
+    fn doctor_points_to_interactive_sync_for_a_stuck_hook() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        stuck_hook_fixture(&root);
+        let checked = in_terminal(&root, "n", &["doctor", "-g"]);
+        let output = String::from_utf8_lossy(&checked.stdout);
+        assert_eq!(checked.status.code(), Some(1), "{output}");
+        assert!(
+            output.contains("Codex does not match what ks installed"),
+            "{output}"
+        );
+        assert!(output.contains("`ks sync -g`"), "{output}");
+        assert!(!output.contains("--trust"), "{output}");
+        command(&root)
+            .args(["doctor", "-g"])
+            .assert()
+            .code(1)
+            .stderr(contains("`ks sync -g --trust`"));
+    }
+
+    #[test]
+    fn adopt_reviews_and_grants_a_stuck_hook_before_native_removal() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        stuck_hook_fixture(&root);
+        let declined = in_terminal(&root, "n", ADOPT_CODEX);
+        let output = String::from_utf8_lossy(&declined.stdout);
+        assert!(declined.status.success(), "{output}");
+        assert!(output.contains("Let demo run this code?"), "{output}");
+        assert!(output.contains("Nothing changed."), "{output}");
+        assert!(!output.contains("Adopted"), "{output}");
+        assert!(!root.join(PENDING_GRANTS).exists());
+        assert!(!root.join("home/codex-removed").exists());
+
+        let accepted = in_terminal(&root, "y", ADOPT_CODEX);
+        let output = String::from_utf8_lossy(&accepted.stdout);
+        assert!(accepted.status.success(), "{output}");
+        assert_eq!(
+            output.matches("? Let demo run this code?").count(),
+            1,
+            "{output}"
+        );
+        assert!(!output.contains("Trust the installed hooks"), "{output}");
+        assert!(output.contains("Removed 1 native copy"), "{output}");
+        assert_eq!(output.matches("warning:").count(), 1, "{output}");
+        assert!(
+            output.contains("restart Codex to stop the removed plugins"),
+            "{output}"
+        );
+        assert_granted(&root);
+    }
+
+    #[test]
+    fn revoked_hook_is_audited_until_explicitly_trusted_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let marker = installed_hook_fixture(&root);
+        let config = root.join(HOOK_SETTINGS);
+        let mut settings: toml_edit::DocumentMut =
+            fs::read_to_string(&config).unwrap().parse().unwrap();
+        settings.remove("hooks").unwrap();
+        fs::write(&config, settings.to_string()).unwrap();
+
+        command(&root).args(SYNC_GLOBAL).assert().success();
+        let owner: knacksack::agents::marker::Owner =
+            serde_json::from_slice(&fs::read(marker).unwrap()).unwrap();
+        assert_eq!(owner.revoked.len(), 1);
+        let calls = fs::read(root.join("home/codex-calls")).unwrap();
+        command(&root)
+            .args(SYNC_GLOBAL)
+            .assert()
+            .success()
+            .stderr(contains("Audited 1 package").and(contains("warning:").not()));
+        let attended = in_terminal(&root, "n", SYNC_GLOBAL);
+        let output = String::from_utf8_lossy(&attended.stdout);
+        assert!(attended.status.success(), "{output}");
+        assert!(output.contains("Audited 1 package"), "{output}");
+        assert!(
+            !output.contains("Trust these installed hooks?") && !output.contains("warning:"),
+            "{output}"
+        );
+        assert_eq!(fs::read(root.join("home/codex-calls")).unwrap(), calls);
+
+        let doctor = in_terminal(&root, "n", &["doctor", "-g"]);
+        let output = String::from_utf8_lossy(&doctor.stdout);
+        assert_eq!(doctor.status.code(), Some(1), "{output}");
+        assert!(output.contains("`ks sync -g --trust`"), "{output}");
+        assert!(!output.contains("`ks sync -g`"), "{output}");
+        command(&root)
+            .args(SYNC_GLOBAL)
+            .arg("--trust")
+            .assert()
+            .success();
+        assert_granted(&root);
+    }
+
+    #[test]
+    fn disabled_codex_plugin_with_missing_grant_stays_disabled_and_audits() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        stuck_hook_fixture(&root);
+        let config = root.join(HOOK_SETTINGS);
+        let disabled = fs::read_to_string(&config)
+            .unwrap()
+            .replace("enabled = true", "enabled = false");
+        fs::write(&config, &disabled).unwrap();
+        let calls = fs::read(root.join("home/codex-calls")).unwrap();
+        command(&root)
+            .args(SYNC_GLOBAL)
+            .assert()
+            .success()
+            .stderr(contains("Audited 1 package"));
+        command(&root)
+            .args(SYNC_GLOBAL)
+            .arg("--trust")
+            .assert()
+            .success()
+            .stderr(contains("Audited 1 package"));
+        assert_eq!(fs::read_to_string(&config).unwrap(), disabled);
+        assert_eq!(fs::read(root.join("home/codex-calls")).unwrap(), calls);
+        assert!(!root.join(PENDING_GRANTS).exists());
+    }
+
+    #[test]
+    fn removal_gate_names_sync_when_the_hook_grant_is_missing() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        stuck_hook_fixture(&root);
+        let json = command(&root)
+            .args(ADOPT_CODEX)
+            .args(["--yes", "--json"])
+            .assert()
+            .code(1)
+            .stderr(contains(
+                "demo was not adopted: its Codex hook is not trusted yet.",
+            ));
+        let mut report: serde_json::Value =
+            serde_json::from_slice(&json.get_output().stdout).unwrap();
+        let reviews = report
+            .as_object_mut()
+            .unwrap()
+            .remove("target_reviews")
+            .unwrap();
+        assert_eq!(reviews.as_array().unwrap().len(), 1);
+        assert_eq!(reviews[0]["package"], "demo");
+        assert_eq!(reviews[0]["case"], "codex");
+        assert_eq!(
+            report,
+            serde_json::json!({
+                "status": "problems",
+                "adopted": [],
+                "removed": [],
+                "skipped": [{
+                    "plugin": "demo@native",
+                    "reason": "demo@ks-global:hooks/hooks.json:session_start:0:0 is untrusted"
+                }]
+            })
+        );
+        fs::write(root.join("home/defer-hook-observation"), "").unwrap();
+        let blocked = in_terminal(&root, "y;y", ADOPT_CODEX);
+        let output = String::from_utf8_lossy(&blocked.stdout);
+        assert_eq!(blocked.status.code(), Some(1), "{output}");
+        let text = output.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(text.contains("demo was not adopted: its Codex hook is not trusted yet. Run `ks sync -g`, then adopt again."), "{output}");
+        assert!(root.join(PENDING_GRANTS).exists());
+        assert!(!root.join("home/codex-removed").exists());
+    }
+
+    #[test]
+    fn stale_codex_hook_hash_does_not_offer_an_ineffective_sync() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        installed_hook_fixture(&root);
+        fs::write(root.join("home/report-untrusted"), "").unwrap();
+        let declined = in_terminal(&root, "n", ADOPT_CODEX);
+        let output = String::from_utf8_lossy(&declined.stdout);
+        assert!(declined.status.success(), "{output}");
+        assert!(output.contains("Nothing changed."), "{output}");
+
+        let blocked = in_terminal(&root, "y", ADOPT_CODEX);
+        let output = String::from_utf8_lossy(&blocked.stdout);
+        assert_eq!(blocked.status.code(), Some(1), "{output}");
+        assert!(output.contains("warning: demo@native"), "{output}");
+        assert!(output.contains("is untrusted"), "{output}");
+        assert!(!output.contains("`ks sync -g"), "{output}");
+        assert!(!output.contains("Adopted 0 packages"), "{output}");
+        assert!(!output.contains("Removed 0 native copies"), "{output}");
+        assert!(!root.join("home/codex-removed").exists());
+        let checked = in_terminal(&root, "n", &["doctor", "-g"]);
+        let doctor = String::from_utf8_lossy(&checked.stdout);
+        assert_eq!(checked.status.code(), Some(1), "{doctor}");
+        assert!(doctor.contains("is untrusted"), "{doctor}");
+        assert!(!doctor.contains("`ks sync -g"), "{doctor}");
+        let json = command(&root)
+            .args(ADOPT_CODEX)
+            .args(["--yes", "--json"])
+            .assert()
+            .code(1);
+        let result: serde_json::Value = serde_json::from_slice(&json.get_output().stdout).unwrap();
+        assert_eq!(
+            result,
+            serde_json::json!({
+                "status": "problems",
+                "adopted": [],
+                "removed": [],
+                "skipped": [{
+                    "plugin": "demo@native",
+                    "reason": "demo@ks-global:hooks/hooks.json:session_start:0:0 is untrusted"
+                }]
+            })
+        );
+    }
+
+    fn review_hook_for_a_new_installation(prewrite_lock: bool) {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        codex_hook_fixture(&root);
         fs::create_dir_all(root.join("config")).unwrap();
         fs::write(
             root.join("config/ks.toml"),
@@ -967,26 +1502,7 @@ esac
         }
         assert_unchanged();
 
-        let pty = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../proof/pty-answer.py");
-        let adopt = |answer: &str| {
-            Command::new("python3")
-                .env_clear()
-                .env("HOME", root.join("home"))
-                .env("KNACKSACK_CONFIG_DIR", root.join("config"))
-                .env("KNACKSACK_CACHE_DIR", root.join("cache"))
-                .env("KNACKSACK_STATE_DIR", root.join("state"))
-                .env(
-                    "PATH",
-                    std::env::join_paths([root.join("bin"), "/usr/bin".into(), "/bin".into()])
-                        .unwrap(),
-                )
-                .current_dir(&root)
-                .arg(&pty)
-                .args([answer, env!("CARGO_BIN_EXE_ks"), "--color", "never"])
-                .args(args)
-                .output()
-                .unwrap()
-        };
+        let adopt = |answer| in_terminal(&root, answer, args);
         let declined = adopt("n");
         let output = String::from_utf8_lossy(&declined.stdout);
         assert!(!declined.status.success(), "{output}");

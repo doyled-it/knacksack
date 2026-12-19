@@ -71,6 +71,8 @@ pub struct Request<'a> {
     pub locked: bool,
     /// Include the solver derivation in diagnostics.
     pub verbose: bool,
+    /// Include raw hook IDs in structured recovery warnings.
+    pub raw_hook_ids: bool,
 }
 
 /// The result of planning or syncing a single agent.
@@ -95,6 +97,8 @@ pub struct Report {
     pub(crate) lock_written: bool,
     /// This invocation committed at least one Codex hook grant.
     pub hook_trust_updated: bool,
+    /// Sync finished without applying changes because review of missing grants was deferred.
+    pub(crate) hook_trust_pending: bool,
     /// Diagnostics for individual failed operations.
     pub failed: Vec<Diagnostic>,
     /// Deduplicated warnings from resolution and the adapters.
@@ -259,6 +263,7 @@ impl Engine<'_> {
             if current
                 && !(agents.iter().any(|adapter| adapter.agent() == Agent::Codex)
                     && self.session.grant_evidence_path().exists())
+                && !(request.trust && self.has_revoked_grants(&agents)?)
             {
                 let mut report = Report::new(lock.clone(), Vec::new());
                 report.audited = true;
@@ -314,7 +319,9 @@ impl Engine<'_> {
             preview.or(pruned.as_ref()).or(existing.as_ref())
         };
         let valid = !is_update
-            && ((preview.is_none() && !edited && stamped.is_some())
+            && (((preview.is_none() || preview == existing.as_ref())
+                && !edited
+                && stamped.is_some())
                 || (manifest.marketplaces.is_empty()
                     && base.is_some_and(|lock| {
                         lock.marketplaces.is_empty()
@@ -542,6 +549,7 @@ impl Engine<'_> {
             let mut planned = Vec::new();
             let mut trees_to_verify = BTreeSet::new();
             let mut installing = BTreeSet::new();
+            let mut installations_current = true;
             let skipped = desired::skips(&report.lock, &prepared);
             for &adapter in &agents {
                 let agent = adapter.agent();
@@ -634,11 +642,11 @@ impl Engine<'_> {
                 }
                 match adapter.plan(&self.session.scope, &wanted, &owned, &detection) {
                     Ok(plan) => {
-                        let repairing = plan.is_empty()
-                            && !request.dry_run
-                            && adapter
-                                .current(self.env, &self.session.scope, &wanted)
-                                .is_ok_and(|value| value != Current::Yes);
+                        let current = (plan.is_empty() && !request.dry_run).then(|| {
+                            adapter.current_installation(self.env, &self.session.scope, &wanted)
+                        });
+                        let repairing = matches!(current, Some(Ok(Current::No(_))));
+                        installations_current &= matches!(current, Some(Ok(Current::Yes)));
                         if repairing || !plan.is_empty() {
                             // Building a generation can reuse trees of packages that
                             // do not need another registry check.
@@ -664,6 +672,24 @@ impl Engine<'_> {
                                 materialising.insert(package.name.clone());
                             }
                         }
+                        let missing_grants = trust::reviewable_missing_grants(
+                            adapter,
+                            self.env,
+                            &self.session.scope,
+                            &owned,
+                            request.trust,
+                        )?;
+                        trees_to_verify.extend(
+                            missing_grants
+                                .iter()
+                                .filter(|(_, checksum)| {
+                                    wanted
+                                        .packages
+                                        .iter()
+                                        .any(|package| &package.checksum == checksum)
+                                })
+                                .map(|(_, checksum)| checksum.clone()),
+                        );
                         trust::prepare(
                             &self.session.scope,
                             &mut wanted,
@@ -671,6 +697,7 @@ impl Engine<'_> {
                             trust::ReviewState {
                                 lock: &report.lock,
                                 owned: &owned,
+                                missing_grants: &missing_grants,
                             },
                             &local,
                             &evidence,
@@ -826,20 +853,34 @@ impl Engine<'_> {
                     });
                     match answer {
                         Answer::Accepted => {}
+                        Answer::Declined | Answer::Unavailable
+                            if matches!(request.operation, Operation::Sync)
+                                && !request.repair
+                                && !edited
+                                && !changed
+                                && installations_current
+                                && report.failed.is_empty()
+                                && trust::recovery_only(&report.needed) =>
+                        {
+                            report.hook_trust_pending = true;
+                            report.warnings.extend(trust::recovery_warnings(
+                                &report.needed,
+                                self.session.scope.root().is_none(),
+                                request.verbose || request.raw_hook_ids,
+                            ));
+                            return Ok(report);
+                        }
                         Answer::Declined | Answer::Skip(_) if adopting => {
                             let scope = if self.session.scope.root().is_none() {
                                 " -g"
                             } else {
                                 ""
                             };
-                            let mut diagnostic = Diagnostic::new(
+                            let diagnostic = Diagnostic::new(
                                     "adoption requires approval for all executable parts",
                                     ExitCode::Failure,
                                 )
-                                .cause("adoption keeps the native plugin's hooks, MCP servers and other parts that run code")
-                                .help(format!(
-                                    "run `ks adopt{scope}` to review the parts or `ks adopt{scope} --trust` to approve them"
-                                ));
+                                .cause("adoption keeps the native plugin's hooks, MCP servers and other parts that run code");
                             let mut adopted = direct.clone();
                             adopted.dependencies.retain(|name, _| {
                                 reviewed.iter().any(|package| package.name == *name)
@@ -847,18 +888,24 @@ impl Engine<'_> {
                                         if specs.iter().any(|spec| spec.name == *name))
                             });
                             let related = lockgen::prune(&adopted, &prospective);
-                            if report.needed.iter().any(|part| {
+                            let help = if report.needed.iter().any(|part| {
                                 direct.dependencies.contains_key(&part.package)
                                     && !related
                                         .packages
                                         .iter()
                                         .any(|package| package.name == part.package)
                             }) {
-                                diagnostic = diagnostic.help(format!(
+                                format!(
                                     "run `ks sync{scope}` first to review or skip the unrelated parts"
-                                ));
-                            }
-                            report.blocked = Some(diagnostic);
+                                )
+                            } else if trust::recovery_only(&report.needed) {
+                                format!("run `ks sync{scope}` to review the hook, then adopt again")
+                            } else {
+                                format!(
+                                    "run `ks adopt{scope}` to review the parts or `ks adopt{scope} --trust` to approve them"
+                                )
+                            };
+                            report.blocked = Some(diagnostic.help(help));
                             return Ok(report);
                         }
                         Answer::Skip(keys)
@@ -1036,6 +1083,30 @@ impl Engine<'_> {
             }
         }
         Ok(report)
+    }
+
+    fn has_revoked_grants(&self, agents: &[&dyn Adapter]) -> Result<bool, Diagnostic> {
+        for &adapter in agents
+            .iter()
+            .filter(|adapter| adapter.hook_trust().is_some())
+        {
+            let owned = adapter.owned(self.env, &self.session.scope)?;
+            if owned
+                .as_ref()
+                .is_some_and(|owner| !owner.revoked.is_empty() || !owner.user_trusted.is_empty())
+                && !trust::reviewable_missing_grants(
+                    adapter,
+                    self.env,
+                    &self.session.scope,
+                    &owned,
+                    true,
+                )?
+                .is_empty()
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     fn current_registry_packages(
@@ -1252,7 +1323,7 @@ impl Engine<'_> {
         let apply = || -> Result<_, AdapterError> {
             if (!desired.repair || desired.packages.is_empty())
                 && plan.is_empty()
-                && adapter.current(self.env, scope, desired)? == Current::Yes
+                && adapter.current_installation(self.env, scope, desired)? == Current::Yes
             {
                 return Ok(None);
             }
@@ -1422,6 +1493,7 @@ impl Report {
             manifest_written: false,
             lock_written: false,
             hook_trust_updated: false,
+            hook_trust_pending: false,
             failed: Vec::new(),
             warnings: Vec::new(),
             notes,

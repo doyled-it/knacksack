@@ -225,6 +225,23 @@ pub(super) fn agent(
         }
     };
     *budget = budget.saturating_sub(start.elapsed());
+    let hook_grants = match (adapter.hook_trust(), owned.as_ref()) {
+        (Some(hooks), Some(owner))
+            if issues
+                .iter()
+                .any(|issue| issue.kind == VerifyKind::HookUntrusted) =>
+        {
+            Some((
+                hooks
+                    .missing_grants(env, scope, owner, false)
+                    .unwrap_or_default(),
+                hooks
+                    .missing_grants(env, scope, owner, true)
+                    .unwrap_or_default(),
+            ))
+        }
+        _ => None,
+    };
     for issue in issues {
         if !settings_valid && matches!(issue.kind, VerifyKind::Disabled | VerifyKind::Drift) {
             continue;
@@ -233,7 +250,17 @@ pub(super) fn agent(
             continue;
         }
         let can_repair = repairable(selected, &owned);
-        let (finding, repair) = verification(agent, scope, issue, can_repair);
+        let hook_sync_flags = issue.untrusted_hook_key().and_then(|key| {
+            let (unreviewed, all) = hook_grants.as_ref()?;
+            all.iter().any(|(hook, _)| hook == key).then(|| {
+                if doctor.interactive && unreviewed.iter().any(|(hook, _)| hook == key) {
+                    ""
+                } else {
+                    " --trust"
+                }
+            })
+        });
+        let (finding, repair) = verification(agent, scope, issue, can_repair, hook_sync_flags);
         if repair {
             result.offer_repair(agent);
         }
@@ -325,6 +352,7 @@ fn verification(
     scope: &ScopeId,
     issue: VerifyIssue,
     can_repair: bool,
+    hook_sync_flags: Option<&str>,
 ) -> (Finding, bool) {
     use VerifyKind::*;
     let repair =
@@ -399,7 +427,11 @@ fn verification(
             diagnostic
                 .causes
                 .push("read what the hook runs before trusting it".into());
-            diagnostic.help.push(ks(scope, "sync", " --trust"));
+            if let Some(flags) = hook_sync_flags {
+                diagnostic.help.push(ks(scope, "sync", flags));
+            } else {
+                diagnostic.help.push("review this hook in Codex".into());
+            }
         }
         CouldNotCheck | Other if diagnostic.help.is_empty() => {
             diagnostic.help.push(ks(scope, "doctor", " -v"))
@@ -526,7 +558,7 @@ mod tests {
             plugin: None,
             detail: "a hook command differs\nhelp: run `ks sync`".into(),
         };
-        let (finding, _) = verification(Agent::Codex, &ScopeId::global(), issue, false);
+        let (finding, _) = verification(Agent::Codex, &ScopeId::global(), issue, false, None);
         let document = crate::output::doctor::json_document(&[finding], &[]);
         assert_eq!(
             document["findings"][0]["causes"],
@@ -618,7 +650,8 @@ mod tests {
                 plugin: Some("demo@ks-global".into()),
                 detail: "fixture detail".into(),
             };
-            let (finding, offered) = verification(Agent::Claude, &scope, issue, true);
+            let (finding, offered) =
+                verification(Agent::Claude, &scope, issue, true, Some(" --trust"));
             assert_eq!(
                 finding.headline,
                 "Claude Code does not match what ks installed"
