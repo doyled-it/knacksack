@@ -168,7 +168,7 @@ pub struct Needed {
     #[serde(skip_serializing_if = "Option::is_none")]
     review_detail: Option<String>,
     #[serde(skip)]
-    hook_launch: Option<HookLaunch>,
+    hook_launch: Vec<HookLaunch>,
     #[serde(skip)]
     launch_warnings: Vec<Capability>,
     powers_declared: bool,
@@ -284,7 +284,7 @@ impl Needed {
             event: None,
             command: command.into(),
             review_detail: None,
-            hook_launch: None,
+            hook_launch: Vec::new(),
             launch_warnings: Vec::new(),
             powers_declared: false,
             case,
@@ -362,8 +362,10 @@ impl Needed {
     }
 
     fn script_key(&self) -> Option<String> {
-        (self.hook_launch.is_none()
-            && self.part_source() == PartSource::PluginHook
+        (!matches!(
+            self.hook_launch.first(),
+            Some(HookLaunch::Exec(_) | HookLaunch::Http(_))
+        ) && self.part_source() == PartSource::PluginHook
             && matches!(script::parse(&self.command), Launch::Script { .. }))
         .then(|| script::group_key(&self.command))
     }
@@ -381,7 +383,10 @@ impl Needed {
         if self.command.is_empty() {
             return "command not declared".into();
         }
-        if self.hook_launch.is_some() {
+        if matches!(
+            self.hook_launch.first(),
+            Some(HookLaunch::Exec(_) | HookLaunch::Http(_))
+        ) {
             review_field(&self.command)
         } else {
             review_field(&script::group_key(&self.command))
@@ -552,8 +557,9 @@ fn write_reviews(
         packages.sort_by_key(|parts| &parts[0].package);
     }
     let compact = compact_packages(needed);
+    let mut preview = HookPreview::new(verbose);
     if !compact.is_empty() {
-        write_lock_review(out, theme, &packages, &compact, verbose)?;
+        write_lock_review(out, theme, &packages, &compact, verbose, &mut preview)?;
     }
     for (index, parts) in packages
         .iter()
@@ -563,9 +569,9 @@ fn write_reviews(
         if index != 0 || !compact.is_empty() {
             writeln!(out)?;
         }
-        write_package_review(out, theme, parts, verbose)?;
+        write_package_review(out, theme, parts, verbose, &mut preview)?;
     }
-    Ok(())
+    preview.write_omission(out, theme)
 }
 
 fn write_lock_review(
@@ -574,6 +580,7 @@ fn write_lock_review(
     packages: &[Vec<&Needed>],
     compact: &BTreeSet<&str>,
     verbose: bool,
+    preview: &mut HookPreview,
 ) -> io::Result<()> {
     let subject = if compact.len() == 1 {
         format!(
@@ -613,7 +620,7 @@ fn write_lock_review(
         } else {
             ReviewDetail::Lock
         };
-        write_review_body(out, theme, parts, &targets, detail)?;
+        write_review_body(out, theme, parts, &targets, detail, preview)?;
     }
     Ok(())
 }
@@ -630,6 +637,7 @@ fn write_package_review(
     theme: &Theme,
     parts: &[&Needed],
     verbose: bool,
+    preview: &mut HookPreview,
 ) -> io::Result<()> {
     let first = parts[0];
     let targets = review_targets(parts);
@@ -653,7 +661,7 @@ fn write_package_review(
         }
     }
     writeln!(out)?;
-    write_decision_review(out, theme, parts, &targets, verbose)
+    write_decision_review(out, theme, parts, &targets, verbose, preview)
 }
 
 pub(crate) fn write_adoption_review(
@@ -667,7 +675,9 @@ pub(crate) fn write_adoption_review(
         .filter(|agent| parts.iter().any(|part| part.asks(*agent)))
         .collect();
     let parts: Vec<_> = parts.iter().collect();
-    write_decision_review(out, theme, &parts, &targets, verbose)
+    let mut preview = HookPreview::new(verbose);
+    write_decision_review(out, theme, &parts, &targets, verbose, &mut preview)?;
+    preview.write_omission(out, theme)
 }
 
 fn write_decision_review(
@@ -676,6 +686,7 @@ fn write_decision_review(
     parts: &[&Needed],
     targets: &[Agent],
     verbose: bool,
+    preview: &mut HookPreview,
 ) -> io::Result<()> {
     write_wrapped(
         out,
@@ -699,7 +710,7 @@ fn write_decision_review(
     } else {
         ReviewDetail::Full
     };
-    write_review_body(out, theme, parts, targets, detail)
+    write_review_body(out, theme, parts, targets, detail, preview)
 }
 
 fn write_review_body(
@@ -708,6 +719,7 @@ fn write_review_body(
     parts: &[&Needed],
     targets: &[Agent],
     detail: ReviewDetail,
+    preview: &mut HookPreview,
 ) -> io::Result<()> {
     let mut display = parts.to_vec();
     if detail != ReviewDetail::Lock {
@@ -724,7 +736,7 @@ fn write_review_body(
     let any_undeclared = parts.iter().any(|part| part.declared().is_none());
     let mixed = any_declared && any_undeclared;
     for row in review_rows(display) {
-        write_part(out, theme, &row, targets, detail)?;
+        write_part(out, theme, &row, targets, detail, preview)?;
         if mixed {
             write_declarations(out, theme, &row, verbose, "    ")?;
         }
@@ -972,6 +984,7 @@ fn write_part(
     row: &[&Needed],
     targets: &[Agent],
     detail: ReviewDetail,
+    preview: &mut HookPreview,
 ) -> io::Result<()> {
     let first = row[0];
     let name = first.display_name();
@@ -1035,7 +1048,7 @@ fn write_part(
     }
     if first.part_kind == ApprovalKind::Hook {
         write_hook_capabilities(out, theme, row, targets, detail)?;
-        write_hook_launch_details(out, theme, row)?;
+        write_hook_launch_details(out, theme, row, preview)?;
         if detail == ReviewDetail::Verbose {
             write_hook_details(out, theme, row)?;
         }
@@ -1269,44 +1282,54 @@ fn write_hook_launch_details(
     out: &mut impl Write,
     theme: &Theme,
     row: &[&Needed],
+    budget: &mut HookPreview,
 ) -> io::Result<()> {
-    use crate::output::sanitize::entry;
-
     let mut launches = Vec::new();
     for part in row {
-        let args = match &part.hook_launch {
-            Some(HookLaunch::Http(url)) => {
-                let url = format!("`{}`", entry(url));
-                write_spans(
-                    out,
-                    theme,
-                    &[
-                        Span::Text("sends to", Style::new()),
-                        Span::Text(&url, Style::new()),
-                    ],
-                    "",
-                    "    ",
-                    "      ",
-                )?;
-                continue;
-            }
-            Some(HookLaunch::Exec(args)) => args.clone(),
-            None => match script::parse(&part.command) {
-                Launch::Script { args, .. } => args,
-                Launch::Other => continue,
-            },
+        let fallback;
+        let definitions = if part.hook_launch.is_empty() {
+            fallback = match script::parse(&part.command) {
+                Launch::Script { args, .. } => vec![HookLaunch::Script(args)],
+                Launch::Other => Vec::new(),
+            };
+            &fallback
+        } else {
+            &part.hook_launch
         };
-        launches.push((part.event_key(), args));
+        for launch in definitions {
+            match launch {
+                HookLaunch::Http(url) if budget.urls.insert(url.clone()) => {
+                    if let Some(url) = budget.display(url) {
+                        let url = format!("`{url}`");
+                        write_spans(
+                            out,
+                            theme,
+                            &[
+                                Span::Text("sends to", Style::new()),
+                                Span::Text(&url, Style::new()),
+                            ],
+                            "",
+                            "    ",
+                            "      ",
+                        )?;
+                    }
+                }
+                HookLaunch::Http(_) => {}
+                HookLaunch::Exec(args) | HookLaunch::Script(args) => {
+                    launches.push((part.event_key(), args.clone()));
+                }
+            }
+        }
     }
     let by_event = launches
         .first()
         .is_some_and(|(_, first)| launches.iter().any(|(_, args)| args != first));
     let mut shown = BTreeSet::new();
     for (event, args) in launches {
-        if !args
+        let non_plain = args
             .iter()
-            .any(|arg| arg.contains(|ch: char| ":/=@%+".contains(ch) || ch.is_whitespace()))
-        {
+            .any(|arg| arg.contains(|ch: char| ":/=@%+".contains(ch) || ch.is_whitespace()));
+        if !(non_plain || budget.verbose) || args.is_empty() {
             continue;
         }
         let event = by_event.then_some(event);
@@ -1315,25 +1338,77 @@ fn write_hook_launch_details(
         }
         let arguments: Vec<_> = args
             .iter()
-            .map(|arg| {
-                let display = entry(arg);
-                if display.is_empty() || arg.contains(char::is_whitespace) {
+            .filter_map(|arg| {
+                let display = budget.display(arg)?;
+                Some(if display.is_empty() || arg.contains(char::is_whitespace) {
                     format!("`{display}`")
                 } else {
                     display
-                }
+                })
             })
             .collect();
+        if arguments.is_empty() {
+            continue;
+        }
         let event = event.map(review_field);
         let mut spans = Vec::new();
         if let Some(event) = &event {
-            spans.push(Span::Text(event, Style::new()));
+            spans.push(Span::Text(event, Style::new()))
         }
         spans.push(Span::Text("arguments:", Style::new()));
         spans.extend(arguments.iter().map(|arg| Span::Text(arg, Style::new())));
         write_spans(out, theme, &spans, "", "    ", "      ")?;
     }
     Ok(())
+}
+
+struct HookPreview {
+    verbose: bool,
+    remaining: usize,
+    omitted: usize,
+    urls: BTreeSet<String>,
+}
+
+impl HookPreview {
+    fn new(verbose: bool) -> Self {
+        Self {
+            verbose,
+            remaining: if verbose { usize::MAX } else { 2000 },
+            omitted: 0,
+            urls: BTreeSet::new(),
+        }
+    }
+
+    fn write_omission(&self, out: &mut impl Write, theme: &Theme) -> io::Result<()> {
+        if self.omitted != 0 {
+            write_wrapped(
+                out,
+                theme,
+                Style::new(),
+                &format!("... {} more characters, run again with -v", self.omitted),
+                "  ",
+                "    ",
+            )?;
+        }
+        Ok(())
+    }
+
+    fn display(&mut self, raw: &str) -> Option<String> {
+        let spaces: String = raw
+            .chars()
+            .map(|ch| if ch.is_whitespace() { ' ' } else { ch })
+            .collect();
+        let mut display = crate::output::sanitize::entry(&spaces);
+        let count = display.chars().count();
+        let shown = count.min(self.remaining);
+        if let Some((end, _)) = display.char_indices().nth(shown) {
+            display.truncate(end);
+        }
+        self.omitted += count - shown;
+        let show = self.remaining != 0;
+        self.remaining -= shown;
+        show.then_some(display)
+    }
 }
 
 fn write_hook_details(out: &mut impl Write, theme: &Theme, row: &[&Needed]) -> io::Result<()> {
@@ -1540,7 +1615,7 @@ pub(crate) fn pick_rows(needed: &[Needed], keys: &[PartKey]) -> Vec<PickRow> {
                     .collect();
                 for script in other_scripts {
                     removes.push(format!(
-                        "also leaves out the {} hook in {script}",
+                        "leaves out the {} hook in {script}",
                         review_field(event)
                     ));
                 }
@@ -1551,7 +1626,7 @@ pub(crate) fn pick_rows(needed: &[Needed], keys: &[PartKey]) -> Vec<PickRow> {
             if part.skip_scope.already_approved > 0 {
                 let count = part.skip_scope.already_approved;
                 let noun = if count == 1 { "hook" } else { "hooks" };
-                removes.push(format!("also removes {count} {noun} you already approved"));
+                removes.push(format!("removes {count} {noun} you already approved"));
             }
             let mut labels = Vec::new();
             for member in &members {
@@ -1584,7 +1659,11 @@ pub(crate) fn pick_rows(needed: &[Needed], keys: &[PartKey]) -> Vec<PickRow> {
                 name,
                 is_path: part.part_kind == ApprovalKind::Module,
                 description,
-                removes: removes.join(", and "),
+                removes: match removes.as_slice() {
+                    [] => String::new(),
+                    [only] => only.clone(),
+                    [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+                },
             })
         })
         .collect()
@@ -2000,7 +2079,7 @@ pub(super) fn prepare(
                     event: source.and_then(|source| source.event.clone()),
                     command,
                     review_detail: source.and_then(|source| source.review_detail.clone()),
-                    hook_launch: source.and_then(|source| source.hook_launch.clone()),
+                    hook_launch: source.map_or_else(Vec::new, |source| source.hook_launch.clone()),
                     launch_warnings: source
                         .map_or_else(Vec::new, |source| source.launch_warnings.clone()),
                     powers_declared,
@@ -2720,6 +2799,155 @@ mod tests {
         assert!(text.contains("declares nothing: .."), "{text}");
     }
 
+    fn fixture_hook_definitions(hooks: &[serde_json::Value]) -> Needed {
+        use crate::{
+            agents::parts::ExecutableCommand,
+            executable::{ExecPart, PartKind},
+        };
+
+        let executable = ExecPart {
+            kind: PartKind::Hook,
+            source: PartSource::PluginHook,
+            id: HOOK.into(),
+            digest: [0; 32],
+            definition_digest: [0; 32],
+            definition_path: "hooks/hooks.json".into(),
+            definition_paths: Vec::new(),
+            definitions: hooks
+                .iter()
+                .map(|hook| {
+                    (
+                        "hooks/hooks.json".into(),
+                        serde_json::json!({"event": "SessionStart", "hook": hook}),
+                    )
+                })
+                .collect(),
+        };
+        let source = ExecutableCommand::from(&executable);
+        let command = source
+            .handler
+            .filter(|handler| handler != "command")
+            .map_or(source.command, |handler| {
+                format!("hook type not a command: {handler}")
+            });
+        let mut part = Needed::fixture(
+            "demo",
+            None,
+            &["claude"],
+            ApprovalKind::Hook,
+            HOOK,
+            &command,
+            Case::New,
+        );
+        part.hook_launch = source.hook_launch;
+        part.review_detail = source.review_detail;
+        part.launch_warnings = source.launch_warnings;
+        part
+    }
+
+    #[test]
+    fn hook_review_shows_all_definitions_and_deduplicates_http_destinations() {
+        let first = serde_json::json!({"type":"http", "url":"http://example.org/one"});
+        let second = serde_json::json!({"type":"http", "url":"https://example.org/two"});
+        let part = fixture_hook_definitions(&[first.clone(), first, second]);
+        let preview = review_lines(&[part], false).join("\n");
+        assert_eq!(
+            preview.matches("sends to `http://example.org/one`").count(),
+            1,
+            "{preview}"
+        );
+        assert_eq!(
+            preview
+                .matches("sends to `https://example.org/two`")
+                .count(),
+            1,
+            "{preview}"
+        );
+        assert!(preview.contains("which is not encrypted"), "{preview}");
+    }
+
+    #[test]
+    fn hook_review_caps_default_details_and_preserves_visible_spaces_and_verbose_arguments() {
+        let long = "é".repeat(2000);
+        let part = fixture_hook_definitions(&[
+            serde_json::json!({"type":"command","command":"tool","args":["a\tb\u{00a0}c", long]}),
+            serde_json::json!({"type":"http","url":"https://example.org/other"}),
+        ]);
+        let preview = review_lines(std::slice::from_ref(&part), false).join("\n");
+        assert!(preview.contains("`a b c`"), "{preview}");
+        assert!(preview.matches('é').count() < 2000, "{preview}");
+        assert!(
+            preview.contains("more characters, run again with -v"),
+            "{preview}"
+        );
+        let verbose = review_lines(&[part], true).join("\n");
+        assert!(verbose.contains("`a b c`"), "{verbose}");
+        assert!(verbose.contains(&long), "{verbose}");
+        assert!(!verbose.contains("more characters"), "{verbose}");
+
+        let plain = fixture_hook_definitions(&[
+            serde_json::json!({"type":"command","command":"rm","args":["-rf","."]}),
+        ]);
+        assert!(
+            !review_lines(std::slice::from_ref(&plain), false)
+                .join("\n")
+                .contains("-rf")
+        );
+        assert!(
+            review_lines(&[plain], true)
+                .join("\n")
+                .contains("arguments: -rf .")
+        );
+    }
+
+    #[test]
+    fn picker_joins_consequences_without_leading_also() {
+        let mut part = hook(Case::New);
+        part.skip_scope.already_approved = 1;
+        let key = part.key();
+        let pick = |part| {
+            pick_rows(&[part], std::slice::from_ref(&key))
+                .remove(0)
+                .removes
+        };
+        assert_eq!(pick(part.clone()), "removes 1 hook you already approved");
+        part.skip_scope.hooks = 2;
+        assert_eq!(
+            pick(part.clone()),
+            "leaves out every session_start hook and removes 1 hook you already approved"
+        );
+        part.same_event_scripts = Arc::new(BTreeSet::from(["another".to_owned()]));
+        assert_eq!(
+            pick(part),
+            "leaves out the session_start hook in another, leaves out every session_start hook and removes 1 hook you already approved"
+        );
+    }
+
+    #[test]
+    fn default_hook_budget_and_destination_deduplication_span_packages() {
+        let url = "https://example.org/shared";
+        let long = format!("/{}", "z".repeat(1499));
+        let first = fixture_hook_definitions(&[
+            serde_json::json!({"type":"command","command":"tool","args":[long]}),
+            serde_json::json!({"type":"http","url":url}),
+        ]);
+        let mut second = first.clone();
+        second.package = "other".into();
+        let preview = review_lines(&[first, second], false).join("\n");
+        assert_eq!(preview.matches("sends to").count(), 1, "{preview}");
+        let size = preview
+            .lines()
+            .map(str::trim_start)
+            .filter(|line| line.starts_with('/'))
+            .map(|args| args.chars().count())
+            .sum::<usize>();
+        assert_eq!(size + url.chars().count(), 2000);
+        assert!(
+            preview.contains("... 1026 more characters, run again with -v"),
+            "{preview}"
+        );
+    }
+
     fn security_review(targets: &[Agent]) -> Vec<Needed> {
         let hooks = [
             ("permission_request", "unanswered || true", true),
@@ -3003,7 +3231,7 @@ mod tests {
         assert_eq!(rows[0].description, "run at session start");
         assert_eq!(
             rows[0].removes,
-            "leaves out every session_start hook, and also removes 1 hook you already approved"
+            "leaves out every session_start hook and removes 1 hook you already approved"
         );
     }
 
@@ -3115,7 +3343,7 @@ mod tests {
                 assert_eq!(rows[0].description, "rewrite, block or approve actions");
                 assert_eq!(
                     rows[0].removes,
-                    "leaves out the whole skill demo, including hooks in other files in its folder, and also removes 1 hook you already approved"
+                    "leaves out the whole skill demo, including hooks in other files in its folder and removes 1 hook you already approved"
                 );
             }
         }

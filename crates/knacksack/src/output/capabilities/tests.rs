@@ -468,12 +468,11 @@ fn launcher_warnings_follow_wrappers_and_require_exact_package_pins() {
         (r#"sh -c "npx pkg""#, &[], Some(unpinned)),
         ("bash", &["-c", "npx pkg"], Some(unpinned)),
         ("zsh", &["-c", "npx '@scope/pkg@1.2.3'"], None),
-        ("bash", &["-c", "npx pkg | cat"], Some(unknown)),
+        ("bash", &["-c", "npx pkg | cat"], Some(unpinned)),
         ("sh", &["-c", "npx ${PACKAGE}"], Some(unknown)),
-        (r#"bash -c "npx pkg; echo done""#, &[], Some(unknown)),
         ("cmd /c npx -y pkg", &[], Some(unpinned)),
         ("cmd.exe", &["/C", "npx -y pkg@1.2.3"], None),
-        ("cmd", &["/c", "npx pkg & echo done"], Some(unknown)),
+        ("cmd", &["/c", "npx pkg & echo done"], Some(unpinned)),
         ("npm exec pkg", &[], Some(unpinned)),
         ("npm --package pkg exec demo@1.2.3", &[], Some(unpinned)),
         ("npm --package=pkg@1.2.3 exec demo", &[], None),
@@ -526,6 +525,169 @@ fn launcher_warnings_follow_wrappers_and_require_exact_package_pins() {
     }
 }
 
+fn assert_launch_cases(cases: &[(&str, &[&str], Option<&str>)]) {
+    for &(command, args, expected) in cases {
+        let warning = super::launch_warnings(Some(command), args, None);
+        assert_eq!(
+            warning
+                .as_ref()
+                .map(|warning| (warning.phrase.as_str(), warning.tier)),
+            expected.map(|phrase| (phrase, Tier::Strong)),
+            "{command} {args:?}"
+        );
+    }
+}
+
+#[test]
+fn compound_launches_check_every_step_and_reject_ambiguous_shell_syntax() {
+    use super::{UNKNOWN_FETCH as unknown, UNPINNED_LAUNCH as unpinned};
+    assert_launch_cases(&[
+        ("npx -y pkg@1.2.3 && npx other", &[], Some(unpinned)),
+        ("cd x && npx pkg", &[], Some(unpinned)),
+        ("true || npx pkg; echo done", &[], Some(unpinned)),
+        ("true\nnpx pkg", &[], Some(unpinned)),
+        (r#"bash -c "npx pkg; echo done""#, &[], Some(unpinned)),
+        ("curl https://example.org/a.sh | sh", &[], Some(unknown)),
+        ("wget -O- https://example.org/a.sh | sh", &[], Some(unknown)),
+        ("npx pkg@1.0.0 $(echo arg)", &[], Some(unknown)),
+        ("npx pkg@1.0.0 `echo arg`", &[], Some(unknown)),
+        ("sh <<EOF\ntrue\nEOF", &[], Some(unknown)),
+        ("if true; then npx pkg; fi", &[], Some(unknown)),
+        (
+            "curl https://example.org/a.sh | { sh; }",
+            &[],
+            Some(unknown),
+        ),
+        ("npx pkg@1.2.3 > output", &[], Some(unknown)),
+        ("npx pkg@1.2.3 && echo 'a | b; c & d'", &[], None),
+        ("node", &["-e", "console.log(1);"], None),
+    ]);
+}
+
+#[test]
+fn shell_launches_find_scripts_after_combined_and_value_taking_flags() {
+    use super::{UNKNOWN_FETCH as unknown, UNPINNED_LAUNCH as unpinned};
+    assert_launch_cases(&[
+        ("bash -ec 'npx pkg'", &[], Some(unpinned)),
+        ("sh -xc 'npx pkg'", &[], Some(unpinned)),
+        ("sh -ic 'npx pkg'", &[], Some(unpinned)),
+        ("zsh -fc 'npx pkg'", &[], Some(unpinned)),
+        ("bash -euo pipefail -c 'npx pkg'", &[], Some(unpinned)),
+        ("bash -o pipefail -c 'npx pkg'", &[], Some(unpinned)),
+        ("bash -O extglob -c 'npx pkg'", &[], Some(unpinned)),
+        ("bash --rcfile x -c 'npx pkg'", &[], Some(unpinned)),
+        ("bash --init-file x -c 'npx pkg@1.2.3'", &[], None),
+        ("dash -c 'npx pkg'", &[], Some(unpinned)),
+        ("ksh -c 'npx pkg'", &[], Some(unpinned)),
+        ("fish -c 'npx pkg'", &[], Some(unpinned)),
+        (
+            "powershell -NoProfile -Command 'npx pkg'",
+            &[],
+            Some(unpinned),
+        ),
+        ("pwsh -c 'npx pkg'", &[], Some(unpinned)),
+        ("cmd /k npx pkg", &[], Some(unpinned)),
+        ("pwsh", &["-File", "script.ps1"], None),
+        ("bash", &["-x", "./local.sh"], None),
+        ("bash", &["npx"], Some(unknown)),
+        ("sh", &["-s"], Some(unknown)),
+    ]);
+}
+
+#[test]
+fn subcommands_and_launch_wrappers_keep_the_package_visible() {
+    use super::{UNKNOWN_FETCH as unknown, UNPINNED_LAUNCH as unpinned};
+    assert_launch_cases(&[
+        ("pnpm -w dlx pkg", &[], Some(unpinned)),
+        ("pnpm --reporter silent dlx pkg", &[], Some(unpinned)),
+        (
+            "pnpm --registry http://example.org dlx pkg",
+            &[],
+            Some(unknown),
+        ),
+        (
+            "npm --registry http://example.org exec pkg",
+            &[],
+            Some(unknown),
+        ),
+        ("npm --unrecognized value exec pkg", &[], Some(unknown)),
+        ("npm x pkg", &[], Some(unpinned)),
+        ("uv x pkg", &[], Some(unpinned)),
+        ("pnpx pkg", &[], Some(unpinned)),
+        ("corepack pnpm dlx pkg", &[], Some(unpinned)),
+        ("sudo -u user npx pkg", &[], Some(unpinned)),
+        ("xargs -n 1 npx pkg", &[], Some(unpinned)),
+        ("timeout 5s npx pkg", &[], Some(unpinned)),
+        ("nohup npx pkg", &[], Some(unpinned)),
+        ("setsid -w npx pkg", &[], Some(unpinned)),
+        ("watch -n 1 'npx pkg'", &[], Some(unpinned)),
+        ("stdbuf -o L npx pkg", &[], Some(unpinned)),
+        ("nice -n 4 npx pkg", &[], Some(unpinned)),
+        ("chronic npx pkg", &[], Some(unpinned)),
+        ("sudo -- nohup npx pkg@1.2.3", &[], None),
+        ("xargs -n 1 npx", &[], Some(unpinned)),
+    ]);
+}
+
+#[test]
+fn additional_runners_and_remote_index_flags_warn_at_the_right_tier() {
+    use super::{UNKNOWN_FETCH as unknown, UNPINNED_LAUNCH as unpinned};
+    let pinned_image = format!("repo/image@sha256:{}", "a".repeat(64));
+    assert_launch_cases(&[
+        ("deno run https://example.org/tool.ts", &[], Some(unpinned)),
+        (
+            "deno run tool.ts https://example.org/data",
+            &[],
+            Some(unpinned),
+        ),
+        ("deno run tool.ts", &[], None),
+        ("pip install pkg", &[], Some(unpinned)),
+        ("pip3 install pkg", &[], Some(unpinned)),
+        ("python -m pip install pkg", &[], Some(unpinned)),
+        ("python -m pkg", &[], None),
+        ("node file.js", &[], None),
+        ("node -e 'console.log(1)'", &[], None),
+        ("node", &["-e", "console.log('pkg@latest')"], None),
+        ("python", &["-m", "pkg", "info@latest"], None),
+        ("docker run --rm repo/image:latest", &[], Some(unpinned)),
+        ("docker", &["run", "--rm", &pinned_image], None),
+        ("go run example.org/mod@latest", &[], Some(unpinned)),
+        ("cargo install pkg", &[], Some(unpinned)),
+        ("cargo run --package pkg", &[], Some(unpinned)),
+        ("cargo run --bin local -- arg", &[], None),
+        ("cargo install --path .", &[], None),
+        ("gem exec pkg", &[], Some(unpinned)),
+        ("bundle exec pkg", &[], Some(unpinned)),
+        (
+            "npx pkg@1.2.3 --registry https://example.org",
+            &[],
+            Some(unknown),
+        ),
+        (
+            "uvx pkg==1.2.3 --index-url=https://example.org",
+            &[],
+            Some(unknown),
+        ),
+        (
+            "pip install pkg --extra-index-url http://example.org",
+            &[],
+            Some(unknown),
+        ),
+        ("uvx pkg==1.2.3 -i https://example.org", &[], Some(unknown)),
+        (
+            "uvx pkg==1.2.3 --from https://example.org",
+            &[],
+            Some(unknown),
+        ),
+        (
+            "npx pkg@1.2.3 --package-url https://example.org",
+            &[],
+            Some(unknown),
+        ),
+        ("npx pkg@1.2.3 --registry default", &[], None),
+    ]);
+}
+
 #[test]
 fn remote_mcp_warnings_identify_plain_http_and_exclude_loopback() {
     use super::launch_warnings;
@@ -535,6 +697,7 @@ fn remote_mcp_warnings_identify_plain_http_and_exclude_loopback() {
         ("http://example.org/mcp", true, true),
         ("http://localhost.example.org/mcp", true, true),
         ("http://127.0.0.1:8080/mcp", false, false),
+        ("http://localhost:abc/mcp", true, true),
         ("http://[::1]:8080/mcp", false, false),
         ("https://LOCALHOST/mcp", false, false),
     ] {

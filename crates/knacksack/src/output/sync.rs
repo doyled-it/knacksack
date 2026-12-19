@@ -1166,7 +1166,8 @@ mod prompt_tests {
         };
         let (answer, output) = attempt("c\ny\nn\ny\n", &options);
         assert_eq!(answer, Answer::Skip(vec![options[0].clone()]));
-        assert!(output.contains("also leaves out the session_start hook in second"));
+        assert!(output.contains("leaves out the session_start hook in second"));
+        assert!(!output.contains("also leaves out"));
         assert_eq!(output.matches("Leave out? [y/N]").count(), 2);
         assert_eq!(attempt("c\n", &options).0, Answer::Declined);
         let (answer, output) = attempt("c\ny\ny\n", &options);

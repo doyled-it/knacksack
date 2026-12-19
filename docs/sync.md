@@ -226,15 +226,21 @@ and its declared path.
 Hook rows group commands that run the same script. Each row describes what the
 hooks can do on each agent and names the events an agent skips. If a script or
 exec-form hook has any argument containing whitespace or `:/=@%+`, the review
-shows its full argument list. When grouped hooks use different argument lists,
-the review labels each displayed list with its event. HTTP hooks always show
-their destination URL. Use `-v` for all event names, arguments, shells and raw
+shows its argument list. Plain arguments, such as `-rf .` in `rm -rf .`, stay
+hidden until you use `-v`. When grouped hooks use different argument lists, the
+review labels each displayed list with its event. HTTP hooks show their
+destinations. The default review shows up to 2,000 characters of hook arguments
+and URLs in total. Use `-v` for the full text, all event names, shells and raw
 hook IDs. The IDs also appear in JSON.
 
 The review shows how other executable parts launch, including command
-arguments and server URLs. It flags package runners that fetch code without
-an exact version, including when they run through a wrapper. It flags remote
-MCP servers and calls out unencrypted HTTP connections.
+arguments and server URLs. It flags package runners without exact versions,
+remote Deno scripts, pip installs, Docker images without a digest, registry
+crate launches by Cargo, and Ruby gem and bundle execution. It checks simple
+shell commands and known wrappers. A launch it cannot classify prints
+`ks cannot tell what this fetches`, including when a package runner uses an
+HTTP or HTTPS registry override. The review also flags remote MCP servers and
+calls out unencrypted HTTP connections for MCP servers and HTTP hooks.
 The review marks missing or empty powers declarations as `not declared`.
 For declared powers, each statement starts with `The publisher says` and
 ends with `Nothing enforces this yet.` Use `-v` to list the declared entries.
