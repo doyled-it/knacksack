@@ -416,6 +416,7 @@ calls! {
     import => ("__import__", Import),
     importlib_import_module => ("importlib.import_module", Import),
     getattr => ("getattr", Access),
+    hasattr => ("hasattr", Access),
     builtins_open => ("builtins.open", Open),
     dunder_builtins_open => ("__builtins__.open", Open),
     builtins_exec => ("builtins.exec", Dynamic),

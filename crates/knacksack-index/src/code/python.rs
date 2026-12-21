@@ -193,10 +193,12 @@ impl<'a, 's> Reader<'a, 's, '_> {
 
     fn visit_token(&mut self, at: usize) -> Result<usize, LimitReached> {
         let line = self.tokens.0[at].line;
-        if matches!(
-            self.tokens.0[at].kind,
-            Kind::DynamicText | Kind::FormattedText(..)
-        ) {
+        let computed_text = match self.tokens.0[at].kind {
+            Kind::DynamicText => true,
+            Kind::FormattedText(raw, _) => !self.simple_interpolation(raw, at)?,
+            _ => false,
+        };
+        if computed_text {
             self.uncertain(Reason::ComputedAccess, line);
         }
         if self.tokens.mark(at, b']') && self.is_call(at + 1) {
@@ -238,6 +240,18 @@ impl<'a, 's> Reader<'a, 's, '_> {
         self.budget.spend(1)?;
         let name = self.resolved_name(at, end, first)?;
         let call = self.is_call(end);
+        let data_get = call
+            && end == at + 3
+            && self.tokens.name(at + 2) == Some("get")
+            && !self.is_parameter(first, at)
+            && self.bindings.data_mapping(first, at)
+            && self.argument(end, 0, "key")?.is_some_and(|key| {
+                key.len() == 1 && matches!(self.tokens.0[key.start].kind, Kind::Text(_))
+            });
+        if data_get {
+            self.remember_call(end, at);
+            return Ok(end);
+        }
         let binding_use = call || end > at + 1 || self.tokens.mark(end, b'[');
         // A dotted call through a parameter does not name an imported function.
         let handled = if self.is_parameter(first, at) {
@@ -383,6 +397,8 @@ impl<'a, 's> Reader<'a, 's, '_> {
             self.uncertain(Reason::ReadsWholeEnvironment, line);
         } else if table::foreign_module(name) {
             self.uncertain(Reason::LoadsCodeAtRunTime, line);
+        } else if self.tokens.mark(end, b'[') && typing_subscript(name) {
+            return Ok(false);
         } else if (self.tokens.mark(end, b'[')
             && (name == "sys.modules"
                 || name.ends_with(".__dict__")
@@ -641,6 +657,12 @@ impl<'a, 's> Reader<'a, 's, '_> {
                 } else {
                     String::new()
                 };
+                if let Some(attribute) = attribute.as_deref()
+                    && matches!(target.as_str(), "os" | "posix" | "nt")
+                    && static_os_probe(name, attribute)
+                {
+                    return Ok(true);
+                }
                 if matches!(target.as_str(), "os" | "posix" | "nt")
                     && matches!(attribute.as_deref(), Some("environ" | "environb"))
                 {
@@ -1146,6 +1168,72 @@ impl<'a, 's> Reader<'a, 's, '_> {
     fn uncertain(&mut self, reason: Reason, line: usize) {
         self.output.findings.uncertain(reason, self.file, line);
     }
+
+    fn simple_interpolation(&mut self, mut raw: &str, at: usize) -> Result<bool, LimitReached> {
+        self.budget.spend(raw.len().max(1))?;
+        while let Some(brace) = raw.find(['{', '}']) {
+            raw = &raw[brace..];
+            if raw.starts_with("{{") || raw.starts_with("}}") {
+                raw = &raw[2..];
+                continue;
+            }
+            let Some((field, tail)) = raw.strip_prefix('{').and_then(|raw| raw.split_once('}'))
+            else {
+                return Ok(false);
+            };
+            let field = field.trim();
+            let name = ["!r", "!s", "!a"]
+                .iter()
+                .find_map(|suffix| field.strip_suffix(suffix))
+                .unwrap_or(field)
+                .trim();
+            if !module_identifier(name)
+                || matches!(name, "env" | "environ" | "environment")
+                || self.bindings.imported_spelling(name, at).is_some()
+                || self.bindings.reference(name, at).is_some_and(|rhs| {
+                    self.tokens.name(rhs.start).is_some() && self.tokens.chain(rhs.start) == rhs.end
+                })
+            {
+                return Ok(false);
+            }
+            raw = tail;
+        }
+        Ok(true)
+    }
+}
+
+fn typing_subscript(name: &str) -> bool {
+    name.strip_prefix("typing.").is_some_and(|name| {
+        matches!(
+            name,
+            "Annotated"
+                | "Callable"
+                | "ClassVar"
+                | "Dict"
+                | "Final"
+                | "FrozenSet"
+                | "Iterable"
+                | "Iterator"
+                | "List"
+                | "Literal"
+                | "Mapping"
+                | "Optional"
+                | "Sequence"
+                | "Set"
+                | "Tuple"
+                | "Type"
+                | "Union"
+        )
+    })
+}
+
+fn static_os_probe(call: &str, attribute: &str) -> bool {
+    attribute.strip_prefix("O_").is_some_and(|flag| {
+        !flag.is_empty()
+            && flag
+                .bytes()
+                .all(|byte| byte.is_ascii_uppercase() || byte.is_ascii_digit() || byte == b'_')
+    }) || (call == "hasattr" && matches!(attribute, "fchmod" | "getgid" | "getuid" | "geteuid"))
 }
 
 fn nested_module(name: &str) -> bool {
