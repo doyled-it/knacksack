@@ -8,7 +8,7 @@ use base64::{
     Engine,
     engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
 };
-use knacksack::registry::Timestamp;
+use knacksack_index::registry::Timestamp;
 use rsa::{
     Pkcs1v15Sign, RsaPrivateKey,
     pkcs8::DecodePrivateKey,

@@ -1,4 +1,4 @@
-pub use knacksack::manifest::Powers as DeclaredPowers;
+pub use knacksack_index::manifest::Powers as DeclaredPowers;
 
 pub struct ScanFile<'a> {
     pub path: &'a str,
@@ -213,7 +213,7 @@ mod tests {
             net: vec!["example.com".into()],
             env: vec!["TOKEN".into()],
             exec: vec!["/usr/bin/ssh".into()],
-            fs: knacksack::manifest::FsPowers {
+            fs: knacksack_index::manifest::FsPowers {
                 write: vec!["./output".into()],
                 ..Default::default()
             },
@@ -228,7 +228,7 @@ mod tests {
             bytes: b"open('/etc/x', 'w')\ntee ./output-other/file\nrm -rf ~/path\n",
         }];
         let declared = DeclaredPowers {
-            fs: knacksack::manifest::FsPowers {
+            fs: knacksack_index::manifest::FsPowers {
                 write: vec!["./output".into()],
                 ..Default::default()
             },
