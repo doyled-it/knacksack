@@ -5,6 +5,7 @@
 
 /// Operating system sandbox capabilities.
 pub(crate) mod capability;
+mod command;
 /// Child environment filtering and proxy settings.
 pub(crate) mod env;
 /// Proxy destination rules.
@@ -14,5 +15,7 @@ pub(crate) mod policy;
 /// macOS Seatbelt profiles and launcher arguments.
 pub(crate) mod seatbelt;
 
+#[cfg(test)]
+mod command_tests;
 #[cfg(test)]
 mod tests;
