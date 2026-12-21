@@ -16,13 +16,18 @@ use unicode_width::UnicodeWidthStr;
 use crate::{
     ExitCode,
     agents::{
-        Adapter, AdapterError, Agent, AgentEnv, ApprovedTrust, Desired, DesiredPackage, ScopeId,
-        build, codex::supports_hook_command, local_trust::LocalTrust, marker::Owned,
-        parts::HookLaunch, state::atomic_write,
+        Adapter, AdapterError, Agent, AgentEnv, ApprovedTrust, Desired, DesiredPackage, PartId,
+        ScopeId, build,
+        codex::supports_hook_command,
+        local_trust::LocalTrust,
+        marker::Owned,
+        parts::{ExecutableCommand, HookLaunch, unsupported_codex_hook_event},
+        state::atomic_write,
     },
     checksum::Checksum,
-    executable::PartSource,
-    lock::{Approval, ApprovalKind, Lock},
+    executable::{ExecPart, PartSource},
+    lock::{Approval, ApprovalKind, Lock, LockedPackage},
+    manifest::{Manifest, Powers},
     marketplace::folder,
     output::{
         capabilities::{self, Capability, Tier},
@@ -210,7 +215,73 @@ struct SkipScope {
     has_loose_hooks: bool,
 }
 
+struct ReviewSource<'a> {
+    name: &'a str,
+    version: Option<&'a str>,
+    source: &'a str,
+    via: Option<&'a str>,
+}
+
+type EventScripts<'a> = BTreeMap<&'a str, Arc<BTreeSet<String>>>;
+
 impl Needed {
+    fn from_part(
+        package: &ReviewSource<'_>,
+        approval: &Approval,
+        declaration: Option<&Powers>,
+        part: &PartId,
+        source: Option<&ExecutableCommand>,
+        event_scripts: &EventScripts<'_>,
+        runnable: Vec<Agent>,
+    ) -> Self {
+        let command = match source {
+            Some(source) => match source.handler.as_deref() {
+                Some(handler) if handler != "command" => {
+                    format!("hook type not a command: {handler}")
+                }
+                _ => source.command.clone(),
+            },
+            None => "command or URL not declared".into(),
+        };
+        Self {
+            package: package.name.into(),
+            version: package.version.map(str::to_owned),
+            folder: None,
+            source: package.source.into(),
+            via: package.via.map(str::to_owned),
+            source_confirmed: false,
+            runnable,
+            review_context: Vec::new(),
+            other_reasons: BTreeSet::new(),
+            lock_review: LockReview::Full,
+            same_event_scripts: crate::lock::hook_event(&approval.id)
+                .and_then(|event| event_scripts.get(event))
+                .cloned()
+                .unwrap_or_default(),
+            agents: Vec::new(),
+            kind: approval.kind.as_str(),
+            id: approval.id.clone(),
+            event: source.and_then(|source| source.event.clone()),
+            command,
+            review_detail: source.and_then(|source| source.review_detail.clone()),
+            hook_launch: source.map_or_else(Vec::new, |source| source.hook_launch.clone()),
+            launch_warnings: source.map_or_else(Vec::new, |source| source.launch_warnings.clone()),
+            powers_declared: declaration.is_some(),
+            case: Case::New,
+            earlier_checksum_confirmed: false,
+            history: History::New,
+            part_kind: approval.kind,
+            definition: source.map(|command| (part.source, command.path.clone())),
+            selector: part.selector(),
+            powers: declaration.map_or_else(PowerTable::default, Powers::table),
+            approval: approval.clone(),
+            grant: None,
+            recovering_grant: false,
+            skip_scope: SkipScope::default(),
+            covered_by: None,
+        }
+    }
+
     pub(crate) fn retain_agents(&mut self, mut retain: impl FnMut(&str) -> bool) {
         self.agents.retain(|agent| retain(agent));
     }
@@ -629,6 +700,85 @@ pub(crate) fn review_sections(
     sections
 }
 
+/// Describe a verified tree using the locked targets, independently of local installs.
+pub(crate) fn locked_review_sections(
+    theme: &Theme,
+    package: &LockedPackage,
+    (lock, manifest_dir): (&Lock, &Path),
+    (parts, manifest): (&[ExecPart], &Manifest),
+    verbose: bool,
+) -> Vec<ReviewSection> {
+    let version = package.version.as_ref().map(ToString::to_string);
+    let source = ReviewSource {
+        name: &package.name,
+        version: version.as_deref(),
+        source: package.source.as_str(),
+        via: package.via.as_deref(),
+    };
+    let targets = [Agent::Claude, Agent::Codex]
+        .into_iter()
+        .filter(|&agent| desired::targets(package, agent))
+        .collect::<Vec<_>>();
+    let commands: Vec<_> = parts.iter().map(ExecutableCommand::from).collect();
+    let event_scripts = event_scripts(&commands);
+    let needed: Vec<_> = parts
+        .iter()
+        .zip(&commands)
+        .filter_map(|(part, command)| {
+            let codex_ignores_event = unsupported_codex_hook_event(part).is_some();
+            let runnable: Vec<_> = targets
+                .iter()
+                .copied()
+                .filter(|&agent| {
+                    command.part.runs_on(agent) && !(agent == Agent::Codex && codex_ignores_event)
+                })
+                .collect();
+            if runnable.is_empty() {
+                return None;
+            }
+            let (approval, declaration) = Approval::for_part(part, manifest);
+            let mut entry = Needed::from_part(
+                &source,
+                &approval,
+                declaration,
+                &command.part,
+                Some(command),
+                &event_scripts,
+                runnable,
+            );
+            entry.agents = entry.runnable.iter().map(|agent| agent.as_str()).collect();
+            if package.approvals.contains(&approval) {
+                entry.case = Case::Local;
+                entry.lock_review = LockReview::Matches;
+            }
+            Some(entry)
+        })
+        .collect();
+    let folder = folder::locked_record(lock, package).and_then(|record| {
+        let resolved = folder::directory(manifest_dir, &record.path).ok()?;
+        #[cfg(windows)]
+        let resolved = crate::scope::canonical_path(&resolved);
+        Some((resolved, record.path.clone()))
+    });
+    let mut sections = vec![ReviewSection::render("Source", |out| {
+        write_source(out, theme, &source, folder.as_ref(), false, true)?;
+        write_review_agents(out, theme, &targets)?;
+        if needed.is_empty() {
+            writeln!(out, "\nRuns no code of its own.")?;
+        }
+        Ok(())
+    })];
+    if !needed.is_empty() {
+        let parts: Vec<_> = needed.iter().collect();
+        let mut preview = HookPreview::new(verbose);
+        let [mut capabilities, code] =
+            decision_sections(theme, &parts, &targets, false, &mut preview);
+        capabilities.lines.extend(preview.omission_lines(theme));
+        sections.extend([capabilities, code]);
+    }
+    sections
+}
+
 fn write_lock_intro(
     out: &mut impl Write,
     theme: &Theme,
@@ -896,25 +1046,52 @@ fn write_header(
     agents: &[Agent],
     lock: bool,
 ) -> io::Result<()> {
-    let name = theme.paint(Theme::bold(), &review_field(&part.package));
-    let version = part
+    let source = ReviewSource {
+        name: &part.package,
+        version: part.version.as_deref(),
+        source: &part.source,
+        via: part.via.as_deref(),
+    };
+    write_source(
+        out,
+        theme,
+        &source,
+        part.folder.as_ref(),
+        part.source_confirmed,
+        lock,
+    )?;
+    if !lock {
+        write_review_agents(out, theme, agents)?;
+    }
+    Ok(())
+}
+
+fn write_source(
+    out: &mut impl Write,
+    theme: &Theme,
+    package: &ReviewSource<'_>,
+    folder: Option<&(PathBuf, String)>,
+    source_confirmed: bool,
+    lock: bool,
+) -> io::Result<()> {
+    let name = theme.paint(Theme::bold(), &review_field(package.name));
+    let version = package
         .version
-        .as_deref()
         .map_or_else(|| "(untagged)".into(), review_field);
     let tag = if lock {
         "matches ks.lock".into()
-    } else if part.source_confirmed {
+    } else if source_confirmed {
         theme.paint(Theme::bold(), "known source")
     } else {
         theme.paint(Theme::strong(), "new source")
     };
     writeln!(out, "{name} {version}   {tag}")?;
-    let source = review_field(&part.source);
+    let source = review_field(package.source);
     let mut words = vec![
         Span::Text("from", Style::new()),
         Span::Text(&source, Theme::path()),
     ];
-    let via = part.via.as_deref().map(review_field);
+    let via = package.via.map(review_field);
     if let Some(via) = &via {
         words.push(Span::Punctuation(","));
         words.push(Span::Text("through", Style::new()));
@@ -923,13 +1100,13 @@ fn write_header(
     if !lock {
         words.push(Span::Punctuation("."));
     }
-    let sentence = if lock || part.source_confirmed {
+    let sentence = if lock || source_confirmed {
         ""
     } else {
         "You have not installed anything from it before."
     };
     write_spans(out, theme, &words, sentence, "  ", "    ")?;
-    if let Some((resolved, declared)) = &part.folder {
+    if let Some((resolved, declared)) = folder {
         writeln!(
             out,
             "  from the folder {} (declared as {})",
@@ -940,9 +1117,10 @@ fn write_header(
             theme.paint(Theme::path(), &review_field(declared))
         )?;
     }
-    if lock {
-        return Ok(());
-    }
+    Ok(())
+}
+
+fn write_review_agents(out: &mut impl Write, theme: &Theme, agents: &[Agent]) -> io::Result<()> {
     let names = agents
         .iter()
         .map(|agent| agent.display_name())
@@ -1964,6 +2142,29 @@ fn preview_targets(
     Ok(needed)
 }
 
+fn event_scripts(commands: &[ExecutableCommand]) -> EventScripts<'_> {
+    let mut event_scripts = BTreeMap::<_, BTreeSet<_>>::new();
+    for command in commands {
+        if command.part.source == PartSource::PluginHook
+            && let Some(event) = crate::lock::hook_event(&command.part.id)
+        {
+            let name = command
+                .handler
+                .as_deref()
+                .filter(|handler| *handler != "command")
+                .map_or_else(
+                    || review_field(&script::group_key(&command.command)),
+                    |handler| format!("{} hook", review_field(handler)),
+                );
+            event_scripts.entry(event).or_default().insert(name);
+        }
+    }
+    event_scripts
+        .into_iter()
+        .map(|(event, scripts)| (event, Arc::new(scripts)))
+        .collect()
+}
+
 pub(super) fn prepare(
     scope: &ScopeId,
     wanted: &mut Desired,
@@ -1985,33 +2186,20 @@ pub(super) fn prepare(
         }
         let new_target = needs_installation_review(state.owned, &package.name, &package.source);
         let commands = build::commands_after_without(&package.tree, &package.without)?;
-        let mut event_scripts = BTreeMap::<_, BTreeSet<_>>::new();
-        for command in &commands {
-            if command.part.source == PartSource::PluginHook
-                && let Some(event) = crate::lock::hook_event(&command.part.id)
-            {
-                let name = command
-                    .handler
-                    .as_deref()
-                    .filter(|handler| *handler != "command")
-                    .map_or_else(
-                        || review_field(&script::group_key(&command.command)),
-                        |handler| format!("{} hook", review_field(handler)),
-                    );
-                event_scripts.entry(event).or_default().insert(name);
-            }
-        }
-        let event_scripts: BTreeMap<_, _> = event_scripts
-            .into_iter()
-            .map(|(event, scripts)| (event, Arc::new(scripts)))
-            .collect();
+        let event_scripts = event_scripts(&commands);
         let source_confirmed = local.source_confirmed(&package.source);
-        let via = state
-            .lock
-            .packages
-            .iter()
-            .find(|locked| locked.name == package.name)
-            .and_then(|locked| locked.via.as_ref());
+        let version = package.version.as_ref().map(ToString::to_string);
+        let review_source = ReviewSource {
+            name: &package.name,
+            version: version.as_deref(),
+            source: package.source.as_str(),
+            via: state
+                .lock
+                .packages
+                .iter()
+                .find(|locked| locked.name == package.name)
+                .and_then(|locked| locked.via.as_deref()),
+        };
         let eligible = [Agent::Claude, Agent::Codex].map(|agent| {
             (
                 agent,
@@ -2032,7 +2220,6 @@ pub(super) fn prepare(
                 .filter_map(|(agent, parts)| parts.contains(part).then_some(*agent))
                 .collect();
             let runs_here = runnable.contains(&agent);
-            let powers_declared = declaration.is_some();
             let present = state.lock.is_approved(
                 &package.name,
                 &package.source,
@@ -2043,9 +2230,6 @@ pub(super) fn prepare(
             );
             let source = commands.iter().find(|command| {
                 command.part.kind == approval.kind && command.part.id == approval.id
-            });
-            let command = source.map_or("command or URL not declared", |source| {
-                source.command.as_str()
             });
             let grant = if runs_here
                 && agent == Agent::Codex
@@ -2110,55 +2294,23 @@ pub(super) fn prepare(
                         &approval,
                         &package.checksum,
                     );
-                let command = match source.and_then(|source| source.handler.as_deref()) {
-                    Some(handler) if handler != "command" => {
-                        format!("hook type not a command: {handler}")
-                    }
-                    _ => command.into(),
-                };
-                let same_event_scripts = crate::lock::hook_event(&approval.id)
-                    .and_then(|event| event_scripts.get(event))
-                    .cloned()
-                    .unwrap_or_default();
-                let entry = Needed {
-                    package: package.name.clone(),
-                    version: package.version.as_ref().map(ToString::to_string),
-                    folder: None,
-                    source: package.source.to_string(),
-                    via: via.cloned(),
-                    source_confirmed,
+                let mut entry = Needed::from_part(
+                    &review_source,
+                    &approval,
+                    declaration.as_ref(),
+                    part,
+                    source,
+                    &event_scripts,
                     runnable,
-                    review_context: Vec::new(),
-                    other_reasons: BTreeSet::new(),
-                    lock_review: LockReview::Full,
-                    same_event_scripts,
-                    agents: if runs_here {
-                        vec![agent.as_str()]
-                    } else {
-                        Vec::new()
-                    },
-                    kind: approval.kind.as_str(),
-                    id: approval.id.clone(),
-                    event: source.and_then(|source| source.event.clone()),
-                    command,
-                    review_detail: source.and_then(|source| source.review_detail.clone()),
-                    hook_launch: source.map_or_else(Vec::new, |source| source.hook_launch.clone()),
-                    launch_warnings: source
-                        .map_or_else(Vec::new, |source| source.launch_warnings.clone()),
-                    powers_declared,
-                    case,
-                    earlier_checksum_confirmed,
-                    history: History::New,
-                    part_kind: approval.kind,
-                    definition: source.map(|command| (part.source, command.path.clone())),
-                    selector: part.selector(),
-                    powers: declaration.map_or_else(PowerTable::default, |powers| powers.table()),
-                    approval: approval.clone(),
-                    grant,
-                    recovering_grant: missing_grant && case == Case::Codex && !new_target,
-                    skip_scope: SkipScope::default(),
-                    covered_by: None,
-                };
+                );
+                entry.source_confirmed = source_confirmed;
+                if runs_here {
+                    entry.agents.push(agent.as_str());
+                }
+                entry.case = case;
+                entry.earlier_checksum_confirmed = earlier_checksum_confirmed;
+                entry.grant = grant;
+                entry.recovering_grant = missing_grant && case == Case::Codex && !new_target;
                 if !runs_here {
                     review_context.push(entry);
                     continue;

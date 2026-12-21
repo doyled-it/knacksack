@@ -4,7 +4,7 @@ use serde_json::{Value, json};
 
 use crate::{
     ExitCode, Globals,
-    agents::Agent,
+    agents::{Agent, parts::unsupported_codex_hook_event},
     executable::{PartSource, Runs, runs, runs_on_any},
     lock::{Approval, ApprovalKind, LockedPackage, approval_manifest},
     output::{diagnostic::Diagnostic, powers::write_review, sanitize::text, sync, theme::Theme},
@@ -14,6 +14,7 @@ use crate::{
     },
     registry_client::{RegistryClient, Transport},
     store::{Store, StoreEnv, cache_dir},
+    sync::trust::{ReviewSection, locked_review_sections, write_review_sections},
 };
 
 const SEARCH_LIMIT: usize = 20;
@@ -90,6 +91,7 @@ struct LocalPart<'a> {
     review_detail: Option<String>,
     approval: Approval,
     source: PartSource,
+    codex_ignores_event: bool,
     path: Option<&'a str>,
     declared: Option<knacksack_index::powers::PowerTable>,
 }
@@ -112,6 +114,7 @@ fn local_info(globals: &Globals, name: &str) -> Result<ExitCode, Diagnostic> {
         .and_then(Store::open)
         .ok();
     let manifest_dir = paths.manifest.parent().expect("scope has a parent");
+    let theme = Theme::for_stdout(globals);
     let entries = super::scope::verified_package_entries(store.as_ref(), manifest_dir, package);
     if let Some(entries) = entries {
         let (kind, executable) = super::scope::local_parts(&entries, package).map_err(|error| {
@@ -128,11 +131,21 @@ fn local_info(globals: &Globals, name: &str) -> Result<ExitCode, Diagnostic> {
                 review_detail: Some(crate::agents::parts::execution_detail(part)),
                 approval,
                 source: part.source,
+                codex_ignores_event: unsupported_codex_hook_event(part).is_some(),
                 path: Some(&part.definition_path),
                 declared: declaration.map(crate::manifest::Powers::table),
             }
         });
-        return Ok(render_local_info(globals, package, parts));
+        let review = (!globals.json).then(|| {
+            locked_review_sections(
+                &theme,
+                package,
+                (&lock, manifest_dir),
+                (&executable.parts, &manifest),
+                globals.verbose > 0,
+            )
+        });
+        return Ok(render_local_info(globals, &theme, package, parts, review));
     }
 
     let mut parts = package
@@ -149,6 +162,7 @@ fn local_info(globals: &Globals, name: &str) -> Result<ExitCode, Diagnostic> {
             review_detail: None,
             approval: approval.clone(),
             source: PartSource::from_approval(approval.kind, &approval.id),
+            codex_ignores_event: false,
             path: None,
             declared: None,
         })
@@ -167,7 +181,7 @@ fn local_info(globals: &Globals, name: &str) -> Result<ExitCode, Diagnostic> {
             package.name
         )],
     );
-    Ok(render_local_info(globals, package, parts))
+    Ok(render_local_info(globals, &theme, package, parts, None))
 }
 
 fn part_agents(source: PartSource, targets: &[Agent]) -> Vec<Agent> {
@@ -192,8 +206,10 @@ fn ignored_reason(source: PartSource, targets: &[Agent], agents: &[Agent]) -> Op
 
 fn render_local_info<'a>(
     globals: &Globals,
+    theme: &Theme,
     package: &LockedPackage,
     parts: impl Iterator<Item = LocalPart<'a>>,
+    review: Option<Vec<ReviewSection>>,
 ) -> ExitCode {
     if globals.json {
         let mut result = sync::package(package);
@@ -211,10 +227,11 @@ fn render_local_info<'a>(
     }
     let _ = write_local_info(
         &mut io::stdout().lock(),
-        &Theme::for_stdout(globals),
+        theme,
         package,
         parts,
         globals.verbose > 0,
+        review.as_deref(),
     );
     ExitCode::Success
 }
@@ -225,19 +242,40 @@ fn write_local_info<'a>(
     package: &LockedPackage,
     parts: impl Iterator<Item = LocalPart<'a>>,
     verbose: bool,
+    review: Option<&[ReviewSection]>,
 ) -> io::Result<()> {
-    writeln!(
-        out,
-        "{} {}",
-        text(&package.name),
-        crate::sync::diff::revision(package)
-    )?;
-    writeln!(out, "  Source: {}", text(package.source.as_str()))?;
+    if let Some(review) = review {
+        write_review_sections(out, theme, review)?;
+    } else {
+        writeln!(
+            out,
+            "{} {}",
+            text(&package.name),
+            crate::sync::diff::revision(package)
+        )?;
+        writeln!(out, "  Source: {}", text(package.source.as_str()))?;
+    }
+    let mut separate_details = review.is_some();
     for part in parts {
         let approval = &part.approval;
-        let agents = part_agents(part.source, &package.agents);
+        let mut agents = part_agents(part.source, &package.agents);
+        if part.codex_ignores_event {
+            agents.retain(|&agent| agent != Agent::Codex);
+        }
+        let reason = if part.codex_ignores_event && agents.is_empty() {
+            Some("Codex does not load this")
+        } else {
+            ignored_reason(part.source, &package.agents, &agents)
+        };
+        if review.is_some() && !verbose && reason.is_none() {
+            continue;
+        }
+        if separate_details {
+            writeln!(out)?;
+            separate_details = false;
+        }
         write!(out, "  {}", text(&part.label))?;
-        if let Some(reason) = ignored_reason(part.source, &package.agents, &agents) {
+        if let Some(reason) = reason {
             let status = if runs_on_any(part.source) {
                 "not run"
             } else {
@@ -259,9 +297,6 @@ fn write_local_info<'a>(
                 "    Digest: {}\n    Powers digest: {}",
                 approval.digest, approval.powers
             )?;
-        }
-        if part.path.is_some() {
-            write_review(out, theme, "    ", part.declared.as_ref(), verbose)?;
         }
     }
     Ok(())

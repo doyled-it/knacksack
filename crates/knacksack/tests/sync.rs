@@ -3403,6 +3403,224 @@ fn codex_only_add_does_not_review_claude_parts() {
 }
 
 #[test]
+fn local_info_reviews_declared_and_undeclared_hooks_at_eighty_columns() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    review_fixture(
+        root,
+        &[(
+            "hooks/hooks.json",
+            r#"{"hooks":{
+                "SessionStart":[{"hooks":[{"type":"command","command":"./code/start.sh"}]}],
+                "Stop":[{"hooks":[{"type":"command","command":"./code/stop.sh"}]}]
+            }}"#,
+            "",
+            "",
+        )],
+    );
+    fs::write(
+        root.join("plugin/ks.toml"),
+        "[hooks.'hooks/hooks.json:session_start:0:0']\nfs.read=['./data']\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("ks.toml"),
+        "[dependencies]\ndemo={path='plugin',agents=['claude']}\n",
+    )
+    .unwrap();
+    command(root).arg("lock").assert().success();
+    let lock = fs::read(root.join("ks.lock")).unwrap();
+    command(root)
+        .env("COLUMNS", "80")
+        .args(["info", "--local", "demo", "--color", "never"])
+        .assert()
+        .success()
+        .stderr("")
+        .stdout(concat!(
+            "Source\ndemo (untagged)   matches ks.lock\n  from path+plugin\n  for Claude Code\n\n",
+            "What it can do\n",
+            "Runs code on your computer, as you, every time, without asking.\n",
+            "It can read your files, your conversation and your environment, and use your\n",
+            "network. What each script can do to the agent:\n",
+            "  ./code/start.sh  1 hook\n",
+            "    runs at session start, can add hidden text Claude reads, and make later\n",
+            "      shell commands start with code it chooses\n",
+            "    The publisher says it only reads `./data`. Nothing enforces this yet.\n",
+            "  ./code/stop.sh  1 hook\n",
+            "    runs when Claude finishes a turn, and can give it new instructions and make\n",
+            "      it keep going\n",
+            "  For all capabilities, events and arguments, run again with -v.\n\n",
+            "What the code does\n",
+            "1 of 2 parts declares nothing: ./code/stop.sh.\n",
+            "The publisher does not say, and nothing limits it yet.\n",
+            "ks cannot verify this code.\n",
+        ));
+    assert_eq!(fs::read(root.join("ks.lock")).unwrap(), lock);
+}
+
+#[test]
+fn local_info_reviews_a_module_and_an_mcp_server_at_eighty_columns() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    review_fixture(
+        root,
+        &[
+            (
+                "hooks/hooks.json",
+                r#"{"modules":["../code/mod.js"]}"#,
+                "",
+                "",
+            ),
+            REVIEW_FIXTURES[5],
+        ],
+    );
+    fs::write(
+        root.join("ks.toml"),
+        "[dependencies]\ndemo={path='plugin',agents=['claude']}\n",
+    )
+    .unwrap();
+    command(root).arg("lock").assert().success();
+    command(root)
+        .env("COLUMNS", "80")
+        .args(["info", "--local", "demo", "--color", "never"])
+        .assert()
+        .success()
+        .stderr("")
+        .stdout(concat!(
+            "Source\ndemo (untagged)   matches ks.lock\n  from path+plugin\n  for Claude Code\n\n",
+            "What it can do\n",
+            "Runs code on your computer, as you, every time, without asking.\n",
+            "It can read your files, your conversation and your environment, and use your\n",
+            "network. What each script can do to the agent:\n",
+            "  example  1 MCP server\n",
+            "    is a program Claude can call as a tool\n",
+            "    runs `mcp-server`\n",
+            "  code/mod.js  1 module\n",
+            "    runs inside Claude Code itself, unsandboxed: sees every prompt and action,\n",
+            "      and can change or approve them\n",
+            "  For all capabilities, events and arguments, run again with -v.\n\n",
+            "What the code does\n",
+            "Not declared. The publisher does not say, and nothing limits it yet.\n",
+            "ks cannot verify this code.\n",
+        ));
+}
+
+#[test]
+fn local_info_shows_only_source_and_no_code_message_for_an_inert_package() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    review_fixture(root, &[]);
+    fs::write(root.join("plugin/SKILL.md"), "---\nname: demo\n---\n").unwrap();
+    command(root).arg("lock").assert().success();
+    command(root)
+        .env("COLUMNS", "80")
+        .args(["info", "--local", "demo", "--color", "never"])
+        .assert()
+        .success()
+        .stderr("")
+        .stdout(concat!(
+            "Source\ndemo (untagged)   matches ks.lock\n  from path+plugin\n",
+            "  for Claude Code and Codex\n\nRuns no code of its own.\n",
+        ));
+}
+
+#[test]
+fn local_info_verbose_adds_details_to_the_review_at_eighty_columns() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    review_fixture(
+        root,
+        &[(
+            "hooks/hooks.json",
+            r#"{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"./code/stop.sh"}]}]}}"#,
+            "",
+            "",
+        )],
+    );
+    command(root)
+        .args(["sync", "--trust", "--agent", "claude"])
+        .assert()
+        .success();
+    let lock =
+        knacksack::lock::Lock::parse(&fs::read_to_string(root.join("ks.lock")).unwrap()).unwrap();
+    let [approval] = lock.packages[0].approvals.as_slice() else {
+        panic!("expected one hook approval");
+    };
+    let expected = format!(
+        concat!(
+            "Source\ndemo (untagged)   matches ks.lock\n  from path+plugin\n",
+            "  for Claude Code and Codex\n\n",
+            "What it can do\n",
+            "Runs code on your computer, as you, every time, without asking.\n",
+            "It can read your files, your conversation and your environment, and use your\n",
+            "network. What each script can do to the agent:\n",
+            "  ./code/stop.sh  1 hook\n",
+            "    runs when the agent finishes a turn, and can give it new instructions and\n",
+            "      make it keep going\n",
+            "    Details (-v), stop:\n",
+            "      runs `./code/stop.sh`\n",
+            "      hook: hooks/hooks.json:stop:0:0\n\n",
+            "What the code does\n",
+            "Not declared. The publisher does not say, and nothing limits it yet.\n",
+            "ks cannot verify this code.\n\n",
+            "  hook: hooks/hooks.json:stop:0:0\n",
+            "    runs `./code/stop.sh`\n    Digest: {}\n    Powers digest: {}\n",
+        ),
+        approval.digest, approval.powers,
+    );
+    command(root)
+        .env("COLUMNS", "80")
+        .args(["info", "--local", "demo", "-v", "--color", "never"])
+        .assert()
+        .success()
+        .stderr("")
+        .stdout(expected);
+}
+
+#[test]
+fn local_info_json_keeps_the_existing_executable_fields() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    review_fixture(root, &REVIEW_FIXTURES[..1]);
+    command(root)
+        .args(["sync", "--trust", "--agent", "claude"])
+        .assert()
+        .success();
+    let lock =
+        knacksack::lock::Lock::parse(&fs::read_to_string(root.join("ks.lock")).unwrap()).unwrap();
+    let package = &lock.packages[0];
+    let [approval] = package.approvals.as_slice() else {
+        panic!("expected one language server approval");
+    };
+    let expected = serde_json::json!({
+        "status": "ok",
+        "package": {
+            "name": "demo",
+            "version": null,
+            "source": "path+plugin",
+            "commit": null,
+            "checksum": package.checksum,
+            "approvals": [{
+                "kind": "lsp", "id": "pyright-lsp", "digest": approval.digest,
+                "powers": approval.powers,
+            }],
+            "executables": [{
+                "kind": "lsp", "id": "pyright-lsp", "digest": approval.digest,
+                "powers": approval.powers, "declared": null, "path": ".lsp.json",
+                "agents": ["claude"], "ignored_reason": null,
+            }],
+        },
+    });
+    let result = command(root)
+        .args(["info", "--local", "demo", "--json", "-v"])
+        .assert()
+        .success()
+        .stderr("");
+    let document: serde_json::Value = serde_json::from_slice(&result.get_output().stdout).unwrap();
+    assert_eq!(document, expected);
+}
+
+#[test]
 fn local_info_lists_ignored_hooks_and_single_agent_parts() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
@@ -3412,7 +3630,7 @@ fn local_info_lists_ignored_hooks_and_single_agent_parts() {
     command(root).arg("lock").assert().success();
     command(root).args(["info", "--local", "demo"]).assert().success()
         .stdout(contains("hook: pre_tool_use in agent reviewer (agents/reviewer.md): not asked about; Claude Code ignores hooks in plugin agents"))
-        .stdout(contains("language server: pyright-lsp (.lsp.json), Claude Code only"));
+        .stdout(contains("  pyright-lsp  1 language server"));
     let result = command(root)
         .args(["info", "--local", "demo", "--json"])
         .assert()
@@ -3457,6 +3675,35 @@ fn local_info_respects_targets_and_registry_short_names_keep_their_meaning() {
 }
 
 #[test]
+fn local_info_explains_a_hook_event_that_the_targeted_agent_ignores() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    review_fixture(
+        root,
+        &[(
+            "hooks/hooks.json",
+            r#"{"hooks":{"PostToolUseFailure":[{"hooks":[{"type":"command","command":"fixture"}]}]}}"#,
+            "",
+            "",
+        )],
+    );
+    fs::write(
+        root.join("ks.toml"),
+        "[dependencies]\ndemo={path='plugin',agents=['codex']}\n",
+    )
+    .unwrap();
+    command(root).arg("lock").assert().success();
+    command(root)
+        .args(["info", "--local", "demo"])
+        .assert()
+        .success()
+        .stdout(contains(
+            "  hook: post_tool_use_failure (hooks/hooks.json): not run; Codex does not load this",
+        ))
+        .stdout(contains("What it can do").not());
+}
+
+#[test]
 fn local_info_falls_back_to_lock_only_labels_when_the_tree_is_unavailable() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
@@ -3472,14 +3719,10 @@ fn local_info_falls_back_to_lock_only_labels_when_the_tree_is_unavailable() {
         .assert()
         .success()
         .stderr(contains("package tree is unavailable or has changed"));
-    let output = String::from_utf8_lossy(&result.get_output().stdout);
-    assert!(
-        output
-            .lines()
-            .any(|line| line == "  language server: pyright-lsp, Claude Code only"),
-        "{output}"
-    );
-    assert!(!output.contains(".lsp.json"), "{output}");
+    result.stdout(concat!(
+        "demo path+plugin\n  Source: path+plugin\n",
+        "  language server: pyright-lsp, Claude Code only\n",
+    ));
 }
 
 #[test]
@@ -3850,7 +4093,7 @@ fn bare_skill_queries_follow_the_install_view() {
         knacksack::checksum::Checksum::from_digest(part.digest)
     );
     for args in [
-        &["info", "--local", "demo"][..],
+        &["info", "--local", "demo", "-v"][..],
         &["why", "demo"][..],
         &["list", "-v"][..],
     ] {
@@ -3961,7 +4204,7 @@ fn review_and_queries_show_additional_command_fields() {
     ];
     for args in [
         &["sync", "--agent", "claude", "--dry-run", "-v"][..],
-        &["info", "--local", "demo"][..],
+        &["info", "--local", "demo", "-v"][..],
         &["why", "demo"][..],
     ] {
         let result = command(root).args(args).assert().success();
@@ -4151,7 +4394,7 @@ fn prompt_and_queries_show_hook_kinds_settings_and_execution_fields() {
     for args in [
         &["sync", "--agent", "claude", "--dry-run", "-v"][..],
         &["why", "demo"][..],
-        &["info", "--local", "demo"][..],
+        &["info", "--local", "demo", "-v"][..],
     ] {
         let result = command(root).args(args).assert().success();
         let stdout = std::str::from_utf8(&result.get_output().stdout).unwrap();
