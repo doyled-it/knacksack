@@ -37,7 +37,7 @@ Holds the marketplaces `ks` generates for your agents, ownership markers, comman
 | `NO_COLOR` | A non-empty value turns colour off. |
 | `FORCE_COLOR`, `CLICOLOR_FORCE` | Turn colour on when it would otherwise be off. |
 | `COLUMNS` | The width used to wrap messages. Otherwise the terminal width, or 80. Wrapping stops at 100 columns. |
-| `KNACKSACK_NO_FULLSCREEN` | Set to `1` to use plain reviews. An unset value, an empty value, and `0` allow full-screen reviews. |
+| `KNACKSACK_NO_FULLSCREEN` | Any non-empty value other than `0` turns full-screen reviews off. For example, set it to `1` to use plain reviews. |
 | `HTTPS_PROXY`, `HTTP_PROXY`, `ALL_PROXY`, `NO_PROXY` | Proxy settings used by `ks self update`. |
 | `GIT_SSH_COMMAND`, `GIT_SSH` | The SSH command `ks check --remote` uses. When neither is set it runs `ssh -o BatchMode=yes`. |
 

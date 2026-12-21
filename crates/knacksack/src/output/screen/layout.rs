@@ -2,13 +2,14 @@ use std::borrow::Cow;
 
 use anstream::adapter::strip_str;
 use anstyle::{AnsiColor, Style};
-use unicode_width::UnicodeWidthStr;
+use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use crate::output::theme::Theme;
 
 pub(crate) const MIN_WIDTH: usize = 50;
 pub(crate) const MIN_HEIGHT: usize = 10;
 pub(crate) const MAX_WIDTH: usize = 104;
+pub(super) const MIN_VIEWPORT: usize = 3;
 
 pub(crate) struct Section {
     pub(crate) title: String,
@@ -67,7 +68,7 @@ pub(crate) fn scrolled(scroll: usize, delta: isize, max: usize) -> usize {
     clamp_scroll(scroll.saturating_add_signed(delta), max)
 }
 
-/// Lay out rows that the caller has already wrapped to the inner width.
+/// Lay out the body rows and a decision already wrapped to the inner width.
 pub(crate) fn render(
     theme: &Theme,
     (width, height): (usize, usize),
@@ -84,26 +85,41 @@ pub(crate) fn render(
     let viewport = viewport_height(height, decision);
 
     let plain = frame.mode == Mode::Plain;
-    let total = sections
+    let content_width = inner_width(width);
+    let wrapped: Vec<_> = sections
         .iter()
-        .map(|section| section.lines.len() + 2)
+        .map(|section| wrapped_rows(&section.lines, content_width).collect::<Vec<_>>())
+        .collect();
+    let total = wrapped
+        .iter()
+        .map(|lines| lines.len() + 2)
         .sum::<usize>()
         .saturating_sub(usize::from(plain));
     let max_scroll = total.saturating_sub(viewport);
     let scroll = clamp_scroll(scroll, max_scroll);
     let end = total.min(scroll + viewport);
-    let body = sections.iter().enumerate().flat_map(|(index, section)| {
-        let separator = (plain && index > 0).then(|| " ".repeat(frame.width));
-        separator
-            .into_iter()
-            .chain(frame.section_rows(section, None))
-    });
+    let body = sections
+        .iter()
+        .zip(&wrapped)
+        .enumerate()
+        .flat_map(|(index, (section, lines))| {
+            let separator = (plain && index > 0).then(|| " ".repeat(frame.width));
+            separator.into_iter().chain(frame.section_rows(
+                &section.title,
+                lines.iter().map(AsRef::as_ref),
+                None,
+            ))
+        });
     let mut rows: Vec<_> = body.skip(scroll).take(viewport).collect();
     rows.resize(viewport, " ".repeat(frame.width));
     let hidden = offscreen(scroll, total - end);
     rows.extend(
         frame
-            .section_rows(decision, Some(&hidden))
+            .section_rows(
+                &decision.title,
+                decision.lines.iter().map(String::as_str),
+                Some(&hidden),
+            )
             .take(height.saturating_sub(viewport + 1)),
     );
     if height > 0 {
@@ -131,13 +147,14 @@ struct Frame<'a> {
 impl Frame<'_> {
     fn section_rows<'a>(
         &'a self,
-        section: &'a Section,
+        title: &str,
+        rows: impl Iterator<Item = &'a str> + 'a,
         decision: Option<&str>,
     ) -> impl Iterator<Item = String> + 'a {
         let border = border_style(decision.is_some());
         let (first, second, last) = match self.mode {
             Mode::Boxed => {
-                let top = self.top_border(&section.title, decision.unwrap_or_default(), border);
+                let top = self.top_border(title, decision.unwrap_or_default(), border);
                 let bottom = self
                     .theme
                     .paint(border, &format!("╰{}╯", "─".repeat(self.width - 2)));
@@ -146,7 +163,7 @@ impl Frame<'_> {
             Mode::Plain => {
                 let heading = self
                     .theme
-                    .paint(Theme::bold(), plain_prefix(&section.title, self.width));
+                    .paint(Theme::bold(), plain_prefix(title, self.width));
                 let heading = pad(&heading, self.width);
                 if decision.is_some() {
                     let rule = self.theme.paint(Theme::dim(), &"─".repeat(self.width));
@@ -157,7 +174,7 @@ impl Frame<'_> {
             }
         };
 
-        let lines = section.lines.iter().map(move |line| match self.mode {
+        let lines = rows.map(move |line| match self.mode {
             Mode::Boxed => {
                 let rail = self.theme.paint(border, "│");
                 let line = pad(line, self.width - 4);
@@ -203,7 +220,10 @@ impl Frame<'_> {
         let hints = footer_hints(keys, self.width, available);
         self.theme.paint(
             Theme::dim(),
-            &format!("{}{position}", pad(&format!(" {hints}"), left_width)),
+            &format!(
+                "{}{position}",
+                pad(plain_prefix(&format!(" {hints}"), left_width), left_width)
+            ),
         )
     }
 }
@@ -243,14 +263,8 @@ fn footer_hints<'a>(keys: &KeyHints<'a>, width: usize, available: usize) -> &'a 
 }
 
 fn pad(text: &str, width: usize) -> String {
-    let plain = strip_str(text).to_string();
-    let prefix = plain_prefix(&plain, width);
-    let text = if prefix.len() == plain.len() {
-        Cow::Borrowed(text)
-    } else {
-        painted_prefix(text, prefix.len())
-    };
-    format!("{text}{}", " ".repeat(width - prefix.width()))
+    let used = strip_str(text).to_string().width();
+    format!("{text}{}", " ".repeat(width.saturating_sub(used)))
 }
 
 fn plain_prefix(text: &str, width: usize) -> &str {
@@ -267,22 +281,57 @@ fn plain_prefix(text: &str, width: usize) -> &str {
     &text[..end]
 }
 
-/// Preserve the original styles up to the last printable byte and reset before padding.
-fn painted_prefix(text: &str, mut bytes: usize) -> Cow<'_, str> {
-    if bytes == 0 {
-        return Cow::Borrowed("");
+pub(super) fn wrapped_rows(lines: &[String], width: usize) -> impl Iterator<Item = Cow<'_, str>> {
+    lines.iter().flat_map(move |line| hard_wrap(line, width))
+}
+
+/// Wrap a line painted by the review renderer. The gaps between printable
+/// chunks contain whole SGR sequences, which never count toward the width.
+fn hard_wrap(text: &str, width: usize) -> Vec<Cow<'_, str>> {
+    if strip_str(text).to_string().width() <= width {
+        return vec![Cow::Borrowed(text)];
     }
+    let indent = " ".repeat(4.min(width.saturating_sub(2)));
+    let reset = "\x1b[0m";
+    let mut rows = Vec::new();
+    let mut row = String::new();
+    let mut active = String::new();
+    let mut columns = 0;
+    let mut consumed = 0;
     for chunk in strip_str(text) {
-        if bytes <= chunk.len() {
-            let start = chunk.as_ptr() as usize - text.as_ptr() as usize;
-            let prefix = &text[..start + bytes];
-            return if prefix.len() == bytes {
-                Cow::Borrowed(prefix)
-            } else {
-                Cow::Owned(format!("{prefix}\x1b[0m"))
-            };
+        let start = chunk.as_ptr() as usize - text.as_ptr() as usize;
+        let style = &text[consumed..start];
+        row.push_str(style);
+        if let Some((_, after_reset)) = style.rsplit_once(reset) {
+            active.clear();
+            active.push_str(after_reset);
+        } else {
+            active.push_str(style);
         }
-        bytes -= chunk.len();
+        let mut chars = chunk.char_indices().peekable();
+        while let Some((start, _)) = chars.next() {
+            // A combining mark or variation selector can change the width of
+            // the character it follows.
+            while chars.peek().is_some_and(|(_, ch)| ch.width() == Some(0)) {
+                chars.next();
+            }
+            let end = chars.peek().map_or(chunk.len(), |&(index, _)| index);
+            let text = &chunk[start..end];
+            let text_width = text.width();
+            if columns + text_width > width && columns > indent.len() {
+                if !active.is_empty() {
+                    row.push_str(reset);
+                }
+                rows.push(Cow::Owned(row));
+                row = format!("{indent}{active}");
+                columns = indent.len();
+            }
+            row.push_str(text);
+            columns += text_width;
+        }
+        consumed = start + chunk.len();
     }
-    Cow::Borrowed(text)
+    row.push_str(&text[consumed..]);
+    rows.push(Cow::Owned(row));
+    rows
 }

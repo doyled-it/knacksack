@@ -117,17 +117,30 @@ pub(crate) fn ask_choice<I: BufRead, W: Write>(
     ask_with(input, out, keys, can_choose, render)
 }
 
-fn ask_with<I: BufRead, W: Write>(
+fn ask_with<I: BufRead, W: Write, ReadKey: FnOnce(bool) -> io::Result<Choice>>(
     input: &mut I,
     out: &mut W,
-    keys: Option<impl FnOnce(bool) -> io::Result<Choice>>,
+    keys: Option<impl FnOnce() -> io::Result<ReadKey>>,
     can_choose: bool,
     render: impl FnOnce(&mut Vec<u8>) -> io::Result<()>,
 ) -> io::Result<Option<Choice>> {
     let mut block = Vec::new();
     render(&mut block)?;
     let lines = block.iter().filter(|&&byte| byte == b'\n').count();
-    out.write_all(&block)?;
+    let keys = keys.and_then(|prepare| prepare().ok());
+    if keys.is_some() {
+        // Raw mode disables the terminal's newline translation.
+        for line in block.split_inclusive(|&byte| byte == b'\n') {
+            if let Some(line) = line.strip_suffix(b"\n") {
+                out.write_all(line)?;
+                out.write_all(b"\r\n")?;
+            } else {
+                out.write_all(line)?;
+            }
+        }
+    } else {
+        out.write_all(&block)?;
+    }
     out.flush()?;
     if let Some(keys) = keys
         && let Ok(choice) = crate::progress::wait_for_answer(|| keys(can_choose))
@@ -486,7 +499,7 @@ mod tests {
         let choice = ask_with(
             &mut line.as_bytes(),
             &mut out,
-            keys.map(|key| move |_| key),
+            keys.map(|key| move || key.map(|choice| move |_| Ok(choice))),
             can_choose,
             render,
         )
@@ -498,7 +511,7 @@ mod tests {
     fn a_keypress_answer_erases_the_question_for_the_answered_line() {
         let (choice, out) = asked(Some(Ok(Choice::Yes)), "", false);
         assert_eq!(choice, Some(Choice::Yes));
-        assert_eq!(out, "? Question?\n  y  yes\n  n  no\n\x1b[3A\x1b[J");
+        assert_eq!(out, "? Question?\r\n  y  yes\r\n  n  no\r\n\x1b[3A\x1b[J");
         let (choice, out) = asked(Some(Ok(Choice::No)), "", false);
         assert_eq!(choice, Some(Choice::No));
         assert!(out.ends_with("\x1b[3A\x1b[J"), "{out:?}");
@@ -508,7 +521,7 @@ mod tests {
     fn choosing_leaves_the_question_in_place_for_the_picker() {
         let (choice, out) = asked(Some(Ok(Choice::Choose)), "", true);
         assert_eq!(choice, Some(Choice::Choose));
-        assert_eq!(out, "? Question?\n  y  yes\n  n  no\n");
+        assert_eq!(out, "? Question?\r\n  y  yes\r\n  n  no\r\n");
     }
 
     #[test]

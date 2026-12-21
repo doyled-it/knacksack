@@ -102,6 +102,59 @@ impl KeySource for Keys {
     fn next(&mut self) -> Option<Key> {
         self.0.pop_front()
     }
+
+    fn discard_pending(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+struct QueuedKeys {
+    pending: Option<Key>,
+    next: Key,
+}
+
+impl KeySource for QueuedKeys {
+    fn next(&mut self) -> Option<Key> {
+        self.pending.take().or(Some(self.next))
+    }
+
+    fn discard_pending(&mut self) -> io::Result<()> {
+        self.pending = None;
+        Ok(())
+    }
+}
+
+#[test]
+fn the_raw_question_discards_queued_answers() {
+    let keys = QueuedKeys {
+        pending: Some(Key::Char('y')),
+        next: Key::Char('n'),
+    };
+    assert_eq!(
+        prepare_key_choice(keys).unwrap()(false).unwrap(),
+        Choice::No
+    );
+}
+
+#[test]
+fn the_checkbox_picker_discards_queued_keys() {
+    let mut out = Vec::new();
+    let mut terminal = TerminalSession::new(&mut out, || {});
+    let mut keys = QueuedKeys {
+        pending: Some(Key::Space),
+        next: Key::Enter,
+    };
+    assert_eq!(
+        select(
+            &mut terminal,
+            &mut keys,
+            &|| (80, 24),
+            Theme::plain(80),
+            &rows(),
+            &[true, true]
+        ),
+        Some(Selection::Checked(vec![true, true]))
+    );
 }
 
 fn drive(keys: &[Key], checked: &[bool]) -> (Option<Vec<bool>>, String) {

@@ -1,6 +1,9 @@
 //! Raw terminal picker for the trust review.
 
-use std::io::{self, Write};
+use std::{
+    io::{self, Write},
+    time::Duration,
+};
 
 use anstyle::Style;
 use crossterm::{
@@ -12,7 +15,10 @@ use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use super::{
     prompt::Choice,
-    screen::driver::PickerView,
+    screen::{
+        driver::PickerView,
+        session::{StderrTerminal, Terminal},
+    },
     sync::{GroupPicker, PickRow, review_field},
     theme::Theme,
     width::{decide_width, wrap},
@@ -44,11 +50,17 @@ enum Key {
 
 trait KeySource {
     fn next(&mut self) -> Option<Key>;
+    fn discard_pending(&mut self) -> io::Result<()>;
 }
 
 struct TerminalKeys;
 
 impl KeySource for TerminalKeys {
+    fn discard_pending(&mut self) -> io::Result<()> {
+        while StderrTerminal.poll_event(Duration::ZERO)?.is_some() {}
+        Ok(())
+    }
+
     fn next(&mut self) -> Option<Key> {
         let Event::Key(key) = event::read().ok()? else {
             return Some(Key::Other);
@@ -77,18 +89,36 @@ impl KeySource for TerminalKeys {
     }
 }
 
-/// Read one answer key in raw mode so the terminal echoes nothing. Escape and
-/// Ctrl-C decline, and keys that are not an answer are ignored. An error means
-/// raw mode or the key reader is unavailable and the caller reads a line.
-pub(super) fn read_key_choice(can_choose: bool) -> io::Result<Choice> {
+struct RawChoice;
+
+impl Drop for RawChoice {
+    fn drop(&mut self) {
+        let _ = disable_raw_mode();
+    }
+}
+
+/// Enter raw mode and discard old input before the caller writes the question.
+/// Dropping the reader restores cooked mode, including on a failed write.
+pub(super) fn read_key_choice() -> io::Result<impl FnOnce(bool) -> io::Result<Choice>> {
     #[cfg(windows)]
     crossterm::ansi_support::supports_ansi();
-    let mut stderr = io::stderr().lock();
-    let _terminal = TerminalSession::start(&mut stderr, enable_raw_mode, || {
-        let _ = disable_raw_mode();
-    })?;
-    choice_from_keys(&mut TerminalKeys, can_choose)
-        .ok_or_else(|| io::Error::other("the terminal gave no key"))
+    enable_raw_mode()?;
+    let raw = RawChoice;
+    let read = prepare_key_choice(TerminalKeys)?;
+    Ok(move |can_choose| {
+        let _raw = raw;
+        read(can_choose)
+    })
+}
+
+fn prepare_key_choice(
+    mut keys: impl KeySource,
+) -> io::Result<impl FnOnce(bool) -> io::Result<Choice>> {
+    keys.discard_pending()?;
+    Ok(move |can_choose| {
+        choice_from_keys(&mut keys, can_choose)
+            .ok_or_else(|| io::Error::other("the terminal gave no key"))
+    })
 }
 
 fn choice_from_keys(keys: &mut impl KeySource, can_choose: bool) -> Option<Choice> {
@@ -243,6 +273,7 @@ fn select(
     if rows.len() != checked.len() || rows.is_empty() {
         return None;
     }
+    keys.discard_pending().ok()?;
     let mut checked = checked.to_vec();
     let mut focus = 0;
     let mut frame = Vec::new();

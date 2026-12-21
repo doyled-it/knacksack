@@ -21,6 +21,7 @@ struct Model<'a> {
     widths: RefCell<Vec<(usize, bool)>>,
     rows: usize,
     offer: bool,
+    long_question: bool,
     panic: Option<(&'a TerminalWrites, &'a Cell<bool>)>,
 }
 
@@ -38,6 +39,19 @@ impl ScreenModel for Model<'_> {
     }
 
     fn question(&self, inner: usize, checked: &[bool]) -> QuestionView<'_> {
+        if self.long_question {
+            return crate::output::screen::question_view(
+                &Theme::plain(inner),
+                &crate::output::prompt::Question {
+                    text: "Let package-with-a-very-long-name run its executable code on this machine?",
+                    yes: "yes, install everything",
+                    no: "no, install nothing",
+                    choose: Some("choose parts to leave out"),
+                },
+                &[],
+                HINTS,
+            );
+        }
         QuestionView {
             lines: vec![format!("? Continue at {inner} with {checked:?}")],
             choose_offered: self.offer,
@@ -304,6 +318,91 @@ fn a_short_window_shows_one_message_and_allows_declining() {
     assert_eq!(
         frames(&terminal).last().unwrap(),
         "Window too small. Enlarge it, or press n to decline."
+    );
+}
+
+#[test]
+fn a_question_that_leaves_too_little_body_falls_back_before_entering() {
+    let model = Model {
+        long_question: true,
+        ..Model::default()
+    };
+    for size in [(24, 10), (40, 10), (20, 12)] {
+        let mut terminal = FakeTerminal::new(size, [chr('y')]);
+        assert!(
+            matches!(
+                drive(&mut terminal, &model, true),
+                Err(RunError::BeforeFrame)
+            ),
+            "{size:?}"
+        );
+        assert!(binary_writes(&terminal).is_empty());
+    }
+}
+
+#[test]
+fn cramped_decision_ignores_yes_and_choose_until_resize() {
+    let model = Model {
+        rows: 2,
+        offer: true,
+        long_question: true,
+        ..Model::default()
+    };
+    let mut terminal = FakeTerminal::new(
+        (100, 24),
+        [
+            Event::Resize(20, 12),
+            chr('y'),
+            chr('c'),
+            Event::Resize(80, 24),
+            chr('y'),
+        ],
+    );
+    assert_eq!(
+        drive(&mut terminal, &model, true).unwrap().answer,
+        Answer::Yes
+    );
+    let frames = frames(&terminal);
+    assert_eq!(frames.len(), 3);
+    assert_eq!(frames[1], TOO_SMALL);
+    assert!(frames[2].contains("Source"));
+}
+
+#[test]
+fn queued_input_cannot_accept_and_latest_pending_resize_is_used() {
+    let mut terminal = FakeTerminal::new((80, 24), [chr('n')]);
+    terminal
+        .pending
+        .extend([chr('y'), Event::Resize(70, 20), Event::Resize(60, 16)]);
+    assert_eq!(
+        drive(&mut terminal, &Model::default(), false)
+            .unwrap()
+            .answer,
+        Answer::No
+    );
+    assert!(frames(&terminal)[0].contains("? Continue at 56"));
+}
+
+#[test]
+fn first_frame_uses_the_size_after_entering_the_screen() {
+    let mut terminal = FakeTerminal::new((80, 24), [chr('n')]);
+    terminal.size_after_start = Some((60, 16));
+    drive(&mut terminal, &Model::default(), false).unwrap();
+    assert!(frames(&terminal)[0].contains("? Continue at 56"));
+}
+
+#[test]
+fn a_timed_out_read_rechecks_size_and_restores_after_hangup() {
+    let mut terminal = FakeTerminal::new((80, 24), []);
+    terminal.hang_up = true;
+    assert!(
+        matches!(drive(&mut terminal, &Model::default(), false), Err(RunError::DuringReview(error))
+            if error.to_string() == "size unavailable")
+    );
+    let writes = binary_writes(&terminal);
+    assert_eq!(
+        &writes[writes.len() - 3..],
+        [b"\x1b[?25h".as_slice(), b"\x1b[?1049l", b"raw off"]
     );
 }
 

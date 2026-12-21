@@ -1,5 +1,5 @@
 use crossterm::event::{Event, KeyCode, KeyEventKind};
-use std::{io, ops::Range};
+use std::{borrow::Cow, io, ops::Range, time::Duration};
 
 use super::{
     keys::{self, ScreenKey},
@@ -15,6 +15,7 @@ const PICKER_HINTS: KeyHints<'static> = KeyHints {
 };
 const CLEAR: &str = "\x1b[2J\x1b[H";
 const TOO_SMALL: &str = "Window too small. Enlarge it, or press n to decline.";
+const EVENT_TIMEOUT: Duration = Duration::from_millis(500);
 
 pub(crate) trait ScreenModel {
     fn sections(&self, inner: usize, plain: bool) -> Vec<Section>;
@@ -72,41 +73,65 @@ pub(crate) fn run(
     model: &dyn ScreenModel,
     can_choose: bool,
 ) -> Result<Outcome, RunError> {
-    let (width, height) = terminal.size().map_err(|_| RunError::BeforeFrame)?;
-    if usize::from(height) < layout::MIN_HEIGHT {
+    let size = dimensions(terminal.size().map_err(|_| RunError::BeforeFrame)?);
+    let mut checked = vec![true; model.picker_rows()];
+    if !window_fits(size)
+        || fits_decision(
+            size,
+            &decision(
+                model.question(layout::inner_width(size.0), &checked).lines,
+                size.0,
+            ),
+        )
+        .is_none()
+    {
         return Err(RunError::BeforeFrame);
     }
-    let mut size = (usize::from(width), usize::from(height));
     let mut session = ScreenSession::start(terminal).map_err(|_| RunError::BeforeFrame)?;
-    let mut checked = vec![true; model.picker_rows()];
+    let mut size = dimensions(terminal.size()?);
+    while let Some(event) = terminal.poll_event(Duration::ZERO)? {
+        if let Event::Resize(width, height) = event {
+            size = dimensions((width, height));
+        }
+    }
     let mut scroll = 0;
     let mut picker: Option<Picker> = None;
     let answer = 'review: loop {
-        let too_small = size.1 < layout::MIN_HEIGHT;
         let mut choose_offered = false;
         let mut viewport = 0;
         let mut max_scroll = 0;
-        let body = if too_small {
-            theme.paint(Theme::dim(), TOO_SMALL)
+        let body = if !window_fits(size) {
+            None
         } else if let Some(picker) = &mut picker {
             picker.render(theme, size, model)
         } else {
             let inner = layout::inner_width(size.0);
-            let plain = Mode::for_width(size.0) == Mode::Plain;
-            let sections = model.sections(inner, plain);
             let view = model.question(inner, &checked);
             choose_offered = can_choose && view.choose_offered && !checked.is_empty();
-            let decision = decision(view.lines);
-            let view = layout::render(theme, size, scroll, &sections, &decision, &view.hints);
-            viewport = layout::viewport_height(size.1, &decision);
-            max_scroll = view.max_scroll;
-            scroll = view.scroll;
-            view.rows.join("\r\n")
+            let decision = decision(view.lines, size.0);
+            fits_decision(size, &decision).map(|height| {
+                viewport = height;
+                let plain = Mode::for_width(size.0) == Mode::Plain;
+                let sections = model.sections(inner, plain);
+                let view = layout::render(theme, size, scroll, &sections, &decision, &view.hints);
+                max_scroll = view.max_scroll;
+                scroll = view.scroll;
+                view.rows.join("\r\n")
+            })
         };
+        let too_small = body.is_none();
+        let body = body.unwrap_or_else(|| theme.paint(Theme::dim(), TOO_SMALL));
         terminal.write(format!("{CLEAR}{body}").as_bytes())?;
 
         loop {
-            let event = terminal.read_event()?;
+            let Some(event) = terminal.poll_event(EVENT_TIMEOUT)? else {
+                let current = dimensions(terminal.size()?);
+                if current != size {
+                    size = current;
+                    break;
+                }
+                continue;
+            };
             // A held spacebar changes the selection once.
             if matches!(&event, Event::Key(key) if key.code == KeyCode::Char(' ') && key.kind == KeyEventKind::Repeat)
             {
@@ -115,11 +140,14 @@ pub(crate) fn run(
             let key = keys::map(event);
             match key {
                 ScreenKey::Resize(width, height) => {
-                    size = (usize::from(width), usize::from(height));
+                    size = dimensions((width, height));
                     break;
                 }
                 ScreenKey::CtrlC => break 'review Answer::No,
-                ScreenKey::Char('n' | 'N') if too_small => break 'review Answer::No,
+                ScreenKey::Char('n' | 'N') | ScreenKey::Enter | ScreenKey::Esc if too_small => {
+                    break 'review Answer::No;
+                }
+                _ if too_small => continue,
                 _ => {}
             }
             if let Some(active) = &mut picker {
@@ -130,7 +158,7 @@ pub(crate) fn run(
                     ScreenKey::Down | ScreenKey::Char('j') => {
                         active.focus = (active.focus + 1).min(active.checked.len() - 1);
                     }
-                    ScreenKey::Space if !too_small => {
+                    ScreenKey::Space => {
                         active.checked[active.focus] = !active.checked[active.focus];
                     }
                     ScreenKey::Enter if model.selection_is_empty(&active.checked) => {
@@ -142,7 +170,7 @@ pub(crate) fn run(
                 }
             } else {
                 match key {
-                    ScreenKey::Char('y' | 'Y') if !too_small => break 'review Answer::Yes,
+                    ScreenKey::Char('y' | 'Y') => break 'review Answer::Yes,
                     ScreenKey::Char('n' | 'N') | ScreenKey::Enter | ScreenKey::Esc => {
                         break 'review Answer::No;
                     }
@@ -153,7 +181,6 @@ pub(crate) fn run(
                             scroll: 0,
                         });
                     }
-                    _ if too_small => continue,
                     _ => match question_scroll(key, scroll, max_scroll, viewport) {
                         Some(next) => scroll = next,
                         None => continue,
@@ -181,10 +208,25 @@ fn question_scroll(key: ScreenKey, scroll: usize, max: usize, viewport: usize) -
     Some(layout::scrolled(scroll, delta, max))
 }
 
-fn decision(lines: Vec<String>) -> Section {
+fn dimensions((width, height): (u16, u16)) -> (usize, usize) {
+    (usize::from(width), usize::from(height))
+}
+
+fn window_fits((width, height): (usize, usize)) -> bool {
+    width >= 2 && height >= layout::MIN_HEIGHT
+}
+
+fn fits_decision((_, height): (usize, usize), decision: &Section) -> Option<usize> {
+    let viewport = layout::viewport_height(height, decision);
+    (viewport >= layout::MIN_VIEWPORT).then_some(viewport)
+}
+
+fn decision(lines: Vec<String>, width: usize) -> Section {
     Section {
         title: "Decision".into(),
-        lines,
+        lines: layout::wrapped_rows(&lines, layout::inner_width(width))
+            .map(Cow::into_owned)
+            .collect(),
     }
 }
 
@@ -195,7 +237,12 @@ struct Picker {
 }
 
 impl Picker {
-    fn render(&mut self, theme: &Theme, size: (usize, usize), model: &dyn ScreenModel) -> String {
+    fn render(
+        &mut self,
+        theme: &Theme,
+        size: (usize, usize),
+        model: &dyn ScreenModel,
+    ) -> Option<String> {
         let inner = layout::inner_width(size.0);
         let view = model.picker_lines(inner, &self.checked, self.focus);
         let mut lines = wrap(
@@ -206,8 +253,11 @@ impl Picker {
         );
         lines.push(String::new());
         // Account for the section heading and the instructions before the focused row.
-        let row_start = lines.len() + 1;
-        let focused = row_start + view.focused.start..row_start + view.focused.end;
+        let row_start = layout::wrapped_rows(&lines, inner).count() + 1;
+        let start =
+            row_start + layout::wrapped_rows(&view.lines[..view.focused.start], inner).count();
+        let end = start + layout::wrapped_rows(&view.lines[view.focused], inner).count();
+        let focused = start..end;
         lines.extend(view.lines);
         let section = Section {
             title: model.picker_title(),
@@ -228,9 +278,9 @@ impl Picker {
                 .into_iter()
                 .map(|line| theme.paint(Theme::dim(), &line)),
         );
-        let decision = decision(lines);
+        let decision = decision(lines, size.0);
 
-        let viewport = layout::viewport_height(size.1, &decision);
+        let viewport = fits_decision(size, &decision)?;
         let min_scroll = focused.end.saturating_sub(viewport).min(focused.start);
         self.scroll = self.scroll.clamp(min_scroll, focused.start);
         let view = layout::render(
@@ -242,7 +292,7 @@ impl Picker {
             &PICKER_HINTS,
         );
         self.scroll = view.scroll;
-        view.rows.join("\r\n")
+        Some(view.rows.join("\r\n"))
     }
 }
 

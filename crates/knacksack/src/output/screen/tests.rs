@@ -346,12 +346,12 @@ fn resize_preserves_the_top_row_until_the_viewport_can_show_more() {
 #[test]
 fn row_dimensions_hold_at_small_sizes_and_with_painted_wide_text() {
     let theme = Theme::coloured(100);
+    let decision = section("Decision", &["n"]);
     let section = Section {
         title: "長い見出し".repeat(16),
         lines: vec![theme.paint(Theme::bold(), &"界".repeat(100))],
     };
-    let decision = review_decision();
-    for width in (1..=60).chain([104, 120]) {
+    for width in (2..=60).chain([104, 120]) {
         for height in 1..=40 {
             let view = render(
                 &theme,
@@ -371,14 +371,76 @@ fn row_dimensions_hold_at_small_sizes_and_with_painted_wide_text() {
             }
         }
     }
-    let view = render(&theme, (51, 20), 0, &[section], &decision, &REVIEW_HINTS);
-    assert!(view.rows[1].contains(&format!("\x1b[1m{}\x1b[0m", "界".repeat(23))));
     assert_eq!(MIN_HEIGHT, 10);
     assert_eq!(Mode::for_width(MIN_WIDTH - 1), Mode::Plain);
     assert_eq!(Mode::for_width(MIN_WIDTH), Mode::Boxed);
     assert_eq!(inner_width(MIN_WIDTH - 1), MIN_WIDTH - 1);
     assert_eq!(inner_width(MIN_WIDTH), MIN_WIDTH - 4);
     assert_eq!(inner_width(MAX_WIDTH + 10), MAX_WIDTH - 4);
+}
+
+#[test]
+fn all_columns_of_a_long_painted_row_are_reachable_by_scrolling() {
+    let theme = Theme::coloured(100);
+    let text = format!("`{}visible-tail`", "界x".repeat(100));
+    let sections = [Section {
+        title: "Source".into(),
+        lines: vec![theme.paint(Theme::bold(), &text)],
+    }];
+    let decision = section("Decision", &["? Continue"]);
+    for width in [12, 44, 51, 80, 104, 120] {
+        let frame = |scroll| {
+            render(
+                &theme,
+                (width, 10),
+                scroll,
+                &sections,
+                &decision,
+                &REVIEW_HINTS,
+            )
+        };
+        let first = frame(0);
+        let viewport = viewport_height(10, &decision);
+        let mut recovered = String::new();
+        for row in first.rows[..viewport]
+            .iter()
+            .cloned()
+            .chain((1..=first.max_scroll).map(|scroll| frame(scroll).rows[viewport - 1].clone()))
+        {
+            let visible = strip_str(&row).to_string();
+            let body = visible
+                .trim_end()
+                .strip_prefix("│ ")
+                .and_then(|line| line.strip_suffix(" │"))
+                .unwrap_or(visible.as_str())
+                .trim();
+            if !body.is_empty()
+                && row.contains("\x1b[1m")
+                && body != "Source"
+                && !visible.starts_with("╭")
+            {
+                assert!(row.contains(&format!("\x1b[1m{body}")));
+                recovered.push_str(body);
+            }
+        }
+        assert_eq!(recovered, text, "{width} columns");
+    }
+}
+
+#[test]
+fn a_variation_selector_stays_with_the_character_when_it_makes_it_wide() {
+    let sections = [section("Source", &["12345678901\u{2708}\u{fe0f}tail"])];
+    let view = render(
+        &Theme::plain(12),
+        (12, 10),
+        0,
+        &sections,
+        &section("Decision", &["n"]),
+        &REVIEW_HINTS,
+    );
+    assert_eq!(view.rows[1], "12345678901 ");
+    assert_eq!(view.rows[2], "    \u{2708}\u{fe0f}tail  ");
+    assert!(view.rows.iter().all(|row| row.width() == 12));
 }
 
 #[test]

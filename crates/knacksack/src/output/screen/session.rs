@@ -3,6 +3,7 @@ use std::{
     panic::{self, PanicHookInfo},
     sync::{Arc, Mutex, MutexGuard, PoisonError},
     thread,
+    time::Duration,
 };
 
 use crossterm::{
@@ -23,7 +24,7 @@ pub(crate) enum Restore {
 
 pub(crate) trait Terminal {
     fn size(&self) -> io::Result<(u16, u16)>;
-    fn read_event(&mut self) -> io::Result<Event>;
+    fn poll_event(&mut self, timeout: Duration) -> io::Result<Option<Event>>;
     fn write(&mut self, bytes: &[u8]) -> io::Result<()>;
     fn enable_raw_mode(&mut self) -> io::Result<()>;
     /// Own the terminal access needed by the panic hook, independently of the reader.
@@ -47,8 +48,12 @@ impl Terminal for StderrTerminal {
             .ok_or_else(|| io::Error::other("could not read the terminal size"))
     }
 
-    fn read_event(&mut self) -> io::Result<Event> {
-        event::read()
+    fn poll_event(&mut self, timeout: Duration) -> io::Result<Option<Event>> {
+        if event::poll(timeout)? {
+            event::read().map(Some)
+        } else {
+            Ok(None)
+        }
     }
 
     fn write(&mut self, bytes: &[u8]) -> io::Result<()> {
