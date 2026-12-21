@@ -11,6 +11,11 @@ enum Effect {
     Config,
     Unknown,
     WriteDefault,
+    CurlDestination,
+    CurlRemoteNameAll,
+    OutputDirectory,
+    Url,
+    Operand,
     Netrc,
     CurlData,
     CurlForm,
@@ -52,10 +57,10 @@ const fn flag(short: char, long: &'static str, effect: Effect) -> OptionSpec {
 }
 
 const CURL: &[OptionSpec] = &[
-    value('o', "output", Write),
+    value('o', "output", CurlDestination),
     flag('O', "remote-name", WriteDefault),
-    flag('\0', "remote-name-all", WriteDefault),
-    value('\0', "output-dir", Write),
+    flag('\0', "remote-name-all", CurlRemoteNameAll),
+    value('\0', "output-dir", OutputDirectory),
     value('c', "cookie-jar", Write),
     value('D', "dump-header", Write),
     value('\0', "trace", Write),
@@ -102,7 +107,7 @@ const CURL: &[OptionSpec] = &[
     value('t', "telnet-option", Skip),
     value('Y', "speed-limit", Skip),
     value('y', "speed-time", Skip),
-    value('\0', "url", Skip),
+    value('\0', "url", Url),
     value('\0', "connect-timeout", Skip),
     value('\0', "retry", Skip),
     value('\0', "retry-delay", Skip),
@@ -132,7 +137,7 @@ const WGET: &[OptionSpec] = &[
     value('\0', "ca-certificate", Read),
     value('\0', "ca-directory", Read),
     value('e', "execute", Unknown),
-    value('P', "directory-prefix", Skip),
+    value('P', "directory-prefix", OutputDirectory),
     value('U', "user-agent", Skip),
     value('T', "timeout", Skip),
     value('t', "tries", Skip),
@@ -171,6 +176,48 @@ const SSH: &[OptionSpec] = &[
     value('Q', "", Skip),
     value('W', "", Skip),
 ];
+
+const GIT_CLONE: &[OptionSpec] = &[
+    value('b', "branch", Skip),
+    value('c', "config", Skip),
+    value('j', "jobs", Skip),
+    value('o', "origin", Skip),
+    value('u', "upload-pack", Skip),
+    value('\0', "depth", Skip),
+    value('\0', "filter", Skip),
+    value('\0', "reference", Skip),
+    value('\0', "reference-if-able", Skip),
+    value('\0', "revision", Skip),
+    value('\0', "separate-git-dir", Write),
+    value('\0', "shallow-exclude", Skip),
+    value('\0', "shallow-since", Skip),
+    value('\0', "template", Skip),
+];
+
+fn url_name(value: &Value, repository: bool) -> Option<&str> {
+    let [text] = value.texts.as_slice() else {
+        return None;
+    };
+    let text = if value.dynamic {
+        &value.spelling.as_ref()?.text
+    } else {
+        text
+    };
+    let text = text.split(['?', '#']).next()?;
+    let path = if let Some((_, tail)) = text.split_once("://") {
+        tail.split_once('/')?.1
+    } else if repository {
+        text.split_once(':')
+            .filter(|(host, _)| !host.contains('/'))
+            .map_or(text, |(_, path)| path)
+            .trim_end_matches('/')
+    } else {
+        text.split_once('/')?.1
+    };
+    let name = path.rsplit('/').next()?;
+    (!name.is_empty() && (!value.dynamic || !name.contains(['$', '`', '\'', '"', '*', '[', ')'])))
+        .then_some(name)
+}
 
 const SORT: &[OptionSpec] = &[
     value('o', "output", Write),
@@ -279,11 +326,13 @@ fn scan<'a>(
     let mut args = args.iter();
     while let Some(arg) = args.next() {
         if !options {
+            apply(Operand, arg);
             operands.push(arg);
             continue;
         }
         let [text] = arg.texts.as_slice() else {
             apply(Unknown, arg);
+            apply(Operand, arg);
             continue;
         };
         if arg.dynamic && !text.starts_with('-') {
@@ -328,6 +377,7 @@ fn scan<'a>(
                 }
             }
         } else {
+            apply(Operand, arg);
             operands.push(arg);
             options &= !stop_at_operand;
         }
@@ -389,6 +439,10 @@ impl Reader<'_, '_> {
         let mut wget_destination = None;
         let mut wget_spider = false;
         let mut ssh_no_command = false;
+        let mut output_directory = None;
+        let mut curl_destinations = Vec::new();
+        let mut curl_remote_all = false;
+        let mut downloads = Vec::new();
         scan(
             args,
             specs,
@@ -397,6 +451,11 @@ impl Reader<'_, '_> {
             |effect, arg| match effect {
                 WgetDestination => wget_destination = Some(arg.clone()),
                 WgetSpider => wget_spider = true,
+                OutputDirectory => output_directory = Some(arg.clone()),
+                CurlDestination => curl_destinations.push(Some(arg.clone())),
+                WriteDefault => curl_destinations.push(None),
+                CurlRemoteNameAll => curl_remote_all = true,
+                Operand | Url if stance != ProgramWrites::Ssh => downloads.push(arg.clone()),
                 SshNoCommand => ssh_no_command = true,
                 SshSetting
                     if arg.texts.iter().any(|text| {
@@ -417,8 +476,32 @@ impl Reader<'_, '_> {
                 _ => self.option_effect(effect, arg),
             },
         );
-        if stance == ProgramWrites::Wget && !wget_spider {
-            self.write(&wget_destination.unwrap_or_else(|| Value::literal(UNKNOWN_PATH, line)));
+        if stance == ProgramWrites::Curl {
+            let mut destinations = curl_destinations.into_iter();
+            for url in &downloads {
+                match destinations.next() {
+                    Some(Some(path)) => self.write_under(output_directory.as_ref(), &path),
+                    Some(None) => self.write_download(output_directory.as_ref(), url),
+                    None if curl_remote_all => self.write_download(output_directory.as_ref(), url),
+                    None => {}
+                }
+            }
+            for path in destinations {
+                self.write_under(
+                    output_directory.as_ref(),
+                    &path.unwrap_or_else(|| Value::literal(UNKNOWN_PATH, line)),
+                );
+            }
+        } else if stance == ProgramWrites::Wget && !wget_spider {
+            if let Some(path) = wget_destination {
+                self.write(&path);
+            } else if downloads.is_empty() {
+                self.write_path(UNKNOWN_PATH, line);
+            } else {
+                for url in &downloads {
+                    self.write_download(output_directory.as_ref(), url);
+                }
+            }
         } else if stance == ProgramWrites::Ssh && !ssh_no_command {
             self.uncertain(Reason::ComputedAccess, line);
         }
@@ -433,7 +516,6 @@ impl Reader<'_, '_> {
                 self.uncertain(Reason::ComputedAccess, arg.line);
             }
             Unknown => self.uncertain(Reason::ComputedAccess, arg.line),
-            WriteDefault => self.write(&Value::literal(UNKNOWN_PATH, arg.line)),
             Netrc => self.read_path(&Value::literal("~/.netrc", arg.line)),
             CurlData | CurlForm | CurlUrlencode | CurlCookie => {
                 for text in &arg.texts {
@@ -460,6 +542,68 @@ impl Reader<'_, '_> {
                 }
             }
             _ => {}
+        }
+    }
+
+    fn write_download(&mut self, directory: Option<&Value>, url: &Value) {
+        let name = url_name(url, false).unwrap_or(UNKNOWN_PATH);
+        self.write_under(directory, &Value::literal(name, url.line));
+    }
+
+    pub(super) fn write_under(&mut self, directory: Option<&Value>, path: &Value) {
+        if let Some(directory) = directory
+            && !path.is(UNKNOWN_PATH)
+            && !path.is("-")
+            && !path.starts_with('/')
+        {
+            // These values are already resolved. Preserve any useful spelling
+            // when the destination includes a shell expansion.
+            let name = |value: &Value| {
+                value
+                    .spelling
+                    .as_ref()
+                    .map(|spelling| spelling.text.clone())
+                    .or_else(|| {
+                        let [text] = value.texts.as_slice() else {
+                            return None;
+                        };
+                        (!value.dynamic).then(|| text.clone())
+                    })
+            };
+            if let (Some(dir), Some(file)) = (name(directory), name(path)) {
+                let separator = if dir.is_empty() || dir.ends_with('/') {
+                    ""
+                } else {
+                    "/"
+                };
+                self.write_path(&format!("{dir}{separator}{file}"), path.line);
+            } else {
+                self.write_path(UNKNOWN_PATH, path.line);
+            }
+        } else {
+            self.write(path);
+        }
+    }
+
+    pub(super) fn clone_destination(
+        &mut self,
+        args: &[Value],
+        directory: Option<&Value>,
+        line: usize,
+    ) {
+        let operands = scan(args, GIT_CLONE, false, None, |effect, arg| {
+            if effect == Write {
+                self.write_under(directory, arg);
+            }
+        });
+        if let Some(destination) = operands.get(1) {
+            self.write_under(directory, destination);
+        } else if let Some(repository) = operands.first() {
+            let name = url_name(repository, true).unwrap_or(UNKNOWN_PATH);
+            let name = name.strip_suffix(".git").unwrap_or(name);
+            self.write_under(directory, &Value::literal(name, repository.line));
+        } else {
+            self.write_path(UNKNOWN_PATH, line);
         }
     }
 
@@ -564,7 +708,7 @@ mod tests {
 
     #[test]
     fn every_option_row_consumes_its_operand_as_declared() {
-        for specs in [CURL, WGET, SSH, SORT, UNIQ, SPLIT, HISTORY] {
+        for specs in [CURL, WGET, SSH, GIT_CLONE, SORT, UNIQ, SPLIT, HISTORY] {
             for spec in specs {
                 let mut spellings = Vec::new();
                 if spec.short != '\0' {
@@ -584,7 +728,10 @@ mod tests {
                         assert_eq!(observed, [(spec.effect, "operand".into())], "{spelling}");
                         assert!(operands.is_empty(), "{spelling}");
                     } else {
-                        assert_eq!(observed, [(spec.effect, spelling)]);
+                        assert_eq!(
+                            observed,
+                            [(spec.effect, spelling), (Operand, "operand".into())]
+                        );
                         assert_eq!(operands.len(), 1);
                     }
                 }

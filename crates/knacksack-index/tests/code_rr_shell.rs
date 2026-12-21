@@ -60,7 +60,7 @@ shell_cases! {
     rr_b_i1_curl_output: Writes => assert_reported, "curl -o out https://example.test/file";
     rr_b_i1_curl_remote_name: Writes => assert_reported, "curl -O https://example.test/file";
     rr_b_i1_curl_cluster: Writes => assert_reported, "curl -sSLo out https://example.test/file";
-    rr_b_i1_curl_output_dir: Writes => assert_reported, "curl --output-dir=downloads https://example.test/file";
+    rr_b_i1_curl_output_dir: Writes => assert_reported, "curl -O --output-dir=downloads https://example.test/file";
     rr_b_i1_curl_output_long: Writes => assert_reported, "curl --output out https://example.test/file";
     rr_b_i1_curl_cookie_short: Writes => assert_reported, "curl -c jar https://example.test/file";
     rr_b_i1_curl_cookie_jar: Writes => assert_reported, "curl --cookie-jar=jar https://example.test/file";

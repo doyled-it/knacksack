@@ -173,3 +173,59 @@ fn comparison_operands_in_double_brackets_are_reads() {
         assert!(got.writes.is_empty());
     }
 }
+
+#[test]
+fn clone_writes_the_destination_or_repository_name() {
+    // Review inputs sh18, s2-15 and s2-16.
+    for (script, expected) in [
+        ("git clone https://github.com/o/r.git /tmp/r", "/tmp/r"),
+        ("git clone https://github.com/o/r.git", "r"),
+        ("git clone git@github.com:o/r.git /tmp/rr", "/tmp/rr"),
+        (
+            "git -C /tmp clone --depth 1 https://github.com/o/r.git",
+            "/tmp/r",
+        ),
+        ("git clone git@github.com:r.git", "r"),
+    ] {
+        assert_eq!(names(&shell(script).writes), [expected], "{script}");
+    }
+}
+
+#[test]
+fn download_writes_use_output_names_and_directories() {
+    // Review inputs s2-13, sh83, sh84 and t3-10.
+    for (script, expected) in [
+        (
+            "wget -P /tmp/dl https://dl.example.com/f.zip",
+            "/tmp/dl/f.zip",
+        ),
+        ("wget https://dl.example.com/f.zip", "f.zip"),
+        ("curl -O https://dl.example.com/f.zip", "f.zip"),
+        ("curl -o file https://dl.example.com/f.zip", "file"),
+        (
+            "curl -O --output-dir /tmp/dl https://dl.example.com/f.zip",
+            "/tmp/dl/f.zip",
+        ),
+        (
+            "curl -o file --output-dir /tmp/dl https://dl.example.com/f.zip",
+            "/tmp/dl/file",
+        ),
+        (
+            r#"curl -O "https://dl.example.com/$DIR/f.zip?x=$QUERY""#,
+            "f.zip",
+        ),
+        (
+            r#"curl -O "https://dl.example.com/$FILE""#,
+            "(path built at run time)",
+        ),
+    ] {
+        assert_eq!(names(&shell(script).writes), [expected], "{script}");
+    }
+}
+
+#[test]
+fn redirection_reports_process_substitution_writes_and_ignores_devices() {
+    // Review inputs t3-32 and t3-33.
+    let script = "cmd > >(tee /tmp/ps.log)\necho hi > /dev/tty > /dev/null > /dev/stdout > /dev/stderr > /dev/fd/3 > /dev/stdin";
+    assert_eq!(names(&shell(script).writes), ["/tmp/ps.log"]);
+}

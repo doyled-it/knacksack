@@ -1182,7 +1182,10 @@ impl<'a, 'b> Reader<'a, 'b> {
             if matches!(kind, RedirectKind::Read | RedirectKind::ReadWrite) {
                 self.read_path(&target);
             }
-            if matches!(kind, RedirectKind::Write | RedirectKind::ReadWrite) {
+            if matches!(kind, RedirectKind::Write | RedirectKind::ReadWrite)
+                && !(redirect.target.raw.starts_with(">(")
+                    && matches!(redirect.target.pieces.as_slice(), [Piece::Substitution(_)]))
+            {
                 self.write(&target);
             }
             if kind == RedirectKind::OutputDescriptor {
@@ -1760,6 +1763,7 @@ impl<'a, 'b> Reader<'a, 'b> {
         if shell {
             match program {
                 "alias" => {
+                    self.builtin_effects(program, args, line);
                     for arg in args {
                         if let [text] = arg.texts.as_slice()
                             && let Some((name, body)) = text.split_once('=')
@@ -2251,7 +2255,13 @@ impl<'a, 'b> Reader<'a, 'b> {
     }
 
     fn write_path(&mut self, text: &str, line: usize) {
-        if !matches!(text, "" | "-" | "/dev/null") && !text.starts_with("/dev/std") {
+        if !matches!(
+            text,
+            "" | "-" | "/dev/null" | "/dev/tty" | "/dev/stdin" | "/dev/stdout" | "/dev/stderr"
+        ) && !text
+            .strip_prefix("/dev/fd/")
+            .is_some_and(|fd| !fd.is_empty() && fd.bytes().all(|byte| byte.is_ascii_digit()))
+        {
             self.output
                 .findings
                 .writes
@@ -2429,11 +2439,21 @@ impl<'a, 'b> Reader<'a, 'b> {
 
     fn git_write(&mut self, args: &[Value], line: usize) {
         let mut location = ".";
+        let mut directory = None;
         let mut args = args.iter();
-        while let Some(arg) = args.next().filter(|arg| arg.starts_with('-')) {
+        while let Some(arg) = args.next() {
+            if arg.is("clone") {
+                return self.clone_destination(args.as_slice(), directory.as_ref(), line);
+            }
+            if !arg.starts_with('-') {
+                break;
+            }
             if arg.is_one_of(&["-C", "--git-dir", "--work-tree"]) {
-                location = args
-                    .next()
+                let operand = args.next();
+                if arg.is("-C") {
+                    directory = operand.cloned();
+                }
+                location = operand
                     .filter(|arg| !arg.dynamic)
                     .and_then(|arg| arg.texts.first())
                     .map_or(UNKNOWN_PATH, String::as_str);
@@ -2442,6 +2462,9 @@ impl<'a, 'b> Reader<'a, 'b> {
                     .or_else(|| text.strip_prefix("--git-dir="))
                     .or_else(|| text.strip_prefix("--work-tree="))
             }) {
+                if arg.has_prefix(&["-C"]) {
+                    directory = Some(arg.stripping("-C"));
+                }
                 location = if arg.dynamic { UNKNOWN_PATH } else { path };
             } else if arg.is_one_of(&["-c", "--namespace", "--config-env"]) {
                 args.next();
