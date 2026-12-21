@@ -1806,6 +1806,21 @@ fn add_with_skip(selector: &'static str, file: &str, contents: &str) {
             self.0.set(self.0.get() + 1);
             assert_eq!(parts.len(), 2);
             assert!(parts.iter().all(|part| part.case == Case::New));
+            if self.2 == "hook:session_start" {
+                let mut review = Vec::new();
+                super::trust::write_review_lines(
+                    &mut review,
+                    &crate::output::theme::Theme::plain(100),
+                    parts,
+                    false,
+                )
+                .unwrap();
+                let review = String::from_utf8(review).unwrap();
+                assert!(
+                    review.contains("ks found none of these in the code it read."),
+                    "{review}"
+                );
+            }
             assert_eq!(
                 skippable
                     .iter()
