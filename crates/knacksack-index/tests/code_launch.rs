@@ -73,7 +73,8 @@ fn a_package_launch_lists_its_root_variables_only_as_metadata() {
         r#""${CLAUDE_PLUGIN_ROOT}/hooks/run.sh" "$PLUGIN_ROOT/input" "$CLAUDE_PLUGIN_DATA/output""#,
         vec![exe("hooks/run.sh", "true")],
     ));
-    assert!(got.programs.is_empty());
+    assert_eq!(got.programs.len(), 1);
+    assert_eq!(got.programs[0].name, "hooks/run.sh");
     assert!(got.unfollowed.is_empty(), "{got:?}");
     assert_eq!(
         got.env

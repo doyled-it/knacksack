@@ -389,7 +389,7 @@ fn reads_shell_launches_and_files_using_folded_reach() {
             .iter()
             .map(|item| item.name.as_str())
             .collect::<Vec<_>>(),
-        ["curl"]
+        ["curl", "hooks/START.sh"]
     );
     assert!(!got.hosts.is_empty());
     assert!(got.writes.is_empty());

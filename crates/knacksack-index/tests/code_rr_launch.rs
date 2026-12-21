@@ -344,7 +344,17 @@ fn rr_b_i6_hook_can_launch_relative_to_an_explicit_package_root() {
         exe("helper", "#!/bin/sh\necho ready"),
     ]);
     assert_eq!(found.files.read, ["helper"]);
-    common::assert_no_findings(&found);
+    assert_eq!(found.programs.len(), 1);
+    assert_eq!(found.programs[0].name, "helper");
+    for category in [
+        Category::Network,
+        Category::Writes,
+        Category::Secrets,
+        Category::Sensitive,
+    ] {
+        common::assert_empty(&found, category);
+    }
+    assert!(found.unfollowed.is_empty(), "{found:?}");
 }
 
 #[test]

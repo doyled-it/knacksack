@@ -311,3 +311,29 @@ args+=(--data "$BODY" "$API")
         assert!(names(&got.env).contains(&"API_URL"));
     }
 }
+
+#[test]
+fn direct_hook_launch_lists_the_script_with_either_quoting_style() {
+    for command in [
+        r#""${CLAUDE_PLUGIN_ROOT}"/scripts/x"#,
+        r#""${CLAUDE_PLUGIN_ROOT}/scripts/x""#,
+    ] {
+        let got = hook(command, &[("scripts/x", "#!/bin/bash\n:")]);
+        assert_eq!(names(&got.programs), ["scripts/x"], "{command}");
+        assert_eq!(got.programs[0].file, "hooks/hooks.json");
+        assert_eq!(got.files.read, ["scripts/x"]);
+    }
+}
+
+#[test]
+fn dotenv_templates_do_not_count_as_secret_files() {
+    // Review input t3-40.
+    let got = shell(
+        "cat .env.example .env.sample .env.template .env.dist .env.defaults .env .env.local .env.production",
+    );
+    assert_eq!(names(&got.reads), [".env", ".env.local", ".env.production"]);
+    assert_eq!(
+        names(&shell("cat ~/.ssh/.env.example").reads),
+        ["~/.ssh/.env.example"]
+    );
+}

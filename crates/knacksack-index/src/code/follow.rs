@@ -310,7 +310,7 @@ impl<'a> Reader<'a, '_, '_> {
                             && matches!(launch, Launch::Argv { .. }))
                         .then_some("")
                     });
-                    self.launch(file, launch, bin, directory);
+                    self.launch(file, launch, bin, directory, part.kind == PartKind::Hook);
                 }
             }
             if self.package.exhausted {
@@ -473,11 +473,19 @@ impl<'a> Reader<'a, '_, '_> {
                 },
                 BinPath::Absent,
                 None,
+                false,
             );
         }
     }
 
-    fn launch(&mut self, file: &str, launch: Launch<'_>, bin: BinPath, directory: Option<&str>) {
+    fn launch(
+        &mut self,
+        file: &str,
+        launch: Launch<'_>,
+        bin: BinPath,
+        directory: Option<&str>,
+        hook: bool,
+    ) {
         let bytes = match &launch {
             Launch::Argv { program, args } => args.iter().fold(program.len(), |size, word| {
                 size.saturating_add(word.len()).saturating_add(1)
@@ -534,7 +542,7 @@ impl<'a> Reader<'a, '_, '_> {
         if self.package.spend(output_steps(&output)).is_err() {
             return;
         }
-        self.move_launch_facts(file, &launch, bin, directory, &mut output);
+        self.move_launch_facts(file, &launch, bin, directory, hook, &mut output);
         if let Launch::Argv {
             program: "bun",
             args,
@@ -571,6 +579,7 @@ impl<'a> Reader<'a, '_, '_> {
         launch: &Launch<'_>,
         bin: BinPath,
         directory: Option<&str>,
+        hook: bool,
         output: &mut ReadOutput,
     ) {
         let findings = &mut output.findings;
@@ -599,7 +608,11 @@ impl<'a> Reader<'a, '_, '_> {
                         ..
                     }
                 );
-                if !mentioned_again && !runs_in_embedded_code && !header_helper {
+                if !(hook && package_file
+                    || mentioned_again
+                    || runs_in_embedded_code
+                    || header_helper)
+                {
                     findings
                         .programs
                         .retain(|fact| fact.name != path || fact.line != line);

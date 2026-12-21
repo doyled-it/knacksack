@@ -2337,7 +2337,7 @@ impl<'a, 'b> Reader<'a, 'b> {
             {
                 self.uncertain(Reason::ReadsWholeEnvironment, arg.line);
             }
-            if tables::sensitive_path(text) {
+            if shell_sensitive_path(text) {
                 self.output
                     .findings
                     .reads
@@ -2351,9 +2351,7 @@ impl<'a, 'b> Reader<'a, 'b> {
                 self.uncertain(Reason::ComputedAccess, arg.line);
             }
         }
-        if !metadata_only
-            && arg.dynamic
-            && !arg.texts.iter().any(|text| tables::sensitive_path(text))
+        if !metadata_only && arg.dynamic && !arg.texts.iter().any(|text| shell_sensitive_path(text))
         {
             self.uncertain(Reason::ComputedAccess, arg.line);
         }
@@ -3076,6 +3074,25 @@ fn printf_assigns(args: &[Value]) -> bool {
 
 fn relative_path(path: &str) -> bool {
     !path.is_empty() && !path.starts_with(['/', '~', '-', '$']) && !path.contains("://")
+}
+
+fn shell_sensitive_path(path: &str) -> bool {
+    let basename = path.rsplit('/').find(|part| !matches!(*part, "" | "."));
+    if basename.is_some_and(|name| {
+        [
+            ".env.example",
+            ".env.sample",
+            ".env.template",
+            ".env.dist",
+            ".env.defaults",
+        ]
+        .iter()
+        .any(|template| name.eq_ignore_ascii_case(template))
+    }) {
+        // Check the enclosing location independently of the dotenv template.
+        return tables::sensitive_path(&format!("{path}/file"));
+    }
+    tables::sensitive_path(path)
 }
 
 fn valid_shell_host(host: &str) -> Option<&str> {
