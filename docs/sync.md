@@ -347,8 +347,11 @@ is unset, the frame cannot fit on screen, or raw mode is unavailable.
 Answer `y` at each `Leave out? [y/N]` prompt for a group you want to exclude.
 `NO_COLOR` works with the checkbox picker. JSON and unattended runs do not open
 either picker.
-If SIGTERM or SIGHUP ends the process during the checkbox picker, the terminal
-may remain in raw mode with the cursor hidden.
+
+On Unix, SIGINT, SIGTERM or SIGHUP during a raw prompt or the full-screen review
+restores the terminal and counts as a decline. `ks` then ends by that signal.
+After terminal restoration, a second signal ends the process at once. SIGKILL
+cannot be handled and can leave the terminal in raw mode.
 
 The compact lock prompt asks for local confirmation and offers no picker. Declining it names the other ways to leave a part out: `ks add <package> --without <part>`, or `without = [...]` in the entry in `ks.toml`.
 
