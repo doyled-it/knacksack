@@ -219,6 +219,31 @@ mod macos {
     }
 
     #[test]
+    fn plugin_shebang_works_from_scratch_home_and_the_plugin_parent() {
+        let Some(fixture) = Fixture::new() else {
+            return;
+        };
+        let home = fixture.scratch.path().canonicalize().unwrap();
+        let parent = home.join("Library/knx");
+        let plugin = parent.join("plugin");
+        fs::create_dir_all(&plugin).unwrap();
+        let script = plugin.join("hook");
+        write_executable(&script, "#!/bin/sh\nprintf '%s' hook-ran\n");
+        for cwd in [&home, &parent] {
+            fixture
+                .exec(&PowerTable::default())
+                .current_dir(cwd)
+                .env("CLAUDE_PLUGIN_ROOT", &plugin)
+                .args(["--blocking", "--"])
+                .arg(&script)
+                .assert()
+                .success()
+                .stdout("hook-ran")
+                .stderr("");
+        }
+    }
+
+    #[test]
     fn plugin_root_flag_and_environment_select_only_the_plugin_tree() {
         let Some(fixture) = Fixture::new() else {
             return;

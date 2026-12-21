@@ -441,6 +441,7 @@ fn shebang_inference_only_considers_read_only_plugin_files() {
         (plugin.join("hooks/outside-link"), cwd.as_path(), false),
         (cwd.join("start"), cwd.as_path(), false),
         (cwd.join("start"), plugin, true),
+        (plugin.join("hooks/start"), plugin.parent().unwrap(), true),
         (PathBuf::from("/outside/start"), plugin, false),
     ] {
         assert_eq!(

@@ -257,7 +257,7 @@ pub(super) fn can_infer_shebang(
         return false;
     };
     candidate.starts_with(&plugin)
-        && (cwd == plugin || !candidate.starts_with(cwd))
+        && (cwd == plugin || !cwd.starts_with(&plugin) || !candidate.starts_with(cwd))
         && !write.iter().any(|root| candidate.starts_with(root))
 }
 
