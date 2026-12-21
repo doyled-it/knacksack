@@ -2,9 +2,12 @@ use std::borrow::Cow;
 
 use super::{LimitReached, MAX_DEPTH, Reason};
 
-// Token and piece vectors grow geometrically. Keep the logical footprint within
-// eight bytes per source byte, leaving room for their spare capacity.
+// Keep the logical footprint proportional for large inputs. Allow a denser
+// token stream for the first 64 KiB, where ordinary short scripts used to hit
+// the storage cap while still having steps left.
 const STORAGE_PER_BYTE: usize = 8;
+const DENSE_INPUT_BYTES: usize = 64 * 1024;
+const EXTRA_STORAGE_PER_BYTE: usize = 40;
 const MIN_STORAGE: usize = 64 * 1024;
 
 #[derive(Debug)]
@@ -12,6 +15,7 @@ pub(super) struct Word<'a> {
     pub raw: &'a str,
     pub pieces: Vec<Piece<'a>>,
     pub line: usize,
+    pub may_split: bool,
     unquoted_brace: bool,
 }
 
@@ -52,8 +56,10 @@ pub(super) enum Piece<'a> {
         quoted: bool,
     },
     Unknown(Reason),
+    Data(&'a str),
     Glob(char),
     Substitution(Vec<Token<'a>>),
+    Arithmetic(Vec<Token<'a>>),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -117,7 +123,7 @@ pub(super) struct Lexer<'a, 'b> {
     storage_left: usize,
 }
 
-fn name_prefix(text: &str) -> &str {
+pub(super) fn name_prefix(text: &str) -> &str {
     if !text.starts_with(|ch: char| ch == '_' || ch.is_ascii_alphabetic()) {
         return "";
     }
@@ -130,13 +136,55 @@ pub(super) fn identifier(text: &str) -> bool {
     !text.is_empty() && name_prefix(text) == text
 }
 
+fn parameter_prefix(text: &str) -> &str {
+    if text.starts_with(|ch: char| ch.is_ascii_digit()) {
+        text.split(|ch: char| !ch.is_ascii_digit())
+            .next()
+            .unwrap_or("")
+    } else if text.starts_with(['@', '*', '#', '?', '$', '!', '-']) {
+        &text[..1]
+    } else {
+        name_prefix(text)
+    }
+}
+
+fn simple_fallback(mut text: &str) -> bool {
+    while let Some((literal, reference)) = text.split_once('$') {
+        let name = name_prefix(reference);
+        if name.is_empty() || !fallback_literal(literal) {
+            return false;
+        }
+        text = &reference[name.len()..];
+    }
+    fallback_literal(text)
+}
+
+fn fallback_literal(text: &str) -> bool {
+    text.bytes()
+        .all(|byte| byte.is_ascii_alphanumeric() || b" _./:-+".contains(&byte))
+}
+
+fn simple_replacement(text: &str) -> bool {
+    let mut chars = text.chars();
+    while let Some(ch) = chars.next() {
+        match ch {
+            '\\' if matches!(chars.next(), Some('\\' | '"' | '\'' | '/')) => {}
+            '\\' | '"' | '\'' | '$' | '`' | '{' | '\n' => return false,
+            _ => {}
+        }
+    }
+    true
+}
+
 impl<'a, 'b> Lexer<'a, 'b> {
     pub fn new(text: &'a str, line: usize, budget: &'b mut super::Budget) -> Self {
         Self {
             rest: text,
             line,
             budget,
-            storage_left: text.len().saturating_mul(STORAGE_PER_BYTE).max(MIN_STORAGE),
+            storage_left: (text.len().saturating_mul(STORAGE_PER_BYTE)
+                + text.len().min(DENSE_INPUT_BYTES) * EXTRA_STORAGE_PER_BYTE)
+                .max(MIN_STORAGE),
         }
     }
 
@@ -413,6 +461,7 @@ impl<'a, 'b> Lexer<'a, 'b> {
                 raw: plain,
                 pieces: vec![Piece::Literal(Cow::Borrowed(plain))],
                 line,
+                may_split: false,
                 unquoted_brace: plain.contains(['{', '}']),
             });
         }
@@ -421,6 +470,7 @@ impl<'a, 'b> Lexer<'a, 'b> {
         let mut quote = None;
         let mut unquoted_brace = false;
         let mut class_open = false;
+        let mut may_split = false;
         while let Some(ch) = self.rest.chars().next() {
             let process_substitution =
                 quote.is_none() && (self.rest.starts_with("<(") || self.rest.starts_with(">("));
@@ -457,9 +507,12 @@ impl<'a, 'b> Lexer<'a, 'b> {
                     literal.push(escaped);
                 }
             } else if quote != Some('\'') && (matches!(ch, '$' | '`') || process_substitution) {
+                may_split |=
+                    quote.is_none() || self.rest.starts_with("$@") || self.rest.starts_with("${@");
                 self.flush_literal(&mut pieces, &mut literal)?;
                 self.expansion(depth, quote.is_some(), &mut pieces)?;
             } else if quote.is_none() && (matches!(ch, '*' | '?') || ch == ']' && class_open) {
+                may_split = true;
                 self.flush_literal(&mut pieces, &mut literal)?;
                 self.push_piece(&mut pieces, Piece::Glob(ch))?;
                 self.spend()?;
@@ -479,6 +532,7 @@ impl<'a, 'b> Lexer<'a, 'b> {
             raw: &start[..start.len() - self.rest.len()],
             pieces,
             line,
+            may_split,
             unquoted_brace,
         })
     }
@@ -581,6 +635,7 @@ impl<'a, 'b> Lexer<'a, 'b> {
             raw,
             pieces,
             line,
+            may_split: false,
             unquoted_brace: false,
         })
     }
@@ -606,9 +661,8 @@ impl<'a, 'b> Lexer<'a, 'b> {
         self.spend()?;
         let start = self.rest;
         if self.take("$((") {
-            self.push_piece(pieces, Piece::Unknown(Reason::ComputedAccess))?;
-            let nested = self.tokens(depth + 1, Some(')'))?;
-            self.push_piece(pieces, Piece::Substitution(nested))?;
+            let nested = self.tokens_in(depth + 1, Some(')'), true)?;
+            self.push_piece(pieces, Piece::Arithmetic(nested))?;
             if !self.take(")") {
                 return Err(self.error(Reason::FileNotRead));
             }
@@ -623,12 +677,25 @@ impl<'a, 'b> Lexer<'a, 'b> {
                 .rest
                 .split_once('}')
                 .ok_or_else(|| self.error(Reason::FileNotRead))?;
-            let name = name_prefix(param);
+            let name = parameter_prefix(param);
             let raw = &start[..param.len() + 3];
-            if !name.is_empty() {
+            let named = identifier(name);
+            if named {
                 self.push_piece(pieces, Piece::Variable { name, raw, quoted })?;
             }
-            if param != name && !(name == "BASH_SOURCE" && param == "BASH_SOURCE[0]") {
+            let modifier = &param[name.len()..];
+            let fallback = modifier
+                .strip_prefix(":-")
+                .or_else(|| modifier.strip_prefix('-'))
+                .filter(|fallback| simple_fallback(fallback));
+            let plain_replacement = modifier.strip_prefix("//").is_some_and(simple_replacement);
+            if !name.is_empty()
+                && let Some(fallback) = fallback
+            {
+                self.push_piece(pieces, Piece::Data(fallback))?;
+            } else if !name.is_empty() && (plain_replacement || !named && modifier.is_empty()) {
+                self.push_piece(pieces, Piece::Data(""))?;
+            } else if (name.is_empty() || !modifier.is_empty()) && param != "BASH_SOURCE[0]" {
                 let reason = if param.starts_with('!') {
                     Reason::EnvNameAtRunTime
                 } else {
@@ -647,7 +714,7 @@ impl<'a, 'b> Lexer<'a, 'b> {
                     .starts_with(|ch: char| ch.is_ascii_digit() || "@*#?$!-".contains(ch))
                 {
                     self.bump();
-                    self.push_piece(pieces, Piece::Unknown(Reason::CommandBuiltAtRunTime))?;
+                    self.push_piece(pieces, Piece::Data(""))?;
                 } else {
                     self.push_piece(pieces, Piece::Literal("$".into()))?;
                 }
