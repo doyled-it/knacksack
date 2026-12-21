@@ -59,7 +59,11 @@ Reserved names such as `ks`, `knacksack` and `registry` are refused, as are name
 
 ### Static scan
 
-The static scan checks shared code and every loader file once per distinct powers table. It flags network use with no `net` declared, writes outside `fs.write`, secret-looking environment reads with no `env`, programs outside `exec`, and decode-and-execute patterns. It uses empty powers when a part is undeclared or when the package has no parts. The scan is a heuristic.
+The service reads shell, Python, JavaScript and TypeScript reached from supported executable parts. It shares file readings across the package and checks each part against its own powers table. It uses empty powers for undeclared parts. The line scanner still checks unsupported languages and selected files with no launch to interpret.
+
+The `network`, `fs-write`, `env`, `exec` and `fs-read` flags give the path and line of an observation. The service adds `unfollowed: <part id>` when it cannot finish following a part, such as when it encounters an unfamiliar program or package, cannot read a file, or reaches a reading limit. The fallback adds `file-not-read: <path>` for unsupported files and files it skips at its input limit.
+
+The reader's input limits are 4 MiB per file, 4 MiB per part and 16 MiB per package. The line scanner has its own 4 MiB per file and 16 MiB per publish limits. The archive limits apply separately. Scan findings are advisory. The service uses executable records and undeclared flags for the hold rules below.
 
 For every part that at least one supported agent runs and that lacks a matching table in `ks.toml`, the service adds its ID to the corresponding flag. The prefixes are `undeclared hooks: `, `undeclared mcp: `, `undeclared lsp: `, `undeclared monitors: `, `undeclared modules: ` and `undeclared settings: `. Skill and command frontmatter hooks use the hook flag. Hooks ignored by all supported agents produce no flag. Each flag lists the IDs in sorted order, separated by a comma and a space (`, `). IDs may themselves contain commas. The `undeclared content: sha256:<hex>` flag detects changes even if the displayed list looks the same. The service computes it by hashing the concatenated raw 32-byte part digests in sorted order. It keeps these flags when the flag list is cut at 200. `ks info` shows the content digest with `-v`, and `--json` includes it.
 
