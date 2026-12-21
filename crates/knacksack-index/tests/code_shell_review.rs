@@ -123,6 +123,46 @@ fn coproc_starts_its_operand_and_owns_the_default_array() {
 }
 
 #[test]
+fn literal_trap_actions_are_read_as_shell_code_at_registration() {
+    // Review inputs b07 and sh77.
+    for (script, path) in [
+        ("echo before\ntrap 'rm -f /tmp/x' EXIT", "/tmp/x"),
+        ("echo before\ntrap 'rm -f /tmp/tr.$$' EXIT", "/tmp/tr.$$"),
+        ("echo before\nbuiltin trap -- 'rm -f /tmp/x' EXIT", "/tmp/x"),
+    ] {
+        let got = shell(script);
+        assert_eq!(names(&got.programs), ["rm"], "{got:?}");
+        assert_eq!(names(&got.writes), [path], "{got:?}");
+        assert_eq!(got.writes[0].line, 2);
+        assert!(
+            !got.unfollowed
+                .iter()
+                .any(|site| site.reason == Reason::RunsCodeBuiltAtRunTime)
+        );
+    }
+    let got = shell("trap cleanup EXIT\ncleanup() { rm -rf \"$WORK\"; }\nWORK=$(mktemp -d)");
+    assert_eq!(names(&got.programs), ["mktemp", "rm"]);
+    assert!(got.env.is_empty(), "{got:?}");
+}
+
+#[test]
+fn computed_trap_actions_are_unfollowed() {
+    for script in [
+        r#"trap "$PAYLOAD" EXIT"#,
+        r#"PAYLOAD='rm -f /tmp/x'; trap "$PAYLOAD" EXIT"#,
+        r#"trap "rm -f ${TMPDIR:-/tmp}/x" EXIT"#,
+    ] {
+        let got = shell(script);
+        assert!(got.writes.is_empty(), "{got:?}");
+        assert!(
+            got.unfollowed
+                .iter()
+                .any(|site| site.reason == Reason::RunsCodeBuiltAtRunTime && site.line == 1)
+        );
+    }
+}
+
+#[test]
 fn script_directory_sources_bind_functions_and_variables() {
     for (assignment, operand) in [
         (r#"_HOOK_DIR="${BASH_SOURCE[0]%/*}""#, "$_HOOK_DIR/lib.sh"),

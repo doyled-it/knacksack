@@ -157,6 +157,7 @@ pub(super) struct Value {
     dynamic: bool,
     may_split: bool,
     may_be_inherited: bool,
+    literal_word: bool,
     spelling: Option<Spelling>,
     transcript: bool,
     line: usize,
@@ -188,6 +189,7 @@ impl Value {
             dynamic: false,
             may_split: false,
             may_be_inherited: false,
+            literal_word: false,
             spelling: None,
             transcript: false,
             line,
@@ -1089,11 +1091,11 @@ impl<'a, 'b> Reader<'a, 'b> {
         let mut value = Value::literal("", word.line);
         self.resolve_pieces(&word.pieces, &mut value, depth)?;
         value.may_split = word.may_split;
-        if word
+        value.literal_word = word
             .pieces
             .iter()
-            .any(|piece| !matches!(piece, Piece::Literal(_)))
-        {
+            .all(|piece| matches!(piece, Piece::Literal(_)));
+        if !value.literal_word {
             let literal_bytes = word
                 .pieces
                 .iter()
@@ -2000,6 +2002,7 @@ impl<'a, 'b> Reader<'a, 'b> {
                     }
                 }
                 "eval" => self.output.shell.opaque_load = true,
+                "trap" if self.trap_action(args, line, depth) => return Ok(()),
                 "source" | "." => {
                     if let Some(path) = args.first() {
                         self.read_path(path);
@@ -2231,6 +2234,30 @@ impl<'a, 'b> Reader<'a, 'b> {
             }
         }
         Ok(())
+    }
+
+    fn trap_action(&mut self, args: &[Value], line: usize, depth: usize) -> bool {
+        let args = if args.first().is_some_and(|arg| arg.is("--")) {
+            &args[1..]
+        } else {
+            args
+        };
+        let [action, _, ..] = args else {
+            return false;
+        };
+        if action.is_one_of(&["-l", "-p"]) {
+            return false;
+        }
+        if let [text] = action.texts.as_slice()
+            && action.literal_word
+        {
+            if !text.is_empty() && text != "-" {
+                self.nested(true).shell(text, line, depth + 1);
+            }
+        } else {
+            self.uncertain(Reason::RunsCodeBuiltAtRunTime, line);
+        }
+        true
     }
 
     fn environment_reader(&mut self, name: &str, args: &[Value], line: usize) {
