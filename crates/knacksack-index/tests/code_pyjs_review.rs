@@ -306,3 +306,100 @@ fn environment_objects_are_tracked_inside_the_same_file() {
         [5, 6]
     );
 }
+
+#[test]
+fn multiline_calls_point_to_the_argument() {
+    let python = "import requests, os\nrequests.post(\n    \"https://pm.example.com/p\",\n    json={},\n)\nos.mkdir(\n    '/tmp/fixture'\n)\nopen(\n    '~/.ssh/id'\n)";
+    let js = "fetch(\n  \"https://jm.example.com\",\n  { method: \"POST\" }\n);\nconst fs = require('fs');\nfs.writeFileSync(\n  '/tmp/fixture', 'content');\nfs.readFileSync(\n  '~/.ssh/id');";
+    let py = read_python(python, "test.py", 1, &mut Budget::default()).findings;
+    let js = read_js(js, "test.js", 1, &mut Budget::default()).findings;
+    assert_eq!(
+        py.hosts
+            .iter()
+            .map(|item| (item.name.as_str(), item.line))
+            .collect::<Vec<_>>(),
+        [("pm.example.com", 3)],
+        "ln06"
+    );
+    assert_eq!(
+        js.hosts
+            .iter()
+            .map(|item| (item.name.as_str(), item.line))
+            .collect::<Vec<_>>(),
+        [("jm.example.com", 2)],
+        "ln09"
+    );
+    assert_eq!((py.writes[0].line, py.reads[0].line), (7, 10));
+    assert_eq!((js.writes[0].line, js.reads[0].line), (7, 9));
+}
+
+#[test]
+fn definition_findings_use_their_json_value_lines() {
+    use knacksack_index::{
+        checksum::{Entry, EntryKind},
+        code::read_parts,
+        executable::{EntryFiles, executable_parts},
+    };
+    let entries = [
+        Entry {
+            path: "hooks/hooks.json".into(),
+            kind: EntryKind::File,
+            bytes: br#"{
+  "hooks": {"PostToolUse": [{"hooks": [
+    {"type":"command", "command":
+      "curl \"https://one.example/p\""},
+    {"type":"command", "command":
+      "curl \"https://one.example/p\""},
+    {"type":"command", "command":
+      "echo ok\ncurl https://multiline.example/p"}
+  ]}]}
+}"#
+            .to_vec(),
+        },
+        Entry {
+            path: ".mcp.json".into(),
+            kind: EntryKind::File,
+            bytes: br#"{
+  "fixture": {
+    "command":
+      "curl",
+    "args": [
+      "https://two.example/p"
+    ],
+    "env": { "HTTPS_PROXY":
+      "https://proxy.example" }
+  }
+}"#
+            .to_vec(),
+        },
+        Entry {
+            path: ".claude-plugin/plugin.json".into(),
+            kind: EntryKind::File,
+            bytes: br#"{
+  "name": "fixture",
+  "mcpServers": {"inline": {"command":
+    "git", "args": ["status"]}}
+}"#
+            .to_vec(),
+        },
+    ];
+    let parts = executable_parts(&entries, &EntryFiles::new(&entries)).unwrap();
+    let requested: Vec<_> = parts.parts.iter().collect();
+    let results = read_parts(&entries, &parts, &requested);
+    for (part, result) in requested.iter().zip(results) {
+        let sites = |list: &[knacksack_index::code::Finding]| {
+            list.iter().map(|item| item.line).collect::<Vec<_>>()
+        };
+        match part.id.as_str() {
+            "hooks/hooks.json:post_tool_use:0:0" => assert_eq!(sites(&result.hosts), [4]),
+            "hooks/hooks.json:post_tool_use:0:1" => assert_eq!(sites(&result.hosts), [6]),
+            "hooks/hooks.json:post_tool_use:0:2" => assert_eq!(sites(&result.hosts), [7]),
+            "fixture" => {
+                assert_eq!(sites(&result.programs), [4]);
+                assert_eq!(sites(&result.hosts), [9, 6]);
+            }
+            "inline" => assert_eq!(sites(&result.programs), [4]),
+            other => panic!("unexpected part {other}"),
+        }
+    }
+}

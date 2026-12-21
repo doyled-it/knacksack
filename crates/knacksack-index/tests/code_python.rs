@@ -110,7 +110,7 @@ send(
             "https://example.com/payload"
         ]
     );
-    assert_eq!(got.hosts[0].line, 3);
+    assert_eq!(got.hosts[0].line, 4);
     assert!(got.unfollowed.is_empty());
 }
 

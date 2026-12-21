@@ -22,6 +22,7 @@ impl Reader<'_, '_, '_> {
         match self.operand(file)? {
             Value::List(list) if self.tokens.close(list) != Some(list + 1) => {
                 for (_, arg) in self.tokens.arguments(list) {
+                    let line = self.argument_line(Some(&arg), line);
                     let path = self.operand(Some(arg))?.into_text();
                     self.file_input_path(path.as_deref(), inplace, line);
                 }
@@ -75,6 +76,7 @@ impl Reader<'_, '_, '_> {
 
     pub(super) fn open_descriptor(&mut self, open: usize, line: usize) -> Result<(), LimitReached> {
         let file = self.argument(open, 0, "path")?;
+        let line = self.argument_line(file.as_ref(), line);
         let path = self.operand(file)?.into_text();
         let flags = self.argument(open, 1, "flags")?;
         match flags
@@ -159,6 +161,7 @@ impl Reader<'_, '_, '_> {
         line: usize,
     ) -> Result<(), LimitReached> {
         let file = self.argument_any(open, 0, &["database", "filename", "file"])?;
+        let line = self.argument_line(file.as_ref(), line);
         let path = self.operand(file)?.into_text();
         if name == "sqlite3.connect" {
             match path.as_deref() {
@@ -190,6 +193,7 @@ impl Reader<'_, '_, '_> {
 
     pub(super) fn make_archive(&mut self, open: usize, line: usize) -> Result<(), LimitReached> {
         let base = self.argument(open, 0, "base_name")?;
+        let base_line = self.argument_line(base.as_ref(), line);
         let format = self.argument(open, 1, "format")?;
         let base = self.operand(base)?.into_text();
         let format = self.operand(format)?.into_text();
@@ -204,12 +208,13 @@ impl Reader<'_, '_, '_> {
         };
         if let (Some(base), Some(extension)) = (base, extension) {
             self.budget.spend(base.len() + extension.len())?;
-            self.write(Some(&format!("{base}{extension}")), line);
+            self.write(Some(&format!("{base}{extension}")), base_line);
         } else {
-            self.write(None, line);
+            self.write(None, base_line);
         }
         for (index, keyword) in [(2, "root_dir"), (3, "base_dir")] {
             if let Some(value) = self.argument(open, index, keyword)? {
+                let line = self.argument_line(Some(&value), line);
                 let path = self.operand(Some(value))?.into_text();
                 self.read(path.as_deref(), line);
             }
@@ -242,6 +247,7 @@ impl Reader<'_, '_, '_> {
         line: usize,
     ) -> Result<(), LimitReached> {
         let argument = self.argument_any(open, index, names)?;
+        let line = self.argument_line(argument.as_ref(), line);
         if let Some(range) = &argument
             && self.tokens.name(range.start).is_some()
             && self.tokens.chain(range.start) == range.end

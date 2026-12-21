@@ -490,6 +490,7 @@ impl<'a, 's> Reader<'a, 's, '_> {
             }
             Call::Open => {
                 let file = self.argument_any(open, 0, &["file", "filename", "name"])?;
+                let line = self.argument_line(file.as_ref(), line);
                 let operand = self.operand(file)?;
                 let transcript = matches!(operand, Value::Transcript);
                 let path = operand.into_text();
@@ -507,6 +508,7 @@ impl<'a, 's> Reader<'a, 's, '_> {
                     // The directory APIs default to the working directory.
                     return Ok(true);
                 }
+                let line = self.argument_line(path.as_ref(), line);
                 let path = if path.is_none() && matches!(rule, Call::Netrc) {
                     Some(Cow::Borrowed("~/.netrc"))
                 } else {
@@ -529,8 +531,9 @@ impl<'a, 's> Reader<'a, 's, '_> {
             Call::MakeArchive => self.make_archive(open, line)?,
             Call::UnpackArchive => {
                 let archive = self.argument(open, 0, "filename")?;
+                let source_line = self.argument_line(archive.as_ref(), line);
                 let path = self.operand(archive)?.into_text();
-                self.read(path.as_deref(), line);
+                self.read(path.as_deref(), source_line);
                 self.write_argument(open, 1, &["extract_dir"], line)?;
             }
             Call::ExtractArchive => {
@@ -541,6 +544,7 @@ impl<'a, 's> Reader<'a, 's, '_> {
             Call::Pager => self.uncertain(Reason::RunsThroughAWrapper, line),
             Call::LoggingConfig => {
                 if let Some(filename) = self.argument(open, usize::MAX, "filename")? {
+                    let line = self.argument_line(Some(&filename), line);
                     let path = self.operand(Some(filename))?.into_text();
                     self.write(path.as_deref(), line);
                 }
@@ -551,6 +555,7 @@ impl<'a, 's> Reader<'a, 's, '_> {
                 if matches!(rule, Call::Move) {
                     self.write_argument(open, 0, &["src"], line)?;
                 } else if let Some(source) = self.argument_any(open, 0, &["src", "fsrc"])? {
+                    let line = self.argument_line(Some(&source), line);
                     let path = self.operand(Some(source))?.into_text();
                     self.read(path.as_deref(), line);
                 }
@@ -780,6 +785,12 @@ impl<'a, 's> Reader<'a, 's, '_> {
         range.map_or(Ok(Value::Unknown), |range| self.value(range, true, 0))
     }
 
+    fn argument_line(&self, argument: Option<&Range<usize>>, fallback: usize) -> usize {
+        argument
+            .filter(|range| !range.is_empty())
+            .map_or(fallback, |range| self.tokens.0[range.start].line)
+    }
+
     fn process(
         &mut self,
         name: &str,
@@ -988,6 +999,7 @@ impl<'a, 's> Reader<'a, 's, '_> {
                 .next()
                 .map(|(_, host)| host);
         }
+        let line = self.argument_line(range.as_ref(), line);
         let mut host = None;
         if let Some(mut range) = range {
             if matches!(name, "urllib.request.urlopen" | "@opener.open")

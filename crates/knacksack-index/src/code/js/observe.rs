@@ -293,6 +293,7 @@ impl<'a> Reader<'a, '_> {
         let option = syntax.property(input.clone(), &["hostname", "host", "url"]);
         let allow_bare = plain_host || option.is_some();
         let input = option.unwrap_or(input);
+        let line = self.argument_line(&input, line);
         if let Some((host, source)) = self.literal_url_host(input.clone())? {
             self.contacts.insert(source);
             self.host(&host, line);
@@ -384,6 +385,7 @@ impl<'a> Reader<'a, '_> {
     }
 
     fn write(&mut self, path: Range<usize>, line: usize) -> Result<(), LimitReached> {
+        let line = self.argument_line(&path, line);
         let path = self.path(path, 0)?.unwrap_or(Cow::Borrowed(UNKNOWN_PATH));
         self.output
             .findings
@@ -393,6 +395,7 @@ impl<'a> Reader<'a, '_> {
     }
 
     fn read(&mut self, path: Range<usize>, line: usize) -> Result<(), LimitReached> {
+        let line = self.argument_line(&path, line);
         if self.transcript_path_end(path.start)? == Some(path.end) {
             self.output
                 .findings
@@ -427,6 +430,14 @@ impl<'a> Reader<'a, '_> {
             }
         }
         Ok(())
+    }
+
+    fn argument_line(&self, argument: &Range<usize>, fallback: usize) -> usize {
+        self.syntax
+            .0
+            .get(argument.start)
+            .filter(|_| !argument.is_empty())
+            .map_or(fallback, |token| token.line)
     }
 
     pub(super) fn stdin_json_end(&mut self, start: usize) -> Result<Option<usize>, LimitReached> {
