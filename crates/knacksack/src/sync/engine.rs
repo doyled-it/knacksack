@@ -782,6 +782,15 @@ impl Engine<'_> {
                 }
             }
             if !report.needed.is_empty() {
+                if !request.raw_hook_ids
+                    && (request.dry_run
+                        || (!request.trust
+                            && request.prompter.is_some_and(Prompter::shows_review)
+                            && accepted.is_none()
+                            && !(request.locked && new_approvals)))
+                {
+                    trust::describe_code_findings(&mut report.needed, &prepared);
+                }
                 if request.locked && new_approvals {
                     report.blocked = Some(
                         stale_lock(&self.session.scope)

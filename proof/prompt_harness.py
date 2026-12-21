@@ -4,6 +4,7 @@ terminal emulator driver. Import it from a script in proof/; it reads the first 
 import fcntl
 import os
 import pty
+import re
 import select
 import shutil
 import struct
@@ -188,6 +189,114 @@ def render(screen, colour):
     while lines and not lines[-1]:
         lines.pop()
     return "\n".join(lines) + "\n"
+
+
+class Session:
+    """One ks process on a pseudo terminal with a main and an alternate screen."""
+
+    def __init__(self, root, cols, rows, args, extra=None, cwd="proj", home=None):
+        self.cols, self.rows = cols, rows
+        self.main = DimScreen(cols, rows)
+        self.alt = DimScreen(cols, rows)
+        self.streams = {False: pyte.ByteStream(self.main), True: pyte.ByteStream(self.alt)}
+        self.in_alt = False
+        self.tail = b""
+        self.raw = b""
+        self.alt_entered = 0
+        self.alt_left = 0
+        env = env_for(root, cols, {"KNACKSACK_NO_FULLSCREEN": None, **(extra or {})})
+        if home:
+            env["HOME"] = home
+        print("HOME=" + env["HOME"], file=sys.stderr)
+        self.pid, self.fd = pty.fork()
+        if self.pid == 0:
+            fcntl.ioctl(0, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
+            os.chdir(os.path.join(root, cwd))
+            os.execve(KS, [KS] + args, env)
+        self.status = None
+
+    def feed(self, chunk):
+        data = self.tail + chunk
+        self.raw += chunk
+        self.tail = b""
+        pos = 0
+        for m in re.finditer(rb"\x1b\[\?1049[hl]", data):
+            self.streams[self.in_alt].feed(data[pos : m.start()])
+            self.in_alt = m.group(0) == b"\x1b[?1049h"
+            if self.in_alt:
+                self.alt_entered += 1
+                self.alt.reset()
+            else:
+                self.alt_left += 1
+            pos = m.end()
+        rest = data[pos:]
+        cut = rest.rfind(b"\x1b")
+        if cut != -1 and len(rest) - cut < 10 and not re.match(rb"\x1b\[[0-9;?]*[A-Za-z~]", rest[cut:]):
+            self.tail, rest = rest[cut:], rest[:cut]
+        self.streams[self.in_alt].feed(rest)
+
+    def pump(self, seconds):
+        end = time.time() + seconds
+        while time.time() < end:
+            ready, _, _ = select.select([self.fd], [], [], 0.05)
+            if ready:
+                try:
+                    chunk = os.read(self.fd, 65536)
+                except OSError:
+                    return False
+                if not chunk:
+                    return False
+                self.feed(chunk)
+        return True
+
+    def text(self, alt):
+        return render(self.alt if alt else self.main, False)
+
+    def wait_for(self, needle, alt, timeout=60):
+        end = time.time() + timeout
+        while time.time() < end:
+            if needle in self.text(alt):
+                self.pump(0.3)
+                return
+            if not self.pump(0.2):
+                break
+        raise SystemExit(f"timed out waiting for {needle!r} on the {'alternate' if alt else 'main'} screen:\n{self.text(alt)}")
+
+    def send(self, keys):
+        os.write(self.fd, keys.encode())
+        self.pump(0.5)
+
+    def resize(self, cols, rows):
+        fcntl.ioctl(self.fd, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
+        self.cols, self.rows = cols, rows
+        self.main.resize(rows, cols)
+        self.alt.resize(rows, cols)
+        self.pump(1.0)
+
+    def finish(self):
+        self.pump(2)
+        end = time.time() + 20
+        while time.time() < end:
+            done, status = os.waitpid(self.pid, os.WNOHANG)
+            if done:
+                self.pump(0.5)
+                self.status = os.waitstatus_to_exitcode(status)
+                break
+            self.pump(0.2)
+        else:
+            os.kill(self.pid, 9)
+            self.status = -9
+        # A finished child leaves the line discipline as it last set it.
+        try:
+            flags = termios.tcgetattr(self.fd)[3]
+            self.cooked = bool(flags & termios.ICANON) and bool(flags & termios.ECHO)
+        except termios.error:
+            self.cooked = None
+        return self.status
+
+    def frame(self, alt):
+        screen = self.alt if alt else self.main
+        return render(screen, True), render(screen, False)
 
 
 def run(name, root, cols, args, steps, rows=40, extra=None, cwd="proj"):
