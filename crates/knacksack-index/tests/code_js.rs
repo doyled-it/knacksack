@@ -497,7 +497,6 @@ xhr.open('GET', 'https://xhr.example')"#);
     assert_eq!(
         names(&got.findings.hosts),
         [
-            "(host given at run time)",
             "options.example",
             "socket.example",
             "spawn.example",

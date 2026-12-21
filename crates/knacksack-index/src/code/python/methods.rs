@@ -190,6 +190,7 @@ impl Reader<'_, '_, '_> {
             "urllib.request.build_opener" | "urllib.request.OpenerDirector" => "@opener",
             "urllib3.PoolManager" | "urllib3.ProxyManager" => "@urllib3",
             "aiohttp.ClientSession" => "@aiohttp",
+            "paramiko.SSHClient" => "@paramiko",
             "webbrowser.get" => "@browser",
             "rich.console.Console" => "@console",
             "sqlite3.connect" => "@sqlite",

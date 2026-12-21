@@ -157,6 +157,7 @@ macro_rules! calls {
                         "@opener" => format!("urllib.request.build_opener().{method}"),
                         "@urllib3" => format!("urllib3.PoolManager().{method}"),
                         "@aiohttp" => format!("aiohttp.ClientSession().{method}"),
+                        "@paramiko" => format!("paramiko.SSHClient().{method}"),
                         "@browser" => format!("webbrowser.get().{method}"),
                         "@console" => format!("rich.console.Console().{method}"),
                         "@sqlite" => format!("sqlite3.connect(':memory:').{method}"),
@@ -167,6 +168,10 @@ macro_rules! calls {
                 };
                 let script = format!("{expression}({argument})");
                 let findings = read_python(&script, "table.py", 1, &mut Budget::default()).findings;
+                if name == "urllib.request.Request" {
+                    assert!(findings.hosts.is_empty(), "{script}");
+                    return;
+                }
                 let items = match rule {
                     Program | Spawn | Shell => &findings.programs,
                     Network => &findings.hosts,
@@ -292,6 +297,7 @@ calls! {
     xmlrpc_server_multipath => ("xmlrpc.server.MultiPathXMLRPCServer", Network),
     websockets_connect => ("websockets.connect", Network),
     paramiko => ("paramiko.*", Network),
+    paramiko_ssh_connect => ("@paramiko.connect", Network),
     open => ("open", Open),
     io_open => ("io.open", Open),
     io_fileio => ("io.FileIO", Open),

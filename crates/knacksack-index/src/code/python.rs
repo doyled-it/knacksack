@@ -278,6 +278,21 @@ impl<'a, 's> Reader<'a, 's, '_> {
                 self.budget.spend(module.len() + suffix.len())?;
                 return Ok(Cow::Owned(format!("{module}.{suffix}")));
             }
+            let constructor = self.tokens.chain(rhs.start);
+            if self.tokens.mark(constructor, b'(')
+                && self.tokens.close(constructor) == rhs.end.checked_sub(1)
+                && matches!(
+                    self.bindings
+                        .resolved(self.tokens, rhs.start, constructor, self.budget)?
+                        .as_ref(),
+                    "aiohttp.ClientSession"
+                        | "urllib3.PoolManager"
+                        | "urllib3.ProxyManager"
+                        | "paramiko.SSHClient"
+                )
+            {
+                return self.bindings.resolved(self.tokens, at, end, self.budget);
+            }
             let name = self
                 .bindings
                 .resolved(self.tokens, rhs.start, rhs.end, self.budget)?;
@@ -908,7 +923,13 @@ impl<'a, 's> Reader<'a, 's, '_> {
     }
 
     fn network(&mut self, name: &str, open: usize, line: usize) -> Result<(), LimitReached> {
-        if matches!(name, "aiohttp.ClientSession" | "urllib3.PoolManager") {
+        if matches!(
+            name,
+            "aiohttp.ClientSession"
+                | "urllib3.PoolManager"
+                | "paramiko.SSHClient"
+                | "urllib.request.Request"
+        ) {
             return Ok(());
         }
         let position = usize::from(
@@ -940,27 +961,32 @@ impl<'a, 's> Reader<'a, 's, '_> {
                 .map(|(_, host)| host);
         }
         let mut host = None;
-        if let Some(range) = range
-            && let Some((text, source, complete)) = self.network_text(range, 0)?
-        {
-            let authority_ends = text
-                .split_once("://")
-                .is_some_and(|(_, rest)| rest.contains(['/', '\\', '?', '#']));
-            if complete || authority_ends {
-                host = url_host(&text)
-                    .or_else(|| {
-                        (complete
-                            && is_host_argument(name)
-                            && !text.is_empty()
-                            && text.bytes().all(|byte| {
-                                byte.is_ascii_alphanumeric() || b".-:_[]".contains(&byte)
-                            }))
-                        .then_some(text.as_ref())
-                    })
-                    .map(str::to_owned);
+        if let Some(mut range) = range {
+            if matches!(name, "urllib.request.urlopen" | "@opener.open")
+                && let Some(url) = self.request_url(range.clone())?
+            {
+                range = url;
             }
-            if host.is_some() {
-                self.contacted.extend(source);
+            if let Some((text, source, complete)) = self.network_text(range, 0)? {
+                let authority_ends = text
+                    .split_once("://")
+                    .is_some_and(|(_, rest)| rest.contains(['/', '\\', '?', '#']));
+                if complete || authority_ends {
+                    host = url_host(&text)
+                        .or_else(|| {
+                            (complete
+                                && is_host_argument(name)
+                                && !text.is_empty()
+                                && text.bytes().all(|byte| {
+                                    byte.is_ascii_alphanumeric() || b".-:_[]".contains(&byte)
+                                }))
+                            .then_some(text.as_ref())
+                        })
+                        .map(str::to_owned);
+                }
+                if host.is_some() {
+                    self.contacted.extend(source);
+                }
             }
         }
         self.output.findings.hosts.push(Finding::new(
@@ -969,6 +995,27 @@ impl<'a, 's> Reader<'a, 's, '_> {
             line,
         ));
         Ok(())
+    }
+
+    fn request_url(&mut self, input: Range<usize>) -> Result<Option<Range<usize>>, LimitReached> {
+        let range = if input.len() == 1
+            && let Some(name) = self.tokens.name(input.start)
+            && !self.is_parameter(name, input.start)
+        {
+            self.bindings.constant(name, input.start).unwrap_or(input)
+        } else {
+            input
+        };
+        if let Some(first) = self.tokens.name(range.start) {
+            let open = self.tokens.chain(range.start);
+            if self.is_call(open)
+                && self.tokens.close(open) == range.end.checked_sub(1)
+                && self.resolved_name(range.start, open, first)? == "urllib.request.Request"
+            {
+                return self.argument(open, 0, "url");
+            }
+        }
+        Ok(None)
     }
 
     fn network_text(
@@ -1120,6 +1167,7 @@ fn is_host_argument(name: &str) -> bool {
             | "smtplib.LMTP"
             | "ftplib.FTP"
             | "ftplib.FTP_TLS"
+            | "@paramiko.connect"
     )
 }
 

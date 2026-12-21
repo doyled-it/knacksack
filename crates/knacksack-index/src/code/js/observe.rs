@@ -89,6 +89,7 @@ impl<'a> Reader<'a, '_> {
                 self.destination(host, true, line)?;
             }
             Action::XhrOpen => self.destination(syntax.arg(open, end, 1), false, line)?,
+            Action::XhrConstructor => {}
             // A listening server uses the network, with no outbound host to name.
             Action::Listen => self.host("(listens for connections)", line),
             Action::Network => self.host(UNKNOWN_HOST, line),

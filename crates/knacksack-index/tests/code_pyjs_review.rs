@@ -116,3 +116,63 @@ fn literal_network_destinations() {
         assert_eq!(hosts, [expected.trim_start_matches("H:")], "{case}");
     }
 }
+
+#[test]
+fn network_configuration_is_reported_at_the_connecting_call() {
+    let cases = [
+        (
+            "p2-28 Request literal",
+            "py",
+            "import urllib.request\nreq = urllib.request.Request(\"https://rq.example.com/x\", headers={})\nurllib.request.urlopen(req)",
+            "rq.example.com",
+            3,
+        ),
+        (
+            "p2-36 ssh via paramiko",
+            "py",
+            "import paramiko\nc = paramiko.SSHClient()\nc.connect(\"pm.example.com\")",
+            "pm.example.com",
+            3,
+        ),
+        (
+            "j2-25 XMLHttpRequest",
+            "js",
+            "const x = new XMLHttpRequest();\nx.open(\"GET\", \"https://xhr.example.com\");",
+            "xhr.example.com",
+            2,
+        ),
+    ];
+    for (case, lang, source, host, line) in cases {
+        let mut budget = Budget::default();
+        let output = if lang == "py" {
+            read_python(source, "test.py", 1, &mut budget)
+        } else {
+            read_js(source, "test.js", 1, &mut budget)
+        };
+        let hosts: Vec<_> = output
+            .findings
+            .hosts
+            .iter()
+            .map(|host| (host.name.as_str(), host.line))
+            .collect();
+        assert_eq!(hosts, [(host, line)], "{case}");
+    }
+    let py = "import urllib.request, paramiko\nurllib.request.Request('https://example.com')\nparamiko.SSHClient()";
+    assert!(
+        read_python(py, "test.py", 1, &mut Budget::default())
+            .findings
+            .hosts
+            .is_empty()
+    );
+    assert!(
+        read_js(
+            "new XMLHttpRequest();",
+            "test.js",
+            1,
+            &mut Budget::default()
+        )
+        .findings
+        .hosts
+        .is_empty()
+    );
+}
