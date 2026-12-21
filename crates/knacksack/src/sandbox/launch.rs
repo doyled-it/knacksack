@@ -9,7 +9,13 @@ use crate::powers::PowerTable;
 
 use super::command::decode_command;
 
-/// Run the part in place. Every return is a failure before exec.
+/// Run the part in place. Only failures before exec can use the blocking
+/// exit status. The OS launcher reports later failures itself, for example
+/// exit 71 if the calling agent is sandboxed. Sync and doctor probes are planned.
+///
+/// Per-part temporary directories persist. Seatbelt may deny fstat on inherited
+/// stdout redirected to a regular file outside the grants. Inherited descriptors
+/// are passed through, so callers must close any descriptors the part cannot use.
 pub(crate) fn start(
     powers: &str,
     part: &str,
@@ -64,7 +70,7 @@ mod macos {
     use super::super::{
         command::{first_program, shebang_chain},
         env::{filter_env, tmpdir_override},
-        policy::{Context, Policy, Resolver},
+        policy::{Context, Policy, PolicyError, Resolver, can_infer_shebang, write_paths},
         seatbelt::{SANDBOX_EXEC, profile, sandbox_exec_args},
     };
 
@@ -76,10 +82,11 @@ mod macos {
         plugin_dir: Option<PathBuf>,
     ) -> Result<Infallible, String> {
         if !Path::new(SANDBOX_EXEC).is_file() {
-            return Err(format!("{SANDBOX_EXEC} is unavailable"));
+            return Err("macOS sandbox launcher is unavailable".into());
         }
         let state_env = StateEnv::from_process();
-        let state = state_dir(&state_env).map_err(|error| error.to_string())?;
+        let state =
+            state_dir(&state_env).map_err(|_| "cannot locate the launcher state directory")?;
         let home = state_env.home.ok_or("HOME is unavailable")?;
         if !home.is_absolute() {
             return Err("HOME must be absolute".into());
@@ -88,20 +95,58 @@ mod macos {
             .map_err(|error| format!("cannot get the working directory: {error}"))?;
         // Without a plugin root, an explicit --plugin-dir opts into a tree grant.
         // The working directory alone does not identify the installed plugin.
-        let plugin_dir = plugin_dir.or_else(|| {
-            ["CLAUDE_PLUGIN_ROOT", "PLUGIN_ROOT"]
-                .into_iter()
-                .filter_map(env::var_os)
-                .find(|value| !value.is_empty())
-                .map(PathBuf::from)
-        });
+        let plugin_dir = plugin_dir
+            .or_else(|| {
+                ["CLAUDE_PLUGIN_ROOT", "PLUGIN_ROOT"]
+                    .into_iter()
+                    .filter_map(env::var_os)
+                    .find(|value| !value.is_empty())
+                    .map(PathBuf::from)
+            })
+            .map(|path| {
+                if !path.is_absolute() || path.components().any(|part| part == Component::ParentDir)
+                {
+                    return Err(
+                        "the plugin directory must be an absolute path without parent components",
+                    );
+                }
+                path.canonicalize()
+                    .ok()
+                    .filter(|path| path.is_dir())
+                    .ok_or("cannot resolve the plugin directory")
+            })
+            .transpose()?;
         let mut child_env = filter_env(env::vars_os(), &table.env);
         let path = child_env
             .iter()
             .find(|(name, _)| name == "PATH")
             .map(|(_, value)| value.clone());
-        let resolver = Filesystem { cwd: &cwd };
-        let locate = |program: &str| resolver.locate(program, path.as_deref());
+        let state_tmp = part_tmp(&state, part, plugin_dir.as_deref())?;
+        child_env.push(tmpdir_override(&state_tmp));
+        let context = Context {
+            home,
+            cwd,
+            plugin_dir,
+            state_tmp,
+            path,
+        };
+        let resolver = Filesystem { cwd: &context.cwd };
+        let write = write_paths(table, &context, &resolver).map_err(policy_error)?;
+        let read_shebang = |path: &Path| {
+            let canonical = path.canonicalize()?;
+            if can_infer_shebang(
+                &canonical,
+                context.plugin_dir.as_deref(),
+                &context.cwd,
+                &write,
+                &resolver,
+            ) {
+                read_first_line(&canonical)
+            } else {
+                Ok(Vec::new())
+            }
+        };
+        let locate = |program: &str| resolver.locate(program, context.path.as_deref());
         let mut extra_exec = Vec::new();
         let program = if let Some(shell) = shell {
             let lookup = |name: &str| {
@@ -112,7 +157,7 @@ mod macos {
                     .map(str::to_owned)
             };
             if let Some(original) = first_program(&shell, &lookup).and_then(|name| locate(&name)) {
-                extra_exec.extend(shebang_chain(&original, &read_first_line, &locate)?);
+                extra_exec.extend(shebang_chain(&original, &read_shebang, &locate)?);
                 extra_exec.push(original);
             }
             argv = vec!["/bin/sh".into(), "-c".into(), shell.into()];
@@ -120,28 +165,31 @@ mod macos {
         } else {
             argv[0].to_str().ok_or("program is not UTF-8")?.to_owned()
         };
-        let original = locate(&program)
-            .ok_or_else(|| format!("sandbox executable {program:?} was not found"))?;
-        extra_exec.extend(shebang_chain(&original, &read_first_line, &locate)?);
+        let original = locate(&program).ok_or("the part executable was not found")?;
+        extra_exec.extend(shebang_chain(&original, &read_shebang, &locate)?);
         argv[0] = original.into_os_string();
-        let state_tmp = part_tmp(&state, part)?;
-        child_env.push(tmpdir_override(&state_tmp));
-        let context = Context {
-            home,
-            cwd: cwd.clone(),
-            plugin_dir,
-            state_tmp,
-            path,
-        };
         let policy = Policy::resolve(table, &program, &context, &resolver, extra_exec)
-            .map_err(|error| error.to_string())?;
+            .map_err(policy_error)?;
         let args = sandbox_exec_args(&profile(&policy, None), &argv);
         let error = Command::new(SANDBOX_EXEC)
             .args(args)
             .env_clear()
             .envs(child_env)
             .exec();
-        Err(format!("cannot run {SANDBOX_EXEC}: {error}"))
+        Err(format!("cannot run the macOS sandbox launcher: {error}"))
+    }
+
+    fn policy_error(error: PolicyError) -> String {
+        match error {
+            PolicyError::InvalidPath(_) => "the sandbox policy contains an invalid path".into(),
+            PolicyError::InvalidCommand(_) => {
+                "the sandbox policy contains an invalid executable".into()
+            }
+            PolicyError::MissingExecutable(name) if Path::new(&name).is_absolute() => {
+                "a sandbox executable was not found".into()
+            }
+            PolicyError::MissingExecutable(_) => error.to_string(),
+        }
     }
 
     struct Filesystem<'a> {
@@ -175,6 +223,36 @@ mod macos {
                 .map(|dir| self.cwd.join(dir).join(name))
                 .find(|path| is_executable(path))
         }
+
+        fn children(&self, path: &Path) -> Vec<PathBuf> {
+            fs::read_dir(path)
+                .into_iter()
+                .flatten()
+                .filter_map(Result::ok)
+                .map(|entry| entry.path())
+                .collect()
+        }
+
+        fn is_file(&self, path: &Path) -> bool {
+            path.is_file()
+        }
+
+        fn is_regular_executable(&self, path: &Path) -> bool {
+            fs::symlink_metadata(path)
+                .is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
+        }
+
+        fn developer_dir(&self) -> Option<PathBuf> {
+            let output = Command::new("/usr/bin/xcode-select")
+                .arg("-p")
+                .env_clear()
+                .output()
+                .ok()?;
+            let path = std::str::from_utf8(&output.stdout)
+                .ok()?
+                .trim_end_matches('\n');
+            (output.status.success() && !path.is_empty()).then(|| PathBuf::from(path))
+        }
     }
 
     fn is_executable(path: &Path) -> bool {
@@ -195,8 +273,15 @@ mod macos {
         Ok(line)
     }
 
-    fn part_tmp(state: &Path, part: &str) -> Result<PathBuf, String> {
-        let hash = format!("{:x}", Sha256::digest(part));
+    fn part_tmp(state: &Path, part: &str, plugin_dir: Option<&Path>) -> Result<PathBuf, String> {
+        let mut hash = Sha256::new();
+        hash.update(part);
+        hash.update([0]);
+        if let Some(plugin_dir) = plugin_dir {
+            hash.update(plugin_dir.as_os_str().as_encoded_bytes());
+        }
+        // Keep 32 hexadecimal digits of the hash of the part ID and canonical plugin directory.
+        let hash = format!("{:x}", hash.finalize());
         let result = (|| -> io::Result<PathBuf> {
             fs::create_dir_all(state)?;
             let mut dir = state.canonicalize()?;
@@ -209,9 +294,9 @@ mod macos {
                 }
                 let meta = fs::symlink_metadata(&dir)?;
                 if !meta.is_dir() || meta.permissions().mode() & 0o777 != 0o700 {
-                    return Err(io::Error::other(format!(
-                        "{dir:?} must be a private directory"
-                    )));
+                    return Err(io::Error::other(
+                        "the temporary path must be a private directory",
+                    ));
                 }
             }
             Ok(dir)

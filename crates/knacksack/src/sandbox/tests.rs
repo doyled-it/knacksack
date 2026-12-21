@@ -345,6 +345,25 @@ impl Resolver for FakeResolver {
             ("/work/project/home-tool", "/users/local/bin/home-tool"),
             ("/work/project/parent-tool", "/users/bin/parent-tool"),
             ("/work/project/bin-tool", "/bin/bin-tool"),
+            (
+                "/packages/example/hooks/generated-link",
+                "/packages/example/generated/start",
+            ),
+            ("/packages/example/hooks/outside-link", "/outside/start"),
+            (
+                "/work/project/cargo-tool",
+                "/users/local/.cargo/bin/cargo-tool",
+            ),
+            (
+                "/work/project/local-tool",
+                "/users/local/.local/bin/local-tool",
+            ),
+            ("/work/project/brew-tool", "/opt/homebrew/bin/brew-tool"),
+            ("/work/project/opt-tool", "/opt/bin/opt-tool"),
+            (
+                "/work/project/usr-local-tool",
+                "/usr/local/bin/usr-local-tool",
+            ),
         ]
         .into_iter()
         .find_map(|(alias, target)| (path == Path::new(alias)).then(|| target.into()))
@@ -370,6 +389,144 @@ fn context() -> Context {
         state_tmp: "/state/part-tmp".into(),
         path: Some("test-path".into()),
     }
+}
+
+#[test]
+fn broad_install_prefixes_grant_only_the_bin_directory() {
+    let table = PowerTable {
+        exec: strings(&[
+            "./brew-tool",
+            "./cargo-tool",
+            "./local-tool",
+            "./opt-tool",
+            "./usr-local-tool",
+        ]),
+        ..PowerTable::default()
+    };
+    let resolved = Policy::resolve_for_os(
+        &table,
+        "runner",
+        &context(),
+        &FakeResolver,
+        vec![],
+        Os::Other,
+    )
+    .unwrap();
+    for path in [
+        "/users/local/.cargo",
+        "/users/local/.local",
+        "/opt",
+        "/opt/homebrew",
+        "/usr/local",
+    ] {
+        assert!(!resolved.read.contains(&PathBuf::from(path)), "{path}");
+        assert!(
+            resolved.read.contains(&Path::new(path).join("bin")),
+            "{path}"
+        );
+    }
+}
+
+#[test]
+fn shebang_inference_only_considers_read_only_plugin_files() {
+    use super::policy::can_infer_shebang;
+    let resolver = FakeResolver;
+    let plugin = Path::new("/packages/example");
+    let cwd = plugin.join("working");
+    let writes = [plugin.join("generated")];
+    for (candidate, working_dir, allowed) in [
+        (plugin.join("hooks/start"), cwd.as_path(), true),
+        (plugin.join("generated/start"), cwd.as_path(), false),
+        (plugin.join("hooks/generated-link"), cwd.as_path(), false),
+        (plugin.join("hooks/outside-link"), cwd.as_path(), false),
+        (cwd.join("start"), cwd.as_path(), false),
+        (cwd.join("start"), plugin, true),
+        (PathBuf::from("/outside/start"), plugin, false),
+    ] {
+        assert_eq!(
+            can_infer_shebang(&candidate, Some(plugin), working_dir, &writes, &resolver),
+            allowed,
+            "{candidate:?}"
+        );
+    }
+    assert!(!can_infer_shebang(
+        &plugin.join("hooks/start"),
+        None,
+        &cwd,
+        &writes,
+        &resolver
+    ));
+}
+
+#[test]
+fn macos_runtime_helpers_use_exact_exec_and_config_rules() {
+    const APP: &str = "/developer/Library/Frameworks/Python3.framework/Versions/3/Resources/Python.app/Contents/MacOS/Python";
+    const RESOURCES: &str = "/developer/Library/Frameworks/Python3.framework/Versions/3/Resources";
+    const PYTHON: &str = "/developer/Library/Frameworks/Python3.framework/Versions/3/bin/python3";
+    const CONFIG: &str = "/opt/homebrew/etc/openssl@4/openssl.cnf";
+
+    struct Runtime;
+    impl Resolver for Runtime {
+        fn canonicalize(&self, path: &Path) -> Option<PathBuf> {
+            match path.to_str()? {
+                "/developer/usr/bin/python3" => Some(PYTHON.into()),
+                "/usr/bin/python3" | APP | CONFIG => Some(path.to_owned()),
+                _ => None,
+            }
+        }
+        fn which(&self, _: &str, _: Option<&OsStr>) -> Option<PathBuf> {
+            None
+        }
+        fn children(&self, path: &Path) -> Vec<PathBuf> {
+            if path == Path::new("/opt/homebrew/etc") {
+                vec![
+                    "/opt/homebrew/etc/openssl@4".into(),
+                    "/opt/homebrew/etc/unrelated".into(),
+                ]
+            } else if path == Path::new(RESOURCES) {
+                vec![Path::new(RESOURCES).join("Python.app")]
+            } else if path == Path::new(APP).parent().unwrap() {
+                vec![APP.into(), path.join("data-file")]
+            } else {
+                Vec::new()
+            }
+        }
+        fn is_file(&self, path: &Path) -> bool {
+            path.file_name() == Some(OsStr::new("openssl.cnf"))
+        }
+        fn is_regular_executable(&self, path: &Path) -> bool {
+            path == Path::new(PYTHON) || path == Path::new(APP)
+        }
+        fn developer_dir(&self) -> Option<PathBuf> {
+            Some("/developer".into())
+        }
+    }
+    let resolved = Policy::resolve_for_os(
+        &PowerTable::default(),
+        "/usr/bin/python3",
+        &context(),
+        &Runtime,
+        vec![],
+        Os::Macos,
+    )
+    .unwrap();
+    assert_eq!(
+        resolved.exec,
+        [APP, PYTHON, "/usr/bin/python3"].map(PathBuf::from)
+    );
+    assert_eq!(resolved.read_files, [PathBuf::from(CONFIG)]);
+    assert!(
+        !resolved
+            .read
+            .contains(&Path::new(CONFIG).parent().unwrap().to_owned())
+    );
+    let seatbelt = profile(&resolved, None);
+    assert!(
+        seatbelt
+            .text
+            .contains("(allow file-read* (literal (param \"F0\")))")
+    );
+    assert!(seatbelt.params.contains(&("F0".into(), CONFIG.into())));
 }
 
 #[test]
@@ -413,7 +570,7 @@ fn policy_resolves_paths_and_limits_implicit_install_reads() {
             "/sbin",
             "/state/part-tmp",
             "/users/local/input",
-            "/users/local/runtime",
+            "/users/local/runtime/bin",
             "/usr",
             "/work/project",
             "/work/project/out",
@@ -631,6 +788,8 @@ const PROFILE_PREFIX: &str = concat!(
 fn sample_policy(read: &str) -> Policy {
     Policy {
         read: vec![read.into()],
+        read_files: Vec::new(),
+        cwd_metadata: Vec::new(),
         write: vec!["/write/out".into()],
         exec: vec!["/bin/runner".into()],
         hosts: Vec::new(),

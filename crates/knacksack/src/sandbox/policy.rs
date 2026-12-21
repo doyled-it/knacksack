@@ -48,6 +48,22 @@ pub trait Resolver {
 
     /// Find an executable on the supplied PATH and return its absolute path.
     fn which(&self, name: &str, path: Option<&OsStr>) -> Option<PathBuf>;
+
+    fn children(&self, _path: &Path) -> Vec<PathBuf> {
+        Vec::new()
+    }
+
+    fn is_file(&self, _path: &Path) -> bool {
+        false
+    }
+
+    fn is_regular_executable(&self, _path: &Path) -> bool {
+        false
+    }
+
+    fn developer_dir(&self) -> Option<PathBuf> {
+        None
+    }
 }
 
 /// Why a declared policy could not be resolved.
@@ -80,6 +96,10 @@ impl std::error::Error for PolicyError {}
 pub struct Policy {
     /// Paths the part may read.
     pub read: Vec<PathBuf>,
+    /// Individual runtime configuration files.
+    pub read_files: Vec<PathBuf>,
+    /// Working directory spellings that need metadata for getcwd.
+    pub cwd_metadata: Vec<PathBuf>,
     /// Paths the part may write.
     pub write: Vec<PathBuf>,
     /// Executable files the part may start.
@@ -135,15 +155,8 @@ impl Policy {
             read.push(resolve_path(expand_path(entry, ctx)?, resolver)?);
         }
 
-        let mut write = Vec::new();
-        for entry in &table.fs.write {
-            let path = resolve_path(expand_path(entry, ctx)?, resolver)?;
-            read.push(path.clone());
-            write.push(path);
-        }
-        let state_tmp = resolve_path(lexical_path(&ctx.state_tmp), resolver)?;
-        read.push(state_tmp.clone());
-        write.push(state_tmp);
+        let write = write_paths(table, ctx, resolver)?;
+        read.extend(write.iter().cloned());
 
         let home = lexical_path(&ctx.home);
         let canonical_home = resolve_path(home.clone(), resolver)?;
@@ -179,7 +192,7 @@ impl Policy {
             exec.extend(["/bin/sh", "/bin/bash"].map(PathBuf::from));
         }
         for path in &exec {
-            if let Some(prefix) = install_prefix(path)
+            if let Some(prefix) = install_prefix(path, &home, &canonical_home)
                 && prefix.parent().is_some()
                 && !home.starts_with(prefix)
                 && !canonical_home.starts_with(prefix)
@@ -188,8 +201,24 @@ impl Policy {
             }
         }
 
+        let mut read_files = Vec::new();
+        if os == Os::Macos {
+            let (programs, developer_reads) = developer_tools(&exec, resolver);
+            exec.extend(programs);
+            read.extend(developer_reads);
+            let helpers = exec
+                .iter()
+                .flat_map(|path| framework_helpers(path, resolver))
+                .collect::<Vec<_>>();
+            exec.extend(helpers);
+            read_files = openssl_configs(resolver);
+        }
+        let cwd = lexical_path(&ctx.cwd);
+        let cwd_metadata = sorted_unique(vec![resolve_path(cwd.clone(), resolver)?, cwd]);
         Ok(Self {
             read: sorted_unique(read),
+            read_files,
+            cwd_metadata,
             write: sorted_unique(write),
             exec: sorted_unique(exec),
             hosts: sorted_unique(table.net.clone()),
@@ -197,6 +226,39 @@ impl Policy {
             proxy: !table.net.is_empty(),
         })
     }
+}
+
+pub(super) fn write_paths(
+    table: &PowerTable,
+    ctx: &Context,
+    resolver: &dyn Resolver,
+) -> Result<Vec<PathBuf>, PolicyError> {
+    let mut write = table
+        .fs
+        .write
+        .iter()
+        .map(|entry| resolve_path(expand_path(entry, ctx)?, resolver))
+        .collect::<Result<Vec<_>, _>>()?;
+    write.push(resolve_path(lexical_path(&ctx.state_tmp), resolver)?);
+    Ok(write)
+}
+
+pub(super) fn can_infer_shebang(
+    candidate: &Path,
+    plugin: Option<&Path>,
+    cwd: &Path,
+    write: &[PathBuf],
+    resolver: &dyn Resolver,
+) -> bool {
+    let resolve = |path: &Path| resolve_path(lexical_path(path), resolver).ok();
+    let (Some(plugin), Some(cwd), Some(candidate)) =
+        (plugin.and_then(resolve), resolve(cwd), resolve(candidate))
+    else {
+        return false;
+    };
+    candidate.starts_with(&plugin)
+        && (cwd == plugin || !candidate.starts_with(cwd))
+        && !write.iter().any(|root| candidate.starts_with(root))
 }
 
 fn runtime_paths(os: Os) -> &'static [&'static str] {
@@ -303,13 +365,117 @@ fn resolve_program(
     Ok(path)
 }
 
-fn install_prefix(path: &Path) -> Option<&Path> {
+fn install_prefix<'a>(path: &'a Path, home: &Path, canonical_home: &Path) -> Option<&'a Path> {
     let parent = path.parent()?;
     if parent.file_name() == Some(OsStr::new("bin")) {
-        parent.parent()
+        let prefix = parent.parent()?;
+        if prefix
+            .parent()
+            .is_some_and(|root| root == home || root == canonical_home)
+            || ["/opt", "/usr/local", "/opt/homebrew"]
+                .iter()
+                .any(|root| prefix == Path::new(root))
+        {
+            Some(parent)
+        } else {
+            Some(prefix)
+        }
     } else {
         Some(parent)
     }
+}
+
+const CLT: &str = "/Library/Developer/CommandLineTools";
+
+fn developer_tools(exec: &[PathBuf], resolver: &dyn Resolver) -> (Vec<PathBuf>, Vec<PathBuf>) {
+    let shims: Vec<_> = exec
+        .iter()
+        .filter_map(|path| {
+            (path.parent() == Some(Path::new("/usr/bin")))
+                .then(|| path.file_name())
+                .flatten()
+        })
+        .collect();
+    if shims.is_empty() {
+        return (Vec::new(), Vec::new());
+    }
+    let roots = sorted_unique(
+        std::iter::once(PathBuf::from(CLT))
+            .chain(resolver.developer_dir())
+            .collect(),
+    );
+    let mut programs = Vec::new();
+    let mut read = Vec::new();
+    for root in roots {
+        if !valid_rooted_path(&root) || root == Path::new("/") {
+            continue;
+        }
+        let bin = root.join("usr/bin");
+        for name in &shims {
+            if let Some(tool) = resolver.canonicalize(&bin.join(name))
+                && valid_rooted_path(&tool)
+                && resolver.is_regular_executable(&tool)
+            {
+                read.push(bin.clone());
+                if let Some(version) = framework_version(&tool) {
+                    read.push(version.to_owned());
+                }
+                programs.push(tool);
+                if *name == OsStr::new("python3") {
+                    let app = root.join("Library/Frameworks/Python3.framework/Versions/Current/Resources/Python.app/Contents/MacOS/Python");
+                    if let Some(app) = resolver.canonicalize(&app)
+                        && valid_rooted_path(&app)
+                        && resolver.is_regular_executable(&app)
+                    {
+                        programs.push(app);
+                    }
+                }
+            }
+        }
+    }
+    (programs, read)
+}
+
+fn framework_version(program: &Path) -> Option<&Path> {
+    let bin = program.parent()?;
+    let version = bin.parent()?;
+    let versions = version.parent()?;
+    let framework = versions.parent()?;
+    (bin.ends_with("bin")
+        && versions.ends_with("Versions")
+        && framework.extension() == Some(OsStr::new("framework"))
+        && framework.parent()?.ends_with("Frameworks"))
+    .then_some(version)
+}
+
+fn framework_helpers(program: &Path, resolver: &dyn Resolver) -> Vec<PathBuf> {
+    let Some(version) = framework_version(program) else {
+        return Vec::new();
+    };
+    resolver
+        .children(&version.join("Resources"))
+        .into_iter()
+        .filter(|path| path.extension() == Some(OsStr::new("app")))
+        .flat_map(|app| resolver.children(&app.join("Contents/MacOS")))
+        .filter(|path| valid_rooted_path(path) && resolver.is_regular_executable(path))
+        .collect()
+}
+
+fn openssl_configs(resolver: &dyn Resolver) -> Vec<PathBuf> {
+    sorted_unique(
+        ["/opt/homebrew/etc", "/usr/local/etc"]
+            .into_iter()
+            .flat_map(|root| resolver.children(Path::new(root)))
+            .filter(|path| {
+                path.file_name()
+                    .is_some_and(|name| name.as_encoded_bytes().starts_with(b"openssl"))
+            })
+            .map(|path| path.join("openssl.cnf"))
+            .filter(|path| resolver.is_file(path))
+            .filter_map(|path| resolver.canonicalize(&path))
+            .filter(|path| valid_rooted_path(path))
+            .collect(),
+    )
 }
 
 fn sorted_unique<T: Ord>(mut values: Vec<T>) -> Vec<T> {

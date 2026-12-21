@@ -1,19 +1,21 @@
 //! Sandbox policy, profile generation, and launch for executable plugin parts.
 
-// Capability and proxy helpers are also used by the upcoming backends.
-#![allow(dead_code)]
-
 /// Operating system sandbox capabilities.
+#[cfg(any(target_os = "macos", test))]
 pub(crate) mod capability;
 mod command;
 /// Child environment filtering and proxy settings.
+#[cfg(any(target_os = "macos", test))]
 pub(crate) mod env;
 /// Proxy destination rules.
+#[allow(dead_code)]
 pub(crate) mod hosts;
 pub(crate) mod launch;
 /// Resolution of declared powers into a launch policy.
+#[cfg(any(target_os = "macos", test))]
 pub(crate) mod policy;
 /// macOS Seatbelt profiles and launcher arguments.
+#[cfg(any(target_os = "macos", test))]
 pub(crate) mod seatbelt;
 
 #[cfg(test)]

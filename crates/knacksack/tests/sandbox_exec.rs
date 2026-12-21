@@ -50,6 +50,28 @@ fn both_binaries_report_bad_powers_as_a_launch_failure() {
     assert!(!scratch.path().join("state").exists());
 }
 
+#[cfg(target_os = "macos")]
+#[test]
+fn missing_program_diagnostic_uses_the_part_identifier() {
+    if !std::path::Path::new("/usr/bin/sandbox-exec").is_file() {
+        return;
+    }
+    let scratch = tempfile::tempdir().unwrap();
+    isolated(cargo_bin_cmd!("ks"), &scratch)
+        .args([
+            "exec",
+            "--powers",
+            &powers(&PowerTable::default()),
+            "--part",
+            PART,
+            "--",
+            "/missing-location/part-command",
+        ])
+        .assert()
+        .code(126)
+        .stderr(failure("the part executable was not found"));
+}
+
 #[test]
 fn powers_must_be_canonical_and_net_requires_a_backend() {
     let scratch = tempfile::tempdir().unwrap();
@@ -110,7 +132,7 @@ fn unsupported_platform_refuses_to_start_the_program() {
 mod macos {
     use super::*;
     use knacksack::exec_support::write_executable;
-    use sha2::{Digest, Sha256};
+    use predicates::str::contains;
     use std::{
         fs,
         net::TcpListener,
@@ -163,6 +185,210 @@ mod macos {
             let mut command = self.exec(table);
             command.args(["--command-b64", &URL_SAFE_NO_PAD.encode(script)]);
             command
+        }
+    }
+
+    #[test]
+    fn working_directory_can_report_its_path_without_reading_files() {
+        let Some(fixture) = Fixture::new() else {
+            return;
+        };
+        let table = PowerTable::default();
+        fixture
+            .shell("printf '%s' ready", &table)
+            .current_dir(&fixture.data)
+            .assert()
+            .success()
+            .stdout("ready")
+            .stderr("");
+        fixture
+            .exec(&table)
+            .current_dir(&fixture.data)
+            .args(["--", "/bin/pwd"])
+            .assert()
+            .success()
+            .stdout(format!("{}\n", fixture.data.display()))
+            .stderr("");
+        fs::write(fixture.data.join("private"), "private\n").unwrap();
+        fixture
+            .shell("read -r line < private", &table)
+            .current_dir(&fixture.data)
+            .assert()
+            .code(1)
+            .stderr(contains("Operation not permitted"));
+    }
+
+    #[test]
+    fn plugin_root_flag_and_environment_select_only_the_plugin_tree() {
+        let Some(fixture) = Fixture::new() else {
+            return;
+        };
+        let table = PowerTable::default();
+        fs::write(fixture.plugin.join("allowed"), "plugin data").unwrap();
+        for use_flag in [false, true] {
+            let mut command = fixture.exec(&table);
+            if use_flag {
+                command
+                    .arg("--plugin-dir")
+                    .arg(&fixture.plugin)
+                    .env("CLAUDE_PLUGIN_ROOT", &fixture.data);
+            } else {
+                command
+                    .env_remove("CLAUDE_PLUGIN_ROOT")
+                    .env("PLUGIN_ROOT", &fixture.plugin);
+            }
+            command
+                .args(["--", "/bin/cat", "allowed"])
+                .assert()
+                .success()
+                .stdout("plugin data")
+                .stderr("");
+        }
+        fixture
+            .exec(&table)
+            .env_remove("CLAUDE_PLUGIN_ROOT")
+            .args(["--", "/bin/cat", "allowed"])
+            .assert()
+            .code(1)
+            .stdout("")
+            .stderr(contains("Operation not permitted"));
+    }
+
+    #[test]
+    fn encoded_shell_command_preserves_hostile_text() {
+        let Some(fixture) = Fixture::new() else {
+            return;
+        };
+        let literal = "quotes '\" dollars $ backslash \\ and line\ncafé ; | &";
+        let quoted = literal.replace('\'', "'\\''");
+        fixture
+            .shell(&format!("printf '%s' '{quoted}'"), &PowerTable::default())
+            .assert()
+            .success()
+            .stdout(literal)
+            .stderr("");
+    }
+
+    #[test]
+    fn identical_part_ids_use_distinct_temporary_directories() {
+        let Some(fixture) = Fixture::new() else {
+            return;
+        };
+        let table = PowerTable::default();
+        let tmp = |root: &Path| {
+            fixture
+                .shell(r#"printf '%s' "$TMPDIR""#, &table)
+                .env("CLAUDE_PLUGIN_ROOT", root)
+                .assert()
+                .success()
+                .stderr("")
+                .get_output()
+                .stdout
+                .clone()
+        };
+        let link = fixture.data.join("plugin-link");
+        std::os::unix::fs::symlink(&fixture.plugin, &link).unwrap();
+        assert_eq!(tmp(&fixture.plugin), tmp(&link));
+        assert_ne!(tmp(&fixture.plugin), tmp(&fixture.data));
+    }
+
+    fn check_runtime(fixture: &Fixture, program: &Path, flag: &str, expected: &str) {
+        fixture
+            .exec(&PowerTable::default())
+            .arg("--")
+            .arg(program)
+            .arg(flag)
+            .assert()
+            .success()
+            .stdout(contains(expected))
+            .stderr("");
+    }
+
+    #[test]
+    fn apple_git_shim_starts_the_real_git() {
+        let Some(fixture) = Fixture::new() else {
+            return;
+        };
+        let clt_git = Path::new("/Library/Developer/CommandLineTools/usr/bin/git");
+        if !clt_git.is_file() {
+            eprintln!("Skipping Apple git shim test because Command Line Tools git is unavailable");
+            return;
+        }
+        check_runtime(
+            &fixture,
+            Path::new("/usr/bin/git"),
+            "--version",
+            "git version ",
+        );
+        let table = PowerTable {
+            exec: vec!["git".into()],
+            ..PowerTable::default()
+        };
+        fixture
+            .exec(&table)
+            .args(["--", "/bin/sh", "-c", "git --version"])
+            .assert()
+            .success()
+            .stdout(contains("git version "))
+            .stderr("");
+    }
+
+    #[test]
+    fn apple_python_shim_starts_the_framework_app() {
+        let Some(fixture) = Fixture::new() else {
+            return;
+        };
+        if !Path::new("/Library/Developer/CommandLineTools/usr/bin/python3").is_file() {
+            eprintln!(
+                "Skipping Apple python3 shim test because Command Line Tools python3 is unavailable"
+            );
+            return;
+        }
+        check_runtime(
+            &fixture,
+            Path::new("/usr/bin/python3"),
+            "--version",
+            "Python 3.",
+        );
+    }
+
+    #[test]
+    fn homebrew_python_starts_the_framework_app() {
+        let Some(fixture) = Fixture::new() else {
+            return;
+        };
+        if let Some(program) = ["/opt/homebrew/bin/python3", "/usr/local/bin/python3"]
+            .into_iter()
+            .map(Path::new)
+            .find(|path| path.is_file())
+        {
+            check_runtime(&fixture, program, "--version", "Python 3.");
+        } else {
+            eprintln!("Skipping Homebrew python3 test because it is unavailable");
+        }
+    }
+
+    #[test]
+    fn homebrew_node_can_read_its_openssl_configuration() {
+        let Some(fixture) = Fixture::new() else {
+            return;
+        };
+        if let Some(program) = ["/opt/homebrew/bin/node", "/usr/local/bin/node"]
+            .into_iter()
+            .map(Path::new)
+            .find(|path| path.is_file())
+        {
+            fixture
+                .exec(&PowerTable::default())
+                .arg("--")
+                .arg(program)
+                .args(["-e", "require('node:fs'); console.log('node ready')"])
+                .assert()
+                .success()
+                .stdout("node ready\n")
+                .stderr("");
+        } else {
+            eprintln!("Skipping Homebrew node test because it is unavailable");
         }
     }
 
@@ -227,12 +453,14 @@ mod macos {
         fixture
             .shell(r#"IFS= read -r line < "$HOME/private.txt""#, &table)
             .assert()
-            .failure()
+            .code(1)
+            .stderr(contains("Operation not permitted"))
             .stdout("");
         fixture
             .shell("printf no > ./forbidden", &table)
             .assert()
-            .failure();
+            .code(1)
+            .stderr(contains("Operation not permitted"));
         assert!(!fixture.plugin.join("forbidden").exists());
     }
 
@@ -251,6 +479,8 @@ mod macos {
                 "/usr/bin/curl",
                 "--connect-timeout",
                 "2",
+                "--max-time",
+                "3",
                 &format!("http://{address}/"),
             ])
             .assert()
@@ -269,7 +499,8 @@ mod macos {
         fixture
             .shell("printf x && /usr/bin/true", &PowerTable::default())
             .assert()
-            .failure();
+            .code(126)
+            .stderr(contains("Operation not permitted"));
         let table = PowerTable {
             exec: vec!["cat".into(), "true".into()],
             ..PowerTable::default()
@@ -299,25 +530,28 @@ mod macos {
             .env("DECLARED", "keep me")
             .env("TMPDIR", &fixture.data)
             .assert().success().stderr("").get_output().stdout.clone();
-        let hash = format!("{:x}", Sha256::digest(PART));
-        let tmp = fixture
+        let tmp_root = fixture
             .scratch
             .path()
             .canonicalize()
             .unwrap()
-            .join("state/sandbox/tmp")
-            .join(&hash[..32]);
+            .join("state/sandbox/tmp");
         let output = std::str::from_utf8(&output).unwrap();
         let mut lines = output.lines();
+        let variables = lines.next().unwrap();
+        let created = Path::new(lines.next().unwrap());
+        let tmp = created.parent().unwrap();
+        assert_eq!(tmp.parent(), Some(tmp_root.as_path()));
+        let hash = tmp.file_name().unwrap().to_str().unwrap();
+        assert_eq!(hash.len(), 32);
+        assert!(hash.bytes().all(|byte| byte.is_ascii_hexdigit()));
         assert_eq!(
-            lines.next().unwrap(),
+            variables,
             format!("keep me|{}|{}|||", fixture.plugin.display(), tmp.display())
         );
-        let created = Path::new(lines.next().unwrap());
-        assert_eq!(created.parent(), Some(tmp.as_path()));
         assert!(created.is_file());
         assert_eq!(
-            fs::metadata(&tmp).unwrap().permissions().mode() & 0o777,
+            fs::metadata(tmp).unwrap().permissions().mode() & 0o777,
             0o700
         );
     }
@@ -346,6 +580,25 @@ mod macos {
             .assert()
             .success()
             .stdout("quoted argument")
+            .stderr("");
+        let sh_script = fixture.plugin.join("sh-hook");
+        write_executable(&sh_script, "#!/bin/sh\n/bin/bash -c 'printf sh-hook'\n");
+        fixture
+            .exec(&PowerTable::default())
+            .arg("--")
+            .arg(&sh_script)
+            .assert()
+            .success()
+            .stdout("sh-hook")
+            .stderr("");
+        fixture
+            .shell(
+                r#"A=1 B='two words' "$CLAUDE_PLUGIN_ROOT/sh-hook""#,
+                &PowerTable::default(),
+            )
+            .assert()
+            .success()
+            .stdout("sh-hook")
             .stderr("");
     }
 }

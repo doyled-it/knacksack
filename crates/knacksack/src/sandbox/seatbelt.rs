@@ -60,6 +60,9 @@ pub fn profile(policy: &Policy, proxy_port: Option<u16>) -> Profile {
             Path::new(path),
         );
     }
+    for (index, path) in policy.read_files.iter().enumerate() {
+        profile.add_rule("file-read*", "literal", format!("F{index}"), path);
+    }
     for (index, path) in policy.write.iter().enumerate() {
         profile.add_rule("file-write*", "subpath", format!("W{index}"), path);
     }
@@ -77,6 +80,17 @@ pub fn profile(policy: &Policy, proxy_port: Option<u16>) -> Profile {
         "(allow file-read-metadata (literal \"/tmp\"))\n",
         "(allow file-read-metadata (literal \"/var\"))\n",
     ));
+    // Darwin getcwd opens "." before obtaining its path from the descriptor.
+    // Allow that directory vnode only. Its children still need their own grants.
+    if !policy.cwd_metadata.is_empty() {
+        profile
+            .text
+            .push_str("(with-filter (vnode-type DIRECTORY)\n");
+        for (index, path) in policy.cwd_metadata.iter().enumerate() {
+            profile.add_rule("file-read-data", "literal", format!("C{index}"), path);
+        }
+        profile.text.push_str(")\n");
+    }
     // The read rules already include metadata within their own paths.
     for (index, path) in metadata_ancestors(policy).into_iter().enumerate() {
         profile.add_rule("file-read-metadata", "literal", format!("M{index}"), path);
@@ -97,11 +111,13 @@ fn metadata_ancestors(policy: &Policy) -> BTreeSet<&Path> {
     policy
         .read
         .iter()
+        .chain(&policy.read_files)
         .chain(&policy.write)
         .chain(&policy.exec)
         .map(PathBuf::as_path)
         .chain(READ_DEVICES.iter().chain(WRITE_DEVICES).map(Path::new))
         .flat_map(|path| path.ancestors().skip(1))
+        .chain(policy.cwd_metadata.iter().flat_map(|path| path.ancestors()))
         .collect()
 }
 
