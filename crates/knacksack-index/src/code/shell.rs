@@ -538,7 +538,7 @@ impl<'a, 'b> Reader<'a, 'b> {
     }
 
     fn expand_variable(&mut self, name: &str, line: usize) {
-        if !tables::SHELL_VARIABLES.contains(&name) {
+        if !name.starts_with("BASH_") && !tables::SHELL_VARIABLES.contains(&name) {
             self.expansions.push(Observation {
                 fact: Finding::new(name, self.file, line),
                 kind: ObservationKind::Expansion,
@@ -710,6 +710,20 @@ impl<'a, 'b> Reader<'a, 'b> {
                 self.arithmetic_value(&value);
             }
         }
+        for (index, token) in expression.iter().enumerate() {
+            if let Some(text) = bare(token) {
+                if let Some(name) = arithmetic_target(text) {
+                    self.mark_variable(name);
+                } else if identifier(text)
+                    && expression
+                        .get(index + 1)
+                        .and_then(bare)
+                        .is_some_and(|next| next.starts_with('=') && !next.starts_with("=="))
+                {
+                    self.mark_variable(text);
+                }
+            }
+        }
         if expression.is_empty() {
             self.uncertain(Reason::FileNotRead, line);
         }
@@ -750,6 +764,12 @@ impl<'a, 'b> Reader<'a, 'b> {
                 Arguments::Arithmetic => {
                     for arg in args {
                         self.arithmetic_value(arg);
+                        if !arg.dynamic
+                            && let [expression] = arg.texts.as_slice()
+                            && let Some(target) = arithmetic_target(expression)
+                        {
+                            self.mark_variable(target);
+                        }
                     }
                 }
                 rule if rule.matches(args) => self.uncertain(Reason::RunsCodeBuiltAtRunTime, line),
@@ -1887,8 +1907,19 @@ impl<'a, 'b> Reader<'a, 'b> {
                     self.read_path(&pair[1]);
                 }
             }
-        } else if name == "printf" && printf_assigns(args) {
-            self.uncertain(Reason::ComputedAccess, line);
+        } else if name == "printf" {
+            if matches!(args, [flag, ..] if flag.is("-v"))
+                && let Some(target) = args.get(1).and_then(operand_name)
+            {
+                self.mark_variable(target);
+                self.scope().launch_arrays.remove(target);
+                self.scope()
+                    .locals
+                    .insert(target.into(), Value::unknown(line));
+            }
+            if printf_assigns(args) {
+                self.uncertain(Reason::ComputedAccess, line);
+            }
         }
         if name == "bun"
             && let Some(script) = args.first()
@@ -2783,7 +2814,7 @@ fn builtin_targets<'a>(builtin: &str, args: &'a [Value]) -> Vec<&'a str> {
         .collect();
     }
     let read = builtin == "read";
-    let value_options = if read { "adeinNptu" } else { "CcdnOstuv" };
+    let value_options = if read { "adeinNptu" } else { "CcdnOsu" };
     let mut operands = args.iter();
     while let Some(arg) = operands.next() {
         if arg.is("--") {
@@ -2825,6 +2856,12 @@ fn plain_integer(text: &str) -> bool {
     let digits = text.strip_prefix(['+', '-']).unwrap_or(text);
     // Bound the work for repeated lookups of one untrusted assignment.
     (1..=32).contains(&digits.len()) && digits.bytes().all(|byte| byte.is_ascii_digit())
+}
+
+fn arithmetic_target(expression: &str) -> Option<&str> {
+    let (target, value) = expression.split_once('=')?;
+    let target = target.trim_end();
+    (identifier(target) && !value.starts_with('=')).then_some(target)
 }
 
 fn test_operands<'a>(name: &str, args: &'a [Value]) -> &'a [Value] {

@@ -105,3 +105,45 @@ fn literal_alias_body_is_read_at_use() {
     assert!(opaque.programs.is_empty(), "{opaque:?}");
     assert!(!opaque.unfollowed.is_empty());
 }
+
+#[test]
+fn bash_initialized_names_leave_environment_inputs_visible() {
+    // Review inputs sh80 and s2-60.
+    let got = shell(
+        r#"echo "$IFS $OSTYPE $HOSTNAME $HOSTTYPE $MACHTYPE $RANDOM $SECONDS $LINENO $PWD $OLDPWD $UID $EUID $PPID $SHELLOPTS $BASHPID $BASH_VERSION $BASH_LOADABLES_PATH $FUNCNAME $PIPESTATUS $REPLY $OPTARG $OPTIND $OPTERR $COLUMNS $LINES $HOME $PATH $USER $SHELL $TERM $TMPDIR $LANG $LC_ALL $EDITOR $PAGER $DISPLAY""#,
+    );
+    assert_eq!(
+        names(&got.env),
+        [
+            "COLUMNS", "DISPLAY", "EDITOR", "HOME", "LANG", "LC_ALL", "LINES", "PAGER", "PATH",
+            "SHELL", "TERM", "TMPDIR", "USER"
+        ]
+    );
+}
+
+#[test]
+fn assignment_targets_are_owned() {
+    for script in [
+        // Review inputs s2-51, s2-52 and s2-55.
+        "mapfile -t LINES < file.txt\necho \"${LINES[0]}\"",
+        "printf -v QQ '%s' x\necho \"$QQ\"",
+        "let k=2\necho $k",
+        "(( k=2 )); echo \"$k\"",
+        "(( k = 2 )); echo \"$k\"",
+        "readarray -t COLUMNS < file; echo \"$COLUMNS\"",
+        "read -r X; echo \"$X\"",
+        "declare X=a; local Y=b; typeset Z=c; readonly Q=d; echo \"$X $Y $Z $Q\"",
+        "for X in a; do echo \"$X\"; done; select X in b; do echo \"$X\"; done",
+        "getopts o X; export Y=v; Z+=v; unset Q; echo \"$X $Y $Z $Q\"",
+    ] {
+        let got = shell(script);
+        assert!(got.env.is_empty(), "{script}: {:?}", got.env);
+    }
+    let nameref = shell("declare -n ref=target; ref=value");
+    assert!(
+        nameref
+            .unfollowed
+            .iter()
+            .any(|item| item.reason == Reason::ComputedAccess)
+    );
+}
