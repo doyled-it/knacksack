@@ -71,6 +71,12 @@ pub fn profile(policy: &Policy, proxy_port: Option<u16>) -> Profile {
             Path::new(path),
         );
     }
+    // dyld reads root data, and callers can walk the aliases of canonical paths.
+    profile.text.push_str(concat!(
+        "(allow file-read-data (literal \"/\"))\n",
+        "(allow file-read-metadata (literal \"/tmp\"))\n",
+        "(allow file-read-metadata (literal \"/var\"))\n",
+    ));
     // The read rules already include metadata within their own paths.
     for (index, path) in metadata_ancestors(policy).into_iter().enumerate() {
         profile.add_rule("file-read-metadata", "literal", format!("M{index}"), path);

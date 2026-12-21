@@ -44,6 +44,7 @@ pub enum Mode {
 }
 
 /// Enforcement available for each kind of declared power.
+/// Linux rows follow section 10 of the sandbox design.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Enforcement {
     /// Filesystem read and write enforcement.
@@ -103,11 +104,7 @@ impl Enforcement {
 
     /// Return powers that lack enforcement for some declarations in display order.
     pub fn not_enforced(&self) -> Vec<&'static str> {
-        let mut modes = self.modes();
-        if self.net_when_none == Mode::NotEnforced {
-            modes[3].1 = Mode::NotEnforced;
-        }
-        modes
+        self.modes()
             .into_iter()
             .filter_map(|(name, mode)| (mode == Mode::NotEnforced).then_some(name))
             .collect()

@@ -333,6 +333,11 @@ impl Resolver for FakeResolver {
             ("/usr/bin/runner", "/opt/runner/bin/runner"),
             ("/bin/sh", "/bin/bash"),
             ("/work/project/tool", "/real/tools/tool"),
+            ("/work/project/subdir/script", "/real/tools/tool"),
+            (
+                "/interpreters/python/bin/python",
+                "/resolved/python/bin/python",
+            ),
             ("/work/project/alias", "/real/data"),
             ("/work/project/root-tool", "/root-tool"),
             ("/opt/node/bin/node", "/users/local/runtime/bin/node"),
@@ -349,6 +354,7 @@ impl Resolver for FakeResolver {
         match name {
             "runner" => Some("/usr/bin/runner".into()),
             "node" => Some("/opt/node/bin/node".into()),
+            "bad-lookup" => Some("bin/bad".into()),
             "sh" => Some("/bin/sh".into()),
             _ => None,
         }
@@ -465,6 +471,7 @@ fn policy_selects_the_macos_runtime_and_expands_bare_home() {
             "/private/etc",
             "/private/var/db/dyld",
             "/private/var/db/timezone",
+            "/private/var/select",
             "/sbin",
             "/state/part-tmp",
             "/users/local",
@@ -500,13 +507,13 @@ fn additional_executables_and_shell_variants_are_granted() {
     .unwrap();
     assert_eq!(
         macos.exec,
-        ["/bin/bash", "/bin/sh", "/interpreters/python/bin/python"].map(PathBuf::from),
+        ["/bin/bash", "/bin/sh", "/resolved/python/bin/python"].map(PathBuf::from),
     );
     assert_eq!(
         linux.exec,
-        ["/bin/bash", "/interpreters/python/bin/python"].map(PathBuf::from),
+        ["/bin/bash", "/resolved/python/bin/python"].map(PathBuf::from),
     );
-    assert!(macos.read.contains(&PathBuf::from("/interpreters/python")));
+    assert!(macos.read.contains(&PathBuf::from("/resolved/python")));
     let declared = PowerTable::canonical(&[], &[], &[], &[], &strings(&["/bin/sh"]));
     let macos = Policy::resolve_for_os(
         &declared,
@@ -610,6 +617,9 @@ const PROFILE_PREFIX: &str = concat!(
     "(allow file-write* (subpath (param \"W0\")))\n",
     "(allow file-write* (literal (param \"W1\")))\n",
     "(allow file-write* (literal (param \"W2\")))\n",
+    "(allow file-read-data (literal \"/\"))\n",
+    "(allow file-read-metadata (literal \"/tmp\"))\n",
+    "(allow file-read-metadata (literal \"/var\"))\n",
     "(allow file-read-metadata (literal (param \"M0\")))\n",
     "(allow file-read-metadata (literal (param \"M1\")))\n",
     "(allow file-read-metadata (literal (param \"M2\")))\n",
@@ -707,4 +717,224 @@ fn seatbelt_paths_are_parameters_and_argv_is_preserved() {
         ]
         .map(OsString::from),
     );
+}
+
+#[test]
+fn seatbelt_permits_dyld_to_read_root_data() {
+    assert!(
+        profile(&sample_policy("/tree/read"), None)
+            .text
+            .lines()
+            .any(|line| line == "(allow file-read-data (literal \"/\"))")
+    );
+}
+
+#[test]
+fn seatbelt_permits_metadata_for_system_path_aliases() {
+    let profile = profile(&sample_policy("/tree/read"), None);
+    for alias in ["/tmp", "/var"] {
+        let expected = format!("(allow file-read-metadata (literal \"{alias}\"))");
+        assert!(profile.text.lines().any(|line| line == expected), "{alias}");
+    }
+}
+
+#[test]
+fn original_commands_are_normalized_without_declaration_rules() {
+    let table = PowerTable::default();
+    let result = Policy::resolve(&table, "subdir/./script", &context(), &FakeResolver, vec![]);
+    assert_eq!(result.unwrap().exec, [PathBuf::from("/real/tools/tool")]);
+}
+
+#[test]
+fn unsafe_original_commands_and_unrooted_lookups_name_the_command() {
+    for command in ["subdir/../tool", "/work/../tool", "bad-lookup"] {
+        let error = Policy::resolve(
+            &PowerTable::default(),
+            command,
+            &context(),
+            &FakeResolver,
+            vec![],
+        )
+        .unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            format!("invalid sandbox command {command:?}")
+        );
+    }
+}
+
+#[test]
+fn context_paths_must_be_rooted() {
+    for select in [
+        (|ctx: &mut Context| &mut ctx.home) as fn(&mut Context) -> &mut PathBuf,
+        |ctx| &mut ctx.cwd,
+        |ctx| &mut ctx.plugin_dir,
+        |ctx| &mut ctx.state_tmp,
+    ] {
+        let mut ctx = context();
+        *select(&mut ctx) = "relative".into();
+        let result = Policy::resolve(
+            &PowerTable::default(),
+            "runner",
+            &ctx,
+            &FakeResolver,
+            vec![],
+        );
+        assert_eq!(
+            result.unwrap_err().to_string(),
+            "invalid sandbox path \"relative\""
+        );
+    }
+}
+
+#[test]
+fn extra_executable_paths_reject_relative_and_parent_components() {
+    for path in ["bin/tool", "/bin/../tool"] {
+        let result = Policy::resolve(
+            &PowerTable::default(),
+            "runner",
+            &context(),
+            &FakeResolver,
+            vec![path.into()],
+        );
+        assert_eq!(
+            result.unwrap_err().to_string(),
+            format!("invalid sandbox path {path:?}")
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn policy_rejects_non_utf8_paths() {
+    use super::policy::PolicyError;
+    use std::os::unix::ffi::OsStringExt;
+
+    let invalid = PathBuf::from(OsString::from_vec(b"/bad\xff".to_vec()));
+    let mut ctx = context();
+    ctx.state_tmp = invalid.clone();
+    for result in [
+        Policy::resolve(
+            &PowerTable::default(),
+            "runner",
+            &ctx,
+            &FakeResolver,
+            vec![],
+        ),
+        Policy::resolve(
+            &PowerTable::default(),
+            "runner",
+            &context(),
+            &FakeResolver,
+            vec![invalid],
+        ),
+    ] {
+        assert!(matches!(result, Err(PolicyError::InvalidPath(_))));
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn seatbelt_macos_smoke() {
+    use std::process::Command;
+
+    if !Path::new(SANDBOX_EXEC).is_file() {
+        assert_ne!(
+            std::env::var("KS_REQUIRE_SANDBOX").as_deref(),
+            Ok("1"),
+            "{SANDBOX_EXEC} is required"
+        );
+        eprintln!("Skipping Seatbelt smoke test because {SANDBOX_EXEC} is missing");
+        return;
+    }
+
+    struct TestResolver;
+
+    impl Resolver for TestResolver {
+        fn canonicalize(&self, path: &Path) -> Option<PathBuf> {
+            path.canonicalize().ok()
+        }
+
+        fn which(&self, _: &str, _: Option<&OsStr>) -> Option<PathBuf> {
+            None
+        }
+    }
+
+    let scratch = tempfile::tempdir_in("/tmp").unwrap();
+    let root = scratch.path().canonicalize().unwrap();
+    let read = root.join("read");
+    let write = root.join("write");
+    let temp = root.join("temp");
+    let outside = root.join("outside.txt");
+    for directory in [&read, &write, &temp] {
+        std::fs::create_dir(directory).unwrap();
+    }
+    std::fs::write(&outside, "outside\n").unwrap();
+    let ctx = Context {
+        home: root.clone(),
+        cwd: read.clone(),
+        plugin_dir: read.clone(),
+        state_tmp: temp,
+        path: None,
+    };
+    let launch = |program: &str, args: &[&OsStr], programs: &[&str]| {
+        let table = PowerTable::canonical(
+            &[],
+            &[write.to_str().unwrap().into()],
+            &[],
+            &[],
+            &strings(programs),
+        );
+        let resolved = Policy::resolve(&table, program, &ctx, &TestResolver, vec![]).unwrap();
+        let profile = profile(&resolved, None);
+        let argv: Vec<_> = std::iter::once(OsStr::new(program))
+            .chain(args.iter().copied())
+            .map(OsStr::to_owned)
+            .collect();
+        eprintln!("HOME={}", ctx.home.display());
+        Command::new(SANDBOX_EXEC)
+            .args(sandbox_exec_args(&profile, &argv))
+            .env_clear()
+            .env("HOME", &ctx.home)
+            .envs([tmpdir_override(&ctx.state_tmp)])
+            .current_dir(&ctx.cwd)
+            .output()
+            .unwrap()
+    };
+
+    let output = launch("/usr/bin/true", &[], &[]);
+    assert!(output.status.success(), "{output:?}");
+    let created = write.join("created");
+    let run_shell = |script: &str, path: &Path, programs: &[&str]| {
+        launch(
+            "/bin/sh",
+            &[
+                OsStr::new("-c"),
+                OsStr::new(script),
+                OsStr::new("sh"),
+                path.as_os_str(),
+            ],
+            programs,
+        )
+    };
+    let output = run_shell(
+        "/usr/bin/true && /usr/bin/touch \"$1\"",
+        &created,
+        &["/usr/bin/true", "/usr/bin/touch"],
+    );
+    assert!(output.status.success(), "{output:?}");
+    assert!(output.stderr.is_empty(), "{output:?}");
+    assert!(created.is_file());
+    let read_attempt = run_shell("read -r line < \"$1\"", &outside, &[]);
+    assert!(!read_attempt.status.success(), "{read_attempt:?}");
+    let forbidden_write = read.join("forbidden");
+    let write_attempt = run_shell(
+        "/usr/bin/touch \"$1\"",
+        &forbidden_write,
+        &["/usr/bin/touch"],
+    );
+    assert!(!write_attempt.status.success(), "{write_attempt:?}");
+    assert!(!forbidden_write.exists());
+    let exec_attempt = run_shell("/bin/date", &root, &[]);
+    assert!(!exec_attempt.status.success(), "{exec_attempt:?}");
 }
