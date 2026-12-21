@@ -3,6 +3,7 @@
 
 mod budget;
 mod follow;
+pub mod gaps;
 mod js;
 mod launch;
 mod python;

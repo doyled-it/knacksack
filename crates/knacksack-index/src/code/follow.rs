@@ -33,8 +33,56 @@ pub(super) fn read_parts(
     parts: &ExecutableParts,
     requested: &[&ExecPart],
 ) -> Vec<CodeFindings> {
-    let mut files = BTreeMap::new();
     let mut package_bin = BTreeSet::new();
+    let mut package = package_files(entries, &mut package_bin);
+    requested
+        .iter()
+        .map(|part| package.read(parts, part))
+        .collect()
+}
+
+pub(super) fn read_scripts<'a>(
+    entries: &'a [Entry],
+    parts: &ExecutableParts,
+    scripts: Vec<&'a Entry>,
+) -> Vec<super::gaps::ReadOnlyScript> {
+    if scripts.is_empty() {
+        return Vec::new();
+    }
+    let mut package_bin = BTreeSet::new();
+    let mut package = package_files(entries, &mut package_bin);
+    // Digest reach is an upper bound. Use the paths the reader encountered
+    // from actual launches to avoid hiding unrelated shipped scripts.
+    let mut covered = BTreeSet::new();
+    for part in crate::executable::approval_parts(parts) {
+        let files = package.read(parts, part).files;
+        covered.extend(files.read.iter().map(|path| fold_package_path(path)));
+        covered.extend(
+            files
+                .skipped
+                .iter()
+                .map(|(path, _)| fold_package_path(path)),
+        );
+        if package.exhausted {
+            break;
+        }
+    }
+    let reach = Rc::new(package.files.keys().cloned().collect());
+    scripts
+        .into_iter()
+        .filter(|entry| !covered.contains(&fold_package_path(&entry.path)))
+        .map(|entry| super::gaps::ReadOnlyScript {
+            path: entry.path.clone(),
+            findings: package.read_script(entry, Rc::clone(&reach)),
+        })
+        .collect()
+}
+
+fn package_files<'a, 'p>(
+    entries: &'a [Entry],
+    package_bin: &'a mut BTreeSet<String>,
+) -> Package<'a, 'p> {
+    let mut files = BTreeMap::new();
     let mut python_native = BTreeSet::new();
     let mut python_site_packages = BTreeSet::new();
     for entry in entries {
@@ -56,9 +104,9 @@ pub(super) fn read_parts(
             package_bin.insert(program.to_owned());
         }
     }
-    let mut package = Package {
+    Package {
         files,
-        package_bin: &package_bin,
+        package_bin,
         python_native,
         python_site_packages,
         contents: BTreeMap::new(),
@@ -67,11 +115,7 @@ pub(super) fn read_parts(
         bytes_left: MAX_PACKAGE_INPUT_BYTES,
         steps_left: MAX_PACKAGE_INPUT_BYTES * STEPS_PER_BYTE,
         exhausted: false,
-    };
-    requested
-        .iter()
-        .map(|part| package.read(parts, part))
-        .collect()
+    }
 }
 
 type Reach = Rc<BTreeSet<String>>;
@@ -117,17 +161,26 @@ impl<'a, 'p> Package<'a, 'p> {
                 return findings;
             }
         };
-        Reader {
-            package: self,
-            reach,
-            pending: BTreeMap::new(),
-            javascript_packages: BTreeMap::new(),
-            seen: BTreeSet::new(),
-            seen_paths: BTreeSet::new(),
-            findings: CodeFindings::default(),
-            bytes_left: MAX_INPUT_BYTES,
+        Reader::new(self, reach).read_part(part)
+    }
+
+    fn read_script(&mut self, entry: &'a Entry, reach: Reach) -> CodeFindings {
+        let mut reader = Reader::new(self, reach);
+        if !reader.package.exhausted {
+            reader.follow(
+                Edge {
+                    path: entry.path.clone(),
+                    file: entry.path.clone(),
+                    line: 1,
+                    kind: EdgeKind::Script {
+                        language: None,
+                        rooted: true,
+                    },
+                },
+                "",
+            );
         }
-        .read_part(part)
+        reader.complete(&entry.path)
     }
 
     fn reach(
@@ -201,6 +254,21 @@ struct Reader<'a, 'p, 'r> {
     bytes_left: usize,
 }
 
+impl<'a, 'p, 'r> Reader<'a, 'p, 'r> {
+    fn new(package: &'r mut Package<'a, 'p>, reach: Reach) -> Self {
+        Self {
+            package,
+            reach,
+            pending: BTreeMap::new(),
+            javascript_packages: BTreeMap::new(),
+            seen: BTreeSet::new(),
+            seen_paths: BTreeSet::new(),
+            findings: CodeFindings::default(),
+            bytes_left: MAX_INPUT_BYTES,
+        }
+    }
+}
+
 impl<'a> Reader<'a, '_, '_> {
     fn read_part(mut self, part: &ExecPart) -> CodeFindings {
         if part.definitions.is_empty() {
@@ -240,6 +308,10 @@ impl<'a> Reader<'a, '_, '_> {
                 break;
             }
         }
+        self.complete(&part.definition_path)
+    }
+
+    fn complete(mut self, path: &str) -> CodeFindings {
         while !self.package.exhausted {
             let Some(((_, edge), entry)) = self.pending.pop_first() else {
                 break;
@@ -247,7 +319,7 @@ impl<'a> Reader<'a, '_, '_> {
             self.read(entry, &edge);
         }
         if self.package.exhausted {
-            self.findings.package_limit(&part.definition_path);
+            self.findings.package_limit(path);
         }
         self.findings.finish();
         self.findings
@@ -844,12 +916,7 @@ fn file_content(entry: &Entry) -> Content<'_> {
         .map(|(_, ext)| ext.to_ascii_lowercase());
     let batch = matches!(extension.as_deref(), Some("bat" | "cmd"));
     let extensionless = extension.is_none();
-    let extension = match extension.as_deref() {
-        _ if python::is_python_file(path, "") => Some(Language::Python),
-        _ if js::js_file(path, "") => Some(Language::JavaScript),
-        Some(ext) if launch::shell_name(ext) => Some(Language::Shell),
-        _ => None,
-    };
+    let extension = extension_language(path, extension.as_deref());
     let shebang = text.strip_prefix("#!").map(|_| {
         let line = text.lines().next().unwrap_or_default();
         shebang_engine(&line[2..], text)
@@ -861,6 +928,46 @@ fn file_content(entry: &Entry) -> Content<'_> {
         shebang,
         batch,
     })
+}
+
+fn extension_language(path: &str, extension: Option<&str>) -> Option<Language> {
+    match extension {
+        _ if python::is_python_file(path, "") => Some(Language::Python),
+        _ if js::js_file(path, "") => Some(Language::JavaScript),
+        Some(ext) if launch::shell_name(ext) => Some(Language::Shell),
+        _ => None,
+    }
+}
+
+pub(super) fn is_bin_script(entry: &Entry) -> bool {
+    let path = &entry.path;
+    let extension = path
+        .rsplit_once('.')
+        .map(|(_, suffix)| suffix.to_ascii_lowercase());
+    let has_script_extension = extension_language(path, extension.as_deref()).is_some();
+    if entry.kind == EntryKind::Symlink {
+        return has_script_extension;
+    }
+
+    // Identify a shebang without reading a large file ahead of the reader's
+    // budget. The reader still validates and reads the full script itself.
+    let header = &entry.bytes[..entry.bytes.len().min(4096)];
+    if header.contains(&0) {
+        return false;
+    }
+    let text = match std::str::from_utf8(header) {
+        Ok(text) => text,
+        Err(error) if error.error_len().is_none() && header.len() < entry.bytes.len() => {
+            std::str::from_utf8(&header[..error.valid_up_to()]).expect("validated UTF-8 prefix")
+        }
+        Err(_) => return false,
+    };
+    has_script_extension
+        || text
+            .lines()
+            .next()
+            .and_then(|line| line.strip_prefix("#!"))
+            .is_some_and(|shebang| shebang_engine(shebang, text).is_some())
 }
 
 fn read_script(

@@ -8,8 +8,8 @@ use yaml_rust2::{
 };
 
 use super::{
-    ExecutableError, JsonObject, MAX_LOADER_BYTES, PartSource,
-    discover::{Definition, ManifestFiles, as_object, hook_events},
+    EntryFiles, ExecutableError, JsonObject, LoaderView, MAX_LOADER_BYTES, PartSource,
+    discover::{Definition, Loader, MANIFESTS, ManifestFiles, as_object, hook_events},
 };
 use crate::checksum::{Entry, EntryKind, fold_package_path};
 
@@ -34,6 +34,12 @@ pub(super) fn mentions_hooks(block: &[u8]) -> bool {
 }
 
 pub(super) fn block(bytes: &[u8]) -> Option<&[u8]> {
+    split(bytes).map(|(block, _)| block)
+}
+
+/// Split off frontmatter with the same delimiters used by the hook reader.
+/// A missing closing delimiter leaves the rest of the file as frontmatter.
+pub(crate) fn split(bytes: &[u8]) -> Option<(&[u8], Option<&[u8]>)> {
     let mut rest = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes);
     if !rest.starts_with(b"---") {
         return None;
@@ -43,12 +49,59 @@ pub(super) fn block(bytes: &[u8]) -> Option<&[u8]> {
     loop {
         let offset = body.len() - rest.len();
         let Some(line) = take_markdown_line(&mut rest) else {
-            return Some(body);
+            return Some((body, None));
         };
         if std::str::from_utf8(line).is_ok_and(|text| text.trim().starts_with("---")) {
-            return Some(&body[..offset]);
+            return Some((&body[..offset], Some(rest)));
         }
     }
+}
+
+pub(crate) fn instruction_entries(entries: &[Entry]) -> Vec<&Entry> {
+    let files = EntryFiles::new(entries);
+    let mut loaders = LoaderView::new(entries, &files);
+    let manifests: ManifestFiles = MANIFESTS
+        .iter()
+        .filter_map(
+            |path| match loaders.load(path, Loader::Manifest).ok().flatten()? {
+                (path, Value::Object(manifest)) => Some((path, manifest)),
+                _ => None,
+            },
+        )
+        .collect();
+    let roots = component_roots(&manifests).unwrap_or_default();
+    let bare_skill = MANIFESTS
+        .iter()
+        .all(|path| !loaders.paths.contains_key(*path));
+    let mut components: Vec<_> = entries
+        .iter()
+        .filter(|entry| {
+            let folded = fold_package_path(&entry.path);
+            if entry.kind == EntryKind::Symlink
+                || !is_markdown(&folded)
+                || loaders.paths[&folded].len() != 1
+                || folded.match_indices('/').any(|(end, _)| {
+                    loaders.paths.get(&folded[..end]).is_some_and(|ancestors| {
+                        ancestors
+                            .iter()
+                            .any(|ancestor| ancestor.kind == EntryKind::Symlink)
+                    })
+                })
+            {
+                return false;
+            }
+            let conventional = folded
+                .split_once('/')
+                .is_some_and(|(root, _)| matches!(root, "skills" | "commands"));
+            let listed = matches!(
+                component_source(&roots, &folded),
+                Some(PartSource::SkillFrontmatterHook | PartSource::CommandFrontmatterHook)
+            );
+            conventional || listed || (bare_skill && folded == "skill.md")
+        })
+        .collect();
+    components.sort_unstable_by(|a, b| a.path.cmp(&b.path));
+    components
 }
 
 fn take_markdown_line<'a>(rest: &mut &'a [u8]) -> Option<&'a [u8]> {
@@ -217,7 +270,7 @@ pub(super) fn check_inline_commands(manifests: &ManifestFiles) -> Result<(), Exe
     Ok(())
 }
 
-fn parse(bytes: &[u8]) -> Result<Value, String> {
+pub(crate) fn parse(bytes: &[u8]) -> Result<Value, String> {
     if bytes.len() > MAX_LOADER_BYTES {
         return Err(format!(
             "frontmatter exceeds the {MAX_LOADER_BYTES} byte limit"
