@@ -44,7 +44,8 @@ pub enum Mode {
 }
 
 /// Enforcement available for each kind of declared power.
-/// Linux rows follow section 10 of the sandbox design.
+/// Landlock matches TCP ports, not hosts, so on Linux declared hosts are not enforced and file
+/// access leaves local unix sockets reachable.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Enforcement {
     /// Filesystem read and write enforcement.

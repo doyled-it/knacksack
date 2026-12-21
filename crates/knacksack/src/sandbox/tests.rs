@@ -203,6 +203,7 @@ fn internal_address_guard_requires_an_explicit_matching_literal() {
         "64:ff9b::169.254.169.254",
         "2002:7f00:1::1",
         "fec0::1",
+        "64:ff9b:1::a9fe:a9fe",
         "feff::1",
     ] {
         let ip = internal.parse::<IpAddr>().unwrap();
@@ -891,7 +892,6 @@ fn seatbelt_macos_smoke() {
             .chain(args.iter().copied())
             .map(OsStr::to_owned)
             .collect();
-        eprintln!("HOME={}", ctx.home.display());
         Command::new(SANDBOX_EXEC)
             .args(sandbox_exec_args(&profile, &argv))
             .env_clear()

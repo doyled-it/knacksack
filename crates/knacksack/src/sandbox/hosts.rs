@@ -127,8 +127,9 @@ pub fn is_internal_address(ip: IpAddr) -> bool {
                 let [c, d] = low.to_be_bytes();
                 is_internal_address(Ipv4Addr::new(a, b, c, d).into())
             }
-            // IPv4-compatible addresses (including :: and ::1) and site-local addresses.
-            [0, 0, 0, 0, 0, 0, ..] | [0xfec0..=0xfeff, ..] => true,
+            // The local-use NAT64 prefix (RFC 8215) can embed any address, and IPv4-compatible
+            // addresses (including :: and ::1) and site-local addresses are internal.
+            [0x64, 0xff9b, 1, ..] | [0, 0, 0, 0, 0, 0, ..] | [0xfec0..=0xfeff, ..] => true,
             _ => ip.is_unique_local() || ip.is_unicast_link_local() || ip.is_multicast(),
         },
     }
