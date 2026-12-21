@@ -274,6 +274,7 @@ enum Function {
 enum Invocation {
     Shell,
     WithoutFunctions,
+    Builtin,
     External,
 }
 
@@ -1269,6 +1270,9 @@ impl<'a, 'b> Reader<'a, 'b> {
         self.budget.spend(5)?;
         let name = program.rsplit('/').next().unwrap_or(program);
         let shell = invocation != Invocation::External;
+        if invocation == Invocation::Builtin && !tables::BUILTINS.contains(&program) {
+            return Ok(());
+        }
         if invocation == Invocation::Shell {
             match self.function(program) {
                 Some(Function::Defined { changes_directory }) => {
@@ -1285,8 +1289,9 @@ impl<'a, 'b> Reader<'a, 'b> {
             }
         }
         if shell
-            && program == "command"
-            && args.first().is_some_and(|arg| arg.is_one_of(&["-v", "-V"]))
+            && (program == "type"
+                || program == "command"
+                    && args.first().is_some_and(|arg| arg.is_one_of(&["-v", "-V"])))
         {
             return Ok(());
         }
@@ -1308,12 +1313,7 @@ impl<'a, 'b> Reader<'a, 'b> {
         } else {
             None
         };
-        // A direct replacement by a package script keeps the script as the program.
-        let replaces_with_script = program == "exec"
-            && forwarded.is_some_and(
-                |(callee, _)| matches!(callee.texts.as_slice(), [callee] if callee.contains('/') && is_script_path(callee)),
-            );
-        if !replaces_with_script && (!shell || !tables::BUILTINS.contains(&program)) {
+        if !shell || !tables::BUILTINS.contains(&program) {
             self.output.findings.programs.push(Finding::new(
                 package_path(program),
                 self.file,
@@ -1371,6 +1371,7 @@ impl<'a, 'b> Reader<'a, 'b> {
             }
             let invocation = match program {
                 "exec" => Invocation::External,
+                "builtin" => Invocation::Builtin,
                 "time" => Invocation::Shell,
                 _ => Invocation::WithoutFunctions,
             };

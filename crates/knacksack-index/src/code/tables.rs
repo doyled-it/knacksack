@@ -27,10 +27,12 @@ pub(super) const BUILTINS: &[&str] = &[
     "bg",
     "bind",
     "break",
+    "builtin",
     "cd",
     "compgen",
     "complete",
     "compopt",
+    "command",
     "continue",
     "declare",
     "dirs",
@@ -38,6 +40,7 @@ pub(super) const BUILTINS: &[&str] = &[
     "echo",
     "enable",
     "eval",
+    "exec",
     "exit",
     "export",
     "false",
@@ -819,7 +822,13 @@ mod tests {
 
     pub(super) fn wrapper((program, arguments): (&str, Arguments)) {
         let got = read(&format!("{program} {}", example(arguments)));
-        assert_eq!(got.findings.programs[0].name, program);
+        assert_eq!(
+            got.findings
+                .programs
+                .iter()
+                .any(|item| item.name == program),
+            !BUILTINS.contains(&program)
+        );
         assert!(
             got.findings
                 .unfollowed
