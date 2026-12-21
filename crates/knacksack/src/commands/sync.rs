@@ -1,14 +1,13 @@
 //! Reconcile installed packages with the selected scope.
 
-use std::time::Instant;
-
 use serde_json::{Map, json};
 
 use crate::{
     ExitCode, Globals,
     agents::{Adapter, Agent, AgentEnv, claude::ClaudeAdapter, codex::CodexAdapter},
     fetch::FetchOptions,
-    output::{self, diagnostic::Diagnostic, status::Status},
+    output::{self, diagnostic::Diagnostic, status::Status, sync::summary},
+    progress::Stopwatch,
     resolve::{lockgen::catalog_for, recheck::RegistryCheck},
     store::{StoreEnv, cache_dir},
     sync::{
@@ -49,8 +48,9 @@ pub(super) fn run_operation(
     trust: bool,
     skip_registry_check: bool,
 ) -> ExitCode {
+    crate::progress::summary_layout(globals.verbose > 0);
     crate::progress::phase("Checking scope", None);
-    let start = Instant::now();
+    let timer = Stopwatch::start();
     let removed_roots = match &operation {
         Operation::Remove(names) => names
             .iter()
@@ -72,7 +72,10 @@ pub(super) fn run_operation(
         Ok(report) => report,
         Err(error) => return output::sync::failure(globals, &error, Map::new()),
     };
-    if !globals.quiet && !report.absent_agents.is_empty() {
+    let no_agent_edit = !dry_run
+        && matches!(command, "add" | "remove")
+        && report.absent_agents.len() == ADAPTERS.len();
+    if !globals.quiet && !report.absent_agents.is_empty() && (!no_agent_edit || globals.json) {
         if report.absent_agents.len() == ADAPTERS.len() {
             report.notes.push("no supported agent found".into());
         } else {
@@ -98,7 +101,7 @@ pub(super) fn run_operation(
     }
     let fields = report_fields(&report);
     if !report.failed.is_empty() {
-        output::sync::notices(globals, &report.warnings, &report.notes);
+        summary::notices(globals, &report.warnings, &report.notes);
         let mut fields = fields.as_object().cloned().unwrap_or_default();
         fields.insert(
             "failed".into(),
@@ -128,7 +131,7 @@ pub(super) fn run_operation(
         return output::sync::failure(globals, &error, fields);
     }
     if dry_run {
-        output::sync::notices(globals, &report.warnings, &report.notes);
+        summary::notices(globals, &report.warnings, &report.notes);
         if !globals.json {
             let scope = if globals.global { "global" } else { "project" };
             let lines = report.agents.iter().flat_map(|result| {
@@ -150,6 +153,32 @@ pub(super) fn run_operation(
         }
         return output::sync::data(globals, fields);
     }
+    if no_agent_edit {
+        let message = if command == "remove" {
+            "No agent was available to apply the change."
+        } else {
+            "No agent was available to sync the dependency."
+        };
+        let status = match (report.manifest_written, report.lock_written) {
+            (true, true) => Status::new("Wrote").summary(format!("ks.toml and ks.lock. {message}")),
+            (true, false) => Status::new("Wrote").summary(format!("ks.toml. {message}")),
+            (false, true) => Status::new("Wrote").summary(format!("ks.lock. {message}")),
+            (false, false) => {
+                report
+                    .notes
+                    .retain(|note| !note.starts_with("updated dependency "));
+                Status::new("Kept").summary(format!("ks.toml and ks.lock unchanged. {message}"))
+            }
+        }
+        .next(if globals.global {
+            "run `ks sync -g` once an agent is available"
+        } else {
+            "run `ks sync` once an agent is available"
+        });
+        let result = super::success(globals, &status, fields);
+        summary::notices(globals, &report.warnings, &report.notes);
+        return result;
+    }
     let status = match (installed, report.removed) {
         _ if command == "update"
             && report.updated == 0
@@ -159,23 +188,43 @@ pub(super) fn run_operation(
         }
         _ if command == "update" => Status::new("Updated").count(report.updated, "package"),
         _ if command == "remove" => Status::new("Removed").count(removed_roots, "dependency"),
-        (0, _) if command == "add" && report.absent_agents.len() == ADAPTERS.len() => {
-            Status::new("Locked").count(report.lock.packages.len(), "package")
-        }
         _ if command == "add" => Status::new("Installed").count(installed, "package"),
         (0, 0) if report.hook_trust_updated => Status::new("Updated").summary("Codex hook trust"),
+        (0, 0) if report.hook_trust_pending => {
+            Status::new("Kept").summary("installed plugins with hook trust pending")
+        }
         (0, 0) if report.audited => {
             Status::new("Audited").count(report.lock.packages.len(), "package")
         }
-        (0, 0) => Status::new("Resolved").count(report.lock.packages.len(), "package"),
+        (0, 0) => Status::resolution(report.lock.packages.len(), report.resolution_elapsed),
         (0, removed) => Status::new("Removed").count(removed, "package"),
         (installed, 0) => Status::new("Installed").count(installed, "package"),
         (installed, removed) => {
             Status::new("Installed").summary(format!("{installed}, removed {removed}"))
         }
     };
-    let result = super::success(globals, &status.elapsed(start.elapsed()), fields);
-    output::sync::notices(globals, &report.warnings, &report.notes);
+    let resolution = Status::resolution(report.lock.packages.len(), report.resolution_elapsed);
+    let resolved_only = command == "sync"
+        && installed == 0
+        && report.removed == 0
+        && !report.audited
+        && !report.hook_trust_updated;
+    let status = if resolved_only {
+        status
+    } else {
+        status.elapsed(timer.elapsed())
+    };
+    let show_resolution = !report.audited
+        && !resolved_only
+        && (report.manifest_written || report.lock_written || !report.package_changes.is_empty());
+    summary::status(
+        globals,
+        show_resolution.then_some(&resolution),
+        &status,
+        &report.package_changes,
+    );
+    let result = output::sync::data(globals, fields);
+    summary::notices(globals, &report.warnings, &report.notes);
     result
 }
 
@@ -194,6 +243,7 @@ fn report_fields(report: &crate::sync::engine::Report) -> serde_json::Value {
         "warnings": report.warnings.iter().map(output::sync::diagnostic).collect::<Vec<_>>(),
         "notes": report.notes,
         "needed": report.needed,
+        "hook_trust_pending": report.hook_trust_pending,
         "diff": report.diff,
     })
 }
@@ -214,10 +264,11 @@ fn execute(
         scope::require_paths(globals, command)?
     };
     let id = scope::scope_id(globals, &paths)?;
-    let env = AgentEnv::from_process_with_real_runner()?;
+    let mut env = AgentEnv::from_process_with_real_runner()?;
     let session = Session::new(paths, id, &env.state_dir);
     let fetch = FetchOptions::default();
     let cache = cache_dir(&StoreEnv::from_process())?;
+    env.store = Some(crate::store::Store::open(&cache)?);
     let show_diff = |lines: &[String]| render_diff(globals, lines);
     let preview = dry_run
         .then(tempfile::tempdir)
@@ -284,6 +335,7 @@ fn execute(
             prompter: Some(&output::sync::TerminalPrompter::new(globals)),
             locked: globals.locked,
             verbose: globals.verbose > 0,
+            raw_hook_ids: globals.json,
             recheck: Some(&recheck),
         },
         || {

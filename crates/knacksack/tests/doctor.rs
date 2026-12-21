@@ -186,7 +186,7 @@ esac
     }
 
     fn install_claude(root: &Path, dependency: &str) -> std::path::PathBuf {
-        fs::create_dir(root.join("skill")).unwrap();
+        fs::create_dir_all(root.join("skill")).unwrap();
         fs::write(root.join("skill/SKILL.md"), "---\nname: demo\n---\n").unwrap();
         fs::write(
             root.join("ks.toml"),
@@ -349,12 +349,18 @@ set -eu
 config="$HOME/.codex/config.toml"
 case "$*" in
   --version) printf 'codex-cli 0.170.0\n' ;;
-  "plugin list --json")
+  "plugin list --json --marketplace="*)
     if [ -f "$HOME/key" ]; then
       IFS= read -r key < "$HOME/key"
+    fi
+    if [ "${key-}" != "" ] && [ "${key#*@}" = "${4#*=}" ]; then
       printf '{"installed":[{"pluginId":"%s","name":"demo","marketplaceName":"%s","enabled":false}]}\n' "$key" "${key#*@}"
     else printf '{"installed":[]}\n'; fi ;;
-  "plugin marketplace list --json") printf '{"marketplaces":[]}\n' ;;
+  "plugin marketplace list --json")
+    if [ -f "$HOME/key" ]; then
+      IFS= read -r key < "$HOME/key"
+      printf '{"marketplaces":[{"name":"%s"}]}\n' "${key#*@}"
+    else printf '{"marketplaces":[]}\n'; fi ;;
   "app-server --stdio") printf '{"id":2,"result":{"data":[]}}\n' ;;
   "plugin marketplace add "*)
     key=${4%/*}
@@ -425,8 +431,8 @@ esac
             };
             let manifest = project.join("ks.toml");
             let text = fs::read_to_string(&manifest).unwrap();
-            let headline = format!("warning: untested {name} version");
-            let tested_cause = format!("  cause: tested versions: {tested_list}\n");
+            let headline = format!("Problem  untested {name} version");
+            let tested_cause = format!("         cause: tested versions: {tested_list}\n");
             agent(root, name, &script.replace(tested, minor));
             fs::write(
                 &manifest,
@@ -602,7 +608,7 @@ esac
                 "settings.json",
                 r#"{"statusLine":{"command":"show-status"}}"#,
             ),
-            ("hooks/hooks.json", r#"{"modules":["code/mod.js"]}"#),
+            ("hooks/hooks.json", r#"{"modules":["../code/mod.js"]}"#),
             ("code/mod.js", "export {};"),
             (
                 "skills/demo/SKILL.md",
@@ -886,6 +892,127 @@ esac
     }
 
     #[test]
+    fn doctor_reports_runtime_bytecode_only_in_verbose_text_and_json() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let shipped = "shipped/__pycache__/source.pyc";
+        fs::create_dir_all(root.join("skill/shipped/__pycache__")).unwrap();
+        fs::write(root.join("skill").join(shipped), "shipped").unwrap();
+        let plugin = install(root);
+        let relative = "skills/demo/__pycache__";
+        fs::create_dir(plugin.join(relative)).unwrap();
+        fs::write(plugin.join(relative).join("sample.pyc"), "runtime").unwrap();
+
+        for (args, expected) in [(&["doctor", "-v"][..], true), (&["doctor"][..], false)] {
+            let result = command(root).args(args).assert().success();
+            let stderr = String::from_utf8_lossy(&result.get_output().stderr);
+            assert_eq!(stderr.contains(relative), expected, "{stderr}");
+            assert!(
+                !stderr.contains("managed files or settings have changed"),
+                "{stderr}"
+            );
+        }
+        let result = command(root).args(["doctor", "--json"]).assert().success();
+        let value: serde_json::Value = serde_json::from_slice(&result.get_output().stdout).unwrap();
+        assert_eq!(value["status"], "ok");
+        assert!(value["findings"].as_array().unwrap().iter().any(|finding| {
+            finding["severity"] == "note"
+                && finding["package"] == "demo"
+                && finding["folder"] == relative
+        }));
+        assert!(!value.to_string().contains(shipped));
+
+        let shipped = plugin.join("skills/demo").join(shipped);
+        fs::write(&shipped, "changed").unwrap();
+        command(root)
+            .arg("doctor")
+            .assert()
+            .code(1)
+            .stderr(contains("generated plugin").and(contains("has changed")));
+        fs::write(&shipped, "shipped").unwrap();
+
+        let empty = "empty/__pycache__";
+        fs::create_dir_all(plugin.join(empty)).unwrap();
+        command(root)
+            .args(["doctor", "-v"])
+            .assert()
+            .success()
+            .stderr(contains(empty).not());
+        fs::write(plugin.join(empty).join("unexpected.txt"), "unexpected").unwrap();
+        command(root)
+            .args(["doctor", "-v"])
+            .assert()
+            .code(1)
+            .stderr(contains(relative).not());
+        fs::remove_file(plugin.join(empty).join("unexpected.txt")).unwrap();
+
+        for name in ["sample.pyc", "unrelated.txt"] {
+            let added = plugin.join(name);
+            fs::write(&added, "unexpected").unwrap();
+            command(root)
+                .arg("doctor")
+                .assert()
+                .code(1)
+                .stderr(contains("generated plugin").and(contains("has changed")));
+            fs::remove_file(added).unwrap();
+        }
+        fs::remove_dir_all(root.join("cache/store")).unwrap();
+        command(root)
+            .arg("doctor")
+            .assert()
+            .code(1)
+            .stderr(contains("generated plugin").and(contains("has changed")));
+    }
+
+    #[test]
+    fn doctor_checks_original_cache_paths_for_plugins_with_exclusions() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        agent(root, "claude", CLAUDE);
+        let source = root.join("plugin");
+        fs::create_dir_all(source.join(".claude-plugin")).unwrap();
+        fs::write(
+            source.join(".claude-plugin/plugin.json"),
+            r#"{"name":"demo"}"#,
+        )
+        .unwrap();
+        fs::create_dir_all(source.join("skills/excluded/__pycache__")).unwrap();
+        fs::write(
+            source.join("skills/excluded/SKILL.md"),
+            "---\nname: excluded\n---\n",
+        )
+        .unwrap();
+        fs::write(
+            source.join("skills/excluded/__pycache__/shipped.pyc"),
+            "shipped",
+        )
+        .unwrap();
+        fs::create_dir_all(source.join("scripts/__pycache__")).unwrap();
+        fs::write(source.join("scripts/__pycache__/shipped.pyc"), "shipped").unwrap();
+        fs::write(root.join("ks.toml"), "[dependencies]\ndemo = { path = 'plugin', agents = ['claude'], without = ['skills/excluded'] }\n").unwrap();
+        command(root).arg("sync").assert().success();
+        let scope = ScopeId::project(root).unwrap();
+        let installed = state::marketplace_dir(&root.join("state"), Agent::Claude, &scope, 1)
+            .join("plugins/demo");
+        let excluded = installed.join("skills/excluded/__pycache__");
+        assert!(!excluded.exists());
+        let unshipped = installed.join("other/__pycache__");
+        fs::create_dir_all(&unshipped).unwrap();
+        fs::write(unshipped.join("runtime.pyc"), "runtime").unwrap();
+        command(root)
+            .args(["doctor", "-v"])
+            .assert()
+            .success()
+            .stderr(contains("other/__pycache__"));
+        fs::create_dir_all(&excluded).unwrap();
+        fs::write(excluded.join("shipped.pyc"), "reintroduced").unwrap();
+        command(root).arg("doctor").assert().code(1);
+        fs::remove_dir_all(excluded.parent().unwrap()).unwrap();
+        fs::write(installed.join("scripts/__pycache__/shipped.pyc"), "changed").unwrap();
+        command(root).arg("doctor").assert().code(1);
+    }
+
+    #[test]
     fn doctor_reports_a_missing_generated_file_relative_to_state() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
@@ -974,7 +1101,6 @@ esac
             r#"#!/bin/sh
 case "$*" in
   --version) printf 'codex-cli 0.170.0\n' ;;
-  "plugin list --json") printf '{"installed":[]}\n' ;;
   "plugin marketplace list --json") printf '{"marketplaces":[]}\n' ;;
   *) exit 2 ;;
 esac
@@ -1000,6 +1126,85 @@ esac
                     && finding["agent"] == "codex"
                     && finding["severity"] == "note")
         );
+    }
+
+    #[test]
+    fn unsupported_hook_events_are_one_note_in_sync_and_doctor() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let hooks = root.join("plugin/hooks");
+        fs::create_dir_all(&hooks).unwrap();
+        fs::write(
+            hooks.join("hooks.json"),
+            r#"{"hooks":{
+                "PostToolUseFailure":[{"hooks":[{"type":"command","command":"true"}]}],
+                "UserPromptExpansion":[
+                    {"hooks":[{"type":"command","command":"true"}]},
+                    {"hooks":[{"type":"command","command":"true"}]}
+                ]
+            }}"#,
+        )
+        .unwrap();
+        fs::write(
+            root.join("ks.toml"),
+            "[dependencies]\ndemo = { path = 'plugin', agents = ['codex'] }\n",
+        )
+        .unwrap();
+        let config = root.join("home/.codex/config.toml");
+        fs::create_dir_all(config.parent().unwrap()).unwrap();
+        fs::write(
+            &config,
+            format!(
+                "[projects.{:?}]\ntrust_level = 'trusted'\n",
+                root.display().to_string()
+            ),
+        )
+        .unwrap();
+        agent(&root, "codex", CODEX);
+        let note = concat!(
+            "note: 3 hooks in demo do not run on Codex (-v lists them)\n",
+            "  cause: Codex 0.170.0 has no post tool use failure hook (1 hook)\n",
+            "  cause: Codex 0.170.0 has no user prompt expansion hook (2 hooks)\n",
+        );
+        let summary = "1 note (agent definitions and hooks Codex cannot use). -v shows them.\n";
+        for (command_name, expected) in [("sync", summary), ("doctor", note)] {
+            let result = command(&root)
+                .arg(command_name)
+                .env("COLUMNS", "100")
+                .assert()
+                .success();
+            let output = result.get_output();
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert_eq!(stderr.matches(expected).count(), 1, "{stderr}");
+            assert!(!stderr.contains("is missing from Codex"), "{stderr}");
+            if command_name == "doctor" {
+                assert_eq!(output.stdout, b"No problems found\n");
+            }
+        }
+        let lock = knacksack::lock::Lock::parse(&fs::read_to_string(root.join("ks.lock")).unwrap())
+            .unwrap();
+        assert!(lock.packages[0].approvals.is_empty());
+        let result = command(&root).args(["doctor", "--json"]).assert().success();
+        let document: serde_json::Value =
+            serde_json::from_slice(&result.get_output().stdout).unwrap();
+        let notes: Vec<_> = document["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|finding| finding["id"] == "hook_event_unsupported")
+            .collect();
+        assert_eq!(notes.len(), 1);
+        assert_eq!(notes[0]["severity"], "note");
+        command(&root)
+            .args(["doctor", "-v"])
+            .env("COLUMNS", "100")
+            .assert()
+            .success()
+            .stderr(contains(concat!(
+                "  cause: hooks/hooks.json:post_tool_use_failure:0:0\n",
+                "  cause: hooks/hooks.json:user_prompt_expansion:0:0\n",
+                "  cause: hooks/hooks.json:user_prompt_expansion:1:0\n",
+            )));
     }
 
     #[test]
@@ -1093,6 +1298,29 @@ esac
                 .any(|finding| finding["id"] == "settings_unparsable")
         );
         assert!(findings.iter().all(|finding| finding["id"] != "disabled"));
+    }
+
+    #[test]
+    fn rehearsal_doctor_names_the_native_marketplace_and_revision() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        agent(root, "claude", &CLAUDE.replace(
+            "\"plugin list --json\") printf '[]\\n' ;;",
+            "\"plugin list --json\") printf '[{\"id\":\"demo@fixture\",\"scope\":\"user\",\"enabled\":true,\"version\":\"03ee161f621d-c616a5e9\"}]\\n' ;;",
+        ));
+        command(root)
+            .args(["doctor", "-v"])
+            .env("COLUMNS", "100")
+            .assert()
+            .success()
+            .stderr(concat!(
+                "No project manifest found. Checked machine-wide state only.\n",
+                "Machine-wide checks\n",
+                "note: 1 Claude Code plugin installed outside ks\n",
+                "  cause: demo@fixture (user scope), installed from marketplace fixture, installed revision 03ee161\n",
+                "  help: `ks adopt --dry-run` or `ks adopt -g --dry-run` for user installations\n",
+                "note: agent versions: Claude Code 2.1.347 (tested 2.1.345, 2.1.347)\n",
+            ));
     }
 
     #[test]
@@ -1214,9 +1442,11 @@ esac
             .args(["doctor", "--quiet"])
             .assert()
             .success()
-            .stderr(contains("the same name is installed outside ks and in ks"))
-            .stderr(contains("ks adopt -g --dry-run"))
-            .stderr(contains("ks remove demo"));
+            .stderr(contains(
+                "in Claude Code, 1 plugin is installed both outside ks and by ks",
+            ))
+            .stderr(contains("help: `ks adopt -g --dry-run`"))
+            .stderr(contains("demo@fixture").not());
         let inventory = root.join("home/.claude/plugins/installed_plugins.json");
         fs::create_dir_all(inventory.parent().unwrap()).unwrap();
         fs::write(inventory, r#"{"version":2,"plugins":{"demo@fixture":[{"scope":"user","entryDeclarations":{"relativeSource":"./plugins/demo"}}]}}"#).unwrap();
@@ -1294,6 +1524,8 @@ esac
             .args(["doctor", "--quiet"])
             .assert()
             .success()
-            .stderr(contains("the same name is installed outside ks and in ks"));
+            .stderr(contains(
+                "in Claude Code, 1 plugin is installed both outside ks and by ks",
+            ));
     }
 }

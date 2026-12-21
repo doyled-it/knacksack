@@ -6,6 +6,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use serde::{Deserialize, Serialize};
 
 use super::{Fetched, HttpsError, MAX_BYTES, MarketplaceUrl, Origin, checksum};
+use crate::fs_lock::FileLock;
 
 #[derive(Deserialize, Serialize)]
 struct Meta {
@@ -41,7 +42,7 @@ impl Cached {
 pub(super) struct Entry<'a> {
     directory: PathBuf,
     url: &'a MarketplaceUrl,
-    _lock: File,
+    _lock: FileLock,
 }
 
 impl<'a> Entry<'a> {
@@ -60,7 +61,7 @@ impl<'a> Entry<'a> {
         Ok(Self {
             directory,
             url,
-            _lock: lock,
+            _lock: FileLock::from_locked(lock),
         })
     }
 

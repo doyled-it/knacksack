@@ -1,5 +1,6 @@
 //! Plan adoption and retire native copies after managed verification.
 
+mod code;
 mod plan;
 mod removal;
 
@@ -8,26 +9,52 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::Serialize;
 
 use crate::{
-    agents::{Adapter, Agent, AgentEnv, NativePlugin, NativeScope, NativeSource, same_project},
+    agents::{
+        Adapter, Agent, AgentEnv, NativePlugin, NativeScope, NativeSource, same_project,
+        tree_compare::SourceCaches,
+    },
+    checksum::Checksum,
     lock::{Lock, LockedPackage},
     output::diagnostic::Diagnostic,
     store::Store,
-    sync::{edit::AddSpec, session::Session},
+    sync::{
+        edit::AddSpec,
+        session::{Session, SkipReason},
+        trust::Needed,
+    },
 };
 
+pub(crate) use code::{CodeChange, revisions_match};
 pub(crate) use plan::Planner;
-pub(crate) use removal::{Confirmation, remove};
+pub(crate) use removal::{Confirmation, PreviewEdit, remove};
 
 #[derive(Clone)]
 pub(crate) struct Candidate {
     pub agent: Agent,
     pub native: NativePlugin,
     pub source: NativeSource,
-    pub native_match: Option<(String, crate::checksum::Checksum)>,
+    pub native_match: Option<NativeMatch>,
     pub history_timed_out: bool,
 }
 
+#[derive(Clone)]
+pub(crate) struct NativeMatch {
+    pub revision: String,
+    pub checksum: Checksum,
+    pub source_caches: SourceCaches,
+}
+
 impl Candidate {
+    pub fn installed_revision(&self) -> Option<&str> {
+        if self.agent == Agent::Codex {
+            self.native_match
+                .as_ref()
+                .map(|matched| matched.revision.as_str())
+        } else {
+            self.native.reported_revision()
+        }
+    }
+
     pub fn note_key(&self) -> (&'static str, String, NativeScope) {
         (
             self.agent.as_str(),
@@ -56,10 +83,14 @@ pub(crate) struct Plan {
     pub packages: Vec<Package>,
     pub lock: Option<Lock>,
     pub skipped: Vec<Skipped>,
+    pub inventory_failed: Vec<(Agent, Skipped)>,
     pub warnings: Vec<Diagnostic>,
     pub notes: Vec<String>,
+    pub inventory_note: Option<String>,
     pub preview_rows: Vec<Candidate>,
-    pub preview_notes: BTreeMap<(&'static str, String, NativeScope), String>,
+    pub preview_notes: BTreeMap<(&'static str, String, NativeScope), PreviewEdit>,
+    pub target_reviews: Vec<Needed>,
+    pub code_changes: BTreeMap<String, CodeChange>,
     pub implicit_selection: bool,
 }
 
@@ -75,6 +106,8 @@ pub(crate) struct Skipped {
     pub problem: bool,
     #[serde(skip)]
     pub previewed: bool,
+    #[serde(skip)]
+    pub hook_blocker: Option<String>,
 }
 
 impl Skipped {
@@ -86,6 +119,7 @@ impl Skipped {
             row: None,
             problem: true,
             previewed: false,
+            hook_blocker: None,
         }
     }
 
@@ -100,6 +134,32 @@ impl Skipped {
         self.help = Some(help);
         self
     }
+
+    fn unsupported(
+        candidate: &Candidate,
+        reason: SkipReason,
+        implicit_selection: bool,
+        has_other_copy: bool,
+    ) -> Self {
+        let agent = candidate.agent.display_name();
+        let reason = match reason {
+            SkipReason::AgentsOnly if !has_other_copy => format!(
+                "{agent} cannot load this plugin's agent definitions, so there is nothing to adopt for it."
+            ),
+            SkipReason::AgentsOnly => format!(
+                "{agent} cannot load this plugin's agent definitions. The native copy was kept."
+            ),
+            SkipReason::HookFiles => format!(
+                "This plugin has hooks in more than one file, which {agent} cannot load. The native copy was kept."
+            ),
+        };
+        let mut skip = Self::candidate(candidate, reason);
+        skip.problem = !implicit_selection;
+        if skip.problem {
+            skip.help = Some(format!("There is nothing to retry on {agent}."));
+        }
+        skip
+    }
 }
 
 #[derive(Default)]
@@ -107,6 +167,9 @@ pub(crate) struct ResultSet {
     pub adopted: BTreeSet<String>,
     pub removed: Vec<Removed>,
     pub skipped: Vec<Skipped>,
+    pub inventory_error: Option<Diagnostic>,
+    pub inventory_failed: bool,
+    pub target_reviews: Vec<Needed>,
     pub notes: Vec<String>,
     pub warnings: Vec<Diagnostic>,
 }
@@ -130,6 +193,16 @@ pub(crate) struct Adoption<'a> {
 }
 
 impl Adoption<'_> {
+    pub fn compare_code(&self, plan: &mut Plan) -> Result<(), Diagnostic> {
+        for package in &plan.packages {
+            if let Some(change) = code::compare(self, package)? {
+                plan.code_changes
+                    .insert(package.locked.name.clone(), change);
+            }
+        }
+        Ok(())
+    }
+
     pub fn preview_edits(&self, plan: &mut Plan) {
         plan.preview_notes = removal::preview_edits(self, &plan.packages);
     }
@@ -168,13 +241,21 @@ impl Adoption<'_> {
             let inventory = match adapter.list_native(self.env) {
                 Ok(inventory) => inventory,
                 Err(error) => {
-                    plan.skipped.push(
-                        Skipped::new(agent.as_str(), error.to_string())
-                            .help(format!("`{} plugin list --json`", agent.as_str())),
-                    );
+                    let help = if agent == Agent::Codex {
+                        "Check the registered marketplaces with `codex plugin marketplace list --json`.".into()
+                    } else {
+                        format!("`{} plugin list --json`", agent.as_str())
+                    };
+                    plan.inventory_failed.push((
+                        agent,
+                        Skipped::new(agent.as_str(), error.to_string()).help(help),
+                    ));
                     continue;
                 }
             };
+            if let Some(note) = inventory.remote_catalog_note() {
+                plan.inventory_note = Some(note);
+            }
             plan.warnings.extend(inventory.warnings);
             let user_keys: BTreeSet<_> = inventory
                 .plugins

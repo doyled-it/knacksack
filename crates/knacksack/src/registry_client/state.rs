@@ -13,6 +13,7 @@ use sha2::{Digest, Sha256};
 use crate::{
     ExitCode,
     agents::state::{StateEnv, state_dir},
+    fs_lock::FileLock,
     output::diagnostic::Diagnostic,
     registry::Timestamp,
 };
@@ -72,7 +73,7 @@ pub fn cache_folder(url: &str, cache_root: &Path) -> PathBuf {
 pub struct LockedState {
     pub state: State,
     directory: PathBuf,
-    _lock: File,
+    _lock: FileLock,
 }
 
 impl LockedState {
@@ -88,9 +89,9 @@ impl LockedState {
             options.mode(0o600);
         }
         let lock = options.open(lock_path)?;
-        loop {
+        let lock = loop {
             match lock.try_lock() {
-                Ok(()) => break,
+                Ok(()) => break FileLock::from_locked(lock),
                 Err(TryLockError::WouldBlock) => {
                     let remaining = deadline.saturating_duration_since(Instant::now());
                     if remaining.is_zero() {
@@ -103,7 +104,7 @@ impl LockedState {
                 }
                 Err(TryLockError::Error(error)) => return Err(error),
             }
-        }
+        };
         let path = directory.join("state.json");
         require_regular_or_missing(&path)?;
         let state = match File::open(&path) {

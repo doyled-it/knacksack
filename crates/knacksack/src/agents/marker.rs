@@ -21,7 +21,7 @@ const MAX_MARKER_BYTES: u64 = 4 * 1024 * 1024;
 pub(super) const KS_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// Revision of the generated marketplace layout and staged hook IDs.
-pub const GENERATOR_VERSION: u32 = 4;
+pub const GENERATOR_VERSION: u32 = 5;
 
 /// Marker view used by an adapter. An absent marker means no recorded ownership.
 pub type Owned = Option<Owner>;
@@ -231,11 +231,22 @@ pub struct FingerprintInputs<'a> {
 }
 
 /// Result of comparing the recorded generation to the desired package inputs.
+///
+/// ```
+/// use knacksack::agents::Current;
+///
+/// fn describe(current: Current) -> String {
+///     match current {
+///         Current::Yes => "current".into(),
+///         Current::No(reason) => reason,
+///     }
+/// }
+/// ```
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Current {
     /// The package sets and fingerprints match.
     Yes,
-    /// The marker differs from the desired inputs.
+    /// The installation needs reconciliation or a hook trust review.
     No(String),
 }
 

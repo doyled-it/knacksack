@@ -5,13 +5,18 @@ use std::{
 };
 
 use semver::VersionReq;
+use sha2::{Digest, Sha256};
 
 use crate::{
     ExitCode,
-    agents::{Agent, NativeSource, codex::CodexAdapter},
-    checksum::{Checksum, Domain, checksum, entries_from_dir},
+    agents::{
+        Agent, NativeSource,
+        codex::CodexAdapter,
+        tree_compare::{SourceCaches, Tree},
+    },
+    checksum::{Domain, checksum},
     fetch::FetchOptions,
-    git::{CacheRepo, Commit, FetchUrl, GitError, RefSpec, read_entries},
+    git::{CacheRepo, Commit, FetchUrl, GitError, RefSpec, blob_fingerprints, list_blobs},
     https_marketplace::MarketplaceUrl,
     lock::{Lock, LockedPackage},
     manifest::{self, Dependency, DependencySpec, Manifest, MarketplaceLocation},
@@ -26,10 +31,13 @@ use crate::{
         version::V,
     },
     source::SourceId,
-    sync::edit::{AddSpec, batch_document},
+    sync::{
+        desired,
+        edit::{AddSpec, batch_document},
+    },
 };
 
-use super::{Adoption, Candidate, Package, Plan, Skipped, locked_package};
+use super::{Adoption, Candidate, NativeMatch, Package, Plan, Skipped, locked_package};
 
 const HISTORY_BUDGET: Duration = Duration::from_secs(20);
 
@@ -48,7 +56,7 @@ struct Draft {
     edit: AddSpec,
     locked: LockedPackage,
     tag_confirmed: bool,
-    native_match: Option<(String, crate::checksum::Checksum)>,
+    native_match: Option<NativeMatch>,
     history_timed_out: bool,
     fetch: Option<FetchUrl>,
     source_tip: Option<Commit>,
@@ -57,7 +65,7 @@ struct Draft {
 struct CacheRevision {
     commit: Commit,
     tip: Commit,
-    checksum: Option<Checksum>,
+    matched: Option<NativeMatch>,
     timed_out: bool,
 }
 
@@ -183,24 +191,52 @@ impl Planner<'_> {
             .packages
             .sort_unstable_by(|left, right| left.locked.name.cmp(&right.locked.name));
 
-        if output.packages.iter().all(|package| package.ready) {
-            return Ok(());
+        // Resolve with the scope's exclusions before checking adapter support.
+        // Removing native rows can change the proposed roots or their targets.
+        loop {
+            let lock = if output.packages.iter().all(|package| package.ready) {
+                None
+            } else {
+                let joint = self.resolve_batch(&manifest, output)?;
+                for package in &mut output.packages {
+                    if let Some(resolved) = locked_package(&joint, &package.locked.name) {
+                        package.locked = resolved.clone();
+                    }
+                }
+                Some(joint)
+            };
+            if !self.exclude_unsupported(&manifest, output) {
+                output.lock = lock;
+                break;
+            }
         }
+        for package in &mut output.packages {
+            if !package.already_declared
+                && let Some(edit) = &mut package.edit
+            {
+                edit.dependency.rev = None;
+                edit.dependency.version = None;
+            }
+        }
+        Ok(())
+    }
+
+    fn resolve_batch(&self, manifest: &Manifest, output: &mut Plan) -> Result<Lock, Diagnostic> {
         let batch: Vec<_> = output
             .packages
             .iter()
-            .filter_map(|package| resolution_edit(&manifest, package))
+            .filter_map(|package| resolution_edit(manifest, package))
             .collect();
         let joint = self.resolve(self.text, &batch, self.prior);
-        let joint = match joint {
-            Ok(lock) if identities_match(&lock, &output.packages) => lock,
+        match joint {
+            Ok(lock) if identities_match(&lock, &output.packages) => Ok(lock),
             _ => {
                 let baseline = self.resolve(self.text, &[], self.prior)?;
                 let mut accepted = Vec::new();
                 let mut edits = Vec::new();
                 let mut lock = baseline;
                 for package in std::mem::take(&mut output.packages) {
-                    let edit = resolution_edit(&manifest, &package);
+                    let edit = resolution_edit(manifest, &package);
                     let had_edit = edit.is_some();
                     edits.extend(edit);
                     accepted.push(package);
@@ -225,22 +261,56 @@ impl Planner<'_> {
                     }
                 }
                 output.packages = accepted;
-                lock
-            }
-        };
-        for package in &mut output.packages {
-            if let Some(resolved) = locked_package(&joint, &package.locked.name) {
-                package.locked = resolved.clone();
-            }
-            if !package.already_declared
-                && let Some(edit) = &mut package.edit
-            {
-                edit.dependency.rev = None;
-                edit.dependency.version = None;
+                Ok(lock)
             }
         }
-        output.lock = Some(joint);
-        Ok(())
+    }
+
+    fn exclude_unsupported(&self, manifest: &Manifest, output: &mut Plan) -> bool {
+        let skipped_before = output.skipped.len();
+        output.packages.retain_mut(|package| {
+            if !package.rows.iter().any(|row| row.agent == Agent::Codex) {
+                return true;
+            }
+            let Ok(prepared) = desired::package(
+                &package.locked,
+                self.adoption.store,
+                &desired::Mode::Preview,
+            ) else {
+                return true;
+            };
+            let Some(reason) = desired::skip_reason(Agent::Codex, &prepared) else {
+                return true;
+            };
+            let has_other_copy = package.rows.iter().any(|row| row.agent != Agent::Codex);
+            package.rows.retain(|row| {
+                if row.agent != Agent::Codex {
+                    return true;
+                }
+                output.skipped.push(Skipped::unsupported(
+                    row,
+                    reason,
+                    output.implicit_selection,
+                    has_other_copy,
+                ));
+                false
+            });
+            if !has_other_copy {
+                return false;
+            }
+            if let Some(edit) = &mut package.edit {
+                set_targets(manifest, edit, &[Agent::Claude]);
+                if edit.marketplace.is_none()
+                    && matches!(manifest.dependencies.get(&edit.name),
+                        Some(Dependency::Table(spec)) if **spec == edit.dependency)
+                {
+                    package.edit = None;
+                }
+            }
+            package.unconfirmed_tags.remove(Agent::Codex.as_str());
+            true
+        });
+        output.skipped.len() != skipped_before
     }
 
     fn warm_git_sources(&self, eligible: &[Candidate]) {
@@ -343,12 +413,12 @@ impl Planner<'_> {
             let CacheRevision {
                 commit,
                 tip,
-                checksum,
+                matched,
                 timed_out,
             } = self.cache_revision(row, &edge)?;
             edit.dependency.rev = Some(commit.to_string());
             edit.dependency.version = None;
-            native_match = checksum.map(|checksum| (commit.to_string(), checksum));
+            native_match = matched;
             history_timed_out = timed_out;
             source_tip = Some(tip);
             let text = batch_document("[dependencies]\n", std::slice::from_ref(&edit))
@@ -427,42 +497,83 @@ impl Planner<'_> {
         let head = repo
             .head_of(fetch, reference)
             .map_err(|error| error.to_string())?;
-        let Some(installed) = CodexAdapter::native_cache(self.adoption.env, &row.native)
-            .and_then(|path| entries_from_dir(&path).ok())
-            .and_then(|entries| checksum(Domain::Tree, &entries).ok())
+        let Some(mut installed) = CodexAdapter::native_cache(self.adoption.env, &row.native)
+            .and_then(|path| Tree::read(&path).ok())
         else {
             return Ok(CacheRevision {
                 commit: head.clone(),
                 tip: head,
-                checksum: None,
+                matched: None,
                 timed_out: Instant::now() >= deadline,
             });
         };
+        installed
+            .entries
+            .sort_unstable_by(|a, b| a.path.cmp(&b.path));
+        let fingerprints = installed
+            .entries
+            .iter()
+            .map(|entry| <[u8; 32]>::from(Sha256::digest(&entry.bytes)))
+            .collect::<Vec<_>>();
         let subdir = edge.source.id.subdir();
         let matches = |commit: &Commit| {
-            read_entries(&repo, commit, subdir, &self.fetch.limits)
-                .ok()
-                .and_then(|entries| checksum(Domain::Tree, &entries).ok())
-                .as_ref()
-                == Some(&installed)
+            let mut blobs = list_blobs(&repo, commit, subdir, &self.fetch.limits).ok()?;
+            blobs.sort_unstable_by(|a, b| a.path.cmp(&b.path));
+            let source_caches =
+                SourceCaches::from_paths(blobs.iter().map(|blob| blob.path.as_str()));
+            let filter = installed.filter(Some(&source_caches), false);
+            let filtered = || {
+                installed
+                    .entries
+                    .iter()
+                    .zip(&fingerprints)
+                    .filter(|(entry, _)| filter.retains(entry))
+            };
+            if filter.unexpected_children
+                || !filtered()
+                    .map(|(entry, _)| (entry.path.as_str(), entry.kind, entry.bytes.len()))
+                    .eq(blobs
+                        .iter()
+                        .map(|blob| (blob.path.as_str(), blob.kind, blob.size)))
+                || !filtered()
+                    .map(|(_, fingerprint)| *fingerprint)
+                    .eq(blob_fingerprints(&repo, blobs).ok()?)
+            {
+                return None;
+            }
+            let entries = filtered()
+                .map(|(entry, _)| entry.clone())
+                .collect::<Vec<_>>();
+            Some((
+                commit.clone(),
+                NativeMatch {
+                    revision: commit.to_string(),
+                    checksum: checksum(Domain::Tree, &entries).ok()?,
+                    source_caches,
+                },
+            ))
         };
         let matched = if repo.ensure_shallow_commit(fetch, &head).is_err() {
             None
-        } else if matches(&head) {
-            Some(head.clone())
         } else {
-            repo.package_history(fetch, &head, subdir)
-                .ok()
-                .into_iter()
-                .flatten()
-                .take_while(|_| Instant::now() < deadline)
-                .find(matches)
+            matches(&head).or_else(|| {
+                repo.package_history(fetch, &head, subdir)
+                    .ok()
+                    .into_iter()
+                    .flatten()
+                    .take_while(|_| Instant::now() < deadline)
+                    .find_map(|commit| matches(&commit))
+            })
         };
         let timed_out = Instant::now() >= deadline;
         let matched = matched.filter(|_| !timed_out);
+        let (commit, matched) = matched.map_or_else(
+            || (head.clone(), None),
+            |(commit, matched)| (commit, Some(matched)),
+        );
         Ok(CacheRevision {
-            checksum: matched.as_ref().map(|_| installed),
-            commit: matched.unwrap_or_else(|| head.clone()),
+            matched,
+            commit,
             tip: head,
             timed_out,
         })
@@ -562,36 +673,7 @@ impl Planner<'_> {
             .into_iter()
             .filter(|agent| drafts.iter().any(|(row, _)| row.agent == *agent))
             .collect();
-        let declared_targets = prior_spec
-            .filter(|spec| !spec.agents.is_empty())
-            .map(|spec| spec.agents.as_slice())
-            .or(manifest.agents.as_deref())
-            .unwrap_or_default();
-        if existing.is_none()
-            || prior_spec.is_some_and(|spec| !has_explicit_pin(spec))
-                && !declared_targets.is_empty()
-                && !native_targets
-                    .iter()
-                    .all(|agent| declared_targets.contains(agent))
-        {
-            let targets: Vec<_> = agents
-                .into_iter()
-                .filter(|agent| {
-                    native_targets.contains(agent)
-                        || existing.is_some() && declared_targets.contains(agent)
-                })
-                .collect();
-            edit.dependency.agents = if targets.len() == 2
-                && manifest
-                    .agents
-                    .as_ref()
-                    .is_none_or(|agents| agents.len() == 2)
-            {
-                Vec::new()
-            } else {
-                targets
-            };
-        }
+        set_targets(manifest, &mut edit, &native_targets);
         if edit.dependency.marketplace.as_deref() != Some(&first.native.marketplace)
             || manifest
                 .marketplaces
@@ -755,6 +837,47 @@ impl Planner<'_> {
 
 fn can_retain_revision(spec: &DependencySpec) -> bool {
     (spec.marketplace.is_some() || spec.git.is_some()) && !has_explicit_pin(spec)
+}
+
+fn set_targets(manifest: &Manifest, edit: &mut AddSpec, native_targets: &[Agent]) {
+    let existing = manifest.dependencies.get(&edit.name);
+    let prior_spec = match existing {
+        Some(Dependency::Table(spec)) => Some(spec.as_ref()),
+        _ => None,
+    };
+    if let Some(spec) = prior_spec {
+        edit.dependency.agents.clone_from(&spec.agents);
+    }
+    let declared_targets = prior_spec
+        .filter(|spec| !spec.agents.is_empty())
+        .map(|spec| spec.agents.as_slice())
+        .or(manifest.agents.as_deref())
+        .unwrap_or_default();
+    if existing.is_none()
+        || prior_spec.is_some_and(|spec| !has_explicit_pin(spec))
+            && !declared_targets.is_empty()
+            && !native_targets
+                .iter()
+                .all(|agent| declared_targets.contains(agent))
+    {
+        let targets: Vec<_> = [Agent::Claude, Agent::Codex]
+            .into_iter()
+            .filter(|agent| {
+                native_targets.contains(agent)
+                    || existing.is_some() && declared_targets.contains(agent)
+            })
+            .collect();
+        edit.dependency.agents = if targets.len() == 2
+            && manifest
+                .agents
+                .as_ref()
+                .is_none_or(|agents| agents.len() == 2)
+        {
+            Vec::new()
+        } else {
+            targets
+        };
+    }
 }
 
 fn has_explicit_pin(spec: &DependencySpec) -> bool {
@@ -1011,19 +1134,8 @@ mod shorthand_tests {
             fetch: None,
             source_tip: None,
         };
-        let mut package = planner.package(&manifest, &[(row, draft)]).unwrap();
+        let package = planner.package(&manifest, &[(row, draft)]).unwrap();
         assert!(package.edit.is_none(), "the shorthand must remain verbatim");
         assert!(package.locked.agents.is_empty());
-        let mut second_copy = package.rows[0].clone();
-        second_copy.agent = Agent::Codex;
-        package.rows.push(second_copy);
-        let plan = Plan {
-            packages: vec![package],
-            ..Plan::default()
-        };
-        assert_eq!(
-            crate::output::adopt::adoption_prompt(&plan),
-            "Adopt 1 package (2 plugin copies) with the version or revision changes shown above?"
-        );
     }
 }

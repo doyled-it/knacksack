@@ -26,7 +26,7 @@ part_frontmatter() {
   mkdir -p "$(dirname "$1")"
   cat > "$1" <<EOF
 ---
-name: review-code
+name: ${3:-review-code}
 description: Review code for the proof.
 hooks:
   PreToolUse:
@@ -50,7 +50,7 @@ part_fixtures() {
   printf '#!/bin/sh\nexit 0\n' > "$PART_REPO/code/start.sh"
   chmod +x "$PART_REPO/code/start.sh"
   # shellcheck disable=SC2016
-  printf '%s\n' '{"modules":["./code/mod.js"],"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"\"${PLUGIN_ROOT}/code/start.sh\""}]}]}}' > "$PART_REPO/hooks/hooks.json"
+  printf '%s\n' '{"modules":["../code/mod.js"],"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"\"${PLUGIN_ROOT}/code/start.sh\""}]}]}}' > "$PART_REPO/hooks/hooks.json"
   printf '{"mcpServers":{"demo-mcp":{"command":"/usr/bin/true"}}}\n' > "$PART_REPO/.mcp.json"
   printf '[{"name":"demo-monitor","command":"/usr/bin/true","description":"Proof monitor"}]\n' > "$PART_REPO/monitors/monitors.json"
   printf '{"statusLine":{"type":"command","command":"/usr/bin/true"}}\n' > "$PART_REPO/settings.json"
@@ -67,6 +67,7 @@ part_fixtures() {
 
   part_repo skip-skill
   part_frontmatter "$PART_REPO/skills/review-code/SKILL.md" skipped
+  part_frontmatter "$PART_REPO/skills/skip-skill/SKILL.md" kept skip-skill
   release_parts "$PART_REPO" 1.1.0
 
   part_repo loose-hook

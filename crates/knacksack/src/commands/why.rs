@@ -144,7 +144,13 @@ fn write_explanation(
         Ok(Some((kind, parts, manifest))) => {
             for part in crate::executable::approval_parts(&parts).filter(|part| {
                 let id = crate::agents::PartId::from(*part);
-                package.agents.is_empty() || package.agents.iter().any(|&agent| id.runs_on(agent))
+                package.agents.is_empty()
+                    || package.agents.iter().any(|&agent| {
+                        id.runs_on(agent)
+                            && (agent != crate::agents::Agent::Codex
+                                || crate::agents::parts::unsupported_codex_hook_event(part)
+                                    .is_none())
+                    })
             }) {
                 let (_, declaration) = Approval::for_part(part, &manifest);
                 let label = super::scope::local_part_label(kind, part, verbose);

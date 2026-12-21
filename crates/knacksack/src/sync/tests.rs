@@ -48,6 +48,102 @@ fn bare_skill() -> Entry {
 }
 
 #[test]
+fn installation_reviews_follow_scoped_ownership_and_runnable_parts() {
+    use super::trust::{Case, preview_new_targets};
+    use crate::agents::{
+        local_trust::LocalTrust,
+        marker::{OwnedPackage, Owner},
+        state::owner_path,
+    };
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let store = Store::open(root.join("cache")).unwrap();
+    let runner = Arc::new(FakeRunner::with_handler(|_| {
+        panic!("preview started an agent")
+    }));
+    let env = AgentEnv::new(root.join("home"), root.join("state"), runner.clone());
+    let mut locked = package("demo", SourceId::path("demo").unwrap());
+    let entries = [
+        (".mcp.json", r#"{"fixture":{"command":"fixture"}}"#),
+        (
+            "hooks/hooks.json",
+            r#"{"hooks":{"SessionStart":[{"hooks":[{"command":"fixture"}]}],"session_end":[{"hooks":[{"command":"fixture"}]}]}}"#,
+        ),
+    ]
+    .map(|(path, bytes)| Entry { path: path.into(), kind: EntryKind::File, bytes: bytes.as_bytes().to_vec() });
+    locked.checksum = checksum(Domain::Tree, &entries).unwrap();
+    store
+        .add_tree(
+            &entries,
+            &locked.checksum,
+            NamePolicy::Host,
+            Limits::default(),
+        )
+        .unwrap();
+    locked.without.push("hook:session_start".into());
+    let desired = desired::package(&locked, &store, &desired::Mode::Preview).unwrap();
+    let mut local = LocalTrust::open(&env.state_dir).unwrap();
+    for (approval, _) in desired::computed_approvals(
+        &locked.name,
+        &locked.checksum,
+        &desired.parts,
+        &desired.tree,
+    )
+    .unwrap()
+    {
+        local
+            .record(&locked.name, &locked.source, &approval)
+            .unwrap();
+        locked.approvals.push(approval);
+    }
+    let lock = Lock::new(vec![locked]);
+    let preview = |scope, previous| {
+        let session = Session::new(
+            ScopePaths {
+                manifest: root.join("ks.toml"),
+                lock: root.join("ks.lock"),
+            },
+            scope,
+            &env.state_dir,
+        );
+        preview_new_targets(
+            &session,
+            &env,
+            &store,
+            &[&CodexAdapter],
+            previous,
+            Some(&lock),
+            false,
+        )
+        .unwrap()
+    };
+    let global = ScopeId::global();
+    let project = ScopeId::project(root).unwrap();
+    assert!(preview(global.clone(), Some(&lock)).is_empty());
+    fs::create_dir_all(env.codex_dir()).unwrap();
+    for previous in [None, Some(&lock)] {
+        let review = preview(global.clone(), previous);
+        assert_eq!(review.len(), 1, "{review:?}");
+        assert_eq!(review[0].case, Case::NewTarget);
+        assert!(review[0].description().starts_with("MCP server: fixture"));
+    }
+    let mut owner = Owner::new(Agent::Codex, &global);
+    owner
+        .packages
+        .push(OwnedPackage::from_desired(&global, &desired, env!("CARGO_PKG_VERSION")).unwrap());
+    let marker = owner_path(&env.state_dir, Agent::Codex, &global);
+    fs::create_dir_all(marker.parent().unwrap()).unwrap();
+    owner.write(&marker).unwrap();
+    assert!(preview(global.clone(), Some(&lock)).is_empty());
+    assert_eq!(preview(project, Some(&lock)).len(), 1);
+    owner.packages.clear();
+    owner.write(&marker).unwrap();
+    assert_eq!(preview(global, Some(&lock)).len(), 1);
+    assert!(runner.calls().is_empty());
+}
+
+#[test]
 fn approval_review_includes_only_parts_that_the_agent_runs() {
     use super::trust::{self, Evidence};
     use crate::agents::{Desired, local_trust::LocalTrust};
@@ -59,7 +155,7 @@ fn approval_review_includes_only_parts_that_the_agent_runs() {
     let evidence = Evidence::read(&directory.path().join("pending.json"), &scope).unwrap();
     let hook = (
         "hooks/hooks.json",
-        r#"{"hooks":{"Stop":[{"hooks":[{"command":"fixture"}]}]},"modules":["fixture.js"]}"#,
+        r#"{"hooks":{"Stop":[{"hooks":[{"command":"fixture"}]}]},"modules":["../fixture.js"]}"#,
     );
     let mcp = (".mcp.json", r#"{"fixture":{"command":"fixture"}}"#);
     let lsp = (".lsp.json", r#"{"fixture":{"command":"fixture"}}"#);
@@ -116,7 +212,11 @@ fn approval_review_includes_only_parts_that_the_agent_runs() {
                 &scope,
                 &mut wanted,
                 agent,
-                &lock,
+                trust::ReviewState {
+                    lock: &lock,
+                    owned: &None,
+                    missing_grants: &Default::default(),
+                },
                 &local,
                 &evidence,
                 &mut needed,
@@ -131,6 +231,92 @@ fn approval_review_includes_only_parts_that_the_agent_runs() {
             assert_eq!(actual, expected, "{}", agent.as_str());
             assert_eq!(needed.len(), expected.len());
         }
+    }
+}
+
+#[test]
+fn unsupported_hook_events_keep_the_original_approvals_for_claude_only() {
+    use super::trust::{self, Evidence};
+    use crate::agents::{Desired, local_trust::LocalTrust};
+
+    let directory = tempfile::tempdir().unwrap();
+    let store = Store::open(directory.path()).unwrap();
+    let scope = ScopeId::global();
+    let local = LocalTrust::open(directory.path()).unwrap();
+    let evidence = Evidence::read(&directory.path().join("pending.json"), &scope).unwrap();
+    let entries = [Entry {
+        path: "hooks/hooks.json".into(),
+        kind: EntryKind::File,
+        bytes: br#"{"hooks":{
+            "PostToolUse":[{"hooks":[{"command":"true supported"}]}],
+            "PostToolUseFailure":[{"hooks":[{"command":"true failure"}]}],
+            "preToolUse":[{"hooks":[{"command":"true alias"}]}],
+            "UserPromptExpansion":[{"hooks":[{"command":"true expansion"}]}]
+        }}"#
+        .to_vec(),
+    }];
+    let mut locked = package("demo", SourceId::path("plugin").unwrap());
+    locked.checksum = checksum(Domain::Tree, &entries).unwrap();
+    store
+        .add_tree(
+            &entries,
+            &locked.checksum,
+            NamePolicy::Host,
+            Limits::default(),
+        )
+        .unwrap();
+    let lock = Lock::new(vec![locked]);
+    let preview = desired::prepare(&lock, &store, desired::Mode::Preview).unwrap();
+    let executable = crate::executable::executable_parts(
+        &entries,
+        &crate::executable::EntryFiles::new(&entries),
+    )
+    .unwrap();
+    let manifest = crate::lock::approval_manifest(&entries).unwrap();
+    let original: Vec<_> = crate::executable::applicability::approval_parts(&executable)
+        .map(|part| crate::lock::Approval::for_part(part, &manifest).0)
+        .collect();
+    assert_eq!(original.len(), 4);
+
+    let mut needed = Vec::new();
+    for agent in [Agent::Claude, Agent::Codex] {
+        let mut wanted = Desired::new(preview.clone()).unwrap();
+        trust::prepare(
+            &scope,
+            &mut wanted,
+            agent,
+            trust::ReviewState {
+                lock: &lock,
+                owned: &None,
+                missing_grants: &Default::default(),
+            },
+            &local,
+            &evidence,
+            &mut needed,
+        )
+        .unwrap();
+        let expected: Vec<_> = original
+            .iter()
+            .filter(|approval| {
+                agent == Agent::Claude || approval.id == "hooks/hooks.json:post_tool_use:0:0"
+            })
+            .cloned()
+            .collect();
+        assert_eq!(wanted.packages[0].approvals, expected);
+    }
+    let review = serde_json::to_value(&needed).unwrap();
+    for entry in review.as_array().unwrap() {
+        let agents = if entry["id"] == "hooks/hooks.json:post_tool_use:0:0" {
+            serde_json::json!(["claude", "codex"])
+        } else {
+            serde_json::json!(["claude"])
+        };
+        assert_eq!(entry["agents"], agents);
+    }
+    let mut accepted = lock.clone();
+    trust::add_lock_approvals(&mut accepted, &needed);
+    for approval in original {
+        assert!(accepted.packages[0].approvals.contains(&approval));
     }
 }
 
@@ -933,23 +1119,141 @@ fn preview_reads_hook_parts_without_validating_lock_approvals() {
 }
 
 #[test]
+fn sync_status_excludes_waiting_for_confirmation() {
+    use std::time::{Duration, Instant};
+
+    use super::trust::{Answer, Needed, PartKey, Prompter};
+    use crate::{
+        agents::env::CommandOutput,
+        output::{status::Status, theme::Theme},
+        progress::Stopwatch,
+        resolve::{lockgen::catalog_for, registry::NoRegistry},
+    };
+
+    const WAIT: Duration = Duration::from_millis(300);
+    struct SlowAnswer;
+    impl Prompter for SlowAnswer {
+        fn confirm(&self, needed: &[Needed], _: &[PartKey]) -> Answer {
+            assert_eq!(needed.len(), 1);
+            std::thread::sleep(WAIT);
+            Answer::Accepted
+        }
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let project = root.join("project");
+    fs::create_dir_all(project.join("plugin")).unwrap();
+    fs::write(
+        project.join("plugin/.mcp.json"),
+        br#"{"fixture":{"command":"fixture"}}"#,
+    )
+    .unwrap();
+    let env = AgentEnv::new(
+        root.join("home"),
+        root.join("state"),
+        Arc::new(FakeRunner::with_handler(|spec| {
+            let stdout = match spec.args.as_slice() {
+                [arg] if arg == "--version" => "2.1.347",
+                [plugin, list, json]
+                    if plugin == "plugin" && list == "list" && json == "--json" =>
+                {
+                    "[]"
+                }
+                args => panic!("unexpected arguments {args:?}"),
+            };
+            Ok(CommandOutput {
+                status: 0,
+                stdout: stdout.into(),
+                stderr: String::new(),
+            })
+        })),
+    );
+    fs::create_dir_all(env.claude_dir()).unwrap();
+    let session = Session::new(
+        ScopePaths {
+            manifest: project.join("ks.toml"),
+            lock: project.join("ks.lock"),
+        },
+        ScopeId::project(&project).unwrap(),
+        &env.state_dir,
+    );
+    let manifest = "[dependencies]\ndemo = { path = 'plugin' }\n";
+    fs::write(&session.paths.manifest, manifest).unwrap();
+    let fetch = FetchOptions::default();
+    let wall_clock = Instant::now();
+    let timer = Stopwatch::start();
+    let report = Engine {
+        session: &session,
+        env: &env,
+        adapters: &[&ClaudeAdapter],
+        cache_dir: &root.join("cache"),
+        stamp: &session.stamp_path(),
+        fetch: &fetch,
+    }
+    .sync(
+        &Request {
+            prompter: Some(&SlowAnswer),
+            ..Request::default()
+        },
+        || Ok((manifest.into(), None)),
+        |manifest, cache, lock| {
+            catalog_for(
+                manifest,
+                cache,
+                fetch.git.clone(),
+                &project,
+                Box::new(NoRegistry),
+                lock,
+            )
+        },
+    )
+    .unwrap();
+    let elapsed = timer.elapsed();
+    let wall_time = wall_clock.elapsed();
+    let mut output = Vec::new();
+    assert!(report.blocked.is_none() && report.failed.is_empty());
+    assert_eq!(report.installed.len(), 1);
+    Status::new("Installed")
+        .count(report.installed.len(), "package")
+        .elapsed(elapsed)
+        .render(&mut output, &Theme::plain(80))
+        .unwrap();
+    assert!(
+        wall_time.saturating_sub(elapsed) >= WAIT,
+        "{} for {wall_time:?} of wall time",
+        String::from_utf8_lossy(&output),
+    );
+}
+
+#[test]
 fn committed_lock_prompts_once_before_writes_and_acceptance_preserves_lock_bytes() {
-    committed_lock_prompts_once(false, false);
+    committed_lock_prompts_once(false, false, false, false);
+}
+
+#[test]
+fn approval_added_since_the_last_sync_gets_the_full_review() {
+    committed_lock_prompts_once(false, false, true, true);
+}
+
+#[test]
+fn stamped_approval_for_an_unowned_agent_gets_the_full_review() {
+    committed_lock_prompts_once(false, false, true, false);
 }
 
 #[test]
 fn committed_old_format_approval_asks_once_and_rewrites_the_digest() {
-    committed_lock_prompts_once(true, false);
+    committed_lock_prompts_once(true, false, false, false);
 }
 
 #[test]
 fn locked_lsp_only_install_declines_before_writes_then_audits_offline() {
-    committed_lock_prompts_once(false, true);
+    committed_lock_prompts_once(false, true, false, false);
 }
 
-fn committed_lock_prompts_once(old_format: bool, lsp_only: bool) {
-    use super::trust::{Answer, Case, Needed, Prompter};
-    use crate::agents::env::CommandOutput;
+fn committed_lock_prompts_once(old_format: bool, lsp_only: bool, stamped: bool, pulled: bool) {
+    use super::trust::{Answer, Case, Needed, Prompter, write_prompt_lines};
+    use crate::{agents::env::CommandOutput, output::theme::Theme};
     use std::cell::Cell;
 
     struct FakePrompt {
@@ -957,6 +1261,8 @@ fn committed_lock_prompts_once(old_format: bool, lsp_only: bool) {
         accept: bool,
         old_format: bool,
         lsp_only: bool,
+        pulled: bool,
+        compact: bool,
     }
     impl Prompter for FakePrompt {
         fn confirm(&self, needed: &[Needed], _: &[crate::sync::trust::PartKey]) -> Answer {
@@ -981,6 +1287,26 @@ fn committed_lock_prompts_once(old_format: bool, lsp_only: bool) {
                     part.description()
                         .contains("connects to `https://example.test/mcp`")
                 }));
+            }
+            let mut output = Vec::new();
+            write_prompt_lines(&mut output, &Theme::plain(80), needed, &[], false).unwrap();
+            let output = String::from_utf8(output).unwrap();
+            assert_eq!(output.contains("matches ks.lock"), self.compact, "{output}");
+            if self.compact && !self.lsp_only {
+                assert!(
+                    output.contains("talks to a server it does not control"),
+                    "{output}"
+                );
+                assert!(
+                    output.contains("connects to `https://example.test/mcp`"),
+                    "{output}"
+                );
+            }
+            if self.pulled {
+                assert!(
+                    output.contains("This approval was not recorded at the last sync."),
+                    "{output}"
+                );
             }
             if self.accept {
                 Answer::Accepted
@@ -1068,6 +1394,23 @@ fn committed_lock_prompts_once(old_format: bool, lsp_only: bool) {
     );
     fs::write(&session.paths.manifest, manifest).unwrap();
     fs::write(&session.paths.lock, &lock).unwrap();
+    if stamped {
+        let mut previous = Lock::parse(&lock).unwrap();
+        if pulled {
+            previous.packages[0].approvals.pop();
+        }
+        let bytes = previous.write().unwrap();
+        fs::create_dir_all(session.stamp_path().parent().unwrap()).unwrap();
+        Stamp::new(
+            &session.scope,
+            manifest,
+            &bytes,
+            &previous,
+            Default::default(),
+        )
+        .write(&session.stamp_path())
+        .unwrap();
+    }
     let snapshot = || crate::checksum::entries_from_dir(&scope_dir).unwrap();
     let before = snapshot();
     let engine = Engine {
@@ -1078,12 +1421,13 @@ fn committed_lock_prompts_once(old_format: bool, lsp_only: bool) {
         stamp: &session.stamp_path(),
         fetch: &FetchOptions::default(),
     };
-    let run = |prompter: &FakePrompt, trust: bool| {
+    let run = |prompter: &FakePrompt, trust: bool, repair: bool| {
         engine
             .sync(
                 &Request {
                     locked: !old_format,
                     trust,
+                    repair,
                     prompter: Some(prompter),
                     ..Request::default()
                 },
@@ -1102,28 +1446,32 @@ fn committed_lock_prompts_once(old_format: bool, lsp_only: bool) {
         accept: false,
         old_format,
         lsp_only,
+        pulled,
+        compact: false,
     };
-    let declined = run(&no, false);
+    let declined = run(&no, false, false);
     assert_eq!(no.calls.get(), 1);
     assert!(declined.blocked.is_some());
     assert_eq!(before, snapshot());
     assert!(!env.state_dir.join("trust").exists());
     assert!(!env.state_dir.join("agents").exists());
-    assert!(!session.stamp_path().exists());
+    assert_eq!(session.stamp_path().exists(), stamped);
     let yes = FakePrompt {
         calls: Cell::new(0),
         accept: true,
         old_format,
         lsp_only,
+        pulled,
+        compact: false,
     };
-    let installed = run(&yes, false);
+    let installed = run(&yes, false, false);
     assert_eq!(yes.calls.get(), 1);
     assert!(installed.blocked.is_none() && installed.failed.is_empty());
     let installed_lock = fs::read_to_string(&session.paths.lock).unwrap();
     assert_eq!(installed_lock == lock, !old_format);
     assert!(env.state_dir.join("trust/local-approvals.json").exists());
     let calls = runner.calls().len();
-    let audited = run(&yes, false);
+    let audited = run(&yes, false, false);
     assert!(audited.audited);
     assert!(audited.notes.is_empty() && audited.warnings.is_empty());
     assert_eq!(yes.calls.get(), 1);
@@ -1133,8 +1481,19 @@ fn committed_lock_prompts_once(old_format: bool, lsp_only: bool) {
     }
     let trust = env.state_dir.join("trust/local-approvals.json");
     fs::remove_file(trust).unwrap();
+    let compact = FakePrompt {
+        calls: Cell::new(0),
+        accept: false,
+        old_format,
+        lsp_only,
+        pulled: false,
+        compact: true,
+    };
+    let declined = run(&compact, false, true);
+    assert_eq!(compact.calls.get(), 1);
+    assert!(declined.blocked.is_some());
     fs::remove_file(session.stamp_path()).unwrap();
-    let unattended = run(&no, true);
+    let unattended = run(&no, true, false);
     assert!(unattended.blocked.is_none() && unattended.failed.is_empty());
     assert_eq!(no.calls.get(), 1);
     assert_eq!(fs::read_to_string(&session.paths.lock).unwrap(), lock);
@@ -1143,7 +1502,10 @@ fn committed_lock_prompts_once(old_format: bool, lsp_only: bool) {
 #[test]
 fn approval_prompt_for_a_hook_definition_edit_leaves_mcp_unchanged() {
     use super::trust::{self, Evidence};
-    use crate::agents::local_trust::LocalTrust;
+    use crate::agents::{
+        local_trust::LocalTrust,
+        marker::{OwnedPackage, Owner},
+    };
 
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open(dir.path().join("cache")).unwrap();
@@ -1193,6 +1555,13 @@ fn approval_prompt_for_a_hook_definition_edit_leaves_mcp_unchanged() {
             .unwrap();
     }
     let previous = Lock::new(vec![original.clone()]);
+    let scope = ScopeId::global();
+    let installed = desired::package(&original, &store, &desired::Mode::Preview).unwrap();
+    let mut owner = Owner::new(Agent::Claude, &scope);
+    owner
+        .packages
+        .push(OwnedPackage::from_desired(&scope, &installed, env!("CARGO_PKG_VERSION")).unwrap());
+    let owned = Some(owner);
     let review = |mut changed: LockedPackage| {
         changed
             .approvals
@@ -1201,14 +1570,17 @@ fn approval_prompt_for_a_hook_definition_edit_leaves_mcp_unchanged() {
         let prepared = desired::prepare(&lock, &store, desired::Mode::Preview).unwrap();
         let mut wanted =
             desired::for_agent(&lock, &prepared, Agent::Claude, &Default::default()).unwrap();
-        let scope = ScopeId::global();
         let evidence = Evidence::read(&dir.path().join("pending"), &scope).unwrap();
         let mut needed = Vec::new();
         trust::prepare(
             &scope,
             &mut wanted,
             Agent::Claude,
-            &lock,
+            trust::ReviewState {
+                lock: &lock,
+                owned: &owned,
+                missing_grants: &Default::default(),
+            },
             &local,
             &evidence,
             &mut needed,
@@ -1335,7 +1707,11 @@ fn existing_claude_approval_does_not_confirm_codex_or_a_changed_store_tree() {
             &scope,
             &mut wanted,
             agent,
-            &lock,
+            trust::ReviewState {
+                lock: &lock,
+                owned: &None,
+                missing_grants: &Default::default(),
+            },
             local,
             evidence,
             &mut needed,
@@ -1343,17 +1719,16 @@ fn existing_claude_approval_does_not_confirm_codex_or_a_changed_store_tree() {
         .unwrap();
         (wanted, needed)
     };
-    assert!(
-        check(Agent::Claude, &original, &local, &evidence)
-            .1
-            .is_empty()
+    assert_eq!(
+        check(Agent::Claude, &original, &local, &evidence).1[0].case,
+        Case::NewTarget
     );
     let (want, first_codex) = check(Agent::Codex, &original, &local, &evidence);
     assert_eq!(first_codex[0].case, Case::Codex);
     assert!(
         first_codex[0]
             .description()
-            .contains("this hook has not been confirmed for Codex on this machine")
+            .contains("this hook needs a Codex trust grant")
     );
     evidence.accept(&first_codex).unwrap();
     let approved = ApprovedTrust::new(
@@ -1540,7 +1915,7 @@ fn add_with_skip(selector: &'static str, file: &str, contents: &str) {
     let report = run(&decline, false).unwrap();
     assert_eq!(
         report.blocked.unwrap().help,
-        ["answer s at the prompt to skip a part, or pass `--without <part>`"]
+        ["choose parts to leave out at the prompt, or pass `--without <part>`"]
     );
     assert_eq!(decline.0.get(), 1);
     assert_eq!(crate::checksum::entries_from_dir(&scope).unwrap(), before);
@@ -1943,3 +2318,376 @@ fn prune_keeps_the_shared_diamond_and_reachable_cycles_only() {
 }
 
 mod registry;
+
+struct HookRecoveryFixture {
+    _home: tempfile::TempDir,
+    env: AgentEnv,
+    runner: Arc<FakeRunner>,
+    session: Session,
+}
+
+impl HookRecoveryFixture {
+    fn new(project: bool, commands: &[&str]) -> Self {
+        use crate::agents::{Desired, local_trust::LocalTrust};
+        use serde_json::json;
+
+        let (home, mut env, runner, _) = crate::agents::codex::tests::fixture();
+        let root = env.home.join("scope");
+        let path = root.join("demo");
+        fs::create_dir_all(path.join("hooks")).unwrap();
+        let manifest_file = env.codex_dir().join("config.toml");
+        let scope = if project {
+            let scope = ScopeId::project(&root).unwrap();
+            fs::write(
+                &manifest_file,
+                format!(
+                    "[projects.{:?}]\ntrust_level = 'trusted'\n",
+                    root.to_str().unwrap()
+                ),
+            )
+            .unwrap();
+            scope
+        } else {
+            ScopeId::global()
+        };
+        let loader = json!({"hooks": {"SessionStart": [{"hooks": commands.iter().map(|command| json!({"type":"command","command":command})).collect::<Vec<_>>()}]}});
+        fs::write(path.join("hooks/hooks.json"), loader.to_string()).unwrap();
+        let store = Store::open(env.home.join("cache")).unwrap();
+        env.store = Some(store.clone());
+        let mut locked = package("demo", SourceId::path("demo").unwrap());
+        locked.agents = vec![Agent::Codex];
+        let entries = crate::checksum::entries_from_dir(&path).unwrap();
+        locked.checksum = checksum(Domain::Tree, &entries).unwrap();
+        store_path_package(&locked, &root, &store).unwrap();
+        let mut desired = desired::package(&locked, &store, &desired::Mode::Preview).unwrap();
+        locked.approvals = desired::computed_approvals(
+            &desired.name,
+            &desired.checksum,
+            &desired.parts,
+            &desired.tree,
+        )
+        .unwrap()
+        .into_iter()
+        .map(|(approval, _)| approval)
+        .collect();
+        desired.approvals.clone_from(&locked.approvals);
+        let mut local = LocalTrust::open(&env.state_dir).unwrap();
+        for (index, (approval, hook)) in locked
+            .approvals
+            .iter()
+            .zip(&desired.parts.hooks)
+            .enumerate()
+        {
+            local
+                .record(&locked.name, &locked.source, approval)
+                .unwrap();
+            let item = crate::agents::TrustItem {
+                plugin_key: scope.plugin_key(&locked.name).unwrap(),
+                hook: hook.clone(),
+                command: commands[index].into(),
+                store_checksum: locked.checksum.clone(),
+                needs_reprompt: false,
+            };
+            local
+                .confirm_hook(&crate::agents::ApprovedTrust::new(&scope, &desired, item).unwrap())
+                .unwrap();
+        }
+        let wanted = Desired::new(vec![desired]).unwrap();
+        let plan = CodexAdapter
+            .plan(
+                &scope,
+                &wanted,
+                &None,
+                &Detection::classify(Agent::Codex, "0.170.0"),
+            )
+            .unwrap();
+        let installed = CodexAdapter.apply(&env, &scope, &wanted, &plan).unwrap();
+        assert!(
+            installed
+                .outcomes
+                .iter()
+                .all(|outcome| outcome.result.is_ok())
+        );
+        let session = Session::new(
+            ScopePaths {
+                manifest: root.join("ks.toml"),
+                lock: root.join("ks.lock"),
+            },
+            scope,
+            &env.state_dir,
+        );
+        let manifest = "[dependencies]\ndemo = { path = 'demo', agents = ['codex'] }\n";
+        let lock = Lock::new(vec![locked]);
+        let bytes = lock.write().unwrap();
+        fs::write(&session.paths.manifest, manifest).unwrap();
+        fs::write(&session.paths.lock, &bytes).unwrap();
+        fs::create_dir_all(session.stamp_path().parent().unwrap()).unwrap();
+        Stamp::new(
+            &session.scope,
+            manifest,
+            &bytes,
+            &lock,
+            desired::kinds(&wanted.packages),
+        )
+        .write(&session.stamp_path())
+        .unwrap();
+        Self {
+            _home: home,
+            env,
+            runner,
+            session,
+        }
+    }
+
+    fn sync(&self, prompt: &dyn super::trust::Prompter) -> super::engine::Report {
+        use crate::{
+            agents::env::RunError,
+            resolve::{lockgen::catalog_for, registry::NoRegistry},
+        };
+        self.runner.push(
+            "codex",
+            &[
+                "plugin",
+                "list",
+                "--json",
+                &format!("--marketplace={}", self.session.scope.marketplace_name()),
+            ],
+            Err(RunError::Io("fixture omits post-apply verification".into())),
+        );
+        let cache = self.env.home.join("cache");
+        let fetch = FetchOptions::default();
+        Engine {
+            session: &self.session,
+            env: &self.env,
+            adapters: &[&CodexAdapter],
+            cache_dir: &cache,
+            stamp: &self.session.stamp_path(),
+            fetch: &fetch,
+        }
+        .sync(
+            &Request {
+                prompter: Some(prompt),
+                ..Request::default()
+            },
+            || {
+                Ok((
+                    fs::read_to_string(&self.session.paths.manifest).unwrap(),
+                    Some(fs::read_to_string(&self.session.paths.lock).unwrap()),
+                ))
+            },
+            |manifest, cache, prior| {
+                catalog_for(
+                    manifest,
+                    cache,
+                    fetch.git.clone(),
+                    self.session.manifest_dir(),
+                    Box::new(NoRegistry),
+                    prior,
+                )
+            },
+        )
+        .unwrap()
+    }
+}
+
+struct RecoveryPrompt<F>(F);
+
+impl<F> super::trust::Prompter for RecoveryPrompt<F>
+where
+    F: Fn(&[super::trust::Needed], &[super::trust::PartKey]) -> super::trust::Answer,
+{
+    fn confirm(
+        &self,
+        parts: &[super::trust::Needed],
+        skippable: &[super::trust::PartKey],
+    ) -> super::trust::Answer {
+        (self.0)(parts, skippable)
+    }
+}
+
+#[test]
+fn recovering_hook_shares_one_prompt_with_a_new_package() {
+    use super::trust::{Answer, Case, Needed, PartKey};
+    let fixture = HookRecoveryFixture::new(false, &["echo first"]);
+    let root = fixture.session.manifest_dir();
+    fs::create_dir_all(root.join("new/hooks")).unwrap();
+    fs::write(
+        root.join("new/hooks/hooks.json"),
+        r#"{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"echo new"}]}]}}"#,
+    )
+    .unwrap();
+    let manifest = &fixture.session.paths.manifest;
+    let text =
+        fs::read_to_string(manifest).unwrap() + "new = { path = 'new', agents = ['codex'] }\n";
+    fs::write(manifest, &text).unwrap();
+    let lock = &fixture.session.paths.lock;
+    let lock_before = fs::read(lock).unwrap();
+    let prompts = std::cell::Cell::new(0);
+    let result = fixture.sync(&RecoveryPrompt(|parts: &[Needed], _: &[PartKey]| {
+        prompts.set(prompts.get() + 1);
+        assert!(
+            parts
+                .iter()
+                .any(|p| p.package == "demo" && p.case == Case::Codex && p.recovering_grant)
+        );
+        assert!(
+            parts
+                .iter()
+                .any(|p| p.package == "new" && p.case == Case::New)
+        );
+        assert_eq!(parts.len(), 2);
+        Answer::Declined
+    }));
+    assert_eq!(prompts.get(), 1);
+    let blocked = result.blocked.unwrap();
+    assert_eq!(blocked.headline, "installation declined");
+    assert_eq!(blocked.code, crate::ExitCode::Failure);
+    assert_eq!(
+        blocked.help,
+        ["leave a part out with `without = [...]` in ks.toml"]
+    );
+    let result = fixture.sync(&RecoveryPrompt(|_: &[Needed], _: &[PartKey]| {
+        Answer::Unavailable
+    }));
+    assert_eq!(result.blocked.unwrap().code, crate::ExitCode::Failure);
+    assert_eq!(fs::read_to_string(manifest).unwrap(), text);
+    assert_eq!(fs::read(lock).unwrap(), lock_before);
+    assert!(!fixture.session.grant_evidence_path().exists());
+}
+
+#[test]
+fn two_recovering_hooks_share_one_prompt() {
+    use super::trust::{Answer, Needed, PartKey};
+    let fixture = HookRecoveryFixture::new(false, &["echo first", "echo second"]);
+    let prompts = std::cell::Cell::new(0);
+    let result = fixture.sync(&RecoveryPrompt(|parts: &[Needed], _: &[PartKey]| {
+        prompts.set(prompts.get() + 1);
+        assert_eq!(parts.len(), 2);
+        assert!(parts.iter().all(|part| part.recovering_grant));
+        Answer::Declined
+    }));
+    assert_eq!(prompts.get(), 1);
+    assert!(result.blocked.is_none());
+    assert_eq!(result.warnings.len(), 1);
+    assert_eq!(
+        result.warnings[0].causes,
+        ["hook: session_start (hooks/hooks.json) (2 hooks)"]
+    );
+}
+
+#[test]
+fn skipping_a_recovering_hook_reconciles_without_granting_it() {
+    use super::trust::{Answer, Needed, PartKey};
+    let fixture = HookRecoveryFixture::new(false, &["echo fixture"]);
+    let prompts = std::cell::Cell::new(0);
+    let result = fixture.sync(&RecoveryPrompt(|parts: &[Needed], keys: &[PartKey]| {
+        prompts.set(prompts.get() + 1);
+        assert_eq!(parts.len(), 1);
+        assert!(parts[0].recovering_grant);
+        assert!(matches!(keys, [key] if key.selector == "hook:session_start"));
+        Answer::Skip(keys.to_vec())
+    }));
+    assert_eq!(prompts.get(), 1);
+    assert!(
+        result.failed.is_empty() && result.blocked.is_none(),
+        "{:?}",
+        result.failed
+    );
+    assert_eq!(result.lock.packages[0].without, ["hook:session_start"]);
+    assert!(result.lock.packages[0].approvals.is_empty());
+    assert!(!fixture.session.grant_evidence_path().exists());
+    let owner = CodexAdapter
+        .owned(&fixture.env, &fixture.session.scope)
+        .unwrap()
+        .unwrap();
+    assert!(owner.packages[0].codex_hook_ids.is_empty());
+}
+
+#[test]
+fn project_scope_reviews_a_recovering_hook() {
+    use super::trust::{Answer, Needed, PartKey};
+    let fixture = HookRecoveryFixture::new(true, &["echo fixture"]);
+    let result = fixture.sync(&RecoveryPrompt(|parts: &[Needed], _: &[PartKey]| {
+        assert!(matches!(parts, [part] if part.recovering_grant));
+        Answer::Declined
+    }));
+    assert!(result.blocked.is_none());
+    assert!(
+        result.warnings[0]
+            .help
+            .iter()
+            .any(|help| help.contains("`ks sync`"))
+    );
+}
+
+#[test]
+fn interrupted_recovering_hook_resumes_exact_evidence_without_a_second_prompt() {
+    use super::trust::{Answer, Needed, PartKey};
+    use crate::agents::env::{CommandOutput, RunError};
+    use serde_json::{Value, json};
+
+    let fixture = HookRecoveryFixture::new(false, &["echo fixture"]);
+    let owner = CodexAdapter
+        .owned(&fixture.env, &fixture.session.scope)
+        .unwrap()
+        .unwrap();
+    let package = &owner.packages[0];
+    let config: toml_edit::DocumentMut =
+        fs::read_to_string(fixture.env.codex_dir().join("config.toml"))
+            .unwrap()
+            .parse()
+            .unwrap();
+    let source = config["marketplaces"]["ks-global"]["source"]
+        .as_str()
+        .unwrap();
+    let generated = std::path::Path::new(source).join("plugins/demo");
+    let cache = fixture
+        .env
+        .codex_dir()
+        .join("plugins/cache/ks-global/demo/test");
+    for entry in crate::checksum::entries_from_dir(&generated).unwrap() {
+        let file = cache.join(entry.path);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(file, entry.bytes).unwrap();
+    }
+    fixture.runner.push(
+        "codex",
+        &["app-server", "--stdio"],
+        Err(RunError::Io("interrupted before the grant".into())),
+    );
+    let accepted = fixture.sync(&RecoveryPrompt(|parts: &[Needed], _: &[PartKey]| {
+        assert!(matches!(parts, [part] if part.recovering_grant));
+        Answer::Accepted
+    }));
+    assert!(!accepted.failed.is_empty());
+    assert!(!accepted.hook_trust_updated);
+    let pending = fixture.session.grant_evidence_path();
+    let entries: Value = serde_json::from_slice(&fs::read(&pending).unwrap()).unwrap();
+    let hook_id = &package.codex_hook_ids[0];
+    assert_eq!(
+        entries,
+        json!([{"scope":"global","plugin":package.plugin_key,"hook":hook_id,"checksum":package.store_checksum}])
+    );
+    let hook = json!({"key":format!("{}:{hook_id}", package.plugin_key),"pluginId":package.plugin_key,"source":"plugin","sourcePath":cache.join("hooks/hooks.json"),"handlerType":"command","command":"echo fixture","trustStatus":"untrusted","currentHash":format!("sha256:{}/sha256:{}", "1".repeat(64), "2".repeat(64))});
+    let reply = json!({"id":2,"result":{"data":[{"hooks":[hook]}]}});
+    for _ in 0..3 {
+        fixture.runner.push(
+            "codex",
+            &["app-server", "--stdio"],
+            Ok(CommandOutput {
+                stdout: format!("{reply}\n"),
+                status: -1,
+                stderr: String::new(),
+            }),
+        );
+    }
+    let resumed = fixture.sync(&RecoveryPrompt(|_: &[Needed], _: &[PartKey]| {
+        panic!("asked again")
+    }));
+    assert!(
+        resumed.hook_trust_updated && resumed.failed.is_empty(),
+        "{:?}",
+        resumed.failed
+    );
+    assert!(!pending.exists());
+}

@@ -372,7 +372,7 @@ impl GitCatalog {
                 CatalogError::Diagnostic(
                     Diagnostic::problem(format!("{marketplace} is not declared")).help(
                         crate::sync::edit::marketplace_add_help(
-                            name,
+                            [name],
                             Some(marketplace),
                             self.global_scope,
                         ),

@@ -7,6 +7,7 @@ use std::{
 
 use crate::{
     ExitCode,
+    fs_lock::FileLock,
     manifest::{self, ManifestDoc, Marketplace, MarketplacePlugin},
     names::validate_package_name,
     output::diagnostic::Diagnostic,
@@ -156,7 +157,7 @@ fn writable_manifest(path: &Path) -> io::Result<fs::Metadata> {
     Ok(metadata)
 }
 
-fn lock_marketplace(cwd: &Path) -> Result<fs::File, Diagnostic> {
+fn lock_marketplace(cwd: &Path) -> Result<FileLock, Diagnostic> {
     const LOCK_PATH: &str = ".ks-new.lock";
     let lock_error = |headline: &str, error: io::Error, help: &str| {
         Diagnostic::new(headline, ExitCode::Failure)
@@ -165,7 +166,7 @@ fn lock_marketplace(cwd: &Path) -> Result<fs::File, Diagnostic> {
                 "{help}. Only remove `{LOCK_PATH}` when no scaffold commands are running"
             ))
     };
-    // Keep the same file for all callers. The operating system releases the lock on exit.
+    // Keep the same lock file for all callers.
     let file = OpenOptions::new()
         .read(true)
         .write(true)
@@ -192,7 +193,7 @@ fn lock_marketplace(cwd: &Path) -> Result<fs::File, Diagnostic> {
         };
         lock_error(headline, error.into(), help)
     })?;
-    Ok(file)
+    Ok(FileLock::from_locked(file))
 }
 
 fn marketplace_plugin_path(

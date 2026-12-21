@@ -47,8 +47,8 @@ ask() {
     exit 1
   }
   cat "$SCRATCH/command.out"
-  grep -Fq 'hook: session_start' "$SCRATCH/command.out"
-  grep -Fq 'MCP server: demo-mcp' "$SCRATCH/command.out"
+  grep -Fq 'demo.sh  1 hook' "$SCRATCH/command.out"
+  grep -Fq 'demo-mcp  1 MCP server' "$SCRATCH/command.out"
 }
 
 printf '# Folder marketplace transcript\n\n<!-- diataxis: reference -->\n'

@@ -6,7 +6,7 @@ mod generated;
 mod rpc;
 mod settings;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 mod trust;
 
 use std::{
@@ -20,9 +20,10 @@ use super::{
     HookTrust, Inspection, Native, NativePlugin, NativeScope, NativeSource, Owned, OwnerIdentity,
     Plan, ScopeId, Step, Verification, VerifyIssue, VerifyKind,
     marker::{FileStamp, OwnedPackage},
-    state,
+    state, tree_compare,
 };
 use crate::author::codex::MARKETPLACE_FILE as MANIFEST;
+use crate::executable::PartSource;
 
 const TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -31,7 +32,10 @@ const TIMEOUT: Duration = Duration::from_secs(30);
 pub struct CodexAdapter;
 
 pub(crate) fn has_multiple_hook_files(parts: &super::Parts) -> bool {
-    let mut hooks = parts.hooks.iter().filter(|part| part.runs_on(Agent::Codex));
+    let mut hooks = parts
+        .hooks
+        .iter()
+        .filter(|part| part.source == PartSource::PluginHook);
     let Some(first) = hooks.next().and_then(|part| part.id.split_once(':')) else {
         return false;
     };
@@ -43,9 +47,21 @@ pub(crate) fn has_multiple_hook_files(parts: &super::Parts) -> bool {
     })
 }
 
+fn unsupported_event_warning(package: &str, parts: &super::Parts) -> Option<AdapterWarning> {
+    let hooks = &parts.unsupported_codex_hook_events;
+    (!hooks.is_empty()).then(|| AdapterWarning::HookEventUnsupported {
+        package: package.into(),
+        hooks: hooks.clone(),
+    })
+}
+
 pub(crate) fn supports_hook_command(source: &super::parts::ExecutableCommand) -> bool {
     source.part.kind == knacksack_index::ApprovalKind::Hook
         && source.part.runs_on(Agent::Codex)
+        && source
+            .event
+            .as_deref()
+            .is_some_and(super::types::codex_hook_event_supported)
         && source
             .handler
             .as_deref()
@@ -80,6 +96,7 @@ impl CodexAdapter {
         scope: &ScopeId,
         desired: &Desired,
         owned: &Owned,
+        check_hook_grants: bool,
     ) -> Result<Current, AdapterError> {
         let Some(owner) = owned else {
             return Ok(if desired.packages.is_empty() {
@@ -95,11 +112,21 @@ impl CodexAdapter {
         if current != Current::Yes {
             return Ok(current);
         }
-        let drift = apply::drift(env, scope, owner, false)?;
-        Ok(if drift.is_empty() {
-            Current::Yes
-        } else {
+        let user = settings::Settings::read(settings::user_path(env))?;
+        let project = settings::project_path(scope)
+            .map(settings::Settings::read_project)
+            .transpose()?;
+        let drift = apply::drift_with_settings(env, scope, owner, false, &user, project.as_ref())?;
+        Ok(if !drift.is_empty() {
             Current::No(drift.join(", "))
+        } else if check_hook_grants
+            && trust::owned_hooks_without_grants(owner, &user, project.as_ref(), false)
+                .next()
+                .is_some()
+        {
+            Current::No("installed hooks need Codex trust".into())
+        } else {
+            Current::Yes
         })
     }
 }
@@ -122,34 +149,16 @@ impl Adapter for CodexAdapter {
         scope: &ScopeId,
         desired: &Desired,
     ) -> Result<Current, AdapterError> {
-        let owned = self.owned(env, scope)?;
-        let installed = self.installation_current(env, scope, desired, &owned)?;
-        if installed != Current::Yes {
-            return Ok(installed);
-        }
-        let Some(owner) = owned else {
-            return Ok(Current::Yes);
-        };
-        if owner.packages.iter().any(|package| {
-            package.codex_hook_ids.iter().any(|id| {
-                let key = format!("{}:{id}", package.plugin_key);
-                !owner
-                    .trusted
-                    .iter()
-                    .chain(&owner.revoked)
-                    .chain(&owner.user_trusted)
-                    .any(|record| {
-                        record.plugin_key == package.plugin_key
-                            && record.store_checksum == package.store_checksum
-                            && record.keys.contains(&key)
-                    })
-            })
-        }) {
-            return Ok(Current::No(
-                "Codex hook trust has not been committed".into(),
-            ));
-        }
-        Ok(Current::Yes)
+        self.installation_current(env, scope, desired, &self.owned(env, scope)?, true)
+    }
+
+    fn current_installation(
+        &self,
+        env: &AgentEnv,
+        scope: &ScopeId,
+        desired: &Desired,
+    ) -> Result<Current, AdapterError> {
+        self.installation_current(env, scope, desired, &self.owned(env, scope)?, false)
     }
 
     /// Predict installation from recorded input fingerprints. Apply checks generated
@@ -167,6 +176,8 @@ impl Adapter for CodexAdapter {
             .extend(detection.version_warning(Agent::Codex));
         for package in &desired.packages {
             scope.plugin_key(&package.name)?;
+            plan.warnings
+                .extend(unsupported_event_warning(&package.name, &package.parts));
             if !package.parts.agents.is_empty() {
                 plan.warnings.push(AdapterWarning::AgentsIgnored {
                     package: package.name.clone(),
@@ -264,12 +275,19 @@ impl Adapter for CodexAdapter {
         let Some(owner) = owned else {
             return Ok(Verification::default());
         };
-        let installed = cli::list(env)?;
+        let user_path = settings::user_path(env);
+        let installed = if owner.external.iter().any(|entry| {
+            entry.file == user_path && entry.path == ["marketplaces", &owner.marketplace, "source"]
+        }) {
+            cli::list_marketplace(env, &owner.marketplace)?
+        } else {
+            Vec::new()
+        };
         let mut issues: Vec<_> = apply::drift(env, scope, owner, true)?
             .into_iter()
             .map(|detail| VerifyIssue::new(VerifyKind::Drift, None, detail))
             .collect();
-        let user = settings::Settings::read(settings::user_path(env))?;
+        let user = settings::Settings::read(user_path)?;
         let project = settings::project_path(scope)
             .map(settings::Settings::read_project)
             .transpose()?;
@@ -287,6 +305,7 @@ impl Adapter for CodexAdapter {
         };
         let mut skills = None;
         let mut warnings = Vec::new();
+        let mut skipped_bytecode = BTreeSet::new();
         for package in &owner.packages {
             let mut report = |kind, detail| {
                 issues.push(VerifyIssue::new(kind, Some(&package.plugin_key), detail))
@@ -294,9 +313,7 @@ impl Adapter for CodexAdapter {
             if project
                 .as_ref()
                 .unwrap_or(&user)
-                .get(&["plugins", &package.plugin_key, "enabled"])
-                .and_then(toml_edit::Item::as_bool)
-                == Some(false)
+                .plugin_disabled(&package.plugin_key)
             {
                 report(
                     VerifyKind::Disabled,
@@ -352,6 +369,7 @@ impl Adapter for CodexAdapter {
                 Vec::new()
             };
             let ignored = |part: &super::PartId| unsupported.iter().any(|(id, _)| id == &part.id);
+            let mut cache_checks = trust::CacheChecks::new(env, &built, package);
             let mut observed = BTreeSet::new();
             for hook in trust::owned_hooks(&hooks, package) {
                 if hook.handler_type != "command" {
@@ -372,32 +390,47 @@ impl Adapter for CodexAdapter {
                     continue;
                 }
                 observed.insert(part);
-                if let Err(error) = trust::validate_hook(env, &built, package, hook, None) {
-                    report(VerifyKind::Other, error.to_string());
-                } else if hook.trust_status != "trusted" {
-                    report(
-                        VerifyKind::HookUntrusted,
-                        format!("{} is {}", hook.key, hook.trust_status),
-                    );
+                match cache_checks.validate_hook(hook, None) {
+                    Ok(skipped) => {
+                        skipped_bytecode
+                            .extend(skipped.into_iter().map(|path| (package.name.clone(), path)));
+                        if hook.trust_status != "trusted" {
+                            report(
+                                VerifyKind::HookUntrusted,
+                                format!("{} is {}", hook.key, hook.trust_status),
+                            );
+                        }
+                    }
+                    Err(error) => {
+                        let kind = if matches!(error, AdapterError::UntestedHookEvent) {
+                            VerifyKind::UntestedHookEvent
+                        } else {
+                            VerifyKind::Other
+                        };
+                        report(kind, error.to_string());
+                    }
                 }
             }
             if active {
                 match super::parts::parse(&built) {
                     Ok(mut expected) => {
+                        warnings.extend(unsupported_event_warning(&package.name, &expected));
                         expected.hooks.retain(|part| !ignored(part));
-                        if !expected.mcp.is_empty()
-                            && let Err(error) = trust::verify_mcp_cache(
-                                env,
-                                &built,
-                                package,
-                                installed.and_then(|row| row.version.as_deref()),
-                            )
-                        {
-                            report(
-                                VerifyKind::CouldNotCheck,
-                                format!("{}: {error}", package.plugin_key),
-                            );
-                            expected.mcp.clear();
+                        if !expected.mcp.is_empty() {
+                            match cache_checks
+                                .verify_mcp_cache(installed.and_then(|row| row.version.as_deref()))
+                            {
+                                Ok(skipped) => skipped_bytecode.extend(
+                                    skipped.into_iter().map(|path| (package.name.clone(), path)),
+                                ),
+                                Err(error) => {
+                                    report(
+                                        VerifyKind::CouldNotCheck,
+                                        format!("{}: {error}", package.plugin_key),
+                                    );
+                                    expected.mcp.clear();
+                                }
+                            }
                         }
                         verify_components(
                             env,
@@ -416,6 +449,7 @@ impl Adapter for CodexAdapter {
         }
         let mut verification = Verification::from_issues(issues);
         verification.warnings = warnings;
+        verification.skipped_bytecode = skipped_bytecode;
         Ok(verification)
     }
 
@@ -475,9 +509,15 @@ impl Adapter for CodexAdapter {
         let root = marketplace(env, scope, owner.generation);
         for package in owner.packages {
             let path = root.join("plugins").join(&package.name);
-            if generated::directory_checksum(&path).ok().as_ref()
-                != package.generated_checksum.as_ref()
-            {
+            let actual = tree_compare::generated_checksum(env, &path, &package)
+                .ok()
+                .and_then(|(actual, skipped)| {
+                    inspection
+                        .skipped_bytecode
+                        .extend(skipped.into_iter().map(|path| (package.name.clone(), path)));
+                    actual
+                });
+            if actual != package.generated_checksum {
                 inspection.drift.push(format!(
                     "{} differs from the generated checksum",
                     path.display()
@@ -488,70 +528,7 @@ impl Adapter for CodexAdapter {
     }
 
     fn list_native(&self, env: &AgentEnv) -> Result<Native, AdapterError> {
-        let mut native = Native::default();
-        let mut managed = BTreeSet::new();
-        for scope in self.scopes(env)? {
-            let owner = match self.owned(env, &scope) {
-                Ok(Some(owner)) => owner,
-                Ok(None) => continue,
-                Err(error) => {
-                    native.warn_marker(Agent::Codex, error);
-                    continue;
-                }
-            };
-            managed.extend(owner.packages.into_iter().map(|package| package.plugin_key));
-            for entry in owner
-                .pending
-                .into_iter()
-                .flat_map(|pending| pending.external)
-            {
-                if let [group, plugin, leaf] = entry.path.as_slice()
-                    && group == "plugins"
-                    && leaf == "enabled"
-                {
-                    managed.insert(plugin.clone());
-                }
-            }
-        }
-        let mut seen = BTreeSet::new();
-        native.plugins = cli::list(env)
-            .map_err(super::native::redact_command_error)?
-            .into_iter()
-            .filter(|row| !managed.contains(&row.plugin_id) && seen.insert(row.plugin_id.clone()))
-            .map(|row| NativePlugin {
-                key: row.plugin_id,
-                name: row.name,
-                marketplace: row.marketplace_name,
-                scope: NativeScope::User,
-                project: None,
-                version: row.version,
-                enabled: row.enabled,
-                install_path: row
-                    .source
-                    .as_ref()
-                    .and_then(|source| source["path"].as_str())
-                    .map(PathBuf::from),
-                read_from_folder: None,
-                commit: None,
-                subdir: None,
-                marketplace_source: row.marketplace_source.map(|source| {
-                    let kind = source["sourceType"].as_str();
-                    let address = source["source"].as_str().filter(|value| !value.is_empty());
-                    match (kind, address) {
-                        (Some(kind), Some(address)) if kind.eq_ignore_ascii_case("git") => {
-                            NativeSource::git(address, None, None)
-                        }
-                        (Some(kind), Some(address)) if kind.eq_ignore_ascii_case("local") => {
-                            NativeSource::Local {
-                                path: address.into(),
-                            }
-                        }
-                        _ => NativeSource::unknown("the marketplace has an unsupported source"),
-                    }
-                }),
-            })
-            .collect();
-        Ok(native)
+        native_inventory(env, None)
     }
 
     fn registered_marketplaces(&self, env: &AgentEnv) -> Result<Vec<String>, AdapterError> {
@@ -571,7 +548,18 @@ impl Adapter for CodexAdapter {
 
     fn remove_native(&self, env: &AgentEnv, plugin: &NativePlugin) -> Result<(), AdapterError> {
         let _settings_lock = apply::lock_user_settings(env)?;
-        let inventory = self.list_native(env)?;
+        let suffix = format!("@{}", plugin.marketplace);
+        if plugin.marketplace.is_empty()
+            || plugin.key.strip_suffix(&suffix).is_none_or(str::is_empty)
+        {
+            return Err(AdapterError::Conflict {
+                message: format!(
+                    "{} is no longer a native plugin in the selected scope",
+                    plugin.key
+                ),
+            });
+        }
+        let inventory = native_inventory(env, Some(&plugin.marketplace))?;
         if inventory.require(plugin)?.marketplace_source != plugin.marketplace_source {
             return Err(AdapterError::Conflict {
                 message: format!("the native marketplace changed for {}", plugin.key),
@@ -586,6 +574,79 @@ impl Adapter for CodexAdapter {
     }
 }
 
+fn native_inventory(env: &AgentEnv, marketplace: Option<&str>) -> Result<Native, AdapterError> {
+    let mut native = Native::default();
+    let mut managed = BTreeSet::new();
+    for scope in CodexAdapter.scopes(env)? {
+        let owner = match CodexAdapter.owned(env, &scope) {
+            Ok(Some(owner)) => owner,
+            Ok(None) => continue,
+            Err(error) => {
+                native.warn_marker(Agent::Codex, error);
+                continue;
+            }
+        };
+        managed.extend(owner.packages.into_iter().map(|package| package.plugin_key));
+        for entry in owner
+            .pending
+            .into_iter()
+            .flat_map(|pending| pending.external)
+        {
+            if let [group, plugin, leaf] = entry.path.as_slice()
+                && group == "plugins"
+                && leaf == "enabled"
+            {
+                managed.insert(plugin.clone());
+            }
+        }
+    }
+    let mut seen = BTreeSet::new();
+    let listing = match marketplace {
+        Some(name) => cli::list_selected(env, name),
+        None => cli::list(env),
+    }
+    .map_err(super::native::redact_command_error)?;
+    native.remote_catalogs = listing.remote_catalogs;
+    native.plugins = listing
+        .plugins
+        .into_iter()
+        .filter(|row| !managed.contains(&row.plugin_id) && seen.insert(row.plugin_id.clone()))
+        .map(|row| NativePlugin {
+            key: row.plugin_id,
+            name: row.name,
+            marketplace: row.marketplace_name,
+            scope: NativeScope::User,
+            project: None,
+            version: row.version,
+            enabled: row.enabled,
+            install_path: row
+                .source
+                .as_ref()
+                .and_then(|source| source["path"].as_str())
+                .map(PathBuf::from),
+            read_from_folder: None,
+            commit: None,
+            subdir: None,
+            marketplace_source: row.marketplace_source.map(|source| {
+                let kind = source["sourceType"].as_str();
+                let address = source["source"].as_str().filter(|value| !value.is_empty());
+                match (kind, address) {
+                    (Some(kind), Some(address)) if kind.eq_ignore_ascii_case("git") => {
+                        NativeSource::git(address, None, None)
+                    }
+                    (Some(kind), Some(address)) if kind.eq_ignore_ascii_case("local") => {
+                        NativeSource::Local {
+                            path: address.into(),
+                        }
+                    }
+                    _ => NativeSource::unknown("the marketplace has an unsupported source"),
+                }
+            }),
+        })
+        .collect();
+    Ok(native)
+}
+
 fn verify_components(
     env: &AgentEnv,
     scope: &ScopeId,
@@ -597,11 +658,7 @@ fn verify_components(
 ) -> Result<(), AdapterError> {
     let mut report =
         |kind, detail| issues.push(VerifyIssue::new(kind, Some(&package.plugin_key), detail));
-    for hook in expected
-        .hooks
-        .iter()
-        .filter(|part| part.runs_on(Agent::Codex))
-    {
+    for hook in expected.hooks_for_agent(Agent::Codex) {
         if !observed_hooks.contains(hook) {
             report(
                 VerifyKind::PartMissing,

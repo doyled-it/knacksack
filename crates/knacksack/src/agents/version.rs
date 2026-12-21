@@ -22,6 +22,7 @@ const MAX_HISTORY_BYTES: u64 = 16 * 1024;
 
 fn tested(agent: Agent) -> &'static [Version] {
     static CLAUDE: [Version; 2] = [Version::new(2, 1, 345), Version::new(2, 1, 347)];
+    // See types::CODEX_HOOK_EVENTS for the loader and marketplace coverage.
     static CODEX: [Version; 1] = [Version::new(0, 170, 0)];
     match agent {
         Agent::Claude => &CLAUDE,

@@ -101,6 +101,12 @@ impl Settings {
         table.get(last.as_ref())
     }
 
+    pub(super) fn plugin_disabled(&self, key: &str) -> bool {
+        self.get(&["plugins", key, "enabled"])
+            .and_then(Item::as_bool)
+            == Some(false)
+    }
+
     fn foreign(&self, path: &[impl AsRef<str>]) -> AdapterError {
         AdapterError::Foreign {
             file: self.file.clone(),

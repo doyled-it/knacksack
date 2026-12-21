@@ -38,6 +38,8 @@ pub struct AgentEnv {
     pub baseline: Vec<(String, String)>,
     /// Runner used for agent invocations.
     pub runner: Arc<dyn CommandRunner>,
+    /// Source snapshots for comparing installed trees, when available.
+    pub store: Option<crate::store::Store>,
 }
 
 impl AgentEnv {
@@ -51,6 +53,7 @@ impl AgentEnv {
             path: None,
             baseline: Vec::new(),
             runner,
+            store: None,
         }
     }
 
@@ -86,6 +89,7 @@ impl AgentEnv {
             path: std::env::var_os("PATH"),
             baseline,
             runner,
+            store: None,
         })
     }
 
@@ -793,6 +797,20 @@ mod fake {
 
     impl CommandRunner for FakeRunner {
         fn run(&self, spec: &CommandSpec) -> Reply {
+            if spec.program == "codex"
+                && spec
+                    .args
+                    .get(..2)
+                    .is_some_and(|args| args == ["plugin", "list"])
+            {
+                assert!(
+                    spec.args.iter().any(|arg| arg
+                        .strip_prefix("--marketplace=")
+                        .is_some_and(|name| !name.is_empty())),
+                    "unscoped plugin list: {:?}",
+                    spec.args
+                );
+            }
             let mut state = self.state.lock().unwrap();
             state.calls.push(spec.clone());
             if let Some(index) = state

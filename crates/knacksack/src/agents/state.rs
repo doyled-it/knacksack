@@ -11,6 +11,7 @@ use super::{
     AdapterError, Agent, ScopeId,
     marker::{FileStamp, Owner, OwnerIdentity},
 };
+use crate::fs_lock::FileLock;
 
 /// Process settings that affect where managed agent state lives.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
@@ -182,7 +183,7 @@ pub fn scopes(state: &Path, agent: Agent) -> Result<Vec<ScopeId>, AdapterError> 
 /// An exclusive advisory lock released when the guard is dropped.
 #[derive(Debug)]
 pub struct ScopeLock {
-    file: File,
+    _lock: FileLock,
 }
 
 impl ScopeLock {
@@ -225,16 +226,17 @@ impl ScopeLock {
     }
 
     fn try_lock_file(file: File, path: &Path) -> Result<Option<Self>, AdapterError> {
-        match file.try_lock() {
-            Ok(()) => (),
+        let lock = match file.try_lock() {
+            Ok(()) => FileLock::from_locked(file),
             Err(TryLockError::WouldBlock) => return Ok(None),
             Err(TryLockError::Error(error)) => return Err(AdapterError::io(path, error)),
-        }
+        };
         // Stale cleanup can unlink a scope lock between open and try_lock on Unix.
         #[cfg(unix)]
         {
             use std::os::unix::fs::MetadataExt as _;
-            if file
+            if lock
+                .file()
                 .metadata()
                 .map_err(|error| AdapterError::io(path, error))?
                 .nlink()
@@ -243,14 +245,7 @@ impl ScopeLock {
                 return Ok(None);
             }
         }
-        Ok(Some(Self { file }))
-    }
-}
-
-impl Drop for ScopeLock {
-    fn drop(&mut self) {
-        // A concurrent fork can briefly retain a copy of the file descriptor.
-        let _ = self.file.unlock();
+        Ok(Some(Self { _lock: lock }))
     }
 }
 
@@ -425,7 +420,7 @@ mod tests {
     fn dropping_scope_lock_releases_it_even_with_an_inherited_descriptor() {
         let dir = tempfile::tempdir().unwrap();
         let lock = ScopeLock::acquire(dir.path(), Duration::ZERO).unwrap();
-        let inherited = lock.file.try_clone().unwrap();
+        let inherited = lock._lock.file().try_clone().unwrap();
         drop(lock);
         let acquired = ScopeLock::acquire(dir.path(), Duration::ZERO);
         drop(inherited);

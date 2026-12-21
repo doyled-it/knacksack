@@ -7,6 +7,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::checksum::{self, Checksum, Domain, Entry, EntryKind};
+use crate::fs_lock::FileLock;
 
 use super::{Limits, NamePolicy, Store, StoreError, is_tree, policy};
 
@@ -125,7 +126,7 @@ impl Store {
         Ok(entries)
     }
 
-    fn lock_store(&self) -> Result<File, StoreError> {
+    fn lock_store(&self) -> Result<FileLock, StoreError> {
         let path = self.root.join("publish.lock");
         let lock = OpenOptions::new()
             .read(true)
@@ -136,7 +137,7 @@ impl Store {
             .map_err(|error| StoreError::io("open store lock", &path, error))?;
         lock.lock()
             .map_err(|error| StoreError::io("lock store", &path, error))?;
-        Ok(lock)
+        Ok(FileLock::from_locked(lock))
     }
 
     fn publish(
@@ -250,11 +251,12 @@ fn sweep_entry(path: &Path, now: SystemTime, older_than: Duration) -> Result<(),
             match marker.symlink_metadata() {
                 Ok(info) if info.is_file() => {
                     let lock = OpenOptions::new().read(true).write(true).open(marker)?;
-                    match lock.try_lock() {
-                        Ok(()) => modified = modified.max(lock.metadata()?.modified()?),
+                    let lock = match lock.try_lock() {
+                        Ok(()) => FileLock::from_locked(lock),
                         Err(TryLockError::WouldBlock) => return Ok(()),
                         Err(TryLockError::Error(error)) => return Err(error),
-                    }
+                    };
+                    modified = modified.max(lock.file().metadata()?.modified()?);
                     // The registration lock prevents another sweep or stage
                     // creation here. Close the marker before deleting on Windows.
                 }
@@ -463,7 +465,7 @@ fn read_back(root: &Path, input: &[Entry]) -> Result<Vec<Entry>, StoreError> {
 
 struct StagedTree {
     path: PathBuf,
-    lock: Option<File>,
+    lock: Option<FileLock>,
 }
 
 impl StagedTree {
@@ -489,7 +491,7 @@ impl StagedTree {
                         .map_err(|error| StoreError::io("create stage lock", &marker, error))?;
                     lock.lock()
                         .map_err(|error| StoreError::io("lock stage", &marker, error))?;
-                    stage.lock = Some(lock);
+                    stage.lock = Some(FileLock::from_locked(lock));
                     return Ok(stage);
                 }
                 Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,

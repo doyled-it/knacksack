@@ -24,7 +24,7 @@ BuildVersion:		25G241
 [real-home audit: agent config identical]
 $ claude --version
 HOME=<scratch>
-2.1.349 (Claude Code)
+2.1.353 (Claude Code)
 [exit 0]
 [real-home audit: agent config identical]
 $ codex --version
@@ -45,44 +45,73 @@ knacksack 0.1.0
 HOME=<scratch>
 $ ks add lsp-only --git https://example.test/lsp-only.git --agent claude (terminal, answer: n)
 HOME=<scratch>
-  Checking scope  0s
-  Waiting for scope  0s
-  Checking agents  0s
-  Checking the lock  0s
-  Resolving dependencies  0 of 1  0s
-  Solving dependency constraints  0s
-  Fetching packages  0 of 1  1s
-  Preparing packages  0 of 1  1s
-lsp-only 1.1.0, for Claude Code:
-  1. language server: pyright-lsp (.lsp.json) runs `/usr/bin/true --stdio`
-    new
-    does not say what it may do: assume it can read and write anything and reach any server
-Enter s to skip selected parts.
-Install these? [y/N/s] n
+Checking scope  0.0s
+Waiting for scope  0.0s
+Checking agents  0.0s
+Checking the lock  0.0s
+Resolving dependencies  0.0s
+Solving dependency constraints  0.0s
+Fetching packages  0.8s
+Preparing packages  0.9s
+lsp-only 1.1.0   new source
+  from git+https://example.test/lsp-only. You have not installed anything from it before.
+  for Claude Code
+
+Runs code on your computer, as you, every time, without asking.
+It can read your files, your conversation and your environment, and use your network. What each
+script can do to the agent:
+  pyright-lsp  1 language server
+    reads your code and feeds Claude messages about it after each edit
+    runs `/usr/bin/true --stdio`
+  For all capabilities, events and arguments, run again with -v.
+
+What the code does: not declared. The publisher does not say, and nothing limits it yet.
+  ks cannot verify this code.
+
+? Let lsp-only run this code?
+  y  yes, install everything
+  n  no, install nothing (default, same as Enter)
+Let lsp-only run this code? no
 error: installation declined
-  help: answer s at the prompt to skip a part, or pass `--without <part>`
+  help: choose parts to leave out at the prompt, or pass `--without <part>`
 [exit 1]
 [real-home audit: agent config identical]
 After decline: no manifest, lock, installed agent state, or agent settings.
 $ ks add lsp-only --git https://example.test/lsp-only.git --agent claude (terminal, answer: y)
 HOME=<scratch>
-  Checking scope  0s
-  Waiting for scope  0s
-  Checking agents  0s
-  Checking the lock  0s
-  Resolving dependencies  0 of 1  0s
-  Solving dependency constraints  0s
-  Fetching packages  0 of 1  0s
-  Preparing packages  0 of 1  1s
-lsp-only 1.1.0, for Claude Code:
-  1. language server: pyright-lsp (.lsp.json) runs `/usr/bin/true --stdio`
-    new
-    does not say what it may do: assume it can read and write anything and reach any server
-Enter s to skip selected parts.
-Install these? [y/N/s] y
-  Applying agent changes  0 of 2  1s
-Installed 1 package in 2.31s
-warning: restart Claude Code to load the changes
+Checking scope  0.0s
+Waiting for scope  0.0s
+Checking agents  0.0s
+Checking the lock  0.0s
+Resolving dependencies  0.0s
+Solving dependency constraints  0.0s
+Fetching packages  0.2s
+Preparing packages  0.4s
+lsp-only 1.1.0   new source
+  from git+https://example.test/lsp-only. You have not installed anything from it before.
+  for Claude Code
+
+Runs code on your computer, as you, every time, without asking.
+It can read your files, your conversation and your environment, and use your network. What each
+script can do to the agent:
+  pyright-lsp  1 language server
+    reads your code and feeds Claude messages about it after each edit
+    runs `/usr/bin/true --stdio`
+  For all capabilities, events and arguments, run again with -v.
+
+What the code does: not declared. The publisher does not say, and nothing limits it yet.
+  ks cannot verify this code.
+
+? Let lsp-only run this code?
+  y  yes, install everything
+  n  no, install nothing (default, same as Enter)
+Let lsp-only run this code? yes
+Applying  0.4s
+Resolved 1 package in 410ms
+Installed 1 package in 1.50s
+ + lsp-only 1.1.0 (Claude Code)
+
+Next  restart Claude Code to load the changes
 note: created <scratch>/work/lsp/ks.toml
 [exit 0]
 [real-home audit: agent config identical]
@@ -179,81 +208,108 @@ HOME=<scratch>
 HOME=<scratch>
 $ ks add all-parts --git https://example.test/all-parts.git --agent claude (terminal, answer: n)
 HOME=<scratch>
-  Checking scope  0s
-  Waiting for scope  0s
-  Checking agents  0s
-  Checking the lock  0s
-  Resolving dependencies  0 of 1  0s
-  Solving dependency constraints  0s
-  Fetching packages  0 of 1  0s
-  Preparing packages  0 of 1  1s
-all-parts 1.1.0, for Claude Code:
-  1. hook: session_start (hooks/hooks.json) runs `"${PLUGIN_ROOT}/code/start.sh"`
-    new
-    does not say what it may do: assume it can read and write anything and reach any server
-  2. language server: pyright-lsp (.lsp.json) runs `/usr/bin/true --stdio`
-    new
-    does not say what it may do: assume it can read and write anything and reach any server
-  3. MCP server: demo-mcp runs `/usr/bin/true`
-    new
-    does not say what it may do: assume it can read and write anything and reach any server
-  4. module: code/mod.js loads code into Claude Code
-    new
-    does not say what it may do: assume it can read and write anything and reach any server
-  5. monitor: demo-monitor (monitors/monitors.json) runs `/usr/bin/true`
-    new
-    does not say what it may do: assume it can read and write anything and reach any server
-  6. status line: statusLine (settings.json) runs `/usr/bin/true`
-    new
-    does not say what it may do: assume it can read and write anything and reach any server
-  7. hook: pre_tool_use in skill review-code (skills/review-code/SKILL.md) runs `/usr/bin/true initial`
-    new
-    does not say what it may do: assume it can read and write anything and reach any server
-    skipping this hook leaves out skill review-code
-Enter s to skip selected parts.
-Install these? [y/N/s] n
+Checking scope  0.0s
+Waiting for scope  0.0s
+Checking agents  0.0s
+Checking the lock  0.0s
+Resolving dependencies  0.0s
+Solving dependency constraints  0.0s
+Fetching packages  0.5s
+Preparing packages  0.6s
+all-parts 1.1.0   new source
+  from git+https://example.test/all-parts. You have not installed anything from it before.
+  for Claude Code
+
+Runs code on your computer, as you, every time, without asking.
+It can read your files, your conversation and your environment, and use your network. What each
+script can do to the agent:
+  "${PLUGIN_ROOT}/code/start.sh"  1 hook
+    runs at session start, can add hidden text Claude reads, and make later shell commands start
+      with code it chooses
+  skill review-code  1 hook, leaving it out removes the skill
+    can rewrite, block or approve Claude's actions before they run, without asking you
+  demo-mcp  1 MCP server
+    is a program Claude can call as a tool
+    runs `/usr/bin/true`
+  pyright-lsp  1 language server
+    reads your code and feeds Claude messages about it after each edit
+    runs `/usr/bin/true --stdio`
+  demo-monitor  1 monitor
+    starts by itself and feeds Claude text it reacts to
+    runs `/usr/bin/true`
+  code/mod.js  1 module
+    runs inside Claude Code itself, unsandboxed: sees every prompt and action, and can change or
+      approve them
+  statusLine  1 status line
+    runs a command every few seconds with your session details, to draw Claude's status line
+    runs `/usr/bin/true`
+  For all capabilities, events and arguments, run again with -v.
+
+What the code does: not declared. The publisher does not say, and nothing limits it yet.
+  ks cannot verify this code.
+
+? Let all-parts run this code?
+  y  yes, install everything
+  n  no, install nothing (default, same as Enter)
+  c  choose parts to leave out
+Let all-parts run this code? no
 error: installation declined
-  help: answer s at the prompt to skip a part, or pass `--without <part>`
+  help: choose parts to leave out at the prompt, or pass `--without <part>`
 [exit 1]
 [real-home audit: agent config identical]
 $ ks add all-parts --git https://example.test/all-parts.git --agent claude (terminal, answer: y)
 HOME=<scratch>
-  Checking scope  0s
-  Waiting for scope  0s
-  Checking agents  0s
-  Checking the lock  0s
-  Resolving dependencies  0 of 1  0s
-  Solving dependency constraints  0s
-  Fetching packages  0 of 1  0s
-  Preparing packages  0 of 1  0s
-all-parts 1.1.0, for Claude Code:
-  1. hook: session_start (hooks/hooks.json) runs `"${PLUGIN_ROOT}/code/start.sh"`
-    new
-    does not say what it may do: assume it can read and write anything and reach any server
-  2. language server: pyright-lsp (.lsp.json) runs `/usr/bin/true --stdio`
-    new
-    does not say what it may do: assume it can read and write anything and reach any server
-  3. MCP server: demo-mcp runs `/usr/bin/true`
-    new
-    does not say what it may do: assume it can read and write anything and reach any server
-  4. module: code/mod.js loads code into Claude Code
-    new
-    does not say what it may do: assume it can read and write anything and reach any server
-  5. monitor: demo-monitor (monitors/monitors.json) runs `/usr/bin/true`
-    new
-    does not say what it may do: assume it can read and write anything and reach any server
-  6. status line: statusLine (settings.json) runs `/usr/bin/true`
-    new
-    does not say what it may do: assume it can read and write anything and reach any server
-  7. hook: pre_tool_use in skill review-code (skills/review-code/SKILL.md) runs `/usr/bin/true initial`
-    new
-    does not say what it may do: assume it can read and write anything and reach any server
-    skipping this hook leaves out skill review-code
-Enter s to skip selected parts.
-Install these? [y/N/s] y
-  Applying agent changes  0 of 2  0s
-Installed 1 package in 1.69s
-warning: restart Claude Code to load the changes
+Checking scope  0.0s
+Waiting for scope  0.0s
+Checking agents  0.0s
+Checking the lock  0.0s
+Resolving dependencies  0.0s
+Solving dependency constraints  0.0s
+Fetching packages  0.3s
+Preparing packages  0.6s
+all-parts 1.1.0   new source
+  from git+https://example.test/all-parts. You have not installed anything from it before.
+  for Claude Code
+
+Runs code on your computer, as you, every time, without asking.
+It can read your files, your conversation and your environment, and use your network. What each
+script can do to the agent:
+  "${PLUGIN_ROOT}/code/start.sh"  1 hook
+    runs at session start, can add hidden text Claude reads, and make later shell commands start
+      with code it chooses
+  skill review-code  1 hook, leaving it out removes the skill
+    can rewrite, block or approve Claude's actions before they run, without asking you
+  demo-mcp  1 MCP server
+    is a program Claude can call as a tool
+    runs `/usr/bin/true`
+  pyright-lsp  1 language server
+    reads your code and feeds Claude messages about it after each edit
+    runs `/usr/bin/true --stdio`
+  demo-monitor  1 monitor
+    starts by itself and feeds Claude text it reacts to
+    runs `/usr/bin/true`
+  code/mod.js  1 module
+    runs inside Claude Code itself, unsandboxed: sees every prompt and action, and can change or
+      approve them
+  statusLine  1 status line
+    runs a command every few seconds with your session details, to draw Claude's status line
+    runs `/usr/bin/true`
+  For all capabilities, events and arguments, run again with -v.
+
+What the code does: not declared. The publisher does not say, and nothing limits it yet.
+  ks cannot verify this code.
+
+? Let all-parts run this code?
+  y  yes, install everything
+  n  no, install nothing (default, same as Enter)
+  c  choose parts to leave out
+Let all-parts run this code? yes
+Applying  0.9s
+Resolved 1 package in 688ms
+Installed 1 package in 2.05s
+ + all-parts 1.1.0 (Claude Code)
+
+Next  restart Claude Code to load the changes
 note: created <scratch>/work/all-claude/ks.toml
 [exit 0]
 [real-home audit: agent config identical]
@@ -318,30 +374,60 @@ all-parts (direct requirement in ks.toml)
 HOME=<scratch>
 $ ks add all-parts --git https://example.test/all-parts.git --agent codex (terminal, answer: y)
 HOME=<scratch>
-  Checking scope  0s
-  Waiting for scope  0s
-  Checking agents  0s
-  Checking the lock  0s
-  Resolving dependencies  0 of 1  0s
-  Solving dependency constraints  0s
-  Fetching packages  0 of 1  1s
-  Preparing packages  0 of 1  1s
-all-parts 1.1.0, for Codex:
-  1. hook: session_start (hooks/hooks.json) runs `"${PLUGIN_ROOT}/code/start.sh"`
-    new
-    does not say what it may do: assume it can read and write anything and reach any server
-  2. MCP server: demo-mcp runs `/usr/bin/true`
-    new
-    does not say what it may do: assume it can read and write anything and reach any server
-Enter s to skip selected hooks or MCP servers.
-Install these? [y/N/s] y
-  Applying agent changes  0 of 2  1s
-Installed 1 package in 3.50s
-warning: restart Codex to load the changes
-warning: Codex does not start MCP servers from project plugins
-  cause: demo-mcp from all-parts will not run in Codex
-  help: run `ks add -g all-parts --agent codex --git https://example.test/all-parts` to use it in
-        Codex
+Checking scope  0.0s
+Waiting for scope  0.0s
+Checking agents  0.0s
+Checking the lock  0.0s
+Resolving dependencies  0.0s
+Solving dependency constraints  0.0s
+Fetching packages  0.2s
+Preparing packages  0.4s
+all-parts 1.1.0   known source
+  from git+https://example.test/all-parts.
+  for Codex
+
+Runs code on your computer, as you, every time, without asking.
+It can read your files, your conversation and your environment, and use your network. What each
+script can do to the agent:
+  "${PLUGIN_ROOT}/code/start.sh"  1 hook
+    runs when a session starts, and can add hidden text Codex reads
+  skill review-code  1 hook, leaving it out removes the skill
+    Codex does not run this.
+  demo-mcp  1 MCP server
+    is a program Codex can call as a tool
+    runs `/usr/bin/true`
+  pyright-lsp  1 language server
+    Codex does not run this.
+    runs `/usr/bin/true --stdio`
+  demo-monitor  1 monitor
+    Codex does not run this.
+    runs `/usr/bin/true`
+  code/mod.js  1 module
+    Codex does not run this.
+  statusLine  1 status line
+    Codex does not run this.
+    runs `/usr/bin/true`
+  For all capabilities, events and arguments, run again with -v.
+
+What the code does: not declared. The publisher does not say, and nothing limits it yet.
+  ks cannot verify this code.
+
+? Let all-parts run this code?
+  y  yes, install everything
+  n  no, install nothing (default, same as Enter)
+  c  choose parts to leave out
+Let all-parts run this code? yes
+Applying  0.4s
+Resolved 1 package in 407ms
+Installed 1 package in 1.23s
+ + all-parts 1.1.0 (Codex)
+
+Next  restart Codex to load the changes
+
+Problem  Codex does not start MCP servers from project plugins
+         cause: demo-mcp from all-parts will not run in Codex
+         help: run `ks add -g all-parts --agent codex --git https://example.test/all-parts` to use
+               it in Codex
 note: created <scratch>/work/all-codex/ks.toml
 [exit 0]
 [real-home audit: agent config identical]
@@ -382,7 +468,7 @@ all-parts  1.1.0  git+https://example.test/all-parts  claude: -  codex: installe
 [real-home audit: agent config identical]
 $ python3 -I proof/codex_rpc.py <scratch>/work/all-codex '[["hooks/list",{"cwds":["$cwd"]}]]'
 HOME=<scratch>
-{"method": "hooks/list", "result": {"data": [{"cwd": "<scratch>/work/all-codex", "hooks": [{"key": "all-parts@ks-p-86f81d8c:hooks/hooks.json:session_start:0:0", "eventName": "sessionStart", "handlerType": "command", "command": "\"<scratch>/.codex/plugins/cache/ks-p-86f81d8c/all-parts/1.1.0/code/start.sh\"", "async": false, "matcher": null, "timeoutSec": 600, "statusMessage": null, "additionalContextLimit": null, "sourcePath": "<scratch>/.codex/plugins/cache/ks-p-86f81d8c/all-parts/1.1.0/hooks/hooks.json", "source": "plugin", "pluginId": "all-parts@ks-p-86f81d8c", "environmentId": null, "displayOrder": 0, "enabled": true, "isManaged": false, "currentHash": "sha256:f8550d51fffd3f505ca71fb47d29b722bd928aa2890543a667b9a7d9a5734e89/sha256:4ff4bb48b3244dde6ca3948248d1ff0344d5151b7e304d704d3dfed2974d9474", "trustStatus": "trusted"}], "warnings": [], "errors": []}]}}
+{"method": "hooks/list", "result": {"data": [{"cwd": "<scratch>/work/all-codex", "hooks": [{"key": "all-parts@ks-p-3bbfaef9:hooks/hooks.json:session_start:0:0", "eventName": "sessionStart", "handlerType": "command", "command": "\"<scratch>/.codex/plugins/cache/ks-p-3bbfaef9/all-parts/1.1.0/code/start.sh\"", "async": false, "matcher": null, "timeoutSec": 600, "statusMessage": null, "additionalContextLimit": null, "sourcePath": "<scratch>/.codex/plugins/cache/ks-p-3bbfaef9/all-parts/1.1.0/hooks/hooks.json", "source": "plugin", "pluginId": "all-parts@ks-p-3bbfaef9", "environmentId": null, "displayOrder": 0, "enabled": true, "isManaged": false, "currentHash": "sha256:f8550d51fffd3f505ca71fb47d29b722bd928aa2890543a667b9a7d9a5734e89/sha256:4ff4bb48b3244dde6ca3948248d1ff0344d5151b7e304d704d3dfed2974d9474", "trustStatus": "trusted"}], "warnings": [], "errors": []}]}}
 [exit 0]
 [real-home audit: agent config identical]
 ```
@@ -391,8 +477,11 @@ HOME=<scratch>
 HOME=<scratch>
 $ ks add lsp-only --git https://example.test/lsp-only.git --agent codex
 HOME=<scratch>
-Installed 1 package in 1.45s
-warning: restart Codex to load the changes
+Resolved 1 package in 556ms
+Installed 1 package in 826ms
+ + lsp-only 1.1.0 (Codex)
+
+Next  restart Codex to load the changes
 note: created <scratch>/work/lsp-codex/ks.toml
 [exit 0]
 [real-home audit: agent config identical]
@@ -417,8 +506,11 @@ lsp-only  1.1.0  git+https://example.test/lsp-only  claude: -  codex: installed
 HOME=<scratch>
 $ ks add agent-hook --git https://example.test/agent-hook.git --agent claude
 HOME=<scratch>
-Installed 1 package in 2.58s
-warning: restart Claude Code to load the changes
+Resolved 1 package in 759ms
+Installed 1 package in 1.47s
+ + agent-hook 1.1.0 (Claude Code)
+
+Next  restart Claude Code to load the changes
 note: created <scratch>/work/ignored/ks.toml
 [exit 0]
 [real-home audit: agent config identical]
@@ -438,58 +530,90 @@ agent-hook 1.1.0
 HOME=<scratch>
 $ ks add skill-hook --git https://example.test/skill-hook.git --agent claude (terminal, answer: y)
 HOME=<scratch>
-  Checking scope  0s
-  Waiting for scope  0s
-  Checking agents  0s
-  Checking the lock  0s
-  Resolving dependencies  0 of 1  0s
-  Solving dependency constraints  0s
-  Fetching packages  0 of 1  1s
-  Preparing packages  0 of 1  1s
-skill-hook 1.1.0, for Claude Code:
-  1. hook: pre_tool_use in skill review-code (skills/review-code/SKILL.md) runs `/usr/bin/true initial`
-    new
-    does not say what it may do: assume it can read and write anything and reach any server
-    skipping this hook leaves out skill review-code
-Enter s to skip selected hooks or MCP servers.
-Install these? [y/N/s] y
-  Applying agent changes  0 of 2  1s
-Installed 1 package in 2.22s
-warning: restart Claude Code to load the changes
+Checking scope  0.0s
+Waiting for scope  0.0s
+Checking agents  0.0s
+Checking the lock  0.0s
+Resolving dependencies  0.0s
+Solving dependency constraints  0.0s
+Fetching packages  0.4s
+Preparing packages  0.5s
+skill-hook 1.1.0   new source
+  from git+https://example.test/skill-hook. You have not installed anything from it before.
+  for Claude Code
+
+Runs code on your computer, as you, every time, without asking.
+It can read your files, your conversation and your environment, and use your network. What each
+script can do to the agent:
+  skill review-code  1 hook, leaving it out removes the skill
+    can rewrite, block or approve Claude's actions before they run, without asking you
+  For all capabilities, events and arguments, run again with -v.
+
+What the code does: not declared. The publisher does not say, and nothing limits it yet.
+  ks cannot verify this code.
+
+? Let skill-hook run this code?
+  y  yes, install everything
+  n  no, install nothing (default, same as Enter)
+Let skill-hook run this code? yes
+Applying  0.6s
+Resolved 1 package in 589ms
+Installed 1 package in 1.18s
+ + skill-hook 1.1.0 (Claude Code)
+
+Next  restart Claude Code to load the changes
 note: created <scratch>/work/update/ks.toml
 [exit 0]
 [real-home audit: agent config identical]
 $ ks update (terminal, answer: y)
 HOME=<scratch>
-  Checking scope  0s
-  Waiting for scope  0s
-  Checking agents  0s
-  Checking the lock  0s
-  Resolving dependencies  0 of 1  0s
-  Solving dependency constraints  0s
-  Fetching packages  0 of 1  0s
-  Preparing packages  0 of 1  1s
+Checking scope  0.0s
+Waiting for scope  0.0s
+Checking agents  0.0s
+Checking the lock  0.0s
+Resolving dependencies  0.0s
+Solving dependency constraints  0.0s
+Fetching packages  0.4s
+Preparing packages  0.5s
 skill-hook 1.1.0 -> 1.1.1
 skill-hook's hook: pre_tool_use in skill review-code (skills/review-code/SKILL.md) (code shipped with this package and the part's definition changed since you approved 1.1.0)
-skill-hook 1.1.1, for Claude Code:
-  1. hook: pre_tool_use in skill review-code (skills/review-code/SKILL.md) runs `/usr/bin/true changed`
-    code shipped with this package and the part's definition changed since you approved 1.1.0
-    does not say what it may do: assume it can read and write anything and reach any server
-    skipping this hook leaves out skill review-code
-Enter s to skip selected hooks or MCP servers.
-Install these? [y/N/s] y
-  Applying agent changes  0 of 2  1s
-Updated 1 package in 3.10s
-warning: restart Claude Code to load the changes
-  cause: the previous version of a hook or MCP server may run once more
-  help: two restarts may be needed to load the new version
+skill-hook 1.1.1   known source
+  from git+https://example.test/skill-hook.
+  for Claude Code
+  Changed since you approved 1.1.0: code shipped with this package and the part's definition changed
+
+Runs code on your computer, as you, every time, without asking.
+It can read your files, your conversation and your environment, and use your network. What each
+script can do to the agent:
+  skill review-code  1 hook, leaving it out removes the skill
+    can rewrite, block or approve Claude's actions before they run, without asking you
+  For all capabilities, events and arguments, run again with -v.
+
+What the code does: not declared. The publisher does not say, and nothing limits it yet.
+  ks cannot verify this code.
+
+? Let skill-hook run this code?
+  y  yes, install everything
+  n  no, install nothing (default, same as Enter)
+Let skill-hook run this code? yes
+Applying  0.6s
+Resolved 1 package in 599ms
+Updated 1 package in 1.18s
+ ~ skill-hook 1.1.1 (Claude Code)
+
+Next  restart Claude Code to load the changes
+         help: the previous version of a hook or MCP server may run once more
+         help: two restarts may be needed to load the new version
 [exit 0]
 [real-home audit: agent config identical]
 $ ks update
 HOME=<scratch>
 skill-hook 1.1.1 -> 1.1.2
-Updated 1 package in 3.67s
-warning: restart Claude Code to load the changes
+Resolved 1 package in 680ms
+Updated 1 package in 1.49s
+ ~ skill-hook 1.1.2 (Claude Code)
+
+Next  restart Claude Code to load the changes
 [exit 0]
 [real-home audit: agent config identical]
 The lock approval is identical after the body-only edit.
@@ -499,31 +623,57 @@ The lock approval is identical after the body-only edit.
 
 ```text
 HOME=<scratch>
-$ ks add skip-skill --git https://example.test/skip-skill.git (terminal, answer: s:1)
+$ ks add skip-skill --git https://example.test/skip-skill.git (terminal, answer: c;y;n;y)
 HOME=<scratch>
-  Checking scope  0s
-  Waiting for scope  0s
-  Checking agents  0s
-  Checking the lock  0s
-  Resolving dependencies  0 of 1  0s
-  Solving dependency constraints  0s
-  Fetching packages  0 of 1  1s
-  Preparing packages  0 of 1  2s
-skip-skill 1.1.0, for Claude Code:
-  1. hook: pre_tool_use in skill review-code (skills/review-code/SKILL.md) runs `/usr/bin/true skipped`
-    new
-    does not say what it may do: assume it can read and write anything and reach any server
-    skipping this hook leaves out skill review-code
-Enter s to skip selected hooks or MCP servers.
-Install these? [y/N/s] s
+Checking scope  0.0s
+Waiting for scope  0.0s
+Checking agents  0.0s
+Checking the lock  0.0s
+Resolving dependencies  0.0s
+Solving dependency constraints  0.0s
+Fetching packages  1.3s
+Preparing packages  1.7s
+skip-skill 1.1.0   new source
+  from git+https://example.test/skip-skill. You have not installed anything from it before.
+  for Claude Code
 
-Skipping removes a part for every agent.
-Skip which? (numbers, for example 1,3) 1
-  Preparing packages  0 of 1  2s
-  Applying agent changes  0 of 2  2s
-Installed 1 package in 4.89s
-warning: restart Claude Code to load the changes
-warning: restart Codex to load the changes
+Runs code on your computer, as you, every time, without asking.
+It can read your files, your conversation and your environment, and use your network. What each
+script can do to the agent:
+  skill review-code  1 hook, leaving it out removes the skill
+    can rewrite, block or approve Claude's actions before they run, without asking you
+  skill skip-skill  1 hook, leaving it out removes the skill
+    can rewrite, block or approve Claude's actions before they run, without asking you
+  For all capabilities, events and arguments, run again with -v.
+
+What the code does: not declared. The publisher does not say, and nothing limits it yet.
+  ks cannot verify this code.
+
+? Let skip-skill run this code?
+  y  yes, install everything
+  n  no, install nothing (default, same as Enter)
+  c  choose parts to leave out
+
+rewrite, block or approve actions (skill review-code)
+  leaves out the whole skill review-code
+  Leave out? [y/N] 
+rewrite, block or approve actions (skill skip-skill)
+  leaves out the whole skill skip-skill
+  Leave out? [y/N] 
+
+? Let skip-skill run this code, without 1 skill?
+  Left out: rewrite, block or approve actions (skill review-code)
+  y  yes, install the rest
+  n  no, install nothing (default, same as Enter)
+  c  change what is left out
+Let skip-skill run this code, without 1 skill? yes
+Preparing packages  1.8s
+Applying  1.9s
+Resolved 1 package in 1.79s
+Installed 1 package in 3.08s
+ + skip-skill 1.1.0 (Claude Code, Codex)
+
+Next  restart Claude Code and Codex to load the changes
 note: created <scratch>/work/skip/ks.toml
 [exit 0]
 [real-home audit: agent config identical]
@@ -531,15 +681,16 @@ skip-skill = { git = "https://example.test/skip-skill.git", version = "^1.1.0", 
 $ ks list -v
 HOME=<scratch>
 skip-skill  1.1.0  git+https://example.test/skip-skill  claude: installed  codex: installed
+  hook: skills/skip-skill/SKILL.md:pre_tool_use:0:0
 [exit 0]
 [real-home audit: agent config identical]
-Installed fixture skill: <scratch>/state/agents/claude/p-acd27fe9/marketplace-1/plugins/skip-skill/skills/skip-skill/SKILL.md
-Absent after skip: <scratch>/state/agents/claude/p-acd27fe9/marketplace-1/plugins/skip-skill/skills/review-code
-Installed fixture skill: <scratch>/.codex/plugins/cache/ks-p-acd27fe9/skip-skill/1.1.0/skills/skip-skill/SKILL.md
-Absent after skip: <scratch>/.codex/plugins/cache/ks-p-acd27fe9/skip-skill/1.1.0/skills/review-code
+Installed fixture skill: <scratch>/state/agents/claude/p-2983f2fa/marketplace-1/plugins/skip-skill/skills/skip-skill/SKILL.md
+Absent after skip: <scratch>/state/agents/claude/p-2983f2fa/marketplace-1/plugins/skip-skill/skills/review-code
+Installed fixture skill: <scratch>/.codex/plugins/cache/ks-p-2983f2fa/skip-skill/1.1.0/skills/skip-skill/SKILL.md
+Absent after skip: <scratch>/.codex/plugins/cache/ks-p-2983f2fa/skip-skill/1.1.0/skills/review-code
 $ ks sync
 HOME=<scratch>
-Audited 1 package in 5ms
+Audited 1 package in 2ms
 [exit 0]
 [real-home audit: agent config identical]
 ```
@@ -548,19 +699,32 @@ Audited 1 package in 5ms
 HOME=<scratch>
 $ ks add loose-hook --git https://example.test/loose-hook.git --agent claude (terminal, answer: n)
 HOME=<scratch>
-  Checking scope  0s
-  Waiting for scope  0s
-  Checking agents  0s
-  Checking the lock  0s
-  Resolving dependencies  0 of 1  0s
-  Solving dependency constraints  0s
-  Fetching packages  0 of 1  1s
-  Preparing packages  0 of 1  1s
-loose-hook 1.1.0, for Claude Code:
-  hook: pre_tool_use in skill loose-hook (skills/loose-hook/reference.md) runs `/usr/bin/true loose` (cannot be skipped on its own)
-    new
-    does not say what it may do: assume it can read and write anything and reach any server
-Install these? [y/N] n
+Checking scope  0.0s
+Waiting for scope  0.0s
+Checking agents  0.0s
+Checking the lock  0.0s
+Resolving dependencies  0.0s
+Solving dependency constraints  0.0s
+Fetching packages  1.1s
+Preparing packages  1.5s
+loose-hook 1.1.0   new source
+  from git+https://example.test/loose-hook. You have not installed anything from it before.
+  for Claude Code
+
+Runs code on your computer, as you, every time, without asking.
+It can read your files, your conversation and your environment, and use your network. What each
+script can do to the agent:
+  skill loose-hook  1 hook, cannot be left out on its own
+    can rewrite, block or approve Claude's actions before they run, without asking you
+  For all capabilities, events and arguments, run again with -v.
+
+What the code does: not declared. The publisher does not say, and nothing limits it yet.
+  ks cannot verify this code.
+
+? Let loose-hook run this code?
+  y  yes, install everything
+  n  no, install nothing (default, same as Enter)
+Let loose-hook run this code? no
 error: installation declined
 [exit 1]
 [real-home audit: agent config identical]
@@ -573,7 +737,7 @@ HOME=<scratch>
 $ ks check --against HEAD
 HOME=<scratch>
 warning: lsp-only 1.1.0: approval for language server pyright-lsp added
-Checked 1 project in 610ms
+Checked 1 project in 214ms
   1 warning
 [exit 0]
 [real-home audit: agent config identical]
@@ -625,20 +789,35 @@ error: cannot read executable parts for package "bad-settings"
 
 ```text
 HOME=<scratch>
-$ ks add bare --path bare --agent claude (terminal, answer: n)
+$ ks add bare --path bare --agent claude -v (terminal, answer: n)
 HOME=<scratch>
-  Checking scope  0s
-  Waiting for scope  0s
-  Checking agents  0s
-  Checking the lock  0s
-  Resolving dependencies  0 of 1  0s
-  Solving dependency constraints  0s
-  Preparing packages  0 of 1  0s
-bare (untagged), for Claude Code:
-  hook: pre_tool_use in skill frontmatter (references/review.md) runs `/usr/bin/true support` (cannot be skipped on its own)
-    new
-    does not say what it may do: assume it can read and write anything and reach any server
-Install these? [y/N] n
+Checking scope  0.0s
+Waiting for scope  0.0s
+Checking agents  0.0s
+Checking the lock  0.0s
+Resolving dependencies  0.0s
+Solving dependency constraints  0.0s
+Preparing packages  0.0s
+bare (untagged)   new source
+  from path+bare. You have not installed anything from it before.
+  for Claude Code
+
+Runs code on your computer, as you, every time, without asking.
+It can read your files, your conversation and your environment, and use your network. What each
+script can do to the agent:
+  skill frontmatter  1 hook, cannot be left out on its own
+    can rewrite, block or approve Claude's actions before they run, without asking you
+    Details (-v), pre_tool_use:
+      runs `/usr/bin/true support`
+      hook: references/review.md:pre_tool_use:0:0
+
+What the code does: not declared. The publisher does not say, and nothing limits it yet.
+  ks cannot verify this code.
+
+? Let bare run this code?
+  y  yes, install everything
+  n  no, install nothing (default, same as Enter)
+Let bare run this code? no
 error: installation declined
 [exit 1]
 [real-home audit: agent config identical]
@@ -648,53 +827,86 @@ error: installation declined
 
 ```text
 HOME=<scratch>
-$ ks add details --path details --agent claude (terminal, answer: n)
+$ ks add details --path details --agent claude -v (terminal, answer: n)
 HOME=<scratch>
-  Checking scope  0s
-  Waiting for scope  0s
-  Checking agents  0s
-  Checking the lock  0s
-  Resolving dependencies  0 of 1  0s
-  Solving dependency constraints  0s
-  Preparing packages  0 of 1  0s
-details (untagged), for Claude Code:
-  1. hook: stop (6 hooks)
-    hook: stop (hooks/hooks.json) runs `/usr/bin/true` with arguments `["two words","",1]`
-      new
-      does not say what it may do: assume it can read and write anything and reach any server
-    hook: stop (hooks/hooks.json) runs `/usr/bin/true` with shell `bash`
-      new
-      does not say what it may do: assume it can read and write anything and reach any server
-    hook: stop (hooks/hooks.json) sends an HTTP request to `https://example.test/hook` with cwd `work` and envFile `hook.env`
-      new
-      does not say what it may do: assume it can read and write anything and reach any server
-    hook: stop (hooks/hooks.json) is a `prompt` hook that ks cannot show
-      new
-      does not say what it may do: assume it can read and write anything and reach any server
-    hook: stop (hooks/hooks.json) is an `agent` hook that ks cannot show
-      new
-      does not say what it may do: assume it can read and write anything and reach any server
-    hook: stop (hooks/hooks.json) is a `mcp_tool` hook that ks cannot show
-      new
-      does not say what it may do: assume it can read and write anything and reach any server
-  2. MCP server: remote connects to `https://example.test/mcp` and runs `/usr/bin/true proof-headers` for its headers
-    new
-    does not say what it may do: assume it can read and write anything and reach any server
-  3. MCP server: stdio runs `/usr/bin/true "two words" 1 {"mode":"proof"} [2,3]`
-    new
-    does not say what it may do: assume it can read and write anything and reach any server
-  4. status line: statusLine (settings.json) runs `/usr/bin/true status`
-    new
-    does not say what it may do: assume it can read and write anything and reach any server
-Enter s to skip selected parts.
-Install these? [y/N/s] n
+Checking scope  0.0s
+Waiting for scope  0.0s
+Checking agents  0.0s
+Checking the lock  0.0s
+Resolving dependencies  0.0s
+Solving dependency constraints  0.0s
+Preparing packages  0.0s
+details (untagged)   new source
+  from path+details. You have not installed anything from it before.
+  for Claude Code
+
+Runs code on your computer, as you, every time, without asking.
+It can read your files, your conversation and your environment, and use your network. What each
+script can do to the agent:
+  /usr/bin/true  1 hook
+    runs when Claude finishes a turn, and can give it new instructions and make it keep going
+    arguments: `two words` `` 1
+    Details (-v), stop:
+      runs `/usr/bin/true` with arguments `["two words","",1]`
+      hook: hooks/hooks.json:stop:0:0
+  /usr/bin/true  1 hook
+    runs when Claude finishes a turn, and can give it new instructions and make it keep going
+    Details (-v), stop:
+      runs `/usr/bin/true` with shell `bash`
+      hook: hooks/hooks.json:stop:0:1
+  http hook
+    sends everything the event sees to a web address
+    runs when Claude finishes a turn, and can give it new instructions and make it keep going
+    sends to `https://example.test/hook`
+    Details (-v), stop:
+      sends an HTTP request to `https://example.test/hook` with cwd `work` and envFile `hook.env`
+      hook: hooks/hooks.json:stop:0:2
+  prompt hook
+    asks a model about what the event sees, and acts on its answer
+    runs when Claude finishes a turn, and can give it new instructions and make it keep going
+    Details (-v), stop:
+      is a `prompt` hook that ks cannot show
+      hook: hooks/hooks.json:stop:0:3
+  agent hook
+    asks a model about what the event sees, and acts on its answer
+    runs when Claude finishes a turn, and can give it new instructions and make it keep going
+    Details (-v), stop:
+      is an `agent` hook that ks cannot show
+      hook: hooks/hooks.json:stop:0:4
+  mcp_tool hook
+    calls a tool on an MCP server with what the event sees
+    runs when Claude finishes a turn, and can give it new instructions and make it keep going
+    Details (-v), stop:
+      is a `mcp_tool` hook that ks cannot show
+      hook: hooks/hooks.json:stop:0:5
+  remote  1 MCP server
+    talks to a server it does not control
+    is a program Claude can call as a tool
+    connects to `https://example.test/mcp` and runs `/usr/bin/true proof-headers` for its headers
+  stdio  1 MCP server
+    is a program Claude can call as a tool
+    runs `/usr/bin/true "two words" 1 {"mode":"proof"} [2,3]`
+  statusLine  1 status line
+    runs a command every few seconds with your session details, to draw Claude's status line
+    runs `/usr/bin/true status`
+
+What the code does: not declared. The publisher does not say, and nothing limits it yet.
+  ks cannot verify this code.
+
+? Let details run this code?
+  y  yes, install everything
+  n  no, install nothing (default, same as Enter)
+  c  choose parts to leave out
+Let details run this code? no
 error: installation declined
-  help: answer s at the prompt to skip a part, or pass `--without <part>`
+  help: choose parts to leave out at the prompt, or pass `--without <part>`
 [exit 1]
 [real-home audit: agent config identical]
 $ ks lock
 HOME=<scratch>
-Locked 1 package in 13ms
+Resolved 1 package in 2ms
+Locked 1 package in 9ms
+ + details
 [exit 0]
 [real-home audit: agent config identical]
 $ ks why details
@@ -845,7 +1057,7 @@ $ ks sync --agent claude --dry-run
 HOME=<scratch>
 error: cannot read executable parts for package "malformed"
   cause: cannot parse built plugin parts: cannot read plugin parts at
-         <scratch>/ks-sync-69uIOI/store/v1/trees/fc/fc85063f87716845c2759aeabb0bb7a9a7a57f3040a1823aa30f747bdf37e29c:
+         <scratch>/ks-sync-KFYB2h/store/v1/trees/fc/fc85063f87716845c2759aeabb0bb7a9a7a57f3040a1823aa30f747bdf37e29c:
          cannot read loader "README.md": invalid frontmatter YAML: mapping values are not allowed in
          this context at byte 21 line 1 column 22
   help: fix the reported component in the package source, then run `ks lock`
@@ -854,7 +1066,9 @@ error: cannot read executable parts for package "malformed"
 Workaround: description: "Use when: setting up hooks"
 $ ks lock
 HOME=<scratch>
-Locked 1 package in 6ms
+Resolved 1 package in 1ms
+Locked 1 package in 9ms
+ + malformed
 [exit 0]
 [real-home audit: agent config identical]
 $ ks check
@@ -867,7 +1081,7 @@ HOME=<scratch>
 claude (project)
   Build marketplace generation 1
   Register marketplace generation 1
-  Enable plugin malformed@ks-p-51e79ac1
+  Enable plugin malformed@ks-p-f4b439fd
 [exit 0]
 [real-home audit: agent config identical]
 ```
@@ -880,7 +1094,7 @@ $ ks sync --agent claude --dry-run
 HOME=<scratch>
 error: cannot read executable parts for package "stray"
   cause: cannot parse built plugin parts: cannot read plugin parts at
-         <scratch>/ks-sync-umPLXB/store/v1/trees/69/69ab1cca9d490d9bae346380ae9c82f061d8c52e7133ece8970941cbf6cd7dd6:
+         <scratch>/ks-sync-Kc7CsB/store/v1/trees/69/69ab1cca9d490d9bae346380ae9c82f061d8c52e7133ece8970941cbf6cd7dd6:
          cannot read loader "hooks/hooks.json": unexpected key "Stop" next to hooks
   help: fix the reported component in the package source, then run `ks lock`
 [exit 1]
@@ -908,9 +1122,9 @@ macOS. The Linux and Windows results come from CI.
 
 | Test | Fields or lines checked | CI eligibility |
 | --- | --- | --- |
-| `output::sync::tests::prompt_accepts_only_a_bounded_yes_from_its_reader` | Exact `Install these? [y/N]` text and answers. | All six |
-| `output::sync::tests::prompt_skips_numbered_groups_and_retries_invalid_numbers` | Exact skip instructions and choices. | All six |
-| `output::sync::tests::the_prompt_shows_the_grouped_review_then_asks_once` | Whole grouped hook and MCP prompt. | All six |
+| `output::sync::prompt_tests::prompt_accepts_only_a_bounded_yes_from_its_reader` | Exact `Let demo run this code?` text and bounded answers. | All six |
+| `output::sync::prompt_tests::choosing_parts_requires_confirmation_of_the_remaining_install` | Exact follow-up question and explicit confirmation of the remaining install. | All six |
+| `output::sync::prompt_tests::the_prompt_shows_the_grouped_review_then_asks_once` | Whole grouped hook and MCP prompt. | All six |
 | `sync::trust::tests::the_unattended_error_names_the_parts_that_need_confirmation` | Exact error and terminal or `--trust` help. | All six |
 | `sync::trust::tests::prompt_names_every_hook_in_the_event_when_one_was_already_approved` | Exact whole-event skip group and count of already approved hooks. | All six |
 | `sync::trust::tests::describe_skip_scope_counts_skill_and_command_hooks` | Exact skip scope lines for skills and commands. | All six |
@@ -1002,7 +1216,7 @@ The unqualified test names are in `crates/knacksack/tests/sync.rs`.
   11 now gives `cannot read loader "skills/linked": cannot copy plugin symlink`
   under the headline in all three queries.
 - The bare skill's hook now appears under its actual support-file path.
-  The same line tells readers it cannot be skipped on its own, and the prompt
+  The same line tells readers it cannot be left out on its own, and the prompt
   offers only yes or no.
 - A URL alone did not show that the MCP server also starts a header helper.
   Scenario 10 names the helper and shows the hook arguments and shell.
@@ -1073,14 +1287,14 @@ installation, or authenticated agent session was run.
 
 ```text
 HOME=<scratch>
---- agent config in the real home, before and after (expect identical) ---
-identical
---- files under <home> newer than the stamp, minus other applications (expect none) ---
-pruned roots (relative to the home): Library,Documents,Downloads,Desktop,Movies,Music,Public,Applications,.docker,.cargo,.rustup,.npm,.gradle,.m2,.local/share/uv,.config/gitlab-watch,.config/claude-handoff,.codex/sessions,.codex/.tmp,.codex/logs_*,.codex/state_*,.codex/thread_history_*,.codex/models_cache.json,.codex/tmp,.claude.json,.claude.json.lock,.codex/cloud-config-bundle-cache.json,.cache,.Trash,projects,Pictures,orca,.claude/projects,.claude/sessions,.claude/history.jsonl,.claude/file-history,.claude/backups,.claude/remote-settings.json,.claude/remote-settings.json.synced-at,.claude/remote-settings.json.signature.json,.claude/shell-snapshots,.claude/todos,.claude/session-env,.claude/paste-cache,.claude/plans,.claude/tasks,.claude/downloads,.claude/cache,.claude/debug,.claude/logs,
-<home>/.claude/policy-limits.json.signature.json
-<home>/.claude/policy-limits.json.stamp.json
+--- files under <home> newer than the stamp (informational) ---
+pruned roots (relative to the home): Library,Documents,Downloads,Desktop,Movies,Music,Public,Applications,.docker,.cargo,.rustup,.npm,.gradle,.m2,.local/share/uv,.config/gitlab-watch,.config/claude-handoff,.codex/sessions,.codex/.tmp,.codex/logs_*,.codex/state_*,.codex/thread_history_*,.codex/models_cache.json,.codex/history.jsonl,.codex/tmp,.claude.json,.claude.json.lock,.codex/cloud-config-bundle-cache.json,.cache,.Trash,projects,Pictures,orca,.claude/projects,.claude/sessions,.claude/history.jsonl,.claude/file-history,.claude/backups,.claude/remote-settings.json,.claude/remote-settings.json.synced-at,.claude/remote-settings.json.signature.json,.claude/policy-limits*,.claude/shell-snapshots,.claude/todos,.claude/session-env,.claude/paste-cache,.claude/plans,.claude/tasks,.claude/downloads,.claude/cache,.claude/debug,.claude/logs,
 (~/Library is pruned above except its Keychains folder, where an agent sign-in would write. The OS touches login.keychain-db all day, so a bare mtime there proves nothing; no sign-in command is ever run:)
 <home>/Library/Keychains
 <home>/Library/Keychains/login.keychain-db
+<home>/Library/Keychains/<id>/keychain-2.db-wal
+<home>/Library/Keychains/<id>/keychain-2.db
 --- end of list ---
+--- agent config hashes and plugin directory counts in the real home ---
+PASS: agent config hashes and plugin directory counts match
 ```

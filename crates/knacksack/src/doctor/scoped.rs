@@ -17,7 +17,9 @@ use crate::{
     sync::{desired, notices::codex_project_mcp_notices, session::SkipReason},
 };
 
-use super::{Doctor, Finding, Scoped, Selected, Severity, inventory, ks};
+use super::{
+    BytecodeNote, Doctor, Finding, SKIPPED_BYTECODE, Scoped, Selected, Severity, inventory, ks,
+};
 
 struct VerifyRunner {
     inner: Arc<dyn CommandRunner>,
@@ -99,6 +101,7 @@ pub(super) fn agent(
     if present || owned.is_some() || relevant {
         match adapter.inspect(env, scope) {
             Ok(inspection) => {
+                bytecode_notes(result, agent, scope, inspection.skipped_bytecode);
                 if settings_valid && !inspection.drift.is_empty() {
                     inspected_drift = inspection.drift;
                     let can_repair = repairable(selected, &owned);
@@ -202,9 +205,14 @@ pub(super) fn agent(
     } else {
         match adapter.verify(&bounded, scope, &owned) {
             Ok(verification) => {
+                bytecode_notes(result, agent, scope, verification.skipped_bytecode);
                 for warning in verification.warnings {
+                    let id = match warning {
+                        AdapterWarning::HookEventUnsupported { .. } => "hook_event_unsupported",
+                        _ => "hook_command_unsupported",
+                    };
                     result.findings.push(Finding::new(
-                        "hook_command_unsupported",
+                        id,
                         Severity::Note,
                         Some(agent),
                         Some(scope),
@@ -217,6 +225,23 @@ pub(super) fn agent(
         }
     };
     *budget = budget.saturating_sub(start.elapsed());
+    let hook_grants = match (adapter.hook_trust(), owned.as_ref()) {
+        (Some(hooks), Some(owner))
+            if issues
+                .iter()
+                .any(|issue| issue.kind == VerifyKind::HookUntrusted) =>
+        {
+            Some((
+                hooks
+                    .missing_grants(env, scope, owner, false)
+                    .unwrap_or_default(),
+                hooks
+                    .missing_grants(env, scope, owner, true)
+                    .unwrap_or_default(),
+            ))
+        }
+        _ => None,
+    };
     for issue in issues {
         if !settings_valid && matches!(issue.kind, VerifyKind::Disabled | VerifyKind::Drift) {
             continue;
@@ -225,11 +250,47 @@ pub(super) fn agent(
             continue;
         }
         let can_repair = repairable(selected, &owned);
-        let (finding, repair) = verification(agent, scope, issue, can_repair);
+        let hook_sync_flags = issue.untrusted_hook_key().and_then(|key| {
+            let (unreviewed, all) = hook_grants.as_ref()?;
+            all.iter().any(|(hook, _)| hook == key).then(|| {
+                if doctor.interactive && unreviewed.iter().any(|(hook, _)| hook == key) {
+                    ""
+                } else {
+                    " --trust"
+                }
+            })
+        });
+        let (finding, repair) = verification(agent, scope, issue, can_repair, hook_sync_flags);
         if repair {
             result.offer_repair(agent);
         }
         result.findings.push(finding);
+    }
+}
+
+fn bytecode_notes(
+    result: &mut Scoped,
+    agent: Agent,
+    scope: &ScopeId,
+    skipped: BTreeSet<(String, String)>,
+) {
+    for (package, path) in skipped {
+        let mut note = Finding::new(
+            SKIPPED_BYTECODE,
+            Severity::Note,
+            Some(agent),
+            Some(scope),
+            Diagnostic::warning(format!(
+                "ignored Python bytecode cache `{path}` in {package}"
+            )),
+        );
+        note.bytecode = Some(BytecodeNote {
+            package,
+            folder: path,
+        });
+        if !result.findings.contains(&note) {
+            result.findings.push(note);
+        }
     }
 }
 
@@ -291,6 +352,7 @@ fn verification(
     scope: &ScopeId,
     issue: VerifyIssue,
     can_repair: bool,
+    hook_sync_flags: Option<&str>,
 ) -> (Finding, bool) {
     use VerifyKind::*;
     let repair =
@@ -304,7 +366,7 @@ fn verification(
         EnabledUnexpectedly => "enabled_unexpectedly",
         HookUntrusted => "hook_untrusted",
         CouldNotCheck => "could_not_check",
-        Other => "verify_other",
+        UntestedHookEvent | Other => "verify_other",
     };
     let severity = if issue.kind == Disabled {
         Severity::Warning
@@ -365,12 +427,16 @@ fn verification(
             diagnostic
                 .causes
                 .push("read what the hook runs before trusting it".into());
-            diagnostic.help.push(ks(scope, "sync", " --trust"));
+            if let Some(flags) = hook_sync_flags {
+                diagnostic.help.push(ks(scope, "sync", flags));
+            } else {
+                diagnostic.help.push("review this hook in Codex".into());
+            }
         }
         CouldNotCheck | Other if diagnostic.help.is_empty() => {
             diagnostic.help.push(ks(scope, "doctor", " -v"))
         }
-        CouldNotCheck | Other => {}
+        CouldNotCheck | UntestedHookEvent | Other => {}
     }
     (
         Finding::new(id, severity, Some(agent), Some(scope), diagnostic),
@@ -492,7 +558,7 @@ mod tests {
             plugin: None,
             detail: "a hook command differs\nhelp: run `ks sync`".into(),
         };
-        let (finding, _) = verification(Agent::Codex, &ScopeId::global(), issue, false);
+        let (finding, _) = verification(Agent::Codex, &ScopeId::global(), issue, false, None);
         let document = crate::output::doctor::json_document(&[finding], &[]);
         assert_eq!(
             document["findings"][0]["causes"],
@@ -584,7 +650,8 @@ mod tests {
                 plugin: Some("demo@ks-global".into()),
                 detail: "fixture detail".into(),
             };
-            let (finding, offered) = verification(Agent::Claude, &scope, issue, true);
+            let (finding, offered) =
+                verification(Agent::Claude, &scope, issue, true, Some(" --trust"));
             assert_eq!(
                 finding.headline,
                 "Claude Code does not match what ks installed"

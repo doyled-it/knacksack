@@ -1,4 +1,5 @@
 use std::{
+    cell::OnceCell,
     collections::{BTreeMap, BTreeSet},
     fs,
     path::{Component, Path, PathBuf},
@@ -12,6 +13,8 @@ use crate::{
         marker::{OwnedPackage, Owner, Pending, TrustedRecord},
         parts,
         state::{self, ScopeLock},
+        tree_compare::{SourceCaches, Tree, generated_source},
+        types::codex_hook_event_supported,
     },
     checksum::{Checksum, Domain, Entry, EntryKind, checksum, entries_from_dir},
     manifest::normalize_plugin_path,
@@ -34,6 +37,27 @@ const ROOT_TOKENS: [(&str, &str); 2] = [
 ];
 
 impl HookTrust for CodexAdapter {
+    fn missing_grants(
+        &self,
+        env: &AgentEnv,
+        scope: &ScopeId,
+        owner: &Owner,
+        include_revoked: bool,
+    ) -> Result<BTreeSet<(String, Checksum)>, AdapterError> {
+        if owner.packages.iter().all(|p| p.codex_hook_ids.is_empty()) {
+            return Ok(BTreeSet::new());
+        }
+        let user = Settings::read(settings::user_path(env))?;
+        let project = settings::project_path(scope)
+            .map(Settings::read_project)
+            .transpose()?;
+        Ok(
+            owned_hooks_without_grants(owner, &user, project.as_ref(), include_revoked)
+                .map(|(key, package)| (key, package.store_checksum.clone()))
+                .collect(),
+        )
+    }
+
     fn pending(&self, env: &AgentEnv, scope: &ScopeId) -> Result<Vec<TrustItem>, AdapterError> {
         Ok(self.observe(env, scope)?.pending)
     }
@@ -47,13 +71,34 @@ impl HookTrust for CodexAdapter {
         }
         let hooks = rpc::list(env, scope)?;
         let mut result = HookObservations::default();
+        let root = marketplace(env, scope, owner.generation);
         for package in &owner.packages {
+            let mut commands = None;
             for hook in owned_hooks(&hooks, package) {
                 if hook.handler_type != "command" {
                     continue;
                 }
                 let part = checked_id(hook, package)?;
                 if !package.codex_hook_ids.contains(&part.id) {
+                    continue;
+                }
+                let commands = match &commands {
+                    Some(commands) => commands,
+                    None => {
+                        let built = root.join("plugins").join(&package.name);
+                        commands.insert(
+                            parts::plugin_hook_commands(&built)
+                                .map_err(|error| AdapterError::io(&built, error))?,
+                        )
+                    }
+                };
+                if !commands.iter().any(|source| {
+                    source.part == part
+                        && source
+                            .event
+                            .as_deref()
+                            .is_some_and(codex_hook_event_supported)
+                }) {
                     continue;
                 }
                 if hook.trust_status == "trusted" {
@@ -182,7 +227,8 @@ impl HookTrust for CodexAdapter {
                 ));
             }
             let built = root.join("plugins").join(&package.name);
-            validate_hook(env, &built, package, hook, Some(&approved.item.command))?;
+            CacheChecks::for_grant(env, &built, package)
+                .validate_hook(hook, Some(&approved.item.command))?;
             settings.check_table(&["hooks", "state", &key], &ownership)?;
             let (hash, content) = hash_pair(&hook.current_hash)
                 .ok_or_else(|| conflict("Codex returned an invalid hook hash pair"))?;
@@ -274,6 +320,41 @@ impl HookTrust for CodexAdapter {
     }
 }
 
+pub(super) fn owned_hooks_without_grants<'a>(
+    owner: &'a Owner,
+    user: &'a Settings,
+    project: Option<&'a Settings>,
+    include_revoked: bool,
+) -> impl Iterator<Item = (String, &'a OwnedPackage)> {
+    owner
+        .packages
+        .iter()
+        .filter(move |package| !project.unwrap_or(user).plugin_disabled(&package.plugin_key))
+        .flat_map(move |package| {
+            package.codex_hook_ids.iter().filter_map(move |id| {
+                let key = format!("{}:{id}", package.plugin_key);
+                let has_hash = ["trusted_hash", "trusted_content_hash"].iter().any(|leaf| {
+                    user.get(&["hooks", "state", &key, leaf])
+                        .and_then(toml_edit::Item::as_str)
+                        .is_some()
+                });
+                // Missing settings for a previously committed grant are a revocation.
+                let revoked = !include_revoked
+                    && owner
+                        .revoked
+                        .iter()
+                        .chain(&owner.trusted)
+                        .chain(&owner.user_trusted)
+                        .any(|record| {
+                            record.plugin_key == package.plugin_key
+                                && record.store_checksum == package.store_checksum
+                                && record.keys.contains(&key)
+                        });
+                (!has_hash && !revoked).then_some((key, package))
+            })
+        })
+}
+
 pub(super) fn owned_hooks<'a>(
     hooks: &'a [Hook],
     package: &'a OwnedPackage,
@@ -363,67 +444,180 @@ fn hash_pair(hash: &str) -> Option<(&str, &str)> {
     Some((first, second))
 }
 
-pub(super) fn validate_hook(
-    env: &AgentEnv,
-    built: &Path,
-    package: &OwnedPackage,
-    hook: &Hook,
-    approved_command: Option<&str>,
-) -> Result<(), AdapterError> {
-    if hook.handler_type != "command" {
-        return Err(conflict(
-            "Codex returned an unsupported handler for the hook",
-        ));
-    }
-    let part = checked_id(hook, package)?;
-    let (file, _) = part
-        .id
-        .split_once(':')
-        .expect("parsed hook identity includes file");
-    let base = cache_base(env, package);
-    let relative = hook
-        .source_path
-        .strip_prefix(&base)
-        .map_err(|_| conflict("Codex hook source is outside the owned cache"))?;
-    let mut components = relative.components();
-    let Some(Component::Normal(version)) = components.next() else {
-        return Err(conflict("Codex hook source has no cache version"));
-    };
-    let cache = base.join(version);
-    if components.as_path() != Path::new(file) {
-        return Err(conflict(
-            "Codex hook source path differs from the approved hook file",
-        ));
-    }
-    check_cache(built, &cache, package)?;
-    let commands = parts::hook_commands(built).map_err(|error| AdapterError::io(built, error))?;
-    let command = commands
-        .iter()
-        .find_map(|(id, command)| (id == &part).then_some(command))
-        .ok_or_else(|| conflict("Codex hook identity is absent from the generated plugin"))?;
-    if hook.command.as_deref() != Some(&expand_command(command, &cache)?)
-        || approved_command.is_some_and(|command| hook.command.as_deref() != Some(command))
-    {
-        return Err(conflict(
-            "Codex hook command differs from the approved command",
-        ));
-    }
-    Ok(())
+type CacheResult = Result<BTreeSet<String>, AdapterError>;
+
+/// Checks one package in one verification call without refreshing results.
+/// Each hook trust grant uses a fresh, strict instance.
+pub(super) struct CacheChecks<'a> {
+    env: &'a AgentEnv,
+    built: &'a Path,
+    package: &'a OwnedPackage,
+    strict: bool,
+    source: OnceCell<Option<SourceCaches>>,
+    expected: OnceCell<Result<ExpectedCache, AdapterError>>,
+    hooks: OnceCell<Result<Vec<parts::ExecutableCommand>, AdapterError>>,
+    versions: BTreeMap<PathBuf, CacheResult>,
 }
 
-pub(super) fn verify_mcp_cache(
-    env: &AgentEnv,
-    built: &Path,
-    package: &OwnedPackage,
-    version: Option<&str>,
-) -> Result<(), AdapterError> {
-    let mut components = Path::new(version.unwrap_or_default()).components();
-    let (Some(Component::Normal(version)), None) = (components.next(), components.next()) else {
-        return Err(conflict(
-            "Codex did not report a cache version for MCP verification",
-        ));
-    };
-    check_cache(built, &cache_base(env, package).join(version), package)
+struct ExpectedCache {
+    entries: Vec<Entry>,
+    command_paths: Vec<String>,
+    skipped: BTreeSet<String>,
+}
+
+impl<'a> CacheChecks<'a> {
+    pub(super) fn new(env: &'a AgentEnv, built: &'a Path, package: &'a OwnedPackage) -> Self {
+        Self {
+            env,
+            built,
+            package,
+            strict: false,
+            source: OnceCell::new(),
+            expected: OnceCell::new(),
+            hooks: OnceCell::new(),
+            versions: BTreeMap::new(),
+        }
+    }
+
+    fn for_grant(env: &'a AgentEnv, built: &'a Path, package: &'a OwnedPackage) -> Self {
+        Self {
+            strict: true,
+            ..Self::new(env, built, package)
+        }
+    }
+
+    pub(super) fn validate_hook(
+        &mut self,
+        hook: &Hook,
+        approved_command: Option<&str>,
+    ) -> Result<BTreeSet<String>, AdapterError> {
+        if hook.handler_type != "command" {
+            return Err(conflict(
+                "Codex returned an unsupported handler for the hook",
+            ));
+        }
+        let part = checked_id(hook, self.package)?;
+        let (file, _) = part
+            .id
+            .split_once(':')
+            .expect("parsed hook identity includes file");
+        let base = cache_base(self.env, self.package);
+        let relative = hook
+            .source_path
+            .strip_prefix(&base)
+            .map_err(|_| conflict("Codex hook source is outside the owned cache"))?;
+        let mut components = relative.components();
+        let Some(Component::Normal(version)) = components.next() else {
+            return Err(conflict("Codex hook source has no cache version"));
+        };
+        let cache = base.join(version);
+        if components.as_path() != Path::new(file) {
+            return Err(conflict(
+                "Codex hook source path differs from the approved hook file",
+            ));
+        }
+        let skipped = self.check(&cache)?;
+        let commands = self
+            .hooks
+            .get_or_init(|| {
+                parts::plugin_hook_commands(self.built)
+                    .map_err(|error| AdapterError::io(self.built, error))
+            })
+            .as_ref()
+            .map_err(Clone::clone)?;
+        let source = commands
+            .iter()
+            .find(|source| source.part == part)
+            .ok_or_else(|| conflict("Codex hook identity is absent from the generated plugin"))?;
+        if !source
+            .event
+            .as_deref()
+            .is_some_and(codex_hook_event_supported)
+        {
+            return Err(AdapterError::UntestedHookEvent);
+        }
+        if hook.command.as_deref() != Some(&expand_command(&source.command, &cache)?)
+            || approved_command.is_some_and(|command| hook.command.as_deref() != Some(command))
+        {
+            return Err(conflict(
+                "Codex hook command differs from the approved command",
+            ));
+        }
+        Ok(skipped)
+    }
+
+    pub(super) fn verify_mcp_cache(
+        &mut self,
+        version: Option<&str>,
+    ) -> Result<BTreeSet<String>, AdapterError> {
+        let mut components = Path::new(version.unwrap_or_default()).components();
+        let (Some(Component::Normal(version)), None) = (components.next(), components.next())
+        else {
+            return Err(conflict(
+                "Codex did not report a cache version for MCP verification",
+            ));
+        };
+        self.check(&cache_base(self.env, self.package).join(version))
+    }
+
+    pub(super) fn check(&mut self, cache: &Path) -> CacheResult {
+        if let Some(result) = self.versions.get(cache) {
+            return result.clone();
+        }
+        let result = self.check_version(cache);
+        self.versions.insert(cache.to_path_buf(), result.clone());
+        result
+    }
+
+    fn read_filtered(&self, root: &Path) -> Result<(Vec<Entry>, BTreeSet<String>), AdapterError> {
+        let entries = checked_entries(root)?;
+        if self.strict {
+            return Ok((entries, BTreeSet::new()));
+        }
+        let mut tree =
+            Tree::with_entries(root, entries).map_err(|error| AdapterError::io(root, error))?;
+        let source = if tree.has_cache() {
+            self.source
+                .get_or_init(|| generated_source(self.env, self.package))
+                .as_ref()
+        } else {
+            None
+        };
+        let filter = tree.filter(source, false);
+        if filter.unexpected_children {
+            return Err(conflict("Codex cache differs from the generated plugin"));
+        }
+        tree.entries.retain(|entry| filter.retains(entry));
+        Ok((tree.entries, filter.skipped))
+    }
+
+    fn read_expected(&self) -> Result<ExpectedCache, AdapterError> {
+        let (entries, skipped) = self.read_filtered(self.built)?;
+        let digest = checksum(Domain::Tree, &entries)
+            .map_err(|error| AdapterError::io(self.built, error))?;
+        if Some(&digest) != self.package.generated_checksum.as_ref() {
+            return Err(conflict("Codex cache differs from the generated plugin"));
+        }
+        Ok(ExpectedCache {
+            entries,
+            skipped,
+            command_paths: command_paths(self.built)?,
+        })
+    }
+
+    fn check_version(&self, cache: &Path) -> CacheResult {
+        let expected = self
+            .expected
+            .get_or_init(|| self.read_expected())
+            .as_ref()
+            .map_err(Clone::clone)?;
+        let (installed, mut skipped) = self.read_filtered(cache)?;
+        if !matches_cache(&expected.entries, &installed, &expected.command_paths) {
+            return Err(conflict("Codex cache differs from the generated plugin"));
+        }
+        skipped.extend(expected.skipped.iter().cloned());
+        Ok(skipped)
+    }
 }
 
 fn cache_base(env: &AgentEnv, package: &OwnedPackage) -> PathBuf {
@@ -435,19 +629,6 @@ fn cache_base(env: &AgentEnv, package: &OwnedPackage) -> PathBuf {
         .join("plugins/cache")
         .join(market)
         .join(&package.name)
-}
-
-fn check_cache(built: &Path, cache: &Path, package: &OwnedPackage) -> Result<(), AdapterError> {
-    let expected = checked_entries(built)?;
-    let installed = checked_entries(cache)?;
-    let digest =
-        checksum(Domain::Tree, &expected).map_err(|error| AdapterError::io(built, error))?;
-    if Some(&digest) != package.generated_checksum.as_ref()
-        || !matches_cache(&expected, &installed, &command_paths(built)?)
-    {
-        return Err(conflict("Codex cache differs from the generated plugin"));
-    }
-    Ok(())
 }
 
 pub(super) fn hook_command_supported(command: &str) -> bool {
@@ -499,12 +680,19 @@ pub(super) fn supported_hook_ids(built: &Path) -> Result<Vec<String>, AdapterErr
 }
 
 pub(super) fn unsupported_hooks(built: &Path) -> Result<Vec<(String, String)>, AdapterError> {
-    let commands = parts::hook_commands(built).map_err(|error| AdapterError::io(built, error))?;
+    let commands =
+        parts::plugin_hook_commands(built).map_err(|error| AdapterError::io(built, error))?;
     Ok(commands
         .into_iter()
-        .filter_map(|(hook, command)| {
-            let expression = unverified_expansion(&command, None)?;
-            Some((hook.id, braced_expression(expression).to_owned()))
+        .filter(|source| {
+            source
+                .event
+                .as_deref()
+                .is_some_and(codex_hook_event_supported)
+        })
+        .filter_map(|source| {
+            let expression = unverified_expansion(&source.command, None)?;
+            Some((source.part.id, braced_expression(expression).to_owned()))
         })
         .collect())
 }

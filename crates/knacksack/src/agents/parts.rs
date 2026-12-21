@@ -19,10 +19,10 @@ pub use executable::{DEFAULT_HOOKS, MANIFESTS, MCP_FILES};
 pub(super) use executable::{JsonObject, valid_server_name};
 use serde_json::Value;
 
-use super::types::{PartId, Parts};
+use super::types::{PartId, Parts, codex_hook_event_supported};
 use crate::ExitCode;
 use crate::manifest::normalize_plugin_path;
-use crate::output::diagnostic::Diagnostic;
+use crate::output::{capabilities, diagnostic::Diagnostic};
 
 const MAX_JSON_BYTES: u64 = executable::MAX_LOADER_BYTES as u64;
 const SYMLINK_CAUSE: &str = "plugin components cannot be symlinks";
@@ -84,11 +84,24 @@ pub fn parse(dir: &Path) -> Result<Parts, PartsError> {
 
 /// Read hook IDs and command text in the same order as the parts list.
 pub fn hook_commands(dir: &Path) -> Result<Vec<(PartId, String)>, PartsError> {
-    let view = View::new(dir);
-    Ok(collect_hooks(&view, &view.manifests()?)?
+    Ok(plugin_hook_commands(dir)?
         .into_iter()
         .map(|hook| (hook.part, hook.command))
         .collect())
+}
+
+pub(super) fn plugin_hook_commands(dir: &Path) -> Result<Vec<ExecutableCommand>, PartsError> {
+    let view = View::new(dir);
+    collect_hooks(&view, &view.manifests()?)
+}
+
+pub(crate) fn unsupported_codex_hook_event(part: &executable::ExecPart) -> Option<&str> {
+    if part.source != PartSource::PluginHook {
+        return None;
+    }
+    part.definitions[0].1["event"]
+        .as_str()
+        .filter(|event| !codex_hook_event_supported(event))
 }
 
 /// Source spelling of an executable part shown for review.
@@ -99,6 +112,37 @@ pub(crate) struct ExecutableCommand {
     pub(crate) handler: Option<String>,
     pub(crate) command: String,
     pub(crate) review_detail: Option<String>,
+    pub(crate) hook_launch: Vec<HookLaunch>,
+    pub(crate) launch_warnings: Vec<capabilities::Capability>,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) enum HookLaunch {
+    Exec(Vec<String>),
+    Script(Vec<String>),
+    Http(String),
+}
+
+impl HookLaunch {
+    fn from_definition(hook: &Value) -> Option<Self> {
+        match hook.get("type").and_then(Value::as_str) {
+            Some("http") => Some(Self::Http(hook.get("url")?.as_str()?.to_owned())),
+            None | Some("command") => {
+                if let Some(args) = hook.get("args").and_then(Value::as_array) {
+                    return Some(Self::Exec(
+                        args.iter()
+                            .map(|arg| arg.as_str().map_or_else(|| arg.to_string(), str::to_owned))
+                            .collect(),
+                    ));
+                }
+                match crate::output::script::parse(hook.get("command")?.as_str()?) {
+                    crate::output::script::Launch::Script { args, .. } => Some(Self::Script(args)),
+                    crate::output::script::Launch::Other => None,
+                }
+            }
+            _ => None,
+        }
+    }
 }
 
 impl From<&executable::ExecPart> for ExecutableCommand {
@@ -141,8 +185,60 @@ impl From<&executable::ExecPart> for ExecutableCommand {
                 .map(str::to_owned),
             command,
             review_detail: Some(execution_detail(part)),
+            hook_launch: if part.kind == PartKind::Hook {
+                part.definitions
+                    .iter()
+                    .filter_map(|(_, definition)| {
+                        HookLaunch::from_definition(definition.get("hook")?)
+                    })
+                    .collect()
+            } else {
+                Vec::new()
+            },
+            launch_warnings: launch_warnings(part),
         }
     }
+}
+
+fn launch_warnings(part: &executable::ExecPart) -> Vec<capabilities::Capability> {
+    if part.kind == PartKind::Module {
+        return Vec::new();
+    }
+    let mut warnings = Vec::new();
+    for (_, definition) in &part.definitions {
+        let fields = if part.kind == PartKind::Hook {
+            definition.get("hook").and_then(Value::as_object)
+        } else {
+            definition.as_object()
+        };
+        let Some(fields) = fields else {
+            continue;
+        };
+        let args: Vec<_> = fields
+            .get("args")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .collect();
+        let command = fields.get("command").and_then(Value::as_str);
+        warnings.extend(capabilities::launch_warnings(command, &args, None));
+        if part.kind == PartKind::Hook
+            && fields.get("type").and_then(Value::as_str) == Some("http")
+            && let Some(url) = fields.get("url").and_then(Value::as_str)
+        {
+            warnings.extend(capabilities::hook_http_warning(url));
+        }
+        if part.kind == PartKind::Mcp {
+            let url = fields.get("url").and_then(Value::as_str);
+            warnings.extend(capabilities::launch_warnings(None, &[], url));
+            warnings.extend(
+                header_helpers(fields)
+                    .filter_map(|helper| capabilities::launch_warnings(Some(helper), &[], None)),
+            );
+        }
+    }
+    warnings
 }
 
 /// Describe a verified part the same way in the prompt and local queries.
@@ -277,6 +373,11 @@ impl<'a> View<'a> {
             ..Parts::default()
         };
         for definition in &discovered.parts {
+            if let Some(event) = unsupported_codex_hook_event(definition) {
+                parts
+                    .unsupported_codex_hook_events
+                    .insert(definition.id.clone(), event.into());
+            }
             let group = match definition.kind {
                 PartKind::Hook => &mut parts.hooks,
                 PartKind::Mcp => &mut parts.mcp,
@@ -453,6 +554,8 @@ fn collect_hooks(
             handler,
             command,
             review_detail: None,
+            hook_launch: Vec::new(),
+            launch_warnings: Vec::new(),
         });
     }
     Ok(commands)
