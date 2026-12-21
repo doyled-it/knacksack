@@ -3,6 +3,8 @@ use std::path::Path;
 
 const BASE_ENV: &[&str] = &[
     "PATH",
+    #[cfg(target_os = "macos")]
+    "DEVELOPER_DIR",
     "HOME",
     "USER",
     "LOGNAME",
