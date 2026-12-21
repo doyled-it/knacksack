@@ -1,0 +1,124 @@
+/// Operating system families that affect sandbox enforcement.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Os {
+    /// macOS with the Seatbelt sandbox available on supported systems.
+    Macos,
+    /// Linux with optional Landlock support.
+    Linux,
+    /// Windows.
+    Windows,
+    /// Any other operating system.
+    Other,
+}
+
+impl Os {
+    /// Operating system selected at compile time.
+    pub(super) fn current() -> Self {
+        match std::env::consts::OS {
+            "macos" => Self::Macos,
+            "linux" => Self::Linux,
+            "windows" => Self::Windows,
+            _ => Self::Other,
+        }
+    }
+}
+
+/// Sandbox features available to the launcher.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Capability {
+    /// Operating system family.
+    pub os: Os,
+    /// Available Landlock ABI, if present.
+    pub landlock_abi: Option<u8>,
+    /// Whether the macOS Seatbelt launcher is available.
+    pub sandbox_exec: bool,
+}
+
+/// Whether a kind of power is enforced.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Mode {
+    /// The launcher can restrict this power.
+    Enforced,
+    /// The launcher cannot restrict this power.
+    NotEnforced,
+}
+
+/// Enforcement available for each kind of declared power.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Enforcement {
+    /// Filesystem read and write enforcement.
+    pub fs: Mode,
+    /// Program execution enforcement.
+    pub exec: Mode,
+    /// Environment filtering.
+    pub env: Mode,
+    /// Whether the launcher can enforce a declared host allowlist.
+    pub net_when_declared: Mode,
+    /// Whether the launcher can block connections without a network declaration.
+    pub net_when_none: Mode,
+    /// Whether UDP stays open under the platform's sandbox.
+    pub udp_open: bool,
+    /// Whether filesystem Unix sockets stay open under the platform's sandbox.
+    pub fs_sockets_open: bool,
+}
+
+impl Enforcement {
+    /// Compute available enforcement from the platform and sandbox features.
+    pub fn for_capability(capability: &Capability) -> Self {
+        use Mode::{Enforced, NotEnforced};
+        let (fs, env, net_when_declared, net_when_none) =
+            match (capability.os, capability.landlock_abi) {
+                (Os::Macos, _) if capability.sandbox_exec => {
+                    (Enforced, Enforced, Enforced, Enforced)
+                }
+                (Os::Linux, Some(4..)) => (Enforced, Enforced, NotEnforced, Enforced),
+                (Os::Linux, Some(1..=3)) => (Enforced, Enforced, NotEnforced, NotEnforced),
+                (Os::Linux, _) => (NotEnforced, Enforced, NotEnforced, NotEnforced),
+                _ => (NotEnforced, NotEnforced, NotEnforced, NotEnforced),
+            };
+        Self {
+            fs,
+            exec: fs,
+            env,
+            net_when_declared,
+            net_when_none,
+            udp_open: capability.os == Os::Linux,
+            fs_sockets_open: capability.os == Os::Linux,
+        }
+    }
+
+    /// Whether all four kinds can be enforced for every declaration.
+    pub fn is_full(&self) -> bool {
+        self.modes().iter().all(|&(_, mode)| mode == Mode::Enforced)
+            && self.net_when_none == Mode::Enforced
+    }
+
+    /// Whether none of the four kinds have enforcement.
+    pub fn is_none(&self) -> bool {
+        self.modes()
+            .iter()
+            .all(|&(_, mode)| mode == Mode::NotEnforced)
+            && self.net_when_none == Mode::NotEnforced
+    }
+
+    /// Return powers that lack enforcement for some declarations in display order.
+    pub fn not_enforced(&self) -> Vec<&'static str> {
+        let mut modes = self.modes();
+        if self.net_when_none == Mode::NotEnforced {
+            modes[3].1 = Mode::NotEnforced;
+        }
+        modes
+            .into_iter()
+            .filter_map(|(name, mode)| (mode == Mode::NotEnforced).then_some(name))
+            .collect()
+    }
+
+    fn modes(&self) -> [(&'static str, Mode); 4] {
+        [
+            ("fs", self.fs),
+            ("exec", self.exec),
+            ("env", self.env),
+            ("net", self.net_when_declared),
+        ]
+    }
+}
