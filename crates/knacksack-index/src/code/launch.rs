@@ -1,9 +1,11 @@
+use std::collections::BTreeMap;
+
 use serde_json::Value;
 
 use crate::executable::{ExecPart, PartKind, PartSource};
 
 use super::{
-    shell,
+    ReadOutput, shell,
     tables::{OPAQUE_INTERPRETERS, SHELL_INTERPRETERS},
 };
 
@@ -40,6 +42,71 @@ impl Launch<'_> {
         };
         first.into_iter().chain(args.iter().copied())
     }
+
+    pub(super) fn definition_line(&self, source: Option<&SourceLines>) -> usize {
+        source
+            .and_then(|site| site.field("command"))
+            .map_or(1, |site| site.evidence_line(self.arguments().next()))
+    }
+
+    pub(super) fn place_evidence(&self, source: &SourceLines, output: &mut ReadOutput) {
+        let command_line = self.definition_line(Some(source));
+        let mut lines = BTreeMap::new();
+        if let Self::Argv { program, args } = self
+            && let Some(locations) = source.field("args")
+        {
+            for (index, &arg) in args.iter().enumerate() {
+                if let Some(site) = locations.item(index) {
+                    let line = site.evidence_line(Some(arg));
+                    for name in [arg, package_path(arg)]
+                        .into_iter()
+                        .chain(url_host(arg))
+                        .chain(argument_variables(arg))
+                    {
+                        lines
+                            .entry(name)
+                            .and_modify(|existing| {
+                                if *existing != Some(line) {
+                                    *existing = None;
+                                }
+                            })
+                            .or_insert(Some(line));
+                    }
+                }
+            }
+            lines.insert(program, Some(command_line));
+        }
+        let arg_line = |name: &str| lines.get(name).copied().flatten().unwrap_or(command_line);
+        for item in output
+            .findings
+            .hosts
+            .iter_mut()
+            .chain(&mut output.findings.programs)
+            .chain(&mut output.findings.writes)
+            .chain(&mut output.findings.env)
+            .chain(&mut output.findings.reads)
+            .chain(&mut output.findings.mentions)
+            .chain(&mut output.findings.files.launch)
+        {
+            item.line = arg_line(&item.name);
+        }
+        for item in &mut output.findings.unfollowed {
+            item.line = command_line;
+        }
+        for observation in &mut output.shell.observations {
+            observation.fact.line = arg_line(&observation.fact.name);
+        }
+    }
+}
+
+fn argument_variables(text: &str) -> impl Iterator<Item = &str> {
+    text.split('$').skip(1).filter_map(|tail| {
+        let tail = tail.strip_prefix('{').unwrap_or(tail);
+        let end = tail
+            .find(|ch: char| ch != '_' && !ch.is_ascii_alphanumeric())
+            .unwrap_or(tail.len());
+        (end != 0).then_some(&tail[..end])
+    })
 }
 
 pub(super) const ROOT_ENV: &[&str] = &["CLAUDE_PLUGIN_ROOT", "PLUGIN_ROOT", "CLAUDE_PLUGIN_DATA"];
@@ -453,6 +520,182 @@ pub(super) fn launch_cwd(definition: &Value) -> Option<&Value> {
     definition
         .get("cwd")
         .or_else(|| definition.get("hook").and_then(|hook| hook.get("cwd")))
+}
+
+/// Source coordinates for an already validated JSON loader.
+pub(super) struct SourceLines {
+    line: usize,
+    key_line: usize,
+    children: SourceChildren,
+}
+
+enum SourceChildren {
+    Object(BTreeMap<String, SourceLines>),
+    Array(Vec<SourceLines>),
+    Scalar,
+}
+
+impl SourceLines {
+    pub(super) fn parse(bytes: &[u8]) -> Option<Self> {
+        let mut scanner = SourceScanner {
+            bytes: bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes),
+            at: 0,
+            line: 1,
+        };
+        scanner.value(1, 0)
+    }
+
+    pub(super) fn definition(&self, part: &ExecPart, definition: &Value) -> Option<&Self> {
+        match part.kind {
+            PartKind::Hook => {
+                let event = definition.get("event")?.as_str()?;
+                let mut id = part.id.rsplit(':');
+                let handler = id.next()?.parse().ok()?;
+                let group = id.next()?.parse().ok()?;
+                let hooks = self.field("hooks")?;
+                let events = hooks.field("hooks").unwrap_or(hooks);
+                events
+                    .field(event)?
+                    .item(group)?
+                    .field("hooks")?
+                    .item(handler)
+            }
+            PartKind::Mcp => self.field("mcpServers").unwrap_or(self).field(&part.id),
+            _ => None,
+        }
+    }
+
+    pub(super) fn field(&self, key: &str) -> Option<&Self> {
+        match &self.children {
+            SourceChildren::Object(fields) => fields.get(key),
+            _ => None,
+        }
+    }
+
+    pub(super) fn item(&self, index: usize) -> Option<&Self> {
+        match &self.children {
+            SourceChildren::Array(items) => items.get(index),
+            _ => None,
+        }
+    }
+
+    pub(super) fn evidence_line(&self, decoded: Option<&str>) -> usize {
+        if decoded.is_some_and(|text| text.contains(['\r', '\n'])) {
+            self.key_line
+        } else {
+            self.line
+        }
+    }
+}
+
+struct SourceScanner<'a> {
+    bytes: &'a [u8],
+    at: usize,
+    line: usize,
+}
+
+impl<'a> SourceScanner<'a> {
+    fn peek(&self) -> Option<u8> {
+        self.bytes.get(self.at).copied()
+    }
+
+    fn skip_space(&mut self) {
+        while let Some(byte @ (b' ' | b'\t' | b'\n' | b'\r')) = self.peek() {
+            self.line += usize::from(
+                byte == b'\n' || (byte == b'\r' && self.bytes.get(self.at + 1) != Some(&b'\n')),
+            );
+            self.at += 1;
+        }
+    }
+
+    fn take(&mut self, byte: u8) -> bool {
+        if self.peek() != Some(byte) {
+            return false;
+        }
+        self.at += 1;
+        true
+    }
+
+    fn string(&mut self) -> Option<&'a [u8]> {
+        let start = self.at;
+        self.take(b'"').then_some(())?;
+        loop {
+            let byte = self.peek()?;
+            self.at += 1;
+            match byte {
+                b'\\' => self.at += 1,
+                b'"' => return self.bytes.get(start..self.at),
+                _ => {}
+            }
+        }
+    }
+
+    fn value(&mut self, key_line: usize, depth: usize) -> Option<SourceLines> {
+        if depth >= 128 {
+            return None;
+        }
+        self.skip_space();
+        let line = self.line;
+        let children = match self.peek()? {
+            b'{' => {
+                self.at += 1;
+                self.skip_space();
+                let mut fields = BTreeMap::new();
+                if !self.take(b'}') {
+                    loop {
+                        self.skip_space();
+                        let line = self.line;
+                        let key = serde_json::from_slice::<String>(self.string()?).ok()?;
+                        self.skip_space();
+                        self.take(b':').then_some(())?;
+                        fields.insert(key, self.value(line, depth + 1)?);
+                        self.skip_space();
+                        if self.take(b'}') {
+                            break;
+                        }
+                        self.take(b',').then_some(())?;
+                    }
+                }
+                SourceChildren::Object(fields)
+            }
+            b'[' => {
+                self.at += 1;
+                self.skip_space();
+                let mut items = Vec::new();
+                if !self.take(b']') {
+                    loop {
+                        items.push(self.value(key_line, depth + 1)?);
+                        self.skip_space();
+                        if self.take(b']') {
+                            break;
+                        }
+                        self.take(b',').then_some(())?;
+                    }
+                }
+                SourceChildren::Array(items)
+            }
+            b'"' => {
+                self.string()?;
+                SourceChildren::Scalar
+            }
+            _ => {
+                let start = self.at;
+                while self
+                    .peek()
+                    .is_some_and(|byte| !byte.is_ascii_whitespace() && !b",]}".contains(&byte))
+                {
+                    self.at += 1;
+                }
+                (self.at > start).then_some(())?;
+                SourceChildren::Scalar
+            }
+        };
+        Some(SourceLines {
+            line,
+            key_line,
+            children,
+        })
+    }
 }
 
 #[cfg(test)]

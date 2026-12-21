@@ -106,6 +106,8 @@ macro_rules! calls {
                     Network if name == "loop.create_datagram_endpoint" =>
                         ("factory, remote_addr=('example.test', 80)", "(host given at run time)"),
                     Network if name.starts_with("loop.") => ("factory, 'example.test'", "example.test"),
+                    Network if matches!(name.as_str(), "@aiohttp.request" | "@urllib3.request") =>
+                        ("'GET', 'https://example.test/path'", "example.test"),
                     Network => ("'https://example.test/path'", "example.test"),
                     Open => ("'out', mode='w+'", "out"),
                     OpenDescriptor => ("'out', os.O_RDWR | os.O_CREAT", "out"),
@@ -153,6 +155,9 @@ macro_rules! calls {
                         "@zip" => format!("zipfile.ZipFile('fixture.zip').{method}"),
                         "@tar" => format!("tarfile.open('fixture.tgz').{method}"),
                         "@opener" => format!("urllib.request.build_opener().{method}"),
+                        "@urllib3" => format!("urllib3.PoolManager().{method}"),
+                        "@aiohttp" => format!("aiohttp.ClientSession().{method}"),
+                        "@paramiko" => format!("paramiko.SSHClient().{method}"),
                         "@browser" => format!("webbrowser.get().{method}"),
                         "@console" => format!("rich.console.Console().{method}"),
                         "@sqlite" => format!("sqlite3.connect(':memory:').{method}"),
@@ -163,6 +168,14 @@ macro_rules! calls {
                 };
                 let script = format!("{expression}({argument})");
                 let findings = read_python(&script, "table.py", 1, &mut Budget::default()).findings;
+                if name == "urllib.request.Request" {
+                    assert!(findings.hosts.is_empty(), "{script}");
+                    return;
+                }
+                if name == "os.putenv" {
+                    assert!(findings.env.is_empty(), "{script}");
+                    return;
+                }
                 let items = match rule {
                     Program | Spawn | Shell => &findings.programs,
                     Network => &findings.hosts,
@@ -241,6 +254,15 @@ calls! {
     requests => ("requests.*", Network),
     httpx => ("httpx.*", Network),
     aiohttp => ("aiohttp.*", Network),
+    urllib3_request_method => ("@urllib3.request", Network),
+    aiohttp_request_method => ("@aiohttp.request", Network),
+    aiohttp_get_method => ("@aiohttp.get", Network),
+    aiohttp_post_method => ("@aiohttp.post", Network),
+    aiohttp_put_method => ("@aiohttp.put", Network),
+    aiohttp_patch_method => ("@aiohttp.patch", Network),
+    aiohttp_delete_method => ("@aiohttp.delete", Network),
+    aiohttp_head_method => ("@aiohttp.head", Network),
+    aiohttp_options_method => ("@aiohttp.options", Network),
     socket_socket => ("socket.socket", Network),
     socket_create_connection => ("socket.create_connection", Network),
     socket_create_server => ("socket.create_server", Network),
@@ -279,6 +301,7 @@ calls! {
     xmlrpc_server_multipath => ("xmlrpc.server.MultiPathXMLRPCServer", Network),
     websockets_connect => ("websockets.connect", Network),
     paramiko => ("paramiko.*", Network),
+    paramiko_ssh_connect => ("@paramiko.connect", Network),
     open => ("open", Open),
     io_open => ("io.open", Open),
     io_fileio => ("io.FileIO", Open),

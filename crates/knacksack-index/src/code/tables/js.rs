@@ -19,6 +19,7 @@ pub(super) enum Action {
     Host,
     Socket,
     XhrOpen,
+    XhrConstructor,
     Listen,
     Network,
     Write,
@@ -66,7 +67,7 @@ call_rows! {
     global_function => ("", "Function", Eval),
     global_generator_function => ("", "GeneratorFunction", Eval),
     global_web_socket => ("", "WebSocket", Url),
-    global_xmlhttp_request => ("", "XMLHttpRequest", Url),
+    global_xmlhttp_request => ("", "XMLHttpRequest", XhrConstructor),
     global_eval => ("", "eval", Eval),
     global_fetch => ("", "fetch", Url),
     global_require => ("", "require", Load),
@@ -582,6 +583,7 @@ mod tests {
             Action::Url | Action::Host | Action::Socket => "'https://contact.example/path'",
             Action::UrlSecond => "'get', 'https://contact.example/path'",
             Action::XhrOpen => "'GET', 'https://contact.example/path'",
+            Action::XhrConstructor => "",
             Action::Listen | Action::Network => "",
             Action::Write => "'first'",
             Action::WriteUnknown => "",
@@ -652,10 +654,8 @@ mod tests {
             | Action::Host
             | Action::Socket
             | Action::SocketObject => (&values.hosts, &["contact.example"]),
-            Action::XhrOpen => (
-                &values.hosts,
-                &["(host given at run time)", "contact.example"],
-            ),
+            Action::XhrOpen => (&values.hosts, &["contact.example"]),
+            Action::XhrConstructor => (&values.hosts, &[]),
             Action::Listen => (&values.hosts, &["(listens for connections)"]),
             Action::Network | Action::NetworkClient => {
                 (&values.hosts, &["(host given at run time)"])

@@ -12,6 +12,14 @@ use crate::code::{
 };
 
 const UNKNOWN_HOST: &str = "(host given at run time)";
+
+fn complete_url_prefix(text: &str) -> Option<&str> {
+    let (_, authority) = text.split_once("://")?;
+    authority
+        .contains(['/', '\\', '?', '#'])
+        .then(|| url_host(text))
+        .flatten()
+}
 const UNKNOWN_PATH: &str = "(path built at run time)";
 const UNKNOWN_PROGRAM: &str = "(a program chosen at run time)";
 
@@ -81,6 +89,7 @@ impl<'a> Reader<'a, '_> {
                 self.destination(host, true, line)?;
             }
             Action::XhrOpen => self.destination(syntax.arg(open, end, 1), false, line)?,
+            Action::XhrConstructor => {}
             // A listening server uses the network, with no outbound host to name.
             Action::Listen => self.host("(listens for connections)", line),
             Action::Network => self.host(UNKNOWN_HOST, line),
@@ -282,20 +291,101 @@ impl<'a> Reader<'a, '_> {
     ) -> Result<(), LimitReached> {
         let syntax = self.syntax;
         let option = syntax.property(input.clone(), &["hostname", "host", "url"]);
-        let at = option.as_ref().map_or(input.start, |range| range.start);
-        let host = self
-            .literal(option.clone().unwrap_or(input))?
-            .and_then(|text| {
-                url_host(text).or_else(|| (plain_host || option.is_some()).then_some(text))
-            });
-        if host.is_some() && syntax.literal(at).is_some() {
-            self.contacts.insert(at);
+        let allow_bare = plain_host || option.is_some();
+        let input = option.unwrap_or(input);
+        let line = self.argument_line(&input, line);
+        if let Some((host, source)) = self.literal_url_host(input.clone())? {
+            self.contacts.insert(source);
+            self.host(&host, line);
+        } else {
+            let bare = if allow_bare {
+                self.literal(input)?
+            } else {
+                None
+            };
+            self.host(bare.unwrap_or(UNKNOWN_HOST), line);
         }
-        self.host(host.unwrap_or(UNKNOWN_HOST), line);
         Ok(())
     }
 
+    pub(super) fn literal_url_host(
+        &mut self,
+        input: Range<usize>,
+    ) -> Result<Option<(String, usize)>, LimitReached> {
+        let syntax = self.syntax;
+        if input.is_empty() {
+            return Ok(None);
+        }
+        let at = input.start;
+        if let Some(text) = self.literal(input.clone())? {
+            return Ok(url_host(text).map(|host| (host.to_owned(), at)));
+        }
+        if input.len() == 1
+            && let Some(Binding::UrlHost(source)) = self.lookup(at)?
+        {
+            let (host, evidence) = &self.constant_urls[&source];
+            self.budget.spend(host.len().max(1))?;
+            return Ok(Some((host.clone(), *evidence)));
+        }
+        if syntax.is(at, "new")
+            && syntax.is(at + 1, "URL")
+            && self.lookup(at + 1)?.is_none()
+            && let Some(close) = syntax.close(at + 2, "(")
+            && close + 1 == input.end
+        {
+            let arg = syntax.arg(at + 2, close, 0);
+            let source = arg.start;
+            return Ok(self
+                .literal(arg)?
+                .and_then(url_host)
+                .map(|host| (host.to_owned(), source)));
+        }
+        if syntax.is(at + 1, "+")
+            && let Some(text) = self.literal(at..at + 1)?
+        {
+            return Ok(complete_url_prefix(text).map(|host| (host.to_owned(), at)));
+        }
+        let Kind::TemplateText(chunk) = syntax.0[at].kind else {
+            return Ok(None);
+        };
+        if !syntax.0[at].template_start {
+            return Ok(None);
+        }
+        let Some(mut prefix) = lexer::decoded(chunk).map(Cow::into_owned) else {
+            return Ok(None);
+        };
+        self.budget.spend(prefix.len().max(1))?;
+        let mut cursor = at + 1;
+        while let Some(close) = syntax
+            .close(cursor, "\u{24}{")
+            .filter(|close| *close < input.end)
+        {
+            self.budget.spend(prefix.len().max(1))?;
+            if let Some(host) = complete_url_prefix(&prefix) {
+                return Ok(Some((host.to_owned(), at)));
+            }
+            let Some(value) = self.literal(cursor + 1..close)? else {
+                return Ok(None);
+            };
+            let Some(Kind::TemplateText(chunk)) = syntax.0.get(close + 1).map(|token| &token.kind)
+            else {
+                return Ok(None);
+            };
+            let Some(chunk) = lexer::decoded(chunk) else {
+                return Ok(None);
+            };
+            self.budget.spend(value.len() + chunk.len() + 1)?;
+            prefix.push_str(value);
+            prefix.push_str(&chunk);
+            cursor = close + 2;
+        }
+        Ok((cursor == input.end)
+            .then(|| url_host(&prefix).map(|host| (host.to_owned(), at)))
+            .flatten())
+    }
+
     fn write(&mut self, path: Range<usize>, line: usize) -> Result<(), LimitReached> {
+        let line = self.argument_line(&path, line);
         let path = self.path(path, 0)?.unwrap_or(Cow::Borrowed(UNKNOWN_PATH));
         self.output
             .findings
@@ -305,6 +395,7 @@ impl<'a> Reader<'a, '_> {
     }
 
     fn read(&mut self, path: Range<usize>, line: usize) -> Result<(), LimitReached> {
+        let line = self.argument_line(&path, line);
         if self.transcript_path_end(path.start)? == Some(path.end) {
             self.output
                 .findings
@@ -339,6 +430,14 @@ impl<'a> Reader<'a, '_> {
             }
         }
         Ok(())
+    }
+
+    fn argument_line(&self, argument: &Range<usize>, fallback: usize) -> usize {
+        self.syntax
+            .0
+            .get(argument.start)
+            .filter(|_| !argument.is_empty())
+            .map_or(fallback, |token| token.line)
     }
 
     pub(super) fn stdin_json_end(&mut self, start: usize) -> Result<Option<usize>, LimitReached> {

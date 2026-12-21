@@ -5,6 +5,7 @@ pub(super) enum Kind<'a> {
     Name(&'a str),
     Text(String),
     DynamicText,
+    FormattedText(&'a str, bool),
     Mark(u8),
     Other,
 }
@@ -234,7 +235,7 @@ impl<'a> Lexer<'a> {
                     let raw = &self.source[start..self.at];
                     self.at += width;
                     if prefix.contains(['f', 't']) && raw.contains(['{', '}']) {
-                        return Ok(Kind::DynamicText);
+                        return Ok(Kind::FormattedText(raw, prefix.contains('r')));
                     }
                     return Ok(if prefix.contains('r') {
                         Kind::Text(raw.into())
@@ -263,7 +264,7 @@ fn name_start(byte: u8) -> bool {
     byte.is_ascii_alphabetic() || byte == b'_'
 }
 
-fn decode(raw: &str, bytes: bool) -> Option<String> {
+pub(super) fn decode(raw: &str, bytes: bool) -> Option<String> {
     let mut result = String::with_capacity(raw.len());
     let mut chars = raw.chars().peekable();
     while let Some(ch) = chars.next() {

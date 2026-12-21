@@ -37,7 +37,21 @@ impl Reader<'_, '_, '_> {
         line: usize,
     ) -> Result<(), LimitReached> {
         let name = self.tokens.name(method).unwrap_or_default();
-        if (effect_method(name) || matches!(name, "execute" | "executemany" | "executescript"))
+        if (effect_method(name)
+            || matches!(
+                name,
+                "execute"
+                    | "executemany"
+                    | "executescript"
+                    | "request"
+                    | "get"
+                    | "post"
+                    | "put"
+                    | "patch"
+                    | "delete"
+                    | "head"
+                    | "options"
+            ))
             && let Some(kind) = self.receiver_kind(receiver.clone(), 0)?
         {
             let qualified = format!("{kind}.{name}");
@@ -174,6 +188,9 @@ impl Reader<'_, '_, '_> {
             "zipfile.ZipFile" | "zipfile.PyZipFile" => "@zip",
             "tarfile.open" | "tarfile.TarFile" | "tarfile.TarFile.open" => "@tar",
             "urllib.request.build_opener" | "urllib.request.OpenerDirector" => "@opener",
+            "urllib3.PoolManager" | "urllib3.ProxyManager" => "@urllib3",
+            "aiohttp.ClientSession" => "@aiohttp",
+            "paramiko.SSHClient" => "@paramiko",
             "webbrowser.get" => "@browser",
             "rich.console.Console" => "@console",
             "sqlite3.connect" => "@sqlite",

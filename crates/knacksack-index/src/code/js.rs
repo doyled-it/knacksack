@@ -11,6 +11,7 @@ use super::{
 mod binding;
 #[path = "tables/js.rs"]
 mod calls;
+mod defaults;
 mod environment;
 mod hoist;
 mod lexer;
@@ -84,8 +85,11 @@ pub(super) fn read_admitted_js(
         declaration_commas: BTreeMap::new(),
         parameter_types: BTreeMap::new(),
         handled_references: BTreeSet::new(),
+        unused_environment_aliases: BTreeSet::new(),
         constant_paths: BTreeMap::new(),
+        constant_urls: BTreeMap::new(),
         function_parameters: BTreeMap::new(),
+        process_defaults: BTreeMap::new(),
         callback_parameters: BTreeMap::new(),
         callback_ends: BTreeMap::new(),
         hoisted: BTreeMap::new(),
@@ -264,8 +268,11 @@ struct Reader<'a, 'b> {
     declaration_commas: BTreeMap<usize, bool>,
     parameter_types: BTreeMap<usize, usize>,
     handled_references: BTreeSet<usize>,
+    unused_environment_aliases: BTreeSet<usize>,
     constant_paths: BTreeMap<usize, String>,
+    constant_urls: BTreeMap<usize, (String, usize)>,
     function_parameters: BTreeMap<usize, Vec<(&'a str, Binding<'a>)>>,
+    process_defaults: BTreeMap<usize, usize>,
     callback_parameters: BTreeMap<usize, CallbackScope<'a>>,
     callback_ends: BTreeMap<usize, usize>,
     hoisted: hoist::ScopeBindings<'a>,
@@ -279,6 +286,9 @@ impl<'a> Reader<'a, '_> {
         let mut at = 0;
         while let Some(token) = self.syntax.0.get(at) {
             at = self.inspect(at).map_err(|limit| (limit, token.line))?;
+        }
+        for at in std::mem::take(&mut self.unused_environment_aliases) {
+            self.whole_env(self.syntax.0[at].line);
         }
         for (at, token) in self.syntax.0.iter().enumerate() {
             if self.contacts.contains(&at) {
@@ -394,7 +404,7 @@ impl<'a> Reader<'a, '_> {
             self.handled_references.insert(origin);
         }
         if target.is_env() {
-            self.environment(after, line);
+            self.environment(at, after, line);
             if origin != at {
                 self.handled_references.insert(origin);
             }
@@ -590,16 +600,24 @@ impl<'a> Reader<'a, '_> {
             || (syntax.atom(at - 1).is_none() && !syntax.is(at - 1, ")") && !syntax.is(at - 1, "]"))
     }
 
-    fn environment(&mut self, at: usize, line: usize) {
+    fn environment(&mut self, start: usize, at: usize, line: usize) {
         let syntax = self.syntax;
         let at = at + usize::from(syntax.is(at, "?.") && syntax.is(at + 1, "["));
         let member = syntax.member(at);
         if let Some(end) = member
             .map(|(_, end)| end)
             .or_else(|| syntax.close(at, "[").map(|close| close + 1))
-            && syntax.is(syntax.call_open(end), "(")
         {
-            self.uncertain(Reason::ComputedAccess, line);
+            if syntax.is(end, "=")
+                || (start > 0
+                    && syntax.is(start - 1, "delete")
+                    && (syntax.ends_expression(end) || syntax.is(end, ":")))
+            {
+                return;
+            }
+            if syntax.is(syntax.call_open(end), "(") {
+                self.uncertain(Reason::ComputedAccess, line);
+            }
         }
         if let Some((name, _)) = member {
             self.output.findings.read_environment(name, self.file, line);
@@ -675,6 +693,15 @@ impl<'a> Reader<'a, '_> {
                     && let Some(target) = self.environment_argument(equal + 1..param.end)?
                 {
                     binding = Binding::Target(target);
+                }
+                if let Some(&source) = self.process_defaults.get(&param.start)
+                    && let Some(Binding::Target(target)) = self.lookup(source)?
+                    && matches!(target.action(), Some(Action::Process))
+                {
+                    binding = Binding::Target(target);
+                    if syntax.is(equal, "=") && syntax.word(equal + 1) == syntax.word(source) {
+                        self.handled_references.insert(equal + 1);
+                    }
                 }
                 self.handled_references.insert(param.start);
                 parameters.push((name, binding));

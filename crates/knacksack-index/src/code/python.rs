@@ -27,6 +27,7 @@ use values::Value;
 const UNKNOWN_HOST: &str = "(host given at run time)";
 const UNKNOWN_PATH: &str = "(path built at run time)";
 const UNKNOWN_PROGRAM: &str = "(a program chosen at run time)";
+type NetworkText<'a> = (Cow<'a, str>, Option<usize>, bool);
 
 pub fn read_python(text: &str, file: &str, line: usize, budget: &mut Budget) -> ReadOutput {
     if budget.add_input(text.len()).is_err() {
@@ -92,6 +93,7 @@ pub(super) fn read_admitted_python(
                 imported_modules: BTreeMap::new(),
                 inspected_modules: BTreeSet::new(),
                 contacted: BTreeSet::new(),
+                unused_environment_aliases: BTreeSet::new(),
                 output: &mut output,
             };
             if let Err(line) = reader.visit() {
@@ -116,6 +118,7 @@ struct Reader<'a, 's, 'b> {
     imported_modules: BTreeMap<usize, String>,
     inspected_modules: BTreeSet<usize>,
     contacted: BTreeSet<usize>,
+    unused_environment_aliases: BTreeSet<usize>,
     output: &'b mut ReadOutput,
 }
 
@@ -170,6 +173,9 @@ impl<'a, 's> Reader<'a, 's, '_> {
             }
             at = self.visit_token(at).map_err(|_| token.line)?;
         }
+        for at in std::mem::take(&mut self.unused_environment_aliases) {
+            self.uncertain(Reason::ReadsWholeEnvironment, self.tokens.0[at].line);
+        }
         for (at, token) in self.tokens.0.iter().enumerate() {
             if let Kind::Text(text) = &token.kind
                 && !self.contacted.contains(&at)
@@ -187,7 +193,10 @@ impl<'a, 's> Reader<'a, 's, '_> {
 
     fn visit_token(&mut self, at: usize) -> Result<usize, LimitReached> {
         let line = self.tokens.0[at].line;
-        if matches!(self.tokens.0[at].kind, Kind::DynamicText) {
+        if matches!(
+            self.tokens.0[at].kind,
+            Kind::DynamicText | Kind::FormattedText(..)
+        ) {
             self.uncertain(Reason::ComputedAccess, line);
         }
         if self.tokens.mark(at, b']') && self.is_call(at + 1) {
@@ -274,9 +283,27 @@ impl<'a, 's> Reader<'a, 's, '_> {
                 self.budget.spend(module.len() + suffix.len())?;
                 return Ok(Cow::Owned(format!("{module}.{suffix}")));
             }
+            let constructor = self.tokens.chain(rhs.start);
+            if self.tokens.mark(constructor, b'(')
+                && self.tokens.close(constructor) == rhs.end.checked_sub(1)
+                && matches!(
+                    self.bindings
+                        .resolved(self.tokens, rhs.start, constructor, self.budget)?
+                        .as_ref(),
+                    "aiohttp.ClientSession"
+                        | "urllib3.PoolManager"
+                        | "urllib3.ProxyManager"
+                        | "paramiko.SSHClient"
+                )
+            {
+                return self.bindings.resolved(self.tokens, at, end, self.budget);
+            }
             let name = self
                 .bindings
                 .resolved(self.tokens, rhs.start, rhs.end, self.budget)?;
+            if is_environment(&name) {
+                self.unused_environment_aliases.remove(&rhs.start);
+            }
             if table::rule(&name).is_some()
                 || table::exports(&name).next().is_some()
                 || name.contains('.') && self.tokens.chain(rhs.start) == rhs.end
@@ -323,14 +350,32 @@ impl<'a, 's> Reader<'a, 's, '_> {
                 Ok(false)
             };
         }
-        if matches!(
-            name,
-            "os.environ" | "os.environb" | "posix.environ" | "nt.environ"
-        ) {
+        if is_environment(name) {
             if self.tokens.mark(end, b'[') {
-                if let Some(close) = self.tokens.close(end) {
+                if let Some(close) = self.tokens.close(end)
+                    && !self.tokens.mark(close + 1, b'=')
+                    && !at
+                        .checked_sub(1)
+                        .is_some_and(|prev| self.tokens.name(prev) == Some("del"))
+                {
                     self.environment(Some(end + 1..close), line)?;
                 }
+            } else if let Some(op) = at.checked_sub(1)
+                && self.tokens.name(op) == Some("in")
+                && !op
+                    .checked_sub(2)
+                    .is_some_and(|prev| self.tokens.name(prev) == Some("for"))
+            {
+                let key = op.checked_sub(1).and_then(|key| {
+                    if self.tokens.name(key) == Some("not") {
+                        key.checked_sub(1)
+                    } else {
+                        Some(key)
+                    }
+                });
+                self.environment(key.map(|key| key..key + 1), line)?;
+            } else if self.bindings.assignment_value(at, end) {
+                self.unused_environment_aliases.insert(at);
             } else {
                 self.uncertain(Reason::ReadsWholeEnvironment, line);
             }
@@ -445,6 +490,7 @@ impl<'a, 's> Reader<'a, 's, '_> {
             }
             Call::Open => {
                 let file = self.argument_any(open, 0, &["file", "filename", "name"])?;
+                let line = self.argument_line(file.as_ref(), line);
                 let operand = self.operand(file)?;
                 let transcript = matches!(operand, Value::Transcript);
                 let path = operand.into_text();
@@ -462,6 +508,7 @@ impl<'a, 's> Reader<'a, 's, '_> {
                     // The directory APIs default to the working directory.
                     return Ok(true);
                 }
+                let line = self.argument_line(path.as_ref(), line);
                 let path = if path.is_none() && matches!(rule, Call::Netrc) {
                     Some(Cow::Borrowed("~/.netrc"))
                 } else {
@@ -484,8 +531,9 @@ impl<'a, 's> Reader<'a, 's, '_> {
             Call::MakeArchive => self.make_archive(open, line)?,
             Call::UnpackArchive => {
                 let archive = self.argument(open, 0, "filename")?;
+                let source_line = self.argument_line(archive.as_ref(), line);
                 let path = self.operand(archive)?.into_text();
-                self.read(path.as_deref(), line);
+                self.read(path.as_deref(), source_line);
                 self.write_argument(open, 1, &["extract_dir"], line)?;
             }
             Call::ExtractArchive => {
@@ -496,6 +544,7 @@ impl<'a, 's> Reader<'a, 's, '_> {
             Call::Pager => self.uncertain(Reason::RunsThroughAWrapper, line),
             Call::LoggingConfig => {
                 if let Some(filename) = self.argument(open, usize::MAX, "filename")? {
+                    let line = self.argument_line(Some(&filename), line);
                     let path = self.operand(Some(filename))?.into_text();
                     self.write(path.as_deref(), line);
                 }
@@ -506,6 +555,7 @@ impl<'a, 's> Reader<'a, 's, '_> {
                 if matches!(rule, Call::Move) {
                     self.write_argument(open, 0, &["src"], line)?;
                 } else if let Some(source) = self.argument_any(open, 0, &["src", "fsrc"])? {
+                    let line = self.argument_line(Some(&source), line);
                     let path = self.operand(Some(source))?.into_text();
                     self.read(path.as_deref(), line);
                 }
@@ -524,8 +574,10 @@ impl<'a, 's> Reader<'a, 's, '_> {
                 }
             }
             Call::Env => {
-                let key = self.argument(open, 0, "key")?;
-                self.environment(key, line)?;
+                if name != "os.putenv" {
+                    let key = self.argument(open, 0, "key")?;
+                    self.environment(key, line)?;
+                }
             }
             Call::Dynamic => self.uncertain(Reason::RunsCodeBuiltAtRunTime, line),
             Call::Load => self.uncertain(Reason::LoadsCodeAtRunTime, line),
@@ -733,6 +785,12 @@ impl<'a, 's> Reader<'a, 's, '_> {
         range.map_or(Ok(Value::Unknown), |range| self.value(range, true, 0))
     }
 
+    fn argument_line(&self, argument: Option<&Range<usize>>, fallback: usize) -> usize {
+        argument
+            .filter(|range| !range.is_empty())
+            .map_or(fallback, |range| self.tokens.0[range.start].line)
+    }
+
     fn process(
         &mut self,
         name: &str,
@@ -904,42 +962,164 @@ impl<'a, 's> Reader<'a, 's, '_> {
     }
 
     fn network(&mut self, name: &str, open: usize, line: usize) -> Result<(), LimitReached> {
+        if matches!(
+            name,
+            "aiohttp.ClientSession"
+                | "urllib3.PoolManager"
+                | "paramiko.SSHClient"
+                | "urllib.request.Request"
+        ) {
+            return Ok(());
+        }
         let position = usize::from(
             name.starts_with("loop.")
                 || matches!(
                     name,
-                    "requests.request" | "httpx.request" | "aiohttp.request" | "urllib3.request"
+                    "requests.request"
+                        | "httpx.request"
+                        | "aiohttp.request"
+                        | "urllib3.request"
+                        | "@urllib3.request"
+                        | "@aiohttp.request"
                 ),
         );
-        let range = self.argument_any(
+        let mut range = self.argument_any(
             open,
             position,
-            &["url", "uri", "host", "address", "fullurl"],
+            &["url", "uri", "host", "hostname", "address", "fullurl"],
         )?;
-        let operand = self.operand(range)?;
-        let host = match &operand {
-            Value::Text(url, source) if url_host(url).is_some() => {
-                if let Some(source) = source {
-                    self.contacted.insert(*source);
-                }
-                url_host(url).unwrap_or(UNKNOWN_HOST)
-            }
-            Value::Text(host, _)
-                if is_host_argument(name)
-                    && !host.is_empty()
-                    && host
-                        .bytes()
-                        .all(|byte| byte.is_ascii_alphanumeric() || b".-:".contains(&byte)) =>
+        if matches!(name, "socket.create_connection" | "socket.create_server")
+            && let Some(address) = &range
+            && self.tokens.mark(address.start, b'(')
+            && self.tokens.close(address.start) == address.end.checked_sub(1)
+        {
+            range = self
+                .tokens
+                .arguments(address.start)
+                .next()
+                .map(|(_, host)| host);
+        }
+        let line = self.argument_line(range.as_ref(), line);
+        let mut host = None;
+        if let Some(mut range) = range {
+            if matches!(name, "urllib.request.urlopen" | "@opener.open")
+                && let Some(url) = self.request_url(range.clone())?
             {
-                host
+                range = url;
             }
-            _ => UNKNOWN_HOST,
-        };
-        self.output
-            .findings
-            .hosts
-            .push(Finding::new(host, self.file, line));
+            if let Some((text, source, complete)) = self.network_text(range, 0)? {
+                let authority_ends = text
+                    .split_once("://")
+                    .is_some_and(|(_, rest)| rest.contains(['/', '\\', '?', '#']));
+                if complete || authority_ends {
+                    host = url_host(&text)
+                        .or_else(|| {
+                            (complete
+                                && is_host_argument(name)
+                                && !text.is_empty()
+                                && text.bytes().all(|byte| {
+                                    byte.is_ascii_alphanumeric() || b".-:_[]".contains(&byte)
+                                }))
+                            .then_some(text.as_ref())
+                        })
+                        .map(str::to_owned);
+                }
+                if host.is_some() {
+                    self.contacted.extend(source);
+                }
+            }
+        }
+        self.output.findings.hosts.push(Finding::new(
+            host.as_deref().unwrap_or(UNKNOWN_HOST),
+            self.file,
+            line,
+        ));
         Ok(())
+    }
+
+    fn request_url(&mut self, input: Range<usize>) -> Result<Option<Range<usize>>, LimitReached> {
+        let range = if input.len() == 1
+            && let Some(name) = self.tokens.name(input.start)
+            && !self.is_parameter(name, input.start)
+        {
+            self.bindings.constant(name, input.start).unwrap_or(input)
+        } else {
+            input
+        };
+        if let Some(first) = self.tokens.name(range.start) {
+            let open = self.tokens.chain(range.start);
+            if self.is_call(open)
+                && self.tokens.close(open) == range.end.checked_sub(1)
+                && self.resolved_name(range.start, open, first)? == "urllib.request.Request"
+            {
+                return self.argument(open, 0, "url");
+            }
+        }
+        Ok(None)
+    }
+
+    fn network_text(
+        &mut self,
+        range: Range<usize>,
+        depth: usize,
+    ) -> Result<Option<NetworkText<'s>>, LimitReached> {
+        if range.is_empty() || depth == 4 {
+            return Ok(None);
+        }
+        if let Value::Text(text, source) = self.value(range.clone(), true, 0)? {
+            return Ok(Some((text, source, true)));
+        }
+        let at = range.start;
+        if range.len() == 1 {
+            if let Kind::FormattedText(raw, literal) = self.tokens.0[at].kind {
+                return Ok(self
+                    .formatted_url(raw, literal, at)?
+                    .map(|text| (Cow::Owned(text), Some(at), false)));
+            }
+            if let Some(name) = self.tokens.name(at)
+                && !self.is_parameter(name, at)
+                && let Some(rhs) = self.bindings.constant(name, at)
+            {
+                return self.network_text(rhs, depth + 1);
+            }
+        } else if self.tokens.mark(at + 1, b'+') {
+            return Ok(self
+                .network_text(at..at + 1, depth + 1)?
+                .map(|(text, source, _)| (text, source, false)));
+        }
+        Ok(None)
+    }
+
+    fn formatted_url(
+        &mut self,
+        raw: &str,
+        literal: bool,
+        at: usize,
+    ) -> Result<Option<String>, LimitReached> {
+        self.budget.spend(raw.len())?;
+        let (prefix, field) = raw.split_once('{').unwrap_or((raw, ""));
+        let Some(mut text) = (if literal {
+            Some(prefix.to_owned())
+        } else {
+            lexer::decode(prefix, false)
+        }) else {
+            return Ok(None);
+        };
+        if let Some((name, suffix)) = field.split_once('}')
+            && module_identifier(name)
+            && !self.is_parameter(name, at)
+            && let Some(rhs) = self.bindings.constant(name, at)
+            && let Value::Text(segment, _) = self.value(rhs, false, 0)?
+        {
+            text.push_str(&segment);
+            let suffix = suffix.split('{').next().unwrap_or_default();
+            if literal {
+                text.push_str(suffix);
+            } else if let Some(suffix) = lexer::decode(suffix, false) {
+                text.push_str(&suffix);
+            }
+        }
+        Ok(Some(text))
     }
 
     fn environment(
@@ -993,6 +1173,13 @@ fn environment_member(name: &str) -> bool {
     .any(|prefix| name.starts_with(prefix))
 }
 
+fn is_environment(name: &str) -> bool {
+    matches!(
+        name,
+        "os.environ" | "os.environb" | "posix.environ" | "nt.environ"
+    )
+}
+
 fn module_identifier(name: &str) -> bool {
     let mut bytes = name.bytes();
     bytes
@@ -1018,6 +1205,16 @@ fn is_host_argument(name: &str) -> bool {
             | "poplib.POP3_SSL"
             | "nntplib.NNTP"
             | "nntplib.NNTP_SSL"
+            | "http.client.HTTPConnection"
+            | "http.client.HTTPSConnection"
+            | "socket.create_connection"
+            | "socket.create_server"
+            | "smtplib.SMTP"
+            | "smtplib.SMTP_SSL"
+            | "smtplib.LMTP"
+            | "ftplib.FTP"
+            | "ftplib.FTP_TLS"
+            | "@paramiko.connect"
     )
 }
 

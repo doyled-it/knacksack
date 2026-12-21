@@ -31,7 +31,7 @@ pub use shell::{EdgeKind, Language, ReadOutput, read_shell};
 pub use types::{CodeFindings, FilesSeen, Finding, Reason, Unfollowed};
 
 // Bump when the same input can produce different findings or file evidence.
-pub const READER_VERSION: u32 = 8;
+pub const READER_VERSION: u32 = 9;
 
 /// Read a part from its verified definitions and the files in its digest reach.
 pub fn read_part(entries: &[Entry], parts: &ExecutableParts, part: &ExecPart) -> CodeFindings {

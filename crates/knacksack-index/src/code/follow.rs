@@ -8,8 +8,8 @@ use super::{
     budget::{MAX_PACKAGE_INPUT_BYTES, STEPS_PER_BYTE},
     js,
     launch::{
-        self, BinPath, EnvironmentEffect, Launch, ROOT_ENV, fixed_system_env, launch_env, launches,
-        package_path, package_root_path,
+        self, BinPath, EnvironmentEffect, Launch, ROOT_ENV, SourceLines, fixed_system_env,
+        launch_env, launches, package_path, package_root_path,
     },
     python, shell,
     shell::{EdgeKind, Observation, ObservationKind, SearchPath},
@@ -111,6 +111,7 @@ fn package_files<'a, 'p>(
         python_site_packages,
         contents: BTreeMap::new(),
         readings: BTreeMap::new(),
+        loader_lines: BTreeMap::new(),
         reach: BTreeMap::new(),
         bytes_left: MAX_PACKAGE_INPUT_BYTES,
         steps_left: MAX_PACKAGE_INPUT_BYTES * STEPS_PER_BYTE,
@@ -145,6 +146,7 @@ struct Package<'a, 'p> {
     python_native: BTreeSet<String>,
     python_site_packages: BTreeSet<String>,
     readings: BTreeMap<ReadingKey<'a>, Rc<CachedReading>>,
+    loader_lines: BTreeMap<&'a str, Option<Rc<SourceLines>>>,
     reach: BTreeMap<&'p [String], Reach>,
     bytes_left: usize,
     steps_left: usize,
@@ -152,6 +154,28 @@ struct Package<'a, 'p> {
 }
 
 impl<'a, 'p> Package<'a, 'p> {
+    fn loader_lines(&mut self, path: &str) -> Option<Rc<SourceLines>> {
+        let entry = self
+            .files
+            .get(&fold_package_path(path))
+            .copied()
+            .flatten()?;
+        if let Some(lines) = self.loader_lines.get(entry.path.as_str()) {
+            return lines.clone();
+        }
+        let lines = if entry.kind != EntryKind::Symlink
+            && path.ends_with(".json")
+            && entry.bytes.len() <= MAX_INPUT_BYTES
+            && self.spend(entry.bytes.len()).is_ok()
+        {
+            SourceLines::parse(&entry.bytes).map(Rc::new)
+        } else {
+            None
+        };
+        self.loader_lines.insert(entry.path.as_str(), lines.clone());
+        lines
+    }
+
     fn read(&mut self, parts: &ExecutableParts, part: &'p ExecPart) -> CodeFindings {
         let reach = match (!self.exhausted).then(|| self.reach(parts, part)) {
             Some(Ok(reach)) => reach,
@@ -284,8 +308,12 @@ impl<'a> Reader<'a, '_, '_> {
             self.findings.skip(&part.definition_path, "no launch found");
         }
         for (file, launch, definition) in launches(part) {
+            let loader = self.package.loader_lines(file);
+            let source = loader
+                .as_deref()
+                .and_then(|lines| lines.definition(part, definition));
             if let Launch::Remote(url) = launch {
-                self.remote(file, url, definition);
+                self.remote(file, url, definition, source);
             } else {
                 let cwd = launch::launch_cwd(definition);
                 if let Some(cwd) = cwd.and_then(serde_json::Value::as_str)
@@ -300,7 +328,8 @@ impl<'a> Reader<'a, '_, '_> {
                     self.findings
                         .uncertain(Reason::WorkingDirectoryOutsidePackage, file, 1);
                 }
-                if let Some(bin) = self.launch_environment(file, definition, package_cwd.as_deref())
+                if let Some(bin) =
+                    self.launch_environment(file, definition, package_cwd.as_deref(), source)
                 {
                     // Preserve relative entry points for argv definitions without an
                     // explicit cwd. A hook command starts in the project by default.
@@ -310,7 +339,14 @@ impl<'a> Reader<'a, '_, '_> {
                             && matches!(launch, Launch::Argv { .. }))
                         .then_some("")
                     });
-                    self.launch(file, launch, bin, directory, part.kind == PartKind::Hook);
+                    self.launch(
+                        file,
+                        launch,
+                        bin,
+                        directory,
+                        part.kind == PartKind::Hook,
+                        source,
+                    );
                 }
             }
             if self.package.exhausted {
@@ -400,6 +436,7 @@ impl<'a> Reader<'a, '_, '_> {
         file: &str,
         definition: &serde_json::Value,
         directory: Option<&str>,
+        source: Option<&SourceLines>,
     ) -> Option<BinPath> {
         let bytes = launch_env(definition).fold(0usize, |size, (name, value)| {
             size.saturating_add(name.len())
@@ -410,12 +447,17 @@ impl<'a> Reader<'a, '_, '_> {
         }
         let mut bin = BinPath::Absent;
         for (name, value) in launch_env(definition) {
+            let line = source
+                .and_then(|source| source.field("env"))
+                .and_then(|env| env.field(name))
+                .map_or(1, |site| site.evidence_line(value));
             let name = name.to_ascii_uppercase();
             let effect = launch::environment_effect(&name);
             match effect {
                 EnvironmentEffect::Load | EnvironmentEffect::LoadAndWrite => {
                     if !value.is_some_and(|value| fixed_system_env(&name, value)) {
-                        self.findings.uncertain(Reason::LoadsCodeAtRunTime, file, 1);
+                        self.findings
+                            .uncertain(Reason::LoadsCodeAtRunTime, file, line);
                     }
                 }
                 EnvironmentEffect::Proxy if value != Some("") => {
@@ -423,7 +465,7 @@ impl<'a> Reader<'a, '_, '_> {
                         .and_then(launch::remote_host)
                         .filter(|(_, literal)| *literal)
                         .map_or("(host given at run time)", |(host, _)| host);
-                    self.findings.hosts.push(Finding::new(host, file, 1));
+                    self.findings.hosts.push(Finding::new(host, file, line));
                 }
                 _ => {}
             }
@@ -432,7 +474,7 @@ impl<'a> Reader<'a, '_, '_> {
                 EnvironmentEffect::Write | EnvironmentEffect::LoadAndWrite
             ) && value != Some("")
             {
-                self.findings.uncertain(Reason::WritesAtRunTime, file, 1);
+                self.findings.uncertain(Reason::WritesAtRunTime, file, line);
             }
             if name == "PATH" {
                 bin = value.map_or(BinPath::Absent, |path| launch_bin(path, directory));
@@ -441,7 +483,16 @@ impl<'a> Reader<'a, '_, '_> {
         Some(bin)
     }
 
-    fn remote(&mut self, file: &str, url: &str, definition: &serde_json::Value) {
+    fn remote(
+        &mut self,
+        file: &str,
+        url: &str,
+        definition: &serde_json::Value,
+        source: Option<&SourceLines>,
+    ) {
+        let line = source
+            .and_then(|site| site.field("url"))
+            .map_or(1, |site| site.evidence_line(Some(url)));
         let bytes = launch::remote_environment(definition)
             .fold(0usize, |size, (text, _)| size.saturating_add(text.len()));
         if !self.admit_launch(bytes, file) {
@@ -451,17 +502,17 @@ impl<'a> Reader<'a, '_, '_> {
             .flat_map(|(text, explicit_name)| launch::remote_env_names(text, explicit_name))
             .collect::<BTreeSet<_>>();
         for name in names {
-            self.findings.read_environment(name, file, 1);
+            self.findings.read_environment(name, file, line);
         }
         let (host, literal) =
             launch::remote_host(url).unwrap_or(("(host given at run time)", false));
-        let host = Finding::new(host, file, 1);
+        let host = Finding::new(host, file, line);
         self.findings.files.remote.push(host.clone());
         if literal {
             self.findings.hosts.push(host);
         } else {
             self.findings
-                .uncertain(Reason::RemoteHostUnresolved, file, 1);
+                .uncertain(Reason::RemoteHostUnresolved, file, line);
         }
         for command in launch::header_helpers(definition) {
             self.launch(
@@ -474,6 +525,7 @@ impl<'a> Reader<'a, '_, '_> {
                 BinPath::Absent,
                 None,
                 false,
+                None,
             );
         }
     }
@@ -485,6 +537,7 @@ impl<'a> Reader<'a, '_, '_> {
         bin: BinPath,
         directory: Option<&str>,
         hook: bool,
+        source: Option<&SourceLines>,
     ) {
         let bytes = match &launch {
             Launch::Argv { program, args } => args.iter().fold(program.len(), |size, word| {
@@ -508,9 +561,11 @@ impl<'a> Reader<'a, '_, '_> {
                     .chain(args)
                     .any(|word| word.contains("${user_config.")) =>
             {
-                return self
-                    .findings
-                    .uncertain(Reason::CommandBuiltAtRunTime, file, 1);
+                return self.findings.uncertain(
+                    Reason::CommandBuiltAtRunTime,
+                    file,
+                    launch.definition_line(source),
+                );
             }
             Launch::Argv { program, args } => self.package.measure(bytes, |budget| {
                 shell::read_argv(program, args, file, budget, search_path)
@@ -543,6 +598,9 @@ impl<'a> Reader<'a, '_, '_> {
             return;
         }
         self.move_launch_facts(file, &launch, bin, directory, hook, &mut output);
+        if let Some(source) = source {
+            launch.place_evidence(source, &mut output);
+        }
         if let Launch::Argv {
             program: "bun",
             args,
@@ -1343,6 +1401,7 @@ mod tests {
             python_site_packages: BTreeSet::new(),
             contents: BTreeMap::new(),
             readings: BTreeMap::new(),
+            loader_lines: BTreeMap::new(),
             reach: BTreeMap::new(),
             bytes_left: MAX_PACKAGE_INPUT_BYTES,
             steps_left: 1,
@@ -1384,6 +1443,7 @@ mod tests {
             python_site_packages: BTreeSet::new(),
             contents: BTreeMap::new(),
             readings: BTreeMap::new(),
+            loader_lines: BTreeMap::new(),
             reach: BTreeMap::new(),
             bytes_left: MAX_PACKAGE_INPUT_BYTES,
             steps_left: 1,

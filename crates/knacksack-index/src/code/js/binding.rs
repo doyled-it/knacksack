@@ -113,7 +113,9 @@ fn global(name: &str) -> Target<'_> {
 pub(super) enum Binding<'a> {
     Target(Target<'a>),
     Function(usize),
+    EnvironmentAlias(usize),
     Literal(&'a str),
+    UrlHost(usize),
     Path(usize),
     FallbackPath(usize),
     Home,
@@ -221,6 +223,10 @@ impl<'a> Reader<'a, '_> {
         } else if let Some(name) = syntax.word(at) {
             match self.lookup(at)? {
                 Some(Binding::Target(target)) => target,
+                Some(Binding::EnvironmentAlias(source)) => {
+                    self.unused_environment_aliases.remove(&source);
+                    Target::module("@env")
+                }
                 Some(Binding::Function(_)) => Target::module("@function"),
                 Some(Binding::Ambiguous) => Target::module("@computed"),
                 Some(_) => unknown,
@@ -368,6 +374,7 @@ impl<'a> Reader<'a, '_> {
 
     pub(super) fn forget_target(&mut self, name: &'a str) -> Result<(), LimitReached> {
         let replacement = match self.bindings.visible.get(name) {
+            Some(Binding::EnvironmentAlias(_)) => Binding::Ambiguous,
             Some(Binding::Target(target)) if target.is_env() => Binding::Ambiguous,
             Some(binding) if binding.callable() => Binding::Other,
             _ => return Ok(()),
@@ -460,14 +467,21 @@ impl<'a> Reader<'a, '_> {
             return Ok(start);
         }
         let (target, after, origin) = self.reference(rhs, 0)?;
-        if let Some(comma) = syntax.declaration_comma(start) {
-            self.declaration_commas.insert(comma, constant);
+        let initializer_end = syntax.declaration_end(start);
+        if syntax.is(initializer_end, ",") {
+            self.declaration_commas.insert(initializer_end, constant);
         }
         let binding = if target.is_env() && syntax.ends_expression(after) {
-            if constant || syntax.is(pattern, "{") {
+            if syntax.is(pattern, "{") {
                 self.handled_references.insert(origin);
+                Binding::Target(target)
+            } else if self.collecting_bindings.is_none() {
+                self.handled_references.insert(origin);
+                self.unused_environment_aliases.insert(origin);
+                Binding::EnvironmentAlias(origin)
+            } else {
+                Binding::Other
             }
-            Binding::Target(target)
         } else if target.is_env()
             && syntax
                 .member(after)
@@ -510,6 +524,13 @@ impl<'a> Reader<'a, '_> {
         {
             self.constant_paths.insert(rhs, path.into_owned());
             Binding::FallbackPath(rhs)
+        } else if constant
+            && self.collecting_bindings.is_none()
+            && let Some(end) = syntax.url_initializer_end(rhs, initializer_end)
+            && let Some(host) = self.literal_url_host(rhs..end)?
+        {
+            self.constant_urls.insert(rhs, host);
+            Binding::UrlHost(rhs)
         } else if syntax.is(rhs, "new") && syntax.is(rhs + 1, "XMLHttpRequest") {
             Binding::Target(Target::module("@xhr"))
         } else if syntax.function_expression(rhs) {
@@ -535,7 +556,9 @@ impl<'a> Reader<'a, '_> {
         if let Some(name) = syntax.word(pattern) {
             // Keep straightforward callable aliases until they are reassigned.
             // Only propagate literal values from constant declarations.
-            let binding = if constant || matches!(binding, Binding::Target(_)) {
+            let binding = if constant
+                || matches!(binding, Binding::Target(_) | Binding::EnvironmentAlias(_))
+            {
                 binding
             } else {
                 Binding::Other
@@ -730,11 +753,11 @@ impl Syntax<'_> {
             && (at == 0 || !self.is(at - 1, "as"))
     }
 
-    fn declaration_comma(self, mut at: usize) -> Option<usize> {
+    fn declaration_end(self, mut at: usize) -> usize {
         let start = at;
         while at < self.0.len() {
             if self.is(at, ",") {
-                return Some(at);
+                break;
             }
             if [";", ")", "}", "]"].iter().any(|word| self.is(at, word))
                 || self.starts_declaration(at)
@@ -744,7 +767,24 @@ impl Syntax<'_> {
             }
             at = self.next(at);
         }
-        None
+        at
+    }
+
+    fn url_initializer_end(self, start: usize, initializer_end: usize) -> Option<usize> {
+        let mut at = start;
+        if self.0.get(at)?.template_start && self.is(at + 1, "\u{24}{") {
+            while let Some(close) = self.close(at + 1, "\u{24}{") {
+                at = close + 1;
+            }
+            at += 1;
+        } else if self.is(at, "new") && self.is(at + 1, "URL") {
+            at = self.close(at + 2, "(")? + 1;
+        } else if self.literal(at).is_some() && self.is(at + 1, "+") && initializer_end > at + 2 {
+            at = initializer_end;
+        } else {
+            return None;
+        }
+        self.ends_expression(at).then_some(at)
     }
 
     pub(super) fn starts_statement(self, at: usize) -> bool {

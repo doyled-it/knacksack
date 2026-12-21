@@ -110,7 +110,7 @@ send(
             "https://example.com/payload"
         ]
     );
-    assert_eq!(got.hosts[0].line, 3);
+    assert_eq!(got.hosts[0].line, 4);
     assert!(got.unfollowed.is_empty());
 }
 
@@ -270,7 +270,7 @@ os.putenv("WRITTEN", "value")
     );
     assert_eq!(
         names(&got.env),
-        ["TOKEN", "WRITTEN", "fallback", "lower_case", "outside"]
+        ["TOKEN", "fallback", "lower_case", "outside"]
     );
     assert_eq!(
         got.unfollowed
