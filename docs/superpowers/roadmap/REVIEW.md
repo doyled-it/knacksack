@@ -105,6 +105,10 @@ Each was made by root (or an epic lead, confirmed by root) without Michael. Newe
 - 2026-12-18, #26 Codex inventory (root): `codex plugin list --json` also asks Codex's remote catalog over the network. ks now reads each marketplace with `--marketplace=<name>` (PR 113), with no fallback to the full list; remote-catalog plugins are not checked, which ks cannot manage anyway. PR 110 makes adopt stop before writing when an agent's inventory fails. PR 111 ignores the `.in_use` folder, PR 112 leaves prompt time out of status lines.
 - 2026-12-18, #26 open bug (root): adopt widened superpowers to Codex without recording the Codex hook grant, so the native Codex copy stays until the fix lands.
 
+- 2026-12-18, #26 recovery (root): when sync finds an installed but untrusted Codex hook and the run is unattended or the person declines, it warns and exits 0 (PR 118); the plugin keeps working on Claude Code and the warning names the command that finishes the grant.
+- 2026-12-20, #116 rulings (root): http and mcp_tool handlers count as the strongest tier; an empty powers table reads "The publisher declares nothing."; a declined lock names `ks add <pkg> --without <part>`.
+- 2026-12-21, #116 follow-ups (root): five older proof transcripts (ask-code-parts, path-marketplace, powers, progress, sync-commands) still quote the old "What the code does:" label; regenerate them in the next real-agent proof run before 0.1.0. A SIGTERM, SIGHUP or kill -INT can leave the terminal on the alternate screen (Ctrl-C, decline and answer restore it), and a closed terminal can spin in the input reader as the old inline prompt did; both need a signal dependency and are noted in AGENTS.md for a later issue.
+
 ## Decided by Michael
 
 - 2026-12-14: the registry index carries each hook's and MCP server's declared powers (covered by the signed powers digest), so ks info shows them in plain words before install. A v1 format change, made before release.
@@ -134,6 +138,9 @@ Each was made by root (or an epic lead, confirmed by root) without Michael. Newe
 - 2026-12-18, #26: merge agentic-dev-setup PR 16 and rebuild ks on his Mac from main after the switch.
 - 2026-12-18: doctor, verify and adopt skip `__pycache__` folders the package source does not ship (Python writes them when a hook runs); `-v` lists them. A tampered .pyc there goes unreported.
 - 2026-12-18: roadmap Version 8. New v1 issue "Make reviews and adopt easy to read": uv-style output and prompts weighted by risk, with mockups agreed before any build. Michael: people will press y without reading output this long and uniform.
+
+- 2026-12-18, #116 design (D gate): review layout A, decision first, with two colour tiers and "not declared" in red; adopt B (counts only, changed code asked separately, default No); lock C; status and end summary A; y/n/c stacked, n default, c opens a checkbox picker; a check mark on answered lines; crossterm 0.29 with default features off.
+- 2026-12-21, #116 sections: boxes, shown full screen so resizing redraws them; minimum 50 columns and 10 rows; KNACKSACK_NO_FULLSCREEN=1 opt-out with no mouse capture; ks info --local prints the same review. Passed the S gate on PR 120.
 
 ## Waiting for Michael's go (outward steps)
 
