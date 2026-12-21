@@ -403,3 +403,56 @@ fn definition_findings_use_their_json_value_lines() {
         }
     }
 }
+
+#[test]
+fn follows_process_defaults_only_for_calls_without_overrides() {
+    let source = "import {spawnSync} from 'node:child_process';
+function cli(cmd, spawn = spawnSync) { spawn('stripe', [cmd]); }
+cli('status');
+function latest(run) { run('npm', ['view']); }
+export function guidance(run = spawnSync) { latest(run); }
+guidance();
+";
+    let got = read_js(source, "test.mjs", 1, &mut Budget::default()).findings;
+    assert_eq!(
+        got.programs
+            .iter()
+            .map(|item| (item.name.as_str(), item.line))
+            .collect::<Vec<_>>(),
+        [("npm", 4), ("stripe", 2)]
+    );
+
+    for call in [
+        "cli('status', custom);",
+        "cli(...args);",
+        "unknown(cli);",
+        "const obj = {cli};",
+        "cli.call(null, 'status', custom);",
+    ] {
+        let source = format!("{source}{call}");
+        let got = read_js(&source, "test.mjs", 1, &mut Budget::default()).findings;
+        assert!(
+            got.programs.iter().all(|item| item.name != "stripe"),
+            "{call}"
+        );
+        assert!(
+            got.unfollowed
+                .iter()
+                .any(|item| item.reason == knacksack_index::code::Reason::ComputedAccess),
+            "{call}"
+        );
+    }
+
+    for source in [
+        "function cli(run = spawnSync) { run = other; run('stripe'); } cli();",
+        "function cli(run = spawnSync) { run += other; run('stripe'); } cli();",
+        "function cli(spawnSync, run = spawnSync) { run('stripe'); } cli(other);",
+    ] {
+        let source = format!("import {{spawnSync}} from 'node:child_process';\n{source}");
+        let got = read_js(&source, "test.mjs", 1, &mut Budget::default()).findings;
+        assert!(
+            got.programs.iter().all(|item| item.name != "stripe"),
+            "{source}"
+        );
+    }
+}

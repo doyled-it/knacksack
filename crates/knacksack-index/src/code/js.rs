@@ -11,6 +11,7 @@ use super::{
 mod binding;
 #[path = "tables/js.rs"]
 mod calls;
+mod defaults;
 mod environment;
 mod hoist;
 mod lexer;
@@ -88,6 +89,7 @@ pub(super) fn read_admitted_js(
         constant_paths: BTreeMap::new(),
         constant_urls: BTreeMap::new(),
         function_parameters: BTreeMap::new(),
+        process_defaults: BTreeMap::new(),
         callback_parameters: BTreeMap::new(),
         callback_ends: BTreeMap::new(),
         hoisted: BTreeMap::new(),
@@ -270,6 +272,7 @@ struct Reader<'a, 'b> {
     constant_paths: BTreeMap<usize, String>,
     constant_urls: BTreeMap<usize, (String, usize)>,
     function_parameters: BTreeMap<usize, Vec<(&'a str, Binding<'a>)>>,
+    process_defaults: BTreeMap<usize, usize>,
     callback_parameters: BTreeMap<usize, CallbackScope<'a>>,
     callback_ends: BTreeMap<usize, usize>,
     hoisted: hoist::ScopeBindings<'a>,
@@ -690,6 +693,15 @@ impl<'a> Reader<'a, '_> {
                     && let Some(target) = self.environment_argument(equal + 1..param.end)?
                 {
                     binding = Binding::Target(target);
+                }
+                if let Some(&source) = self.process_defaults.get(&param.start)
+                    && let Some(Binding::Target(target)) = self.lookup(source)?
+                    && matches!(target.action(), Some(Action::Process))
+                {
+                    binding = Binding::Target(target);
+                    if syntax.is(equal, "=") && syntax.word(equal + 1) == syntax.word(source) {
+                        self.handled_references.insert(equal + 1);
+                    }
                 }
                 self.handled_references.insert(param.start);
                 parameters.push((name, binding));

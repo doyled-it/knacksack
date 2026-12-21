@@ -110,6 +110,8 @@ impl<'a> Reader<'a, '_> {
             }
         }
         self.keep_direct_functions(&mut scopes)?;
+        self.collect_process_defaults(&scopes, MODULE)
+            .map_err(|limit| (limit, syntax.0.first().map_or(1, |token| token.line)))?;
         for bindings in scopes.values_mut() {
             // Keep literal propagation source ordered. This pass is only for
             // callable bindings, module namespaces and conflicting definitions.
