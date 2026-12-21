@@ -217,49 +217,124 @@ Sync asks once before installing executable parts that need confirmation.
 Installing a package for an agent that does not own it in this scope requires
 review of the parts the agent runs, even when the lock and machine already
 approve them. This includes installing from a lock written before sync.
-The prompt groups parts by package and agent and shows what each part runs or loads, what its
-publisher says it needs, and why it needs confirmation. For a package from a folder
-marketplace, one line beneath the package header shows the resolved folder and
-the path declared in the manifest. Each powers statement starts with
-`The publisher says` and ends with `Nothing enforces this yet.` The entries
-themselves come with `-v`. Each selectable number covers a loader hook event, a
-skill or command containing a frontmatter hook, or one MCP server, language
-server, monitor, module or command setting. A part with no powers table says `does not say what it
-may do` and tells you to assume unrestricted reads, writes and network access.
+The review shows each package once with its locked source, any marketplace
+it came through, the agents that need approval, and why it needs approval
+again. A source is known when this machine has confirmed executable parts
+from that exact source. A folder marketplace also shows the resolved folder
+and its declared path.
+
+Hook rows group commands that run the same script. Each row describes what the
+hooks can do on each agent and names the events an agent skips. If a script or
+exec-form hook has any argument containing whitespace or `:/=@%+`, the review
+shows its argument list. Plain arguments, such as `-rf .` in `rm -rf .`, stay
+hidden until you use `-v`. When grouped hooks use different argument lists, the
+review labels each displayed list with its event. HTTP hooks show their
+destinations. The default review shows up to 2,000 characters of hook arguments
+and URLs in total. Use `-v` for the full text, all event names, shells and raw
+hook IDs. The IDs also appear in JSON.
+
+The review shows how other executable parts launch, including command
+arguments and server URLs. It flags unpinned package runs, installs and adds,
+remote Deno scripts, Cargo registry crate launches, and Ruby gem and bundle
+execution. Exact package versions and local installs stay quiet. Use `./`,
+`../`, or `file:` to identify a relative local npm install. Pip also accepts
+relative filesystem paths, local wheels and source archives, and local
+requirements and constraint files without a warning. `npm install` and
+`npm ci` without a package argument also stay quiet. For Docker and Podman,
+the review flags an image without a tag or digest, or with the `:latest` tag.
+Other image tags are mutable and stay quiet.
+
+The review prints `ks cannot tell what this fetches` in three cases.
+
+- It cannot classify the arguments to a known runner or wrapper, a shell
+  command payload such as `sh -c`, `eval`, `su -c`, `ssh`, or
+  `docker exec` or `podman exec`. It follows commands inside subshells,
+  traps, `find -exec`, `find -execdir`, `find -ok`, `find -okdir`, and
+  `parallel`. It warns when it
+  encounters a shell function definition or `case` statement it cannot
+  classify, or when a variable or escape makes the program name uncertain.
+  An HTTP registry or index override also triggers this warning. HTTPS
+  overrides do not trigger it. Pip requirements or constraints supplied by
+  an HTTP or HTTPS URL also trigger this warning.
+- The command uses shell command substitution with `$(...)` or backticks,
+  or process substitution with `<(...)` or `>(...)`.
+- A pipeline feeds a download into a shell or interpreter.
+
+Ordinary quotes, argument variables, arithmetic expansions such as
+`$((1 + 2))`, and plain redirections such as `>`, `>>` and `2>&1` stay quiet
+on their own. An executable path may start with `~/` or with a variable
+followed by `/`. The recognized variables are `HOME`, `PWD`, `TMPDIR`,
+`XDG_DATA_HOME`, `CLAUDE_PLUGIN_DATA`, `PLUGIN_ROOT`,
+`CLAUDE_PLUGIN_ROOT`, `PROJECT_DIR`, and `CLAUDE_PROJECT_DIR`. Braced forms
+and the `${XDG_DATA_HOME:-...}/` fallback form also work. A bare variable
+used as the program still triggers the unknown-fetch warning. The review
+does not inspect inline interpreter code such as `node -e`, `python -c`,
+`perl -e` or `ruby -e`, follow unlisted wrappers, or connect a download to a
+separate command that runs the downloaded file. It does not resolve shell
+aliases such as `alias a='npx pkg'; a`. It does not flag `node URL`,
+`bun run URL`, `deno run npm:pkg` or `python -m pipx run`. It also flags remote
+MCP servers and unencrypted HTTP connections for MCP servers and HTTP hooks.
+The review marks a missing powers declaration as `not declared` and an empty one as `declares nothing`; `ks info` and `ks why` use the same `declares nothing` line for an empty declaration.
+For declared powers, each statement starts with `The publisher says` and
+ends with `Nothing enforces this yet.` Use `-v` to list the declared entries.
+The review also says `ks cannot verify this code.`
+
+When sync or add needs only local confirmation, it shows a compact review if
+every agent that will run the package owns it in this scope and the approvals
+match both `ks.lock` and the last successful sync. Each row lists its strongest
+capabilities and counts the weaker ones. Run the same command again with `-v`
+for the full review. A first installation for an agent, a missing sync record,
+or an approval added or changed since the last successful sync gets the full
+review.
 
 | Situation | Example reason |
 | --- | --- |
-| New part | `new` |
-| Definition changed | `the definition changed since you approved 1.0.0` |
-| Shared code changed | `code shipped with this package changed since you approved 1.0.0` |
-| Definition and shared code changed | `code shipped with this package and the part's definition changed since you approved 1.0.0` |
-| Declared powers changed | `the declared powers changed since you approved 1.0.0` |
-| Earlier executable content unavailable | `changed since you approved 1.0.0` |
+| Definition changed | `Changed since you approved 1.0.0: the definition changed` |
+| Shared code changed | `Changed since you approved 1.0.0: code shipped with this package changed` |
+| Declared powers changed | `Changed since you approved 1.0.0: the declared powers changed` |
 | Same tree with an older approval digest | `approved under an older digest format` |
 | Local confirmation needed | `the lock approves this; confirm it on this machine` |
 | Codex hook grant needed | `this hook needs a Codex trust grant` |
 | Codex confirmation for a new store checksum | `content changed since you confirmed it` |
 
-When content and powers both changed, the reason mentions both. Raw hook IDs
-appear only with `-v` and in `--json`. Enter `y` to accept the listed parts.
-When the prompt offers `s`, enter it and then the numbers to skip, such as
-`1,3`. Sync asks again for an invalid list and declines after three invalid
-attempts. A valid list accepts the remaining parts in the same review.
+At `Let <package> run this code?`, press `y` to accept, or press Enter or `n`
+to decline. When `c` is offered, press it to choose parts to leave out. On a
+terminal with a UTF-8 locale the question takes one keypress, shows nothing you
+typed, and is replaced by one answered line. With `TERM=dumb`, a non-UTF-8
+locale or no raw mode, type the letter and press Enter. In the checkbox picker,
+move with Up and Down or `k` and `j`. Each row leads with what the part can do,
+as the review above it does, followed by the hook event and script in dimmed
+text. One row stands for one event, because leaving out `hook:<event>` removes
+that event from every script. Press Space to select or clear the current group.
+The text below that group shows what clearing it removes. Press Enter to
+continue, or Esc or Ctrl-C to return to the confirmation with your previous
+choices. Enter with every box cleared declines the installation. Review the
+`Left out` list and answer `y` to install the rest, or `c` to change your
+choices.
+
+The checkbox picker needs terminals on both standard input and standard error
+and a nonempty `TERM` other than `dumb`. Set `TERM=dumb` for a line-by-line
+picker when using a screen reader. The line picker also opens when `TERM`
+is unset, the frame cannot fit on screen, or raw mode is unavailable.
+Answer `y` at each `Leave out? [y/N]` prompt for a group you want to exclude.
+`NO_COLOR` works with the checkbox picker. JSON and unattended runs do not open
+either picker.
+If SIGTERM or SIGHUP ends the process during the checkbox picker, the terminal
+may remain in raw mode with the cursor hidden.
+
+The compact lock prompt asks for local confirmation and offers no picker. Declining it names the other ways to leave a part out: `ks add <package> --without <part>`, or `without = [...]` in the entry in `ks.toml`.
+
+When the prompt covers only hooks that are already installed and lack a Codex
+trust grant, it asks `Trust the installed hooks of <package>?`, with `no, leave
+them untrusted` as the default.
 
 Only direct dependencies in the root `ks.toml` can be skipped at the prompt.
 To exclude part of a transitive dependency, add it directly with
-`ks add <pkg> --without <entry>`. A skip applies to every agent, even if you already approved the part for one agent.
-Skipping a frontmatter hook leaves out its container, including hooks in other
-files in the same skill folder. These are the group and hook lines from a
-sample prompt.
-
-```text
-  1. skill s1 (3 hooks)
-    skipping this leaves out the whole skill s1, including hooks in other files in its folder
-    hook: pre_tool_use in skill s1 (skills/s1/SKILL.md) runs `first-hook`
-    hook: pre_tool_use in skill s1 (skills/s1/SKILL.md) runs `second-hook`
-    hook: pre_tool_use in skill s1 (skills/s1/reference.md) runs `reference-hook` (cannot be skipped on its own; skipping skill s1 also leaves it out)
-```
+`ks add <pkg> --without <entry>`. An exclusion applies to every agent. Leaving
+out a loader hook event excludes that event from every script, including any
+hooks that already have approval. Leaving out a frontmatter hook excludes its
+skill, command or agent definition, including other hooks in the same
+container. The picker lists those effects before you confirm.
 
 Sync records skips as `without` entries in the manifest, writes the lock, then
 applies the installation. Declining leaves the manifest, lock, approval records,
@@ -353,17 +428,22 @@ The first sync for each affected scope and agent reapplies every managed
 package there and asks you to restart the agent. Existing lock approvals
 keep their digests.
 
-Sync asks you to restart each agent to load package changes. When an
+One `Next` line lists the agents to restart to load package changes. When an
 installed hook or MCP server in a retained package changed or was removed,
 the cause is `the previous version of a hook or MCP server may run once
 more`. When another kind of executable part in a retained package changed
 or was removed, the cause is `the previous version of code this package runs
-may run once more`. Sync compares part digests in the two locks. Changes to
+may run once more`. These details appear on `help:` lines under the restart
+instruction. Sync compares part digests in the two locks. Changes to
 skills, text or a publisher's declaration alone give no cause.
 
-When sync removes plugins, it asks you to restart the affected agent to stop
-them. A sync that also installs or updates packages prints both warnings for
-that agent.
+When sync removes plugins, a separate `Next` line lists the agents to restart
+to stop them. A sync that also installs or updates packages prints both
+instructions.
+
+Incomplete checks and other warnings appear as `Problem` entries. Short notes
+about agent definitions and hook events that Codex cannot use appear as one
+count. Use `-v` to see the notes in full.
 
 Sync groups new hooks from plugin hook loaders into one count per package.
 Only hooks available to a selected agent count. Frontmatter hook notices

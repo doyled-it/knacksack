@@ -1,7 +1,7 @@
 //! Scope command locking and locally verified sync stamps.
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs,
     path::{Path, PathBuf},
     time::Duration,
@@ -16,7 +16,7 @@ use crate::{
         AdapterError, Agent, PackageKind, ScopeId,
         state::{self, ScopeLock},
     },
-    lock::Lock,
+    lock::{Approval, Lock},
     output::diagnostic::Diagnostic,
     resolve::lockgen::paths_match,
     scope::ScopePaths,
@@ -127,6 +127,15 @@ pub struct Stamp {
     path_packages: Vec<PathBuf>,
     pub(super) kinds: Kinds,
     pub(crate) skipped: Skips,
+    #[serde(default)]
+    approvals: BTreeMap<String, StampedApprovals>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct StampedApprovals {
+    source: String,
+    parts: BTreeSet<Approval>,
 }
 
 impl Stamp {
@@ -147,7 +156,37 @@ impl Stamp {
             path_packages: path_packages(lock),
             kinds,
             skipped: Skips::new(),
+            approvals: lock
+                .packages
+                .iter()
+                .filter(|package| !package.approvals.is_empty())
+                .map(|package| {
+                    (
+                        package.name.clone(),
+                        StampedApprovals {
+                            source: package.source.to_string(),
+                            parts: package.approvals.iter().cloned().collect(),
+                        },
+                    )
+                })
+                .collect(),
         }
+    }
+
+    pub(super) fn read(path: &Path, scope: &ScopeId) -> Option<Self> {
+        let bytes = fs::read(path).ok()?;
+        let stamp: Self = serde_json::from_slice(&bytes).ok()?;
+        (stamp.schema == SCHEMA && stamp.scope == scope.key()).then_some(stamp)
+    }
+
+    pub(super) fn matches_lock(&self, bytes: &str) -> bool {
+        self.lock_sha256 == digest(bytes)
+    }
+
+    pub(super) fn recorded_approval(&self, name: &str, source: &str, part: &Approval) -> bool {
+        self.approvals
+            .get(name)
+            .is_some_and(|record| record.source == source && record.parts.contains(part))
     }
 
     /// Return the stamp only when all inputs, including path package checksums, match.
@@ -158,13 +197,10 @@ impl Stamp {
         lock_bytes: &str,
         lock: &Lock,
     ) -> Option<Self> {
-        let bytes = fs::read(path).ok()?;
-        let stamp: Self = serde_json::from_slice(&bytes).ok()?;
-        if stamp.schema != SCHEMA
-            || stamp.scope != session.scope.key()
-            || stamp.ks_version != KS_VERSION
+        let stamp = Self::read(path, &session.scope)?;
+        if stamp.ks_version != KS_VERSION
             || stamp.manifest_sha256 != digest(manifest)
-            || stamp.lock_sha256 != digest(lock_bytes)
+            || !stamp.matches_lock(lock_bytes)
             || stamp.path_packages != path_packages(lock)
             || lock.packages.iter().any(|p| {
                 stamp

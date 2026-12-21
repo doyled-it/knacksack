@@ -1,5 +1,6 @@
 //! Plan adoption and retire native copies after managed verification.
 
+mod code;
 mod plan;
 mod removal;
 
@@ -23,6 +24,7 @@ use crate::{
     },
 };
 
+pub(crate) use code::{CodeChange, revisions_match};
 pub(crate) use plan::Planner;
 pub(crate) use removal::{Confirmation, PreviewEdit, remove};
 
@@ -43,6 +45,16 @@ pub(crate) struct NativeMatch {
 }
 
 impl Candidate {
+    pub fn installed_revision(&self) -> Option<&str> {
+        if self.agent == Agent::Codex {
+            self.native_match
+                .as_ref()
+                .map(|matched| matched.revision.as_str())
+        } else {
+            self.native.reported_revision()
+        }
+    }
+
     pub fn note_key(&self) -> (&'static str, String, NativeScope) {
         (
             self.agent.as_str(),
@@ -78,6 +90,7 @@ pub(crate) struct Plan {
     pub preview_rows: Vec<Candidate>,
     pub preview_notes: BTreeMap<(&'static str, String, NativeScope), PreviewEdit>,
     pub target_reviews: Vec<Needed>,
+    pub code_changes: BTreeMap<String, CodeChange>,
     pub implicit_selection: bool,
 }
 
@@ -180,6 +193,16 @@ pub(crate) struct Adoption<'a> {
 }
 
 impl Adoption<'_> {
+    pub fn compare_code(&self, plan: &mut Plan) -> Result<(), Diagnostic> {
+        for package in &plan.packages {
+            if let Some(change) = code::compare(self, package)? {
+                plan.code_changes
+                    .insert(package.locked.name.clone(), change);
+            }
+        }
+        Ok(())
+    }
+
     pub fn preview_edits(&self, plan: &mut Plan) {
         plan.preview_notes = removal::preview_edits(self, &plan.packages);
     }

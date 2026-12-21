@@ -1228,22 +1228,32 @@ fn sync_status_excludes_waiting_for_confirmation() {
 
 #[test]
 fn committed_lock_prompts_once_before_writes_and_acceptance_preserves_lock_bytes() {
-    committed_lock_prompts_once(false, false);
+    committed_lock_prompts_once(false, false, false, false);
+}
+
+#[test]
+fn approval_added_since_the_last_sync_gets_the_full_review() {
+    committed_lock_prompts_once(false, false, true, true);
+}
+
+#[test]
+fn stamped_approval_for_an_unowned_agent_gets_the_full_review() {
+    committed_lock_prompts_once(false, false, true, false);
 }
 
 #[test]
 fn committed_old_format_approval_asks_once_and_rewrites_the_digest() {
-    committed_lock_prompts_once(true, false);
+    committed_lock_prompts_once(true, false, false, false);
 }
 
 #[test]
 fn locked_lsp_only_install_declines_before_writes_then_audits_offline() {
-    committed_lock_prompts_once(false, true);
+    committed_lock_prompts_once(false, true, false, false);
 }
 
-fn committed_lock_prompts_once(old_format: bool, lsp_only: bool) {
-    use super::trust::{Answer, Case, Needed, Prompter};
-    use crate::agents::env::CommandOutput;
+fn committed_lock_prompts_once(old_format: bool, lsp_only: bool, stamped: bool, pulled: bool) {
+    use super::trust::{Answer, Case, Needed, Prompter, write_prompt_lines};
+    use crate::{agents::env::CommandOutput, output::theme::Theme};
     use std::cell::Cell;
 
     struct FakePrompt {
@@ -1251,6 +1261,8 @@ fn committed_lock_prompts_once(old_format: bool, lsp_only: bool) {
         accept: bool,
         old_format: bool,
         lsp_only: bool,
+        pulled: bool,
+        compact: bool,
     }
     impl Prompter for FakePrompt {
         fn confirm(&self, needed: &[Needed], _: &[crate::sync::trust::PartKey]) -> Answer {
@@ -1275,6 +1287,26 @@ fn committed_lock_prompts_once(old_format: bool, lsp_only: bool) {
                     part.description()
                         .contains("connects to `https://example.test/mcp`")
                 }));
+            }
+            let mut output = Vec::new();
+            write_prompt_lines(&mut output, &Theme::plain(80), needed, &[], false).unwrap();
+            let output = String::from_utf8(output).unwrap();
+            assert_eq!(output.contains("matches ks.lock"), self.compact, "{output}");
+            if self.compact && !self.lsp_only {
+                assert!(
+                    output.contains("talks to a server it does not control"),
+                    "{output}"
+                );
+                assert!(
+                    output.contains("connects to `https://example.test/mcp`"),
+                    "{output}"
+                );
+            }
+            if self.pulled {
+                assert!(
+                    output.contains("This approval was not recorded at the last sync."),
+                    "{output}"
+                );
             }
             if self.accept {
                 Answer::Accepted
@@ -1362,6 +1394,23 @@ fn committed_lock_prompts_once(old_format: bool, lsp_only: bool) {
     );
     fs::write(&session.paths.manifest, manifest).unwrap();
     fs::write(&session.paths.lock, &lock).unwrap();
+    if stamped {
+        let mut previous = Lock::parse(&lock).unwrap();
+        if pulled {
+            previous.packages[0].approvals.pop();
+        }
+        let bytes = previous.write().unwrap();
+        fs::create_dir_all(session.stamp_path().parent().unwrap()).unwrap();
+        Stamp::new(
+            &session.scope,
+            manifest,
+            &bytes,
+            &previous,
+            Default::default(),
+        )
+        .write(&session.stamp_path())
+        .unwrap();
+    }
     let snapshot = || crate::checksum::entries_from_dir(&scope_dir).unwrap();
     let before = snapshot();
     let engine = Engine {
@@ -1372,12 +1421,13 @@ fn committed_lock_prompts_once(old_format: bool, lsp_only: bool) {
         stamp: &session.stamp_path(),
         fetch: &FetchOptions::default(),
     };
-    let run = |prompter: &FakePrompt, trust: bool| {
+    let run = |prompter: &FakePrompt, trust: bool, repair: bool| {
         engine
             .sync(
                 &Request {
                     locked: !old_format,
                     trust,
+                    repair,
                     prompter: Some(prompter),
                     ..Request::default()
                 },
@@ -1396,28 +1446,32 @@ fn committed_lock_prompts_once(old_format: bool, lsp_only: bool) {
         accept: false,
         old_format,
         lsp_only,
+        pulled,
+        compact: false,
     };
-    let declined = run(&no, false);
+    let declined = run(&no, false, false);
     assert_eq!(no.calls.get(), 1);
     assert!(declined.blocked.is_some());
     assert_eq!(before, snapshot());
     assert!(!env.state_dir.join("trust").exists());
     assert!(!env.state_dir.join("agents").exists());
-    assert!(!session.stamp_path().exists());
+    assert_eq!(session.stamp_path().exists(), stamped);
     let yes = FakePrompt {
         calls: Cell::new(0),
         accept: true,
         old_format,
         lsp_only,
+        pulled,
+        compact: false,
     };
-    let installed = run(&yes, false);
+    let installed = run(&yes, false, false);
     assert_eq!(yes.calls.get(), 1);
     assert!(installed.blocked.is_none() && installed.failed.is_empty());
     let installed_lock = fs::read_to_string(&session.paths.lock).unwrap();
     assert_eq!(installed_lock == lock, !old_format);
     assert!(env.state_dir.join("trust/local-approvals.json").exists());
     let calls = runner.calls().len();
-    let audited = run(&yes, false);
+    let audited = run(&yes, false, false);
     assert!(audited.audited);
     assert!(audited.notes.is_empty() && audited.warnings.is_empty());
     assert_eq!(yes.calls.get(), 1);
@@ -1427,8 +1481,19 @@ fn committed_lock_prompts_once(old_format: bool, lsp_only: bool) {
     }
     let trust = env.state_dir.join("trust/local-approvals.json");
     fs::remove_file(trust).unwrap();
+    let compact = FakePrompt {
+        calls: Cell::new(0),
+        accept: false,
+        old_format,
+        lsp_only,
+        pulled: false,
+        compact: true,
+    };
+    let declined = run(&compact, false, true);
+    assert_eq!(compact.calls.get(), 1);
+    assert!(declined.blocked.is_some());
     fs::remove_file(session.stamp_path()).unwrap();
-    let unattended = run(&no, true);
+    let unattended = run(&no, true, false);
     assert!(unattended.blocked.is_none() && unattended.failed.is_empty());
     assert_eq!(no.calls.get(), 1);
     assert_eq!(fs::read_to_string(&session.paths.lock).unwrap(), lock);
@@ -1850,7 +1915,7 @@ fn add_with_skip(selector: &'static str, file: &str, contents: &str) {
     let report = run(&decline, false).unwrap();
     assert_eq!(
         report.blocked.unwrap().help,
-        ["answer s at the prompt to skip a part, or pass `--without <part>`"]
+        ["choose parts to leave out at the prompt, or pass `--without <part>`"]
     );
     assert_eq!(decline.0.get(), 1);
     assert_eq!(crate::checksum::entries_from_dir(&scope).unwrap(), before);

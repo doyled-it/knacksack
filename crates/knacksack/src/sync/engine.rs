@@ -1,6 +1,12 @@
 //! Coordinate scope inputs, locked trees, and agent adapters.
 
-use std::{cell::RefCell, collections::BTreeSet, fs, path::Path};
+use std::{
+    cell::RefCell,
+    collections::BTreeSet,
+    fs,
+    path::Path,
+    time::{Duration, Instant},
+};
 
 use crate::{
     ExitCode,
@@ -113,6 +119,8 @@ pub struct Report {
     pub installed: BTreeSet<String>,
     /// Removed packages counted from ownership markers.
     pub removed: usize,
+    pub(crate) resolution_elapsed: Duration,
+    pub(crate) package_changes: notices::PackageChanges,
 }
 
 /// Inject the adapter and network-facing dependencies so the fast path can be tested in isolation.
@@ -129,6 +137,12 @@ pub struct Engine<'a> {
     pub stamp: &'a Path,
     /// Git and store fetch settings.
     pub fetch: &'a FetchOptions,
+}
+
+pub(crate) struct AdoptionLock<'a> {
+    pub reviewed: &'a [LockedPackage],
+    pub excluded: &'a BTreeSet<String>,
+    pub preview: &'a Lock,
 }
 
 /// What one adapter applies, and the lock the scope had before this run.
@@ -158,7 +172,7 @@ impl Engine<'_> {
         } else {
             Ok(guard?)
         };
-        self.sync_inner(request, guard, &[], None, load, make_catalog)
+        self.sync_inner(request, guard, None, load, make_catalog)
     }
 
     /// Reconcile an adoption using its reviewed lock while the caller holds the command lock.
@@ -166,30 +180,25 @@ impl Engine<'_> {
         &self,
         request: &Request<'_>,
         guard: &ScopeLock,
-        reviewed: &[LockedPackage],
-        preview: &Lock,
+        adoption: AdoptionLock<'_>,
         load: impl FnOnce() -> Result<(String, Option<String>), Diagnostic>,
         make_catalog: impl FnOnce(&Manifest, &Path, Option<&Lock>) -> CompositeCatalog,
     ) -> Result<Report, Diagnostic> {
-        self.sync_inner(
-            request,
-            Ok(Some(guard)),
-            reviewed,
-            Some(preview),
-            load,
-            make_catalog,
-        )
+        self.sync_inner(request, Ok(Some(guard)), Some(adoption), load, make_catalog)
     }
 
     fn sync_inner(
         &self,
         request: &Request<'_>,
         guard: Result<Option<impl Sized>, Diagnostic>,
-        reviewed: &[LockedPackage],
-        preview: Option<&Lock>,
+        adoption: Option<AdoptionLock<'_>>,
         load: impl FnOnce() -> Result<(String, Option<String>), Diagnostic>,
         make_catalog: impl FnOnce(&Manifest, &Path, Option<&Lock>) -> CompositeCatalog,
     ) -> Result<Report, Diagnostic> {
+        let reviewed = adoption
+            .as_ref()
+            .map_or(&[][..], |adoption| adoption.reviewed);
+        let preview = adoption.as_ref().map(|adoption| adoption.preview);
         let (original_manifest, lock_bytes) = load()?;
         let existing = lock_bytes.as_deref().map(Lock::parse).transpose()?;
         let is_remove = matches!(request.operation, Operation::Remove(_));
@@ -328,6 +337,7 @@ impl Engine<'_> {
             installed,
             checked: RefCell::new(BTreeSet::new()),
         };
+        let resolution_start = Instant::now();
         let lock = if request.repair {
             existing.clone().ok_or_else(no_lock)?
         } else if valid {
@@ -383,6 +393,21 @@ impl Engine<'_> {
             );
             result.lock
         };
+        let resolution_elapsed = resolution_start.elapsed();
+        if let Some(adoption) = adoption
+            && let Some(package) = lock
+                .packages
+                .iter()
+                .find(|package| adoption.excluded.contains(&package.name))
+        {
+            return Err(Diagnostic::new(
+                format!(
+                    "the selected adoptions require {}, which was left out",
+                    package.name
+                ),
+                ExitCode::Failure,
+            ));
+        }
 
         let mut changed = existing
             .as_ref()
@@ -518,6 +543,7 @@ impl Engine<'_> {
                 .collect::<Result<Vec<_>, _>>()
                 .map_err(adapter_error)?;
             let mut report = Report::new(lock.clone(), notes.clone());
+            report.resolution_elapsed = resolution_elapsed;
             report.absent_agents = absent.clone();
             report.warnings.clone_from(&warnings);
             let mut planned = Vec::new();
@@ -779,6 +805,27 @@ impl Engine<'_> {
                     let direct = manifest::parse(&manifest_bytes)?;
                     let adopting =
                         !reviewed.is_empty() || matches!(request.operation, Operation::AddMany(_));
+                    if !adopting
+                        && matches!(request.operation, Operation::Sync | Operation::Add(_))
+                        && let Some(stamp) = Stamp::read(self.stamp, &self.session.scope)
+                    {
+                        let unowned = planned
+                            .iter()
+                            .flat_map(|(_, wanted, owned, _)| {
+                                wanted.packages.iter().filter_map(|package| {
+                                    (!package.approvals.is_empty()
+                                        && trust::needs_installation_review(
+                                            owned,
+                                            &package.name,
+                                            &package.source,
+                                        ))
+                                    .then_some(package.name.as_str())
+                                })
+                            })
+                            .collect();
+                        trust::describe_lock_review(&mut report.needed, previous, &stamp, &unowned);
+                    }
+                    let compact = trust::compact_packages(&report.needed);
                     let skippable: Vec<_> = if adopting || request.locked {
                         Vec::new()
                     } else {
@@ -786,6 +833,7 @@ impl Engine<'_> {
                             .needed
                             .iter()
                             .filter(|part| direct.dependencies.contains_key(&part.package))
+                            .filter(|part| !compact.contains(part.package.as_str()))
                             .map(Needed::key)
                             .filter(|key| manifest::valid_without(&key.selector))
                             .collect::<BTreeSet<_>>()
@@ -950,7 +998,7 @@ impl Engine<'_> {
         }
         let mut versions = Vec::new();
         if !request.dry_run && !planned.is_empty() {
-            crate::progress::phase("Applying agent changes", Some(planned.len()));
+            crate::progress::phase("Applying", Some(planned.len()));
         }
         for (adapter, wanted, owned, plan) in planned {
             if !request.dry_run {
@@ -1126,6 +1174,8 @@ impl Engine<'_> {
                     && selected.commit == reviewed.commit
                     && selected.version == reviewed.version
                     && selected.checksum == reviewed.checksum
+                    && selected.without == reviewed.without
+                    && selected.agents == reviewed.agents
             }) {
                 return Err(Diagnostic::new(
                     format!(
@@ -1305,10 +1355,41 @@ impl Engine<'_> {
             .map(|p| p.name.clone())
             .collect();
         report.installed.extend(changed_here.iter().cloned());
-        let removed = before
+        for package in packages
             .iter()
-            .filter(|p| !packages.iter().any(|next| next.name == p.name))
-            .count();
+            .filter(|package| changed_here.contains(&package.name))
+        {
+            let kind = if before.iter().any(|old| old.name == package.name) {
+                notices::ChangeKind::Updated
+            } else {
+                notices::ChangeKind::Added
+            };
+            report
+                .package_changes
+                .entry(notices::PackageChange {
+                    name: package.name.clone(),
+                    kind,
+                    version: package.version.clone(),
+                })
+                .or_default()
+                .push(adapter.agent());
+        }
+        let removed_packages = before
+            .iter()
+            .filter(|p| !packages.iter().any(|next| next.name == p.name));
+        let mut removed = 0;
+        for package in removed_packages {
+            removed += 1;
+            report
+                .package_changes
+                .entry(notices::PackageChange {
+                    name: package.name.clone(),
+                    kind: notices::ChangeKind::Removed,
+                    version: package.version.clone(),
+                })
+                .or_default()
+                .push(adapter.agent());
+        }
         report.removed += removed;
         let mut restart = applied.needs_restart;
         for warning in applied.warnings {
@@ -1423,6 +1504,8 @@ impl Report {
             updated: 0,
             installed: BTreeSet::new(),
             removed: 0,
+            resolution_elapsed: Duration::ZERO,
+            package_changes: notices::PackageChanges::new(),
         }
     }
 }

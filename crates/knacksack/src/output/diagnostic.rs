@@ -95,11 +95,22 @@ pub(super) fn render_entry(
     style: Style,
     text: &str,
 ) -> io::Result<()> {
-    let indent = " ".repeat(label.len() + 4);
+    render_indented_entry(out, theme, "  ", label, style, text)
+}
+
+pub(super) fn render_indented_entry(
+    out: &mut impl Write,
+    theme: &Theme,
+    prefix: &str,
+    label: &str,
+    style: Style,
+    text: &str,
+) -> io::Result<()> {
+    let indent = " ".repeat(prefix.len() + label.len() + 2);
     let text = terminal_text(text);
     let lines = wrap(&text, wrap_width(theme.width), &indent, &indent);
     let mut lines = lines.iter();
-    write!(out, "  {}:", theme.paint(style, label))?;
+    write!(out, "{prefix}{}:", theme.paint(style, label))?;
     if let Some(first) = lines.next() {
         write!(out, " {}", first.trim_start())?;
     }

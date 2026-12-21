@@ -12,7 +12,7 @@ use crate::{
     source::SourceId,
 };
 
-#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd, serde::Deserialize)]
+#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd, serde::Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Approval {
     pub kind: ApprovalKind,

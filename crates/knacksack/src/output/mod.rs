@@ -1,10 +1,14 @@
 pub(crate) mod adopt;
+pub mod capabilities;
 pub mod colour;
 pub mod diagnostic;
 pub(crate) mod doctor;
 pub mod json;
 pub mod powers;
+pub mod prompt;
 pub mod sanitize;
+pub mod script;
+mod selector;
 pub mod status;
 pub mod sync;
 pub mod theme;

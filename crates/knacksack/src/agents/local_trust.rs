@@ -58,6 +58,14 @@ struct HookHistory {
 }
 
 impl LocalTrust {
+    /// Whether this machine has confirmed any executable part from this exact source.
+    pub(crate) fn source_confirmed(&self, source: &SourceId) -> bool {
+        self.records
+            .approvals
+            .iter()
+            .any(|record| record.source == source.as_str())
+    }
+
     /// Load the machine's approval records. A corrupt file fails closed.
     pub fn open(state_dir: &Path) -> Result<Self, AdapterError> {
         let directory = state_dir.join("trust");
@@ -451,8 +459,11 @@ mod tests {
         let other_source = SourceId::path("other").unwrap();
         let approval = approval();
         let mut trust = LocalTrust::open(state.path()).unwrap();
+        assert!(!trust.source_confirmed(&source));
         trust.record("one", &source, &approval).unwrap();
         let trust = LocalTrust::open(state.path()).unwrap();
+        assert!(trust.source_confirmed(&source));
+        assert!(!trust.source_confirmed(&other_source));
         assert!(!trust.local_approval_required(
             "one",
             &source,

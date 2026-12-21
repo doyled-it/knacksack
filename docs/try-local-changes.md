@@ -19,21 +19,11 @@ marketplace checkout is in the sibling folder `../skills`.
    ks add roadmap --marketplace work
    ```
 
-   The prompt shows which folder you are trusting. In this recording,
-   `<scratch>` stands for the absolute path to the temporary directory.
-
-   ```text
-   roadmap (untagged), for Claude Code and Codex:
-     from the folder <scratch>/skills (declared as ../skills)
-     1. hook: session_start (hooks/hooks.json) runs `sh "${PLUGIN_ROOT}/demo.sh"`
-       new
-       does not say what it may do: assume it can read and write anything and reach any server
-     2. MCP server: demo-mcp runs `sh -c "exit 0"` / runs `sh -c "exit 0"` with cwd `.`
-       new
-       does not say what it may do: assume it can read and write anything and reach any server
-   Enter s to skip selected hooks or MCP servers.
-   Install these? [y/N/s] y
-   ```
+   The review shows the resolved folder and the path declared in the
+   marketplace. At `Let roadmap run this code?`, enter `y` to install or
+   press Enter or enter `n` to decline. If `c` appears, enter it to choose
+   parts to leave out, then review the selection and enter `y` to confirm.
+   See [the picker controls](https://github.com/doyled-it/knacksack/blob/main/docs/sync.md#executable-part-approvals).
 
    Run `ks why roadmap` to see both paths again when the checkout is outside the
    project.

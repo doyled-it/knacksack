@@ -17,6 +17,25 @@ use crate::{
     source::SourceId,
 };
 
+#[derive(Clone, Copy, Eq, Ord, PartialEq, PartialOrd)]
+pub(crate) enum ChangeKind {
+    Added,
+    Updated,
+    Removed,
+}
+
+#[derive(Eq, Ord, PartialEq, PartialOrd)]
+pub(crate) struct PackageChange {
+    pub name: String,
+    pub kind: ChangeKind,
+    pub version: Option<semver::Version>,
+}
+
+pub(crate) type PackageChanges = BTreeMap<PackageChange, Vec<Agent>>;
+
+pub(crate) const LOAD_CHANGES: &str = "to load the changes";
+pub(crate) const STOP_REMOVED: &str = "to stop the removed plugins";
+
 pub(super) fn ignored_marketplace_files(
     git: &Git,
     base: &Path,
@@ -110,10 +129,7 @@ pub(super) fn ignored_marketplace_files(
 /// Ask for one restart of one agent. The `previous version` cause appears only when a
 /// executable part that was already installed changed or went away for this agent.
 pub(super) fn restart(agent: Agent, executable_replaced: Option<RestartCode>) -> Diagnostic {
-    let warning = Diagnostic::warning(format!(
-        "restart {} to load the changes",
-        agent.display_name()
-    ));
+    let warning = Diagnostic::warning(format!("restart {} {LOAD_CHANGES}", agent.display_name()));
     if let Some(code) = executable_replaced {
         warning
             .cause(code.cause())
@@ -124,10 +140,7 @@ pub(super) fn restart(agent: Agent, executable_replaced: Option<RestartCode>) ->
 }
 
 pub(crate) fn restart_after_removal(agent: Agent) -> Diagnostic {
-    Diagnostic::warning(format!(
-        "restart {} to stop the removed plugins",
-        agent.display_name()
-    ))
+    Diagnostic::warning(format!("restart {} {STOP_REMOVED}", agent.display_name()))
 }
 
 pub(super) fn hooks_in_multiple_files(package: &DesiredPackage, verbose: bool) -> Diagnostic {

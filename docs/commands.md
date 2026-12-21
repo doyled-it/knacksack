@@ -27,11 +27,13 @@ Data goes to stdout and messages to stderr.
 
 ### Progress
 
-While a command resolves dependencies, fetches packages or checks an installation, the terminal shows the current phase, elapsed time and, when available, a count, the current item and the operation in progress. The line refreshes every second, fits the current terminal width, and clears before a prompt or command output. Ctrl-C leaves the last progress line on screen. If the terminal cannot rewrite the line or colour is disabled, the command prints a line at each phase change and every five seconds while work continues.
+While `ks lock`, `ks update`, `ks remove`, `ks add` or `ks sync` runs, the terminal shows one progress line with the phase, current agent or package, count and elapsed time as available. For example, `Applying claude (1 of 2)  1.1s` shows the first of two agents. Use `-v` for subprocess details. The line fits the terminal and clears before a prompt or command output. Ctrl-C leaves the last progress line on screen. If the terminal cannot rewrite the line or colour is disabled, the command prints a line at each phase change and every five seconds while work continues.
 
 Progress appears only on terminal stderr. Use `--quiet` or `--json` to turn it off. Redirecting stderr to a file or pipe also turns it off.
 
 The progress counter and final status duration both exclude time spent waiting for an answer at a prompt.
+
+The final summary shows the resolution and command result, then lists packages that changed. A `+` marks an addition, `~` an update and `-` a removal. Installation rows name the affected agents. The same summary is available on redirected stderr. See [warnings after a change](https://github.com/doyled-it/knacksack/blob/main/docs/sync.md#warnings-after-a-change) for restart instructions and incomplete checks.
 
 ## ks init
 
@@ -147,13 +149,15 @@ ks sync [options]
 
 An agent counts as present when its program is on `PATH`, its config folder exists, or knacksack already installed something for it in this scope. Naming an agent that is not present with `--agent` is an error.
 
-Before installing executable parts that need confirmation, `ks sync` asks once. See [add, update and remove packages](manage-packages.md#confirm-executable-parts) for what the prompt shows.
+Before installing executable parts that need confirmation, `ks sync` shows the source, what can run on each agent, and the powers the publisher declares. Press `y` to install, or `n` or Enter to decline. When the review offers `c`, use the arrow keys or `j` and `k` to move, Space to select or clear a group, and Enter to return to confirmation. Esc or Ctrl-C returns to confirmation with your previous choices. Set `TERM=dumb` to answer one line per group instead. See [the sync reference](https://github.com/doyled-it/knacksack/blob/main/docs/sync.md#executable-part-approvals).
 
 With `--json`, each object in `packages` includes `approvals`, an array of
 objects with `kind`, `id`, `digest` and `powers` from the lock.
 Each entry in `needed` has a `command` for review. It contains the command
 or URL where supplied by the part, or describes what loads for a module or
-why a command cannot be shown.
+why a command cannot be shown. The default review leaves out the plain "loads ... into Claude Code"
+line for a module, because its capability line already says it runs inside
+the agent; `-v` shows it.
 
 ## ks lock
 
@@ -249,7 +253,7 @@ See [doctor and adopt](doctor-adopt.md) for scope, repair behavior, and JSON out
 
 ## ks adopt
 
-Bring native agent plugins under knacksack management. Preview the installed sources, manifest edits, and any version or revision changes with `ks adopt --dry-run`. The confirmation counts packages and native plugin copies. After confirmation, adopt syncs and verifies the managed copy before attempting to remove the native copy. New declarations allow updates, and `ks.lock` records the selected revision.
+Bring native agent plugins under knacksack management. At a terminal, adopt names the packages that match enabled native copies and lets you press `c` to leave packages out. Disabled native copies, Codex native copies with hooks, and packages with changed or uncertain code get individual reviews that default to No. Use `ks adopt --dry-run -v` to inspect installed sources, manifest edits, and version or revision changes. After confirmation, adopt syncs and verifies the managed copy before attempting to remove the native copy. New declarations allow updates, and `ks.lock` records the selected revision.
 
 Adopt keeps native copies that the agent cannot load and leaves them out of the confirmation count. If a package has no eligible copies, adopt adds no declaration or lock entry for that adoption. When a new declaration loses its Codex copy and keeps its Claude Code copy, adopt writes `agents = ["claude"]`. An unnamed scan reports the skipped copy as a note. A named request for it exits 1.
 
