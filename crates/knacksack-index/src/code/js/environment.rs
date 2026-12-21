@@ -1,6 +1,6 @@
 use std::ops::Range;
 
-use super::{Finding, LimitReached, Reader};
+use super::{LimitReached, Reader};
 
 impl<'a> Reader<'a, '_> {
     pub(super) fn environment_call(
@@ -39,10 +39,7 @@ impl<'a> Reader<'a, '_> {
             if let Some(names) = names {
                 self.environment_argument(arg)?;
                 for (name, line) in names {
-                    self.output
-                        .findings
-                        .env
-                        .push(Finding::new(name, self.file, line));
+                    self.output.findings.read_environment(name, self.file, line);
                 }
             }
         }

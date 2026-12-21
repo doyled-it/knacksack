@@ -68,14 +68,20 @@ fn launch_interpreters_are_metadata_while_downloaders_still_count() {
 }
 
 #[test]
-fn a_package_launch_and_its_path_variables_are_metadata() {
+fn a_package_launch_lists_its_root_variables_only_as_metadata() {
     let got = findings(&hook_command(
         r#""${CLAUDE_PLUGIN_ROOT}/hooks/run.sh" "$PLUGIN_ROOT/input" "$CLAUDE_PLUGIN_DATA/output""#,
         vec![exe("hooks/run.sh", "true")],
     ));
-    common::assert_no_findings(&got);
     assert!(got.programs.is_empty());
-    assert!(got.env.is_empty());
+    assert!(got.unfollowed.is_empty(), "{got:?}");
+    assert_eq!(
+        got.env
+            .iter()
+            .map(|item| item.name.as_str())
+            .collect::<Vec<_>>(),
+        ["CLAUDE_PLUGIN_DATA"]
+    );
     for name in [
         "hooks/run.sh",
         "CLAUDE_PLUGIN_ROOT",
@@ -102,7 +108,10 @@ fn the_shell_interpreter_is_metadata_even_when_the_script_ends_in_sh() {
 
 #[test]
 fn code_inside_a_launcher_still_counts() {
-    let got = findings(&hook_command("sh -c 'printenv PLUGIN_ROOT; ls'", vec![]));
+    let got = findings(&hook_command(
+        "sh -c 'printenv PLUGIN_ROOT CLAUDE_PLUGIN_DATA; ls'",
+        vec![],
+    ));
     assert_eq!(
         got.programs
             .iter()
@@ -110,5 +119,11 @@ fn code_inside_a_launcher_still_counts() {
             .collect::<Vec<_>>(),
         ["ls", "printenv"]
     );
-    assert_eq!(got.env[0].name, "PLUGIN_ROOT");
+    assert_eq!(
+        got.env
+            .iter()
+            .map(|item| item.name.as_str())
+            .collect::<Vec<_>>(),
+        ["CLAUDE_PLUGIN_DATA"]
+    );
 }

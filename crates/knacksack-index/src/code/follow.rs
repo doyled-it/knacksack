@@ -326,7 +326,7 @@ impl<'a> Reader<'a, '_, '_> {
             .flat_map(|(text, explicit_name)| launch::remote_env_names(text, explicit_name))
             .collect::<BTreeSet<_>>();
         for name in names {
-            self.findings.env.push(Finding::new(name, file, 1));
+            self.findings.read_environment(name, file, 1);
         }
         let (host, literal) =
             launch::remote_host(url).unwrap_or(("(host given at run time)", false));
@@ -469,21 +469,11 @@ impl<'a> Reader<'a, '_, '_> {
             }
         }
         for name in ROOT_ENV {
-            let (expansion, other) = launch
+            if launch
                 .arguments()
-                .map(|text| launch::root_mentions(text, name))
-                .fold((false, false), |(a, b), (expansion, other)| {
-                    (a || expansion, b || other)
-                });
-            if expansion {
+                .any(|text| launch::expands_variable(text, name))
+            {
                 findings.files.launch.push(Finding::new(*name, file, 1));
-                let read_in_embedded_code = output.embedded.iter().any(|embedded| {
-                    let (expansion, other) = launch::root_mentions(&embedded.text, name);
-                    expansion || other
-                });
-                if !other && !read_in_embedded_code {
-                    findings.env.retain(|fact| fact.name != *name);
-                }
             }
         }
     }

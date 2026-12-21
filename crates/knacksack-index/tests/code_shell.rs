@@ -3,6 +3,37 @@ mod common;
 use knacksack_index::code::{Budget, Reason, read_shell};
 
 #[test]
+fn package_root_variables_are_not_environment_findings_in_shell() {
+    let got = read_shell(
+        r#"printf '%s\n' "${CLAUDE_PLUGIN_ROOT}" "$PLUGIN_ROOT"
+printenv CLAUDE_PLUGIN_ROOT PLUGIN_ROOT"#,
+        "hook.sh",
+        1,
+        &mut Budget::default(),
+    )
+    .findings;
+    assert!(got.env.is_empty(), "{got:?}");
+    assert!(got.unfollowed.is_empty(), "{got:?}");
+}
+
+#[test]
+fn similarly_named_environment_variables_are_still_listed() {
+    let got = read_shell(
+        r#"printf '%s\n' "$MY_PLUGIN_ROOT" "$CLAUDE_PROJECT_DIR" "$CLAUDE_PLUGIN_DATA""#,
+        "hook.sh",
+        1,
+        &mut Budget::default(),
+    )
+    .findings;
+    let mut names: Vec<_> = got.env.iter().map(|item| item.name.as_str()).collect();
+    names.sort_unstable();
+    assert_eq!(
+        names,
+        ["CLAUDE_PLUGIN_DATA", "CLAUDE_PROJECT_DIR", "MY_PLUGIN_ROOT"]
+    );
+}
+
+#[test]
 fn reads_ansi_c_escapes_and_one_level_of_command_braces() {
     for script in [
         r"$'\x63\165\u0072\U0000006c' https://example.test",

@@ -602,10 +602,7 @@ impl<'a> Reader<'a, '_> {
             self.uncertain(Reason::ComputedAccess, line);
         }
         if let Some((name, _)) = member {
-            self.output
-                .findings
-                .env
-                .push(Finding::new(name, self.file, line));
+            self.output.findings.read_environment(name, self.file, line);
         } else if syntax.is(at, "[") {
             self.uncertain(Reason::EnvNameAtRunTime, line);
         } else {
@@ -706,8 +703,7 @@ impl<'a> Reader<'a, '_> {
     fn whole_env(&mut self, line: usize) {
         self.output
             .findings
-            .env
-            .push(Finding::new("(whole environment)", self.file, line));
+            .read_environment("(whole environment)", self.file, line);
         self.uncertain(Reason::ReadsWholeEnvironment, line);
     }
 

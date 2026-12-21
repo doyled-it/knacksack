@@ -111,26 +111,19 @@ pub(super) fn repeats_word(command: &str, word: &str) -> bool {
         .is_some()
 }
 
-pub(super) fn root_mentions(text: &str, name: &str) -> (bool, bool) {
-    let mut expansion = false;
-    let mut other = false;
-    for (offset, _) in text.match_indices(name) {
+pub(super) fn expands_variable(text: &str, name: &str) -> bool {
+    text.match_indices(name).any(|(offset, _)| {
         let before = &text[..offset];
         let after = &text[offset + name.len()..];
         let identifier = |ch: char| ch == '_' || ch.is_ascii_alphanumeric();
         if before.ends_with(identifier) || after.starts_with(identifier) {
-            continue;
+            return false;
         }
         let braced = before
             .strip_suffix('{')
             .is_some_and(|prefix| prefix.ends_with('$'));
-        if before.ends_with('$') || (braced && after.starts_with('}')) {
-            expansion = true;
-        } else {
-            other = true;
-        }
-    }
-    (expansion, other)
+        before.ends_with('$') || (braced && after.starts_with('}'))
+    })
 }
 
 pub(super) fn launches(part: &ExecPart) -> impl Iterator<Item = (&str, Launch<'_>, &Value)> {

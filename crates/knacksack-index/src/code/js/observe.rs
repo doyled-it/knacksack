@@ -146,10 +146,7 @@ impl<'a> Reader<'a, '_> {
             }
             Action::Env => {
                 if let Some(name) = self.literal(first)? {
-                    self.output
-                        .findings
-                        .env
-                        .push(Finding::new(name, self.file, line));
+                    self.output.findings.read_environment(name, self.file, line);
                 } else {
                     self.uncertain(Reason::EnvNameAtRunTime, line);
                 }

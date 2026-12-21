@@ -1,5 +1,5 @@
 use super::{
-    BTreeMap, Budget, EdgeKind, Finding, LimitReached, Reader, Syntax,
+    BTreeMap, Budget, EdgeKind, LimitReached, Reader, Syntax,
     calls::{self, Action},
     modules::{self, Module},
 };
@@ -653,10 +653,7 @@ impl<'a> Reader<'a, '_> {
             };
             let member = match binding {
                 Binding::Target(target) if target.is_env() => {
-                    self.output
-                        .findings
-                        .env
-                        .push(Finding::new(name, self.file, line));
+                    self.output.findings.read_environment(name, self.file, line);
                     Binding::Other
                 }
                 Binding::Target(target) => Binding::Target(target.member(name)),

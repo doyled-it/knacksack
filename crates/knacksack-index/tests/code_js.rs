@@ -1,6 +1,15 @@
 use knacksack_index::code::{Budget, Finding, Language, Reason, read_js, read_shell};
 
 #[test]
+fn package_root_variables_are_not_environment_findings_in_javascript() {
+    let got =
+        js("console.log(process.env.PLUGIN_ROOT);\nconst { CLAUDE_PLUGIN_ROOT } = process.env;")
+            .findings;
+    assert!(got.env.is_empty(), "{got:?}");
+    assert!(got.unfollowed.is_empty(), "{got:?}");
+}
+
+#[test]
 fn resolves_wrapped_callees_without_flagging_the_inner_reference() {
     for source in [
         "(0, fetch)('https://indirect.example')",
@@ -215,9 +224,8 @@ console.log("message")"#)
     assert!(got.hosts.is_empty());
     assert!(!got.writes.is_empty());
     assert!(got.programs.is_empty());
-    assert!(!got.env.is_empty());
+    assert!(got.env.is_empty());
     assert!(got.reads.is_empty());
-    assert_eq!(names(&got.env), ["CLAUDE_PLUGIN_ROOT"]);
     assert_eq!(names(&got.writes), ["note"]);
     assert_eq!(
         (got.writes[0].file.as_str(), got.writes[0].line),

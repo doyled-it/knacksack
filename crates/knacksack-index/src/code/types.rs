@@ -156,6 +156,12 @@ impl CodeFindings {
         });
     }
 
+    pub(super) fn read_environment(&mut self, name: &str, file: &str, line: usize) {
+        if !matches!(name, "CLAUDE_PLUGIN_ROOT" | "PLUGIN_ROOT") {
+            self.env.push(Finding::new(name, file, line));
+        }
+    }
+
     pub(super) fn skip(&mut self, file: &str, why: &str) {
         self.files.skipped.push((file.into(), why.into()));
         self.uncertain(Reason::FileNotRead, file, 1);

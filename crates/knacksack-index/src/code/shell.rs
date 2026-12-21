@@ -876,8 +876,7 @@ impl<'a, 'b> Reader<'a, 'b> {
                         if local.may_be_inherited && !tables::SHELL_VARIABLES.contains(name) {
                             self.output
                                 .findings
-                                .env
-                                .push(Finding::new(*name, self.file, word.line));
+                                .read_environment(name, self.file, word.line);
                         }
                         local.dynamic |= !quoted
                             && local.texts.iter().any(|text| {
@@ -888,8 +887,7 @@ impl<'a, 'b> Reader<'a, 'b> {
                         if !tables::SHELL_VARIABLES.contains(name) {
                             self.output
                                 .findings
-                                .env
-                                .push(Finding::new(*name, self.file, word.line));
+                                .read_environment(name, self.file, word.line);
                         }
                         match *name {
                             "CLAUDE_PLUGIN_ROOT" | "PLUGIN_ROOT" => Value::literal(raw, word.line),
@@ -917,8 +915,7 @@ impl<'a, 'b> Reader<'a, 'b> {
                         {
                             self.output
                                 .findings
-                                .env
-                                .push(Finding::new(name, self.file, word.line));
+                                .read_environment(name, self.file, word.line);
                         }
                     }
                     Value::unknown(word.line)
@@ -1588,8 +1585,7 @@ impl<'a, 'b> Reader<'a, 'b> {
                     for name in arg.texts.iter().filter(|name| identifier(name)) {
                         self.output
                             .findings
-                            .env
-                            .push(Finding::new(name, self.file, arg.line));
+                            .read_environment(name, self.file, arg.line);
                     }
                 }
             }

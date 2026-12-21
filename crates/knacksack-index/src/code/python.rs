@@ -948,8 +948,7 @@ impl<'a, 's> Reader<'a, 's, '_> {
         if let Value::Text(name, _) = self.operand(range)? {
             self.output
                 .findings
-                .env
-                .push(Finding::new(name.as_ref(), self.file, line));
+                .read_environment(name.as_ref(), self.file, line);
         } else {
             self.uncertain(Reason::EnvNameAtRunTime, line);
         }

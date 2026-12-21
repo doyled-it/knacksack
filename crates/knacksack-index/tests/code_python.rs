@@ -4,6 +4,19 @@ use knacksack_index::{
     executable::{EntryFiles, executable_parts},
 };
 
+#[test]
+fn package_root_variables_are_not_environment_findings_in_python() {
+    let got = read_python(
+        "import os\nprint(os.environ['CLAUDE_PLUGIN_ROOT'], os.getenv('PLUGIN_ROOT'))",
+        "hook.py",
+        1,
+        &mut Budget::default(),
+    )
+    .findings;
+    assert!(got.env.is_empty(), "{got:?}");
+    assert!(got.unfollowed.is_empty(), "{got:?}");
+}
+
 fn script(path: &str, text: &str) -> CodeFindings {
     let entries = [
         Entry {
