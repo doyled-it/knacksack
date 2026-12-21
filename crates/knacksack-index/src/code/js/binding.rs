@@ -113,6 +113,7 @@ fn global(name: &str) -> Target<'_> {
 pub(super) enum Binding<'a> {
     Target(Target<'a>),
     Function(usize),
+    EnvironmentAlias(usize),
     Literal(&'a str),
     UrlHost(usize),
     Path(usize),
@@ -222,6 +223,10 @@ impl<'a> Reader<'a, '_> {
         } else if let Some(name) = syntax.word(at) {
             match self.lookup(at)? {
                 Some(Binding::Target(target)) => target,
+                Some(Binding::EnvironmentAlias(source)) => {
+                    self.unused_environment_aliases.remove(&source);
+                    Target::module("@env")
+                }
                 Some(Binding::Function(_)) => Target::module("@function"),
                 Some(Binding::Ambiguous) => Target::module("@computed"),
                 Some(_) => unknown,
@@ -369,6 +374,7 @@ impl<'a> Reader<'a, '_> {
 
     pub(super) fn forget_target(&mut self, name: &'a str) -> Result<(), LimitReached> {
         let replacement = match self.bindings.visible.get(name) {
+            Some(Binding::EnvironmentAlias(_)) => Binding::Ambiguous,
             Some(Binding::Target(target)) if target.is_env() => Binding::Ambiguous,
             Some(binding) if binding.callable() => Binding::Other,
             _ => return Ok(()),
@@ -466,10 +472,16 @@ impl<'a> Reader<'a, '_> {
             self.declaration_commas.insert(initializer_end, constant);
         }
         let binding = if target.is_env() && syntax.ends_expression(after) {
-            if constant || syntax.is(pattern, "{") {
+            if syntax.is(pattern, "{") {
                 self.handled_references.insert(origin);
+                Binding::Target(target)
+            } else if self.collecting_bindings.is_none() {
+                self.handled_references.insert(origin);
+                self.unused_environment_aliases.insert(origin);
+                Binding::EnvironmentAlias(origin)
+            } else {
+                Binding::Other
             }
-            Binding::Target(target)
         } else if target.is_env()
             && syntax
                 .member(after)
@@ -544,7 +556,9 @@ impl<'a> Reader<'a, '_> {
         if let Some(name) = syntax.word(pattern) {
             // Keep straightforward callable aliases until they are reassigned.
             // Only propagate literal values from constant declarations.
-            let binding = if constant || matches!(binding, Binding::Target(_)) {
+            let binding = if constant
+                || matches!(binding, Binding::Target(_) | Binding::EnvironmentAlias(_))
+            {
                 binding
             } else {
                 Binding::Other

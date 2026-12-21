@@ -239,3 +239,70 @@ fn environment_mutations_and_membership() {
         assert_eq!(names, expected, "{case}");
     }
 }
+
+#[test]
+fn environment_objects_are_tracked_inside_the_same_file() {
+    use knacksack_index::code::Reason;
+    let js = "const env = process.env;\nenv.X;\nconst { A, B } = process.env;\nenv[name];";
+    let got = read_js(js, "test.js", 1, &mut Budget::default()).findings;
+    assert_eq!(
+        got.env
+            .iter()
+            .map(|item| item.name.as_str())
+            .collect::<Vec<_>>(),
+        ["A", "B", "X"]
+    );
+    assert!(
+        got.unfollowed
+            .iter()
+            .any(|item| item.reason == Reason::EnvNameAtRunTime && item.line == 4)
+    );
+    let unused = read_js(
+        "const env = process.env;",
+        "test.js",
+        1,
+        &mut Budget::default(),
+    )
+    .findings;
+    assert!(
+        unused
+            .unfollowed
+            .iter()
+            .any(|item| item.reason == Reason::ReadsWholeEnvironment),
+        "js32 env whole"
+    );
+    let escape = read_js(
+        "const e = process.env;\nunknown(e);\nreturn e;",
+        "test.js",
+        1,
+        &mut Budget::default(),
+    )
+    .findings;
+    assert_eq!(
+        escape
+            .unfollowed
+            .iter()
+            .filter(|item| item.reason == Reason::ReadsWholeEnvironment)
+            .map(|item| item.line)
+            .collect::<Vec<_>>(),
+        [2, 3]
+    );
+
+    let py = "import os\nfrom os import environ as other\nenv = os.environ\nprint(env['X'], other.get('Y'))\npass_to_function(env)\nreturn other";
+    let got = read_python(py, "test.py", 1, &mut Budget::default()).findings;
+    assert_eq!(
+        got.env
+            .iter()
+            .map(|item| item.name.as_str())
+            .collect::<Vec<_>>(),
+        ["X", "Y"]
+    );
+    assert_eq!(
+        got.unfollowed
+            .iter()
+            .filter(|item| item.reason == Reason::ReadsWholeEnvironment)
+            .map(|item| item.line)
+            .collect::<Vec<_>>(),
+        [5, 6]
+    );
+}

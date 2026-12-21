@@ -93,6 +93,7 @@ pub(super) fn read_admitted_python(
                 imported_modules: BTreeMap::new(),
                 inspected_modules: BTreeSet::new(),
                 contacted: BTreeSet::new(),
+                unused_environment_aliases: BTreeSet::new(),
                 output: &mut output,
             };
             if let Err(line) = reader.visit() {
@@ -117,6 +118,7 @@ struct Reader<'a, 's, 'b> {
     imported_modules: BTreeMap<usize, String>,
     inspected_modules: BTreeSet<usize>,
     contacted: BTreeSet<usize>,
+    unused_environment_aliases: BTreeSet<usize>,
     output: &'b mut ReadOutput,
 }
 
@@ -170,6 +172,9 @@ impl<'a, 's> Reader<'a, 's, '_> {
                 continue;
             }
             at = self.visit_token(at).map_err(|_| token.line)?;
+        }
+        for at in std::mem::take(&mut self.unused_environment_aliases) {
+            self.uncertain(Reason::ReadsWholeEnvironment, self.tokens.0[at].line);
         }
         for (at, token) in self.tokens.0.iter().enumerate() {
             if let Kind::Text(text) = &token.kind
@@ -296,6 +301,9 @@ impl<'a, 's> Reader<'a, 's, '_> {
             let name = self
                 .bindings
                 .resolved(self.tokens, rhs.start, rhs.end, self.budget)?;
+            if is_environment(&name) {
+                self.unused_environment_aliases.remove(&rhs.start);
+            }
             if table::rule(&name).is_some()
                 || table::exports(&name).next().is_some()
                 || name.contains('.') && self.tokens.chain(rhs.start) == rhs.end
@@ -342,10 +350,7 @@ impl<'a, 's> Reader<'a, 's, '_> {
                 Ok(false)
             };
         }
-        if matches!(
-            name,
-            "os.environ" | "os.environb" | "posix.environ" | "nt.environ"
-        ) {
+        if is_environment(name) {
             if self.tokens.mark(end, b'[') {
                 if let Some(close) = self.tokens.close(end)
                     && !self.tokens.mark(close + 1, b'=')
@@ -369,6 +374,8 @@ impl<'a, 's> Reader<'a, 's, '_> {
                     }
                 });
                 self.environment(key.map(|key| key..key + 1), line)?;
+            } else if self.bindings.assignment_value(at, end) {
+                self.unused_environment_aliases.insert(at);
             } else {
                 self.uncertain(Reason::ReadsWholeEnvironment, line);
             }
@@ -1152,6 +1159,13 @@ fn environment_member(name: &str) -> bool {
     ]
     .iter()
     .any(|prefix| name.starts_with(prefix))
+}
+
+fn is_environment(name: &str) -> bool {
+    matches!(
+        name,
+        "os.environ" | "os.environb" | "posix.environ" | "nt.environ"
+    )
 }
 
 fn module_identifier(name: &str) -> bool {

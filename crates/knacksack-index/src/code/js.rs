@@ -84,6 +84,7 @@ pub(super) fn read_admitted_js(
         declaration_commas: BTreeMap::new(),
         parameter_types: BTreeMap::new(),
         handled_references: BTreeSet::new(),
+        unused_environment_aliases: BTreeSet::new(),
         constant_paths: BTreeMap::new(),
         constant_urls: BTreeMap::new(),
         function_parameters: BTreeMap::new(),
@@ -265,6 +266,7 @@ struct Reader<'a, 'b> {
     declaration_commas: BTreeMap<usize, bool>,
     parameter_types: BTreeMap<usize, usize>,
     handled_references: BTreeSet<usize>,
+    unused_environment_aliases: BTreeSet<usize>,
     constant_paths: BTreeMap<usize, String>,
     constant_urls: BTreeMap<usize, (String, usize)>,
     function_parameters: BTreeMap<usize, Vec<(&'a str, Binding<'a>)>>,
@@ -281,6 +283,9 @@ impl<'a> Reader<'a, '_> {
         let mut at = 0;
         while let Some(token) = self.syntax.0.get(at) {
             at = self.inspect(at).map_err(|limit| (limit, token.line))?;
+        }
+        for at in std::mem::take(&mut self.unused_environment_aliases) {
+            self.whole_env(self.syntax.0[at].line);
         }
         for (at, token) in self.syntax.0.iter().enumerate() {
             if self.contacts.contains(&at) {
