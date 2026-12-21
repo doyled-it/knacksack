@@ -172,7 +172,7 @@ fn process_exec_path_guarantees_a_program_even_with_dynamic_arguments() {
 }
 
 #[test]
-fn reads_through_const_path_joins_have_exact_answers() {
+fn reads_through_const_path_joins_report_findings() {
     for source in [
         "const fs = require('node:fs'); const path = require('node:path'); const info = path.join('project', 'build.json'); console.log(fs.readFileSync(info, 'utf8'));",
         "import { join } from 'node:path'; import { statSync } from 'node:fs'; const path = join('data', 'index.txt'); console.log(statSync(path).size);",
@@ -192,7 +192,7 @@ fn reads_through_const_path_joins_have_exact_answers() {
 }
 
 #[test]
-fn python_stdio_handlers_and_read_only_hooks_have_exact_answers() {
+fn python_stdio_handlers_and_read_only_hooks_yield_no_findings() {
     for (source, is_server) in [
         (
             r#"from mcp.server.fastmcp import FastMCP

@@ -1,4 +1,5 @@
-//! Deterministic, offline readings of package code.
+//! Deterministic, offline findings from package code. Each found item and
+//! unfollowed site carries its file and line.
 
 mod budget;
 mod follow;
@@ -28,8 +29,8 @@ pub(crate) use shell::{Edge, EmbeddedCode};
 pub use shell::{EdgeKind, Language, ReadOutput, read_shell};
 pub use types::{CodeFindings, FilesSeen, Finding, Reason, Unfollowed};
 
-// Bump when the same input can produce different answers.
-pub const READER_VERSION: u32 = 5;
+// Bump when the same input can produce different findings or file evidence.
+pub const READER_VERSION: u32 = 6;
 
 /// Read a part from its verified definitions and the files in its digest reach.
 pub fn read_part(entries: &[Entry], parts: &ExecutableParts, part: &ExecPart) -> CodeFindings {

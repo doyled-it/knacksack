@@ -369,7 +369,7 @@ fn assignments_in_subshells_and_functions_do_not_hide_later_environment_reads() 
 }
 
 #[test]
-fn shell_execution_evasions_never_report_no_sign_of_a_program() {
+fn shell_execution_evasions_yield_findings_or_unfollowed_sites() {
     for script in [
         "touch* path",
         "helper=\"curl https://example.test\"; $helper",
