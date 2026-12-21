@@ -12,6 +12,7 @@ use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use super::{
     prompt::Choice,
+    screen::driver::PickerView,
     sync::{GroupPicker, PickRow, review_field},
     theme::Theme,
     width::{decide_width, wrap},
@@ -313,6 +314,41 @@ fn write_frame(
     )?;
     writeln!(out)?;
 
+    for line in picker_lines(theme, rows, checked, focus)?.lines {
+        writeln!(out, "{line}")?;
+    }
+    let excluded: Vec<_> = rows
+        .iter()
+        .zip(checked)
+        .filter(|(_, checked)| !**checked)
+        .map(|(row, _)| row.label_in(multiple))
+        .collect();
+    writeln!(out)?;
+    write_text(out, theme, HELP, 2, Style::new())?;
+    if excluded.is_empty() {
+        write_text(out, theme, "Installing everything.", 2, Theme::bold())
+    } else if excluded.len() == rows.len() {
+        write_status(
+            out,
+            theme,
+            "Nothing selected.",
+            "Enter declines the install.",
+        )
+    } else {
+        write_status(out, theme, "Leaving out:", &excluded.join("; "))
+    }
+}
+
+pub(crate) fn picker_lines(
+    theme: Theme,
+    rows: &[PickRow],
+    checked: &[bool],
+    focus: usize,
+) -> io::Result<PickerView> {
+    let package = rows.first().map(|row| row.key.package.as_str());
+    let multiple = rows
+        .iter()
+        .any(|row| Some(row.key.package.as_str()) != package);
     // Lead each row with what the part can do, as the review above it does, and
     // put the event and script after it, dimmed.
     let qualified = |row: &PickRow| {
@@ -354,7 +390,9 @@ fn write_frame(
         let tail = if tail.is_empty() { 0 } else { 2 + tail.width() };
         8 + lead_width + tail + 2 + "left out".width() <= theme.width
     });
-    let mut excluded = Vec::new();
+    let mut bytes = Vec::new();
+    let out = &mut bytes;
+    let mut focused = 0..0;
     for (i, (((row, lead), tail), &checked)) in
         rows.iter().zip(&leads).zip(&tails).zip(checked).enumerate()
     {
@@ -374,8 +412,8 @@ fn write_frame(
         };
         let pointer = if i == focus { ">" } else { " " };
         let checkbox = if checked { "[x]" } else { "[ ]" };
-        if !checked {
-            excluded.push(row.label_in(multiple));
+        if i == focus {
+            focused.start = out.len();
         }
         let prefix = format!(
             "  {} {}",
@@ -430,22 +468,16 @@ fn write_frame(
         }
         if i == focus {
             write_text(out, theme, &row.removes, 8, Style::new())?;
+            focused.end = out.len();
         }
     }
-    writeln!(out)?;
-    write_text(out, theme, HELP, 2, Style::new())?;
-    if excluded.is_empty() {
-        write_text(out, theme, "Installing everything.", 2, Theme::bold())
-    } else if excluded.len() == rows.len() {
-        write_status(
-            out,
-            theme,
-            "Nothing selected.",
-            "Enter declines the install.",
-        )
-    } else {
-        write_status(out, theme, "Leaving out:", &excluded.join("; "))
-    }
+    let text = String::from_utf8(bytes).expect("formatting only writes UTF-8");
+    let start = text[..focused.start].split_terminator('\n').count();
+    let len = text[focused].split_terminator('\n').count();
+    Ok(PickerView {
+        lines: text.split_terminator('\n').map(str::to_owned).collect(),
+        focused: start..start + len,
+    })
 }
 
 fn write_status(out: &mut impl Write, theme: Theme, label: &str, detail: &str) -> io::Result<()> {
