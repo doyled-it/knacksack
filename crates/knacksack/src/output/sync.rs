@@ -42,10 +42,55 @@ pub struct TerminalPrompter<'a> {
     globals: &'a Globals,
 }
 
+struct PromptFacts {
+    symbols: Symbols,
+    fullscreen: bool,
+    checkbox: bool,
+    keypress: bool,
+}
+
 impl<'a> TerminalPrompter<'a> {
     /// Bind terminal checks and output to the current command.
     pub fn new(globals: &'a Globals) -> Self {
         Self { globals }
+    }
+
+    fn confirm_with(
+        &self,
+        terminal: &mut impl Terminal,
+        io: &RefCell<(impl BufRead, impl Write)>,
+        theme: &Theme,
+        needed: &[Needed],
+        skippable: &[PartKey],
+        facts: PromptFacts,
+    ) -> Answer {
+        let verbose = self.globals.verbose > 0;
+        if facts.fullscreen
+            && let Some(answer) = TrustReview::new(theme, needed, skippable, verbose)
+                .confirm_screen(
+                    terminal,
+                    &mut io.borrow_mut().1,
+                    facts.symbols,
+                    self.globals.global,
+                )
+        {
+            return answer;
+        }
+        let line = LinePicker { io, theme };
+        let checkbox = CheckboxPicker {
+            theme: *theme,
+            line: &line,
+        };
+        let picker: &dyn GroupPicker = if facts.checkbox { &checkbox } else { &line };
+        confirm_from(
+            io,
+            theme,
+            needed,
+            skippable,
+            verbose,
+            picker,
+            facts.keypress,
+        )
     }
 }
 
@@ -58,40 +103,22 @@ impl Prompter for TerminalPrompter<'_> {
         }
         let _progress = crate::progress::pause();
         let (theme, colour) = Theme::stderr_with_stream_colour(self.globals);
-        let verbose = self.globals.verbose > 0;
         let symbols = Symbols::from_process();
-        if screen::available(self.globals, symbols)
-            && let Some(answer) = TrustReview::new(&theme, needed, skippable, verbose)
-                .confirm_screen(
-                    &mut StderrTerminal,
-                    &mut AutoStream::new(io::stderr(), colour),
-                    symbols,
-                    self.globals.global,
-                )
-        {
-            return answer;
-        }
-        let io = RefCell::new((stdin.lock(), AutoStream::new(stderr.lock(), colour)));
-        let line = LinePicker {
-            io: &io,
-            theme: &theme,
-        };
-        let checkbox = CheckboxPicker { theme, line: &line };
-        let picker: &dyn GroupPicker = if use_checkbox(stdin_terminal, stderr_terminal, &|name| {
-            std::env::var(name).ok()
-        }) {
-            &checkbox
-        } else {
-            &line
-        };
-        confirm_from(
+        let io = RefCell::new((stdin.lock(), AutoStream::new(stderr, colour)));
+        self.confirm_with(
+            &mut StderrTerminal,
             &io,
             &theme,
             needed,
             skippable,
-            verbose,
-            picker,
-            prompt::keypress_available(stdin_terminal, stderr_terminal),
+            PromptFacts {
+                symbols,
+                fullscreen: screen::available(self.globals, symbols),
+                checkbox: use_checkbox(stdin_terminal, stderr_terminal, &|name| {
+                    std::env::var(name).ok()
+                }),
+                keypress: prompt::keypress_available(stdin_terminal, stderr_terminal),
+            },
         )
     }
 }
@@ -909,16 +936,31 @@ mod prompt_tests {
         terminal.fail_size = true;
         let parts = [mcp_part("serve")];
         let theme = Theme::plain(100);
-        let review = TrustReview::new(&theme, &parts, &[], false);
-        let mut out = Vec::new();
-        let answer = review
-            .confirm_screen(&mut terminal, &mut out, Symbols::from_process(), false)
-            .unwrap_or_else(|| {
-                confirm_lines(b"n\n".as_slice(), &mut out, &theme, &parts, &[], false)
-            });
-        assert_eq!(answer, Answer::Declined);
+        let globals = Globals {
+            quiet: false,
+            verbose: 0,
+            json: false,
+            locked: false,
+            global: false,
+            color: crate::output::colour::ColorChoice::Never,
+        };
+        let io = RefCell::new((b"y\n".as_slice(), Vec::new()));
+        let answer = TerminalPrompter::new(&globals).confirm_with(
+            &mut terminal,
+            &io,
+            &theme,
+            &parts,
+            &[],
+            PromptFacts {
+                symbols: Symbols::detect(&|_| None),
+                fullscreen: true,
+                checkbox: false,
+                keypress: false,
+            },
+        );
+        assert_eq!(answer, Answer::Accepted);
         assert!(terminal.writes.lock().unwrap().is_empty());
-        let out = String::from_utf8(out).unwrap();
+        let out = String::from_utf8(io.into_inner().1).unwrap();
         assert!(out.starts_with("Source\n"));
         assert!(out.contains("\nWhat it can do\n"));
     }

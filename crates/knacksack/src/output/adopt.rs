@@ -712,11 +712,11 @@ pub(crate) fn confirm_selection(
             plan,
             globals.global,
             symbols,
-        )?
+        )
     } else {
         ScreenSelection::Fallback
     };
-    preview_to(
+    let preview = preview_to(
         globals,
         plan,
         false,
@@ -727,7 +727,12 @@ pub(crate) fn confirm_selection(
             !matches!(boxed, ScreenSelection::Fallback),
         ),
         (&mut io::stdout().lock(), &mut stderr),
-    )?;
+    );
+    if let Err(error) = preview
+        && boxed != ScreenSelection::Declined
+    {
+        return Err(error);
+    }
     let io = RefCell::new((io::stdin().lock(), stderr));
     let accepted = match boxed {
         ScreenSelection::Declined => return Ok(None),
@@ -913,7 +918,7 @@ fn confirm_group_screen(
     plan: &Plan,
     global: bool,
     symbols: Symbols,
-) -> io::Result<ScreenSelection> {
+) -> ScreenSelection {
     let model = AdoptReview {
         theme,
         plan,
@@ -922,38 +927,46 @@ fn confirm_group_screen(
     };
     let outcome = match driver::run(terminal, theme, &model, true) {
         Ok(outcome) => outcome,
-        Err(RunError::BeforeFrame) => return Ok(ScreenSelection::Fallback),
-        Err(RunError::DuringReview(error)) => return Err(error),
+        Err(RunError::BeforeFrame) => return ScreenSelection::Fallback,
+        Err(RunError::DuringReview(_error)) => return ScreenSelection::Declined,
     };
-    if outcome.answer == driver::Answer::NothingSelected {
-        return Ok(ScreenSelection::Selected(BTreeSet::new()));
-    }
     let names = matching_names(&model.rows, &outcome.checked);
     let (text, summary) = matching_text(&names);
     let question = matching_question(&text);
-    let accepted = outcome.answer == driver::Answer::Yes;
-    let answer_word = if accepted { question.yes } else { question.no };
+    let answer_word = match outcome.answer {
+        driver::Answer::Yes => question.yes,
+        driver::Answer::No => question.no,
+        driver::Answer::NothingSelected => "no",
+    };
     let names: Vec<_> = names.into_iter().map(str::to_owned).collect();
     let scope = if global { " -g" } else { "" };
-    write_summary(
-        out,
-        theme,
-        &SummaryInput {
-            answered_text: answered_text(theme, &text, answer_word, &summary),
-            answer_word,
-            answer: outcome.answer,
-            approved: names.clone(),
-            left_out: model.left_out_labels(&outcome.checked),
-            pointer: Some(format!("ks adopt{scope} --dry-run -v")),
-        },
-        symbols,
-    )?;
-    out.flush()?;
-    Ok(if accepted {
-        ScreenSelection::Selected(names.into_iter().collect())
-    } else {
-        ScreenSelection::Declined
-    })
+    let written = (|| {
+        if outcome.answer == driver::Answer::NothingSelected {
+            writeln!(out, "Nothing selected.")?;
+        }
+        write_summary(
+            out,
+            theme,
+            &SummaryInput {
+                answered_text: answered_text(theme, &text, answer_word, &summary),
+                answer_word,
+                answer: outcome.answer,
+                approved: names.clone(),
+                left_out: model.left_out_labels(&outcome.checked),
+                pointer: Some(format!("ks adopt{scope} --dry-run -v")),
+            },
+            symbols,
+        )?;
+        out.flush()
+    })();
+    if written.is_err() {
+        return ScreenSelection::Declined;
+    }
+    match outcome.answer {
+        driver::Answer::Yes => ScreenSelection::Selected(names.into_iter().collect()),
+        driver::Answer::No => ScreenSelection::Declined,
+        driver::Answer::NothingSelected => ScreenSelection::Selected(BTreeSet::new()),
+    }
 }
 
 fn select_group(
@@ -1399,6 +1412,8 @@ fn write_outcome(
 
 #[cfg(test)]
 mod tests {
+    use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
+
     use crate::{
         adopt::Candidate,
         agents::{NativePlugin, NativeScope},
@@ -1407,9 +1422,64 @@ mod tests {
     use super::*;
 
     #[test]
+    fn clearing_every_adoption_choice_prints_the_declined_question() {
+        let (selection, summary) = scripted_group_review(
+            &[
+                KeyCode::Char('c'),
+                KeyCode::Char(' '),
+                KeyCode::Down,
+                KeyCode::Char(' '),
+                KeyCode::Enter,
+            ],
+            false,
+        );
+        assert_eq!(selection, ScreenSelection::Selected(BTreeSet::new()));
+        assert_eq!(
+            summary,
+            "Nothing selected.\n✔ Adopt these 2 packages: demo, notes, whose code matches what runs now? · no\n"
+        );
+    }
+
+    #[test]
+    fn boxed_adoption_declines_after_a_terminal_read_or_write_error() {
+        for fail_draw in [false, true] {
+            let (selection, summary) = scripted_group_review(&[], fail_draw);
+            assert_eq!(selection, ScreenSelection::Declined);
+            assert!(summary.is_empty());
+        }
+    }
+
+    fn scripted_group_review(keys: &[KeyCode], fail_draw: bool) -> (ScreenSelection, String) {
+        use crate::output::screen::test_terminal::FakeTerminal;
+        let plan = Plan {
+            packages: vec![package_fixture("demo"), package_fixture("notes")],
+            ..Plan::default()
+        };
+        let mut terminal = FakeTerminal::new(
+            (100, 24),
+            keys.iter()
+                .map(|&key| Event::Key(KeyEvent::new(key, KeyModifiers::NONE))),
+        );
+        terminal.fail_draw = fail_draw;
+        let mut out = Vec::new();
+        let selection = confirm_group_screen(
+            &mut terminal,
+            &mut out,
+            &Theme::plain(100),
+            &plan,
+            false,
+            Symbols::detect(&|name| match name {
+                "TERM" => Some("xterm".into()),
+                "LANG" => Some("C.UTF-8".into()),
+                _ => None,
+            }),
+        );
+        (selection, String::from_utf8(out).unwrap())
+    }
+
+    #[test]
     fn boxed_adoption_shows_the_preview_and_confirms_the_remaining_names() {
         use crate::output::screen::test_terminal::FakeTerminal;
-        use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
 
         let demo = package_fixture("demo");
         let notes = package_fixture("notes");
@@ -1437,8 +1507,7 @@ mod tests {
             &plan,
             false,
             Symbols::detect(&|_| None),
-        )
-        .unwrap();
+        );
         assert_eq!(
             selection,
             ScreenSelection::Selected(BTreeSet::from(["demo".into()]))
