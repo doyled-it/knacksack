@@ -108,7 +108,7 @@ para 'These update scenarios target Claude Code. Codex also tracks trust for the
 block
 ask 1 n add hooky --git "$URL" --agent claude
 seen 'c  choose parts to leave out'
-seen 'not declared'
+seen 'declares nothing'
 seen 'The publisher says it only connects to `example.test` and runs `git`.'
 seen 'Nothing enforces this yet.'
 if seen 'reads nothing'; then exit 1; fi
@@ -143,7 +143,7 @@ block
 printf '\n# Edit the shared script.\n' >> "$HOOKY/bin/demo-hook.sh"
 release 1.0.2
 ask 0 y update
-test "$(grep -c '^    code shipped with this package changed' "$SCRATCH/command.out")" -eq 2
+test "$(grep -c "^hooky's .* (code shipped with this package changed since you approved" "$SCRATCH/command.out")" -eq 2
 seen 'may run once more'
 endblock
 
