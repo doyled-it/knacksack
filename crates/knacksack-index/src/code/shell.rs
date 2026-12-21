@@ -8,11 +8,13 @@ use super::{
     tables::{self, Arguments, Environment, WriteOperands},
 };
 
+mod bindings;
 mod lexer;
 mod options;
 mod sed;
 
-use lexer::{Lexer, Op, Piece, Redirect, RedirectKind, Token, Word, identifier, name_prefix};
+pub(super) use bindings::{Observation, ObservationKind, ShellFacts};
+use lexer::{Lexer, Op, Piece, Redirect, RedirectKind, Token, Word, identifier};
 
 pub(super) const MAX_DEPTH: usize = 32;
 const UNKNOWN_HOST: &str = "(host given at run time)";
@@ -62,6 +64,11 @@ pub enum EdgeKind {
         rooted: bool,
         bin_first: bool,
     },
+    Source {
+        rooted: bool,
+        bin_first: Option<bool>,
+        site: usize,
+    },
     UnsupportedScript {
         rooted: bool,
     },
@@ -81,9 +88,17 @@ pub struct ReadOutput {
     pub findings: CodeFindings,
     pub embedded: Vec<EmbeddedCode>,
     pub edges: Vec<Edge>,
+    pub(super) shell: ShellFacts,
 }
 
 impl ReadOutput {
+    fn emit_shell_facts(&mut self) {
+        for observation in self.shell.observations.drain(..) {
+            observation.emit(&mut self.findings);
+        }
+        self.findings.finish();
+    }
+
     pub(super) fn finish(&mut self) {
         self.findings.finish();
         self.embedded.sort_unstable_by(|a, b| {
@@ -101,7 +116,27 @@ pub(super) struct Value {
     dynamic: bool,
     may_split: bool,
     may_be_inherited: bool,
+    spelling: Option<Spelling>,
     line: usize,
+}
+
+#[derive(Clone, Debug)]
+struct Spelling {
+    text: String,
+    literal_bytes: usize,
+}
+
+impl Spelling {
+    fn strip_prefix(&self, prefix: &str) -> Option<Self> {
+        let literal_bytes = self.literal_bytes.checked_sub(prefix.len())?;
+        if literal_bytes == 0 {
+            return None;
+        }
+        Some(Self {
+            text: unquote_path(self.text.strip_prefix(prefix)?).into(),
+            literal_bytes,
+        })
+    }
 }
 
 impl Value {
@@ -111,6 +146,7 @@ impl Value {
             dynamic: false,
             may_split: false,
             may_be_inherited: false,
+            spelling: None,
             line,
         }
     }
@@ -199,6 +235,10 @@ impl Value {
                 .iter()
                 .filter_map(|text| text.strip_prefix(prefix).map(str::to_owned))
                 .collect(),
+            spelling: self
+                .spelling
+                .as_ref()
+                .and_then(|spelling| spelling.strip_prefix(prefix)),
             ..*self
         }
     }
@@ -246,12 +286,17 @@ struct Reader<'a, 'b> {
     parent_functions: Vec<&'b Scope>,
     package_bin: Option<&'a BTreeSet<String>>,
     inline_bin: Option<BinPath>,
+    own_variables: BTreeSet<String>,
+    expansions: Vec<Observation>,
+    source_scope: bool,
+    follow_sources: bool,
 }
 
 #[derive(Default)]
 struct Scope {
     locals: BTreeMap<String, Value>,
     functions: BTreeMap<String, Function>,
+    launch_arrays: BTreeMap<String, BTreeSet<Vec<String>>>,
     shadow_changes: ShadowChanges,
     integers: BTreeSet<String>,
     bin: Option<BinPath>,
@@ -275,6 +320,7 @@ enum Invocation {
     Shell,
     WithoutFunctions,
     External,
+    Array,
 }
 
 #[derive(Default)]
@@ -293,7 +339,9 @@ impl<'a, 's> Command<'a, 's> {
 
 /// Read one shell input. Nested code uses the same input and step budget.
 pub fn read_shell(text: &str, file: &str, line: usize, budget: &mut Budget) -> ReadOutput {
-    read_shell_with_path(text, file, line, budget, SearchPath::default())
+    let mut output = read_shell_with_path(text, file, line, budget, SearchPath::default());
+    output.emit_shell_facts();
+    output
 }
 
 #[derive(Clone, Copy, Default)]
@@ -341,7 +389,10 @@ pub(super) fn read_nested_shell(
     budget: &mut Budget,
     depth: usize,
 ) -> ReadOutput {
-    read_admitted_shell_with_path(text, file, line, budget, depth, SearchPath::default())
+    let mut output =
+        read_admitted_shell_with_path(text, file, line, budget, depth, SearchPath::default());
+    output.emit_shell_facts();
+    output
 }
 
 pub(super) fn read_argv(
@@ -427,6 +478,10 @@ impl<'a, 'b> Reader<'a, 'b> {
             parent_functions: Vec::new(),
             package_bin: None,
             inline_bin: None,
+            own_variables: BTreeSet::new(),
+            expansions: Vec::new(),
+            source_scope: true,
+            follow_sources: true,
         }
     }
 
@@ -455,6 +510,32 @@ impl<'a, 'b> Reader<'a, 'b> {
             }
             Err(error) => self.uncertain(error.reason, error.line),
         }
+        for expansion in self.expansions.drain(..) {
+            if !self.own_variables.contains(&expansion.fact.name) {
+                if self.source_scope {
+                    self.output.shell.observations.push(expansion);
+                } else {
+                    expansion.emit(&mut self.output.findings);
+                }
+            }
+        }
+    }
+
+    fn mark_variable(&mut self, name: &str) {
+        self.own_variables.insert(name.into());
+        if self.source_scope && self.scopes.len() == 1 {
+            self.output.shell.bindings.variables.insert(name.into());
+        }
+    }
+
+    fn expand_variable(&mut self, name: &str, line: usize) {
+        if !tables::SHELL_VARIABLES.contains(&name) {
+            self.expansions.push(Observation {
+                fact: Finding::new(name, self.file, line),
+                kind: ObservationKind::Expansion,
+                site: self.output.shell.next_site(),
+            });
+        }
     }
 
     fn nested(&mut self, inherit_functions: bool) -> Reader<'_, '_> {
@@ -478,6 +559,8 @@ impl<'a, 'b> Reader<'a, 'b> {
         reader.set_path(path);
         reader.scope().directory = Some(directory);
         reader.parent_functions = parent_functions;
+        reader.source_scope = false;
+        reader.follow_sources = self.follow_sources && inherit_functions;
         reader
     }
 
@@ -564,23 +647,33 @@ impl<'a, 'b> Reader<'a, 'b> {
         if unset && args.iter().any(|arg| arg.short_flag('f')) {
             return;
         }
-        if args.iter().any(|arg| arg.is("PATH")) || !unset && args.iter().any(|arg| arg.dynamic) {
-            if unset {
-                self.scope().bin = Some(BinPath::Absent);
+        if !unset && args.iter().any(|arg| arg.dynamic) {
+            self.uncertain(Reason::LoadsCodeAtRunTime, line);
+            self.scope().bin = Some(BinPath::Possible);
+        }
+        let targets = if unset {
+            args.iter().filter_map(operand_name).collect()
+        } else {
+            builtin_targets(name, args)
+        };
+        if targets.contains(&"PATH") {
+            self.scope().bin = Some(if unset {
+                BinPath::Absent
             } else {
                 self.uncertain(Reason::LoadsCodeAtRunTime, line);
-                self.scope().bin = Some(BinPath::Possible);
-            }
+                BinPath::Possible
+            });
         }
-        for arg in args {
-            for name in arg.texts.iter().filter(|name| identifier(name)) {
-                if !unset && matches!(name.as_str(), "PS4" | "PROMPT_COMMAND") {
-                    self.uncertain(Reason::RunsCodeBuiltAtRunTime, arg.line);
+        for name in targets {
+            if !unset {
+                self.mark_variable(name);
+                if matches!(name, "PS4" | "PROMPT_COMMAND") {
+                    self.uncertain(Reason::RunsCodeBuiltAtRunTime, line);
                 }
-                self.scope()
-                    .locals
-                    .insert(name.clone(), Value::unknown(arg.line));
             }
+            let scope = self.scope();
+            scope.launch_arrays.remove(name);
+            scope.locals.insert(name.into(), Value::unknown(line));
         }
     }
 
@@ -703,6 +796,9 @@ impl<'a, 'b> Reader<'a, 'b> {
                         changes_directory: false,
                     }
                 };
+                if self.source_scope && self.scopes.len() == 1 {
+                    self.output.shell.bindings.functions.insert(name.into());
+                }
                 self.scope().functions.insert(name.into(), function);
                 function_body = Some(name);
                 index += if bare(token) == Some("function") {
@@ -744,7 +840,8 @@ impl<'a, 'b> Reader<'a, 'b> {
                                     | Piece::Arithmetic(_)
                                     | Piece::Variable { .. }
                                     | Piece::Unknown(_)
-                                    | Piece::Data(_)
+                                    | Piece::Data
+                                    | Piece::ParameterWord(_)
                             )
                         }) =>
                     {
@@ -793,6 +890,16 @@ impl<'a, 'b> Reader<'a, 'b> {
                     }
                     _ => command.words.push(word),
                 },
+                Token::Array(elements) => {
+                    if let Some(word) = command.words.last() {
+                        self.array_assignment(
+                            word,
+                            elements,
+                            depth,
+                            branch + usize::from(command.conditional),
+                        )?;
+                    }
+                }
                 Token::Redirect(redirect) => command.redirects.push(redirect),
                 Token::Arithmetic(expression, line) => {
                     self.command(std::mem::take(&mut command), depth, branch)?;
@@ -855,12 +962,45 @@ impl<'a, 'b> Reader<'a, 'b> {
 
     fn resolve(&mut self, word: &Word<'_>, depth: usize) -> Result<Value, LimitReached> {
         let mut value = Value::literal("", word.line);
-        for piece in &word.pieces {
+        self.resolve_pieces(&word.pieces, &mut value, depth)?;
+        value.may_split = word.may_split;
+        if word
+            .pieces
+            .iter()
+            .any(|piece| !matches!(piece, Piece::Literal(_)))
+        {
+            let literal_bytes = word
+                .pieces
+                .iter()
+                .map(|piece| match piece {
+                    Piece::Literal(text) => text.len(),
+                    _ => 0,
+                })
+                .sum();
+            if literal_bytes > 0 {
+                self.budget.spend(word.raw.len())?;
+                value.spelling = Some(Spelling {
+                    text: unquote_path(word.raw).replace("\\\n", ""),
+                    literal_bytes,
+                });
+            }
+        }
+        Ok(value)
+    }
+
+    fn resolve_pieces(
+        &mut self,
+        pieces: &[Piece<'_>],
+        value: &mut Value,
+        depth: usize,
+    ) -> Result<(), LimitReached> {
+        let line = value.line;
+        for piece in pieces {
             self.budget.spend(1)?;
             let part = match piece {
                 Piece::Literal(text) => {
                     self.budget.spend(text.len())?;
-                    Value::literal(text, word.line)
+                    Value::literal(text, line)
                 }
                 Piece::Variable { name, raw, quoted } => {
                     if let Some(local) = self
@@ -873,10 +1013,9 @@ impl<'a, 'b> Reader<'a, 'b> {
                             self.budget.spend(text.len().max(1))?;
                         }
                         let mut local = local.clone();
-                        if local.may_be_inherited && !tables::SHELL_VARIABLES.contains(name) {
-                            self.output
-                                .findings
-                                .read_environment(name, self.file, word.line);
+                        if local.may_be_inherited {
+                            self.expand_variable(name, line);
+                            self.uncertain(Reason::ComputedAccess, line);
                         }
                         local.dynamic |= !quoted
                             && local.texts.iter().any(|text| {
@@ -884,59 +1023,47 @@ impl<'a, 'b> Reader<'a, 'b> {
                             });
                         local
                     } else {
-                        if !tables::SHELL_VARIABLES.contains(name) {
-                            self.output
-                                .findings
-                                .read_environment(name, self.file, word.line);
-                        }
+                        self.expand_variable(name, line);
                         match *name {
-                            "CLAUDE_PLUGIN_ROOT" | "PLUGIN_ROOT" => Value::literal(raw, word.line),
+                            "CLAUDE_PLUGIN_ROOT" | "PLUGIN_ROOT" => Value::literal(raw, line),
                             _ => Value {
                                 dynamic: true,
-                                ..Value::literal(raw, word.line)
+                                ..Value::literal(raw, line)
                             },
                         }
                     }
                 }
                 Piece::Unknown(reason) => {
-                    self.uncertain(*reason, word.line);
-                    Value::unknown(word.line)
+                    self.uncertain(*reason, line);
+                    Value::unknown(line)
                 }
-                Piece::Data(fallback) => {
-                    for reference in fallback.split('$').skip(1) {
-                        let name = name_prefix(reference);
-                        if !tables::SHELL_VARIABLES.contains(&name)
-                            && !self.scopes.iter().rev().any(|scope| {
-                                scope
-                                    .locals
-                                    .get(name)
-                                    .is_some_and(|value| !value.may_be_inherited)
-                            })
-                        {
-                            self.output
-                                .findings
-                                .read_environment(name, self.file, word.line);
-                        }
-                    }
-                    Value::unknown(word.line)
+                Piece::Data | Piece::ArrayAssignment => Value::unknown(line),
+                Piece::ParameterWord(pieces) => {
+                    self.resolve_pieces(pieces, &mut Value::literal("", line), depth + 1)?;
+                    Value::unknown(line)
                 }
                 Piece::Glob(ch) => Value {
                     dynamic: true,
-                    ..Value::literal(&ch.to_string(), word.line)
+                    ..Value::literal(&ch.to_string(), line)
                 },
                 Piece::Substitution(tokens) => {
-                    self.nested(true).visit(tokens, depth + 1)?;
-                    Value::unknown(word.line)
+                    let mut nested = self.nested(true);
+                    let result = nested.visit(tokens, depth + 1);
+                    let own_variables = nested.own_variables;
+                    let expansions = nested.expansions;
+                    self.own_variables.extend(own_variables);
+                    self.expansions.extend(expansions);
+                    result?;
+                    Value::unknown(line)
                 }
                 Piece::Arithmetic(tokens) => {
-                    self.arithmetic_command(tokens, word.line, depth + 1)?;
-                    Value::unknown(word.line)
+                    self.arithmetic_command(tokens, line, depth + 1)?;
+                    Value::unknown(line)
                 }
             };
             value.append(&part, self.budget)?;
         }
-        value.may_split = word.may_split;
-        Ok(value)
+        Ok(())
     }
 
     fn command(
@@ -1055,8 +1182,20 @@ impl<'a, 'b> Reader<'a, 'b> {
         let (program, args) = values[assignments..]
             .split_first()
             .expect("command has a word");
+        if let Some(name) = array_expansion(command_word) {
+            self.array_command(name, args, &redirects, command.pipe_in, program.line, depth)?;
+            return Ok(());
+        }
         match command_word.bare() {
             Some("for" | "select") => {
+                if let Some(name) = command
+                    .words
+                    .get(assignments + 1)
+                    .and_then(|word| word.bare())
+                    && identifier(name)
+                {
+                    self.mark_variable(name);
+                }
                 if let [name, keyword, items @ ..] = args
                     && keyword.is("in")
                     && let [name] = name.texts.as_slice()
@@ -1112,6 +1251,15 @@ impl<'a, 'b> Reader<'a, 'b> {
                     if value.dynamic && assignment_name(word).is_none() {
                         self.uncertain(Reason::ComputedAccess, word.line);
                     }
+                    if matches!(
+                        command_word.raw,
+                        "local" | "declare" | "typeset" | "readonly"
+                    ) && !args.iter().any(|arg| {
+                        arg.short_flag('p') || arg.short_flag('f') || arg.short_flag('F')
+                    }) && let Some(name) = word.bare().filter(|name| identifier(name))
+                    {
+                        self.mark_variable(name);
+                    }
                     self.assign(word, value, branch, exported);
                 }
                 self.environment_reader(command_word.raw, args, program.line);
@@ -1150,6 +1298,116 @@ impl<'a, 'b> Reader<'a, 'b> {
                 self.inline_bin = previous;
                 result?;
             }
+        }
+        Ok(())
+    }
+
+    fn array_assignment(
+        &mut self,
+        word: &Word<'_>,
+        elements: &[Token<'_>],
+        depth: usize,
+        branch: usize,
+    ) -> Result<(), LimitReached> {
+        const MAX_PREFIXES: usize = 8;
+        const MAX_PREFIX_WORDS: usize = 16;
+        let mut prefix = Vec::new();
+        let mut literal = true;
+        for token in elements {
+            self.budget.spend(1)?;
+            match token {
+                Token::Word(word) => {
+                    let value = self.resolve(word, depth)?;
+                    if !value.dynamic
+                        && let [text] = value.texts.as_slice()
+                        && prefix.len() < MAX_PREFIX_WORDS
+                    {
+                        prefix.push(text.clone());
+                    } else {
+                        literal = false;
+                    }
+                }
+                Token::Op(Op::Newline) => {}
+                _ => {
+                    literal = false;
+                    self.uncertain(Reason::ComputedAccess, word.line);
+                }
+            }
+        }
+        let Some(name) = assignment_name(word) else {
+            return Ok(());
+        };
+        let prefixes = self.scope().launch_arrays.entry(name.into()).or_default();
+        if branch == 0 || word.raw.ends_with("+=") {
+            prefixes.clear();
+        }
+        if literal
+            && !prefix.is_empty()
+            && !word.raw.ends_with("+=")
+            && prefixes.len() < MAX_PREFIXES
+        {
+            prefixes.insert(prefix);
+        }
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn array_command(
+        &mut self,
+        name: &str,
+        args: &[Value],
+        redirects: &[&Redirect<'_>],
+        pipe_in: bool,
+        line: usize,
+        depth: usize,
+    ) -> Result<(), LimitReached> {
+        self.uncertain(Reason::CommandBuiltAtRunTime, line);
+        self.uncertain(Reason::ProgramFromVariable, line);
+        let prefixes = self
+            .parent_functions
+            .iter()
+            .copied()
+            .chain(&self.scopes)
+            .rev()
+            .find(|scope| scope.launch_arrays.contains_key(name) || scope.locals.contains_key(name))
+            .and_then(|scope| scope.launch_arrays.get(name));
+        let Some(prefixes) = prefixes else {
+            return Ok(());
+        };
+        // A literal assignment can provide evidence about possible effects.
+        // The array expansion still chooses the program at runtime.
+        for prefix in prefixes {
+            for word in prefix {
+                self.budget.spend(word.len().max(1))?;
+            }
+        }
+        for prefix in prefixes.clone() {
+            let Some((program, leading)) = prefix.split_first() else {
+                continue;
+            };
+            if program.starts_with('-') {
+                continue;
+            }
+            let args_len = args
+                .iter()
+                .flat_map(|arg| &arg.texts)
+                .map(|text| text.len().max(1))
+                .sum::<usize>();
+            self.budget.spend(args_len.max(1))?;
+            let arguments: Vec<_> = leading
+                .iter()
+                .map(|word| Value::literal(word, line))
+                .chain(args.iter().cloned())
+                .collect();
+            self.program(
+                program,
+                &arguments,
+                redirects,
+                pipe_in,
+                line,
+                depth,
+                Invocation::Array,
+            )?;
         }
         Ok(())
     }
@@ -1216,6 +1474,15 @@ impl<'a, 'b> Reader<'a, 'b> {
                 };
                 self.scope().bin = Some(bin);
             }
+            self.mark_variable(name);
+            if branch == 0
+                && !word
+                    .pieces
+                    .iter()
+                    .any(|piece| matches!(piece, Piece::ArrayAssignment))
+            {
+                self.scope().launch_arrays.remove(name);
+            }
             value.dynamic |= branch > 0;
             value.may_be_inherited = branch > 0;
             self.scope().locals.insert(name.into(), value);
@@ -1268,8 +1535,8 @@ impl<'a, 'b> Reader<'a, 'b> {
     ) -> Result<(), LimitReached> {
         self.budget.spend(5)?;
         let name = program.rsplit('/').next().unwrap_or(program);
-        let shell = invocation != Invocation::External;
-        if invocation == Invocation::Shell {
+        let shell = matches!(invocation, Invocation::Shell | Invocation::WithoutFunctions);
+        if matches!(invocation, Invocation::Shell | Invocation::Array) {
             match self.function(program) {
                 Some(Function::Defined { changes_directory }) => {
                     if changes_directory {
@@ -1281,7 +1548,19 @@ impl<'a, 'b> Reader<'a, 'b> {
                     self.uncertain(Reason::RunsThroughAWrapper, line);
                     return Ok(());
                 }
-                _ => {}
+                _ => {
+                    if self
+                        .parent_functions
+                        .iter()
+                        .copied()
+                        .chain(&self.scopes)
+                        .any(|scope| scope.shadow_changes.declarations.contains(program))
+                    {
+                        // A call before the definition may dispatch differently at runtime.
+                        self.uncertain(Reason::RunsThroughAWrapper, line);
+                        return Ok(());
+                    }
+                }
             }
         }
         if shell
@@ -1313,12 +1592,23 @@ impl<'a, 'b> Reader<'a, 'b> {
             && forwarded.is_some_and(
                 |(callee, _)| matches!(callee.texts.as_slice(), [callee] if callee.contains('/') && is_script_path(callee)),
             );
-        if !replaces_with_script && (!shell || !tables::BUILTINS.contains(&program)) {
-            self.output.findings.programs.push(Finding::new(
-                package_path(program),
-                self.file,
-                line,
-            ));
+        let mut observation = None;
+        if invocation != Invocation::Array
+            && !replaces_with_script
+            && (!shell || !tables::BUILTINS.contains(&program))
+        {
+            let fact = Finding::new(package_path(program), self.file, line);
+            if invocation == Invocation::Shell && self.follow_sources && identifier(program) {
+                let site = self.output.shell.next_site();
+                observation = Some(self.output.shell.observations.len());
+                self.output.shell.observations.push(Observation {
+                    fact,
+                    kind: ObservationKind::Invocation { unknown: false },
+                    site,
+                });
+            } else {
+                self.output.findings.programs.push(fact);
+            }
         }
         if program.contains('/') && is_script_path(program) {
             self.script_edge(program, line, None);
@@ -1347,7 +1637,7 @@ impl<'a, 'b> Reader<'a, 'b> {
                     if let Some(path) = args.first() {
                         self.read_path(path);
                     }
-                    self.source(args.first(), line, Language::Shell);
+                    self.script_operand(args.first(), line, Language::Shell, true);
                     return Ok(());
                 }
                 "cd" | "pushd" if args.is_empty() => self.uncertain(Reason::ComputedAccess, line),
@@ -1511,7 +1801,12 @@ impl<'a, 'b> Reader<'a, 'b> {
                 .any(|(reader, _)| name == *reader)
             || matches_table(tables::GIT_QUERIES, name, args))
         {
-            self.uncertain(Reason::UnknownProgram, line);
+            if let Some(index) = observation {
+                self.output.shell.observations[index].kind =
+                    ObservationKind::Invocation { unknown: true };
+            } else if invocation != Invocation::Array {
+                self.uncertain(Reason::UnknownProgram, line);
+            }
         }
         Ok(())
     }
@@ -1736,22 +2031,28 @@ impl<'a, 'b> Reader<'a, 'b> {
 
     fn write(&mut self, arg: &Value) {
         if arg.dynamic {
+            self.uncertain(Reason::ComputedAccess, arg.line);
+        }
+        if let Some(path) = arg
+            .spelling
+            .as_ref()
+            .map(|spelling| spelling.text.as_str())
+            .or(arg.dynamic.then_some(UNKNOWN_PATH))
+        {
+            self.write_path(path, arg.line);
+        } else {
+            for path in &arg.texts {
+                self.write_path(path, arg.line);
+            }
+        }
+    }
+
+    fn write_path(&mut self, text: &str, line: usize) {
+        if !matches!(text, "" | "-" | "/dev/null") && !text.starts_with("/dev/std") {
             self.output
                 .findings
                 .writes
-                .push(Finding::new(UNKNOWN_PATH, self.file, arg.line));
-            self.uncertain(Reason::ComputedAccess, arg.line);
-        }
-        for text in &arg.texts {
-            if !matches!(text.as_str(), "" | "-" | "/dev/null")
-                && !text.starts_with("/dev/std")
-                && (!arg.dynamic || (text.contains('$') && text.contains('/')))
-            {
-                self.output
-                    .findings
-                    .writes
-                    .push(Finding::new(text, self.file, arg.line));
-            }
+                .push(Finding::new(text, self.file, line));
         }
     }
 
@@ -1836,12 +2137,8 @@ impl<'a, 'b> Reader<'a, 'b> {
                         }
                     }
                 }
-                if let Some(value) = arg
-                    .texts
-                    .iter()
-                    .find_map(|text| text.strip_prefix("--target-directory="))
-                {
-                    self.write(&Value::literal(value, arg.line));
+                if arg.has_prefix(&["--target-directory="]) {
+                    self.write(&arg.stripping("--target-directory="));
                     has_target_directory = true;
                 }
             } else {
@@ -1970,7 +2267,7 @@ impl<'a, 'b> Reader<'a, 'b> {
         while let Some(arg) = args.next() {
             if arg.is("--") {
                 if let Some(script) = args.next() {
-                    self.source(Some(script), line, language);
+                    self.script_operand(Some(script), line, language, false);
                 } else {
                     self.uncertain(Reason::RunsThroughAWrapper, line);
                 }
@@ -1998,7 +2295,7 @@ impl<'a, 'b> Reader<'a, 'b> {
                             "$PLUGIN_ROOT/",
                         ]) =>
                     {
-                        self.source(Some(value), line, language);
+                        self.script_operand(Some(value), line, language, false);
                     }
                     (
                         InterpreterOption::ExternalInput | InterpreterOption::NodePreload,
@@ -2051,7 +2348,7 @@ impl<'a, 'b> Reader<'a, 'b> {
             if !arg.starts_with('-') || arg.is("-") {
                 takes_stdin = arg.is("-");
                 if !takes_stdin {
-                    self.source(Some(arg), line, language);
+                    self.script_operand(Some(arg), line, language, false);
                     if unknown_option
                         && args.any(|arg| arg.texts.iter().any(|text| is_script_path(text)))
                     {
@@ -2132,13 +2429,36 @@ impl<'a, 'b> Reader<'a, 'b> {
         }
     }
 
-    fn source(&mut self, value: Option<&Value>, line: usize, language: Language) {
+    fn script_operand(
+        &mut self,
+        value: Option<&Value>,
+        line: usize,
+        language: Language,
+        sourced: bool,
+    ) {
         if let Some(value) = value {
             if value.dynamic {
                 self.uncertain(Reason::LoadsCodeAtRunTime, value.line);
             } else {
                 for text in &value.texts {
-                    self.script_edge(text, value.line, Some(language));
+                    if sourced && self.source_scope && self.scopes.len() == 1 {
+                        let site = self.output.shell.next_site();
+                        let bin_first = match self.bin_path() {
+                            BinPath::Absent => None,
+                            bin => Some(bin == BinPath::First),
+                        };
+                        self.edge(
+                            package_path(text),
+                            value.line,
+                            EdgeKind::Source {
+                                site,
+                                rooted: package_root_path(text).is_some(),
+                                bin_first,
+                            },
+                        );
+                    } else {
+                        self.script_edge(text, value.line, Some(language));
+                    }
                 }
             }
         } else {
@@ -2210,6 +2530,7 @@ pub(super) fn read_python_process(
             PythonProcess::Argv([]) => {}
         }
     }
+    output.emit_shell_facts();
     output.finish();
     output
 }
@@ -2236,6 +2557,80 @@ fn assignment_name<'a>(word: &Word<'a>) -> Option<&'a str> {
     let (name, _) = word.raw.split_once('=')?;
     let name = name.strip_suffix('+').unwrap_or(name);
     identifier(name).then_some(name)
+}
+
+fn array_expansion<'a>(word: &Word<'a>) -> Option<&'a str> {
+    if let [Piece::Variable { name, raw, .. }, Piece::Unknown(_)] = word.pieces.as_slice()
+        && raw.ends_with("[@]}")
+    {
+        Some(name)
+    } else {
+        None
+    }
+}
+
+fn unquote_path(raw: &str) -> &str {
+    raw.strip_prefix('"')
+        .and_then(|path| path.strip_suffix('"'))
+        .unwrap_or(raw)
+}
+
+fn operand_name(value: &Value) -> Option<&str> {
+    match value.texts.as_slice() {
+        [name] if !value.dynamic && identifier(name) => Some(name),
+        _ => None,
+    }
+}
+
+fn builtin_targets<'a>(builtin: &str, args: &'a [Value]) -> Vec<&'a str> {
+    if builtin == "getopts" {
+        return if args.first().is_some_and(|arg| arg.is("--")) {
+            &args[1..]
+        } else {
+            args
+        }
+        .get(1)
+        .and_then(operand_name)
+        .into_iter()
+        .collect();
+    }
+    let read = builtin == "read";
+    let value_options = if read { "adeinNptu" } else { "CcdnOstuv" };
+    let mut operands = args.iter();
+    while let Some(arg) = operands.next() {
+        if arg.is("--") {
+            break;
+        }
+        let Some(flags) = arg.texts.first().and_then(|text| text.strip_prefix('-')) else {
+            let mut targets: Vec<_> = std::iter::once(arg)
+                .chain(operands)
+                .filter_map(operand_name)
+                .collect();
+            if targets.is_empty() && !read {
+                targets.push("MAPFILE");
+            }
+            return targets;
+        };
+        if let Some((index, flag)) = flags
+            .char_indices()
+            .find(|&(_, flag)| value_options.contains(flag))
+        {
+            let tail = &flags[index + flag.len_utf8()..];
+            let operand = if tail.is_empty() {
+                operands.next().and_then(operand_name)
+            } else {
+                identifier(tail).then_some(tail)
+            };
+            if read && flag == 'a' {
+                return operand.into_iter().collect();
+            }
+        }
+    }
+    if operands.len() == 0 {
+        vec![if read { "REPLY" } else { "MAPFILE" }]
+    } else {
+        operands.filter_map(operand_name).collect()
+    }
 }
 
 fn plain_integer(text: &str) -> bool {
@@ -2296,6 +2691,7 @@ fn relative_path(path: &str) -> bool {
 struct ShadowChanges {
     all: bool,
     names: BTreeSet<String>,
+    declarations: BTreeSet<String>,
 }
 
 impl ShadowChanges {
@@ -2314,7 +2710,10 @@ impl ShadowChanges {
         while let Some(token) = tokens.get(index) {
             index += 1;
             let rest = &tokens[index..];
-            if command_start && function_name(token, rest).is_some() {
+            if command_start && let Some(name) = function_name(token, rest) {
+                if braces == 0 && parentheses == 0 {
+                    changes.declarations.insert(name.into());
+                }
                 index += usize::from(bare(token) == Some("function"));
                 if matches!(
                     tokens.get(index..),
@@ -2327,6 +2726,7 @@ impl ShadowChanges {
             }
             let name = bare(token);
             if command_start
+                && !changes.all
                 && matches!(
                     name,
                     Some("unset" | "unalias" | "declare" | "typeset" | "eval" | "source" | ".")
@@ -2354,9 +2754,6 @@ impl ShadowChanges {
                         changes.all |= function_depth.is_some() && function_option
                     }
                     _ => changes.all = true,
-                }
-                if changes.all {
-                    break;
                 }
             }
             let mut closed_scope = false;

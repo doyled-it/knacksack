@@ -330,3 +330,82 @@ fn a_module_launch_reads_the_file_the_hooks_directory_selects() {
     assert_eq!(got.files.read, ["hooks/main.js"]);
     assert_eq!(got.hosts, [finding("loaded.test", "hooks/main.js", 1)]);
 }
+
+#[test]
+fn shell_source_hides_only_later_environment_reads() {
+    let got = read(&[
+        hook("${CLAUDE_PLUGIN_ROOT}/entry.sh"),
+        file(
+            "entry.sh",
+            "echo \"$OWN\"\nsource ./helper.sh\necho \"$OWN $EXTERNAL\"",
+        ),
+        file("helper.sh", "OWN=local"),
+    ]);
+    assert_eq!(
+        got.env,
+        [
+            finding("EXTERNAL", "entry.sh", 3),
+            finding("OWN", "entry.sh", 1)
+        ]
+    );
+}
+
+#[test]
+fn shell_dot_follows_transitive_assignments() {
+    let got = read(&[
+        hook("${CLAUDE_PLUGIN_ROOT}/entry.sh"),
+        file("entry.sh", ". ./helper.sh; echo \"$OWN $EXTERNAL\""),
+        file("helper.sh", ". ./second.sh"),
+        file("second.sh", "OWN=local"),
+    ]);
+    assert_eq!(got.env, [finding("EXTERNAL", "entry.sh", 1)]);
+}
+
+#[test]
+fn shell_sourced_function_is_not_a_program() {
+    let got = read(&[
+        hook("${CLAUDE_PLUGIN_ROOT}/entry.sh"),
+        file(
+            "entry.sh",
+            ". ./helper.sh; echo \"$(pick)\"\npick | git status\n(command git); /usr/bin/git status",
+        ),
+        file("helper.sh", "pick() { :; }; git() { :; }"),
+    ]);
+    assert_eq!(
+        got.programs,
+        [
+            finding("/usr/bin/git", "entry.sh", 3),
+            finding("command", "entry.sh", 3),
+            finding("git", "entry.sh", 3)
+        ]
+    );
+    assert!(
+        !got.unfollowed
+            .iter()
+            .any(|site| site.reason == Reason::UnknownProgram)
+    );
+}
+
+#[test]
+fn shell_external_script_does_not_provide_bindings() {
+    let got = read(&[
+        hook("${CLAUDE_PLUGIN_ROOT}/entry.sh"),
+        file("entry.sh", "sh ./helper.sh\necho \"$OWN\"\npick"),
+        file("helper.sh", "OWN=local; pick() { :; }"),
+    ]);
+    assert_eq!(got.env, [finding("OWN", "entry.sh", 2)]);
+    assert!(got.programs.contains(&finding("pick", "entry.sh", 3)));
+}
+
+#[test]
+fn shell_source_honors_source_order_within_a_line() {
+    let got = read(&[
+        hook("${CLAUDE_PLUGIN_ROOT}/entry.sh"),
+        file(
+            "entry.sh",
+            "echo \"$BEFORE\"; . ./helper.sh; echo \"$AFTER\"",
+        ),
+        file("helper.sh", "BEFORE=local; AFTER=local"),
+    ]);
+    assert_eq!(got.env, [finding("BEFORE", "entry.sh", 1)]);
+}

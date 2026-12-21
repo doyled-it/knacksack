@@ -12,7 +12,7 @@ use super::{
         package_path, package_root_path,
     },
     python, shell,
-    shell::{EdgeKind, SearchPath},
+    shell::{EdgeKind, Observation, ObservationKind, SearchPath},
 };
 use crate::{
     checksum::{Entry, EntryKind, fold_package_path},
@@ -251,6 +251,9 @@ struct Reader<'a, 'p, 'r> {
     seen: BTreeSet<ReadingKey<'a>>,
     seen_paths: BTreeSet<&'a str>,
     findings: CodeFindings,
+    shell_observations: Vec<Observation>,
+    shell_files: BTreeMap<&'a str, Rc<CachedReading>>,
+    shell_sources: BTreeMap<String, BTreeSet<(usize, &'a str)>>,
     bytes_left: usize,
 }
 
@@ -264,6 +267,9 @@ impl<'a, 'p, 'r> Reader<'a, 'p, 'r> {
             seen: BTreeSet::new(),
             seen_paths: BTreeSet::new(),
             findings: CodeFindings::default(),
+            shell_observations: Vec::new(),
+            shell_files: BTreeMap::new(),
+            shell_sources: BTreeMap::new(),
             bytes_left: MAX_INPUT_BYTES,
         }
     }
@@ -318,11 +324,54 @@ impl<'a> Reader<'a, '_, '_> {
             };
             self.read(entry, &edge);
         }
+        for observation in std::mem::take(&mut self.shell_observations) {
+            if !self.bound_by_source(&observation) {
+                observation.emit(&mut self.findings);
+            }
+        }
         if self.package.exhausted {
             self.findings.package_limit(path);
         }
         self.findings.finish();
         self.findings
+    }
+
+    fn bound_by_source(&mut self, observation: &Observation) -> bool {
+        let Some(sources) = self.shell_sources.get(&observation.fact.file) else {
+            return false;
+        };
+        let mut pending = Vec::new();
+        let mut visited = BTreeSet::from([observation.fact.file.as_str()]);
+        for &(_, source) in sources.range(..(observation.site, "")) {
+            if self.package.spend(1).is_err() {
+                return false;
+            }
+            if visited.insert(source) {
+                pending.push(source);
+            }
+        }
+        while let Some(source) = pending.pop() {
+            if let Some(reading) = self.shell_files.get(source) {
+                let bindings = &reading.output.shell.bindings;
+                let names = match observation.kind {
+                    ObservationKind::Expansion => &bindings.variables,
+                    ObservationKind::Invocation { .. } => &bindings.functions,
+                };
+                if names.contains(&observation.fact.name) {
+                    return true;
+                }
+            }
+            // A helper's own sources run before it returns to its caller.
+            for &(_, path) in self.shell_sources.get(source).into_iter().flatten() {
+                if self.package.spend(1).is_err() {
+                    return false;
+                }
+                if visited.insert(path) {
+                    pending.push(path);
+                }
+            }
+        }
+        false
     }
 
     fn admit(&mut self, bytes: usize) -> Result<(), &'static str> {
@@ -490,12 +539,15 @@ impl<'a> Reader<'a, '_, '_> {
                 EdgeKind::Script { rooted: false, .. }
                     | EdgeKind::ScriptWithPath { rooted: false, .. }
                     | EdgeKind::UnsupportedScript { rooted: false }
+                    | EdgeKind::Source { rooted: false, .. }
             ) {
                 self.skip(&edge.path, OUTSIDE_PACKAGE, &edge);
             } else {
                 self.follow(edge, "");
             }
         }
+        self.shell_observations
+            .append(&mut output.shell.observations);
         self.findings.extend(output.findings);
     }
 
@@ -537,6 +589,11 @@ impl<'a> Reader<'a, '_, '_> {
                     findings
                         .programs
                         .retain(|fact| fact.name != path || fact.line != line);
+                    output.shell.observations.retain(|observation| {
+                        !matches!(observation.kind, ObservationKind::Invocation { .. })
+                            || observation.fact.name != path
+                            || observation.fact.line != line
+                    });
                 }
             }
         }
@@ -594,7 +651,8 @@ impl<'a> Reader<'a, '_, '_> {
         let (directory, target) = match edge.kind {
             EdgeKind::Script { rooted: true, .. }
             | EdgeKind::ScriptWithPath { rooted: true, .. }
-            | EdgeKind::UnsupportedScript { rooted: true } => ("", edge.path.as_str()),
+            | EdgeKind::UnsupportedScript { rooted: true }
+            | EdgeKind::Source { rooted: true, .. } => ("", edge.path.as_str()),
             EdgeKind::JavaScriptImport => package_root_path(&edge.path)
                 .map_or((directory, edge.path.as_str()), |path| ("", path)),
             _ => (directory, edge.path.as_str()),
@@ -763,7 +821,16 @@ impl<'a> Reader<'a, '_, '_> {
     }
 
     fn read(&mut self, entry: &'a Entry, edge: &Edge) {
-        match self.read_file(entry, edge.kind) {
+        let reading = self.read_file(entry, edge.kind);
+        if reading.is_ok()
+            && let EdgeKind::Source { site, .. } = edge.kind
+        {
+            self.shell_sources
+                .entry(edge.file.clone())
+                .or_default()
+                .insert((site, entry.path.as_str()));
+        }
+        match reading {
             Ok(Some(reading)) => {
                 let path = entry.path.as_str();
                 let directory = path.rsplit_once('/').map_or("", |(directory, _)| directory);
@@ -777,6 +844,13 @@ impl<'a> Reader<'a, '_, '_> {
                         },
                         directory,
                     );
+                }
+                self.shell_observations
+                    .extend_from_slice(&reading.output.shell.observations);
+                if !reading.output.shell.bindings.variables.is_empty()
+                    || !reading.output.shell.bindings.functions.is_empty()
+                {
+                    self.shell_files.insert(path, Rc::clone(&reading));
                 }
                 self.findings.extend(reading.output.findings.clone());
             }
@@ -837,6 +911,20 @@ impl<'a> Reader<'a, '_, '_> {
                 },
             ) => BinPath::First,
             (Language::Shell, EdgeKind::ScriptWithPath { .. }) => BinPath::Possible,
+            (
+                Language::Shell,
+                EdgeKind::Source {
+                    bin_first: Some(true),
+                    ..
+                },
+            ) => BinPath::First,
+            (
+                Language::Shell,
+                EdgeKind::Source {
+                    bin_first: Some(false),
+                    ..
+                },
+            ) => BinPath::Possible,
             _ => BinPath::Absent,
         };
         let key = (path, language, bin);
@@ -1026,11 +1114,17 @@ fn output_steps(output: &ReadOutput) -> usize {
         .unfollowed
         .iter()
         .map(|item| size_of_val(item) + item.file.len());
+    let shell = output
+        .shell
+        .observations
+        .iter()
+        .map(|item| size_of::<Observation>() + item.fact.name.len() + item.fact.file.len());
     // Replaying results costs work and copies output into each requesting part.
     // Count a small allocation as well as the stored bytes to bound that amplification.
     facts
         .chain(edges)
         .chain(unfollowed)
+        .chain(shell)
         .fold(64, |steps, bytes| {
             steps.saturating_add(bytes.saturating_mul(16))
         })
@@ -1142,6 +1236,7 @@ fn language(script: Script<'_>, kind: EdgeKind) -> Result<Language, ReadFailure>
             language: Some(language),
             ..
         } => Some(language),
+        EdgeKind::Source { .. } => Some(Language::Shell),
         EdgeKind::UnsupportedScript { .. } => None,
         EdgeKind::PythonImport { .. } | EdgeKind::PythonImportMember => Some(Language::Python),
         EdgeKind::JavaScriptImport | EdgeKind::JavaScriptPackage { .. } => (script.extensionless
@@ -1175,7 +1270,7 @@ fn shell_operand(kind: EdgeKind) -> bool {
         } | EdgeKind::ScriptWithPath {
             language: Some(Language::Shell),
             ..
-        }
+        } | EdgeKind::Source { .. }
     )
 }
 
@@ -1220,16 +1315,7 @@ mod tests {
             steps_left: 1,
             exhausted: false,
         };
-        let mut reader = Reader {
-            package: &mut package,
-            reach: Rc::new(BTreeSet::from([entry.path.clone()])),
-            pending: BTreeMap::new(),
-            javascript_packages: BTreeMap::new(),
-            seen: BTreeSet::new(),
-            seen_paths: BTreeSet::new(),
-            findings: CodeFindings::default(),
-            bytes_left: MAX_INPUT_BYTES,
-        };
+        let mut reader = Reader::new(&mut package, Rc::new(BTreeSet::from([entry.path.clone()])));
         let edge = Edge {
             path: entry.path.clone(),
             file: "caller.sh".into(),
@@ -1270,16 +1356,7 @@ mod tests {
             steps_left: 1,
             exhausted: false,
         };
-        let mut reader = Reader {
-            package: &mut package,
-            reach: Rc::new(BTreeSet::from([entry.path.clone()])),
-            pending: BTreeMap::new(),
-            javascript_packages: BTreeMap::new(),
-            seen: BTreeSet::new(),
-            seen_paths: BTreeSet::new(),
-            findings: CodeFindings::default(),
-            bytes_left: MAX_INPUT_BYTES,
-        };
+        let mut reader = Reader::new(&mut package, Rc::new(BTreeSet::from([entry.path.clone()])));
         reader.follow(
             Edge {
                 path: "lib".into(),

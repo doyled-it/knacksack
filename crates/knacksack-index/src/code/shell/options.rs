@@ -293,9 +293,8 @@ fn scan<'a>(
             if !spec.takes_value {
                 apply(spec.effect, arg);
             } else if let Some(attached) = attached {
-                let mut operand = Value::literal(attached, arg.line);
-                operand.dynamic = arg.dynamic;
-                apply(spec.effect, &operand);
+                let prefix = &text[..text.len() - attached.len()];
+                apply(spec.effect, &arg.stripping(prefix));
             } else if let Some(operand) = args.next() {
                 apply(spec.effect, operand);
             } else {

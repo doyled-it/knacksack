@@ -56,7 +56,9 @@ pub(super) enum Piece<'a> {
         quoted: bool,
     },
     Unknown(Reason),
-    Data(&'a str),
+    Data,
+    ArrayAssignment,
+    ParameterWord(Vec<Piece<'a>>),
     Glob(char),
     Substitution(Vec<Token<'a>>),
     Arithmetic(Vec<Token<'a>>),
@@ -105,6 +107,7 @@ pub(super) enum Token<'a> {
     Word(Word<'a>),
     Redirect(Redirect<'a>),
     Arithmetic(Vec<Token<'a>>, usize),
+    Array(Vec<Token<'a>>),
     Op(Op),
 }
 
@@ -146,17 +149,6 @@ fn parameter_prefix(text: &str) -> &str {
     } else {
         name_prefix(text)
     }
-}
-
-fn simple_fallback(mut text: &str) -> bool {
-    while let Some((literal, reference)) = text.split_once('$') {
-        let name = name_prefix(reference);
-        if name.is_empty() || !fallback_literal(literal) {
-            return false;
-        }
-        text = &reference[name.len()..];
-    }
-    fallback_literal(text)
 }
 
 fn fallback_literal(text: &str) -> bool {
@@ -232,7 +224,7 @@ impl<'a, 'b> Lexer<'a, 'b> {
     }
 
     pub fn tokens(&mut self, depth: usize, end: Option<char>) -> LexResult<Vec<Token<'a>>> {
-        self.tokens_in(depth, end, false)
+        self.tokens_in(depth, end, false, false)
     }
 
     fn tokens_in(
@@ -240,6 +232,7 @@ impl<'a, 'b> Lexer<'a, 'b> {
         depth: usize,
         end: Option<char>,
         arithmetic: bool,
+        array: bool,
     ) -> LexResult<Vec<Token<'a>>> {
         if depth >= MAX_DEPTH {
             return Err(self.error(Reason::LimitReached));
@@ -279,9 +272,24 @@ impl<'a, 'b> Lexer<'a, 'b> {
                     };
                     redirect.body = Some(self.heredoc(redirect)?);
                 }
+            } else if !arithmetic
+                && ch == '('
+                && let Some(Token::Word(word)) = tokens.last_mut()
+                && word.raw.as_bytes().as_ptr_range().end == self.rest.as_ptr()
+                && super::assignment_name(word).is_some()
+                && matches!(word.pieces.as_slice(), [Piece::Literal(text)] if text.ends_with('='))
+            {
+                self.bump();
+                self.push_piece(&mut word.pieces, Piece::ArrayAssignment)?;
+                tokens.push(Token::Array(self.tokens_in(
+                    depth + 1,
+                    Some(')'),
+                    false,
+                    true,
+                )?));
             } else if !arithmetic && self.take("((") {
                 let line = self.line;
-                let expression = self.tokens_in(depth + 1, Some(')'), true)?;
+                let expression = self.tokens_in(depth + 1, Some(')'), true, false)?;
                 if !self.take(")") {
                     return Err(self.error(Reason::FileNotRead));
                 }
@@ -304,8 +312,8 @@ impl<'a, 'b> Lexer<'a, 'b> {
             } else {
                 let word = self.word(depth, end == Some('`'))?;
                 match word.bare() {
-                    Some("case") => cases += 1,
-                    Some("esac") => cases = cases.saturating_sub(1),
+                    Some("case") if !array => cases += 1,
+                    Some("esac") if !array => cases = cases.saturating_sub(1),
                     _ => {}
                 }
                 tokens.push(Token::Word(word));
@@ -661,7 +669,7 @@ impl<'a, 'b> Lexer<'a, 'b> {
         self.spend()?;
         let start = self.rest;
         if self.take("$((") {
-            let nested = self.tokens_in(depth + 1, Some(')'), true)?;
+            let nested = self.tokens_in(depth + 1, Some(')'), true, false)?;
             self.push_piece(pieces, Piece::Arithmetic(nested))?;
             if !self.take(")") {
                 return Err(self.error(Reason::FileNotRead));
@@ -673,38 +681,7 @@ impl<'a, 'b> Lexer<'a, 'b> {
             let nested = self.tokens(depth + 1, Some('`'))?;
             self.push_piece(pieces, Piece::Substitution(nested))?;
         } else if self.take("${") {
-            let (param, _) = self
-                .rest
-                .split_once('}')
-                .ok_or_else(|| self.error(Reason::FileNotRead))?;
-            let name = parameter_prefix(param);
-            let raw = &start[..param.len() + 3];
-            let named = identifier(name);
-            if named {
-                self.push_piece(pieces, Piece::Variable { name, raw, quoted })?;
-            }
-            let modifier = &param[name.len()..];
-            let fallback = modifier
-                .strip_prefix(":-")
-                .or_else(|| modifier.strip_prefix('-'))
-                .filter(|fallback| simple_fallback(fallback));
-            let plain_replacement = modifier.strip_prefix("//").is_some_and(simple_replacement);
-            if !name.is_empty()
-                && let Some(fallback) = fallback
-            {
-                self.push_piece(pieces, Piece::Data(fallback))?;
-            } else if !name.is_empty() && (plain_replacement || !named && modifier.is_empty()) {
-                self.push_piece(pieces, Piece::Data(""))?;
-            } else if (name.is_empty() || !modifier.is_empty()) && param != "BASH_SOURCE[0]" {
-                let reason = if param.starts_with('!') {
-                    Reason::EnvNameAtRunTime
-                } else {
-                    Reason::ComputedAccess
-                };
-                self.push_piece(pieces, Piece::Unknown(reason))?;
-            }
-            self.rest = &self.rest[param.len() + 1..];
-            self.line += param.bytes().filter(|byte| *byte == b'\n').count();
+            self.parameter(start, depth, quoted, pieces)?;
         } else {
             self.bump();
             let name = name_prefix(self.rest);
@@ -714,7 +691,7 @@ impl<'a, 'b> Lexer<'a, 'b> {
                     .starts_with(|ch: char| ch.is_ascii_digit() || "@*#?$!-".contains(ch))
                 {
                     self.bump();
-                    self.push_piece(pieces, Piece::Data(""))?;
+                    self.push_piece(pieces, Piece::Data)?;
                 } else {
                     self.push_piece(pieces, Piece::Literal("$".into()))?;
                 }
@@ -729,6 +706,82 @@ impl<'a, 'b> Lexer<'a, 'b> {
                     },
                 )?;
             }
+        }
+        Ok(())
+    }
+
+    fn parameter(
+        &mut self,
+        start: &'a str,
+        depth: usize,
+        quoted: bool,
+        pieces: &mut Vec<Piece<'a>>,
+    ) -> LexResult<()> {
+        if depth + 1 >= MAX_DEPTH {
+            return Err(self.error(Reason::LimitReached));
+        }
+        let param = self.rest;
+        let name = parameter_prefix(param);
+        self.rest = &param[name.len()..];
+        let modifier_start = self.rest;
+        let mut inner = Vec::new();
+        let mut quote = None;
+        while let Some(ch) = self.rest.chars().next() {
+            if ch == '}' && quote.is_none() {
+                break;
+            }
+            self.spend()?;
+            match ch {
+                '\\' if quote != Some('\'') => {
+                    self.bump();
+                    self.bump();
+                }
+                ch if quote == Some(ch) => {
+                    self.bump();
+                    quote = None;
+                }
+                '\'' | '"' if quote.is_none() => {
+                    self.bump();
+                    quote = Some(ch);
+                }
+                '$' | '`' if quote != Some('\'') => {
+                    self.expansion(depth + 1, quoted || quote.is_some(), &mut inner)?;
+                }
+                _ => {
+                    self.bump();
+                }
+            }
+        }
+        let modifier = &modifier_start[..modifier_start.len() - self.rest.len()];
+        if !self.take("}") {
+            return Err(self.error(Reason::FileNotRead));
+        }
+        let raw = &start[..start.len() - self.rest.len()];
+        let named = identifier(name);
+        if named {
+            self.push_piece(pieces, Piece::Variable { name, raw, quoted })?;
+        }
+        let fallback = modifier
+            .strip_prefix(":-")
+            .or_else(|| modifier.strip_prefix('-'));
+        let static_prefix =
+            fallback.and_then(|text| text.split(['$', '`', '\'', '"', '\\']).next());
+        let ordinary_default = static_prefix.is_some_and(fallback_literal);
+        if !inner.is_empty() {
+            self.push_piece(pieces, Piece::ParameterWord(inner))?;
+        }
+        let plain_replacement = modifier.strip_prefix("//").is_some_and(simple_replacement);
+        if !name.is_empty()
+            && (ordinary_default || plain_replacement || !named && modifier.is_empty())
+        {
+            self.push_piece(pieces, Piece::Data)?;
+        } else if (name.is_empty() || !modifier.is_empty()) && raw != "${BASH_SOURCE[0]}" {
+            let reason = if param.starts_with('!') {
+                Reason::EnvNameAtRunTime
+            } else {
+                Reason::ComputedAccess
+            };
+            self.push_piece(pieces, Piece::Unknown(reason))?;
         }
         Ok(())
     }

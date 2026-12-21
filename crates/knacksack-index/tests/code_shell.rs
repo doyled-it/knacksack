@@ -179,21 +179,14 @@ ch from-continuation
 }
 
 #[test]
-fn propagates_literal_commands_and_loop_lists_and_counts_only_prior_assignments() {
+fn propagates_literal_commands_and_loop_lists() {
     let got = read_shell(
         "echo \"$PATH $PPID $RANDOM ${BASH_SOURCE[0]}\"\nPATH=local\necho \"$PATH\"\ntool=curl\n\"$tool\" https://example.test\nfor tool in touch mkdir; do \"$tool\" target; done",
         "script.sh",
         1,
         &mut Budget::default(),
     );
-    assert_eq!(
-        got.findings
-            .env
-            .iter()
-            .map(|fact| fact.name.as_str())
-            .collect::<Vec<_>>(),
-        ["PATH"]
-    );
+    assert!(got.findings.env.is_empty());
     assert_eq!(
         got.findings
             .programs
@@ -351,21 +344,14 @@ fn reads_shell_launches_and_files_using_folded_reach() {
 }
 
 #[test]
-fn assignments_in_subshells_and_functions_do_not_hide_later_environment_reads() {
+fn assignments_in_subshells_and_functions_count_as_script_owned() {
     let got = read_shell(
         "(TOKEN=local)\nf() { PASSWORD=local; }\necho \"$TOKEN $PASSWORD\"",
         "script.sh",
         1,
         &mut Budget::default(),
     );
-    assert_eq!(
-        got.findings
-            .env
-            .iter()
-            .map(|fact| fact.name.as_str())
-            .collect::<Vec<_>>(),
-        ["PASSWORD", "TOKEN"]
-    );
+    assert!(got.findings.env.is_empty());
 }
 
 #[test]
@@ -471,5 +457,326 @@ fn an_unread_language_still_counts_toward_the_part_input_cap() {
         got.unfollowed
             .iter()
             .any(|item| item.reason == Reason::LimitReached && item.file == "z.sh")
+    );
+}
+
+fn shell_findings(script: &str) -> knacksack_index::code::CodeFindings {
+    read_shell(script, "script.sh", 1, &mut Budget::default()).findings
+}
+
+macro_rules! env_case {
+    ($name:ident, $script:expr, $expected:expr) => {
+        #[test]
+        fn $name() {
+            let got = shell_findings($script);
+            assert_eq!(
+                got.env
+                    .iter()
+                    .map(|item| item.name.as_str())
+                    .collect::<Vec<_>>(),
+                $expected
+            );
+        }
+    };
+}
+
+env_case!(
+    shell_env_ignores_assignments_after_use,
+    "echo \"$OWN $EXTERNAL\"; OWN=local",
+    ["EXTERNAL"]
+);
+env_case!(
+    shell_env_ignores_conditional_assignments,
+    "if true; then OWN=local; fi; echo \"$OWN $EXTERNAL\"",
+    ["EXTERNAL"]
+);
+env_case!(
+    shell_env_ignores_declarations,
+    "function f { local OWN; echo \"$OWN $1 $@ $EXTERNAL\"; }",
+    ["EXTERNAL"]
+);
+env_case!(
+    shell_env_ignores_declare_and_typeset,
+    "declare OWN; typeset ALSO_OWN; echo \"$OWN $ALSO_OWN $EXTERNAL\"",
+    ["EXTERNAL"]
+);
+env_case!(
+    shell_env_ignores_assigned_exports,
+    "echo \"$OWN $EXTERNAL\"; export OWN=local; export OWN",
+    ["EXTERNAL"]
+);
+env_case!(
+    shell_env_ignores_loop_targets,
+    "for OWN; do echo \"$OWN $EXTERNAL\"; done",
+    ["EXTERNAL"]
+);
+env_case!(
+    shell_env_ignores_read_targets,
+    "echo \"$OWN $OTHER $EXTERNAL\"; IFS= read -r OWN OTHER",
+    ["EXTERNAL"]
+);
+env_case!(
+    shell_env_keeps_read_option_operands,
+    "read -p PROMPT OWN; echo \"$PROMPT $OWN\"",
+    ["PROMPT"]
+);
+env_case!(
+    shell_env_ignores_getopts_targets,
+    "getopts ab OWN; echo \"$OWN $ab\"",
+    ["ab"]
+);
+env_case!(
+    shell_env_keeps_plain_and_defaulted_reads,
+    "echo \"$PLAIN ${COLON:-default} ${DASH-default}\"",
+    ["COLON", "DASH", "PLAIN"]
+);
+env_case!(
+    shell_env_reads_nested_braced_defaults,
+    "echo \"${A:-${B:-${C-default}}}\"",
+    ["A", "B", "C"]
+);
+env_case!(
+    shell_env_reads_nested_bare_defaults,
+    "echo \"${A:-$B}\"",
+    ["A", "B"]
+);
+env_case!(
+    shell_env_filters_script_owned_nested_defaults,
+    "echo \"${A:-${B:-}}\"; B=local",
+    ["A"]
+);
+env_case!(
+    shell_env_reads_references_in_arrays,
+    "args=(\"$EXTERNAL\"); echo \"${args[@]}\"",
+    ["EXTERNAL"]
+);
+env_case!(
+    shell_env_finds_assignment_in_substitution,
+    "echo \"$OWN $EXTERNAL\"; echo \"$(OWN=local)\"",
+    ["EXTERNAL"]
+);
+
+macro_rules! function_case {
+    ($name:ident, $script:expr) => {
+        #[test]
+        fn $name() {
+            let got = shell_findings($script);
+            assert_eq!(
+                got.programs
+                    .iter()
+                    .map(|item| (item.name.as_str(), item.line))
+                    .collect::<Vec<_>>(),
+                [("/usr/bin/git", 4), ("command", 3), ("git", 3)]
+            );
+        }
+    };
+}
+
+function_case!(
+    shell_function_parentheses,
+    "echo \"$(git)\"\ngit() { :; }\ncommand git\n/usr/bin/git"
+);
+function_case!(
+    shell_function_keyword,
+    "git | :\nfunction git { :; }\ncommand git\n/usr/bin/git"
+);
+function_case!(
+    shell_function_keyword_and_parentheses,
+    "(git)\nfunction git() { :; }\ncommand git\n/usr/bin/git"
+);
+
+#[test]
+fn shell_array_elements_are_data() {
+    let got = shell_findings(
+        "args=(\n --silent\n --data \"$PAYLOAD\"\n)\ncurl \"${args[@]}\" https://example.test",
+    );
+    assert_eq!(
+        got.programs
+            .iter()
+            .map(|item| item.name.as_str())
+            .collect::<Vec<_>>(),
+        ["curl"]
+    );
+}
+
+#[test]
+fn shell_declaration_array_elements_are_data() {
+    let got = shell_findings(
+        "declare -a args=(--silent --data value); curl \"${args[@]}\" https://example.test",
+    );
+    assert_eq!(
+        got.programs
+            .iter()
+            .map(|item| item.name.as_str())
+            .collect::<Vec<_>>(),
+        ["curl"]
+    );
+}
+
+#[test]
+fn shell_command_from_array_is_unfollowed() {
+    let got = shell_findings("args=(--silent --data); \"${args[@]}\"");
+    assert!(got.programs.is_empty(), "{:?}", got.programs);
+    assert!(
+        got.unfollowed
+            .iter()
+            .any(|item| item.reason == Reason::ProgramFromVariable)
+    );
+}
+
+#[test]
+fn shell_noop_with_continuation_is_a_builtin() {
+    let got = shell_findings(":\\\n ignored\n: \\\n ignored\ntou\\\nch real.log");
+    assert_eq!(
+        got.programs
+            .iter()
+            .map(|item| item.name.as_str())
+            .collect::<Vec<_>>(),
+        ["touch"]
+    );
+}
+
+#[test]
+fn shell_writes_keep_the_spelling_of_paths_with_literals() {
+    let got = shell_findings(
+        "echo >\"$DIR/out.log\"\ntouch \"save-${DAY}-${TIME}.log\"\nDIR=local; rm \"$DIR/old.log\"\nmkdir logs",
+    );
+    assert_eq!(
+        got.writes
+            .iter()
+            .map(|item| item.name.as_str())
+            .collect::<Vec<_>>(),
+        [
+            "$DIR/old.log",
+            "$DIR/out.log",
+            "logs",
+            "save-${DAY}-${TIME}.log"
+        ]
+    );
+}
+
+#[test]
+fn shell_writes_use_one_placeholder_for_a_fully_computed_path() {
+    let got = shell_findings("echo >\"$TARGET\"\nROOT=local; touch \"$ROOT${SUFFIX:-}\"");
+    assert_eq!(
+        got.writes
+            .iter()
+            .map(|item| (item.name.as_str(), item.line))
+            .collect::<Vec<_>>(),
+        [
+            ("(path built at run time)", 1),
+            ("(path built at run time)", 2)
+        ]
+    );
+}
+
+#[test]
+fn shell_writes_preserve_paths_in_attached_options() {
+    let got = shell_findings(
+        r#"curl --output="$DIR/curl.log" example.test
+wget -O"$DIR/wget.log" example.test
+cp --target-directory="$DIR/target" input
+dd of="$DIR/copy"
+curl --output="$TARGET" example.test"#,
+    );
+    assert_eq!(
+        got.writes
+            .iter()
+            .map(|item| (item.name.as_str(), item.line))
+            .collect::<Vec<_>>(),
+        [
+            ("$DIR/copy", 4),
+            ("$DIR/curl.log", 1),
+            ("$DIR/target", 3),
+            ("$DIR/wget.log", 2),
+            ("(path built at run time)", 5),
+        ]
+    );
+}
+
+#[test]
+fn shell_array_append_does_not_report_literal_fragments_as_commands() {
+    let got = shell_findings(
+        r#"args=()
+args+=("${DRIVE^^}:\\${PATH_PART//\//\\}")
+curl "${args[@]}" example.test"#,
+    );
+    assert_eq!(
+        got.programs
+            .iter()
+            .map(|item| item.name.as_str())
+            .collect::<Vec<_>>(),
+        ["curl"]
+    );
+}
+
+#[test]
+fn shell_array_launch_reads_possible_effects_at_the_call_site() {
+    let got = shell_findings(
+        r#"if true; then
+    runner=(curl --silent)
+else
+    runner=(wget --quiet)
+fi
+"${runner[@]}" https://example.test"#,
+    );
+    assert!(got.programs.is_empty(), "{:?}", got.programs);
+    assert_eq!(
+        got.hosts
+            .iter()
+            .map(|item| (item.name.as_str(), item.line))
+            .collect::<Vec<_>>(),
+        [("example.test", 6)]
+    );
+    assert!(
+        got.unfollowed
+            .iter()
+            .any(|item| item.reason == Reason::ProgramFromVariable)
+    );
+}
+
+#[test]
+fn shell_array_launch_keeps_star_expansion_opaque() {
+    let got = shell_findings(r#"runner=(curl --silent); "${runner[*]}" https://example.test"#);
+    assert!(got.hosts.is_empty(), "{:?}", got.hosts);
+    assert!(
+        got.unfollowed
+            .iter()
+            .any(|item| item.reason == Reason::ProgramFromVariable)
+    );
+}
+
+#[test]
+fn shell_array_launch_respects_function_shadowing() {
+    let got =
+        shell_findings(r#"curl() { :; }; runner=(curl); "${runner[@]}" https://example.test"#);
+    assert!(got.hosts.is_empty(), "{:?}", got.hosts);
+    assert!(
+        got.unfollowed
+            .iter()
+            .any(|item| item.reason == Reason::ProgramFromVariable)
+    );
+}
+
+#[test]
+fn shell_array_launch_stops_using_an_unset_array() {
+    let got = shell_findings(r#"runner=(curl); unset runner; "${runner[@]}" https://example.test"#);
+    assert!(got.hosts.is_empty(), "{:?}", got.hosts);
+    assert!(
+        got.unfollowed
+            .iter()
+            .any(|item| item.reason == Reason::ProgramFromVariable)
+    );
+}
+
+#[test]
+fn shell_env_reads_before_an_unset_but_not_after_it() {
+    let got = shell_findings("echo \"$NAME\"\nunset NAME\necho \"$NAME\"");
+    assert_eq!(
+        got.env
+            .iter()
+            .map(|item| (item.name.as_str(), item.line))
+            .collect::<Vec<_>>(),
+        [("NAME", 1)]
     );
 }
