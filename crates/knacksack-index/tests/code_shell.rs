@@ -246,7 +246,8 @@ fn propagates_literal_commands_and_loop_lists() {
         1,
         &mut Budget::default(),
     );
-    assert!(got.findings.env.is_empty());
+    assert_eq!(got.findings.env[0].name, "PATH");
+    assert_eq!(got.findings.env.len(), 1);
     assert_eq!(
         got.findings
             .programs
@@ -404,14 +405,21 @@ fn reads_shell_launches_and_files_using_folded_reach() {
 }
 
 #[test]
-fn assignments_in_subshells_and_functions_count_as_script_owned() {
+fn assignments_in_subshells_and_functions_do_not_bind_top_level_reads() {
     let got = read_shell(
         "(TOKEN=local)\nf() { PASSWORD=local; }\necho \"$TOKEN $PASSWORD\"",
         "script.sh",
         1,
         &mut Budget::default(),
     );
-    assert!(got.findings.env.is_empty());
+    assert_eq!(
+        got.findings
+            .env
+            .iter()
+            .map(|item| item.name.as_str())
+            .collect::<Vec<_>>(),
+        ["PASSWORD", "TOKEN"]
+    );
 }
 
 #[test]
@@ -541,9 +549,9 @@ macro_rules! env_case {
 }
 
 env_case!(
-    shell_env_ignores_assignments_after_use,
+    shell_env_reports_reads_before_assignment,
     "echo \"$OWN $EXTERNAL\"; OWN=local",
-    ["EXTERNAL"]
+    ["EXTERNAL", "OWN"]
 );
 env_case!(
     shell_env_ignores_conditional_assignments,
@@ -561,9 +569,9 @@ env_case!(
     ["EXTERNAL"]
 );
 env_case!(
-    shell_env_ignores_assigned_exports,
+    shell_env_reports_reads_before_assigned_exports,
     "echo \"$OWN $EXTERNAL\"; export OWN=local; export OWN",
-    ["EXTERNAL"]
+    ["EXTERNAL", "OWN"]
 );
 env_case!(
     shell_env_ignores_loop_targets,
@@ -571,9 +579,9 @@ env_case!(
     ["EXTERNAL"]
 );
 env_case!(
-    shell_env_ignores_read_targets,
+    shell_env_reports_reads_before_read_targets,
     "echo \"$OWN $OTHER $EXTERNAL\"; IFS= read -r OWN OTHER",
-    ["EXTERNAL"]
+    ["EXTERNAL", "OTHER", "OWN"]
 );
 env_case!(
     shell_env_keeps_read_option_operands,
@@ -601,9 +609,9 @@ env_case!(
     ["A", "B"]
 );
 env_case!(
-    shell_env_filters_script_owned_nested_defaults,
+    shell_env_reports_nested_defaults_before_assignment,
     "echo \"${A:-${B:-}}\"; B=local",
-    ["A"]
+    ["A", "B"]
 );
 env_case!(
     shell_env_reads_references_in_arrays,
@@ -611,9 +619,9 @@ env_case!(
     ["EXTERNAL"]
 );
 env_case!(
-    shell_env_finds_assignment_in_substitution,
+    shell_env_reports_reads_before_assignment_in_substitution,
     "echo \"$OWN $EXTERNAL\"; echo \"$(OWN=local)\"",
-    ["EXTERNAL"]
+    ["EXTERNAL", "OWN"]
 );
 
 macro_rules! function_case {

@@ -289,8 +289,6 @@ struct Reader<'a, 'b> {
     parent_functions: Vec<&'b Scope>,
     package_bin: Option<&'a BTreeSet<String>>,
     inline_bin: Option<BinPath>,
-    own_variables: BTreeSet<String>,
-    expansions: Vec<Observation>,
     source_scope: bool,
     follow_sources: bool,
 }
@@ -299,6 +297,7 @@ struct Reader<'a, 'b> {
 struct Scope {
     id: usize,
     aliases: BTreeMap<String, Option<String>>,
+    own_variables: BTreeSet<String>,
     locals: BTreeMap<String, Value>,
     functions: BTreeMap<String, Function>,
     launch_arrays: BTreeMap<String, BTreeSet<Vec<String>>>,
@@ -484,8 +483,6 @@ impl<'a, 'b> Reader<'a, 'b> {
             parent_functions: Vec::new(),
             package_bin: None,
             inline_bin: None,
-            own_variables: BTreeSet::new(),
-            expansions: Vec::new(),
             source_scope: true,
             follow_sources: true,
         }
@@ -519,32 +516,37 @@ impl<'a, 'b> Reader<'a, 'b> {
             }
             Err(error) => self.uncertain(error.reason, error.line),
         }
-        for expansion in self.expansions.drain(..) {
-            if !self.own_variables.contains(&expansion.fact.name) {
-                if self.source_scope {
-                    self.output.shell.observations.push(expansion);
-                } else {
-                    expansion.emit(&mut self.output.findings, self.output.shell.opaque_load);
-                }
-            }
-        }
     }
 
     fn mark_variable(&mut self, name: &str) {
-        self.own_variables.insert(name.into());
+        self.scope().own_variables.insert(name.into());
         if self.source_scope && self.scopes.len() == 1 {
             self.output.shell.bindings.variables.insert(name.into());
         }
     }
 
+    /// Count reads before a textual assignment in the enclosing scopes as environment reads, a floor without flow analysis.
     fn expand_variable(&mut self, name: &str, line: usize) {
-        if !name.starts_with("BASH_") && !tables::SHELL_VARIABLES.contains(&name) {
-            self.expansions.push(Observation {
+        if !name.starts_with("BASH_")
+            && !tables::SHELL_VARIABLES.contains(&name)
+            && !self
+                .parent_functions
+                .iter()
+                .copied()
+                .chain(&self.scopes)
+                .any(|scope| scope.own_variables.contains(name))
+        {
+            let expansion = Observation {
                 fact: Finding::new(name, self.file, line),
                 kind: ObservationKind::Expansion,
                 site: self.output.shell.next_site(),
                 scope: self.binding_scope(),
-            });
+            };
+            if self.follow_sources {
+                self.output.shell.observations.push(expansion);
+            } else {
+                expansion.emit(&mut self.output.findings, false);
+            }
         }
     }
 
@@ -1112,12 +1114,7 @@ impl<'a, 'b> Reader<'a, 'b> {
                 Piece::Substitution(tokens) => {
                     let script_directory = script_directory_command(tokens);
                     let mut nested = self.nested(true);
-                    let result = nested.visit(tokens, depth + 1);
-                    let own_variables = nested.own_variables;
-                    let expansions = nested.expansions;
-                    self.own_variables.extend(own_variables);
-                    self.expansions.extend(expansions);
-                    result?;
+                    nested.visit(tokens, depth + 1)?;
                     if script_directory {
                         self.script_directory(line)
                     } else {

@@ -241,6 +241,7 @@ impl<'a, 'b> Lexer<'a, 'b> {
         let mut pending = Vec::new();
         let mut parens = 0usize;
         let mut cases = 0usize;
+        let mut test = false;
         while let Some(ch) = self.rest.chars().next() {
             if end == Some(ch) && (ch != ')' || (parens == 0 && cases == 0)) {
                 self.bump();
@@ -294,7 +295,7 @@ impl<'a, 'b> Lexer<'a, 'b> {
                     return Err(self.error(Reason::FileNotRead));
                 }
                 tokens.push(Token::Arithmetic(expression, line));
-            } else if arithmetic && matches!(ch, '<' | '>') {
+            } else if (arithmetic || test) && matches!(ch, '<' | '>') {
                 self.bump();
             } else if let Some(op) = self.operator() {
                 match op {
@@ -312,6 +313,8 @@ impl<'a, 'b> Lexer<'a, 'b> {
             } else {
                 let word = self.word(depth, end == Some('`'))?;
                 match word.bare() {
+                    Some("[[") if !array && !arithmetic => test = true,
+                    Some("]]") => test = false,
                     Some("case") if !array => cases += 1,
                     Some("esac") if !array => cases = cases.saturating_sub(1),
                     _ => {}

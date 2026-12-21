@@ -147,3 +147,29 @@ fn assignment_targets_are_owned() {
             .any(|item| item.reason == Reason::ComputedAccess)
     );
 }
+
+#[test]
+fn reports_environment_values_used_before_assignment() {
+    // Review inputs sh24, s2-45, u4-05 and s2-47.
+    for (name, script) in [
+        ("FOO", "FOO=${FOO:-default}\necho $FOO"),
+        ("FOO", r#"export FOO="${FOO:-x}""#),
+        ("DEBUG", "export DEBUG=${DEBUG:-0}"),
+        ("BAZ", r#"if [ -z "$BAZ" ]; then BAZ=1; fi"#),
+        ("FOO", r#"f() { local FOO="${FOO:-x}"; echo "$FOO"; }"#),
+        ("FOO", r#"f() { local FOO=x; }; g() { echo "$FOO"; }"#),
+    ] {
+        let got = shell(script);
+        assert_eq!(names(&got.env), [name], "{script}");
+    }
+}
+
+#[test]
+fn comparison_operands_in_double_brackets_are_reads() {
+    // Review inputs t3-26 and u4-14.
+    for comparison in [">", "<"] {
+        let got = shell(&format!("[[ \"$a\" {comparison} \"$b\" ]] && echo y"));
+        assert_eq!(names(&got.env), ["a", "b"]);
+        assert!(got.writes.is_empty());
+    }
+}
