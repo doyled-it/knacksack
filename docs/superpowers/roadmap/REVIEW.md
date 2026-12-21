@@ -109,6 +109,8 @@ Each was made by root (or an epic lead, confirmed by root) without Michael. Newe
 - 2026-12-20, #116 rulings (root): http and mcp_tool handlers count as the strongest tier; an empty powers table reads "The publisher declares nothing."; a declined lock names `ks add <pkg> --without <part>`.
 - 2026-12-21, #116 follow-ups (root): five older proof transcripts (ask-code-parts, path-marketplace, powers, progress, sync-commands) still quote the old "What the code does:" label; regenerate them in the next real-agent proof run before 0.1.0. A SIGTERM, SIGHUP or kill -INT can leave the terminal on the alternate screen (Ctrl-C, decline and answer restore it), and a closed terminal can spin in the input reader as the old inline prompt did; both need a signal dependency and are noted in AGENTS.md for a later issue.
 
+- 2026-12-21, temp cleanup (root): the machine's temp cleanup deleted files left untouched for days under session scratch folders; the read-code lead lost its measurement corpus and labels. Leads keep measurement data and anything a gate rests on under a gitignored folder in their worktree, not in /tmp. #18 gets its own lead inside the trust epic while the trust lead runs #80.
+
 ## Decided by Michael
 
 - 2026-12-14: the registry index carries each hook's and MCP server's declared powers (covered by the signed powers digest), so ks info shows them in plain words before install. A v1 format change, made before release.
@@ -141,6 +143,8 @@ Each was made by root (or an epic lead, confirmed by root) without Michael. Newe
 
 - 2026-12-18, #116 design (D gate): review layout A, decision first, with two colour tiers and "not declared" in red; adopt B (counts only, changed code asked separately, default No); lock C; status and end summary A; y/n/c stacked, n default, c opens a checkbox picker; a check mark on answered lines; crossterm 0.29 with default features off.
 - 2026-12-21, #116 sections: boxes, shown full screen so resizing redraws them; minimum 50 columns and 10 rows; KNACKSACK_NO_FULLSCREEN=1 opt-out with no mouse capture; ks info --local prints the same review. Passed the S gate on PR 120.
+
+- 2026-12-21, 0.1.0 scope: both read-code (#80) and sandbox-exec (#18) are in; the registry goes live with 0.1.0; publish to GitHub Release binaries, crates.io, the Homebrew tap and the live docs site. #18 starts now in parallel with #80 (Version 10 drops read-code from its dependencies), and a new issue deploys the registry on Cloudflare Workers, starting now.
 
 ## Waiting for Michael's go (outward steps)
 
