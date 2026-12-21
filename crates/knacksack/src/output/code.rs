@@ -23,7 +23,8 @@ const LISTENS: &str = "(listens for connections)";
 const MORE_PREFIX: &str = "and";
 const MORE_SUFFIX: &str = "more, run ks info -v";
 const UNFOLLOWED_PREFIX: &str = "ks could not follow";
-const UNFOLLOWED_SUFFIX: &str = "places:";
+const UNFOLLOWED_SUFFIX_ONE: &str = "place:";
+const UNFOLLOWED_SUFFIX_MANY: &str = "places:";
 const DOWNLOAD_PREFIX: &str = "It runs a downloaded package";
 const DOWNLOAD_SUFFIX: &str = "and ks cannot see its code.";
 const TRUNCATED: &str = "...";
@@ -98,11 +99,17 @@ pub(crate) struct PartFindings {
 }
 
 impl PartFindings {
+    /// Parts share one block when they print the same text. Launch evidence and
+    /// mentions are never printed, so they do not split a group.
     fn same_group(&self, other: &Self) -> bool {
-        if self.definition_paths == other.definition_paths {
-            return self.findings == other.findings;
-        }
-        self.without_definition_paths() == other.without_definition_paths()
+        self.shown() == other.shown()
+    }
+
+    fn shown(&self) -> CodeFindings {
+        let mut findings = self.without_definition_paths();
+        findings.files.launch.clear();
+        findings.mentions.clear();
+        findings
     }
 
     fn without_definition_paths(&self) -> CodeFindings {
@@ -260,7 +267,12 @@ fn write_group(out: &mut impl Write, theme: &Theme, group: Group<'_>) -> io::Res
             .collect::<Vec<_>>()
             .join(", ");
         let total = findings.unfollowed.len();
-        let line = format!("{UNFOLLOWED_PREFIX} {total} {UNFOLLOWED_SUFFIX} {counts}");
+        let suffix = if total == 1 {
+            UNFOLLOWED_SUFFIX_ONE
+        } else {
+            UNFOLLOWED_SUFFIX_MANY
+        };
+        let line = format!("{UNFOLLOWED_PREFIX} {total} {suffix} {counts}");
         write_line(out, theme, &line, "", "  ")?;
     }
     Ok(())

@@ -132,7 +132,7 @@ fn an_unread_entry_reports_the_gap() {
     );
     assert_eq!(
         render(&[("hook", Some(&scan))]),
-        "ks cannot verify this code.\nks did not read this code.\nks could not follow 1 places: 1 file it did not read\n"
+        "ks cannot verify this code.\nks did not read this code.\nks could not follow 1 place: 1 file it did not read\n"
     );
 }
 
@@ -267,9 +267,38 @@ fn group_equality_ignores_only_part_definition_paths() {
     );
 
     let mut changed = second;
-    changed
-        .findings
-        .mentions
-        .push(found("example.org", "b.json", 2));
+    changed.findings.programs.push(found("curl", "b.json", 2));
     assert!(!first.same_group(&changed));
+}
+
+#[test]
+fn parts_that_differ_only_in_evidence_the_prompt_does_not_show_share_one_block() {
+    let make = |launch_line: usize, mention_line: usize| {
+        let mut findings = CodeFindings {
+            programs: vec![found("curl", "hooks/hooks.sh", 2)],
+            unfollowed: vec![gap(Reason::ComputedAccess, 3)],
+            ..CodeFindings::default()
+        };
+        findings
+            .files
+            .launch
+            .push(found("hooks.sh", "hooks.json", launch_line));
+        findings
+            .mentions
+            .push(found("example.org", "hooks.json", mention_line));
+        part(findings, "hooks.json")
+    };
+    let first = make(4, 5);
+    let second = make(14, 15);
+    assert_eq!(
+        render(&[
+            ("hooks/hooks.sh", Some(&first)),
+            ("skill review", Some(&second))
+        ]),
+        concat!(
+            "ks cannot verify this code.\n",
+            "  starts: `curl` hooks/hooks.sh:2\n",
+            "ks could not follow 1 place: 1 access computed at run time\n",
+        )
+    );
 }
