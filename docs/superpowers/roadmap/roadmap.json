@@ -1,6 +1,6 @@
 {
   "title": "knacksack v1",
-  "version": "Version 9",
+  "version": "Version 10",
   "date": "2026-12-21",
   "agreed": true,
   "goal": "Anyone can install, update and publish agent skills and plugins for Claude Code and Codex with one fast, boring, trustworthy command, and the doyled-it skills run on it.",
@@ -682,14 +682,13 @@
     {
       "id": "sandbox-exec",
       "title": "Enforce powers with knacksack exec",
-      "detail": "Seatbelt on macOS, bubblewrap or Landlock on Linux, host-allowlist proxy, hook and MCP command rewriting, under 50 ms per launch; Windows labelled not enforced",
+      "detail": "Seatbelt on macOS, bubblewrap or Landlock on Linux, host-allowlist proxy, hook and MCP command rewriting, under 50 ms per launch; Windows labelled not enforced. Runs alongside read-code; the reader findings are wired in once read-code merges.",
       "epic": "trust",
       "status": "to_do",
       "depends_on": [
         "agent-proof",
         "powers",
-        "ask-code-parts",
-        "read-code"
+        "ask-code-parts"
       ],
       "gates": [
         {
@@ -1264,7 +1263,7 @@
     {
       "id": "v1-release",
       "title": "Release knacksack 0.1.0",
-      "detail": "crates.io, binaries, announcement; registry included unless it would delay this, then v1.1",
+      "detail": "crates.io, GitHub Release binaries, Homebrew tap, docs site live, registry live; announcement",
       "epic": "release",
       "status": "to_do",
       "depends_on": [
@@ -1276,7 +1275,8 @@
         "read-code",
         "small-commands",
         "rehearsal-fixes",
-        "prompt-redesign"
+        "prompt-redesign",
+        "registry-live"
       ],
       "gates": [
         {
@@ -1339,6 +1339,41 @@
       "estimate_days": 6,
       "ref": "doyled-it/knacksack#116",
       "url": "https://github.com/doyled-it/knacksack/issues/116"
+    },
+    {
+      "id": "registry-live",
+      "title": "Deploy the registry",
+      "detail": "Cloudflare Workers adapter for the publish service (R2 for the static index, one Durable Object for writes), deploy configuration, key ceremony and rotation scripts, a staging deploy, then production with the real root keys pinned in the client. Michael does the account, root key custody and domain steps.",
+      "epic": "registry",
+      "status": "to_do",
+      "depends_on": [
+        "registry-service",
+        "registry-client"
+      ],
+      "gates": [
+        {
+          "gate": "D",
+          "passed": false
+        },
+        {
+          "gate": "R",
+          "passed": false
+        },
+        {
+          "gate": "S",
+          "passed": false
+        },
+        {
+          "gate": "M",
+          "passed": false
+        },
+        {
+          "gate": "U",
+          "passed": false
+        }
+      ],
+      "iteration": "Iteration 6",
+      "estimate_days": 8
     }
   ],
   "timeline": [
@@ -1669,6 +1704,12 @@
           "text": "PR 120: boxes on the alternate screen with the Decision box pinned, redraw on resize, plain layout under 50 columns, 10 rows, pipes, CI or KNACKSACK_NO_FULLSCREEN=1. ks info --local prints the same review."
         }
       ]
+    },
+    {
+      "date": "2026-12-21",
+      "author": "root",
+      "title": "0.1.0 includes the sandbox and a live registry",
+      "text": "Michael decided 0.1.0 waits for both read-code and sandbox-exec, ships the registry live, and publishes to GitHub Releases, crates.io, the Homebrew tap and the docs site. To save about two weeks, sandbox-exec now runs alongside read-code, and a new issue deploys the registry on Cloudflare Workers. Read-code's lead lost its scratch measurement files to temp cleanup and is rebuilding them; its first PR is about four to five working days out."
     }
   ],
   "agreed_by": "Michael Doyle",
