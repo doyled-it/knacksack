@@ -15,8 +15,11 @@ use serde_json::{Map, Value, json};
 
 use crate::{
     ExitCode, Globals,
+    agents::{AdapterError, build},
+    checksum::{Domain, checksum},
     fetch::FetchOptions,
-    lock::Lock,
+    git::{self, CacheRepo},
+    lock::{Lock, LockedPackage},
     manifest,
     output::{
         diagnostic::Diagnostic,
@@ -283,16 +286,20 @@ fn resolve_in_scope(
         if store.contains(&package.checksum) {
             crate::sync::desired::package(package, &store, &crate::sync::desired::Mode::Preview)
                 .map_err(Diagnostic::from)?;
-        } else if let Some(entries) =
-            super::scope::verified_package_entries(None, manifest_dir, package)
-        {
-            // An unchanged lock can have path dependencies absent from the cache.
-            super::scope::local_parts(&entries, package).map_err(|error| {
-                Diagnostic::from(crate::agents::AdapterError::invalid_package(
-                    &package.name,
-                    error,
-                ))
-            })?;
+        } else {
+            let invalid_package =
+                |error| Diagnostic::from(AdapterError::invalid_package(&package.name, error));
+            // Path dependencies are read directly when they have no stored tree.
+            if let Some(entries) =
+                super::scope::verified_package_entries(None, manifest_dir, package)
+            {
+                build::validate_root_skill_entry(&entries).map_err(invalid_package)?;
+                super::scope::local_parts(&entries, package).map_err(|error| {
+                    Diagnostic::from(AdapterError::invalid_package(&package.name, error))
+                })?;
+            } else if let Some(entries) = verified_cached_git_entries(package, &cache, &fetch.git) {
+                build::validate_root_skill_entry(&entries).map_err(invalid_package)?;
+            }
         }
     }
     if !globals.locked && !output.unchanged {
@@ -308,6 +315,26 @@ fn resolve_in_scope(
         );
     }
     Ok((output, existing, paths))
+}
+
+fn verified_cached_git_entries(
+    package: &LockedPackage,
+    cache: &Path,
+    git: &git::Git,
+) -> Option<Vec<crate::checksum::Entry>> {
+    let commit = package.commit.as_deref()?.parse().ok()?;
+    let repo = CacheRepo::new(cache, &package.source.repo(), git.clone());
+    if !repo.path().join("HEAD").is_file() {
+        return None;
+    }
+    let entries = git::read_entries(
+        &repo,
+        &commit,
+        package.source.subdir(),
+        &git::Limits::default(),
+    )
+    .ok()?;
+    (checksum(Domain::Tree, &entries).ok()? == package.checksum).then_some(entries)
 }
 
 // Load the registry settings only when the resolver actually needs the registry.
@@ -573,6 +600,9 @@ fn report(globals: &Globals, mut diagnostic: Diagnostic) -> ExitCode {
     }
     super::report_sanitized(globals, &diagnostic)
 }
+
+#[cfg(all(test, unix))]
+mod skill_links;
 
 #[cfg(test)]
 mod tests {
