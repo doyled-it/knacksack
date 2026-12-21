@@ -1,9 +1,15 @@
 #!/bin/zsh -f
-# Measure child startup with identical inputs and a scratch home.
+# macOS-only zsh harness. Measure child startup with identical inputs and a scratch home.
 set -euo pipefail
 zmodload zsh/datetime
 
-binary=${1:-${0:A:h:h}/target/debug/ks}
+if [[ $OSTYPE != darwin* ]]; then
+    print -u2 'This harness requires macOS and zsh.'
+    exit 2
+fi
+
+repo=${0:A:h:h}
+binary=${1:-$repo/target/release/ks}
 runs=${2:-100}
 if [[ $runs != <1-> || ! -x $binary ]]; then
     print -u2 "Usage: $0 [path-to-ks] [positive-launch-count]"
@@ -15,11 +21,19 @@ scratch=$(mktemp -d /tmp/ks-sandbox-latency.XXXXXXXX)
 trap 'rm -rf -- "$scratch"' EXIT
 scratch=${scratch:A}
 print -r -- "HOME=$scratch/home"
+print -r -- 'macOS-only zsh sandbox latency harness'
+print -r -- "Source HEAD $(git -C "$repo" rev-parse --short HEAD)"
+case $binary in
+    */release/*) print -r -- 'Binary profile release' ;;
+    */debug/*) print -r -- 'Warning: benchmarking a debug binary; use release for latency comparisons.' ;;
+    *) print -r -- 'Warning: binary profile unknown; use release for latency comparisons.' ;;
+esac
+print -r -- "Logical cores $(/usr/sbin/sysctl -n hw.logicalcpu)"
+/usr/bin/uptime
 mkdir "$scratch/home" "$scratch/plugin"
 cd "$scratch/plugin"
 printf '%s\n' 'IFS= read -r line' 'printf "%s\n" "$line"' > hook.sh
 printf '%s\n' 'sandbox latency fixture' > stdin.txt
-printf '%s\n' '# OpenSSL configuration for the stdin fixture.' > openssl.cnf
 
 encode_powers() {
     /usr/bin/base64 | tr '+/' '-_' | tr -d '=\n'
@@ -46,8 +60,8 @@ measure() {
     local label=$1
     local powers=$2
     shift 2
-    local -a direct wrapped
-    local -F 6 start
+    local -a direct wrapped added
+    local -F 6 start direct_ms wrapped_ms
     local index
     for (( index = 1; index <= runs; index++ )); do
         start=$EPOCHREALTIME
@@ -55,27 +69,32 @@ measure() {
             print -u2 -- "Direct launch failed for $label."
             return 1
         fi
-        direct+=("$(( 1000 * (EPOCHREALTIME - start) ))")
+        direct_ms=$(( 1000 * (EPOCHREALTIME - start) ))
+        direct+=("$direct_ms")
         start=$EPOCHREALTIME
         if ! "$isolated[@]" "$binary" exec --powers "$powers" --part "latency:$label" -- "$@" < stdin.txt > /dev/null; then
             print -u2 -- "Sandboxed launch failed for $label."
             return 1
         fi
-        wrapped+=("$(( 1000 * (EPOCHREALTIME - start) ))")
+        wrapped_ms=$(( 1000 * (EPOCHREALTIME - start) ))
+        wrapped+=("$wrapped_ms")
+        added+=("$(( wrapped_ms - direct_ms ))")
     done
     awk -v label="$label" -v direct="$(printf '%s\n' "$direct[@]" | stats)" \
-        -v wrapped="$(printf '%s\n' "$wrapped[@]" | stats)" '
+        -v wrapped="$(printf '%s\n' "$wrapped[@]" | stats)" \
+        -v added="$(printf '%s\n' "$added[@]" | stats)" '
         BEGIN {
             split(direct, d, " ")
             split(wrapped, w, " ")
+            split(added, a, " ")
             printf "%-12s %8s %8s %8s %8s %8s %8s %+8.3f %+8.3f %+8.3f\n",
                 label, d[1], d[2], d[3], w[1], w[2], w[3],
-                w[1] - d[1], w[2] - d[2], w[3] - d[3]
+                a[1], a[2], a[3]
         }'
 }
 
 print -r -- "$runs launches per case. Times are in milliseconds."
-printf '%-12s %26s %26s %26s\n' '' 'Direct' 'Sandboxed' 'Added'
+printf '%-12s %26s %26s %26s\n' '' 'Direct' 'Sandboxed' 'Paired added time'
 printf '%-12s %8s %8s %8s %8s %8s %8s %8s %8s %8s\n' \
     'Program' median p90 max median p90 max median p90 max
 
@@ -83,23 +102,12 @@ failed=0
 measure true "$empty_powers" /usr/bin/true || failed=1
 measure sh-hook "$empty_powers" /bin/sh ./hook.sh || failed=1
 if python=$(whence -p python3); then
-    # A framework python3 launcher starts the Python.app executable in its bundle.
-    python_powers=$("$isolated[@]" "$python" -I -c '
-import json
-from pathlib import Path
-import sys
-
-app = Path(sys.base_prefix) / "Resources/Python.app/Contents/MacOS/Python"
-exec_paths = [str(app)] if app.is_file() else []
-print(json.dumps({"fs": {"read": [], "write": []}, "net": [], "env": [], "exec": exec_paths}))
-' | encode_powers)
-    measure python3 "$python_powers" "$python" -c 'import sys; sys.stdin.buffer.read()' || failed=1
+    measure python3 "$empty_powers" "$python" -c 'import sys; sys.stdin.buffer.read()' || failed=1
 else
     print -r -- 'Skipping python3 because it is unavailable.'
 fi
 if node_bin=$(whence -p node); then
-    # Use a fixture config inside the plugin directory for both launches.
-    measure node "$empty_powers" "$node_bin" --openssl-config=./openssl.cnf \
+    measure node "$empty_powers" "$node_bin" \
         -e 'require("node:fs").readFileSync(0)' || failed=1
 else
     print -r -- 'Skipping node because it is unavailable.'
