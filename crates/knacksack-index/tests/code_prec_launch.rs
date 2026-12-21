@@ -1,7 +1,7 @@
 mod common;
 
-use common::{effective_answer, exe, file, findings, hook_command, mcp};
-use knacksack_index::code::{Answer, Question, Reason};
+use common::{exe, file, findings, hook_command, mcp};
+use knacksack_index::code::Reason;
 use serde_json::{Value, json};
 
 fn hook(handler: Value) -> knacksack_index::checksum::Entry {
@@ -19,40 +19,27 @@ fn reads_command_hook_arguments_without_shell_expansion() {
         let got = findings(&[hook(
             json!({"type": "command", "command": command, "args": args}),
         )]);
-        assert_eq!(
-            effective_answer(&got, Question::Network),
-            Answer::NoSign,
-            "{got:?}"
-        );
-        assert_eq!(
-            effective_answer(&got, Question::Programs),
-            Answer::Yes,
-            "{got:?}"
-        );
+        assert!(got.hosts.is_empty(), "{got:?}");
+        assert!(!got.programs.is_empty(), "{got:?}");
         assert!(got.unfollowed.is_empty(), "{got:?}");
     }
 }
 
 #[test]
 fn follows_frontmatter_exec_form_through_rooted_interpreter_arguments() {
-    for (program, path, source, expected) in [
+    for (program, path, source, has_host) in [
         (
             "node",
             "scripts/status panel.js",
             "const status = 'ready';",
-            Answer::NoSign,
+            false,
         ),
-        (
-            "python3",
-            "scripts/preview.py",
-            "print('preview')",
-            Answer::NoSign,
-        ),
+        ("python3", "scripts/preview.py", "print('preview')", false),
         (
             "sh",
             "scripts/connect.sh",
             "curl https://example.test",
-            Answer::Yes,
+            true,
         ),
     ] {
         let got = findings(&[
@@ -65,11 +52,7 @@ fn follows_frontmatter_exec_form_through_rooted_interpreter_arguments() {
             file(path, source),
         ]);
         assert_eq!(got.files.read, [path]);
-        assert_eq!(
-            effective_answer(&got, Question::Network),
-            expected,
-            "{got:?}"
-        );
+        assert_eq!(!got.hosts.is_empty(), has_host, "{got:?}");
         assert!(got.unfollowed.is_empty(), "{got:?}");
     }
 }
@@ -84,10 +67,7 @@ fn relative_exec_form_and_shell_fallback_keep_uncertainty() {
         file("scripts/status.js", "const status = 'ready';"),
     ]);
     assert!(relative.files.read.is_empty(), "{relative:?}");
-    assert_eq!(
-        effective_answer(&relative, Question::Network),
-        Answer::CannotTell
-    );
+    common::assert_reported(&relative, common::Category::Network);
 
     let shared = findings(&[
         hook(
@@ -96,47 +76,35 @@ fn relative_exec_form_and_shell_fallback_keep_uncertainty() {
         file("status.js", "const status = 'ready';"),
     ]);
     assert_eq!(shared.files.read, ["status.js"]);
-    assert_eq!(
-        effective_answer(&shared, Question::Network),
-        Answer::CannotTell
-    );
+    common::assert_reported(&shared, common::Category::Network);
 
     let computed = findings(&[file(
         "skills/status/SKILL.md",
         "---\nhooks: {Stop: [{hooks: [{type: command, command: sh, args: ['-c', '${user_config.code}']}]}]}\n---\n",
     )]);
-    assert_eq!(
-        effective_answer(&computed, Question::Network),
-        Answer::CannotTell
-    );
+    common::assert_reported(&computed, common::Category::Network);
 }
 
 #[test]
 fn reads_the_shell_half_of_heredoc_polyglots() {
-    for (path, marker, content, expected) in [
+    for (path, marker, content, has_write) in [
         (
             "hooks/greeting.cmd",
             "'CMDBLOCK'",
             "printf '%s\\n' 'ready'",
-            [Answer::NoSign; 5],
+            false,
         ),
         (
             "hooks/state.bat",
             "\"CMDBLOCK\"",
             "printf '%s\\n' 'ready' > status.txt",
-            [
-                Answer::NoSign,
-                Answer::Yes,
-                Answer::NoSign,
-                Answer::NoSign,
-                Answer::NoSign,
-            ],
+            true,
         ),
         (
             "hooks/project.cmd",
             "'CMDBLOCK'",
             "echo 'workspace loaded'",
-            [Answer::NoSign; 5],
+            false,
         ),
     ] {
         let launcher = format!("bash \"${{CLAUDE_PLUGIN_ROOT}}/{path}\"");
@@ -145,7 +113,11 @@ fn reads_the_shell_half_of_heredoc_polyglots() {
         );
         let got = findings(&hook_command(&launcher, vec![exe(path, wrapper)]));
         assert_eq!(got.files.read, [path]);
-        assert_eq!(got.answers, expected, "{got:?}");
+        assert_eq!(!got.writes.is_empty(), has_write, "{got:?}");
+        assert!(got.hosts.is_empty(), "{got:?}");
+        assert!(got.programs.is_empty(), "{got:?}");
+        assert!(got.env.is_empty(), "{got:?}");
+        assert!(got.reads.is_empty(), "{got:?}");
         assert!(got.unfollowed.is_empty(), "{got:?}");
     }
 }
@@ -164,11 +136,8 @@ fn retains_uncertainty_for_a_direct_polyglot_and_an_unquoted_heredoc() {
         direct.files.skipped,
         [("run.cmd".into(), "Windows batch half not read".into())]
     );
-    assert_eq!(effective_answer(&direct, Question::Writes), Answer::Yes);
-    assert_eq!(
-        effective_answer(&direct, Question::Network),
-        Answer::CannotTell
-    );
+    assert!(!direct.writes.is_empty());
+    common::assert_reported(&direct, common::Category::Network);
 
     let unquoted = findings(&hook_command(
         "bash ${CLAUDE_PLUGIN_ROOT}/run.cmd",
@@ -177,10 +146,7 @@ fn retains_uncertainty_for_a_direct_polyglot_and_an_unquoted_heredoc() {
             ": << CMDBLOCK\n@echo off\n$(curl https://example.test)\nCMDBLOCK\ntrue\n",
         )],
     ));
-    assert_eq!(
-        effective_answer(&unquoted, Question::Network),
-        Answer::CannotTell
-    );
+    common::assert_reported(&unquoted, common::Category::Network);
     assert!(
         unquoted
             .unfollowed
@@ -195,16 +161,11 @@ fn existing_mcp_launch_facts_are_exact() {
         ".mcp.json",
         r#"{"remote":{"url":"https://example.test/mcp"}}"#,
     )]);
-    assert_eq!(
-        remote.answers,
-        [
-            Answer::Yes,
-            Answer::NoSign,
-            Answer::NoSign,
-            Answer::NoSign,
-            Answer::NoSign
-        ]
-    );
+    assert!(!remote.hosts.is_empty());
+    assert!(remote.writes.is_empty());
+    assert!(remote.programs.is_empty());
+    assert!(remote.env.is_empty());
+    assert!(remote.reads.is_empty());
 
     let node = findings(&mcp(
         "node",
@@ -218,28 +179,16 @@ fn existing_mcp_launch_facts_are_exact() {
         vec![file("server.js", "const status = 'ready';")],
     ));
     assert_eq!(node.files.read, ["server.js"]);
-    assert_eq!(node.answers, [Answer::NoSign; 5]);
+    common::assert_no_findings(&node);
 
     let download = findings(&mcp("npx", &["-y", "pkg@latest"], &[], vec![]));
-    assert_eq!(
-        download.answers,
-        [
-            Answer::Yes,
-            Answer::CannotTell,
-            Answer::Yes,
-            Answer::CannotTell,
-            Answer::CannotTell
-        ]
-    );
+    assert!(!download.unfollowed.is_empty());
+    assert!(!download.hosts.is_empty());
+    assert!(!download.programs.is_empty());
     assert!(
         download
             .unfollowed
             .iter()
             .any(|item| item.reason == Reason::DownloadsAndRuns)
-    );
-    assert!(
-        Question::ALL
-            .into_iter()
-            .all(|q| Reason::DownloadsAndRuns.affects(q))
     );
 }

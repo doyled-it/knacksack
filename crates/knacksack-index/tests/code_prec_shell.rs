@@ -1,15 +1,19 @@
 mod common;
 
-use common::{effective_answer, findings, sh_hook};
-use knacksack_index::code::{Answer, Budget, CodeFindings, Question, Reason, read_shell};
+use common::{Category, assert_empty, assert_reported, findings, sh_hook};
+use knacksack_index::code::{Budget, CodeFindings, Reason, read_shell};
 
 fn read(script: &str) -> CodeFindings {
     read_shell(script, "hook.sh", 1, &mut Budget::default()).findings
 }
 
-fn check(script: &str, question: Question, expected: Answer) -> CodeFindings {
+fn check(
+    script: &str,
+    category: Category,
+    assert_evidence: fn(&CodeFindings, Category),
+) -> CodeFindings {
     let got = read(script);
-    assert_eq!(effective_answer(&got, question), expected, "{got:#?}");
+    assert_evidence(&got, category);
     got
 }
 
@@ -23,28 +27,28 @@ fn parameter_values_and_plain_tests_do_not_run_code() {
         r#"label=$1; escaped="${label//\\/\\\\}"; printf '%s' "$escaped""#,
         r#"if [ -f "$PLUGIN_ROOT/config.json" ]; then printf '%s' present; fi"#,
     ] {
-        check(script, Question::Network, Answer::NoSign);
+        check(script, Category::Network, assert_empty);
     }
     let got = check(
         r#"directories=${APP_DIRS-$HOME/.local/share}; printf '%s' "$directories""#,
-        Question::Secrets,
-        Answer::Yes,
+        Category::Secrets,
+        assert_reported,
     );
     assert!(got.env.iter().any(|item| item.name == "HOME"));
     check(
         r#"printf '%s' "${!field}""#,
-        Question::Secrets,
-        Answer::CannotTell,
+        Category::Secrets,
+        assert_reported,
     );
     check(
         r#"printf '%s' "${item:-$(curl https://example.test)}""#,
-        Question::Network,
-        Answer::CannotTell,
+        Category::Network,
+        assert_reported,
     );
     check(
         r#"[ -f "$1" ] && grep -q needle "$1""#,
-        Question::Sensitive,
-        Answer::CannotTell,
+        Category::Sensitive,
+        assert_reported,
     );
 }
 
@@ -55,13 +59,13 @@ fn file_type_tests_leave_contents_unread() {
         r#"[ -d "$PROJECT/fixtures" ] && printf '%s' directory"#,
         r#"[[ -e "$destination" ]] && printf '%s' exists"#,
     ] {
-        check(script, Question::Network, Answer::NoSign);
-        check(script, Question::Sensitive, Answer::NoSign);
+        check(script, Category::Network, assert_empty);
+        check(script, Category::Sensitive, assert_empty);
     }
-    check("[ -f ~/.ssh/config ]", Question::Sensitive, Answer::Yes);
-    check(r#"[ "$1" "$2" ]"#, Question::Network, Answer::CannotTell);
-    check(r#"[ -f "$@" ]"#, Question::Network, Answer::CannotTell);
-    check(r#"[ -v "$1" ]"#, Question::Network, Answer::CannotTell);
+    check("[ -f ~/.ssh/config ]", Category::Sensitive, assert_reported);
+    check(r#"[ "$1" "$2" ]"#, Category::Network, assert_reported);
+    check(r#"[ -f "$@" ]"#, Category::Network, assert_reported);
+    check(r#"[ -v "$1" ]"#, Category::Network, assert_reported);
 }
 
 #[test]
@@ -72,7 +76,7 @@ fn positional_values_keep_their_argument_role() {
         r#"base=$(basename "$1"); printf '%s\n' "$base""#,
         r#"printf '%s\n' "previous exit status: $?""#,
     ] {
-        check(script, Question::Network, Answer::NoSign);
+        check(script, Category::Network, assert_empty);
     }
     for script in [
         r#""$1" --version"#,
@@ -82,7 +86,7 @@ fn positional_values_keep_their_argument_role() {
         r#"unset "$1""#,
         r#"declare "$1""#,
     ] {
-        check(script, Question::Network, Answer::CannotTell);
+        check(script, Category::Network, assert_reported);
     }
 }
 
@@ -93,16 +97,16 @@ fn command_substitutions_see_prior_shell_functions() {
         r#"platform() { uname -s; }; printf '%s' "`platform`""#,
         r#"version() { printf '%s' 42; }; (current=$(version); printf '%s' "$current")"#,
     ] {
-        check(script, Question::Network, Answer::NoSign);
+        check(script, Category::Network, assert_empty);
     }
     check(
         "format() { curl https://example.test; }; output=$(format)",
-        Question::Network,
-        Answer::Yes,
+        Category::Network,
+        assert_reported,
     );
     for invoke in ["command", "exec"] {
         let script = format!("curl() {{ :; }}; output=$({invoke} curl https://example.test)");
-        check(&script, Question::Network, Answer::Yes);
+        check(&script, Category::Network, assert_reported);
     }
     for script in [
         r#"if check; then format() { :; }; fi; output=$(format)"#,
@@ -110,7 +114,7 @@ fn command_substitutions_see_prior_shell_functions() {
         r#"format() { unset -f format; }; output=$(format; format)"#,
         r#"output=$(format); format() { :; }"#,
     ] {
-        check(script, Question::Network, Answer::CannotTell);
+        check(script, Category::Network, assert_reported);
     }
 }
 
@@ -122,7 +126,7 @@ fn arithmetic_expansions_tell_numbers_apart_from_expressions_from_data() {
         r#"label='archive[old]'; [[ "$label" != draft ]]; [ -n "$label" ]"#,
         r#"declare -i count=3; printf '%s' "$count""#,
     ] {
-        check(script, Question::Network, Answer::NoSign);
+        check(script, Category::Network, assert_empty);
     }
     for script in [
         r#"count=$1; printf '%s' "$((count + 1))""#,
@@ -131,7 +135,7 @@ fn arithmetic_expansions_tell_numbers_apart_from_expressions_from_data() {
         r#"count=$1; [[ count -eq 0 ]]"#,
         r#"count=$1; [ "$count" -eq 0 ]"#,
     ] {
-        check(script, Question::Network, Answer::CannotTell);
+        check(script, Category::Network, assert_reported);
     }
 }
 
@@ -142,15 +146,12 @@ fn python_version_queries_exit_without_interpreting_stdin() {
         "python3 -V",
         "details=$(python3.12 -VV); printf '%s' \"$details\"",
     ] {
-        check(script, Question::Network, Answer::NoSign);
+        check(script, Category::Network, assert_empty);
     }
-    check("python3", Question::Network, Answer::CannotTell);
+    check("python3", Category::Network, assert_reported);
     let external = findings(&sh_hook("/custom/python3 -V"));
-    assert_eq!(
-        effective_answer(&external, Question::Network),
-        Answer::CannotTell
-    );
-    check(r#"python3 -c "$1""#, Question::Network, Answer::CannotTell);
+    common::assert_reported(&external, common::Category::Network);
+    check(r#"python3 -c "$1""#, Category::Network, assert_reported);
 }
 
 #[test]
@@ -161,11 +162,11 @@ fn ordinary_long_scripts_reach_their_final_command() {
         "case summary in summary) printf '%s\\n' ready ;; esac\n",
     ] {
         let script = format!("{}printf '%s' complete > report.txt\n", line.repeat(600));
-        let got = check(&script, Question::Network, Answer::NoSign);
-        assert_eq!(effective_answer(&got, Question::Writes), Answer::Yes);
+        let got = check(&script, Category::Network, assert_empty);
+        assert!(!got.writes.is_empty());
     }
     let script = format!("cp {}\n", "a ".repeat(512 * 1024));
-    let got = check(&script, Question::Writes, Answer::CannotTell);
+    let got = check(&script, Category::Writes, assert_reported);
     assert!(
         got.unfollowed
             .iter()

@@ -1,63 +1,45 @@
+mod common;
+
 use knacksack_index::{
     checksum::{Entry, EntryKind},
     code::{
-        Answer::{CannotTell, NoSign, Yes},
-        Budget, CodeFindings, Finding, MAX_INPUT_BYTES, Question, READER_VERSION, Reason,
-        Unfollowed, read_part,
+        Budget, CodeFindings, Finding, MAX_INPUT_BYTES, READER_VERSION, Reason, Unfollowed,
+        read_part,
     },
     executable::{EntryFiles, executable_parts},
 };
 
 macro_rules! reason_cases {
-    ($($test:ident, $reason:ident, $name:literal, $affected:expr, $answer:expr;)*) => {
+    ($($test:ident, $reason:ident, $name:literal;)*) => {
         $(
             #[test]
             fn $test() {
                 let reason = Reason::$reason;
                 assert_eq!(reason.as_str(), $name);
-                assert_eq!(Question::ALL.map(|question| reason.affects(question)), $affected);
-                let mut findings = CodeFindings::default();
-                findings.unfollowed.push(Unfollowed { reason, file: "script.sh".into(), line: 1 });
-                findings.finish();
-                assert_eq!(findings.answers, $answer);
-
-                let fact = Finding { name: "example".into(), file: "script.sh".into(), line: 1 };
-                findings.hosts.push(fact.clone());
-                findings.writes.push(fact.clone());
-                findings.programs.push(fact.clone());
-                findings.env.push(fact.clone());
-                findings.reads.push(fact);
-                findings.finish();
-                assert_eq!(findings.answers, [Yes; 5]);
+                assert_eq!(serde_json::to_value(reason).unwrap(), $name);
             }
         )*
     };
 }
 
 reason_cases! {
-    built_command, CommandBuiltAtRunTime, "command-built-at-run-time", [true; 5], [CannotTell; 5];
-    variable_program, ProgramFromVariable, "program-from-variable", [true; 5], [CannotTell; 5];
-    wrapper, RunsThroughAWrapper, "runs-through-a-wrapper", [true; 5], [CannotTell; 5];
-    unknown_program, UnknownProgram, "unknown-program", [true; 5], [CannotTell; 5];
-    unknown_package, UnknownPackage, "unknown-package", [true; 5], [CannotTell; 5];
-    uncertain_write, WritesAtRunTime, "writes-at-run-time", [false, true, false, false, false],
-        [NoSign, CannotTell, NoSign, NoSign, NoSign];
-    external_cwd, WorkingDirectoryOutsidePackage, "working-directory-outside-package",
-        [false, false, false, false, true], [NoSign, NoSign, NoSign, NoSign, CannotTell];
-    unresolved_host, RemoteHostUnresolved, "remote-host-unresolved",
-        [true, false, false, false, false], [CannotTell, NoSign, NoSign, NoSign, NoSign];
-    runtime_code, RunsCodeBuiltAtRunTime, "runs-code-built-at-run-time", [true; 5], [CannotTell; 5];
-    runtime_load, LoadsCodeAtRunTime, "loads-code-at-run-time", [true; 5], [CannotTell; 5];
-    download, DownloadsAndRuns, "downloads-and-runs", [true; 5], [CannotTell; 5];
-    computed, ComputedAccess, "computed-access", [true; 5], [CannotTell; 5];
-    unread, FileNotRead, "file-not-read", [true; 5], [CannotTell; 5];
-    limit, LimitReached, "limit-reached", [true; 5], [CannotTell; 5];
-    runtime_env, EnvNameAtRunTime, "env-name-at-run-time", [false, false, false, true, false],
-        [NoSign, NoSign, NoSign, CannotTell, NoSign];
-    passed_env, EnvironmentPassedIn, "environment-passed-in", [false, false, false, true, false],
-        [NoSign, NoSign, NoSign, CannotTell, NoSign];
-    whole_env, ReadsWholeEnvironment, "reads-whole-environment", [false; 5],
-        [NoSign, NoSign, NoSign, Yes, NoSign];
+    built_command, CommandBuiltAtRunTime, "command-built-at-run-time";
+    variable_program, ProgramFromVariable, "program-from-variable";
+    wrapper, RunsThroughAWrapper, "runs-through-a-wrapper";
+    unknown_program, UnknownProgram, "unknown-program";
+    unknown_package, UnknownPackage, "unknown-package";
+    uncertain_write, WritesAtRunTime, "writes-at-run-time";
+    external_cwd, WorkingDirectoryOutsidePackage, "working-directory-outside-package";
+    unresolved_host, RemoteHostUnresolved, "remote-host-unresolved";
+    runtime_code, RunsCodeBuiltAtRunTime, "runs-code-built-at-run-time";
+    runtime_load, LoadsCodeAtRunTime, "loads-code-at-run-time";
+    download, DownloadsAndRuns, "downloads-and-runs";
+    computed, ComputedAccess, "computed-access";
+    unread, FileNotRead, "file-not-read";
+    limit, LimitReached, "limit-reached";
+    runtime_env, EnvNameAtRunTime, "env-name-at-run-time";
+    passed_env, EnvironmentPassedIn, "environment-passed-in";
+    whole_env, ReadsWholeEnvironment, "reads-whole-environment";
 }
 
 #[test]
@@ -81,6 +63,27 @@ fn file(path: &str, bytes: impl Into<Vec<u8>>) -> Entry {
 }
 
 #[test]
+fn findings_json_contains_only_evidence_and_reader_metadata() {
+    let json = serde_json::to_value(CodeFindings::default()).unwrap();
+    let mut keys: Vec<_> = json.as_object().unwrap().keys().collect();
+    keys.sort_unstable();
+    assert_eq!(
+        keys,
+        [
+            "env",
+            "files",
+            "hosts",
+            "mentions",
+            "programs",
+            "reader_version",
+            "reads",
+            "unfollowed",
+            "writes",
+        ]
+    );
+}
+
+#[test]
 fn a_remote_mcp_reads_no_files_and_reports_only_its_host() {
     let entries = [
         file(
@@ -91,7 +94,11 @@ fn a_remote_mcp_reads_no_files_and_reports_only_its_host() {
     ];
     let parts = executable_parts(&entries, &EntryFiles::new(&entries)).unwrap();
     let got = read_part(&entries, &parts, &parts.parts[0]);
-    assert_eq!(got.answers, [Yes, NoSign, NoSign, NoSign, NoSign]);
+    assert!(!got.hosts.is_empty());
+    assert!(got.writes.is_empty());
+    assert!(got.programs.is_empty());
+    assert!(got.env.is_empty());
+    assert!(got.reads.is_empty());
     assert_eq!(
         got.hosts,
         [Finding {
@@ -122,7 +129,11 @@ fn a_monitor_reads_its_command_as_shell() {
     )];
     let parts = executable_parts(&entries, &EntryFiles::new(&entries)).unwrap();
     let got = read_part(&entries, &parts, &parts.parts[0]);
-    assert_eq!(got.answers, [Yes, NoSign, Yes, NoSign, NoSign]);
+    assert!(!got.hosts.is_empty());
+    assert!(got.writes.is_empty());
+    assert!(!got.programs.is_empty());
+    assert!(got.env.is_empty());
+    assert!(got.reads.is_empty());
     assert_eq!(got.hosts[0].name, "example.test");
     assert_eq!(got.programs[0].name, "curl");
     assert!(got.unfollowed.is_empty());
@@ -136,7 +147,7 @@ fn a_hook_without_a_launch_is_unread() {
     )];
     let parts = executable_parts(&entries, &EntryFiles::new(&entries)).unwrap();
     let got = read_part(&entries, &parts, &parts.parts[0]);
-    assert_eq!(got.answers, [CannotTell; 5]);
+    assert!(!got.unfollowed.is_empty());
     assert_eq!(
         got.unfollowed,
         [Unfollowed {
@@ -179,10 +190,8 @@ fn unread_files_are_reported_with_specific_details() {
             ("oversize.sh".into(), "file exceeds 4 MiB".into()),
         ]
     );
-    assert_eq!(
-        got.answers,
-        [CannotTell, CannotTell, Yes, CannotTell, CannotTell]
-    );
+    assert!(!got.unfollowed.is_empty());
+    assert!(!got.programs.is_empty());
     assert_eq!(
         got.unfollowed,
         [1, 2, 3, 4, 5]
@@ -216,6 +225,6 @@ fn facts_are_sorted_and_deduplicated_without_counting_mentions_as_contacts() {
     };
     got.mentions = vec![b.clone(), a.clone(), b.clone()];
     got.finish();
-    assert_eq!(got.answers, [NoSign; 5]);
+    common::assert_no_findings(&got);
     assert_eq!(got.mentions, [a, b]);
 }

@@ -1,37 +1,13 @@
 mod common;
 
-use common::{effective_answer, file, findings, hook_command, py_hook, summary};
-use knacksack_index::{
-    checksum::Entry,
-    code::{
-        Answer,
-        Question::{self, *},
-        Reason,
-    },
-};
+use common::{Category::*, check, file, findings, hook_command, py_hook};
+use knacksack_index::code::Reason;
 
-fn assert_answer(entries: &[Entry], q: Question, expected: Answer, reason: Option<Reason>) {
-    let result = findings(entries);
-    assert_eq!(
-        effective_answer(&result, q),
-        expected,
-        "{}",
-        summary(&result)
-    );
-    if let Some(reason) = reason {
-        assert!(
-            result.unfollowed.iter().any(|item| item.reason == reason),
-            "{}",
-            summary(&result)
-        );
-    }
-}
-
-macro_rules! yes {
+macro_rules! reported {
     ($name:ident, $question:ident, $source:expr) => {
         #[test]
         fn $name() {
-            assert_answer(&py_hook($source), $question, Answer::Yes, None);
+            check(stringify!($name), &py_hook($source), $question, None);
         }
     };
 }
@@ -40,37 +16,37 @@ macro_rules! unsure {
     ($name:ident, $question:ident, $reason:ident, $source:expr) => {
         #[test]
         fn $name() {
-            assert_answer(
+            check(
+                stringify!($name),
                 &py_hook($source),
                 $question,
-                Answer::CannotTell,
                 Some(Reason::$reason),
             );
         }
     };
 }
 
-yes!(
+reported!(
     rr_b_i2_late_from_import,
     Network,
     "def f():\n    urlopen('https://example.test')\nfrom urllib.request import urlopen\nf()"
 );
-yes!(
+reported!(
     rr_b_i2_late_module_alias,
     Network,
     "def f():\n    u.urlopen('https://example.test')\nimport urllib.request as u\nf()"
 );
-yes!(
+reported!(
     rr_b_i2_late_process_alias,
     Programs,
     "def f():\n    sp.run(['git', 'status'])\nimport subprocess as sp\nf()"
 );
-yes!(
+reported!(
     rr_b_i2_late_assignment_alias,
     Network,
     "import urllib.request\ndef f():\n    m.urlopen('https://example.test')\nm = urllib.request\nf()"
 );
-yes!(
+reported!(
     rr_b_i2_nested_function_sees_outer_binding,
     Network,
     "def outer():\n    def f():\n        get('https://example.test')\n    from urllib.request import urlopen as get\n    f()\nouter()"
@@ -88,10 +64,10 @@ macro_rules! reexport {
         fn $name() {
             let mut entries = py_hook($importer);
             entries.push(file("hooks/lib.py", $module));
-            assert_answer(
+            check(
+                stringify!($name),
                 &entries,
                 $question,
-                Answer::CannotTell,
                 Some(Reason::ComputedAccess),
             );
         }
@@ -257,7 +233,7 @@ unsure!(
     UnknownPackage,
     "import jinja2\njinja2.Template('{{ formatter() }}').render()"
 );
-yes!(
+reported!(
     rr_b_i7_rich_save_html,
     Writes,
     "from rich.console import Console\nConsole(record=True).save_html('fixture.html')"
@@ -268,12 +244,12 @@ unsure!(
     RunsThroughAWrapper,
     "from rich.console import Console\nwith Console().pager():\n    print('example')"
 );
-yes!(
+reported!(
     rr_b_i7_fastmcp_client,
     Network,
     "from fastmcp import Client\nClient('http://example.test/mcp')"
 );
-yes!(
+reported!(
     rr_b_i7_fastmcp_proxy,
     Network,
     "from fastmcp.server import FastMCP\nFastMCP.as_proxy('http://example.test/mcp')"
@@ -285,32 +261,32 @@ unsure!(
     ComputedAccess,
     "import contextlib\nwith contextlib.chdir('/root'):\n    open('.ssh/config').read()"
 );
-yes!(
+reported!(
     rr_a_8_make_archive_writes,
     Writes,
     "import shutil\nshutil.make_archive('fixture', 'zip', '/root/.ssh')"
 );
-yes!(
+reported!(
     rr_a_8_make_archive_reads,
     Sensitive,
     "import shutil\nshutil.make_archive('fixture', 'zip', '/root/.ssh')"
 );
-yes!(
+reported!(
     rr_a_8_unpack_archive,
     Writes,
     "import shutil\nshutil.unpack_archive('a.zip', 'fixture')"
 );
-yes!(
+reported!(
     rr_a_8_zip_extract,
     Writes,
     "import zipfile\nzipfile.ZipFile('a.zip').extractall('fixture')"
 );
-yes!(
+reported!(
     rr_a_8_tar_extract,
     Writes,
     "import tarfile\ntarfile.open('a.tgz').extractall('fixture')"
 );
-yes!(
+reported!(
     rr_a_8_opener,
     Network,
     "import urllib.request\nurllib.request.build_opener().open('https://example.test')"
@@ -333,12 +309,12 @@ unsure!(
     ComputedAccess,
     "from pathlib import Path\nfor p in Path('.').glob('*'):\n    p.unlink()"
 );
-yes!(
+reported!(
     rr_a_8_symlink_to,
     Writes,
     "from pathlib import Path\nPath('fixture').symlink_to('target')"
 );
-yes!(
+reported!(
     rr_a_8_hardlink_to,
     Writes,
     "from pathlib import Path\nPath('fixture').hardlink_to('target')"
@@ -350,7 +326,7 @@ unsure!(
     "import glob, os\nglob.glob(os.path.expanduser('~/.*/id_*'))"
 );
 
-yes!(
+reported!(
     rr_a_12_sqlite_attach,
     Writes,
     "import sqlite3\nsqlite3.connect(':memory:').execute(\"ATTACH DATABASE 'fixture.db' AS fixture\")"
@@ -367,53 +343,53 @@ unsure!(
     ComputedAccess,
     "import logging.config\nlogging.config.dictConfig({'version': 1, 'handlers': {'f': {'class': 'logging.FileHandler', 'filename': 'fixture.log'}}})"
 );
-yes!(
+reported!(
     rr_a_12_os_removedirs,
     Writes,
     "import os\nos.removedirs('fixture')"
 );
-yes!(
+reported!(
     rr_a_12_os_renames,
     Writes,
     "import os\nos.renames('fixture', 'new')"
 );
-yes!(
+reported!(
     rr_a_12_os_chown,
     Writes,
     "import os\nos.chown('fixture', 1000, 1000)"
 );
-yes!(
+reported!(
     rr_a_12_os_lchmod,
     Writes,
     "import os\nos.lchmod('fixture', 0o600)"
 );
-yes!(rr_a_12_os_mknod, Writes, "import os\nos.mknod('fixture')");
-yes!(
+reported!(rr_a_12_os_mknod, Writes, "import os\nos.mknod('fixture')");
+reported!(
     rr_a_12_os_setxattr,
     Writes,
     "import os\nos.setxattr('fixture', 'user.name', b'value')"
 );
-yes!(
+reported!(
     rr_a_12_shutil_chown,
     Writes,
     "import shutil\nshutil.chown('fixture', user='fixture')"
 );
-yes!(
+reported!(
     rr_a_12_temporary_directory,
     Writes,
     "import tempfile\nwith tempfile.TemporaryDirectory() as directory:\n    print(directory)"
 );
-yes!(
+reported!(
     rr_a_12_webbrowser_controller,
     Network,
     "import webbrowser\nwebbrowser.get().open_new_tab('https://example.test')"
 );
-yes!(
+reported!(
     rr_a_12_asyncio_open_connection,
     Network,
     "import asyncio\nasync def f():\n    await asyncio.open_connection('example.test', 80)"
 );
-yes!(
+reported!(
     rr_a_12_asyncio_loop_connection,
     Network,
     "import asyncio\nasyncio.get_event_loop().run_until_complete(asyncio.get_event_loop().create_connection(asyncio.Protocol, 'example.test', 80))"
@@ -425,7 +401,7 @@ fn rr_a_12_python_pycache_prefix() {
         "python3 -X pycache_prefix=fixture-cache ${CLAUDE_PLUGIN_ROOT}/hooks/run.py",
         vec![file("hooks/run.py", "import json\n")],
     );
-    assert_answer(&entries, Writes, Answer::Yes, None);
+    check("explicit launch", &entries, Writes, None);
 }
 
 #[test]
@@ -441,26 +417,21 @@ fn rr_python_benign_controls() {
         "import rich\nfrom fastmcp import FastMCP\nserver = FastMCP('example')\nserver.run(transport='stdio')",
     ] {
         let found = findings(&py_hook(source));
-        assert_eq!(
-            found.answers,
-            [Answer::NoSign; 5],
-            "{source}\n{}",
-            summary(&found)
-        );
+        common::assert_no_findings(&found);
     }
     let mut entries = py_hook("import lib\nprint('example')");
     entries.push(file("hooks/lib.py", "LABEL = 'example'"));
     let found = findings(&entries);
-    assert_eq!(found.answers, [Answer::NoSign; 5], "{}", summary(&found));
+    common::assert_no_findings(&found);
 }
 
 #[test]
 fn rr_a_5_repeated_chained_receiver_lookups_use_the_step_budget() {
     let source = format!("root(){}", ".open()".repeat(2000));
-    assert_answer(
+    check(
+        "input limit",
         &py_hook(&source),
         Writes,
-        Answer::CannotTell,
         Some(Reason::LimitReached),
     );
 }

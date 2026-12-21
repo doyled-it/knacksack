@@ -1,34 +1,5 @@
 use serde::Serialize;
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum Answer {
-    Yes,
-    NoSign,
-    CannotTell,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum Question {
-    Network,
-    Writes,
-    Programs,
-    Secrets,
-    Sensitive,
-}
-
-impl Question {
-    pub const ALL: [Self; 5] = [
-        Self::Network,
-        Self::Writes,
-        Self::Programs,
-        Self::Secrets,
-        Self::Sensitive,
-    ];
-}
-
-pub type Answers = [Answer; 5];
-
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Reason {
@@ -73,29 +44,6 @@ impl Reason {
             Self::LimitReached => "limit-reached",
         }
     }
-
-    pub const fn affects(self, question: Question) -> bool {
-        match self {
-            Self::EnvNameAtRunTime | Self::EnvironmentPassedIn => {
-                matches!(question, Question::Secrets)
-            }
-            Self::WritesAtRunTime => matches!(question, Question::Writes),
-            Self::WorkingDirectoryOutsidePackage => matches!(question, Question::Sensitive),
-            Self::RemoteHostUnresolved => matches!(question, Question::Network),
-            Self::ReadsWholeEnvironment => false,
-            Self::CommandBuiltAtRunTime
-            | Self::ProgramFromVariable
-            | Self::RunsCodeBuiltAtRunTime
-            | Self::LoadsCodeAtRunTime
-            | Self::DownloadsAndRuns
-            | Self::RunsThroughAWrapper
-            | Self::UnknownProgram
-            | Self::UnknownPackage
-            | Self::ComputedAccess
-            | Self::FileNotRead
-            | Self::LimitReached => true,
-        }
-    }
 }
 
 #[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd, Serialize)]
@@ -133,7 +81,6 @@ pub struct FilesSeen {
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 pub struct CodeFindings {
-    pub answers: Answers,
     pub hosts: Vec<Finding>,
     pub programs: Vec<Finding>,
     pub writes: Vec<Finding>,
@@ -148,7 +95,6 @@ pub struct CodeFindings {
 impl Default for CodeFindings {
     fn default() -> Self {
         Self {
-            answers: [Answer::NoSign; 5],
             hosts: Vec::new(),
             programs: Vec::new(),
             writes: Vec::new(),
@@ -183,7 +129,7 @@ impl CodeFindings {
         self.files.package_limit_reached |= other.files.package_limit_reached;
     }
 
-    /// Sort and deduplicate the facts, then derive the five answers.
+    /// Sort and deduplicate findings and file evidence.
     pub fn finish(&mut self) {
         for facts in [
             &mut self.hosts,
@@ -200,33 +146,6 @@ impl CodeFindings {
         sort_unique(&mut self.files.skipped);
         sort_unique(&mut self.files.launch);
         sort_unique(&mut self.files.remote);
-        self.answers = Question::ALL.map(|question| {
-            let observed = match question {
-                Question::Network => !self.hosts.is_empty(),
-                Question::Writes => !self.writes.is_empty(),
-                Question::Programs => !self.programs.is_empty(),
-                Question::Secrets => {
-                    !self.env.is_empty()
-                        || self
-                            .unfollowed
-                            .iter()
-                            .any(|item| item.reason == Reason::ReadsWholeEnvironment)
-                }
-                Question::Sensitive => !self.reads.is_empty(),
-            };
-            if observed {
-                Answer::Yes
-            } else if self.files.package_limit_reached
-                || self
-                    .unfollowed
-                    .iter()
-                    .any(|item| item.reason.affects(question))
-            {
-                Answer::CannotTell
-            } else {
-                Answer::NoSign
-            }
-        });
     }
 
     pub(super) fn uncertain(&mut self, reason: Reason, file: &str, line: usize) {
@@ -253,16 +172,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn unknown_package_affects_all_questions() {
+    fn unknown_package_has_a_stable_reason_name() {
         assert_eq!(Reason::UnknownPackage.as_str(), "unknown-package");
         assert_eq!(
             serde_json::to_value(Reason::UnknownPackage).unwrap(),
             "unknown-package"
-        );
-        assert!(
-            Question::ALL
-                .into_iter()
-                .all(|q| Reason::UnknownPackage.affects(q))
         );
     }
 }

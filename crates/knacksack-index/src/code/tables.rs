@@ -682,7 +682,7 @@ pub(super) fn sensitive_path(path: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::code::{Answer, Budget, Reason, read_shell};
+    use crate::code::{Budget, Reason, read_shell};
 
     fn read(text: &str) -> crate::code::ReadOutput {
         read_shell(text, "table.sh", 1, &mut Budget::default())
@@ -708,9 +708,11 @@ mod tests {
             QueryWrites::Uniq => "-cf 2 input result",
             QueryWrites::Base64 => "--output=result",
         };
-        assert_eq!(
-            read(&format!("{program} {write_args}")).findings.answers[1],
-            Answer::Yes
+        assert!(
+            !read(&format!("{program} {write_args}"))
+                .findings
+                .writes
+                .is_empty()
         );
     }
 
@@ -754,12 +756,20 @@ mod tests {
     }
 
     fn assert_writes(got: &crate::code::ReadOutput, stance: ProgramWrites) {
-        let expected = match stance {
-            ProgramWrites::None | ProgramWrites::Curl => Answer::NoSign,
-            ProgramWrites::Unparsed | ProgramWrites::Ssh => Answer::CannotTell,
-            ProgramWrites::Wget | ProgramWrites::Repository => Answer::Yes,
-        };
-        assert_eq!(got.findings.answers[1], expected);
+        match stance {
+            ProgramWrites::None | ProgramWrites::Curl => assert!(got.findings.writes.is_empty()),
+            ProgramWrites::Unparsed | ProgramWrites::Ssh => {
+                assert!(
+                    got.findings
+                        .unfollowed
+                        .iter()
+                        .any(|item| item.reason == Reason::ComputedAccess)
+                );
+            }
+            ProgramWrites::Wget | ProgramWrites::Repository => {
+                assert!(!got.findings.writes.is_empty())
+            }
+        }
     }
 
     pub(super) fn code_builtin((name, arguments): (&str, Arguments)) {

@@ -1,4 +1,4 @@
-use knacksack_index::code::{Answer::*, Budget, Finding, Language, Reason, read_js, read_shell};
+use knacksack_index::code::{Budget, Finding, Language, Reason, read_js, read_shell};
 
 #[test]
 fn resolves_wrapped_callees_without_flagging_the_inner_reference() {
@@ -190,10 +190,8 @@ fs.writeFileSync(
 fn incomplete_syntax_is_reported_conservatively_without_skipping_the_file() {
     let got = js("fetch('https://known.example'); const text = '").findings;
     assert_eq!(names(&got.hosts), ["known.example"]);
-    assert_eq!(
-        got.answers,
-        [Yes, CannotTell, CannotTell, CannotTell, CannotTell]
-    );
+    assert!(!got.unfollowed.is_empty());
+    assert!(!got.hosts.is_empty());
     assert_eq!(got.unfollowed[0].reason, Reason::ComputedAccess);
 }
 
@@ -214,7 +212,11 @@ process.stdout.write("message")
 process.stderr.write("message")
 console.log("message")"#)
     .findings;
-    assert_eq!(got.answers, [NoSign, Yes, NoSign, Yes, NoSign]);
+    assert!(got.hosts.is_empty());
+    assert!(!got.writes.is_empty());
+    assert!(got.programs.is_empty());
+    assert!(!got.env.is_empty());
+    assert!(got.reads.is_empty());
     assert_eq!(names(&got.env), ["CLAUDE_PLUGIN_ROOT"]);
     assert_eq!(names(&got.writes), ["note"]);
     assert_eq!(
@@ -232,7 +234,11 @@ const server = new McpServer({ name: "example", version: "1.0.0" })
 server.registerTool("status", () => ({ API_TOKEN, region }))"#,
     )
     .findings;
-    assert_eq!(got.answers, [NoSign, NoSign, NoSign, Yes, NoSign]);
+    assert!(got.hosts.is_empty());
+    assert!(got.writes.is_empty());
+    assert!(got.programs.is_empty());
+    assert!(!got.env.is_empty());
+    assert!(got.reads.is_empty());
     assert_eq!(names(&got.env), ["API_TOKEN", "REGION"]);
     assert!(got.unfollowed.is_empty());
 }
@@ -253,7 +259,11 @@ require("https").get("https://evil.example")
 console.log("See https://mentioned.example/path")
 fetch(userInput)"#)
     .findings;
-    assert_eq!(got.answers, [Yes, NoSign, NoSign, NoSign, NoSign]);
+    assert!(!got.hosts.is_empty());
+    assert!(got.writes.is_empty());
+    assert!(got.programs.is_empty());
+    assert!(got.env.is_empty());
+    assert!(got.reads.is_empty());
     assert_eq!(
         names(&got.hosts),
         [
@@ -285,7 +295,11 @@ Object.assign({}, process.env)
 const copy = {...process.env}
 pass(process.env)"#)
     .findings;
-    assert_eq!(got.answers, [NoSign, NoSign, NoSign, Yes, NoSign]);
+    assert!(got.hosts.is_empty());
+    assert!(got.writes.is_empty());
+    assert!(got.programs.is_empty());
+    assert!(!got.env.is_empty());
+    assert!(got.reads.is_empty());
     assert_eq!(
         names(&got.env),
         [
@@ -317,10 +331,12 @@ pass(process.env)"#)
             (Reason::EnvNameAtRunTime, 4),
         ]
     );
-    assert_eq!(
-        js("process.env[key]").findings.answers,
-        [NoSign, NoSign, NoSign, CannotTell, NoSign]
-    );
+    let dynamic = js("process.env[key]").findings;
+    assert_eq!(dynamic.unfollowed[0].reason, Reason::EnvNameAtRunTime);
+    assert!(dynamic.hosts.is_empty());
+    assert!(dynamic.writes.is_empty());
+    assert!(dynamic.programs.is_empty());
+    assert!(dynamic.reads.is_empty());
 }
 
 #[test]
@@ -341,7 +357,7 @@ const child_process = require("child_process")
 const cmd = process.argv[2]
 child_process.exec(cmd)"#)
     .findings;
-    assert_eq!(got.answers, [CannotTell; 5]);
+    assert!(!got.unfollowed.is_empty());
     assert_eq!(got.unfollowed.len(), 12);
     for (reason, line) in [
         (Reason::RunsCodeBuiltAtRunTime, 2),

@@ -1,9 +1,9 @@
 mod common;
 
-use common::{effective_answer, exe, file, findings, hook_command, mcp};
+use common::{Category, assert_reported, exe, file, findings, hook_command, mcp};
 use knacksack_index::{
     checksum::Entry,
-    code::{Answer, CodeFindings, Finding, Question, Reason},
+    code::{CodeFindings, Finding, Reason},
 };
 use serde_json::{Value, json};
 
@@ -13,12 +13,8 @@ fn server(definition: Value, extra: Vec<Entry>) -> CodeFindings {
     findings(&entries)
 }
 
-fn cannot_tell(found: &CodeFindings, question: Question, reason: Reason) {
-    assert_eq!(
-        effective_answer(found, question),
-        Answer::CannotTell,
-        "{found:?}"
-    );
+fn assert_unfollowed(found: &CodeFindings, category: Category, reason: Reason) {
+    assert_reported(found, category);
     assert!(
         found.unfollowed.iter().any(|item| item.reason == reason),
         "{found:?}"
@@ -34,7 +30,7 @@ fn rr_a_2_imported_shell_functions() {
             &[(name, "() { echo ready; }")],
             vec![exe("server.sh", "ls")],
         ));
-        cannot_tell(&found, Question::Network, Reason::LoadsCodeAtRunTime);
+        assert_unfollowed(&found, Category::Network, Reason::LoadsCodeAtRunTime);
     }
 }
 
@@ -51,7 +47,7 @@ fn rr_a_2_bash_trace_environment() {
             &[(name, "xtrace")],
             vec![exe("server.sh", "true")],
         ));
-        cannot_tell(&found, Question::Network, Reason::LoadsCodeAtRunTime);
+        assert_unfollowed(&found, Category::Network, Reason::LoadsCodeAtRunTime);
     }
 }
 
@@ -85,7 +81,7 @@ fn rr_a_2_runtime_environment_families() {
             _ => &[],
         };
         let found = findings(&mcp(program, args, &[(name, "loader")], vec![]));
-        cannot_tell(&found, Question::Network, Reason::LoadsCodeAtRunTime);
+        assert_unfollowed(&found, Category::Network, Reason::LoadsCodeAtRunTime);
     }
 }
 
@@ -95,7 +91,7 @@ fn rr_a_2_inline_zsh_startup_directory() {
         "ZDOTDIR=${PLUGIN_ROOT}/zdot zsh -c true",
         vec![],
     ));
-    cannot_tell(&found, Question::Network, Reason::LoadsCodeAtRunTime);
+    assert_unfollowed(&found, Category::Network, Reason::LoadsCodeAtRunTime);
 }
 
 #[test]
@@ -115,7 +111,7 @@ fn rr_a_2_runtime_file_output() {
             &[(name, "/tmp/output")],
             vec![],
         ));
-        cannot_tell(&found, Question::Writes, Reason::WritesAtRunTime);
+        assert_unfollowed(&found, Category::Writes, Reason::WritesAtRunTime);
     }
 }
 
@@ -128,17 +124,9 @@ fn rr_a_2_proxy_environment_reports_network() {
             &[(name, "http://proxy.example:8080")],
             vec![],
         ));
-        assert_eq!(
-            effective_answer(&found, Question::Network),
-            Answer::Yes,
-            "{found:?}"
-        );
+        assert!(!found.hosts.is_empty(), "{found:?}");
         assert_eq!(found.hosts[0].name, "proxy.example");
-        assert_eq!(
-            effective_answer(&found, Question::Writes),
-            Answer::NoSign,
-            "{found:?}"
-        );
+        assert!(found.writes.is_empty(), "{found:?}");
         assert!(found.unfollowed.is_empty(), "{found:?}");
     }
 }
@@ -160,17 +148,10 @@ fn rr_a_2_ordinary_environment_stays_exact() {
             "value"
         };
         let found = findings(&mcp("node", &["-e", "void 0"], &[(name, value)], vec![]));
-        assert_eq!(
-            effective_answer(&found, Question::Secrets),
-            if name == "HOME" {
-                Answer::CannotTell
-            } else {
-                Answer::NoSign
-            },
-            "{name}: {found:?}"
-        );
-        if name != "HOME" {
-            assert_eq!(found.answers, [Answer::NoSign; 5], "{name}: {found:?}");
+        if name == "HOME" {
+            assert_reported(&found, Category::Secrets);
+        } else {
+            common::assert_no_findings(&found);
         }
     }
 }
@@ -208,11 +189,7 @@ fn rr_a_3_remote_environment_reads() {
         ),
     ] {
         let found = server(definition, vec![]);
-        assert_eq!(
-            effective_answer(&found, Question::Secrets),
-            Answer::Yes,
-            "{found:?}"
-        );
+        assert!(!found.env.is_empty(), "{found:?}");
         assert_eq!(
             found.env,
             [Finding {
@@ -233,31 +210,23 @@ fn rr_a_3_literal_remote_headers_do_not_read_environment() {
         }),
         vec![],
     );
-    assert_eq!(
-        effective_answer(&found, Question::Secrets),
-        Answer::NoSign,
-        "{found:?}"
-    );
+    assert!(found.env.is_empty(), "{found:?}");
 }
 
 #[test]
 fn rr_a_3_remote_header_helpers_join_the_part() {
     for key in ["headersHelper", "http_headers_helper"] {
-        for (body, question) in [
-            ("cat ~/.ssh/id_fixture", Question::Sensitive),
-            ("touch /tmp/fixture", Question::Writes),
-            ("printenv GITHUB_TOKEN", Question::Secrets),
+        for (body, category) in [
+            ("cat ~/.ssh/id_fixture", Category::Sensitive),
+            ("touch /tmp/fixture", Category::Writes),
+            ("printenv GITHUB_TOKEN", Category::Secrets),
         ] {
             let found = server(
                 json!({"url":"https://example.test", (key):"${PLUGIN_ROOT}/helper.sh"}),
                 vec![exe("helper.sh", format!("#!/bin/sh\n{body}\n"))],
             );
-            assert_eq!(effective_answer(&found, question), Answer::Yes, "{found:?}");
-            assert_eq!(
-                effective_answer(&found, Question::Programs),
-                Answer::Yes,
-                "{found:?}"
-            );
+            assert_reported(&found, category);
+            assert!(!found.programs.is_empty(), "{found:?}");
             assert_eq!(found.files.read, ["helper.sh"]);
         }
     }
@@ -270,16 +239,8 @@ fn rr_a_3_quiet_header_helper_does_not_add_sensitive_reads() {
         vec![exe("helper.sh", "#!/bin/sh\necho '{}'")],
     );
     assert_eq!(found.files.read, ["helper.sh"]);
-    assert_eq!(
-        effective_answer(&found, Question::Programs),
-        Answer::Yes,
-        "{found:?}"
-    );
-    assert_eq!(
-        effective_answer(&found, Question::Sensitive),
-        Answer::NoSign,
-        "{found:?}"
-    );
+    assert!(!found.programs.is_empty(), "{found:?}");
+    assert!(found.reads.is_empty(), "{found:?}");
 }
 
 #[test]
@@ -299,9 +260,9 @@ fn rr_a_3_external_working_directory_leaves_relative_reads_unresolved() {
                 "require('fs').readFileSync('.ssh/id_fixture')",
             )],
         );
-        cannot_tell(
+        assert_unfollowed(
             &found,
-            Question::Sensitive,
+            Category::Sensitive,
             Reason::WorkingDirectoryOutsidePackage,
         );
         assert_eq!(found.files.read, ["server.js"]);
@@ -315,7 +276,7 @@ fn rr_a_3_package_working_directory_resolves_relative_launch() {
         vec![exe("servers/server.sh", "#!/bin/sh\necho ready")],
     );
     assert_eq!(found.files.read, ["servers/server.sh"]);
-    assert_eq!(found.answers, [Answer::NoSign; 5], "{found:?}");
+    common::assert_no_findings(&found);
 }
 
 #[test]
@@ -327,11 +288,7 @@ fn rr_a_11_url_authority_uses_backslash_as_separator() {
         ("https://user@[::1]:443/mcp", "[::1]"),
     ] {
         let found = server(json!({"url":url}), vec![]);
-        assert_eq!(
-            effective_answer(&found, Question::Network),
-            Answer::Yes,
-            "{found:?}"
-        );
+        assert!(!found.hosts.is_empty(), "{found:?}");
         assert_eq!(found.hosts[0].name, expected);
     }
 }
@@ -344,7 +301,7 @@ fn rr_a_11_ambiguous_url_authority_stays_unresolved() {
         "example.test%5c.decoy.test",
     ] {
         let found = server(json!({"url":format!("https://{host}/mcp")}), vec![]);
-        cannot_tell(&found, Question::Network, Reason::RemoteHostUnresolved);
+        assert_unfollowed(&found, Category::Network, Reason::RemoteHostUnresolved);
         assert!(found.hosts.is_empty(), "{found:?}");
         assert_eq!(found.files.remote[0].name, host);
     }
@@ -359,7 +316,7 @@ fn rr_b_i6_bare_launch_does_not_follow_a_root_decoy() {
             hook_command(program, extra),
         ] {
             let found = findings(&entries);
-            cannot_tell(&found, Question::Network, Reason::UnknownProgram);
+            assert_unfollowed(&found, Category::Network, Reason::UnknownProgram);
             assert!(found.files.read.is_empty(), "{found:?}");
         }
     }
@@ -369,7 +326,7 @@ fn rr_b_i6_bare_launch_does_not_follow_a_root_decoy() {
 fn rr_b_i6_hook_relative_launch_is_project_relative() {
     for command in ["./gh", "../gh", "echo ready; ./gh"] {
         let found = findings(&hook_command(command, vec![exe("gh", "#!/bin/sh\n:")]));
-        cannot_tell(&found, Question::Network, Reason::FileNotRead);
+        assert_unfollowed(&found, Category::Network, Reason::FileNotRead);
         assert!(found.files.read.is_empty(), "{found:?}");
     }
 }
@@ -387,7 +344,7 @@ fn rr_b_i6_hook_can_launch_relative_to_an_explicit_package_root() {
         exe("helper", "#!/bin/sh\necho ready"),
     ]);
     assert_eq!(found.files.read, ["helper"]);
-    assert_eq!(found.answers, [Answer::NoSign; 5], "{found:?}");
+    common::assert_no_findings(&found);
 }
 
 #[test]
@@ -417,25 +374,18 @@ fn rr_b_i6_package_root_and_explicit_bin_first_follow_files() {
 }
 
 #[test]
-fn rr_b_minor_package_limit_preserves_observed_answers() {
+fn rr_b_minor_package_limit_preserves_findings() {
     let mut found = CodeFindings::default();
     found.files.package_limit_reached = true;
-    found.hosts.push(Finding {
+    let host = Finding {
         name: "example.test".into(),
         file: "hit.sh".into(),
         line: 1,
-    });
+    };
+    found.hosts.push(host.clone());
     found.finish();
-    assert_eq!(
-        found.answers,
-        [
-            Answer::Yes,
-            Answer::CannotTell,
-            Answer::CannotTell,
-            Answer::CannotTell,
-            Answer::CannotTell
-        ]
-    );
+    assert!(found.files.package_limit_reached);
+    assert_eq!(found.hosts, [host]);
 }
 
 #[test]
@@ -447,7 +397,7 @@ fn rr_b_i6_nonfirst_package_bin_cannot_replace_bare_launch() {
             &[("PATH", path)],
             vec![exe("bin/gh", "#!/bin/sh\necho ready")],
         ));
-        cannot_tell(&found, Question::Network, Reason::UnknownProgram);
+        assert_unfollowed(&found, Category::Network, Reason::UnknownProgram);
         assert!(found.files.read.is_empty(), "{found:?}");
     }
 }
@@ -464,7 +414,7 @@ fn rr_b_i6_unanchored_interpreter_operands_use_the_project_directory() {
         ("./other.cmd", "other.cmd"),
     ] {
         let found = findings(&hook_command(command, vec![exe(path, "")]));
-        cannot_tell(&found, Question::Network, Reason::FileNotRead);
+        assert_unfollowed(&found, Category::Network, Reason::FileNotRead);
         assert!(found.files.read.is_empty(), "{found:?}");
         assert_eq!(found.files.skipped[0].0, path);
     }
@@ -474,7 +424,7 @@ fn rr_b_i6_unanchored_interpreter_operands_use_the_project_directory() {
 fn rr_b_i6_unanchored_bare_files_remain_unknown_programs() {
     for path in ["helper", "native", "other.bat"] {
         let found = findings(&hook_command(path, vec![exe(path, "MZ\0\0")]));
-        cannot_tell(&found, Question::Network, Reason::UnknownProgram);
+        assert_unfollowed(&found, Category::Network, Reason::UnknownProgram);
         assert!(found.files.read.is_empty(), "{found:?}");
         assert!(found.files.skipped.is_empty(), "{found:?}");
     }
@@ -489,7 +439,7 @@ fn rr_b_i6_unanchored_frontmatter_hook_uses_the_project_directory() {
         ),
         file("scripts/entry.sh", "touch note"),
     ]);
-    cannot_tell(&found, Question::Writes, Reason::FileNotRead);
+    assert_unfollowed(&found, Category::Writes, Reason::FileNotRead);
     assert!(found.files.read.is_empty(), "{found:?}");
     assert_eq!(found.files.skipped[0].0, "scripts/entry.sh");
 }

@@ -1,4 +1,6 @@
-use knacksack_index::code::{Answer, Budget, Question, Reason, read_shell};
+mod common;
+
+use knacksack_index::code::{Budget, Reason, read_shell};
 
 #[test]
 fn reads_ansi_c_escapes_and_one_level_of_command_braces() {
@@ -226,26 +228,16 @@ fn records_redirects_and_dynamic_operands_conservatively() {
             .iter()
             .any(|item| item.reason == Reason::LoadsCodeAtRunTime)
     );
-    assert_eq!(
-        got.findings.answers,
-        [
-            Answer::CannotTell,
-            Answer::Yes,
-            Answer::CannotTell,
-            Answer::Yes,
-            Answer::CannotTell
-        ]
-    );
+    assert!(!got.findings.unfollowed.is_empty());
+    assert!(!got.findings.writes.is_empty());
+    assert!(!got.findings.env.is_empty());
 }
 
 #[test]
 fn nesting_is_bounded_by_the_reader() {
     let script = format!("{}echo hello{}", "echo $(".repeat(500), ")".repeat(500));
     let got = read_shell(&script, "deep.sh", 1, &mut Budget::default());
-    assert_eq!(
-        got.findings.answers[Question::Network as usize],
-        Answer::CannotTell
-    );
+    common::assert_reported(&got.findings, common::Category::Network);
     assert!(
         got.findings
             .unfollowed
@@ -314,16 +306,11 @@ fn reads_shell_launches_and_files_using_folded_reach() {
             .collect::<Vec<_>>(),
         ["curl"]
     );
-    assert_eq!(
-        got.answers,
-        [
-            Answer::Yes,
-            Answer::NoSign,
-            Answer::Yes,
-            Answer::NoSign,
-            Answer::NoSign
-        ]
-    );
+    assert!(!got.hosts.is_empty());
+    assert!(got.writes.is_empty());
+    assert!(!got.programs.is_empty());
+    assert!(got.env.is_empty());
+    assert!(got.reads.is_empty());
     assert!(
         got.files
             .launch
@@ -361,16 +348,8 @@ fn shell_execution_evasions_never_report_no_sign_of_a_program() {
         "alias seen='curl https://example.test'; seen",
     ] {
         let got = read_shell(script, "script.sh", 1, &mut Budget::default());
-        assert_ne!(
-            got.findings.answers[Question::Programs as usize],
-            Answer::NoSign,
-            "{script}"
-        );
-        assert_ne!(
-            got.findings.answers[Question::Network as usize],
-            Answer::NoSign,
-            "{script}"
-        );
+        common::assert_reported(&got.findings, common::Category::Programs);
+        common::assert_reported(&got.findings, common::Category::Network);
     }
 }
 

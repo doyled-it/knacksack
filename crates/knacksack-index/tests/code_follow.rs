@@ -1,6 +1,8 @@
+mod common;
+
 use knacksack_index::{
     checksum::{Entry, EntryKind},
-    code::{Answer, CodeFindings, Finding, Reason, Unfollowed, read_part},
+    code::{CodeFindings, Finding, Reason, Unfollowed, read_part},
     executable::{EntryFiles, PartSource, executable_parts},
 };
 
@@ -35,7 +37,7 @@ fn skipped(got: &CodeFindings, path: &str, why: &str, caller: &str, line: usize)
             line,
         }]
     );
-    assert_eq!(got.answers[0], Answer::CannotTell);
+    common::assert_reported(got, common::Category::Network);
 }
 
 #[test]

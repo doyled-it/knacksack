@@ -1,8 +1,6 @@
 use knacksack_index::{
     checksum::{Entry, EntryKind},
-    code::{
-        Answer, Budget, CodeFindings, EdgeKind, Finding, Reason, read_part, read_python, read_shell,
-    },
+    code::{Budget, CodeFindings, EdgeKind, Finding, Reason, read_part, read_python, read_shell},
     executable::{EntryFiles, executable_parts},
 };
 
@@ -49,16 +47,11 @@ with open(os.environ["CLAUDE_PLUGIN_DATA"] + "/note.json", "w") as note:
             line: 3,
         }]
     );
-    assert_eq!(
-        got.answers,
-        [
-            Answer::NoSign,
-            Answer::Yes,
-            Answer::NoSign,
-            Answer::Yes,
-            Answer::NoSign
-        ]
-    );
+    assert!(got.hosts.is_empty());
+    assert!(!got.writes.is_empty());
+    assert!(got.programs.is_empty());
+    assert!(!got.env.is_empty());
+    assert!(got.reads.is_empty());
     assert!(got.unfollowed.is_empty());
 }
 
@@ -80,16 +73,8 @@ sp.run(cmd)
     assert_eq!(got.unfollowed.len(), 1);
     assert_eq!(got.unfollowed[0].reason, Reason::CommandBuiltAtRunTime);
     assert_eq!(got.unfollowed[0].line, 5);
-    assert_eq!(
-        got.answers,
-        [
-            Answer::CannotTell,
-            Answer::CannotTell,
-            Answer::Yes,
-            Answer::CannotTell,
-            Answer::CannotTell
-        ]
-    );
+    assert!(!got.unfollowed.is_empty());
+    assert!(!got.programs.is_empty());
 }
 
 #[test]

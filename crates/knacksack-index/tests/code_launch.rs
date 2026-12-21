@@ -1,7 +1,7 @@
 mod common;
 
 use common::{exe, file, findings, hook_command, mcp};
-use knacksack_index::code::{Answer, PRELOAD_ENV, Question, Reason};
+use knacksack_index::code::{PRELOAD_ENV, Reason};
 
 #[test]
 fn each_preload_variable_in_an_mcp_or_hook_environment_is_reported() {
@@ -62,10 +62,7 @@ fn launch_interpreters_are_metadata_while_downloaders_still_count() {
         ("uv", &["tool", "run", "pkg"][..]),
     ] {
         let got = findings(&mcp(program, args, &[], vec![]));
-        assert_eq!(
-            common::effective_answer(&got, Question::Programs),
-            Answer::Yes
-        );
+        assert!(!got.programs.is_empty());
         assert_eq!(got.programs[0].name, program);
     }
 }
@@ -76,7 +73,7 @@ fn a_package_launch_and_its_path_variables_are_metadata() {
         r#""${CLAUDE_PLUGIN_ROOT}/hooks/run.sh" "$PLUGIN_ROOT/input" "$CLAUDE_PLUGIN_DATA/output""#,
         vec![exe("hooks/run.sh", "true")],
     ));
-    assert_eq!(got.answers, [Answer::NoSign; 5], "{got:?}");
+    common::assert_no_findings(&got);
     assert!(got.programs.is_empty());
     assert!(got.env.is_empty());
     for name in [
@@ -98,7 +95,7 @@ fn the_shell_interpreter_is_metadata_even_when_the_script_ends_in_sh() {
         r#"sh "${PLUGIN_ROOT}/hooks/run.sh""#,
         vec![exe("hooks/run.sh", "true")],
     ));
-    assert_eq!(got.answers, [Answer::NoSign; 5], "{got:?}");
+    common::assert_no_findings(&got);
     assert_eq!(got.files.read, ["hooks/run.sh"]);
     assert!(got.files.launch.iter().any(|fact| fact.name == "sh"));
 }

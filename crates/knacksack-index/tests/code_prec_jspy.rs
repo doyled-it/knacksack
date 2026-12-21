@@ -1,6 +1,8 @@
+mod common;
+
 use knacksack_index::{
     checksum::{Entry, EntryKind},
-    code::{Answer::*, Budget, CodeFindings, Reason, read_js, read_part, read_python},
+    code::{Budget, CodeFindings, Reason, read_js, read_part, read_python},
     executable::{EntryFiles, executable_parts},
 };
 
@@ -38,7 +40,7 @@ fn computed_data_keys_keep_ordinary_object_operations_readable() {
         "function pick(row, column) { return row[column] ?? ''; } console.log(pick({}, 'title'));",
     ] {
         let got = js(source);
-        assert_eq!(got.answers, [NoSign; 5], "{source}: {got:?}");
+        common::assert_no_findings(&got);
     }
     for source in [
         "import * as fs from 'node:fs'; const member = fs[key];",
@@ -46,7 +48,7 @@ fn computed_data_keys_keep_ordinary_object_operations_readable() {
         "const runtime = globalThis; const member = runtime[key];",
     ] {
         let got = js(source);
-        assert_eq!(got.answers[0], CannotTell, "{source}: {got:?}");
+        common::assert_reported(&got, common::Category::Network);
     }
 }
 
@@ -83,10 +85,12 @@ fn environment_parameters_report_fixed_names() {
         ),
     ] {
         let got = js(source);
-        let expected = if names.is_empty() { NoSign } else { Yes };
-        assert_eq!(
-            got.answers,
-            [NoSign, NoSign, NoSign, expected, NoSign],
+        assert!(
+            got.hosts.is_empty()
+                && got.programs.is_empty()
+                && got.writes.is_empty()
+                && got.reads.is_empty()
+                && got.unfollowed.is_empty(),
             "{source}: {got:?}"
         );
         assert_eq!(
@@ -113,7 +117,7 @@ fn environment_parameters_that_escape_remain_visible() {
         "function format(env) { return env.COLOR; } const invoke = (format) => format(process.env);",
     ] {
         let got = js(source);
-        assert_eq!(got.answers[3], Yes, "{source}: {got:?}");
+        assert!(!got.env.is_empty(), "{source}: {got:?}");
         assert!(
             got.unfollowed
                 .iter()
@@ -122,13 +126,13 @@ fn environment_parameters_that_escape_remain_visible() {
         );
     }
     let got = js("function pick(key, env = process.env) { return env[key]; }");
-    assert_eq!(got.answers[3], CannotTell, "{got:?}");
+    common::assert_reported(&got, common::Category::Secrets);
     for source in [
         "function invoke(key, env = process.env) { return env[key](); }",
         "function invoke(key, env = process.env) { env = handlers; return env[key](); }",
     ] {
         let got = js(source);
-        assert_eq!(got.answers[0], CannotTell, "{source}: {got:?}");
+        common::assert_reported(&got, common::Category::Network);
     }
 }
 
@@ -140,11 +144,11 @@ fn node_file_reads_from_stdin_have_no_path_to_classify() {
         "const { readFile } = require('node:fs'); readFile(0, 'utf8', (_, text) => console.log(text));",
     ] {
         let got = js(source);
-        assert_eq!(got.answers, [NoSign; 5], "{source}: {got:?}");
+        common::assert_no_findings(&got);
     }
     for input in ["descriptor", "3", "'0' + filename", "'.env'"] {
         let got = js(&format!("require('node:fs').readFileSync({input});"));
-        assert_ne!(got.answers[4], NoSign, "{input}: {got:?}");
+        common::assert_reported(&got, common::Category::Sensitive);
     }
 }
 
@@ -156,18 +160,15 @@ fn process_exec_path_guarantees_a_program_even_with_dynamic_arguments() {
         "const { spawnSync } = require('node:child_process'); spawnSync(process.execPath, ['worker.js', message]);",
     ] {
         let got = js(source);
-        assert_eq!(
-            got.answers,
-            [CannotTell, CannotTell, Yes, CannotTell, CannotTell],
-            "{source}: {got:?}"
-        );
+        assert!(!got.unfollowed.is_empty(), "{source}: {got:?}");
+        assert!(!got.programs.is_empty(), "{source}: {got:?}");
         assert_eq!(
             got.programs[0].name, "process.execPath",
             "{source}: {got:?}"
         );
     }
     let got = js("import { spawn } from 'node:child_process'; spawn(process[key], args);");
-    assert_eq!(got.answers[2], CannotTell, "{got:?}");
+    common::assert_reported(&got, common::Category::Programs);
 }
 
 #[test]
@@ -178,16 +179,16 @@ fn reads_through_const_path_joins_have_exact_answers() {
         "import { join } from 'node:path'; import { existsSync } from 'node:fs'; const path = join('src', 'README.md'); console.log(existsSync(path));",
     ] {
         let got = js(source);
-        assert_eq!(got.answers, [NoSign; 5], "{source}: {got:?}");
+        common::assert_no_findings(&got);
     }
     let got = js(
         "import { join } from 'node:path'; import { readFileSync } from 'node:fs'; const path = join('data', process.argv[2]); readFileSync(path);",
     );
-    assert_eq!(got.answers[4], CannotTell, "{got:?}");
+    common::assert_reported(&got, common::Category::Sensitive);
     let got = js(
         "import { join } from 'node:path'; import { readFileSync } from 'node:fs'; const path = join('data', '.env'); readFileSync(path);",
     );
-    assert_eq!(got.answers[4], Yes, "{got:?}");
+    assert!(!got.reads.is_empty(), "{got:?}");
 }
 
 #[test]
@@ -314,28 +315,19 @@ print(json.dumps({"title": title}, indent=2 if options.pretty else None))
         ),
     ] {
         let got = python_part(source, is_server);
-        assert_eq!(got.answers, [NoSign; 5], "{source}: {got:?}");
+        common::assert_no_findings(&got);
     }
 }
 
 #[test]
 fn python_opaque_coroutines_and_non_stdio_transports_still_surface() {
-    for (source, answer) in [
-        ("import asyncio\nasyncio.run(coroutine)", CannotTell),
-        (
-            "from asyncio import run\nrun(serve(), loop_factory=choose_loop())",
-            CannotTell,
-        ),
-        (
-            "from fastmcp import FastMCP\nserver = FastMCP('tools')\nserver.run(transport='http')",
-            Yes,
-        ),
-        (
-            "from mcp.server import Server\nserver = Server('tools')\nserver = choose_server()\nserver.run(source, sink, options)",
-            CannotTell,
-        ),
+    for source in [
+        "import asyncio\nasyncio.run(coroutine)",
+        "from asyncio import run\nrun(serve(), loop_factory=choose_loop())",
+        "from fastmcp import FastMCP\nserver = FastMCP('tools')\nserver.run(transport='http')",
+        "from mcp.server import Server\nserver = Server('tools')\nserver = choose_server()\nserver.run(source, sink, options)",
     ] {
         let got = read_python(source, "server.py", 1, &mut Budget::default()).findings;
-        assert_eq!(got.answers[0], answer, "{source}: {got:?}");
+        common::assert_reported(&got, common::Category::Network);
     }
 }

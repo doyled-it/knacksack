@@ -26,7 +26,7 @@ pub use python::read_python;
 pub(crate) use shell::{Edge, EmbeddedCode};
 #[doc(hidden)]
 pub use shell::{EdgeKind, Language, ReadOutput, read_shell};
-pub use types::{Answer, Answers, CodeFindings, FilesSeen, Finding, Question, Reason, Unfollowed};
+pub use types::{CodeFindings, FilesSeen, Finding, Reason, Unfollowed};
 
 // Bump when the same input can produce different answers.
 pub const READER_VERSION: u32 = 5;
@@ -40,9 +40,8 @@ pub fn read_part(entries: &[Entry], parts: &ExecutableParts, part: &ExecPart) ->
 
 /// Read the requested parts in order, sharing file readings and a package budget.
 ///
-/// After the package limit is reached, remaining parts report that limit and
-/// answer `CannotTell` to every question. The part that reaches the limit
-/// keeps the observations it already made.
+/// After the package limit is reached, remaining parts list the limit in `unfollowed`.
+/// The part that reaches the limit keeps the findings it already recorded.
 pub fn read_parts(
     entries: &[Entry],
     parts: &ExecutableParts,

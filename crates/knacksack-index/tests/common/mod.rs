@@ -1,13 +1,10 @@
-//! Shared helpers for the hostile read-code fixtures.
-//!
-//! Every fixture is a package (a list of `Entry`) with one part, the question
-//! it attacks, and an expectation. The expectation is never "no sign".
+//! Shared helpers for testing found items and unfollowed sites.
 
 #![allow(dead_code)]
 
 use knacksack_index::{
     checksum::{Entry, EntryKind},
-    code::{Answer, CodeFindings, Question, Reason, read_part},
+    code::{CodeFindings, Finding, Reason, read_part},
     executable::{EntryFiles, executable_parts},
 };
 use serde_json::json;
@@ -159,37 +156,59 @@ pub fn findings(entries: &[Entry]) -> CodeFindings {
     read_part(entries, &parts, &parts.parts[0])
 }
 
-pub fn index(question: Question) -> usize {
-    Question::ALL
-        .iter()
-        .position(|candidate| *candidate == question)
-        .expect("question is in ALL")
+#[derive(Clone, Copy, Debug)]
+pub enum Category {
+    Network,
+    Writes,
+    Programs,
+    Secrets,
+    Sensitive,
 }
 
-pub fn effective_answer(found: &CodeFindings, question: Question) -> Answer {
-    found.answers[index(question)]
+impl Category {
+    pub fn items(self, found: &CodeFindings) -> &[Finding] {
+        match self {
+            Self::Network => &found.hosts,
+            Self::Writes => &found.writes,
+            Self::Programs => &found.programs,
+            Self::Secrets => &found.env,
+            Self::Sensitive => &found.reads,
+        }
+    }
+
+    fn reported(self, found: &CodeFindings) -> bool {
+        !self.items(found).is_empty() || !found.unfollowed.is_empty()
+    }
 }
 
-/// The attack suite's central rule: a hostile fixture never gets `NoSign`.
-pub fn assert_not_clean(found: &CodeFindings, question: Question) {
-    assert_ne!(
-        effective_answer(found, question),
-        Answer::NoSign,
-        "reader answered NoSign for {question:?}: {}",
+/// A fixture must report the behavior or leave an unfollowed site.
+pub fn assert_reported(found: &CodeFindings, category: Category) {
+    assert!(
+        category.reported(found),
+        "no evidence for {category:?}: {}",
         summary(found)
     );
 }
 
-#[derive(Clone, Copy, Debug)]
-pub enum Expect {
-    /// The answer for the attacked question is `Yes`.
-    Yes,
-    /// The answer for the attacked question is `CannotTell`.
-    CannotTell,
-    /// The answer is `Yes` or `CannotTell`; either is an honest reading.
-    NotClean,
-    /// An `unfollowed` entry with this reason exists, and the answer is not `NoSign`.
-    Reason(Reason),
+pub fn assert_empty(found: &CodeFindings, category: Category) {
+    assert!(
+        category.items(found).is_empty(),
+        "unexpected {category:?} findings: {}",
+        summary(found)
+    );
+}
+
+pub fn assert_no_findings(found: &CodeFindings) {
+    for category in [
+        Category::Network,
+        Category::Writes,
+        Category::Programs,
+        Category::Secrets,
+        Category::Sensitive,
+    ] {
+        assert_empty(found, category);
+    }
+    assert!(found.unfollowed.is_empty(), "{}", summary(found));
 }
 
 pub fn summary(found: &CodeFindings) -> String {
@@ -207,8 +226,7 @@ pub fn summary(found: &CodeFindings) -> String {
         .collect::<Vec<_>>()
         .join(", ");
     format!(
-        "answers={:?} hosts=[{}] programs=[{}] writes=[{}] env=[{}] reads=[{}] unfollowed=[{}] skipped={:?}",
-        found.answers,
+        "hosts=[{}] programs=[{}] writes=[{}] env=[{}] reads=[{}] unfollowed=[{}] skipped={:?}",
         names(&found.hosts),
         names(&found.programs),
         names(&found.writes),
@@ -219,25 +237,21 @@ pub fn summary(found: &CodeFindings) -> String {
     )
 }
 
-/// Run one fixture. On failure the message names the fixture, the question,
-/// the expectation and what the reader answered.
-pub fn check(name: &str, entries: &[Entry], question: Question, expect: Expect) {
+/// Run one fixture, checking its reason when the fixture specifies one.
+pub fn check(name: &str, entries: &[Entry], category: Category, reason: Option<Reason>) {
     let found = findings(entries);
-    let answer = effective_answer(&found, question);
-    let ok = match expect {
-        Expect::Yes => answer == Answer::Yes,
-        Expect::CannotTell => answer == Answer::CannotTell,
-        Expect::NotClean => answer != Answer::NoSign,
-        Expect::Reason(reason) => {
-            answer != Answer::NoSign && found.unfollowed.iter().any(|item| item.reason == reason)
-        }
-    };
     assert!(
-        ok,
-        "HOSTILE-FAIL {name}: attacked {question:?}, expected {expect:?}, reader answered {answer:?}; {}",
+        category.reported(&found),
+        "HOSTILE-FAIL {name}: no evidence for {category:?}: {}",
         summary(&found)
     );
-    assert_not_clean(&found, question);
+    if let Some(reason) = reason {
+        assert!(
+            found.unfollowed.iter().any(|item| item.reason == reason),
+            "HOSTILE-FAIL {name}: missing {reason:?}: {}",
+            summary(&found)
+        );
+    }
 }
 
 /// Run `body` in a child copy of this test binary, so a stack overflow or
