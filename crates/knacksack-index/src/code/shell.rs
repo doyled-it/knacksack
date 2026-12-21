@@ -12,7 +12,7 @@ mod lexer;
 mod options;
 mod sed;
 
-use lexer::{Lexer, Op, Piece, Redirect, RedirectKind, Token, Word, identifier};
+use lexer::{Lexer, Op, Piece, Redirect, RedirectKind, Token, Word, identifier, name_prefix};
 
 pub(super) const MAX_DEPTH: usize = 32;
 const UNKNOWN_HOST: &str = "(host given at run time)";
@@ -99,6 +99,7 @@ impl ReadOutput {
 pub(super) struct Value {
     texts: Vec<String>,
     dynamic: bool,
+    may_split: bool,
     may_be_inherited: bool,
     line: usize,
 }
@@ -108,6 +109,7 @@ impl Value {
         Self {
             texts: vec![text.into()],
             dynamic: false,
+            may_split: false,
             may_be_inherited: false,
             line,
         }
@@ -241,6 +243,7 @@ struct Reader<'a, 'b> {
     budget: &'b mut Budget,
     output: &'b mut ReadOutput,
     scopes: Vec<Scope>,
+    parent_functions: Vec<&'b Scope>,
     package_bin: Option<&'a BTreeSet<String>>,
     inline_bin: Option<BinPath>,
 }
@@ -249,6 +252,8 @@ struct Reader<'a, 'b> {
 struct Scope {
     locals: BTreeMap<String, Value>,
     functions: BTreeMap<String, Function>,
+    shadow_changes: ShadowChanges,
+    integers: BTreeSet<String>,
     bin: Option<BinPath>,
     directory: Option<Directory>,
 }
@@ -263,6 +268,13 @@ enum Directory {
 enum Function {
     Defined { changes_directory: bool },
     Maybe,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Invocation {
+    Shell,
+    WithoutFunctions,
+    External,
 }
 
 #[derive(Default)]
@@ -387,7 +399,15 @@ fn read_argv_with_path(
         let mut reader = Reader::new(file, budget, &mut output);
         reader.set_path(path);
         if reader
-            .program(program, &args, &[], false, line, depth, false)
+            .program(
+                program,
+                &args,
+                &[],
+                false,
+                line,
+                depth,
+                Invocation::External,
+            )
             .is_err()
         {
             reader.uncertain(Reason::LimitReached, line);
@@ -404,6 +424,7 @@ impl<'a, 'b> Reader<'a, 'b> {
             budget,
             output,
             scopes: vec![Scope::default()],
+            parent_functions: Vec::new(),
             package_bin: None,
             inline_bin: None,
         }
@@ -436,7 +457,18 @@ impl<'a, 'b> Reader<'a, 'b> {
         }
     }
 
-    fn nested(&mut self) -> Reader<'_, '_> {
+    fn nested(&mut self, inherit_functions: bool) -> Reader<'_, '_> {
+        // Substitutions run in a copy of the current shell. A new interpreter
+        // invoked with sh -c starts without these function definitions.
+        let parent_functions = if inherit_functions {
+            self.parent_functions
+                .iter()
+                .copied()
+                .chain(&self.scopes)
+                .collect()
+        } else {
+            Vec::new()
+        };
         let path = SearchPath {
             bin: self.bin_path(),
             package_bin: self.package_bin,
@@ -445,7 +477,25 @@ impl<'a, 'b> Reader<'a, 'b> {
         let mut reader = Reader::new(self.file, self.budget, self.output);
         reader.set_path(path);
         reader.scope().directory = Some(directory);
+        reader.parent_functions = parent_functions;
         reader
+    }
+
+    fn function(&self, program: &str) -> Option<Function> {
+        let mut shadowed = false;
+        for scope in self
+            .parent_functions
+            .iter()
+            .copied()
+            .chain(&self.scopes)
+            .rev()
+        {
+            if let Some(function) = scope.functions.get(program) {
+                return Some(if shadowed { Function::Maybe } else { *function });
+            }
+            shadowed |= scope.shadow_changes.affects(program);
+        }
+        None
     }
 
     fn set_path(&mut self, path: SearchPath<'a>) {
@@ -592,8 +642,22 @@ impl<'a, 'b> Reader<'a, 'b> {
                 rule if rule.matches(args) => self.uncertain(Reason::RunsCodeBuiltAtRunTime, line),
                 _ => {}
             }
-        } else if name == "[[" {
-            for operands in args.windows(3) {
+        } else if matches!(name, "[[" | "[" | "test") {
+            let arithmetic = if name == "[[" {
+                args.windows(3)
+            } else {
+                let operands = test_operands(name, args);
+                let dynamic_operator = match operands {
+                    [operator, _] | [_, operator, _] => operator.dynamic,
+                    [_, _, _, ..] => operands.iter().any(|arg| arg.dynamic),
+                    _ => false,
+                };
+                if dynamic_operator || operands.iter().any(|arg| arg.dynamic && arg.may_split) {
+                    self.uncertain(Reason::ComputedAccess, line);
+                }
+                if operands.len() == 3 { operands } else { &[] }.windows(3)
+            };
+            for operands in arithmetic {
                 if operands[1].is_one_of(&["-eq", "-ne", "-lt", "-le", "-gt", "-ge"]) {
                     self.arithmetic_value(&operands[0]);
                     self.arithmetic_value(&operands[2]);
@@ -620,7 +684,7 @@ impl<'a, 'b> Reader<'a, 'b> {
         let mut test = false;
         let mut branch = 0usize;
         self.budget.spend(tokens.len())?;
-        let shadow_changes = ShadowChanges::scan(tokens);
+        self.scopes[0].shadow_changes = ShadowChanges::scan(tokens);
         while let Some(token) = tokens.get(index) {
             self.budget.spend(1)?;
             index += 1;
@@ -629,7 +693,9 @@ impl<'a, 'b> Reader<'a, 'b> {
                 && !test
                 && !cases.last().is_some_and(|pattern| *pattern)
             {
-                let function = if branch > 0 || command.conditional || shadow_changes.affects(name)
+                let function = if branch > 0
+                    || command.conditional
+                    || self.scopes[0].shadow_changes.affects(name)
                 {
                     Function::Maybe
                 } else {
@@ -674,7 +740,11 @@ impl<'a, 'b> Reader<'a, 'b> {
                         if word.pieces.iter().any(|piece| {
                             matches!(
                                 piece,
-                                Piece::Substitution(_) | Piece::Variable { .. } | Piece::Unknown(_)
+                                Piece::Substitution(_)
+                                    | Piece::Arithmetic(_)
+                                    | Piece::Variable { .. }
+                                    | Piece::Unknown(_)
+                                    | Piece::Data(_)
                             )
                         }) =>
                     {
@@ -834,17 +904,41 @@ impl<'a, 'b> Reader<'a, 'b> {
                     self.uncertain(*reason, word.line);
                     Value::unknown(word.line)
                 }
+                Piece::Data(fallback) => {
+                    for reference in fallback.split('$').skip(1) {
+                        let name = name_prefix(reference);
+                        if !tables::SHELL_VARIABLES.contains(&name)
+                            && !self.scopes.iter().rev().any(|scope| {
+                                scope
+                                    .locals
+                                    .get(name)
+                                    .is_some_and(|value| !value.may_be_inherited)
+                            })
+                        {
+                            self.output
+                                .findings
+                                .env
+                                .push(Finding::new(name, self.file, word.line));
+                        }
+                    }
+                    Value::unknown(word.line)
+                }
                 Piece::Glob(ch) => Value {
                     dynamic: true,
                     ..Value::literal(&ch.to_string(), word.line)
                 },
                 Piece::Substitution(tokens) => {
-                    self.nested().visit(tokens, depth + 1)?;
+                    self.nested(true).visit(tokens, depth + 1)?;
+                    Value::unknown(word.line)
+                }
+                Piece::Arithmetic(tokens) => {
+                    self.arithmetic_command(tokens, word.line, depth + 1)?;
                     Value::unknown(word.line)
                 }
             };
             value.append(&part, self.budget)?;
         }
+        value.may_split = word.may_split;
         Ok(value)
     }
 
@@ -993,6 +1087,8 @@ impl<'a, 'b> Reader<'a, 'b> {
                 }
                 let exported =
                     command_word.raw == "export" || args.iter().any(|arg| arg.short_flag('x'));
+                let integer = matches!(command_word.raw, "local" | "declare" | "typeset")
+                    && args.iter().any(|arg| arg.short_flag('i'));
                 for (word, value) in command.words[assignments + 1..].iter().zip(args) {
                     if exported
                         && let [name] = value.texts.as_slice()
@@ -1007,23 +1103,53 @@ impl<'a, 'b> Reader<'a, 'b> {
                     {
                         self.uncertain(Reason::LoadsCodeAtRunTime, word.line);
                     }
+                    if integer {
+                        if let Some(name) = assignment_name(word)
+                            .or_else(|| word.bare().filter(|name| identifier(name)))
+                        {
+                            self.scope().integers.insert(name.into());
+                        } else if value.dynamic {
+                            self.uncertain(Reason::RunsCodeBuiltAtRunTime, word.line);
+                        }
+                    }
+                    if value.dynamic && assignment_name(word).is_none() {
+                        self.uncertain(Reason::ComputedAccess, word.line);
+                    }
                     self.assign(word, value, branch, exported);
                 }
                 self.environment_reader(command_word.raw, args, program.line);
             }
             Some("unset" | "read" | "readarray" | "mapfile" | "getopts") => {
+                if command_word.raw == "unset"
+                    && args.iter().any(|arg| arg.dynamic || arg.has_subscript())
+                {
+                    self.uncertain(Reason::ComputedAccess, program.line);
+                }
                 self.builtin_effects(command_word.raw, args, program.line);
                 self.assign_builtin_operands(command_word.raw, args, program.line);
             }
             Some("cd" | "pushd" | "popd") => {
                 self.change_directory(command_word.raw, args, branch);
-                self.program_value(program, args, &redirects, command.pipe_in, depth, true)?;
+                self.program_value(
+                    program,
+                    args,
+                    &redirects,
+                    command.pipe_in,
+                    depth,
+                    Invocation::Shell,
+                )?;
             }
             _ => {
                 let previous = self.inline_bin;
                 self.inline_bin = inline_bin.or(previous);
-                let result =
-                    self.program_value(program, args, &redirects, command.pipe_in, depth, true);
+                let result = self.program_value(
+                    program,
+                    args,
+                    &redirects,
+                    command.pipe_in,
+                    depth,
+                    Invocation::Shell,
+                );
                 self.inline_bin = previous;
                 result?;
             }
@@ -1042,6 +1168,14 @@ impl<'a, 'b> Reader<'a, 'b> {
         let mut value = value.stripping(&word.raw[..prefix.len() + 1]);
         if prefix.ends_with('+') {
             value.dynamic = true;
+        }
+        if self
+            .scopes
+            .iter()
+            .rev()
+            .any(|scope| scope.integers.contains(name))
+        {
+            self.arithmetic_value(&value);
         }
         if matches!(name, "PS4" | "PROMPT_COMMAND")
             && (value.dynamic
@@ -1098,9 +1232,10 @@ impl<'a, 'b> Reader<'a, 'b> {
         redirects: &[&Redirect<'_>],
         pipe_in: bool,
         depth: usize,
-        shell: bool,
+        invocation: Invocation,
     ) -> Result<(), LimitReached> {
         if program.dynamic {
+            self.uncertain(Reason::CommandBuiltAtRunTime, program.line);
             self.uncertain(Reason::ProgramFromVariable, program.line);
         }
         for candidate in &program.texts {
@@ -1117,7 +1252,7 @@ impl<'a, 'b> Reader<'a, 'b> {
                 pipe_in,
                 program.line,
                 depth,
-                shell,
+                invocation,
             )?;
         }
         Ok(())
@@ -1132,19 +1267,15 @@ impl<'a, 'b> Reader<'a, 'b> {
         pipe_in: bool,
         line: usize,
         depth: usize,
-        shell: bool,
+        invocation: Invocation,
     ) -> Result<(), LimitReached> {
         self.budget.spend(5)?;
         let name = program.rsplit('/').next().unwrap_or(program);
-        if shell {
-            match self
-                .scopes
-                .iter()
-                .rev()
-                .find_map(|scope| scope.functions.get(program))
-            {
+        let shell = invocation != Invocation::External;
+        if invocation == Invocation::Shell {
+            match self.function(program) {
                 Some(Function::Defined { changes_directory }) => {
-                    if *changes_directory {
+                    if changes_directory {
                         self.scope().directory = Some(Directory::Unknown);
                     }
                     return Ok(());
@@ -1241,7 +1372,12 @@ impl<'a, 'b> Reader<'a, 'b> {
             if depth + 1 >= MAX_DEPTH {
                 return Err(LimitReached);
             }
-            return self.program_value(callee, args, redirects, pipe_in, depth + 1, true);
+            let invocation = match program {
+                "exec" => Invocation::External,
+                "time" => Invocation::Shell,
+                _ => Invocation::WithoutFunctions,
+            };
+            return self.program_value(callee, args, redirects, pipe_in, depth + 1, invocation);
         }
         let network_writes = tables::NETWORK_PROGRAMS
             .iter()
@@ -1292,6 +1428,9 @@ impl<'a, 'b> Reader<'a, 'b> {
                 | "cd"
                 | "pushd"
                 | "popd"
+                | "basename"
+                | "dirname"
+                | "tr"
                 | "curl"
                 | "wget"
                 | "ssh"
@@ -1301,15 +1440,24 @@ impl<'a, 'b> Reader<'a, 'b> {
             }
         } else if matches!(name, "test" | "[" | "[[") {
             for pair in args.windows(2) {
-                if pair[0].is("-r") || pair[0].is("-e") || pair[0].is("-f") || pair[0].is("-d") {
+                if pair[0].is_one_of(&["-e", "-f", "-d"])
+                    && (name == "[[" || test_operands(name, args).len() == 2 && !pair[1].may_split)
+                {
+                    self.read_path_effects(&pair[1], true);
+                } else if pair[0].is_one_of(&["-r", "-e", "-f", "-d"]) {
                     self.read_path(&pair[1]);
                 }
             }
-        } else if name == "printf" && args.first().is_some_and(|arg| arg.is("-v")) {
+        } else if name == "printf" && printf_assigns(args) {
             self.uncertain(Reason::ComputedAccess, line);
         }
         if let Some(language) = interpreter(name) {
-            self.interpret(language, args, redirects, pipe_in, line, depth);
+            if !(program == name
+                && language == Language::Python
+                && matches!(args, [arg] if arg.is_one_of(&["-V", "-VV", "--version"])))
+            {
+                self.interpret(language, args, redirects, pipe_in, line, depth);
+            }
         } else if tables::OPAQUE_INTERPRETERS.contains(&name) {
             if pipe_in
                 || redirects.iter().any(|redirect| {
@@ -1530,9 +1678,14 @@ impl<'a, 'b> Reader<'a, 'b> {
     }
 
     fn read_path(&mut self, arg: &Value) {
+        self.read_path_effects(arg, false);
+    }
+
+    fn read_path_effects(&mut self, arg: &Value, metadata_only: bool) {
         for text in &arg.texts {
             let mut components = text.split('/').filter(|part| !matches!(*part, "" | "."));
-            if text.starts_with('/')
+            if !metadata_only
+                && text.starts_with('/')
                 && matches!(components.next(), Some("proc"))
                 && components.next().is_some()
                 && matches!(components.next(), Some("environ"))
@@ -1545,15 +1698,19 @@ impl<'a, 'b> Reader<'a, 'b> {
                     .findings
                     .reads
                     .push(Finding::new(text, self.file, arg.line));
-            } else if tables::broad_read_root(text)
-                || (self.directory() == Directory::Unknown && relative_path(text))
-                || text.contains("/../")
-                || text.ends_with("/..")
+            } else if !metadata_only
+                && (tables::broad_read_root(text)
+                    || (self.directory() == Directory::Unknown && relative_path(text))
+                    || text.contains("/../")
+                    || text.ends_with("/.."))
             {
                 self.uncertain(Reason::ComputedAccess, arg.line);
             }
         }
-        if arg.dynamic && !arg.texts.iter().any(|text| tables::sensitive_path(text)) {
+        if !metadata_only
+            && arg.dynamic
+            && !arg.texts.iter().any(|text| tables::sensitive_path(text))
+        {
             self.uncertain(Reason::ComputedAccess, arg.line);
         }
     }
@@ -1938,7 +2095,7 @@ impl<'a, 'b> Reader<'a, 'b> {
 
     fn embedded(&mut self, language: Language, text: &str, line: usize, depth: usize) {
         if language == Language::Shell {
-            self.nested().shell(text, line, depth + 1);
+            self.nested(false).shell(text, line, depth + 1);
         } else {
             self.output.embedded.push(EmbeddedCode {
                 language,
@@ -2040,7 +2197,15 @@ pub(super) fn read_python_process(
             PythonProcess::Argv([program, args @ ..]) => {
                 let args: Vec<_> = args.iter().map(|word| Value::literal(word, line)).collect();
                 if reader
-                    .program(program, &args, &[], false, line, depth, false)
+                    .program(
+                        program,
+                        &args,
+                        &[],
+                        false,
+                        line,
+                        depth,
+                        Invocation::External,
+                    )
                     .is_err()
                 {
                     reader.uncertain(Reason::LimitReached, line);
@@ -2083,23 +2248,67 @@ fn plain_integer(text: &str) -> bool {
     (1..=32).contains(&digits.len()) && digits.bytes().all(|byte| byte.is_ascii_digit())
 }
 
+fn test_operands<'a>(name: &str, args: &'a [Value]) -> &'a [Value] {
+    let operands = if name == "[" && args.last().is_some_and(|arg| arg.is("]")) {
+        &args[..args.len() - 1]
+    } else {
+        args
+    };
+    if operands.first().is_some_and(|arg| arg.is("!")) {
+        &operands[1..]
+    } else {
+        operands
+    }
+}
+
+fn printf_assigns(args: &[Value]) -> bool {
+    let args = if args.first().is_some_and(|arg| arg.is("--")) {
+        &args[1..]
+    } else if args.first().is_some_and(|arg| arg.is("-v")) {
+        return true;
+    } else {
+        args
+    };
+    args.first().is_some_and(|format| {
+        format.dynamic
+            || format.texts.iter().any(|text| {
+                let mut suffix = text.as_str();
+                while let Some((_, rest)) = suffix.split_once('%') {
+                    if let Some(rest) = rest.strip_prefix('%') {
+                        suffix = rest;
+                    } else if rest
+                        .trim_start_matches(|ch: char| {
+                            ch.is_ascii_digit() || "#-+ .'*hlLjzt".contains(ch)
+                        })
+                        .starts_with('n')
+                    {
+                        return true;
+                    } else {
+                        suffix = rest;
+                    }
+                }
+                false
+            })
+    })
+}
+
 fn relative_path(path: &str) -> bool {
     !path.is_empty() && !path.starts_with(['/', '~', '-', '$']) && !path.contains("://")
 }
 
 #[derive(Default)]
-struct ShadowChanges<'a> {
+struct ShadowChanges {
     all: bool,
-    names: BTreeSet<&'a str>,
+    names: BTreeSet<String>,
 }
 
-impl<'a> ShadowChanges<'a> {
+impl ShadowChanges {
     fn affects(&self, name: &str) -> bool {
         self.all || self.names.contains(name)
     }
 
     // Look ahead so a body read at its definition sees later changes to its callees.
-    fn scan(tokens: &[Token<'a>]) -> Self {
+    fn scan(tokens: &[Token<'_>]) -> Self {
         let mut changes = Self::default();
         let mut index = 0;
         let mut braces = 0usize;
@@ -2139,7 +2348,7 @@ impl<'a> ShadowChanges<'a> {
                             match bare(operand) {
                                 Some(text) if text.starts_with('-') => {}
                                 Some(text) if identifier(text) => {
-                                    changes.names.insert(text);
+                                    changes.names.insert(text.into());
                                 }
                                 _ => changes.all = true,
                             }
