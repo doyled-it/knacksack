@@ -396,7 +396,7 @@ impl<'a> Reader<'a, '_> {
             self.handled_references.insert(origin);
         }
         if target.is_env() {
-            self.environment(after, line);
+            self.environment(at, after, line);
             if origin != at {
                 self.handled_references.insert(origin);
             }
@@ -592,16 +592,24 @@ impl<'a> Reader<'a, '_> {
             || (syntax.atom(at - 1).is_none() && !syntax.is(at - 1, ")") && !syntax.is(at - 1, "]"))
     }
 
-    fn environment(&mut self, at: usize, line: usize) {
+    fn environment(&mut self, start: usize, at: usize, line: usize) {
         let syntax = self.syntax;
         let at = at + usize::from(syntax.is(at, "?.") && syntax.is(at + 1, "["));
         let member = syntax.member(at);
         if let Some(end) = member
             .map(|(_, end)| end)
             .or_else(|| syntax.close(at, "[").map(|close| close + 1))
-            && syntax.is(syntax.call_open(end), "(")
         {
-            self.uncertain(Reason::ComputedAccess, line);
+            if syntax.is(end, "=")
+                || (start > 0
+                    && syntax.is(start - 1, "delete")
+                    && (syntax.ends_expression(end) || syntax.is(end, ":")))
+            {
+                return;
+            }
+            if syntax.is(syntax.call_open(end), "(") {
+                self.uncertain(Reason::ComputedAccess, line);
+            }
         }
         if let Some((name, _)) = member {
             self.output.findings.read_environment(name, self.file, line);

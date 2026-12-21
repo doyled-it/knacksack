@@ -270,7 +270,7 @@ os.putenv("WRITTEN", "value")
     );
     assert_eq!(
         names(&got.env),
-        ["TOKEN", "WRITTEN", "fallback", "lower_case", "outside"]
+        ["TOKEN", "fallback", "lower_case", "outside"]
     );
     assert_eq!(
         got.unfollowed

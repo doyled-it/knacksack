@@ -347,9 +347,28 @@ impl<'a, 's> Reader<'a, 's, '_> {
             "os.environ" | "os.environb" | "posix.environ" | "nt.environ"
         ) {
             if self.tokens.mark(end, b'[') {
-                if let Some(close) = self.tokens.close(end) {
+                if let Some(close) = self.tokens.close(end)
+                    && !self.tokens.mark(close + 1, b'=')
+                    && !at
+                        .checked_sub(1)
+                        .is_some_and(|prev| self.tokens.name(prev) == Some("del"))
+                {
                     self.environment(Some(end + 1..close), line)?;
                 }
+            } else if let Some(op) = at.checked_sub(1)
+                && self.tokens.name(op) == Some("in")
+                && !op
+                    .checked_sub(2)
+                    .is_some_and(|prev| self.tokens.name(prev) == Some("for"))
+            {
+                let key = op.checked_sub(1).and_then(|key| {
+                    if self.tokens.name(key) == Some("not") {
+                        key.checked_sub(1)
+                    } else {
+                        Some(key)
+                    }
+                });
+                self.environment(key.map(|key| key..key + 1), line)?;
             } else {
                 self.uncertain(Reason::ReadsWholeEnvironment, line);
             }
@@ -543,8 +562,10 @@ impl<'a, 's> Reader<'a, 's, '_> {
                 }
             }
             Call::Env => {
-                let key = self.argument(open, 0, "key")?;
-                self.environment(key, line)?;
+                if name != "os.putenv" {
+                    let key = self.argument(open, 0, "key")?;
+                    self.environment(key, line)?;
+                }
             }
             Call::Dynamic => self.uncertain(Reason::RunsCodeBuiltAtRunTime, line),
             Call::Load => self.uncertain(Reason::LoadsCodeAtRunTime, line),

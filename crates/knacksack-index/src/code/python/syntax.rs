@@ -271,9 +271,12 @@ impl<'a> Bindings<'a> {
                         | "reverse"
                 )
             );
-        let iteration = at
-            .checked_sub(1)
-            .is_some_and(|prev| matches!(tokens.name(prev), Some("for" | "as" | "del")));
+        let iteration = at.checked_sub(1).is_some_and(|prev| {
+            matches!(tokens.name(prev), Some("for" | "as"))
+                || (tokens.name(prev) == Some("del")
+                    && !tokens.mark(next, b'.')
+                    && !tokens.mark(next, b'['))
+        });
         if ordinary || augmented || iteration {
             self.scopes[scope].1.rebound.insert(name);
         }

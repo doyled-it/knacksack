@@ -172,6 +172,10 @@ macro_rules! calls {
                     assert!(findings.hosts.is_empty(), "{script}");
                     return;
                 }
+                if name == "os.putenv" {
+                    assert!(findings.env.is_empty(), "{script}");
+                    return;
+                }
                 let items = match rule {
                     Program | Spawn | Shell => &findings.programs,
                     Network => &findings.hosts,

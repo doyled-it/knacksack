@@ -176,3 +176,66 @@ fn network_configuration_is_reported_at_the_connecting_call() {
         .is_empty()
     );
 }
+
+#[test]
+fn environment_mutations_and_membership() {
+    let cases = [
+        (
+            "j2-34 process.env assign",
+            "js",
+            "process.env.SETV = \"1\";",
+            &[][..],
+        ),
+        (
+            "j3-07 env assign",
+            "js",
+            "process.env.JSET = \"1\";",
+            &[][..],
+        ),
+        (
+            "j3-08 env delete",
+            "js",
+            "delete process.env.JDEL;",
+            &[][..],
+        ),
+        (
+            "p3-01 os.environ set",
+            "py",
+            "import os\nos.environ[\"SETP\"] = \"1\"",
+            &[][..],
+        ),
+        (
+            "Python mutators",
+            "py",
+            "import os\ndel os.environ['DELETED']\nos.putenv('SET', '1')\nos.unsetenv('UNSET')",
+            &[][..],
+        ),
+        (
+            "Python reads",
+            "py",
+            "import os\nos.environ.setdefault('DEFAULT', '1')\nos.environ.pop('POPPED')\n'PRESENT' in os.environ\n'ABSENT' not in os.environ",
+            &["ABSENT", "DEFAULT", "POPPED", "PRESENT"][..],
+        ),
+        (
+            "JavaScript reads",
+            "js",
+            "process.env.OLD += '1'; process.env.CHECK === 'yes'; delete obj[process.env.INDEX];",
+            &["CHECK", "INDEX", "OLD"][..],
+        ),
+    ];
+    for (case, lang, source, expected) in cases {
+        let mut budget = Budget::default();
+        let output = if lang == "py" {
+            read_python(source, "test.py", 1, &mut budget)
+        } else {
+            read_js(source, "test.js", 1, &mut budget)
+        };
+        let names: Vec<_> = output
+            .findings
+            .env
+            .iter()
+            .map(|item| item.name.as_str())
+            .collect();
+        assert_eq!(names, expected, "{case}");
+    }
+}
