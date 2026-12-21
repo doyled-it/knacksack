@@ -156,12 +156,120 @@ fn reports_environment_values_used_before_assignment() {
         ("FOO", r#"export FOO="${FOO:-x}""#),
         ("DEBUG", "export DEBUG=${DEBUG:-0}"),
         ("BAZ", r#"if [ -z "$BAZ" ]; then BAZ=1; fi"#),
-        ("FOO", r#"f() { local FOO="${FOO:-x}"; echo "$FOO"; }"#),
-        ("FOO", r#"f() { local FOO=x; }; g() { echo "$FOO"; }"#),
     ] {
         let got = shell(script);
         assert_eq!(names(&got.env), [name], "{script}");
     }
+}
+
+#[test]
+fn ownership_includes_assignments_in_any_function() {
+    // Review inputs s2-66 and b08.
+    for script in [
+        "main() { echo $LATE; }\nLATE=1\nmain",
+        "trap cleanup EXIT\ncleanup() { rm -rf \"$WORK\"; }\nWORK=$(mktemp -d)",
+        r#"gate() { echo "$INPUT $SCRIPT_DIR $TARGET_ORG"; }
+INPUT=$(cat)
+SCRIPT_DIR=$(dirname "$0")
+resolve_target_org() { TARGET_ORG=default; }
+resolve_target_org
+gate"#,
+        r#"report() { echo "$sg_exe_kept $sg_keep $sg_line $sg_memo $sg_now $v"; }
+collect() { local sg_exe_kept sg_keep; read -r sg_line; mapfile -t sg_memo; }
+sg_clock() { printf -v sg_now '%s' 1; }
+choose() { for v in a; do :; done; select k in b; do :; done; }
+collect; sg_clock; choose; report"#,
+        r#"resolve() { RESOLVED_SKILL_NAME=x; RESOLVED_SKILL_PATH=y; }
+report() { echo "$RESOLVED_SKILL_NAME $RESOLVED_SKILL_PATH $INHERITED"; }
+resolve; report"#,
+        r#"report() { echo "$X $Y $Z $Q"; }
+set_values() { declare X=a; getopts o Y; Z+=v; (( Q=2 )); }
+set_values; report"#,
+        r#"f() { local FOO="${FOO:-x}"; echo "$FOO"; }; g() { echo "$FOO"; }"#,
+    ] {
+        let expected = if script.contains("INHERITED") {
+            &["INHERITED"][..]
+        } else {
+            &[]
+        };
+        assert_eq!(names(&shell(script).env), expected, "{script}");
+    }
+}
+
+#[test]
+fn followed_files_own_variables_and_keep_real_settings() {
+    let got = hook(
+        r#"bash "${CLAUDE_PLUGIN_ROOT}/scripts/entry.sh""#,
+        &[
+            (
+                "scripts/entry.sh",
+                r#"
+echo "$PIPELINE_DIR $PROJECT_DIR $REMEMBER_DIR $PYTHON $JQ"
+source "${CLAUDE_PLUGIN_ROOT}/scripts/helpers.sh"
+controls() { echo "$REMEMBER_DEFER $REMEMBER_TRACE $REMEMBER_NESTED_SUMMARIZER $REMEMBER_TZ $REMEMBER_UTF8_STRICT $CLAUDE_CONFIG_DIR $HOME $PATH $TMPDIR"; }
+read_values() {
+    _stdin_json_string_into STDIN_SESSION_ID session_id "$HOOK_STDIN"
+    _remember_date_into _PT_NOW_TS +%s
+    _stdin_json_string_into PREV_ID prev_id "$HOOK_STDIN"
+    echo "$STDIN_SESSION_ID $_PT_NOW_TS $PREV_ID $REMEMBER_CASE_STATUS"
+    echo "$_HELPERS_LOADED $_HELPERS_SOURCED $_HELPERS_INCLUDED $_HELPERS_GUARD"
+}
+HOOK_STDIN=value
+controls; read_values"#,
+            ),
+            (
+                "scripts/helpers.sh",
+                r#"
+[ -n "${_HELPERS_LOADED:-}" ] && return 0
+[ -n "${_HELPERS_SOURCED:-}" ] && return
+[ -n "${_HELPERS_INCLUDED:-}" ] && return
+[ -n "${_HELPERS_GUARD:-}" ] && return
+_HELPERS_LOADED=1
+resolve_paths() { PIPELINE_DIR=a; PROJECT_DIR=b; REMEMBER_DIR=c; }
+detect_tools() { PYTHON=python3; JQ=jq; }
+_stdin_json_string_into() { :; }
+_remember_date_into() { :; }
+case_status() { REMEMBER_CASE_STATUS=ok; }
+resolve_paths; detect_tools; case_status"#,
+            ),
+        ],
+    );
+    assert_eq!(
+        names(&got.env),
+        [
+            "CLAUDE_CONFIG_DIR",
+            "HOME",
+            "PATH",
+            "REMEMBER_DEFER",
+            "REMEMBER_NESTED_SUMMARIZER",
+            "REMEMBER_TRACE",
+            "REMEMBER_TZ",
+            "REMEMBER_UTF8_STRICT",
+            "TMPDIR"
+        ]
+    );
+}
+
+#[test]
+fn only_later_reads_of_literal_helper_arguments_are_owned() {
+    let got = shell(
+        r#"
+echo "$BEFORE"
+helper() { :; }
+helper BEFORE AFTER
+echo "$AFTER"
+AFTER=checked
+printf '%s\n' PAYLOAD
+echo "$PAYLOAD"
+echo "${_UNRELATED_LOADED:-}"
+helper "${CHOICE}"
+echo "$CHOICE"
+"#,
+    );
+    assert_eq!(
+        names(&got.env),
+        ["BEFORE", "CHOICE", "CHOICE", "PAYLOAD", "_UNRELATED_LOADED"]
+    );
 }
 
 #[test]

@@ -12,7 +12,7 @@ use super::{
         launch_env, launches, package_path, package_root_path,
     },
     python, shell,
-    shell::{EdgeKind, Observation, ObservationKind, SearchPath},
+    shell::{EdgeKind, Observation, ObservationKind, Ownership, SearchPath, ShellFacts},
 };
 use crate::{
     checksum::{Entry, EntryKind, fold_package_path},
@@ -278,6 +278,7 @@ struct Reader<'a, 'p, 'r> {
     findings: CodeFindings,
     shell_observations: Vec<Observation>,
     shell_files: BTreeMap<&'a str, Rc<CachedReading>>,
+    shell_launches: Vec<(String, ShellFacts)>,
     shell_sources: BTreeMap<String, BTreeSet<SourceSite<'a>>>,
     opaque_shell_loads: BTreeSet<String>,
     bytes_left: usize,
@@ -295,6 +296,7 @@ impl<'a, 'p, 'r> Reader<'a, 'p, 'r> {
             findings: CodeFindings::default(),
             shell_observations: Vec::new(),
             shell_files: BTreeMap::new(),
+            shell_launches: Vec::new(),
             shell_sources: BTreeMap::new(),
             opaque_shell_loads: BTreeSet::new(),
             bytes_left: MAX_INPUT_BYTES,
@@ -363,8 +365,32 @@ impl<'a> Reader<'a, '_, '_> {
             };
             self.read(entry, &edge);
         }
+        let mut ownership = Ownership::default();
+        let facts = self
+            .shell_files
+            .iter()
+            .map(|(&file, reading)| (file, &reading.output.shell))
+            .chain(
+                self.shell_launches
+                    .iter()
+                    .map(|(file, facts)| (file.as_str(), facts)),
+            );
+        for (_, facts) in facts.clone() {
+            ownership.extend(facts);
+        }
+        let helpers = facts
+            .filter(|(_, facts)| !facts.helper_arguments.is_empty())
+            .map(|(file, facts)| {
+                (
+                    file.to_owned(),
+                    facts.helper_assignments(&ownership.functions),
+                )
+            })
+            .collect::<BTreeMap<_, _>>();
         for observation in std::mem::take(&mut self.shell_observations) {
-            if !self.bound_by_source(&observation) {
+            if !ownership.owns(&observation, helpers.get(&observation.fact.file))
+                && !self.bound_by_source(&observation)
+            {
                 let opaque_load = self.opaque_shell_loads.contains(&observation.fact.file);
                 observation.emit(&mut self.findings, opaque_load);
             }
@@ -377,6 +403,9 @@ impl<'a> Reader<'a, '_, '_> {
     }
 
     fn bound_by_source(&mut self, observation: &Observation) -> bool {
+        if !matches!(observation.kind, ObservationKind::Invocation { .. }) {
+            return false;
+        }
         let Some(sources) = self.shell_sources.get(&observation.fact.file) else {
             return false;
         };
@@ -392,12 +421,13 @@ impl<'a> Reader<'a, '_, '_> {
         }
         while let Some(source) = pending.pop() {
             if let Some(reading) = self.shell_files.get(source) {
-                let bindings = &reading.output.shell.bindings;
-                let names = match observation.kind {
-                    ObservationKind::Expansion => &bindings.variables,
-                    ObservationKind::Invocation { .. } => &bindings.functions,
-                };
-                if names.contains(&observation.fact.name) {
+                if reading
+                    .output
+                    .shell
+                    .bindings
+                    .functions
+                    .contains(&observation.fact.name)
+                {
                     return true;
                 }
             }
@@ -628,6 +658,7 @@ impl<'a> Reader<'a, '_, '_> {
         if output.shell.opaque_load {
             self.opaque_shell_loads.insert(file.into());
         }
+        self.shell_launches.push((file.into(), output.shell));
         self.findings.extend(output.findings);
     }
 
@@ -935,8 +966,10 @@ impl<'a> Reader<'a, '_, '_> {
                 }
                 self.shell_observations
                     .extend_from_slice(&reading.output.shell.observations);
-                if !reading.output.shell.bindings.variables.is_empty()
-                    || !reading.output.shell.bindings.functions.is_empty()
+                if !reading.output.shell.variables.is_empty()
+                    || !reading.output.shell.functions.is_empty()
+                    || !reading.output.shell.guards.is_empty()
+                    || !reading.output.shell.helper_arguments.is_empty()
                 {
                     self.shell_files.insert(path, Rc::clone(&reading));
                 }
@@ -1210,12 +1243,30 @@ fn output_steps(output: &ReadOutput) -> usize {
         .observations
         .iter()
         .map(|item| size_of::<Observation>() + item.fact.name.len() + item.fact.file.len());
+    let names = output
+        .shell
+        .variables
+        .iter()
+        .chain(&output.shell.functions)
+        .chain(&output.shell.guards)
+        .map(|name| size_of::<String>() + name.len());
+    let arguments = output
+        .shell
+        .helper_arguments
+        .iter()
+        .flat_map(|(program, arguments)| {
+            arguments
+                .keys()
+                .map(move |name| size_of::<Observation>() + program.len() + name.len())
+        });
     // Replaying results costs work and copies output into each requesting part.
     // Count a small allocation as well as the stored bytes to bound that amplification.
     facts
         .chain(edges)
         .chain(unfollowed)
         .chain(shell)
+        .chain(names)
+        .chain(arguments)
         .fold(64, |steps, bytes| {
             steps.saturating_add(bytes.saturating_mul(16))
         })

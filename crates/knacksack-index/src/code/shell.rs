@@ -1,3 +1,10 @@
+//! Shell environment evidence is a floor without flow analysis. An assignment
+//! or declaration anywhere in a part's followed files owns its variable. A
+//! top-level read before the first top-level assignment in the same file still
+//! counts as an environment read. A literal identifier passed to a package
+//! function can own that variable for later reads. Recognized include guards
+//! belong to the script.
+
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::{
@@ -13,7 +20,7 @@ mod lexer;
 mod options;
 mod sed;
 
-pub(super) use bindings::{Observation, ObservationKind, ShellFacts};
+pub(super) use bindings::{Observation, ObservationKind, Ownership, ShellFacts};
 use lexer::{Lexer, Op, Piece, Redirect, RedirectKind, Token, Word, identifier};
 
 pub(super) const MAX_DEPTH: usize = 32;
@@ -94,8 +101,13 @@ pub struct ReadOutput {
 
 impl ReadOutput {
     fn emit_shell_facts(&mut self) {
+        let mut ownership = Ownership::default();
+        ownership.extend(&self.shell);
+        let helpers = self.shell.helper_assignments(&ownership.functions);
         for observation in self.shell.observations.drain(..) {
-            observation.emit(&mut self.findings, self.shell.opaque_load);
+            if !ownership.owns(&observation, Some(&helpers)) {
+                observation.emit(&mut self.findings, self.shell.opaque_load);
+            }
         }
         self.findings.finish();
     }
@@ -297,7 +309,7 @@ struct Reader<'a, 'b> {
 struct Scope {
     id: usize,
     aliases: BTreeMap<String, Option<String>>,
-    own_variables: BTreeSet<String>,
+    in_function: bool,
     locals: BTreeMap<String, Value>,
     functions: BTreeMap<String, Function>,
     launch_arrays: BTreeMap<String, BTreeSet<Vec<String>>>,
@@ -384,6 +396,7 @@ pub(super) fn read_admitted_shell_with_path(
     let mut reader = Reader::new(file, budget, &mut output);
     reader.set_path(path);
     reader.shell(text, line, depth);
+    output.shell.finish_expansions();
     output.finish();
     output
 }
@@ -470,6 +483,7 @@ fn read_argv_with_path(
             reader.uncertain(Reason::LimitReached, line);
         }
     }
+    output.shell.finish_expansions();
     output.finish();
     output
 }
@@ -493,12 +507,14 @@ impl<'a, 'b> Reader<'a, 'b> {
         self.scopes.last_mut().expect("root shell scope")
     }
 
-    fn push_scope(&mut self) -> Result<(), LimitReached> {
+    fn push_scope(&mut self, function: bool) -> Result<(), LimitReached> {
         if self.scopes.len() >= MAX_DEPTH {
             return Err(LimitReached);
         }
+        let in_function = function || self.scope().in_function;
         self.scopes.push(Scope {
             id: self.output.shell.next_site() + 1,
+            in_function,
             ..Scope::default()
         });
         Ok(())
@@ -520,34 +536,26 @@ impl<'a, 'b> Reader<'a, 'b> {
     }
 
     fn mark_variable(&mut self, name: &str) {
-        self.scope().own_variables.insert(name.into());
-        if self.source_scope && self.scopes.len() == 1 {
-            self.output.shell.bindings.variables.insert(name.into());
+        let top_level = !self.scope().in_function;
+        let facts = &mut self.output.shell;
+        facts.variables.insert(name.into());
+        if top_level && !facts.first_top_assignment.contains_key(name) {
+            let site = facts.next_site();
+            facts.first_top_assignment.insert(name.into(), site);
         }
     }
 
-    /// Count reads before a textual assignment in the enclosing scopes as environment reads, a floor without flow analysis.
     fn expand_variable(&mut self, name: &str, line: usize) {
-        if !name.starts_with("BASH_")
-            && !tables::SHELL_VARIABLES.contains(&name)
-            && !self
-                .parent_functions
-                .iter()
-                .copied()
-                .chain(&self.scopes)
-                .any(|scope| scope.own_variables.contains(name))
-        {
+        if !name.starts_with("BASH_") && !tables::SHELL_VARIABLES.contains(&name) {
             let expansion = Observation {
                 fact: Finding::new(name, self.file, line),
-                kind: ObservationKind::Expansion,
+                kind: ObservationKind::Expansion {
+                    before_assignment: !self.scope().in_function,
+                },
                 site: self.output.shell.next_site(),
                 scope: self.binding_scope(),
             };
-            if self.follow_sources {
-                self.output.shell.observations.push(expansion);
-            } else {
-                expansion.emit(&mut self.output.findings, false);
-            }
+            self.output.shell.observations.push(expansion);
         }
     }
 
@@ -568,9 +576,11 @@ impl<'a, 'b> Reader<'a, 'b> {
             package_bin: self.package_bin,
         };
         let directory = self.directory();
+        let in_function = self.scopes.last().is_some_and(|scope| scope.in_function);
         let mut reader = Reader::new(self.file, self.budget, self.output);
         reader.set_path(path);
         reader.scope().directory = Some(directory);
+        reader.scope().in_function = in_function;
         reader.parent_functions = parent_functions;
         reader.source_scope = false;
         reader.follow_sources = self.follow_sources && inherit_functions;
@@ -843,6 +853,7 @@ impl<'a, 'b> Reader<'a, 'b> {
                 if self.source_scope && self.scopes.len() == 1 {
                     self.output.shell.bindings.functions.insert(name.into());
                 }
+                self.output.shell.functions.insert(name.into());
                 self.scope().functions.insert(name.into(), function);
                 function_body = Some(name);
                 index += if bare(token) == Some("function") {
@@ -914,7 +925,7 @@ impl<'a, 'b> Reader<'a, 'b> {
                         let conditional = std::mem::take(&mut command.conditional);
                         branch += usize::from(conditional);
                         if function_body.is_some() {
-                            self.push_scope()?;
+                            self.push_scope(true)?;
                         }
                         braces.push((function_body.take(), conditional));
                     }
@@ -950,6 +961,12 @@ impl<'a, 'b> Reader<'a, 'b> {
                     self.arithmetic_command(expression, *line, depth)?;
                 }
                 Token::Op(op) => {
+                    if *op == Op::And
+                        && tokens.get(index).and_then(bare) == Some("return")
+                        && let Some(name) = include_guard(&command.words)
+                    {
+                        self.output.shell.guards.insert(name.into());
+                    }
                     let was_empty = command.empty();
                     let pipe_in = command.pipe_in;
                     let conditional = command.conditional;
@@ -962,7 +979,7 @@ impl<'a, 'b> Reader<'a, 'b> {
                     branch += usize::from(loop_header);
                     match op {
                         Op::Open => {
-                            self.push_scope()?;
+                            self.push_scope(function_body.is_some())?;
                             subshells.push(function_body.take());
                         }
                         Op::Close => {
@@ -977,7 +994,7 @@ impl<'a, 'b> Reader<'a, 'b> {
                     }
                     command.pipe_in =
                         *op == Op::Pipe || (*op == Op::Newline && was_empty && pipe_in);
-                    command.conditional = matches!(op, Op::Conditional | Op::Pipe)
+                    command.conditional = matches!(op, Op::And | Op::Conditional | Op::Pipe)
                         || (*op == Op::Newline && was_empty && conditional);
                     if *op == Op::CaseEnd
                         && let Some(pattern) = cases.last_mut()
@@ -1218,10 +1235,11 @@ impl<'a, 'b> Reader<'a, 'b> {
         }
         let mut inline_bin = None;
         for (word, value) in command.words[..assignments].iter().zip(&values) {
-            if let Some((name, value)) = self.assignment(word, value, true)
-                && name == "PATH"
-            {
-                inline_bin = Some(self.path_assignment(&value));
+            if let Some((name, value)) = self.assignment(word, value, true) {
+                self.mark_variable(name);
+                if name == "PATH" {
+                    inline_bin = Some(self.path_assignment(&value));
+                }
             }
         }
         for word in &command.words[assignments + 1..] {
@@ -1362,6 +1380,26 @@ impl<'a, 'b> Reader<'a, 'b> {
                 )?;
             }
             _ => {
+                if let Some(name) = command_word.bare().filter(|name| identifier(name))
+                    && !table_program(name)
+                    && !self
+                        .scopes
+                        .iter()
+                        .any(|scope| scope.aliases.contains_key(name))
+                {
+                    let facts = &mut self.output.shell;
+                    let site = facts.next_site();
+                    for argument in &command.words[assignments + 1..] {
+                        if let Some(target) = argument.bare().filter(|target| identifier(target)) {
+                            facts
+                                .helper_arguments
+                                .entry(name.into())
+                                .or_default()
+                                .entry(target.into())
+                                .or_insert(site);
+                        }
+                    }
+                }
                 let previous = self.inline_bin;
                 self.inline_bin = inline_bin.or(previous);
                 let expanded = if matches!(command_word.bare(), Some("curl" | "wget")) {
@@ -2942,6 +2980,39 @@ fn assignment_name<'a>(word: &Word<'a>) -> Option<&'a str> {
     identifier(name).then_some(name)
 }
 
+fn include_guard<'a>(words: &[&Word<'a>]) -> Option<&'a str> {
+    let [open, flag, value, close] = words else {
+        return None;
+    };
+    if open.bare() != Some("[") || flag.bare() != Some("-n") || close.bare() != Some("]") {
+        return None;
+    }
+    let raw = unquote_path(value.raw);
+    let name = raw.strip_prefix("${")?.strip_suffix(":-}")?;
+    (identifier(name)
+        && name.starts_with('_')
+        && ["_LOADED", "_SOURCED", "_INCLUDED", "_GUARD"]
+            .iter()
+            .any(|suffix| name.ends_with(suffix)))
+    .then_some(name)
+}
+
+fn table_program(name: &str) -> bool {
+    tables::BUILTINS.contains(&name)
+        || interpreter(name).is_some()
+        || tables::OPAQUE_INTERPRETERS.contains(&name)
+        || tables::NETWORK_PROGRAMS.iter().any(|row| row.0 == name)
+        || tables::PURE_PROGRAMS.iter().any(|row| row.0 == name)
+        || tables::WRITE_PROGRAMS.iter().any(|row| row.0 == name)
+        || tables::WRAPPERS.iter().any(|row| row.0 == name)
+        || tables::DOWNLOADERS.iter().any(|row| row.0 == name)
+        || tables::ENVIRONMENT_READERS.iter().any(|row| row.0 == name)
+        || tables::KEYCHAIN_COMMANDS.iter().any(|row| row.0 == name)
+        || tables::CREDENTIAL_READS.iter().any(|row| row.0 == name)
+        || tables::GIT_QUERIES.iter().any(|row| row.0 == name)
+        || tables::GIT_WRITES.iter().any(|row| row.0 == name)
+}
+
 fn array_expansion<'a>(word: &Word<'a>) -> Option<&'a str> {
     if let [Piece::Variable { name, raw, .. }, Piece::Unknown(_)] = word.pieces.as_slice()
         && raw.ends_with("[@]}")
@@ -3145,7 +3216,7 @@ fn script_directory_command(tokens: &[Token<'_>]) -> bool {
 
     match tokens {
         [command, path] => dirname(command, path),
-        [cd, Token::Word(directory), Token::Op(Op::Conditional), pwd]
+        [cd, Token::Word(directory), Token::Op(Op::And), pwd]
             if bare(cd) == Some("cd") && bare(pwd) == Some("pwd") =>
         {
             matches!(directory.pieces.as_slice(), [Piece::Substitution(inner)]

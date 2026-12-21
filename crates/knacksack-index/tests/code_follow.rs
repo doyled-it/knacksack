@@ -332,7 +332,7 @@ fn a_module_launch_reads_the_file_the_hooks_directory_selects() {
 }
 
 #[test]
-fn shell_source_hides_only_later_environment_reads() {
+fn shell_source_owns_variables_before_and_after_the_source() {
     let got = read(&[
         hook("${CLAUDE_PLUGIN_ROOT}/entry.sh"),
         file(
@@ -341,13 +341,7 @@ fn shell_source_hides_only_later_environment_reads() {
         ),
         file("helper.sh", "OWN=local"),
     ]);
-    assert_eq!(
-        got.env,
-        [
-            finding("EXTERNAL", "entry.sh", 3),
-            finding("OWN", "entry.sh", 1)
-        ]
-    );
+    assert_eq!(got.env, [finding("EXTERNAL", "entry.sh", 3)]);
 }
 
 #[test]
@@ -387,18 +381,18 @@ fn shell_sourced_function_is_not_a_program() {
 }
 
 #[test]
-fn shell_external_script_does_not_provide_bindings() {
+fn shell_external_script_provides_variable_ownership() {
     let got = read(&[
         hook("${CLAUDE_PLUGIN_ROOT}/entry.sh"),
         file("entry.sh", "sh ./helper.sh\necho \"$OWN\"\npick"),
         file("helper.sh", "OWN=local; pick() { :; }"),
     ]);
-    assert_eq!(got.env, [finding("OWN", "entry.sh", 2)]);
+    assert!(got.env.is_empty());
     assert!(got.programs.contains(&finding("pick", "entry.sh", 3)));
 }
 
 #[test]
-fn shell_source_honors_source_order_within_a_line() {
+fn shell_source_owns_variables_on_the_same_line() {
     let got = read(&[
         hook("${CLAUDE_PLUGIN_ROOT}/entry.sh"),
         file(
@@ -407,5 +401,5 @@ fn shell_source_honors_source_order_within_a_line() {
         ),
         file("helper.sh", "BEFORE=local; AFTER=local"),
     ]);
-    assert_eq!(got.env, [finding("BEFORE", "entry.sh", 1)]);
+    assert!(got.env.is_empty());
 }

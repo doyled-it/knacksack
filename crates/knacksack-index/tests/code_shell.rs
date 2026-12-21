@@ -405,21 +405,14 @@ fn reads_shell_launches_and_files_using_folded_reach() {
 }
 
 #[test]
-fn assignments_in_subshells_and_functions_do_not_bind_top_level_reads() {
+fn assignments_in_subshells_and_functions_count_as_owned() {
     let got = read_shell(
         "(TOKEN=local)\nf() { PASSWORD=local; }\necho \"$TOKEN $PASSWORD\"",
         "script.sh",
         1,
         &mut Budget::default(),
     );
-    assert_eq!(
-        got.findings
-            .env
-            .iter()
-            .map(|item| item.name.as_str())
-            .collect::<Vec<_>>(),
-        ["PASSWORD", "TOKEN"]
-    );
+    assert!(got.findings.env.is_empty(), "{got:?}");
 }
 
 #[test]
