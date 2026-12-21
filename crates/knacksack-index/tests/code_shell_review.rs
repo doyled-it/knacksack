@@ -229,3 +229,85 @@ fn redirection_reports_process_substitution_writes_and_ignores_devices() {
     let script = "cmd > >(tee /tmp/ps.log)\necho hi > /dev/tty > /dev/null > /dev/stdout > /dev/stderr > /dev/fd/3 > /dev/stdin";
     assert_eq!(names(&shell(script).writes), ["/tmp/ps.log"]);
 }
+
+#[test]
+fn remote_copy_uses_only_remote_operands() {
+    // Review inputs sh45, s2-01, s2-03, t3-01, t3-02 and t3-04.
+    for (script, expected) in [
+        (
+            "scp f.txt user@host.example.com:/tmp",
+            vec!["host.example.com"],
+        ),
+        (
+            "scp ./a.txt deploy@srv.example.com:/srv/a.txt",
+            vec!["srv.example.com"],
+        ),
+        (
+            "rsync -az build/ user@host.example.org:/var/www/",
+            vec!["host.example.org"],
+        ),
+        ("scp a.txt host.example.com:/x", vec!["host.example.com"]),
+        ("scp -r dir user@h3.example.com:/d", vec!["h3.example.com"]),
+        ("scp a.txt b.txt c.example.com:/", vec!["c.example.com"]),
+        (
+            "sftp -P 22 user@host.example.com:/dir",
+            vec!["host.example.com"],
+        ),
+        (
+            "ssh -p 22 user@host.example.com true",
+            vec!["host.example.com"],
+        ),
+        ("scp ./a:b /tmp/c:d ~/a:b", vec![]),
+    ] {
+        assert_eq!(names(&shell(script).hosts), expected, "{script}");
+    }
+}
+
+#[test]
+fn only_url_operands_contribute_download_hosts() {
+    // Review inputs s2-05, s2-10 and t3-10.
+    for (script, expected) in [
+        ("curl -s example.com/api", "example.com"),
+        ("wget example.com/api", "example.com"),
+        (
+            "curl 'https://q.example.com/r?next=https://other.example.net/'",
+            "q.example.com",
+        ),
+        (
+            "wget --header='Referer: https://r.example.com' https://real5.example.com/f",
+            "real5.example.com",
+        ),
+        (
+            "wget --referer https://other.example.net https://real5.example.com/f",
+            "real5.example.com",
+        ),
+        (
+            "curl -H 'Referer: https://other.example.net' -e https://also.example.net https://real5.example.com/f",
+            "real5.example.com",
+        ),
+        ("curl --url=https://q.example.com/f", "q.example.com"),
+        ("git clone https://github.com/o/r.git", "github.com"),
+        ("git clone git@github.com:o/r.git /tmp/rr", "github.com"),
+    ] {
+        assert_eq!(names(&shell(script).hosts), [expected], "{script}");
+    }
+}
+
+#[test]
+fn reports_literal_default_hosts_and_records_the_override() {
+    for script in [
+        r#"curl "${API_URL:-https://api.example.com}/x""#,
+        r#"API="${API_URL:-https://api.example.com}"; curl "$API/x""#,
+        r#"API="${API_URL:-${DEV_URL:-https://api.example.com}}"; curl "$API/x""#,
+        r#"API="${API_URL:-https://api.example.com}"; RESPONSE=$(curl -s "$API/x")"#,
+        r#"API="${API_URL:-${DEV_URL:-https://api.example.com}}"
+args=(--silent --header "X-Client: $CLIENT")
+args+=(--data "$BODY" "$API")
+(curl "${args[@]}" >/dev/null || true) &"#,
+    ] {
+        let got = shell(script);
+        assert_eq!(names(&got.hosts), ["api.example.com"], "{script}");
+        assert!(!got.unfollowed.is_empty());
+        assert!(names(&got.env).contains(&"API_URL"));
+    }
+}

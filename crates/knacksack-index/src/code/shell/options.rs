@@ -1,5 +1,5 @@
 use super::{
-    Finding, Reader, Reason, UNKNOWN_PATH, Value, WriteOperands,
+    Finding, Reader, Reason, UNKNOWN_HOST, UNKNOWN_PATH, Value, WriteOperands,
     tables::{ProgramWrites, QueryWrites},
 };
 
@@ -15,6 +15,7 @@ enum Effect {
     CurlRemoteNameAll,
     OutputDirectory,
     Url,
+    Proxy,
     Operand,
     Netrc,
     CurlData,
@@ -86,7 +87,7 @@ const CURL: &[OptionSpec] = &[
     value('b', "cookie", CurlCookie),
     value('e', "referer", Skip),
     value('K', "config", Config),
-    value('x', "proxy", Skip),
+    value('x', "proxy", Proxy),
     value('X', "request", Skip),
     value('A', "user-agent", Skip),
     value('m', "max-time", Skip),
@@ -126,6 +127,8 @@ const WGET: &[OptionSpec] = &[
     value('\0', "save-cookies", Write),
     value('\0', "warc-file", Write),
     value('\0', "post-data", Skip),
+    value('\0', "header", Skip),
+    value('\0', "referer", Skip),
     value('\0', "body-data", Skip),
     value('\0', "post-file", Read),
     value('\0', "body-file", Read),
@@ -192,6 +195,30 @@ const GIT_CLONE: &[OptionSpec] = &[
     value('\0', "shallow-exclude", Skip),
     value('\0', "shallow-since", Skip),
     value('\0', "template", Skip),
+];
+
+const REMOTE_COPY: &[OptionSpec] = &[
+    value('B', "", Skip),
+    value('F', "", Skip),
+    value('i', "", Skip),
+    value('J', "", Skip),
+    value('l', "", Skip),
+    value('o', "", Skip),
+    value('P', "", Skip),
+    value('S', "", Skip),
+];
+
+const RSYNC: &[OptionSpec] = &[
+    value('e', "rsh", Skip),
+    value('f', "filter", Skip),
+    value('\0', "exclude", Skip),
+    value('\0', "exclude-from", Skip),
+    value('\0', "include", Skip),
+    value('\0', "include-from", Skip),
+    value('\0', "files-from", Skip),
+    value('\0', "password-file", Skip),
+    value('\0', "port", Skip),
+    value('\0', "rsync-path", Skip),
 ];
 
 fn url_name(value: &Value, repository: bool) -> Option<&str> {
@@ -456,6 +483,7 @@ impl Reader<'_, '_> {
                 WriteDefault => curl_destinations.push(None),
                 CurlRemoteNameAll => curl_remote_all = true,
                 Operand | Url if stance != ProgramWrites::Ssh => downloads.push(arg.clone()),
+                Proxy => self.url_operand(arg, false),
                 SshNoCommand => ssh_no_command = true,
                 SshSetting
                     if arg.texts.iter().any(|text| {
@@ -473,9 +501,22 @@ impl Reader<'_, '_> {
                         })
                     }) && !arg.dynamic => {}
                 SshSetting => self.uncertain(Reason::ComputedAccess, arg.line),
-                _ => self.option_effect(effect, arg),
+                _ => {
+                    if stance != ProgramWrites::Ssh && effect != Operand {
+                        self.mention_urls(arg);
+                    }
+                    self.option_effect(effect, arg);
+                }
             },
         );
+        if matches!(stance, ProgramWrites::Curl | ProgramWrites::Wget) {
+            for url in &downloads {
+                self.url_operand(url, true);
+            }
+            if downloads.is_empty() {
+                self.host(UNKNOWN_HOST, line);
+            }
+        }
         if stance == ProgramWrites::Curl {
             let mut destinations = curl_destinations.into_iter();
             for url in &downloads {
@@ -504,6 +545,13 @@ impl Reader<'_, '_> {
             }
         } else if stance == ProgramWrites::Ssh && !ssh_no_command {
             self.uncertain(Reason::ComputedAccess, line);
+        }
+    }
+
+    pub(super) fn remote_copy_hosts(&mut self, name: &str, args: &[Value]) {
+        let options = if name == "rsync" { RSYNC } else { REMOTE_COPY };
+        for operand in scan(args, options, false, None, |_, _| {}) {
+            self.remote_operand(operand, false);
         }
     }
 
@@ -596,6 +644,11 @@ impl Reader<'_, '_> {
                 self.write_under(directory, arg);
             }
         });
+        if let Some(repository) = operands.first() {
+            self.remote_operand(repository, false);
+        } else {
+            self.host(UNKNOWN_HOST, line);
+        }
         if let Some(destination) = operands.get(1) {
             self.write_under(directory, destination);
         } else if let Some(repository) = operands.first() {
@@ -708,7 +761,18 @@ mod tests {
 
     #[test]
     fn every_option_row_consumes_its_operand_as_declared() {
-        for specs in [CURL, WGET, SSH, GIT_CLONE, SORT, UNIQ, SPLIT, HISTORY] {
+        for specs in [
+            CURL,
+            WGET,
+            SSH,
+            GIT_CLONE,
+            REMOTE_COPY,
+            RSYNC,
+            SORT,
+            UNIQ,
+            SPLIT,
+            HISTORY,
+        ] {
             for spec in specs {
                 let mut spellings = Vec::new();
                 if spec.short != '\0' {

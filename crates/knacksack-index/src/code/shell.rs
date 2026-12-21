@@ -301,6 +301,7 @@ struct Scope {
     locals: BTreeMap<String, Value>,
     functions: BTreeMap<String, Function>,
     launch_arrays: BTreeMap<String, BTreeSet<Vec<String>>>,
+    argument_arrays: BTreeMap<String, Vec<Value>>,
     shadow_changes: ShadowChanges,
     integers: BTreeSet<String>,
     bin: Option<BinPath>,
@@ -695,6 +696,7 @@ impl<'a, 'b> Reader<'a, 'b> {
             }
             let scope = self.scope();
             scope.launch_arrays.remove(name);
+            scope.argument_arrays.remove(name);
             scope.locals.insert(name.into(), Value::unknown(line));
         }
     }
@@ -1069,8 +1071,10 @@ impl<'a, 'b> Reader<'a, 'b> {
                     if matches!(*raw, "${BASH_SOURCE%/*}" | "${BASH_SOURCE[0]%/*}") {
                         self.script_directory(line)
                     } else if let Some(local) = self
-                        .scopes
+                        .parent_functions
                         .iter()
+                        .copied()
+                        .chain(&self.scopes)
                         .rev()
                         .find_map(|scope| scope.locals.get(*name))
                     {
@@ -1093,7 +1097,7 @@ impl<'a, 'b> Reader<'a, 'b> {
                             "CLAUDE_PLUGIN_ROOT" | "PLUGIN_ROOT" => Value::literal(raw, line),
                             _ => Value {
                                 dynamic: true,
-                                ..Value::literal(raw, line)
+                                ..Value::literal(literal_url_default(raw).unwrap_or(raw), line)
                             },
                         }
                     }
@@ -1360,9 +1364,14 @@ impl<'a, 'b> Reader<'a, 'b> {
             _ => {
                 let previous = self.inline_bin;
                 self.inline_bin = inline_bin.or(previous);
+                let expanded = if matches!(command_word.bare(), Some("curl" | "wget")) {
+                    self.transfer_arguments(&command.words[assignments + 1..], args)?
+                } else {
+                    None
+                };
                 let result = self.program_value(
                     program,
-                    args,
+                    expanded.as_deref().unwrap_or(args),
                     &redirects,
                     command.pipe_in,
                     depth,
@@ -1384,8 +1393,10 @@ impl<'a, 'b> Reader<'a, 'b> {
     ) -> Result<(), LimitReached> {
         const MAX_PREFIXES: usize = 8;
         const MAX_PREFIX_WORDS: usize = 16;
+        const MAX_ARGUMENTS: usize = 32;
         let mut prefix = Vec::new();
         let mut literal = true;
+        let mut arguments = Some(Vec::new());
         for token in elements {
             self.budget.spend(1)?;
             match token {
@@ -1399,10 +1410,18 @@ impl<'a, 'b> Reader<'a, 'b> {
                     } else {
                         literal = false;
                     }
+                    if let Some(values) = &mut arguments {
+                        if values.len() < MAX_ARGUMENTS && !value.may_split {
+                            values.push(value);
+                        } else {
+                            arguments = None;
+                        }
+                    }
                 }
                 Token::Op(Op::Newline) => {}
                 _ => {
                     literal = false;
+                    arguments = None;
                     self.uncertain(Reason::ComputedAccess, word.line);
                 }
             }
@@ -1421,7 +1440,62 @@ impl<'a, 'b> Reader<'a, 'b> {
         {
             prefixes.insert(prefix);
         }
+        let arrays = &mut self.scope().argument_arrays;
+        let append = word.raw.ends_with("+=");
+        if let Some(arguments) = arguments.filter(|_| branch == 0) {
+            if !append {
+                arrays.insert(name.into(), arguments);
+                return Ok(());
+            }
+            if let Some(existing) = arrays.get_mut(name)
+                && existing.len() + arguments.len() <= MAX_ARGUMENTS
+            {
+                existing.extend(arguments);
+                return Ok(());
+            }
+        }
+        arrays.remove(name);
         Ok(())
+    }
+
+    fn transfer_arguments(
+        &mut self,
+        words: &[&Word<'_>],
+        arguments: &[Value],
+    ) -> Result<Option<Vec<Value>>, LimitReached> {
+        if !words.iter().any(|word| array_expansion(word).is_some()) {
+            return Ok(None);
+        }
+        let mut expanded = Vec::new();
+        for (word, argument) in words.iter().zip(arguments) {
+            let array = array_expansion(word)
+                .filter(|_| word.raw.starts_with('"'))
+                .and_then(|name| {
+                    self.parent_functions
+                        .iter()
+                        .copied()
+                        .chain(&self.scopes)
+                        .rev()
+                        .find(|scope| {
+                            scope.argument_arrays.contains_key(name)
+                                || scope.locals.contains_key(name)
+                        })
+                        .and_then(|scope| scope.argument_arrays.get(name))
+                });
+            let values = array.map_or(std::slice::from_ref(argument), Vec::as_slice);
+            for value in values {
+                let bytes = value.texts.iter().map(String::len).sum::<usize>()
+                    + value
+                        .spelling
+                        .as_ref()
+                        .map_or(0, |spelling| spelling.text.len());
+                self.budget.spend(bytes.max(1))?;
+                let mut value = value.clone();
+                value.line = word.line;
+                expanded.push(value);
+            }
+        }
+        Ok(Some(expanded))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1558,6 +1632,13 @@ impl<'a, 'b> Reader<'a, 'b> {
             }
             value.dynamic |= branch > 0;
             value.may_be_inherited = branch > 0;
+            if !word
+                .pieces
+                .iter()
+                .any(|piece| matches!(piece, Piece::ArrayAssignment))
+            {
+                self.scope().argument_arrays.remove(name);
+            }
             // A conditional reassignment leaves the earlier directory possible.
             if branch > 0
                 && !value
@@ -1832,7 +1913,13 @@ impl<'a, 'b> Reader<'a, 'b> {
                     })
             });
         let network = downloader || network_writes.is_some();
-        self.urls(args, name, network, line)?;
+        if !matches!(
+            network_writes,
+            Some(tables::ProgramWrites::Curl | tables::ProgramWrites::Wget)
+        ) && !(name == "git" && Arguments::Git("clone", None).matches(args))
+        {
+            self.urls(args, name, network, line)?;
+        }
         if let Some(writes) = network_writes {
             self.network_writes(writes, args, line);
         }
@@ -1914,6 +2001,7 @@ impl<'a, 'b> Reader<'a, 'b> {
             {
                 self.mark_variable(target);
                 self.scope().launch_arrays.remove(target);
+                self.scope().argument_arrays.remove(target);
                 self.scope()
                     .locals
                     .insert(target.into(), Value::unknown(line));
@@ -2092,18 +2180,27 @@ impl<'a, 'b> Reader<'a, 'b> {
         network: bool,
         line: usize,
     ) -> Result<(), LimitReached> {
+        if network && matches!(name, "scp" | "rsync" | "sftp") {
+            self.budget.spend(args.len())?;
+            self.remote_copy_hosts(name, args);
+            return Ok(());
+        }
         let mut found = false;
         let ssh_destination = (name == "ssh")
             .then(|| tables::ssh_destination(args))
             .flatten();
-        let mut curl_data = false;
         for (index, arg) in args.iter().enumerate() {
             self.budget.spend(1)?;
-            let contact = network
-                && (name != "ssh" || ssh_destination == Some(index))
-                && !curl_data
-                && (name != "curl" || !arg.has_prefix(tables::CURL_DATA_OPTIONS));
-            curl_data = name == "curl" && tables::CURL_DATA_OPTIONS.iter().any(|flag| arg.is(flag));
+            if name == "ssh" {
+                if ssh_destination == Some(index) {
+                    self.remote_operand(arg, true);
+                    found = true;
+                } else {
+                    self.mention_urls(arg);
+                }
+                continue;
+            }
+            let contact = network;
             for text in &arg.texts {
                 for url in urls(text) {
                     if contact {
@@ -2125,21 +2222,9 @@ impl<'a, 'b> Reader<'a, 'b> {
             }
         }
         if network && !found {
-            let destination = if name == "ssh" {
-                ssh_destination.and_then(|index| args.get(index))
-            } else if matches!(
+            let destination = if matches!(
                 name,
-                "scp"
-                    | "sftp"
-                    | "nc"
-                    | "ncat"
-                    | "netcat"
-                    | "ping"
-                    | "ftp"
-                    | "telnet"
-                    | "dig"
-                    | "host"
-                    | "nslookup"
+                "nc" | "ncat" | "netcat" | "ping" | "ftp" | "telnet" | "dig" | "host" | "nslookup"
             ) {
                 args.iter().find(|arg| !arg.starts_with('-'))
             } else {
@@ -2163,6 +2248,67 @@ impl<'a, 'b> Reader<'a, 'b> {
                 .push(Finding::new(host, self.file, line));
         }
         Ok(())
+    }
+
+    fn host(&mut self, host: &str, line: usize) {
+        self.output
+            .findings
+            .hosts
+            .push(Finding::new(host, self.file, line));
+    }
+
+    fn mention_urls(&mut self, arg: &Value) {
+        for url in arg.texts.iter().flat_map(|text| urls(text)) {
+            self.output
+                .findings
+                .mentions
+                .push(Finding::new(url, self.file, arg.line));
+        }
+    }
+
+    fn url_operand(&mut self, arg: &Value, bare_host: bool) {
+        let mut found = false;
+        for text in &arg.texts {
+            let host = explicit_url_host(text).or_else(|| {
+                if bare_host && !text.contains("://") {
+                    let authority = text.split(['/', '?', '#']).next()?;
+                    valid_shell_host(authority.rsplit('@').next()?.split(':').next()?)
+                } else {
+                    None
+                }
+            });
+            if let Some(host) = host {
+                self.host(host, arg.line);
+                found = true;
+            }
+        }
+        if !found {
+            self.host(UNKNOWN_HOST, arg.line);
+        }
+    }
+
+    fn remote_operand(&mut self, operand: &Value, destination: bool) {
+        let mut found = false;
+        for text in &operand.texts {
+            let host = explicit_url_host(text).or_else(|| {
+                if text.starts_with(['.', '/', '~']) {
+                    return None;
+                }
+                let authority = match text.split_once(':') {
+                    Some((authority, _)) if !text.contains("://") => authority,
+                    None if destination => text,
+                    _ => return None,
+                };
+                valid_shell_host(authority.rsplit('@').next()?)
+            });
+            if let Some(host) = host {
+                self.host(host, operand.line);
+                found = true;
+            }
+        }
+        if !found && (destination || operand.dynamic) {
+            self.host(UNKNOWN_HOST, operand.line);
+        }
     }
 
     fn read_path(&mut self, arg: &Value) {
@@ -2932,6 +3078,47 @@ fn relative_path(path: &str) -> bool {
     !path.is_empty() && !path.starts_with(['/', '~', '-', '$']) && !path.contains("://")
 }
 
+fn valid_shell_host(host: &str) -> Option<&str> {
+    let valid = host
+        .strip_prefix('[')
+        .and_then(|host| host.strip_suffix(']'))
+        .map_or_else(
+            || {
+                !host.is_empty()
+                    && host
+                        .bytes()
+                        .all(|byte| byte.is_ascii_alphanumeric() || b"._-".contains(&byte))
+            },
+            |ip| ip.parse::<std::net::Ipv6Addr>().is_ok(),
+        );
+    valid.then_some(host)
+}
+
+fn explicit_url_host(text: &str) -> Option<&str> {
+    let (scheme, _) = text.split_once("://")?;
+    if !matches!(
+        scheme,
+        "http" | "https" | "ftp" | "ftps" | "ssh" | "sftp" | "scp" | "rsync" | "git"
+    ) {
+        return None;
+    }
+    url_host(text).and_then(valid_shell_host)
+}
+
+fn literal_url_default(mut raw: &str) -> Option<&str> {
+    while let Some(parameter) = raw.strip_prefix("${").and_then(|raw| raw.strip_suffix('}')) {
+        let (name, default) = parameter.split_once(":-")?;
+        if !identifier(name) {
+            return None;
+        }
+        raw = default;
+        if explicit_url_host(raw).is_some() {
+            return Some(raw);
+        }
+    }
+    None
+}
+
 fn script_directory_command(tokens: &[Token<'_>]) -> bool {
     fn dirname(command: &Token<'_>, path: &Token<'_>) -> bool {
         bare(command) == Some("dirname")
@@ -3244,13 +3431,20 @@ fn matches_table(rows: &[(&str, Arguments)], name: &str, args: &[Value]) -> bool
 }
 
 pub(super) fn urls(text: &str) -> impl Iterator<Item = &str> {
-    text.split(|ch: char| {
-        ch.is_whitespace() || matches!(ch, '\'' | '"' | '<' | '>' | '(' | ')' | '=')
-    })
-    .filter(|word| {
+    let url = |word: &str| {
         word.starts_with("http://")
             || word.starts_with("https://")
             || word.starts_with("ssh://")
             || word.starts_with("ftp://")
-    })
+    };
+    text.split(|ch: char| ch.is_whitespace() || matches!(ch, '\'' | '"' | '<' | '>' | '(' | ')'))
+        .filter_map(move |word| {
+            if url(word) {
+                Some(word)
+            } else {
+                word.split_once('=')
+                    .map(|(_, value)| value)
+                    .filter(|value| url(value))
+            }
+        })
 }

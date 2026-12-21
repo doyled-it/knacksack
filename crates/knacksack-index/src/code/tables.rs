@@ -556,27 +556,6 @@ pub(super) fn ssh_destination(args: &[super::shell::Value]) -> Option<usize> {
     None
 }
 
-pub(super) const CURL_DATA_OPTIONS: &[&str] = &[
-    "-d",
-    "--data",
-    "--data-ascii",
-    "--data-binary",
-    "--data-raw",
-    "--data-urlencode",
-    "--json",
-    "-F",
-    "--form",
-    "--form-string",
-    "-H",
-    "--header",
-    "-A",
-    "--user-agent",
-    "-e",
-    "--referer",
-    "-b",
-    "--cookie",
-];
-
 tested_table! {
     DOWNLOADERS: (&str, Arguments), downloads, download;
     npx => ("npx", Arguments::Any),
