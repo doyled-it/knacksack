@@ -151,6 +151,9 @@ fn ask_with<I: BufRead, W: Write, ReadKey: FnOnce(bool) -> io::Result<Choice>>(
         }
         return Ok(Some(choice));
     }
+    if super::terminal_signal::interrupted() {
+        return Ok(Some(Choice::No));
+    }
     Ok(crate::progress::wait_for_answer(|| {
         read_choice(input, can_choose)
     }))

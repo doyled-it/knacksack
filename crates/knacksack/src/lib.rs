@@ -101,8 +101,15 @@ pub fn run<I: IntoIterator<Item = OsString>>(args: I) -> ExitCode {
     match parsed {
         Ok(cli) => {
             let globals = cli.globals();
-            let _progress = progress::install(&globals);
-            commands::dispatch(cli.command, &globals)
+            let exit = {
+                let _progress = progress::install(&globals);
+                commands::dispatch(cli.command, &globals)
+            };
+            // Give the command time to report the decline and release its locks.
+            // Re-raise here so the shell still sees a signal termination.
+            #[cfg(unix)]
+            output::terminal_signal::reraise();
+            exit
         }
         Err(error) => print_clap_error(&error, colour_arg(&args)),
     }

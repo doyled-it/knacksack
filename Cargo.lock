@@ -649,6 +649,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "signal-hook",
  "tar",
  "tempfile",
  "terminal_size",

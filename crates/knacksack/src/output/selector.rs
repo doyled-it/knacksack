@@ -7,7 +7,7 @@ use std::{
 
 use anstyle::Style;
 use crossterm::{
-    event::{self, Event, KeyCode, KeyEventKind, KeyModifiers},
+    event::{Event, KeyCode, KeyEventKind, KeyModifiers},
     terminal::{disable_raw_mode, enable_raw_mode},
 };
 use terminal_size::{Height, Width, terminal_size_of};
@@ -20,6 +20,7 @@ use super::{
         session::{StderrTerminal, Terminal},
     },
     sync::{GroupPicker, PickRow, review_field},
+    terminal_signal,
     theme::Theme,
     width::{decide_width, wrap},
 };
@@ -57,12 +58,25 @@ struct TerminalKeys;
 
 impl KeySource for TerminalKeys {
     fn discard_pending(&mut self) -> io::Result<()> {
-        while StderrTerminal.poll_event(Duration::ZERO)?.is_some() {}
-        Ok(())
+        loop {
+            let event = StderrTerminal.poll_event(Duration::ZERO);
+            if terminal_signal::interrupted() || event?.is_none() {
+                return Ok(());
+            }
+        }
     }
 
     fn next(&mut self) -> Option<Key> {
-        let Event::Key(key) = event::read().ok()? else {
+        let event = loop {
+            let event = StderrTerminal.poll_event(terminal_signal::POLL_INTERVAL);
+            if terminal_signal::interrupted() {
+                return Some(Key::CtrlC);
+            }
+            if let Some(event) = event.ok()? {
+                break event;
+            }
+        };
+        let Event::Key(key) = event else {
             return Some(Key::Other);
         };
         if key.kind == KeyEventKind::Release {
@@ -89,7 +103,9 @@ impl KeySource for TerminalKeys {
     }
 }
 
-struct RawChoice;
+struct RawChoice {
+    _signals: terminal_signal::Guard,
+}
 
 impl Drop for RawChoice {
     fn drop(&mut self) {
@@ -102,12 +118,18 @@ impl Drop for RawChoice {
 pub(super) fn read_key_choice() -> io::Result<impl FnOnce(bool) -> io::Result<Choice>> {
     #[cfg(windows)]
     crossterm::ansi_support::supports_ansi();
+    let signals = terminal_signal::Guard::defer()?;
     enable_raw_mode()?;
-    let raw = RawChoice;
+    let raw = RawChoice { _signals: signals };
     let read = prepare_key_choice(TerminalKeys)?;
     Ok(move |can_choose| {
-        let _raw = raw;
-        read(can_choose)
+        let choice = read(can_choose);
+        drop(raw);
+        if terminal_signal::interrupted() {
+            Ok(Choice::No)
+        } else {
+            choice
+        }
     })
 }
 
@@ -143,7 +165,8 @@ impl GroupPicker for CheckboxPicker<'_> {
     fn pick(&self, rows: &[PickRow], checked: &[bool]) -> Option<Vec<bool>> {
         #[cfg(windows)]
         crossterm::ansi_support::supports_ansi();
-        let attempt = {
+        let attempt = (|| {
+            let _signals = terminal_signal::Guard::defer()?;
             let mut stderr = io::stderr().lock();
             TerminalSession::start(&mut stderr, enable_raw_mode, || {
                 let _ = disable_raw_mode();
@@ -170,12 +193,16 @@ impl GroupPicker for CheckboxPicker<'_> {
                     checked,
                 )
             })
-        };
-        finish_pick(attempt, self.line, rows, checked)
+        })();
+        if terminal_signal::interrupted() {
+            None
+        } else {
+            finish_pick(attempt, self.line, rows, checked)
+        }
     }
 
     fn returns_to_question_on_cancel(&self) -> bool {
-        true
+        !terminal_signal::interrupted()
     }
 }
 
