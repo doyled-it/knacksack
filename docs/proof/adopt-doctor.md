@@ -1,7 +1,5 @@
 # Adopt and doctor transcript
 
-This historical transcript records earlier prompt wording. See [the sync reference](../sync.md#executable-part-approvals) for the current trust review and picker.
-
 <!-- diataxis: reference -->
 
 Recorded output of the built `ks` binary driving the real Claude Code and Codex CLIs on macOS. Windows is covered by CI only. Every command ran from one `env -i HOME=<scratch>` environment, so no agent could reach the real home, and the real home's agent config was hashed before and after each command. Paths below show `<scratch>` for the scratch HOME.
@@ -10,7 +8,7 @@ Recorded output of the built `ks` binary driving the real Claude Code and Codex 
 
 ```text
 ks: knacksack 0.1.0
-claude: 2.1.348 (Claude Code)
+claude: 2.1.353 (Claude Code)
 codex: codex-cli 0.170.0
 git: git version 2.54.0 (Apple Git-157)
 machine: Darwin arm64
@@ -23,21 +21,23 @@ One package, `plain`, installed by ks into both agents. Doctor checks the projec
 
 ```text
 $ ks add plain --git https://example.test/plain.git
-Installed 1 package in 2.75s
-warning: restart Claude Code to load the changes
-warning: restart Codex to load the changes
+Resolved 1 package in 1.06s
+Installed 1 package in 1.94s
+ + plain 1.0.0 (Claude Code, Codex)
+
+Next  restart Claude Code and Codex to load the changes
 note: created <scratch>/work/proj/ks.toml
 [exit 0]
 [real-home audit: agent config identical]
 $ ks doctor
 Machine-wide checks
-note: agent versions: Claude Code 2.1.348 (tested 2.1.345, 2.1.347), Codex 0.170.0 (tested 0.170.0)
+note: agent versions: Claude Code 2.1.353 (tested 2.1.345, 2.1.347), Codex 0.170.0 (tested 0.170.0)
 No problems found
 [exit 0]
 [real-home audit: agent config identical]
 $ ks doctor -g
 Machine-wide checks
-note: agent versions: Claude Code 2.1.348 (tested 2.1.345, 2.1.347), Codex 0.170.0 (tested 0.170.0)
+note: agent versions: Claude Code 2.1.353 (tested 2.1.345, 2.1.347), Codex 0.170.0 (tested 0.170.0)
 No problems found
 [exit 0]
 [real-home audit: agent config identical]
@@ -49,15 +49,19 @@ Only Claude Code is on the PATH. The package does not list an agent, so Codex is
 
 ```text
 $ ks add plain --git https://example.test/plain.git
-Installed 1 package in 2.13s
-warning: restart Claude Code to load the changes
+Resolved 1 package in 544ms
+Installed 1 package in 1.06s
+ + plain 1.0.0 (Claude Code)
+
+Next  restart Claude Code to load the changes
+
+Problem  skipping codex: codex --version: executable not found
 note: created <scratch>/work/solo/ks.toml
-note: skipping codex: codex --version: executable not found
 [exit 0]
 [real-home audit: agent config identical]
 $ ks doctor
 Machine-wide checks
-note: agent versions: Claude Code 2.1.348 (tested 2.1.345, 2.1.347)
+note: agent versions: Claude Code 2.1.353 (tested 2.1.345, 2.1.347)
 No problems found
 [exit 0]
 [real-home audit: agent config identical]
@@ -65,7 +69,7 @@ $ ks doctor -v
 This project
 note: agents not found: codex
 Machine-wide checks
-note: agent versions: Claude Code 2.1.348 (tested 2.1.345, 2.1.347)
+note: agent versions: Claude Code 2.1.353 (tested 2.1.345, 2.1.347)
 No problems found
 [exit 0]
 [real-home audit: agent config identical]
@@ -116,6 +120,8 @@ Installing plugin "localp@local-market"...✔ Successfully installed plugin: loc
   notes@mk-market        user     enabled
   projy@mk-market        project  enabled
   cc-plugin-agents-md@builtin user     enabled
+  cc-plugin-flag-gate@builtin user     enabled
+  cc-plugin-flag@builtin user     enabled
   cc-plugin-plugin-authoring@builtin user     enabled
   cc-plugin-privacy@builtin user     enabled
   cc-plugin-telemetry@builtin user     enabled
@@ -123,7 +129,7 @@ Installing plugin "localp@local-market"...✔ Successfully installed plugin: loc
 --- codex plugin list
   demo@mk-market         enabled
   notes@mk-market        enabled
-  plain@ks-p-470ab9fb    enabled
+  plain@ks-p-adac00dd    enabled
 ```
 
 ## 4. Doctor sees them
@@ -135,24 +141,32 @@ note: 4 Claude Code plugins installed outside ks
   help: `ks adopt --dry-run` or `ks adopt -g --dry-run` for user installations
 note: 2 Codex plugins installed outside ks
   help: `ks adopt --dry-run` or `ks adopt -g --dry-run` for user installations
-note: agent versions: Claude Code 2.1.348 (tested 2.1.345, 2.1.347), Codex 0.170.0 (tested 0.170.0)
+note: agent versions: Claude Code 2.1.353 (tested 2.1.345, 2.1.347), Codex 0.170.0 (tested 0.170.0)
 No problems found
 [exit 0]
 [real-home audit: agent config identical]
 $ ks doctor -g -v
 Machine-wide checks
 note: 4 Claude Code plugins installed outside ks
-  cause: demo@mk-market (user)
-  cause: localp@local-market (user)
-  cause: notes@mk-market (user)
-  cause: projy@mk-market (project,
-         <scratch>/work/proj)
+  cause: demo@mk-market (user scope), installed from marketplace mk-market,
+         installed version 1.0.0 (revision 2ea11b0)
+  cause: localp@local-market (user scope), installed from the local folder
+         <scratch>/localmk/plugins/localp,
+         installed version 1.0.0
+  cause: notes@mk-market (user scope), installed from marketplace mk-market,
+         installed version 1.0.0 (revision 2ea11b0)
+  cause: projy@mk-market (project scope,
+         <scratch>/work/proj),
+         installed from marketplace mk-market, installed version 1.0.0 (revision
+         2ea11b0)
   help: `ks adopt --dry-run` or `ks adopt -g --dry-run` for user installations
 note: 2 Codex plugins installed outside ks
-  cause: demo@mk-market (user)
-  cause: notes@mk-market (user)
+  cause: demo@mk-market (user scope), installed from Git
+         https://example.test/mk, installed version 1.0.0
+  cause: notes@mk-market (user scope), installed from Git
+         https://example.test/mk, installed version 1.0.0
   help: `ks adopt --dry-run` or `ks adopt -g --dry-run` for user installations
-note: agent versions: Claude Code 2.1.348 (tested 2.1.345, 2.1.347), Codex 0.170.0 (tested 0.170.0)
+note: agent versions: Claude Code 2.1.353 (tested 2.1.345, 2.1.347), Codex 0.170.0 (tested 0.170.0)
 No problems found
 [exit 0]
 [real-home audit: agent config identical]
@@ -164,23 +178,25 @@ The dry run changes nothing. It shows, for each plugin, where it came from, what
 
 ```text
 $ ks adopt -g --dry-run
-demo@mk-market   Claude Code and Codex, user scope, 1.0.0
-    from    https://example.test/mk (plugins/demo)
-    adds    demo = { marketplace = "mk-market", rev = "742c7db" }
+demo@mk-market   Claude Code and Codex, user scope, installed version 1.0.0 (revision 2ea11b0)
+    source  installed from Git https://example.test/mk (plugins/demo)
+    adds    demo = { marketplace = "mk-market" }
 
-localp@local-market   Claude Code, user scope, 1.0.0
-    from    <scratch>/localmk
+localp@local-market   Claude Code, user scope, installed version 1.0.0
+    source  installed from the local folder
+            <scratch>/localmk
     note    not adopted: the marketplace is a local directory or file
 
-notes@mk-market   Claude Code and Codex, user scope, 1.0.0
-    from    https://example.test/mk (plugins/notes)
-    adds    notes = { marketplace = "mk-market", rev = "742c7db" }
+notes@mk-market   Claude Code and Codex, user scope, installed version 1.0.0 (revision 2ea11b0)
+    source  installed from Git https://example.test/mk (plugins/notes)
+    adds    notes = { marketplace = "mk-market" }
 
 [marketplaces]
 mk-market = "https://example.test/mk"
 
-Claude Code checks settings and generated files and validates the plugin manifest. It has no
-  loaded-plugin query.
+ks checks the files and settings and validates the manifest. It cannot confirm what Claude Code
+  actually loads.
+note: 1 plugin copy not adopted (reasons above)
 [exit 0]
 [real-home audit: agent config identical]
 --- ks.toml after the dry run
@@ -191,16 +207,27 @@ ls: <scratch>/config: No such file or directory
 
 ```text
 $ ks adopt -g demo   (terminal, answers: n)
-demo@mk-market   Claude Code and Codex, user scope, 1.0.0
-    from    https://example.test/mk (plugins/demo)
-    adds    demo = { marketplace = "mk-market", rev = "742c7db" }
+  Finding native plugins  0s
+  Waiting for scope  0s
+  Finding native plugins  0s
+  Probing plugins  0 of 2  0s
+  Planning adoptions  0 of 1  1s
+  Checking the lock  1s
+  Resolving dependencies  0 of 1  1s
+  Solving dependency constraints  1s
+  Fetching packages  0 of 1  1s
+Adopt into ks  Claude Code and Codex, user scope
 
-[marketplaces]
-mk-market = "https://example.test/mk"
+  adopt  1  match what is installed now
+  leave  0  not adoptable, left as they are
 
-Claude Code checks settings and generated files and validates the plugin manifest. It has no
-  loaded-plugin query.
-Adopt 1 plugin? [y/N] n
+  Names of all 1: ks adopt -g --dry-run -v
+
+? Adopt this package: demo, whose code matches what runs now?
+  y  yes, adopt them
+  n  no, adopt nothing (default, same as Enter)
+  c  choose plugins to leave out
+Adopt this package: demo, whose code matches what runs now? no, adopt nothing
 Nothing changed.
 [exit 0]
 [real-home audit: agent config identical]
@@ -210,6 +237,8 @@ Nothing changed.
   notes@mk-market        user     enabled
   projy@mk-market        project  enabled
   cc-plugin-agents-md@builtin user     enabled
+  cc-plugin-flag-gate@builtin user     enabled
+  cc-plugin-flag@builtin user     enabled
   cc-plugin-plugin-authoring@builtin user     enabled
   cc-plugin-privacy@builtin user     enabled
   cc-plugin-telemetry@builtin user     enabled
@@ -217,20 +246,21 @@ Nothing changed.
 --- codex plugin list
   demo@mk-market         enabled
   notes@mk-market        enabled
-  plain@ks-p-470ab9fb    enabled
+  plain@ks-p-adac00dd    enabled
 ```
 
 ## 7. Adopt: a local-folder plugin is refused
 
 ```text
 $ ks adopt -g --dry-run localp
-localp@local-market   Claude Code, user scope, 1.0.0
-    from    <scratch>/localmk
+localp@local-market   Claude Code, user scope, installed version 1.0.0
+    source  installed from the local folder
+            <scratch>/localmk
     note    not adopted: the marketplace is a local directory or file
 
-Claude Code checks settings and generated files and validates the plugin manifest. It has no
-  loaded-plugin query.
-warning: localp@local-market
+ks checks the files and settings and validates the manifest. It cannot confirm what Claude Code
+  actually loads.
+note: 1 plugin copy not adopted (reasons above)
 [exit 1]
 [real-home audit: agent config identical]
 ```
@@ -241,36 +271,49 @@ Everything adoptable at user scope. After the answer, ks installs its copy, chec
 
 ```text
 $ ks adopt -g   (terminal, answers: y)
-demo@mk-market   Claude Code and Codex, user scope, 1.0.0
-    from    https://example.test/mk (plugins/demo)
-    adds    demo = { marketplace = "mk-market", rev = "742c7db" }
+  Finding native plugins  0s
+  Waiting for scope  0s
+  Finding native plugins  0s
+  Probing plugins  0 of 4  0s
+  Planning adoptions  0 of 2  2s
+  Checking the lock  2s
+  Resolving dependencies  0 of 2  2s
+  Solving dependency constraints  2s
+  Fetching packages  0 of 2  2s
+Adopt into ks  Claude Code and Codex, user scope
 
-localp@local-market   Claude Code, user scope, 1.0.0
-    from    <scratch>/localmk
-    note    not adopted: the marketplace is a local directory or file
+  adopt  2  match what is installed now
+  leave  1  not adoptable, left as they are
 
-notes@mk-market   Claude Code and Codex, user scope, 1.0.0
-    from    https://example.test/mk (plugins/notes)
-    adds    notes = { marketplace = "mk-market", rev = "742c7db" }
+  Names of all 3: ks adopt -g --dry-run -v
 
-[marketplaces]
-mk-market = "https://example.test/mk"
-
-Claude Code checks settings and generated files and validates the plugin manifest. It has no
-  loaded-plugin query.
-Adopt 2 plugins? [y/N] y
-warning: restart Claude Code to load the changes
-warning: restart Codex to load the changes
+? Adopt these 2 packages: demo, notes, whose code matches what runs now?
+  y  yes, adopt them
+  n  no, adopt nothing (default, same as Enter)
+  c  choose plugins to leave out
+Adopt these 2 packages? yes, adopt them
+  Checking agents  3s
+  Checking the lock  3s
+  Resolving dependencies  0 of 2  3s
+  Solving dependency constraints  3s
+  Fetching packages  0 of 2  3s
+  Preparing packages  0 of 2  3s
+  Applying  0 of 2  3s
+  Removing native copies  0 of 4  4s
+  Removing native copies  4 of 4  notes  claude plugin marketplace  9s
+warning: restart Claude Code to stop the removed plugins
+warning: restart Codex to stop the removed plugins
 note: Reinstall journal: <scratch>/state/adopt-journal.jsonl
 note: Unused marketplace mk-market in Codex. To remove it, run `codex plugin marketplace remove mk-market`.
+note: 1 plugin copy not adopted (reasons above)
 Adopted 2 packages
 Removed 4 native copies
 [exit 0]
 [real-home audit: agent config identical]
 --- ks.toml (global)
 [dependencies]
-demo = { marketplace = "mk-market", rev = "742c7dbc56ddb87d6d51a087f85052f93c300c99" }
-notes = { marketplace = "mk-market", rev = "742c7dbc56ddb87d6d51a087f85052f93c300c99" }
+demo = { marketplace = "mk-market" }
+notes = { marketplace = "mk-market" }
 
 [marketplaces]
 mk-market = "https://example.test/mk"
@@ -283,6 +326,8 @@ mk-market = "https://example.test/mk"
   localp@local-market    user     enabled
   projy@mk-market        project  enabled
   cc-plugin-agents-md@builtin user     enabled
+  cc-plugin-flag-gate@builtin user     enabled
+  cc-plugin-flag@builtin user     enabled
   cc-plugin-plugin-authoring@builtin user     enabled
   cc-plugin-privacy@builtin user     enabled
   cc-plugin-telemetry@builtin user     enabled
@@ -290,7 +335,7 @@ mk-market = "https://example.test/mk"
 --- codex plugin list
   demo@ks-global         enabled
   notes@ks-global        enabled
-  plain@ks-p-470ab9fb    enabled
+  plain@ks-p-adac00dd    enabled
 $ ks list -g
 demo   1.0.0  git+https://example.test/mk?subdir=plugins/demo   claude: installed  codex: installed
 notes  1.0.0  git+https://example.test/mk?subdir=plugins/notes  claude: installed  codex: installed
@@ -300,7 +345,7 @@ $ ks doctor -g
 Machine-wide checks
 note: 2 Claude Code plugins installed outside ks
   help: `ks adopt --dry-run` or `ks adopt -g --dry-run` for user installations
-note: agent versions: Claude Code 2.1.348 (tested 2.1.345, 2.1.347), Codex 0.170.0 (tested 0.170.0)
+note: agent versions: Claude Code 2.1.353 (tested 2.1.345, 2.1.347), Codex 0.170.0 (tested 0.170.0)
 No problems found
 [exit 0]
 [real-home audit: agent config identical]
@@ -316,10 +361,10 @@ $ ks doctor -g
 Machine-wide checks
 note: 3 Claude Code plugins installed outside ks
   help: `ks adopt --dry-run` or `ks adopt -g --dry-run` for user installations
-warning: in Claude Code, the same name is installed outside ks and in ks
-  cause: demo@mk-market and demo@ks-global
-  help: `ks adopt -g --dry-run` or `ks remove -g demo`
-note: agent versions: Claude Code 2.1.348 (tested 2.1.345, 2.1.347), Codex 0.170.0 (tested 0.170.0)
+warning: in Claude Code, 1 plugin is installed both outside ks and by ks
+  help: `ks adopt -g --dry-run`
+  help: or `ks remove <name>` for the copy ks installed. Run with -v for names.
+note: agent versions: Claude Code 2.1.353 (tested 2.1.345, 2.1.347), Codex 0.170.0 (tested 0.170.0)
 [exit 0]
 [real-home audit: agent config identical]
 ```
@@ -336,24 +381,48 @@ Claude Code keeps project-scope plugins in the committed `.claude/settings.json`
   }
 }
 $ ks adopt   (terminal, answers: y;n)
-projy@mk-market   Claude Code, project scope, 1.0.0
-    from    https://example.test/mk (plugins/projy)
-    adds    projy = { marketplace = "mk-market", rev = "742c7db", agents = ["claude"] }
-    note    removal needs confirmation for shared .claude/settings.json
+  Finding native plugins  0s
+  Waiting for scope  0s
+  Finding native plugins  0s
+  Probing plugins  0 of 1  0s
+  Planning adoptions  0 of 1  1s
+  Checking the lock  1s
+  Resolving dependencies  0 of 2  1s
+  Solving dependency constraints  1s
+  Fetching packages  0 of 2  1s
+Adopt into ks  Claude Code, project scope
 
-[marketplaces]
-mk-market = "https://example.test/mk"
+  adopt  1  match what is installed now
+  leave  0  not adoptable, left as they are
 
-Claude Code checks settings and generated files and validates the plugin manifest. It has no
-  loaded-plugin query.
-Adopt 1 plugin? [y/N] y
-projy@mk-market is in the shared .claude/settings.json. Teammates will get the plugin from the committed ks.toml when they run ks sync. Remove this native copy? [y/N] n
+  Names of all 1: ks adopt --dry-run -v
+
+? Adopt this package: projy, whose code matches what runs now?
+  y  yes, adopt them
+  n  no, adopt nothing (default, same as Enter)
+  c  choose plugins to leave out
+Adopt this package: projy, whose code matches what runs now? yes, adopt them
+  Checking agents  2s
+  Checking the lock  2s
+  Resolving dependencies  0 of 2  2s
+  Solving dependency constraints  2s
+  Fetching packages  0 of 2  2s
+  Preparing packages  0 of 2  2s
+  Applying  0 of 2  2s
+  Removing native copies  0 of 1  3s
+? projy@mk-market is in the shared .claude/settings.json. Teammates will get the
+  plugin from the committed ks.toml when they run ks sync. Remove this native
+  copy?
+  y  yes, continue
+  n  no, change nothing (default, same as Enter)
+projy@mk-market is in the shared .claude/settings.json. Teammates will get the plugin from the committed ks.toml when they run ks sync. Remove this native copy? no
 warning: restart Claude Code to load the changes
 note: Codex native plugins use user scope. Run `ks adopt -g --agent codex`.
 note: projy@mk-market
   cause: projy@mk-market remains installed in Claude Code project scope
   help: To remove it later, run
         `ks adopt --remove-project-scope projy@mk-market`.
+note: 1 plugin copy not adopted (reasons above)
 Adopted 1 package
 Removed 0 native copies
 [exit 0]
@@ -365,19 +434,34 @@ Removed 0 native copies
   }
 }
 $ ks adopt   (terminal, answers: y;y)
-projy@mk-market   Claude Code, project scope, 1.0.0
-    from    https://example.test/mk (plugins/projy)
-    note    already in ks.toml
-    note    removal needs confirmation for shared .claude/settings.json
+  Finding native plugins  0s
+  Waiting for scope  0s
+  Finding native plugins  0s
+  Probing plugins  0 of 1  0s
+  Planning adoptions  0 of 1  0s
+Adopt into ks  Claude Code, project scope
 
-Claude Code checks settings and generated files and validates the plugin manifest. It has no
-  loaded-plugin query.
-Adopt 1 plugin? [y/N] y
-projy@mk-market is in the shared .claude/settings.json. Teammates will get the plugin from the committed ks.toml when they run ks sync. Remove this native copy? [y/N] y
+  adopt  1  match what is installed now
+  leave  0  not adoptable, left as they are
+
+  Names of all 1: ks adopt --dry-run -v
+
+? Adopt this package: projy, whose code matches what runs now?
+  y  yes, adopt them
+  n  no, adopt nothing (default, same as Enter)
+  c  choose plugins to leave out
+Adopt this package: projy, whose code matches what runs now? yes, adopt them
+  Removing native copies  0 of 1  1s
+? projy@mk-market is in the shared .claude/settings.json. Teammates will get the
+  plugin from the committed ks.toml when they run ks sync. Remove this native
+  copy?
+  y  yes, continue
+  n  no, change nothing (default, same as Enter)
+projy@mk-market is in the shared .claude/settings.json. Teammates will get the plugin from the committed ks.toml when they run ks sync. Remove this native copy? yes
+warning: restart Claude Code to stop the removed plugins
 note: Codex native plugins use user scope. Run `ks adopt -g --agent codex`.
 note: Reinstall journal: <scratch>/state/adopt-journal.jsonl
-note: Restart Claude Code to see the change.
-Adopted 0 packages, 1 already in ks.toml
+Adopted 1 package
 Removed 1 native copy
 [exit 0]
 [real-home audit: agent config identical]
@@ -388,7 +472,7 @@ Removed 1 native copy
 --- ks.toml
 [dependencies]
 plain = { git = "https://example.test/plain.git", version = "^1.0.0" }
-projy = { marketplace = "mk-market", rev = "742c7dbc56ddb87d6d51a087f85052f93c300c99", agents = ["claude"] }
+projy = { marketplace = "mk-market", agents = ["claude"] }
 
 [marketplaces]
 mk-market = "https://example.test/mk"
@@ -402,7 +486,7 @@ The native copy reinstalled in section 8 is removed again, so the machine is cle
 $ claude plugin uninstall demo@mk-market --scope user --keep-data
 ✔ Successfully uninstalled plugin: demo (scope: user)
 [real-home audit: agent config identical]
-deleting: state/agents/claude/p-470ab9fb/marketplace-2/plugins/plain
+deleting: state/agents/claude/p-adac00dd/marketplace-2/plugins/plain
 $ ks doctor
 This project
 error: Claude Code managed files or settings have changed
@@ -411,7 +495,7 @@ error: Claude Code managed files or settings have changed
 Machine-wide checks
 note: 1 Claude Code plugin installed outside ks
   help: `ks adopt --dry-run` or `ks adopt -g --dry-run` for user installations
-note: agent versions: Claude Code 2.1.348 (tested 2.1.345, 2.1.347), Codex 0.170.0 (tested 0.170.0)
+note: agent versions: Claude Code 2.1.353 (tested 2.1.345, 2.1.347), Codex 0.170.0 (tested 0.170.0)
 [exit 1]
 [real-home audit: agent config identical]
 $ ks doctor --fix
@@ -421,7 +505,7 @@ Rebuilt the managed installation for Claude Code from the lock
 Machine-wide checks
 note: 1 Claude Code plugin installed outside ks
   help: `ks adopt --dry-run` or `ks adopt -g --dry-run` for user installations
-note: agent versions: Claude Code 2.1.348 (tested 2.1.345, 2.1.347), Codex 0.170.0 (tested 0.170.0)
+note: agent versions: Claude Code 2.1.353 (tested 2.1.345, 2.1.347), Codex 0.170.0 (tested 0.170.0)
 No problems found
 [exit 0]
 [real-home audit: agent config identical]
@@ -429,7 +513,7 @@ $ ks doctor
 Machine-wide checks
 note: 1 Claude Code plugin installed outside ks
   help: `ks adopt --dry-run` or `ks adopt -g --dry-run` for user installations
-note: agent versions: Claude Code 2.1.348 (tested 2.1.345, 2.1.347), Codex 0.170.0 (tested 0.170.0)
+note: agent versions: Claude Code 2.1.353 (tested 2.1.345, 2.1.347), Codex 0.170.0 (tested 0.170.0)
 No problems found
 [exit 0]
 [real-home audit: agent config identical]
@@ -442,7 +526,7 @@ $ ks doctor --offline
 Machine-wide checks
 note: 1 Claude Code plugin installed outside ks
   help: `ks adopt --dry-run` or `ks adopt -g --dry-run` for user installations
-note: agent versions: Claude Code 2.1.348 (tested 2.1.345, 2.1.347), Codex 0.170.0 (tested 0.170.0)
+note: agent versions: Claude Code 2.1.353 (tested 2.1.345, 2.1.347), Codex 0.170.0 (tested 0.170.0)
 No problems found
 [exit 0]
 [real-home audit: agent config identical]
@@ -453,6 +537,7 @@ No problems found
 The release binary speaks HTTPS only, so this section comes from an ignored test that serves a signed sample registry over loopback HTTP and runs the real doctor command in process. The lock names `example` 1.1.0, which the registry yanked, and `risky` 1.0.0, which it took down as malware.
 
 ```text
+HOME=<scratch>
 $ ks doctor -g
 Global scope
 warning: the locked version of example was yanked
@@ -466,26 +551,3 @@ note: not checked for yanks: example, risky
 No problems found
 [exit 0]
 ```
-
-## What read badly, and what changed
-
-This transcript is the sixth recording. The earlier ones read badly in the places below; each item was fixed and recorded again.
-
-- Fixed: the adopt preview was a seven column table that cut the plugin key and the source (`projy@mk-m...`, `https://example....`) and wrapped the manifest text over four lines. It is now one short block per plugin that never truncates the key, the address or the path.
-- Fixed: a plugin that could not be adopted printed a raw multi-line git error inside the table, then printed the same error again as a warning whose help named the command the person had just run. The reason now prints once, in the block.
-- Fixed: the same plugin on Claude Code and on Codex was two rows. It is one block that names both agents.
-- Fixed: answering no at "Adopt 1 plugin?" printed a warning, a help line that said to use `--yes`, and exited 1. A decision by a person now prints `Nothing changed.` and exits 0. A run with no terminal and no `--yes` is still an error with the `--yes` help.
-- Fixed: a local-folder plugin made an otherwise successful `ks adopt -g` exit 1. It is reported as not adopted and the run exits 0. Naming it (`ks adopt -g localp`) still exits 1.
-- Fixed: declining the project-scope removal was a warning with exit 1. It is a note that names the copy that remains and the command to remove it later, with exit 0. The adoption itself had succeeded.
-- Fixed: the reinstall journal note printed on a run that removed nothing. A second run that only removed a native copy said `Adopted 1 package` for a package already in `ks.toml`; it now says `Adopted 0 packages, 1 already in ks.toml`. The unused marketplace note named only Codex; it now names each agent that still has the marketplace.
-- Fixed: doctor explained a deleted generated folder with a raw operating system error and a long path. It now says `the generated plugin folder for plain is missing`.
-- Fixed: `ks doctor --fix` printed what it was about to do and nothing about the result, and a first attempt reported `Repaired 2 managed installations` after one folder was deleted. It now ends with `Rebuilt the managed installation for Claude Code from the lock`.
-- Fixed: on a machine with only Claude Code installed, an independent reviewer reproduced `ks doctor` exiting 1 with `Codex was not found` for a package that does not name an agent. A missing agent is a problem only when a locked package names it. Section 2 records the fixed behaviour.
-- Fixed: every `ks add` printed `warning: untested claude version` because Claude Code ships new patch releases almost daily. A newer patch of a tested version is silent, a new minor or major version warns once and is remembered, an older version still warns each time, and doctor lists the tested and installed versions in one note (sections 1 and 2).
-- Fixed: the first version of that note printed once per agent and made a healthy machine read as five lines. It is one line.
-- Fixed: the real-home audit reported a change in the real Codex `config.toml` that other live Codex sessions caused by adding a trust table for each new worktree. The audit now hashes that file without its `[projects."..."]` tables and ignores Codex's temp folder, and says so in `proof/lib.sh`. All 32 audits in this transcript report the agent config identical.
-- Not changed: naming a rule-skipped plugin prints `warning: localp@local-market` with the reason in the block above it, not repeated. It reads terse.
-- Not changed: the yank and malware warnings say `was yanked` and `was taken down for malware` without the registry's reason or the version range. The data is in `ks info`; the doctor line stays short.
-- Not changed: `warning: restart Claude Code to load the changes` uses the warning label although nothing is wrong. It follows the existing convention from `ks sync`.
-- Not changed: Claude Code has no query for what it loaded, so adopt checks the managed settings, the generated files and `claude plugin validate` before it removes anything. The preview says this in one line. Codex is checked through its app-server.
-- Limit: the registry section is a test harness over loopback HTTP. The release binary speaks HTTPS only, so a yanked and a malware-flagged package could not be shown with the shipped binary here.
