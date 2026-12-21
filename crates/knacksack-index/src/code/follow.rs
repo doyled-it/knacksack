@@ -121,6 +121,7 @@ fn package_files<'a, 'p>(
 type Reach = Rc<BTreeSet<String>>;
 type ReadingKey<'a> = (&'a str, Language, BinPath);
 type Content<'a> = Result<Script<'a>, &'static str>;
+type SourceSite<'a> = (usize, usize, &'a str);
 
 #[derive(Clone, Copy)]
 struct Script<'a> {
@@ -253,7 +254,8 @@ struct Reader<'a, 'p, 'r> {
     findings: CodeFindings,
     shell_observations: Vec<Observation>,
     shell_files: BTreeMap<&'a str, Rc<CachedReading>>,
-    shell_sources: BTreeMap<String, BTreeSet<(usize, &'a str)>>,
+    shell_sources: BTreeMap<String, BTreeSet<SourceSite<'a>>>,
+    opaque_shell_loads: BTreeSet<String>,
     bytes_left: usize,
 }
 
@@ -270,6 +272,7 @@ impl<'a, 'p, 'r> Reader<'a, 'p, 'r> {
             shell_observations: Vec::new(),
             shell_files: BTreeMap::new(),
             shell_sources: BTreeMap::new(),
+            opaque_shell_loads: BTreeSet::new(),
             bytes_left: MAX_INPUT_BYTES,
         }
     }
@@ -326,7 +329,8 @@ impl<'a> Reader<'a, '_, '_> {
         }
         for observation in std::mem::take(&mut self.shell_observations) {
             if !self.bound_by_source(&observation) {
-                observation.emit(&mut self.findings);
+                let opaque_load = self.opaque_shell_loads.contains(&observation.fact.file);
+                observation.emit(&mut self.findings, opaque_load);
             }
         }
         if self.package.exhausted {
@@ -342,11 +346,11 @@ impl<'a> Reader<'a, '_, '_> {
         };
         let mut pending = Vec::new();
         let mut visited = BTreeSet::from([observation.fact.file.as_str()]);
-        for &(_, source) in sources.range(..(observation.site, "")) {
+        for &(_, scope, source) in sources.range(..(observation.site, 0, "")) {
             if self.package.spend(1).is_err() {
                 return false;
             }
-            if visited.insert(source) {
+            if (scope == 0 || scope == observation.scope) && visited.insert(source) {
                 pending.push(source);
             }
         }
@@ -362,11 +366,11 @@ impl<'a> Reader<'a, '_, '_> {
                 }
             }
             // A helper's own sources run before it returns to its caller.
-            for &(_, path) in self.shell_sources.get(source).into_iter().flatten() {
+            for &(_, scope, path) in self.shell_sources.get(source).into_iter().flatten() {
                 if self.package.spend(1).is_err() {
                     return false;
                 }
-                if visited.insert(path) {
+                if scope == 0 && visited.insert(path) {
                     pending.push(path);
                 }
             }
@@ -555,6 +559,9 @@ impl<'a> Reader<'a, '_, '_> {
         }
         self.shell_observations
             .append(&mut output.shell.observations);
+        if output.shell.opaque_load {
+            self.opaque_shell_loads.insert(file.into());
+        }
         self.findings.extend(output.findings);
     }
 
@@ -830,16 +837,19 @@ impl<'a> Reader<'a, '_, '_> {
     fn read(&mut self, entry: &'a Entry, edge: &Edge) {
         let reading = self.read_file(entry, edge.kind);
         if reading.is_ok()
-            && let EdgeKind::Source { site, .. } = edge.kind
+            && let EdgeKind::Source { site, scope, .. } = edge.kind
         {
             self.shell_sources
                 .entry(edge.file.clone())
                 .or_default()
-                .insert((site, entry.path.as_str()));
+                .insert((site, scope, entry.path.as_str()));
         }
         match reading {
             Ok(Some(reading)) => {
                 let path = entry.path.as_str();
+                if reading.output.shell.opaque_load {
+                    self.opaque_shell_loads.insert(path.into());
+                }
                 let directory = path.rsplit_once('/').map_or("", |(directory, _)| directory);
                 for edge in &reading.output.edges {
                     self.follow(
@@ -971,6 +981,9 @@ impl<'a> Reader<'a, '_, '_> {
     }
 
     fn skip_with_reason(&mut self, path: &str, error: ReadFailure, edge: &Edge) {
+        if matches!(edge.kind, EdgeKind::Source { .. }) {
+            self.opaque_shell_loads.insert(edge.file.clone());
+        }
         self.findings
             .files
             .skipped

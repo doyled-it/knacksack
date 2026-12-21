@@ -775,7 +775,12 @@ impl<'a, 'b> Lexer<'a, 'b> {
             && (ordinary_default || plain_replacement || !named && modifier.is_empty())
         {
             self.push_piece(pieces, Piece::Data)?;
-        } else if (name.is_empty() || !modifier.is_empty()) && raw != "${BASH_SOURCE[0]}" {
+        } else if (name.is_empty() || !modifier.is_empty())
+            && !matches!(
+                raw,
+                "${BASH_SOURCE[0]}" | "${BASH_SOURCE%/*}" | "${BASH_SOURCE[0]%/*}"
+            )
+        {
             let reason = if param.starts_with('!') {
                 Reason::EnvNameAtRunTime
             } else {

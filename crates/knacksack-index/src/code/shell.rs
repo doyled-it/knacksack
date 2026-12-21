@@ -68,6 +68,7 @@ pub enum EdgeKind {
         rooted: bool,
         bin_first: Option<bool>,
         site: usize,
+        scope: usize,
     },
     UnsupportedScript {
         rooted: bool,
@@ -94,7 +95,7 @@ pub struct ReadOutput {
 impl ReadOutput {
     fn emit_shell_facts(&mut self) {
         for observation in self.shell.observations.drain(..) {
-            observation.emit(&mut self.findings);
+            observation.emit(&mut self.findings, self.shell.opaque_load);
         }
         self.findings.finish();
     }
@@ -296,6 +297,8 @@ struct Reader<'a, 'b> {
 
 #[derive(Default)]
 struct Scope {
+    id: usize,
+    aliases: BTreeMap<String, Option<String>>,
     locals: BTreeMap<String, Value>,
     functions: BTreeMap<String, Function>,
     launch_arrays: BTreeMap<String, BTreeSet<Vec<String>>>,
@@ -496,7 +499,10 @@ impl<'a, 'b> Reader<'a, 'b> {
         if self.scopes.len() >= MAX_DEPTH {
             return Err(LimitReached);
         }
-        self.scopes.push(Scope::default());
+        self.scopes.push(Scope {
+            id: self.output.shell.next_site() + 1,
+            ..Scope::default()
+        });
         Ok(())
     }
 
@@ -518,7 +524,7 @@ impl<'a, 'b> Reader<'a, 'b> {
                 if self.source_scope {
                     self.output.shell.observations.push(expansion);
                 } else {
-                    expansion.emit(&mut self.output.findings);
+                    expansion.emit(&mut self.output.findings, self.output.shell.opaque_load);
                 }
             }
         }
@@ -537,6 +543,7 @@ impl<'a, 'b> Reader<'a, 'b> {
                 fact: Finding::new(name, self.file, line),
                 kind: ObservationKind::Expansion,
                 site: self.output.shell.next_site(),
+                scope: self.binding_scope(),
             });
         }
     }
@@ -565,6 +572,16 @@ impl<'a, 'b> Reader<'a, 'b> {
         reader.source_scope = false;
         reader.follow_sources = self.follow_sources && inherit_functions;
         reader
+    }
+
+    fn binding_scope(&self) -> usize {
+        self.parent_functions
+            .iter()
+            .copied()
+            .chain(&self.scopes)
+            .rev()
+            .find_map(|scope| (scope.id != 0).then_some(scope.id))
+            .unwrap_or_default()
     }
 
     fn function(&self, program: &str) -> Option<Function> {
@@ -1027,7 +1044,9 @@ impl<'a, 'b> Reader<'a, 'b> {
                     Value::literal(text, line)
                 }
                 Piece::Variable { name, raw, quoted } => {
-                    if let Some(local) = self
+                    if matches!(*raw, "${BASH_SOURCE%/*}" | "${BASH_SOURCE[0]%/*}") {
+                        self.script_directory(line)
+                    } else if let Some(local) = self
                         .scopes
                         .iter()
                         .rev()
@@ -1071,6 +1090,7 @@ impl<'a, 'b> Reader<'a, 'b> {
                     ..Value::literal(&ch.to_string(), line)
                 },
                 Piece::Substitution(tokens) => {
+                    let script_directory = script_directory_command(tokens);
                     let mut nested = self.nested(true);
                     let result = nested.visit(tokens, depth + 1);
                     let own_variables = nested.own_variables;
@@ -1078,7 +1098,11 @@ impl<'a, 'b> Reader<'a, 'b> {
                     self.own_variables.extend(own_variables);
                     self.expansions.extend(expansions);
                     result?;
-                    Value::unknown(line)
+                    if script_directory {
+                        self.script_directory(line)
+                    } else {
+                        Value::unknown(line)
+                    }
                 }
                 Piece::Arithmetic(tokens) => {
                     self.arithmetic_command(tokens, line, depth + 1)?;
@@ -1088,6 +1112,11 @@ impl<'a, 'b> Reader<'a, 'b> {
             value.append(&part, self.budget)?;
         }
         Ok(())
+    }
+
+    fn script_directory(&self, line: usize) -> Value {
+        let directory = self.file.rsplit_once('/').map_or("", |(dir, _)| dir);
+        Value::literal(&format!("${{CLAUDE_PLUGIN_ROOT}}/{directory}"), line)
     }
 
     fn command(
@@ -1509,6 +1538,18 @@ impl<'a, 'b> Reader<'a, 'b> {
             }
             value.dynamic |= branch > 0;
             value.may_be_inherited = branch > 0;
+            // A conditional reassignment leaves the earlier directory possible.
+            if branch > 0
+                && !value
+                    .texts
+                    .iter()
+                    .any(|text| package_root_path(text).is_some())
+                && let Some(previous) = self.scope().locals.get(name)
+                && let [path] = previous.texts.as_slice()
+                && package_root_path(path).is_some()
+            {
+                value.texts = vec![path.clone()];
+            }
             self.scope().locals.insert(name.into(), value);
         }
     }
@@ -1564,6 +1605,50 @@ impl<'a, 'b> Reader<'a, 'b> {
             Invocation::Shell | Invocation::WithoutFunctions | Invocation::Builtin
         );
         if invocation == Invocation::Builtin && !tables::BUILTINS.contains(&program) {
+            return Ok(());
+        }
+        if invocation == Invocation::Shell
+            && let Some(body) = self
+                .scopes
+                .iter()
+                .rev()
+                .find_map(|scope| scope.aliases.get(program))
+        {
+            let Some(body) = body else {
+                self.uncertain(Reason::RunsCodeBuiltAtRunTime, line);
+                return Ok(());
+            };
+            self.budget.spend(body.len().max(1))?;
+            let body = body.clone();
+            match Lexer::new(&body, line, self.budget).tokens(depth + 1, None) {
+                Ok(tokens) if tokens.iter().all(|token| matches!(token, Token::Word(_))) => {
+                    let mut prefix = Vec::new();
+                    for token in tokens {
+                        if let Token::Word(word) = token {
+                            prefix.push(self.resolve(&word, depth + 1)?);
+                        }
+                    }
+                    if !prefix.is_empty() {
+                        self.budget.spend(args.len())?;
+                        prefix.extend_from_slice(args);
+                        return self.program_value(
+                            &prefix[0],
+                            &prefix[1..],
+                            redirects,
+                            pipe_in,
+                            depth + 1,
+                            Invocation::Shell,
+                        );
+                    }
+                }
+                Ok(tokens) => {
+                    self.nested(true).visit(&tokens, depth + 1)?;
+                    if !args.is_empty() {
+                        self.uncertain(Reason::RunsCodeBuiltAtRunTime, line);
+                    }
+                }
+                Err(error) => self.uncertain(error.reason, error.line),
+            }
             return Ok(());
         }
         if matches!(invocation, Invocation::Shell | Invocation::Array) {
@@ -1628,6 +1713,7 @@ impl<'a, 'b> Reader<'a, 'b> {
                     fact,
                     kind: ObservationKind::Invocation { unknown: false },
                     site,
+                    scope: self.binding_scope(),
                 });
             } else {
                 self.output.findings.programs.push(fact);
@@ -1656,6 +1742,30 @@ impl<'a, 'b> Reader<'a, 'b> {
         }
         if shell {
             match program {
+                "alias" => {
+                    for arg in args {
+                        if let [text] = arg.texts.as_slice()
+                            && let Some((name, body)) = text.split_once('=')
+                            && identifier(name)
+                        {
+                            self.scope()
+                                .aliases
+                                .insert(name.into(), (!arg.dynamic).then(|| body.to_owned()));
+                        }
+                    }
+                    return Ok(());
+                }
+                "unalias" => {
+                    if args.iter().any(|arg| arg.dynamic || arg.is("-a")) {
+                        self.scope().aliases.clear();
+                    }
+                    for arg in args {
+                        if let [name] = arg.texts.as_slice() {
+                            self.scope().aliases.remove(name);
+                        }
+                    }
+                }
+                "eval" => self.output.shell.opaque_load = true,
                 "source" | "." => {
                     if let Some(path) = args.first() {
                         self.read_path(path);
@@ -2504,9 +2614,11 @@ impl<'a, 'b> Reader<'a, 'b> {
         if let Some(value) = value {
             if value.dynamic {
                 self.uncertain(Reason::LoadsCodeAtRunTime, value.line);
-            } else {
-                for text in &value.texts {
-                    if sourced && self.source_scope && self.scopes.len() == 1 {
+                self.output.shell.opaque_load |= sourced;
+            }
+            for text in &value.texts {
+                if !value.dynamic || sourced && package_root_path(text).is_some() {
+                    if sourced && self.source_scope {
                         let site = self.output.shell.next_site();
                         let bin_first = match self.bin_path() {
                             BinPath::Absent => None,
@@ -2517,6 +2629,7 @@ impl<'a, 'b> Reader<'a, 'b> {
                             value.line,
                             EdgeKind::Source {
                                 site,
+                                scope: self.binding_scope(),
                                 rooted: package_root_path(text).is_some(),
                                 bin_first,
                             },
@@ -2528,6 +2641,7 @@ impl<'a, 'b> Reader<'a, 'b> {
             }
         } else {
             self.uncertain(Reason::LoadsCodeAtRunTime, line);
+            self.output.shell.opaque_load |= sourced;
         }
     }
 
@@ -2759,6 +2873,25 @@ fn printf_assigns(args: &[Value]) -> bool {
 
 fn relative_path(path: &str) -> bool {
     !path.is_empty() && !path.starts_with(['/', '~', '-', '$']) && !path.contains("://")
+}
+
+fn script_directory_command(tokens: &[Token<'_>]) -> bool {
+    fn dirname(command: &Token<'_>, path: &Token<'_>) -> bool {
+        bare(command) == Some("dirname")
+            && matches!(path, Token::Word(word)
+                if matches!(word.raw, r#""$0""# | r#""${BASH_SOURCE[0]}""#))
+    }
+
+    match tokens {
+        [command, path] => dirname(command, path),
+        [cd, Token::Word(directory), Token::Op(Op::Conditional), pwd]
+            if bare(cd) == Some("cd") && bare(pwd) == Some("pwd") =>
+        {
+            matches!(directory.pieces.as_slice(), [Piece::Substitution(inner)]
+                if matches!(inner.as_slice(), [command, path] if dirname(command, path)))
+        }
+        _ => false,
+    }
 }
 
 #[derive(Default)]
