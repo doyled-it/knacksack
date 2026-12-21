@@ -26,6 +26,38 @@ pub(super) enum Launch<'a> {
 }
 
 impl Launch<'_> {
+    pub(super) fn deno_task(&self) -> Option<&str> {
+        let task = match self {
+            Self::Argv {
+                program: "deno",
+                args,
+            } => {
+                let ["task", task] = args.as_slice() else {
+                    return None;
+                };
+                *task
+            }
+            Self::Shell { command, .. } => {
+                let mut words = command.split_ascii_whitespace();
+                if words.next()? != "deno" || words.next()? != "task" {
+                    return None;
+                }
+                let task = words.next()?;
+                if words.next().is_some() {
+                    return None;
+                }
+                task
+            }
+            _ => return None,
+        };
+        (!task.is_empty()
+            && !task.starts_with('-')
+            && task
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || b"_-:".contains(&byte)))
+        .then_some(task)
+    }
+
     pub(super) fn starting_word(&self) -> Option<(&str, usize)> {
         match self {
             Self::Argv { program, .. } => Some((program, 1)),
@@ -113,9 +145,61 @@ pub(super) const ROOT_ENV: &[&str] = &["CLAUDE_PLUGIN_ROOT", "PLUGIN_ROOT", "CLA
 
 pub(super) fn interpreter(word: &str) -> bool {
     let word = word.rsplit('/').next().unwrap_or(word);
-    shell::interpreter(word).is_some()
-        || OPAQUE_INTERPRETERS.contains(&word)
-        || matches!(word, "bun" | "deno")
+    shell::interpreter(word).is_some() || OPAQUE_INTERPRETERS.contains(&word) || word == "bun"
+}
+
+pub(super) fn deno_operand(args: &[shell::Value]) -> Option<&shell::Value> {
+    let mut args = args.iter();
+    while let Some(arg) = args.next() {
+        if arg.is("--") {
+            return args.next();
+        }
+        if !arg.starts_with('-') || arg.is("-") {
+            return Some(arg);
+        }
+        if arg.is_one_of(&["--config", "--import-map", "--lock"]) {
+            args.next()?;
+        } else if !arg.has_prefix(&[
+            "--allow-",
+            "--unstable",
+            "--config=",
+            "--import-map=",
+            "--lock=",
+            "--reload=",
+            "--watch=",
+        ]) && !arg.is_one_of(&[
+            "-A",
+            "-q",
+            "--no-check",
+            "--cached-only",
+            "--reload",
+            "--watch",
+            "--no-lock",
+        ]) {
+            return None;
+        }
+    }
+    None
+}
+
+pub(super) fn deno_remote(arg: &shell::Value) -> bool {
+    arg.has_prefix(&["https://", "http://", "jsr:", "npm:"])
+}
+
+pub(super) fn trivial_deno_task(manifest: &Value, name: &str) -> Option<String> {
+    let command = manifest.get("tasks")?.get(name)?.as_str()?;
+    let mut words = command.split_ascii_whitespace();
+    if words.next()? != "deno" || !matches!(words.next()?, "run" | "test") {
+        return None;
+    }
+    let script = words.next()?;
+    (words.next().is_none()
+        && script.starts_with("./")
+        && script
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"_.-/".contains(&byte))
+        && super::js::js_file(script, ""))
+    .then(|| script.to_owned())
 }
 
 pub(super) fn shell_name(word: &str) -> bool {
