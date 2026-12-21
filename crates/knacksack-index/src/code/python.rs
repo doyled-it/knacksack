@@ -27,6 +27,7 @@ use values::Value;
 const UNKNOWN_HOST: &str = "(host given at run time)";
 const UNKNOWN_PATH: &str = "(path built at run time)";
 const UNKNOWN_PROGRAM: &str = "(a program chosen at run time)";
+type NetworkText<'a> = (Cow<'a, str>, Option<usize>, bool);
 
 pub fn read_python(text: &str, file: &str, line: usize, budget: &mut Budget) -> ReadOutput {
     if budget.add_input(text.len()).is_err() {
@@ -187,7 +188,10 @@ impl<'a, 's> Reader<'a, 's, '_> {
 
     fn visit_token(&mut self, at: usize) -> Result<usize, LimitReached> {
         let line = self.tokens.0[at].line;
-        if matches!(self.tokens.0[at].kind, Kind::DynamicText) {
+        if matches!(
+            self.tokens.0[at].kind,
+            Kind::DynamicText | Kind::FormattedText(..)
+        ) {
             self.uncertain(Reason::ComputedAccess, line);
         }
         if self.tokens.mark(at, b']') && self.is_call(at + 1) {
@@ -904,42 +908,131 @@ impl<'a, 's> Reader<'a, 's, '_> {
     }
 
     fn network(&mut self, name: &str, open: usize, line: usize) -> Result<(), LimitReached> {
+        if matches!(name, "aiohttp.ClientSession" | "urllib3.PoolManager") {
+            return Ok(());
+        }
         let position = usize::from(
             name.starts_with("loop.")
                 || matches!(
                     name,
-                    "requests.request" | "httpx.request" | "aiohttp.request" | "urllib3.request"
+                    "requests.request"
+                        | "httpx.request"
+                        | "aiohttp.request"
+                        | "urllib3.request"
+                        | "@urllib3.request"
+                        | "@aiohttp.request"
                 ),
         );
-        let range = self.argument_any(
+        let mut range = self.argument_any(
             open,
             position,
-            &["url", "uri", "host", "address", "fullurl"],
+            &["url", "uri", "host", "hostname", "address", "fullurl"],
         )?;
-        let operand = self.operand(range)?;
-        let host = match &operand {
-            Value::Text(url, source) if url_host(url).is_some() => {
-                if let Some(source) = source {
-                    self.contacted.insert(*source);
-                }
-                url_host(url).unwrap_or(UNKNOWN_HOST)
+        if matches!(name, "socket.create_connection" | "socket.create_server")
+            && let Some(address) = &range
+            && self.tokens.mark(address.start, b'(')
+            && self.tokens.close(address.start) == address.end.checked_sub(1)
+        {
+            range = self
+                .tokens
+                .arguments(address.start)
+                .next()
+                .map(|(_, host)| host);
+        }
+        let mut host = None;
+        if let Some(range) = range
+            && let Some((text, source, complete)) = self.network_text(range, 0)?
+        {
+            let authority_ends = text
+                .split_once("://")
+                .is_some_and(|(_, rest)| rest.contains(['/', '\\', '?', '#']));
+            if complete || authority_ends {
+                host = url_host(&text)
+                    .or_else(|| {
+                        (complete
+                            && is_host_argument(name)
+                            && !text.is_empty()
+                            && text.bytes().all(|byte| {
+                                byte.is_ascii_alphanumeric() || b".-:_[]".contains(&byte)
+                            }))
+                        .then_some(text.as_ref())
+                    })
+                    .map(str::to_owned);
             }
-            Value::Text(host, _)
-                if is_host_argument(name)
-                    && !host.is_empty()
-                    && host
-                        .bytes()
-                        .all(|byte| byte.is_ascii_alphanumeric() || b".-:".contains(&byte)) =>
-            {
-                host
+            if host.is_some() {
+                self.contacted.extend(source);
             }
-            _ => UNKNOWN_HOST,
-        };
-        self.output
-            .findings
-            .hosts
-            .push(Finding::new(host, self.file, line));
+        }
+        self.output.findings.hosts.push(Finding::new(
+            host.as_deref().unwrap_or(UNKNOWN_HOST),
+            self.file,
+            line,
+        ));
         Ok(())
+    }
+
+    fn network_text(
+        &mut self,
+        range: Range<usize>,
+        depth: usize,
+    ) -> Result<Option<NetworkText<'s>>, LimitReached> {
+        if range.is_empty() || depth == 4 {
+            return Ok(None);
+        }
+        if let Value::Text(text, source) = self.value(range.clone(), true, 0)? {
+            return Ok(Some((text, source, true)));
+        }
+        let at = range.start;
+        if range.len() == 1 {
+            if let Kind::FormattedText(raw, literal) = self.tokens.0[at].kind {
+                return Ok(self
+                    .formatted_url(raw, literal, at)?
+                    .map(|text| (Cow::Owned(text), Some(at), false)));
+            }
+            if let Some(name) = self.tokens.name(at)
+                && !self.is_parameter(name, at)
+                && let Some(rhs) = self.bindings.constant(name, at)
+            {
+                return self.network_text(rhs, depth + 1);
+            }
+        } else if self.tokens.mark(at + 1, b'+') {
+            return Ok(self
+                .network_text(at..at + 1, depth + 1)?
+                .map(|(text, source, _)| (text, source, false)));
+        }
+        Ok(None)
+    }
+
+    fn formatted_url(
+        &mut self,
+        raw: &str,
+        literal: bool,
+        at: usize,
+    ) -> Result<Option<String>, LimitReached> {
+        self.budget.spend(raw.len())?;
+        let (prefix, field) = raw.split_once('{').unwrap_or((raw, ""));
+        let Some(mut text) = (if literal {
+            Some(prefix.to_owned())
+        } else {
+            lexer::decode(prefix, false)
+        }) else {
+            return Ok(None);
+        };
+        if let Some((name, suffix)) = field.split_once('}')
+            && module_identifier(name)
+            && !self.is_parameter(name, at)
+            && let Some(rhs) = self.bindings.constant(name, at)
+            && let Value::Text(segment, _) = self.value(rhs, false, 0)?
+        {
+            text.push_str(&segment);
+            let suffix = suffix.split('{').next().unwrap_or_default();
+            if literal {
+                text.push_str(suffix);
+            } else if let Some(suffix) = lexer::decode(suffix, false) {
+                text.push_str(&suffix);
+            }
+        }
+        Ok(Some(text))
     }
 
     fn environment(
@@ -1018,6 +1111,15 @@ fn is_host_argument(name: &str) -> bool {
             | "poplib.POP3_SSL"
             | "nntplib.NNTP"
             | "nntplib.NNTP_SSL"
+            | "http.client.HTTPConnection"
+            | "http.client.HTTPSConnection"
+            | "socket.create_connection"
+            | "socket.create_server"
+            | "smtplib.SMTP"
+            | "smtplib.SMTP_SSL"
+            | "smtplib.LMTP"
+            | "ftplib.FTP"
+            | "ftplib.FTP_TLS"
     )
 }
 

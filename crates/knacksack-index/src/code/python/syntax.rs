@@ -204,6 +204,25 @@ impl<'a> Bindings<'a> {
             {
                 self.assignment(tokens, at, name, start, scope);
             }
+            if tokens.name(at) == Some("with") && tokens.name(at + 1).is_some() {
+                let open = tokens.chain(at + 1);
+                if tokens.mark(open, b'(')
+                    && let Some(close) = tokens.close(open)
+                    && tokens.name(close + 1) == Some("as")
+                    && let Some(name) = tokens.name(close + 2)
+                    && tokens.mark(close + 3, b':')
+                {
+                    self.scopes[scope].1.rebound.insert(name);
+                    self.scopes[scope]
+                        .1
+                        .assignments
+                        .entry(name)
+                        .and_modify(|value| *value = None)
+                        .or_insert(Some(at + 1..close + 1));
+                    at = close + 3;
+                    continue;
+                }
+            }
             start = tokens.mark(at, b'\n')
                 || tokens.mark(at, b';')
                 || (start && tokens.name(at) == Some("async"));
